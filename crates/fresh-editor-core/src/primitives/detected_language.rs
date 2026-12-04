@@ -222,17 +222,23 @@ impl DetectedLanguage {
     /// Strips surrounding `*` characters and extracts the filename after any
     /// prefix like "OLD:" or "NEW:".
     pub fn from_virtual_name(name: &str, registry: &GrammarRegistry) -> Self {
-        let cleaned = name.trim_matches('*');
-        let filename = if let Some(pos) = cleaned.rfind(':') {
-            &cleaned[pos + 1..]
-        } else {
-            cleaned
-        };
+        let filename = virtual_name_file(name);
         registry
-            .find_by_path(Path::new(filename), None)
-            .map(|entry| Self::from_entry_for_path(entry, Path::new(filename), registry))
+            .find_by_path(filename, None)
+            .map(|entry| Self::from_entry_for_path(entry, filename, registry))
             .unwrap_or_else(Self::plain_text)
     }
+}
+
+/// The file a virtual buffer's name stands for, whose language the buffer
+/// is detected as (`*OLD:test.ts*`: `test.ts`; `*abc123:src/a.rs*`:
+/// `src/a.rs`): the name without its surrounding `*`, after the last `:`.
+pub fn virtual_name_file(name: &str) -> &Path {
+    let cleaned = name.trim_matches('*');
+    Path::new(match cleaned.rfind(':') {
+        Some(pos) => &cleaned[pos + 1..],
+        None => cleaned,
+    })
 }
 
 /// The language id a catalog entry stands for: the config language whose

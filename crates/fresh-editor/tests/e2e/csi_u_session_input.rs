@@ -10,8 +10,8 @@
 
 use crate::common::harness::EditorTestHarness;
 use crossterm::event::{KeyCode, KeyModifiers};
-use fresh::server::input_parser::Event;
-use fresh::server::input_parser::InputParser;
+use fresh::session_daemon::input_parser::Event;
+use fresh::session_daemon::input_parser::InputParser;
 
 /// Helper: assert that InputParser produces exactly one Key event matching the
 /// expected keycode and modifiers.

@@ -1,0 +1,306 @@
+// What the specs share: a workspace server (`fresh --cmd serve`) on a throwaway project (one per
+// spec file), a page that fails its test on an uncaught error, and the
+// steps a user takes (open a file, run a command from the palette) with
+// what they see (the lines on screen, the status bar, the carets).
+//
+// The server binary is $FRESH_BIN, else fresh under $CARGO_TARGET_DIR
+// (default: the workspace's target/) in the debug profile: build it first
+// with `cargo build -p fresh-editor --features web`.
+
+import { test as base, expect } from "@playwright/test";
+import { spawn, spawnSync } from "node:child_process";
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, rmSync, existsSync, chmodSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import net from "node:net";
+
+const WORKSPACE = resolve(dirname(fileURLToPath(import.meta.url)), "../../../..");
+
+/** The fresh binary the suite runs (`fresh --cmd serve`). */
+export function binary() {
+  if (process.env.FRESH_BIN) return process.env.FRESH_BIN;
+  const target = process.env.CARGO_TARGET_DIR ? resolve(WORKSPACE, process.env.CARGO_TARGET_DIR) : join(WORKSPACE, "target");
+  return join(target, "debug", "fresh");
+}
+
+/** The project every server starts on: ASCII, multi-byte UTF-8, emoji
+ * (a skin-tone modifier, a ZWJ family), CJK, Rust and Markdown. A spec adds
+ * its own files; each test that edits uses a file of its own, since the
+ * server keeps a document's unsaved edits for the next client. */
+export const PROJECT = {
+  "main.rs": 'fn main() {\n    let x = 1;\n    println!("{}", x);\n}\n',
+  "notes.md": "# Title\n\nSome *text*.\n\n## Second\n\nMore.\n",
+  "ascii.txt": "hello world\nfoo bar foo baz foo\n",
+  "utf8.txt": "café naïve über\nx中y\n",
+  "emoji.txt": "a👍🏽\n👨‍👩‍👧x中y\n",
+};
+
+/** A free TCP port on loopback. */
+function freePort() {
+  return new Promise((ok, fail) => {
+    const s = net.createServer();
+    s.unref();
+    s.on("error", fail);
+    s.listen(0, "127.0.0.1", () => {
+      const { port } = /** @type {net.AddressInfo} */ (s.address());
+      s.close(() => ok(port));
+    });
+  });
+}
+
+/**
+ * Start the server on a new project holding PROJECT and `files` (name ->
+ * content), with a HOME of its own (the server keeps its registry there;
+ * `registry`, when given, is the one it finds kept: `{machines}` declares
+ * machines). The project is a git repository with everything committed, so
+ * the git plugin has nothing to say about it. `fakeLsp`, when given, is
+ * the capabilities (over its defaults) of testdata/fake-lsp.py, which then
+ * is the host's python language server. `config`, when given, is more of
+ * the user's configuration (`{editor: {...}, plugins: {...}}`), as the
+ * editor reads it from its config.json. A file's content is text or bytes
+ * (a Buffer).
+ */
+export async function startServer(files = {}, registry = null, fakeLsp = null, config = null) {
+  const bin = binary();
+  if (!existsSync(bin)) throw new Error(`${bin} not found: run \`cargo build -p fresh-editor --features web\` (or set FRESH_BIN)`);
+  const root = mkdtempSync(join(tmpdir(), "fresh-web-e2e-"));
+  const project = join(root, "project");
+  const home = join(root, "home");
+  mkdirSync(project);
+  mkdirSync(home);
+  for (const [name, text] of Object.entries({ ...PROJECT, ...files })) {
+    mkdirSync(dirname(join(project, name)), { recursive: true });
+    writeFileSync(join(project, name), text);
+  }
+  const env = {
+    ...process.env,
+    HOME: home,
+    XDG_CONFIG_HOME: join(home, ".config"),
+    XDG_DATA_HOME: join(home, ".local/share"),
+    XDG_STATE_HOME: join(home, ".local/state"),
+    XDG_CACHE_HOME: join(home, ".cache"),
+    GIT_CONFIG_NOSYSTEM: "1",
+  };
+  delete env.FRESH_WEB_CLIENT;
+  /** @type {Record<string, unknown>} */
+  const userConfig = { ...(config ?? {}) };
+  if (fakeLsp !== null) {
+    // The editor's config names it as python's server (in the user's
+    // config, which the server reads as the editor does), started with
+    // the first python file.
+    const bin = join(root, "bin");
+    mkdirSync(bin);
+    const script = resolve(dirname(fileURLToPath(import.meta.url)), "../testdata/fake-lsp.py");
+    const quote = (s) => `'${s.replace(/'/g, "'\\''")}'`;
+    const server = join(bin, "fake-lsp");
+    writeFileSync(server, `#!/bin/sh\nexec python3 ${quote(script)} ${quote(JSON.stringify(fakeLsp))}\n`);
+    chmodSync(server, 0o755);
+    userConfig.lsp = { python: { command: server, args: [], enabled: true, auto_start: true } };
+  }
+  if (Object.keys(userConfig).length > 0) {
+    const dir = join(env.XDG_CONFIG_HOME, "fresh");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "config.json"), JSON.stringify(userConfig));
+  }
+  const git = (...args) => spawnSync("git", ["-c", "user.name=e2e", "-c", "user.email=e2e@example.invalid", "-c", "commit.gpgsign=false", ...args], { cwd: project, env, stdio: "ignore" });
+  git("init", "-q");
+  git("add", "-A");
+  git("commit", "-q", "-m", "fixture");
+
+  let port = 0;
+  // The registry it finds kept, for the port it serves on.
+  const keep = () => {
+    if (registry === null) return;
+    const kept = join(home, ".local/share/fresh/workspace-server");
+    mkdirSync(kept, { recursive: true });
+    writeFileSync(join(kept, `orchestrator-${port}.json`), JSON.stringify(registry));
+  };
+  let output = "";
+  // The server, started (again) on the same port, project and HOME.
+  const launch = async () => {
+    const proc = spawn(bin, ["--cmd", "serve", "--port", String(port), project], { env, stdio: ["ignore", "pipe", "pipe"] });
+    const from = output.length;
+    await new Promise((ok, fail) => {
+      const timer = setTimeout(() => fail(new Error(`the server did not start within 30s:\n${output}`)), 30_000);
+      const seen = (chunk) => {
+        output += chunk;
+        if (output.slice(from).includes(`127.0.0.1:${port}/`)) { clearTimeout(timer); ok(undefined); }
+      };
+      proc.stdout.on("data", seen);
+      proc.stderr.on("data", (c) => { output += c; });
+      proc.on("exit", (code) => { clearTimeout(timer); fail(new Error(`the server exited (${code}) before serving:\n${output}`)); });
+    });
+    return proc;
+  };
+  // Stop it as the user does (SIGTERM: it stops its workspaces, keeping
+  // their unsaved text), or kill it after 5s.
+  const halt = async (proc) => {
+    if (proc.exitCode !== null) return;
+    const exited = new Promise((ok) => proc.once("exit", ok));
+    proc.kill("SIGTERM");
+    await Promise.race([exited, new Promise((ok) => setTimeout(ok, 5_000))]);
+    if (proc.exitCode === null) proc.kill("SIGKILL");
+  };
+  // A free port can be taken by another test's server before this one
+  // binds it (the server then stops, saying so): another port, then.
+  let proc = null;
+  for (let attempt = 0; proc === null; attempt += 1) {
+    port = await freePort();
+    keep();
+    try {
+      proc = await launch();
+    } catch (e) {
+      if (attempt === 4 || !output.includes(`cannot serve on 127.0.0.1:${port}`)) throw e;
+    }
+  }
+  return {
+    url: `http://127.0.0.1:${port}/`,
+    project,
+    /** A project file's text on disk. */
+    read: (name) => readFileSync(join(project, name), "utf8"),
+    /** The view state kept for project file `name` (a plain name) in the
+     * editor's data folder, its per-file store (`file_states/`, named by
+     * the file's encoded path), as the editor writes it: `{version, state,
+     * saved_at}`; null while none is kept. */
+    viewState: (name) => {
+      const dir = join(home, ".local/share/fresh/file_states");
+      if (!existsSync(dir)) return null;
+      const file = readdirSync(dir).find((f) => f.endsWith(`_project_${name}.json`));
+      return file === undefined ? null : JSON.parse(readFileSync(join(dir, file), "utf8"));
+    },
+    log: () => output,
+    /** Stop the server and start it again on the same port, project and
+     * HOME (what it keeps there, such as unsaved text, it finds again);
+     * `meanwhile` runs while it is stopped. */
+    async restart(meanwhile = () => {}) {
+      await halt(proc);
+      meanwhile();
+      proc = await launch();
+    },
+    /** Write project file `name` on disk, as another program would. */
+    write: (name, text) => writeFileSync(join(project, name), text),
+    async stop() {
+      await halt(proc);
+      rmSync(root, { recursive: true, force: true });
+    },
+  };
+}
+
+/** One server for the tests of the spec file (or `describe`) that calls
+ * this (`files`, `registry`, `fakeLsp` and `config` as `startServer` takes
+ * them). */
+export function useServer(files = {}, registry = null, fakeLsp = null, config = null) {
+  /** @type {{server: Awaited<ReturnType<typeof startServer>> | null}} */
+  const held = { server: null };
+  test.beforeAll(async () => { held.server = await startServer(files, registry, fakeLsp, config); });
+  test.afterAll(async () => { await held.server?.stop(); held.server = null; });
+  return () => {
+    if (held.server === null) throw new Error("no server");
+    return held.server;
+  };
+}
+
+const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+/** What a user does to the editor, and what they see of it. */
+export class Editor {
+  constructor(page, server) {
+    this.page = page;
+    this.server = server;
+    /** The console's error lines since the page opened. */
+    this.consoleErrors = [];
+    page.on("console", (m) => { if (m.type() === "error") this.consoleErrors.push(`${m.text()} (${m.location().url})`); });
+  }
+
+  // The page never fires `load` (its event stream stays open).
+  async goto(query = "") {
+    await this.page.goto(this.server.url + query, { waitUntil: "domcontentloaded" });
+    await this.ready();
+  }
+  // Started: a tab is showing and the editor has the keyboard.
+  async ready() {
+    await expect(this.page.locator(".pane.active .tab").first()).toBeVisible();
+    await expect(this.page.locator("#input")).toBeFocused();
+  }
+  async reload() {
+    await this.page.reload({ waitUntil: "domcontentloaded" });
+    await this.ready();
+  }
+  /** Open project file `name` (through the page's `?open=`), in front, with the keyboard. */
+  async open(name) {
+    await this.goto(`?open=${encodeURIComponent(name)}`);
+    await expect(this.activeTab).toHaveText(new RegExp(`^(● )?${escapeRe(name.split("/").pop())}×$`));
+    // Its text is on screen (every fixture file has some): keys pressed
+    // before would find nothing to move over.
+    await expect.poll(async () => (await this.lines()).join("")).not.toBe("");
+  }
+
+  get activeTab() { return this.page.locator(".pane.active .tab.active"); }
+  get rows() { return this.page.locator(".pane.active .surface .text .row"); }
+  get carets() { return this.page.locator(".pane.active .caret"); }
+  get status() { return this.page.locator("#status-left"); }
+  get facts() { return this.page.locator("#status-right"); }
+  get hint() { return this.page.locator("#topbar .hint"); }
+  get prompt() { return this.page.locator("#prompt"); }
+  /** The menu bar's title `label`. */
+  menuTitle(label) { return this.page.locator("#menubar .mtop", { hasText: new RegExp(`^${escapeRe(label)}$`) }); }
+
+  /** The lines on screen, as text (an empty line's placeholder dropped). */
+  async lines() {
+    return (await this.rows.allInnerTexts()).map((s) => s.replace(/\u200b/g, ""));
+  }
+  /** Wait until the screen's lines start with `expected`. */
+  async expectLines(expected) {
+    await expect.poll(async () => (await this.lines()).slice(0, expected.length)).toEqual(expected);
+  }
+  /** Wait until line `i` (0-based) on screen reads `text`. */
+  async expectLine(i, text) {
+    await expect.poll(async () => (await this.lines())[i]).toBe(text);
+  }
+
+  async press(...keys) {
+    for (const k of keys) await this.page.keyboard.press(k);
+  }
+  async type(text) { await this.page.keyboard.type(text); }
+
+  /** Run command `title` from the command palette, opened from the View
+   * menu (the palette's key is the keymap's: Ctrl+P in the editor's
+   * default, Alt+X in Emacs). */
+  async command(title) {
+    const menu = await this.openMenu("View");
+    await this.menuItem(menu, "Command Palette…").click();
+    const input = this.prompt.locator("input");
+    await expect(input).toBeFocused();
+    await expect(input).toHaveValue(">");
+    await this.page.keyboard.type(title);
+    await expect(this.prompt.locator(".list .item.sel .t")).toHaveText(title);
+    await this.page.keyboard.press("Enter");
+    await expect(this.prompt).toBeHidden();
+  }
+
+  /** Open menu `label` from the menu bar; the open menu's element. */
+  async openMenu(label) {
+    await this.menuTitle(label).click();
+    const menu = this.page.locator(".ctxmenu.of-bar");
+    await expect(menu).toBeVisible();
+    return menu;
+  }
+  /** Row `label` of an open menu. */
+  menuItem(menu, label) {
+    return menu.locator(".menu-item", { has: this.page.locator(".label", { hasText: new RegExp(`^${escapeRe(label)}$`) }) });
+  }
+}
+
+/** `page` fails its test on any uncaught error in it; `editor` drives it
+ * against the spec file's server (`useServer`). */
+export const test = base.extend({
+  page: async ({ page }, use) => {
+    const errors = [];
+    page.on("pageerror", (e) => { errors.push(`${e.name}: ${e.message}\n${e.stack ?? ""}`); });
+    await use(page);
+    expect(errors, "uncaught errors in the page").toEqual([]);
+  },
+});
+
+export { expect };

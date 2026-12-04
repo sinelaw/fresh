@@ -1459,6 +1459,7 @@ dependencies = [
  "anyhow",
  "arboard",
  "async-trait",
+ "axum",
  "base64",
  "chardetng",
  "chrono",
@@ -1480,6 +1481,8 @@ dependencies = [
  "fresh-ui",
  "fresh-update",
  "fresh-winterm",
+ "futures-util",
+ "globset",
  "ignore",
  "include_dir",
  "insta",
@@ -1500,10 +1503,8 @@ dependencies = [
  "schemars",
  "serde",
  "serde_json",
- "sha1",
  "sha2",
  "syntect",
- "sysinfo",
  "tempfile",
  "thiserror 2.0.18",
  "tiny_http",
@@ -1594,9 +1595,11 @@ dependencies = [
 name = "fresh-highlight-wasm"
 version = "0.5.10"
 dependencies = [
+ "fresh-core",
  "fresh-highlight",
  "fresh-markers",
  "proptest",
+ "serde_json",
  "syntect",
  "unicode-segmentation",
  "unicode-width",
@@ -1752,28 +1755,6 @@ dependencies = [
  "ureq",
  "xz2",
  "zip",
-]
-
-[[package]]
-name = "fresh-web-poc"
-version = "0.5.10"
-dependencies = [
- "anyhow",
- "axum",
- "base64",
- "fresh-core",
- "fresh-editor",
- "fresh-editor-core",
- "futures-util",
- "globset",
- "ignore",
- "portable-pty",
- "regex",
- "serde",
- "serde_json",
- "similar",
- "tempfile",
- "tokio",
 ]
 
 [[package]]
@@ -3171,15 +3152,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "42b8cfee0e339a0337359f3c88165702ac6e600dc01c0cc9579a92d62b08477a"
 dependencies = [
  "bitflags 2.11.1",
-]
-
-[[package]]
-name = "ntapi"
-version = "0.4.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c3b335231dfd352ffb0f8017f3b6027a4917f7df785ea2143d8af2adc66980ae"
-dependencies = [
- "winapi",
 ]
 
 [[package]]
@@ -5613,19 +5585,6 @@ dependencies = [
  "thiserror 2.0.18",
  "walkdir",
  "yaml-rust",
-]
-
-[[package]]
-name = "sysinfo"
-version = "0.33.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4fc858248ea01b66f19d8e8a6d55f41deaf91e9d495246fd01368d99935c6c01"
-dependencies = [
- "core-foundation-sys",
- "libc",
- "memchr",
- "ntapi",
- "windows 0.56.0",
 ]
 
 [[package]]

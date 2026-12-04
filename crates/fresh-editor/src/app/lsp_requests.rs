@@ -611,6 +611,16 @@ impl Editor {
                 .collect()
         };
 
+        // The workspace server opened it with its servers already.
+        if !needs_open.is_empty() && self.active_window().lsp_synced_by_server(buffer_id) {
+            let metadata = self
+                .active_window_mut()
+                .buffer_metadata
+                .get_mut(&buffer_id)?;
+            metadata.lsp_opened_with.extend(needs_open);
+            return Some(());
+        }
+
         if !needs_open.is_empty() {
             let text = self
                 .windows

@@ -18,7 +18,7 @@ export const CLAUDE: AgentEntry = {
       // folder is matched as `*`: Claude shortens a long cwd's name and adds
       // a hash, and the session id alone is unique.
       transcriptFor: (_cwd, id, configDir) => `${configDir}/projects/*/${id}.jsonl`,
-      configDir: (env, home) => env("CLAUDE_CONFIG_DIR") || `${home}/.claude`,
+      configDir: { env: "CLAUDE_CONFIG_DIR", home: ".claude" },
     },
     continue: { resumeArgs: ["--continue"] },
   },

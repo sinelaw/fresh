@@ -246,6 +246,32 @@ pub fn sixel(draw: &ImageDraw, cell: (u16, u16)) -> Option<Arc<Vec<u8>>> {
     })
 }
 
+/// The part as RGBA pixels of `cell`-sized cells (its columns times the
+/// cell width across, its rows times the cell height down), transparent
+/// beside the image: for a client that shows pictures itself (the web
+/// client, through the workspace server).
+pub fn pixels(draw: &ImageDraw, cell: (u16, u16)) -> Option<Arc<Vec<u8>>> {
+    cached(&draw.image, key(3, draw, cell), || {
+        let img = draw.image.decoded()?;
+        let fit = Fit::new(draw, cell)?;
+        let [c0, r0, cols, rows] = draw.part.map(u32::from);
+        let (cw, ch) = (u32::from(cell.0), u32::from(cell.1));
+        let (width, height) = (cols * cw, rows * ch);
+        if width == 0 || height == 0 {
+            return None;
+        }
+        let (ox, oy) = (f64::from(c0 * cw), f64::from(r0 * ch));
+        let mut out = Vec::with_capacity(width as usize * height as usize * 4);
+        for y in 0..height {
+            for x in 0..width {
+                let (fx, fy) = (ox + f64::from(x), oy + f64::from(y));
+                out.extend(fit.sample(&img, fx, fy, fx + 1.0, fy + 1.0));
+            }
+        }
+        Some(out)
+    })
+}
+
 /// A color to the 6×7×6 palette (252 registers), with a little ordered
 /// dither so gradients don't band.
 fn quantize(p: [u8; 4], x: u32, y: u32) -> u8 {
@@ -374,6 +400,15 @@ mod tests {
         let rgba = decode(&image).unwrap();
         assert_eq!((rgba.width, rgba.height), (2, 2));
         assert_eq!(&rgba.pixels[..8], &[255, 0, 0, 255, 0, 255, 0, 255]);
+    }
+
+    #[test]
+    fn pixels_fill_the_parts_cells() {
+        // A 1x1 green image stretched over 2x1 cells of 3x2 px: 6x2 px.
+        let draw = whole(solid(1, 1, [0, 200, 0, 255]), 2, 1);
+        let px = pixels(&draw, (3, 2)).unwrap();
+        assert_eq!(px.len(), 6 * 2 * 4);
+        assert!(px.chunks_exact(4).all(|p| p == [0, 200, 0, 255]));
     }
 
     #[test]

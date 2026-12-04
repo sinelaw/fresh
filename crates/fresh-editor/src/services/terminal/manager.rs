@@ -212,30 +212,7 @@ impl TerminalHandle {
     /// Only implemented on Linux (via `/proc/<pgid>/comm`); returns `None`
     /// elsewhere so callers fall back to the OSC title or default name.
     pub fn foreground_process_name(&self) -> Option<String> {
-        #[cfg(target_os = "linux")]
-        {
-            let fd = self.master_fd?;
-            // SAFETY: `fd` is the PTY master, kept open by the writer
-            // thread for the terminal's lifetime. `tcgetpgrp` only reads.
-            let pgid = unsafe { libc::tcgetpgrp(fd) };
-            if pgid <= 0 {
-                return None;
-            }
-            // Local OS introspection of a local fd. The `FileSystem` trait
-            // abstracts the *editing* filesystem (possibly remote); it does
-            // not apply to reading this host's `/proc`.
-            let comm = std::fs::read_to_string(format!("/proc/{pgid}/comm")).ok()?;
-            let name = comm.trim();
-            if name.is_empty() {
-                None
-            } else {
-                Some(name.to_string())
-            }
-        }
-        #[cfg(not(target_os = "linux"))]
-        {
-            None
-        }
+        foreground_process_name(self.master_fd?)
     }
 
     /// Get current dimensions
@@ -472,7 +449,13 @@ impl TerminalManager {
         extra_env: HashMap<String, String>,
     ) -> Result<TerminalHandle, String> {
         let (px_width, px_height) = pixel_size(&self.graphics, cols, rows);
-        let pty_pair = open_pty(cols, rows, px_width, px_height)?;
+        let pty_pair = open_pty(
+            terminal_wrapper.pty.as_ref(),
+            cols,
+            rows,
+            px_width,
+            px_height,
+        )?;
         let cwd_is_local = !terminal_wrapper.manages_cwd;
 
         // OSC 7577: the token must stay on this machine, with this user.
@@ -706,18 +689,22 @@ impl TerminalManager {
 /// Open a native PTY of the given size, mapping the platform error into a
 /// human-readable string (with a ConPTY hint on Windows).
 pub(super) fn open_pty(
+    host: Option<&crate::services::authority::PtyHost>,
     cols: u16,
     rows: u16,
     pixel_width: u16,
     pixel_height: u16,
 ) -> Result<portable_pty::PtyPair, String> {
-    native_pty_system()
-        .openpty(PtySize {
-            rows,
-            cols,
-            pixel_width,
-            pixel_height,
-        })
+    let size = PtySize {
+        rows,
+        cols,
+        pixel_width,
+        pixel_height,
+    };
+    match host {
+        Some(host) => host.0.openpty(size),
+        None => native_pty_system().openpty(size),
+    }
         .map_err(|e| {
             #[cfg(windows)]
             {
@@ -749,6 +736,7 @@ fn build_shell_command(
         command: shell,
         args: cmd_args,
         manages_cwd: skip_cwd,
+        ..
     } = terminal_wrapper;
     tracing::info!("Spawning terminal with shell: {}", shell);
 
@@ -780,7 +768,7 @@ fn build_shell_command(
     // Advertise this editor's local control socket so a nested `fresh` forwards
     // file/dir opens back to us instead of starting a second editor.
     if !skip_cwd {
-        if let Some(session_id) = crate::server::local_control::local_session_id() {
+        if let Some(session_id) = crate::session_daemon::local_control::local_session_id() {
             cmd.env("FRESH_SESSION", session_id);
         }
         // Advertise the running fresh executable's own path so a nested `fresh`
@@ -1529,5 +1517,34 @@ mod tests {
     fn test_detect_shell() {
         let shell = detect_shell();
         assert!(!shell.is_empty());
+    }
+}
+
+/// Name of the command in the foreground of the PTY whose master is `fd`
+/// (see [`TerminalHandle::foreground_process_name`]); `None` off Linux.
+pub fn foreground_process_name(fd: i32) -> Option<String> {
+    #[cfg(target_os = "linux")]
+    {
+        // SAFETY: `fd` is a PTY master the caller keeps open.
+        // `tcgetpgrp` only reads.
+        let pgid = unsafe { libc::tcgetpgrp(fd) };
+        if pgid <= 0 {
+            return None;
+        }
+        // Local OS introspection of a local fd. The `FileSystem` trait
+        // abstracts the *editing* filesystem (possibly remote); it does
+        // not apply to reading this host's `/proc`.
+        let comm = std::fs::read_to_string(format!("/proc/{pgid}/comm")).ok()?;
+        let name = comm.trim();
+        if name.is_empty() {
+            None
+        } else {
+            Some(name.to_string())
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = fd;
+        None
     }
 }

@@ -29,8 +29,8 @@
 //! the test fails at the first wait.
 
 use crate::common::harness::{copy_plugin, copy_plugin_lib, EditorTestHarness};
-use fresh::server::input_parser::ClientInputParser;
-use fresh::server::input_parser::Event;
+use fresh::session_daemon::input_parser::ClientInputParser;
+use fresh::session_daemon::input_parser::Event;
 use std::fs;
 use std::time::{Duration, Instant};
 

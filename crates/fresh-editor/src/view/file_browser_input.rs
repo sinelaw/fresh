@@ -5,8 +5,29 @@
 
 use crate::app::file_open::FileOpenState;
 use crate::input::handler::{DeferredAction, InputContext, InputHandler, InputResult};
+use crate::input::keybindings::Action;
 use crate::view::prompt::Prompt;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+/// The browser's own keys, as the prompt actions they are read as: the
+/// arrows and pages move the selection, Enter confirms, Tab accepts the
+/// selected entry, Escape gives up, and Backspace (with nothing typed) goes
+/// up. [`FileBrowserInputHandler`] takes these ahead of the prompt's text
+/// editing, and a workspace server's hosted browser reads a key a client
+/// forwards by them.
+pub fn browser_key(code: KeyCode, modifiers: KeyModifiers) -> Option<Action> {
+    Some(match code {
+        KeyCode::Up => Action::PromptSelectPrev,
+        KeyCode::Down => Action::PromptSelectNext,
+        KeyCode::PageUp => Action::PromptPageUp,
+        KeyCode::PageDown => Action::PromptPageDown,
+        KeyCode::Enter => Action::PromptConfirm,
+        KeyCode::Tab => Action::PromptAcceptSuggestion,
+        KeyCode::Esc => Action::PromptCancel,
+        KeyCode::Backspace if !modifiers.contains(KeyModifiers::CONTROL) => Action::PromptBackspace,
+        _ => return None,
+    })
+}
 
 /// Input handler for file browser prompts (OpenFile, SwitchProject).
 ///
@@ -35,43 +56,27 @@ impl<'a> InputHandler for FileBrowserInputHandler<'a> {
             }
         }
 
-        match event.code {
-            // Navigation in file list
-            KeyCode::Up => {
-                ctx.defer(DeferredAction::FileBrowserSelectPrev);
-                InputResult::Consumed
-            }
-            KeyCode::Down => {
-                ctx.defer(DeferredAction::FileBrowserSelectNext);
-                InputResult::Consumed
-            }
-            KeyCode::PageUp => {
-                ctx.defer(DeferredAction::FileBrowserPageUp);
-                InputResult::Consumed
-            }
-            KeyCode::PageDown => {
-                ctx.defer(DeferredAction::FileBrowserPageDown);
-                InputResult::Consumed
-            }
-
-            // Confirmation
-            KeyCode::Enter => {
-                ctx.defer(DeferredAction::FileBrowserConfirm);
-                InputResult::Consumed
-            }
-
+        // The browser's own keys (navigation, Enter, Tab, Escape).
+        let own = match browser_key(event.code, event.modifiers) {
+            Some(Action::PromptSelectPrev) => Some(DeferredAction::FileBrowserSelectPrev),
+            Some(Action::PromptSelectNext) => Some(DeferredAction::FileBrowserSelectNext),
+            Some(Action::PromptPageUp) => Some(DeferredAction::FileBrowserPageUp),
+            Some(Action::PromptPageDown) => Some(DeferredAction::FileBrowserPageDown),
+            Some(Action::PromptConfirm) => Some(DeferredAction::FileBrowserConfirm),
             // Tab accepts suggestion / navigates into directory
-            KeyCode::Tab => {
-                ctx.defer(DeferredAction::FileBrowserAcceptSuggestion);
-                InputResult::Consumed
+            Some(Action::PromptAcceptSuggestion) => {
+                Some(DeferredAction::FileBrowserAcceptSuggestion)
             }
+            Some(Action::PromptCancel) => Some(DeferredAction::ClosePrompt),
+            // Backspace is below: it edits the text while there is some.
+            _ => None,
+        };
+        if let Some(deferred) = own {
+            ctx.defer(deferred);
+            return InputResult::Consumed;
+        }
 
-            // Escape cancels
-            KeyCode::Esc => {
-                ctx.defer(DeferredAction::ClosePrompt);
-                InputResult::Consumed
-            }
-
+        match event.code {
             // Backspace: if input is empty, go to parent directory
             // Otherwise, delegate to prompt for character deletion
             KeyCode::Backspace if !ctrl => {

@@ -1,14 +1,17 @@
 mod action_dispatch;
 mod action_events;
 mod active_focus;
+mod agent_resume;
 mod agent_scripts;
 mod async_dispatch;
 mod async_messages;
+pub(crate) mod board_motion;
 mod bookmark_actions;
 mod bookmarks;
 pub mod buffer_capabilities;
 mod buffer_close;
 mod buffer_config_resolve;
+mod buffer_edits;
 mod buffer_groups;
 pub(crate) mod buffer_images;
 mod buffer_management;
@@ -17,10 +20,10 @@ pub mod calibration_wizard;
 pub(crate) mod chrome;
 pub(crate) mod click_geometry;
 mod click_handlers;
-pub mod client_pane;
 mod clipboard;
 mod closed_files;
 mod composite_buffer_actions;
+pub(crate) mod composite_nav;
 pub mod confirm_dialog;
 mod dabbrev_actions;
 mod diagnostic_jumps;
@@ -28,10 +31,6 @@ mod diagnostic_jumps;
 pub(crate) mod diff_baselines;
 mod editor_accessors;
 mod editor_init;
-mod engine_data;
-pub use engine_data::WebMenu;
-mod agent_resume;
-pub(crate) mod board_motion;
 mod event_apply;
 pub mod event_debug;
 mod event_debug_actions;
@@ -42,8 +41,8 @@ mod file_open_orchestrators;
 mod file_open_queue;
 mod file_operations;
 mod focus_announcer;
-mod git_index;
-mod help;
+pub(crate) mod git_index;
+pub(crate) mod help;
 mod help_actions;
 mod hover;
 mod input;
@@ -63,14 +62,12 @@ mod macros;
 mod menu_actions;
 mod menu_context;
 mod mouse_input;
-#[cfg(feature = "web")]
-pub(crate) mod native_panels;
 mod navigation;
 mod on_save_actions;
 mod open_buffer_search;
-mod orchestrator_persistence;
 mod overlay;
-mod pane_mirror;
+pub(crate) mod page_reader;
+pub(crate) mod pane_mirror;
 mod path_utils;
 #[cfg(feature = "plugins")]
 mod plugin_buffer_guard;
@@ -78,6 +75,7 @@ mod plugin_buffer_guard;
 mod plugin_commands;
 #[cfg(feature = "plugins")]
 mod plugin_dispatch;
+pub(crate) mod plugin_global_state;
 #[cfg(feature = "plugins")]
 mod plugin_key_hold;
 #[cfg(feature = "plugins")]
@@ -101,6 +99,7 @@ mod search_ops;
 mod search_scan;
 mod settings_actions;
 mod settings_prompts;
+pub(crate) mod shared_docs;
 mod shell_command;
 pub(crate) mod shell_host;
 pub(crate) mod shell_style;
@@ -109,9 +108,10 @@ mod smart_home;
 mod split_actions;
 mod stdin_stream;
 mod tab_drag;
-mod terminal;
+pub(crate) mod terminal;
 pub(crate) mod terminal_images;
 pub(crate) mod tree_move_preview;
+mod workspace_registry;
 pub use terminal::PluginTerminalSpec;
 mod terminal_input;
 mod terminal_link;
@@ -119,6 +119,8 @@ mod terminal_mouse;
 mod text_ops;
 mod theme_inspect;
 pub use theme_inspect::CellsProvenance;
+pub(crate) mod panel_drag;
+pub(crate) mod panel_host;
 mod toggle_actions;
 pub mod types;
 mod ui_tree_dump;
@@ -132,6 +134,8 @@ mod window_actions;
 pub mod window_resources;
 pub mod workspace;
 
+use crate::app::board_motion::BoardMotions as _;
+use crate::app::tree_move_preview::TreeMovePreviews as _;
 use anyhow::Result as AnyhowResult;
 use fresh_i18n::t;
 
@@ -158,6 +162,9 @@ pub fn editor_tick(
         editor.process_async_messages_budgeted()
     };
     if async_messages {
+        needs_render = true;
+    }
+    if editor.pump_workspace_server_events() {
         needs_render = true;
     }
     // Keep the status-bar remote indicator in sync with a background
@@ -273,7 +280,37 @@ pub fn editor_tick(
     Ok(needs_render)
 }
 
+pub(crate) use editor_init::{
+    declared_defaults, json_pointer_for_dot_path, lay_session_settings, pointer_is_a_real_setting,
+    with_setting, RuntimeSettings,
+};
+pub(crate) use file_explorer::admit_explorer_paths;
+
+/// Status-bar token `token_name` of plugin `plugin_name` (`title`, as
+/// Settings names it) added to `registry` under its key
+/// (`plugin_name:token_name`), as every client registers one; refused when
+/// a name is empty or the key is taken.
+pub(crate) fn register_status_token(
+    registry: &mut HashMap<String, String>,
+    plugin_name: &str,
+    token_name: &str,
+    title: &str,
+) -> Result<(), String> {
+    if plugin_name.is_empty() {
+        return Err("Plugin name cannot be empty".to_string());
+    }
+    if token_name.is_empty() {
+        return Err("Token name cannot be empty".to_string());
+    }
+    let key = format!("{}:{}", plugin_name, token_name);
+    if registry.contains_key(&key) {
+        return Err(format!("Token '{}' already registered", key));
+    }
+    registry.insert(key, title.to_string());
+    Ok(())
+}
 pub(crate) use path_utils::{normalize_path, resolve_prompt_path, ExplorerRoot};
+pub(crate) use toggle_actions::persist_config_pointer_in;
 
 use self::types::{LspMenuItem, LspMessageEntry, LspProgressInfo, DEFAULT_BACKGROUND_FILE};
 use crate::config::Config;
@@ -1069,7 +1106,7 @@ pub struct Editor {
     /// id they will adopt as a `Window`.
     pub(crate) dormant_remote: std::collections::HashMap<
         fresh_core::WindowId,
-        crate::app::orchestrator_persistence::PersistedWindow,
+        crate::workspace_server::host::registry::PersistedWindow,
     >,
 
     /// Windows whose *contents* are still being built — the Orchestrator's
@@ -1262,6 +1299,10 @@ pub struct Editor {
     /// [`Editor::ensure_all_workspaces_loaded`].
     all_workspaces_loaded: bool,
 
+    /// The plugins as a client of the process's workspace server, from
+    /// their first request (`editor.workspaceServer`).
+    workspace_server_client: Option<workspace_registry::ServerClient>,
+
     // bookmarks moved onto `Window` (Step 0f).
     /// Macro record/playback subsystem (owns `macros`, `recording`,
     /// `last_register`, and the `playing` guard flag).
@@ -1398,10 +1439,9 @@ pub struct Editor {
     /// Pending Save-As queue for the "save and quit" flow.
     ///
     // `last_auto_revert_poll`, `last_file_tree_poll`, `git_index_resolved`,
-    // `dir_mod_times`, `pending_file_poll_rx`, `pending_dir_poll_rx`
-    // all moved onto `Window` — auto-revert and file-tree change
-    // detection are per-window, paired with the already-per-window
-    // `file_mod_times`.
+    // `dir_mod_times`, `pending_dir_poll_rx` all moved onto `Window` —
+    // the disk poll's pacing and file-tree change detection are
+    // per-window.
     /// File open dialog state (when PromptType::OpenFile is active)
     // `file_open_state` moved onto `Window`.
 
@@ -1768,7 +1808,7 @@ pub struct Editor {
     /// where it landed. The second resolve finds them agreeing and
     /// stops. This counts the nesting so that "exactly once" is a
     /// `debug_assert!` rather than a paragraph of prose — see
-    /// `Editor::set_panel_focus_and_notify`.
+    /// `PanelHost::set_panel_focus_and_notify`.
     pub(crate) seat_focus_depth: u8,
 
     /// Currently-mounted floating widget panel, if any.
@@ -1843,8 +1883,8 @@ pub struct Editor {
     /// a `Move` event cannot say for itself.
     pub(crate) prose_drag: Option<(crate::widgets::PanelKey, String)>,
     /// A draggable tree row held by the pointer, from its press to its
-    /// release. See [`shell_host::WidgetDrag`].
-    pub(crate) widget_drag: Option<shell_host::WidgetDrag>,
+    /// release. See [`panel_drag::WidgetDrag`].
+    pub(crate) widget_drag: Option<panel_drag::WidgetDrag>,
     /// The explorer row the pointer is holding, if any.
     pub(crate) explorer_drag: Option<shell_host::ExplorerDrag>,
     /// The move a drop in the explorer asked for, while its preview plays
@@ -2326,22 +2366,12 @@ impl Editor {
         token_name: &str,
         title: &str,
     ) -> Result<(), String> {
-        if plugin_name.is_empty() {
-            return Err("Plugin name cannot be empty".to_string());
-        }
-        if token_name.is_empty() {
-            return Err("Token name cannot be empty".to_string());
-        }
-
-        let key = format!("{}:{}", plugin_name, token_name);
-        let mut registry = self.status_bar_token_registry.lock().unwrap();
-
-        if registry.contains_key(&key) {
-            return Err(format!("Token '{}' already registered", key));
-        }
-
-        registry.insert(key, title.to_string());
-        Ok(())
+        register_status_token(
+            &mut self.status_bar_token_registry.lock().unwrap(),
+            plugin_name,
+            token_name,
+            title,
+        )
     }
 
     /// Set the value for a status-bar token on a specific buffer.

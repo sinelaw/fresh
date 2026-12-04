@@ -126,11 +126,7 @@ impl RuntimeSettings {
         config: &mut crate::config::Config,
         changed_pointers: &[String],
     ) {
-        self.0.retain(|(pointer, _)| {
-            !changed_pointers
-                .iter()
-                .any(|c| super::pointers_overlap(pointer, c))
-        });
+        self.supersede(changed_pointers);
         if self.0.is_empty() {
             return;
         }
@@ -143,6 +139,71 @@ impl RuntimeSettings {
             Err(e) => tracing::warn!("Could not re-apply setSetting values: {e}"),
         }
     }
+
+    /// `changed_pointers` were just written to disk: a value on (or under,
+    /// or above) one of them is superseded by that newer, explicit change
+    /// and is forgotten.
+    pub(crate) fn supersede(&mut self, changed_pointers: &[String]) {
+        self.0.retain(|(pointer, _)| {
+            !changed_pointers
+                .iter()
+                .any(|c| super::pointers_overlap(pointer, c))
+        });
+    }
+}
+
+/// A settings field a plugin declared (`defineConfigX`), as its default
+/// is laid over the config: the plugin, the field and the default.
+pub(crate) type DeclaredDefault = (String, String, serde_json::Value);
+
+/// The defaults of the fields declared in plugins' accumulated schemas
+/// (`plugin name -> {"properties": {field: {"default": …}}}`).
+pub(crate) fn declared_defaults(
+    schemas: &HashMap<String, serde_json::Value>,
+) -> Vec<DeclaredDefault> {
+    let mut out = Vec::new();
+    for (plugin_name, schema) in schemas {
+        let Some(props) = schema.get("properties").and_then(|p| p.as_object()) else {
+            continue;
+        };
+        for (field_name, field_schema) in props {
+            if let Some(default) = field_schema.get("default") {
+                out.push((plugin_name.clone(), field_name.clone(), default.clone()));
+            }
+        }
+    }
+    out
+}
+
+/// Lay a session's config state that no config file holds onto a config
+/// freshly resolved from disk: the `setSetting` writes (`runtime`; one on
+/// or around a pointer of `changed_pointers`, just written to disk, is
+/// forgotten), then the default of each plugin-declared settings field the
+/// config leaves unset (`defaults`). What `getConfig()` and
+/// `getPluginConfig()` read: the editor's own session, and a workspace
+/// server client's (`config.get`).
+pub(crate) fn lay_session_settings(
+    config: &mut crate::config::Config,
+    runtime: &mut RuntimeSettings,
+    defaults: &[DeclaredDefault],
+    changed_pointers: &[String],
+) {
+    runtime.reapply(config, changed_pointers);
+    for (plugin_name, field_name, default) in defaults {
+        insert_plugin_setting_default(config, plugin_name, field_name, default.clone());
+    }
+}
+
+/// `config` with `value` at dot path `path`, as `setSetting` sets it: the
+/// config round-tripped through JSON, refused when that is no config.
+pub(crate) fn with_setting(
+    config: &crate::config::Config,
+    path: &str,
+    value: serde_json::Value,
+) -> Result<crate::config::Config, serde_json::Error> {
+    let mut json = serde_json::to_value(config).unwrap_or_default();
+    set_dot_path(&mut json, path, value);
+    serde_json::from_value::<crate::config::Config>(json)
 }
 
 /// Set `plugins.<plugin>.settings.<field>` to `default` unless the config
@@ -166,7 +227,7 @@ fn insert_plugin_setting_default(
 ///
 /// `~` and `/` are escaped because a pointer says so; no config key contains
 /// either today, and a silently mangled pointer is worse than a pedantic one.
-fn json_pointer_for_dot_path(path: &str) -> String {
+pub(crate) fn json_pointer_for_dot_path(path: &str) -> String {
     json_pointer(path.split('.').filter(|s| !s.is_empty()))
 }
 
@@ -190,7 +251,11 @@ pub(crate) fn json_pointer<'a>(segments: impl IntoIterator<Item = &'a str>) -> S
 /// `save_changes_to_layer` validates writes against — and check the value
 /// survives unchanged. An unknown key is dropped by serde on the way through
 /// and fails here; so does a real key given the wrong type.
-fn pointer_is_a_real_setting(path: &str, pointer: &str, value: &serde_json::Value) -> bool {
+pub(crate) fn pointer_is_a_real_setting(
+    path: &str,
+    pointer: &str,
+    value: &serde_json::Value,
+) -> bool {
     if pointer.is_empty() {
         return false;
     }
@@ -231,57 +296,17 @@ fn load_startup_plugins(
     config: &mut Config,
     #[cfg_attr(not(feature = "plugins"), allow(unused_variables))] async_bridge: &AsyncBridge,
     working_dir: &std::path::Path,
-    #[cfg_attr(not(feature = "embed-plugins"), allow(unused_variables))]
     enable_embedded_plugins: bool,
     defer_plugin_load: bool,
 ) -> HashMap<String, crate::services::plugins::manifest::PluginManifest> {
     if !plugin_manager.read().unwrap().is_active() {
         return HashMap::new();
     }
-    let mut plugin_dirs: Vec<std::path::PathBuf> = vec![];
-
-    // Embedded plugins. `enable_embedded_plugins` lets tests opt out so
-    // they get exactly the plugin set they pre-populated under
-    // `<config_dir>/plugins/`, without the bundled set leaking in.
-    #[cfg(feature = "embed-plugins")]
-    if enable_embedded_plugins && plugin_dirs.is_empty() {
-        if let Some(embedded_dir) = crate::services::plugins::embedded::get_embedded_plugins_dir() {
-            tracing::info!("Using embedded plugins from: {:?}", embedded_dir);
-            plugin_dirs.push(embedded_dir.clone());
-        }
-    }
-
-    // Always check user config plugins directory (~/.config/fresh/plugins)
-    let user_plugins_dir = dir_context.config_dir.join("plugins");
-    if user_plugins_dir.exists() && !plugin_dirs.contains(&user_plugins_dir) {
-        tracing::info!("Found user plugins directory: {:?}", user_plugins_dir);
-        plugin_dirs.push(user_plugins_dir.clone());
-    }
-
-    // Check for package manager installed plugins (~/.config/fresh/plugins/packages/*)
-    let packages_dir = dir_context.config_dir.join("plugins").join("packages");
-    if packages_dir.exists() {
-        if let Ok(entries) = std::fs::read_dir(&packages_dir) {
-            for entry in entries.flatten() {
-                let path = entry.path();
-                // Skip hidden directories (like .index for registry cache)
-                if path.is_dir() {
-                    if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
-                        if !name.starts_with('.') {
-                            tracing::info!("Found package manager plugin: {:?}", path);
-                            plugin_dirs.push(path);
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    // Add bundle plugin directories from package scan
-    for dir in bundle_plugin_dirs {
-        tracing::info!("Found bundle plugin directory: {:?}", dir);
-        plugin_dirs.push(dir.clone());
-    }
+    let plugin_dirs = crate::services::plugins::dirs::plugin_dirs(
+        &dir_context.config_dir,
+        bundle_plugin_dirs,
+        enable_embedded_plugins,
+    );
 
     if plugin_dirs.is_empty() {
         tracing::debug!(
@@ -505,7 +530,7 @@ pub(super) struct EditorParts {
     /// authority-less descriptors rather than placeholder-authority shell
     /// windows. Promoted to real windows on first dive (after connect).
     pub(super) dormant_remote:
-        HashMap<fresh_core::WindowId, crate::app::orchestrator_persistence::PersistedWindow>,
+        HashMap<fresh_core::WindowId, crate::workspace_server::host::registry::PersistedWindow>,
     pub(super) active_window: fresh_core::WindowId,
     pub(super) next_window_id: u64,
 
@@ -584,7 +609,7 @@ fn load_prompt_histories(
 /// Each shell's `splits` stays `None`; the first dive into it re-warms exactly
 /// like a freshly created window.
 pub(super) fn build_persisted_window_shells(
-    persisted_env: Option<&crate::app::orchestrator_persistence::PersistedWindows>,
+    persisted_env: Option<&crate::workspace_server::host::registry::PersistedWindows>,
     active_came_from_pick: bool,
     active_window_id: fresh_core::WindowId,
     width: u16,
@@ -593,7 +618,7 @@ pub(super) fn build_persisted_window_shells(
     shell_resources: &crate::app::window_resources::WindowResources,
 ) -> (
     HashMap<fresh_core::WindowId, crate::app::window::Window>,
-    HashMap<fresh_core::WindowId, crate::app::orchestrator_persistence::PersistedWindow>,
+    HashMap<fresh_core::WindowId, crate::workspace_server::host::registry::PersistedWindow>,
 ) {
     let mut windows = HashMap::new();
     let mut dormant_remote = HashMap::new();
@@ -666,13 +691,33 @@ pub(super) fn build_persisted_window_shells(
                 &dir_context.project_state_dir(&trust_owner),
             ),
         );
+        let connection = std::sync::Arc::new(crate::services::authority::Connection::plain(
+            shell_authority,
+        ));
+        let stable_id = ps
+            .stable_id
+            .clone()
+            .unwrap_or_else(crate::workspace::generate_stable_id);
+        // A local session is a client of the process's workspace server; a
+        // container session holds this placeholder until its plugin
+        // attaches it again.
+        #[cfg(feature = "runtime")]
+        let connection = if ps.authority_spec.is_remote() {
+            connection
+        } else {
+            crate::workspace_server::editor_client::serve(
+                connection,
+                &dir_context.data_dir,
+                &ps.root,
+                Some(&stable_id),
+                Some(&shell_resources.config),
+            )
+        };
         let mut shell = crate::app::window::Window::new(
             id,
             ps.label.clone(),
             ps.root.clone(),
-            std::sync::Arc::new(crate::services::authority::Connection::plain(
-                shell_authority,
-            )),
+            connection,
             shell_resources.clone(),
         );
         shell.terminal_width = width;
@@ -684,10 +729,8 @@ pub(super) fn build_persisted_window_shells(
         // until reconnect — i.e. dormant.
         shell.authority_spec = ps.authority_spec.clone();
         // Continue the persisted workspace's durable identity rather than
-        // minting a sibling; a legacy entry without one keeps the fresh id.
-        if let Some(sid) = &ps.stable_id {
-            shell.stable_id = sid.clone();
-        }
+        // minting a sibling; a legacy entry without one gets a new one.
+        shell.stable_id = stable_id;
         windows.insert(id, shell);
     }
 
@@ -835,6 +878,7 @@ impl Editor {
             diff_launch: None,
             diff_launch_hold: None,
             all_workspaces_loaded: parts.all_workspaces_loaded,
+            workspace_server_client: None,
             #[cfg(feature = "plugins")]
             line_targets: std::collections::HashMap::new(),
             plugin_context_menu_items: Vec::new(),
@@ -989,9 +1033,7 @@ impl Editor {
         // constructed with the authority it runs under — production callers
         // that own a non-local authority pass it straight to
         // `with_working_dir_opts` instead.
-        let connection = std::sync::Arc::new(crate::services::authority::Connection::plain(
-            Self::local_authority_with_filesystem(filesystem),
-        ));
+        let connection = Self::local_connection(filesystem);
         Self::with_working_dir_opts(
             config,
             width,
@@ -1114,9 +1156,7 @@ impl Editor {
             &config.languages,
         );
         crate::config::reload_indent_overrides(&config.languages);
-        let connection = std::sync::Arc::new(crate::services::authority::Connection::plain(
-            Self::local_authority_with_filesystem(filesystem),
-        ));
+        let connection = Self::local_connection(filesystem);
         let mut editor = Self::with_options(
             config,
             width,
@@ -1158,6 +1198,16 @@ impl Editor {
                 Arc::new(crate::services::env_provider::EnvProvider::inactive()),
             )
         }
+    }
+
+    /// The connection of a local editor on `filesystem` (its window makes
+    /// it a client of the process's workspace server).
+    fn local_connection(
+        filesystem: Arc<dyn FileSystem + Send + Sync>,
+    ) -> Arc<crate::services::authority::Connection> {
+        Arc::new(crate::services::authority::Connection::plain(
+            Self::local_authority_with_filesystem(filesystem),
+        ))
     }
 
     /// Create a new editor with custom options
@@ -1307,15 +1357,13 @@ impl Editor {
         // first time something uses it (`Editor::ensure_all_workspaces_loaded`)
         // — with hundreds of workspace files, reading them all was most of a
         // plain `fresh FILE`'s startup.
-        use crate::app::orchestrator_persistence::WorkspaceScope;
-        let persisted_env = crate::app::orchestrator_persistence::read_persisted_windows(
-            orchestrator_filesystem.as_ref(),
-            &dir_context.data_dir,
-            &working_dir,
-            WorkspaceScope::LaunchDir,
-        );
+        use crate::workspace_server::host::registry::WorkspaceScope;
+        // Through the workspace server: its registry is this list.
+        let persisted_env =
+            crate::workspace_server::editor_client::process_server(&dir_context.data_dir)
+                .registered(&working_dir, WorkspaceScope::LaunchDir);
         tracing::debug!("editor_init: reading persisted plugin state");
-        let plugin_global_state = crate::app::orchestrator_persistence::read_persisted_plugin_state(
+        let plugin_global_state = crate::app::plugin_global_state::read_persisted_plugin_state(
             orchestrator_filesystem.as_ref(),
             &dir_context.data_dir,
             &working_dir,
@@ -1337,7 +1385,7 @@ impl Editor {
         // directory you typed it in. It used to reopen the workspace used
         // last wherever that was, which with the dock closed left nothing on
         // screen to say you were somewhere else.
-        let picked_active = crate::app::orchestrator_persistence::pick_active_window_for_cwd(
+        let picked_active = crate::workspace_server::host::registry::pick_active_window_for_cwd(
             persisted_env.as_ref(),
             &working_dir,
         );
@@ -1643,7 +1691,28 @@ impl Editor {
             spec => spec,
         };
 
-        // The active window references the editor's boot connection.
+        // The picked session's durable identity, else a new one.
+        let active_stable_id = picked_active
+            .and_then(|w| w.stable_id.clone())
+            .unwrap_or_else(crate::workspace::generate_stable_id);
+        // The active window references the editor's boot connection, as a
+        // client of the process's workspace server; a remote session
+        // restored onto the local boot backend holds it as a placeholder
+        // until it connects.
+        #[cfg(feature = "runtime")]
+        let connection = if active_authority_spec.is_remote()
+            && !connection.authority.session_spec().is_remote()
+        {
+            connection
+        } else {
+            crate::workspace_server::editor_client::serve(
+                connection,
+                &dir_context.data_dir,
+                &active_root,
+                Some(&active_stable_id),
+                Some(&config_arc),
+            )
+        };
         let mut active_win = crate::app::window::Window::new(
             active_window_id,
             active_label,
@@ -1677,9 +1746,7 @@ impl Editor {
         // back to the freshest sibling's snapshot — loading the wrong file.
         // A clean-base launch (no pick) keeps that fresh id. Mirrors the
         // background-shell adoption in `build_persisted_window_shells`.
-        if let Some(sid) = picked_active.and_then(|w| w.stable_id.clone()) {
-            active_win.stable_id = sid;
-        }
+        active_win.stable_id = active_stable_id;
         // Load prompt histories from disk for the active window.
         // Each window has its own prompt-history rings.
         active_win
@@ -2201,9 +2268,7 @@ impl Editor {
     /// directly via JSON round-trip. No overlay, no per-plugin tracking,
     /// no revert on unload — same model as Neovim/VS Code/Emacs/Sublime.
     pub fn handle_set_setting(&mut self, path: String, value: serde_json::Value) {
-        let mut json = serde_json::to_value(&*self.config).unwrap_or_default();
-        set_dot_path(&mut json, &path, value.clone());
-        match serde_json::from_value::<crate::config::Config>(json) {
+        match with_setting(&self.config, &path, value.clone()) {
             Ok(new_config) => {
                 // Remember the write so a config re-resolved from disk (a
                 // Settings save, `reloadConfig()`) keeps it (#3791).
@@ -2309,24 +2374,17 @@ impl Editor {
         // Packs' languages first, so `setSetting` writes and registered
         // languages apply on top.
         self.session_languages.reapply(config);
-        self.runtime_settings.reapply(config, changed_pointers);
-        if let Ok(schemas) = self.plugin_schemas.read() {
-            for (plugin_name, schema) in schemas.iter() {
-                let Some(props) = schema.get("properties").and_then(|p| p.as_object()) else {
-                    continue;
-                };
-                for (field_name, field_schema) in props {
-                    if let Some(default) = field_schema.get("default") {
-                        insert_plugin_setting_default(
-                            config,
-                            plugin_name,
-                            field_name,
-                            default.clone(),
-                        );
-                    }
-                }
-            }
-        }
+        let defaults = self
+            .plugin_schemas
+            .read()
+            .map(|schemas| declared_defaults(&schemas))
+            .unwrap_or_default();
+        lay_session_settings(
+            config,
+            &mut self.runtime_settings,
+            &defaults,
+            changed_pointers,
+        );
     }
 
     /// Append a single config field to a plugin's accumulated schema and
@@ -2350,35 +2408,27 @@ impl Editor {
             field_name
         );
         // Merge the new field into the existing accumulated schema (or a
-        // fresh one) and run the same strict validation as a bulk-register.
-        let updated_schema = {
+        // fresh one), checked as every client's plugin host's is.
+        let merged = {
             let schemas = self.plugin_schemas.read().ok();
-            let existing = schemas.as_ref().and_then(|m| m.get(&plugin_name)).cloned();
-            let mut schema = existing.unwrap_or_else(|| {
-                serde_json::json!({
-                    "type": "object",
-                    "properties": {},
-                })
-            });
-            if let Some(props) = schema
-                .as_object_mut()
-                .and_then(|o| o.get_mut("properties"))
-                .and_then(|p| p.as_object_mut())
-            {
-                props.insert(field_name.clone(), field_schema.clone());
-            }
-            schema
+            crate::plugin_schemas::with_config_field(
+                schemas.as_ref().and_then(|m| m.get(&plugin_name)),
+                &field_name,
+                field_schema.clone(),
+            )
         };
-
-        if let Err(msg) = crate::plugin_schemas::validate_plugin_schema(&updated_schema) {
-            // Field passed JS-side validation but somehow broke the full
-            // schema — log and skip so we don't poison the registry.
-            self.set_status_message(format!(
-                "defineConfig({}.{}): {}",
-                plugin_name, field_name, msg
-            ));
-            return;
-        }
+        let updated_schema = match merged {
+            Ok(schema) => schema,
+            Err(msg) => {
+                // Field passed JS-side validation but somehow broke the full
+                // schema — log and skip so we don't poison the registry.
+                self.set_status_message(format!(
+                    "defineConfig({}.{}): {}",
+                    plugin_name, field_name, msg
+                ));
+                return;
+            }
+        };
 
         // Pre-populate the default for THIS field only.
         if let Some(default) = field_schema.get("default").cloned() {
@@ -2600,48 +2650,26 @@ fn populate_builtin_keybinding_labels(
     snapshot: &mut crate::services::plugins::api::EditorStateSnapshot,
     keybindings: &std::sync::Arc<std::sync::RwLock<crate::input::keybindings::KeybindingResolver>>,
 ) {
-    use crate::input::keybindings::{Action, KeyContext};
     let Ok(resolver) = keybindings.read() else {
         return;
     };
-    let contexts = [
-        KeyContext::Normal,
-        KeyContext::Prompt,
-        KeyContext::Popup,
-        KeyContext::Completion,
-        KeyContext::FileExplorer,
-        KeyContext::Menu,
-        KeyContext::Terminal,
-        KeyContext::Settings,
-        KeyContext::CompositeBuffer,
-    ];
     // Clear stale built-in entries first so a re-populate after
     // the user un-binds an action drops the label rather than
     // leaving the old key visible. Entries whose `\0<context>`
     // suffix isn't in our list are left alone — those belong to
     // plugin-defined buffer modes and have their own
     // re-population path in `handle_register_mode`.
-    let known_suffixes: Vec<String> = contexts
+    let known_suffixes: Vec<String> = crate::input::keybindings::LABEL_CONTEXTS
         .iter()
         .map(|c| format!("\0{}", c.to_when_clause()))
         .collect();
     snapshot
         .keybinding_labels
         .retain(|k, _| !known_suffixes.iter().any(|s| k.ends_with(s)));
-    // Built-in actions plus any plugin actions that are actually bound
-    // (e.g. the Universal Search scope toggles `live_grep_toggle_*`), so
-    // `getKeybindingLabel` can resolve a plugin control's accelerator.
-    let plugin_action_names = resolver.bound_plugin_action_names();
-    let action_names = Action::all_action_names()
-        .into_iter()
-        .chain(plugin_action_names);
-    for action_name in action_names {
-        for ctx in &contexts {
-            if let Some(label) = resolver.find_keybinding_for_action(&action_name, ctx.clone()) {
-                let key = format!("{}\0{}", action_name, ctx.to_when_clause());
-                snapshot.keybinding_labels.insert(key, label);
-            }
-        }
+    for (action_name, context, label) in resolver.action_labels() {
+        snapshot
+            .keybinding_labels
+            .insert(format!("{action_name}\0{context}"), label);
     }
 }
 

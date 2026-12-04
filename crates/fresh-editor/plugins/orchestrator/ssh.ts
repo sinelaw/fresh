@@ -103,7 +103,7 @@ async function scanHostKeyFingerprints(host: string, port: string): Promise<stri
   const dir = editor.scratchPath(token);
   if (!dir) return [];
   const tmp = editor.pathJoin(dir, "keys");
-  if (!editor.writeFile(editor.localPath(tmp), `${keys.join("\n")}\n`)) {
+  if (!(await editor.writeFile(editor.localPath(tmp), `${keys.join("\n")}\n`))) {
     editor.scratchDiscard(token);
     return [];
   }
@@ -183,9 +183,9 @@ export interface SshConfigHost {
 
 // Whether `p` is a folder on this computer (`fileExists` is true for a file
 // too). A workspace's terminal can only start in one of these.
-export function isLocalDir(p: string): boolean {
+export async function isLocalDir(p: string): Promise<boolean> {
   if (!p) return false;
-  const st = editor.fileStat(editor.localPath(p)) as { isDir?: boolean } | null;
+  const st = (await editor.fileStat(editor.localPath(p))) as { isDir?: boolean } | null;
   return !!st?.isDir;
 }
 
@@ -201,15 +201,15 @@ function sshPath(p: string): string {
 // The files a (possibly globbed) `Include` names. One `*`/`?` glob in the
 // last segment is what managed setups use (`config.d/*`); anything fancier
 // is matched as a literal.
-function sshIncludeFiles(pattern: string): string[] {
+async function sshIncludeFiles(pattern: string): Promise<string[]> {
   const full = sshPath(pattern);
   const slash = full.lastIndexOf("/");
   const dir = slash >= 0 ? full.slice(0, slash) : ".";
   const leaf = slash >= 0 ? full.slice(slash + 1) : full;
-  if (!/[*?]/.test(leaf)) return editor.fileExists(editor.localPath(full)) ? [full] : [];
+  if (!/[*?]/.test(leaf)) return (await editor.fileExists(editor.localPath(full))) ? [full] : [];
   const re = new RegExp("^" + leaf.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*").replace(/\?/g, ".") + "$");
   try {
-    return editor.readDir(editor.localPath(dir))
+    return (await editor.readDir(editor.localPath(dir)))
       .filter((e) => !e.is_dir && re.test(e.name))
       .map((e) => `${dir}/${e.name}`)
       .sort();
@@ -228,18 +228,18 @@ function sshIncludeFiles(pattern: string): string[] {
 // user with twenty files there pays twenty to the eighth. Visiting each file
 // once also makes a diamond include (two files including a third) parse it
 // once, which is what OpenSSH's first-value-wins semantics assume anyway.
-function parseSshConfig(
+async function parseSshConfig(
   path: string,
   hosts: SshConfigHost[],
   depth: number,
   seen: Set<string>,
-): void {
+): Promise<void> {
   if (depth > 8 || seen.has(path)) return;
   seen.add(path);
   // The config lives on this machine even when the active window is a
   // remote one, hence `localPath`. A missing file reads back as null or
   // undefined depending on the path form; either way nothing to parse.
-  const text = editor.readFile(editor.localPath(path));
+  const text = await editor.readFile(editor.localPath(path));
   if (!text) return;
   let block: SshConfigHost[] = [];
   for (const raw of text.split(/\r?\n/)) {
@@ -268,7 +268,7 @@ function parseSshConfig(
     }
     if (key === "include") {
       for (const pat of value.split(/\s+/)) {
-        for (const file of sshIncludeFiles(pat)) parseSshConfig(file, hosts, depth + 1, seen);
+        for (const file of await sshIncludeFiles(pat)) await parseSshConfig(file, hosts, depth + 1, seen);
       }
       continue;
     }
@@ -282,10 +282,10 @@ function parseSshConfig(
 
 // Every named host `~/.ssh/config` configures, in file order. Empty when
 // there is no config, so the form falls back to a plain Host field.
-export function sshConfigHosts(): SshConfigHost[] {
+export async function sshConfigHosts(): Promise<SshConfigHost[]> {
   const hosts: SshConfigHost[] = [];
   const home = homeDir();
-  if (home) parseSshConfig(`${home}/.ssh/config`, hosts, 0, new Set());
+  if (home) await parseSshConfig(`${home}/.ssh/config`, hosts, 0, new Set());
   return hosts;
 }
 

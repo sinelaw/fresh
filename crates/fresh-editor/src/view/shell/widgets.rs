@@ -2050,7 +2050,7 @@ pub fn marks(spec: &WidgetSpec, focus_key: &str) -> bool {
 ///
 /// Written on one side and read on the other, so it is named once:
 /// [`on_the_ring`] puts it on the wrapper it builds, the tree names the
-/// wrapper by it when it reports a landing, and `Editor::handle_widget_focus_advance`
+/// wrapper by it when it reports a landing, and `PanelHost::handle_widget_focus_advance`
 /// reads the panel's ring off the wrappers that carry it. Two copies of the
 /// format string would be two answers to "which element is this widget",
 /// which is the shape the focus mirror exists to remove.
@@ -2129,7 +2129,7 @@ fn on_the_ring(spec: &WidgetSpec, cx: &Ctx<'_>, n: Node<UiMsg>) -> Node<UiMsg> {
     // so a Tab the mode binds is the plugin's before the ring sees it and a
     // Tab it does not bind is the tree's, confined to the panel by the
     // pane's keyboard layer. The ring the host's advance walks
-    // (`Editor::handle_widget_focus_advance`, through `Ui::next_in`) is read
+    // (`PanelHost::handle_widget_focus_advance`, through `Ui::next_in`) is read
     // off these wrappers, which is why they are not `skip_traversal`: a
     // skipped node is off every ring, the host's included, and Search &
     // Replace could not move off its search field.
@@ -3443,7 +3443,7 @@ fn node_body(spec: &WidgetSpec, width: u16, cx: &Ctx<'_>, site: Site) -> Node<Ui
         // this surface always had, said as a byte rather than a row overlay.
         // A press answers with `Event::text_byte`, the run captures the
         // pointer for the drag, and `Up`/`Down` are resolved host-side from
-        // the rows the tree shaped (`Editor::prose_vertical_key`). The
+        // the rows the tree shaped (`PanelHost::prose_vertical_key`). The
         // document's state holds the document, so Copy yields it.
         //
         // This was the last widget kind whose description ran the old

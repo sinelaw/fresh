@@ -493,3 +493,20 @@ fn an_argument_whose_value_is_not_a_string_is_formatted_with_display() {
         "42/x//tmp/x"
     );
 }
+
+/// The strings under a prefix come in the asked locale, each one it lacks
+/// in the fallback locale, and nothing outside the prefix.
+#[test]
+fn strings_under_a_prefix_fall_back_one_by_one() {
+    let _guard = locale_guard();
+    register_locales(&[
+        ("en", r#"{"zz": {"a": "A", "b": "B"}, "zy": {"c": "C"}}"#),
+        ("xq", r#"{"zz": {"a": "Á"}}"#),
+    ]);
+    assert_eq!(
+        fresh_i18n::strings_under("xq", "zz."),
+        vec![("zz.a", "Á"), ("zz.b", "B")]
+    );
+    assert_eq!(fresh_i18n::strings_under("en", "zy."), vec![("zy.c", "C")]);
+    unregister_locales(&["xq"]);
+}

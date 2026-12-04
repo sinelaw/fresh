@@ -5,7 +5,7 @@
 //! Two halves of the same report. Orchestrator mode made the daemon the
 //! ordinary way to run Fresh — a bare `fresh` hands the launch to the shared
 //! daemon — and the daemon was the one editor process that never bound its
-//! local control socket. `main.rs` (TUI), `gui::run` and `webui::run` all
+//! local control socket. `main.rs` (TUI) and `gui::run` both
 //! call `local_control::start()`; `EditorServer::run` only ever *pumped* it.
 //! So `local_session_id()` was `None` there and the terminal spawner, which
 //! reads exactly that to decide, stamped `FRESH_BIN` into every child and
@@ -179,8 +179,8 @@ fn a_bare_fresh_inside_a_session_does_not_attach_to_the_daemon() {
     let waited = client.wait_for_screen(|screen| screen.contains(MENU_BAR));
     let screen = client.screen();
     client.kill();
-    let attached = daemon_pid_file(home, fresh::server::ORCHESTRATOR_DAEMON).exists();
-    kill_daemon(home, fresh::server::ORCHESTRATOR_DAEMON);
+    let attached = daemon_pid_file(home, fresh::session_daemon::ORCHESTRATOR_DAEMON).exists();
+    kill_daemon(home, fresh::session_daemon::ORCHESTRATOR_DAEMON);
 
     waited.unwrap_or_else(|e| panic!("the nested editor never rendered: {e}"));
     assert!(
@@ -210,8 +210,8 @@ fn a_bare_fresh_outside_a_session_still_starts_the_daemon() {
     let waited = client.wait_for_screen(|screen| screen.contains(MENU_BAR));
     let screen = client.screen();
     client.kill();
-    let attached = daemon_pid_file(home, fresh::server::ORCHESTRATOR_DAEMON).exists();
-    kill_daemon(home, fresh::server::ORCHESTRATOR_DAEMON);
+    let attached = daemon_pid_file(home, fresh::session_daemon::ORCHESTRATOR_DAEMON).exists();
+    kill_daemon(home, fresh::session_daemon::ORCHESTRATOR_DAEMON);
 
     waited.unwrap_or_else(|e| panic!("the editor never rendered: {e}"));
     assert!(

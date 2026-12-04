@@ -12,7 +12,7 @@
 
 use fresh::config::Config;
 use fresh::config_io::DirectoryContext;
-use fresh::server::editor_server::{EditorServer, EditorServerConfig};
+use fresh::session_daemon::editor_server::{EditorServer, EditorServerConfig};
 use tempfile::TempDir;
 
 fn unique_session_name(prefix: &str) -> String {
@@ -50,8 +50,6 @@ fn make_server_config(
         env_provider: std::sync::Arc::new(fresh::services::env_provider::EnvProvider::inactive()),
         session_keepalive: None,
         startup_files: Vec::new(),
-        #[cfg(feature = "web")]
-        web_addr: None,
     }
 }
 

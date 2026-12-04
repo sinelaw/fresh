@@ -351,6 +351,7 @@ pub mod restart_exited_terminal;
 pub mod restored_agent_terminal;
 pub mod restored_terminal_dock_activation;
 pub mod restored_terminal_focus;
+pub mod save_as_follows_the_new_file;
 pub mod save_as_language_detection;
 pub mod save_nonexistent_directory;
 pub mod scroll_clearing;

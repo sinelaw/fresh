@@ -23,7 +23,7 @@ use lsp_types::{
 };
 use serde_json::Value;
 use std::path::PathBuf;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use super::types::{LspMessageEntry, LspProgressInfo};
 use super::Editor;
@@ -1446,110 +1446,6 @@ impl Editor {
     pub(super) fn handle_plugin_response(&mut self, response: fresh_core::api::PluginResponse) {
         tracing::debug!("Received plugin response: {:?}", response);
         self.send_plugin_response(response);
-    }
-}
-
-// =============================================================================
-// File System Event Handlers
-// =============================================================================
-
-impl Editor {
-    /// Handle file changed externally notification (from AsyncMessage)
-    ///
-    /// Includes debounce logic to prevent rapid auto-reverts from overwhelming the editor.
-    /// This is different from `handle_file_changed` which actually reloads the file.
-    pub(super) fn handle_async_file_changed(&mut self, path: String) -> bool {
-        const DEBOUNCE_WINDOW: Duration = Duration::from_secs(10);
-        const RAPID_REVERT_THRESHOLD: u32 = 10; // Require 10 reverts in 10 seconds to disable
-
-        let path_buf = PathBuf::from(&path);
-
-        // Only track events for files that have an open buffer opted into
-        // auto-revert. Auto-revert is a per-buffer property, so a change to a
-        // terminal backing file (or a streaming buffer's file) is ignored
-        // here rather than driving a reload/redraw.
-        let is_revertible_open = {
-            let window = self.active_window();
-            window.buffers.iter().any(|(id, state)| {
-                state.buffer.file_path() == Some(&path_buf)
-                    && window.buffer_auto_revert_enabled(*id)
-            })
-        };
-
-        if !is_revertible_open {
-            tracing::trace!(
-                "Ignoring file change event for non-revertible file: {}",
-                path
-            );
-            return false;
-        }
-
-        // Track rapid file change events - only disable after many reverts in short window
-        let mut should_disable = false;
-        let now = self.time_source.now();
-        let elapsed_window_ok = if let Some((window_start, _)) =
-            self.active_window().file_rapid_change_counts.get(&path_buf)
-        {
-            self.time_source.elapsed_since(*window_start) < DEBOUNCE_WINDOW
-        } else {
-            false
-        };
-        if let Some((window_start, count)) = self
-            .active_window_mut()
-            .file_rapid_change_counts
-            .get_mut(&path_buf)
-        {
-            if elapsed_window_ok {
-                *count += 1;
-
-                if *count >= RAPID_REVERT_THRESHOLD {
-                    should_disable = true;
-                    tracing::info!(
-                        "Auto-revert disabled for {:?} ({} reverts in {:?})",
-                        path_buf,
-                        count,
-                        DEBOUNCE_WINDOW
-                    );
-                }
-            } else {
-                // Reset counter - start a new window
-                *count = 1;
-                *window_start = now;
-            }
-        } else {
-            // First event for this file
-            let now = self.time_source.now();
-            self.active_window_mut()
-                .file_rapid_change_counts
-                .insert(path_buf.clone(), (now, 1));
-        }
-        if should_disable {
-            // Disable auto-revert only for the offending file's buffer(s),
-            // not the whole window — auto-revert is a per-buffer property.
-            let ids: Vec<BufferId> = {
-                let window = self.active_window();
-                window
-                    .buffers
-                    .iter()
-                    .filter(|(_, state)| state.buffer.file_path() == Some(&path_buf))
-                    .map(|(id, _)| *id)
-                    .collect()
-            };
-            for id in ids {
-                if let Some(meta) = self.active_window_mut().buffer_metadata.get_mut(&id) {
-                    meta.auto_revert_enabled = false;
-                }
-            }
-            self.active_window_mut().status_message = Some(format!(
-                "Auto-revert disabled: {} is updating too frequently (use Ctrl+Shift+R to re-enable)",
-                path_buf.file_name().unwrap_or_default().to_string_lossy()
-            ));
-            return false;
-        }
-
-        tracing::info!("File changed externally: {}", path);
-        self.handle_file_changed(&path);
-        true
     }
 }
 

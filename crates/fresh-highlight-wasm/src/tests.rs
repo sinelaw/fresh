@@ -242,3 +242,152 @@ fn hl_regions_answers_what_became_of_each_region() {
     assert!(unsafe { hl_regions(1, encoded.as_ptr(), word(encoded.len() - 1)) }.is_null());
     assert!(error().contains("the region list"), "{}", error());
 }
+
+/// A `uri_*` call's answer for `input`.
+fn uri(call: unsafe extern "C" fn(*const u8, u32) -> *const u8, input: &str) -> String {
+    // SAFETY: the pointer and length are the string's; the answer is read
+    // before the next call.
+    unsafe {
+        let answer = call(input.as_ptr(), word(input.len()));
+        assert!(!answer.is_null(), "{}", error());
+        String::from_utf8(framed_bytes(answer)).unwrap()
+    }
+}
+
+#[test]
+fn uri_calls_convert_as_the_editor_does() {
+    assert_eq!(
+        uri(uri_from_path, "/home/u/my file.txt"),
+        "file:///home/u/my%20file.txt"
+    );
+    assert_eq!(
+        uri(uri_to_path, "file:///home/u/my%20file.txt"),
+        "/home/u/my file.txt"
+    );
+    // None, as the editor's plugin API says it: empty.
+    assert_eq!(uri(uri_from_path, "relative/path"), "");
+    assert_eq!(uri(uri_to_path, "https://example.com/x"), "");
+}
+
+#[test]
+fn sync_rows_lines_up_as_the_editor_does() {
+    use fresh_core::scroll_sync::{partner_top, LineRows, SyncPane};
+    // A source of 100 one-row lines beside a document where each line takes
+    // two rows, both 21 rows tall: the source leads from row 50.
+    let (source, doc) = (vec![1u32; 100], vec![2u32; 100]);
+    let mut input = Vec::new();
+    for w in [1u32, 50, 21, 0, 21, 0, 0, 0] {
+        input.extend(encoded_word(w));
+    }
+    for rows in [&source, &doc] {
+        input.extend(encoded_word(word(rows.len())));
+        for r in rows.iter() {
+            input.extend(encoded_word(*r));
+        }
+    }
+    // SAFETY: the pointer and length are the vector's; the answer is read
+    // before the next call.
+    let got = unsafe {
+        let answer = sync_rows(input.as_ptr(), word(input.len()));
+        assert!(!answer.is_null(), "{}", error());
+        answer_words(answer)
+    };
+    let pane = |top: u32, total: u32| SyncPane {
+        top,
+        height: 21,
+        max_top: total - 21,
+    };
+    let want = partner_top(
+        &LineRows::new(&source),
+        &LineRows::new(&doc),
+        pane(50, 100),
+        pane(0, 200),
+        true,
+        None,
+    );
+    assert_eq!(got, vec![want]);
+    // A short list fails, said why.
+    // SAFETY: as above.
+    unsafe {
+        assert!(sync_rows(input.as_ptr(), 12).is_null());
+    }
+    assert!(error().contains("pane rows"), "{}", error());
+}
+
+#[test]
+fn sync_flat_rows_lines_a_comparison_up_as_the_editor_does() {
+    use fresh_core::scroll_sync::{flat_partner_top, FlatLines};
+    // The right side has three lines (3..6) the left lacks: the left draws
+    // three filler rows below its line 2. Anchored at the line after the
+    // change on each side, as compare_files anchors it.
+    let mut left = vec![(1u32, 0u32); 10];
+    left[2] = (4, 0);
+    let right = vec![(1u32, 0u32); 13];
+    let anchors = [(6usize, 3usize)];
+    // The right pane leads, its top at row 4 (its line 4, the change's
+    // second line): the left's top is its second filler row.
+    let mut input = encoded_word(4);
+    input.extend(encoded_word(word(anchors.len())));
+    for (a, o) in anchors {
+        input.extend(encoded_word(word(a)));
+        input.extend(encoded_word(word(o)));
+    }
+    for lines in [&right, &left] {
+        input.extend(encoded_word(word(lines.len())));
+        for (rows, above) in lines.iter() {
+            input.extend(encoded_word(*rows));
+            input.extend(encoded_word(*above));
+        }
+    }
+    // SAFETY: the pointer and length are the vector's; the answer is read
+    // before the next call.
+    let got = unsafe {
+        let answer = sync_flat_rows(input.as_ptr(), word(input.len()));
+        assert!(!answer.is_null(), "{}", error());
+        answer_words(answer)
+    };
+    let (this, other) = (FlatLines::new(&right), FlatLines::new(&left));
+    let want = flat_partner_top(
+        anchors
+            .iter()
+            .map(|&(a, o)| (this.text_row(a), other.text_row(o))),
+        4,
+        other.total_rows(),
+    );
+    assert_eq!(want, 4);
+    assert_eq!(got, vec![4, 2, 2]);
+    // A short list fails, said why.
+    // SAFETY: as above.
+    unsafe {
+        assert!(sync_flat_rows(input.as_ptr(), 12).is_null());
+    }
+    assert!(error().contains("comparison rows"), "{}", error());
+}
+
+#[test]
+fn sync_map_maps_as_the_editor_does() {
+    // The left side has three lines (3..6) the right side lacks.
+    let anchors = [(0usize, 0usize), (6, 3)];
+    let mut input = word(anchors.len()).to_le_bytes().to_vec();
+    for (a, b) in anchors {
+        input.extend(word(a).to_le_bytes());
+        input.extend(word(b).to_le_bytes());
+    }
+    for line in [2usize, 4, 6, 9] {
+        // SAFETY: the pointer and length are the vector's; the answer is
+        // read before the next call.
+        let got = unsafe {
+            let answer = sync_map(input.as_ptr(), word(input.len()), word(line));
+            assert!(!answer.is_null(), "{}", error());
+            answer_words(answer)
+        };
+        let want = fresh_core::scroll_sync::map_through_anchors(anchors.iter().copied(), line);
+        assert_eq!(got, vec![word(want)]);
+    }
+    // A malformed list fails, said why.
+    // SAFETY: as above.
+    unsafe {
+        assert!(sync_map(input.as_ptr(), 6, 0).is_null());
+    }
+    assert!(error().contains("anchors"), "{}", error());
+}

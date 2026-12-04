@@ -245,7 +245,7 @@ impl Editor {
 
     /// The ids of this editor's windows on the active window's root.
     fn open_workspace_ids_for_active(&self) -> std::collections::HashSet<String> {
-        use crate::app::orchestrator_persistence::canonical_key;
+        use crate::workspace_server::host::registry::canonical_key;
         let key = canonical_key(&self.active_window().root);
         self.windows
             .values()
@@ -367,6 +367,7 @@ impl Editor {
                 adopted += 1;
             }
         }
+        adopted += self.show_unshown_docs(only, open_tabs, scope);
         self.adopting_recovery = nested;
         if adopted > 0 {
             tracing::info!(
@@ -375,6 +376,85 @@ impl Editor {
             );
         }
         adopted
+    }
+
+    /// Show the documents of the active window's workspace server that hold
+    /// unsaved text no client shows — what the server restored from
+    /// recovery when the workspace started, or kept when a client let them
+    /// go — as the store's entries are shown: a file's in a tab opened for
+    /// it, an untitled one (an unsaved copy of a file that changed on disk
+    /// since, among them) in a buffer of its own. Only into a window in
+    /// front, and not for a file launch, which is about the files it names.
+    /// Returns how many it showed.
+    fn show_unshown_docs(
+        &mut self,
+        only: Option<&[PathBuf]>,
+        open_tabs: bool,
+        scope: AdoptScope,
+    ) -> usize {
+        if !open_tabs || scope == AdoptScope::OpenFiles {
+            return 0;
+        }
+        let Some(docs) = self.active_window().authority().shared_docs.clone() else {
+            return 0;
+        };
+        let unshown = match docs.unshown() {
+            Ok(unshown) => unshown,
+            Err(e) => {
+                tracing::warn!("The workspace server's unsaved documents are not shown: {e:#}");
+                return 0;
+            }
+        };
+        let mut shown = 0;
+        for doc in unshown {
+            if let Some(path) = doc.path.map(PathBuf::from) {
+                if !only.is_none_or(|paths| paths.contains(&path)) {
+                    continue;
+                }
+                // Opening it would go to the workspace that has it open
+                if self.file_open_in_other_window(&path).is_some() {
+                    continue;
+                }
+                match self.open_file(&path) {
+                    Ok(_) => shown += 1,
+                    Err(e) => {
+                        if let Some(confirmation) =
+                            e.downcast_ref::<crate::model::buffer::LargeFileEncodingConfirmation>()
+                        {
+                            self.start_large_file_encoding_confirmation(confirmation);
+                        } else {
+                            tracing::warn!(
+                                "Failed to open {} to show its unsaved changes: {e}",
+                                path.display()
+                            );
+                        }
+                    }
+                }
+            } else if let (Some(n), None) = (doc.untitled, only) {
+                let copy_of = doc.copy_of.map(PathBuf::from);
+                let buffer_id = match &copy_of {
+                    Some(_) => self.new_buffer(),
+                    None => self.buffer_for_recovered_unnamed(),
+                };
+                if let Err(e) = self.active_window_mut().join_shared_untitled(buffer_id, n) {
+                    tracing::warn!("Failed to show unsaved document Untitled-{n}: {e:#}");
+                    continue;
+                }
+                if let Some(original_path) = copy_of {
+                    if let Some(meta) = self.active_window_mut().buffer_metadata.get_mut(&buffer_id)
+                    {
+                        meta.display_name =
+                            format!("{} (unsaved copy)", display_name(&original_path));
+                    }
+                    self.set_status_message(format!(
+                        "{} changed on disk; its unsaved changes are in a copy beside it",
+                        original_path.display()
+                    ));
+                }
+                shown += 1;
+            }
+        }
+        shown
     }
 
     /// Restore one entry into the active window. Returns whether it did.
@@ -389,7 +469,7 @@ impl Editor {
         entry: crate::services::recovery::RecoveryEntry,
         open_tabs: bool,
     ) -> bool {
-        use crate::services::recovery::RecoveryResult;
+        use crate::services::recovery::{Content, Restore};
 
         let target = match entry.metadata.original_path.as_deref() {
             Some(path) => match self.buffer_for_path(path) {
@@ -422,58 +502,33 @@ impl Editor {
                 return false;
             }
         };
-        let loaded = self.recovery_service.lock().unwrap().load_recovery(&entry);
-        let (content, target) = match (loaded, target) {
-            (Ok(RecoveryResult::Recovered { content, .. }), target) => {
-                (Recovered::Whole(content), target)
+        let restore = self.recovery_service.lock().unwrap().restore(&entry);
+        let (content, target) = match (restore, target) {
+            (Restore::Whole(content), target) => (Content::Whole(content), target),
+            (Restore::Chunks(chunks), Target::File(buffer)) => {
+                (Content::Chunks(chunks), Target::File(buffer))
             }
-            (Ok(RecoveryResult::RecoveredChunks { chunks, .. }), Target::File(buffer)) => {
-                (Recovered::Chunks(chunks), Target::File(buffer))
-            }
-            // A short read must never replace a file's contents: the next
-            // save would write the truncation over the real file. With no
-            // file it is the only copy, so it comes back — loudly.
             (
-                Ok(RecoveryResult::RecoveredPartial {
+                Restore::Partial {
                     content,
-                    expected,
                     found,
-                    original_path,
-                }),
+                    expected,
+                },
                 target,
             ) => {
-                if original_path.is_some() {
-                    tracing::warn!(
-                        "Not restoring {}: it holds {found} of {expected} bytes, so the \
-                         file on disk is the better copy",
-                        entry.id
-                    );
-                    self.give_back_recovery_entry(&entry);
-                    return false;
-                }
                 self.set_status_message(format!(
                     "Recovered an unsaved buffer incompletely: {found} of {expected} \
                      bytes. The end is missing — check before saving."
                 ));
-                (Recovered::Whole(content), target)
+                (Content::Whole(content), target)
             }
-            // The file changed since: its unsaved version comes back beside
-            // it, never over the newer file.
-            (Ok(RecoveryResult::OriginalFileModified { original_path, .. }), _)
-                if entry.metadata.original_file_size == 0 =>
-            {
-                let mut unpinned = entry.clone();
-                unpinned.metadata.original_path = None;
-                unpinned.metadata.original_mtime = None;
-                let loaded = self
-                    .recovery_service
-                    .lock()
-                    .unwrap()
-                    .load_recovery(&unpinned);
-                let Ok(RecoveryResult::Recovered { content, .. }) = loaded else {
-                    self.give_back_recovery_entry(&entry);
-                    return false;
-                };
+            (
+                Restore::Copy {
+                    content,
+                    original_path,
+                },
+                _,
+            ) => {
                 tracing::info!(
                     "{} changed on disk since its unsaved changes were kept; \
                      restoring them as a copy",
@@ -483,23 +538,30 @@ impl Editor {
                     "{} changed on disk; its unsaved changes are in a copy beside it",
                     original_path.display()
                 ));
-                (Recovered::Whole(content), Target::Copy)
+                (Content::Whole(content), Target::Copy)
             }
-            (Ok(other), _) => {
-                // Deltas against a file that changed, or an entry that can't
-                // be read: kept for a later look, and said out loud.
-                tracing::warn!("Unsaved work in {} not restored: {other:?}", entry.id);
-                if let RecoveryResult::OriginalFileModified { original_path, .. } = other {
+            (Restore::Chunks(_), _) => {
+                tracing::warn!(
+                    "Unsaved work in {} not restored: changes to a file with no buffer for it",
+                    entry.id
+                );
+                self.give_back_recovery_entry(&entry);
+                return false;
+            }
+            (
+                Restore::Kept {
+                    why,
+                    changed_on_disk,
+                },
+                _,
+            ) => {
+                tracing::warn!("Unsaved work in {} not restored: {why}", entry.id);
+                if let Some(original_path) = changed_on_disk {
                     self.set_status_message(format!(
                         "{} changed on disk; its unsaved changes were kept but not restored",
                         original_path.display()
                     ));
                 }
-                self.give_back_recovery_entry(&entry);
-                return false;
-            }
-            (Err(e), _) => {
-                tracing::warn!("Failed to load recovery entry {}: {}", entry.id, e);
                 self.give_back_recovery_entry(&entry);
                 return false;
             }
@@ -605,35 +667,13 @@ impl Editor {
     fn fill_from_recovery(
         &mut self,
         buffer_id: BufferId,
-        content: Recovered,
+        content: crate::services::recovery::Content,
         entry: &crate::services::recovery::RecoveryEntry,
     ) {
         let Some(state) = self.buffers_mut().get_mut(&buffer_id) else {
             return;
         };
-        match content {
-            Recovered::Whole(bytes) => {
-                let text = String::from_utf8_lossy(&bytes).into_owned();
-                let total = state.buffer.total_bytes();
-                state.buffer.delete(0..total);
-                state.buffer.insert(0, &text);
-            }
-            Recovered::Chunks(chunks) => {
-                // The entry holds deltas against what is on disk: replay
-                // them later offsets first, so earlier ones don't shift them.
-                // As bytes: a chunk carries the file's own bytes between
-                // nearby edits, which need not be UTF-8.
-                for chunk in chunks.into_iter().rev() {
-                    if chunk.original_len > 0 {
-                        state
-                            .buffer
-                            .delete(chunk.offset..chunk.offset + chunk.original_len);
-                    }
-                    state.buffer.insert_bytes(chunk.offset, chunk.content);
-                }
-            }
-        }
-        state.buffer.set_modified(true);
+        crate::services::recovery::fill(&mut state.buffer, content);
         state.buffer.set_backed_by(entry.handle());
         // Wholesale replacement, never described as edit damage.
         // See `WrapIndex::damage_all`.
@@ -738,6 +778,13 @@ impl Editor {
         // Skip composite/hidden buffers — they are not real user content.
         let mut pending = Vec::new();
         let mut resolved = Vec::new();
+        // A buffer that is a workspace server's document: its unsaved text
+        // is the server's to keep, with every client's edits in it
+        // (`workspace_server::host::recovery`). An entry of this editor's
+        // own it still holds (restored into it before) goes once the
+        // server has written its.
+        let mut shared_pending = Vec::new();
+        let mut shared_held = Vec::new();
         for (buffer_id, state) in self.buffers().iter() {
             if state.is_composite_buffer {
                 continue;
@@ -746,6 +793,15 @@ impl Editor {
                 continue;
             };
             if meta.hidden_from_tabs || meta.is_virtual() {
+                continue;
+            }
+            if self.active_window().shared_docs.contains_key(buffer_id) {
+                if state.buffer.is_recovery_pending() {
+                    shared_pending.push(*buffer_id);
+                }
+                if meta.recovery_id.is_some() {
+                    shared_held.push(*buffer_id);
+                }
                 continue;
             }
             if !state.buffer.is_modified() {
@@ -761,6 +817,22 @@ impl Editor {
         }
 
         let mut saved_count = 0;
+        // Every tick, edits here or not: the server's documents are edited
+        // by its other clients too (browsers), and this clock paces it.
+        if self.active_window().authority().shared_docs.is_some() {
+            let window = self.active_window;
+            if self.write_shared_recovery(window) {
+                for buffer_id in &shared_pending {
+                    if let Some(state) = self.buffers_mut().get_mut(buffer_id) {
+                        state.buffer.set_recovery_pending(false);
+                    }
+                }
+                saved_count += shared_pending.len();
+                for buffer_id in shared_held {
+                    self.delete_buffer_recovery(buffer_id)?;
+                }
+            }
+        }
         for buffer_id in pending {
             let window = self.active_window_mut();
             let Some(meta) = window.buffer_metadata.get_mut(&buffer_id) else {
@@ -855,61 +927,17 @@ impl Editor {
             .filter(|p| !p.as_os_str().is_empty())
             .map(|p| self.active_window().resolve_open_path(p).canonical_path);
         let recovery_service = std::sync::Arc::clone(&self.recovery_service);
-        let state = match self.buffers_mut().get_mut(buffer_id) {
-            Some(s) => s,
-            None => return Ok(false),
+        let Some(state) = self.buffers_mut().get_mut(buffer_id) else {
+            return Ok(false);
         };
-        let host = state
-            .buffer
-            .filesystem()
-            .remote_connection_info()
-            .map(str::to_owned);
-        let line_count = state.buffer.line_count();
-
-        let (chunks, original_size, final_size) = if state.buffer.is_large_file() {
-            let chunks = match state.buffer.get_recovery_chunks() {
-                Ok(chunks) => chunks,
-                Err(e) => {
-                    tracing::warn!("Failed to read the changes for a recovery save: {}", e);
-                    return Ok(false);
-                }
-            };
-            if chunks.is_empty() {
-                state.buffer.set_recovery_pending(false);
-                return Ok(false);
-            }
-            let original_size = state.buffer.original_file_size().unwrap_or(0);
-            (chunks, original_size, state.buffer.total_bytes())
-        } else {
-            let total_bytes = state.buffer.total_bytes();
-            let content = match state.buffer.get_text_range_mut(0, total_bytes) {
-                Ok(bytes) => bytes,
-                Err(e) => {
-                    tracing::warn!("Failed to get buffer content for recovery save: {}", e);
-                    return Ok(false);
-                }
-            };
-            let chunks = vec![crate::services::recovery::types::RecoveryChunk::new(
-                0, 0, content,
-            )];
-            (chunks, 0, total_bytes)
-        };
-        let handle = recovery_service.lock().unwrap().save_buffer(
+        let written = recovery_service.lock().unwrap().back_up(
             &root,
             recovery_id,
-            chunks,
+            &mut state.buffer,
             path.as_deref(),
             None,
-            line_count,
-            original_size,
-            final_size,
-            host.as_deref(),
         )?;
-        match handle {
-            Some(handle) => state.buffer.set_backed_by(handle),
-            None => state.buffer.set_recovery_pending(false),
-        }
-        Ok(true)
+        Ok(written)
     }
 
     /// Offer the user a copy an interrupted in-place save kept (issue
@@ -1256,14 +1284,6 @@ enum Target {
     Unnamed,
     /// An unnamed buffer beside the file's, holding this unsaved version of it.
     Copy,
-}
-
-/// What a restored buffer gets from its entry.
-enum Recovered {
-    /// The whole content.
-    Whole(Vec<u8>),
-    /// Changes to apply over the file on disk (a large file).
-    Chunks(Vec<crate::services::recovery::types::RecoveryChunk>),
 }
 
 /// A file's name, for messages about it.

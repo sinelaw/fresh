@@ -118,18 +118,17 @@ import {
 import {
   createActivity,
   AGENT_REPORT_MS,
-  onTerminalExit,
-  onTerminalOutput,
+  applyReadings,
   refreshAgentReports,
 } from "./orchestrator/activity.ts";
 import {
+  adoptDetectionRules,
   createAgentStateRules,
   explainState,
   loadDetectionRules,
+  readingFor,
   rulesFileProblem,
   sessionState,
-  terminalExitTime,
-  terminalOutputTime,
 } from "./orchestrator/agent_state.ts";
 import {
   agentEntryForCmd,
@@ -191,6 +190,7 @@ import {
   selectDockRow,
   setExternalSessions,
   showDockUnfocused,
+  refreshMissingFolders,
   workspaceOrder,
 } from "./orchestrator/dock.ts";
 import {
@@ -200,6 +200,8 @@ import {
   childFoldersOf,
   createDockStore,
   folderOfSession,
+  onWorkspaceServerEvent,
+  syncDockServer,
 } from "./orchestrator/dock_store.ts";
 import {
   createExplainPopup,
@@ -250,6 +252,7 @@ import {
 } from "./orchestrator/machine_dialog.ts";
 import {
   createMachines,
+  importLegacyMachines,
 } from "./orchestrator/machines.ts";
 import {
   createMachinesList,
@@ -298,6 +301,7 @@ import {
   type DockView,
   type FormView,
   type LifecycleAction,
+  type DetectionReport,
   type StateExplanation,
 } from "./orchestrator/types.ts";
 import {
@@ -402,9 +406,19 @@ function createContext(dock: DockView, formView: FormView) {
 
 const ctx = createContext(dockLink, formHandle);
 
+// Machines saved by the version that kept its own folder, into the store.
+importLegacyMachines(ctx.machines).catch((e) => editor.warn(`orchestrator: importing machines: ${e}`));
+
+// The rules the server reads terminals by, for Explain State; a published
+// set is downloaded once the editor is up (`ready`).
+loadDetectionRules(ctx.agentState, false).catch((e) => editor.warn(`orchestrator: detection rules: ${e}`));
+
 // What running agents report about themselves (Claude Code's session
 // registry), read for every local workspace.
-registerHandler("orchestrator_agent_report_tick", () => void refreshAgentReports(ctx.activity));
+registerHandler("orchestrator_agent_report_tick", () => {
+  void refreshAgentReports(ctx.activity);
+  void refreshMissingFolders(ctx.dockUi);
+});
 editor.setInterval(AGENT_REPORT_MS, "orchestrator_agent_report_tick");
 
 // The modes and keys of the dialogs the modules own.
@@ -860,7 +874,7 @@ export type OrchestratorApi = DiscoveryHost & {
 
   /** Every archived workspace on this machine, across every repo, newest
    *  first. */
-  listArchived(): ArchivedWorkspace[];
+  listArchived(): Promise<ArchivedWorkspace[]>;
   /** Put an archived workspace back where it came from: its worktree returns
    *  to `originalRoot` and its archive entry is dropped. `target` is the
    *  `archivedRoot` (or the `name`) that `listArchived()` reports.
@@ -961,6 +975,14 @@ async function runAgent(options: RunAgentOptions = {}): Promise<AgentLaunchResul
   // Same gating and the same launch function as `submitForm`'s
   // current-workspace branch, so a bare terminal never gets stray flags.
   const gated = gateAgentOptions(cmd, agentOptionsFrom(options));
+  // The terminals the workspace has now: the launch's is a newer one (the
+  // server numbers them in order).
+  const before = currentWorkspaceIds();
+  const known = (): number[] => {
+    const s0 = getSession(ctx.sessions, before.windowId);
+    return s0 ? (readingFor(ctx.agentState, s0)?.terminals ?? []).map((t) => t.id) : [];
+  };
+  const last = Math.max(0, ...known());
   const launchedAt = Date.now();
   const terminalId = await launchAgentInCurrentWorkspace(cmd, {
     auto: gated.auto,
@@ -983,14 +1005,16 @@ async function runAgent(options: RunAgentOptions = {}): Promise<AgentLaunchResul
   }
   // A launch is "up" once *its* terminal has said anything; one that exits
   // first is the silent failure this exists to catch (a missing binary, a
-  // bad flag, an auth prompt on a tty that closed). Judged per terminal, so
-  // another shell printing in the same window cannot vouch for it.
+  // bad flag, an auth prompt on a tty that closed). Judged by its terminal
+  // as the server reads it (the first opened since), so another shell
+  // printing in the same window cannot vouch for it.
   const deadline = launchedAt + Math.max(1000, options.readyTimeoutMs ?? 15000);
   while (Date.now() < deadline) {
-    const out = terminalOutputTime(ctx.agentState, terminalId);
-    const exit = terminalExitTime(ctx.agentState, terminalId);
-    const printed = out !== undefined && out >= launchedAt;
-    if (exit !== undefined && exit >= launchedAt) {
+    const t = s
+      ? (readingFor(ctx.agentState, s)?.terminals ?? []).filter((x) => x.id > last).sort((a, b) => a.id - b.id)[0]
+      : undefined;
+    const printed = t?.output_at != null && t.output_at >= launchedAt;
+    if (t?.state === "exited") {
       return {
         ...ids,
         agent,
@@ -1064,7 +1088,9 @@ function getWorkspace(target: string | number): (WorkspaceSummary & { explain: S
 /// the API's defaults and the validation the dialog gets from its own widgets
 /// (a path field that completes against the filesystem, a host field that
 /// refuses to submit empty).
-function specForNewWorkspace(options: NewWorkspaceOptions): CreateSpec {
+async function specForNewWorkspace(options: NewWorkspaceOptions): Promise<CreateSpec> {
+  // It rejects on a bad host or path: see `yieldToCaller`.
+  await yieldToCaller();
   const cmd = trimmed(options.agent);
   const name = trimmed(options.name);
   const agentOptions = agentOptionsFrom(options);
@@ -1099,7 +1125,7 @@ function specForNewWorkspace(options: NewWorkspaceOptions): CreateSpec {
   // the filesystem, so a human sees a wrong path immediately; a caller passing
   // `path` by hand does not, and the create would otherwise "succeed" into a
   // workspace rooted at a directory that isn't there.
-  if (requestedPath && !editor.fileExists(editor.localPath(requestedPath))) {
+  if (requestedPath && !(await editor.fileExists(editor.localPath(requestedPath)))) {
     throw new Error(`project path does not exist: ${requestedPath}`);
   }
   const local = buildLocalSpec({
@@ -1124,7 +1150,7 @@ async function newWorkspace(
 ): Promise<WorkspaceIds> {
   // Before `specForNewWorkspace`, which rejects a bad host / missing path.
   await yieldToCaller();
-  const spec = specForNewWorkspace(options);
+  const spec = await specForNewWorkspace(options);
   const pendingId = await startPendingWorkspace(ctx.creator, spec, { visit: options.visit ?? false });
   const outcome = await awaitCreateOutcome(ctx.creator, pendingId);
   if (!outcome.ok) {
@@ -1283,9 +1309,9 @@ async function runLifecycle(
   return true;
 }
 
-function apiListArchived(): ArchivedWorkspace[] {
+async function apiListArchived(): Promise<ArchivedWorkspace[]> {
   const out: ArchivedWorkspace[] = [];
-  for (const { manifest } of scanArchiveManifests()) {
+  for (const { manifest } of await scanArchiveManifests()) {
     for (const e of manifest.sessions) {
       out.push({
         archivedRoot: e.root,
@@ -1310,7 +1336,7 @@ async function apiUnarchiveWorkspace(target: string): Promise<boolean> {
   // is what a human reads off the listing. A name shared by two archived
   // workspaces resolves to the newest, matching the listing's own order.
   let match: ArchivedSession | null = null;
-  for (const { manifest } of scanArchiveManifests()) {
+  for (const { manifest } of await scanArchiveManifests()) {
     for (const e of manifest.sessions) {
       if (e.root === want) {
         match = e;
@@ -1424,8 +1450,9 @@ editor.on("window_created", () => {
   // before returning), so by the time this hook fires for one of
   // our spawns the session is already tracked. Other plugins or
   // host actions creating windows just need the dock to
-  // refresh.
+  // refresh, and the server's reading of the new row.
   refreshOpenDialog(ctx.dockUi);
+  applyReadings(ctx.activity);
 });
 
 editor.on("window_interaction", (args) => onWindowInteraction(ctx.dockUi, args));
@@ -1446,8 +1473,13 @@ editor.on("window_closed", (args) => {
 // editor last quit. They come back as paused placeholder rows the user
 // resumes (Enter) or dismisses — nothing auto-runs (§ recoverPendingWorkspaces).
 editor.on("ready", () => {
+  // The dock's folders are the workspace server's.
+  ctx.dockStore.onServerChange = () => refreshDockTree(ctx.dockUi);
+  syncDockServer(ctx.dockStore)
+    .then(() => applyReadings(ctx.activity))
+    .catch((e) => editor.warn(`orchestrator: the dock's folders: ${e}`));
   syncWorktreeRefreshTimer(ctx.sync);
-  void loadDetectionRules(ctx.agentState);
+  void loadDetectionRules(ctx.agentState, true);
   recoverPendingWorkspaces(ctx.creator);
   // Blurred, so the keyboard stays with the editor. Whether it opens is the
   // host's call (`orchestrator.manifest.json`, what the user left, and never
@@ -1459,13 +1491,21 @@ editor.on("ready", () => {
 
 editor.on("config_changed", () => onConfigChanged(ctx.dockUi));
 
+editor.on("workspace_server_event", (args) => {
+  const ev = args.event as { ev: string; [key: string]: unknown };
+  // A download of the detection rules finished.
+  if (ev.ev === "detection.rules") {
+    adoptDetectionRules(ctx.agentState, ev as unknown as DetectionReport);
+    refreshOpenDialog(ctx.dockUi);
+    return;
+  }
+  onWorkspaceServerEvent(ctx.dockStore, ev);
+});
+
 editor.on("active_window_changed", () => onActiveWindowChanged(ctx.dockUi));
 
 editor.on("resize", () => onResize(ctx.dockUi));
 
-editor.on("terminal_output", (payload) => onTerminalOutput(ctx.activity, payload));
-
-editor.on("terminal_exit", (payload) => onTerminalExit(ctx.activity, payload));
 
 // =============================================================================
 // Commands
@@ -1529,7 +1569,7 @@ editor.registerCommand("%cmd.explain", "%cmd.explain_desc", "orchestrator_explai
   terminalBypass: true,
 });
 registerHandler("orchestrator_reload_rules", () => {
-  void loadDetectionRules(ctx.agentState).then((r) => {
+  void loadDetectionRules(ctx.agentState, true).then((r) => {
     const loaded = editor.t("explain.rules_loaded", { version: String(r.version), source: r.source });
     const bad = rulesFileProblem(ctx.agentState);
     editor.setStatus(bad !== null ? editor.t("explain.rules_bad", { path: bad, loaded }) : loaded);

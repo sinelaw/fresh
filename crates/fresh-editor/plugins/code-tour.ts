@@ -170,6 +170,15 @@ const C = {
   accent: "ui.help_key_fg",
 };
 
+// The step's pointer in the gutter: a ▶ on its first line, beside the band
+// over its lines, so the step is found from the line numbers too. Gutter
+// marks take a colour, not a theme key (`setLineIndicator`); this blue
+// reads on light and dark themes. It outranks the change bars (git_gutter
+// 10, compare_files 20) on the line it points at.
+const STEP_MARK = "▶";
+const STEP_MARK_RGB: [number, number, number] = [97, 175, 239];
+const STEP_MARK_PRIORITY = 30;
+
 // ============================================================================
 // Small string helpers (codepoint-aware; the host measures in codepoints)
 // ============================================================================
@@ -557,17 +566,17 @@ function tourRootDir(manifestPath: string): string | null {
  * relative to. Tours written before this resolved against the working
  * directory instead, so when no other candidate names anything but the
  * cwd-relative one exists, the old meaning wins. */
-function resolveStepPath(manifestPath: string, filePath: string): string {
+async function resolveStepPath(manifestPath: string, filePath: string): Promise<string> {
   if (editor.pathIsAbsolute(filePath)) return filePath;
   const manifestRelative = editor.pathJoin(manifestDir(manifestPath), filePath);
-  if (editor.fileExists(editor.authorityPath(manifestRelative))) return manifestRelative;
+  if (await editor.fileExists(editor.authorityPath(manifestRelative))) return manifestRelative;
   const root = tourRootDir(manifestPath);
   if (root) {
     const rootRelative = editor.pathJoin(root, filePath);
-    if (editor.fileExists(editor.authorityPath(rootRelative))) return rootRelative;
+    if (await editor.fileExists(editor.authorityPath(rootRelative))) return rootRelative;
   }
   const cwdRelative = editor.pathJoin(editor.getCwd(), filePath);
-  if (editor.fileExists(editor.authorityPath(cwdRelative))) return cwdRelative;
+  if (await editor.fileExists(editor.authorityPath(cwdRelative))) return cwdRelative;
   return manifestRelative;
 }
 
@@ -600,13 +609,14 @@ function stepBufferId(filePath: string): number {
 function clearTourOverlays(t: TourInstance): void {
   for (const bufferId of t.paintedBuffers) {
     editor.clearNamespace(bufferId, t.namespace);
+    editor.clearLineIndicators(bufferId, t.namespace);
   }
   t.paintedBuffers.clear();
 }
 
 async function paintStepOverlay(t: TourInstance): Promise<void> {
   const step = currentStep(t);
-  const bufferId = stepBufferId(resolveStepPath(t.manifestPath, step.file_path));
+  const bufferId = stepBufferId(await resolveStepPath(t.manifestPath, step.file_path));
   if (!bufferId) return;
 
   clearTourOverlays(t);
@@ -629,6 +639,17 @@ async function paintStepOverlay(t: TourInstance): Promise<void> {
     bg: "ui.tour_step_bg",
     extendToLineEnd: true,
   });
+  const [r, g, b] = STEP_MARK_RGB;
+  editor.setLineIndicator(
+    bufferId,
+    step.lines[0] - 1,
+    t.namespace,
+    STEP_MARK,
+    r,
+    g,
+    b,
+    STEP_MARK_PRIORITY,
+  );
   t.paintedBuffers.add(bufferId);
 }
 
@@ -671,8 +692,8 @@ function readPersisted(): PersistedTour[] {
 // Manifest loading
 // ============================================================================
 
-function parseManifest(path: string): TourManifest | string {
-  const content = editor.readFile(editor.authorityPath(path));
+async function parseManifest(path: string): Promise<TourManifest | string> {
+  const content = await editor.readFile(editor.authorityPath(path));
   if (!content) return editor.t("error.read_failed", { path });
   let parsed: unknown;
   try {
@@ -683,7 +704,7 @@ function parseManifest(path: string): TourManifest | string {
   // Format sniff on content, not extension: a CodeTour exported as `.json`
   // still loads, and a fresh manifest renamed `.tour` still validates as one.
   const manifest = looksLikeCodeTour(parsed)
-    ? convertCodeTour(parsed, path)
+    ? await convertCodeTour(parsed, path)
     : (parsed as TourManifest);
   if (manifest.schema_version !== "1.0") {
     return editor.t("error.bad_version", { version: String(manifest.schema_version) });
@@ -711,12 +732,16 @@ function looksLikeCodeTour(raw: unknown): raw is CodeTourFile {
   );
 }
 
-function convertCodeTour(tour: CodeTourFile, manifestPath: string): TourManifest {
+async function convertCodeTour(tour: CodeTourFile, manifestPath: string): Promise<TourManifest> {
+  const steps: TourStep[] = [];
+  for (const [i, s] of (tour.steps ?? []).entries()) {
+    steps.push(await convertCodeTourStep(s, i, manifestPath));
+  }
   const manifest: TourManifest = {
     title: tour.title ?? "",
     description: tour.description ?? "",
     schema_version: "1.0",
-    steps: (tour.steps ?? []).map((s, i) => convertCodeTourStep(s, i, manifestPath)),
+    steps,
   };
   // `ref` may be a branch or tag as well as a commit; only a hash fits
   // `commit_hash` (and the drift check's prefix comparison against HEAD).
@@ -726,11 +751,11 @@ function convertCodeTour(tour: CodeTourFile, manifestPath: string): TourManifest
   return manifest;
 }
 
-function convertCodeTourStep(
+async function convertCodeTourStep(
   s: CodeTourStep,
   index: number,
   manifestPath: string,
-): TourStep {
+): Promise<TourStep> {
   // A CodeTour step may reference no file at all (content-only steps, or
   // a `directory`/`view` step) — those become content steps here: empty
   // `file_path`, prose still rendered, nothing to highlight or jump to.
@@ -756,7 +781,7 @@ function convertCodeTourStep(
     step_id: index + 1,
     title: title || editor.t("step.untitled", { n: String(index + 1) }),
     file_path: file,
-    lines: codeTourStepLines(s, file, manifestPath),
+    lines: await codeTourStepLines(s, file, manifestPath),
     explanation,
   };
 }
@@ -766,11 +791,11 @@ function convertCodeTourStep(
  * `selection` spans its start/end lines, and a `pattern` is resolved
  * against the file's current content at load time — which is exactly
  * what makes patterns survive edits that shift line numbers. */
-function codeTourStepLines(
+async function codeTourStepLines(
   s: CodeTourStep,
   file: string,
   manifestPath: string,
-): [number, number] {
+): Promise<[number, number]> {
   const start = s.selection?.start?.line;
   const end = s.selection?.end?.line;
   if (typeof start === "number" && typeof end === "number" && start >= 1) {
@@ -782,7 +807,7 @@ function codeTourStepLines(
     return [line, line];
   }
   if (typeof s.pattern === "string" && file) {
-    const hit = findPatternLine(manifestPath, file, s.pattern);
+    const hit = await findPatternLine(manifestPath, file, s.pattern);
     if (hit) return [hit, hit];
   }
   return [1, 1];
@@ -790,13 +815,13 @@ function codeTourStepLines(
 
 /** First line (1-indexed) of `file` matching `pattern`, or null when the
  * file is unreadable or the regex is invalid / matches nothing. */
-function findPatternLine(
+async function findPatternLine(
   manifestPath: string,
   file: string,
   pattern: string,
-): number | null {
-  const text = editor.readFile(
-    editor.authorityPath(resolveStepPath(manifestPath, file)),
+): Promise<number | null> {
+  const text = await editor.readFile(
+    editor.authorityPath(await resolveStepPath(manifestPath, file)),
   );
   if (typeof text !== "string") return null;
   let re: RegExp;
@@ -849,7 +874,7 @@ async function openTour(
     return true;
   }
 
-  const parsed = parseManifest(manifestPath);
+  const parsed = await parseManifest(manifestPath);
   if (typeof parsed === "string") {
     editor.error(parsed);
     return false;
@@ -916,9 +941,9 @@ async function openTour(
   lastTourId = t.id;
 
   t.fileMissing = !isContentStep(currentStep(t)) &&
-    !editor.fileExists(
-      editor.authorityPath(resolveStepPath(t.manifestPath, currentStep(t).file_path)),
-    );
+    !(await editor.fileExists(
+      editor.authorityPath(await resolveStepPath(t.manifestPath, currentStep(t).file_path)),
+    ));
   renderPanel(t);
   editor.setContext("tour-active", true);
   persist();
@@ -1028,8 +1053,8 @@ async function revealStep(t: TourInstance): Promise<void> {
     renderPanel(t);
     return;
   }
-  const stepPath = resolveStepPath(t.manifestPath, step.file_path);
-  t.fileMissing = !editor.fileExists(editor.authorityPath(stepPath));
+  const stepPath = await resolveStepPath(t.manifestPath, step.file_path);
+  t.fileMissing = !(await editor.fileExists(editor.authorityPath(stepPath)));
   if (t.fileMissing) {
     // Drop the previous step's highlight. Leaving it up would point at code
     // belonging to a step the user has already moved past, while the panel
@@ -1193,7 +1218,7 @@ registerHandler("tour_panel_prev", () => {
 
 registerHandler("tour_panel_jump", () => {
   const t = targetTour();
-  if (t) jumpToCode(t);
+  if (t) jumpToCode(t).catch((e) => editor.error(`code-tour: ${e}`));
 });
 
 registerHandler("tour_panel_rehighlight", () => {
@@ -1217,7 +1242,7 @@ registerHandler("tour_panel_close", () => {
   if (t) closeTour(t, true);
 });
 
-function jumpToCode(t: TourInstance): void {
+async function jumpToCode(t: TourInstance): Promise<void> {
   const step = currentStep(t);
   if (isContentStep(step)) {
     editor.setStatus(editor.t("panel.content_step"));
@@ -1230,7 +1255,7 @@ function jumpToCode(t: TourInstance): void {
   // Deliberately no `focusSplit` back to the panel afterwards: this is the
   // explicit "put me in the code" gesture, so focus stays in the pane the
   // step opened into — the same pane every other step uses.
-  openStepFile(t, resolveStepPath(t.manifestPath, step.file_path), step.lines[0]);
+  openStepFile(t, await resolveStepPath(t.manifestPath, step.file_path), step.lines[0]);
   editor.setStatus(
     editor.t("status.jumped", { file: step.file_path, line: String(step.lines[0]) }),
   );
@@ -1263,17 +1288,17 @@ interface DiscoveredTour {
   steps: number;
 }
 
-function collectTourFiles(dir: string, depth: number, out: string[]): void {
-  let entries: ReturnType<typeof editor.readDir>;
+async function collectTourFiles(dir: string, depth: number, out: string[]): Promise<void> {
+  let entries: Awaited<ReturnType<typeof editor.readDir>>;
   try {
-    entries = editor.readDir(editor.authorityPath(dir));
+    entries = await editor.readDir(editor.authorityPath(dir));
   } catch {
     return;
   }
   for (const entry of entries) {
     const p = editor.pathJoin(dir, entry.name);
     if (entry.is_dir) {
-      if (depth < TOUR_SCAN_DEPTH) collectTourFiles(p, depth + 1, out);
+      if (depth < TOUR_SCAN_DEPTH) await collectTourFiles(p, depth + 1, out);
     } else if (
       entry.is_file &&
       (entry.name.endsWith(".tour") || entry.name.endsWith(".json"))
@@ -1286,19 +1311,19 @@ function collectTourFiles(dir: string, depth: number, out: string[]): void {
 /** Every loadable tour in the workspace's well-known locations, either
  * format. Files that do not parse as a tour are skipped silently — a
  * `.json` in `.tours/` may simply be something else. */
-function discoverTours(): DiscoveredTour[] {
+async function discoverTours(): Promise<DiscoveredTour[]> {
   const root = editor.getCwd();
   const candidates: string[] = [];
   for (const rel of KNOWN_TOUR_FILES) {
     const p = editor.pathJoin(root, rel);
-    if (editor.fileExists(editor.authorityPath(p))) candidates.push(p);
+    if (await editor.fileExists(editor.authorityPath(p))) candidates.push(p);
   }
   for (const rel of KNOWN_TOUR_DIRS) {
-    collectTourFiles(editor.pathJoin(root, rel), 0, candidates);
+    await collectTourFiles(editor.pathJoin(root, rel), 0, candidates);
   }
   const found: DiscoveredTour[] = [];
   for (const path of candidates) {
-    const parsed = parseManifest(path);
+    const parsed = await parseManifest(path);
     if (typeof parsed === "string") continue;
     found.push({ path, title: parsed.title, steps: parsed.steps.length });
   }
@@ -1377,7 +1402,7 @@ editor.on("widget_event", (args) => {
         closeTour(t, true);
         return;
       case "jump":
-        jumpToCode(t);
+        jumpToCode(t).catch((e) => editor.error(`code-tour: ${e}`));
         return;
       case "rehighlight":
         revealStep(t).catch((e) => editor.error(`code-tour: ${e}`));
@@ -1390,7 +1415,7 @@ editor.on("widget_event", (args) => {
         return;
       }
       case "prose":
-        jumpToCode(t);
+        jumpToCode(t).catch((e) => editor.error(`code-tour: ${e}`));
         return;
     }
     return;
@@ -1440,7 +1465,7 @@ async function restoreTours(stored: PersistedTour[]): Promise<void> {
   const focusBefore = editor.getActiveSplitId();
   const dropped: string[] = [];
   for (const entry of stored) {
-    const parsed = parseManifest(entry.manifestPath);
+    const parsed = await parseManifest(entry.manifestPath);
     if (typeof parsed === "string") {
       dropped.push(entry.manifestPath);
       continue;

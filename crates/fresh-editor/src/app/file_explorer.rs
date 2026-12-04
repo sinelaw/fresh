@@ -1050,6 +1050,19 @@ impl Editor {
         }
     }
 
+    /// Move `from` to `to`: through the workspace server when this window
+    /// works through one (it moves its documents of them too), else on the
+    /// filesystem.
+    fn move_path(&self, from: &Path, to: &Path) -> std::io::Result<()> {
+        #[cfg(feature = "runtime")]
+        if let Some(docs) = &self.authority().shared_docs {
+            return docs.rename(from, to);
+        }
+        self.authority()
+            .filesystem
+            .rename(from.as_host(), to.as_host())
+    }
+
     pub fn file_explorer_rename(&mut self) {
         if let Some(explorer) = self.file_explorer() {
             if let Some(selected_id) = explorer.get_selected() {
@@ -1183,7 +1196,7 @@ impl Editor {
         let result = new_path
             .parent()
             .map_or(Ok(()), |p| fs.create_dir_all(p.as_host()))
-            .and_then(|()| fs.rename(original_path.as_host(), new_path.as_host()));
+            .and_then(|()| self.move_path(&original_path, &new_path));
         if let Err(e) = result {
             self.set_status_message(
                 t!("explorer.error_renaming", error = e.to_string()).to_string(),
@@ -1666,11 +1679,7 @@ impl Editor {
             // copy+delete for cross-device errors — any other rename failure
             // (permission denied, etc.) must surface as-is so we don't
             // silently succeed via a different codepath.
-            match self
-                .authority()
-                .filesystem
-                .rename(src.as_host(), dst.as_host())
-            {
+            match self.move_path(src, dst) {
                 Ok(()) => PasteOpOutcome::Ok,
                 Err(e) if e.kind() == std::io::ErrorKind::CrossesDevices => {
                     let copy_result = if src_is_dir {
@@ -2426,6 +2435,11 @@ impl crate::app::window::Window {
                 &mut view,
                 root_path.as_path(),
             );
+            crate::app::file_operations::load_git_exclude_via_fs(
+                self.authority().filesystem.as_ref(),
+                &mut view,
+                root_path.as_path(),
+            );
         }
         // Pending session-restore values win; otherwise fall back to config so
         // the setting survives across sessions (fixes #569).
@@ -2565,29 +2579,8 @@ impl crate::app::window::Window {
         namespace: String,
         decorations: Vec<crate::view::file_tree::FileExplorerDecoration>,
     ) {
-        let root = self.root.clone();
-        // One root for the whole batch: its canonical spelling is the same
-        // answer for every path, and resolving it per path was two
-        // `canonicalize` syscalls per decoration.
         let fs = std::sync::Arc::clone(&self.authority().filesystem);
-        let explorer_root = crate::app::ExplorerRoot::new(&*fs, &root);
-        let normalized: Vec<crate::view::file_tree::FileExplorerDecoration> = decorations
-            .into_iter()
-            .filter_map(|mut decoration| {
-                // A plugin's path is the *workspace's*, so the workspace's
-                // filesystem says whether it is rooted and how to join it.
-                let path = if fs.at(decoration.path.as_host()).is_absolute() {
-                    std::mem::take(&mut decoration.path)
-                } else {
-                    fs.at(root.as_host())
-                        .join_rel(&decoration.path.to_string_lossy())
-                        .into_path_buf()
-                };
-                decoration.path = explorer_root.admit(&path)?;
-                Some(decoration)
-            })
-            .collect();
-
+        let normalized = admit_explorer_paths(&*fs, &self.root, decorations, |d| &mut d.path);
         self.file_explorer_decorations.insert(namespace, normalized);
         self.rebuild_file_explorer_decoration_cache();
     }
@@ -2607,26 +2600,8 @@ impl crate::app::window::Window {
         namespace: String,
         slots: Vec<fresh_core::file_explorer::FileExplorerSlotEntry>,
     ) {
-        let root = self.root.clone();
-        // One root for the whole batch, as in the decoration handler above,
-        // and the same filesystem answering for the plugin's paths.
         let fs = std::sync::Arc::clone(&self.authority().filesystem);
-        let explorer_root = crate::app::ExplorerRoot::new(&*fs, &root);
-        let normalized: Vec<fresh_core::file_explorer::FileExplorerSlotEntry> = slots
-            .into_iter()
-            .filter_map(|mut slot| {
-                let path = if fs.at(slot.path.as_host()).is_absolute() {
-                    std::mem::take(&mut slot.path)
-                } else {
-                    fs.at(root.as_host())
-                        .join_rel(&slot.path.to_string_lossy())
-                        .into_path_buf()
-                };
-                slot.path = explorer_root.admit(&path)?;
-                Some(slot)
-            })
-            .collect();
-
+        let normalized = admit_explorer_paths(&*fs, &self.root, slots, |s| &mut s.path);
         self.file_explorer_slot_overrides
             .insert(namespace, normalized);
         self.rebuild_file_explorer_slot_override_cache();
@@ -3090,6 +3065,38 @@ fn creation_path_is_within_project(
     let canonical_root = fs.canonicalize(project_root.as_host())?;
     let canonical_target = crate::app::path_utils::canonicalize_deepest_existing(fs, target)?;
     Ok(fs.at(&canonical_target).starts_with(&canonical_root))
+}
+
+/// A plugin's file-explorer entries (decorations or slot overrides) under
+/// `root`, each path rewritten into the spelling the file tree stores; an
+/// entry outside `root` is left out. A plugin's path is the workspace's, so
+/// `fs`, the workspace's filesystem, says whether it is rooted (a relative
+/// one is joined to `root`) and canonicalizes it. One root for the whole
+/// batch: its canonical spelling is the same answer for every path.
+/// The window and the workspace server (for a client's explorer) both
+/// admit them here.
+pub fn admit_explorer_paths<T>(
+    fs: &dyn crate::model::filesystem::FileSystem,
+    root: &std::path::Path,
+    entries: Vec<T>,
+    path_of: impl Fn(&mut T) -> &mut std::path::PathBuf,
+) -> Vec<T> {
+    let explorer_root = crate::app::ExplorerRoot::new(fs, root);
+    entries
+        .into_iter()
+        .filter_map(|mut entry| {
+            let given = std::mem::take(path_of(&mut entry));
+            let path = if fs.at(given.as_host()).is_absolute() {
+                given
+            } else {
+                fs.at(root.as_host())
+                    .join_rel(&given.to_string_lossy())
+                    .into_path_buf()
+            };
+            *path_of(&mut entry) = explorer_root.admit(&path)?;
+            Some(entry)
+        })
+        .collect()
 }
 
 #[cfg(test)]

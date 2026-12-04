@@ -1,0 +1,143 @@
+//! Plugin staging directories (`scratch.create`, `scratch.discard`) for a
+//! client that runs the editor's plugins: the plugin API's `scratchCreate`,
+//! `scratchPath` and `scratchDiscard`. They are made and removed by the
+//! editor's own store ([`OwnedStore`]), in the editor's configuration
+//! folder, so a plugin names one by its token and never by a path. A token
+//! is its client's: another client's discard removes nothing, and a
+//! client's directories go when it does.
+
+use crate::config_io::DirectoryContext;
+use crate::services::plugins::owned_store::OwnedStore;
+use crate::workspace_server::host::error::{err, Code};
+use crate::workspace_server::protocol::msg;
+use anyhow::Result;
+use std::collections::HashMap;
+use std::sync::{Mutex, OnceLock};
+
+#[derive(Default)]
+pub struct Scratch {
+    /// Made the first time a directory is asked for, in the editor's
+    /// folders as the server finds them then.
+    store: OnceLock<OwnedStore>,
+    /// Each live token's client.
+    owners: Mutex<HashMap<String, u64>>,
+}
+
+impl Scratch {
+    fn store(&self, dirs: impl FnOnce() -> Option<DirectoryContext>) -> Result<&OwnedStore> {
+        if let Some(s) = self.store.get() {
+            return Ok(s);
+        }
+        let Some(d) = dirs() else {
+            return Err(err(
+                Code::Failed,
+                "the editor's configuration folder cannot be found".to_string(),
+            ));
+        };
+        Ok(self
+            .store
+            .get_or_init(|| OwnedStore::new(d.config_dir, d.data_dir)))
+    }
+
+    /// A staging directory labelled `label`: its token and path (none: it
+    /// could not be made, as `scratchCreate` returns `null`).
+    pub fn create(
+        &self,
+        client: u64,
+        label: &str,
+        dirs: impl FnOnce() -> Option<DirectoryContext>,
+    ) -> Result<msg::ScratchToken> {
+        let store = self.store(dirs)?;
+        let Some(token) = store.scratch_create(label) else {
+            return Ok(msg::ScratchToken {
+                token: None,
+                path: None,
+            });
+        };
+        let path = store
+            .scratch_path(&token)
+            .map(|p| p.to_string_lossy().into_owned());
+        self.owners.lock().unwrap().insert(token.clone(), client);
+        Ok(msg::ScratchToken {
+            token: Some(token),
+            path,
+        })
+    }
+
+    /// Client `client`'s directory `token` removed: false for a token that
+    /// names none of its own.
+    pub fn discard(&self, client: u64, token: &str) -> bool {
+        let mut owners = self.owners.lock().unwrap();
+        if owners.get(token) != Some(&client) {
+            return false;
+        }
+        owners.remove(token);
+        drop(owners);
+        self.store.get().is_some_and(|s| s.scratch_discard(token))
+    }
+
+    /// A client's event stream ended: its directories go.
+    pub fn drop_client(&self, client: u64) {
+        let gone: Vec<String> = {
+            let mut owners = self.owners.lock().unwrap();
+            let gone = owners
+                .iter()
+                .filter(|(_, c)| **c == client)
+                .map(|(t, _)| t.clone())
+                .collect();
+            owners.retain(|_, c| *c != client);
+            gone
+        };
+        if let Some(s) = self.store.get() {
+            for token in gone {
+                s.scratch_discard(&token);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    fn dirs(root: &std::path::Path) -> impl FnOnce() -> Option<DirectoryContext> {
+        let root = root.to_path_buf();
+        move || Some(DirectoryContext::for_testing(&root))
+    }
+
+    #[test]
+    fn a_directory_is_made_named_by_a_token_and_discarded_by_its_client() {
+        let tmp = tempfile::tempdir().unwrap();
+        let s = Scratch::default();
+        let made = s.create(1, "patch", dirs(tmp.path())).unwrap();
+        let token = made.token.unwrap();
+        let path = PathBuf::from(made.path.unwrap());
+        assert!(path.is_dir());
+        assert!(path.starts_with(tmp.path()));
+        // Another client's discard removes nothing.
+        assert!(!s.discard(2, &token));
+        assert!(path.is_dir());
+        assert!(s.discard(1, &token));
+        assert!(!path.exists());
+        // A spent token names nothing.
+        assert!(!s.discard(1, &token));
+    }
+
+    #[test]
+    fn a_clients_directories_go_with_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let s = Scratch::default();
+        let mine = PathBuf::from(s.create(1, "a", dirs(tmp.path())).unwrap().path.unwrap());
+        let theirs = PathBuf::from(s.create(2, "b", dirs(tmp.path())).unwrap().path.unwrap());
+        s.drop_client(1);
+        assert!(!mine.exists());
+        assert!(theirs.is_dir());
+    }
+
+    #[test]
+    fn without_a_configuration_folder_a_directory_is_refused() {
+        let s = Scratch::default();
+        assert!(s.create(1, "x", || None).is_err());
+    }
+}

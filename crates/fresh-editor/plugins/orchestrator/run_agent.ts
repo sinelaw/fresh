@@ -47,7 +47,7 @@ export async function launchAgentInCurrentWorkspace(
   // (status-bar "Resume claude", or a workspace restore) instead of relaunching
   // as a brand-new conversation. Dropping it here was why an agent started in
   // the current workspace restarted as a bare shell.
-  const { launch, resume, relaunch, transcript } = resolveAgentLaunch(argv, {
+  const { launch, resume, relaunch, transcript } = await resolveAgentLaunch(argv, {
     auto: opts.auto,
     prompt: opts.prompt,
     systemPrompt: teach ? FRESH_CLI_SYSTEM_PROMPT : undefined,
@@ -58,7 +58,7 @@ export async function launchAgentInCurrentWorkspace(
       command: launch.length > 0 ? launch : undefined,
       resume,
       relaunch,
-      resumeRequires: transcript && isLocalDir(cwd) ? transcript(cwd) : undefined,
+      resumeRequires: transcript && (await isLocalDir(cwd)) ? transcript(cwd) : undefined,
       title: launch.length > 0 ? editor.pathBasename(launch[0]) || launch[0] : undefined,
       // Always mint the capability token bound to THIS window + allowlist, so
       // `fresh --cmd ...` from inside the terminal is authorised — matching the

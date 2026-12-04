@@ -614,12 +614,11 @@ impl Editor {
                     .and_then(|handle| handle.cwd())
                     .unwrap_or_else(|| self.working_dir().to_path_buf())
             } else {
-                self.active_state()
-                    .buffer
-                    .file_path()
-                    .and_then(|path| path.parent())
-                    .map(|p| p.to_path_buf())
-                    .unwrap_or_else(|| self.working_dir().to_path_buf())
+                file_open::pick_anchor(
+                    None,
+                    self.active_state().buffer.file_path(),
+                    self.working_dir(),
+                )
             }
         });
 
@@ -748,14 +747,16 @@ impl Editor {
 
     /// Load directory contents for the file open dialog
     pub(super) fn load_file_open_directory(&mut self, path: PathBuf) {
-        // Update state to loading
         if let Some(state) = &mut self.active_window_mut().file_open_state {
-            state.current_dir = path.clone();
-            state.loading = true;
-            state.error = None;
-            state.update_shortcuts();
+            state.begin_listing(path.clone());
         }
+        self.list_file_open_directory(path);
+    }
 
+    /// List `path`, the directory the file open dialog now browses (marked
+    /// loading), in the background: `handle_file_open_directory_loaded`
+    /// takes the listing.
+    pub(super) fn list_file_open_directory(&mut self, path: PathBuf) {
         // Use tokio runtime to load directory. Use the *active window's*
         // fs_manager (which rides that window's authority) so the Open File
         // browser lists the remote host for a remote window, not the local box.
@@ -784,29 +785,14 @@ impl Editor {
         &mut self,
         result: std::io::Result<Vec<crate::services::fs::DirEntry>>,
     ) {
-        match result {
-            Ok(entries) => {
-                if let Some(state) = &mut self.active_window_mut().file_open_state {
-                    state.set_entries(entries);
-                }
-                // Re-apply filter from prompt (entries were just loaded, filter needs to select matching entry)
-                let filter = self
-                    .active_window()
-                    .prompt
-                    .as_ref()
-                    .map(|p| p.input_str().to_string())
-                    .unwrap_or_default();
-                if !filter.is_empty() {
-                    if let Some(state) = &mut self.active_window_mut().file_open_state {
-                        state.apply_filter(&filter);
-                    }
-                }
-            }
-            Err(e) => {
-                if let Some(state) = &mut self.active_window_mut().file_open_state {
-                    state.set_error(e.to_string());
-                }
-            }
+        let filter = self
+            .active_window()
+            .prompt
+            .as_ref()
+            .map(|p| p.input_str().to_string())
+            .unwrap_or_default();
+        if let Some(state) = &mut self.active_window_mut().file_open_state {
+            state.listed(result, &filter);
         }
     }
 

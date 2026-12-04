@@ -115,8 +115,8 @@ registerHandler("probe_unknown_folder", function () {
 
 // The archive starts empty and stays readable — a caller can ask before
 // anything has ever been archived without special-casing the answer.
-registerHandler("probe_list_archived", function () {
-    const rows = orch().listArchived();
+registerHandler("probe_list_archived", async function () {
+    const rows = await orch().listArchived();
     report("PROBE_ARCHIVED " + rows.length);
 });
 
@@ -419,8 +419,7 @@ fn get_workspace_resolves_by_id_number_and_name_and_explains_the_state() {
 }
 
 /// Which rule set `getWorkspace().explain` reports, with `rules` planted on
-/// disk. Fires the `ready` hook, which is what loads them and which only the
-/// real binary fires.
+/// disk, where the workspace server reads them.
 fn reported_rule_source(rules: &str) -> String {
     let (_tmp, root) = setup_project();
     let data_home = tempfile::tempdir().unwrap();
@@ -454,33 +453,29 @@ fn reported_rule_source(rules: &str) -> String {
         .to_string()
 }
 
-/// **A rules file cannot hand the plugin a pattern that never finishes.**
-/// `detection_rules_url` makes the rule set remote, mutable data that runs on
-/// the plugin thread against every terminal line, and JavaScript gives a regex
-/// no deadline — so `(x+x+)+y`, six characters, would hang the editor on a
-/// line of thirty `x`s. The plugin refuses a quantified group that contains a
-/// quantifier before compiling it, and falls back to the built-ins.
+/// **A rules file with no usable rule leaves the built-ins.** The server
+/// reads every terminal by these rules, and with `detection_rules_url` they
+/// are remote data; its regex engine runs in linear time, so a pattern like
+/// `(x+x+)+y` is merely a pattern, but one that does not compile is no rule,
+/// and a file of nothing else must not leave nothing detecting.
 ///
 /// **The benign case is half the test, not a courtesy.** Without it the
-/// catastrophic assertion passes whenever the file is not read at all — which
-/// is exactly what happened on the first draft of this test, because the
-/// `ready` hook that loads the rules is fired only by the real binary. A test
+/// fallback assertion passes whenever the file is not read at all. A test
 /// that cannot tell "refused" from "never looked" is not testing anything.
 #[test]
-fn a_catastrophic_detection_rule_is_refused_and_the_built_ins_stand_in() {
+fn a_rules_file_with_no_usable_rule_leaves_the_built_ins() {
     assert_eq!(
-        reported_rule_source(r#"{"version": 99, "blocked": ["press enter to continue"]}"#),
+        reported_rule_source(r#"{"version": 99, "blocked": ["(x+x+)+y"]}"#),
         "file",
         "a usable planted file must be read and reported — if this fails, the \
-         plant never arrived and the refusal case below proves nothing",
+         plant never arrived and the fallback case below proves nothing",
     );
 
     assert_eq!(
-        reported_rule_source(r#"{"version": 99, "blocked": ["(x+x+)+y"]}"#),
+        reported_rule_source(r#"{"version": 99, "blocked": ["(unclosed"]}"#),
         "built-in",
-        "the file's only rule can backtrack catastrophically, so the built-ins \
-         must be in force *and* be what the plugin reports — reporting the \
-         file's own version while the built-ins detect is how this hid",
+        "the file's only rule does not compile, so the built-ins must be in \
+         force *and* be what is reported",
     );
 }
 

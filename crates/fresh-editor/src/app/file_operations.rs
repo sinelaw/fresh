@@ -16,11 +16,9 @@ use fresh_editor_core::model::host_path::AsHostPath;
 use std::path::{Path, PathBuf};
 
 use fresh_i18n::{t, tn};
-use lsp_types::TextDocumentContentChangeEvent;
 
-use crate::model::event::{BufferId, EventLog};
+use crate::model::event::BufferId;
 use crate::services::lsp::manager::LspSpawnResult;
-use crate::state::EditorState;
 
 use super::{BufferMetadata, Editor};
 
@@ -44,116 +42,12 @@ fn unnamed_modified_buffers_in(window: &crate::app::window::Window) -> Vec<Buffe
 }
 
 impl crate::app::window::Window {
-    /// Whether `path` changed on disk since this window last loaded or saved
-    /// it. Returns the file's current mtime if so.
-    ///
-    /// Any mtime difference counts, not only a newer one: a replacement file
-    /// can carry an *older* timestamp (`cp -p`, `rsync -t`, `tar x`, `mv` of
-    /// an older file) and is still someone else's content (issue #3346) —
-    /// unless the file still holds exactly what this window saved there
-    /// ([`Self::holds_what_was_saved`]), when only the timestamp moved; or
-    /// the mtime is the one this window's own save left when it failed
-    /// part-way through writing the file in place
-    /// ([`Self::torn_by_own_write`]), which changed the file but is no
-    /// one else's change.
+    /// The file's current mtime when `path`, one of the workspace server's
+    /// documents here, changed on disk since it was loaded or last saved
+    /// (the server follows its documents' files).
     pub(crate) fn changed_on_disk(&self, path: &Path) -> Option<std::time::SystemTime> {
-        let metadata = self.authority().filesystem.metadata(path.as_host()).ok()?;
-        let current_mtime = metadata.modified?;
-        let recorded_mtime = self.file_mod_times.get(path)?;
-        (current_mtime != *recorded_mtime
-            && !self.torn_by_own_write(path, current_mtime)
-            && !self.holds_what_was_saved(path, metadata.size))
-        .then_some(current_mtime)
-    }
-
-    /// Whether `path` was last written by a save of one of this window's
-    /// buffers that failed part-way through writing it in place
-    /// ([`TextBuffer::torn_write`]), and hasn't changed since: its mtime is
-    /// still `mtime`, the one that write left.
-    ///
-    /// No mtime is recorded for a failed save, so without this the file's
-    /// own torn write reads as someone else's change: the poll's "changed
-    /// on disk" replaced the save's error, Ctrl+S asked about overwriting
-    /// it, and the quit prompt blamed an outside writer. A later change by
-    /// anyone else moves the mtime on, and counts again.
-    ///
-    /// [`TextBuffer::torn_write`]: crate::model::buffer::TextBuffer::torn_write
-    pub(crate) fn torn_by_own_write(&self, path: &Path, mtime: std::time::SystemTime) -> bool {
-        self.buffers
-            .as_map()
-            .values()
-            .any(|state| state.buffer.torn_write() == Some((path, mtime)))
-    }
-
-    /// Whether `path`, whose mtime no longer matches the one recorded,
-    /// still holds exactly the bytes this window's buffer of it last saved.
-    ///
-    /// On a network filesystem the mtime read right after our own write can
-    /// differ from one read later, with no one else touching the file: the
-    /// client's cached attributes give way to the server's, and a skewed
-    /// server clock stamps something else (issue #3380). Telling that from a
-    /// real change takes the content: the file's SHA-256, computed where it
-    /// lives ([`FileSystem::content_digest`] — on a remote host, by the
-    /// agent, so the file isn't downloaded), compared with the digest of
-    /// what the save wrote ([`TextBuffer::saved_content`]). Only for a
-    /// buffer this window saved itself, at or below the large-file threshold, and
-    /// only when the size matches, so a real change almost never costs a
-    /// hash; and a mismatch is remembered ([`Self::forget_saved_content`]),
-    /// so it costs one at most. A revert or reload makes a new buffer, which
-    /// saved nothing.
-    ///
-    /// [`TextBuffer::saved_content`]: crate::model::buffer::TextBuffer::saved_content
-    pub(crate) fn holds_what_was_saved(&self, path: &Path, size: u64) -> bool {
-        let Some(saved) = self
-            .buffers
-            .as_map()
-            .values()
-            .find(|state| state.buffer.file_path() == Some(path))
-            .and_then(|state| state.buffer.saved_content())
-        else {
-            return false;
-        };
-        if saved.size != size || size > self.resources.config.editor.large_file_threshold_bytes {
-            return false;
-        }
-        self.authority()
-            .filesystem
-            .content_digest(path.as_host())
-            .is_ok_and(|digest| digest == saved)
-    }
-
-    /// `path` holds something other than what its buffer last saved: stop
-    /// comparing against that, which would hash the file on every check.
-    pub(crate) fn forget_saved_content(&mut self, path: &Path) {
-        for state in self.buffers.as_map_mut().values_mut() {
-            if state.buffer.file_path() == Some(path) {
-                state.buffer.forget_saved_content();
-            }
-        }
-    }
-
-    /// [`Self::changed_on_disk`], forgetting what was saved to `path` once
-    /// the file turns out to hold something else.
-    pub(crate) fn detect_change_on_disk(&mut self, path: &Path) -> Option<std::time::SystemTime> {
-        let changed = self.changed_on_disk(path);
-        if changed.is_some() {
-            self.forget_saved_content(path);
-        }
-        changed
-    }
-
-    /// Record `path`'s mtime after this window wrote it, re-read from the
-    /// file rather than predicted.
-    pub(crate) fn record_saved_file(&mut self, path: &Path) {
-        if let Some(mtime) = self
-            .authority()
-            .filesystem
-            .metadata(path.as_host())
-            .ok()
-            .and_then(|m| m.modified)
-        {
-            self.file_mod_times.insert(path.to_path_buf(), mtime);
-        }
+        let (docs, doc) = self.shared_doc_of_path(path)?;
+        docs.changed_on_disk(doc)
     }
 }
 
@@ -227,8 +121,8 @@ impl Editor {
             .file_path()
             .map(|p| p.to_path_buf());
 
-        let recovery_dir = self.dir_context.recovery_dir();
-        match self.active_state_mut().buffer.save(&recovery_dir) {
+        let active = self.active_buffer();
+        match self.write_buffer(active) {
             Ok(()) => self.finalize_save(path).map(|()| SaveProgress::Saved),
             Err(e) => match e.downcast::<SudoSaveRequired>() {
                 // The prompt takes the temp file over: it lives as long as
@@ -290,6 +184,12 @@ impl Editor {
         }
     }
 
+    /// Write buffer `id` of the active window to its file: the workspace
+    /// server writes it.
+    pub(crate) fn write_buffer(&mut self, id: BufferId) -> anyhow::Result<()> {
+        self.save_shared_doc(self.active_window, id)
+    }
+
     /// Internal helper to finalize save state (mark as saved, notify LSP, etc.)
     pub(crate) fn finalize_save(&mut self, path: Option<PathBuf>) -> anyhow::Result<()> {
         let buffer_id = self.active_buffer();
@@ -335,12 +235,6 @@ impl Editor {
         // Mark the event log position as saved (for undo modified tracking)
         if let Some(event_log) = self.active_window_mut().event_logs.get_mut(&buffer_id) {
             event_log.mark_saved();
-        }
-
-        // Record the file's mtime after the save, re-read from the file
-        // rather than predicted, with a fingerprint of what was written.
-        if let Some(ref p) = path {
-            self.active_window_mut().record_saved_file(p);
         }
 
         // Reload .gitignore in the file explorer when the user saves one.
@@ -455,23 +349,13 @@ impl Editor {
         for (id, path) in to_save {
             // Never overwrite someone else's change unasked; auto-save can't
             // prompt, so leave the buffer dirty and say so.
-            if self
-                .active_window_mut()
-                .detect_change_on_disk(&path)
-                .is_some()
-            {
+            if self.active_window_mut().changed_on_disk(&path).is_some() {
                 tracing::warn!("Auto-save skipped for {}: changed on disk", path.display());
                 changed_on_disk.push(path);
                 continue;
             }
-            if let Some(state) = self
-                .windows
-                .get_mut(&self.active_window)
-                .map(|w| &mut w.buffers)
-                .expect("active window present")
-                .get_mut(&id)
-            {
-                match state.buffer.save(&self.dir_context.recovery_dir()) {
+            if self.active_window().buffers.contains_key(&id) {
+                match self.write_buffer(id) {
                     Ok(()) => {
                         self.finalize_save_buffer(id, Some(path), true)?;
                         count += 1;
@@ -645,16 +529,10 @@ impl Editor {
                 }
                 ExitSave::Write(path) => path,
             };
-            let Some(state) = self
-                .windows
-                .get_mut(&self.active_window)
-                .map(|w| &mut w.buffers)
-                .expect("active window present")
-                .get_mut(&entry.buffer)
-            else {
+            if !self.active_window().buffers.contains_key(&entry.buffer) {
                 continue;
-            };
-            match state.buffer.save(&self.dir_context.recovery_dir()) {
+            }
+            match self.write_buffer(entry.buffer) {
                 Ok(()) => {
                     self.finalize_save_buffer(entry.buffer, Some(path), true)?;
                     outcome.saved += 1;
@@ -712,21 +590,15 @@ impl Editor {
 
         let mut outcome = SaveAllOutcome::default();
         for (id, path) in to_save {
-            if self
-                .active_window_mut()
-                .detect_change_on_disk(&path)
-                .is_some()
-            {
+            if self.active_window_mut().changed_on_disk(&path).is_some() {
                 outcome.changed_on_disk.push(path);
                 continue;
             }
             let result = self
-                .windows
-                .get_mut(&self.active_window)
-                .map(|w| &mut w.buffers)
-                .expect("active window present")
-                .get_mut(&id)
-                .map(|state| state.buffer.save(&self.dir_context.recovery_dir()));
+                .active_window()
+                .buffers
+                .contains_key(&id)
+                .then(|| self.write_buffer(id));
             match result {
                 Some(Ok(())) => {
                     self.finalize_save_buffer(id, Some(path), true)?;
@@ -755,70 +627,24 @@ impl Editor {
             }
         };
 
-        if !path.exists() {
-            self.active_window_mut().status_message =
-                Some(t!("status.file_not_exists", path = path.display().to_string()).to_string());
-            return Ok(false);
-        }
-
-        // Save scroll position (from SplitViewState) and cursor positions before reloading
         let active_split = self.effective_active_split();
-        let (old_top_byte, old_left_column) = self
-            .active_window()
-            .split_view_states()
-            .get(&active_split)
-            .map(|vs| {
-                (
-                    vs.buffer_tab_state().viewport.top_byte(),
-                    vs.buffer_tab_state().viewport.left_column,
-                )
-            })
-            .unwrap_or((0, 0));
         let old_cursors = self.active_cursors().clone();
 
-        // Preserve user settings before reloading
-        let old_buffer_settings = self.active_state().buffer_settings.clone();
-        let old_editing_disabled = self.active_state().editing_disabled;
-
-        // Load the file content fresh from disk
-        let mut new_state = EditorState::from_file_with_languages(
-            &path,
-            self.terminal_width,
-            self.terminal_height,
-            self.config.editor.large_file_threshold_bytes as usize,
-            &self.grammar_registry,
-            &self.config.languages,
-            std::sync::Arc::clone(&self.authority().filesystem),
-        )?;
-
-        // Restore cursor positions (clamped to valid range for new file size)
-        let new_file_size = new_state.buffer.len();
+        // The workspace server reverts its document, for every client; a
+        // file of the editor's own (its log) the editor reads again itself.
+        // The cursors stay where they were (clamped to the new text).
+        let buffer = self.active_buffer();
+        if !self.revert_shared_doc(buffer) {
+            let window = self.active_window;
+            self.reread_buffer(window, buffer)
+                .map_err(|e| anyhow::anyhow!("{}: not read again: {e:#}", path.display()))?;
+        }
+        let new_file_size = self.active_state().buffer.len();
         let mut restored_cursors = old_cursors;
         restored_cursors.map(|cursor| {
             cursor.position = cursor.position.min(new_file_size);
-            // Clear selection since the content may have changed
             cursor.clear_selection();
         });
-        // Restore user settings (tab size, indentation, etc.)
-        new_state.buffer_settings = old_buffer_settings;
-        new_state.editing_disabled = old_editing_disabled;
-        // Line number visibility is in per-split BufferViewState (survives buffer replacement)
-
-        // Replace the current buffer with the new state
-        let buffer_id = self.active_buffer();
-        if let Some(state) = self
-            .windows
-            .get_mut(&self.active_window)
-            .map(|w| &mut w.buffers)
-            .expect("active window present")
-            .get_mut(&buffer_id)
-        {
-            *state = new_state;
-            // Note: line_wrap_enabled is now in SplitViewState.viewport
-        }
-
-        // Restore cursor positions in SplitViewState (clamped to valid range for new file size)
-        let active_split = self.effective_active_split();
         if let Some(view_state) = self
             .active_window_mut()
             .split_view_states_mut()
@@ -826,49 +652,6 @@ impl Editor {
         {
             view_state.buffer_tab_state_mut().cursors = restored_cursors;
         }
-
-        // Restore scroll position in SplitViewState (clamped to valid range for new file size)
-        if let Some(view_state) = self
-            .active_window_mut()
-            .split_view_states_mut()
-            .get_mut(&active_split)
-        {
-            view_state
-                .buffer_tab_state_mut()
-                .viewport
-                .set_top_byte(old_top_byte.min(new_file_size));
-            view_state.buffer_tab_state_mut().viewport.left_column = old_left_column;
-        }
-
-        // Clear the undo/redo history for this buffer
-        if let Some(event_log) = self.active_window_mut().event_logs.get_mut(&buffer_id) {
-            *event_log = EventLog::new();
-        }
-
-        // Clear seen_byte_ranges so plugins get notified of all visible lines
-        self.active_window_mut().seen_byte_ranges.remove(&buffer_id);
-
-        // Update the file modification time
-        if let Ok(metadata) = self.authority().filesystem.metadata(path.as_host()) {
-            if let Some(mtime) = metadata.modified {
-                self.file_mod_times_mut().insert(path.clone(), mtime);
-            }
-        }
-
-        // Notify LSP that the file was changed
-        self.notify_lsp_file_changed(&path);
-
-        // Fire AfterFileRevert hook — the reload replaced the buffer content
-        // without going through the save path, so plugins tracking
-        // disk-derived state (git gutter, etc.) need this to re-scan.
-        self.plugin_manager.read().unwrap().run_hook(
-            "after_file_revert",
-            crate::services::plugins::hooks::HookArgs::AfterFileRevert {
-                buffer_id,
-                path: path.clone(),
-            },
-        );
-
         self.active_window_mut().status_message = Some(t!("status.reverted").to_string());
         Ok(true)
     }
@@ -893,6 +676,10 @@ impl Editor {
             }
             None => return,
         };
+        // A workspace server's document: the server follows its file.
+        if let Some((docs, doc)) = self.active_window().shared_doc_of_buffer(buffer_id) {
+            docs.set_auto_revert(doc, enabled);
+        }
 
         self.active_window_mut().status_message = Some(if enabled {
             t!("status.auto_revert_enabled").to_string()
@@ -901,115 +688,33 @@ impl Editor {
         });
     }
 
-    /// Poll for file changes (called from main loop)
-    ///
-    /// Checks modification times of open files to detect external changes.
-    /// Returns true if any file was changed (requires re-render).
-    ///
-    /// To avoid blocking the event loop, metadata checks run on a background
-    /// thread. This method launches a poll if the interval has elapsed and no
-    /// poll is already in flight, then checks for results from a prior poll.
+    /// Pace the workspace server's look at its documents' files (called
+    /// from the main loop): one look per server each poll interval, once it
+    /// has every edit made here (a document it thought unedited would be
+    /// reverted under them). What it finds arrives as its events. Returns
+    /// whether applying what it sent changed anything (a redraw).
     pub fn poll_file_changes(&mut self) -> bool {
-        // Check for results from a previous background poll
-        let mut any_changed = false;
-        if let Some(ref rx) = self.active_window_mut().pending_file_poll_rx {
-            match rx.try_recv() {
-                Ok(results) => {
-                    self.active_window_mut().pending_file_poll_rx = None;
-                    any_changed = self.process_file_poll_results(results);
-                }
-                Err(std::sync::mpsc::TryRecvError::Empty) => {
-                    // Still in progress — don't block, don't start another
-                    return false;
-                }
-                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                    // Background task panicked or was dropped
-                    self.active_window_mut().pending_file_poll_rx = None;
-                }
-            }
-        }
-
-        // Check poll interval
         let poll_interval =
             std::time::Duration::from_millis(self.config.editor.auto_revert_poll_interval_ms);
         let last_poll = self.active_window().last_auto_revert_poll;
-        let elapsed = self.time_source.elapsed_since(last_poll);
-        tracing::trace!(
-            "poll_file_changes: elapsed={:?}, poll_interval={:?}",
-            elapsed,
-            poll_interval
-        );
-        if elapsed < poll_interval {
-            return any_changed;
+        if self.time_source.elapsed_since(last_poll) < poll_interval {
+            return false;
         }
         self.active_window_mut().last_auto_revert_poll = self.time_source.now();
-
-        // Collect paths of open files that need checking. Auto-revert is a
-        // per-buffer property, so only poll files whose buffer opts in — this
-        // keeps terminal backing files (append-streamed by the PTY reader)
-        // out of the poll set entirely, so their constant growth never fires
-        // a reload or redraw (fresh#2608).
-        let files_to_check: Vec<PathBuf> = {
-            let window = self.active_window();
-            window
-                .buffers
-                .iter()
-                .filter(|(id, _)| window.buffer_auto_revert_enabled(**id))
-                .filter_map(|(_, state)| state.buffer.file_path().map(PathBuf::from))
-                .collect()
-        };
-
-        if files_to_check.is_empty() {
-            return any_changed;
-        }
-
-        // Spawn background metadata checks
-        let (tx, rx) = std::sync::mpsc::channel();
-        let fs = self.authority().filesystem.clone();
-        std::thread::Builder::new()
-            .name("poll-file-changes".to_string())
-            .spawn(move || {
-                let results: Vec<(PathBuf, Option<std::time::SystemTime>)> = files_to_check
-                    .into_iter()
-                    .map(|path| {
-                        let mtime = fs.metadata(path.as_host()).ok().and_then(|m| m.modified);
-                        (path, mtime)
-                    })
-                    .collect();
-                // Receiver may have been dropped if auto-revert was disabled
-                // or the editor is shutting down — that's fine.
-                if tx.send(results).is_err() {}
-            })
-            .ok();
-        self.active_window_mut().pending_file_poll_rx = Some(rx);
-
-        any_changed
-    }
-
-    /// Process results from a background file poll
-    fn process_file_poll_results(
-        &mut self,
-        results: Vec<(PathBuf, Option<std::time::SystemTime>)>,
-    ) -> bool {
-        let mut any_changed = false;
-        for (path, mtime_opt) in results {
-            let Some(current_mtime) = mtime_opt else {
-                continue;
-            };
-
-            if let Some(&stored_mtime) = self.file_mod_times().get(&path) {
-                if current_mtime != stored_mtime {
-                    let path_str = path.display().to_string();
-                    if self.handle_async_file_changed(path_str) {
-                        any_changed = true;
-                    }
+        let changed = self.sync_shared_docs();
+        let mut servers: Vec<std::sync::Arc<crate::workspace_server::editor_client::SharedDocs>> =
+            Vec::new();
+        for (b, _) in self.active_window().shared_docs.iter() {
+            if let Some((docs, _)) = self.active_window().shared_doc_of_buffer(*b) {
+                if !servers.iter().any(|d| std::sync::Arc::ptr_eq(d, &docs)) {
+                    servers.push(docs);
                 }
-            } else {
-                // First time seeing this file, record its mtime
-                self.file_mod_times_mut().insert(path, current_mtime);
             }
         }
-        any_changed
+        for docs in servers {
+            docs.check_disk();
+        }
+        changed
     }
 
     /// Poll for file tree changes (called from main loop)
@@ -1322,390 +1027,20 @@ impl Editor {
             .notify_lsp_file_opened(path, buffer_id, metadata);
     }
 
-    /// Record a file's modification time (called when opening files)
-    /// This is used by the polling-based auto-revert to detect external changes.
-    ///
-    /// Thin delegator: `watch_file` is window-local (records into the
-    /// active window's `file_mod_times`); forwards to the active window.
-    pub(crate) fn watch_file(&mut self, path: &Path) {
-        self.active_window_mut().watch_file(path);
-    }
-
-    /// Notify LSP that a file's contents changed (e.g., after revert)
-    pub(crate) fn notify_lsp_file_changed(&mut self, path: &Path) {
-        use crate::services::lsp::manager::LspSpawnResult;
-
-        let Some(lsp_uri) = super::types::file_path_to_lsp_uri_with_translation(
-            path,
-            self.authority().path_translation.as_ref(),
-        ) else {
-            return;
-        };
-
-        // Find the buffer ID, content, and language for this path
-        let Some((buffer_id, content, language)) = self
-            .buffers()
-            .iter()
-            .find(|(_, s)| s.buffer.file_path() == Some(path))
-            .and_then(|(id, state)| {
-                state
-                    .buffer
-                    .to_string()
-                    .map(|t| (*id, t, state.language.clone()))
-            })
-        else {
-            return;
-        };
-
-        // Check if we can spawn LSP (respects auto_start setting)
-        let spawn_result = {
-            let __active_id = self.active_window;
-            let Some(lsp) = self.windows.get_mut(&__active_id).map(|w| &mut w.lsp) else {
-                return;
-            };
-            lsp.try_spawn(&language, Some(path))
-        };
-
-        // Only proceed if spawned successfully (or already running)
-        if spawn_result != LspSpawnResult::Spawned {
-            return;
-        }
-
-        // Send didOpen to any handles that haven't received it yet
-        {
-            let opened_with = self
-                .active_window()
-                .buffer_metadata
-                .get(&buffer_id)
-                .map(|m| m.lsp_opened_with.clone())
-                .unwrap_or_default();
-
-            let __active_id = self.active_window;
-
-            let mut opened: Vec<u64> = Vec::new();
-            if let Some(lsp) = self.windows.get_mut(&__active_id).map(|w| &mut w.lsp) {
-                for sh in lsp.get_handles_mut(&language) {
-                    if opened_with.contains(&sh.handle.id()) {
-                        continue;
-                    }
-                    if let Err(e) =
-                        sh.handle
-                            .did_open(lsp_uri.clone(), content.clone(), language.clone())
-                    {
-                        tracing::warn!(
-                            "Failed to send didOpen to LSP '{}' before didChange: {}",
-                            sh.name,
-                            e
-                        );
-                    } else {
-                        tracing::debug!(
-                            "Sent didOpen for {} to LSP '{}' before file change notification",
-                            lsp_uri.as_str(),
-                            sh.name
-                        );
-                        opened.push(sh.handle.id());
-                    }
-                }
-            }
-
-            // Only handles that accepted the didOpen; a dropped one must stay
-            // unmarked so the open is retried rather than the document being
-            // left invisible to that server for good.
-            let active_id = self.active_window;
-            if let Some(__win) = self.windows.get_mut(&active_id) {
-                if let Some(metadata) = __win.buffer_metadata.get_mut(&buffer_id) {
-                    for handle_id in &opened {
-                        metadata.lsp_opened_with.insert(*handle_id);
-                    }
-                }
-            }
-        }
-
-        // Use full document sync - broadcast to all handles
-        let __active_id = self.active_window;
-        if let Some(lsp) = self.windows.get_mut(&__active_id).map(|w| &mut w.lsp) {
-            let content_change = TextDocumentContentChangeEvent {
-                range: None, // None means full document replacement
-                range_length: None,
-                text: content,
-            };
-            for sh in lsp.get_handles_mut(&language) {
-                // A server that declared `TextDocumentSyncKind.None` takes no
-                // didChange at all (#3436).
-                if sh.capabilities.text_document_sync
-                    == crate::services::lsp::sync_policy::ServerSync::None
-                {
-                    continue;
-                }
-                if let Err(e) = sh
-                    .handle
-                    .did_change(lsp_uri.clone(), vec![content_change.clone()])
-                {
-                    tracing::warn!("Failed to notify LSP '{}' of file change: {}", sh.name, e);
-                }
-            }
-        }
-    }
-
-    /// Revert a specific buffer by ID without affecting the active viewport.
-    ///
-    /// This is used for auto-reverting background buffers that aren't currently
-    /// visible in the active split. It reloads the buffer content and updates
-    /// cursors (clamped to valid positions), but does NOT touch any viewport state.
+    /// Revert buffer `buffer_id` of the active window, not the active one:
+    /// the workspace server reverts its document, for every client (a file
+    /// of the editor's own, the editor reads again).
     pub(crate) fn revert_buffer_by_id(
         &mut self,
         buffer_id: BufferId,
         path: &Path,
     ) -> anyhow::Result<()> {
-        // Preserve user settings before reloading
-        // TODO: Consider moving line numbers to SplitViewState (per-view setting)
-        // Get cursors from split view states for this buffer (find any split showing it)
-        let old_cursors = self
-            .active_window()
-            .split_view_states()
-            .values()
-            .find_map(|vs| {
-                if vs.has_buffer_state(buffer_id) {
-                    vs.buffer_state(buffer_id).map(|bs| bs.cursors.clone())
-                } else {
-                    None
-                }
-            })
-            .unwrap_or_default();
-        let (old_buffer_settings, old_editing_disabled) = self
-            .buffers()
-            .get(&buffer_id)
-            .map(|s| (s.buffer_settings.clone(), s.editing_disabled))
-            .unwrap_or_default();
-
-        // Reload through the *buffer's own* filesystem rather than the
-        // session authority's. For normal files these are the same handle
-        // (buffers are created with the authority fs), so behaviour is
-        // unchanged — but terminal scrollback buffers are backed by a local
-        // file (see `terminal_backing_fs`), and reverting those through a
-        // remote authority would read a path that only exists locally.
-        let fs = self
-            .buffers()
-            .get(&buffer_id)
-            .map(|s| std::sync::Arc::clone(s.buffer.filesystem()))
-            .unwrap_or_else(|| std::sync::Arc::clone(&self.authority().filesystem));
-        // Load the file content fresh from disk
-        let mut new_state = EditorState::from_file_with_languages(
-            path,
-            self.terminal_width,
-            self.terminal_height,
-            self.config.editor.large_file_threshold_bytes as usize,
-            &self.grammar_registry,
-            &self.config.languages,
-            fs,
-        )?;
-
-        // Get the new file size for clamping
-        let new_file_size = new_state.buffer.len();
-
-        // Restore cursor positions (clamped to valid range for new file size)
-        let mut restored_cursors = old_cursors;
-        restored_cursors.map(|cursor| {
-            cursor.position = cursor.position.min(new_file_size);
-            cursor.clear_selection();
-        });
-        // Restore user settings (tab size, indentation, etc.)
-        new_state.buffer_settings = old_buffer_settings;
-        new_state.editing_disabled = old_editing_disabled;
-        // Line number visibility is in per-split BufferViewState (survives buffer replacement)
-
-        // Replace the buffer content
-        if let Some(state) = self
-            .windows
-            .get_mut(&self.active_window)
-            .map(|w| &mut w.buffers)
-            .expect("active window present")
-            .get_mut(&buffer_id)
-        {
-            *state = new_state;
+        if !self.revert_shared_doc(buffer_id) {
+            let window = self.active_window;
+            self.reread_buffer(window, buffer_id)
+                .map_err(|e| anyhow::anyhow!("{}: not read again: {e:#}", path.display()))?;
         }
-
-        // Restore cursors in any split view states that have this buffer
-        for vs in self
-            .active_window_mut()
-            .split_view_states_mut()
-            .values_mut()
-        {
-            if let Some(buf_state) = vs.buffer_state_mut(buffer_id) {
-                buf_state.cursors = restored_cursors.clone();
-            }
-        }
-
-        // Clear the undo/redo history for this buffer
-        if let Some(event_log) = self.active_window_mut().event_logs.get_mut(&buffer_id) {
-            *event_log = EventLog::new();
-        }
-
-        // Clear seen_byte_ranges so plugins get notified of all visible lines
-        self.active_window_mut().seen_byte_ranges.remove(&buffer_id);
-
-        // Update the file modification time
-        if let Ok(metadata) = self.authority().filesystem.metadata(path.as_host()) {
-            if let Some(mtime) = metadata.modified {
-                self.file_mod_times_mut().insert(path.to_path_buf(), mtime);
-            }
-        }
-
-        // Notify LSP that the file was changed
-        self.notify_lsp_file_changed(path);
-
-        // Fire AfterFileRevert hook — same contract as the active-buffer
-        // revert path: a reload is not a save, and plugins tracking
-        // disk-derived state need to re-scan the reloaded buffer.
-        self.plugin_manager.read().unwrap().run_hook(
-            "after_file_revert",
-            crate::services::plugins::hooks::HookArgs::AfterFileRevert {
-                buffer_id,
-                path: path.to_path_buf(),
-            },
-        );
-
         Ok(())
-    }
-
-    /// Handle a file change notification (from file watcher)
-    pub fn handle_file_changed(&mut self, changed_path: &str) {
-        let path = PathBuf::from(changed_path);
-
-        // Find buffers that have this file open
-        let buffer_ids: Vec<BufferId> = self
-            .buffers()
-            .iter()
-            .filter(|(_, state)| state.buffer.file_path() == Some(&path))
-            .map(|(id, _)| *id)
-            .collect();
-
-        if buffer_ids.is_empty() {
-            return;
-        }
-
-        for buffer_id in buffer_ids {
-            // Auto-revert is a per-buffer property, forced off for terminal
-            // buffers and opt-out streaming buffers (`openFileStreaming`).
-            // Reverting a buffer whose owner is actively writing the file
-            // (PTY reader / `extend_streaming`) would wipe the piece tree
-            // mid-stream and snap the cursor back to byte 0.
-            if !self.active_window().buffer_auto_revert_enabled(buffer_id) {
-                continue;
-            }
-
-            let state = match self
-                .windows
-                .get(&self.active_window)
-                .map(|w| &w.buffers)
-                .expect("active window present")
-                .get(&buffer_id)
-            {
-                Some(s) => s,
-                None => continue,
-            };
-
-            let is_modified = state.buffer.is_modified();
-
-            // Check if the file actually changed (compare mod times)
-            // We use optimistic concurrency: check mtime, and if we decide to revert,
-            // re-check to handle the race where a save completed between our checks.
-            let current_mtime = match self
-                .authority()
-                .filesystem
-                .metadata(path.as_host())
-                .ok()
-                .and_then(|m| m.modified)
-            {
-                Some(mtime) => mtime,
-                None => continue, // Can't read file, skip
-            };
-
-            // Any difference counts: a replacement can carry an older mtime
-            // (issue #3346).
-            let stored_mtime = self.file_mod_times().get(&path).copied();
-            if stored_mtime == Some(current_mtime) {
-                continue;
-            }
-            // ...but not the mark of our own save that failed part-way
-            // through writing it in place: the save's error, left in the
-            // status bar, says what happened to the file.
-            if self.active_window().torn_by_own_write(&path, current_mtime) {
-                continue;
-            }
-            // Nor a timestamp that moved over the very bytes we saved: a
-            // network filesystem's clock skew (issue #3380).
-            let size = self
-                .authority()
-                .filesystem
-                .metadata(path.as_host())
-                .map_or(u64::MAX, |m| m.size);
-            if self.active_window().holds_what_was_saved(&path, size) {
-                // Take the new mtime, so later checks are cheap again.
-                self.file_mod_times_mut()
-                    .insert(path.clone(), current_mtime);
-                continue;
-            }
-            self.active_window_mut().forget_saved_content(&path);
-
-            // If buffer has local modifications, show a warning (don't auto-revert).
-            // Once per change: the poll finds this same change on every pass
-            // until the buffer is saved or reverted, and repeating it would
-            // keep overwriting whatever the status bar has shown since.
-            if is_modified {
-                let change = stored_mtime.map(|stored| (stored, current_mtime));
-                let reported = match (change, self.buffers_mut().get_mut(&buffer_id)) {
-                    (Some(change), Some(state)) => state.disk_change_reported.replace(change),
-                    _ => None,
-                };
-                if change.is_none() || reported != change {
-                    self.active_window_mut().status_message = Some(format!(
-                        "File {} changed on disk (buffer has unsaved changes)",
-                        path.display()
-                    ));
-                }
-                continue;
-            }
-
-            // The buffer is unmodified and opted into auto-revert (gated at
-            // the top of the loop) — reload it to match disk.
-            {
-                // Optimistic concurrency: re-check mtime before reverting.
-                // A save may have completed between our first check and now,
-                // updating file_mod_times. If so, skip the revert.
-                let still_needs_revert = self
-                    .file_mod_times()
-                    .get(&path)
-                    .is_none_or(|stored| current_mtime != *stored);
-
-                if !still_needs_revert {
-                    continue;
-                }
-
-                // Check if this buffer is currently displayed in the active split
-                let is_active_buffer = buffer_id == self.active_buffer();
-
-                if is_active_buffer {
-                    // Use revert_file() which preserves viewport for active buffer
-                    if let Err(e) = self.revert_file() {
-                        tracing::error!("Failed to auto-revert file {:?}: {}", path, e);
-                    } else {
-                        tracing::info!("Auto-reverted file: {:?}", path);
-                    }
-                } else {
-                    // Use revert_buffer_by_id() which doesn't touch any viewport
-                    // This prevents corrupting the active split's viewport state
-                    if let Err(e) = self.revert_buffer_by_id(buffer_id, &path) {
-                        tracing::error!("Failed to auto-revert background file {:?}: {}", path, e);
-                    } else {
-                        tracing::info!("Auto-reverted file: {:?}", path);
-                    }
-                }
-
-                // Update the modification time tracking for this file
-                self.watch_file(&path);
-            }
-        }
     }
 
     /// Check if saving would overwrite changes made by another process
@@ -1819,6 +1154,21 @@ pub(crate) fn load_gitignore_via_fs(fs: &dyn FileSystem, explorer: &mut FileTree
         }
     };
     explorer.load_gitignore_from_bytes(dir, &bytes, meta.modified);
+}
+
+/// Install the repository at `root`'s `.git/info/exclude` (when it has one)
+/// into the explorer's ignore rules, reading through `fs`.
+pub(crate) fn load_git_exclude_via_fs(
+    fs: &dyn FileSystem,
+    explorer: &mut FileTreeView,
+    root: &Path,
+) {
+    let exclude = fs.at(root.as_host()).join_rel(".git/info/exclude");
+    if let Ok(bytes) = fs.read_file(exclude.as_host_path()) {
+        explorer
+            .ignore_patterns_mut()
+            .load_exclude_from_bytes(root, &bytes);
+    }
 }
 
 impl crate::app::window::Window {
@@ -2019,16 +1369,6 @@ impl crate::app::window::Window {
             }
             LspSpawnResult::Failed => {
                 tracing::warn!("Failed to spawn LSP client for language: {}", language);
-            }
-        }
-    }
-
-    /// Record a file's modification time (called when opening files).
-    /// Window-local: records into this window's own `file_mod_times`.
-    pub(crate) fn watch_file(&mut self, path: &Path) {
-        if let Ok(metadata) = self.authority().filesystem.metadata(path.as_host()) {
-            if let Some(mtime) = metadata.modified {
-                self.file_mod_times.insert(path.to_path_buf(), mtime);
             }
         }
     }

@@ -132,6 +132,16 @@ fn get_type_decl(type_name: &str) -> Option<String> {
         "ViewTokenWire" => Some(decl_with_docs::<ViewTokenWire>(&cfg)),
         "VirtualLineTextOverlay" => Some(decl_with_docs::<fresh_core::api::VirtualLineTextOverlay>(&cfg)),
 
+        // Document structure (addDocumentLine)
+        "DocumentLineKind" => Some(decl_with_docs::<fresh_core::api::DocumentLineKind>(&cfg)),
+        "DocumentTableRow" => Some(decl_with_docs::<fresh_core::api::DocumentTableRow>(&cfg)),
+        "DocumentAlign" => Some(decl_with_docs::<fresh_core::api::DocumentAlign>(&cfg)),
+        "DocumentRange" => Some(decl_with_docs::<fresh_core::api::DocumentRange>(&cfg)),
+        "DocumentMarkup" => Some(decl_with_docs::<fresh_core::api::DocumentMarkup>(&cfg)),
+        "DocumentDrawing" => Some(decl_with_docs::<fresh_core::api::DocumentDrawing>(&cfg)),
+        "DocumentDrawingRow" => Some(decl_with_docs::<fresh_core::api::DocumentDrawingRow>(&cfg)),
+        "DocumentLine" => Some(decl_with_docs::<fresh_core::api::DocumentLine>(&cfg)),
+
         // UI types (ts-rs renames these with Ts prefix)
         "TsActionPopupAction" | "ActionPopupAction" => Some(decl_with_docs::<ActionPopupAction>(&cfg)),
         "ActionPopupOptions" => Some(decl_with_docs::<ActionPopupOptions>(&cfg)),
@@ -457,6 +467,13 @@ const DEPENDENCY_TYPES: &[&str] = &[
     "OffsetUnit",                      // Used by InlineOverlay.unit
     "StyledSegment",                   // Used by TextPropertyEntry.segments
     "GrammarInfoSnapshot",             // Used by listGrammars
+    "DocumentLineKind",                // Used by DocumentLine.kind
+    "DocumentTableRow",                // Used by DocumentLine.row
+    "DocumentAlign",                   // Used by DocumentLine.align
+    "DocumentRange",                   // Used by DocumentLine.cells
+    "DocumentMarkup",                  // Used by DocumentLine.markup
+    "DocumentDrawing",                 // Used by DocumentLine.drawing
+    "DocumentDrawingRow",              // Used by DocumentDrawing.rows
     "AnimationRect",                   // Used by animateArea
     "PluginAnimationEdge",             // Used by PluginAnimationKind
     "PluginAnimationKind",             // Used by animateArea/animateVirtualBuffer
@@ -1102,6 +1119,12 @@ interface HookEventMap {
   /** A window was closed. */
   window_closed: { id: number };
   /**
+   * What the workspace server told its clients (see `workspaceServer`):
+   * a workspace added, changed or removed, the dock's folders. Its kind is
+   * `event.ev`.
+   */
+  workspace_server_event: { event: { ev: string; [key: string]: unknown } };
+  /**
    * The user typed into a window's content: a key that reached one of its
    * buffers or its terminal, not the chrome around them. Switching to a
    * window does not fire it. At most once per window per half-minute.
@@ -1422,6 +1445,14 @@ mod tests {
             "ViewTokenStyle",
             "ViewTokenWire",
             "VirtualLineTextOverlay",
+            "DocumentLineKind",
+            "DocumentTableRow",
+            "DocumentAlign",
+            "DocumentRange",
+            "DocumentMarkup",
+            "DocumentDrawing",
+            "DocumentDrawingRow",
+            "DocumentLine",
             "TsActionPopupAction",
             "ActionPopupOptions",
             "ConfirmButton",
@@ -1933,6 +1964,9 @@ mod tests {
             "addSoftBreak",
             "clearSoftBreakNamespace",
             "clearSoftBreaksInRange",
+            "addDocumentLine",
+            "clearDocumentLinesInRange",
+            "clearDocumentLineNamespace",
             "setLayoutHints",
             "setFileExplorerDecorations",
             "clearFileExplorerDecorations",

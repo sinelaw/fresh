@@ -23,7 +23,7 @@
 //!
 //! Steps 0a–0f, 0j, 0k phases 1–3, and 0l shipped. Per-subsystem
 //! state that used to warm-swap on `setActiveWindow` —
-//! `panel_ids`, `file_mod_times`, `file_explorer`, `lsp`, the
+//! `panel_ids`, `file_explorer`, `lsp`, the
 //! `splits` pair, `buffers`, `buffer_metadata`, the terminal
 //! subsystem (`terminal_manager` + `terminal_buffers` +
 //! `terminal_backing_files` + `terminal_log_files`),
@@ -40,16 +40,14 @@
 //! windows that have never been activated).
 
 pub mod buffers;
-pub mod process_group;
 
 pub use buffers::WindowBuffers;
-pub use process_group::{LocalSignaller, ProcessGroupEntry, ProcessGroups, Signaller};
 
 use crate::app::types::ChromeLayout;
 use crate::app::window_resources::WindowResources;
 use crate::model::event::{Event, LeafId};
 use crate::services::lsp::diagnostics::AnchoredDiagnostic;
-use crate::services::lsp::manager::LspManager;
+use crate::services::lsp::manager::{configure_lsp_servers, LspManager};
 use crate::types::LspFeature;
 use crate::view::file_tree::FileTreeView;
 use crate::view::split::{SplitManager, SplitViewState};
@@ -88,7 +86,7 @@ pub(crate) fn visible_range(
 /// `setActiveWindow` is a pointer write; reads of the active
 /// window's state route through Editor accessors
 /// (`split_manager()`, `file_explorer()`, `lsp()`,
-/// `panel_ids()`, `file_mod_times()`, …). Cross-window access goes
+/// `panel_ids()`, …). Cross-window access goes
 /// through `Editor.windows.get(&id)` directly.
 /// A clickable path-link highlighted under a Ctrl+hover in the live terminal
 /// grid. Coordinates are relative to the terminal content area.
@@ -517,13 +515,6 @@ pub struct Window {
     /// the new window's tree (or none, if it hasn't been opened yet).
     pub file_explorer: Option<FileTreeView>,
 
-    /// Polling-based mtime cache for auto-revert. Auto-revert only
-    /// fires for the active window's files; inactive windows' mtimes
-    /// stay frozen at dive-out time and resync on dive-back —
-    /// matching the user's mental model that a dormant window "is
-    /// paused".
-    pub file_mod_times: HashMap<PathBuf, std::time::SystemTime>,
-
     /// LSP manager (running language servers, configs, per-language
     /// root URIs). Each window owns its own LSP set, rooted at its
     /// project root; inactive windows' servers remain running in the
@@ -563,6 +554,10 @@ pub struct Window {
     /// because undo history is buffer-scoped — closing a window
     /// drops the buffer and its log together.
     pub event_logs: HashMap<BufferId, crate::model::event::EventLog>,
+
+    /// File buffers that are replicas of a workspace server's documents
+    /// (`app/shared_docs.rs`): their sync with the server, by buffer.
+    pub(crate) shared_docs: HashMap<BufferId, crate::app::shared_docs::DocSync>,
 
     /// File buffers restored as **empty placeholders** because this window's
     /// authority is remote: reading their content synchronously during restore
@@ -1025,10 +1020,6 @@ pub struct Window {
     /// when it's showing a buffer view.
     pub overlay_preview_state: Option<crate::app::types::OverlayPreviewState>,
 
-    /// Tracks rapid file-change events for debouncing the auto-revert
-    /// reload trigger.
-    pub file_rapid_change_counts: HashMap<PathBuf, (std::time::Instant, u32)>,
-
     /// Cursor-position snapshot captured when the user opens the
     /// goto-line prompt, restored on Esc.
     pub(crate) goto_line_preview: Option<crate::app::GotoLinePreviewSnapshot>,
@@ -1187,12 +1178,13 @@ pub struct Window {
     /// don't pin the underlying map across mutations.
     pub stored_folding_ranges: Arc<HashMap<String, Vec<lsp_types::FoldingRange>>>,
 
-    /// Per-directory mtime cache (paired with `file_mod_times`) for
+    /// Per-directory mtime cache for
     /// detecting file-tree changes in this window. Per-window because
     /// the file tree is per-window.
     pub dir_mod_times: HashMap<PathBuf, std::time::SystemTime>,
 
-    /// Last time auto-revert polled this window's open buffers.
+    /// Last time this window paced the workspace server's look at its
+    /// documents' files.
     pub last_auto_revert_poll: std::time::Instant,
 
     /// Last time the file-tree change-detection poll fired for this window.
@@ -1208,12 +1200,6 @@ pub struct Window {
     /// submodule/worktree gitdirs (`.git/modules/<x>/index`) are not
     /// dropped by a `.git/index` suffix match.
     pub watched_git_indexes: Vec<PathBuf>,
-
-    /// Receiver for background file change poll results for this window.
-    /// `Some` while a metadata poll is in flight.
-    #[allow(clippy::type_complexity)]
-    pub pending_file_poll_rx:
-        Option<std::sync::mpsc::Receiver<Vec<(PathBuf, Option<std::time::SystemTime>)>>>,
 
     /// Receiver for background directory change poll results for this window.
     /// The second element carries mtimes for all watched `.git/index` files
@@ -1439,15 +1425,6 @@ pub struct Window {
     /// window has its own paste buffer; cross-window file ops would
     /// require a separately-shared clipboard.
     pub file_explorer_clipboard: Option<crate::app::file_explorer::FileExplorerClipboard>,
-
-    /// Process-group tracking for everything this window owns
-    /// (today: pty children from `terminal_manager.spawn`).
-    /// Exposed through `signal_all` so window-level lifecycle
-    /// operations can terminate every spawned process in one
-    /// call regardless of how many terminals the window owns —
-    /// see [`process_group`] module docs for the authority-
-    /// pluggable `Signaller` design.
-    pub process_groups: ProcessGroups,
 }
 
 /// The last LSP request that expired for a language.
@@ -1475,37 +1452,6 @@ impl LspRequestTimeoutRecord {
     pub fn explains_empty_result(&self) -> bool {
         self.at.elapsed() < std::time::Duration::from_secs(5)
     }
-}
-
-/// Apply language-server configuration to a freshly-created
-/// [`LspManager`]: per-language configs, the universal (global)
-/// servers, and the Deno auto-detection override. Shared by every
-/// window's construction so the server set is identical regardless of
-/// how the window came to exist (boot, orchestrator new-session,
-/// disk-restored shell).
-pub(crate) fn configure_lsp_servers(lsp: &mut LspManager, config: &crate::config::Config) {
-    use crate::types::LspServerConfig;
-
-    // Global master switch — gates auto-start of every server below.
-    lsp.set_globally_enabled(config.lsp_enabled);
-
-    // Per-language servers from config.
-    for (language, lsp_configs) in &config.lsp {
-        lsp.set_language_configs(language.clone(), lsp_configs.as_slice().to_vec());
-    }
-
-    // Universal (global) servers — spawned once, shared across languages.
-    let universal_servers: Vec<LspServerConfig> = config
-        .universal_lsp
-        .values()
-        .flat_map(|lc| lc.as_slice().to_vec())
-        .filter(|c| c.enabled)
-        .collect();
-    lsp.set_universal_configs(universal_servers);
-
-    // Project conventions that pick a different server for a language —
-    // `deno lsp` for a workspace with a `deno.json` — live in plugins
-    // (`plugins/deno_lsp.ts`), not here (#2981).
 }
 
 /// Build the [`LspManager`] every window owns: rooted at the window's
@@ -1537,13 +1483,42 @@ pub(crate) fn build_window_lsp(
     // trust gates spawning. Doing this here (rather than via a later
     // `set_boot_authority`) means the manager is never left pointing at a
     // backend that doesn't match the authority the window was built with.
+    configure_lsp_servers(&mut lsp, &resources.config);
+    point_lsp_at(&mut lsp, authority, bridge);
+    lsp
+}
+
+/// Point a window's language servers at `authority`'s backend: on a
+/// workspace server in this process, its language servers (one set for the
+/// workspace, not a second one here).
+fn point_lsp_at(
+    lsp: &mut LspManager,
+    authority: &crate::services::authority::Authority,
+    #[cfg_attr(not(feature = "runtime"), allow(unused_variables))]
+    bridge: &crate::services::async_bridge::AsyncBridge,
+) {
     lsp.set_long_running_spawner(authority.long_running_spawner.clone());
     lsp.set_path_translation(authority.path_translation.clone());
     lsp.set_filesystem(authority.filesystem.clone());
     lsp.set_workspace_trust(authority.workspace_trust.clone());
+    #[cfg(feature = "runtime")]
+    lsp.attach(
+        authority
+            .shared_docs
+            .as_ref()
+            .and_then(|docs| docs.language_servers(bridge)),
+    );
+}
 
-    configure_lsp_servers(&mut lsp, &resources.config);
-    lsp
+impl Window {
+    /// Put this window on `connection`: its backend, its language servers.
+    pub(crate) fn set_connection(
+        &mut self,
+        connection: std::sync::Arc<crate::services::authority::Connection>,
+    ) {
+        point_lsp_at(&mut self.lsp, &connection.authority, &self.bridge);
+        self.connection = connection;
+    }
 }
 
 /// Outcome of [`Window::claim_next_key`].
@@ -2611,7 +2586,6 @@ impl Window {
             recovery_notices: Vec::new(),
             connection,
             file_explorer: None,
-            file_mod_times: HashMap::new(),
             plugin_state: HashMap::new(),
             authority_spec: crate::services::authority::SessionAuthoritySpec::Local,
             remote_reconnect_error: None,
@@ -2713,7 +2687,6 @@ impl Window {
             ),
             pending_search_range: None,
             overlay_preview_state: None,
-            file_rapid_change_counts: HashMap::new(),
             goto_line_preview: None,
             pending_async_prompt_callback: None,
             pending_file_pick_callback: None,
@@ -2756,7 +2729,7 @@ impl Window {
             git_index_resolved: false,
             watched_git_indexes: Vec::new(),
             pending_git_index_rx: None,
-            pending_file_poll_rx: None,
+            shared_docs: Default::default(),
             pending_dir_poll_rx: None,
             ephemeral_terminals: std::collections::HashSet::new(),
             terminal_commands: std::collections::HashMap::new(),
@@ -2812,7 +2785,6 @@ impl Window {
             animations: crate::view::animation::AnimationRunner::default(),
             plugin_errors: Vec::new(),
             file_explorer_clipboard: None,
-            process_groups: ProcessGroups::default(),
             resources,
         }
     }
@@ -5041,6 +5013,23 @@ impl Window {
         if changes.is_empty() {
             return false;
         }
+        // The workspace server tells its servers of its document's edits;
+        // the diagnostics and hints of the edited text are asked for here,
+        // as below.
+        if self.lsp_synced_by_server(buffer_id) {
+            self.scheduled_diagnostic_pull = Some((
+                buffer_id,
+                std::time::Instant::now() + std::time::Duration::from_millis(1000),
+            ));
+            if self.resources.config.editor.enable_inlay_hints {
+                self.scheduled_inlay_hints_request = Some((
+                    buffer_id,
+                    std::time::Instant::now()
+                        + std::time::Duration::from_millis(INLAY_HINTS_DEBOUNCE_MS),
+                ));
+            }
+            return false;
+        }
 
         let metadata = match self.buffer_metadata.get(&buffer_id) {
             Some(m) => m,
@@ -5278,6 +5267,10 @@ impl Window {
     /// survives the reopen. `didClose` is what makes the task forget the
     /// version, so the next open is accepted (#3038).
     pub(crate) fn notify_lsp_buffer_closed(&mut self, buffer_id: BufferId) {
+        // The workspace server closes its document there when it goes.
+        if self.lsp_synced_by_server(buffer_id) {
+            return;
+        }
         let Some(metadata) = self.buffer_metadata.get(&buffer_id) else {
             return;
         };

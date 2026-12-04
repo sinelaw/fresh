@@ -15,7 +15,7 @@ use std::path::PathBuf;
 /// went when the panel became a native region in the shell's tree. The type
 /// outlived them as a namespace around this one predicate, which is a
 /// function about paths and belongs beside the row that asks it.
-fn folder_has_modified_files(
+pub(crate) fn folder_has_modified_files(
     folder_path: &PathBuf,
     files_with_unsaved_changes: &HashSet<PathBuf>,
 ) -> bool {

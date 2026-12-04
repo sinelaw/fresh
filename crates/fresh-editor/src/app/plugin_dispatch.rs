@@ -11,6 +11,7 @@
 //!   lifecycle management, and view-control commands callable from
 //!   plugin code.
 
+use super::panel_host::PanelHost as _;
 use fresh_editor_core::model::host_path::AsHostPath;
 use std::sync::Arc;
 
@@ -1395,6 +1396,18 @@ impl Editor {
                     .unwrap()
                     .resolve_callback(callback_id, "null".to_string());
             }
+            PluginCommand::WorkspaceServer {
+                op,
+                args,
+                callback_id,
+            } => {
+                let reply = self.workspace_server_request(&op, &args);
+                let plugins = self.plugin_manager.read().unwrap();
+                match reply {
+                    Ok(v) => plugins.resolve_callback(callback_id, v.to_string()),
+                    Err(e) => plugins.reject_callback(callback_id, format!("{e:#}")),
+                }
+            }
             PluginCommand::CreateWindowWithTerminal {
                 root,
                 label,
@@ -1486,7 +1499,8 @@ impl Editor {
                 // boot-time discovery can't rediscover it. Best-effort, like
                 // discovery's own GC: a failed unlink just leaves the file to
                 // be retried next launch rather than aborting the delete.
-                if let Err(e) = crate::workspace::Workspace::delete(&root) {
+                let args = serde_json::json!({ "root": root.to_string_lossy() });
+                if let Err(e) = self.workspace_server_request("workspace.forget", &args) {
                     tracing::warn!(
                         "DeleteWorkspace: could not forget workspace for {:?}: {e}",
                         root
@@ -1912,7 +1926,7 @@ impl Editor {
                 // Park the outcome where the host loop (daemon or in-process
                 // control socket) picks it up and answers the caller waiting on
                 // this request id.
-                crate::server::command_access::complete(request_id, ok, output, error);
+                crate::session_daemon::command_access::complete(request_id, ok, output, error);
             }
             PluginCommand::ExecuteActions { actions } => {
                 self.without_macro_recording(|editor| editor.handle_execute_actions(actions));
@@ -2570,7 +2584,7 @@ impl Editor {
                 spec,
             } => {
                 let key = crate::widgets::PanelKey::new(plugin, panel_id);
-                self.handle_update_widget_panel(&key, spec);
+                self.update_widget_panel(&key, spec);
             }
 
             PluginCommand::UnmountWidgetPanel { plugin, panel_id } => {
@@ -3143,37 +3157,27 @@ impl Editor {
             tracing::warn!("SaveBufferToPath: refused {}: {refusal}", path.display());
             return;
         }
-        if let Some(state) = self
-            .windows
-            .get_mut(&self.active_window)
-            .map(|w| &mut w.buffers)
-            .expect("active window present")
-            .get_mut(&buffer_id)
-        {
-            // Save to the specified path
-            match state
-                .buffer
-                .save_to_file(&path, &self.dir_context.recovery_dir())
-            {
-                Ok(()) => {
-                    // Finalize the buffer that was saved, which need not be
-                    // the active one: finalizing the active buffer deleted
-                    // the hot-exit entry of a buffer still holding unsaved
-                    // work, left the saved one marked for a backup, and ran
-                    // the saved buffer's on-save actions on the active one.
-                    if let Err(e) = self.finalize_save_buffer(buffer_id, Some(path), false) {
-                        tracing::warn!("Failed to finalize save: {}", e);
-                    }
-                    tracing::debug!("Saved buffer {:?} to path", buffer_id);
-                }
-                Err(e) => {
-                    self.handle_set_status(format!("Error saving: {}", e));
-                    tracing::error!("Failed to save buffer to path: {}", e);
-                }
-            }
-        } else {
+        if !self.buffers().contains_key(&buffer_id) {
             self.handle_set_status(format!("Buffer {:?} not found", buffer_id));
             tracing::warn!("SaveBufferToPath: buffer {:?} not found", buffer_id);
+            return;
+        }
+        match self.save_shared_doc_as(self.active_window, buffer_id, &path) {
+            Ok(()) => {
+                // Finalize the buffer that was saved, which need not be
+                // the active one: finalizing the active buffer deleted
+                // the hot-exit entry of a buffer still holding unsaved
+                // work, left the saved one marked for a backup, and ran
+                // the saved buffer's on-save actions on the active one.
+                if let Err(e) = self.finalize_save_buffer(buffer_id, Some(path), false) {
+                    tracing::warn!("Failed to finalize save: {}", e);
+                }
+                tracing::debug!("Saved buffer {:?} to path", buffer_id);
+            }
+            Err(e) => {
+                self.handle_set_status(format!("Error saving: {}", e));
+                tracing::error!("Failed to save buffer to path: {}", e);
+            }
         }
     }
 
@@ -4102,8 +4106,6 @@ impl Editor {
         // spawn (e.g. "Cancel Startup" on the Remote
         // Indicator popup during `devcontainer up`).
         if let (Some(runtime), Some(bridge)) = (&self.tokio_runtime, &self.async_bridge) {
-            use tokio::io::{AsyncReadExt, BufReader};
-
             let effective_cwd = cwd.or_else(|| {
                 std::env::current_dir()
                     .map(|p| p.to_string_lossy().to_string())
@@ -4111,106 +4113,21 @@ impl Editor {
             });
             let sender = bridge.sender();
             let process_id = callback_id.as_u64();
-
-            // Workspace Trust gates host spawns too. `spawnHostProcess`
-            // deliberately bypasses the authority spawner, so the choke-point
-            // guard never sees it — enforce the level here directly. Blocked
-            // fails every host spawn; Restricted refuses repo-local
-            // executables. Without this, Blocked wouldn't actually block
-            // everything.
-            if let crate::services::workspace_trust::SpawnDecision::Deny(reason) = self
-                .authority()
-                .workspace_trust
-                .decide(&command, effective_cwd.as_deref())
-            {
-                #[allow(clippy::let_underscore_must_use)]
-                let _ = sender.send(AsyncMessage::PluginProcessOutput {
-                    process_id,
-                    stdout: String::new(),
-                    stderr: reason,
-                    exit_code: -1,
-                });
-                return;
-            }
-
-            let (kill_tx, mut kill_rx) = tokio::sync::oneshot::channel::<()>();
+            // Workspace Trust gates host spawns too (`run_on_host` asks it):
+            // this bypasses the authority spawner, whose guard never sees it.
+            let trust = self.authority().workspace_trust.clone();
+            let (kill_tx, kill_rx) = tokio::sync::oneshot::channel::<()>();
             self.host_process_handles.insert(process_id, kill_tx);
 
             runtime.spawn(async move {
-                use crate::services::process_hidden::HideWindow;
-                // Resolved as the local spawner resolves (`PATH` order and
-                // `.cmd` shims on Windows), not by `CreateProcess`'s own
-                // search, which puts `System32` ahead of `PATH`; and a
-                // `cmd /c <command>` passed as cmd.exe reads it.
-                let mut cmd = crate::services::remote::host_command(&command, &args);
-                // As for `run` (`LocalProcessSpawner`): nothing writes to it,
-                // and one reading the editor's stdin could wait forever.
-                cmd.stdin(std::process::Stdio::null());
-                cmd.stdout(std::process::Stdio::piped());
-                cmd.stderr(std::process::Stdio::piped());
-                cmd.hide_window();
-                if let Some(ref dir) = effective_cwd {
-                    cmd.current_dir(dir);
-                }
-                let mut child = match cmd.spawn() {
-                    Ok(c) => c,
-                    Err(e) => {
-                        #[allow(clippy::let_underscore_must_use)]
-                        let _ = sender.send(AsyncMessage::PluginProcessOutput {
-                            process_id,
-                            stdout: String::new(),
-                            stderr: e.to_string(),
-                            exit_code: -1,
-                        });
-                        return;
-                    }
-                };
-
-                // Take the pipes out of the Child so the
-                // reader tasks own them; then `child.wait()`
-                // has exclusive mutable access for the
-                // kill-or-exit select. Matches the
-                // fresh-plugin-runtime process.rs pattern.
-                let stdout_pipe = child.stdout.take();
-                let stderr_pipe = child.stderr.take();
-
-                let stdout_fut = async {
-                    let mut buf = String::new();
-                    if let Some(s) = stdout_pipe {
-                        #[allow(clippy::let_underscore_must_use)]
-                        let _ = BufReader::new(s).read_to_string(&mut buf).await;
-                    }
-                    buf
-                };
-                let stderr_fut = async {
-                    let mut buf = String::new();
-                    if let Some(s) = stderr_pipe {
-                        #[allow(clippy::let_underscore_must_use)]
-                        let _ = BufReader::new(s).read_to_string(&mut buf).await;
-                    }
-                    buf
-                };
-                let wait_fut = async {
-                    tokio::select! {
-                        status = child.wait() => {
-                            status.map(|s| s.code().unwrap_or(-1)).unwrap_or(-1)
-                        }
-                        _ = &mut kill_rx => {
-                            // Best-effort SIGKILL + reap.
-                            // Children of the killed
-                            // process may leak (Q-C2).
-                            #[allow(clippy::let_underscore_must_use)]
-                            let _ = child.start_kill();
-                            child
-                                .wait()
-                                .await
-                                .map(|s| s.code().unwrap_or(-1))
-                                .unwrap_or(-1)
-                        }
-                    }
-                };
-                let (stdout, stderr, exit_code) = tokio::join!(stdout_fut, stderr_fut, wait_fut);
-
+                let (stdout, stderr, exit_code) = crate::services::remote::run_on_host(
+                    &command,
+                    &args,
+                    effective_cwd.as_deref(),
+                    &trust,
+                    kill_rx,
+                )
+                .await;
                 #[allow(clippy::let_underscore_must_use)]
                 let _ = sender.send(AsyncMessage::PluginProcessOutput {
                     process_id,
@@ -6143,31 +6060,7 @@ impl Editor {
         spec: fresh_core::api::WidgetSpec,
         options: fresh_core::api::WidgetPanelOptions,
     ) {
-        // The description reads what this writes; see
-        // `Editor::shell_description_stale`.
-        self.shell_description_stale = true;
-        // Mount = clean slate. Instance state and focus key reset
-        // so a plugin that re-mounts (e.g. reopening a panel with
-        // a fresh prefill) sees its spec values take effect. To
-        // *preserve* state across renders, the plugin uses Update.
-        let ink = self.markdown_ink();
-        let out = crate::widgets::resolve_panel(
-            &spec,
-            &std::collections::HashMap::new(),
-            "",
-            options.auto_focus_first(),
-            Some(ink.ctx()),
-        );
-        self.widget_registry.mount(
-            panel_key.clone(),
-            buffer_id,
-            spec,
-            out.instance_states,
-            out.focus_key,
-            options.auto_focus_first(),
-            options.page(),
-            options.focus_follows_cursor(),
-        );
+        self.mount_widget_panel(panel_key.clone(), buffer_id, spec, &options);
         // A page's window is the tree's; this is the host's handle on it,
         // born with the panel and dropped with it.
         if options.page() {
@@ -6192,396 +6085,6 @@ impl Editor {
             panel_key,
             buffer_id
         );
-    }
-
-    fn handle_update_widget_panel(
-        &mut self,
-        panel_key: &crate::widgets::PanelKey,
-        spec: fresh_core::api::WidgetSpec,
-    ) {
-        // The description reads what this writes; see
-        // `Editor::shell_description_stale`.
-        self.shell_description_stale = true;
-        if let Some(p) = self.tree_projections.borrow().get(panel_key) {
-            p.retain_trees_of(&spec);
-        }
-        let prev = match self.widget_registry.instance_states(panel_key) {
-            Some(s) => s.clone(),
-            None => {
-                tracing::debug!(
-                    "UpdateWidgetPanel for unknown panel {} ignored (not mounted)",
-                    panel_key
-                );
-                return;
-            }
-        };
-        let prev_focus = self
-            .widget_registry
-            .focus_key(panel_key)
-            .map(|s| s.to_string())
-            .unwrap_or_default();
-        // The policy the mount set, not a fresh default: a repaint that
-        // resolved focus differently from the mount is exactly the drift
-        // `auto_focus_first` exists to prevent.
-        let auto_focus_first = self
-            .widget_registry
-            .get(panel_key)
-            .map(|p| p.auto_focus_first)
-            .unwrap_or(true);
-        let ink = self.markdown_ink();
-        let out = crate::widgets::resolve_panel(
-            &spec,
-            &prev,
-            &prev_focus,
-            auto_focus_first,
-            Some(ink.ctx()),
-        );
-        match self
-            .widget_registry
-            .update(panel_key, spec, out.instance_states, out.focus_key)
-        {
-            // The buffer's rows are the tree's, written once the frame lays
-            // the new spec out — see `app::pane_mirror`.
-            Ok(_) => {}
-            Err(()) => {
-                tracing::debug!(
-                    "UpdateWidgetPanel for unknown panel {} ignored (not mounted)",
-                    panel_key
-                );
-            }
-        }
-    }
-
-    /// Apply a `WidgetMutation` in place, then re-render the panel.
-    /// This is the IPC fast path: the plugin doesn't re-transmit
-    /// the full spec; it sends one targeted change. The host
-    /// mutates the registry's spec / instance state and re-renders
-    /// against the just-mutated state.
-    pub(crate) fn handle_widget_mutate(
-        &mut self,
-        panel_key: &crate::widgets::PanelKey,
-        mutation: fresh_core::api::WidgetMutation,
-    ) {
-        use fresh_core::api::WidgetMutation;
-
-        // Look up the panel; bail if unknown.
-        if self.widget_registry.get(panel_key).is_none() {
-            tracing::debug!(
-                "WidgetMutate for unknown panel {} ignored (not mounted)",
-                panel_key
-            );
-            return;
-        }
-
-        match mutation {
-            WidgetMutation::SetValue {
-                widget_key,
-                value,
-                cursor_byte,
-            } => {
-                // Value+cursor live in instance state for the unified
-                // Text widget. Preserve `scroll` and `multiline` from
-                // the previous editor across the mutation so
-                // multi-line viewport offsets don't snap on a
-                // plugin-driven update; the renderer re-clamps next
-                // render anyway.
-                if let Some(panel) = self.widget_registry.get_mut(panel_key) {
-                    // Preserve `scroll` + `multiline` so plugin-
-                    // driven SetValue doesn't snap the viewport,
-                    // and preserve `completions` /
-                    // `completion_selected_index` so the popup
-                    // (if open) doesn't disappear on a value
-                    // mutation that happens to land while the
-                    // user is mid-keystroke.
-                    let (scroll, multiline, completions, sel_idx, scroll_off, navigated) =
-                        match panel.instance_states.get(&widget_key) {
-                            Some(crate::widgets::WidgetInstanceState::Text {
-                                editor,
-                                scroll,
-                                completions,
-                                completion_selected_index,
-                                completion_scroll_offset,
-                                completion_navigated,
-                                ..
-                            }) => (
-                                *scroll,
-                                editor.multiline,
-                                completions.clone(),
-                                *completion_selected_index,
-                                *completion_scroll_offset,
-                                *completion_navigated,
-                            ),
-                            _ => (0u32, true, Vec::new(), 0usize, 0u32, false),
-                        };
-                    let mut editor = if multiline {
-                        crate::primitives::text_edit::TextEdit::with_text(&value)
-                    } else {
-                        crate::primitives::text_edit::TextEdit::single_line_with_text(&value)
-                    };
-                    let target = match cursor_byte {
-                        Some(c) if c >= 0 => (c as usize).min(value.len()),
-                        _ => value.len(),
-                    };
-                    editor.set_cursor_from_flat(target);
-                    panel.instance_states.insert(
-                        widget_key,
-                        crate::widgets::WidgetInstanceState::Text {
-                            editor,
-                            scroll,
-                            completions,
-                            completion_selected_index: sel_idx,
-                            completion_scroll_offset: scroll_off,
-                            completion_navigated: navigated,
-                        },
-                    );
-                }
-            }
-            WidgetMutation::SetChecked {
-                widget_key,
-                checked,
-            } => {
-                // Toggle checked lives in the spec (not instance
-                // state). Walk the spec, find the Toggle by key,
-                // mutate.
-                if let Some(panel) = self.widget_registry.get_mut(panel_key) {
-                    crate::widgets::set_toggle_checked_in_spec(
-                        std::rc::Rc::make_mut(&mut panel.spec),
-                        &widget_key,
-                        checked,
-                    );
-                }
-            }
-            WidgetMutation::SetSelectedIndex { widget_key, index } => {
-                // Selected index lives in instance state for both List
-                // and Tree widgets — dispatch on the existing variant so
-                // a plugin-driven selection move on a Tree (e.g. Search &
-                // Replace "next match") actually updates the Tree instead
-                // of clobbering it with a List state (which drops the
-                // expanded-keys set and never moves the highlight).
-                if let Some(panel) = self.widget_registry.get_mut(panel_key) {
-                    panel.set_selected_index(&widget_key, index);
-                }
-            }
-            WidgetMutation::SetSelectedKey { widget_key, key } => {
-                if let Some(panel) = self.widget_registry.get_mut(panel_key) {
-                    panel.set_selected_key(&widget_key, &key);
-                }
-            }
-            WidgetMutation::SetNumber { widget_key, value } => {
-                // Number value is host-owned instance state; clamp to
-                // the widget's bounds and write it. The trailing
-                // rerender repaints. No `change` event — a plugin-driven
-                // set is not a user edit (matches SetValue).
-                if let Some(panel) = self.widget_registry.get_mut(panel_key) {
-                    if let Some(spec) = crate::widgets::find_widget_by_key(&panel.spec, &widget_key)
-                    {
-                        let state = crate::widgets::kinds::number::set_value_state(spec, value);
-                        panel.instance_states.insert(widget_key.clone(), state);
-                    }
-                }
-            }
-            WidgetMutation::SetDropdown { widget_key, index } => {
-                // Dropdown selected index is host-owned instance state;
-                // clamp to the option set and write it. The trailing
-                // rerender repaints. No `change` event (matches SetValue).
-                if let Some(panel) = self.widget_registry.get_mut(panel_key) {
-                    if let Some(spec) = crate::widgets::find_widget_by_key(&panel.spec, &widget_key)
-                    {
-                        let state = crate::widgets::kinds::dropdown::set_index_state(
-                            spec,
-                            panel.instance_states.get(&widget_key),
-                            index,
-                        );
-                        panel.instance_states.insert(widget_key.clone(), state);
-                    }
-                }
-            }
-            WidgetMutation::SetDualIncluded {
-                widget_key,
-                included,
-            } => {
-                // DualList included order is host-owned instance state;
-                // drop unknown values and preserve/reset cursors. The
-                // trailing rerender repaints. No `change` event.
-                if let Some(panel) = self.widget_registry.get_mut(panel_key) {
-                    if let Some(spec) = crate::widgets::find_widget_by_key(&panel.spec, &widget_key)
-                    {
-                        let state = crate::widgets::kinds::dual_list::set_included_state(
-                            spec,
-                            panel.instance_states.get(&widget_key),
-                            &included,
-                        );
-                        panel.instance_states.insert(widget_key.clone(), state);
-                    }
-                }
-            }
-            WidgetMutation::SetCompletions { widget_key, items } => {
-                // Update completion popup state on a Text widget.
-                // Non-empty `items` opens the popup and resets the
-                // host-managed selection to the top candidate;
-                // empty closes it. The candidates are host state a
-                // field nobody has typed in does not have yet, so this
-                // is one of the handlers that seeds it
-                // (`text::ensure_text_state`).
-                if let Some(panel) = self.widget_registry.get_mut(panel_key) {
-                    if let Some(widget) =
-                        crate::widgets::find_widget_by_key(&panel.spec, &widget_key).cloned()
-                    {
-                        crate::widgets::kinds::text::ensure_text_state(&widget, &widget_key, panel);
-                    }
-                    if let Some(crate::widgets::WidgetInstanceState::Text {
-                        completions,
-                        completion_selected_index,
-                        completion_scroll_offset,
-                        completion_navigated,
-                        ..
-                    }) = panel.instance_states.get_mut(&widget_key)
-                    {
-                        // A combo box's ↓ asked for this list and marked the
-                        // empty one entered, so its first candidate is
-                        // highlighted as it arrives (`kinds::text` — an empty
-                        // list is otherwise never entered).
-                        let stepped_in = completions.is_empty() && *completion_navigated;
-                        *completions = items;
-                        *completion_selected_index = 0;
-                        *completion_scroll_offset = 0;
-                        // Otherwise a (re)opened popup is not yet "entered":
-                        // Tab / Enter act on the form until the user steps in
-                        // with ↑/↓. (Closing — empty `items` — also resets
-                        // it, harmlessly.)
-                        *completion_navigated = stepped_in && !completions.is_empty();
-                    }
-                }
-            }
-            WidgetMutation::SetItems {
-                widget_key,
-                items,
-                item_keys,
-            } => {
-                // List items live in the spec.
-                if let Some(panel) = self.widget_registry.get_mut(panel_key) {
-                    crate::widgets::set_list_items_in_spec(
-                        std::rc::Rc::make_mut(&mut panel.spec),
-                        &widget_key,
-                        items,
-                        item_keys,
-                    );
-                }
-            }
-            WidgetMutation::SetExpandedKeys { widget_key, keys } => {
-                // Tree expanded_keys lives in instance state.
-                if let Some(panel) = self.widget_registry.get_mut(panel_key) {
-                    // Selection carries through the one resolver, so a
-                    // mutation on a tree nobody has touched keeps the spec's
-                    // seeded selection instead of blanking it. The scroll
-                    // offset is not here at all any more — it is the
-                    // viewport's.
-                    let prev_sel =
-                        match crate::widgets::find_widget_by_key(&panel.spec, &widget_key) {
-                            Some(spec) => {
-                                let r = crate::widgets::kinds::tree::resolve(
-                                    spec,
-                                    &widget_key,
-                                    &panel.instance_states,
-                                );
-                                r.selected
-                            }
-                            None => -1,
-                        };
-                    let expanded: std::collections::HashSet<String> = keys.into_iter().collect();
-                    panel.instance_states.insert(
-                        widget_key,
-                        crate::widgets::WidgetInstanceState::Tree {
-                            selected_index: prev_sel,
-                            expanded_keys: expanded,
-                        },
-                    );
-                }
-            }
-            WidgetMutation::SetCheckedKeys {
-                widget_key,
-                checked,
-                keys,
-            } => {
-                // Tree node `checked` lives in the spec (not instance
-                // state) — the plugin is the source of truth and can
-                // re-derive the boolean from its model on every spec
-                // emit. The mutator just stamps the new value into the
-                // matching nodes so the next render reflects it
-                // immediately, without round-tripping through the
-                // plugin.
-                if let Some(panel) = self.widget_registry.get_mut(panel_key) {
-                    crate::widgets::set_tree_checked_keys_in_spec(
-                        std::rc::Rc::make_mut(&mut panel.spec),
-                        &widget_key,
-                        checked,
-                        &keys,
-                    );
-                }
-            }
-            WidgetMutation::AppendTreeNodes {
-                widget_key,
-                new_nodes,
-                new_item_keys,
-            } => {
-                if let Some(panel) = self.widget_registry.get_mut(panel_key) {
-                    crate::widgets::append_tree_nodes_in_spec(
-                        std::rc::Rc::make_mut(&mut panel.spec),
-                        &widget_key,
-                        new_nodes,
-                        new_item_keys,
-                    );
-                }
-            }
-            WidgetMutation::SetRawEntries {
-                widget_key,
-                entries,
-            } => {
-                if let Some(panel) = self.widget_registry.get_mut(panel_key) {
-                    crate::widgets::set_raw_entries_in_spec(
-                        std::rc::Rc::make_mut(&mut panel.spec),
-                        &widget_key,
-                        entries,
-                    );
-                }
-            }
-            WidgetMutation::SetFocusKey { widget_key } => {
-                // Panel-level focus is a fact of the registry, not of the
-                // spec. The description marks the widget it names `autofocus`
-                // and the tree follows the mark on the next frame — the one
-                // that builds the widget, when the same plugin turn introduced
-                // it — so nothing here places focus in the tree. A key naming
-                // no tabbable is clamped by `rerender_widget_panel` below, the
-                // same as an empty key. No `focus` event: the plugin asked for
-                // this one, and `set_panel_focus_and_notify` exists for the
-                // moves it did not ask for.
-                self.widget_registry
-                    .decide_focus(panel_key, widget_key.clone());
-                // On a `focusFollowsCursor` page the reading row is half of
-                // what focus *is*, so it comes along here too — a plugin that
-                // focuses its search field from a hotkey means the reader to
-                // be at that field. Still no `focus` event: the plugin asked
-                // for this one.
-                self.seat_reading_row_on_focused_widget(panel_key, &widget_key);
-                self.shell_description_stale = true;
-            }
-            WidgetMutation::PreviewTreeMove {
-                widget_key,
-                source_key,
-                after_key,
-                label,
-            } => {
-                self.start_tree_move_preview(panel_key, widget_key, source_key, after_key, label);
-            }
-            WidgetMutation::EndTreeMovePreview { widget_key, commit } => {
-                self.end_tree_move_preview(panel_key, &widget_key, commit);
-            }
-        }
-
-        // Re-render with the mutated state. `rerender_widget_panel`
-        // reads the registry's current spec + instance state and
-        // pushes the result through the buffer.
-        self.rerender_widget_panel(panel_key);
     }
 
     fn handle_unmount_widget_panel(&mut self, panel_key: &crate::widgets::PanelKey) {
@@ -7445,42 +6948,25 @@ impl Editor {
         }
     }
 
-    /// Fan `signal` out to every process group the window
-    /// identified by `id` is tracking. The window's authority-
-    /// configured signaller (see `app/window/process_group.rs`)
-    /// decides how the signal is delivered. Failures from
-    /// individual groups land in the tracing log so a partial
-    /// failure surfaces without aborting the rest of the
-    /// stop flow.
+    /// Send `signal` to what window `id`'s terminals run: the server's
+    /// `workspace.signal` on the window's workspace, as every client
+    /// stops a workspace's processes.
     fn handle_signal_window(&mut self, id: fresh_core::WindowId, signal: &str) {
-        let Some(window) = self.windows.get_mut(&id) else {
+        let Some(stable_id) = self.windows.get(&id).map(|w| w.stable_id.clone()) else {
             tracing::warn!("Plugin SignalWindow targeted unknown window {:?}", id);
             return;
         };
-        let results = window.process_groups.signal_all(signal);
-        for (entry, result) in results {
-            match result {
-                Ok(true) => tracing::info!(
-                    "SignalWindow {:?}: {} → pid {} ({})",
-                    id,
-                    signal,
-                    entry.leader_pid,
-                    entry.label
-                ),
-                Ok(false) => tracing::debug!(
-                    "SignalWindow {:?}: pid {} ({}) already exited",
-                    id,
-                    entry.leader_pid,
-                    entry.label
-                ),
-                Err(e) => tracing::warn!(
-                    "SignalWindow {:?}: pid {} ({}): {}",
-                    id,
-                    entry.leader_pid,
-                    entry.label,
-                    e
-                ),
-            }
+        let Some(workspace) = self.server_workspace_of(&stable_id) else {
+            tracing::warn!(
+                "SignalWindow {:?}: its workspace is not open on the server",
+                id
+            );
+            return;
+        };
+        let args = serde_json::json!({ "workspace": workspace, "signal": signal });
+        match self.workspace_server_request("workspace.signal", &args) {
+            Ok(r) => tracing::info!("SignalWindow {:?}: {signal} → {r}", id),
+            Err(e) => tracing::warn!("SignalWindow {:?}: {e:#}", id),
         }
     }
 }

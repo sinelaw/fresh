@@ -109,11 +109,11 @@ pub fn run_gui(
     // Bind this process's in-process control socket so a `fresh` run inside an
     // embedded terminal forwards opens *and* drives the command channel
     // (`ListCommands` / `RunCommand`) back to this editor — same as the TUI
-    // path (main.rs) and the web path (webui::run). GUI mode used to bind it
+    // path (main.rs). GUI mode used to bind it
     // only lazily, when an agent terminal minted a `FRESH_CMD_TOKEN`; a plain
     // terminal therefore never advertised `FRESH_SESSION` at all. Best-effort:
     // on failure the editor still runs and nested launches open inline.
-    if let Err(e) = crate::server::local_control::start() {
+    if let Err(e) = crate::session_daemon::local_control::start() {
         tracing::warn!("Local control socket unavailable: {}", e);
     }
 
@@ -258,13 +258,13 @@ impl GuiApplication for EditorApp {
     fn tick(&mut self) -> AnyhowResult<bool> {
         // Drain nested-forward requests (file/dir opens from a `fresh` run in an
         // embedded terminal, and the `fresh --cmd` command channel) before the
-        // tick, exactly like the TUI loop (main.rs) and the web loop
-        // (webui::run), so queued work is applied on this same pass. Without
+        // tick, exactly like the TUI loop (main.rs), so queued work is
+        // applied on this same pass. Without
         // this, a request reaches the editor thread's queue and is never drained:
         // the handler thread parks on its reply forever and `fresh --cmd cmd
         // list` hangs in the agent's terminal. Cheap no-op until `start()` has
         // bound the socket; never blocks.
-        let control_changed = crate::server::local_control::pump(&mut self.editor);
+        let control_changed = crate::session_daemon::local_control::pump(&mut self.editor);
         let ticked = crate::app::editor_tick(&mut self.editor, || Ok(()))?;
         Ok(control_changed || ticked)
     }

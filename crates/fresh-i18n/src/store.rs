@@ -68,6 +68,25 @@ pub fn translate_in(locale: &str, key: &str) -> Option<&'static str> {
     TRANSLATIONS.read().unwrap().get(locale)?.get(key).copied()
 }
 
+/// Every key under `prefix` (`"lsp."`) in `locale`, each in that locale or,
+/// where it has none, in the fallback locale: what a client that shows the
+/// editor's own words is handed (the web client).
+pub fn strings_under(locale: &str, prefix: &str) -> Vec<(&'static str, &'static str)> {
+    ensure_loaded(FALLBACK_LOCALE);
+    ensure_loaded(locale);
+    let translations = TRANSLATIONS.read().unwrap();
+    let own = translations.get(locale);
+    let mut out: Vec<_> = translations
+        .get(FALLBACK_LOCALE)
+        .into_iter()
+        .flat_map(|c| c.iter())
+        .filter(|(k, _)| k.starts_with(prefix))
+        .map(|(k, v)| (*k, own.and_then(|c| c.get(k).copied()).unwrap_or(v)))
+        .collect();
+    out.sort_unstable();
+    out
+}
+
 /// Parse `locale`'s catalog if it has not been parsed yet.
 fn ensure_loaded(locale: &str) {
     if TRANSLATIONS.read().unwrap().contains_key(locale) {

@@ -12,6 +12,7 @@ import subprocess
 import re
 import threading
 import select
+import signal
 import time
 from concurrent.futures import ThreadPoolExecutor
 
@@ -574,6 +575,33 @@ def cmd_search_file(id, p):
 # === Process Operations ===
 
 
+def signal_group(proc, sig):
+    """Send `sig` to the process group `proc` leads (it was started in a
+    session of its own), or to `proc` alone where there are no groups."""
+    try:
+        if os.name == "posix":
+            os.killpg(proc.pid, sig)
+        else:
+            proc.send_signal(sig)
+    except (ProcessLookupError, PermissionError, OSError):
+        pass
+
+
+def stop_process(proc, grace=2):
+    """Stop `proc` and everything it started: SIGTERM to its group, then,
+    after `grace` seconds, SIGKILL to whatever of the group is left (the
+    leader may be gone while its children run on)."""
+    signal_group(proc, signal.SIGTERM)
+    try:
+        proc.wait(timeout=grace)
+    except subprocess.TimeoutExpired:
+        pass
+    if os.name == "posix":
+        signal_group(proc, signal.SIGKILL)
+    elif proc.poll() is None:
+        proc.kill()
+
+
 def cmd_exec(id, p):
     """Execute a process with streaming output."""
     cwd = validate_path(p["cwd"]) if p.get("cwd") else None
@@ -586,6 +614,9 @@ def cmd_exec(id, p):
             cwd=cwd,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
+            # A session (and so a process group) of its own, so stopping it
+            # reaches what it starts.
+            start_new_session=(os.name == "posix"),
         )
     except FileNotFoundError:
         send(id, e=f"command not found: {cmd}")
@@ -606,11 +637,7 @@ def cmd_exec(id, p):
             while proc.poll() is None:
                 # Check for cancellation
                 if id in cancelled:
-                    proc.terminate()
-                    try:
-                        proc.wait(timeout=2)
-                    except subprocess.TimeoutExpired:
-                        proc.kill()
+                    stop_process(proc)
                     send(id, e="cancelled")
                     return
 
@@ -660,11 +687,7 @@ def cmd_kill(id, p):
         proc = procs.get(target_id)
 
     if proc:
-        proc.terminate()
-        try:
-            proc.wait(timeout=2)
-        except subprocess.TimeoutExpired:
-            proc.kill()
+        stop_process(proc)
         send(id, r={})
     else:
         send(id, e="process not found")
@@ -678,7 +701,8 @@ def cmd_cancel(id, p):
     with lock:
         proc = procs.get(target_id)
     if proc:
-        proc.terminate()
+        # The streaming thread finishes the stop (`stop_process`).
+        signal_group(proc, signal.SIGTERM)
 
     send(id, r={})
 

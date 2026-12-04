@@ -1223,6 +1223,171 @@ type DirEntry = {
 };
 ```
 
+### `DocumentAlign`
+
+A table column's alignment.
+
+```typescript
+type DocumentAlign = "left" | "center" | "right";
+```
+
+### `DocumentDrawing`
+
+A drawing a program made of a code block (a diagram, a formula), which
+a document shows in the block's place: rows of text, each with the
+colours the program printed.
+
+```typescript
+type DocumentDrawing = {
+  /**
+  * What it is and what drew it, as the block's label
+  * (`"mermaid · termaid"`).
+  */
+  title: string;
+  rows: Array<DocumentDrawingRow>;
+};
+```
+
+### `DocumentDrawingRow`
+
+A row of a [`DocumentDrawing`]: its text, and its styled parts (byte
+ranges of the text).
+
+```typescript
+type DocumentDrawingRow = {
+  text: string;
+  overlays?: Array<VirtualLineTextOverlay>;
+};
+```
+
+### `DocumentLine`
+
+A source line's place in a document's structure, for a client that draws
+a compose view as a document (headings, flowing paragraphs, lists,
+quotes, code blocks, tables) rather than in character cells.
+
+Lines that `continues` join the block of the line above when it is one
+they can continue: a paragraph line joins a paragraph or a list item, a
+quote line a quote as deep, a code or table line a block of its kind.
+A line that `underlines` joins a paragraph above as its underline,
+making it a heading of that level (a setext heading), the whole line
+markup; with no paragraph above it is its own `kind`. No line joins
+below a joined underline. Every other line starts a block; a line with
+no document line is a paragraph of its own.
+
+```typescript
+type DocumentLine = {
+  kind: DocumentLineKind;
+  continues?: boolean;
+  /**
+  * A heading's level, 1 to 6.
+  */
+  level?: number;
+  /**
+  * A quote's nesting, 1 outermost.
+  */
+  depth?: number;
+  /**
+  * A list item's indent as written: the column its text starts at in
+  * the source (tabs to the next multiple of four), which is where an
+  * item nested in it puts its marker. A document lays items out by it,
+  * as the source aligns them.
+  */
+  indent?: number;
+  /**
+  * The level (1 or 2) of the heading this line makes of a paragraph
+  * right above it, as its underline (`===`, `---`).
+  */
+  underlines?: number;
+  /**
+  * A list item's marker as drawn: `"•"`, `"1."`, `"☐"`, `"☑"`.
+  */
+  marker?: string;
+  /**
+  * A code block's language, on its opening line.
+  */
+  lang?: string;
+  /**
+  * A table line's row.
+  */
+  row?: DocumentTableRow;
+  /**
+  * On a table's delimiter row: each column's alignment.
+  */
+  align?: Array<DocumentAlign | null>;
+  /**
+  * A table row's cells, in order: each from where its text may start to
+  * where the next begins.
+  */
+  cells?: Array<DocumentRange>;
+  /**
+  * The line's markup.
+  */
+  markup?: Array<DocumentMarkup>;
+  /**
+  * An image's file (`kind: "image"`): its absolute path, on the
+  * document's filesystem. Only a file is named here, never a URL: the
+  * editor fetches nothing from the network to show a document.
+  */
+  src?: string;
+  /**
+  * An image's text, said in its place where it is not shown.
+  */
+  alt?: string;
+  /**
+  * On a code block's opening line: a program's drawing of the block,
+  * shown in its place while no cursor is in the block (the source is
+  * shown then, to edit).
+  */
+  drawing?: DocumentDrawing;
+};
+```
+
+### `DocumentLineKind`
+
+What a source line is in a document's structure (`addDocumentLine`).
+
+```typescript
+type DocumentLineKind = "paragraph" | "heading" | "item" | "quote" | "code" | "table" | "rule" | "image";
+```
+
+### `DocumentMarkup`
+
+Source bytes `[start, end)` that are markup: a document hides them (or
+shows `text` in their place), except on a line holding a cursor, where
+they show as written.
+
+```typescript
+type DocumentMarkup = {
+  start: number;
+  end: number;
+  /**
+  * Drawn in the markup's place (an entity's character, a line break as
+  * `"\n"`); none: nothing.
+  */
+  text?: string;
+};
+```
+
+### `DocumentRange`
+
+A byte range of a buffer, `[start, end)`.
+
+```typescript
+type DocumentRange = {
+  start: number;
+  end: number;
+};
+```
+
+### `DocumentTableRow`
+
+A table line's row: its header, the delimiter row under it, or a body row.
+
+```typescript
+type DocumentTableRow = "header" | "delimiter" | "body";
+```
+
 ### `EditRule`
 
 One rule: when its key is pressed and the cursor's line matches, the
@@ -4908,24 +5073,19 @@ type TextPropertyEntry = {
   inlineOverlays?: Array<InlineOverlay>;
   /**
   * Pad this entry's text with spaces to this many columns (Unicode
-  * codepoints) when drawing. No-op when the text already has at least
-  * this many codepoints. Applied before overlays are resolved.
-  *
-  * **Render-only**: the padding is applied at draw time, so
-  * `getBufferText()` returns the unpadded text you supplied. Column
-  * alignment cannot be checked by reading the buffer back — if you need
-  * that, embed real spaces with `padEnd` instead.
+  * codepoints). No-op when the text already has at least this many
+  * codepoints. Applied before overlays are resolved, when the entry is
+  * laid into the buffer: the padding is part of the buffer's text, and
+  * `getBufferText()` returns it.
   */
   padToChars?: number;
   /**
   * Truncate this entry's text to at most this many columns (Unicode
-  * codepoints) when drawing. When the budget is greater than 3 the
-  * truncated tail is replaced with `...`; when it is 3 or less the text
-  * is cut at exactly the budget. Applied before `padToChars` and before
-  * overlays are resolved.
-  *
-  * **Render-only**, like `padToChars`: `getBufferText()` returns the full
-  * untruncated text.
+  * codepoints). When the budget is greater than 3 the truncated tail
+  * is replaced with `...`; when it is 3 or less the text is cut at
+  * exactly the budget. Applied before `padToChars` and before overlays
+  * are resolved, when the entry is laid into the buffer: `getBufferText()`
+  * returns the truncated text.
   */
   truncateToChars?: number;
   /**

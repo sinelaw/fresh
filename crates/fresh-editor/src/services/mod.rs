@@ -7,6 +7,7 @@ pub mod async_bridge;
 pub mod authority;
 pub mod clipboard;
 pub mod completion;
+pub mod disk_change;
 pub use fresh_editor_core::counters;
 pub mod editorconfig;
 pub mod env_provider;
@@ -14,6 +15,8 @@ pub mod env_provider;
 pub mod fd_wait;
 pub mod file_watcher;
 pub mod fs;
+/// Git's ignore rules, as git applies them (the explorer, file finding).
+pub mod gitignore;
 #[cfg(target_os = "linux")]
 pub use fresh_input_parser::gpm;
 /// Outbound HTTP(S); the only place `ureq`/TLS is used (gated by `http`).
@@ -21,10 +24,12 @@ pub mod http;
 pub use fresh_editor_core::log_dirs;
 pub mod lsp;
 pub use fresh_editor_core::packages;
+pub mod diff_baseline;
 pub mod plugins;
 pub mod program_resume;
 /// The project's file list, shared by Quick Open and project search.
 pub mod project_files;
+pub mod project_search;
 pub use fresh_editor_core::process_hidden;
 // Lives in `fresh-editor-core`: the impl blocks hang off `types::ProcessLimits`,
 // which is defined down there.

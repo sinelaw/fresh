@@ -1195,7 +1195,6 @@ impl SettingsState {
     }
 
     /// Set the target layer for saving changes.
-    #[cfg(test)]
     pub fn set_target_layer(&mut self, layer: ConfigLayer) {
         if layer != ConfigLayer::System {
             // Cannot target System layer (read-only)
@@ -1636,137 +1635,144 @@ impl SettingsState {
 
     /// Open the entry dialog for the map entry at `entry_idx`.
     pub fn open_entry_dialog(&mut self, entry_idx: usize) {
-        let Some(item) = self.current_item() else {
-            return;
-        };
-
-        // Determine what type of entry we're editing based on the path
-        let path = item.path.as_str();
-        let SettingControl::Map {
-            entries,
-            value_schema,
-            no_add,
-            ..
-        } = &item.control
-        else {
-            return;
-        };
-
-        let Some((key, value)) = entries.get(entry_idx) else {
-            return;
-        };
-
-        // Get the value schema for this map
-        let Some(schema) = value_schema.as_ref() else {
-            return; // No schema available, can't create dialog
-        };
-
-        // If the map doesn't allow adding, it also doesn't allow deleting (auto-managed entries)
-        let no_delete = *no_add;
-
-        // Per-field [Reset] targets must be this entry's *built-in* values
-        // (e.g. `languages.html.grammar = "HTML"`), not the generic schema
-        // default for the field type (`""`). Look the entry up in the bundled
-        // default config so Reset restores the right value.
-        let entry_pointer = format!("{}/{}", path, key);
-        let key = key.clone();
-        let value = value.clone();
-
-        // Create dialog from schema
-        let mut dialog = EntryDialogState::from_schema(
-            key,
-            &value,
-            schema,
-            path,
-            false,
-            no_delete,
-            &self.available_status_bar_tokens,
-        );
-        apply_builtin_defaults(&mut dialog, &entry_pointer);
-        dialog.inheritable_fields = inheritable_fields_for(path);
-        self.entry_dialog_stack.push(dialog);
+        if let Some(dialog) = self
+            .current_item()
+            .filter(|item| matches!(item.control, SettingControl::Map { .. }))
+            .and_then(|item| self.entry_dialog_for(item, Some(entry_idx)))
+        {
+            self.entry_dialog_stack.push(dialog);
+        }
     }
 
     /// Open entry dialog for adding a new entry (with empty key)
     pub fn open_add_entry_dialog(&mut self) {
-        let Some(item) = self.current_item() else {
-            return;
-        };
-        let SettingControl::Map { value_schema, .. } = &item.control else {
-            return;
-        };
-        let Some(schema) = value_schema.as_ref() else {
-            return;
-        };
-        let path = item.path.clone();
-
-        // Create dialog with empty key - user will fill it in
-        // no_delete is false for new entries (Delete button is not shown anyway for new entries)
-        let dialog = EntryDialogState::from_schema(
-            String::new(),
-            &serde_json::json!({}),
-            schema,
-            &path,
-            true,
-            false,
-            &self.available_status_bar_tokens,
-        );
-        self.entry_dialog_stack.push(dialog);
+        if let Some(dialog) = self
+            .current_item()
+            .filter(|item| matches!(item.control, SettingControl::Map { .. }))
+            .and_then(|item| self.entry_dialog_for(item, None))
+        {
+            self.entry_dialog_stack.push(dialog);
+        }
     }
 
     /// Open dialog for adding a new array item
     pub fn open_add_array_item_dialog(&mut self) {
-        let Some(item) = self.current_item() else {
-            return;
-        };
-        let SettingControl::ObjectArray { item_schema, .. } = &item.control else {
-            return;
-        };
-        let Some(schema) = item_schema.as_ref() else {
-            return;
-        };
-        let path = item.path.clone();
-
-        // Create dialog with empty value - user will fill it in
-        let dialog = EntryDialogState::for_array_item(
-            None,
-            &serde_json::json!({}),
-            schema,
-            &path,
-            true,
-            &self.available_status_bar_tokens,
-        );
-        self.entry_dialog_stack.push(dialog);
+        if let Some(dialog) = self
+            .current_item()
+            .filter(|item| matches!(item.control, SettingControl::ObjectArray { .. }))
+            .and_then(|item| self.entry_dialog_for(item, None))
+        {
+            self.entry_dialog_stack.push(dialog);
+        }
     }
 
     /// Open dialog for editing the array item at `index`.
     pub fn open_edit_array_item_dialog(&mut self, index: usize) {
-        let Some(item) = self.current_item() else {
-            return;
-        };
-        let SettingControl::ObjectArray {
-            items, item_schema, ..
-        } = &item.control
-        else {
-            return;
-        };
-        let Some(schema) = item_schema.as_ref() else {
-            return;
-        };
-        let Some(value) = items.get(index) else {
-            return;
-        };
-        let path = item.path.clone();
+        if let Some(dialog) = self
+            .current_item()
+            .filter(|item| matches!(item.control, SettingControl::ObjectArray { .. }))
+            .and_then(|item| self.entry_dialog_for(item, Some(index)))
+        {
+            self.entry_dialog_stack.push(dialog);
+        }
+    }
 
-        let dialog = EntryDialogState::for_array_item(
-            Some(index),
-            value,
-            schema,
-            &path,
-            false,
-            &self.available_status_bar_tokens,
-        );
-        self.entry_dialog_stack.push(dialog);
+    /// The page item at JSON pointer `path`, on any page or subpage.
+    pub fn item_at(&self, path: &str) -> Option<&SettingItem> {
+        fn find<'a>(
+            pages: &'a [super::items::SettingsPage],
+            path: &str,
+        ) -> Option<&'a SettingItem> {
+            pages.iter().find_map(|page| {
+                page.items
+                    .iter()
+                    .find(|item| item.path == path)
+                    .or_else(|| find(&page.subpages, path))
+            })
+        }
+        find(&self.pages, path)
+    }
+
+    /// The dialog editing entry `entry` of `item` — a Map's entry by its
+    /// index in the entries, an ObjectArray's item by its index — or, for
+    /// `None`, a new one; `None` when `item` has no entries or no schema
+    /// for them, or there is no such entry.
+    pub fn entry_dialog_for(
+        &self,
+        item: &SettingItem,
+        entry: Option<usize>,
+    ) -> Option<EntryDialogState> {
+        let path = item.path.as_str();
+        match &item.control {
+            SettingControl::Map {
+                entries,
+                value_schema,
+                no_add,
+                ..
+            } => {
+                let schema = value_schema.as_ref()?;
+                let Some(entry_idx) = entry else {
+                    // no_delete is false for new entries (Delete button is
+                    // not shown anyway for new entries)
+                    return Some(EntryDialogState::from_schema(
+                        String::new(),
+                        &serde_json::json!({}),
+                        schema,
+                        path,
+                        true,
+                        false,
+                        &self.available_status_bar_tokens,
+                    ));
+                };
+                let (key, value) = entries.get(entry_idx)?;
+                // If the map doesn't allow adding, it also doesn't allow
+                // deleting (auto-managed entries)
+                let no_delete = *no_add;
+                // Per-field [Reset] targets must be this entry's *built-in*
+                // values (e.g. `languages.html.grammar = "HTML"`), not the
+                // generic schema default for the field type (`""`). Look the
+                // entry up in the bundled default config so Reset restores
+                // the right value.
+                let entry_pointer = format!("{}/{}", path, key);
+                let mut dialog = EntryDialogState::from_schema(
+                    key.clone(),
+                    value,
+                    schema,
+                    path,
+                    false,
+                    no_delete,
+                    &self.available_status_bar_tokens,
+                );
+                apply_builtin_defaults(&mut dialog, &entry_pointer);
+                dialog.inheritable_fields = inheritable_fields_for(path);
+                Some(dialog)
+            }
+            SettingControl::ObjectArray {
+                items, item_schema, ..
+            } => {
+                let schema = item_schema.as_ref()?;
+                let Some(index) = entry else {
+                    // Created with an empty value - user will fill it in
+                    return Some(EntryDialogState::for_array_item(
+                        None,
+                        &serde_json::json!({}),
+                        schema,
+                        path,
+                        true,
+                        &self.available_status_bar_tokens,
+                    ));
+                };
+                Some(EntryDialogState::for_array_item(
+                    Some(index),
+                    items.get(index)?,
+                    schema,
+                    path,
+                    false,
+                    &self.available_status_bar_tokens,
+                ))
+            }
+            _ => None,
+        }
     }
 
     /// Close the entry dialog without saving (pops from stack)
@@ -1779,6 +1785,14 @@ impl SettingsState {
     /// This enables recursive editing: if a dialog field is itself a Map or ObjectArray,
     /// pressing Enter will open a new dialog on top of the stack for that nested structure.
     pub fn open_nested_entry_dialog(&mut self) {
+        // The row the dialog's cursor is on: an entry, or the add row.
+        let cursor = self.entry_dialog().and_then(|d| d.composite_cursor());
+        self.open_nested_entry_dialog_at(cursor);
+    }
+
+    /// Open, over the entry dialog, the editor of row `cursor` (none: a new
+    /// one) of its focused map or array field.
+    pub fn open_nested_entry_dialog_at(&mut self, cursor: Option<usize>) {
         // Get info from the current dialog's focused field
         let nested_info = self.entry_dialog().and_then(|dialog| {
             let item = dialog.current_item()?;
@@ -1798,8 +1812,6 @@ impl SettingsState {
                 format!("{}/{}", base, relative)
             };
 
-            // The row the dialog's cursor is on: an entry, or the add row.
-            let cursor = dialog.composite_cursor();
             match &item.control {
                 SettingControl::Map {
                     entries,

@@ -42,6 +42,8 @@ export interface Probes {
   prBatchesInFlight: number;
   prRepos: Map<string, { at: number; repo: { owner: string; name: string; } | null; }>;
   probePollActive: boolean;
+  // The poll's timer while it runs.
+  probePollTimer: number | null;
   probeRefreshPending: boolean;
   lastProbeRefreshAt: number;
 }
@@ -57,6 +59,7 @@ export function createProbes(sessions: Sessions): Probes {
     prBatchesInFlight: 0,
     prRepos: new Map<string, { at: number; repo: { owner: string; name: string } | null }>(),
     probePollActive: false,
+    probePollTimer: null,
     probeRefreshPending: false,
     lastProbeRefreshAt: 0,
   };
@@ -470,12 +473,17 @@ async function probeGit(pr: Probes, s: AgentSession, dock: DockView): Promise<vo
 // the panel closes.
 const PROBE_POLL_INTERVAL_MS = 5_000;
 
+// A timer, not a loop of `delay`s: the poll is a schedule, not work in
+// progress (a client that waits for the plugins' work to finish, as the
+// browser does before it switches workspaces, does not wait on it).
 export function startProbePolling(pr: Probes, dock: DockView): void {
   if (pr.probePollActive) return;
   pr.probePollActive = true;
   const tick = (): void => {
     if (!dock.rows()) {
       pr.probePollActive = false;
+      if (pr.probePollTimer !== null) editor.clearInterval(pr.probePollTimer);
+      pr.probePollTimer = null;
       return;
     }
     drainPrProbes(pr, dock);
@@ -483,8 +491,9 @@ export function startProbePolling(pr: Probes, dock: DockView): void {
     // than all firing on this tick — each completion refills the freed slot,
     // so throughput is preserved without the same-tick spawn burst.
     drainGitProbes(pr, dock);
-    void editor.delay(PROBE_POLL_INTERVAL_MS).then(tick);
   };
+  registerHandler("orchestrator_probe_tick", tick);
+  pr.probePollTimer = editor.setInterval(PROBE_POLL_INTERVAL_MS, "orchestrator_probe_tick");
   tick();
 }
 
@@ -517,9 +526,10 @@ function scheduleProbeRefresh(pr: Probes, dock: DockView): void {
   // the last probe refresh, whichever is longer.
   const sinceLast = Date.now() - pr.lastProbeRefreshAt;
   const wait = Math.max(150, PROBE_REFRESH_MIN_INTERVAL_MS - sinceLast);
-  void editor.delay(wait).then(() => {
+  registerHandler("orchestrator_probe_refresh", () => {
     pr.probeRefreshPending = false;
     pr.lastProbeRefreshAt = Date.now();
     dock.redraw();
   });
+  editor.setTimeout(wait, "orchestrator_probe_refresh");
 }

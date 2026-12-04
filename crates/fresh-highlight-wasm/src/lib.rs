@@ -1,8 +1,12 @@
 //! The web client's WebAssembly module, with a raw C ABI (no bindings
 //! generator): its syntax highlighter ([`fresh_highlight::Highlighter`],
 //! the `hl_*` calls), its buffers' marker lists ([`markers`], the `mk_*`
-//! calls) and the grapheme clusters it lays text out by ([`clusters`], the
-//! `uc_*` call).
+//! calls), the grapheme clusters it lays text out by ([`clusters`], the
+//! `uc_*` call) and the editor's `file://` URI conversions
+//! ([`fresh_core::file_uri`], the `uri_*` calls) and its scroll sync
+//! ([`fresh_core::scroll_sync`]: the `sync_map` call's line mapping, the
+//! `sync_rows` call's visual rows, the `sync_flat_rows` call's comparison
+//! rows).
 //!
 //! One highlighter per module instance, and any number of marker lists.
 //! Text crosses as UTF-8 in memory the caller gets from [`hl_alloc`] and
@@ -15,7 +19,7 @@
 //! item count (`[n u32]` then the items), nothing padded.
 //!
 //! Results ([`hl_take`], [`hl_error`], [`hl_categories`], [`hl_build`], the
-//! `hl_regions`, `mk_*` and `uc_*` answers) live in the module's own
+//! `hl_regions`, `mk_*`, `uc_*` and `uri_*` answers) live in the module's own
 //! buffers: valid until the next call.
 
 mod clusters;
@@ -102,6 +106,8 @@ struct Module {
     next_list: u32,
     /// The last `mk_*` answer: `[n u32]` then `n` words.
     answer: Vec<u32>,
+    /// The last `uri_*` answer: `[len u32][utf8]`.
+    converted: Vec<u8>,
 }
 
 impl Default for Module {
@@ -116,6 +122,7 @@ impl Default for Module {
             lists: HashMap::new(),
             next_list: 0,
             answer: Vec::new(),
+            converted: Vec::new(),
         }
     }
 }
@@ -758,6 +765,241 @@ pub unsafe extern "C" fn uc_clusters(ptr: *const u8, len: u32) -> *const u32 {
                 .map(|words| words.concat())
         });
         m.answer(measured)
+    })
+}
+
+// ---------------------------------------------------------------- scroll sync
+
+/// A line of one of two panes scrolled together, mapped to the other
+/// through `anchors` (the editor's scroll-sync mapping,
+/// [`fresh_core::scroll_sync::map_through_anchors`]): `[n u32]` then `n`
+/// `[this side, other side]` pairs, ordered by this side. Answers
+/// `[line]`.
+///
+/// # Safety
+/// `ptr` points to `len` readable bytes.
+#[no_mangle]
+pub unsafe extern "C" fn sync_map(ptr: *const u8, len: u32, line: u32) -> *const u32 {
+    with(|m| {
+        // SAFETY: the caller's contract.
+        let b = unsafe { bytes(ptr, len) };
+        let mapped = (|| {
+            let mut r = Reader::new(b, "anchors");
+            let anchors = r.list(|r| Ok((r.size()?, r.size()?)))?;
+            r.finish()?;
+            let to = fresh_core::scroll_sync::map_through_anchors(
+                anchors.iter().copied(),
+                line as usize,
+            );
+            Ok(vec![word(to)?])
+        })();
+        m.answer(mapped)
+    })
+}
+
+/// The partner's top of two panes showing the same text laid out
+/// differently (markdown's source beside its document), lined up in visual
+/// rows as the editor lines its panes up
+/// ([`fresh_core::scroll_sync::partner_top`]): `[left leads, left top, left
+/// height, right top, right height, has previous, previous leader top,
+/// previous partner top]` (`u32`s; flags 0 or 1), then each pane's rows per
+/// line, `[n u32]` then `n` `u32`s, the left (the source) first. Each pane
+/// scrolls to its rows less its height. Answers `[top]`.
+///
+/// # Safety
+/// `ptr` points to `len` readable bytes.
+#[no_mangle]
+pub unsafe extern "C" fn sync_rows(ptr: *const u8, len: u32) -> *const u32 {
+    use fresh_core::scroll_sync::{partner_top, LineRows, RowLayout, SyncPane};
+    with(|m| {
+        // SAFETY: the caller's contract.
+        let b = unsafe { bytes(ptr, len) };
+        let top = (|| {
+            let mut r = Reader::new(b, "pane rows");
+            let left_leads = r.word()? != 0;
+            let (l_top, l_height, r_top, r_height) = (r.word()?, r.word()?, r.word()?, r.word()?);
+            let has_previous = r.word()? != 0;
+            let previous = (r.word()?, r.word()?);
+            let left = LineRows::new(&r.list(|r| r.word())?);
+            let right = LineRows::new(&r.list(|r| r.word())?);
+            r.finish()?;
+            let pane = |rows: &LineRows, top: u32, height: u32| {
+                let max_top = rows.total_rows().saturating_sub(height);
+                SyncPane {
+                    top: top.min(max_top),
+                    height,
+                    max_top,
+                }
+            };
+            let to = partner_top(
+                &left,
+                &right,
+                pane(&left, l_top, l_height),
+                pane(&right, r_top, r_height),
+                left_leads,
+                has_previous.then_some(previous),
+            );
+            Ok(vec![to])
+        })();
+        m.answer(top)
+    })
+}
+
+/// The partner's top of a comparison's two panes, unwrapped, lined up row for
+/// row as the editor lines them up, their filler rows counted
+/// ([`fresh_core::scroll_sync::flat_partner_top`]): `[top]` (this pane's top
+/// row), the anchors pairing the two sides' lines (`[n u32]` then `n` pairs,
+/// `(this side, other side)`), then each pane's lines (`[n u32]` then `n`
+/// pairs: a line's rows, and how many of them are drawn above its text,
+/// [`fresh_core::scroll_sync::FlatLines`]), this pane first. Answers
+/// `[row, line, rows into it]`: the partner's top row, and the line it
+/// belongs to and how many of that line's rows are above it.
+///
+/// # Safety
+/// `ptr` points to `len` readable bytes.
+#[no_mangle]
+pub unsafe extern "C" fn sync_flat_rows(ptr: *const u8, len: u32) -> *const u32 {
+    use fresh_core::scroll_sync::{flat_partner_top, FlatLines};
+    with(|m| {
+        // SAFETY: the caller's contract.
+        let b = unsafe { bytes(ptr, len) };
+        let placed = (|| {
+            let mut r = Reader::new(b, "comparison rows");
+            let top = r.size()?;
+            let anchors = r.list(|r| Ok((r.size()?, r.size()?)))?;
+            let this = FlatLines::new(&r.list(|r| Ok((r.word()?, r.word()?)))?);
+            let other = FlatLines::new(&r.list(|r| Ok((r.word()?, r.word()?)))?);
+            r.finish()?;
+            let rows = anchors
+                .iter()
+                .map(|&(a, o)| (this.text_row(a), other.text_row(o)));
+            let row = flat_partner_top(rows, top, other.total_rows());
+            let (line, into) = other.locate(row);
+            Ok(vec![word(row)?, word(line)?, word(into)?])
+        })();
+        m.answer(placed)
+    })
+}
+
+// ---------------------------------------------------------------- file URIs
+
+/// A conversion's answer as the text buffer: its address, null on failure.
+fn converted(m: &mut Module, out: Result<String, String>) -> *const u8 {
+    match out.and_then(|s| framed(s.as_bytes())) {
+        Ok(bytes) => {
+            m.converted = bytes;
+            m.converted.as_ptr()
+        }
+        Err(message) => {
+            m.fail(&message);
+            ptr::null()
+        }
+    }
+}
+
+/// A path's `file://` URI, as the editor's plugin API gives it
+/// (`pathToFileUri`): `[len u32][utf8]`, empty when the path has none (a
+/// relative path).
+///
+/// # Safety
+/// `ptr` points to `len` readable bytes.
+#[no_mangle]
+pub unsafe extern "C" fn uri_from_path(ptr: *const u8, len: u32) -> *const u8 {
+    with(|m| {
+        // SAFETY: the caller's contract.
+        let uri = unsafe { text(ptr, len) }.map(|p| {
+            fresh_core::file_uri::path_to_file_uri(std::path::Path::new(p)).unwrap_or_default()
+        });
+        converted(m, uri)
+    })
+}
+
+/// A `file://` URI's path, as the editor's plugin API gives it
+/// (`fileUriToPath`): `[len u32][utf8]`, empty when it is not a file URI.
+///
+/// # Safety
+/// `ptr` points to `len` readable bytes.
+#[no_mangle]
+pub unsafe extern "C" fn uri_to_path(ptr: *const u8, len: u32) -> *const u8 {
+    with(|m| {
+        // SAFETY: the caller's contract.
+        let path = unsafe { text(ptr, len) }.map(|u| {
+            fresh_core::file_uri::file_uri_to_path(u)
+                .map(|p| p.to_string_lossy().into_owned())
+                .unwrap_or_default()
+        });
+        converted(m, path)
+    })
+}
+
+// ---------------------------------------------------------------- entries
+
+/// A virtual buffer's entries as the editor lays them into the buffer
+/// (fresh-core `TextPropertyEntry::normalize_widths`: segments joined,
+/// truncated, padded, inline overlays in bytes of the final text), each
+/// read as the editor reads a plugin's (`TextPropertyEntry::from_plugin`:
+/// one that is not an entry is left out). In: a JSON array of the plugin's
+/// entries; out: `[len u32][utf8]` of the JSON array of the entries laid
+/// out, null (with the error) when the input is not a JSON array.
+///
+/// # Safety
+/// `ptr` points to `len` readable bytes.
+#[no_mangle]
+pub unsafe extern "C" fn entries_normalize(ptr: *const u8, len: u32) -> *const u8 {
+    with(|m| {
+        // SAFETY: the caller's contract.
+        let out = unsafe { text(ptr, len) }.and_then(|json| {
+            let given: Vec<serde_json::Value> =
+                serde_json::from_str(json).map_err(|e| e.to_string())?;
+            let entries: Vec<_> = given
+                .iter()
+                .filter_map(fresh_core::text_property::TextPropertyEntry::from_plugin)
+                .map(|mut e| {
+                    e.normalize_widths();
+                    e
+                })
+                .collect();
+            serde_json::to_string(&entries).map_err(|e| e.to_string())
+        });
+        converted(m, out)
+    })
+}
+
+/// A plugin's `defineConfigX(name, options)` call, read as the editor
+/// reads it (`fresh_core::plugin_schemas::config_field`), for the plugin
+/// API's `defineConfig*`: the JSON `{method, name, options, order,
+/// current}` in (`order`: the order a map's `value` names its fields in;
+/// `current`: the setting's value in the configuration, or null), the JSON
+/// value the call answers out; or why the call is refused.
+///
+/// # Safety
+/// `ptr` points to `len` readable bytes.
+#[no_mangle]
+pub unsafe extern "C" fn config_field(ptr: *const u8, len: u32) -> *const u8 {
+    with(|m| {
+        // SAFETY: the caller's contract.
+        let out = unsafe { text(ptr, len) }.and_then(|json| {
+            let call: serde_json::Value = serde_json::from_str(json).map_err(|e| e.to_string())?;
+            let s = |k: &str| call.get(k).and_then(|v| v.as_str()).unwrap_or("");
+            let order: Vec<String> = call
+                .get("order")
+                .and_then(|o| o.as_array())
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|x| x.as_str().map(str::to_string))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let options = call.get("options").cloned().unwrap_or_default();
+            let field =
+                fresh_core::plugin_schemas::config_field(s("method"), s("name"), &options, &order)?;
+            let current = call.get("current").filter(|v| !v.is_null());
+            serde_json::to_string(&fresh_core::plugin_schemas::config_field_value(
+                &field, current,
+            ))
+            .map_err(|e| e.to_string())
+        });
+        converted(m, out)
     })
 }
 

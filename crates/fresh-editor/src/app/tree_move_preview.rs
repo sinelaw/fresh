@@ -45,11 +45,13 @@ pub(crate) struct TreeMovePreview {
     pub committed: bool,
 }
 
-impl crate::app::Editor {
+/// The move previews plugins play in their trees, for every host of panels
+/// ([`crate::app::panel_drag::DragHost`]).
+pub(crate) trait TreeMovePreviews: crate::app::panel_drag::DragHost {
     /// Show `label`'s move in `widget_key`'s tree, replacing whatever move
     /// that tree was showing — unless it is this same move, which keeps
     /// playing rather than starting over.
-    pub(crate) fn start_tree_move_preview(
+    fn start_tree_move_preview(
         &mut self,
         panel_key: &PanelKey,
         widget_key: String,
@@ -59,7 +61,7 @@ impl crate::app::Editor {
     ) {
         let same_tree =
             |p: &TreeMovePreview| &p.panel_key == panel_key && p.widget_key == widget_key;
-        if let Some(p) = self.tree_move_previews.iter().find(|p| same_tree(p)) {
+        if let Some(p) = self.tree_move_previews().iter().find(|p| same_tree(p)) {
             if p.source_key == source_key && p.after_key == after_key && p.label == label {
                 return;
             }
@@ -67,67 +69,63 @@ impl crate::app::Editor {
         // A move already dropped is made now rather than lost: the plugin is
         // waiting for its `movepreviewend`.
         if let Some(i) = self
-            .tree_move_previews
+            .tree_move_previews()
             .iter()
             .position(|p| same_tree(p) && p.committed)
         {
-            let dropped = self.tree_move_previews.remove(i);
+            let dropped = self.tree_move_previews_mut().remove(i);
             self.fire_move_preview_end(dropped);
         }
-        self.tree_move_previews.retain(|p| !same_tree(p));
-        self.tree_move_previews.push(TreeMovePreview {
+        self.tree_move_previews_mut().retain(|p| !same_tree(p));
+        let now = self.drag_now();
+        self.tree_move_previews_mut().push(TreeMovePreview {
             panel_key: panel_key.clone(),
             widget_key,
             source_key,
             after_key,
-            clock: MovePreview::new([label.as_str()], self.time_source().now()),
+            clock: MovePreview::new([label.as_str()], now),
             label,
             committed: false,
         });
-        self.shell_description_stale = true;
+        self.mark_description_stale();
     }
 
     /// End `widget_key`'s preview: drop it, or commit it to be made once it
     /// has played out (`step_tree_move_previews`) — at once with animations
     /// off, or when it already has.
-    pub(crate) fn end_tree_move_preview(
-        &mut self,
-        panel_key: &PanelKey,
-        widget_key: &str,
-        commit: bool,
-    ) {
+    fn end_tree_move_preview(&mut self, panel_key: &PanelKey, widget_key: &str, commit: bool) {
         let Some(i) = self
-            .tree_move_previews
+            .tree_move_previews()
             .iter()
             .position(|p| &p.panel_key == panel_key && p.widget_key == widget_key)
         else {
             return;
         };
-        self.shell_description_stale = true;
+        self.mark_description_stale();
         if !commit {
-            self.tree_move_previews.remove(i);
+            self.tree_move_previews_mut().remove(i);
             return;
         }
-        self.tree_move_previews[i].committed = true;
+        self.tree_move_previews_mut()[i].committed = true;
         self.step_tree_move_previews();
     }
 
     /// Make every committed move whose preview has played out: the panel is
     /// drawn from its own spec again, and the plugin hears `movepreviewend`.
     /// True while a preview still owes frames.
-    pub(crate) fn step_tree_move_previews(&mut self) -> bool {
-        if self.tree_move_previews.is_empty() {
+    fn step_tree_move_previews(&mut self) -> bool {
+        if self.tree_move_previews().is_empty() {
             return false;
         }
-        let now = self.time_source().now();
-        let animations = self.config.editor.animations;
-        let (done, playing): (Vec<_>, Vec<_>) = std::mem::take(&mut self.tree_move_previews)
+        let now = self.drag_now();
+        let animations = self.animations();
+        let (done, playing): (Vec<_>, Vec<_>) = std::mem::take(self.tree_move_previews_mut())
             .into_iter()
             .partition(|p| p.committed && (!animations || p.clock.finished(now)));
-        self.tree_move_previews = playing;
+        *self.tree_move_previews_mut() = playing;
         let owes_frames = animations
             && self
-                .tree_move_previews
+                .tree_move_previews()
                 .iter()
                 .any(|p| p.clock.next_deadline(now).is_some());
         for p in done {
@@ -139,13 +137,13 @@ impl crate::app::Editor {
     /// The move is made: the panel is drawn from its own spec again, and the
     /// plugin hears `movepreviewend`.
     fn fire_move_preview_end(&mut self, p: TreeMovePreview) {
-        self.fire_widget_event(
+        self.emit_widget_event(
             &p.panel_key,
             p.widget_key,
             "movepreviewend".to_string(),
             serde_json::json!({ "key": p.source_key }),
         );
-        self.shell_description_stale = true;
+        self.mark_description_stale();
     }
 
     /// A tree event raised on the panel as drawn — with a preview's empty
@@ -153,28 +151,28 @@ impl crate::app::Editor {
     /// row is one less. `None` for a press on the empty row itself, which is
     /// no row of the plugin's and does nothing. Drag facts are left to name
     /// the empty row (the drag's own handling knows what it stands for).
-    pub(crate) fn unsplice_tree_event(
+    fn unsplice_tree_event(
         &self,
         slot: &crate::view::shell::widgets::Slot,
         mut event: crate::widgets::WidgetEvent,
         drag: bool,
     ) -> Option<crate::widgets::WidgetEvent> {
-        if event.widget_kind != "tree" || self.tree_move_previews.is_empty() {
+        if event.widget_kind != "tree" || self.tree_move_previews().is_empty() {
             return Some(event);
         }
-        let Some(panel_key) = self.panel_key_of_slot(slot) else {
+        let Some(panel_key) = self.panel_of_slot(slot) else {
             return Some(event);
         };
         let Some(p) = self
-            .tree_move_previews
+            .tree_move_previews()
             .iter()
             .find(|p| p.panel_key == panel_key && p.widget_key == event.widget_key)
-            .filter(|_| self.config.editor.animations)
+            .filter(|_| self.animations())
         else {
             return Some(event);
         };
         let Some(at) = self
-            .widget_registry
+            .widget_registry()
             .get(&panel_key)
             .and_then(|panel| preview_insertion(&panel.spec, p))
             .map(|(at, _)| at)
@@ -195,12 +193,12 @@ impl crate::app::Editor {
     }
 
     /// When a plugin tree's preview next changes, for the loop to wake.
-    pub(crate) fn tree_move_previews_deadline(&self) -> Option<Instant> {
-        if !self.config.editor.animations {
+    fn tree_move_previews_deadline(&self) -> Option<Instant> {
+        if !self.animations() {
             return None;
         }
-        let now = self.time_source().now();
-        self.tree_move_previews
+        let now = self.drag_now();
+        self.tree_move_previews()
             .iter()
             .filter_map(|p| p.clock.next_deadline(now))
             .min()
@@ -209,7 +207,7 @@ impl crate::app::Editor {
     /// The spec and instance state `key`'s panel is drawn from, with any
     /// preview playing in one of its trees laid in. Untouched — the same
     /// handles — when none is.
-    pub(crate) fn with_tree_move_previews(
+    fn with_tree_move_previews(
         &self,
         key: &PanelKey,
         mut spec: std::rc::Rc<WidgetSpec>,
@@ -218,12 +216,12 @@ impl crate::app::Editor {
         std::rc::Rc<WidgetSpec>,
         HashMap<String, WidgetInstanceState>,
     ) {
-        if !self.config.editor.animations {
+        if !self.animations() {
             return (spec, states);
         }
-        let now = self.time_source().now();
+        let now = self.drag_now();
         for p in self
-            .tree_move_previews
+            .tree_move_previews()
             .iter()
             .filter(|p| &p.panel_key == key)
         {
@@ -233,6 +231,8 @@ impl crate::app::Editor {
         (spec, states)
     }
 }
+
+impl<T: crate::app::panel_drag::DragHost + ?Sized> TreeMovePreviews for T {}
 
 /// Where `p`'s empty row goes in the tree it names inside `spec`, and at
 /// what depth: directly under the `after_key` row, or at the top. `None` when
