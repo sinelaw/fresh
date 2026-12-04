@@ -41,7 +41,7 @@ mod file_open_orchestrators;
 mod file_open_queue;
 mod file_operations;
 mod focus_announcer;
-mod git_index;
+pub(crate) mod git_index;
 pub(crate) mod help;
 mod help_actions;
 mod hover;

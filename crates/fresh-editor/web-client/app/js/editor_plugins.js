@@ -2071,6 +2071,9 @@ export class EditorPlugins {
       readDir: (path) => inOrder(this, plugin, "readDir", async () => {
         try { return (await rpc("plugin.read_dir", { path })).entries; } catch (_e) { return []; }
       }),
+      // The git repositories nested below `root` (`fs.sub_repos`: the
+      // editor's own scan, on the workspace's host).
+      discoverSubRepos: (root, maxDepth) => inOrder(this, plugin, "discoverSubRepos", async () => (await rpc("fs.sub_repos", { root, max_depth: typeof maxDepth === "number" ? maxDepth : null })).files),
       utf8ByteLength: (text) => byteLen(text),
       // Each buffer open here (this client is one window).
       listBuffers: (windowId) => {

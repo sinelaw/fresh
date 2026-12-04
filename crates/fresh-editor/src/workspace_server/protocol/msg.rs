@@ -1075,6 +1075,17 @@ pub struct FsFind {
 }
 request!(FsFind, "fs.find", Files);
 
+/// The git repositories nested below `root`, at most `max_depth` levels
+/// down (none: the editor's monorepo depth): `discoverSubRepos`, the scan
+/// the editor's git index watching makes.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FsSubRepos {
+    pub root: String,
+    #[serde(default)]
+    pub max_depth: Option<u32>,
+}
+request!(FsSubRepos, "fs.sub_repos", Files);
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Files {
     pub files: Vec<String>,

@@ -1099,6 +1099,20 @@ impl Workspace {
                     files: ws.find_files(&self.custom_ignore, &r.query, 100)?
                 })
             }
+            "fs.sub_repos" => {
+                use crate::app::git_index::{find_sub_repos, MONOREPO_MAX_DEPTH};
+                let r: msg::FsSubRepos = args(op, m)?;
+                let never = std::sync::atomic::AtomicBool::new(false);
+                let fs = ws.fs();
+                let depth = r.max_depth.unwrap_or(MONOREPO_MAX_DEPTH);
+                let repos = find_sub_repos(fs.as_ref(), &ws.resolve(&r.root), depth, &never);
+                json!(msg::Files {
+                    files: repos
+                        .into_iter()
+                        .map(|p| p.to_string_lossy().into_owned())
+                        .collect()
+                })
+            }
             "fs.create" => {
                 let r: msg::FsCreate = args(op, m)?;
                 let p = ws.resolve(&r.path);
