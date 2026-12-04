@@ -152,7 +152,6 @@ body {
 #prompt .list { max-height: 50vh; overflow: auto; }
 #prompt .toolbar { margin: 0 6px; font-family: var(--mono); font-size: var(--editor-font-size); line-height: var(--lh); position: relative; cursor: default; }
 #prompt .toolbar:empty { display: none; }
-#prompt .browser { margin: 0 6px 6px; font-family: var(--mono); font-size: var(--editor-font-size); line-height: var(--lh); position: relative; overflow: hidden; white-space: pre; cursor: default; }
 /* A plugin's panel (widget_runtime.js), in place of the buffer's text. */
 .widget-panel { display: none; }
 .surface.panel .widget-panel { display: flex; flex-direction: column; position: absolute; inset: 0; overflow: hidden; cursor: default; }

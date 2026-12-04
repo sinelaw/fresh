@@ -246,7 +246,6 @@ fn define(resolver: &mut KeybindingResolver, m: &msg::WidgetMode) {
 pub(super) struct Panels {
     panels: HashMap<(u64, String, u64), ServerPanel>,
     keys: HashMap<u64, ClientKeys>,
-    pub(super) browsers: HashMap<u64, super::file_browser::HostedBrowser>,
 }
 
 impl Panels {
@@ -736,7 +735,6 @@ impl Widgets {
         let _gone = self.run(move |panels| {
             panels.panels.retain(|(c, _, _), _| *c != client);
             panels.keys.remove(&client);
-            panels.browsers.remove(&client);
             Ok(())
         });
     }

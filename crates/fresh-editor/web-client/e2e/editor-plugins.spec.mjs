@@ -328,8 +328,7 @@ test("compare_files shows two files side by side, diffed by the server; steps th
   const ed = new Editor(page, server());
   await ed.open("main.rs");
   // From the palette (its command opens prompts of its own): the two
-  // files, each picked with the editor's file browser, which the server
-  // hosts, by its name typed.
+  // files, each picked with the page's file picker, by its name typed.
   const menu = await ed.openMenu("View");
   await ed.menuItem(menu, "Command Palette…").click();
   await ed.type("Compare Files...");
@@ -337,8 +336,9 @@ test("compare_files shows two files side by side, diffed by the server; steps th
   await ed.press("Enter");
   for (const [label, file] of [[/^Compare \(left file\)/, "compare-left.txt"], [/^Compare with \(right file\)/, "compare-right.txt"]]) {
     await expect(ed.prompt.locator(".label")).toHaveText(label);
-    await expect(ed.prompt.locator("#prompt-browser")).toContainText(file);
+    await expect(ed.prompt.locator(".list")).toContainText(file);
     await ed.type(file);
+    await expect(ed.prompt.locator(".list .item.sel .t")).toHaveText(file);
     await ed.press("Enter");
   }
   // One tab over two panels, each the file's own buffer.
@@ -386,13 +386,12 @@ test("compare_files scrolls its two sides row for row through the filler rows be
   await ed.type("Compare Files...");
   await expect(ed.prompt.locator(".list .item.sel .t")).toHaveText("Compare Files...");
   await ed.press("Enter");
-  // (The files are past the browser's rows: typed, the best match comes
-  // first, as in the editor.)
+  // (Typed, the best match comes first.)
   for (const [label, file] of [[/^Compare \(left file\)/, "insert-left.txt"], [/^Compare with \(right file\)/, "insert-right.txt"]]) {
     await expect(ed.prompt.locator(".label")).toHaveText(label);
-    await expect(ed.prompt.locator("#prompt-browser")).toContainText("../");
+    await expect(ed.prompt.locator(".list")).toContainText("../");
     await ed.type(file);
-    await expect(ed.prompt.locator("#prompt-browser")).toContainText(file);
+    await expect(ed.prompt.locator(".list .item.sel .t")).toHaveText(file);
     await ed.press("Enter");
   }
   const group = page.locator(".group-host");
@@ -465,7 +464,7 @@ test("compare_files scrolls its two sides row for row through the filler rows be
   expect(ed.consoleErrors).toEqual([]);
 });
 
-test("pickFile browses folder by folder with the editor's file browser: into a folder, a file there chosen", async ({ page }) => {
+test("pickFile browses folder by folder in the page's picker: into a folder, up again, a typed folder, a file chosen", async ({ page }) => {
   const ed = new Editor(page, server());
   await ed.open("main.rs");
   const menu = await ed.openMenu("View");
@@ -473,25 +472,34 @@ test("pickFile browses folder by folder with the editor's file browser: into a f
   await ed.type("Compare Files...");
   await expect(ed.prompt.locator(".list .item.sel .t")).toHaveText("Compare Files...");
   await ed.press("Enter");
-  // The browser the server hosts, in the prompt's place for a list: the
-  // active file's folder, its folders and files in rows of cells, by name
-  // (the ones the window reaches: main.rs is further down).
+  // The active file's folder, its folders first, in the prompt's rows; the
+  // folder shown in its hint.
   await expect(ed.prompt.locator(".label")).toHaveText(/^Compare \(left file\)/);
-  const browser = ed.prompt.locator("#prompt-browser");
-  await expect(browser).toContainText("compare-left.txt");
-  await expect(ed.prompt.locator(".list .item")).toHaveCount(0);
-  // A folder's row double-clicked: its files, the prompt's text empty.
-  await browser.locator(".row", { hasText: "pick-dir/" }).dblclick();
-  await expect(browser).toContainText("chosen.txt");
-  await expect(browser).not.toContainText("compare-left.txt");
-  // Its file filtered to by name, and chosen.
+  const rows = ed.prompt.locator(".list .item .t");
+  await expect(rows.first()).toHaveText("../");
+  await expect(ed.prompt.locator(".list")).toContainText("compare-left.txt");
+  // A folder's row clicked: its files, the prompt still open.
+  await ed.prompt.locator(".list .item", { hasText: "pick-dir/" }).click();
+  await expect(ed.prompt.locator(".list")).toContainText("chosen.txt");
+  await expect(ed.prompt.locator(".list")).not.toContainText("compare-left.txt");
+  await expect(ed.prompt.locator(".hint")).toHaveText("pick-dir");
+  // Backspace with no text: the folder above again.
+  await ed.press("Backspace");
+  await expect(ed.prompt.locator(".list")).toContainText("compare-left.txt");
+  // A folder typed, ending in "/": that folder; its file filtered to by
+  // name, and chosen.
+  await ed.type("pick-dir/");
+  await expect(ed.prompt.locator(".list")).toContainText("chosen.txt");
+  await expect(ed.prompt.locator("input")).toHaveValue("");
   await ed.type("chos");
+  await expect(ed.prompt.locator(".list .item.sel .t")).toHaveText("chosen.txt");
   await ed.press("Enter");
   // The second pick starts from the active file's folder again (a file no
   // other test leaves unsaved).
   await expect(ed.prompt.locator(".label")).toHaveText(/^Compare with \(right file\)/);
-  await expect(browser).toContainText("compare-left.txt");
+  await expect(ed.prompt.locator(".list")).toContainText("compare-left.txt");
   await ed.type("compare-left.txt");
+  await expect(ed.prompt.locator(".list .item.sel .t")).toHaveText("compare-left.txt");
   await ed.press("Enter");
   const group = page.locator(".group-host");
   await expect(group.locator(":scope > .tabs .tab.active")).toHaveText("chosen.txt ↔ compare-left.txt×");
@@ -508,15 +516,16 @@ test("code-tour opens a tour in the dock: its steps, the step's prose as markdow
   await ed.open("main.rs");
   // From the palette (its command opens a prompt of its own): the tour
   // file, a dotfile (the plugin shows hidden files), picked with the
-  // editor's file browser.
+  // page's file picker.
   const menu = await ed.openMenu("View");
   await ed.menuItem(menu, "Command Palette…").click();
   await ed.type("Tour: Load Definition...");
   await expect(ed.prompt.locator(".list .item.sel .t")).toHaveText("Tour: Load Definition...");
   await ed.press("Enter");
   await expect(ed.prompt.locator(".label")).toHaveText(/^Enter tour file path:/);
-  await expect(ed.prompt.locator("#prompt-browser")).toContainText(".fresh-tour.json");
+  await expect(ed.prompt.locator(".list")).toContainText(".fresh-tour.json");
   await ed.type(".fresh-tour.json");
+  await expect(ed.prompt.locator(".list .item.sel .t")).toHaveText(".fresh-tour.json");
   await ed.press("Enter");
   // The dock: the server's panel, with the steps rail and the first
   // step's prose, its markdown rendered (the heading without its #, the

@@ -19,7 +19,6 @@ pub mod docs;
 #[cfg(all(test, feature = "web"))]
 mod e2e;
 pub mod explorer;
-pub mod file_browser;
 pub mod help;
 pub mod hub;
 pub mod images;

@@ -361,6 +361,7 @@
 // whole of it (`getConfig`).
 /** type EditorConfig = {
  *   editor: {estimated_line_length: Number},
+ *   file_browser: {show_hidden: Boolean},
  *   plugins: Dict<{settings: Dict<Json> | Undefined}>,
  * } */
 
@@ -1685,9 +1686,8 @@
  *   open: (String) => Undefined,
  *   openAt: (String, Number, Number) => Undefined,
  *   focus: () => Undefined,
- *   metrics: () => {cw: Number, lh: Number},
- *   themeKey: () => String,
  *   activeFile: () => String[],
+ *   showHidden: () => Boolean,
  *   report: (String) => Undefined,
  * } */
 

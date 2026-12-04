@@ -85,7 +85,7 @@ function runText(b, text) {
 }
 
 // A frame's rows of runs and its caret (none: it shows none), cells `cw`
-// px wide: a widget panel's, or the file browser's (file_browser.js).
+// px wide: a widget panel's.
 /** function frameView(
  *   b: Builder,
  *   rows: WidgetRun[][],
