@@ -245,9 +245,10 @@ function noProps() { return {}; }
 // A document line as a plugin declares it (`addDocumentLine`), checked as
 // the editor checks a `DocumentLine`: a field it does not know, or one of
 // another type, throws. A field not given (or null) is at its default
-// (false, 0, "", []); a markup's `text` none is "".
-const DOC_FIELDS = ["kind", "continues", "level", "depth", "indent", "underlines", "marker", "lang", "row", "align", "cells", "markup"];
-const DOC_KINDS = ["paragraph", "heading", "item", "quote", "code", "table", "rule"];
+// (false, 0, "", []); a markup's `text` none is "". A drawing is a list
+// of at most one, its rows' overlays as a virtual line's parts.
+const DOC_FIELDS = ["kind", "continues", "level", "depth", "indent", "underlines", "marker", "lang", "row", "align", "cells", "markup", "src", "alt", "drawing"];
+const DOC_KINDS = ["paragraph", "heading", "item", "quote", "code", "table", "rule", "image"];
 const DOC_ROWS = ["header", "delimiter", "body"];
 const DOC_ALIGNS = ["left", "center", "right"];
 /** function docLineOf(line: PluginValue) => DocDeclaration */
@@ -294,6 +295,46 @@ function docLineOf(line) {
     for (const k of ["start", "end"]) if (field(o, k).kind === "none") bad(`${what} has no ${k}`);
     return { start: whole(o, "start", 0xffffffff, what), end: whole(o, "end", 0xffffffff, what) };
   };
+  // A colour as the editor takes one (`TokenColor`): a name or theme
+  // key, or [r, g, b].
+  /** const colour: (Dict<PluginValue>, String, String) => Color | Null */
+  const colour = (o, k, what) => {
+    const w = field(o, k);
+    if (w.kind === "none") return null;
+    if (w.kind === "string") return w.value;
+    const rgb = w.kind === "list" ? w.items.map(viewOf) : [];
+    if (rgb.length !== 3) return bad(`${what}'s ${k} is not a colour`);
+    return rgb.map((c) => (c.kind === "number" && Number.isInteger(c.value) && c.value >= 0 && c.value <= 255 ? c.value : bad(`${what}'s ${k} is not a colour`)));
+  };
+  /** const flag: (Dict<PluginValue>, String, String) => Boolean */
+  const flag = (o, k, what) => {
+    const w = field(o, k);
+    if (w.kind === "none") return false;
+    return w.kind === "boolean" ? w.value : bad(`${what}'s ${k} is not a boolean`);
+  };
+  // A drawing's row: its text and its overlays (`VirtualLineTextOverlay`).
+  /** const drawnRow: (PluginValue) => DrawnRow */
+  const drawnRow = (r) => {
+    const ro = fieldsOf(r, "a drawing's row", "a DocumentDrawingRow");
+    only(ro, ["text", "overlays"], "a drawing's row");
+    if (field(ro, "text").kind === "none") bad("a drawing's row has no text");
+    const overlays = list(ro, "overlays").map((x) => {
+      const xo = fieldsOf(x, "an overlay", "a VirtualLineTextOverlay");
+      for (const k of ["start", "end"]) if (field(xo, k).kind === "none") bad(`an overlay has no ${k}`);
+      /** const ov: TextOverlay */
+      const ov = { start: whole(xo, "start", 0xffffffff, "an overlay"), end: whole(xo, "end", 0xffffffff, "an overlay"), fg: colour(xo, "fg", "an overlay"), bg: colour(xo, "bg", "an overlay"), bold: flag(xo, "bold", "an overlay"), italic: flag(xo, "italic", "an overlay"), underline: flag(xo, "underline", "an overlay"), strikethrough: null, extendToLineEnd: null, reversed: null, url: null };
+      return ov;
+    });
+    return { text: text(ro, "text", "a drawing's row"), parts: partsOf(overlays) };
+  };
+  /** const drawingOf: (PluginValueView) => DocDrawing[] */
+  const drawingOf = (w) => {
+    if (w.kind === "none") return [];
+    const d = w.kind === "object" ? w.fields : bad("the line's drawing is not a DocumentDrawing");
+    only(d, ["title", "rows"], "the line's drawing");
+    for (const k of ["title", "rows"]) if (field(d, k).kind === "none") bad(`the line's drawing has no ${k}`);
+    return [{ title: text(d, "title", "the line's drawing"), rows: list(d, "rows").map(drawnRow) }];
+  };
   const o = fieldsOf(line, "the line", "a DocumentLine");
   only(o, DOC_FIELDS, "the line");
   const continues = field(o, "continues");
@@ -313,6 +354,9 @@ function docLineOf(line) {
     align: list(o, "align").map((a) => { const w = viewOf(a); return w.kind === "none" ? null : oneOf(w, DOC_ALIGNS, "an alignment"); }),
     cells: list(o, "cells").map((c) => range(c, ["start", "end"], "a cell")),
     markup: list(o, "markup").map((m) => ({ ...range(m, ["start", "end", "text"], "a markup range"), text: text(fieldsOf(m, "a markup range", "a range"), "text", "a markup range") })),
+    src: text(o, "src", "the line"),
+    alt: text(o, "alt", "the line"),
+    drawing: drawingOf(field(o, "drawing")),
   };
 }
 

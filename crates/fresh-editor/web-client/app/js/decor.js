@@ -208,6 +208,9 @@ export class Decor {
       align: l.align,
       cells: l.cells.map((id) => { const c = this.markers.get(id); return { start: c.start, end: c.end }; }),
       markup: l.markup.map((m) => { const c = this.markers.get(m.id); return { start: c.start, end: c.end, text: m.text }; }),
+      src: l.src,
+      alt: l.alt,
+      drawing: l.drawing,
     })));
   }
   // Whether there is any document line.
@@ -328,6 +331,9 @@ export class Decor {
       align: d.align,
       cells: d.cells.map((c) => this.range(c.start, c.end)),
       markup: d.markup.map((m) => ({ id: this.range(m.start, m.end), text: m.text })),
+      src: d.src,
+      alt: d.alt,
+      drawing: d.drawing,
     });
     this.joined(ns, id);
     this.touched(ls, ls);

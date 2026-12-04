@@ -295,6 +295,11 @@ body {
 .doc-code { position: relative; margin: .35em 0 !important; padding: 8px 14px; border-radius: 6px; background: var(--code-bg); font: var(--editor-font-size)/var(--lh) var(--mono); }
 .doc-code[data-lang]::after { content: attr(data-lang); position: absolute; top: 3px; right: 8px; font: var(--ui-font-xs) var(--doc-font); color: var(--muted); }
 .doc-code .ln { min-height: var(--lh); }
+/* A program's drawing of a code block (a diagram, a formula): its rows as
+   printed, never wrapped. An image line's picture, at its size or the
+   document's width. */
+.doc-drawing > .cc { display: block; overflow-x: auto; white-space: pre; }
+.doc-img img { display: block; max-width: 100%; height: auto; margin: .3em 0; }
 .doc-table { border-collapse: collapse; margin: .4em 0 !important; align-self: flex-start; }
 .doc-table th, .doc-table td { border: 1px solid var(--border); padding: 3px 12px; vertical-align: top; }
 .doc-table th { background: var(--panel); font-weight: 600; text-align: left; }

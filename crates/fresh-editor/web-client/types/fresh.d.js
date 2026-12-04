@@ -655,8 +655,12 @@
 // block above, a heading's `level`, an item's or a quote's `depth`, an
 // item's `marker`, a code block's `lang`, a table line's `row` ("header",
 // "delimiter", "body"; "": none) with the delimiter row's `align` and a
-// row's `cells`, and its markup (`text`: drawn in its place; "": nothing).
+// row's `cells`, and its markup (`text`: drawn in its place; "": nothing);
+// an image's file (`src`; "": none) and text (`alt`), a code block's
+// drawing (a list of at most one: rows of text a program drew).
 /** type DocMarkup = {start: Number, end: Number, text: String} */
+/** type DrawnRow = {text: String, parts: TextPart[]} */
+/** type DocDrawing = {title: String, rows: DrawnRow[]} */
 /** type DocDeclaration = {
  *   kind: String,
  *   continues: Boolean,
@@ -670,6 +674,9 @@
  *   align: (String | Null)[],
  *   cells: Range[],
  *   markup: DocMarkup[],
+ *   src: String,
+ *   alt: String,
+ *   drawing: DocDrawing[],
  * } */
 // As decor.js holds it: in a namespace, its cells and markup as markers.
 /** type HeldDocLine = {
@@ -686,6 +693,9 @@
  *   align: (String | Null)[],
  *   cells: Number[],
  *   markup: {id: Number, text: String}[],
+ *   src: String,
+ *   alt: String,
+ *   drawing: DocDrawing[],
  * } */
 // As a lookup gives it: at its line's start, placed where it is now.
 /** type DocLine = {
@@ -702,6 +712,9 @@
  *   align: (String | Null)[],
  *   cells: Range[],
  *   markup: DocMarkup[],
+ *   src: String,
+ *   alt: String,
+ *   drawing: DocDrawing[],
  * } */
 /** type GutterMark = {
  *   ns: String,
