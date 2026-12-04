@@ -1231,6 +1231,35 @@ A table column's alignment.
 type DocumentAlign = "left" | "center" | "right";
 ```
 
+### `DocumentDrawing`
+
+A drawing a program made of a code block (a diagram, a formula), which
+a document shows in the block's place: rows of text, each with the
+colours the program printed.
+
+```typescript
+type DocumentDrawing = {
+  /**
+  * What it is and what drew it, as the block's label
+  * (`"mermaid · termaid"`).
+  */
+  title: string;
+  rows: Array<DocumentDrawingRow>;
+};
+```
+
+### `DocumentDrawingRow`
+
+A row of a [`DocumentDrawing`]: its text, and its styled parts (byte
+ranges of the text).
+
+```typescript
+type DocumentDrawingRow = {
+  text: string;
+  overlays?: Array<VirtualLineTextOverlay>;
+};
+```
+
 ### `DocumentLine`
 
 A source line's place in a document's structure, for a client that draws
@@ -1295,6 +1324,22 @@ type DocumentLine = {
   * The line's markup.
   */
   markup?: Array<DocumentMarkup>;
+  /**
+  * An image's file (`kind: "image"`): its absolute path, on the
+  * document's filesystem. Only a file is named here, never a URL: the
+  * editor fetches nothing from the network to show a document.
+  */
+  src?: string;
+  /**
+  * An image's text, said in its place where it is not shown.
+  */
+  alt?: string;
+  /**
+  * On a code block's opening line: a program's drawing of the block,
+  * shown in its place while no cursor is in the block (the source is
+  * shown then, to edit).
+  */
+  drawing?: DocumentDrawing;
 };
 ```
 
@@ -1303,7 +1348,7 @@ type DocumentLine = {
 What a source line is in a document's structure (`addDocumentLine`).
 
 ```typescript
-type DocumentLineKind = "paragraph" | "heading" | "item" | "quote" | "code" | "table" | "rule";
+type DocumentLineKind = "paragraph" | "heading" | "item" | "quote" | "code" | "table" | "rule" | "image";
 ```
 
 ### `DocumentMarkup`

@@ -170,6 +170,15 @@ const C = {
   accent: "ui.help_key_fg",
 };
 
+// The step's pointer in the gutter: a ▶ on its first line, beside the band
+// over its lines, so the step is found from the line numbers too. Gutter
+// marks take a colour, not a theme key (`setLineIndicator`); this blue
+// reads on light and dark themes. It outranks the change bars (git_gutter
+// 10, compare_files 20) on the line it points at.
+const STEP_MARK = "▶";
+const STEP_MARK_RGB: [number, number, number] = [97, 175, 239];
+const STEP_MARK_PRIORITY = 30;
+
 // ============================================================================
 // Small string helpers (codepoint-aware; the host measures in codepoints)
 // ============================================================================
@@ -600,6 +609,7 @@ function stepBufferId(filePath: string): number {
 function clearTourOverlays(t: TourInstance): void {
   for (const bufferId of t.paintedBuffers) {
     editor.clearNamespace(bufferId, t.namespace);
+    editor.clearLineIndicators(bufferId, t.namespace);
   }
   t.paintedBuffers.clear();
 }
@@ -629,6 +639,17 @@ async function paintStepOverlay(t: TourInstance): Promise<void> {
     bg: "ui.tour_step_bg",
     extendToLineEnd: true,
   });
+  const [r, g, b] = STEP_MARK_RGB;
+  editor.setLineIndicator(
+    bufferId,
+    step.lines[0] - 1,
+    t.namespace,
+    STEP_MARK,
+    r,
+    g,
+    b,
+    STEP_MARK_PRIORITY,
+  );
   t.paintedBuffers.add(bufferId);
 }
 

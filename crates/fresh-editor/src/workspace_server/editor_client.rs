@@ -366,10 +366,13 @@ enum Link {
 }
 
 /// A document just opened: what it is, its text when the server holds
-/// unsaved edits (read it from there, not from disk), and its events.
+/// unsaved edits (read it from there, not from disk) — for a large file,
+/// whose text is not sent whole, its unsaved changes to the file instead —
+/// and its events.
 pub struct OpenedDoc {
     pub info: msg::DocInfo,
     pub text: Option<msg::Text>,
+    pub changes: Option<(u64, Vec<crate::services::recovery::RecoveryChunk>)>,
     pub events: tokio::sync::mpsc::UnboundedReceiver<Event>,
 }
 
@@ -456,12 +459,17 @@ impl SharedDocs {
         if let Link::InProcess { session } = &self.link {
             let info = session.doc_open(self.client.id(), &path.to_string_lossy())?;
             let events = self.client.follow(Route::Doc(info.doc));
-            let text = if info.modified && !info.large {
-                Some(session.doc_text(info.doc, 0, info.len)?)
-            } else {
-                None
+            let (text, changes) = match (info.modified, info.large) {
+                (true, false) => (Some(session.doc_text(info.doc, 0, info.len)?), None),
+                (true, true) => (None, Some(session.doc_unsaved_changes(info.doc)?)),
+                (false, _) => (None, None),
             };
-            return Ok(OpenedDoc { info, text, events });
+            return Ok(OpenedDoc {
+                info,
+                text,
+                changes,
+                events,
+            });
         }
         let info = self.call(&msg::DocOpen {
             path: Some(path.to_string_lossy().into_owned()),
@@ -470,7 +478,15 @@ impl SharedDocs {
         // Its events from the server's answer on: any that came before this
         // were kept for whoever follows it.
         let events = self.client.follow(Route::Doc(info.doc));
-        let text = if info.modified && !info.large {
+        if info.modified && info.large {
+            self.close(info.doc, false);
+            return Err(anyhow!(
+                "{}: a large file's unsaved changes on a workspace server in another process \
+                 cannot be joined",
+                path.display()
+            ));
+        }
+        let text = if info.modified {
             Some(self.call(&msg::DocText {
                 doc: info.doc,
                 start: 0,
@@ -479,7 +495,90 @@ impl SharedDocs {
         } else {
             None
         };
-        Ok(OpenedDoc { info, text, events })
+        Ok(OpenedDoc {
+            info,
+            text,
+            changes: None,
+            events,
+        })
+    }
+
+    /// Join untitled document `n`, which holds unsaved text no client shows
+    /// ([`Self::unshown`]), with its text.
+    pub fn join_untitled(&self, n: u64) -> anyhow::Result<OpenedDoc> {
+        let info = match &self.link {
+            Link::InProcess { session } => session.doc_join_untitled(self.client.id(), n)?,
+            Link::Remote { .. } => self.call(&msg::DocOpen {
+                path: None,
+                untitled: Some(n),
+            })?,
+        };
+        let events = self.client.follow(Route::Doc(info.doc));
+        let text = match &self.link {
+            Link::InProcess { session } => session.doc_text(info.doc, 0, info.len)?,
+            Link::Remote { .. } => self.call(&msg::DocText {
+                doc: info.doc,
+                start: 0,
+                end: info.len,
+            })?,
+        };
+        Ok(OpenedDoc {
+            info,
+            text: Some(text),
+            changes: None,
+            events,
+        })
+    }
+
+    /// The documents holding unsaved text no client shows: what the
+    /// server brought back from recovery, or kept when the last client let
+    /// them go.
+    pub fn unshown(&self) -> anyhow::Result<Vec<msg::UnshownDoc>> {
+        Ok(match &self.link {
+            Link::InProcess { session } => session.unshown_docs(),
+            Link::Remote { .. } => self.call(&msg::DocUnshown {})?.docs,
+        })
+    }
+
+    /// Whether the server is in this process, so its recovery is written on
+    /// the editor's clock ([`Self::write_recovery`]); one elsewhere keeps
+    /// its own.
+    pub fn is_in_process(&self) -> bool {
+        matches!(self.link, Link::InProcess { .. })
+    }
+
+    /// The editor is about to write document `doc` to `path` itself (with
+    /// sudo), `size` bytes: the document's recovery entry records the save
+    /// first. Returns whether it did — never for a server in another
+    /// process, whose store the editor's write can't be settled against.
+    pub fn begin_external_save(&self, doc: u64, path: &Path, size: u64) -> bool {
+        let Link::InProcess { session } = &self.link else {
+            return false;
+        };
+        session
+            .doc_begin_external_save(doc, path, size)
+            .unwrap_or_else(|e| {
+                tracing::warn!("workspace server: the save was not recorded: {e}");
+                false
+            })
+    }
+
+    /// The write [`Self::begin_external_save`] recorded (`journaled`)
+    /// failed: the document's recovery entry is its unsaved text again.
+    pub fn abandon_external_save(&self, doc: u64, journaled: bool) {
+        if let Link::InProcess { session } = &self.link {
+            if let Err(e) = session.doc_abandon_external_save(doc, journaled) {
+                tracing::warn!("workspace server: the failed save was not cleared: {e}");
+            }
+        }
+    }
+
+    /// Write the documents' unsaved text to the recovery store now: the
+    /// editor's recovery clock paces the server in its process.
+    pub fn write_recovery(&self) {
+        if let Link::InProcess { session } = &self.link {
+            session.write_recovery_now();
+        }
     }
 
     /// A new untitled document, followed: the one a buffer with no file
@@ -493,6 +592,7 @@ impl SharedDocs {
         Ok(OpenedDoc {
             info,
             text: None,
+            changes: None,
             events,
         })
     }

@@ -700,21 +700,12 @@ impl Editor {
         };
         use crate::view::shell::panel::Bound;
         let ev = crossterm::event::KeyEvent::new(code, modifiers);
-        // A binding scoped to named controls (`"on:a,b"`) is the mode's
-        // only while one of them has focus; otherwise the key is unbound.
         let focus_now = self
             .widget_registry
             .focus_key(panel_key)
             .map(str::to_string)
             .unwrap_or_default();
-        let out_of_scope = self.keybindings.read().ok().is_some_and(|kb| {
-            kb.mode_binding_scope(&keymap.mode, &ev)
-                .is_some_and(|w| !w.contains(&focus_now))
-        });
-        let bound = match out_of_scope {
-            true => Bound::None,
-            false => keymap.resolve(&ev),
-        };
+        let bound = keymap.resolve_passed(&ev, &focus_now);
         match bound {
             Bound::Run(action) => {
                 self.active_window_mut().chord_state.clear();

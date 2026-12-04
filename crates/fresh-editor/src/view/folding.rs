@@ -56,6 +56,17 @@ pub struct CollapsedFoldLineRange {
     pub header_text: Option<String>,
 }
 
+/// A fold header's text as a snapshot records it (`header_text`): line
+/// `header_line` without its line ending; none when there is no such line.
+pub fn fold_header_text(buffer: &Buffer, header_line: usize) -> Option<String> {
+    buffer.get_line(header_line).map(|bytes| {
+        String::from_utf8_lossy(&bytes)
+            .trim_end_matches('\n')
+            .trim_end_matches('\r')
+            .to_string()
+    })
+}
+
 /// Whether the line starting at `line_start` has no non-whitespace content.
 ///
 /// Shared by [`FoldManager::prune_orphaned`] and session restore, which
@@ -383,12 +394,7 @@ impl FoldManager {
         self.resolved_ranges(buffer, marker_list)
             .into_iter()
             .map(|range| {
-                let header_text = buffer.get_line(range.header_line).map(|bytes| {
-                    String::from_utf8_lossy(&bytes)
-                        .trim_end_matches('\n')
-                        .trim_end_matches('\r')
-                        .to_string()
-                });
+                let header_text = fold_header_text(buffer, range.header_line);
                 CollapsedFoldLineRange {
                     header_line: range.header_line,
                     end_line: range.end_line,

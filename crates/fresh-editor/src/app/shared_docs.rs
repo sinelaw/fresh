@@ -79,16 +79,26 @@ impl Window {
             return Ok(None);
         };
         let opened = docs.open(path)?;
+        let mut version = opened.info.version;
+        if let Some((at, changes)) = opened.changes {
+            // A large file the server holds unsaved changes to (another
+            // client's, or restored from recovery): replayed over the file
+            // this buffer read, as recovery replays them.
+            crate::services::recovery::fill(
+                &mut state.buffer,
+                crate::services::recovery::Content::Chunks(changes),
+            );
+            version = at;
+        }
         // The server read the file as this buffer did (the same bytes): else
         // their texts differ from the start, and edits would land apart.
         if opened.text.is_none() && opened.info.len != state.buffer.len() {
             docs.close(opened.info.doc, false);
             anyhow::bail!("the workspace server read it differently");
         }
-        let mut version = opened.info.version;
         if let Some(text) = opened.text {
-            // Another client's unsaved edits: the server's text, not the
-            // file's.
+            // Unsaved edits the server holds (another client's, or restored
+            // from recovery): the server's text, not the file's.
             state.buffer.replace_content_bytes(&text.text);
             state.buffer.set_modified(true);
             version = text.version;
@@ -115,6 +125,56 @@ impl Window {
                 .is_some_and(|s| s.buffer.is_modified());
             sync.docs.close(sync.doc, discard);
         }
+    }
+
+    /// Give up every shared buffer's unsaved edits, which the user chose to
+    /// throw away (a quit's Discard): their documents are let go with them,
+    /// so the server keeps none of it, unless another client still holds
+    /// the document — then the edits are that client's too, and stay.
+    pub(crate) fn discard_shared_docs(&mut self) {
+        for (_, sync) in self.shared_docs.drain() {
+            sync.docs.close(sync.doc, true);
+        }
+    }
+
+    /// Make buffer `buffer`, a new empty one, a replica of untitled document
+    /// `n` of the workspace server, which holds unsaved text no client shows
+    /// ([`SharedDocs::unshown`]): it takes the document's text, unsaved.
+    pub(crate) fn join_shared_untitled(&mut self, buffer: BufferId, n: u64) -> anyhow::Result<()> {
+        let docs = self
+            .authority()
+            .shared_docs
+            .clone()
+            .ok_or_else(|| anyhow::anyhow!("not connected to the workspace"))?;
+        let opened = docs.join_untitled(n)?;
+        let Some(state) = self.buffers.get_mut(&buffer) else {
+            docs.close(opened.info.doc, false);
+            anyhow::bail!("the buffer is gone");
+        };
+        let mut version = opened.info.version;
+        if let Some(text) = opened.text {
+            state.buffer.replace_content_bytes(&text.text);
+            version = text.version;
+        }
+        state.buffer.set_modified(true);
+        // Wholesale replacement, never described as edit damage.
+        state.wrap_indices.damage_all();
+        state.buffer.start_journal();
+        if let Some(log) = self.event_logs.get_mut(&buffer) {
+            log.clear_saved_position();
+        }
+        self.shared_docs.insert(
+            buffer,
+            DocSync {
+                docs,
+                doc: opened.info.doc,
+                version,
+                inflight: None,
+                pending: Vec::new(),
+                events: opened.events,
+            },
+        );
+        Ok(())
     }
 }
 
@@ -169,6 +229,52 @@ impl Editor {
             changed |= self.sync_shared_doc(w, b);
         }
         changed
+    }
+
+    /// Have the workspace server of window `window` write its documents'
+    /// unsaved text to the recovery store now — every edit made here sent
+    /// and acknowledged first, so what it keeps is what this window shows.
+    /// The editor's recovery clock paces a server in its process; one in
+    /// another process keeps its own. Returns whether the documents'
+    /// recovery is in the server's hands.
+    pub(crate) fn write_shared_recovery(&mut self, window: fresh_core::WindowId) -> bool {
+        let Some(docs) = self
+            .windows
+            .get(&window)
+            .and_then(|w| w.authority().shared_docs.clone())
+        else {
+            return false;
+        };
+        if !docs.is_in_process() {
+            return true;
+        }
+        let buffers: Vec<BufferId> = self
+            .windows
+            .get(&window)
+            .map(|w| w.shared_docs.keys().copied().collect())
+            .unwrap_or_default();
+        let deadline = std::time::Instant::now() + FLUSH_TIMEOUT;
+        loop {
+            for b in &buffers {
+                self.sync_shared_doc(window, *b);
+            }
+            let settled = self
+                .windows
+                .get(&window)
+                .is_none_or(|w| w.shared_docs.values().all(DocSync::settled));
+            if settled {
+                break;
+            }
+            if std::time::Instant::now() > deadline {
+                tracing::warn!(
+                    "Recovery not written: the workspace server did not acknowledge the edits"
+                );
+                return false;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        docs.write_recovery();
+        true
     }
 
     fn sync_shared_doc(&mut self, window: fresh_core::WindowId, buffer: BufferId) -> bool {

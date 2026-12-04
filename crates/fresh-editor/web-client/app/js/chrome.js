@@ -76,6 +76,8 @@ export class Chrome {
  *   docked: (String) => Boolean,
  *   dock: (Builder, String) => Undefined,
  *   sidebarShown: () => Boolean,
+ *   sections: (Builder) => Undefined,
+ *   sectionsShown: () => Boolean,
  *   editorArea: (Builder) => Undefined,
  *   status: (Builder) => Undefined,
  *   overlays: (Builder) => Undefined,
@@ -124,14 +126,16 @@ export function pageView(b, p) {
   b.on("resize", (e) => { measured.set("main", e.targetWidth); });
   dockColumn(b, p, LEFT, "left-dock", p.docked("left"), "left");
   dockSash(b, p, LEFT);
-  // Shown when it is on and holds a panel: closing its last one (the
-  // explorer's toggle) gives the editor its room, as the docks do.
-  b.open("aside", "sidebar", p.sidebarShown() && p.docked("sidebar") ? "" : "hidden");
+  // Shown when it is on and holds a panel or a plugin's section: closing
+  // its last one (the explorer's toggle) gives the editor its room, as the
+  // docks do.
+  b.open("aside", "sidebar", p.sidebarShown() && (p.docked("sidebar") || p.sectionsShown()) ? "" : "hidden");
   b.attr("id", "sidebar");
   sized(b, p, SIDEBAR);
   b.open("div", "side-panels", "");
   b.attr("id", "side-panels");
   p.dock(b, "sidebar");
+  p.sections(b);
   b.close();
   b.close();
   dockSash(b, p, SIDEBAR);

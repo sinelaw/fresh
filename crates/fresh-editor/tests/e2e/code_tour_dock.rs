@@ -854,6 +854,59 @@ fn test_step_range_is_highlighted_in_the_editor() {
     );
 }
 
+/// The step's first line carries a ▶ in the gutter, beside the band over its
+/// lines; moving to the next step moves it to that step's first line.
+#[test]
+fn test_step_first_line_has_a_gutter_marker() {
+    let (_temp, project_root) = setup_tour_project();
+    let mut harness = harness_in(&project_root, 160, 40);
+
+    let manifest = project_root.join(".fresh-tour.json");
+    load_tour(
+        &mut harness,
+        &manifest.display().to_string(),
+        "*Tour: Pipeline Tour*",
+    );
+    // The gutter: the few cells of the code's row just before its text (its
+    // mark, its line number and their separator).
+    let gutter_of = |h: &EditorTestHarness, text: &str| -> String {
+        let screen = h.screen_to_string();
+        let line = screen
+            .lines()
+            .find(|l| l.contains(text))
+            .unwrap_or_else(|| panic!("no row with {text:?}\nScreen:\n{screen}"));
+        let before: Vec<char> = line[..line.find(text).unwrap()].chars().collect();
+        before[before.len().saturating_sub(14)..].iter().collect()
+    };
+    // Step 1: lines 1-3 of main.rs.
+    assert!(
+        gutter_of(&harness, "fn main() {").contains('▶'),
+        "step 1's first line is marked\nScreen:\n{}",
+        harness.screen_to_string()
+    );
+    assert!(
+        !gutter_of(&harness, "let l = listen();").contains('▶'),
+        "only the step's first line is marked\nScreen:\n{}",
+        harness.screen_to_string()
+    );
+
+    // Step 2: lines 5-44 of wide.rs.
+    press_step_key(&mut harness, 'n', "Step 2 of 2");
+    harness
+        .wait_until(|h| h.screen_to_string().contains("fn f5() {"))
+        .unwrap();
+    assert!(
+        gutter_of(&harness, "fn f5() {").contains('▶'),
+        "step 2's first line is marked\nScreen:\n{}",
+        harness.screen_to_string()
+    );
+    assert!(
+        !gutter_of(&harness, "fn f6() {").contains('▶'),
+        "only the step's first line is marked\nScreen:\n{}",
+        harness.screen_to_string()
+    );
+}
+
 // ---------------------------------------------------------------------------
 // Scrolling: the wheel, the scrollbars, and the selection band
 // ---------------------------------------------------------------------------

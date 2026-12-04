@@ -6,6 +6,7 @@
 
 import { filePath } from "./buffer.js";
 import { Pane } from "./view.js";
+import { Composites } from "./composite.js";
 import { rpc, session, failure } from "./rpc.js";
 import { App, scrollToFraction, lspPosition, lspOffset } from "./app.js";
 import { Keyboard, loadUserKeys } from "./keyboard.js";
@@ -28,11 +29,14 @@ import { Palette } from "./palette.js";
 import { Skins } from "./skins.js";
 import { Orchestrator } from "./orchestrator.js";
 import { Session } from "./session.js";
-import { MenuBar } from "./menubar.js";
+import { MenuBar, cmd } from "./menubar.js";
 import { Macros } from "./macros.js";
 import { EditorPlugins } from "./editor_plugins.js";
 import { UnsavedMarks } from "./unsaved.js";
+import { ViewStates } from "./view_state.js";
 import { WidgetPanels } from "./widgets.js";
+import { Sections } from "./sections.js";
+import { Floats } from "./floating.js";
 import { PLUGINS } from "../plugins/index.js";
 import { loadWasm } from "./wasm.js";
 import { useClusters } from "./clusters.js";
@@ -170,6 +174,10 @@ async function main() {
     open: (path) => { openInTab(path, null, 1); },
     openAt: (path, line, column) => { openInTab(path, line, column); },
     focus: () => { app.focusPane(app.activePane); },
+    metrics: () => app.metrics,
+    themeKey: () => app.themeKey,
+    activeFile: () => app.activePane.shown.slice(0, 1).flatMap((v) => filePath(v.buf.origin)),
+    report: (text) => { app.report(text); },
   };
   // The panel kit: give the keyboard back, and redraw the panes when the
   // dock takes or gives room.
@@ -205,9 +213,13 @@ async function main() {
     selectLine: (pane) => { selectLine(pane); },
     setBlock: (pane, anchor, head) => { setBlock(pane, anchor, head); },
     toggleFold: (pane, line) => { toggleFoldAt(pane, line); },
+    viewMade: (v) => { viewStates.restore(v); },
     mountTerminal: (id, box) => { app.terminals.mount(id, box); },
     widgetPanel: (buf) => app.widgetPanels.ofBuffer(buf.id),
-    viewport: (pane, v) => { app.editorPlugins.viewport(pane, v); },
+    compositeOf: (buf) => composites.ofBuffer(buf.id),
+    compositeSyntax: (c, pane, line) => editorPlugins.compositeSyntax(c, pane, line),
+    mouseClick: (pane, buf, pos, at) => { editorPlugins.mouseClick(pane, buf, pos, at); },
+    viewport: (pane, v) => { app.editorPlugins.viewport(pane, v); viewStates.note(v); },
     offerLines: (pane, v, drawn) => { app.editorPlugins.offerLines(pane, v, drawn); },
     pendingLines: (buf, lines) => app.editorPlugins.pendingLines(buf, lines),
     wordAt: (buf, pos) => wordAt(buf, pos, OCCURRENCE_MAX),
@@ -220,7 +232,7 @@ async function main() {
   // cursor moved, the auto-close setting, and language server positions.
   const editingEditor = {
     say: (text) => { app.setStatus(text); },
-    edit: (b, ops, typing) => { app.applyTyped(b, ops, typing); },
+    edit: (b, ops) => { app.applyEdit(b, ops); },
     moved: (v, old) => { app.cursorMoved(v, old); },
     autoClose: () => app.settings.flags.auto_close === true,
     lspAvailable: (b) => app.lspAvailable(b),
@@ -260,6 +272,9 @@ async function main() {
   promptToolbar.className = "toolbar";
   promptToolbar.id = "prompt-toolbar";
   const prompt = new Palette(paletteEditor, chrome, promptToolbar);
+  // The plugins' composite buffers, which the server lays out
+  // (composite.js).
+  const composites = new Composites();
   const widgetPanels = new WidgetPanels(
     (plugin, args) => {
       /** const e: HookEvent */
@@ -268,12 +283,52 @@ async function main() {
     },
     () => app.themeKey,
     (text) => { app.report(text); });
+  // The sidebar's sections the editor's plugins mount (sections.js): drawn
+  // after the sidebar's own panels; a key in one that holds the keyboard
+  // is its own first, then the editor's.
+  const sections = new Sections({
+    chrome,
+    panels: widgetPanels,
+    surface: (id) => {
+      const el = document.createElement("div");
+      el.id = id;
+      el.className = "section-surface";
+      return el;
+    },
+    activeBufferId: () => editorPlugins.activeBufferId(),
+    metrics: () => app.metrics,
+    revealSidebar: () => { if (!app.ui.sidebarShown) app.ui.showSidebar(true); },
+    focusEditor: () => { app.focusPane(app.activePane); },
+    key: (e, w) => { keyboard.sectionKey(e, w); },
+  });
+  // The plugins' floating panels (floating.js): over the page, or in the
+  // left column; a key in one that holds the keyboard is its own first,
+  // as in a section.
+  const floats = new Floats({
+    chrome,
+    panels: widgetPanels,
+    sections,
+    surface: (id) => {
+      const el = document.createElement("div");
+      el.id = id;
+      el.className = "float-surface";
+      return el;
+    },
+    metrics: () => app.metrics,
+    focusEditor: () => { app.focusPane(app.activePane); },
+    key: (e, w) => { keyboard.sectionKey(e, w); },
+    run: (mode, action) => { editorPlugins.runMode(mode, action); },
+    setDockWidth: (cols) => { parts.setSize("left", [Math.round(cols * app.metrics.cw)]); },
+  });
   const host = new Host((text) => { app.report(text); });
   const unsavedEditor /*: UnsavedEditor */ = {
     has: (id) => app.buffers.has(id),
     renderBuffer: (id) => { app.renderBuffer(id); },
   };
   const unsaved = new UnsavedMarks(unsavedEditor);
+  // Each file's cursors, scroll and folds, kept by the server as the
+  // editor keeps them.
+  const viewStates = new ViewStates((text) => { app.report(text); });
   // The editor's own plugins (editor_plugins.js): its buffers, splits,
   // groups and tabs, its status bar, commands and modes, processes and
   // watches, and those parts.
@@ -293,6 +348,15 @@ async function main() {
     host,
     prompt,
     widgetPanels,
+    composites,
+    sections,
+    floats,
+    // A plugin's row at the end of a menu bar menu the bar has.
+    addMenuRow: (menu, command, label) => {
+      if (!app.menubar.menus.some((m) => m.label === menu)) return false;
+      app.menubar.add(menu, cmd(command, label));
+      return true;
+    },
     unsavedRanges: (id) => unsaved.rangesOf(id),
     buffer: (id) => app.buffers.get(id),
     buffers: () => Array.from(app.buffers.values()),
@@ -327,6 +391,8 @@ async function main() {
     createGroup: (title, mode, layout, given, inTabOf) => app.createGroup(title, mode, layout, given, inTabOf),
     showGroup: (g) => { app.showGroup(g); },
     closeGroup: (g) => app.closeGroup(g),
+    setPanelShown: (g, p, shown) => app.setPanelShown(g, p, shown),
+    languageOfName: (b, name) => { app.languageOfName(b, name); },
     closeTab: (p, v) => app.closeTab(p, v),
     closePane: (p) => app.closePane(p),
     dropIfUnshown: (b) => { app.dropIfUnshown(b); },
@@ -347,6 +413,9 @@ async function main() {
     setStatus: (text) => { app.setStatus(text); },
     modeBinding: (k) => app.modeBinding(k),
     panelsShown: () => app.activePane.shown.flatMap((v) => widgetPanels.ofBuffer(v.buf.id)),
+    compositeShown: () => app.activePane.shown.flatMap((v) => composites.ofBuffer(v.buf.id)),
+    compositeAction: (b) => editorPlugins.compositeAction(b),
+    copied: (text) => { editorPlugins.copied(text); },
     input: () => app.input,
     keysChanged: () => { app.showKeys(); app.menubar.render(); },
   };
@@ -356,7 +425,7 @@ async function main() {
   const clipboardEditor /*: CopyPasteEditor */ = {
     view: () => app.activePane.shown.slice(0, 1),
     replace: (f) => { app.editing.replace(app.activePane, f); },
-    type: (text, typed) => { app.editing.type(app.activePane, text, typed); },
+    type: (text) => { app.editing.type(app.activePane, text); },
     deleteLine: () => { app.editing.deleteLine(app.activePane); },
     recordText: (text, typed) => { app.macros.text(text, typed); },
     setStatus: (text) => { app.setStatus(text); },
@@ -463,7 +532,9 @@ async function main() {
     wasm,
     editorPlugins,
     unsaved,
+    viewStates,
     widgetPanels,
+    composites,
   });
   // What the page is drawn from: each part's own view or state, and the
   // sizes the user gave the parts beside the editor (remembered for the
@@ -474,12 +545,18 @@ async function main() {
     title: () => ({ text: app.orchestrator.title(), title: app.keysSaid.workspace, open: () => { app.orchestrator.toggleDock(); } }),
     hint: () => app.keysSaid.hint,
     skin: () => ({ label: app.skins.label(), title: app.keysSaid.skin, pick: () => { app.skins.pick(); } }),
-    docked: (place) => app.ui.docked(place),
-    dock: (b, place) => { app.ui.dock(b, place); },
+    docked: (place) => app.ui.docked(place) || (place === "left" && floats.docked()),
+    dock: (b, place) => {
+      app.ui.dock(b, place);
+      if (place === "left") floats.dockView(b);
+    },
     sidebarShown: () => app.ui.sidebarShown,
+    sections: (b) => { sections.view(b); },
+    sectionsShown: () => sections.shown().length > 0,
     editorArea: (b) => { app.areaView(b); },
     status: (b) => { app.statusView(b); },
     overlays: (b) => {
+      floats.view(b);
       prompt.view(b);
       app.popupView(b);
       app.ui.dialogs(b);

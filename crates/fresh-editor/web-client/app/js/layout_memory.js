@@ -1,11 +1,13 @@
 // Fresh web: what is open in the workspace, remembered for the next visit
 // (session.js) and put back: the splits and their ratios, each split's
-// document tabs with their cursor and scroll, the active split and tab,
-// and whether the sidebar shows; and the files opened lately.
+// document tabs, the active split and tab, and whether the sidebar shows;
+// and the files opened lately. A file's cursors, scroll and folds are the
+// server's to keep, as the editor keeps them (view_state.js): its tab
+// comes back with them.
 //
 // What it asks of the editor is `LayoutMemoryEditor` (main.js builds it).
 
-import { Pane, View, cursorAt } from "./view.js";
+import { Pane, View } from "./view.js";
 import { Session } from "./session.js";
 import { filePath, terminalOf, untitledNumber } from "./buffer.js";
 import { clamp } from "./sash.js";
@@ -13,8 +15,8 @@ import { leaf, fork, paneAt, forkAt, panesOf, leavesOf } from "./splits.js";
 import { listOf, some, none } from "./maybe.js";
 
 // The remembered layout's parts (types/fresh.d.js).
-/** function savedTab(ref: TabRef, pos: Number, top: Number, preview: Boolean) => SavedTab */
-function savedTab(ref, pos, top, preview) { return { ref, pos, top, preview }; }
+/** function savedTab(ref: TabRef, preview: Boolean) => SavedTab */
+function savedTab(ref, preview) { return { ref, preview }; }
 /** function tabFile(path: String) => TabRef */
 function tabFile(path) { return { kind: "file", path }; }
 /** function tabUntitled(n: Number) => TabRef */
@@ -83,13 +85,13 @@ export class LayoutMemory {
 
   // What is open, for the next visit (session.js): the splits and their
   // ratios, each split's document tabs (a file by its path, an untitled
-  // document by its number) with their cursor and scroll, the active split
-  // and tab, and whether the sidebar and the terminal show.
+  // document by its number), the active split and tab, and whether the
+  // sidebar and the terminal show.
   /** method snapshot() => SavedLayout */
   snapshot() {
     const ed = this.editor;
     /** const tabs: (View[]) => SavedTab[] */
-    const tabs = (views) => views.flatMap((v) => tabRef(v.buf).map((ref) => savedTab(ref, v.primary.pos, v.top, v.preview)));
+    const tabs = (views) => views.flatMap((v) => tabRef(v.buf).map((ref) => savedTab(ref, v.preview)));
     /** const node: (Layout<Pane>) => SavedNode */
     const node = (n) => {
       const pane = paneAt(n), f = forkAt(n);
@@ -124,12 +126,7 @@ export class LayoutMemory {
     ed.relayout();
     for (const { pane, tabs, active: shown } of specs) {
       for (const t of tabs) {
-        for (const b of await this.loadTab(t)) {
-          const v = pane.show(b, t.preview);
-          const pos = Math.max(0, Math.min(t.pos | 0, b.len));
-          v.cursors = [cursorAt(pos)];
-          v.setTop(Math.max(0, Math.min(t.top | 0, pos)));
-        }
+        for (const b of await this.loadTab(t)) pane.show(b, t.preview);
       }
       for (const key of listOf(shown)) for (const v of pane.views.filter((x) => tabKeys(x.buf).includes(key)).slice(0, 1)) pane.show(v.buf, false);
     }

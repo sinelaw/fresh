@@ -22,6 +22,7 @@ use crate::workspace_server::host::error::{err, Code};
 use crate::workspace_server::host::hub::{Hub, Room};
 use crate::workspace_server::host::languages;
 use crate::workspace_server::host::orchestrator::{now_ms, Meta, Record};
+use crate::workspace_server::host::recovery::Recovery;
 use crate::workspace_server::host::root::{self, Root};
 use crate::workspace_server::protocol::msg;
 use anyhow::Result;
@@ -156,6 +157,14 @@ pub struct Workspace {
     /// ([`Self::check_disk_now`]) on its own poll, by its own clock and
     /// interval: the server's own follower stands aside.
     paced: AtomicBool,
+    /// Its documents' unsaved text kept in the recovery store
+    /// ([`super::recovery`]); none when recovery is off or the server keeps
+    /// no store.
+    recovery: std::sync::OnceLock<Recovery>,
+    /// An editor in this process writes the documents' recovery on its own
+    /// clock ([`Self::write_recovery_now`]) while it has a window on the
+    /// workspace: the server's own writer stands aside.
+    recovery_paced: AtomicBool,
     /// The user's patterns for files a project listing leaves out (the
     /// editor's `file_explorer.custom_ignore_patterns`).
     custom_ignore: crate::view::file_tree::ignore::CustomIgnore,
@@ -234,6 +243,8 @@ impl Workspace {
                 meta: Mutex::new(meta),
                 cpu: crate::workspace_server::host::skins::CpuSample::default(),
                 paced: AtomicBool::new(false),
+                recovery: std::sync::OnceLock::new(),
+                recovery_paced: AtomicBool::new(false),
                 custom_ignore: crate::view::file_tree::ignore::CustomIgnore::new(
                     &ws.root,
                     &config.file_explorer.custom_ignore_patterns,
@@ -253,6 +264,14 @@ impl Workspace {
         self.trusted.load(Ordering::SeqCst)
             && self.ws.authority.editor().workspace_trust.level()
                 == crate::services::workspace_trust::TrustLevel::Trusted
+    }
+
+    /// Whether a program may run on the server's own computer for this
+    /// workspace (`proc.run` with `host`, `image.capture`): once it was
+    /// trusted here, the host's Workspace Trust decides for each command,
+    /// as it does for the editor's `spawnHostProcess`.
+    pub fn runs_host_programs(&self) -> bool {
+        self.trusted.load(Ordering::SeqCst)
     }
 
     /// Whether a terminal may start: the user's own shell runs unless the
@@ -466,6 +485,11 @@ impl Workspace {
         let mut docs = self.docs.lock().unwrap();
         let path = self.ws.resolve(path);
         let (id, new) = docs.open(client, &path, self.ws.fs())?;
+        if new {
+            if let Some(recovery) = self.recovery.get() {
+                recovery.restore_file(&mut docs, &self.ws.fs(), id);
+            }
+        }
         let d = docs.get(id)?;
         if new && self.trusted() {
             self.lsp_open(d)?;
@@ -480,8 +504,9 @@ impl Workspace {
     pub fn doc_close(&self, client: u64, doc: u64, discard: bool) -> msg::Closed {
         let mut docs = self.docs.lock().unwrap();
         match docs.close(client, doc, discard) {
-            Some(d) => {
+            Some(mut d) => {
                 self.lsp_close(&d);
+                self.forget_recovery(&mut d);
                 msg::Closed {
                     dropped: true,
                     others: 0,
@@ -537,6 +562,18 @@ impl Workspace {
         Ok(self.docs.lock().unwrap().get(doc)?.info())
     }
 
+    /// `f` of document `doc`'s file (none while untitled) and its text, the
+    /// documents held still meanwhile.
+    pub fn with_doc<R>(
+        &self,
+        doc: u64,
+        f: impl FnOnce(Option<&Path>, &docs::Buffer) -> R,
+    ) -> Result<R> {
+        let mut docs = self.docs.lock().unwrap();
+        let d = docs.get(doc)?;
+        Ok(f(d.origin.path(), &d.buffer))
+    }
+
     /// The text between byte offsets `start` and `end`, and its version.
     pub fn doc_text(&self, doc: u64, start: usize, end: usize) -> Result<msg::Text> {
         let mut docs = self.docs.lock().unwrap();
@@ -569,7 +606,8 @@ impl Workspace {
         } else {
             lsp::FileChange::Created
         };
-        d.save(&self.ws.recovery_dir(), force)?;
+        d.save(&self.recovery_dir(), force)?;
+        self.forget_recovery(d);
         if let Some(p) = d.origin.path() {
             self.files_changed(&[(p.to_path_buf(), change)]);
         }
@@ -646,6 +684,7 @@ impl Workspace {
         }
         d.reported = None;
         d.buffer.set_modified(false);
+        self.forget_recovery(d);
         let info = d.info();
         let ev = json!({"ev": "doc.saved", "doc": d.id, "info": info});
         for c in &d.clients {
@@ -764,7 +803,7 @@ impl Workspace {
         // as the editor's `spawnHostProcess` is (a Restricted level runs
         // what is on `PATH`), once the workspace was trusted here.
         let on_host = op == "proc.run" && m.get("host") == Some(&Value::Bool(true));
-        let allowed = trusted || (on_host && self.trusted.load(Ordering::SeqCst));
+        let allowed = trusted || (on_host && self.runs_host_programs());
         if !allowed && (matches!(op, "proc.run" | "proc.pipe") || op.starts_with("lsp.")) {
             fail!(
                 Untrusted,
@@ -819,6 +858,13 @@ impl Workspace {
                     text: ws.read_file(&ws.resolve(&r.path), 16 << 20)?
                 })
             }
+            "fs.read_bytes" => {
+                let r: msg::FsReadBytes = args(op, m)?;
+                json!(msg::FileBytes {
+                    data64: base64::engine::general_purpose::STANDARD
+                        .encode(ws.read_bytes(&ws.resolve(&r.path), 16 << 20)?)
+                })
+            }
             "fs.write" => {
                 let r: msg::FsWrite = args(op, m)?;
                 let p = ws.resolve(&r.path);
@@ -857,15 +903,8 @@ impl Workspace {
             }
             "fs.find" => {
                 let r: msg::FsFind = args(op, m)?;
-                let dir = r.dir.map(|d| ws.resolve(&d));
                 json!(msg::Files {
-                    files: ws.find_files(
-                        &self.custom_ignore,
-                        dir.as_deref(),
-                        r.hidden,
-                        &r.query,
-                        100
-                    )?
+                    files: ws.find_files(&self.custom_ignore, &r.query, 100)?
                 })
             }
             "fs.create" => {
@@ -947,6 +986,27 @@ impl Workspace {
             "baseline.pair" => {
                 let r: msg::BaselinePair = args(op, m)?;
                 serde_json::to_value(self.baselines.pair(client, r.old, r.new)?)?
+            }
+            "baseline.diff" => {
+                let r: msg::BaselineDiff = args(op, m)?;
+                // The text is copied under the lock; the diff runs after it
+                // is let go.
+                let (text, version) = {
+                    let mut docs = self.docs.lock().unwrap();
+                    let d = docs.get(r.doc)?;
+                    let name = d.display();
+                    match d.buffer.text_to_compare(&name) {
+                        Ok(bytes) => (String::from_utf8_lossy(&bytes).into_owned(), d.version),
+                        Err(e) => fail!(BadRequest, "{e}"),
+                    }
+                };
+                serde_json::to_value(self.baselines.diff(client, r.baseline, &text, version)?)?
+            }
+            "baseline.lines" => {
+                let r: msg::BaselineLines = args(op, m)?;
+                json!(msg::Lines {
+                    lines: self.baselines.lines(client, r.baseline, &r.ranges)?
+                })
             }
 
             "doc.new" => {
@@ -1038,6 +1098,12 @@ impl Workspace {
                 // Reads the one chunk holding the line when it is not loaded.
                 json!(msg::Found {
                     pos: d.buffer.resolve_line_byte_offset(r.line)
+                })
+            }
+            "doc.unshown" => {
+                let _: msg::DocUnshown = args(op, m)?;
+                json!(msg::Unshown {
+                    docs: self.unshown_docs()
                 })
             }
             "doc.unsaved" => {
@@ -1385,6 +1451,154 @@ impl Workspace {
         self.check_disk();
     }
 
+    // ---- recovery ---------------------------------------------------------
+
+    /// Keep the documents' unsaved text in the recovery store in `base`
+    /// (the editor's, `<data dir>/recovery`), configured by `config`: bring
+    /// back what the workspace's root left there, and from now on write what
+    /// changes, every interval while no editor paces it. Once, right after
+    /// the workspace is made and before any client opens a document.
+    pub fn start_recovery(self: &Arc<Self>, base: &Path, config: &crate::config::Config) {
+        let fs = self.ws.fs();
+        let Some(recovery) = Recovery::open(base, config, &self.ws.root, &fs) else {
+            return;
+        };
+        let interval = recovery.interval;
+        if self.recovery.set(recovery).is_err() {
+            return;
+        }
+        let Some(recovery) = self.recovery.get() else {
+            return;
+        };
+        {
+            let mut docs = self.docs.lock().unwrap();
+            if recovery.restore(&mut docs, &fs, &self.meta().stable_id) > 0 && self.trusted() {
+                // Edited for the user, as a language server's edit of an
+                // unopened file is: its language server hears of it now.
+                let ids: Vec<u64> = docs.docs.keys().copied().collect();
+                for id in ids {
+                    if let Ok(d) = docs.get(id) {
+                        if let Err(e) = self.lsp_open(d) {
+                            tracing::warn!(
+                                "{}: not opened for its language server: {e}",
+                                d.display()
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        let weak = Arc::downgrade(self);
+        std::thread::spawn(move || loop {
+            std::thread::sleep(interval);
+            let Some(session) = weak.upgrade() else {
+                return;
+            };
+            if !session.recovery_paced.load(Ordering::SeqCst) {
+                session.write_recovery();
+            }
+        });
+    }
+
+    /// Write the documents' unsaved text now, for an editor in this process
+    /// whose own recovery clock paces it; the server's own writer stands
+    /// aside until [`Self::unpace_recovery`].
+    pub fn write_recovery_now(&self) {
+        self.recovery_paced.store(true, Ordering::SeqCst);
+        self.write_recovery();
+    }
+
+    /// No editor window in this process paces the recovery any more: the
+    /// server writes it on its own clock again.
+    pub fn unpace_recovery(&self) {
+        self.recovery_paced.store(false, Ordering::SeqCst);
+    }
+
+    fn write_recovery(&self) {
+        if let Some(recovery) = self.recovery.get() {
+            recovery.write(&mut self.docs.lock().unwrap());
+        }
+    }
+
+    /// The workspace is closed with its unsaved text given up: the
+    /// documents' recovery entries go, so it does not come back.
+    pub fn discard_recovery(&self) {
+        if let Some(recovery) = self.recovery.get() {
+            recovery.discard(&mut self.docs.lock().unwrap());
+        }
+    }
+
+    /// Document `d` has no unsaved text to keep: its recovery entry goes.
+    fn forget_recovery(&self, d: &mut docs::Doc) {
+        if let Some(recovery) = self.recovery.get() {
+            recovery.forget(d);
+        }
+    }
+
+    /// Where a save stages what it writes in place: the recovery store,
+    /// where the editor looks for a write that was interrupted, when the
+    /// server keeps one and the files are this machine's; else the host's
+    /// own folder for it.
+    fn recovery_dir(&self) -> PathBuf {
+        match self.recovery.get() {
+            Some(recovery) if self.ws.fs().remote_connection_info().is_none() => {
+                recovery.dir().to_path_buf()
+            }
+            _ => self.ws.recovery_dir(),
+        }
+    }
+
+    /// The documents holding unsaved text no client shows (restored from
+    /// recovery, or left by the last client to let them go), for a client
+    /// to show them.
+    pub fn unshown_docs(&self) -> Vec<msg::UnshownDoc> {
+        let docs = self.docs.lock().unwrap();
+        let mut out: Vec<msg::UnshownDoc> = docs
+            .docs
+            .values()
+            .filter(|d| d.unshown && d.clients.is_empty())
+            .map(|d| msg::UnshownDoc {
+                doc: d.id,
+                path: d.origin.path().map(|p| p.to_string_lossy().into_owned()),
+                untitled: d.origin.untitled(),
+                copy_of: d.copy_of.as_ref().map(|p| p.to_string_lossy().into_owned()),
+            })
+            .collect();
+        out.sort_by_key(|d| d.doc);
+        out
+    }
+
+    /// A client is about to write document `doc`'s text, `size` bytes, to
+    /// its file at `path` itself (an editor saving with sudo): its recovery
+    /// entry records the save first, as the document's own save does, so a
+    /// crash on either side of the write is settled at the next start.
+    /// Returns whether it was recorded; [`Self::doc_saved_externally`]
+    /// follows the write, [`Self::doc_abandon_external_save`] a failed one.
+    pub fn doc_begin_external_save(&self, doc: u64, path: &Path, size: u64) -> Result<bool> {
+        let mut docs = self.docs.lock().unwrap();
+        Ok(docs.get(doc)?.buffer.begin_external_save(path, size))
+    }
+
+    /// The write [`Self::doc_begin_external_save`] recorded (`journaled`)
+    /// failed: document `doc`'s recovery entry is its unsaved text again.
+    pub fn doc_abandon_external_save(&self, doc: u64, journaled: bool) -> Result<()> {
+        let mut docs = self.docs.lock().unwrap();
+        docs.get(doc)?.buffer.abandon_external_save(journaled);
+        Ok(())
+    }
+
+    /// A large document's unsaved changes to its file, as recovery keeps
+    /// them, and the version they are of: what a client that reads the file
+    /// itself (the editor) replays over it to hold the document's text.
+    pub fn doc_unsaved_changes(
+        &self,
+        doc: u64,
+    ) -> Result<(u64, Vec<crate::services::recovery::RecoveryChunk>)> {
+        let mut docs = self.docs.lock().unwrap();
+        let d = docs.get(doc)?;
+        Ok((d.version, d.buffer.get_recovery_chunks()?))
+    }
+
     /// The editor's own save of document `doc` (with sudo) failed part-way
     /// through writing its file, leaving it at `mtime`: that is no one
     /// else's change.
@@ -1532,6 +1746,7 @@ impl Workspace {
             // windows again.
             let lost = d.buffer.is_modified();
             self.lsp_close(d);
+            self.forget_recovery(d);
             d.buffer = fresh;
             d.version += 1;
             d.log.clear();
@@ -1562,6 +1777,7 @@ impl Workspace {
         d.buffer.set_default_encoding(fresh.encoding());
         d.buffer.set_default_line_ending(fresh.line_ending());
         d.buffer.set_modified(false);
+        self.forget_recovery(d);
         d.disk = now;
         d.reported = None;
         if !ops.is_empty() {
@@ -1665,11 +1881,15 @@ impl Workspace {
         }
         self.lsp_close(docs.get(id)?);
         let change = self.change_to(&path);
-        let saved = docs.save_as(id, &path, &self.ws.recovery_dir(), overwrite);
+        let saved = docs.save_as(id, &path, &self.recovery_dir(), overwrite);
         if saved.is_ok() {
             self.files_changed(&[(path.clone(), change)]);
         }
         let d = docs.get(id)?;
+        if saved.is_ok() {
+            d.copy_of = None;
+            self.forget_recovery(d);
+        }
         if self.trusted() {
             self.lsp_open(d)?;
         }
@@ -2144,6 +2364,9 @@ impl Workspace {
         self.procs.stop_all();
         self.terms.close_all();
         self.lsp.stop_all();
+        if let Some(recovery) = self.recovery.get() {
+            recovery.end(&mut self.docs.lock().unwrap());
+        }
     }
 
     /// A client's event stream ended: what it opened is released.
@@ -2152,8 +2375,9 @@ impl Workspace {
         self.baselines.drop_client(client);
         self.procs.drop_client(client);
         let closed = self.docs.lock().unwrap().drop_client(client);
-        for d in closed {
+        for mut d in closed {
             self.lsp_close(&d);
+            self.forget_recovery(&mut d);
         }
     }
 }

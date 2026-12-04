@@ -681,6 +681,447 @@ impl FileOpenState {
     }
 }
 
+/// What confirming in the browser chooses, by what it was opened for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BrowseMode {
+    /// Open File: a file is opened, and a new file's name makes it.
+    Open,
+    /// A plugin's `pickFile`: a file that exists is delivered; a name of
+    /// nothing on disk is refused, since a pick has nothing to make.
+    Pick,
+    /// Switch Project: a folder is chosen.
+    Folder,
+    /// Save As: the path to save to.
+    Save,
+}
+
+/// What a step of the browser leaves to the host showing it. The state and
+/// the prompt's text are already changed; this is what the host does next.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Browse {
+    /// Nothing more.
+    Stay,
+    /// The directory now browsed (`current_dir`, marked loading) is to be
+    /// listed: its listing goes to [`FileOpenState::listed`].
+    List(PathBuf),
+    /// A file chosen, with the line and column typed after its name: opened
+    /// (Open File), or delivered (a pick).
+    File {
+        path: PathBuf,
+        line: Option<usize>,
+        column: Option<usize>,
+    },
+    /// A new file's name typed (Open File): the file is made.
+    Create(PathBuf),
+    /// The path to save to (Save As).
+    Save(PathBuf),
+    /// Save As confirmed with no name typed or selected.
+    SaveWithoutName,
+    /// A folder chosen (Switch Project).
+    Folder(PathBuf),
+    /// The browser is given up.
+    Cancel,
+}
+
+/// The browser's behaviour, whoever hosts it: the editor's prompt, or a
+/// workspace server's hosted browser for a client that draws no tree of its
+/// own. Each step reads and writes the prompt's text (`input`) and says what
+/// the host does next ([`Browse`]); the filesystem it asks is the one being
+/// browsed (`filesystem`), never the client's.
+impl FileOpenState {
+    /// Browse `dir`: marked loading until its listing comes
+    /// ([`Self::listed`]).
+    pub fn begin_listing(&mut self, dir: PathBuf) -> Browse {
+        self.current_dir = dir.clone();
+        self.loading = true;
+        self.error = None;
+        self.update_shortcuts();
+        Browse::List(dir)
+    }
+
+    /// The listing of the directory browsed came (or failed): shown, the
+    /// prompt's text filtering it.
+    pub fn listed(&mut self, result: std::io::Result<Vec<DirEntry>>, input: &str) {
+        match result {
+            Ok(entries) => {
+                self.set_entries(entries);
+                // The filter selects its first match in the new entries.
+                if !input.is_empty() {
+                    self.apply_filter(input);
+                }
+            }
+            Err(e) => self.set_error(e.to_string()),
+        }
+    }
+
+    /// Go into `dir`, the prompt's text cleared, and the filter it drove:
+    /// the new listing is built against the state's filter, and an empty
+    /// prompt re-applies nothing on load, so a leftover filter would keep
+    /// dimming non-matches and revealing the dotfiles it prefixes (#3874).
+    pub fn navigate(&mut self, dir: PathBuf, input: &mut String) -> Browse {
+        input.clear();
+        self.filter.clear();
+        self.begin_listing(dir)
+    }
+
+    /// Go up to the parent directory, if there is one.
+    pub fn go_parent(&mut self, input: &mut String) -> Browse {
+        match self.current_dir.parent().map(Path::to_path_buf) {
+            Some(parent) => self.navigate(parent, input),
+            None => Browse::Stay,
+        }
+    }
+
+    /// One of the prompt's actions, as the browser reads it: `None` for one
+    /// it leaves to the prompt (editing the text, moving its caret).
+    pub fn on_action(
+        &mut self,
+        action: &crate::input::keybindings::Action,
+        input: &mut String,
+        mode: BrowseMode,
+    ) -> Option<Browse> {
+        use crate::input::keybindings::Action;
+        Some(match action {
+            Action::PromptSelectPrev => {
+                self.select_prev();
+                Browse::Stay
+            }
+            Action::PromptSelectNext => {
+                self.select_next();
+                Browse::Stay
+            }
+            Action::PromptPageUp => {
+                self.page_up();
+                Browse::Stay
+            }
+            Action::PromptPageDown => {
+                self.page_down();
+                Browse::Stay
+            }
+            // Home and End are the prompt's caret's.
+            Action::PromptConfirm => self.confirm(input, mode),
+            Action::PromptAcceptSuggestion => self.accept_suggestion(input),
+            // Backspace with nothing typed goes up; with text, it deletes.
+            Action::PromptBackspace if self.filter.is_empty() && input.is_empty() => {
+                self.go_parent(input)
+            }
+            Action::PromptCancel => Browse::Cancel,
+            _ => return None,
+        })
+    }
+
+    /// Tab: the selected directory is gone into; the selected file's name
+    /// becomes the prompt's text.
+    pub fn accept_suggestion(&mut self, input: &mut String) -> Browse {
+        let Some(e) = self.selected_index().and_then(|i| self.entries.get(i)) else {
+            return Browse::Stay;
+        };
+        if e.fs_entry.is_dir() {
+            let dir = e.fs_entry.path.clone().into_path_buf();
+            return self.navigate(dir, input);
+        }
+        *input = e.fs_entry.name.clone();
+        self.filter_typed(input)
+    }
+
+    /// The prompt's text changed: it filters the listing. A path typed or
+    /// pasted into it (one with a separator) goes to the directory it
+    /// names, if that is another existing one, and filters by its last part.
+    pub fn filter_typed(&mut self, input: &mut String) -> Browse {
+        let fs = self.filesystem.clone();
+        // What separates is the browsed filesystem's business. On a POSIX
+        // host a `\` is an ordinary character in a name, so only `/` counts;
+        // on a Windows host both do.
+        let style = fs.style();
+        let is_separator = |c: char| c.is_ascii() && style.is_separator(c as u8);
+        if input.contains(is_separator) {
+            // Resolved by the filesystem being browsed: `~`, rooted-ness and
+            // the join all belong to it, not to the client.
+            let full_path = fs
+                .resolve_typed_path(self.current_dir.as_host(), input)
+                .into_path_buf();
+            // The parent directory and the name, split under the same rules
+            // (`Path::parent` splits a remote path on the client's
+            // separator, which is the wrong place or no place at all).
+            let (target_dir, filename) = if input.ends_with(is_separator) {
+                (full_path.clone(), String::new())
+            } else {
+                let at = fs.at(full_path.as_host());
+                let parent = at
+                    .parent()
+                    .map(|p| p.to_host_path_buf().into_path_buf())
+                    .unwrap_or_else(|| full_path.clone());
+                let name = at
+                    .file_name()
+                    .map(|n| n.to_string_lossy().to_string())
+                    .unwrap_or_default();
+                (parent, name)
+            };
+            let target_is_dir = fs.is_dir(target_dir.as_host()).unwrap_or(false);
+            if target_is_dir && target_dir != self.current_dir {
+                // The prompt keeps only the name: the directory is shown on
+                // the browser's title.
+                *input = filename;
+                let list = self.begin_listing(target_dir);
+                self.apply_filter(input);
+                return list;
+            }
+        }
+        self.apply_filter(input);
+        Browse::Stay
+    }
+
+    /// Enter: what the prompt's text names, when it names something (a
+    /// directory is gone into, a file chosen, a new name made), else the
+    /// selected entry.
+    pub fn confirm(&mut self, input: &mut String, mode: BrowseMode) -> Browse {
+        let fs = self.filesystem.clone();
+        let (path_input, line, column) = super::prompt_actions::parse_path_line_col(input);
+        let current_dir = self.current_dir.clone();
+        if !path_input.is_empty() {
+            // Resolved by the filesystem being browsed, which need not be the
+            // client's: it knows where `~` is, whether the typed path is
+            // already rooted, and which separator to join with.
+            let expanded_path = fs
+                .resolve_typed_path(current_dir.as_host(), &path_input)
+                .into_path_buf();
+            // A prefix of the highlighted directory (typically a partial
+            // dotfile name) is a filter, not a new filename.
+            let names_new_file =
+                should_create_new_file(&path_input) && !self.highlighted_dir_extends(&path_input);
+            // Asked of that filesystem too: `Path::is_dir` / `Path::is_file`
+            // stat the client, so a remote directory was taken for a new
+            // file name, and a path the client happens to have was browsed
+            // into while the host had nothing there.
+            let is_dir = fs.is_dir(expanded_path.as_host()).unwrap_or(false);
+            let is_file = fs.is_file(expanded_path.as_host()).unwrap_or(false);
+            match mode {
+                BrowseMode::Folder if is_dir => return Browse::Folder(expanded_path),
+                _ if is_dir => return self.navigate(expanded_path, input),
+                BrowseMode::Save => return Browse::Save(expanded_path),
+                // A file that exists: chosen directly (a pasted path, before
+                // its directory's listing came).
+                BrowseMode::Open | BrowseMode::Pick if is_file => {
+                    return Browse::File {
+                        path: expanded_path,
+                        line,
+                        column,
+                    }
+                }
+                // A pick has nothing to make: a name of nothing on disk is
+                // refused, the browser staying open with the text as typed.
+                BrowseMode::Pick if names_new_file => return Browse::Stay,
+                BrowseMode::Open if names_new_file => return Browse::Create(expanded_path),
+                // A name that is neither: a filter, and the selected entry
+                // is what is confirmed (`bar` for `bar.txt`).
+                _ => {}
+            }
+        }
+        let Some(path) = self.get_selected_path() else {
+            return match mode {
+                BrowseMode::Save => Browse::SaveWithoutName,
+                BrowseMode::Folder => Browse::Folder(current_dir),
+                BrowseMode::Open | BrowseMode::Pick => Browse::Stay,
+            };
+        };
+        match (self.selected_is_dir(), mode) {
+            (true, BrowseMode::Folder) => Browse::Folder(path),
+            (true, _) => self.navigate(path, input),
+            (false, BrowseMode::Save) => Browse::Save(path),
+            (false, BrowseMode::Open | BrowseMode::Pick) => Browse::File {
+                path,
+                line: None,
+                column: None,
+            },
+            // A file is no folder: nothing.
+            (false, BrowseMode::Folder) => Browse::Stay,
+        }
+    }
+
+    /// Whether the highlighted entry is a directory whose name starts with
+    /// `input` (case-insensitively, like the filter).
+    fn highlighted_dir_extends(&self, input: &str) -> bool {
+        self.selected_entry().is_some_and(|e| {
+            e.fs_entry.is_dir()
+                && e.fs_entry
+                    .name
+                    .to_lowercase()
+                    .starts_with(&input.to_lowercase())
+        })
+    }
+
+    /// A checkbox flipped. Hidden files are listed again from the
+    /// directory, with or without them.
+    pub fn toggle(&mut self, t: Toggle) -> Browse {
+        match t {
+            Toggle::ShowHidden => {
+                self.show_hidden = !self.show_hidden;
+                let dir = self.current_dir.clone();
+                self.begin_listing(dir)
+            }
+            Toggle::DetectEncoding => {
+                self.toggle_detect_encoding();
+                Browse::Stay
+            }
+        }
+    }
+
+    /// A navigation shortcut pressed: the keyboard's section follows the
+    /// press, and the browser goes where the shortcut points.
+    pub fn press_shortcut(&mut self, index: usize, input: &mut String) -> Browse {
+        let Some(path) = self.shortcuts.get(index).map(|sc| sc.path.clone()) else {
+            return Browse::Stay;
+        };
+        self.active_section = FileOpenSection::Navigation;
+        self.selected_shortcut = index;
+        self.navigate(path, input)
+    }
+
+    /// An entry row clicked: it is the selection, and its name is the
+    /// prompt's text.
+    pub fn select_entry(&mut self, index: usize, input: &mut String) {
+        let Some(name) = self.entries.get(index).map(|e| e.fs_entry.name.clone()) else {
+            return;
+        };
+        self.active_section = FileOpenSection::Files;
+        self.select_index(Some(index));
+        *input = name;
+    }
+
+    /// An entry row double-clicked: confirmed. In Switch Project, a
+    /// directory is gone into, as a file manager would, rather than chosen
+    /// as the project at once (Enter, or a typed path, chooses it).
+    pub fn activate_entry(&mut self, index: usize, input: &mut String, mode: BrowseMode) -> Browse {
+        self.select_entry(index, input);
+        if mode == BrowseMode::Folder {
+            let dir = self
+                .entries
+                .get(index)
+                .filter(|e| e.fs_entry.is_dir())
+                .map(|e| e.fs_entry.path.clone().into_path_buf());
+            if let Some(dir) = dir {
+                return self.navigate(dir, input);
+            }
+        }
+        self.confirm(input, mode)
+    }
+
+    /// The browser as the shell describes it, `height` rows tall: what the
+    /// editor's prompt and a hosted browser both draw. `shortcut_of` names
+    /// the key bound to an action in the prompt's context; `hover` is the
+    /// control the pointer is over.
+    pub fn description(
+        &self,
+        height: u16,
+        shortcut_of: impl Fn(crate::input::keybindings::Action) -> Option<String>,
+        hover: Option<BrowserPart>,
+    ) -> crate::view::shell::file_browser::Browser {
+        use crate::input::keybindings::Action;
+        use crate::view::shell::file_browser::{
+            Browser, Entries, Entry, Listing, Shortcut, ToggleItem,
+        };
+        // The label is localized; the mnemonic is wherever its `E` landed,
+        // or nowhere.
+        let detect = t!("file_browser.detect_encoding").to_string();
+        let toggles = vec![
+            ToggleItem {
+                id: Toggle::ShowHidden,
+                label: t!("file_browser.show_hidden").to_string(),
+                mnemonic: None,
+                shortcut: shortcut_of(Action::FileBrowserToggleHidden),
+                active: self.show_hidden,
+            },
+            ToggleItem {
+                id: Toggle::DetectEncoding,
+                mnemonic: detect.find('E'),
+                label: detect,
+                shortcut: shortcut_of(Action::FileBrowserToggleDetectEncoding),
+                active: self.detect_encoding,
+            },
+        ];
+        let listing = if self.loading {
+            Listing::Loading
+        } else if let Some(e) = &self.error {
+            Listing::Error(e.clone())
+        } else {
+            // A handle on the model's listing: the window's entries are
+            // formatted when the list asks for them, and only those.
+            Listing::Entries(Entries::new(
+                self.entries.clone(),
+                self.entries.len(),
+                |v, i| v[i].fs_entry.path.to_string_lossy().into_owned(),
+                |v, i| {
+                    let e = &v[i];
+                    let meta = e.fs_entry.metadata.as_ref();
+                    Entry {
+                        id: e.fs_entry.path.to_string_lossy().into_owned(),
+                        name: e.fs_entry.name.clone(),
+                        is_dir: e.fs_entry.is_dir(),
+                        is_symlink: e.fs_entry.is_symlink(),
+                        size: (!e.fs_entry.is_dir())
+                            .then(|| meta.map(|m| format_size(m.size)))
+                            .flatten(),
+                        modified: meta.and_then(|m| m.modified).map(format_modified),
+                        matches: e.matches_filter,
+                    }
+                },
+                |v, i| v[i].matches_filter,
+            ))
+        };
+        let files = self.active_section == FileOpenSection::Files;
+        Browser {
+            height,
+            dir: self.current_dir.clone(),
+            toggles,
+            shortcuts: self
+                .shortcuts
+                .iter()
+                .map(|s| Shortcut {
+                    label: s.label.clone(),
+                    description: s.description.clone(),
+                })
+                .collect(),
+            selected_shortcut: (!files).then_some(self.selected_shortcut),
+            sort: self.sort_mode,
+            ascending: self.sort_ascending,
+            listing,
+            selected: files.then_some(self.selected_index()).flatten(),
+            hover,
+            pager: self.pager.clone(),
+        }
+    }
+}
+
+/// Where a browser opened for a pick starts: the directory asked for (a
+/// relative one under `working_dir`), else the active file's, else
+/// `working_dir`.
+pub fn pick_anchor(
+    directory: Option<&str>,
+    active_file: Option<&Path>,
+    working_dir: &Path,
+) -> PathBuf {
+    match directory.map(PathBuf::from) {
+        Some(dir) if dir.is_absolute() => dir,
+        Some(dir) => working_dir.join(dir),
+        None => active_file
+            .and_then(Path::parent)
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| working_dir.to_path_buf()),
+    }
+}
+
+/// Whether typed text looks like a file's name to make: it has an extension
+/// or a path separator.
+fn should_create_new_file(input: &str) -> bool {
+    let has_extension = input.rfind('.').is_some_and(|pos| {
+        // Something after the dot that is not a path separator.
+        let after_dot = &input[pos + 1..];
+        !after_dot.is_empty() && !after_dot.contains('/') && !after_dot.contains('\\')
+    });
+    let has_path_separator = input.contains('/') || input.contains('\\');
+    has_extension || has_path_separator
+}
+
 /// Format file size in human-readable form
 pub fn format_size(size: u64) -> String {
     const KB: u64 = 1024;

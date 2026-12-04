@@ -538,13 +538,13 @@ function occurrences(L, needle) {
 }
 
 // What editing asks of the editor (main.js): say something in the status
-// bar, apply an edit (`typing`: "start", "continue" or "none"), tell it a
+// bar, apply an edit (one undo step), tell it a
 // cursor moved (from `old`), the auto-close setting, whether a language
 // server serves a buffer, a buffer's syntax, and positions as a language
 // server counts them.
 /** type EditingEditor = {
  *   say: (String) => Undefined,
- *   edit: (Buffer, Op[], String) => Undefined,
+ *   edit: (Buffer, Op[]) => Undefined,
  *   moved: (View, Number) => Undefined,
  *   autoClose: () => Boolean,
  *   lspAvailable: (Buffer) => Boolean,
@@ -558,10 +558,6 @@ export class Editing {
   constructor(editor) {
     /** this.editor: EditingEditor */
     this.editor = editor;
-    // The view and carets a run of typing left (the next keystroke there
-    // continues it, for undo): a list of at most one.
-    /** this.typed: {v: View, carets: String}[] */
-    this.typed = [];
   }
 
   // ---------------------------------------------------------------- the core
@@ -569,17 +565,7 @@ export class Editing {
   // `fn(cursor)` gives each cursor's Replacement (`put`, `putWith`), or
   // KEEP to leave its text alone. One batch, one undo step; each cursor
   // ends where its replacement puts it.
-  replace(pane, fn) { return this.replaceTyped(pane, fn, "none"); }
-  // The held text of each cursor's range (see heldTexts); none, said so,
-  // when a range reaches past the held text.
-  held(b, cursors, rangeOf) {
-    const held = heldTexts(b, cursors, rangeOf);
-    if (held.length === 0) this.editor.say(UNHELD);
-    return held;
-  }
-  // The same, typed text (`typing`: "start" or "continue" a run, which is
-  // one undo step, or "none"; see buffer.js).
-  replaceTyped(pane, fn, typing) {
+  replace(pane, fn) {
     const v = pane.view;
     const b = v.buf;
     if (b.readOnly) { this.editor.say("Read-only buffer"); return false; }
@@ -588,7 +574,7 @@ export class Editing {
     if (!reps.length) return false;
     const old = v.primary.pos;
     const ops = editsOf(reps);
-    if (ops.length) this.editor.edit(b, ops, typing);
+    if (ops.length) this.editor.edit(b, ops);
     // Each cursor where its replacement put it (the others' selections
     // go), shifted by every replacement before it.
     /** const placed: Map<Cursor, Cursor> */
@@ -600,6 +586,13 @@ export class Editing {
     if (old !== v.primary.pos) this.editor.moved(v, old);
     pane.scheduleRender();
     return true;
+  }
+  // The held text of each cursor's range (see heldTexts); none, said so,
+  // when a range reaches past the held text.
+  held(b, cursors, rangeOf) {
+    const held = heldTexts(b, cursors, rangeOf);
+    if (held.length === 0) this.editor.say(UNHELD);
+    return held;
   }
 
   // Move every cursor with `fn(cursor) -> position`.
@@ -809,34 +802,28 @@ export class Editing {
 
   // ---------------------------------------------------------------- typing
 
-  // Insert `text` at every cursor. `typed`: it was typed (not pasted or
-  // inserted by a command), so a run of it is one undo step: the run goes
-  // on while each insert starts at the carets the last one left.
-  type(pane, text, typed) {
+  // Insert `text` at every cursor: one undo step, as the editor makes
+  // each keystroke one, typing over a selection included.
+  type(pane, text) {
     const v = pane.view;
     const b = v.buf;
     const lang = b.language;
     const pairsOn = this.editor.autoClose() && lang !== "markdown";
-    const carets = () => v.cursors.map((c) => c.pos).join();
-    const run = typed && !text.includes("\n");
-    const last = this.typed.at(0);
-    const typing = !run ? "none" : last !== undefined && last.v === v && last.carets === carets() ? "continue" : "start";
-    const done = () => { this.typed = run ? [{ v, carets: carets() }] : []; };
     if (text.length === 1) {
       const closer = PAIRS.get(text);
       // Overtype a closer that is already there.
       if ((CLOSE.has(text) || text === '"' || text === "'" || text === "`") && v.cursors.every((c) => !sel(c) && charAtPos(b, c.pos) === text) && pairsOn) {
         this.move(pane, (c) => c.pos + 1, false);
-        return done();
+        return;
       }
       if (closer && pairsOn) {
         const held = this.held(b, v.cursors, sel);
-        if (held.length === 0) return done();
+        if (held.length === 0) return;
         // A quote typed inside a string or a comment (as the colours known
         // now say) is just a character.
         const syn = this.editor.syntaxOf(b);
         const literal = (p) => { const at = syn.categoryAt(p); return at.kind === "category" && (at.key === "syntax.string" || at.key === "syntax.comment"); };
-        this.replaceTyped(pane, (c) => {
+        this.replace(pane, (c) => {
           // Surround the selection.
           for (const s of held.flatMap((h) => found(h.get(c)))) return putWith(s.start, s.end, text + s.text + closer, 1 + byteLen(s.text), 1);
           const next = charAtPos(b, c.pos);
@@ -844,15 +831,14 @@ export class Editing {
           const quote = text === closer;
           const ok = (next == null || /\s/.test(next) || CLOSE.has(next) || next === ",") && !(quote && (isWord(prev) || (c.pos > 0 && literal(c.pos - 1))));
           return ok ? putWith(c.pos, c.pos, text + closer, 1, null) : put(c.pos, c.pos, text);
-        }, typing);
-        return done();
+        });
+        return;
       }
     }
-    this.replaceTyped(pane, (c) => {
+    this.replace(pane, (c) => {
       const s = sel(c);
       return s ? put(s.start, s.end, text) : put(c.pos, c.pos, text);
-    }, typing);
-    done();
+    });
   }
 
   newline(pane) {
@@ -920,7 +906,7 @@ export class Editing {
     const v = pane.view;
     const b = v.buf;
     const L = b.held;
-    if (dir > 0 && v.cursors.every((c) => !sel(c))) return this.type(pane, INDENT, false);
+    if (dir > 0 && v.cursors.every((c) => !sel(c))) return this.type(pane, INDENT);
     const sels = v.cursors.map((c) => ({ c, s: sel(c), span: lineSpan(b, c) }));
     const lines = new Set();
     for (const x of sels) for (let i = x.span[0]; i <= x.span[1]; i++) lines.add(i);
@@ -935,7 +921,7 @@ export class Editing {
         if (n > 0) ops.push(delOp(L.starts[i], n));
       }
     }
-    if (ops.length) this.editor.edit(b, ops, "none");
+    if (ops.length) this.editor.edit(b, ops);
     pane.scheduleRender();
   }
 
@@ -1006,7 +992,7 @@ export class Editing {
       const kept = line.replace(/[ \t]+$/, "");
       if (kept.length < line.length) ops.push(delOp(L.starts[i] + byteLen(kept), byteLen(line) - byteLen(kept)));
     }
-    if (ops.length > 0) this.editor.edit(b, ops, "none");
+    if (ops.length > 0) this.editor.edit(b, ops);
     this.editor.say(ops.length > 0 ? `Trimmed ${plural(ops.length, "line")}` : "No trailing whitespace");
     pane.scheduleRender();
   }
@@ -1031,7 +1017,7 @@ export class Editing {
     const end = up ? L.lineEnd(z) : L.lineEnd(z + 1);
     const text = up ? block + "\n" + L.lines[a - 1] : L.lines[z + 1] + "\n" + block;
     const newStart = up ? start : start + byteLen(L.lines[z + 1]) + 1;
-    this.editor.edit(b, [delOp(start, end - start), insOp(start, text)], "none");
+    this.editor.edit(b, [delOp(start, end - start), insOp(start, text)]);
     c.pos = newStart + off;
     c.anchor = anchorOff.length > 0 ? some(newStart + anchorOff[0]) : none();
     pane.reveal(false);
@@ -1066,7 +1052,7 @@ export class Editing {
       } else ops.push(insOp(L.starts[i] + byteLen(t.slice(0, minIndent)), prefix + " "));
     }
     // Ops above are per line, last line first, so each stays valid.
-    this.editor.edit(b, ops, "none");
+    this.editor.edit(b, ops);
     pane.scheduleRender();
   }
 

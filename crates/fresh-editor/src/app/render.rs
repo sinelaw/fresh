@@ -1,5 +1,7 @@
 use super::lsp_status::compose_lsp_status;
 use super::*;
+use crate::app::board_motion::BoardMotions as _;
+use crate::app::tree_move_preview::TreeMovePreviews as _;
 use crate::config::FileExplorerSide;
 use crate::view::settings::surface::SettingsSurface as _;
 use fresh_editor_core::model::host_path::{AsHostPath, HostPathBuf};
@@ -4282,92 +4284,22 @@ impl Editor {
         &self,
         height: u16,
     ) -> Option<crate::view::shell::file_browser::Browser> {
-        use crate::app::file_open::{format_modified, format_size, FileOpenSection, Toggle};
-        use crate::input::keybindings::{Action, KeyContext};
-        use crate::view::shell::file_browser::{
-            Browser, Entries, Entry, Listing, Shortcut, ToggleItem,
-        };
+        use crate::input::keybindings::KeyContext;
         let state = self.active_window().file_open_state.as_ref()?;
-        let shortcut_of = |a: Action| -> Option<String> {
-            self.keybindings
-                .read()
-                .ok()
-                .and_then(|kb| kb.get_keybinding_for_action(&a, KeyContext::Prompt))
-        };
-        // The painter underlined the `E` of `Encoding` by splitting a
-        // hardcoded string. The label is localized; the mnemonic is wherever
-        // that character landed, or nowhere.
-        let detect = fresh_i18n::t!("file_browser.detect_encoding").to_string();
-        let toggles = vec![
-            ToggleItem {
-                id: Toggle::ShowHidden,
-                label: fresh_i18n::t!("file_browser.show_hidden").to_string(),
-                mnemonic: None,
-                shortcut: shortcut_of(Action::FileBrowserToggleHidden),
-                active: state.show_hidden,
-            },
-            ToggleItem {
-                id: Toggle::DetectEncoding,
-                mnemonic: detect.find('E'),
-                label: detect,
-                shortcut: shortcut_of(Action::FileBrowserToggleDetectEncoding),
-                active: state.detect_encoding,
-            },
-        ];
-        let listing = if state.loading {
-            Listing::Loading
-        } else if let Some(e) = &state.error {
-            Listing::Error(e.clone())
-        } else {
-            // A handle on the model's listing: the window's entries are
-            // formatted when the list asks for them, and only those.
-            Listing::Entries(Entries::new(
-                state.entries.clone(),
-                state.entries.len(),
-                |v, i| v[i].fs_entry.path.to_string_lossy().into_owned(),
-                |v, i| {
-                    let e = &v[i];
-                    let meta = e.fs_entry.metadata.as_ref();
-                    Entry {
-                        id: e.fs_entry.path.to_string_lossy().into_owned(),
-                        name: e.fs_entry.name.clone(),
-                        is_dir: e.fs_entry.is_dir(),
-                        is_symlink: e.fs_entry.is_symlink(),
-                        size: (!e.fs_entry.is_dir())
-                            .then(|| meta.map(|m| format_size(m.size)))
-                            .flatten(),
-                        modified: meta.and_then(|m| m.modified).map(format_modified),
-                        matches: e.matches_filter,
-                    }
-                },
-                |v, i| v[i].matches_filter,
-            ))
-        };
-        let files = state.active_section == FileOpenSection::Files;
         let hover = match self.shell_hover {
             Some(crate::app::types::HoverTarget::FileBrowser(part)) => Some(part),
             _ => None,
         };
-        Some(Browser {
+        Some(state.description(
             height,
-            dir: state.current_dir.clone(),
-            toggles,
-            shortcuts: state
-                .shortcuts
-                .iter()
-                .map(|s| Shortcut {
-                    label: s.label.clone(),
-                    description: s.description.clone(),
-                })
-                .collect(),
-            selected_shortcut: (!files).then_some(state.selected_shortcut),
-            sort: state.sort_mode,
-            ascending: state.sort_ascending,
-            listing,
-            selected: files.then_some(state.selected_index()).flatten(),
+            |a| {
+                self.keybindings
+                    .read()
+                    .ok()
+                    .and_then(|kb| kb.get_keybinding_for_action(&a, KeyContext::Prompt))
+            },
             hover,
-            pager: state.pager.clone(),
-        })
+        ))
     }
 
     fn suggestions_description(&self) -> Option<crate::view::shell::prompt::Suggestions> {

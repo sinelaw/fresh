@@ -37,6 +37,7 @@ pub(crate) mod scrollbar;
 #[cfg(test)]
 mod scrollbar_marker_scroll_perf;
 mod spans;
+pub(crate) use spans::compute_inline_diff;
 mod style;
 pub(crate) mod transforms;
 pub(crate) mod view_data;

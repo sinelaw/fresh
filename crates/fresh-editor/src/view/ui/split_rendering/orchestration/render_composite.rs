@@ -3,7 +3,7 @@
 //! Reuses the view pipeline (`build_view_data`) per pane and draws each
 //! aligned row with syntax highlighting, selection, and inline diff
 //! highlights.
-use super::super::spans::{compute_inline_diff, span_at};
+use super::super::spans::span_at;
 use super::super::view_data::build_view_data;
 use crate::model::composite_buffer::{AlignedRow, CompositeBuffer};
 use crate::model::event::BufferId;
@@ -271,28 +271,13 @@ fn compute_modification_inline_diffs(
     composite: &CompositeBuffer,
     buffers: &HashMap<BufferId, EditorState>,
 ) -> Vec<Vec<Range<usize>>> {
-    use crate::model::composite_buffer::RowType;
-    if aligned_row.row_type != RowType::Modification {
-        return vec![Vec::new(); composite.sources.len()];
-    }
-    let line_contents: Vec<Option<String>> = composite
-        .sources
-        .iter()
-        .enumerate()
-        .map(|(pane_idx, source)| {
-            let line_ref = aligned_row.get_pane_line(pane_idx)?;
-            let source_state = buffers.get(&source.buffer_id)?;
-            source_state
-                .buffer
-                .get_line(line_ref.line)
-                .map(|line| String::from_utf8_lossy(&line).to_string())
-        })
-        .collect();
-    if let [Some(old_text), Some(new_text), ..] = line_contents.as_slice() {
-        let (old_ranges, new_ranges) = compute_inline_diff(old_text, new_text);
-        return vec![old_ranges, new_ranges];
-    }
-    vec![Vec::new(); composite.sources.len()]
+    let lines = |pane: usize, line: usize| -> Option<Vec<u8>> {
+        buffers
+            .get(&composite.sources.get(pane)?.buffer_id)?
+            .buffer
+            .get_line(line)
+    };
+    crate::app::composite_nav::row_inline_diffs(aligned_row, composite.sources.len(), &lines)
 }
 /// Paint one aligned content row: every pane cell plus the separators between
 /// them, at `row_y`.

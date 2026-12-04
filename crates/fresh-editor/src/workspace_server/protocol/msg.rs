@@ -202,6 +202,24 @@ pub struct I18nStrings {
 }
 request!(I18nStrings, "i18n.strings", Strings);
 
+/// The language of a virtual buffer named `name`, as the editor detects it
+/// when a plugin makes one: the language of the file the name stands for
+/// (`*abc123:src/a.rs*`, a file at a commit, is Rust).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct LanguageOfName {
+    pub name: String,
+}
+request!(LanguageOfName, "language.of_name", NamedLanguage);
+
+/// None when the name stands for no file of a known language. `syntax`:
+/// the grammar its text is highlighted with (none for a language only
+/// tree-sitter knows).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct NamedLanguage {
+    pub language: Option<String>,
+    pub syntax: Option<String>,
+}
+
 /// `{key: text}`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Strings {
@@ -350,6 +368,32 @@ pub struct WindowStateSet {
     pub workspace: Option<u64>,
 }
 request!(WindowStateSet, "window_state.set", Empty);
+
+/// The view state kept for document `doc`'s file (its cursors, scroll and
+/// folds), as the editor keeps it per file and restores it when the file
+/// opens: resolved against the document's text (positions within it, each
+/// fold on the line its header text is now on, or dropped).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ViewStateGet {
+    pub doc: u64,
+}
+request!(ViewStateGet, "view_state.get", ViewState);
+
+/// None: nothing is kept for the file (or it is one the editor keeps none
+/// for: `ephemeral_file_patterns`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ViewState {
+    pub state: Option<crate::workspace::SerializedFileState>,
+}
+
+/// Keep `state` as document `doc`'s file's view state (its folds' header
+/// text is taken from the document's text).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ViewStateSet {
+    pub doc: u64,
+    pub state: crate::workspace::SerializedFileState,
+}
+request!(ViewStateSet, "view_state.set", Empty);
 
 /// The plugins' global state (the editor's `getGlobalState`): by plugin,
 /// then key, as the editor keeps it in its data folder (one file a plugin,
@@ -586,6 +630,11 @@ pub struct DocInfo {
     /// Its file is not text: shown, never edited.
     #[serde(default, deserialize_with = "null_default")]
     pub binary: bool,
+    /// The file this untitled document is an unsaved copy of, beside it:
+    /// restored from recovery after that file changed on disk. Until it is
+    /// saved.
+    #[serde(default, deserialize_with = "null_default")]
+    pub copy_of: Option<String>,
 }
 
 /// The text between two byte offsets, and the version it is of.
@@ -816,6 +865,31 @@ pub struct DocLineStart {
 // None: the document has no such line.
 request!(DocLineStart, "doc.line_start", Found);
 
+/// The documents holding unsaved text no client shows: brought back from
+/// recovery when the workspace started, or left by the last client to let
+/// them go. A client shows one by opening it (`doc.open`, by its path or
+/// its untitled number).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct DocUnshown {}
+request!(DocUnshown, "doc.unshown", Unshown);
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Unshown {
+    pub docs: Vec<UnshownDoc>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UnshownDoc {
+    pub doc: u64,
+    /// Its file; none while untitled.
+    pub path: Option<String>,
+    /// Its number while untitled.
+    pub untitled: Option<u64>,
+    /// The file it is an unsaved copy of, beside it: that file changed on
+    /// disk after this text was kept.
+    pub copy_of: Option<String>,
+}
+
 /// The byte ranges where the document differs from its saved text (the
 /// editor's unsaved-change marks: `TextBuffer::diff_since_saved`).
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -889,6 +963,19 @@ pub struct FileText {
     pub text: String,
 }
 
+/// A file's bytes, as they are (an image a document shows).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FsReadBytes {
+    pub path: String,
+}
+request!(FsReadBytes, "fs.read_bytes", FileBytes);
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FileBytes {
+    /// The bytes, base64.
+    pub data64: String,
+}
+
 /// Write `text` to the file `path`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FsWrite {
@@ -897,17 +984,10 @@ pub struct FsWrite {
 }
 request!(FsWrite, "fs.write", Empty);
 
-/// The project's files matching `query`, best first (Quick Open's);
-/// `hidden`: the hidden ones git does not track too (a pick of a dotfile);
-/// `dir`: those under that folder instead (relative: to the project's
-/// root), relative to it (a plugin's `pickFile` anchored elsewhere).
+/// The project's files matching `query`, best first (Quick Open's).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FsFind {
     pub query: String,
-    #[serde(default, deserialize_with = "null_default")]
-    pub hidden: bool,
-    #[serde(default)]
-    pub dir: Option<String>,
 }
 request!(FsFind, "fs.find", Files);
 
@@ -1000,6 +1080,208 @@ request!(
     fresh_core::api::DiffBaselineResult
 );
 
+/// Baseline `baseline` diffed against document `doc` as it is now: the
+/// line hunks, `revision` the document's version (the plugin API's
+/// `diffAgainstBaseline`, as the editor diffs a buffer against one).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BaselineDiff {
+    pub baseline: u64,
+    pub doc: u64,
+}
+request!(
+    BaselineDiff,
+    "baseline.diff",
+    fresh_core::api::DiffBaselineResult
+);
+
+/// Lines of baseline `baseline`: each `[start, count]` range of 0-indexed
+/// lines, without their line breaks (the plugin API's `getBaselineLines`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BaselineLines {
+    pub baseline: u64,
+    pub ranges: Vec<(u32, u32)>,
+}
+request!(BaselineLines, "baseline.lines", Lines);
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Lines {
+    /// One list per range asked, in order.
+    pub lines: Vec<Vec<String>>,
+}
+
+// ---- plugin staging directories ----------------------------------------------
+
+/// A staging directory for a plugin (`scratchCreate`): made by the editor's
+/// own store, in the server's configuration folder, and named by an opaque
+/// token (none: it could not be made).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ScratchCreate {
+    pub label: String,
+}
+request!(ScratchCreate, "scratch.create", ScratchToken);
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ScratchToken {
+    pub token: Option<String>,
+    /// The directory it names (`scratchPath`).
+    pub path: Option<String>,
+}
+
+/// A staging directory let go and removed (`scratchDiscard`): false for a
+/// token that names none.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ScratchDiscard {
+    pub token: String,
+}
+request!(ScratchDiscard, "scratch.discard", Discarded);
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Discarded {
+    pub discarded: bool,
+}
+
+// ---- diff streams --------------------------------------------------------------
+
+/// The old and new line numbers of each line of a unified-diff stream,
+/// derived from its `@@` headers as the editor numbers a buffer's diff
+/// gutter (`setBufferDiffGutter`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DiffGutter {
+    pub text: String,
+}
+request!(DiffGutter, "diff.gutter", DiffGutterRows);
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DiffGutterRows {
+    /// Each line's gutter text, the old and new numbers right-aligned (a
+    /// side with none blank), as the editor draws it.
+    pub numbers: Vec<String>,
+    /// The gutter's width in columns.
+    pub width: usize,
+}
+
+// ---- composite buffers ---------------------------------------------------------
+
+/// A composite buffer the server lays out for this client: the editor's
+/// `createCompositeBuffer` (its options as the plugin API takes them, read
+/// by the editor's own type), over sources whose text is `texts`, one per
+/// `options.sources` in order. The alignment, the cursor and every move of
+/// it are the editor's (`app::composite_nav`); the client draws the rows a
+/// frame names from its own source buffers. A client's composites go when
+/// it does.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CompositeCreate {
+    pub options: fresh_core::api::CreateCompositeBufferOptions,
+    pub texts: Vec<String>,
+}
+request!(CompositeCreate, "composite.create", CompositeId);
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CompositeId {
+    pub composite: u64,
+}
+
+/// Composite `composite` shown `width` × `height` cells (its header row
+/// included; none: as it was last shown), after `act` (none: as it is):
+/// its frame.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CompositeView {
+    pub composite: u64,
+    #[serde(default, deserialize_with = "null_default")]
+    pub width: Option<u16>,
+    #[serde(default, deserialize_with = "null_default")]
+    pub height: Option<u16>,
+    #[serde(default, deserialize_with = "null_default")]
+    pub act: Option<CompositeAct>,
+}
+request!(CompositeView, "composite.view", CompositeFrame);
+
+/// What is done to a composite view before its frame is made.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum CompositeAct {
+    /// A key pressed in it (as `keymap.get` names keys), resolved as the
+    /// editor resolves a key in a composite buffer: its pane switch and
+    /// scroll keys, then the keymap's `compositeBuffer` context. A key its
+    /// buffer's mode binds is the client's, which runs the mode first.
+    Key { key: String },
+    /// An editor action by name (`move_down`, `composite_next_hunk`,
+    /// `copy`, …): one a composite does not handle is refused.
+    Action { action: String },
+    /// A press at column `x`, row `row` of the composite (its header row
+    /// is row 0, where a press does nothing).
+    Click { x: u16, row: u16 },
+    /// Scrolled `delta` rows (down when positive).
+    Scroll { delta: i64 },
+    /// The cursor on the row showing line `line` (0-indexed) of pane
+    /// `pane` (`setCompositeCursorLine`).
+    Line { pane: usize, line: usize },
+}
+
+/// A composite view as drawn: where it is scrolled to, its cursor and the
+/// rows on screen.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct CompositeFrame {
+    /// Rows in all.
+    pub rows: usize,
+    pub scroll_row: usize,
+    pub cursor_row: usize,
+    /// The cursor's column (graphemes) in the focused pane's line.
+    pub cursor_column: usize,
+    pub focused_pane: usize,
+    /// Each pane: its label, its width (gutter included) and its first
+    /// column shown (scrolled sideways).
+    pub panes: Vec<CompositePane>,
+    /// The columns between two panes (a separator: 1).
+    pub separator_width: u16,
+    /// The gutter's width in each pane.
+    pub gutter_width: u16,
+    /// The rows on screen, from `scroll_row`.
+    pub visible: Vec<CompositeRow>,
+    /// The focused pane and the 0-indexed line each pane shows on the
+    /// cursor's row, resolved to the nearest row with a line
+    /// (`getCompositeCursorInfo`).
+    pub cursor_lines: Vec<Option<usize>>,
+    /// The act's outcome: whether the composite took the key or action
+    /// (`false`: the client's keymap has it).
+    pub consumed: bool,
+    /// A key the composite's context binds to an action it does not do
+    /// itself: the action, for the client to run.
+    pub action: Option<KeyBinding>,
+    /// `copy`: the selected rows' text of the focused pane.
+    pub copied: Option<String>,
+    /// A hunk jump found no hunk that way.
+    pub no_hunk: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CompositePane {
+    pub label: String,
+    pub width: u16,
+    pub left_column: usize,
+}
+
+/// A row on screen: its kind (`context`, `deletion`, `addition`,
+/// `modification`, `hunk_header`), each pane's line (none: a padding row
+/// there) and that line's text without its line break, each pane's
+/// changed characters on a modification row (char index ranges), and the
+/// focused pane's selected columns on it (`end` none: to the line's end).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CompositeRow {
+    pub kind: String,
+    pub lines: Vec<Option<usize>>,
+    pub texts: Vec<Option<String>>,
+    pub inline: Vec<Vec<(usize, usize)>>,
+    pub selection: Option<(usize, Option<usize>)>,
+}
+
+/// A composite let go.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CompositeClose {
+    pub composite: u64,
+}
+request!(CompositeClose, "composite.close", Empty);
+
 // ---- widget panels -----------------------------------------------------------
 
 /// A plugin widget panel the server lays out for this client: the editor's
@@ -1007,6 +1289,15 @@ request!(
 /// panel is `width` × `height` cells, drawn in theme `theme` (a key
 /// `theme.list` names). Panels are the client's own: `plugin` and `panel`
 /// name one among the client's, as the plugin API's ids do.
+///
+/// `place` says what the panel is, and so how the editor describes it:
+/// `"pane"` (the default) a panel mounted into a pane (`mountWidgetPanel`),
+/// `"section"` the body of a sidebar section (`mountSidebarSection`),
+/// `"toolbar"` a prompt's toolbar (`setPromptToolbar`), `"floating"` a
+/// floating panel (`mountFloatingWidget`: centred, docked or anchored, as
+/// `floating` says; its box is `width` × `height` cells of the client's
+/// page, where the panel is placed as the editor places it in its frame). A
+/// place the server does not host is refused.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WidgetMount {
     pub plugin: String,
@@ -1017,8 +1308,53 @@ pub struct WidgetMount {
     pub width: u16,
     pub height: u16,
     pub theme: String,
+    #[serde(default, deserialize_with = "null_default")]
+    pub place: String,
+    /// For a floating panel: the rest of `mountFloatingWidget`'s arguments.
+    #[serde(default)]
+    pub floating: Option<WidgetFloat>,
 }
 request!(WidgetMount, "widget.mount", WidgetFrame);
+
+/// A floating panel's mount (`mountFloatingWidget`'s arguments after the
+/// spec): its size as a share of the page, docked at the left instead of
+/// centred, the `▸` focus marker's gutter, its title and `[×]`, mounted
+/// without the keyboard, its plugin mode, and how its labels align
+/// (`"left"`, `"right"`).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct WidgetFloat {
+    pub width_pct: u8,
+    pub height_pct: u8,
+    #[serde(default)]
+    pub dock: bool,
+    #[serde(default)]
+    pub focus_marker: bool,
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub closable: bool,
+    #[serde(default)]
+    pub start_blurred: bool,
+    #[serde(default)]
+    pub mode: Option<String>,
+    #[serde(default, deserialize_with = "null_default")]
+    pub label_align: fresh_core::api::LabelAlign,
+}
+
+/// A floating panel moved or restyled (`floatingPanelControl`), as the
+/// editor applies the op: `"dock"`, `"center"`, `"anchor"` (`arg` the cell
+/// `y << 16 | x` of the page), `"focus"`, `"blur"`, `"fullscreen"`,
+/// `"fill"`, `"frameless"` (`arg` non-zero: on). Other ops are the client's
+/// (the dock's width is its column's) or refused.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WidgetFloating {
+    pub plugin: String,
+    pub panel: u64,
+    pub op: String,
+    #[serde(default)]
+    pub arg: f64,
+}
+request!(WidgetFloating, "widget.floating", WidgetFrame);
 
 /// A mounted panel's spec replaced (`updateWidgetPanel`): its widgets'
 /// state carried over by key.
@@ -1066,6 +1402,15 @@ pub struct WidgetResize {
 }
 request!(WidgetResize, "widget.resize", WidgetFrame);
 
+/// A panel drawn again because what is moving in it owes a frame
+/// (`WidgetFrame::wake`): a move preview typing, a board card's gaps.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WidgetTick {
+    pub plugin: String,
+    pub panel: u64,
+}
+request!(WidgetTick, "widget.tick", WidgetFrame);
+
 /// Every panel of this client drawn in theme `theme` from now on; their
 /// frames, each with its panel.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1110,18 +1455,38 @@ pub struct PointerInput {
 }
 
 /// A key on a panel that holds the keyboard, in the editor's key notation
-/// (`Down`, `S-Tab`, `C-c`, `a`). `mode_bound`: the panel's plugin mode
-/// binds the key, so a key the focused control leaves is the mode's
-/// (`WidgetFrame::mode`) rather than the panel's own default.
+/// (`Down`, `S-Tab`, `C-c`, `a`: one key; the server holds a chord's keys
+/// as they come). `mode`: the plugin mode of the buffer the panel is
+/// mounted into ("" for none), as `widget.mode` defined it: a key the
+/// focused control leaves, a shortcut, and the keys of a chord are the
+/// mode's, resolved by the editor's keymap (`WidgetFrame::action`).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WidgetKey {
     pub plugin: String,
     pub panel: u64,
     pub key: String,
     #[serde(default, deserialize_with = "null_default")]
-    pub mode_bound: bool,
+    pub mode: String,
 }
 request!(WidgetKey, "widget.key", WidgetFrame);
+
+/// A plugin mode the client's panels resolve their keys against
+/// (`defineMode`), in place of one of the same name: each binding's key (a
+/// chord's keys with spaces between) and the command it runs; the keys
+/// that are dialog-wide shortcuts; the keys bound only while one of the
+/// named controls has the focus.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct WidgetMode {
+    pub name: String,
+    pub bindings: Vec<(String, String)>,
+    #[serde(default, deserialize_with = "null_default")]
+    pub shortcuts: Vec<String>,
+    #[serde(default, deserialize_with = "null_default")]
+    pub scoped: Vec<(String, Vec<String>)>,
+    #[serde(default, deserialize_with = "null_default")]
+    pub inherit_normal_bindings: bool,
+}
+request!(WidgetMode, "widget.mode", Empty);
 
 /// Text into the panel's focused field: typed, or pasted (the answer to
 /// `WidgetFrame::paste`).
@@ -1142,6 +1507,28 @@ pub struct WidgetToggle {
     pub key: String,
 }
 request!(WidgetToggle, "widget.toggle", WidgetFrame);
+
+/// A sidebar section or a floating panel takes the keyboard (`focused`) or
+/// gives it up: the editor's `focus` and `blur` of one (a press on it, the
+/// keyboard leaving it), each told to its plugin as a `focus` or `blur`
+/// event when it changes anything.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WidgetFocus {
+    pub plugin: String,
+    pub panel: u64,
+    pub focused: bool,
+}
+request!(WidgetFocus, "widget.focus", WidgetFrame);
+
+/// A sidebar section closed by its user (its `×`, or the buffer it is
+/// about closing): its plugin hears `cancel`, and the panel goes
+/// (`WidgetFrame::closed`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WidgetClose {
+    pub plugin: String,
+    pub panel: u64,
+}
+request!(WidgetClose, "widget.close", WidgetFrame);
 
 /// A panel as drawn, and what drawing it did: the events its plugin hears
 /// (the plugin API's `widget_event` hook), in order.
@@ -1164,12 +1551,41 @@ pub struct WidgetFrame {
     pub paste: bool,
     /// For `widget.key`: the panel took the key.
     pub consumed: bool,
-    /// For `widget.key`: the key is the panel's plugin mode's — the
-    /// focused control left it and the client said the mode binds it.
-    pub mode: bool,
+    /// For `widget.key`: the command the panel's plugin mode bound the key
+    /// (or the chord it ended) to, which the client runs — the plugin's
+    /// handler of that name, else the editor's action.
+    #[serde(default)]
+    pub action: Option<String>,
+    /// The keys of a chord of the panel's mode typed so far, as the editor
+    /// shows keys ("" for none): the next key goes on with it.
+    #[serde(default)]
+    pub chord: String,
     /// A press on the box that no widget took (`[x, y]`): the panel's own
     /// surface was pressed.
     pub pressed: Option<[u16; 2]>,
+    /// A sidebar section took the keyboard (`true`: a press on it) or gave
+    /// it up (`false`: its Esc, a key it passed on): the client moves its
+    /// focus to match.
+    #[serde(default)]
+    pub keyboard: Option<bool>,
+    /// The panel is gone (a section closed): the client draws it no more.
+    #[serde(default)]
+    pub closed: bool,
+    /// Something in the panel is moving (a move preview typing, a board
+    /// card's gaps opening and closing): in this many ms it owes its next
+    /// frame, which the client asks for with `widget.tick`.
+    #[serde(default)]
+    pub wake: Option<u32>,
+    /// For a floating panel: where its box (`rows`) is in the page it was
+    /// laid out in, `[x, y]` in cells. Its pointer is sent in the page's
+    /// cells too, so a press outside the box is the panel's to answer (an
+    /// anchored popup closes; a centred one swallows it).
+    #[serde(default)]
+    pub at: Option<[u16; 2]>,
+    /// For a floating panel: what is behind it recedes (a centred panel is
+    /// modal, as the editor dims behind it).
+    #[serde(default)]
+    pub scrim: bool,
 }
 
 /// Every frame `widget.theme` drew.
@@ -1206,6 +1622,81 @@ pub struct WidgetEventOut {
     pub event_type: String,
     pub payload: Value,
     pub focus_key: String,
+}
+
+// ---- the file browser --------------------------------------------------------
+
+/// The editor's Open File browser, hosted for this client (one at a time; a
+/// new one replaces it): a plugin's `pickFile`. It starts in `directory` (a
+/// relative one under the workspace's root), else in the folder of `file`
+/// (the client's active file), else at the root; `show_hidden` overrides the
+/// configuration's `file_browser.show_hidden`. It is `width` by `height`
+/// cells, drawn in theme `theme`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BrowseOpen {
+    pub width: u16,
+    pub height: u16,
+    pub theme: String,
+    #[serde(default, deserialize_with = "null_default")]
+    pub directory: Option<String>,
+    #[serde(default, deserialize_with = "null_default")]
+    pub file: Option<String>,
+    #[serde(default, deserialize_with = "null_default")]
+    pub show_hidden: Option<bool>,
+}
+request!(BrowseOpen, "browse.open", BrowseFrame);
+
+/// The prompt's text, as the client's input holds it now: it filters the
+/// listing, and a path typed into it goes where it names.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BrowseText {
+    pub text: String,
+}
+request!(BrowseText, "browse.text", BrowseFrame);
+
+/// A key on the browser's prompt, in the editor's key notation (`Down`,
+/// `Enter`, `M-.`), read as the editor's browser reads it: its own keys,
+/// then the keymap's prompt context. Text editing is the client's input's.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BrowseKey {
+    pub key: String,
+}
+request!(BrowseKey, "browse.key", BrowseFrame);
+
+/// A pointer event on the browser, at a cell of its box.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BrowsePointer {
+    pub input: PointerInput,
+}
+request!(BrowsePointer, "browse.pointer", BrowseFrame);
+
+/// The browser's box changed size.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BrowseResize {
+    pub width: u16,
+    pub height: u16,
+}
+request!(BrowseResize, "browse.resize", BrowseFrame);
+
+/// The browser given up by the client (its prompt closed some other way).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct BrowseClose {}
+request!(BrowseClose, "browse.close", Empty);
+
+/// The browser as drawn, and what the step did.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct BrowseFrame {
+    /// One row per line of the box, each a run of cells in one style.
+    pub rows: Vec<Vec<WidgetRun>>,
+    /// The prompt's text now (a row clicked, Tab, a directory gone into
+    /// change it).
+    pub input: String,
+    /// The key was the browser's.
+    pub consumed: bool,
+    /// The file chosen, by its absolute path: the browser is gone.
+    pub picked: Option<String>,
+    /// The browser is gone: chosen, or given up.
+    pub closed: bool,
 }
 
 /// Follow `path` on disk (`fs.changed` events) until unwatched.
@@ -1271,6 +1762,35 @@ pub struct ProcRun {
     pub host: bool,
 }
 request!(ProcRun, "proc.run", PipeOpened);
+
+/// A picture a program draws (a plugin's `captureProgramImage`): `program`
+/// run on the server's own computer, as `proc.run` with `host` runs it, in
+/// a terminal no pane shows, `cols` × `rows` cells of `cell` pixels (width,
+/// height), and what it draws there with the kitty graphics protocol.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ImageCapture {
+    pub program: String,
+    #[serde(default, deserialize_with = "null_default")]
+    pub args: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
+    pub cols: u16,
+    pub rows: u16,
+    pub cell: [u16; 2],
+}
+request!(ImageCapture, "image.capture", CapturedPicture);
+
+/// What a program drew: the cells it takes, and the picture of them, a PNG
+/// of `width` × `height` pixels (the cells at the cell size asked).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CapturedPicture {
+    pub cols: u16,
+    pub rows: u16,
+    pub width: u32,
+    pub height: u32,
+    /// The PNG, base64.
+    pub png64: String,
+}
 
 /// A terminal's replay (the output so far, base64) and what it is.
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -15,7 +15,7 @@ use unicode_segmentation::UnicodeSegmentation;
 /// Compute character-level diff between two strings, returning ranges of changed characters.
 /// Returns a tuple of (old_changed_ranges, new_changed_ranges) where each range indicates
 /// character indices that differ between the strings.
-pub(super) fn compute_inline_diff(
+pub(crate) fn compute_inline_diff(
     old_text: &str,
     new_text: &str,
 ) -> (Vec<Range<usize>>, Vec<Range<usize>>) {
