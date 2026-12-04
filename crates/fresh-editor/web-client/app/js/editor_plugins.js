@@ -28,16 +28,12 @@ import { byteLen } from "./utf8.js";
 import { Sections } from "./sections.js";
 import { Floats } from "./floating.js";
 import { textWidth } from "./clusters.js";
-import { WidgetRuntime } from "./widget_runtime.js";
-import { jsonOf } from "./widget_spec.js";
+import { PluginPanel, WidgetRuntime } from "./widget_runtime.js";
 import { windowLeft } from "./store.js";
 import { CompositeView, CompositeIn, Composites } from "./composite.js";
 import { plainStyle } from "./paint.js";
 import { bytesOf } from "./pictures.js";
 import { newScope, setEditor, runIn, handlerOf, callHook, callBare, newHandlerNames, nameHandler, handlerNamed, viewOf, parsed, fromJson } from "#plugin-scope";
-
-// The most rows a prompt's toolbar may wrap onto.
-const TOOLBAR_ROWS = 6;
 
 // Pictures programs drew kept for their handles (the editor's
 // `MAX_CAPTURED`); a placed picture's blank lines come first among its
@@ -499,12 +495,6 @@ export function menuItemOf(opts, pluginActions, context) {
   const next = [...place("after", true), ...place("before", false)].slice(0, 1);
   return commandsOf(act.value).slice(0, 1).map((id) => ({ menu: menu.value, row: pluginRow(id, label.value, checkbox, when), next }));
 }
-// What holds the prompt's toolbar: what a press on its own surface
-// focuses, and what runs a command of the editor's it is bound to. Its
-// keyboard is the prompt's, and it closes with the prompt, so the server
-// says nothing of either.
-/** function toolbarHolder(focus: () => Undefined, run: (String) => Undefined) => WidgetHolder */
-function toolbarHolder(focus, run) { return { focus, keyboard: (_on) => {}, closed: () => {}, mode: () => "", run }; }
 
 function logged(plugin, what, e) { console.error(`plugin ${plugin}: ${what}: ${failure(e)}`); }
 
@@ -521,7 +511,7 @@ function logged(plugin, what, e) { console.error(`plugin ${plugin}: ${what}: ${f
  *   suggestions: PromptSuggestion[],
  *   items: PaletteItem[],
  *   spec: PromptSpec,
- *   toolbar: WidgetPanel[],
+ *   toolbar: PluginPanel[],
  *   sync: Boolean,
  * } */
 
@@ -542,7 +532,6 @@ function logged(plugin, what, e) { console.error(`plugin ${plugin}: ${what}: ${f
  *   wasm: Wasm,
  *   host: Host,
  *   prompt: Palette,
- *   widgetPanels: WidgetPanels,
  *   runtime: WidgetRuntime,
  *   composites: Composites,
  *   languageOfName: (Buffer, String) => Undefined,
@@ -644,10 +633,6 @@ export class EditorPlugins {
     // (`getKeybindingLabel(command, mode)`, as the editor gives them).
     /** this.modeLabels: Map<String, Map<String, String>> */
     this.modeLabels = new Map();
-    // Each plugin mode's runner of its commands (`defineMode`): the
-    // plugin's handler of that name, else the editor's action.
-    /** this.modeRuns: Map<String, (String) => Undefined> */
-    this.modeRuns = new Map();
     // The plugins' panels (`createVirtualBufferInSplit`'s `panelId`):
     // panel id -> its buffer's id.
     /** this.panelIds: Map<String, Number> */
@@ -1434,7 +1419,7 @@ export class EditorPlugins {
     // Its toolbar (`setPromptToolbar`) goes with it.
     const ended = () => {
       if (this.prompt === p) this.prompt = null;
-      for (const w of p.toolbar) ed.widgetPanels.unmount(w);
+      for (const w of p.toolbar) { w.hide(ed.prompt.toolbarEl); ed.runtime.unmount(w); }
       p.toolbar = [];
     };
     const spec = givenPrompt(label, value, () => p.items,
@@ -1461,40 +1446,27 @@ export class EditorPlugins {
 
   // Plugin `plugin`'s toolbar under the prompt it opened (`setPromptToolbar`):
   // its panel 0, as the editor keys a prompt's toolbar, drawn by the
-  // server; a later spec updates it. False when none of its prompts is open.
-  /** method promptToolbar(plugin: String, spec: Json) => Boolean */
+  // page's widget runtime in the prompt's toolbar element; a later spec
+  // updates it. The prompt's input keeps the keyboard: a press on a
+  // control is the control's, and Esc in one goes back to the input.
+  // False when none of its prompts is open.
+  /** method promptToolbar(plugin: String, spec: PluginValue) => Boolean */
   promptToolbar(plugin, spec) {
     const ed = this.editor;
     for (const p of listOf(this.prompt)) {
-      for (const w of p.toolbar) { w.send({ op: "widget.update", args: { spec } }); return true; }
-      /** const options: Dict<Json> */
-      const options = {};
-      const holder = toolbarHolder(() => { ed.prompt.focusInput(false); }, (a) => { this.runMode("", a); });
-      const w = ed.widgetPanels.mount(plugin, 0, holder, spec, options, "toolbar");
+      for (const w of p.toolbar) { w.update(ed.runtime.spec(spec)); return true; }
+      const w = ed.runtime.mount(plugin, 0, {
+        bufferId: null, autoFocusFirst: false, page: false,
+        place: () => "toolbar", mode: () => "",
+        blurred: () => { ed.prompt.focusInput(false); },
+        cancelled: () => {},
+      }, spec);
       p.toolbar = [w];
-      const { cw } = ed.metrics();
-      // As wide as the prompt (less its margins: style.css); as tall as the
-      // server lays its controls out, wrapped as the editor wraps them, up
-      // to TOOLBAR_ROWS (the rows it draws are the rows it took).
-      w.show(ed.prompt.toolbarEl, Math.max(1, Math.floor((ed.prompt.width - 12) / cw)), TOOLBAR_ROWS, cw);
+      w.show(ed.prompt.toolbarEl);
       return true;
     }
     return false;
   }
-
-  // Command `command` of plugin mode `mode`, which the server's keymap
-  // resolved a panel's key to.
-  /** method runMode(mode: String, command: String) => Undefined */
-  runMode(mode, command) {
-    const run = this.modeRuns.get(mode);
-    if (run === undefined) throw new Error(`no plugin mode ${JSON.stringify(mode)} runs ${command}`);
-    run(command);
-  }
-
-  // Plugin `plugin`'s server-drawn panel `id`: a sidebar section's, or
-  // the prompt's toolbar's (a list of at most one).
-  /** method panelOf(plugin: String, id: Number) => WidgetPanel[] */
-  panelOf(plugin, id) { return this.editor.widgetPanels.get(plugin, id); }
 
   // Plugin `plugin`'s panel `id`, mounted into buffer `bufferId`: drawn
   // in place of its text in every split showing it (`mountWidgetPanel`),
@@ -1533,7 +1505,7 @@ export class EditorPlugins {
   /** method mountSection(
    *   plugin: String,
    *   id: Number,
-   *   spec: Json,
+   *   spec: PluginValue,
    *   title: String,
    *   rows: Number,
    *   opts: PluginValue,
@@ -1987,14 +1959,6 @@ export class EditorPlugins {
           if (handlerOf(scope, command).length > 0) { this.call(plugin, command, callBare); return; }
           if (action(command) === null) logged(plugin, name, new Error(`no handler or action ${command}`));
         };
-        this.modeRuns.set(name, runCommand);
-        rpc("widget.mode", {
-          name,
-          bindings: usable.map((b) => [b[0], b[1]]),
-          shortcuts: usable.filter((b) => b[2] === "shortcut").map((b) => b[0]),
-          scoped: usable.filter((b) => scopeOf(b).length > 0).map((b) => [b[0], scopeOf(b)]),
-          inherit_normal_bindings: inheritNormalBindings === true,
-        }).catch((e) => { logged(plugin, "defineMode", e); });
         rpc("keys.parse", { keys: usable.map((b) => b[0]) }).then(({ keys, labels }) => {
           /** const byCommand: Map<String, String> */
           const byCommand = new Map();
@@ -2005,9 +1969,9 @@ export class EditorPlugins {
         return true;
       },
       // ---------------------------------------------------------- widget panels
-      // A pane's panel and a floating one are the page's own, drawn by
-      // its widget runtime (widget_runtime.js); a sidebar section is drawn
-      // by the server (`widget.*`, widgets.js).
+      // Every plugin panel is the page's own, drawn by its widget runtime
+      // (widget_runtime.js): a pane's, a floating one, a sidebar section,
+      // a prompt's toolbar.
       mountWidgetPanel: (panelId, bufferId, spec, options) => this.mountPanel(plugin, panelId, bufferId, spec, options),
       updateWidgetPanel: (panelId, spec) => {
         for (const p of ed.runtime.get(plugin, panelId)) { p.update(ed.runtime.spec(spec)); return true; }
@@ -2023,12 +1987,10 @@ export class EditorPlugins {
       },
       widgetMutate: (panelId, mutation) => {
         for (const p of ed.runtime.get(plugin, panelId)) { ed.runtime.mutate(p, mutation); return true; }
-        for (const w of this.panelOf(plugin, panelId)) { w.send({ op: "widget.mutate", args: { mutation: jsonOf(mutation) } }); return true; }
         return false;
       },
       widgetCommand: (panelId, action) => {
         for (const p of ed.runtime.get(plugin, panelId)) { ed.runtime.command(p, action); return true; }
-        for (const w of this.panelOf(plugin, panelId)) { w.send({ op: "widget.command", args: { action: jsonOf(action) } }); return true; }
         return false;
       },
       // ---------------------------------------------------------- sidebar sections
@@ -2039,7 +2001,7 @@ export class EditorPlugins {
       mountFloatingWidget: (panelId, spec, widthPct, heightPct, asDock, focusMarker, title, closable, startBlurred, mode, labelAlign) => this.mountFloat(plugin, panelId, spec, widthPct, heightPct, [asDock, focusMarker, title, closable, startBlurred, mode, labelAlign]),
       updateFloatingWidget: (panelId, spec) => {
         for (const f of ed.floats.get(plugin, panelId)) { f.panel.update(ed.runtime.spec(spec)); return true; }
-        for (const s of ed.sections.get(plugin, panelId)) { s.panel.send({ op: "widget.update", args: { spec: jsonOf(spec) } }); return true; }
+        for (const s of ed.sections.get(plugin, panelId)) { s.panel.update(ed.runtime.spec(spec)); return true; }
         return false;
       },
       unmountFloatingWidget: (panelId) => {
@@ -2048,10 +2010,10 @@ export class EditorPlugins {
         return false;
       },
       floatingPanelControl: (panelId, op, arg) => this.panelControl(plugin, panelId, op, arg),
-      getPanelFocusKey: (panelId) => [...ed.runtime.get(plugin, panelId).map((p) => p.focusKey), ...this.panelOf(plugin, panelId).map((w) => w.focusKey)].at(0) ?? "",
+      getPanelFocusKey: (panelId) => ed.runtime.get(plugin, panelId).map((p) => p.focusKey).at(0) ?? "",
       setPromptToolbar: (spec) => this.promptToolbar(plugin, spec),
       toggleOverlayToolbarWidget: (key) => {
-        for (const p of listOf(this.prompt)) for (const w of p.toolbar) { w.send({ op: "widget.toggle", args: { key } }); return true; }
+        for (const p of listOf(this.prompt)) for (const w of p.toolbar) { ed.runtime.toggleKey(w, key); return true; }
         return false;
       },
       getKeybindingLabel: keybindingLabel,

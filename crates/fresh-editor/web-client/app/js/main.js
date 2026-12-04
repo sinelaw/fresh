@@ -34,7 +34,6 @@ import { Macros } from "./macros.js";
 import { EditorPlugins, entriesOf } from "./editor_plugins.js";
 import { UnsavedMarks } from "./unsaved.js";
 import { ViewStates } from "./view_state.js";
-import { WidgetPanels } from "./widgets.js";
 import { Sections } from "./sections.js";
 import { Floats } from "./floating.js";
 import { WidgetRuntime } from "./widget_runtime.js";
@@ -288,9 +287,9 @@ async function main() {
     runInTerminal: (command, resume) => terminalTabs.run(command, resume),
   };
   // The parts the editor's plugins draw in: the palette (a plugin's
-  // prompt), and the widget panels the server draws, each one's events to
-  // its own plugin; the application's events; the unsaved changes' marks.
-  // A plugin's toolbar for its prompt: an element the server draws into.
+  // prompt); the application's events; the unsaved changes' marks.
+  // A plugin's toolbar for its prompt: an element the widget runtime
+  // draws its panel into.
   const promptToolbar = document.createElement("div");
   promptToolbar.className = "toolbar";
   promptToolbar.id = "prompt-toolbar";
@@ -298,32 +297,6 @@ async function main() {
   // The plugins' composite buffers, which the server lays out
   // (composite.js).
   const composites = new Composites();
-  const widgetPanels = new WidgetPanels(
-    (plugin, args) => {
-      /** const e: HookEvent */
-      const e = { hook: "widget_event", args };
-      editorPlugins.fireFor(plugin, e);
-    },
-    () => app.themeKey,
-    (text) => { app.report(text); });
-  // The sidebar's sections the editor's plugins mount (sections.js): drawn
-  // after the sidebar's own panels; a key in one that holds the keyboard
-  // is its own first, then the editor's.
-  const sections = new Sections({
-    chrome,
-    panels: widgetPanels,
-    surface: (id) => {
-      const el = document.createElement("div");
-      el.id = id;
-      el.className = "section-surface";
-      return el;
-    },
-    activeBufferId: () => editorPlugins.activeBufferId(),
-    metrics: () => app.metrics,
-    revealSidebar: () => { if (!app.ui.sidebarShown) app.ui.showSidebar(true); },
-    focusEditor: () => { app.focusPane(app.activePane); },
-    key: (e, w) => { keyboard.sectionKey(e, w); },
-  });
   // The plugins' own panels, drawn here (widget_runtime.js): each one's
   // events to its plugin; its rows laid out as the editor lays out a
   // plugin's entries; its mode's keys; a key it and its place leave to
@@ -340,6 +313,21 @@ async function main() {
     typed: (e) => typedBy(e.key, e.ctrlKey || e.metaKey, e.altKey),
     editorKey: (k) => { keyboard.editorKey(k); },
     metrics: () => app.metrics,
+  });
+  // The sidebar's sections the editor's plugins mount (sections.js): drawn
+  // after the sidebar's own panels, each a panel of the widget runtime.
+  const sections = new Sections({
+    chrome,
+    runtime,
+    surface: (id) => {
+      const el = document.createElement("div");
+      el.id = id;
+      el.className = "section-surface";
+      return el;
+    },
+    activeBufferId: () => editorPlugins.activeBufferId(),
+    revealSidebar: () => { if (!app.ui.sidebarShown) app.ui.showSidebar(true); },
+    focusEditor: () => { app.focusPane(app.activePane); },
   });
   // The plugins' floating panels (floating.js): over the page, or in the
   // left column.
@@ -385,7 +373,6 @@ async function main() {
     wasm,
     host,
     prompt,
-    widgetPanels,
     runtime,
     composites,
     sections,
@@ -580,7 +567,6 @@ async function main() {
     editorPlugins,
     unsaved,
     viewStates,
-    widgetPanels,
     runtime,
     composites,
   });

@@ -15,7 +15,6 @@ use crate::view::file_tree::{
 };
 use crate::view::theme::Theme;
 use crate::workspace_server::host::root::{host, Fs};
-use crate::workspace_server::host::widgets::colour;
 use crate::workspace_server::protocol::msg;
 use fresh_core::file_explorer::FileExplorerSlotEntry;
 use std::collections::{HashMap, HashSet};
@@ -191,4 +190,15 @@ impl Explorers {
     pub fn drop_client(&self, client: u64) {
         self.clients.lock().unwrap().remove(&client);
     }
+}
+
+/// A cell's colour as `#rrggbb`; `None` for the ground's own (`Reset`).
+fn colour(c: ratatui::style::Color) -> Option<String> {
+    use fresh_editor_core::color_support::{painted_rgb, ColorCapability};
+    if c == ratatui::style::Color::Reset {
+        return None;
+    }
+    let (r, g, b) = painted_rgb(c, ColorCapability::TrueColor)
+        .or_else(|| fresh_editor_core::theme::color_to_rgb(c))?;
+    Some(format!("#{r:02x}{g:02x}{b:02x}"))
 }

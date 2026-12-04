@@ -46,7 +46,6 @@ import { leaf, fork, paneAt, forkAt, panesOf, leavesOf, everyPaneOf, withSplitBy
 import { UnsavedMarks } from "./unsaved.js";
 import { ViewStates } from "./view_state.js";
 import { Chrome } from "./chrome.js";
-import { WidgetPanels } from "./widgets.js";
 import { WidgetRuntime } from "./widget_runtime.js";
 import { Composites } from "./composite.js";
 
@@ -318,14 +317,9 @@ export class App {
     // browser keeps (settings.js).
     const settings /*: Settings */ = c.settings;
     this.settings = settings;
-    // The theme the page shows (a preview's while one is up): the key the
-    // server resolves for the widget panels it draws.
+    // The theme the page shows (a preview's while one is up).
     /** this.themeKey: String */
     this.themeKey = settings.theme;
-    // The editor's plugins' widget panels, which the server draws
-    // (widgets.js): each one's events to its own plugin.
-    /** this.widgetPanels: WidgetPanels */
-    this.widgetPanels = c.widgetPanels;
     // The plugins' own panels, drawn here (widget_runtime.js).
     /** this.runtime: WidgetRuntime */
     this.runtime = c.runtime;
@@ -1966,7 +1960,7 @@ export class App {
   applyTheme(key, vars) {
     for (const [k, v] of Object.entries(vars)) document.documentElement.style.setProperty(k, v);
     this.terminals.applyTheme();
-    if (key !== this.themeKey) { this.themeKey = key; this.widgetPanels.retheme(key); this.host.emit("theme.changed"); }
+    if (key !== this.themeKey) { this.themeKey = key; this.host.emit("theme.changed"); }
   }
 
   // What the top bar says of the keys: its hint, and the tooltips of the

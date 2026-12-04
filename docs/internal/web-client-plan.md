@@ -62,7 +62,8 @@ client plugin doing the same is then removed:
 `pickFile` and 4g lay panels out on the workspace server and draw its
 cells; the browser gets its own widget runtime instead (the plugin's spec
 drawn as real controls with `tree`, its state in the page) and the server's
-`widget.*` ops go. See `workspace-server.md`, "Plugin panels".
+`widget.*` ops are gone (every panel, sections and prompt toolbars
+included, is the page's). See `workspace-server.md`, "Plugin panels".
 
 Plugin freshness was checked (`git log` per file, and every `editor.*` call
 against `fresh.d.ts`): no shipped plugin calls a removed API. The

@@ -45,9 +45,10 @@ import { viewOf } from "#plugin-scope";
  * } */
 
 // What holds a panel: the buffer it is mounted into (none: a floating
-// panel); where it is now ("pane"; "dock", the left column; "modal", a
-// centred panel; "popup", an anchored one), which says what Esc and a key
-// it leaves do; the plugin mode its keys are read against ("" for none);
+// panel, a section, a toolbar); where it is now ("pane"; "dock", the left
+// column; "modal", a centred panel; "popup", an anchored one; "section",
+// the sidebar's, under the explorer; "toolbar", a prompt's), which says
+// what Esc and a key it leaves do; the plugin mode its keys are read against ("" for none);
 // what the page does when it gives up the keyboard, and when it is
 // cancelled (Esc in a dialog, its `[×]`); whether its focus rests on its
 // first control when it has none (`autoFocusFirst`, else on none); and
@@ -1905,10 +1906,12 @@ export class WidgetRuntime {
 
   // Key `k` that panel `p` and its mode left (`typed`: a character),
   // as the panel's place has it: Esc cancels a dialog (the plugin hears
-  // it on the focused control) and blurs the dock; a dialog keeps every
-  // other key; the dock gives up the keyboard with a chord or a named
-  // key, which goes to the editor; a pane keeps a character and gives
-  // another key to the editor (a page scrolled by its own first).
+  // it on the focused control) and blurs the dock and a section; a dialog
+  // keeps every other key; the dock and a section give up the keyboard
+  // with a chord or a named key, which goes to the editor; a prompt's
+  // toolbar gives it back to the prompt with Esc and keeps any other; a
+  // pane keeps a character and gives another key to the editor (a page
+  // scrolled by its own first).
   /** method unclaimed(p: PluginPanel, k: String, typed: Boolean) => Undefined */
   unclaimed(p, k, typed) {
     const { editorKey } = this.host;
@@ -1919,7 +1922,11 @@ export class WidgetRuntime {
       p.holder.cancelled();
       return;
     }
-    if (place === "dock") {
+    if (place === "toolbar") {
+      if (k === "Esc") { p.keyboard(false, {}); p.holder.blurred(); }
+      return;
+    }
+    if (place === "dock" || place === "section") {
       if (k === "Esc") { p.keyboard(false, {}); p.holder.blurred(); return; }
       if (typed) return;
       p.keyboard(false, { passed_on: true });
@@ -1948,6 +1955,14 @@ export class WidgetRuntime {
     else return false;
     p.redraw();
     return true;
+  }
+
+  // Toggle `key` of panel `p` flipped as a press on it flips it
+  // (`toggleOverlayToolbarWidget`): the plugin hears it, and sends the
+  // spec again with its new state.
+  /** method toggleKey(p: PluginPanel, key: String) => Undefined */
+  toggleKey(p, key) {
+    for (const s of p.find(key)) if (s.kind === "toggle" && !s.disabled) p.emit(key, "toggle", { checked: !s.checked });
   }
 
   // Mutation `v` (`widgetMutate`) on panel `p`.

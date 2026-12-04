@@ -411,9 +411,6 @@ pub struct Orchestrator {
     /// started when the last editor window on them goes. Others a window
     /// started go back to sleep with it.
     held: Mutex<std::collections::HashSet<u64>>,
-    /// The plugin widget panels laid out for clients that draw none
-    /// themselves (`widget.*`).
-    widgets: crate::workspace_server::host::widgets::Widgets,
     /// The composite buffers laid out for clients that run the editor's
     /// plugins (`composite.*`).
     composites: crate::workspace_server::host::composites::Composites,
@@ -522,7 +519,6 @@ impl Orchestrator {
             joining: Mutex::default(),
             loaded: std::sync::atomic::AtomicBool::new(false),
             held: Mutex::default(),
-            widgets: Default::default(),
             composites: Default::default(),
             scratch: Default::default(),
             explorers: Default::default(),
@@ -1970,12 +1966,6 @@ impl Orchestrator {
                     json!(msg::Empty {})
                 }
             }
-            // Plugin widget panels, laid out and folded by the editor's own
-            // panel code for a client that runs the editor's plugins.
-            op if op.starts_with("widget.") => {
-                self.known(client)?;
-                self.widget_op(client, op, m)?
-            }
             // Composite buffers (a plugin's side-by-side diff), aligned and
             // navigated by the editor's own composite code, with the keymap
             // of the editor's configuration for the client's workspace.
@@ -2046,52 +2036,6 @@ impl Orchestrator {
         })
     }
 
-    /// A `widget.*` operation. A panel's theme is resolved here, from the
-    /// client's workspace (whose skins it may name), and its keymap is the
-    /// editor's configuration for that workspace.
-    fn widget_op(&self, client: u64, op: &str, m: &Value) -> Result<Value> {
-        let w = &self.widgets;
-        let theme = |key: &str| {
-            let session = self.viewed(client).ok();
-            crate::workspace_server::host::themes::resolved(session.as_ref().map(|s| &*s.ws), key)
-        };
-        Ok(match op {
-            "widget.mount" => {
-                let r: msg::WidgetMount = args(op, m)?;
-                let t = theme(&r.theme)?;
-                let config = self.config_for(&self.config_root(client));
-                serde_json::to_value(w.mount(client, r, t, config)?)?
-            }
-            "widget.update" => serde_json::to_value(w.update(client, args(op, m)?)?)?,
-            "widget.unmount" => {
-                w.unmount(client, args(op, m)?)?;
-                json!({})
-            }
-            "widget.mutate" => serde_json::to_value(w.mutate(client, args(op, m)?)?)?,
-            "widget.command" => serde_json::to_value(w.command(client, args(op, m)?)?)?,
-            "widget.resize" => serde_json::to_value(w.resize(client, args(op, m)?)?)?,
-            "widget.tick" => serde_json::to_value(w.tick(client, args(op, m)?)?)?,
-            "widget.theme" => {
-                let r: msg::WidgetTheme = args(op, m)?;
-                serde_json::to_value(w.theme(client, theme(&r.theme)?)?)?
-            }
-            "widget.pointer" => serde_json::to_value(w.pointer(client, args(op, m)?)?)?,
-            "widget.key" => serde_json::to_value(w.key(client, args(op, m)?)?)?,
-            "widget.text" => serde_json::to_value(w.text(client, args(op, m)?)?)?,
-            "widget.toggle" => serde_json::to_value(w.toggle(client, args(op, m)?)?)?,
-            "widget.focus" => serde_json::to_value(w.focus(client, args(op, m)?)?)?,
-            "widget.close" => serde_json::to_value(w.close(client, args(op, m)?)?)?,
-            "widget.floating" => serde_json::to_value(w.floating(client, args(op, m)?)?)?,
-            "widget.read" => serde_json::to_value(w.read(client, args(op, m)?)?)?,
-            "widget.mode" => {
-                let config = self.config_for(&self.config_root(client));
-                w.mode(client, args(op, m)?, config)?;
-                json!({})
-            }
-            _ => fail!(UnknownOp, "unknown op {op}"),
-        })
-    }
-
     /// A `composite.*` operation on the client's composites, whose panes
     /// read documents of the workspace it views as they are now.
     fn composite_op(&self, client: u64, op: &str, m: &Value) -> Result<Value> {
@@ -2134,7 +2078,6 @@ impl Orchestrator {
     /// A client's event stream ended: what it opened in its workspace is
     /// released, and it is forgotten.
     pub fn drop_client(&self, client: u64) {
-        self.widgets.drop_client(client);
         self.composites.drop_client(client);
         self.scratch.drop_client(client);
         self.explorers.drop_client(client);

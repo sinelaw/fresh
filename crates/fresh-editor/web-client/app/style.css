@@ -150,7 +150,8 @@ body {
 #prompt .label { color: var(--muted); white-space: nowrap; }
 #prompt input { flex: 1; background: var(--control-bg); color: var(--control-fg); border: 1px solid var(--accent); padding: 4px 6px; font: var(--ui-font-size) var(--mono); outline: none; }
 #prompt .list { max-height: 50vh; overflow: auto; }
-#prompt .toolbar { margin: 0 6px; font-family: var(--mono); font-size: var(--editor-font-size); line-height: var(--lh); position: relative; cursor: default; }
+#prompt .toolbar { margin: 0 6px; position: relative; cursor: default; display: flex; flex-direction: column; }
+#prompt .toolbar .wpanel { padding: 2px 0; overflow: visible; }
 #prompt .toolbar:empty { display: none; }
 /* A plugin's panel (widget_runtime.js), in place of the buffer's text. */
 .widget-panel { display: none; }
@@ -194,7 +195,7 @@ body {
 .panel-section.sized .section-body { flex: 0 0 auto; }
 .panel-section.focused .panel-head { color: var(--fg); }
 .section-body { padding: 0; }
-.section-surface { position: relative; height: 100%; overflow: hidden; font-family: var(--mono); font-size: var(--editor-font-size); line-height: var(--lh); cursor: default; }
+.section-surface { position: relative; height: 100%; overflow: hidden; display: flex; flex-direction: column; cursor: default; }
 /* A plugin's floating panel (floating.js): a dialog centred over the client
    (beside the left column, when docked there), the client dimmed behind it;
    a popup at the cell it is anchored at; or the left column's panel. It is

@@ -293,10 +293,10 @@ wherever the plugin moves it (↑/↓, Home/End, PgUp/PgDn in a column,
 one left, Enter or a double click to open); Shift+arrows and a drag ask
 the plugin to `move` a draggable card, the drag drawn as the editor
 draws it (a ring where the card was, a gap opening where it would land
-with its lines dimmed in it, the gaps it leaves closing). A sidebar section's body and a
-prompt's toolbar are still the server's to lay out and run (`widget.*`,
-below): `app/js/widgets.js` draws the cells it answers and sends the
-pointer, keys and typed text back. Either way the events go to the
+with its lines dimmed in it, the gaps it leaves closing). Every plugin
+panel is drawn this way: in a pane, floating, as a sidebar section's body
+(`mountSidebarSection`, `app/js/sections.js`) and as a prompt's toolbar
+(`setPromptToolbar`); the server lays out none. The events go to the
 owning plugin's `widget_event` hook. A program's picture (`captureProgramImage`) is
 captured on the server as the editor captures it (`image.capture`), at
 this client's cell size in device pixels, and placed
@@ -537,113 +537,6 @@ Operations:
   `replaceFile` (written atomically, replacing the file), through the
   editor's own `PluginFilesystem` on the workspace's filesystem:
   `{ok}`; a replaced file is announced as changed
-- `widget.*`: plugin widget panels (`mountWidgetPanel`, a sidebar
-  section's body, `mountSidebarSection`, a prompt's toolbar,
-  `setPromptToolbar`, and a floating panel, `mountFloatingWidget`),
-  laid out by the server with the
-  editor's own panel code (the description a pane-mounted panel or a
-  sidebar section's body has in the terminal, and the behaviour behind
-  it, `app::panel_host::PanelHost`) and sent back folded into cells, so a
-  client that runs the editor's plugins draws them without a second
-  implementation (`src/workspace_server/host/widgets.rs`). A panel is the
-  client's own, named by `{plugin, panel}`; it goes with the client.
-  - `widget.mount` (`{plugin, panel, spec, options, width, height,
-    theme, place, compose}`: `spec` and `options` as the plugin API has them, the
-    box in cells, `theme` a key `theme.list` names, `place` `"pane"` (the
-    default), `"section"`, a sidebar section's body, or `"toolbar"`, a
-    prompt's toolbar: its frame has as many rows as its controls wrap
-    onto, at most the box's, or `"floating"`, a floating panel: the box
-    is the client's whole page, or its left column for a dock, and
-    `floating` is `{width_pct, height_pct, dock, focus_marker, title,
-    closable, start_blurred, mode, label_align}`, the rest of
-    `mountFloatingWidget`'s arguments; `compose` a pane's buffer's
-    compose column, `setLayoutHints`' `composeWidth`, null for the box's
-    width), `widget.update` (`{plugin,
-    panel, spec}`), `widget.unmount` (`{plugin, panel}`), `widget.mutate`
-    (`{plugin, panel, mutation}`), `widget.command` (`{plugin, panel,
-    action}`), `widget.resize` (`{plugin, panel, width, height,
-    compose}`),
-    `widget.theme` (`{theme}`: every panel of the client; answers
-    `{frames}`)
-  - `widget.pointer` (`{plugin, panel, input}`; `input` is `{kind:
-    "press"|"release"|"move"|"wheel", x, y, button: "left"|"right"|"middle",
-    clicks, delta, axis: "vertical"|"horizontal", ctrl, alt, shift}`, at a
-    cell of the box, or off it: a press holds the pointer, and its moves
-    and release are sent wherever they go, so a `draggable` tree row or
-    board card dragged there is decided by the editor's drag code),
-    `widget.key` (`{plugin, panel, key, mode}`:
-    one key in the editor's notation, `Down`, `S-Tab`, `C-c`, `a`; `mode`
-    the plugin mode of the panel's buffer, "" for none: its shortcuts, the
-    keys the focused control leaves, and a chord's keys, sent one at a time
-    and held by the panel, are resolved by the editor's keymap), `widget.text`
-    (`{plugin, panel, text}`: into the focused field), `widget.tick`
-    (`{plugin, panel}`: the frame a moving panel owes, below)
-  - `widget.mode` (`{name, bindings, shortcuts, scoped,
-    inherit_normal_bindings}`: `bindings` `[[key, command]]`, a chord's
-    keys with spaces between; `shortcuts` the keys that run ahead of the
-    focused control; `scoped` `[[key, [control]]]`): a plugin mode
-    (`defineMode`) the client's panels read their keys against, loaded as
-    the editor loads it, in place of one of the same name
-  - `widget.focus` (`{plugin, panel, focused}`): a section or a
-    floating panel takes the keyboard or gives it up (its plugin hears
-    `focus` / `blur` as the editor sends them); `widget.close` (`{plugin,
-    panel}`): a section closed by its user (its `×`, or the buffer it is
-    about closing), its plugin told `cancel`; both refused for a pane's
-    panel
-  - `widget.floating` (`{plugin, panel, control, arg}`): a floating
-    panel moved or restyled as `floatingPanelControl` asks (its op is
-    `control`: a request's `op` names the request), applied by the
-    editor's code: `"dock"`, `"center"`, `"anchor"` (`arg` the page's
-    cell `y << 16 | x`), `"focus"`, `"blur"`, `"fullscreen"`, `"fill"`,
-    `"frameless"` (`arg` non-zero: on). The dock's width is the client's
-    column's (`"dock_width"` sizes it); a floating panel is moved into
-    the sidebar's sections (`"sidebar"`), or a section out of it, by no
-    client here, which refuses it. The panel's Esc, its `[×]` and a
-    press away from an anchored one close it as the editor closes it:
-    its plugin hears `cancel` and the frame says `closed`
-  - Each answers the panel's frame: `{plugin, panel, rows, cursor,
-    focus_key, events, clipboard, paste, consumed, action, chord, pressed,
-    keyboard, closed, wake, at, scrim, mirror, reader}`. `rows`
-    is one array per line of runs `{text, fg, bg, bold, dim, italic,
-    underline, reversed, strike}` (colours `#rrggbb`, null for the ground;
-    a wide glyph is one run character over two cells); `cursor` is `[x,
-    y]` or null; `events` are the `widget_event`s the plugin hears
-    (`{widget_key, event_type, payload, focus_key}`), in order;
-    `clipboard` is text a copy put there; `paste` asks the client for its
-    clipboard's text as `widget.text`; for `widget.key`, `consumed` says
-    the panel took the key (otherwise it is the client's own), `action`
-    the command of the panel's mode it ran (the client runs it: the
-    plugin's handler of that name, else the editor's action), and `chord`
-    the keys of a chord typed so far, as the editor shows keys ("" for
-    none); `pressed` (`[x, y]`) is
-    a press no widget took, on the panel's own surface; `keyboard` says a
-    section took the keyboard (a press on it) or gave it up (its Esc), so
-    the client moves its focus to match; `closed` that the section is
-    gone; `wake`, in ms, that something in the panel is moving on the
-    server's clock (a tree's move preview, a board card's gaps opening or
-    settling) and the client asks for the next frame then (`widget.tick`);
-    for a floating panel, `rows` are its box's cells and `at` (`[x, y]`)
-    the box's corner in the page (the pointer is sent at the page's
-    cells), and `scrim` says the page behind a centred panel is dimmed
-  - `widget.toggle` (`{plugin, panel, key}`): the control under `key`
-    activated by name, focused or not (`toggleOverlayToolbarWidget`)
-  - A page (a pane's panel with `options.page`, read as the terminal
-    reads one, `app::page_reader::PageReader`): the server keeps it laid
-    out whole and the client keeps its rows as its buffer's text (the
-    editor's page's mirror buffer), so the client's own motions, search
-    and selection move its buffer's caret. A frame's `mirror` is its
-    rows, when they changed; `reader` (`{at: [row, byte], extend}`) is
-    where its reader moved (a Tab, a press, a drag), for the client to
-    seat its buffer's caret there. `widget.read` (`{plugin, panel, at,
-    anchor}`, `[row, byte]` each, `anchor` null with no selection): the
-    caret moved by the client, which the reader follows, the window
-    revealing it, with `focusFollowsCursor` the focus seated on its row,
-    and the selection washed over the page. A page's key the panel does
-    not take is the window's when the editor's keymap resolves it to one
-    (a page up or down: the window moves); otherwise it is the client's
-  - `unsupported`: a window embed, and a place other than a pane's
-    panel, a sidebar section, a prompt's toolbar or a floating panel (a
-    page anywhere but a pane is refused)
 - `config.get`: the editor's whole configuration as it resolves it for the
   workspace viewed, with the client's session laid over it as the editor
   lays its own (`lay_session_settings`: its plugins' `setSetting`s, then

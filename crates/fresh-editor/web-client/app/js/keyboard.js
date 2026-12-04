@@ -5,7 +5,6 @@
 //
 // What it asks of the editor is `KeyboardEditor` (main.js builds it).
 
-import { WidgetPanel } from "./widgets.js";
 import { PluginPanel } from "./widget_runtime.js";
 import { CompositeIn } from "./composite.js";
 import { read, write } from "./store.js";
@@ -186,15 +185,6 @@ export class Keyboard {
       return;
     }
     if (this.bindings.prefixes.has(k) || this.keymap().has(k)) { e.preventDefault(); this.editorKey(k); }
-  }
-  // A key pressed in a sidebar section that holds the keyboard (a page
-  // event, sections.js): the section's first, routed by the server as the
-  // editor routes a focused section's keys; one it leaves is the editor's.
-  /** method sectionKey(e: Ev, w: WidgetPanel) => Undefined */
-  sectionKey(e, w) {
-    const k = keyNamed(e.key, e.code, e.shiftKey, e.ctrlKey || e.metaKey, e.altKey);
-    e.preventDefault();
-    w.key(k, typedBy(e.key, e.ctrlKey || e.metaKey, e.altKey)).then((f) => { for (const x of listOf(f)) if (!x.consumed) this.editorKey(k); });
   }
   // Key `k` as the editor's keymap has it: a chord's first key waits for
   // the next, a bound key runs its command.

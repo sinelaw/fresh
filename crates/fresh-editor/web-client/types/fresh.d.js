@@ -12,9 +12,9 @@
  *   | {t: "del", pos: Number, len: Number, nl: Number}
  */
 
-// A JSON value: what a plugin hands the client to pass on as it is (a
-// widget panel's spec, which the server reads), and what the client hands
-// a plugin's handler as the editor would (a hook's arguments).
+// A JSON value: what a plugin hands the client to pass on as it is, and
+// what the client hands a plugin's handler as the editor would (a hook's
+// arguments).
 /** type Json = Null | Boolean | Number | String | Json[] | Dict<Json> */
 // A widget panel's event, as its plugin's `widget_event` hook hears it.
 /** type WidgetEvent = {
@@ -26,21 +26,6 @@
  *   focus_key: String,
  * } */
 
-// An operation on a mounted widget panel (widgets.js `send`), as the
-// server's `widget.*` requests take it, less the panel's plugin and id.
-/** type WidgetOp =
- *   | {op: "widget.mount", args: {spec: Json, options: Json, width: Number, height: Number, theme: String, place: String}}
- *   | {op: "widget.resize", args: {width: Number, height: Number}}
- *   | {op: "widget.update", args: {spec: Json}}
- *   | {op: "widget.mutate", args: {mutation: Json}}
- *   | {op: "widget.command", args: {action: Json}}
- *   | {op: "widget.key", args: {key: String, text: String, mode: String}}
- *   | {op: "widget.text", args: {text: String}}
- *   | {op: "widget.toggle", args: {key: String}}
- *   | {op: "widget.pointer", args: {input: PointerInput}}
- *   | {op: "widget.focus", args: {focused: Boolean}}
- *   | {op: "widget.close", args: {}}
- *   | {op: "widget.tick", args: {}} */
 // A plugin's widget panel as this client's widget runtime reads it
 // (widget_spec.js, from `plugins/lib/widgets.ts`' builders): the kinds the
 // orchestrator and workboard plugins use. `key` is "" for a widget given none.
@@ -103,23 +88,6 @@
  *   start_blurred: Boolean,
  *   mode: String | Null,
  *   label_align: String | Null,
- * } */
-// What the pointer did on a panel, at cell (`x`, `y`) of its box: `kind`
-// "press", "release", "move" or "wheel"; `button` ("left", "right",
-// "middle") for a press or release (else ""); `clicks` for a press (else
-// 0); `delta` (notches, positive down or right) and `axis` ("vertical",
-// "horizontal") for a wheel (else 0 and "").
-/** type PointerInput = {
- *   kind: String,
- *   x: Number,
- *   y: Number,
- *   button: String,
- *   clicks: Number,
- *   delta: Number,
- *   axis: String,
- *   ctrl: Boolean,
- *   alt: Boolean,
- *   shift: Boolean,
  * } */
 
 // The editor's plugins' own values (js/boundary/plugin_scope.js): a

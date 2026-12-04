@@ -40,5 +40,4 @@ pub mod skins;
 pub mod terminal;
 pub mod themes;
 pub mod view_state;
-pub mod widgets;
 pub mod workspace;
