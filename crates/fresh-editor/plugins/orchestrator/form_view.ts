@@ -15,7 +15,7 @@ import { sessionNameBaseFor } from "./names.ts";
 import { type PlaceAsk, placeAskRows, placeGoLabel, placeReady } from "./projects_dialog.ts";
 import { type MachineOption, loadRepositories, machineKeyLabel, machineOptionKey, repoById, sameRemote } from "./repositories.ts";
 import { allSessions, getSession } from "./sessions.ts";
-import { isHostKeyFailure, isLocalDir } from "./ssh.ts";
+import { isHostKeyFailure } from "./ssh.ts";
 import { type AgentSession, type Repository } from "./types.ts";
 import { expandHome, homeDir, slugify, tildePath } from "./util.ts";
 
@@ -853,14 +853,13 @@ export function localProjectDefault(wf: WorkspaceForm): string {
   if (!activeIsRemote) return cwd;
   // Active window is remote: pick the lowest-id local (non-remote, non-
   // discovered) session's root — in practice the launch/base window. If there
-  // is no local session at all, the remote cwd is only usable if the same
-  // folder happens to exist here; otherwise the home folder, rather than a
-  // default the form would flag as missing.
+  // is no local session at all, the home folder: the remote cwd names a
+  // folder on the other machine.
   let base: AgentSession | null = null;
   for (const s of allSessions(wf.sessions)) {
     if (s.remote || s.discovered) continue;
     if (base === null || s.id < base.id) base = s;
   }
   if (base) return base.root;
-  return isLocalDir(cwd) ? cwd : homeDir() || cwd;
+  return homeDir() || cwd;
 }

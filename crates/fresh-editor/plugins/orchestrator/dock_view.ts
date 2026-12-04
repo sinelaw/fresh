@@ -116,22 +116,20 @@ export interface DockTree {
 export function buildDockTree(dk: DockUi, filtered: number[]): DockTree {
   dk.dockRemoteThisBuild = null;
   dk.dockRemoteThisBuild = dockHasRemote(dk);
-  dk.dockMissingThisBuild = new Map();
   try {
     return buildDockTreeRows(dk, filtered);
   } finally {
     dk.dockRemoteThisBuild = null;
-    dk.dockMissingThisBuild = null;
   }
 }
 
+// A workspace with a folder on this computer to look for.
+export function hasLocalFolder(s: AgentSession): boolean {
+  return !s.remote && !s.pending && !s.discovered && !!s.root;
+}
+
 export function workspaceFolderMissing(dk: DockUi, s: AgentSession): boolean {
-  if (s.remote || s.pending || s.discovered || !s.root) return false;
-  const cached = dk.dockMissingThisBuild?.get(s.id);
-  if (cached !== undefined) return cached;
-  const missing = !editor.fileExists(editor.localPath(s.root));
-  dk.dockMissingThisBuild?.set(s.id, missing);
-  return missing;
+  return hasLocalFolder(s) && dk.missingFolders.has(s.id);
 }
 
 export function buildDockTreeRows(dk: DockUi, filtered: number[]): DockTree {

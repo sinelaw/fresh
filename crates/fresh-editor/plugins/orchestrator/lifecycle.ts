@@ -320,13 +320,13 @@ export async function unarchiveOne(e: ArchivedSession): Promise<LifecycleResult>
 
   const moved = e.original_root !== e.root;
   if (moved) {
-    if (!editor.fileExists(editor.localPath(e.root))) {
+    if (!(await editor.fileExists(editor.localPath(e.root)))) {
       return { ok: false, err: `archived worktree is gone: ${e.root}`, repoRoot };
     }
     // Refuse rather than clobber: something else already occupies the path
     // this worktree wants back, and `git worktree move` would fail anyway —
     // with a message about a destination the user never named.
-    if (editor.fileExists(editor.localPath(e.original_root))) {
+    if (await editor.fileExists(editor.localPath(e.original_root))) {
       return {
         ok: false,
         err: `something already exists at ${e.original_root}`,
@@ -334,7 +334,7 @@ export async function unarchiveOne(e: ArchivedSession): Promise<LifecycleResult>
       };
     }
     const parent = editor.pathDirname(e.original_root);
-    if (!editor.createDir(editor.localPath(parent))) {
+    if (!(await editor.createDir(editor.localPath(parent)))) {
       return { ok: false, err: editor.t("err.could_not_create", { path: parent }), repoRoot };
     }
     const res = await spawnCollect(
@@ -351,9 +351,9 @@ export async function unarchiveOne(e: ArchivedSession): Promise<LifecycleResult>
     }
   }
 
-  const manifest = loadArchiveManifest(repoRoot);
+  const manifest = await loadArchiveManifest(repoRoot);
   manifest.sessions = manifest.sessions.filter((x) => x.root !== e.root);
-  saveArchiveManifest(repoRoot, manifest);
+  await saveArchiveManifest(repoRoot, manifest);
   // Nothing re-adds the row to the model here: the worktree is back on disk,
   // so the discovered-worktree scan picks it up as an unopened row the next
   // time it runs (and `focusWorkspace` / Enter opens it). Forcing a window
@@ -412,7 +412,7 @@ export async function ensureReplacementWindow(lc: Lifecycle, projectPath: string
   // is here: the project's, unless that is on another machine (a remote
   // workspace's path) or gone (moved or deleted), in which case the home
   // folder — a window that can't open would leave the last one unclosable.
-  const projectRoot = isLocalDir(projectPath) ? projectPath : homeDir();
+  const projectRoot = (await isLocalDir(projectPath)) ? projectPath : homeDir();
   const label = editor.pathBasename(projectRoot) || "session";
   try {
     const result = await editor.createWindowWithTerminal({
@@ -495,9 +495,9 @@ export async function archiveOneNow(lc: Lifecycle, dock: DockView, id: number): 
     // bookkeeping stays consistent and Unarchive can move it back.
     const repoRoot = await worktreeRepoRoot(s);
     if (!repoRoot) return { ok: false, err: editor.t("err.not_git_repo") };
-    const archivedRoot = archivedPathFor(repoRoot, s);
+    const archivedRoot = await archivedPathFor(repoRoot, s);
     const parent = editor.pathDirname(archivedRoot);
-    if (!editor.createDir(editor.localPath(parent))) {
+    if (!(await editor.createDir(editor.localPath(parent)))) {
       return { ok: false, err: editor.t("err.could_not_create", { path: parent }), repoRoot };
     }
     const moveRes = await spawnCollect(
@@ -512,7 +512,7 @@ export async function archiveOneNow(lc: Lifecycle, dock: DockView, id: number): 
         repoRoot,
       };
     }
-    const manifest = loadArchiveManifest(repoRoot);
+    const manifest = await loadArchiveManifest(repoRoot);
     manifest.sessions.push({
       label: s.label,
       root: archivedRoot,
@@ -521,7 +521,7 @@ export async function archiveOneNow(lc: Lifecycle, dock: DockView, id: number): 
       archived_at: new Date().toISOString(),
       repo_root: repoRoot,
     });
-    saveArchiveManifest(repoRoot, manifest);
+    await saveArchiveManifest(repoRoot, manifest);
     // A discovered row has no window_closed hook to drop it — remove it
     // from the model directly.
     if (s.discovered) {
@@ -541,7 +541,7 @@ export async function archiveOneNow(lc: Lifecycle, dock: DockView, id: number): 
   // future Unarchive reopen a window there — then drops the live record.
   // The window was already closed above.
   const repoRoot = (await resolveCanonicalRepoRoot(s.root)) ?? s.root;
-  const manifest = loadArchiveManifest(repoRoot);
+  const manifest = await loadArchiveManifest(repoRoot);
   manifest.sessions.push({
     label: s.label,
     root: s.root,
@@ -550,7 +550,7 @@ export async function archiveOneNow(lc: Lifecycle, dock: DockView, id: number): 
     archived_at: new Date().toISOString(),
     repo_root: repoRoot,
   });
-  saveArchiveManifest(repoRoot, manifest);
+  await saveArchiveManifest(repoRoot, manifest);
   dropSession(lc.sessions, id);
   // In-place archive leaves the directory on disk, so its persisted
   // workspace must be forgotten too — otherwise discovery re-adds it as a
@@ -655,14 +655,14 @@ export async function deleteOneNow(lc: Lifecycle, dock: DockView, id: number, re
     // already archived (delete-from-archived drops dormant sessions). It is
     // matched by folder, never by label: labels are display text, and two
     // workspaces can share one.
-    const manifest = loadArchiveManifest(rr);
+    const manifest = await loadArchiveManifest(rr);
     const before = manifest.sessions.length;
     const gone = normRoot(s.root);
     manifest.sessions = manifest.sessions.filter(
       (e) => normRoot(e.root) !== gone && normRoot(e.original_root) !== gone,
     );
     if (manifest.sessions.length !== before) {
-      saveArchiveManifest(rr, manifest);
+      await saveArchiveManifest(rr, manifest);
     }
   }
 

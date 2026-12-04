@@ -105,10 +105,12 @@ export interface DockUi {
   // Whether a workspace's folder on this computer is gone (moved, renamed or
   // deleted since it was last open). Its window still opens, onto nothing, so
   // the dock marks the row and a switch to it says why it is empty. Asked of
-  // the filesystem once per row per tree build (see `buildDockTree`). A remote
-  // workspace, a pending create and a discovered worktree have no local folder
-  // to check.
-  dockMissingThisBuild: Map<number, boolean> | null;
+  // the filesystem when the dock opens and on each agent-report tick
+  // (`refreshMissingFolders`). A remote workspace, a pending create and a
+  // discovered worktree have no local folder to check.
+  missingFolders: Set<number>;
+  // A `refreshMissingFolders` is running: the next one skips.
+  missingCheck: boolean;
   // Whether any workspace is remote, settled once per tree build (see
   // `buildDockTree`) rather than walked again for every row.
   dockRemoteThisBuild: boolean | null;
@@ -181,7 +183,8 @@ export function createDockUi(dock: DockView, sessions: Sessions, dockStore: Dock
     dockView: "compact",
     dockViewOverride: null,
     lastDockProjectFilter: null,
-    dockMissingThisBuild: null,
+    missingFolders: new Set<number>(),
+    missingCheck: false,
     dockRemoteThisBuild: null,
     mainMenuPanel: null,
     movePick: null,

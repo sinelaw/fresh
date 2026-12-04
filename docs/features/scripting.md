@@ -141,7 +141,7 @@ Archiving a workspace does not destroy it: the worktree moves to a graveyard and
 ```sh
 echo '
   const orch = editor.getPluginApi("orchestrator");
-  return orch.listArchived().map(a => `${a.name}  ${a.branch}  ${a.archivedAt}`);
+  return (await orch.listArchived()).map(a => `${a.name}  ${a.branch}  ${a.archivedAt}`);
 ' | fresh --cmd script run
 ```
 

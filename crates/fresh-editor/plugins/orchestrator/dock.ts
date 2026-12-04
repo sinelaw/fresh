@@ -14,7 +14,7 @@ import { dismissPending, retryPending, startPendingWorkspace } from "./create.ts
 import { buildSshSpec } from "./create_spec.ts";
 import { type DockMenuTarget, type DockNode, type DockUi, type MovePick, configuredDockMode } from "./dock_state.ts";
 import { FOLDER_NODE_PREFIX, SESSION_NODE_PREFIX, assignSessionToFolder, createFolder, customNameFor, dateBucketOf, deleteFolder, dockGroupBy, folderById, folderNodeKey, folderOfSession, isPinned, lastInteractionMs, markSessionActiveToday, ownRootKey, recordInteraction, renameFolder, sessionNodeKey, sessionShortName, setDockGroupBy, setPinned, workspaceCustomName } from "./dock_store.ts";
-import { DOCK_CARD_HEIGHT, DOCK_PROJECT_OVERLAY_KEY, MAIN_MENU_PREFIX, MAIN_MENU_PROJECT_KEY, MIN_LIST_ROWS, PROJECT_MENU_KEY, buildCreateFolderSpec, buildDockMenuSpec, buildDockSpec, buildMainMenuSpec, clampMenuIndex, dockNodeAt, dockWidth, dropFolderFor, filterSessions, projectMenuKeys, workspaceFolderMissing } from "./dock_view.ts";
+import { DOCK_CARD_HEIGHT, DOCK_PROJECT_OVERLAY_KEY, MAIN_MENU_PREFIX, MAIN_MENU_PROJECT_KEY, MIN_LIST_ROWS, PROJECT_MENU_KEY, buildCreateFolderSpec, buildDockMenuSpec, buildDockSpec, buildMainMenuSpec, clampMenuIndex, dockNodeAt, dockWidth, dropFolderFor, filterSessions, hasLocalFolder, projectMenuKeys, workspaceFolderMissing } from "./dock_view.ts";
 import { openExplainPopup, renderExplainPopup } from "./explain.ts";
 import { EXTERNAL_FOLDERS_KEY, type ExternalUpdate, LIVE_NODE_PREFIX, applyExternalUpdate, desktopLink, dockExpandedKeys, externalCommand, externalFeed, externalFolderOf, externalFoldersMap, externalGroupKey, externalPlan, folderKeyExpanded, isExternalFolder, isSyntheticFolder, isViewFolder, liveByKey, openLiveOutside, setFolderKeyExpanded, teleportedWorkspace } from "./external.ts";
 import { openForm, openWorkspaceForm, renderForm } from "./form.ts";
@@ -287,7 +287,7 @@ export async function openLiveSession(dk: DockUi, key: string, opts: { dive: boo
   } else {
     try {
       // A cloud session's directory is ours to make (under the data dir).
-      editor.createDir(editor.localPath(plan.root));
+      await editor.createDir(editor.localPath(plan.root));
       const result = await editor.createWindowWithTerminal({
         root: plan.root,
         label: plan.label,
@@ -331,6 +331,24 @@ export async function openLiveSession(dk: DockUi, key: string, opts: { dive: boo
   } else if (dk.openPanel) {
     refreshOpenDialog(dk);
     syncDockSelectionToActive(dk);
+  }
+}
+
+/// Look for every local workspace's folder; redraw the dock when one went
+/// missing or came back.
+export async function refreshMissingFolders(dk: DockUi): Promise<void> {
+  if (dk.missingCheck) return;
+  dk.missingCheck = true;
+  try {
+    const missing = new Set<number>();
+    for (const s of allSessions(dk.sessions)) {
+      if (hasLocalFolder(s) && !(await editor.fileExists(editor.localPath(s.root)))) missing.add(s.id);
+    }
+    const same = missing.size === dk.missingFolders.size && [...missing].every((id) => dk.missingFolders.has(id));
+    dk.missingFolders = missing;
+    if (!same) refreshOpenDialog(dk);
+  } finally {
+    dk.missingCheck = false;
   }
 }
 
@@ -419,9 +437,10 @@ export function syncDockSelectionToActive(dk: DockUi): void {
 export function openControlRoom(dk: DockUi, opts: { blurred?: boolean } = {}): void {
   if (dk.openPanel) return;
   reconcileSessions(dk.sync);
-  // Summarise on-disk session content up front so the trivial filter
-  // has data on the first render.
-  scanSessionContent(dk.sync);
+  // Summarise on-disk session content for the trivial filter, and look for
+  // the folders; the dock redraws when they are in.
+  void scanSessionContent(dk.sync).then(() => refreshOpenDialog(dk));
+  void refreshMissingFolders(dk);
   const activeId = editor.activeWindow();
   dk.openDialog = {
     filter: fieldOf(""),

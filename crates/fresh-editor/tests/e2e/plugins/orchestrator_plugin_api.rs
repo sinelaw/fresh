@@ -115,8 +115,8 @@ registerHandler("probe_unknown_folder", function () {
 
 // The archive starts empty and stays readable — a caller can ask before
 // anything has ever been archived without special-casing the answer.
-registerHandler("probe_list_archived", function () {
-    const rows = orch().listArchived();
+registerHandler("probe_list_archived", async function () {
+    const rows = await orch().listArchived();
     report("PROBE_ARCHIVED " + rows.length);
 });
 

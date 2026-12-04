@@ -190,6 +190,7 @@ import {
   selectDockRow,
   setExternalSessions,
   showDockUnfocused,
+  refreshMissingFolders,
   workspaceOrder,
 } from "./orchestrator/dock.ts";
 import {
@@ -251,6 +252,7 @@ import {
 } from "./orchestrator/machine_dialog.ts";
 import {
   createMachines,
+  importLegacyMachines,
 } from "./orchestrator/machines.ts";
 import {
   createMachinesList,
@@ -404,13 +406,19 @@ function createContext(dock: DockView, formView: FormView) {
 
 const ctx = createContext(dockLink, formHandle);
 
+// Machines saved by the version that kept its own folder, into the store.
+importLegacyMachines(ctx.machines).catch((e) => editor.warn(`orchestrator: importing machines: ${e}`));
+
 // The rules the server reads terminals by, for Explain State; a published
 // set is downloaded once the editor is up (`ready`).
 loadDetectionRules(ctx.agentState, false).catch((e) => editor.warn(`orchestrator: detection rules: ${e}`));
 
 // What running agents report about themselves (Claude Code's session
 // registry), read for every local workspace.
-registerHandler("orchestrator_agent_report_tick", () => void refreshAgentReports(ctx.activity));
+registerHandler("orchestrator_agent_report_tick", () => {
+  void refreshAgentReports(ctx.activity);
+  void refreshMissingFolders(ctx.dockUi);
+});
 editor.setInterval(AGENT_REPORT_MS, "orchestrator_agent_report_tick");
 
 // The modes and keys of the dialogs the modules own.
@@ -866,7 +874,7 @@ export type OrchestratorApi = DiscoveryHost & {
 
   /** Every archived workspace on this machine, across every repo, newest
    *  first. */
-  listArchived(): ArchivedWorkspace[];
+  listArchived(): Promise<ArchivedWorkspace[]>;
   /** Put an archived workspace back where it came from: its worktree returns
    *  to `originalRoot` and its archive entry is dropped. `target` is the
    *  `archivedRoot` (or the `name`) that `listArchived()` reports.
@@ -1080,7 +1088,7 @@ function getWorkspace(target: string | number): (WorkspaceSummary & { explain: S
 /// the API's defaults and the validation the dialog gets from its own widgets
 /// (a path field that completes against the filesystem, a host field that
 /// refuses to submit empty).
-function specForNewWorkspace(options: NewWorkspaceOptions): CreateSpec {
+async function specForNewWorkspace(options: NewWorkspaceOptions): Promise<CreateSpec> {
   const cmd = trimmed(options.agent);
   const name = trimmed(options.name);
   const agentOptions = agentOptionsFrom(options);
@@ -1115,7 +1123,7 @@ function specForNewWorkspace(options: NewWorkspaceOptions): CreateSpec {
   // the filesystem, so a human sees a wrong path immediately; a caller passing
   // `path` by hand does not, and the create would otherwise "succeed" into a
   // workspace rooted at a directory that isn't there.
-  if (requestedPath && !editor.fileExists(editor.localPath(requestedPath))) {
+  if (requestedPath && !(await editor.fileExists(editor.localPath(requestedPath)))) {
     throw new Error(`project path does not exist: ${requestedPath}`);
   }
   const local = buildLocalSpec({
@@ -1140,7 +1148,7 @@ async function newWorkspace(
 ): Promise<WorkspaceIds> {
   // Before `specForNewWorkspace`, which rejects a bad host / missing path.
   await yieldToCaller();
-  const spec = specForNewWorkspace(options);
+  const spec = await specForNewWorkspace(options);
   const pendingId = await startPendingWorkspace(ctx.creator, spec, { visit: options.visit ?? false });
   const outcome = await awaitCreateOutcome(ctx.creator, pendingId);
   if (!outcome.ok) {
@@ -1299,9 +1307,9 @@ async function runLifecycle(
   return true;
 }
 
-function apiListArchived(): ArchivedWorkspace[] {
+async function apiListArchived(): Promise<ArchivedWorkspace[]> {
   const out: ArchivedWorkspace[] = [];
-  for (const { manifest } of scanArchiveManifests()) {
+  for (const { manifest } of await scanArchiveManifests()) {
     for (const e of manifest.sessions) {
       out.push({
         archivedRoot: e.root,
@@ -1326,7 +1334,7 @@ async function apiUnarchiveWorkspace(target: string): Promise<boolean> {
   // is what a human reads off the listing. A name shared by two archived
   // workspaces resolves to the newest, matching the listing's own order.
   let match: ArchivedSession | null = null;
-  for (const { manifest } of scanArchiveManifests()) {
+  for (const { manifest } of await scanArchiveManifests()) {
     for (const e of manifest.sessions) {
       if (e.root === want) {
         match = e;
