@@ -507,6 +507,14 @@ mod tests {
             orch.shutdown();
         }
         std::fs::write(&file, "changed meanwhile\n").unwrap();
+        // Changed a while after: the store tells a change by the file's
+        // modification time, in whole seconds.
+        std::fs::File::options()
+            .write(true)
+            .open(&file)
+            .unwrap()
+            .set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(5))
+            .unwrap();
 
         let orch = server(data.path());
         let c = client(&orch, root.path());
