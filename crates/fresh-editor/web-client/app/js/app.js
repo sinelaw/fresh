@@ -1287,15 +1287,23 @@ export class App {
   // started, or kept when its last client let it go), each in a tab, as
   // the editor shows them at startup: a file's, an untitled document's,
   // and an unsaved copy of a file that changed on disk since, said in the
-  // status bar.
+  // status bar. Each goes behind as it comes, and one is shown only if the
+  // split shows nothing: what the user opened while they were loading stays
+  // in front (as the remembered tabs do: layout_memory.js).
   /** method showUnshown() => Promise<Undefined> */
   async showUnshown() {
     /** const docs: UnshownDoc[] */
     const docs = (await rpc("doc.unshown", {})).docs;
+    /** const place: (Buffer) => Undefined */
+    const place = (b) => {
+      const pane = this.tabHost(this.activePane);
+      if (pane.shown.length === 0) this.showBuffer(b, "tab", { preview: null, focus: false });
+      else pane.behind(b);
+    };
     for (const d of docs) {
       try {
-        for (const path of listOf(d.path)) this.showBuffer(await this.loadFile(path), "tab", { preview: null, focus: false });
-        for (const n of listOf(d.untitled)) this.showBuffer(await this.loadUntitled(n), "tab", { preview: null, focus: false });
+        for (const path of listOf(d.path)) place(await this.loadFile(path));
+        for (const n of listOf(d.untitled)) place(await this.loadUntitled(n));
       } catch (e) { this.report(`unsaved document: ${failure(e)}`); }
       for (const from of listOf(d.copy_of)) this.setStatus(`${from} changed on disk; its unsaved changes are in a copy beside it`);
     }
