@@ -359,6 +359,30 @@ function singleLineDisplayMath(trimmed: string): string | null {
 }
 
 /**
+ * Display math written on one line, as the math program draws it: the
+ * block's indent and measure and the program's rows; null while it is not
+ * drawn (no program, still running, failed), undefined for any other line.
+ * `bufferId` is the buffer redrawn when the drawing arrives; without one,
+ * only a drawing already made is read. The per-line pass draws it in the
+ * cells, and the document declares the same rows for a client that draws
+ * a document.
+ */
+function oneLineMathDrawing(
+  lineContent: string,
+  region: RegionLine | undefined,
+  measure: number,
+  bufferId: number | null,
+): { blockIndent: number; blockMeasure: number; rows: ToolRow[] } | null | undefined {
+  if (isCodeRegion(region) || looksLikeFence(lineContent)) return undefined;
+  const formula = singleLineDisplayMath(lineContent.trim());
+  if (formula === null) return undefined;
+  const blockIndent = leadingIndent(lineContent);
+  const blockMeasure = Math.max(4, measure - blockIndent);
+  const rows = externalRows("math", formula, codeInnerWidth(blockMeasure), bufferId);
+  return rows === null ? null : { blockIndent, blockMeasure, rows };
+}
+
+/**
  * A line that opens display math running over several lines, and the
  * delimiter that closes it: `$$` (with or without a formula after it), or a
  * `\[` alone on its line. A `\[` followed by text is not taken as an opener,
@@ -2920,17 +2944,13 @@ function processLineConceals(
   if (looksLikeFence(lineContent)) return;
 
   // --- Display math on a single line: `$$formula$$` or `\[formula\]` ---
-  const singleLineMath = singleLineDisplayMath(trimmed);
-  if (singleLineMath !== null) {
-    const content = singleLineMath;
-    const blockIndent = leadingIndent(lineContent);
-    const blockMeasure = Math.max(4, measure - blockIndent);
+  const oneLineMath = oneLineMathDrawing(lineContent, region, measure, bufferId);
+  if (oneLineMath !== undefined) {
+    // Not drawn (yet): shown as written.
+    if (oneLineMath === null) return;
     // A tool's drawing can take several rows: the first replaces the line,
     // the rest are virtual lines under it, above the frame's bottom.
-    const toolRows = externalRows("math", content, codeInnerWidth(blockMeasure), bufferId);
-    // Not drawn (yet): shown as written.
-    if (toolRows === null) return;
-    const rows = toolRows;
+    const { blockIndent, blockMeasure, rows } = oneLineMath;
     const mathLabel = `math · ${toolName("math")}`;
     const frameStart = byteStart;
     const frameEnd = lineContentEndByte(lineContent, byteStart);
@@ -4726,10 +4746,22 @@ editor.on("lines_changed", (data) => {
 
   // What each line is in the document (for a client that draws one).
   data.lines.forEach((line, i) => { declareDocumentLine(data.buffer_id, line, verbatim[i]); });
+  // Display math on one line, drawn by the per-line pass, is a block of one
+  // line here, with the rows the cells show.
+  const oneLineMath: SpecialBlock[] = [];
+  for (const line of data.lines) {
+    if (specialBlockLineStarts.has(line.byte_start)) continue;
+    const drawn = oneLineMathDrawing(line.content, line.region, measure, null);
+    if (!drawn) continue;
+    oneLineMath.push({
+      kind: "math", lang: "math", openLine: line, closeLine: line, bodyLines: [],
+      blockIndent: drawn.blockIndent, rows: drawn.rows,
+    });
+  }
   // A block its program drew is a code block whose drawing takes its place
   // (the source shows while a cursor is in it), as the cells draw it.
-  for (const sb of specialBlocks) {
-    const lines = [sb.openLine, ...sb.bodyLines, sb.closeLine];
+  for (const sb of [...specialBlocks, ...oneLineMath]) {
+    const lines = sb.openLine === sb.closeLine ? [sb.openLine] : [sb.openLine, ...sb.bodyLines, sb.closeLine];
     const label = sb.kind === "fence" ? sb.lang : "math";
     lines.forEach((line, i) => {
       const s = line.byte_start;

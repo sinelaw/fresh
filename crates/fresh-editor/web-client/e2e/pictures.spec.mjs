@@ -1,6 +1,7 @@
 // Pictures: a Markdown document's image drawn from its file (read through
 // the server), and image_viewer's picture of an image file (drawn by a
-// program on the server, as the editor captures it).
+// program on the server, as the editor captures it). Display math, on one
+// line or several, drawn by its program.
 import { test, expect, useServer, Editor } from "./fixtures.mjs";
 
 // A 30 × 20 PNG, all one red.
@@ -64,6 +65,34 @@ test.describe("image_viewer", () => {
     // The file's place is the picture's buffer: its name over the picture.
     await expect(ed.activeTab).toHaveText(/^photo\.png×$/);
     await expect.poll(async () => (await ed.lines())[0]).toBe("photo.png");
+    expect(ed.consoleErrors).toEqual([]);
+  });
+});
+
+test.describe("display math", () => {
+  // The math program: one that prints the formula it is given, marked.
+  const server = useServer({
+    "math.md": "# Math\n\n$$ x^2 $$\n\nBetween.\n\n$$\ny^2\n$$\n\nAfter.\n",
+  }, null, null, {
+    plugins: { markdown_compose: { settings: { renderers: { math: { command: "sh", args: ["-c", "printf 'DRAWN %s\\n' \"$1\"", "sh", "{source}"] } } } } },
+  });
+
+  test("display math on one line is drawn by its program, as math over several lines is", async ({ page }) => {
+    const ed = new Editor(page, server());
+    await ed.open("math.md");
+    await ed.press("Control+End");
+    await ed.command("Markdown: Toggle Compose/Preview");
+    const doc = page.locator(".pane.active .surface.document .doc > .doc-content > .doc-body");
+    const drawings = doc.locator(".doc-drawing");
+    await expect(drawings).toHaveCount(2);
+    await expect(drawings.nth(0)).toContainText("DRAWN x^2");
+    await expect(drawings.nth(1)).toContainText("DRAWN y^2");
+    // Titled as the terminal editor's frame is: the drawing and its program.
+    await expect(drawings.nth(0)).toHaveAttribute("data-lang", "math · sh");
+    await expect(drawings.nth(1)).toHaveAttribute("data-lang", "math · sh");
+    // The delimiters are not drawn in their place.
+    await expect(doc).not.toContainText("$$");
+    await expect(doc).toContainText("Between.");
     expect(ed.consoleErrors).toEqual([]);
   });
 });
