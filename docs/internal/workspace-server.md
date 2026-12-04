@@ -120,8 +120,9 @@ as documents no client shows yet, modified (`doc.unshown` lists them); a
 client opening the file, or the untitled document by its number, finds the
 text there, and a document opened later takes the text kept for its file.
 A file changed on disk since comes back as an untitled copy beside it. The
-terminal editor opens what came back as tabs at startup; the web client
-reopens the tabs it remembers, which show as modified.
+terminal editor opens what came back as tabs at startup, and so does the
+web client, after the tabs it remembers: modified, and a copy named as the
+file's unsaved copy (the document's info says whose copy it is, `copy_of`).
 
 A save records itself in the document's entry before it writes, and writes
 a temporary file renamed over the old one (or in place, with a copy kept in
@@ -145,5 +146,3 @@ server's document until they are saved.
   unsaved text on its own clock, so a crash there loses up to one interval
   of edits; an editor joining a large file's unsaved changes there is
   refused.
-- The web client shows only the restored documents it has tabs for;
-  `doc.unshown` lists the rest.

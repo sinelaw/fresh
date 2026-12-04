@@ -557,7 +557,9 @@ export class Buffer {
   // language, format and whether it is unsaved.
   setInfo(info) {
     this.origin = originOf(info);
-    this.name = nameOf(this.origin);
+    // An unsaved copy of a file that changed on disk is named as the
+    // editor names it, after that file.
+    this.name = listOf(info.copy_of).map((p) => `${baseName(p)} (unsaved copy)`).at(0) ?? nameOf(this.origin);
     this.language = info.language;
     this.comment = info.comment;
     this.setSyntax(info.syntax);

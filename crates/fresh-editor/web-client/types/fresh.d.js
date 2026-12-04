@@ -1207,6 +1207,16 @@
  *   line_ending: String,
  *   readonly: Boolean,
  *   binary: Boolean,
+ *   copy_of: String | Null,
+ * } */
+// A document holding unsaved text no client shows (`doc.unshown`): its
+// file, or its number while untitled, and the file it is an unsaved copy
+// of (none: it is no copy).
+/** type UnshownDoc = {
+ *   doc: Number,
+ *   path: String | Null,
+ *   untitled: Number | Null,
+ *   copy_of: String | Null,
  * } */
 
 // A buffer's replica of a server document (buffer.js): the log version

@@ -114,18 +114,33 @@ export async function startServer(files = {}, registry = null, fakeLsp = null, c
     mkdirSync(kept, { recursive: true });
     writeFileSync(join(kept, `orchestrator-${port}.json`), JSON.stringify(registry));
   }
-  const proc = spawn(bin, ["--cmd", "serve", "--port", String(port), project], { env, stdio: ["ignore", "pipe", "pipe"] });
   let output = "";
-  await new Promise((ok, fail) => {
-    const timer = setTimeout(() => fail(new Error(`the server did not start within 30s:\n${output}`)), 30_000);
-    const seen = (chunk) => {
-      output += chunk;
-      if (output.includes(`127.0.0.1:${port}/`)) { clearTimeout(timer); ok(undefined); }
-    };
-    proc.stdout.on("data", seen);
-    proc.stderr.on("data", (c) => { output += c; });
-    proc.on("exit", (code) => { clearTimeout(timer); fail(new Error(`the server exited (${code}) before serving:\n${output}`)); });
-  });
+  // The server, started (again) on the same port, project and HOME.
+  const launch = async () => {
+    const proc = spawn(bin, ["--cmd", "serve", "--port", String(port), project], { env, stdio: ["ignore", "pipe", "pipe"] });
+    const from = output.length;
+    await new Promise((ok, fail) => {
+      const timer = setTimeout(() => fail(new Error(`the server did not start within 30s:\n${output}`)), 30_000);
+      const seen = (chunk) => {
+        output += chunk;
+        if (output.slice(from).includes(`127.0.0.1:${port}/`)) { clearTimeout(timer); ok(undefined); }
+      };
+      proc.stdout.on("data", seen);
+      proc.stderr.on("data", (c) => { output += c; });
+      proc.on("exit", (code) => { clearTimeout(timer); fail(new Error(`the server exited (${code}) before serving:\n${output}`)); });
+    });
+    return proc;
+  };
+  // Stop it as the user does (SIGTERM: it stops its workspaces, keeping
+  // their unsaved text), or kill it after 5s.
+  const halt = async (proc) => {
+    if (proc.exitCode !== null) return;
+    const exited = new Promise((ok) => proc.once("exit", ok));
+    proc.kill("SIGTERM");
+    await Promise.race([exited, new Promise((ok) => setTimeout(ok, 5_000))]);
+    if (proc.exitCode === null) proc.kill("SIGKILL");
+  };
+  let proc = await launch();
   return {
     url: `http://127.0.0.1:${port}/`,
     project,
@@ -142,13 +157,18 @@ export async function startServer(files = {}, registry = null, fakeLsp = null, c
       return file === undefined ? null : JSON.parse(readFileSync(join(dir, file), "utf8"));
     },
     log: () => output,
+    /** Stop the server and start it again on the same port, project and
+     * HOME (what it keeps there, such as unsaved text, it finds again);
+     * `meanwhile` runs while it is stopped. */
+    async restart(meanwhile = () => {}) {
+      await halt(proc);
+      meanwhile();
+      proc = await launch();
+    },
+    /** Write project file `name` on disk, as another program would. */
+    write: (name, text) => writeFileSync(join(project, name), text),
     async stop() {
-      if (proc.exitCode === null) {
-        const exited = new Promise((ok) => proc.once("exit", ok));
-        proc.kill("SIGTERM");
-        await Promise.race([exited, new Promise((ok) => setTimeout(ok, 5_000))]);
-        if (proc.exitCode === null) proc.kill("SIGKILL");
-      }
+      await halt(proc);
       rmSync(root, { recursive: true, force: true });
     },
   };

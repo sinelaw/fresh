@@ -76,7 +76,7 @@ test("a file's kept state is read as its document opens, put on its first view o
   const states = new ViewStates((t) => { reports.push(t); });
   // Document 7's buffer, of file /w/a.txt.
   const text = "ab\ncd\nef\n";
-  const b = fileBuffer({ doc: 7, version: 0, path: "/w/a.txt", untitled: null, len: text.length, large: false, lines: 3, modified: false, language: null, comment: null, syntax: null, encoding: "UTF-8", line_ending: "LF", readonly: false, binary: false }, w);
+  const b = fileBuffer({ doc: 7, version: 0, path: "/w/a.txt", untitled: null, len: text.length, large: false, lines: 3, modified: false, language: null, comment: null, syntax: null, encoding: "UTF-8", line_ending: "LF", readonly: false, binary: false, copy_of: null }, w);
   b.setHeld(new Lines({ start: 0, text, bof: true, eof: true, firstLine: 0, headCut: false, tailCut: false }));
   await states.load(b);
   assert.deepEqual(requests.map((r) => [r.op, r.doc]), [["view_state.get", 7]]);

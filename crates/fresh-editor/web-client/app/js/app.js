@@ -408,6 +408,7 @@ export class App {
     // then an agent's terminal not open in a tab opens in one, in front.
     const open = this.params.get("open");
     if (!open) await this.memory.restore();
+    if (!open) await this.showUnshown();
     for (const id of this.terminals.agents()) if (this.terminalTabs.views(id).length === 0) this.terminalTabs.show(id, this.activePane);
     this.memory.restoring = false;
     this.memory.remember();
@@ -1171,6 +1172,24 @@ export class App {
     const open = [...this.buffers.values()].find((x) => untitledNumber(x.origin).includes(n));
     if (open !== undefined) return open;
     return this.adoptDoc(await rpc("doc.open", { untitled: n }));
+  }
+  // The documents holding unsaved text no client shows (`doc.unshown`:
+  // what the server brought back from recovery when the workspace
+  // started, or kept when its last client let it go), each in a tab, as
+  // the editor shows them at startup: a file's, an untitled document's,
+  // and an unsaved copy of a file that changed on disk since, said in the
+  // status bar.
+  /** method showUnshown() => Promise<Undefined> */
+  async showUnshown() {
+    /** const docs: UnshownDoc[] */
+    const docs = (await rpc("doc.unshown", {})).docs;
+    for (const d of docs) {
+      try {
+        for (const path of listOf(d.path)) this.showBuffer(await this.loadFile(path), "tab", { preview: null, focus: false });
+        for (const n of listOf(d.untitled)) this.showBuffer(await this.loadUntitled(n), "tab", { preview: null, focus: false });
+      } catch (e) { this.report(`unsaved document: ${failure(e)}`); }
+      for (const from of listOf(d.copy_of)) this.setStatus(`${from} changed on disk; its unsaved changes are in a copy beside it`);
+    }
   }
   // A new untitled document, shown: an empty buffer bound to no file,
   // named Untitled-N, until it is saved as one.
