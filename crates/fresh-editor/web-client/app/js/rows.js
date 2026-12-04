@@ -475,6 +475,21 @@ export function lineRows(x) {
   }
   return out;
 }
+// How many of the rows `lineRows` gives each held line are drawn above
+// its text (the virtual rows above a block, on its first line): with
+// them, an unwrapped pane's rows as the editor lines a comparison's two
+// panes up by (wasm.js `syncFlatRows`).
+/** function rowsAbove(x: TextLayout) => Number[] */
+export function rowsAbove(x) {
+  const L = x.L;
+  /** const out: Number[] */
+  const out = new Array(L.count).fill(0);
+  for (let li = 0; li < L.count;) {
+    out[li] = textPlace(x, L.starts[li]);
+    li = nextShown(x, li, blockLast(x, li));
+  }
+  return out;
+}
 // How many rows of its block are above the row starting at `top` (the
 // virtual rows above the block's first line drawn when the top is its
 // start, so none then).

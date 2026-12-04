@@ -5,7 +5,7 @@ import { listOf, found, some } from "./maybe.js";
 
 import { setClass, escapeHtml } from "./dom.js";
 import { layoutOf, measuring, layoutKey, rowsFrom, blockRows, blockOf, ignoreMark, applies, active, columnIn, byteAtColumn, rowEndOf } from "./layout.js";
-import { RowIndex, rowStart, settledTop, rowsDown, rowsUp, earlier, textPlace, columnStart, columnOf, fractionOf, topAtFraction, lineRows, rowsInto } from "./rows.js";
+import { RowIndex, rowStart, settledTop, rowsDown, rowsUp, earlier, textPlace, columnStart, columnOf, fractionOf, topAtFraction, lineRows, rowsAbove, rowsInto } from "./rows.js";
 import { byteLen } from "./utf8.js";
 import { clustersAround, widthFrom, wordCharAt, isPrintable, TAB } from "./clusters.js";
 import { shiftPos } from "./ot.js";
@@ -359,8 +359,11 @@ export function copyTab(v, to, index) {
  * } */
 
 // Each view's rows per line as a pane of two scrolled together last
-// counted them (Pane `lineRowsOf`), and what they were counted for.
-/** const lineRowsKept: WeakMap<View, {key: String, rows: Number[]}> */
+// counted them (Pane `lineRowsOf`), and those above each line's text
+// (Pane `rowsAboveOf`: none until asked for), and what they were counted
+// for.
+/** type KeptRows = {key: String, rows: Number[], above: Number[]} */
+/** const lineRowsKept: WeakMap<View, KeptRows> */
 const lineRowsKept = new WeakMap();
 
 export class Pane {
@@ -869,15 +872,47 @@ export class Pane {
     v.setRowTop(to.top, to.skip);
     return Math.round((first + rowsInto(x, to.top) + to.skip) * lh);
   }
+
+  // View `v` (shown here) as one of a comparison's two panes, which line
+  // up row for row (wasm.js `syncFlatRows`): each held line's rows and how
+  // many are drawn above its text, and its top row (a list of at most one:
+  // none for a pane the editor does not line up so either — a document, a
+  // compose view, a wrapped or folded one — or one not held whole).
+  /** method flatSide(v: View) => FlatSide[] */
+  flatSide(v) {
+    if (drawsDocument(v) || v.mode !== "source" || v.opts.wrap || v.folds.length > 0 || !v.buf.full) return [];
+    const x = measuring(this.layoutFor(v));
+    const rows = this.lineRowsOf(v, x);
+    const above = this.rowsAboveOf(v, x);
+    return [{ lines: rows.map((n, k) => [n, above[k]]), top: this.topRow(v, x, rows) }];
+  }
+  // View `v` (shown here) scrolled to its rows of line `line` from the
+  // `into`th on, as `flatSide` counts them.
+  /** method flatTo(v: View, line: Number, into: Number) => Undefined */
+  flatTo(v, line, into) {
+    const L = v.buf.held;
+    v.setRowTop(L.starts[blockOf(measuring(this.layoutFor(v)), Math.min(line, L.count - 1))], into);
+  }
   // The rows each held line of view `v` takes in layout `x` (rows.js
   // `lineRows`), kept while the text and its layout are as they were.
   /** method lineRowsOf(v: View, x: TextLayout) => Number[] */
-  lineRowsOf(v, x) {
+  lineRowsOf(v, x) { return this.keptRowsOf(v, x).rows; }
+  // How many of them are drawn above each line's text (rows.js
+  // `rowsAbove`), kept likewise.
+  /** method rowsAboveOf(v: View, x: TextLayout) => Number[] */
+  rowsAboveOf(v, x) {
+    const kept = this.keptRowsOf(v, x);
+    if (kept.above.length !== kept.rows.length) kept.above = rowsAbove(x);
+    return kept.above;
+  }
+  /** method keptRowsOf(v: View, x: TextLayout) => KeptRows */
+  keptRowsOf(v, x) {
     const key = `${layoutKey(x, v.buf.decor.layoutGen)}:${v.buf.version}:${x.L.count}:${v.folds.map((f) => `${f.start}-${f.end}`).join(",")}`;
-    for (const kept of found(lineRowsKept.get(v))) if (kept.key === key) return kept.rows;
-    const rows = lineRows(x);
-    lineRowsKept.set(v, { key, rows });
-    return rows;
+    for (const kept of found(lineRowsKept.get(v))) if (kept.key === key) return kept;
+    /** const made: KeptRows */
+    const made = { key, rows: lineRows(x), above: [] };
+    lineRowsKept.set(v, made);
+    return made;
   }
 
   // The rows from view `v`'s top, at most `n` (a long line drawn without
@@ -959,6 +994,7 @@ export class Pane {
       // The whole surface: a panel draws its own scrollbars.
       const { rows, cw } = this.metrics();
       const cols = Math.max(1, Math.floor((this.size.w > 0 ? this.size.w : this.surfaceEl.clientWidth) / cw));
+      p.composeAt(v.opts.composeWidth);
       p.show(this.panelEl, cols, rows, cw);
       this.editor.updateStatus();
       return;

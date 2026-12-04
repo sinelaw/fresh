@@ -1,9 +1,11 @@
 // Two panes of one text scrolled together, lined up in visual rows: each
 // pane's rows per line as the layout draws them (js/rows.js `lineRows`,
 // `rowsInto`), and the partner's top from them by the editor's own code
-// (js/wasm.js `syncRows`: fresh-core `scroll_sync::partner_top`). A top
-// inside the filler rows a comparison draws (rows.js places, layout.js
-// `rowsFrom`).
+// (js/wasm.js `syncRows`: fresh-core `scroll_sync::partner_top`). A
+// comparison's two panes, row for row through their filler rows: a top
+// inside the fillers (rows.js places, layout.js `rowsFrom`), and the
+// partner's top by the editor's code (js/wasm.js `syncFlatRows`:
+// fresh-core `scroll_sync::flat_partner_top`).
 //
 // Run: node --test crates/fresh-editor/web-client/app/test/
 
@@ -11,8 +13,8 @@ import { test, before } from "node:test";
 import assert from "node:assert/strict";
 import { wasmModule, laidOut, options } from "./support.mjs";
 import { measuring, layoutOf, rowsFrom } from "../js/layout.js";
-import { RowIndex, rowsDown, rowsUp, lineRows, rowsInto, textPlace } from "../js/rows.js";
-import { syncRows } from "../js/wasm.js";
+import { RowIndex, rowsDown, rowsUp, lineRows, rowsAbove, rowsInto, textPlace } from "../js/rows.js";
+import { syncRows, syncFlatRows } from "../js/wasm.js";
 import { Lines, wholeText } from "../js/buffer.js";
 import { Decor } from "../js/decor.js";
 import { plainStyle } from "../js/paint.js";
@@ -70,6 +72,12 @@ function filled(lines, at, fill, above) {
 function drawn(x, top, skip, n) {
   return rowsFrom(x, top, skip, n, (li) => ({ at: x.L.starts[li], col: 0 }), Infinity).map((r) => (r.kind === "text" ? r.cells.map((c) => c.ch).join("") : null));
 }
+// One of a comparison's panes as wasm.js `syncFlatRows` takes it.
+function flatSide(x, top) {
+  const rows = lineRows(x), above = rowsAbove(x);
+  return { lines: rows.map((n, k) => [n, above[k]]), top };
+}
+
 // The left file, and the right one: the same with three lines inserted
 // after its line 2, which the left draws filler rows for.
 const LEFT = Array.from({ length: 10 }, (_x, k) => `a${k}`);
@@ -80,6 +88,7 @@ test("a top can sit inside the filler rows below a line: drawn from there, and s
   const L = x.L;
   const idx = new RowIndex();
   assert.deepEqual(lineRows(x), [1, 1, 4, 1, 1, 1, 1, 1, 1, 1]);
+  assert.deepEqual(rowsAbove(x), new Array(10).fill(0));
   // Down a row at a time from the top: the fillers are the rows of line 2
   // after its text, drawn from it.
   const places = [];
@@ -108,8 +117,44 @@ test("a top can sit inside the filler rows below a line: drawn from there, and s
 
   // Fillers above the first line: its text row is drawn after them.
   const y = filled(LEFT, 0, 2, true);
+  assert.deepEqual(rowsAbove(y), [2, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
   assert.equal(textPlace(y, 0), 2);
   assert.deepEqual(drawn(y, 0, 1, 3), [null, "a0", "a1"]);
   const back = rowsUp(y, idx, y.L.starts[1], 0, 2, false);
   assert.deepEqual([back.top, back.skip], [0, 1]);
+});
+
+test("a comparison's panes line up row for row through the fillers, whichever leads, by the editor's code", () => {
+  const left = filled(LEFT, 2, 3, false);
+  const right = filled(RIGHT, 0, 0, false);
+  const idx = new RowIndex();
+  // compare_files anchors the line after the change on each side.
+  const anchors = [[3, 6]];
+  const flip = anchors.map((a) => [a[1], a[0]]);
+  // The rows drawn from each pane's top, side by side: an inserted line
+  // beside a filler, else the same line.
+  const level = (lt, rt, what) => {
+    const a = drawn(left, lt.top, lt.skip, 8);
+    const b = drawn(right, rt.top, rt.skip, 8);
+    b.forEach((t, k) => {
+      if (k >= a.length) return;
+      if (t !== null && t.startsWith("n")) assert.equal(a[k], null, `${what}: row ${k} beside ${t}`);
+      else assert.equal(a[k], t, `${what}: row ${k}`);
+    });
+  };
+  for (let row = 0; row < 13; row++) {
+    // The right pane leads from its row `row`: the left's top is where the
+    // editor puts it, a filler while the right's top is an inserted line.
+    const rt = rowsDown(right, idx, 0, 0, row, false);
+    const to = syncFlatRows(w, flip, flatSide(right, row), flatSide(left, 0));
+    assert.equal(to.row, row, `right top ${row}`);
+    const lt = { top: left.L.starts[to.line], skip: to.into };
+    const walked = rowsDown(left, idx, 0, 0, row, false);
+    assert.deepEqual([lt.top, lt.skip], [walked.top, walked.skip], `right top ${row}`);
+    if (row >= 3 && row < 6) assert.equal(drawn(left, lt.top, lt.skip, 1)[0], null, `right top ${row}: a filler at the left's top`);
+    level(lt, rt, `right top ${row}`);
+    // The left leads from there: the right's top back where it was.
+    const back = syncFlatRows(w, anchors, flatSide(left, row), flatSide(right, 0));
+    assert.deepEqual([back.row, back.line, back.into], [row, right.L.indexOf(rt.top), rt.skip], `left top ${row}`);
+  }
 });

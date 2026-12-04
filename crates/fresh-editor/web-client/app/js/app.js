@@ -23,7 +23,7 @@ import { boxOf } from "./menu.js";
 
 import { asCommand, asArgCommand } from "./commands.js";
 import { listOf, found, some, none } from "./maybe.js";
-import { syncRows } from "./wasm.js";
+import { syncRows, syncMap, syncFlatRows } from "./wasm.js";
 import { bufferHandle } from "./host.js";
 import { action, actionOf, SEPARATOR } from "./menu.js";
 import { cmd as menuRow, SEP, COMPOSE_TOGGLE } from "./menubar.js";
@@ -134,6 +134,13 @@ function modeKey(modes, mode, k) { return mode === null ? undefined : (modes.get
 
 /** function spot(remember: () => Undefined, restore: () => Undefined) => Spot */
 function spot(remember, restore) { return { remember, restore }; }
+// Link `k`'s anchors from split `pane`'s side: each [pane's line, the
+// other split's].
+/** function anchorsFrom(k: ScrollLink, pane: Pane) => Number[][] */
+function anchorsFrom(k, pane) {
+  const anchors = k.anchors();
+  return k.a === pane ? anchors : anchors.map((a) => [a[1], a[0]]);
+}
 
 
 export async function scrollToFraction(pane, f) {
@@ -984,14 +991,14 @@ export class App {
 
   // ------------------------------------------------------------- scrolling together
 
-  // Two splits scrolled together (`linkScroll`): the line mapping each
-  // way, and where the last row sync left them (`syncRows`; none yet): the
-  // split that led, its top, and the top it gave the other.
+  // Two splits scrolled together (`linkScroll`): the anchors pairing
+  // their lines, each [a's line, b's], and where the last row sync left
+  // them (`syncRows`; none yet): the split that led, its top, and the top
+  // it gave the other.
   /** type ScrollLink = {
    *   a: Pane,
    *   b: Pane,
-   *   aToB: (Number) => Number,
-   *   bToA: (Number) => Number,
+   *   anchors: () => Number[][],
    *   last: RowSync | Null,
    * } */
   /** type RowSync = {driver: Pane, driverTop: Number, partnerTop: Number} */
@@ -1000,10 +1007,12 @@ export class App {
   // one the pointer scrolled since), the other splits follow it — a split
   // linked to it (a plugin's scroll-sync group) always, both held whole:
   // one showing the same buffer (a file's source beside its document)
-  // lined up in visual rows (`syncRows`), a comparison's other side
-  // through the link's line mapping, at the line at its top; else one
-  // showing the same buffer in source while Scroll Sync is on (the
-  // editor's same-buffer sync), at the same top.
+  // lined up in visual rows (`syncRows`), a comparison's other side row
+  // for row, filler rows counted (`syncFlat`), or where either is wrapped
+  // or folded through the link's line mapping (the editor's, `syncMap`),
+  // at the line at its top; else one showing the same buffer in source
+  // while Scroll Sync is on (the editor's same-buffer sync), at the same
+  // top.
   syncScroll(pane, v) {
     if (pane !== (this.scrollDriver.at(0) ?? this.activePane)) return;
     for (const L of listOf(v.buf.text)) {
@@ -1015,8 +1024,9 @@ export class App {
           for (const M of listOf(w.buf.text)) {
             const links = this.scrollLinks.filter((k) => (k.a === pane && k.b === p) || (k.b === pane && k.a === p));
             if (w.buf === v.buf && v.buf.full && links.slice(0, 1).some((k) => this.syncRows(k, pane, v, p, w))) continue;
+            if (w.buf !== v.buf && links.slice(0, 1).some((k) => this.syncFlat(k, pane, v, p, w))) continue;
             const tops = links.length > 0
-              ? links.slice(0, v.buf.full && w.buf.full ? 1 : 0).map((k) => M.starts[Math.max(0, Math.min(M.count - 1, k.a === pane ? k.aToB(line) : k.bToA(line)))])
+              ? links.slice(0, v.buf.full && w.buf.full ? 1 : 0).map((k) => M.starts[Math.max(0, Math.min(M.count - 1, syncMap(this.wasm, anchorsFrom(k, pane), line)))])
               : w.buf === v.buf && v.mode === "source" && w.mode === "source" && this.settings.flags.scroll_sync === true ? [v.top] : [];
             // (A linked follower at that line already, scrolled into it,
             // stays: a link maps lines.)
@@ -1058,18 +1068,34 @@ export class App {
     return false;
   }
 
-  // Scroll splits `a` and `b` together through a line mapping (each
-  // function takes a line of the buffer one shows and gives the other's);
-  // returns the undo.
-  /** method linkScroll(
-   *   a: Pane,
-   *   b: Pane,
-   *   aToB: (Number) => Number,
-   *   bToA: (Number) => Number,
-   * ) => () => Undefined */
-  linkScroll(a, b, aToB, bToA) {
+  // Link `k`'s two splits showing two texts (a comparison), unwrapped,
+  // lined up row for row as the editor lines them up, their filler rows
+  // counted (fresh-core `scroll_sync::flat_partner_top`, through wasm.js
+  // `syncFlatRows`): `p` (showing `w`) follows `pane` (showing `v`), its
+  // top inside its fillers where the rows say. Whether both panes are laid
+  // out so (not wrapped, folded or composed; held whole).
+  /** method syncFlat(k: ScrollLink, pane: Pane, v: View, p: Pane, w: View) => Boolean */
+  syncFlat(k, pane, v, p, w) {
+    for (const a of pane.flatSide(v)) {
+      for (const o of p.flatSide(w)) {
+        const to = syncFlatRows(this.wasm, anchorsFrom(k, pane), a, o);
+        if (to.row !== o.top) {
+          p.flatTo(w, to.line, to.into);
+          p.scheduleRender();
+        }
+        return true;
+      }
+    }
+    return false;
+  }
+
+  // Scroll splits `a` and `b` together through `anchors`, which pair the
+  // lines of the buffers they show, each [a's line, b's], ordered by a's
+  // (none: the origin); returns the undo.
+  /** method linkScroll(a: Pane, b: Pane, anchors: () => Number[][]) => () => Undefined */
+  linkScroll(a, b, anchors) {
     /** const link: ScrollLink */
-    const link = { a, b, aToB, bToA, last: none() };
+    const link = { a, b, anchors, last: none() };
     this.scrollLinks.push(link);
     return () => { this.scrollLinks = this.scrollLinks.filter((k) => k !== link); };
   }

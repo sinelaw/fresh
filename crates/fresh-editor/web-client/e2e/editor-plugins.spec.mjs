@@ -8,6 +8,10 @@ import { test, expect, useServer, Editor } from "./fixtures.mjs";
 const server = useServer({
   "gutter.txt": "one\ntwo\nthree\nfour\n", "grep.txt": "a Needle here\na needle there\n",
   "compare-left.txt": "alpha\nbeta\ngamma\ndelta\n", "compare-right.txt": "alpha\nBETA\ngamma\ndelta\nepsilon\n",
+  // Two files compared, the right one with five lines inserted after the
+  // left's tenth: the left draws five filler rows there.
+  "insert-left.txt": Array.from({ length: 40 }, (_x, i) => `row ${i + 1}\n`).join(""),
+  "insert-right.txt": [...Array.from({ length: 10 }, (_x, i) => `row ${i + 1}\n`), ...Array.from({ length: 5 }, (_x, i) => `new ${i + 1}\n`), ...Array.from({ length: 30 }, (_x, i) => `row ${i + 11}\n`)].join(""),
   // A file in a folder of its own, picked by browsing into it.
   "pick-dir/chosen.txt": "alpha\nbeta\n",
   // audit_mode's review and side-by-side diff, and live_diff, each on a
@@ -290,6 +294,90 @@ test("compare_files shows two files side by side, diffed by the server; steps th
   await ed.command("Compare: Close");
   await expect(group).toHaveCount(0);
   await expect(ed.activeTab).toHaveText(/main\.rs×$/);
+  expect(ed.consoleErrors).toEqual([]);
+});
+
+test("compare_files scrolls its two sides row for row through the filler rows beside an insertion, either pane's top inside them", async ({ page }) => {
+  const ed = new Editor(page, server());
+  await ed.open("main.rs");
+  const menu = await ed.openMenu("View");
+  await ed.menuItem(menu, "Command Palette…").click();
+  await ed.type("Compare Files...");
+  await expect(ed.prompt.locator(".list .item.sel .t")).toHaveText("Compare Files...");
+  await ed.press("Enter");
+  for (const [label, file] of [[/^Compare \(left file\)/, "insert-left.txt"], [/^Compare with \(right file\)/, "insert-right.txt"]]) {
+    await expect(ed.prompt.locator(".label")).toHaveText(label);
+    await expect(ed.prompt.locator("#prompt-browser")).toContainText(file);
+    await ed.type(file);
+    await ed.press("Enter");
+  }
+  const group = page.locator(".group-host");
+  const panels = group.locator(".pane.panel");
+  await expect(panels).toHaveCount(2);
+  const [left, right] = [panels.nth(0), panels.nth(1)];
+  await expect(ed.status).toHaveText("Compare: 1 difference(s)");
+  await expect(left.locator(".surface .text .row.virtual")).toHaveCount(5);
+  await expect(left).toHaveClass(/active/);
+  // The rows a pane draws, top first: a text row's text, null for a
+  // virtual one (a filler).
+  const drawn = (panel) => panel.locator(".surface .text .row").evaluateAll((els) => els.map((e) => (e.classList.contains("virtual") ? null : (e.textContent ?? "").replace(/\u200b/g, "").trim())));
+  // Whether the two sides are level: every right row beside the left's,
+  // an inserted line beside a filler, else the same line ("" when level,
+  // else the first row out of step).
+  const level = async () => {
+    const [a, b] = [await drawn(left), await drawn(right)];
+    const n = Math.min(a.length, b.length);
+    if (n === 0) return "nothing drawn";
+    for (let k = 0; k < n; k++) {
+      const want = b[k] !== null && b[k].startsWith("new ") ? null : b[k];
+      if (a[k] !== want) return `row ${k}: left ${a[k]} beside right ${b[k]}`;
+    }
+    return "";
+  };
+  // Each side's row `r` (filler rows counted): the left's fillers and the
+  // right's inserted lines are rows 10 to 14.
+  const leftRow = (r) => (r < 10 ? `row ${r + 1}` : r < 15 ? null : `row ${r - 4}`);
+  const rightRow = (r) => (r < 10 ? `row ${r + 1}` : r < 15 ? `new ${r - 9}` : `row ${r - 4}`);
+  const tops = async () => [(await drawn(left))[0], (await drawn(right))[0]];
+  // From the top, the left scrolled a row at a time (its keys): the right
+  // follows row for row, the left's top inside its fillers beside the
+  // inserted lines.
+  await ed.press("Control+Home");
+  await expect.poll(tops).toEqual([leftRow(0), rightRow(0)]);
+  for (let r = 1; r <= 16; r++) {
+    await ed.press("Control+Down");
+    await expect.poll(tops, { message: `the left scrolled to row ${r}` }).toEqual([leftRow(r), rightRow(r)]);
+    await expect.poll(level, { message: `the left scrolled to row ${r}` }).toBe("");
+  }
+  // The right focused and scrolled back a row at a time: the left follows,
+  // its top inside the fillers again on the way.
+  await right.locator(".surface .text .row", { hasText: "row 20" }).click();
+  await expect(right).toHaveClass(/active/);
+  await expect.poll(tops).toEqual([leftRow(16), rightRow(16)]);
+  for (let r = 15; r >= 11; r--) {
+    await ed.press("Control+Up");
+    await expect.poll(tops, { message: `the right scrolled to row ${r}` }).toEqual([leftRow(r), rightRow(r)]);
+    await expect.poll(level, { message: `the right scrolled to row ${r}` }).toBe("");
+  }
+  // The left's top a filler: a click on a line below the fillers puts the
+  // caret on that line, drawn on its row, and moves neither pane.
+  const row12 = left.locator(".surface .text .row", { hasText: "row 12" });
+  await row12.click();
+  await expect(left).toHaveClass(/active/);
+  await expect(ed.facts).toContainText("Ln 12,");
+  await expect.poll(async () => {
+    const [caret, row] = [await left.locator(".surface .caret").boundingBox(), await row12.boundingBox()];
+    return caret !== null && row !== null && Math.abs(caret.y - row.y) < 2;
+  }).toBe(true);
+  await expect.poll(tops).toEqual([leftRow(11), rightRow(11)]);
+  // The left leads back up from inside its fillers: the right follows.
+  for (let r = 10; r >= 0; r--) {
+    await ed.press("Control+Up");
+    await expect.poll(tops, { message: `the left scrolled to row ${r}` }).toEqual([leftRow(r), rightRow(r)]);
+    await expect.poll(level, { message: `the left scrolled to row ${r}` }).toBe("");
+  }
+  await ed.command("Compare: Close");
+  await expect(group).toHaveCount(0);
   expect(ed.consoleErrors).toEqual([]);
 });
 

@@ -387,7 +387,7 @@ async function main() {
     createVirtual: (o) => app.createVirtual(o),
     showBufferIn: (pane, b, place, o) => app.showBufferIn(pane, b, place, o),
     splitAt: (target, dir, ratio, before, shown) => app.splitAt(target, dir, ratio, before, shown),
-    linkScroll: (a, b, aToB, bToA) => app.linkScroll(a, b, aToB, bToA),
+    linkScroll: (a, b, anchors) => app.linkScroll(a, b, anchors),
     createGroup: (title, mode, layout, given, inTabOf) => app.createGroup(title, mode, layout, given, inTabOf),
     showGroup: (g) => { app.showGroup(g); },
     closeGroup: (g) => app.closeGroup(g),

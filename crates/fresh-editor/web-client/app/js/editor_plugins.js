@@ -20,7 +20,7 @@ import { filePath, synced, whenSynced, whenAt, terminalOf } from "./buffer.js";
 import { commandOf, webKey } from "./keymap.js";
 import { asCommand } from "./commands.js";
 import { bufferHandle } from "./host.js";
-import { pathToFileUri, fileUriToPath, syncMap, normalizeEntries } from "./wasm.js";
+import { pathToFileUri, fileUriToPath, normalizeEntries } from "./wasm.js";
 import { givenPrompt, givenItem, pickAmong } from "./palette.js";
 import { insOp, delOp, movedRanges } from "./ot.js";
 import { byteLen } from "./utf8.js";
@@ -547,7 +547,7 @@ function logged(plugin, what, e) { console.error(`plugin ${plugin}: ${what}: ${f
  *   createVirtual: (VirtualOptions) => Buffer,
  *   showBufferIn: (Pane, Buffer, String, {preview: Boolean | Null, focus: Boolean}) => View[],
  *   splitAt: (Pane[], String, Number, Boolean, Buffer[]) => Pane,
- *   linkScroll: (Pane, Pane, (Number) => Number, (Number) => Number) => () => Undefined,
+ *   linkScroll: (Pane, Pane, () => Number[][]) => () => Undefined,
  *   createGroup: (String, String, GroupLayout, Map<String, Buffer>, Buffer[]) => Group,
  *   showGroup: (Group) => Undefined,
  *   closeGroup: (Group) => Boolean,
@@ -2572,17 +2572,15 @@ export class EditorPlugins {
         return false;
       },
       // Splits `leftSplit` and `rightSplit` scrolled together (whichever
-      // leads), line `l` of the left with the right's line the editor maps
-      // it to through the anchors (`syncMap`: its own mapping); the group
-      // goes with its splits.
+      // leads) through the anchors pairing their lines, as the editor
+      // scrolls them (app.js `syncScroll`); the group goes with its
+      // splits.
       createScrollSyncGroup: (groupId, leftSplit, rightSplit) => {
         for (const left of ed.paneById(leftSplit)) {
           for (const right of ed.paneById(rightSplit)) {
             for (const old of found(this.syncGroups.get(groupId))) old.unlink();
             const group = { anchors: [[0, 0]], unlink: () => {} };
-            group.unlink = ed.linkScroll(left, right,
-              (line) => syncMap(ed.wasm, group.anchors, line),
-              (line) => syncMap(ed.wasm, group.anchors.map((a) => [a[1], a[0]]), line));
+            group.unlink = ed.linkScroll(left, right, () => group.anchors);
             this.syncGroups.set(groupId, group);
             return true;
           }
