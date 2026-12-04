@@ -450,7 +450,8 @@ export class App {
   }
 
   // The hidden input that takes the keyboard, and keys pressed with nothing
-  // focused (after a click on the status bar, say), which go to the editor.
+  // focused (after a click on the status bar, say), which go to the editor
+  // (to the plugin's panel holding the keyboard, if one does).
   listenInput() {
     const input = this.input;
     input.addEventListener("keydown", (e) => { this.keyboard.onKey(e); });
@@ -459,7 +460,11 @@ export class App {
     input.addEventListener("focus", () => { this.keyboardIn = true; this.chrome.mark(); });
     input.addEventListener("blur", () => { this.keyboardIn = false; this.chrome.mark(); });
     window.addEventListener("keydown", (e) => {
-      if (e.target === document.body) { this.focusPane(this.activePane); this.keyboard.onKey(e); return; }
+      if (e.target === document.body) {
+        if (this.runtime.keyboardOwner().length === 0) this.focusPane(this.activePane);
+        this.keyboard.onKey(e);
+        return;
+      }
       if (!e.defaultPrevented && this.keyboard.panelKey(e)) e.preventDefault();
     });
     input.addEventListener("compositionstart", () => { this.composing = true; });
@@ -956,11 +961,14 @@ export class App {
   // The keyboard to what split `p` shows: a terminal's tab gives it to the
   // terminal, any other to the editor.
   giveKeyboard(p) {
+    // A plugin's panel shown in `p` takes it (below); one elsewhere
+    // holding it gives it up.
+    const panels = p.shown.flatMap((v) => this.runtime.ofBuffer(v.buf.id));
+    this.runtime.release(panels);
     const terms = p.shown.filter((v) => terminalOf(v.buf.source).length > 0);
     if (terms.length > 0) { terms.forEach((v) => { terminalOf(v.buf.source).forEach((id) => { this.terminals.focus(id); }); }); return; }
     this.terminals.unfocus();
-    // A plugin's panel shown takes it.
-    for (const panel of p.shown.flatMap((v) => this.runtime.ofBuffer(v.buf.id))) { panel.takeKeyboard(); return; }
+    for (const panel of panels) { panel.takeKeyboard(); return; }
     this.input.focus({ preventScroll: true });
   }
   onViewShown(pane, v) {

@@ -79,7 +79,7 @@ function keyName(e) { return keyNamed(e.key, e.code, e.shiftKey, e.ctrlKey || e.
  *   run: (String) => Promise<Undefined>,
  *   setStatus: (String) => Undefined,
  *   modeBinding: (String) => ModeKey[],
- *   panelsShown: () => PluginPanel[],
+ *   keyboardOwner: () => PluginPanel[],
  *   compositeShown: () => CompositeIn[],
  *   compositeAction: (EditorBinding) => Undefined,
  *   copied: (String) => Undefined,
@@ -158,9 +158,11 @@ export class Keyboard {
       this.chordKey(`${held} ${k}`);
       return;
     }
-    // A plugin's panel shown in the buffer takes the keyboard, and the
-    // key, as the editor gives a panel its keys (widget_runtime.js).
-    for (const p of this.editor.panelsShown()) {
+    // A plugin's panel holding the keyboard (the page's focus not in it
+    // yet: it was given it this frame), else one shown in the active
+    // split, takes the key, as the editor gives a panel its keys
+    // (widget_runtime.js).
+    for (const p of this.editor.keyboardOwner()) {
       e.preventDefault();
       p.given(k, typedBy(e.key, e.ctrlKey || e.metaKey, e.altKey));
       return;

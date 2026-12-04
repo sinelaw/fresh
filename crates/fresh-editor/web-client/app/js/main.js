@@ -457,7 +457,9 @@ async function main() {
     run: (id) => app.run(id, undefined),
     setStatus: (text) => { app.setStatus(text); },
     modeBinding: (k) => app.modeBinding(k),
-    panelsShown: () => app.activePane.shown.flatMap((v) => runtime.ofBuffer(v.buf.id)),
+    // The plugin's panel holding the keyboard, else the one shown in the
+    // active split (the editor's keys are its).
+    keyboardOwner: () => [...runtime.keyboardOwner(), ...app.activePane.shown.flatMap((v) => runtime.ofBuffer(v.buf.id))].slice(0, 1),
     compositeShown: () => app.activePane.shown.flatMap((v) => composites.ofBuffer(v.buf.id).map((c) => new CompositeIn(c, app.activePane.id))),
     compositeAction: (b) => editorPlugins.compositeAction(b),
     copied: (text) => { editorPlugins.copied(text); },
