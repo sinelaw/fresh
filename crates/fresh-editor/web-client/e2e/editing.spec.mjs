@@ -16,6 +16,7 @@ const server = useServer({
   "words-right.txt": "foo 👨‍👩‍👧 中文 bar",
   "words-left.txt": "foo 👨‍👩‍👧 中文 bar",
   "trim.txt": "keep  \nclean\ntabs\t\t\nnone\n   \n",
+  "view.txt": "top\n  a\n  b\nnext\nlast line\n",
 });
 
 test("typing, undo, redo and save", async ({ page }) => {
@@ -166,4 +167,25 @@ test("Trim Trailing Whitespace says how many lines it trimmed", async ({ page })
   await ed.expectLines(["keep", "clean", "tabs", "none", ""]);
   await ed.command("Trim Trailing Whitespace");
   await expect(ed.status).toHaveText("No trailing whitespace");
+});
+
+test("a file's cursor and folds come back after a reload, kept by the server where the terminal editor keeps them", async ({ page }) => {
+  const ed = new Editor(page, server());
+  await ed.open("view.txt");
+  // The indented lines under the first folded, and the cursor on the line
+  // after them, two columns in.
+  await ed.command("Toggle Fold");
+  await ed.expectLines(["top", "next", "last line"]);
+  await ed.press("ArrowDown", "ArrowRight", "ArrowRight");
+  await expect(ed.facts).toContainText("Ln 4, Col 3");
+  // In the editor's own per-file store, in its format: the cursor's byte,
+  // and the fold by its lines and its header's text.
+  await expect.poll(() => {
+    const kept = server().viewState("view.txt");
+    return kept === null ? null : [kept.state.cursor.position, kept.state.folds.map((f) => [f.header_line, f.end_line, f.header_text])];
+  }).toEqual([14, [[0, 2, "top"]]]);
+  await ed.reload();
+  await ed.expectLines(["top", "next", "last line"]);
+  await expect(ed.facts).toContainText("Ln 4, Col 3");
+  expect(ed.consoleErrors).toEqual([]);
 });

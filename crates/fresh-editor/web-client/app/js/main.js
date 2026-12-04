@@ -32,6 +32,7 @@ import { MenuBar } from "./menubar.js";
 import { Macros } from "./macros.js";
 import { EditorPlugins } from "./editor_plugins.js";
 import { UnsavedMarks } from "./unsaved.js";
+import { ViewStates } from "./view_state.js";
 import { WidgetPanels } from "./widgets.js";
 import { PLUGINS } from "../plugins/index.js";
 import { loadWasm } from "./wasm.js";
@@ -206,8 +207,9 @@ async function main() {
     setBlock: (pane, anchor, head) => { setBlock(pane, anchor, head); },
     toggleFold: (pane, line) => { toggleFoldAt(pane, line); },
     mountTerminal: (id, box) => { app.terminals.mount(id, box); },
+    viewMade: (v) => { viewStates.restore(v); },
     widgetPanel: (buf) => app.widgetPanels.ofBuffer(buf.id),
-    viewport: (pane, v) => { app.editorPlugins.viewport(pane, v); },
+    viewport: (pane, v) => { app.editorPlugins.viewport(pane, v); viewStates.note(v); },
     offerLines: (pane, v, drawn) => { app.editorPlugins.offerLines(pane, v, drawn); },
     pendingLines: (buf, lines) => app.editorPlugins.pendingLines(buf, lines),
     wordAt: (buf, pos) => wordAt(buf, pos, OCCURRENCE_MAX),
@@ -287,6 +289,9 @@ async function main() {
     pluginActions: () => keyboard.pluginActions,
     plainIndentation: () => app.plainIndentation,
     published: () => app.published,
+  // Each file's cursors, scroll and folds, kept by the server as the
+  // editor keeps them.
+  const viewStates = new ViewStates((text) => { app.report(text); });
     metrics: () => app.metrics,
     areaBox: () => app.areaBox,
     wasm,
@@ -477,6 +482,7 @@ async function main() {
     docked: (place) => app.ui.docked(place),
     dock: (b, place) => { app.ui.dock(b, place); },
     sidebarShown: () => app.ui.sidebarShown,
+    viewStates,
     editorArea: (b) => { app.areaView(b); },
     status: (b) => { app.statusView(b); },
     overlays: (b) => {

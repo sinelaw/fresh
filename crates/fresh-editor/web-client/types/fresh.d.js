@@ -730,16 +730,16 @@
 /** type Cursor = {pos: Number, anchor: Number | Null, goalX: Number | Null} */
 
 // The layout a workspace's page remembers (session.js): each split's
-// tabs (a file by its path, an untitled document by its number) with
-// their cursor and scroll and the one shown, the splits' directions and
-// ratios, the active split, and whether the sidebar and terminal show.
+// tabs (a file by its path, an untitled document by its number) and the
+// one shown, the splits' directions and ratios, the active split, and
+// whether the sidebar and terminal show.
 // What a remembered tab shows: a file, an untitled document, a terminal.
 /** type TabRef =
  *   | {kind: "file", path: String}
  *   | {kind: "untitled", n: Number}
  *   | {kind: "terminal", term: Number}
  */
-/** type SavedTab = {ref: TabRef, pos: Number, top: Number, preview: Boolean} */
+/** type SavedTab = {ref: TabRef, preview: Boolean} */
 // The editor area's layout (app.js): a pane, or a split of two layouts;
 // a split's `fixed` side is that many rows or columns (app.js `relayout`).
 /** type Fixed = {side: String, cells: Number} */

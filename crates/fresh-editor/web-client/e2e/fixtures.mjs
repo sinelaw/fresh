@@ -9,7 +9,7 @@
 
 import { test as base, expect } from "@playwright/test";
 import { spawn, spawnSync } from "node:child_process";
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, existsSync, chmodSync } from "node:fs";
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, rmSync, existsSync, chmodSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -125,6 +125,16 @@ export async function startServer(files = {}, registry = null, fakeLsp = null) {
     project,
     /** A project file's text on disk. */
     read: (name) => readFileSync(join(project, name), "utf8"),
+    /** The view state kept for project file `name` (a plain name) in the
+     * editor's data folder, its per-file store (`file_states/`, named by
+     * the file's encoded path), as the editor writes it: `{version, state,
+     * saved_at}`; null while none is kept. */
+    viewState: (name) => {
+      const dir = join(home, ".local/share/fresh/file_states");
+      if (!existsSync(dir)) return null;
+      const file = readdirSync(dir).find((f) => f.endsWith(`_project_${name}.json`));
+      return file === undefined ? null : JSON.parse(readFileSync(join(dir, file), "utf8"));
+    },
     log: () => output,
     async stop() {
       if (proc.exitCode === null) {

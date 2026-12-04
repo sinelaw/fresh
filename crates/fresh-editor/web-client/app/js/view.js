@@ -305,6 +305,7 @@ export function copyTab(v, to, index) {
  *   selectLine: (Pane) => Undefined,
  *   setBlock: (Pane, Corner, Corner) => Undefined,
  *   toggleFold: (Pane, Number) => Undefined,
+ *   viewMade: (View) => Undefined,
  *   mountTerminal: (Number, El) => Undefined,
  *   widgetPanel: (Buffer) => WidgetPanel[],
  *   viewport: (Pane, View) => Undefined,
@@ -496,6 +497,7 @@ export class Pane {
   newTab(buf, preview) {
     const v = new View(this, buf);
     this.track(v);
+    this.editor.viewMade(v);
     const old = preview ? this.views.find((x) => x.preview) : undefined;
     if (old !== undefined && !old.buf.modified) {
       this.views.splice(this.views.indexOf(old), 1, v);

@@ -351,6 +351,32 @@ pub struct WindowStateSet {
 }
 request!(WindowStateSet, "window_state.set", Empty);
 
+/// The view state kept for document `doc`'s file (its cursors, scroll and
+/// folds), as the editor keeps it per file and restores it when the file
+/// opens: resolved against the document's text (positions within it, each
+/// fold on the line its header text is now on, or dropped).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ViewStateGet {
+    pub doc: u64,
+}
+request!(ViewStateGet, "view_state.get", ViewState);
+
+/// None: nothing is kept for the file (or it is one the editor keeps none
+/// for: `ephemeral_file_patterns`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ViewState {
+    pub state: Option<crate::workspace::SerializedFileState>,
+}
+
+/// Keep `state` as document `doc`'s file's view state (its folds' header
+/// text is taken from the document's text).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ViewStateSet {
+    pub doc: u64,
+    pub state: crate::workspace::SerializedFileState,
+}
+request!(ViewStateSet, "view_state.set", Empty);
+
 /// The plugins' global state (the editor's `getGlobalState`): by plugin,
 /// then key, as the editor keeps it in its data folder (one file a plugin,
 /// shared by every editor and server on the machine), read as it is now.

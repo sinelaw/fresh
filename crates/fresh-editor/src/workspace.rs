@@ -987,13 +987,14 @@ pub fn is_ephemeral_file(path: &Path, patterns: &[String]) -> bool {
 pub struct PersistedFileWorkspace;
 
 impl PersistedFileWorkspace {
-    /// Get the directory for file state files
-    fn states_dir() -> io::Result<PathBuf> {
-        Ok(get_data_dir()?.join("file_states"))
+    /// The directory for file state files under the data directory `data_dir`.
+    fn states_dir_in(data_dir: &Path) -> PathBuf {
+        data_dir.join("file_states")
     }
 
-    /// Get the state file path for a source file
-    fn state_file_path(source_path: &Path) -> io::Result<PathBuf> {
+    /// The state file path for a source file, under the data directory
+    /// `data_dir`.
+    fn state_file_path_in(data_dir: &Path, source_path: &Path) -> PathBuf {
         let canonical = source_path
             .canonicalize()
             .unwrap_or_else(|_| source_path.to_path_buf());
@@ -1003,20 +1004,27 @@ impl PersistedFileWorkspace {
         // so this one key finds both what older releases wrote and new files.
         let encoded = encode_path_for_filename(&canonical);
         let filename = format!("{}.json", workspace_root_key(&encoded, ".json"));
-        Ok(Self::states_dir()?.join(filename))
+        Self::states_dir_in(data_dir).join(filename)
     }
 
     /// Load the state for a file by its absolute path (from disk).
     /// `ephemeral_patterns` is `editor.ephemeral_file_patterns`.
     pub fn load(path: &Path, ephemeral_patterns: &[String]) -> Option<SerializedFileState> {
+        Self::load_in(&get_data_dir().ok()?, path, ephemeral_patterns)
+    }
+
+    /// [`Self::load`] from the data directory `data_dir` (the workspace
+    /// server's, which is the editor's on its machine).
+    pub fn load_in(
+        data_dir: &Path,
+        path: &Path,
+        ephemeral_patterns: &[String],
+    ) -> Option<SerializedFileState> {
         // Never restore state an older build may have persisted (#2761).
         if is_ephemeral_file(path, ephemeral_patterns) {
             return None;
         }
-        let state_path = match Self::state_file_path(path) {
-            Ok(p) => p,
-            Err(_) => return None,
-        };
+        let state_path = Self::state_file_path_in(data_dir, path);
 
         if !state_path.exists() {
             return None;
@@ -1043,50 +1051,41 @@ impl PersistedFileWorkspace {
     /// Save the state for a file by its absolute path (to disk, atomic write).
     /// `ephemeral_patterns` is `editor.ephemeral_file_patterns`.
     pub fn save(path: &Path, state: SerializedFileState, ephemeral_patterns: &[String]) {
-        if is_ephemeral_file(path, ephemeral_patterns) {
-            return;
+        let saved =
+            get_data_dir().and_then(|dir| Self::save_in(&dir, path, state, ephemeral_patterns));
+        match saved {
+            Ok(()) => tracing::trace!("File state saved for {:?}", path),
+            Err(e) => tracing::warn!("Failed to save file state for {:?}: {}", path, e),
         }
-        let state_path = match Self::state_file_path(path) {
-            Ok(p) => p,
-            Err(e) => {
-                tracing::warn!("Failed to get state path for {:?}: {}", path, e);
-                return;
-            }
-        };
+    }
+
+    /// [`Self::save`] into the data directory `data_dir`, saying why it
+    /// could not be written. An ephemeral file's state is not kept (`Ok`).
+    pub fn save_in(
+        data_dir: &Path,
+        path: &Path,
+        state: SerializedFileState,
+        ephemeral_patterns: &[String],
+    ) -> io::Result<()> {
+        if is_ephemeral_file(path, ephemeral_patterns) {
+            return Ok(());
+        }
+        let state_path = Self::state_file_path_in(data_dir, path);
 
         // Ensure directory exists
         if let Some(parent) = state_path.parent() {
-            if let Err(e) = std::fs::create_dir_all(parent) {
-                tracing::warn!("Failed to create state dir: {}", e);
-                return;
-            }
+            std::fs::create_dir_all(parent)?;
         }
 
         let persisted = PersistedFileState::new(state);
-        let content = match serde_json::to_string_pretty(&persisted) {
-            Ok(c) => c,
-            Err(e) => {
-                tracing::warn!("Failed to serialize file state: {}", e);
-                return;
-            }
-        };
+        let content = serde_json::to_string_pretty(&persisted)?;
 
         // Write atomically: temp file + rename
         let temp_path = state_path.with_extension("json.tmp");
-
-        let write_result = (|| -> io::Result<()> {
-            let mut file = std::fs::File::create(&temp_path)?;
-            file.write_all(content.as_bytes())?;
-            file.sync_all()?;
-            std::fs::rename(&temp_path, &state_path)?;
-            Ok(())
-        })();
-
-        if let Err(e) = write_result {
-            tracing::warn!("Failed to save file state for {:?}: {}", path, e);
-        } else {
-            tracing::trace!("File state saved for {:?}", path);
-        }
+        let mut file = std::fs::File::create(&temp_path)?;
+        file.write_all(content.as_bytes())?;
+        file.sync_all()?;
+        std::fs::rename(&temp_path, &state_path)
     }
 }
 
@@ -2402,7 +2401,7 @@ mod tests {
         PersistedFileWorkspace::save(&deep, state(7), &[]);
         let loaded = PersistedFileWorkspace::load(&deep, &[]).expect("saved and found");
         assert_eq!(loaded.cursor.position, 7);
-        let name = PersistedFileWorkspace::state_file_path(&deep).unwrap();
+        let name = PersistedFileWorkspace::state_file_path_in(temp.path(), &deep);
         let name = name.file_name().unwrap().to_str().unwrap();
         assert!(name.len() + 4 <= 255, "{} bytes: {name}", name.len());
 

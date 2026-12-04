@@ -1818,6 +1818,41 @@ impl Orchestrator {
                             &dirs.data_dir,
                         ),
                     })
+            // A document's file's view state, kept where and as the editor
+            // keeps it per file (`view_state.rs`).
+            "view_state.get" | "view_state.set" => {
+                self.known(client)?;
+                let viewed = self.viewed(client)?;
+                let Some(dirs) = self.directories() else {
+                    fail!(Failed, "the editor's data folder cannot be found");
+                };
+                let config = self.config_for(&viewed.ws.root);
+                let ephemeral = &config.editor.ephemeral_file_patterns;
+                use crate::workspace_server::host::view_state;
+                if op == "view_state.get" {
+                    let r: msg::ViewStateGet = args(op, m)?;
+                    let state = viewed.with_doc(r.doc, |path, buffer| {
+                        path.and_then(|p| view_state::read(&dirs.data_dir, ephemeral, p, buffer))
+                    })?;
+                    json!(msg::ViewState { state })
+                } else {
+                    let r: msg::ViewStateSet = args(op, m)?;
+                    viewed.with_doc(r.doc, |path, buffer| match path {
+                        None => Err(err(
+                            Code::BadRequest,
+                            "an untitled document has no file to keep a view state for",
+                        )),
+                        Some(p) => view_state::write(&dirs.data_dir, ephemeral, p, buffer, r.state)
+                            .map_err(|e| {
+                                err(
+                                    Code::Failed,
+                                    format!("{}: view state not kept: {e}", p.display()),
+                                )
+                            }),
+                    })??;
+                    json!(msg::Empty {})
+                }
+            }
                 } else {
                     let r: msg::GlobalStateSet = args(op, m)?;
                     crate::app::plugin_global_state::write_plugin_state_keys(
@@ -3125,6 +3160,99 @@ mod tests {
             own.join("hello.i18n.json"),
             r#"{"en": {"hi": "Hello %{n}"}, "xx": {"hi": "Other"}}"#,
         )
+    #[test]
+    fn a_files_view_state_is_kept_as_the_editor_keeps_it_and_its_folds_follow_their_lines() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("project");
+        std::fs::create_dir_all(&root).unwrap();
+        let text = "fn a() {\n    x\n}\n\nfn b() {\n    y\n}\n";
+        std::fs::write(root.join("a.rs"), text).unwrap();
+        let dirs = crate::config_io::DirectoryContext::for_testing(&tmp.path().join("editor"));
+        let orch = Orchestrator::new(false, None).with_directories(dirs.clone());
+        let w = open(&orch, &root, true);
+        let (a, _rx) = client(&orch, w.id);
+        let doc = orch
+            .dispatch(a, "doc.open", &json!({"path": "a.rs"}))
+            .unwrap()["doc"]
+            .clone();
+        let get = || {
+            orch.dispatch(a, "view_state.get", &json!({"doc": doc}))
+                .unwrap()["state"]
+                .clone()
+        };
+        assert!(get().is_null());
+        let state = json!({
+            "cursor": {"position": 27, "anchor": 25},
+            "additional_cursors": [{"position": 9}],
+            "scroll": {"top_byte": 18, "left_column": 2},
+            "folds": [{"header_line": 4, "end_line": 5}],
+        });
+        orch.dispatch(a, "view_state.set", &json!({"doc": doc, "state": state}))
+            .unwrap();
+        // In the editor's own per-file store, where the terminal editor
+        // reads it when it opens the file; the fold's header text taken
+        // from the document.
+        let kept = crate::workspace::PersistedFileWorkspace::load_in(
+            &dirs.data_dir,
+            &root.join("a.rs"),
+            &[],
+        )
+        .expect("kept in file_states");
+        assert_eq!(kept.cursor.position, 27);
+        assert_eq!(kept.folds[0].header_text.as_deref(), Some("fn b() {"));
+        let got = get();
+        assert_eq!(got["cursor"]["position"], 27);
+        assert_eq!(got["cursor"]["anchor"], 25);
+        assert_eq!(got["additional_cursors"][0]["position"], 9);
+        assert_eq!(got["scroll"]["top_byte"], 18);
+        assert_eq!(got["scroll"]["left_column"], 2);
+        assert_eq!(got["folds"][0]["header_line"], 4);
+        assert_eq!(got["folds"][0]["end_line"], 5);
+
+        // Two lines added above: the fold is found on the line its header
+        // is now on, its end moved as much.
+        orch.dispatch(
+            a,
+            "doc.edit",
+            &json!({"doc": doc, "base": 0, "ops": [{"t": "ins", "pos": 0, "text": "// a\n// b\n"}]}),
+        )
+        .unwrap();
+        let got = get();
+        assert_eq!(got["folds"][0]["header_line"], 6);
+        assert_eq!(got["folds"][0]["end_line"], 7);
+        // The header's text gone: the fold is dropped, not put on other text.
+        let at = "// a\n// b\nfn a() {\n    x\n}\n\n".len();
+        orch.dispatch(
+            a,
+            "doc.edit",
+            &json!({"doc": doc, "base": 1, "ops": [{"t": "del", "pos": at, "len": "fn b() {".len()}, {"t": "ins", "pos": at, "text": "struct S {"}]}),
+        )
+        .unwrap();
+        assert_eq!(get()["folds"], json!([]));
+
+        // Positions past the end are brought within the text.
+        let state = json!({"cursor": {"position": 10_000}, "scroll": {"top_byte": 10_000}});
+        orch.dispatch(a, "view_state.set", &json!({"doc": doc, "state": state}))
+            .unwrap();
+        let len = text.len() + "// a\n// b\n".len() + "struct S {".len() - "fn b() {".len();
+        assert_eq!(get()["cursor"]["position"], len);
+        assert_eq!(get()["scroll"]["top_byte"], len);
+
+        // An untitled document has no file to keep it for.
+        let untitled = orch.dispatch(a, "doc.new", &json!({})).unwrap()["doc"].clone();
+        let refused = orch.dispatch(
+            a,
+            "view_state.set",
+            &json!({"doc": untitled, "state": {"cursor": {"position": 0}, "scroll": {"top_byte": 0}}}),
+        );
+        assert_eq!(code_of(&refused.unwrap_err()), Code::BadRequest);
+        let none = orch
+            .dispatch(a, "view_state.get", &json!({"doc": untitled}))
+            .unwrap();
+        assert!(none["state"].is_null());
+        orch.shutdown();
+    }
+
         .unwrap();
         std::fs::write(own.join("off.ts"), "getEditor();\n").unwrap();
         std::fs::write(

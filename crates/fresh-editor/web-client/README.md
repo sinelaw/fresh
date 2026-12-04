@@ -449,6 +449,18 @@ Operations:
   keep theirs, set by the editor's own setter
   (`registry::set_plugin_state`); a server that keeps no workspaces, or a
   workspace not kept, refuses them
+- `view_state.get` (`{doc}`): the view state kept for a document's file —
+  its cursors, scroll and folds, the editor's `SerializedFileState` — as
+  the editor keeps it per file (`file_states/` in its data folder, its
+  `PersistedFileWorkspace`, which the terminal editor reads when it opens
+  the file), `{state}` (null: none kept, or an untitled document): its
+  positions within the text, and each fold resolved against the text as
+  the editor resolves a restored fold (moved with its header line's text,
+  or dropped); `view_state.set` (`{doc, state}`): kept there, each fold's
+  header text taken from the document (`src/workspace_server/host/view_state.rs`).
+  The client reads a file's as its document opens and puts it on the
+  file's first view, and writes a view's a moment after it changes
+  (`app/js/view_state.js`)
 - `global_state.get`: the plugins' global state (`editor.getGlobalState`),
   `{state: {plugin: {key: value}}}`, read from the editor's data folder as
   it is now, and `global_state.set` (`{plugin, key, value}`; null

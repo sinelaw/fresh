@@ -41,6 +41,7 @@ import { FileOpening } from "./file_opening.js";
 import { pickAmong } from "./palette.js";
 import { leaf, fork, paneAt, forkAt, panesOf, leavesOf, everyPaneOf, withSplitBy, without } from "./splits.js";
 import { UnsavedMarks } from "./unsaved.js";
+import { ViewStates } from "./view_state.js";
 import { Chrome } from "./chrome.js";
 import { WidgetPanels } from "./widgets.js";
 
@@ -214,6 +215,10 @@ export class App {
     // The marks of each buffer's unsaved changes (unsaved.js).
     /** this.unsaved: UnsavedMarks */
     this.unsaved = c.unsaved;
+    // Each file's cursors, scroll and folds, kept by the server
+    // (view_state.js).
+    /** this.viewStates: ViewStates */
+    this.viewStates = c.viewStates;
     this.hoverProviders = [];
     this.history = { back: [], fwd: [] };
     this.scrollDriver = []; // the split the pointer scrolled last, if any (syncScroll)
@@ -401,8 +406,8 @@ export class App {
     for (const id of this.terminals.agents()) if (this.terminalTabs.views(id).length === 0) this.terminalTabs.show(id, this.activePane);
     this.memory.restoring = false;
     this.memory.remember();
-    window.addEventListener("pagehide", () => { this.memory.remember(); this.session.flush(); });
-    document.addEventListener("visibilitychange", () => { if (document.hidden) { this.memory.remember(); this.session.flush(); } });
+    window.addEventListener("pagehide", () => { this.memory.remember(); this.session.flush(); this.viewStates.flush(); });
+    document.addEventListener("visibilitychange", () => { if (document.hidden) { this.memory.remember(); this.session.flush(); this.viewStates.flush(); } });
     this.host.emit("app.ready");
     if (open) await this.files.open(open, { line: null, column: 1, place: "tab", preview: null, focus: true });
     this.focusPane(this.activePane);
@@ -857,6 +862,7 @@ export class App {
     if (b.keep) return;
     this.buffers.delete(b.id);
     this.unsaved.forget(b.id);
+    this.viewStates.forget(b);
     this.bufferEvent("buffer.closed", b, [], false);
     for (const hl of this.hl) hl.detach(b);
     for (const doc of listOf(b.doc)) {
@@ -1180,7 +1186,9 @@ export class App {
       this.placeDiagnostics(b, ev);
     }
     this.watchBuffer(b);
-    await b.ensure(0, ENSURE_AFTER);
+    // Its text, and the view state kept for its file (put on its first
+    // view).
+    await Promise.all([b.ensure(0, ENSURE_AFTER), this.viewStates.load(b)]);
     this.unsaved.schedule(b);
     this.bufferEvent("buffer.opened", b, [], false);
     return b;
