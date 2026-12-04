@@ -105,7 +105,7 @@ test("a chord of the panel's mode is held by the server key by key, and its comm
   await mountPanel(page, { kind: "button", key: "save", label: "Save" }, "e2e-review", 20, 2);
   const answers = await page.evaluate(async () => {
     const said = [];
-    for (const k of ["z", "a", "z", "x", "q"]) {
+    for (const k of ["z", "a", "z", "x", "z", "C-x", "q"]) {
       const f = await window.panel.key(k);
       said.push({ key: k, consumed: f?.consumed ?? null, chord: f?.chord ?? null, action: f?.action ?? null });
     }
@@ -116,9 +116,13 @@ test("a chord of the panel's mode is held by the server key by key, and its comm
     // editor shows a key.
     { key: "z", consumed: true, chord: "Z", action: null },
     { key: "a", consumed: true, chord: "", action: "collapse_all" },
-    // A key that ends no chord abandons it, and is not the panel's.
+    // A key that ends no chord abandons it and is routed as any other, as
+    // the editor routes a pane's panel's key: a printable one is the
+    // panel's, a modified one nothing binds is the client's.
     { key: "z", consumed: true, chord: "Z", action: null },
-    { key: "x", consumed: false, chord: "", action: null },
+    { key: "x", consumed: true, chord: "", action: null },
+    { key: "z", consumed: true, chord: "Z", action: null },
+    { key: "C-x", consumed: false, chord: "", action: null },
     { key: "q", consumed: true, chord: "", action: "quit_panel" },
   ]);
   // Each command the server resolved ran here, once.

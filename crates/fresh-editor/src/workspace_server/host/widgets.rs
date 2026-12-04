@@ -2154,6 +2154,13 @@ mod tests {
         assert_eq!(q.action.as_deref(), Some("quit_panel"));
     }
 
+    /// A key that ends no chord abandons it (the keymap's capture leg
+    /// reports `ChordAbandoned` and lets the key go on), and the key is then
+    /// routed as any other, by the editor's `route_panel_key`: a printable
+    /// one is the pane's panel's even when nothing takes it (the router's
+    /// "the field declined the character and no binding wanted it"), as the
+    /// editor's `dispatch_pane_panel_key` answers; a modified one falls
+    /// through to the buffer, which here is the client.
     #[test]
     fn a_key_that_ends_no_chord_abandons_it() {
         let w = Widgets::default();
@@ -2162,11 +2169,15 @@ mod tests {
         assert_eq!(mode_key(&w, "z", "m").chord, "Z");
         let x = mode_key(&w, "x", "m");
         assert_eq!(x.action, None);
-        assert_eq!(x.chord, "");
-        assert!(!x.consumed, "a key nothing binds is the client's");
-        // Without the mode, its keys are nobody's.
+        assert_eq!(x.chord, "", "the chord is abandoned");
+        assert!(x.consumed, "a printable key is the pane's panel's");
+        assert_eq!(mode_key(&w, "z", "m").chord, "Z");
+        let cx = mode_key(&w, "C-x", "m");
+        assert_eq!((cx.action, cx.chord.as_str()), (None, ""));
+        assert!(!cx.consumed, "a modified key nothing binds is the client's");
+        // Without the mode, its keys start no chord and run nothing.
         let z = mode_key(&w, "z", "");
-        assert_eq!((z.action, z.chord.as_str(), z.consumed), (None, "", false));
+        assert_eq!((z.action, z.chord.as_str()), (None, ""));
     }
 
     #[test]
@@ -2491,9 +2502,11 @@ mod tests {
     #[test]
     fn a_centred_floating_panel_is_placed_in_the_middle_of_the_page() {
         let w = Widgets::default();
+        // Two buttons: a box that hugs its rows has a row for each (a list
+        // left to size itself would have none to fill: `fill`).
         let f = mount_float(
             &w,
-            col(vec![button("Save"), list_of(3)]),
+            col(vec![button("Save"), button("Cancel")]),
             dialog("Pick"),
             (80, 24),
         );
@@ -2509,7 +2522,7 @@ mod tests {
             "its title is on its ring:\n{text}"
         );
         assert!(text.contains("[×]"), "{text}");
-        assert!(text.contains("Save") && text.contains("row 0"), "{text}");
+        assert!(text.contains("Save") && text.contains("Cancel"), "{text}");
         assert!(f.scrim, "what is behind a centred panel recedes");
     }
 
@@ -2574,7 +2587,14 @@ mod tests {
     #[test]
     fn an_anchored_panel_sits_at_its_cell_and_a_press_away_closes_it() {
         let w = Widgets::default();
-        mount_float(&w, list_of(3), dialog("Menu"), (80, 24));
+        // A menu of two items: as tall as its rows, so it fits below its
+        // cell and is not clamped up.
+        mount_float(
+            &w,
+            col(vec![button("Copy"), button("Paste")]),
+            dialog("Menu"),
+            (80, 24),
+        );
         let f = float_op(&w, "anchor", ((3u64 << 16) | 5) as f64);
         assert_eq!(f.at, Some([5, 3]));
         assert!(!f.scrim, "a popup dims nothing");
