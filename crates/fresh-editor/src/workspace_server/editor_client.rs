@@ -339,6 +339,22 @@ struct Job {
     op: &'static str,
     args: serde_json::Value,
     reply: Option<tokio::sync::oneshot::Sender<anyhow::Result<serde_json::Value>>>,
+    /// An edit of this document: a refusal is kept for its buffer
+    /// ([`SharedDocs::take_refusal`]).
+    edit_of: Option<u64>,
+}
+
+/// Why the server refused an edit, by document, until its buffer takes it.
+type Refusals = Arc<std::sync::Mutex<std::collections::HashMap<u64, String>>>;
+
+/// A document as the server has it now ([`SharedDocs::current`]).
+pub enum Current {
+    /// Its text.
+    Text(msg::Text),
+    /// A large document's unsaved changes to its file, at a version.
+    Changes(u64, Vec<crate::services::recovery::RecoveryChunk>),
+    /// A large document as its file is, at a version.
+    File(u64),
 }
 
 /// The documents the editor holds on the workspace server. Every request
@@ -350,6 +366,7 @@ pub struct SharedDocs {
     link: Link,
     /// A look at the files is under way ([`Self::check_disk`]).
     checking: Arc<std::sync::atomic::AtomicBool>,
+    refused: Refusals,
 }
 
 /// How the editor's requests reach the server.
@@ -376,6 +393,15 @@ pub struct OpenedDoc {
     pub events: tokio::sync::mpsc::UnboundedReceiver<Event>,
 }
 
+/// Keep the refusal of an edit of `doc` for its buffer.
+fn refuse(refused: &Refusals, doc: u64, e: &anyhow::Error) {
+    tracing::warn!("workspace server: an edit of document {doc} was refused: {e}");
+    refused
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(doc, format!("{e:#}"));
+}
+
 /// How long the editor waits for the server to answer an open or a save.
 const DOC_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 
@@ -383,6 +409,8 @@ impl SharedDocs {
     fn new(client: Client, runtime: LiveRuntime) -> Arc<Self> {
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Job>();
         let c = client.clone();
+        let refused = Refusals::default();
+        let refusals = Arc::clone(&refused);
         let _queue = runtime.spawn(async move {
             while let Some(job) = rx.recv().await {
                 let r = c.request(job.op, job.args).await;
@@ -392,11 +420,11 @@ impl SharedDocs {
                         #[allow(clippy::let_underscore_must_use)]
                         let _ = reply.send(r);
                     }
-                    None => {
-                        if let Err(e) = r {
-                            tracing::warn!("workspace server: {}: {e}", job.op);
-                        }
-                    }
+                    None => match (r, job.edit_of) {
+                        (Err(e), Some(doc)) => refuse(&refusals, doc, &e),
+                        (Err(e), None) => tracing::warn!("workspace server: {}: {e}", job.op),
+                        (Ok(_), _) => {}
+                    },
                 }
             }
         });
@@ -404,6 +432,7 @@ impl SharedDocs {
             client,
             link: Link::Remote { runtime, queue: tx },
             checking: Arc::default(),
+            refused,
         })
     }
 
@@ -414,6 +443,7 @@ impl SharedDocs {
             client,
             link: Link::InProcess { session },
             checking: Arc::default(),
+            refused: Refusals::default(),
         })
     }
 
@@ -435,6 +465,7 @@ impl SharedDocs {
                 op: R::OP,
                 args: serde_json::to_value(req)?,
                 reply,
+                edit_of: None,
             })
             .map_err(|_| anyhow!("the workspace server's connection is gone"))
     }
@@ -598,17 +629,69 @@ impl SharedDocs {
     }
 
     /// Send an edit made against version `base`; the server's `doc.ops`
-    /// for it is the acknowledgement.
+    /// for it is the acknowledgement, and a refusal is kept for the buffer
+    /// ([`Self::take_refusal`]).
     pub fn edit(&self, doc: u64, base: u64, ops: Vec<crate::model::ot::Prim>) {
-        if let Link::InProcess { session } = &self.link {
-            if let Err(e) = session.doc_edit(self.client.id(), doc, base, ops) {
-                tracing::warn!("workspace server: an edit was refused: {e}");
+        let sent = match &self.link {
+            Link::InProcess { session } => session
+                .doc_edit(self.client.id(), doc, base, ops)
+                .map(|_| ()),
+            Link::Remote { queue, .. } => serde_json::to_value(msg::DocEdit { doc, base, ops })
+                .map_err(anyhow::Error::from)
+                .and_then(|args| {
+                    queue
+                        .send(Job {
+                            op: <msg::DocEdit as msg::Request>::OP,
+                            args,
+                            reply: None,
+                            edit_of: Some(doc),
+                        })
+                        .map_err(|_| anyhow!("the workspace server's connection is gone"))
+                }),
+        };
+        if let Err(e) = sent {
+            refuse(&self.refused, doc, &e);
+        }
+    }
+
+    /// Why the server refused an edit of `doc`, once: the buffer holds
+    /// edits the document never will, and starts again from
+    /// [`Self::current`].
+    pub fn take_refusal(&self, doc: u64) -> Option<String> {
+        self.refused
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&doc)
+    }
+
+    /// Document `doc` as the server has it now.
+    pub fn current(&self, doc: u64) -> anyhow::Result<(msg::DocInfo, Current)> {
+        let info = match &self.link {
+            Link::InProcess { session } => session.doc_info(doc)?,
+            Link::Remote { .. } => self.call(&msg::DocInfoGet { doc })?,
+        };
+        let current = match (&self.link, info.large, info.modified) {
+            (Link::InProcess { session }, false, _) => {
+                Current::Text(session.doc_text(doc, 0, info.len)?)
             }
-            return;
-        }
-        if let Err(e) = self.enqueue(&msg::DocEdit { doc, base, ops }, None) {
-            tracing::warn!("workspace server: an edit was not sent: {e}");
-        }
+            (Link::Remote { .. }, false, _) => Current::Text(self.call(&msg::DocText {
+                doc,
+                start: 0,
+                end: info.len,
+            })?),
+            (Link::InProcess { session }, true, true) => {
+                let (at, changes) = session.doc_unsaved_changes(doc)?;
+                Current::Changes(at, changes)
+            }
+            (Link::Remote { .. }, true, true) => {
+                return Err(anyhow!(
+                    "a large file's unsaved changes on a workspace server in another process \
+                     cannot be read"
+                ))
+            }
+            (_, true, false) => Current::File(info.version),
+        };
+        Ok((info, current))
     }
 
     /// Have the server write the document to its file, after every edit
@@ -747,6 +830,7 @@ impl SharedDocs {
                             "to": to.to_string_lossy(),
                         }),
                         reply: Some(tx),
+                        edit_of: None,
                     })
                     .map_err(|_| {
                         std::io::Error::other("the workspace server's connection is gone")
