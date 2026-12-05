@@ -422,29 +422,12 @@ Operations:
   `TERM`, … to every terminal's process group in it, as the editor's
   `signalWindow`; answers `{signalled}`), `workspace.forget` (`{root}`:
   the registry's entry for a folder, as the editor's `deleteWorkspace`),
-  `workspace.retry` (open again one that could not be), `workspace.set`
+  `workspace.set`
   (`{workspace, name, folder, pinned}`), `folder.create` / `folder.rename`
   / `folder.delete` (the dock's folders, `A/B` nested; a renamed folder's
-  subfolders and workspaces follow, a deleted one's move up),
-  `agents.scan` (`{host}`: Claude Code and Codex sessions on the host, each
-  `{agent, id, cwd, branch, title, mtime, resume}`)
-- Machines (this machine is always there and never declared): the ones
-  the user declared, kept with the registry, then each `Host` alias in
-  `~/.ssh/config` on the server's machine (not a pattern; `Include`s
-  followed), which needs no declaring and is reached by its alias.
-  `hello` answers them, and so does `machine.list` (`{machines}`, each
-  `{name, host, ssh_config}`; New Workspace asks again as it opens, since
-  another client may have changed them), `machine.add` (`{name, host}`:
-  the host is reached first, so one that cannot be is refused; without a
-  name it is called by its host; a name already declared is redeclared;
-  answers `{machines}`), `machine.remove` (`{name}`: a declared machine
-  is forgotten; workspaces open on it stay open; answers `{machines}`), and
-  `machine.browse` (`{host, path}`: the folders in `path` on that host,
-  through its authority, for choosing a workspace's folder; `""`, `~` and
-  `~/…` start at the home folder there; answers `{path, parent, home,
-  dirs: [{name, path}]}`; a host is connected once and kept), and
-  `machine.git` (`{host, path}`: whether git, run there, says the folder
-  is in a work tree: `{repo, folder, toplevel}`)
+  subfolders and workspaces follow, a deleted one's move up). Machines
+  are the orchestrator plugin's own (`orchestrator/machines.ts`), as in
+  the terminal editor
 - `fs.list`, `fs.stat`, `fs.read`, `fs.read_bytes` (`{path}`: the
   file's bytes as they are, base64, `{data64}`; up to 16 MiB), `fs.write`, `fs.find` (`{query}`:
   the editor's project listing, matched by its fuzzy matcher), `fs.sub_repos`

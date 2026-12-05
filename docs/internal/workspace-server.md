@@ -69,7 +69,7 @@ The server reads the registry as it is asked for: the folders asked about
 workspace, so a plain launch reads no more than its folder's files. What
 it reads it lists asleep: nothing is started and no remote host is
 contacted. A workspace starts when a client asks for it (a hello naming
-it, `workspace.retry`, opening its folder on its host, a window adopting
+it, opening its folder on its host, a window adopting
 it by its stable id); a serving daemon (`restore`) starts at once the ones
 with agents to resume. A workspace on a host it cannot reach stays asleep
 with the reason. One whose local folder is gone is dropped from the

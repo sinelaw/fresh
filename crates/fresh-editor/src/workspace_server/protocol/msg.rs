@@ -2122,14 +2122,6 @@ request!(WorkspaceClose, "workspace.close", Empty);
 pub struct WorkspaceList {}
 request!(WorkspaceList, "workspace.list", Value);
 
-/// Open a workspace that could not be opened again (its host unreachable,
-/// say) once more.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct WorkspaceRetry {
-    pub workspace: u64,
-}
-request!(WorkspaceRetry, "workspace.retry", Value);
-
 /// Change what the user gave a workspace: its name (null: none), dock
 /// folder, pin.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -2153,58 +2145,6 @@ request!(WorkspaceSet, "workspace.set", Value);
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct HostStats {}
 request!(HostStats, "host.stats", Value);
-
-/// The machines the user declared, and those found in the SSH config.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub struct MachineList {}
-request!(MachineList, "machine.list", Machines);
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct Machines {
-    pub machines: Vec<Value>,
-}
-
-/// Declare a machine (`{name, host}`, as `machine.list` gives them).
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct MachineAdd {
-    #[serde(flatten)]
-    pub machine: Value,
-}
-request!(MachineAdd, "machine.add", Machines);
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct MachineRemove {
-    pub name: String,
-}
-request!(MachineRemove, "machine.remove", Machines);
-
-/// What git says of the folder `path` on `host` (its repository, branches).
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub struct MachineGit {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub host: Option<crate::workspace_server::host::authority::HostSpec>,
-    #[serde(default, deserialize_with = "null_default")]
-    pub path: String,
-}
-request!(MachineGit, "machine.git", Value);
-
-/// The folders in `path` on `host`, to choose a workspace's.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub struct MachineBrowse {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub host: Option<crate::workspace_server::host::authority::HostSpec>,
-    #[serde(default, deserialize_with = "null_default")]
-    pub path: String,
-}
-request!(MachineBrowse, "machine.browse", Value);
-
-/// Agent sessions run outside the editor on `host`, to import.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub struct AgentsScan {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub host: Option<crate::workspace_server::host::authority::HostSpec>,
-}
-request!(AgentsScan, "agents.scan", Value);
 
 /// A dock folder: created at `path` (its parents too).
 #[derive(Debug, Clone, Serialize, Deserialize)]

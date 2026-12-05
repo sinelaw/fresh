@@ -166,82 +166,11 @@ impl Record {
     }
 }
 
-/// A machine the user declared: a name and how to reach it. This machine
-/// is always there, undeclared; the hosts in the user's `~/.ssh/config`
-/// are there too (`ssh_config`), without being declared.
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct Machine {
-    #[serde(default)]
-    pub name: String,
-    pub host: HostSpec,
-    /// Found in `~/.ssh/config` (not kept in the registry).
-    #[serde(default)]
-    pub ssh_config: bool,
-}
-
-/// The hosts `~/.ssh/config` (on this machine, whose `ssh` reaches them)
-/// names: each `Host` alias that is not a pattern, in order, following
-/// `Include` lines (relative to `~/.ssh`, without wildcards). Each is
-/// reached by its alias, so `ssh` applies what the config says of it.
-pub fn ssh_config_hosts(fs: &Fs, home: &Path) -> Vec<Machine> {
-    fn read(fs: &Fs, path: &Path, home: &Path, depth: usize, out: &mut Vec<String>) {
-        let Ok(bytes) = fs.read_file(root::host(path).as_host_path()) else {
-            return;
-        };
-        for line in String::from_utf8_lossy(&bytes).lines() {
-            let line = line.trim();
-            let (key, rest) = line
-                .split_once(|c: char| c.is_whitespace() || c == '=')
-                .unwrap_or((line, ""));
-            let words = rest
-                .trim_start_matches(|c: char| c.is_whitespace() || c == '=')
-                .split_whitespace();
-            match key.to_ascii_lowercase().as_str() {
-                "host" => out.extend(
-                    words
-                        .filter(|w| !w.contains(['*', '?', '!']))
-                        .map(str::to_string),
-                ),
-                "include" if depth < 4 => {
-                    for w in words.filter(|w| !w.contains(['*', '?'])) {
-                        let p = match w.strip_prefix("~/") {
-                            Some(r) => home.join(r),
-                            None if w.starts_with('/') => PathBuf::from(w),
-                            None => home.join(".ssh").join(w),
-                        };
-                        read(fs, &p, home, depth + 1, out);
-                    }
-                }
-                _ => {}
-            }
-        }
-    }
-    let mut aliases = Vec::new();
-    read(fs, &home.join(".ssh/config"), home, 0, &mut aliases);
-    let mut seen = std::collections::BTreeSet::new();
-    aliases
-        .into_iter()
-        .filter(|a| seen.insert(a.clone()))
-        .map(|alias| Machine {
-            name: alias.clone(),
-            host: HostSpec::Ssh {
-                target: alias,
-                identity: None,
-                options: Vec::new(),
-            },
-            ssh_config: true,
-        })
-        .collect()
-}
-
-/// The dock's own file beside the registry: its folders, and the
-/// machines the user declared.
+/// The dock's own file beside the registry: its folders.
 #[derive(Default, Serialize, Deserialize)]
 struct Dock {
     #[serde(default)]
     folders: Vec<String>,
-    #[serde(default)]
-    machines: Vec<Machine>,
 }
 
 /// A change to the dock's folders.
@@ -261,8 +190,6 @@ enum Folder {
 struct ServerFile {
     #[serde(default)]
     folders: Vec<String>,
-    #[serde(default)]
-    machines: Vec<Machine>,
     #[serde(default)]
     workspaces: Vec<ServerRecord>,
 }
@@ -325,11 +252,6 @@ fn fold_server_files(registry: &Registry) -> Result<()> {
                 dock.folders.push(f);
             }
         }
-        for m in file.machines {
-            if !dock.machines.iter().any(|d| d.name == m.name) {
-                dock.machines.push(m);
-            }
-        }
         for w in file.workspaces {
             let root = PathBuf::from(&w.root);
             let Ok(Some(host)) = w.host.spec(Some(&root)) else {
@@ -374,11 +296,6 @@ pub struct Orchestrator {
     asleep: Mutex<BTreeMap<u64, (Record, Option<String>)>>,
     /// The dock's folders, in order.
     folders: Mutex<Vec<String>>,
-    /// The machines the user declared, in order.
-    machines: Mutex<Vec<Machine>>,
-    /// Hosts reached to browse their folders, by label: a connection is
-    /// made once and kept.
-    reached: Mutex<BTreeMap<String, Arc<Authority>>>,
     next: AtomicU64,
     /// Where its workspaces are kept; none: nothing is kept.
     store: Option<Registry>,
@@ -503,8 +420,6 @@ impl Orchestrator {
             workspaces: Mutex::default(),
             asleep: Mutex::default(),
             folders: Mutex::default(),
-            machines: Mutex::default(),
-            reached: Mutex::default(),
             next: AtomicU64::new(0),
             store,
             dirs: None,
@@ -826,133 +741,11 @@ impl Orchestrator {
         self.folders.lock().unwrap().clone()
     }
 
-    /// The machines the user declared, as kept.
-    pub fn machines(&self) -> Vec<Machine> {
-        self.machines.lock().unwrap().clone()
-    }
-
-    /// Every machine to choose from: the declared ones, then the hosts in
-    /// `~/.ssh/config` not declared under the same name.
-    pub fn all_machines(&self) -> Vec<Machine> {
-        let mut out = self.machines();
-        let fs = authority::Authority::local().fs();
-        if let Ok(home) = fs.home_dir() {
-            for m in ssh_config_hosts(&fs, &PathBuf::from(home)) {
-                if !out.iter().any(|d| d.name == m.name) {
-                    out.push(m);
-                }
-            }
-        }
-        out
-    }
-
-    /// `host`'s authority: this machine's, or a connection made once and
-    /// kept.
-    fn reach(&self, host: &HostSpec) -> Result<Arc<Authority>> {
-        if *host == HostSpec::Local {
-            return Ok(Arc::new(authority::Authority::local_with(&self.host_env)));
-        }
-        let key = host.label();
-        if let Some(a) = self.reached.lock().unwrap().get(&key) {
-            return Ok(a.clone());
-        }
-        let a = authority::connect(host, None, &self.host_env)
-            .map_err(|e| err(Code::Failed, format!("cannot reach {key}: {e}")))?;
-        self.reached.lock().unwrap().insert(key, a.clone());
-        Ok(a)
-    }
-
-    /// Whether `path` on `host` is in a git work tree, as git says (a
-    /// repository's folder, a worktree's, or a folder inside one), and its
-    /// top folder when it is.
-    fn git_of(&self, host: &HostSpec, path: &str) -> Result<Value> {
-        let authority = self.reach(host)?;
-        let home = PathBuf::from(authority.fs().home_dir()?);
-        let dir = under_home(&home, path);
-        if !authority
-            .fs()
-            .is_dir(root::host(&dir).as_host_path())
-            .unwrap_or(false)
-        {
-            return Ok(json!({ "repo": false, "folder": false }));
-        }
-        Ok(
-            match git(&authority, &["rev-parse", "--show-toplevel"], &dir) {
-                Ok(top) => json!({ "repo": true, "folder": true, "toplevel": top }),
-                Err(_) => json!({ "repo": false, "folder": true }),
-            },
-        )
-    }
-
-    /// Declare a machine (it is reached first, so one that cannot be is
-    /// refused), or redeclare one of the same name.
-    fn add_machine(&self, mut machine: Machine) -> Result<Vec<Machine>> {
-        // Unnamed, a machine is called by its host.
-        if machine.name.trim().is_empty() {
-            machine.name = match &machine.host {
-                HostSpec::Ssh { target, .. } => target.clone(),
-                h => h.label(),
-            };
-        }
-        machine.ssh_config = false;
-        if machine.host == HostSpec::Local {
-            fail!(BadRequest, "this machine is always there");
-        }
-        self.reached.lock().unwrap().remove(&machine.host.label());
-        self.reach(&machine.host)?;
-        {
-            let mut ms = self.machines.lock().unwrap();
-            ms.retain(|m| m.name != machine.name);
-            ms.push(machine);
-        }
-        self.keep_dock();
-        Ok(self.all_machines())
-    }
-
-    /// Forget declared machine `name` (a host of `~/.ssh/config` stays,
-    /// undeclared); every machine to choose from after.
-    fn remove_machine(&self, name: &str) -> Vec<Machine> {
-        self.machines.lock().unwrap().retain(|m| m.name != name);
-        self.keep_dock();
-        self.all_machines()
-    }
-
-    /// The folders in `path` on `host` (`~` and a path under it start at
-    /// the home folder there), for choosing a workspace's root.
-    fn browse(&self, host: &HostSpec, path: &str) -> Result<Value> {
-        let fs = self.reach(host)?.fs();
-        let home = PathBuf::from(fs.home_dir()?);
-        let dir = under_home(&home, path);
-        let mut dirs: Vec<Value> = fs
-            .read_dir(root::host(&dir).as_host_path())
-            .map_err(|e| anyhow::Error::new(e).context(dir.display().to_string()))?
-            .into_iter()
-            .filter(|e| {
-                matches!(
-                    e.entry_type,
-                    fresh_editor_core::model::filesystem::EntryType::Directory
-                ) || e.symlink_target_is_dir
-            })
-            .map(|e| json!({ "name": e.name, "path": dir.join(&e.name).to_string_lossy() }))
-            .collect();
-        dirs.sort_by(|a, b| {
-            let key = |v: &Value| v["name"].as_str().unwrap_or("").to_lowercase();
-            key(a).cmp(&key(b))
-        });
-        Ok(json!({
-            "path": dir.to_string_lossy(),
-            "parent": dir.parent().map(|p| p.to_string_lossy().into_owned()),
-            "home": home.to_string_lossy(),
-            "dirs": dirs,
-        }))
-    }
-
     /// Write the dock down (when there is a registry).
     fn keep_dock(&self) {
         if let Some(registry) = &self.store {
             registry.write_dock(&Dock {
                 folders: self.folders(),
-                machines: self.machines(),
             });
         }
     }
@@ -1028,7 +821,6 @@ impl Orchestrator {
         fold_server_files(registry)?;
         let dock: Dock = registry.dock()?;
         *self.folders.lock().unwrap() = dock.folders;
-        *self.machines.lock().unwrap() = dock.machines;
         Ok(())
     }
 
@@ -1545,13 +1337,6 @@ impl Orchestrator {
         Ok(())
     }
 
-    /// Open again a workspace that could not be.
-    fn retry(&self, id: u64) -> Result<Value> {
-        let s = self.wake(id, None)?;
-        self.held.lock().unwrap().insert(id);
-        Ok(s.entry())
-    }
-
     /// A workspace's name, folder or pin.
     fn set(&self, r: msg::WorkspaceSet) -> Result<Value> {
         let id = r.workspace;
@@ -1752,7 +1537,6 @@ impl Orchestrator {
             "workspace": session.map(|s| s.hello()),
             "workspaces": self.list(),
             "folders": self.folders(),
-            "machines": self.all_machines(),
         }))
     }
 
@@ -1765,47 +1549,6 @@ impl Orchestrator {
                 .map(str::to_string)
         };
         Ok(match op {
-            "machine.list" => {
-                self.known(client)?;
-                let _: msg::MachineList = args(op, m)?;
-                json!(msg::Machines {
-                    machines: self.all_machines().into_iter().map(|m| json!(m)).collect()
-                })
-            }
-            "machine.add" => {
-                self.known(client)?;
-                let r: msg::MachineAdd = args(op, m)?;
-                let machine: Machine = serde_json::from_value(r.machine)
-                    .map_err(|e| err(Code::BadRequest, format!("machine: {e}")))?;
-                json!(msg::Machines {
-                    machines: self
-                        .add_machine(machine)?
-                        .into_iter()
-                        .map(|m| json!(m))
-                        .collect()
-                })
-            }
-            "machine.remove" => {
-                self.known(client)?;
-                let r: msg::MachineRemove = args(op, m)?;
-                json!(msg::Machines {
-                    machines: self
-                        .remove_machine(&r.name)
-                        .into_iter()
-                        .map(|m| json!(m))
-                        .collect()
-                })
-            }
-            "machine.git" => {
-                self.known(client)?;
-                let r: msg::MachineGit = args(op, m)?;
-                self.git_of(&r.host.unwrap_or(HostSpec::Local), &r.path)?
-            }
-            "machine.browse" => {
-                self.known(client)?;
-                let r: msg::MachineBrowse = args(op, m)?;
-                self.browse(&r.host.unwrap_or(HostSpec::Local), &r.path)?
-            }
             "workspace.open" => {
                 self.known(client)?;
                 let r: msg::WorkspaceOpen = args(op, m)?;
@@ -1839,27 +1582,10 @@ impl Orchestrator {
                 let _: msg::WorkspaceList = args(op, m)?;
                 json!({ "workspaces": self.list(), "folders": self.folders() })
             }
-            "workspace.retry" => {
-                self.known(client)?;
-                let r: msg::WorkspaceRetry = args(op, m)?;
-                json!({ "workspace": self.retry(r.workspace)? })
-            }
             "workspace.set" => {
                 self.known(client)?;
                 let r: msg::WorkspaceSet = args(op, m)?;
                 json!({ "workspace": self.set(r)? })
-            }
-            "agents.scan" => {
-                // Agent sessions run outside the editor on a host
-                // (default: this machine), to import as workspaces.
-                self.known(client)?;
-                let r: msg::AgentsScan = args(op, m)?;
-                let host = r.host.unwrap_or(HostSpec::Local);
-                let authority = authority::connect(&host, None, &self.host_env)
-                    .map_err(|e| err(Code::Failed, format!("cannot reach the host: {e}")))?;
-                let fs = authority.fs();
-                let home = PathBuf::from(fs.home_dir()?);
-                json!({ "sessions": crate::workspace_server::host::agents::scan(&fs, &home) })
             }
             "folder.create" => {
                 self.known(client)?;
@@ -2513,40 +2239,6 @@ mod tests {
     }
 
     #[test]
-    fn ssh_config_hosts_are_its_aliases() {
-        let home = tempfile::tempdir().unwrap();
-        let ssh = home.path().join(".ssh");
-        std::fs::create_dir_all(&ssh).unwrap();
-        std::fs::write(
-            ssh.join("config"),
-            "# mine\nHost devbox build-*\n  HostName 10.0.0.5\n  User me\nHost *\n  ServerAliveInterval 30\n\
-             Include extra.conf\nhost=gpu !nothere\nHost devbox\n",
-        )
-        .unwrap();
-        std::fs::write(ssh.join("extra.conf"), "Host jump\n  Port 2222\n").unwrap();
-        let fs = authority::Authority::local().fs();
-        let names: Vec<String> = ssh_config_hosts(&fs, home.path())
-            .into_iter()
-            .map(|m| {
-                assert!(m.ssh_config);
-                assert_eq!(
-                    m.host,
-                    HostSpec::Ssh {
-                        target: m.name.clone(),
-                        identity: None,
-                        options: Vec::new()
-                    }
-                );
-                m.name
-            })
-            .collect();
-        assert_eq!(names, ["devbox", "jump", "gpu"]);
-        // No config: no hosts.
-        let empty = tempfile::tempdir().unwrap();
-        assert!(ssh_config_hosts(&fs, empty.path()).is_empty());
-    }
-
-    #[test]
     fn workspaces_are_isolated_from_each_other() {
         let (d1, d2) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
         std::fs::write(d1.path().join("a.txt"), "one\n").unwrap();
@@ -2835,55 +2527,6 @@ mod tests {
     }
 
     #[test]
-    fn declared_machines_are_listed_and_removed() {
-        let (state, root) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-        let ssh = |target: &str| json!({"kind": "ssh", "target": target});
-        // Declared in a server's file from before the registry, folded in.
-        std::fs::create_dir_all(state.path().join("workspace-server")).unwrap();
-        std::fs::write(
-            state.path().join("workspace-server/orchestrator-7777.json"),
-            json!({"machines": [
-                {"name": "build", "host": ssh("build.invalid")},
-                {"name": "gpu", "host": ssh("gpu.invalid")},
-            ]})
-            .to_string(),
-        )
-        .unwrap();
-        // The declared ones (the server's own ~/.ssh/config hosts follow).
-        let declared = |r: Value| -> Vec<String> {
-            r["machines"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .filter(|m| m["ssh_config"] == false)
-                .map(|m| m["name"].as_str().unwrap().to_string())
-                .collect()
-        };
-        {
-            let orch = Orchestrator::new(store(state.path()));
-            orch.restore().unwrap();
-            let (c, _rx) = client(&orch, open(&orch, root.path(), true).id);
-            let list = orch.dispatch(c, "machine.list", &json!({})).unwrap();
-            assert_eq!(declared(list), ["build", "gpu"]);
-            let left = orch
-                .dispatch(c, "machine.remove", &json!({"name": "build"}))
-                .unwrap();
-            assert_eq!(declared(left), ["gpu"]);
-            // One not declared: nothing changes.
-            let left = orch
-                .dispatch(c, "machine.remove", &json!({"name": "nope"}))
-                .unwrap();
-            assert_eq!(declared(left), ["gpu"]);
-            orch.shutdown();
-        }
-        let orch = Orchestrator::new(store(state.path()));
-        orch.restore().unwrap();
-        let names: Vec<String> = orch.machines().into_iter().map(|m| m.name).collect();
-        assert_eq!(names, ["gpu"], "the removal was kept");
-        orch.shutdown();
-    }
-
-    #[test]
     fn the_registry_comes_back_after_a_restart() {
         let (state, d1, d2) = (
             tempfile::tempdir().unwrap(),
@@ -2957,13 +2600,12 @@ mod tests {
         // One that cannot be started stays asleep, with why, to retry.
         let d2_path = d2.path().to_path_buf();
         drop(d2);
-        let retry = json!({ "workspace": w2 });
-        assert!(orch.dispatch(c, "workspace.retry", &retry).is_err());
+        assert!(orch.wake(w2, None).is_err());
         let failed = orch.list().into_iter().find(|e| e["id"] == w2).unwrap();
         assert!(failed["error"].as_str().unwrap().contains("not a folder"));
         std::fs::create_dir_all(&d2_path).unwrap();
-        let back = orch.dispatch(c, "workspace.retry", &retry).unwrap();
-        assert_eq!(back["workspace"]["status"]["trusted"], false, "as it was");
+        let back = orch.wake(w2, None).unwrap();
+        assert_eq!(back.status()["trusted"], false, "as it was");
         // A new workspace takes the next id; deleting a folder moves its
         // workspaces up.
         let d3 = tempfile::tempdir().unwrap();
