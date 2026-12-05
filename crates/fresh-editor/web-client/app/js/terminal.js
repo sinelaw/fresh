@@ -79,6 +79,9 @@ class Term {
     this.state = "";
     this.title = "";
     this.done = false;
+    // Settles once what was typed before is answered: input goes one
+    // request at a time, in the order typed.
+    this.typing = Promise.resolve(undefined);
     // Its screen, put in a tab's box (`mount`); it fits itself to it.
     this.el = document.createElement("div");
     this.el.className = "xterm-host";
@@ -99,13 +102,26 @@ class Term {
   // gives the editor its own keys (true: it took the key); `typed()`, that
   // the user typed into it.
   listen(editorKey, typed) {
-    this.xt.onData((data) => { typed(); rpc("term.input", { term: this.id, data }); });
-    this.xt.onBinary((data) => { rpc("term.input", { term: this.id, data }); });
+    this.xt.onData((data) => { typed(); this.input(data, ""); });
+    // Bytes, one per character (xterm's binary input): sent as bytes.
+    this.xt.onBinary((data) => { this.input("", btoa(data)); });
     this.xt.onResize(({ cols, rows }) => { rpc("term.resize", { term: this.id, cols, rows }).catch(() => {}); });
     // The keys the editor keeps while a terminal has the keyboard.
     this.xt.attachCustomKeyEventHandler((e) => !editorKey(e));
     this.xt.onTitleChange((t) => { this.title = t; this.changed(); });
     new ResizeObserver(() => { this.refit(); }).observe(this.el);
+  }
+
+  // Send input after what was typed before: `data` as text, or `data64`
+  // (not "") as base64 bytes. Settles once it is answered; a refusal (the
+  // terminal is gone) is said in the console.
+  input(data, data64) {
+    const p = this.typing
+      .then(() => rpc("term.input", { term: this.id, data, data64: data64 === "" ? null : data64 }))
+      .then((_x) => undefined)
+      .catch((e) => { console.warn(`terminal ${this.id}: input not sent: ${String(e)}`); });
+    this.typing = p;
+    return p;
   }
 
   async attach() {
@@ -228,7 +244,11 @@ export class Terminals {
   // None is to take the keyboard (the editor has it).
   unfocus() { this.wanted = []; }
   // Type `data` into it, as if pasted.
-  send(id, data) { return rpc("term.input", { term: id, data }); }
+  send(id, data) {
+    const t = found(this.terms.get(id)).at(0);
+    if (t === undefined) return Promise.reject(new Error(`no terminal ${id} here`));
+    return t.input(data, "");
+  }
 
   close(id) {
     for (const t of found(this.terms.get(id))) {
