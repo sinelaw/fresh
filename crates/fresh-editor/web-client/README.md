@@ -208,8 +208,9 @@ implementations are listed by it, as in the editor; `git_blame`;
 `git_grep`, whose prompt toolbar is a widget panel;
 `diagnostics_panel`, in the utility dock, which replaced `lsp.js`'s own
 diagnostics panel; `git_log`, a buffer group — its toolbar, log and the
-selected commit's diff as panels of one tab — which replaced `git.js`'s
-log; `compare_files`, two files side by side in a buffer group whose
+selected commit's diff as panels of one tab — which replaced the
+client's own git log (its own "Diff Current File" and Myers diff went
+too: `audit_mode`'s Compare with Last Commit is the editor's); `compare_files`, two files side by side in a buffer group whose
 panels show the files' own buffers, diffed by the server with the
 editor's own diff (`doc.compare`) and scrolled together by the editor's
 own line mapping (the WebAssembly module's `sync_map`), which replaced
@@ -1067,7 +1068,7 @@ xterm.js) in one run, with two declaration files: `types/browser.d.js`
 shapes modules share: edit primitives, the server's events, documents,
 diagnostics, colours, syntax spans, and the plugin API's records).
 
-`ot.js`, `rpc.js`'s functions, `diff.js` and `highlight.js`
+`ot.js`, `rpc.js`'s functions and `highlight.js`
 are typed. The client keeps to what inty takes by design: no class
 inheritance (a `Buffer` holds its kind's source), no rest parameters
 (`ui.row` and `ui.col` take their children as one array), no setters or

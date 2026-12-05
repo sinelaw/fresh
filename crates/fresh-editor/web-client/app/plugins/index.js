@@ -6,7 +6,6 @@
 import * as explorer from "./explorer.js";
 import * as search from "./search.js";
 import * as lsp from "./lsp.js";
-import * as git from "./git.js";
 import * as keybindings from "./keybindings.js";
 import * as themes from "./themes.js";
 import * as bookmarks from "./bookmarks.js";
@@ -16,7 +15,6 @@ export const PLUGINS = [
   { name: "explorer", activate: explorer.activate },
   { name: "search", activate: search.activate },
   { name: "lsp", activate: lsp.activate },
-  { name: "git", activate: git.activate },
   { name: "keybindings", activate: keybindings.activate },
   { name: "themes", activate: themes.activate },
   { name: "bookmarks", activate: bookmarks.activate },

@@ -54,7 +54,7 @@ function freePort() {
  * client) in a new project holding PROJECT and `files` (name -> content),
  * with a HOME of its own (what the editor keeps, it keeps there). The
  * project is trusted, as a user trusts the folder they work in. The project is a git repository with everything committed, so
- * the git plugin has nothing to say about it. `fakeLsp`, when given, is
+ * the git plugins have nothing to say about it. `fakeLsp`, when given, is
  * the capabilities (over its defaults) of testdata/fake-lsp.py, which then
  * is the host's python language server. `config`, when given, is more of
  * the user's configuration (`{editor: {...}, plugins: {...}}`), as the
