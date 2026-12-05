@@ -3635,6 +3635,9 @@ fn run_server_command(args: &Args, web_addr: Option<String>) -> AnyhowResult<()>
     // open, and the `fresh -a` invocation that attaches a terminal to the same
     // session. Sessions are keyed by working directory unless named, which is
     // exactly how `-a` resolves them.
+    // Only a build with the web client serves one (`--web` is refused
+    // without it).
+    #[cfg(feature = "web")]
     if let Some(addr) = &web_addr {
         eprintln!(
             "fresh web on {}",
