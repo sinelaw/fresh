@@ -693,17 +693,7 @@ impl Editor {
             return;
         };
 
-        let fs = std::sync::Arc::clone(&self.authority().filesystem);
-        // `create_dir_all` covers the directories a relative name asked for,
-        // and is also what makes the directory case a one-liner.
-        let result = match is_dir {
-            true => fs.create_dir_all(path.as_host()),
-            false => path
-                .parent()
-                .map_or(Ok(()), |p| fs.create_dir_all(p.as_host()))
-                .and_then(|()| fs.create_file(path.as_host()).map(|_| ())),
-        };
-        if let Err(e) = result {
+        if let Err(e) = self.create_path(&path, is_dir) {
             let key = match is_dir {
                 true => "explorer.error_creating_dir",
                 false => "explorer.error_creating_file",
@@ -934,7 +924,6 @@ impl Editor {
         }
     }
 
-    /// Move a file/directory to the remote trash directory (~/.local/share/fresh/trash/)
     /// Remove one side of a cross-filesystem move: the source once its copy
     /// has landed, or a half-written destination being rolled back.
     ///
@@ -956,98 +945,57 @@ impl Editor {
         }
     }
 
-    /// Move a path to the trash — the system trash locally, a trash directory
-    /// under the remote home for a remote authority.
-    ///
-    /// This is the only removal the file explorer performs, and it is why
-    /// there is no recursive delete on the `FileSystem` trait any more. The
-    /// one that existed walked the tree itself, which meant it could be
-    /// pointed at a symlink and walk out of the tree it was asked to remove.
-    /// Nothing here walks anything: the entry is moved, whole, in one
-    /// operation, and the user can get it back.
-    fn trash_path(&self, path: &std::path::Path) -> std::io::Result<()> {
-        if self
-            .authority()
-            .filesystem
-            .remote_connection_info()
-            .is_some()
-        {
-            self.move_to_remote_trash(path)
-        } else {
-            trash::delete(path).map_err(std::io::Error::other)
+    /// Create the empty file (or, `is_dir`, the folder) `path`, with the
+    /// folders a relative name asked for: through the workspace server when
+    /// this window works through one (it tells the language servers), else
+    /// on the filesystem.
+    fn create_path(&self, path: &Path, is_dir: bool) -> std::io::Result<()> {
+        #[cfg(feature = "runtime")]
+        if let Some(docs) = &self.authority().shared_docs {
+            return docs.create_path(path, is_dir);
+        }
+        let fs = &self.authority().filesystem;
+        match is_dir {
+            true => fs.create_dir_all(path.as_host()),
+            false => path
+                .parent()
+                .map_or(Ok(()), |p| fs.create_dir_all(p.as_host()))
+                .and_then(|()| fs.create_file(path.as_host()).map(|_| ())),
         }
     }
 
-    fn move_to_remote_trash(&self, path: &std::path::Path) -> std::io::Result<()> {
-        // Get remote home directory
+    /// Copy the file or folder `src` to the free name `dst`: through the
+    /// workspace server when this window works through one, else on the
+    /// filesystem.
+    fn copy_path(&self, src: &Path, dst: &Path, is_dir: bool) -> std::io::Result<()> {
+        #[cfg(feature = "runtime")]
+        if let Some(docs) = &self.authority().shared_docs {
+            let to = docs.copy(src, dst)?;
+            return match to == dst {
+                true => Ok(()),
+                false => Err(std::io::Error::new(
+                    std::io::ErrorKind::AlreadyExists,
+                    format!("{} exists", dst.display()),
+                )),
+            };
+        }
         let fs = &self.authority().filesystem;
-        let home = fs.home_dir()?;
-        let trash_dir = fs.at(&home).join_rel(".local/share/fresh/trash");
-
-        // Create trash directory if it doesn't exist
-        if !self.authority().filesystem.exists(&trash_dir) {
-            self.authority().filesystem.create_dir_all(&trash_dir)?;
+        match is_dir {
+            true => fs.copy_dir_all(src.as_host(), dst.as_host()),
+            false => fs.copy(src.as_host(), dst.as_host()).map(|_| ()),
         }
+    }
 
-        // Generate unique name with timestamp to avoid collisions
-        let file_name = path
-            .file_name()
-            .unwrap_or_else(|| std::ffi::OsStr::new("unnamed"));
-        let timestamp = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_secs())
-            .unwrap_or(0);
-        let trash_name = format!("{}.{}", file_name.to_string_lossy(), timestamp);
-        let trash_path = fs
-            .at(&trash_dir)
-            .join_name(std::ffi::OsStr::new(&trash_name));
-
-        match self
-            .authority()
-            .filesystem
-            .rename(path.as_host(), trash_path.as_host_path())
-        {
-            Ok(()) => Ok(()),
-            Err(e) => {
-                // A trash directory under the remote home only works for
-                // paths on the same filesystem as that home: a rename cannot
-                // cross a mount point. That is not a corner case here — the
-                // cut/paste fallback that calls this only runs *because* a
-                // rename already reported `CrossesDevices`, so a second mount
-                // is known to be in play.
-                //
-                // Fall back to a trash directory beside the entry itself,
-                // which is on its filesystem by construction. This is what
-                // the freedesktop spec does for the same reason, with its
-                // `.Trash-$uid` at the mount root; a sibling is simpler and
-                // has the same property.
-                let Some(parent) = path.parent() else {
-                    return Err(e);
-                };
-                let local_trash = self
-                    .authority()
-                    .filesystem
-                    .at(parent.as_host())
-                    .join_name(std::ffi::OsStr::new(".fresh-trash"));
-                if !self
-                    .authority()
-                    .filesystem
-                    .exists(local_trash.as_host_path())
-                {
-                    self.authority()
-                        .filesystem
-                        .create_dir_all(local_trash.as_host_path())?;
-                }
-                let style = self.authority().filesystem.style();
-                let target = local_trash
-                    .as_host_path()
-                    .under(style)
-                    .join_name(std::ffi::OsStr::new(&trash_name));
-                self.authority()
-                    .filesystem
-                    .rename(path.as_host(), target.as_host_path())
-            }
+    /// Move a path to the trash ([`crate::services::trash`]): through the
+    /// workspace server when this window works through one (it closes its
+    /// documents of it and tells the language servers), else on the
+    /// filesystem. This is the only removal the file explorer performs.
+    fn trash_path(&self, path: &std::path::Path) -> std::io::Result<()> {
+        #[cfg(feature = "runtime")]
+        if let Some(docs) = &self.authority().shared_docs {
+            return docs.delete(path);
         }
+        crate::services::trash::trash(self.authority().filesystem.as_ref(), path)
     }
 
     /// Move `from` to `to`: through the workspace server when this window
@@ -1682,17 +1630,7 @@ impl Editor {
             match self.move_path(src, dst) {
                 Ok(()) => PasteOpOutcome::Ok,
                 Err(e) if e.kind() == std::io::ErrorKind::CrossesDevices => {
-                    let copy_result = if src_is_dir {
-                        self.authority()
-                            .filesystem
-                            .copy_dir_all(src.as_host(), dst.as_host())
-                    } else {
-                        self.authority()
-                            .filesystem
-                            .copy(src.as_host(), dst.as_host())
-                            .map(|_| ())
-                    };
-                    match copy_result {
+                    match self.copy_path(src, dst, src_is_dir) {
                         Ok(()) => {
                             // Copy landed. Now remove the source to complete
                             // the move. If that fails, surface it as a
@@ -1727,22 +1665,9 @@ impl Editor {
                 }
                 Err(e) => PasteOpOutcome::Failed(e),
             }
-        } else if src_is_dir {
-            match self
-                .authority()
-                .filesystem
-                .copy_dir_all(src.as_host(), dst.as_host())
-            {
-                Ok(()) => PasteOpOutcome::Ok,
-                Err(e) => PasteOpOutcome::Failed(e),
-            }
         } else {
-            match self
-                .authority()
-                .filesystem
-                .copy(src.as_host(), dst.as_host())
-            {
-                Ok(_) => PasteOpOutcome::Ok,
+            match self.copy_path(src, dst, src_is_dir) {
+                Ok(()) => PasteOpOutcome::Ok,
                 Err(e) => PasteOpOutcome::Failed(e),
             }
         }

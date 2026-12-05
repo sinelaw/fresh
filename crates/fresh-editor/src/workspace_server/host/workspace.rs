@@ -1145,9 +1145,7 @@ impl Workspace {
             }
             "fs.create" => {
                 let r: msg::FsCreate = args(op, m)?;
-                let p = ws.resolve(&r.path);
-                ws.create(&p, r.dir)?;
-                self.files_changed(&[(p, lsp::FileChange::Created)]);
+                self.fs_create(&ws.resolve(&r.path), r.dir)?;
                 json!(msg::Empty {})
             }
             "fs.rename" => {
@@ -1157,13 +1155,12 @@ impl Workspace {
             }
             "fs.delete" => {
                 let r: msg::FsDelete = args(op, m)?;
-                self.delete(&ws.resolve(&r.path))?;
+                self.fs_delete(&ws.resolve(&r.path))?;
                 json!(msg::Empty {})
             }
             "fs.copy" => {
                 let r: msg::FsCopy = args(op, m)?;
-                let to = ws.copy(&ws.resolve(&r.from), &ws.resolve(&r.to))?;
-                self.files_changed(&[(to.clone(), lsp::FileChange::Created)]);
+                let to = self.fs_copy(&ws.resolve(&r.from), &ws.resolve(&r.to))?;
                 json!(msg::Copied {
                     path: to.to_string_lossy().into_owned()
                 })
@@ -2230,6 +2227,26 @@ impl Workspace {
         self.rename(from, to)
     }
 
+    /// `fs.create`: a folder, or an empty file; the language servers told.
+    pub fn fs_create(&self, path: &Path, dir: bool) -> Result<()> {
+        self.ws.create(path, dir)?;
+        self.files_changed(&[(path.to_path_buf(), lsp::FileChange::Created)]);
+        Ok(())
+    }
+
+    /// `fs.delete`: the file or folder to the trash, its documents closed.
+    pub fn fs_delete(&self, path: &Path) -> Result<()> {
+        self.delete(path)
+    }
+
+    /// `fs.copy`: `from` copied to `to` (into it, when a folder), never over
+    /// an existing name; where it went.
+    pub fn fs_copy(&self, from: &Path, to: &Path) -> Result<PathBuf> {
+        let to = self.ws.copy(from, to)?;
+        self.files_changed(&[(to.clone(), lsp::FileChange::Created)]);
+        Ok(to)
+    }
+
     fn rename(&self, from: &Path, to: &Path) -> Result<()> {
         let mut docs = self.docs.lock().unwrap();
         Self::refuse_lazy(&mut docs, from, "moved")?;
@@ -2278,7 +2295,7 @@ impl Workspace {
     fn delete(&self, path: &Path) -> Result<()> {
         let mut docs = self.docs.lock().unwrap();
         Self::refuse_lazy(&mut docs, path, "deleted")?;
-        let removed = self.ws.remove(path);
+        let removed = self.ws.trash(path);
         let mut changes: Vec<_> = removed
             .is_ok()
             .then(|| (path.to_path_buf(), lsp::FileChange::Deleted))

@@ -178,6 +178,8 @@ impl Root {
     }
 
     /// A new empty file, or a folder (with its parents).
+    /// Create a folder, or an empty file (never over an existing one), with
+    /// the folders above it that a nested name asks for.
     pub fn create(&self, p: &Path, dir: bool) -> Result<()> {
         let fs = self.fs();
         if dir {
@@ -185,6 +187,9 @@ impl Root {
         } else {
             if self.exists(p) {
                 fail!(Exists, "{} exists", p.display());
+            }
+            if let Some(parent) = p.parent() {
+                fs.create_dir_all(host(parent).as_host_path())?;
             }
             self.write_file(p, "")?;
         }
@@ -200,17 +205,11 @@ impl Root {
         Ok(())
     }
 
-    /// Delete a file, or a folder and everything in it.
-    pub fn remove(&self, p: &Path) -> Result<()> {
-        let fs = self.fs();
-        if self.is_dir(p) {
-            for e in fs.read_dir(host(p).as_host_path())? {
-                self.remove(&PathBuf::from(e.path))?;
-            }
-            fs.remove_dir(host(p).as_host_path())?;
-        } else {
-            fs.remove_file(host(p).as_host_path())?;
-        }
+    /// Move a file or folder to the trash, whole ([`crate::services::trash`],
+    /// as the editor's file explorer removes one): nothing is walked, so a
+    /// symlink cannot lead it out of the tree.
+    pub fn trash(&self, p: &Path) -> Result<()> {
+        crate::services::trash::trash(self.fs().as_ref(), p)?;
         Ok(())
     }
 
@@ -446,7 +445,7 @@ mod tests {
             "folders first, then by name"
         );
 
-        ws.remove(&r.join("a")).unwrap();
+        ws.trash(&r.join("a")).unwrap();
         assert!(!ws.exists(&r.join("a")));
         assert_eq!(ws.stat(&r.join("b"))["dir"], true);
         assert_eq!(ws.stat(&r.join("a"))["exists"], false);

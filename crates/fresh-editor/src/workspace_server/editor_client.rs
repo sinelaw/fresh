@@ -30,7 +30,7 @@
 //! once the editor's own trust allows it: trusting here trusts the server's
 //! workspace too.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::ExitStatus;
 use std::sync::Arc;
 
@@ -813,42 +813,59 @@ impl SharedDocs {
     /// Move the file or folder `from` to `to`, and the server's documents
     /// at or under it with it.
     pub fn rename(&self, from: &Path, to: &Path) -> std::io::Result<()> {
-        let io = |e: anyhow::Error| match e.downcast_ref::<std::io::Error>() {
-            Some(io) => std::io::Error::new(io.kind(), e.to_string()),
-            None => std::io::Error::other(e.to_string()),
-        };
         match &self.link {
-            Link::InProcess { session } => session.fs_rename(from, to).map_err(io),
-            Link::Remote { .. } => {
-                let (tx, rx) = tokio::sync::oneshot::channel();
-                let Link::Remote { queue, runtime } = &self.link else {
-                    unreachable!()
-                };
-                queue
-                    .send(Job {
-                        op: "fs.rename",
-                        args: serde_json::json!({
-                            "from": from.to_string_lossy(),
-                            "to": to.to_string_lossy(),
-                        }),
-                        reply: Some(tx),
-                        edit_of: None,
-                    })
-                    .map_err(|_| {
-                        std::io::Error::other("the workspace server's connection is gone")
-                    })?;
-                runtime
-                    .block_on(async { tokio::time::timeout(DOC_TIMEOUT, rx).await })
-                    .map_err(|_| {
-                        std::io::Error::other("fs.rename: the workspace server did not answer")
-                    })?
-                    .map_err(|_| {
-                        std::io::Error::other("the workspace server's connection is gone")
-                    })?
-                    .map(|_| ())
-                    .map_err(io)
-            }
+            Link::InProcess { session } => session.fs_rename(from, to),
+            Link::Remote { .. } => self
+                .call(&msg::FsRename {
+                    from: from.to_string_lossy().into_owned(),
+                    to: to.to_string_lossy().into_owned(),
+                })
+                .map(|_| ()),
         }
+        .map_err(io_error)
+    }
+
+    /// Move the file or folder `path` to the trash, closing the server's
+    /// documents at or under it.
+    pub fn delete(&self, path: &Path) -> std::io::Result<()> {
+        match &self.link {
+            Link::InProcess { session } => session.fs_delete(path),
+            Link::Remote { .. } => self
+                .call(&msg::FsDelete {
+                    path: path.to_string_lossy().into_owned(),
+                })
+                .map(|_| ()),
+        }
+        .map_err(io_error)
+    }
+
+    /// Create the empty file (or, `dir`, the folder) `path`.
+    pub fn create_path(&self, path: &Path, dir: bool) -> std::io::Result<()> {
+        match &self.link {
+            Link::InProcess { session } => session.fs_create(path, dir),
+            Link::Remote { .. } => self
+                .call(&msg::FsCreate {
+                    path: path.to_string_lossy().into_owned(),
+                    dir,
+                })
+                .map(|_| ()),
+        }
+        .map_err(io_error)
+    }
+
+    /// Copy the file or folder `from` to `to` (into it, when a folder),
+    /// never over an existing name; where the copy went.
+    pub fn copy(&self, from: &Path, to: &Path) -> std::io::Result<PathBuf> {
+        match &self.link {
+            Link::InProcess { session } => session.fs_copy(from, to),
+            Link::Remote { .. } => self
+                .call(&msg::FsCopy {
+                    from: from.to_string_lossy().into_owned(),
+                    to: to.to_string_lossy().into_owned(),
+                })
+                .map(|c| PathBuf::from(c.path)),
+        }
+        .map_err(io_error)
     }
 
     /// Look at the documents' files: the editor's file poll paces the
@@ -1609,5 +1626,14 @@ mod tests {
             "the editor has the other client's edit: {:?}",
             ed.buffer_text()
         );
+    }
+}
+
+/// A server failure as the `io::Error` the editor's file operations report:
+/// its kind kept when it was one.
+fn io_error(e: anyhow::Error) -> std::io::Error {
+    match e.downcast_ref::<std::io::Error>() {
+        Some(io) => std::io::Error::new(io.kind(), e.to_string()),
+        None => std::io::Error::other(e.to_string()),
     }
 }
