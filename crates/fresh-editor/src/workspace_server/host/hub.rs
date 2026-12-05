@@ -69,6 +69,16 @@ impl Hub {
         self.clients.lock().unwrap().get_mut(&client)?.rx.take()
     }
 
+    /// Whether `client`'s stream was never opened; if so it cannot be from
+    /// now on (its receiving end is gone), so the client can be dropped.
+    pub fn close_unopened(&self, client: u64) -> bool {
+        self.clients
+            .lock()
+            .unwrap()
+            .get_mut(&client)
+            .is_some_and(|s| s.rx.take().is_some())
+    }
+
     /// The workspace `client` views (none: it views none); an unknown
     /// client is an error.
     pub fn workspace_of(&self, client: u64) -> anyhow::Result<Option<u64>> {
@@ -152,5 +162,24 @@ impl Room {
 
     pub fn viewers(&self) -> usize {
         self.hub.viewers(self.workspace)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A client whose stream was never opened is closed to it; one whose
+    /// stream is open is not.
+    #[test]
+    fn only_a_client_that_never_opened_its_stream_is_closed() {
+        let hub = Hub::default();
+        let opened = hub.register(None);
+        let idle = hub.register(None);
+        let _stream = hub.take_stream(opened).expect("its stream");
+        assert!(!hub.close_unopened(opened));
+        assert!(hub.close_unopened(idle));
+        // Too late to open it now.
+        assert!(hub.take_stream(idle).is_none());
     }
 }

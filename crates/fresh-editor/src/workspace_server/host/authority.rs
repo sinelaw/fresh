@@ -175,6 +175,10 @@ pub struct HostEnv {
     /// This machine's filesystem as the editor reaches it (none: the
     /// real one).
     pub filesystem: Option<Fs>,
+    /// The editor's directories, from which each workspace here gets its
+    /// own trust and environment ([`HostEnv::for_root`]); none: every
+    /// workspace runs under `trust` and `env` (a server of its own).
+    pub dirs: Option<crate::config_io::DirectoryContext>,
 }
 
 impl Default for HostEnv {
@@ -183,6 +187,31 @@ impl Default for HostEnv {
             trust: Arc::new(WorkspaceTrust::permissive()),
             env: Arc::new(EnvProvider::inactive()),
             filesystem: None,
+            dirs: None,
+        }
+    }
+}
+
+impl HostEnv {
+    /// The host environment of the workspace at `root` on this machine: its
+    /// own trust and environment, as an editor window there is born under
+    /// ([`SessionScope::for_workspace`]), so trusting one project trusts
+    /// that project alone.
+    ///
+    /// [`SessionScope::for_workspace`]: crate::services::authority::SessionScope::for_workspace
+    pub fn for_root(&self, root: &Path) -> HostEnv {
+        let Some(dirs) = &self.dirs else {
+            return self.clone();
+        };
+        let real: Fs = Arc::new(crate::model::filesystem::StdFileSystem);
+        let fs = self.filesystem.clone().unwrap_or(real);
+        let scope =
+            crate::services::authority::SessionScope::for_workspace(fs.as_ref(), dirs, root);
+        HostEnv {
+            trust: scope.trust,
+            env: scope.env,
+            filesystem: self.filesystem.clone(),
+            dirs: self.dirs.clone(),
         }
     }
 }

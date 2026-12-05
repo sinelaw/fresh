@@ -5,7 +5,7 @@
 // does that and calls these to redraw.
 
 import { type LiveSession } from "../lib/live_sessions.ts";
-import { type WidgetSpec, button, col, divider, dropdown, flexSpacer, hintBar, label, labeledSection, list, overlay, radio, raw, row, spacer, styledRow, text, toggle, tree, treeNode } from "../lib/widgets.ts";
+import { type WidgetSpec, button, col, divider, dropdown, flexSpacer, hintBar, label, labeledSection, list, overlay, radio, row, spacer, styledRow, text, toggle, tree, treeNode } from "../lib/widgets.ts";
 import { STATE_SYMBOL, sessionState } from "./agent_state.ts";
 import { type DockMenuState, type DockNode, type DockUi } from "./dock_state.ts";
 import { DATE_BUCKETS, type DateBucket, FOLDER_NODE_PREFIX, childFoldersOf, dateBucketOf, dockGroupBy, folderById, folderNodeKey, folderOfSession, isPinned, lastInteractionMs, sessionLastActiveDay, sessionNodeKey } from "./dock_store.ts";
@@ -1265,18 +1265,10 @@ export function buildDockSpec(dk: DockUi): WidgetSpec {
 
   const expandedSeed = dockTreeExpandedKeys(dk, dockTree);
 
-  // Pin the hint bar to the dock's bottom edge. The host tree renders
-  // only its actual content rows (it does not pad itself out to
-  // `visibleRows`), so with few sessions the hints used to sit directly
-  // under the last card with dead space *below* them. Measure the rows
-  // the visible tree content occupies and fill the gap with blank,
-  // non-interactive rows so `bottom` always lands on the dock's last
-  // rows. Zero when the tree fills or overflows its budget.
-  const treeRows = Math.min(listRows, dockTreeContentRows(dk, dockTree, expandedSeed));
-  const padRows = bottomRows > 0 ? Math.max(0, listRows - treeRows) : 0;
-  const bottomPad: WidgetSpec[] = padRows > 0
-    ? [raw(Array.from({ length: padRows }, () => ({ text: "" })))]
-    : [];
+  // Pin the hint bar to the dock's bottom edge: the spacer takes the rows
+  // the tree leaves (none when it fills its budget), as the host lays the
+  // dock out at its own height.
+  const bottomPad: WidgetSpec[] = bottomRows > 0 ? [flexSpacer("dock-bottom-pad")] : [];
 
   return col(
     dockTitleRow(),
@@ -1337,33 +1329,6 @@ export function buildDockSpec(dk: DockUi): WidgetSpec {
     ...bottomPad,
     ...bottom,
   );
-}
-
-// Screen rows the dock tree's *visible* content occupies, mirroring the
-// host renderer's accounting: descendants of a collapsed folder are
-// skipped (same ancestor-stack walk as the host's `visible_indices`,
-// against the same expansion set the tree is seeded/reconciled with), a
-// folder header is one row, and a session leaf is a bordered card
-// (`DOCK_CARD_HEIGHT` content rows + 2 border rows) in card density or
-// a single row in compact.
-export function dockTreeContentRows(dk: DockUi, t: DockTree, expandedKeys: string[]): number {
-  const card = dk.dockView === "card";
-  const open = new Set(expandedKeys);
-  const ancestorOpen: boolean[] = [];
-  let rows = 0;
-  for (let i = 0; i < t.nodes.length; i++) {
-    const depth = t.nodes[i].depth ?? 0;
-    // Truncate the ancestor stack to this node's depth, then the node
-    // is visible iff every remaining ancestor folder is open.
-    ancestorOpen.length = Math.min(ancestorOpen.length, depth);
-    if (ancestorOpen.every((o) => o)) {
-      rows += card && t.model[i].kind !== "folder" ? DOCK_CARD_HEIGHT + 2 : 1;
-    }
-    // Push this node's own openness so descendants see it; leaves act
-    // as open (they have no descendants to hide).
-    ancestorOpen.push(t.model[i].kind !== "folder" || open.has(t.keys[i]));
-  }
-  return rows;
 }
 
 // The folder keys to seed the tree's expansion with. During a search
@@ -1757,21 +1722,11 @@ export function contextMenuSpec(
   info: string[] = [],
 ): WidgetSpec {
   return col(
-    { kind: "raw", entries: [styledRow([{ text: " " + title, style: { bold: true } }])] },
-    ...info.map((n): WidgetSpec => ({
-      kind: "raw",
-      entries: [styledRow([{ text: " " + n, style: { fg: "ui.menu_disabled_fg" } }])],
-    })),
+    label(" " + title, { role: "title" }),
+    ...info.map((n) => label(" " + n, { role: "note" })),
     ...menuRows(items),
-    ...notes.map((n): WidgetSpec => ({
-      kind: "raw",
-      entries: [styledRow([{ text: " " + n, style: { fg: "diagnostic.warning_fg" } }])],
-    })),
-    { kind: "raw", entries: [
-      styledRow([
-        { text: " " + editor.t("dock.ctx_esc_close"), style: { fg: "ui.menu_disabled_fg" } },
-      ]),
-    ] },
+    ...notes.map((n) => label(" " + n, { role: "warning" })),
+    label(" " + editor.t("dock.ctx_esc_close"), { role: "note" }),
   );
 }
 

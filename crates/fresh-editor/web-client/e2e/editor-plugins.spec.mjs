@@ -47,6 +47,10 @@ const server = useServer({
       { step_id: 2, title: "Some ASCII", file_path: "ascii.txt", lines: [2, 2], explanation: "# Plain words\n\nThree foos on one line." },
     ],
   }),
+}, null, null, {
+  // git_statusbar's branch, an element the status bar shows only when its
+  // configuration names it (as in the terminal editor).
+  editor: { status_bar: { right: ["{read_only}", "{line_ending}", "{encoding}", "{language}", "{lsp}", "{git_statusbar:branch}", "{palette}"] } },
 });
 
 /** git in the server's project. */
@@ -135,6 +139,8 @@ test("search_replace finds the project's matches with the server's search, and R
   await ed.press("Alt+r");
   await ed.type("(\\w+) zebrafish");
   await expect(page.locator(".pane").filter({ hasText: "*Search/Replace*" })).toContainText("(2 matches / 1 files)");
+  // Replace All waits for the search to finish.
+  await expect(ed.status).toHaveText("Found 2 matches");
   await ed.press("Tab");
   await ed.type("$1 pin");
   await ed.press("Alt+Enter");
@@ -236,7 +242,8 @@ test("git_grep's prompt lists git's matches; its toolbar's Case toggle, drawn by
   await expect(ed.prompt.locator(".label")).toHaveText(/^Git grep:/);
   // The plugin's toolbar under the input: its Case toggle, unchecked.
   const toolbar = ed.prompt.locator(".toolbar");
-  await expect(toolbar).toContainText("[ ] Case");
+  const caseBox = toolbar.locator(".wtoggle", { hasText: "Case" }).locator("input");
+  await expect(caseBox).not.toBeChecked();
   // Case-insensitive, as configured: both lines.
   await ed.type("Needle");
   const items = ed.prompt.locator(".list .item .t");
@@ -244,7 +251,7 @@ test("git_grep's prompt lists git's matches; its toolbar's Case toggle, drawn by
   // A press on the toggle: the server's widget flips it, the plugin hears
   // `toggle` and searches again, matching case.
   await toolbar.getByText("Case").first().click();
-  await expect(toolbar).toContainText("[v] Case");
+  await expect(caseBox).toBeChecked();
   await expect(items).toHaveText(["grep.txt:1"]);
   await ed.press("Enter");
   await expect(ed.activeTab).toHaveText(/grep\.txt×$/);
@@ -584,7 +591,7 @@ test("markdown_toc lists a Markdown file's headings in a sidebar section; toggle
   const ed = new Editor(page, server());
   await ed.open("toc.md");
   const contents = page.locator("#sidebar .panel-section", { has: page.locator(".panel-head .t", { hasText: /^Contents$/ }) });
-  const rows = contents.locator(".section-surface .row");
+  const rows = contents.locator(".section-surface .wtree-row");
   // Opened with the file (its `auto_open`), the keyboard left in the editor.
   await expect(rows.filter({ hasText: "Title" })).toHaveCount(1);
   await expect(rows.filter({ hasText: "Second" })).toHaveCount(1);
@@ -601,7 +608,7 @@ test("markdown_toc lists a Markdown file's headings in a sidebar section; toggle
   await rows.filter({ hasText: "Third" }).click();
   await expect(ed.facts).toContainText("Ln 9,");
   await expect(contents).toHaveClass(/focused/);
-  await expect(contents).toBeFocused();
+  await expect(contents.locator(":focus")).toHaveCount(1);
   // Up browses the outline without moving the cursor; Enter jumps, and
   // the keyboard goes back to the editor.
   await ed.press("ArrowUp");

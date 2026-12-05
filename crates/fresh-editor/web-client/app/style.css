@@ -46,6 +46,8 @@ body {
 }
 #app { display: flex; flex-direction: column; height: 100vh; position: relative; }
 .cannot-start { margin: 2em; font-family: var(--mono); color: var(--fg); }
+.lost-server { position: fixed; inset: 0; z-index: 1000; display: flex; align-items: center; justify-content: center; background: rgba(0, 0, 0, 0.6); padding: 16px; }
+.lost-server-box { max-width: 36em; display: flex; flex-direction: column; align-items: center; gap: 1em; padding: 1.5em 2em; background: var(--panel); color: var(--fg); border: 1px solid var(--border); border-radius: 6px; font-family: var(--mono); text-align: center; }
 #topbar { display: flex; gap: 12px; align-items: center; padding: 4px 10px; background: var(--panel); border-bottom: 1px solid var(--border); }
 #topbar .brand { font-weight: 600; color: var(--emphasis); }
 #ws-name { margin-left: 6px; }

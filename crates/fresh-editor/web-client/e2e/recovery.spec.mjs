@@ -8,9 +8,10 @@ import { test, expect, useServer, Editor } from "./fixtures.mjs";
 const server = useServer({ "draft.txt": "draft\n", "copy.txt": "copy\n" });
 
 // Operation `op` of a client of the server's own (not the page's).
-async function api(url, op, args) {
+async function api(server, op, args) {
   const call = async (body) => {
-    const r = await fetch(`${url}api`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    const headers = { "Content-Type": "application/json", Authorization: `Bearer ${server.token()}` };
+    const r = await fetch(`${server.url}api`, { method: "POST", headers, body: JSON.stringify(body) });
     const j = await r.json();
     if (j.error) throw new Error(`${body.op}: ${j.error.message}`);
     return j.ok;
@@ -25,7 +26,7 @@ async function editUnsaved(ed, name, text) {
   await ed.open(name);
   await ed.type(text);
   await expect(ed.activeTab).toHaveText(`● ${name}×`);
-  await expect.poll(async () => (await api(ed.server.url, "doc.open", { path: name })).len).toBe(ed.server.read(name).length + text.length);
+  await expect.poll(async () => (await api(ed.server, "doc.open", { path: name })).len).toBe(ed.server.read(name).length + text.length);
 }
 
 test("a file's unsaved text and an unsaved copy come back as modified tabs after the server restarts", async ({ page, browser }) => {

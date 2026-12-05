@@ -25,7 +25,7 @@ protocol crate.
 |---|---|
 | `fresh --cmd serve [--port N] [DIR]` | The server alone, over HTTP, with the web client (`web` feature). `--ssh`, `--container` and `--agent` put the workspace on another host |
 | `fresh --web [ADDR]` | The session daemon on a server in the same process, serving it over HTTP (Fresh Desktop runs this). Browsers and `fresh -a` terminals share the session's documents. The server runs the language servers the browsers use |
-| `fresh --workspace-server ADDR` | The terminal editor as a client of a running server: files and processes through the server's agent pipe, terminals as server terminals, documents shared |
+| `fresh --workspace-server URL` | The terminal editor (URL: the address the server printed, `http://host:port/?token=…`) as a client of a running server: files and processes through the server's agent pipe, terminals as server terminals, documents shared |
 | `fresh` | The editor on a server in its own process, as a library (no port): its documents, saves, disk following, terminals and language servers are the server's. The session daemon serves that server over HTTP too with `--web` |
 
 Every window of the terminal editor is a client of one server in its

@@ -3,7 +3,7 @@
 Fresh split in two: a Rust **data server** (`src/workspace_server/`) that
 owns the workspaces of a machine, and thick clients that are the whole
 editor experience — the **web client** here (`app/`), and the terminal
-editor (`fresh --workspace-server ADDR`). The server is built on the
+editor (`fresh --workspace-server URL`). The server is built on the
 editor's own engine: the lazy piece-tree buffer, its filesystem
 abstraction, its authorities and the remote agent.
 
@@ -14,8 +14,15 @@ cargo run -p fresh-editor --features web -- --cmd serve [--port N] [--restricted
     [--ssh [user@]host[:port] | --container NAME_OR_ID | --agent] [--slow-network] [DIR]
 ```
 
-Then open the printed URL (`http://127.0.0.1:8090/` by default; the server
-listens on loopback only). `DIR` (default: the current directory) on the
+Then open the printed URL (`http://127.0.0.1:8090/?token=…` by default; the
+server listens on loopback only). The token is kept, for this user only,
+in the data folder (`workspace-server/token-ADDR`), so a page left open
+across a restart of the server on the same address is still let in (Fresh
+Desktop chooses its own, `FRESH_WEB_TOKEN`). The page keeps it as a cookie
+and drops it from the address; a page without it is refused (`Fresh cannot
+start: the server refused it`). A page whose event stream the server
+dropped (it restarted, or forgot the page) says so over the page, with a
+Reload. `DIR` (default: the current directory) on the
 host the flags name is the first workspace; the web client opens more, on
 any of these hosts, and moves between them (see Orchestrator).
 
@@ -321,7 +328,7 @@ only what the editor has no equivalent of. See `docs/internal/web-client-plan.md
 
 ## The terminal editor as a client
 
-`fresh --workspace-server 127.0.0.1:8090 [DIR]` runs the terminal editor
+`fresh --workspace-server 'http://127.0.0.1:8090/?token=…' [DIR]` (the address the server printed) runs the terminal editor
 as another thick client of this server, next to any browsers: it opens DIR
 (default: the current directory, a path on the server's machine) as a
 workspace and keeps everything of its own — buffers, undo, layout, keymaps,
@@ -342,14 +349,17 @@ The message types and the client are `crates/fresh-editor/src/workspace_server/p
 
 ## Protocol
 
-`POST /api` with a JSON object `{op, client, ...}` answers `{"ok": ...}` or
+Every request carries the server's token: a page as its cookie
+(`fresh_token`, set when the printed address is opened), a program as
+`Authorization: Bearer TOKEN`. One without it is answered 403, as is one
+the page's own origin did not send. `POST /api` with a JSON object `{op, client, ...}` answers `{"ok": ...}` or
 `{"error": {"code", "message"}}`: `code` is stable and meant for programs,
 `message` is for people. The client sends its operations that change
-documents or files (`doc.open`, `doc.close`, `doc.edit`, `doc.save`,
-`doc.reload`, `fs.write`, `fs.create`, `fs.rename`, `fs.delete`, `fs.copy`,
-`workspace.trust`) one at a time, each after the previous one is answered,
-so the server applies them in the order they were made; reads, searches and
-language-server requests are not held back. `hello` registers a client and returns its id; the
+documents, files or the configuration one at a time, each after the
+previous one is answered, so the server applies them in the order they were
+made; reads, searches and language-server requests are not held back. Which
+they are is the server's list (`msg::ORDERED`), which `hello` gives
+(`ordered`). `hello` registers a client and returns its id; the
 client then opens `GET /events?client=ID`, a Server-Sent Events stream of
 JSON events. When that stream ends the client is forgotten: its documents
 are closed, its watches removed and its processes killed.
@@ -939,6 +949,7 @@ A skin is CSS against the client's stable structure. `<html>` carries
 | `#popup`, `.ctxmenu` | hover and other pop-ups; every menu — the menu bar's, their submenus and the context menus: `.menu-item` rows (`.check`, `.label`, `.keys`; `.hi` highlighted, `.sub`, `.disabled`), `hr` separators, `.checks` on a menu with a check column |
 | `.panel` | a plugin panel: `.panel-head` (`.t`, `.panel-actions` > `.panel-action` buttons, `.x`), `.panel-body`; placed as `.panel-sidebar`, `.panel-right`, `.panel-bar`, `.panel-dialog` (over a `.backdrop`) |
 | `.ui-*` | the client's own controls (the explorer, its dialogs): `.ui-list` / `.ui-list-row` (`.sel`, `.header`; a tree's pinned ancestor rows `.sticky`, the innermost `.last`; while a row is dragged the list is `.dragging` and its landing row (or the list) `.drop-target`), `.ui-tree-row`, `.ui-input`, `.ui-button` (`.primary`), `.ui-toggle` (`.on`), `.ui-select`, `.ui-markdown` |
+| `.lost-server` | over the page when its event stream is lost: `.lost-server-box` (its words, a Reload `.ui-button`) |
 | `.float-layer`, `.float-box` | a plugin's floating panel: the layer over the client (`.scrim` behind a dialog), its box (`.modal`, `.popup`; `.frameless` for a full page such as the Workboard) with `.float-head` (`.float-title`, `.float-close`) over `.float-body`; docked in the left column it is `.panel.float-dock` |
 | `.w*` | a plugin's panel as the widget runtime draws it, in a floating box, a docked panel or a buffer: `.wpanel` holds `.wrow` / `.wcol`, `.wlabel` (its role: `.title`, `.heading`, `.note`, `.count`, `.key`, `.warning`, `.error`), `.wline`, `.wraw` (rows a plugin lays out in cells), `.wsection` (`legend`), `.wdivider`, `.whints` > `.whint` (`kbd` the key), `.wbutton` (`.primary`, `.danger`, `.bare`), `.wtoggle`, `.wradio` (`.wradio-option.on`), `.wdropdown` (`.wdropdown-value`, `.wdropdown-options` > `.wdropdown-option.sel`), `.wtext` > `.wfield` (`.wcombo`, `.wcompletions` > `.wcompletion.sel`), `.wprose` (markdown: `h1`–`h6`, `.md-code`, `.md-table`, `.md-item` with `.md-mark`), `.wlist` > `.wlist-row` and `.wtree` > `.wtree-row` (`.sel`; `.wtree.cards`; `.wtree-head`, `.wtree-check`, `.wtree-disclosure`, `.wtree-action`), `.wboard` > `.wboard-col` (`.wboard-head`, `.wboard-rule`, `.wboard-body` > `.wboard-card.sel`, `.wboard-empty`; `.wboard.focused`) |
 

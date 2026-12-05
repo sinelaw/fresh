@@ -571,7 +571,7 @@ function logged(plugin, what, e) { console.error(`plugin ${plugin}: ${what}: ${f
  *   authorityLabel: () => String,
  *   workspaces: () => WorkspaceEntry[],
  *   workspaceOpened: (WorkspaceEntry) => Undefined,
- *   runInTerminal: (String | Null, String | Null) => Promise<Number>,
+ *   runInTerminal: (String | Null, String | Null, String | Null) => Promise<Number>,
  *   root: () => String,
  *   editorConfig: () => EditorConfig,
  *   useConfig: (EditorConfig) => Undefined,
@@ -1018,6 +1018,10 @@ export class EditorPlugins {
     const { notes } = await rpc("release.notes", {});
     this.releaseNotes = notes;
     for (const p of plugins) if (RUNS.has(p.name)) this.run(p);
+    // The rest are the editor's but not run here yet (`RUNS`): said, so a
+    // missing feature is not a mystery.
+    const unrun = plugins.filter((p) => !RUNS.has(p.name)).map((p) => p.name);
+    if (unrun.length > 0) console.info(`plugins this client does not run yet: ${unrun.join(", ")}`);
     this.fire({ hook: "plugins_loaded", args: {} });
     // The editor's `editor_initialized`, which it fires once its plugins
     // are loaded and it is made.
@@ -2517,11 +2521,13 @@ export class EditorPlugins {
         if (opts.env !== undefined && opts.env !== null && Object.keys(opts.env).length > 0) throw new Error("createTerminal: this client starts no terminal with an environment of its own");
         const command = opts.command ?? [];
         const resume = opts.resume ?? [];
+        // Its name: the title asked for, else the terminal's own.
+        const name = opts.title ?? null;
         if (ed.workspaceId().includes(target)) {
-          const id = await ed.runInTerminal(command.length > 0 ? shLine(command) : null, resume.length > 0 ? shLine(resume) : null);
+          const id = await ed.runInTerminal(name, command.length > 0 ? shLine(command) : null, resume.length > 0 ? shLine(resume) : null);
           return { terminalId: id, bufferId: 0, splitId: null };
         }
-        const { term } = await rpc("term.open", { workspace: target, command: command.length > 0 ? shLine(command) : null, resume: resume.length > 0 ? shLine(resume) : null });
+        const { term } = await rpc("term.open", { workspace: target, name, command: command.length > 0 ? shLine(command) : null, resume: resume.length > 0 ? shLine(resume) : null });
         return { terminalId: term, bufferId: 0, splitId: null };
       })()),
       // A workspace on another machine, opened as a new window, in front
@@ -2563,7 +2569,8 @@ export class EditorPlugins {
         const result = started.then((h) => h.result).then((r) => ({ stdout: r.stdout, stderr: r.stderr, exit_code: r.code ?? -1 })).catch((e) => ({ stdout: "", stderr: failure(e), exit_code: -1 }));
         return {
           result,
-          get processId() { return 0; },
+          // No id here: the handle is how a process is reached.
+          get processId() { throw new Error("processId: this client gives no process id (use the handle's kill)"); },
           kill: async () => (await started).kill(),
           // (`result` is never rejected: a failure is its result.)
           then: (ok) => result.then(ok),
@@ -3639,7 +3646,8 @@ export class EditorPlugins {
         const result = started.then((h) => h.result);
         return {
           result,
-          get processId() { return 0; },
+          // No id here: the handle is how a process is reached.
+          get processId() { throw new Error("processId: this client gives no process id (use the handle's kill)"); },
           kill: async () => (await started).kill(),
           // (`result` is never rejected: a failure is its result.)
           then: (ok) => result.then(ok),

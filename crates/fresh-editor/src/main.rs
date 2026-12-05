@@ -184,10 +184,11 @@ struct Cli {
     #[arg(long, hide = true, value_name = "URL")]
     ssh_url: Option<String>,
 
-    /// Open the workspace through a workspace server (`host:port`, e.g. a
-    /// running `fresh --cmd serve`): files, processes and language servers on its
-    /// machine, shared with the browsers attached to it.
-    #[arg(long, value_name = "ADDR")]
+    /// Open the workspace through a workspace server (the address it
+    /// printed, `http://host:port/?token=…`, e.g. a running `fresh --cmd
+    /// serve`): files, processes and language servers on its machine, shared
+    /// with the browsers attached to it.
+    #[arg(long, value_name = "URL")]
     workspace_server: Option<String>,
 
     // === Deprecated flags from pre-subcommand CLI (hidden, with warnings) ===
@@ -3645,7 +3646,7 @@ fn run_server_command(args: &Args, web_addr: Option<String>) -> AnyhowResult<()>
         // one of its own).
         remote_info
             .is_none()
-            .then(|| fresh::workspace_server::editor_client::host_env_of(&authority)),
+            .then(|| fresh::workspace_server::editor_client::host_env_of(&authority, &dir_context)),
         // The editor's configuration: its language servers among it.
         std::sync::Arc::new(editor_config.clone()),
     )?);
@@ -3669,7 +3670,11 @@ fn run_server_command(args: &Args, web_addr: Option<String>) -> AnyhowResult<()>
     let startup_authority = Some(startup_authority);
     #[cfg(feature = "web")]
     if let Some(addr) = &web_addr {
-        fresh::workspace_server::http::serve_in_background(workspace_server.clone(), addr)?;
+        fresh::workspace_server::http::serve_in_background(
+            workspace_server.clone(),
+            addr,
+            &dir_context.data_dir,
+        )?;
     }
 
     let config = EditorServerConfig {
@@ -3708,8 +3713,14 @@ fn run_server_command(args: &Args, web_addr: Option<String>) -> AnyhowResult<()>
     // open, and the `fresh -a` invocation that attaches a terminal to the same
     // session. Sessions are keyed by working directory unless named, which is
     // exactly how `-a` resolves them.
+    // Only a build with the web client serves one (`--web` is refused
+    // without it).
+    #[cfg(feature = "web")]
     if let Some(addr) = &web_addr {
-        eprintln!("fresh web on http://{addr}");
+        eprintln!(
+            "fresh web on {}",
+            fresh::workspace_server::http::address(addr)
+        );
         match &args.session_name {
             Some(name) => eprintln!("attach a terminal to this session: fresh -a {name}"),
             None => eprintln!(

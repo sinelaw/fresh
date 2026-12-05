@@ -461,6 +461,28 @@ impl SessionScope {
             )),
         }
     }
+
+    /// The scope a workspace at `root` on this machine is born under: what
+    /// every editor window and every server workspace there gets, so a
+    /// trust decision for one project is that project's alone.
+    ///
+    /// Trust is keyed on the *repo* rather than on `root`: a session opened on
+    /// a linked git worktree is born under the main worktree's recorded
+    /// decision, so forking a worktree per agent doesn't re-ask the trust
+    /// question for code the user already vouched for. Env stays keyed on
+    /// `root` (a worktree can carry its own `.venv`).
+    pub fn for_workspace(
+        fs: &dyn crate::model::filesystem::FileSystem,
+        dirs: &crate::config_io::DirectoryContext,
+        root: &Path,
+    ) -> Self {
+        let trust_owner = crate::services::workspace_trust::trust_owner_root(fs, root);
+        Self::for_root(
+            root,
+            &dirs.project_state_dir(root),
+            &dirs.project_state_dir(&trust_owner),
+        )
+    }
 }
 
 impl Authority {

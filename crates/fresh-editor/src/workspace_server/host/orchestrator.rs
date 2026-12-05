@@ -1089,12 +1089,14 @@ impl Orchestrator {
     /// Reach a record's host (or take `host`, already reached), find its
     /// root there and start following it.
     fn start(&self, r: Record, host: Option<Arc<Authority>>) -> Result<Arc<Workspace>> {
+        let root = PathBuf::from(&r.root);
         let authority = match host {
             Some(h) => h,
-            None => authority::connect_spec(&r.meta.host, self.slow, &self.host_env)
-                .map_err(|e| err(Code::Failed, format!("cannot reach the host: {e}")))?,
+            None => {
+                authority::connect_spec(&r.meta.host, self.slow, &self.host_env.for_root(&root))
+                    .map_err(|e| err(Code::Failed, format!("cannot reach the host: {e}")))?
+            }
         };
-        let root = PathBuf::from(&r.root);
         if !authority
             .fs()
             .is_dir(root::host(&root).as_host_path())
@@ -1198,6 +1200,13 @@ impl Orchestrator {
             }
             None => None,
         };
+        if o.host == HostSpec::Local {
+            // Its own trust and environment, now that its folder is known,
+            // as an editor window there gets: trusting it trusts it alone.
+            authority = Arc::new(authority::Authority::local_with(
+                &self.host_env.for_root(&root),
+            ));
+        }
         if matches!(o.host, HostSpec::Container { .. }) {
             // Its programs and terminals run at the folder, now known.
             authority = authority::connect(&o.host, Some(&root), self.slow, &self.host_env)
@@ -1744,9 +1753,8 @@ impl Orchestrator {
     /// `hello`: a new client, viewing the workspace asked for, or the first
     /// one; none when it was closed (the client offers the others). The
     /// one request made before the client has an id.
-    pub fn hello(&self, m: &Value) -> Value {
-        // A malformed hello views the first workspace, as one naming none.
-        let hello: msg::Hello = serde_json::from_value(m.clone()).unwrap_or_default();
+    pub fn hello(&self, m: &Value) -> Result<Value> {
+        let hello: msg::Hello = args("hello", m)?;
         // One asleep starts for the client to view it (one that cannot be
         // started is not viewed: the client offers the others).
         let session = match hello.workspace {
@@ -1757,13 +1765,14 @@ impl Orchestrator {
             self.held.lock().unwrap().insert(s.id);
         }
         let id = self.hub.register(session.as_ref().map(|s| s.id));
-        json!({
+        Ok(json!({
             "client": id,
+            "ordered": msg::ORDERED,
             "workspace": session.map(|s| s.hello()),
             "workspaces": self.list(),
             "folders": self.folders(),
             "machines": self.all_machines(),
-        })
+        }))
     }
 
     /// Request `op` of client `client` (every request but `hello`).
@@ -2496,7 +2505,7 @@ mod tests {
         u64,
         UnboundedReceiver<crate::workspace_server::host::hub::Message>,
     ) {
-        let hello = orch.hello(&json!({ "workspace": ws }));
+        let hello = orch.hello(&json!({ "workspace": ws })).unwrap();
         let id = hello["client"].as_u64().unwrap();
         (id, orch.hub.take_stream(id).unwrap())
     }
@@ -2738,7 +2747,7 @@ mod tests {
 
         // A client asking for a closed workspace views none: it has the
         // list, and the built-in skins.
-        let hello = orch.hello(&json!({ "workspace": w1.id }));
+        let hello = orch.hello(&json!({ "workspace": w1.id })).unwrap();
         assert!(hello["workspace"].is_null());
         assert_eq!(hello["workspaces"].as_array().unwrap().len(), 1);
         let c = hello["client"].as_u64().unwrap();

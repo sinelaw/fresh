@@ -7,7 +7,7 @@
 import { filePath } from "./buffer.js";
 import { Pane } from "./view.js";
 import { Composites, CompositeIn } from "./composite.js";
-import { rpc, session, failure, leave } from "./rpc.js";
+import { rpc, attempt, session, failure, leave, orderedBy } from "./rpc.js";
 import { App, scrollToFraction, lspPosition, lspOffset } from "./app.js";
 import { Keyboard, loadUserKeys, keyNamed, typedBy } from "./keyboard.js";
 import { CopyPaste } from "./clipboard.js";
@@ -16,8 +16,7 @@ import { TerminalTabs } from "./terminal_tabs.js";
 import { DocFormat } from "./doc_format.js";
 import { FileOpening } from "./file_opening.js";
 import { everyPaneOf, panesOf, leavesOf, distributeEvenly } from "./splits.js";
-import { settingsOf, loadLocal, EDITOR_DEFAULTS } from "./settings.js";
-import { noEditorKeymap } from "./keymap.js";
+import { settingsOf, loadLocal } from "./settings.js";
 import { Editing, selectWord, selectLine, setBlock, toggleFoldAt, wordAt, bracketPair } from "./editing.js";
 import { Terminals } from "./terminal.js";
 import { UIKit } from "./ui.js";
@@ -97,7 +96,10 @@ async function main() {
   /** const queryParam: (String) => String | Null */
   const queryParam = (name) => params.get(name);
   const asked = params.get("ws");
-  const hello = await rpc("hello", { workspace: asked === null ? null : Number(asked) });
+  const greeted = await attempt("hello", { workspace: asked === null ? null : Number(asked) });
+  if (greeted.kind === "refused") { cannotStart(`the server refused it: ${greeted.detail}.`); return; }
+  const hello = greeted.value;
+  orderedBy(hello.ordered);
   session.client = hello.client;
   const ws = hello.workspace;
   // None to view (the one asked for was closed, or none is open): the page
@@ -115,12 +117,13 @@ async function main() {
     history.replaceState(null, "", `?${params}`);
   }
   // The editor's settings and keymap (its configuration's, for the
-  // workspace viewed); its defaults, when they cannot be had. And its whole
-  // configuration, which its plugins read (`getConfig`).
+  // workspace viewed), and its whole configuration, which its plugins read
+  // (`getConfig`). Without any of them the page does not start (it says
+  // why): it would be another editor than the user's.
   // (All asked at once, then each awaited: they are of different types.)
   const editorAsks = {
-    settings: rpc("settings.get", {}).catch((e) => { console.warn(`settings: ${failure(e)}`); return { settings: EDITOR_DEFAULTS, keymaps: ["default"] }; }),
-    keymap: rpc("keymap.get", {}).catch((e) => { console.warn(`keymap: ${failure(e)}`); return noEditorKeymap(); }),
+    settings: rpc("settings.get", {}),
+    keymap: rpc("keymap.get", {}),
     config: rpc("config.get", {}),
     indentation: rpc("config.indentation", {}),
     // The editor's own words for its language servers and its status
@@ -352,7 +355,7 @@ async function main() {
     // it comes.
     workspaceOpened: (w) => { app.workspaces.added(w); },
     // A terminal in this page's workspace, in a tab of the active split.
-    runInTerminal: (command, resume) => terminalTabs.run(command, resume),
+    runInTerminal: (name, command, resume) => terminalTabs.run(name, command, resume),
     root: () => app.root,
     editorConfig: () => app.editorConfig,
     // The configuration with this session's over it, as the server
@@ -482,6 +485,9 @@ async function main() {
     renderAll: () => { app.renderAll(); },
   };
   const terminals = new Terminals(terminalsEditor);
+  // A part of the page taking the focus keeps it from a terminal still to
+  // take it.
+  document.addEventListener("focusin", (e) => { terminals.focused(e.target); });
   // The terminals' tabs: the buffers, the splits, the active split, giving
   // one the keyboard, remembering the layout, closing a split, a new split
   // under the active one, and saying something.
@@ -625,4 +631,5 @@ async function main() {
   for (const path of early) openInTab(path, null, 1);
 }
 
-main();
+// What stops it starting is said on the page, not only in the console.
+main().catch((e) => { cannotStart(`${failure(e)}.`); });

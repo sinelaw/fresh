@@ -15,16 +15,25 @@ import { Palette, givenPrompt, givenItem } from "../js/palette.js";
 import { Sections } from "../js/sections.js";
 import { memoryBackend, blankEvent } from "../tree/memory.js";
 
-// Widget panels as the sections use them (js/widgets.js): each mount a
-// panel that keeps what it was sent and where it was shown.
-function widgetPanels() {
+// The page's widget runtime as the sections use it (js/widget_runtime.js):
+// each mount a panel that keeps where it is shown, what its plugin heard
+// from it, and whether it holds the keyboard.
+function widgetRuntime() {
   const mounted = [];
   return {
     mounted,
-    mount: (plugin, id, holder, spec, _options, place) => {
-      const p = { plugin, id, holder, spec, place, sent: [], shown: [], gone: false };
-      p.send = (o) => { p.sent.push(o); return Promise.resolve(null); };
-      p.show = (el, cols, rows, cw) => { p.shown.push([el, cols, rows, cw]); };
+    mount: (plugin, id, holder, spec) => {
+      const p = { plugin, id, holder, spec, focus: "", active: false, marks: [], shown: [], heard: [], gone: false };
+      p.show = (el) => { p.shown.push(el); };
+      p.hide = (el) => { p.shown = p.shown.filter((x) => x !== el); };
+      p.emit = (key, type, payload) => { p.heard.push([key, type, payload]); };
+      p.keyboard = (on, why) => {
+        if (p.active === on) return;
+        p.active = on;
+        if (!on) p.heard.push([p.focus, "blur", why]);
+        for (const m of p.marks) m();
+      };
+      p.takeKeyboard = () => { p.keyboard(true, {}); };
       mounted.push(p);
       return p;
     },
@@ -50,17 +59,15 @@ function page() {
   // The editor's plugins' sections: the buffer active, and what they did
   // to the page (the sidebar revealed, the editor given the keyboard, keys
   // pressed in them).
-  const panels = widgetPanels();
-  const host = { active: 1, revealed: 0, toEditor: 0, keys: [] };
+  const runtime = widgetRuntime();
+  const host = { active: 1, revealed: 0, toEditor: 0 };
   const sections = new Sections({
     chrome,
-    panels,
+    runtime,
     surface: (id) => ({ owner: id }),
     activeBufferId: () => host.active,
-    metrics: () => ({ cw: 8, lh: 18 }),
     revealSidebar: () => { host.revealed += 1; kit.showSidebar(true); },
     focusEditor: () => { host.toEditor += 1; },
-    key: (e, w) => { host.keys.push([e.key, w.id]); },
   });
   const parts = {
     menubar: (b) => { b.leaf("nav", "menubar", "", ""); },
@@ -81,7 +88,7 @@ function page() {
   };
   chrome.attach(mem.backend, (b) => { pageView(b, parts); });
   chrome.flush();
-  return { mem, chrome, kit, layer, palette, said, redraws, heard, focused, backTo, sections, panels, host };
+  return { mem, chrome, kit, layer, palette, said, redraws, heard, focused, backTo, sections, runtime, host };
 }
 
 // The live nodes whose id is `id`, or whose class has `cls`; a node's
@@ -155,12 +162,15 @@ test("a sidebar panel is drawn in the sidebar, with its head", () => {
 });
 
 test("a plugin's section is drawn in the sidebar after its panels, its body its panel's own element", () => {
-  const { mem, chrome, kit, sections, panels } = page();
+  const { mem, chrome, kit, sections, runtime } = page();
   kit.panel({ id: "explorer", title: "Explorer", place: "sidebar", onClose: null });
   const s = sections.mount("markdown_toc", 1, { kind: "tree" }, "Contents", 10, true, { buffer: null });
   chrome.flush();
-  // Its panel is the server's, laid out as a section's body.
-  assert.equal(panels.mounted[0].place, "section");
+  // Its panel is the runtime's, held as a section's, with no mode.
+  const [p] = runtime.mounted;
+  assert.equal(p.holder.place(), "section");
+  assert.equal(p.holder.mode(), "");
+  assert.equal(p.holder.bufferId, null);
   assert.deepEqual(byClass(mem, "t").map((n) => n.text), ["Explorer", "Contents"]);
   const sec = byClass(mem, "panel-section");
   assert.equal(sec.length, 1);
@@ -168,23 +178,25 @@ test("a plugin's section is drawn in the sidebar after its panels, its body its 
   assert.equal(attr(mem.nodes()[sec[0].parent], "id"), "side-panels");
   assert.equal(attr(sec[0], "data-section-plugin"), "markdown_toc");
   assert.equal(attr(sec[0], "data-section-panel"), "1");
-  // As tall as the rows it asks for, its panel's element placed in it.
+  // As tall as the rows it asks for, its panel drawn in its own element,
+  // placed in it.
   assert.equal(style(byClass(mem, "section-body")[0], "height"), "calc(10 * var(--lh))");
   assert.ok(mem.dump().includes("placed:surface"));
-  // Laid out, its panel is shown at its box in cells.
-  assert.ok(mem.fire("section-body", "resize", { ...blankEvent(), targetWidth: 200, targetHeight: 180 }));
-  assert.deepEqual(panels.mounted[0].shown, [[s.el, 25, 10, 8]]);
+  assert.deepEqual(p.shown, [s.el]);
   // The rows it asks for again (`sidebar_rows`).
   sections.setRows(s, 4);
   chrome.flush();
   assert.equal(style(byClass(mem, "section-body")[0], "height"), "calc(4 * var(--lh))");
-  // A remount keeps its place: a new panel, shown at the size laid out,
+  // A remount keeps its place and its element: a new panel drawn there,
   // under the new title; the old one goes.
   const again = sections.mount("markdown_toc", 1, { kind: "tree" }, "Contents (stale)", 4, true, { buffer: null });
   chrome.flush();
   assert.equal(again, s);
-  assert.equal(panels.mounted.length, 2);
-  assert.deepEqual(panels.mounted[1].shown, [[s.el, 25, 10, 8]]);
+  assert.equal(runtime.mounted.length, 2);
+  assert.ok(p.gone);
+  assert.deepEqual(p.shown, []);
+  assert.deepEqual(runtime.mounted[1].shown, [s.el]);
+  assert.equal(s.panel, runtime.mounted[1]);
   assert.deepEqual(byClass(mem, "t").map((n) => n.text), ["Explorer", "Contents (stale)"]);
   // Rows 0: what the column has left.
   sections.setRows(s, 0);
@@ -195,11 +207,12 @@ test("a plugin's section is drawn in the sidebar after its panels, its body its 
   sections.unmount(s);
   chrome.flush();
   assert.equal(byClass(mem, "panel-section").length, 0);
-  assert.ok(panels.mounted[1].gone);
+  assert.ok(runtime.mounted[1].gone);
+  assert.deepEqual(runtime.mounted[1].shown, []);
 });
 
 test("a section shows the sidebar on its own, and one about another buffer is parked", () => {
-  const { mem, chrome, sections, host } = page();
+  const { mem, chrome, sections, runtime, host } = page();
   host.active = 1;
   sections.mount("markdown_toc", 1, { kind: "tree" }, "Contents", 10, true, { buffer: 2 });
   chrome.flush();
@@ -211,78 +224,86 @@ test("a section shows the sidebar on its own, and one about another buffer is pa
   chrome.flush();
   assert.ok(!byId(mem, "sidebar")[0].cls.includes("hidden"));
   assert.equal(byClass(mem, "panel-section").length, 1);
-  // A focus asked for a parked section does nothing.
+  // Holding the keyboard when its buffer stops being the active one, it
+  // gives it up first, as the editor parks it.
+  const [s] = sections.get("markdown_toc", 1);
+  const [p] = runtime.mounted;
+  sections.focus(s);
+  assert.ok(p.active);
   host.active = 1;
   sections.activated();
-  const [s] = sections.get("markdown_toc", 1);
+  chrome.flush();
+  assert.ok(!p.active);
+  assert.deepEqual(p.heard, [["", "blur", {}]]);
+  assert.equal(byClass(mem, "panel-section").length, 0);
+  // A focus asked for a parked section does nothing.
+  const revealed = host.revealed;
   sections.focus(s);
-  assert.equal(host.revealed, 0);
-  assert.equal(s.focused, false);
+  assert.equal(host.revealed, revealed);
+  assert.ok(!p.active);
 });
 
-test("a section's close goes through the server, and the server's answer drops it", () => {
-  const { mem, chrome, sections, panels } = page();
-  const s = sections.mount("markdown_toc", 1, { kind: "tree" }, "Contents", 10, true, { buffer: null });
+test("a section's close tells its plugin and takes it out; so does its buffer closing", () => {
+  const { mem, chrome, sections, runtime } = page();
+  sections.mount("markdown_toc", 1, { kind: "tree" }, "Contents", 10, true, { buffer: null });
   chrome.flush();
+  const [p] = runtime.mounted;
   assert.ok(mem.fire("x", "mousedown", blankEvent()));
-  assert.deepEqual(panels.mounted[0].sent, [{ op: "widget.close", args: {} }]);
-  // Still drawn until the server says it is closed.
   chrome.flush();
-  assert.equal(byClass(mem, "panel-section").length, 1);
-  panels.mounted[0].holder.closed();
-  chrome.flush();
+  // Its plugin hears `cancel` on the focused control, and it goes.
+  assert.deepEqual(p.heard, [["", "cancel", {}]]);
+  assert.ok(p.gone);
   assert.equal(byClass(mem, "panel-section").length, 0);
   assert.deepEqual(sections.get("markdown_toc", 1), []);
-  assert.ok(s.panel === panels.mounted[0]);
+  // Esc in a section its plugin cancels (the runtime's `cancelled`) drops
+  // it, too.
+  sections.mount("markdown_toc", 1, { kind: "tree" }, "Contents", 10, true, { buffer: null });
+  chrome.flush();
+  runtime.mounted[1].holder.cancelled();
+  chrome.flush();
+  assert.equal(byClass(mem, "panel-section").length, 0);
   // Its buffer closed closes it as its × does; one not closable has none.
   sections.mount("other", 2, { kind: "tree" }, "Other", 0, false, { buffer: 1 });
   chrome.flush();
   const [other] = byClass(mem, "panel-section");
-  assert.equal(byClass(mem, "panel-section").length, 1);
   assert.deepEqual(under(mem, other).filter((n) => n.cls.split(" ").includes("x")), []);
   sections.bufferClosed(1);
-  assert.deepEqual(panels.mounted[1].sent, [{ op: "widget.close", args: {} }]);
+  chrome.flush();
+  assert.deepEqual(runtime.mounted[2].heard, [["", "cancel", {}]]);
+  assert.ok(runtime.mounted[2].gone);
+  assert.equal(byClass(mem, "panel-section").length, 0);
 });
 
-test("the keyboard follows a section: asked for, as the server says, and given back", () => {
-  const { mem, chrome, sections, panels, host } = page();
+test("the keyboard follows a section: asked for, given up by its keys, and given back", () => {
+  const { mem, chrome, sections, runtime, host } = page();
   const s = sections.mount("markdown_toc", 1, { kind: "tree" }, "Contents", 10, true, { buffer: null });
   chrome.flush();
-  const p = panels.mounted[0];
+  const [p] = runtime.mounted;
+  // `focus`: the sidebar shown, the panel holding the keyboard, drawn as
+  // focused.
   sections.focus(s);
   chrome.flush();
-  assert.deepEqual(p.sent, [{ op: "widget.focus", args: { focused: true } }]);
+  assert.ok(p.active);
   assert.equal(host.revealed, 1);
-  const sec = byClass(mem, "panel-section")[0];
-  assert.ok(sec.cls.includes("focused"));
-  assert.equal(sec.props.find((x) => x.key === "focus")?.value, "true");
-  // A key in it is the section's (the keyboard's route); a bare modifier
-  // is not.
-  assert.ok(mem.fire("panel-section", "keydown", { ...blankEvent(), key: "ArrowDown" }));
-  mem.fire("panel-section", "keydown", { ...blankEvent(), key: "Shift" });
-  assert.deepEqual(host.keys, [["ArrowDown", 1]]);
-  // The page's focus moving inside it keeps it; leaving it gives it up.
-  mem.fire("panel-section", "focusout", { ...blankEvent(), inside: true });
-  assert.equal(p.sent.length, 1);
-  mem.fire("panel-section", "focusout", blankEvent());
-  assert.deepEqual(p.sent.at(-1), { op: "widget.focus", args: { focused: false } });
-  // The server's say (a press on it; its Esc): the focus follows, and the
-  // editor has the keyboard back.
-  p.holder.keyboard(true);
-  chrome.flush();
   assert.ok(byClass(mem, "panel-section")[0].cls.includes("focused"));
-  p.holder.keyboard(false);
+  // Its keys giving it up (Esc; a key it leaves): the runtime says so,
+  // and the editor has the keyboard back.
+  p.keyboard(false, {});
+  p.holder.blurred();
   chrome.flush();
   assert.ok(!byClass(mem, "panel-section")[0].cls.includes("focused"));
   assert.equal(host.toEditor, 1);
-  // Unfocused, a key is not the section's.
-  mem.fire("panel-section", "keydown", { ...blankEvent(), key: "ArrowUp" });
-  assert.equal(host.keys.length, 1);
-  // `blur` gives it up to the editor.
+  // `blur` gives it up to the editor; once given up, `blur` does nothing.
   sections.focus(s);
   sections.blur(s);
-  assert.deepEqual(p.sent.at(-1), { op: "widget.focus", args: { focused: false } });
+  assert.ok(!p.active);
   assert.equal(host.toEditor, 2);
+  sections.blur(s);
+  assert.equal(host.toEditor, 2);
+  // Taken out holding the keyboard, it gives it to the editor.
+  sections.focus(s);
+  sections.unmount(s);
+  assert.equal(host.toEditor, 3);
 });
 
 test("the bottom dock shows its panels' tabs and one panel at a time", () => {
