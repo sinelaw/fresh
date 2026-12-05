@@ -22,7 +22,7 @@
 import { blockRows, blockOf, blockLast, nextShown, prevShown, ignoreMark, columnIn } from "./layout.js";
 import { byteLen } from "./utf8.js";
 import { found } from "./maybe.js";
-import { clustersAround, TAB } from "./clusters.js";
+import { clustersAround } from "./clusters.js";
 import { Lines } from "./buffer.js";
 
 // A line this long, in bytes, is indexed.
@@ -147,9 +147,9 @@ export class RowIndex {
   reach(x, e, li, at) {
     if (e.done || e.upto.at >= at) return;
     if (this.wrap) this.walk(x, e, li, e.upto, () => !e.done && e.upto.at < at);
-    // A cluster takes at most TAB columns a byte (a tab), so a walk to
+    // A cluster takes at most a tab's columns a byte, so a walk to
     // that column has passed `at`.
-    else this.reachColumn(x, e, li, e.upto.ord + TAB * (at - e.upto.at) + 1);
+    else this.reachColumn(x, e, li, e.upto.ord + x.o.tab * (at - e.upto.at) + 1);
   }
   // Without wrapping: index line `li` (`e`) up to column `col`.
   /** method reachColumn(x: TextLayout, e: LineRows, li: Number, col: Number) => Undefined */
@@ -448,9 +448,9 @@ export function columnOf(x, idx, p) {
     const m = markBefore(e.marks, p - ls);
     from = { at: ls + m.at, col: m.ord };
   }
-  // A cluster takes at most TAB columns a byte (a tab): a row cut there
+  // A cluster takes at most a tab's columns a byte: a row cut there
   // has passed `p`.
-  for (const r of blockRows(x, li, from.at, from.col, from.col + TAB * (p - from.at) + 1, ignoreMark)) {
+  for (const r of blockRows(x, li, from.at, from.col, from.col + x.o.tab * (p - from.at) + 1, ignoreMark)) {
     if (r.kind === "text") return columnIn(r, p);
   }
   return 0;

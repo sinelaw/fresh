@@ -1447,6 +1447,11 @@ export class App {
     b.setInfo(info);
     if (indentationKey(b) !== was) this.learnIndentation(b);
   }
+  // Buffer `b`'s indentation: the editor's for it, or, while that is
+  // still being asked for, the editor's for a buffer of no file and no
+  // language. Its tab stops, its indent unit and what plugins are told.
+  /** method indentationOf(b: Buffer) => Indentation */
+  indentationOf(b) { return b.indentation.at(0) ?? this.plainIndentation; }
   // Buffer `b`'s indentation, as the editor resolves it for a buffer it
   // opens (`config.indentation`: its file's .editorconfig, else its
   // language's settings, else the editor's).

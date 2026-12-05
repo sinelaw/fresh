@@ -266,6 +266,7 @@ async function main() {
     lspOffers: (buf, method) => app.lspOffers(buf, method),
     bracketPair: (buf, pos) => bracketPair(app.syntaxOf(buf), buf, pos),
     syntaxOf: (buf) => app.syntaxOf(buf),
+    indentationOf: (buf) => app.indentationOf(buf),
     wantColours: (buf, from, to) => { for (const hl of app.hl) hl.want(buf, from, to); },
   };
   // Editing: say something, apply an edit (as typed, or not), hear that a
@@ -277,6 +278,7 @@ async function main() {
     autoClose: () => app.settings.flags.auto_close === true,
     lspAvailable: (b) => app.lspAvailable(b),
     syntaxOf: (b) => app.syntaxOf(b),
+    indentationOf: (b) => app.indentationOf(b),
     lspPosition: (b, pos) => lspPosition(b, pos),
     lspOffset: (b, line, character) => lspOffset(b, line, character),
   };
@@ -366,7 +368,7 @@ async function main() {
     keyLabelIn: (command, mode) => keyboard.editorKeymap.labels[command]?.[mode] ?? null,
     pluginAction: (name, id) => { keyboard.pluginAction(name, id); },
     pluginActions: () => keyboard.pluginActions,
-    plainIndentation: () => app.plainIndentation,
+    indentationOf: (b) => app.indentationOf(b),
     published: () => app.published,
     metrics: () => app.metrics,
     areaBox: () => app.areaBox,

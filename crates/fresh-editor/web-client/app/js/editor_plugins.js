@@ -211,12 +211,10 @@ function activationOf(call, activation, start, end) {
   return { scope: { start, end }, ifCursorIn: activation === "if-cursor-in" };
 }
 
-// A buffer's indentation as `listBuffers` gives it: the editor's for it
-// (`config.indentation`), or, while that is still being asked for, the
-// editor's for a buffer of no file and no language.
+// A buffer's indentation as `listBuffers` gives it (`config.indentation`).
 /** function indentationOf(ed: PluginsEditor, b: Buffer) => Indentation */
 function indentationOf(ed, b) {
-  const i = b.indentation.at(0) ?? ed.plainIndentation();
+  const i = ed.indentationOf(b);
   return { tab_size: i.tab_size, use_tabs: i.use_tabs };
 }
 
@@ -579,7 +577,7 @@ function logged(plugin, what, e) { console.error(`plugin ${plugin}: ${what}: ${f
  *   keyLabelIn: (String, String) => String | Null,
  *   pluginAction: (String, String) => Undefined,
  *   pluginActions: () => Map<String, String>,
- *   plainIndentation: () => Indentation,
+ *   indentationOf: (Buffer) => Indentation,
  *   published: () => Map<String, PublishedDiagnostic[]>,
  *   metrics: () => {cw: Number, lh: Number},
  *   areaBox: () => DOMRect,

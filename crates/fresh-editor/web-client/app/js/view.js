@@ -7,7 +7,7 @@ import { setClass, escapeHtml } from "./dom.js";
 import { layoutOf, measuring, layoutKey, rowsFrom, blockRows, blockOf, ignoreMark, applies, active, columnIn, byteAtColumn, rowEndOf } from "./layout.js";
 import { RowIndex, rowStart, settledTop, rowsDown, rowsUp, earlier, textPlace, columnStart, columnOf, fractionOf, topAtFraction, lineRows, rowsAbove, rowsInto } from "./rows.js";
 import { byteLen } from "./utf8.js";
-import { clustersAround, widthFrom, wordCharAt, isPrintable, TAB } from "./clusters.js";
+import { clustersAround, widthFrom, wordCharAt, isPrintable } from "./clusters.js";
 import { shiftPos } from "./ot.js";
 import { ENSURE_AFTER, terminalOf, filePath } from "./buffer.js";
 import { color, themed } from "./highlight.js";
@@ -327,6 +327,7 @@ export function copyTab(v, to, index) {
  *   lspOffers: (Buffer, String) => Boolean,
  *   bracketPair: (Buffer, Number) => {at: Number, match: Number} | Null,
  *   syntaxOf: (Buffer) => LineSyntax,
+ *   indentationOf: (Buffer) => Indentation,
  *   wantColours: (Buffer, Number, Number) => Undefined,
  *   compositeOf: (Buffer) => CompositeView[],
  *   compositeSyntax: (CompositeView, Number, Number) => Span[],
@@ -777,7 +778,7 @@ export class Pane {
       mode: v.mode,
       wrap: v.opts.wrap,
       width,
-      tab: TAB,
+      tab: this.editor.indentationOf(buf).tab_size,
       cursors: v.cursors.map((c) => c.pos),
       folds: v.folds,
       whitespace: s.flags.show_whitespace === true,
@@ -1126,11 +1127,12 @@ export class Pane {
     }
     // (A buffer may say for itself: `setIndentationGuide`.)
     if ((buf.indentGuides.at(0) ?? s.flags.show_indent_guides) === true) {
+      const tab = this.editor.indentationOf(buf).tab_size;
       const indentOf = (li) => {
         const lead = /^[ \t]*/.exec(L.lines[li]);
         const m = lead ? lead[0] : "";
         if (m.length === L.lines[li].length) return -1;
-        return widthFrom(m, 0, TAB);
+        return widthFrom(m, 0, tab);
       };
       let next = -1;
       const ind = rows.map(() => 0);
@@ -1142,7 +1144,7 @@ export class Pane {
         if (w >= 0) next = w;
       }
       rows.forEach((row, r) => {
-        for (let c = 0; c < ind[r]; c += TAB) guides += `<div class="guide" style="left:${c * cw}px;top:${r * lh}px;height:${lh}px"></div>`;
+        for (let c = 0; c < ind[r]; c += tab) guides += `<div class="guide" style="left:${c * cw}px;top:${r * lh}px;height:${lh}px"></div>`;
       });
     }
     if (this.drawn.rulers !== guides) { this.rulersEl.innerHTML = guides; this.drawn.rulers = guides; }
@@ -1645,7 +1647,7 @@ export class Pane {
     if (p == null || L === null) return noCorner();
     if (drawsDocument(v)) {
       const li = L.indexOf(p);
-      return [{ line: li, col: widthFrom(L.lines[li].slice(0, L.idxOf(li, p)), 0, TAB) }];
+      return [{ line: li, col: widthFrom(L.lines[li].slice(0, L.idxOf(li, p)), 0, this.editor.indentationOf(v.buf).tab_size) }];
     }
     const rect = this.textEl.getBoundingClientRect();
     return [{ line: L.indexOf(p), col: Math.max(0, Math.round((x - rect.left) / this.metrics().cw)) }];

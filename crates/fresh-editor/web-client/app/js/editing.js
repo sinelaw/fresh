@@ -10,14 +10,13 @@ import { byteLen, isLow } from "./utf8.js";
 import { plural } from "./words.js";
 import { View, Pane, sel, cursorAt, selecting } from "./view.js";
 import { rpc } from "./rpc.js";
-import { clustersOf, clustersAround, unitsOf, widthOf, widthFrom, wordCharAt, TAB } from "./clusters.js";
+import { clustersOf, clustersAround, unitsOf, widthOf, widthFrom, wordCharAt } from "./clusters.js";
 import { crBefore } from "./layout.js";
 import { drawsDocument, foldRange as docFoldRange } from "./doc.js";
 import { CLOSE, partnerOf, openerBefore } from "./brackets.js";
 import { LineSyntax } from "./hl.js";
 
 const PAIRS = new Map([["(", ")"], ["[", "]"], ["{", "}"], ['"', '"'], ["'", "'"], ["`", "`"]]);
-const INDENT = "    ";
 
 // No block folds there.
 /** function noFold() => Range[] */
@@ -30,14 +29,14 @@ const NO_RANGES = null;
 // The screen column of UTF-16 index `idx` in `line` (tabs to the next stop,
 // each cluster as wide as it is drawn), and the index of the cluster at or
 // before column `col`.
-/** function colOf(line: String, idx: Number) => Number */
-function colOf(line, idx) { return widthFrom(line.slice(0, idx), 0, TAB); }
-/** function idxAt(line: String, col: Number) => Number */
-function idxAt(line, col) {
+/** function colOf(line: String, idx: Number, tab: Number) => Number */
+function colOf(line, idx, tab) { return widthFrom(line.slice(0, idx), 0, tab); }
+/** function idxAt(line: String, col: Number, tab: Number) => Number */
+function idxAt(line, col, tab) {
   const c = clustersOf(line);
   let at = 0, i = 0;
   for (let k = 0; k < c.n; k++) {
-    const w = line.charCodeAt(i) === 9 ? TAB - (at % TAB) : widthOf(c, k);
+    const w = line.charCodeAt(i) === 9 ? tab - (at % tab) : widthOf(c, k);
     if (at + w > col) break;
     at += w;
     i += unitsOf(c, k);
@@ -232,10 +231,10 @@ export function shrinkSelection(pane) {
 function cursorsKey(cs) { return cs.map((c) => `${c.anchor}:${c.pos}`).join(); }
 
 // Where a position is as a block's corner: {line, col}.
-function cornerAt(b, p) {
+function cornerAt(b, p, tab) {
   const L = b.held;
   const li = L.indexOf(p);
-  return { line: li, col: colOf(L.lines[li], L.idxOf(li, p)) };
+  return { line: li, col: colOf(L.lines[li], L.idxOf(li, p), tab) };
 }
 
 // The block that starts at window line `li`: in a document, the one its
@@ -353,13 +352,14 @@ export function wordAt(b, p, max) {
 export function setBlock(pane, anchor, head) {
   const v = pane.view;
   const L = v.buf.held;
+  const tab = pane.editor.indentationOf(v.buf).tab_size;
   const lo = Math.min(anchor.line, head.line), hi = Math.max(anchor.line, head.line);
   // A cursor on each line, the head's line's first (the primary).
   const lines = [head.line];
   for (let k = lo; k <= hi; k++) if (k !== head.line) lines.push(k);
   v.cursors = lines.map((k) => {
     const line = L.lines[k];
-    const at = (col) => L.posAt(k, idxAt(line, col));
+    const at = (col) => L.posAt(k, idxAt(line, col, tab));
     return selecting(at(head.col), at(anchor.col));
   });
   v.block = [{ anchor, head, key: cursorsKey(v.cursors) }];
@@ -491,7 +491,7 @@ export function blockSelect(pane, dl, dc) {
   const v = pane.view;
   for (const L of listOf(v.buf.text)) {
     // The rectangle kept for this view's cursors, else one at the primary.
-    let anchor = cornerAt(v.buf, v.primary.pos);
+    let anchor = cornerAt(v.buf, v.primary.pos, pane.editor.indentationOf(v.buf).tab_size);
     let head = { ...anchor };
     for (const k of v.block.filter((x) => x.key === cursorsKey(v.cursors)).slice(0, 1)) { anchor = k.anchor; head = { ...k.head }; }
     head.line = Math.max(0, Math.min(L.count - 1, head.line + dl));
@@ -549,6 +549,7 @@ function occurrences(L, needle) {
  *   autoClose: () => Boolean,
  *   lspAvailable: (Buffer) => Boolean,
  *   syntaxOf: (Buffer) => LineSyntax,
+ *   indentationOf: (Buffer) => Indentation,
  *   lspPosition: (Buffer, Number) => LspPos | Null,
  *   lspOffset: (Buffer, Number, Number) => Number | Null,
  * } */
@@ -863,6 +864,7 @@ export class Editing {
       const ln = lineAt(b, s.start);
       const before = ln.text.slice(0, b.held.idxOf(ln.i, s.start));
       const indent = ln.text.slice(0, ln.text.length - ln.text.replace(/^[ \t]+/, "").length);
+      const unit = this.indentUnit(b);
       if (lang === "markdown") {
         // Continue a list item.
         for (const m of listOf(/^(\s*)([-*+]|\d+[.)])\s+(\[[ x]\]\s+)?/.exec(before))) {
@@ -876,16 +878,17 @@ export class Editing {
       const opens = /[{([]$/.test(t) || (lang === "python" && t.endsWith(":"));
       const next = charAtPos(b, s.end);
       if (opens && next != null && CLOSE.has(next) && PAIRS.get(t.slice(-1)) === next) {
-        const inner = "\n" + indent + INDENT;
+        const inner = "\n" + indent + unit;
         return putWith(s.start, s.end, inner + "\n" + indent, byteLen(inner), null);
       }
-      return put(s.start, s.end, "\n" + indent + (opens ? INDENT : ""));
+      return put(s.start, s.end, "\n" + indent + (opens ? unit : ""));
     });
   }
 
   /** method backspace(pane: Pane, word: Boolean) => Undefined */
   backspace(pane, word) {
     const b = pane.view.buf;
+    const size = this.editor.indentationOf(b).tab_size;
     this.replace(pane, (c) => {
       const s = sel(c);
       if (s) return put(s.start, s.end, "");
@@ -895,7 +898,7 @@ export class Editing {
       const before = ln.text.slice(0, b.held.idxOf(ln.i, c.pos));
       // In leading whitespace, remove one indent level.
       if (before.length > 0 && /^ +$/.test(before)) {
-        const n = before.length % INDENT.length === 0 ? INDENT.length : before.length % INDENT.length;
+        const n = before.length % size === 0 ? size : before.length % size;
         return put(c.pos - n, c.pos, "");
       }
       const prev = charBefore(b, c.pos), next = charAtPos(b, c.pos);
@@ -916,21 +919,31 @@ export class Editing {
     });
   }
 
+  // The text one level of indentation is in buffer `b`: a tab, or a tab's
+  // width of spaces (`config.indentation`).
+  /** method indentUnit(b: Buffer) => String */
+  indentUnit(b) {
+    const i = this.editor.indentationOf(b);
+    return i.use_tabs ? "\t" : " ".repeat(i.tab_size);
+  }
+
   indent(pane, dir) {
     const v = pane.view;
     const b = v.buf;
     const L = b.held;
-    if (dir > 0 && v.cursors.every((c) => !sel(c))) return this.type(pane, INDENT);
+    const unit = this.indentUnit(b);
+    const size = this.editor.indentationOf(b).tab_size;
+    if (dir > 0 && v.cursors.every((c) => !sel(c))) return this.type(pane, unit);
     const sels = v.cursors.map((c) => ({ c, s: sel(c), span: lineSpan(b, c) }));
     const lines = new Set();
     for (const x of sels) for (let i = x.span[0]; i <= x.span[1]; i++) lines.add(i);
     const ops = [];
     for (const i of [...lines].sort((a, z) => z - a)) {
-      if (dir > 0) ops.push(insOp(L.starts[i], INDENT));
+      if (dir > 0) ops.push(insOp(L.starts[i], unit));
       else {
-        // An indent's spaces (up to four), else a tab.
+        // An indent's spaces (up to a tab's width), else a tab.
         const line = L.lines[i];
-        const spaces = Math.min(4, line.length - line.replace(/^ +/, "").length);
+        const spaces = Math.min(size, line.length - line.replace(/^ +/, "").length);
         const n = spaces > 0 ? spaces : line.startsWith("\t") ? 1 : 0;
         if (n > 0) ops.push(delOp(L.starts[i], n));
       }
