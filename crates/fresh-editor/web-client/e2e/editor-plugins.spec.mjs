@@ -47,6 +47,10 @@ const server = useServer({
       { step_id: 2, title: "Some ASCII", file_path: "ascii.txt", lines: [2, 2], explanation: "# Plain words\n\nThree foos on one line." },
     ],
   }),
+}, null, null, {
+  // git_statusbar's branch, an element the status bar shows only when its
+  // configuration names it (as in the terminal editor).
+  editor: { status_bar: { right: ["{read_only}", "{line_ending}", "{encoding}", "{language}", "{lsp}", "{git_statusbar:branch}", "{palette}"] } },
 });
 
 /** git in the server's project. */

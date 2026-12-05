@@ -545,7 +545,13 @@ export class PluginPanel {
     b.on("keydown", (e) => { this.keydown(e); });
     b.on("focusin", (e) => { if (!e.inside) this.keyboard(true, {}); });
     b.on("focusout", (e) => { if (!e.inside) this.runtime.left(this); });
-    b.on("mousedown", (_e) => { this.pressed(); });
+    // A press in a prompt's toolbar is its control's, and the prompt's
+    // input keeps the keyboard (Enter still picks): the press moves no
+    // focus.
+    b.on("mousedown", (e) => {
+      if (this.holder.place() === "toolbar") e.preventDefault();
+      this.pressed();
+    });
     this.widget(b, c, this.spec, "w");
     b.close();
     // The page's focus to go into the panel and no control drawn took it
