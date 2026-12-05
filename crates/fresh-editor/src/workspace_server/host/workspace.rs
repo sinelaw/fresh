@@ -2889,7 +2889,7 @@ mod tests {
     /// A server with one local workspace in a new folder.
     fn app(trusted: bool) -> (tempfile::TempDir, Orchestrator, Arc<Workspace>) {
         let dir = tempfile::tempdir().unwrap();
-        let orch = Orchestrator::new(false, None);
+        let orch = Orchestrator::new(None);
         let (s, _) = orch
             .open(&Open::new(
                 HostSpec::Local,

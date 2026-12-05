@@ -35,7 +35,7 @@ impl Server {
             std::fs::write(dir.path().join(name), text).unwrap();
         }
         let root = dir.path().canonicalize().unwrap();
-        let orch = Arc::new(Orchestrator::new(false, None));
+        let orch = Arc::new(Orchestrator::new(None));
         orch.open(&Open::new(HostSpec::Local, root.to_str().unwrap(), true))
             .unwrap();
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();

@@ -1,7 +1,7 @@
 //! The editor as a client of a workspace server (`fresh --workspace-server
 //! ADDR`).
 //!
-//! A workspace server (`fresh --cmd serve`) holds the workspaces of one
+//! A workspace server (`fresh --web`) holds the workspaces of one
 //! machine: their files, the unsaved text of open documents, processes,
 //! terminals and language servers. Browsers attach to it as thick clients;
 //! so does the editor, keeping everything it does — buffers, undo, layout,
@@ -101,7 +101,7 @@ pub fn process_server(data_dir: &Path) -> Arc<Orchestrator> {
                 Arc::new(crate::model::filesystem::StdFileSystem),
                 data_dir.to_path_buf(),
             );
-            let orch = Orchestrator::new(false, Some(registry));
+            let orch = Orchestrator::new(Some(registry));
             if let Err(e) = orch.open_registry() {
                 tracing::warn!("workspace server: the dock was not read: {e:#}");
             }

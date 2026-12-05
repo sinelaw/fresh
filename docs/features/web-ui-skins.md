@@ -1,6 +1,6 @@
 # Web Client Skins
 
-The web client (`fresh --web`, `fresh --cmd serve`, and the desktop app) can be dressed in a **skin**.
+The web client (`fresh --web` and the desktop app) can be dressed in a **skin**.
 
 A theme colours the page; a **skin** dresses it: the frame around the
 editor, where the chrome goes and how it looks, its type and density, and the

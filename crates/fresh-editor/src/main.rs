@@ -185,9 +185,9 @@ struct Cli {
     ssh_url: Option<String>,
 
     /// Open the workspace through a workspace server (the address it
-    /// printed, `http://host:port/?token=…`, e.g. a running `fresh --cmd
-    /// serve`): files, processes and language servers on its machine, shared
-    /// with the browsers attached to it.
+    /// printed, `http://host:port/?token=…`, e.g. a running `fresh --web`):
+    /// files, processes and language servers on its machine, shared with the
+    /// browsers attached to it.
     #[arg(long, value_name = "URL")]
     workspace_server: Option<String>,
 
@@ -1566,6 +1566,19 @@ fn extract_ssh_url_from_files(files: &[String]) -> AnyhowResult<Option<String>> 
     }
 
     Ok(Some(remote_location_to_ssh_url(first)))
+}
+
+/// The paths of remote `files` (`user@host:path`, `ssh://…`) on their host,
+/// which a daemon whose authority is that host opens. Parse errors were
+/// already surfaced by [`extract_ssh_url_from_files`].
+fn remote_paths(files: &[String]) -> Vec<String> {
+    files
+        .iter()
+        .filter_map(|f| match parse_location(f) {
+            Ok(ParsedLocation::Remote(r)) => Some(r.path),
+            _ => None,
+        })
+        .collect()
 }
 
 /// Parse a standalone `ssh://…` URL passed via the internal
@@ -3476,7 +3489,14 @@ fn run_server_command(args: &Args, web_addr: Option<String>) -> AnyhowResult<()>
     // `spawn_server_detached`.  If present, we connect here — before
     // building any editor config — so config loading can key off the
     // remote working directory.
-    let remote_info = match args.ssh_url.as_deref() {
+    // `fresh --web user@host:path` has no client to forward one: its own
+    // files name the host, as they do for `fresh -a` and a plain `fresh`.
+    let ssh_url = match (&args.ssh_url, &web_addr) {
+        (Some(url), _) => Some(url.clone()),
+        (None, Some(_)) => extract_ssh_url_from_files(&args.files)?,
+        (None, None) => None,
+    };
+    let remote_info = match ssh_url.as_deref() {
         Some(url) => Some(parse_ssh_url_arg(url)?),
         None => None,
     };
@@ -3552,10 +3572,10 @@ fn run_server_command(args: &Args, web_addr: Option<String>) -> AnyhowResult<()>
     // files from its own command line ride in on the config and are queued once
     // the editor is up. The detached daemon leaves this empty — its `fresh -a`
     // client sends the list itself, `--wait` and all.
-    let startup_files = if web_addr.is_some() {
-        build_file_requests(&args.files, &working_dir)
-    } else {
-        Vec::new()
+    let startup_files = match (&web_addr, &remote_info) {
+        (Some(_), Some(_)) => build_file_requests(&remote_paths(&args.files), &working_dir),
+        (Some(_), None) => build_file_requests(&args.files, &working_dir),
+        (None, _) => Vec::new(),
     };
 
     let session_keepalive: Option<Box<dyn std::any::Any + Send>> = remote_session;
@@ -3639,6 +3659,8 @@ fn run_server_command(args: &Args, web_addr: Option<String>) -> AnyhowResult<()>
     // without it).
     #[cfg(feature = "web")]
     if let Some(addr) = &web_addr {
+        // In the foreground, Ctrl+C (or `kill`) quits it as a daemon quits.
+        fresh::workspace_server::http::stop_on_signal(server.shutdown_handle())?;
         eprintln!(
             "fresh web on {}",
             fresh::workspace_server::http::address(addr)
@@ -3683,7 +3705,7 @@ fn daemon_workspace_server(
         std::sync::Arc::new(fresh::model::filesystem::StdFileSystem),
         data_dir.to_path_buf(),
     );
-    let mut orch = Orchestrator::new(false, Some(registry)).with_config(config);
+    let mut orch = Orchestrator::new(Some(registry)).with_config(config);
     if let Some(host_env) = host_env {
         orch = orch.with_host_env(host_env);
     }
@@ -6200,15 +6222,7 @@ fn run_attach(
     // daemon opens them through its (SSH) authority.
     if !files.is_empty() {
         let local_files: Vec<String> = if ssh_url.is_some() {
-            files
-                .iter()
-                // Parse errors were already surfaced by
-                // `extract_ssh_url_from_files` above.
-                .filter_map(|f| match parse_location(f) {
-                    Ok(ParsedLocation::Remote(r)) => Some(r.path),
-                    _ => None,
-                })
-                .collect()
+            remote_paths(files)
         } else {
             files.to_vec()
         };
@@ -6922,18 +6936,6 @@ fn real_main() -> AnyhowResult<()> {
             ["script", ..] | ["command", ..] | ["workspace", ..] | ["agent", ..] => {
                 run_cmd_command(&cmd_args)?;
                 return Ok(());
-            }
-            // The workspace server over HTTP, with the web client.
-            ["serve", rest @ ..] => {
-                #[cfg(feature = "web")]
-                return fresh::workspace_server::http::serve_command(rest);
-                #[cfg(not(feature = "web"))]
-                {
-                    let _ = rest;
-                    anyhow::bail!(
-                        "`fresh --cmd serve` needs a build with the `web` feature (cargo build --features web)"
-                    );
-                }
             }
             // `init reload` drives a *running* editor; every other `init`
             // form is the package initializer below. Matched here so the

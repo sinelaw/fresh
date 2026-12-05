@@ -1,4 +1,4 @@
-// What the specs share: a workspace server (`fresh --cmd serve`) on a throwaway project (one per
+// What the specs share: the web client's server (`fresh --web`) on a throwaway project (one per
 // spec file), a page that fails its test on an uncaught error, and the
 // steps a user takes (open a file, run a command from the palette) with
 // what they see (the lines on screen, the status bar, the carets).
@@ -17,7 +17,7 @@ import net from "node:net";
 
 const WORKSPACE = resolve(dirname(fileURLToPath(import.meta.url)), "../../../..");
 
-/** The fresh binary the suite runs (`fresh --cmd serve`). */
+/** The fresh binary the suite runs (`fresh --web`). */
 export function binary() {
   if (process.env.FRESH_BIN) return process.env.FRESH_BIN;
   const target = process.env.CARGO_TARGET_DIR ? resolve(WORKSPACE, process.env.CARGO_TARGET_DIR) : join(WORKSPACE, "target");
@@ -50,10 +50,10 @@ function freePort() {
 }
 
 /**
- * Start the server on a new project holding PROJECT and `files` (name ->
- * content), with a HOME of its own (the server keeps its registry there;
- * `registry`, when given, is the one it finds kept: `{machines}` declares
- * machines). The project is a git repository with everything committed, so
+ * Start the server (`fresh --web`, the session daemon serving the web
+ * client) in a new project holding PROJECT and `files` (name -> content),
+ * with a HOME of its own (what the editor keeps, it keeps there). The
+ * project is trusted, as a user trusts the folder they work in. The project is a git repository with everything committed, so
  * the git plugin has nothing to say about it. `fakeLsp`, when given, is
  * the capabilities (over its defaults) of testdata/fake-lsp.py, which then
  * is the host's python language server. `config`, when given, is more of
@@ -61,7 +61,7 @@ function freePort() {
  * editor reads it from its config.json. A file's content is text or bytes
  * (a Buffer).
  */
-export async function startServer(files = {}, registry = null, fakeLsp = null, config = null) {
+export async function startServer(files = {}, fakeLsp = null, config = null) {
   const bin = binary();
   if (!existsSync(bin)) throw new Error(`${bin} not found: run \`cargo build -p fresh-editor --features web\` (or set FRESH_BIN)`);
   const root = mkdtempSync(join(tmpdir(), "fresh-web-e2e-"));
@@ -80,6 +80,8 @@ export async function startServer(files = {}, registry = null, fakeLsp = null, c
     XDG_DATA_HOME: join(home, ".local/share"),
     XDG_STATE_HOME: join(home, ".local/state"),
     XDG_CACHE_HOME: join(home, ".cache"),
+    // The daemon's sockets, beside the rest of what it keeps.
+    XDG_RUNTIME_DIR: join(root, "run"),
     GIT_CONFIG_NOSYSTEM: "1",
   };
   delete env.FRESH_WEB_CLIENT;
@@ -109,19 +111,12 @@ export async function startServer(files = {}, registry = null, fakeLsp = null, c
   git("commit", "-q", "-m", "fixture");
 
   let port = 0;
-  // The registry it finds kept, for the port it serves on.
-  const keep = () => {
-    if (registry === null) return;
-    const kept = join(home, ".local/share/fresh/workspace-server");
-    mkdirSync(kept, { recursive: true });
-    writeFileSync(join(kept, `orchestrator-${port}.json`), JSON.stringify(registry));
-  };
   let output = "";
   // The token the server printed in its address (a new one each start).
   let token = "";
   // The server, started (again) on the same port, project and HOME.
   const launch = async () => {
-    const proc = spawn(bin, ["--cmd", "serve", "--port", String(port), project], { env, stdio: ["ignore", "pipe", "pipe"] });
+    const proc = spawn(bin, ["--web", `127.0.0.1:${port}`], { cwd: project, env, stdio: ["ignore", "pipe", "pipe"] });
     const from = output.length;
     await new Promise((ok, fail) => {
       const timer = setTimeout(() => fail(new Error(`the server did not start within 30s:\n${output}`)), 30_000);
@@ -130,8 +125,8 @@ export async function startServer(files = {}, registry = null, fakeLsp = null, c
         const printed = output.slice(from).match(new RegExp(`http://127\\.0\\.0\\.1:${port}/\\?token=(\\w+)`));
         if (printed !== null) { token = printed[1]; clearTimeout(timer); ok(undefined); }
       };
-      proc.stdout.on("data", seen);
-      proc.stderr.on("data", (c) => { output += c; });
+      proc.stdout.on("data", (c) => { output += c; });
+      proc.stderr.on("data", seen);
       proc.on("exit", (code) => { clearTimeout(timer); fail(new Error(`the server exited (${code}) before serving:\n${output}`)); });
     });
     return proc;
@@ -150,13 +145,27 @@ export async function startServer(files = {}, registry = null, fakeLsp = null, c
   let proc = null;
   for (let attempt = 0; proc === null; attempt += 1) {
     port = await freePort();
-    keep();
     try {
       proc = await launch();
     } catch (e) {
-      if (attempt === 4 || !output.includes(`cannot serve on 127.0.0.1:${port}`)) throw e;
+      if (attempt === 4 || !output.includes(`cannot serve the web client on 127.0.0.1:${port}`)) throw e;
     }
   }
+  // The project trusted, as a user trusts it (Workspace: Trust): processes,
+  // terminals and language servers run in it. The decision is kept, so a
+  // restart finds it.
+  const api = async (op, client, args = {}) => {
+    const r = await fetch(`http://127.0.0.1:${port}/api`, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+      body: JSON.stringify({ op, client, ...args }),
+    });
+    const answer = await r.json();
+    if (answer.error !== undefined) throw new Error(`${op}: ${JSON.stringify(answer.error)}`);
+    return answer.ok;
+  };
+  const hello = await api("hello", null, { workspace: null });
+  await api("workspace.trust", hello.client);
   return {
     url: `http://127.0.0.1:${port}/`,
     /** The token of the running server, which a page is given in its first
@@ -197,12 +206,11 @@ export async function startServer(files = {}, registry = null, fakeLsp = null, c
 }
 
 /** One server for the tests of the spec file (or `describe`) that calls
- * this (`files`, `registry`, `fakeLsp` and `config` as `startServer` takes
- * them). */
-export function useServer(files = {}, registry = null, fakeLsp = null, config = null) {
+ * this (`files`, `fakeLsp` and `config` as `startServer` takes them). */
+export function useServer(files = {}, fakeLsp = null, config = null) {
   /** @type {{server: Awaited<ReturnType<typeof startServer>> | null}} */
   const held = { server: null };
-  test.beforeAll(async () => { held.server = await startServer(files, registry, fakeLsp, config); });
+  test.beforeAll(async () => { held.server = await startServer(files, fakeLsp, config); });
   test.afterAll(async () => { await held.server?.stop(); held.server = null; });
   return () => {
     if (held.server === null) throw new Error("no server");

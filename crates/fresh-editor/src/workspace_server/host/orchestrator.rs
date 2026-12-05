@@ -380,8 +380,6 @@ pub struct Orchestrator {
     /// made once and kept.
     reached: Mutex<BTreeMap<String, Arc<Authority>>>,
     next: AtomicU64,
-    /// Network-like delays on every workspace's filesystem.
-    slow: bool,
     /// Where its workspaces are kept; none: nothing is kept.
     store: Option<Registry>,
     /// The editor's configuration its workspaces' language servers are
@@ -503,7 +501,7 @@ fn git(authority: &Authority, args: &[&str], cwd: &Path) -> Result<String> {
 }
 
 impl Orchestrator {
-    pub fn new(slow: bool, store: Option<Registry>) -> Self {
+    pub fn new(store: Option<Registry>) -> Self {
         Orchestrator {
             hub: Arc::default(),
             workspaces: Mutex::default(),
@@ -512,7 +510,6 @@ impl Orchestrator {
             machines: Mutex::default(),
             reached: Mutex::default(),
             next: AtomicU64::new(0),
-            slow,
             store,
             config: None,
             dirs: None,
@@ -873,7 +870,7 @@ impl Orchestrator {
         if let Some(a) = self.reached.lock().unwrap().get(&key) {
             return Ok(a.clone());
         }
-        let a = authority::connect(host, None, self.slow, &self.host_env)
+        let a = authority::connect(host, None, &self.host_env)
             .map_err(|e| err(Code::Failed, format!("cannot reach {key}: {e}")))?;
         self.reached.lock().unwrap().insert(key, a.clone());
         Ok(a)
@@ -1092,10 +1089,8 @@ impl Orchestrator {
         let root = PathBuf::from(&r.root);
         let authority = match host {
             Some(h) => h,
-            None => {
-                authority::connect_spec(&r.meta.host, self.slow, &self.host_env.for_root(&root))
-                    .map_err(|e| err(Code::Failed, format!("cannot reach the host: {e}")))?
-            }
+            None => authority::connect_spec(&r.meta.host, &self.host_env.for_root(&root))
+                .map_err(|e| err(Code::Failed, format!("cannot reach the host: {e}")))?,
         };
         if !authority
             .fs()
@@ -1178,7 +1173,7 @@ impl Orchestrator {
             );
         }
         self.check_folder(o.folder)?;
-        let mut authority = authority::connect(&o.host, None, self.slow, &self.host_env)
+        let mut authority = authority::connect(&o.host, None, &self.host_env)
             .map_err(|e| err(Code::Failed, format!("cannot reach the host: {e}")))?;
         let fs = authority.fs();
         if o.root.trim().is_empty() {
@@ -1209,7 +1204,7 @@ impl Orchestrator {
         }
         if matches!(o.host, HostSpec::Container { .. }) {
             // Its programs and terminals run at the folder, now known.
-            authority = authority::connect(&o.host, Some(&root), self.slow, &self.host_env)
+            authority = authority::connect(&o.host, Some(&root), &self.host_env)
                 .map_err(|e| err(Code::Failed, format!("cannot reach the host: {e}")))?;
             check_mounted(&authority, &root)?;
         }
@@ -1874,7 +1869,7 @@ impl Orchestrator {
                 self.known(client)?;
                 let r: msg::AgentsScan = args(op, m)?;
                 let host = r.host.unwrap_or(HostSpec::Local);
-                let authority = authority::connect(&host, None, self.slow, &self.host_env)
+                let authority = authority::connect(&host, None, &self.host_env)
                     .map_err(|e| err(Code::Failed, format!("cannot reach the host: {e}")))?;
                 let fs = authority.fs();
                 let home = PathBuf::from(fs.home_dir()?);
@@ -2570,7 +2565,7 @@ mod tests {
         let (d1, d2) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
         std::fs::write(d1.path().join("a.txt"), "one\n").unwrap();
         std::fs::write(d2.path().join("a.txt"), "two\n").unwrap();
-        let orch = Orchestrator::new(false, None);
+        let orch = Orchestrator::new(None);
         let w1 = open(&orch, d1.path(), true);
         let w2 = open(&orch, d2.path(), true);
         assert_ne!(w1.id, w2.id);
@@ -2625,7 +2620,7 @@ mod tests {
     #[test]
     fn opening_an_open_folder_gives_its_workspace() {
         let d = tempfile::tempdir().unwrap();
-        let orch = Orchestrator::new(false, None);
+        let orch = Orchestrator::new(None);
         let w = open(&orch, d.path(), false);
         let (c, mut rx) = client(&orch, w.id);
         let again = orch
@@ -2662,7 +2657,7 @@ mod tests {
     #[test]
     fn windows_and_browsers_at_one_folder_share_its_workspace() {
         let (d, reg) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-        let orch = Orchestrator::new(false, store(reg.path()));
+        let orch = Orchestrator::new(store(reg.path()));
         let window = |orch: &Orchestrator| {
             orch.adopt(
                 Arc::new(Authority::local()),
@@ -2704,7 +2699,7 @@ mod tests {
     fn closing_a_workspace_stops_it_and_tells_every_client() {
         let (d1, d2) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
         std::fs::write(d1.path().join("a.txt"), "a\n").unwrap();
-        let orch = Orchestrator::new(false, None);
+        let orch = Orchestrator::new(None);
         let w1 = open(&orch, d1.path(), true);
         let w2 = open(&orch, d2.path(), true);
         let (c1, mut rx1) = client(&orch, w1.id);
@@ -2769,7 +2764,7 @@ mod tests {
     #[test]
     fn an_agent_session_reports_its_state_and_asks_for_attention() {
         let d = tempfile::tempdir().unwrap();
-        let orch = Orchestrator::new(false, None);
+        let orch = Orchestrator::new(None);
         let (w, agent) = orch
             .open(&Open {
                 agent: Some(
@@ -2825,7 +2820,7 @@ mod tests {
             tempfile::tempdir().unwrap(),
             tempfile::tempdir().unwrap(),
         );
-        let orch = Orchestrator::new(false, store(state.path()));
+        let orch = Orchestrator::new(store(state.path()));
         let (a, b) = (
             open(&orch, a_root.path(), true),
             open(&orch, b_root.path(), true),
@@ -2879,7 +2874,7 @@ mod tests {
                 .collect()
         };
         {
-            let orch = Orchestrator::new(false, store(state.path()));
+            let orch = Orchestrator::new(store(state.path()));
             orch.restore().unwrap();
             let (c, _rx) = client(&orch, open(&orch, root.path(), true).id);
             let list = orch.dispatch(c, "machine.list", &json!({})).unwrap();
@@ -2895,7 +2890,7 @@ mod tests {
             assert_eq!(declared(left), ["gpu"]);
             orch.shutdown();
         }
-        let orch = Orchestrator::new(false, store(state.path()));
+        let orch = Orchestrator::new(store(state.path()));
         orch.restore().unwrap();
         let names: Vec<String> = orch.machines().into_iter().map(|m| m.name).collect();
         assert_eq!(names, ["gpu"], "the removal was kept");
@@ -2910,7 +2905,7 @@ mod tests {
             tempfile::tempdir().unwrap(),
         );
         {
-            let orch = Orchestrator::new(false, store(state.path()));
+            let orch = Orchestrator::new(store(state.path()));
             let w1 = open(&orch, d1.path(), true).id;
             let w2 = open(&orch, d2.path(), false).id;
             let (c, mut rx) = client(&orch, w1);
@@ -2947,7 +2942,7 @@ mod tests {
         }
         // Every workspace comes back asleep, as it was kept, under ids of
         // this start.
-        let orch = Orchestrator::new(false, store(state.path()));
+        let orch = Orchestrator::new(store(state.path()));
         orch.restore().unwrap();
         assert_eq!(orch.folders(), ["Work", "Work/Login"]);
         let list = orch.list();
@@ -2995,7 +2990,7 @@ mod tests {
         // registry.
         orch.shutdown();
         std::fs::remove_dir_all(&d2_path).unwrap();
-        let orch = Orchestrator::new(false, store(state.path()));
+        let orch = Orchestrator::new(store(state.path()));
         orch.restore().unwrap();
         assert!(orch
             .list()
@@ -3043,7 +3038,7 @@ mod tests {
             "a",
         ]);
 
-        let orch = Orchestrator::new(false, None);
+        let orch = Orchestrator::new(None);
         let root = repo.to_str().unwrap();
         let plan = || {
             Some(WorktreePlan {
@@ -3114,7 +3109,7 @@ mod tests {
         let (state, d) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
         let root = d.path().to_str().unwrap();
         let id = {
-            let orch = Orchestrator::new(false, store(state.path()));
+            let orch = Orchestrator::new(store(state.path()));
             let (w, _) = orch
                 .open(&Open {
                     agent: Some("sleep 7304"),
@@ -3134,7 +3129,7 @@ mod tests {
             orch.shutdown();
             w.id
         };
-        let orch = Orchestrator::new(false, store(state.path()));
+        let orch = Orchestrator::new(store(state.path()));
         orch.restore().unwrap();
         let w = orch.workspace(id).unwrap();
         let terms = w.status()["terminals"].clone();
@@ -3155,7 +3150,7 @@ mod tests {
         let root = tmp.path().join("project");
         std::fs::create_dir_all(&root).unwrap();
         let dirs = crate::config_io::DirectoryContext::for_testing(&tmp.path().join("editor"));
-        let orch = Orchestrator::new(false, None).with_directories(dirs.clone());
+        let orch = Orchestrator::new(None).with_directories(dirs.clone());
         let w = open(&orch, &root, false);
         let (a, mut rx) = client(&orch, w.id);
         let save = json!({"path": "editor.nerd_font_icons", "value": true});
@@ -3188,7 +3183,7 @@ mod tests {
     #[test]
     fn the_editors_manual_is_served_as_its_help_shows_it() {
         let tmp = tempfile::tempdir().unwrap();
-        let orch = Orchestrator::new(false, None);
+        let orch = Orchestrator::new(None);
         let w = open(&orch, tmp.path(), false);
         let (a, _rx) = client(&orch, w.id);
         // The manual as the editor shows it, in the buffer it names.
@@ -3210,7 +3205,7 @@ mod tests {
         let root = tmp.path().join("project");
         std::fs::create_dir_all(&root).unwrap();
         let dirs = crate::config_io::DirectoryContext::for_testing(&tmp.path().join("editor"));
-        let orch = Orchestrator::new(false, None).with_directories(dirs.clone());
+        let orch = Orchestrator::new(None).with_directories(dirs.clone());
         let w = open(&orch, &root, false);
         let (a, mut rx) = client(&orch, w.id);
 
@@ -3254,7 +3249,7 @@ mod tests {
         let root = tmp.path().join("project");
         std::fs::create_dir_all(&root).unwrap();
         let dirs = crate::config_io::DirectoryContext::for_testing(&tmp.path().join("editor"));
-        let orch = Orchestrator::new(false, None).with_directories(dirs);
+        let orch = Orchestrator::new(None).with_directories(dirs);
         let w = open(&orch, &root, false);
         let (a, _rx) = client(&orch, w.id);
         let (b, _rx_b) = client(&orch, w.id);
@@ -3319,7 +3314,7 @@ mod tests {
         git(&["commit", "-q", "-m", "first"]);
         std::fs::write(&file, "one\nTWO\nthree\nfour\n").unwrap();
 
-        let orch = Orchestrator::new(false, None);
+        let orch = Orchestrator::new(None);
         let w = open(&orch, &root, true);
         let (a, _rx) = client(&orch, w.id);
         let path = file.to_string_lossy().into_owned();
@@ -3370,7 +3365,7 @@ mod tests {
     #[test]
     fn keys_are_read_as_the_editor_reads_a_bindings_keys() {
         let tmp = tempfile::tempdir().unwrap();
-        let orch = Orchestrator::new(false, None);
+        let orch = Orchestrator::new(None);
         let w = open(&orch, tmp.path(), true);
         let (a, _rx) = client(&orch, w.id);
         let r = orch
@@ -3405,7 +3400,7 @@ mod tests {
     #[test]
     fn the_keymap_carries_the_labels_the_editor_gives_its_plugins() {
         let tmp = tempfile::tempdir().unwrap();
-        let orch = Orchestrator::new(false, None);
+        let orch = Orchestrator::new(None);
         let w = open(&orch, tmp.path(), true);
         let (a, _rx) = client(&orch, w.id);
         let r = orch.dispatch(a, "keymap.get", &json!({})).unwrap();
@@ -3428,7 +3423,7 @@ mod tests {
     #[test]
     fn the_whole_configuration_is_the_editors() {
         let tmp = tempfile::tempdir().unwrap();
-        let orch = Orchestrator::new(false, None);
+        let orch = Orchestrator::new(None);
         let w = open(&orch, tmp.path(), true);
         let (a, _rx) = client(&orch, w.id);
         let r = orch.dispatch(a, "config.get", &json!({})).unwrap();
@@ -3446,7 +3441,7 @@ mod tests {
             "root = true\n[*.c]\nindent_style = tab\nindent_size = 8\n",
         )
         .unwrap();
-        let orch = Orchestrator::new(false, None);
+        let orch = Orchestrator::new(None);
         let w = open(&orch, tmp.path(), true);
         let (a, _rx) = client(&orch, w.id);
         // The editor's own words, as `t!` finds them.
@@ -3483,7 +3478,7 @@ mod tests {
         std::fs::write(tmp.path().join("a.txt"), "one\ntwo\nthree\n").unwrap();
         std::fs::write(tmp.path().join("b.txt"), "one\nTWO\nthree\nfour\n").unwrap();
         std::fs::write(tmp.path().join("c.bin"), b"\x00\x01\x02binary").unwrap();
-        let orch = Orchestrator::new(false, None);
+        let orch = Orchestrator::new(None);
         let w = open(&orch, tmp.path(), true);
         let (a, _rx) = client(&orch, w.id);
         let doc = |path: &str| {
@@ -3523,7 +3518,7 @@ mod tests {
     fn a_document_says_where_it_differs_from_its_saved_text() {
         let tmp = tempfile::tempdir().unwrap();
         std::fs::write(tmp.path().join("a.txt"), "one\ntwo\nthree\n").unwrap();
-        let orch = Orchestrator::new(false, None);
+        let orch = Orchestrator::new(None);
         let w = open(&orch, tmp.path(), true);
         let (a, _rx) = client(&orch, w.id);
         let doc = orch
@@ -3562,7 +3557,7 @@ mod tests {
     #[test]
     fn a_virtual_buffers_language_is_the_file_its_name_stands_for() {
         let tmp = tempfile::tempdir().unwrap();
-        let orch = Orchestrator::new(false, None);
+        let orch = Orchestrator::new(None);
         let w = open(&orch, tmp.path(), true);
         let (a, _rx) = client(&orch, w.id);
         let of = |name: &str| {
@@ -3593,7 +3588,7 @@ mod tests {
         let text = "fn a() {\n    x\n}\n\nfn b() {\n    y\n}\n";
         std::fs::write(root.join("a.rs"), text).unwrap();
         let dirs = crate::config_io::DirectoryContext::for_testing(&tmp.path().join("editor"));
-        let orch = Orchestrator::new(false, None).with_directories(dirs.clone());
+        let orch = Orchestrator::new(None).with_directories(dirs.clone());
         let w = open(&orch, &root, true);
         let (a, _rx) = client(&orch, w.id);
         let doc = orch
@@ -3719,7 +3714,7 @@ mod tests {
         )
         .unwrap();
         let dirs_data = dirs.data_dir.clone();
-        let orch = Orchestrator::new(false, None).with_directories(dirs);
+        let orch = Orchestrator::new(None).with_directories(dirs);
         let w = open(&orch, &root, false);
         let (a, _rx) = client(&orch, w.id);
 

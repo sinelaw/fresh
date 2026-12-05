@@ -10,30 +10,43 @@ abstraction, its authorities and the remote agent.
 ## Running
 
 ```
-cargo run -p fresh-editor --features web -- --cmd serve [--port N] [--restricted] \
-    [--ssh [user@]host[:port] | --container NAME_OR_ID | --agent] [--slow-network] [DIR]
+cargo run -p fresh-editor --features web -- --web [ADDR] [FILES…]
 ```
 
-Then open the printed URL (`http://127.0.0.1:8090/?token=…` by default; the
-server listens on loopback only). The token is kept, for this user only,
-in the data folder (`workspace-server/token-ADDR`), so a page left open
-across a restart of the server on the same address is still let in (Fresh
-Desktop chooses its own, `FRESH_WEB_TOKEN`). The page keeps it as a cookie
-and drops it from the address; a page without it is refused (`Fresh cannot
-start: the server refused it`). A page whose event stream the server
-dropped (it restarted, or forgot the page) says so over the page, with a
-Reload. `DIR` (default: the current directory) on the
-host the flags name is the first workspace; the web client opens more, on
-any of these hosts, and moves between them (see Orchestrator).
+`fresh --web` runs the session daemon for the current folder in the
+foreground, with the workspace server in the same process, and serves the
+web client from it. Open the printed URL (`http://127.0.0.1:8137/?token=…`
+by default; `ADDR` is another `host:port`, and the server answers on
+loopback or that host only). `fresh -a` in the same folder attaches a
+terminal to the same session: browsers and terminals edit the same
+documents. Ctrl+C (or `kill`) quits it as the daemon quits, keeping unsaved
+text. A folder with a session already running is refused; `--session-name
+NAME` serves a separate one.
 
-| Flag | Meaning |
+The token is kept, for this user only, in the data folder
+(`workspace-server/token-ADDR`), so a page left open across a restart on
+the same address is still let in (Fresh Desktop chooses its own,
+`FRESH_WEB_TOKEN`). The page keeps it as a cookie and drops it from the
+address; a page without it is refused (`Fresh cannot start: the server
+refused it`). A page whose event stream the server dropped (it restarted,
+or forgot the page) says so over the page, with a Reload.
+
+The folder is trusted, or not, as the editor decides it for that folder
+(Workspace: Trust): an untrusted workspace has no processes, terminals or
+language servers (and no probing for them) until it is trusted. Files and
+documents work.
+
+The first workspace is on the editor's host for the folder:
+
+| Host | How |
 |---|---|
-| *(none)* | Local: files, processes and terminals on this machine. |
-| `--ssh [user@]host[:port]` | The workspace is on another machine. Files go through the editor's remote agent (a Python script bootstrapped over one `ssh` connection: ranged reads, line counting, walking and searching on the remote side). The connection is the editor's (`connect_ssh_authority`: the agent must answer before the workspace opens, and it reconnects). Processes run through the agent; terminals and language servers through `ssh` with the same port, identity and options. The connection runs with `BatchMode`, so key-based login is required. Needs `python3` on the remote. |
-| `--container NAME_OR_ID` | A devcontainer-style workspace: files are read on this machine; processes, terminals and language servers run in the running container through `docker exec`. `DIR` must be bind-mounted at the same path in the container; this is checked at start. |
-| `--agent` | The remote agent run locally without `ssh`: the whole remote file path minus the transport, for testing it. Processes are local. |
-| `--slow-network` | Adds network-like delays to every filesystem call (any authority). |
-| `--restricted` | The first workspace starts untrusted: no processes, terminals or language servers (and no probing for them) until the client trusts it. Files and documents work. |
+| This machine | `fresh --web`: files, processes and terminals here. |
+| SSH | `fresh --web user@host:path`, as `fresh -a user@host:path`. Files go through the editor's remote agent (a Python script bootstrapped over one `ssh` connection: ranged reads, line counting, walking and searching on the remote side), and it reconnects. Processes run through the agent; terminals and language servers through `ssh` with the same port, identity and options. Key-based login is required. Needs `python3` on the remote. |
+
+The web client opens more workspaces, on this machine, an SSH machine, or a
+running container (files on this machine; processes, terminals and language
+servers through `docker exec`, with the folder bind-mounted at the same
+path, checked at start), and moves between them (see Orchestrator).
 
 `FRESH_WEB_CLIENT=crates/fresh-editor/web-client/app` serves the client from that folder
 instead of the copy embedded at build time, so client changes need only a
@@ -328,7 +341,7 @@ only what the editor has no equivalent of. See `docs/internal/web-client-plan.md
 
 ## The terminal editor as a client
 
-`fresh --workspace-server 'http://127.0.0.1:8090/?token=…' [DIR]` (the address the server printed) runs the terminal editor
+`fresh --workspace-server 'http://127.0.0.1:8137/?token=…' [DIR]` (the address the server printed) runs the terminal editor
 as another thick client of this server, next to any browsers: it opens DIR
 (default: the current directory, a path on the server's machine) as a
 workspace and keeps everything of its own — buffers, undo, layout, keymaps,

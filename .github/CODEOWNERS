@@ -17,5 +17,5 @@
 # channel, and the unauthenticated web bridge.
 /crates/fresh-update/               @sinelaw
 /crates/fresh-editor/src/services/workspace_trust.rs @sinelaw
-/crates/fresh-editor/src/server/command_access.rs    @sinelaw
+/crates/fresh-editor/src/session_daemon/command_access.rs    @sinelaw
 /crates/fresh-editor/src/workspace_server/          @sinelaw

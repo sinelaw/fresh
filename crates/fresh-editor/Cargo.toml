@@ -159,8 +159,8 @@ http = ["dep:ureq", "fresh-update/net"]
 # default; dropped from min-size/no-default builds so they stay small and never
 # link the extraction/TLS stack.
 self-update = ["http", "fresh-update/engine"]
-# The web client: the workspace server over HTTP (`fresh --cmd serve`, and
-# `fresh --web`, the session daemon serving it), with the thick web client
+# The web client: the workspace server over HTTP (`fresh --web`, the
+# session daemon serving it), with the thick web client
 # (web-client/) and its highlighter (fresh-highlight-wasm, built for
 # wasm32-unknown-unknown) embedded, so the binary is self-contained. Opt-in
 # (not in `default`): it adds axum and the client's assets.

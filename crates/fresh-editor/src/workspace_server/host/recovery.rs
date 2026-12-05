@@ -427,10 +427,10 @@ mod tests {
     /// A workspace server keeping its state in `data`, as a running one
     /// does (with a registry: its workspaces keep recovery).
     fn server(data: &Path) -> Orchestrator {
-        Orchestrator::new(
-            false,
-            Some(Registry::at(Arc::new(StdFileSystem), data.to_path_buf())),
-        )
+        Orchestrator::new(Some(Registry::at(
+            Arc::new(StdFileSystem),
+            data.to_path_buf(),
+        )))
     }
 
     /// A client of `orch` viewing the workspace at `root`.

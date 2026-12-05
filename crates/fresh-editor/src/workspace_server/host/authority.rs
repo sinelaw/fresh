@@ -364,18 +364,16 @@ fn container(id: &str, root: Option<String>) -> AuthorityPayload {
     }
 }
 
-/// Reach the host `spec` names; `slow` adds network-like delays to every
-/// filesystem call. `root` is the workspace's folder there, where a
+/// Reach the host `spec` names. `root` is the workspace's folder there, where a
 /// container runs its programs and terminals (`docker exec -w`); a container
 /// is not a connection, so it is reached again once the folder is known.
 pub fn connect(
     spec: &HostSpec,
     root: Option<&Path>,
-    slow: bool,
     with: &HostEnv,
 ) -> anyhow::Result<Arc<Authority>> {
     match spec.spec(root)? {
-        Some(kept) => connect_spec(&kept, slow, with),
+        Some(kept) => connect_spec(&kept, with),
         None => {
             // The remote agent's filesystem on a local authority: files
             // through the agent protocol, processes here.
@@ -386,21 +384,17 @@ pub fn connect(
             rt.block_on(rfs.prime_sys_info())?;
             let mut authority = EditorAuthority::local(with.trust.clone(), with.env.clone());
             authority.filesystem = Arc::new(rfs);
-            Ok(slowed(
-                Authority::new("agent".into(), authority, Some(Box::new(rt))),
-                slow,
-            ))
+            Ok(Arc::new(Authority::new(
+                "agent".into(),
+                authority,
+                Some(Box::new(rt)),
+            )))
         }
     }
 }
 
-/// Reach the host the registry keeps as `spec`; `slow` adds network-like
-/// delays to every filesystem call.
-pub fn connect_spec(
-    spec: &SessionAuthoritySpec,
-    slow: bool,
-    with: &HostEnv,
-) -> anyhow::Result<Arc<Authority>> {
+/// Reach the host the registry keeps as `spec`.
+pub fn connect_spec(spec: &SessionAuthoritySpec, with: &HostEnv) -> anyhow::Result<Arc<Authority>> {
     let trust = || with.trust.clone();
     let env = || with.env.clone();
     use anyhow::anyhow;
@@ -453,19 +447,7 @@ pub fn connect_spec(
             Authority::new(name, authority, None)
         }
     };
-    Ok(slowed(host, slow))
-}
-
-/// `host`, with network-like delays on every filesystem call when `slow`.
-fn slowed(mut host: Authority, slow: bool) -> Arc<Authority> {
-    if slow {
-        let fs = host.conn.authority.filesystem.clone();
-        host.conn.authority.filesystem = Arc::new(crate::services::fs::slow::SlowFileSystem::new(
-            fs,
-            crate::services::fs::slow::SlowFsConfig::slow_network(),
-        ));
-    }
-    Arc::new(host)
+    Ok(Arc::new(host))
 }
 
 #[cfg(test)]
@@ -484,7 +466,6 @@ mod tests {
         let a = connect(
             &HostSpec::Container { id: "dev-1".into() },
             Some(Path::new("/w")),
-            false,
             &HostEnv::default(),
         )
         .unwrap();

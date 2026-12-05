@@ -16,7 +16,7 @@
 //!   (`fresh --workspace-server URL`); `app/shared_docs.rs` keeps its
 //!   buffers in step with the server's documents.
 //! - `http` (the `web` feature): the server over HTTP, with the web client
-//!   (`fresh --cmd serve`).
+//!   (`fresh --web`).
 
 pub mod editor_client;
 pub mod host;
