@@ -3567,7 +3567,7 @@ fn run_server_command(args: &Args, web_addr: Option<String>) -> AnyhowResult<()>
         // one of its own).
         remote_info
             .is_none()
-            .then(|| fresh::workspace_server::editor_client::host_env_of(&authority)),
+            .then(|| fresh::workspace_server::editor_client::host_env_of(&authority, &dir_context)),
         // The editor's configuration: its language servers among it.
         std::sync::Arc::new(editor_config.clone()),
     )?);

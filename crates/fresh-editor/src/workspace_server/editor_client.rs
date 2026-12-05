@@ -1388,12 +1388,15 @@ pub fn connect(
 }
 
 /// The host environment a server takes from an editor's local `authority`:
-/// its trust, environment and filesystem.
-pub fn host_env_of(authority: &Authority) -> HostEnv {
+/// its trust, environment and filesystem, and the editor's directories, from
+/// which each workspace the server opens here gets its own trust and
+/// environment ([`HostEnv::for_root`]).
+pub fn host_env_of(authority: &Authority, dirs: &crate::config_io::DirectoryContext) -> HostEnv {
     HostEnv {
         trust: authority.workspace_trust.clone(),
         env: authority.env_provider.clone(),
         filesystem: Some(authority.filesystem.clone()),
+        dirs: Some(dirs.clone()),
     }
 }
 

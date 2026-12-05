@@ -1089,12 +1089,14 @@ impl Orchestrator {
     /// Reach a record's host (or take `host`, already reached), find its
     /// root there and start following it.
     fn start(&self, r: Record, host: Option<Arc<Authority>>) -> Result<Arc<Workspace>> {
+        let root = PathBuf::from(&r.root);
         let authority = match host {
             Some(h) => h,
-            None => authority::connect_spec(&r.meta.host, self.slow, &self.host_env)
-                .map_err(|e| err(Code::Failed, format!("cannot reach the host: {e}")))?,
+            None => {
+                authority::connect_spec(&r.meta.host, self.slow, &self.host_env.for_root(&root))
+                    .map_err(|e| err(Code::Failed, format!("cannot reach the host: {e}")))?
+            }
         };
-        let root = PathBuf::from(&r.root);
         if !authority
             .fs()
             .is_dir(root::host(&root).as_host_path())
@@ -1198,6 +1200,13 @@ impl Orchestrator {
             }
             None => None,
         };
+        if o.host == HostSpec::Local {
+            // Its own trust and environment, now that its folder is known,
+            // as an editor window there gets: trusting it trusts it alone.
+            authority = Arc::new(authority::Authority::local_with(
+                &self.host_env.for_root(&root),
+            ));
+        }
         if matches!(o.host, HostSpec::Container { .. }) {
             // Its programs and terminals run at the folder, now known.
             authority = authority::connect(&o.host, Some(&root), self.slow, &self.host_env)
