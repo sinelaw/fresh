@@ -33,7 +33,7 @@
  *   | {kind: "row", key: String, children: WSpec[], wrap: Boolean, justifyEnd: Boolean}
  *   | {kind: "col", key: String, children: WSpec[]}
  *   | {kind: "hintBar", key: String, entries: WHint[]}
- *   | {kind: "label", key: String, text: String, segments: WSegment[], style: Style | Null, labelWidth: Number, wrap: Boolean, elide: String}
+ *   | {kind: "label", key: String, text: String, segments: WSegment[], style: Style | Null, labelWidth: Number, wrap: Boolean, elide: String, role: String}
  *   | {kind: "raw", key: String, entries: Entry[]}
  *   | {kind: "toggle", key: String, checked: Boolean, label: String, labelFirst: Boolean, labelWidth: Number, disabled: Boolean, indeterminate: Boolean}
  *   | {kind: "dropdown", key: String, options: String[], selectedIndex: Number, label: String, labelWidth: Number, placeholder: String}

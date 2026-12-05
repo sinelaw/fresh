@@ -219,6 +219,7 @@ fn get_type_decl(type_name: &str) -> Option<String> {
         "ButtonKind" => Some(decl_with_docs::<fresh_core::api::ButtonKind>(&cfg)),
         "LabelAlign" => Some(decl_with_docs::<fresh_core::api::LabelAlign>(&cfg)),
         "Elide" => Some(decl_with_docs::<fresh_core::api::Elide>(&cfg)),
+        "LabelRole" => Some(decl_with_docs::<fresh_core::api::LabelRole>(&cfg)),
         "WidgetAction" => Some(decl_with_docs::<fresh_core::api::WidgetAction>(&cfg)),
         "WidgetMutation" => Some(decl_with_docs::<fresh_core::api::WidgetMutation>(&cfg)),
         "TreeNode" => Some(decl_with_docs::<fresh_core::api::TreeNode>(&cfg)),
@@ -482,6 +483,7 @@ const DEPENDENCY_TYPES: &[&str] = &[
     "ButtonKind",         // Used by WidgetSpec::Button.intent
     "LabelAlign",         // Used by mountFloatingWidget's labelAlign option
     "Elide",              // Used by WidgetSpec::Label.elide
+    "LabelRole",          // Used by WidgetSpec::Label.role
     "TreeNode",           // Used by WidgetSpec::Tree.nodes
     "BoardColumn",        // Used by WidgetSpec::Board.columns
     "BoardCard",          // Used by BoardColumn.cards

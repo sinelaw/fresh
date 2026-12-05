@@ -2244,6 +2244,18 @@ type LabelAlign = "left" | "right";
 * wrapping text, which has no overflow to mark.
 */
 type Elide = "none" | "tail" | "head";
+/**
+* What a `Label` is for: the part a skin, a theme or a screen reader keys
+* on, where a plugin otherwise picked inks itself (a bold title, a dim
+* counter, a key in the help colour).
+*
+* **Each client draws a role its own way.** The terminal draws it from the
+* theme keys the plugins used to spell out (`render_label`); the browser
+* draws it as a class a skin styles (`.wlabel.title`). A `style` on the
+* label still applies on top, for an ink that is the row's own (a state's
+* colour), not the role's.
+*/
+type LabelRole = "plain" | "title" | "heading" | "note" | "count" | "key" | "warning" | "error";
 type TreeNode = {
 	/**
 	* The pre-rendered row content (text + per-row overlays).
@@ -3205,6 +3217,10 @@ type WidgetSpec = {
 	* Ignored when `wrap` is set.
 	*/
 	elide: Elide;
+	/**
+	* What the row is for. See `LabelRole`.
+	*/
+	role: LabelRole;
 } | {
 	"kind": "raw";
 	entries: Array<TextPropertyEntry>;

@@ -680,7 +680,7 @@ export class PluginPanel {
   /** method label(b: Builder, s: WSpec, id: String) => Undefined */
   label(b, s, id) {
     if (s.kind !== "label") return;
-    b.open("span", id, "wlabel" + (s.wrap ? " wrap" : "") + (s.elide !== "none" ? ` elide ${s.elide}` : ""));
+    b.open("span", id, "wlabel" + (s.role !== "plain" ? ` ${s.role}` : "") + (s.wrap ? " wrap" : "") + (s.elide !== "none" ? ` elide ${s.elide}` : ""));
     cells(b, "min-width", s.labelWidth);
     { const st = s.style; if (st !== null) b.attr("style", cssOf(drawnOf(st))); }
     if (s.segments.length === 0) b.text(s.text);
