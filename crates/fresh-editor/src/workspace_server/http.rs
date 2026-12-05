@@ -397,9 +397,15 @@ async fn api(
                 .into_response()
         }
     };
-    let reply = tokio::task::spawn_blocking(move || {
-        match request(&body).and_then(|(op, client, msg)| match client {
-            None if op == "hello" => Ok(orch.hello(&msg)),
+    let server = Arc::clone(&orch);
+    let (reply, greeted) = tokio::task::spawn_blocking(move || {
+        let mut greeted = None;
+        let reply = match request(&body).and_then(|(op, client, msg)| match client {
+            None if op == "hello" => {
+                let v = orch.hello(&msg);
+                greeted = v.get("client").and_then(Value::as_u64);
+                Ok(v)
+            }
             None => Err(error::err(
                 error::Code::BadRequest,
                 format!("{op}: no client (say hello first)"),
@@ -408,16 +414,37 @@ async fn api(
         }) {
             Ok(v) => json!({ "ok": v }),
             Err(e) => json!({ "error": error::to_json(&e) }),
-        }
+        };
+        (reply, greeted)
     })
     .await
-    .unwrap_or_else(|e| json!({ "error": {"code": "failed", "message": e.to_string()} }));
+    .unwrap_or_else(|e| {
+        (
+            json!({ "error": {"code": "failed", "message": e.to_string()} }),
+            None,
+        )
+    });
+    // A client that never opens its event stream (a page closed while it
+    // started, a program that only said hello) would be kept for good: the
+    // stream's end is what drops a client.
+    if let Some(client) = greeted {
+        tokio::spawn(async move {
+            tokio::time::sleep(UNOPENED_FOR).await;
+            if server.hub.close_unopened(client) {
+                tracing::info!("client {client} never opened its event stream: dropped");
+                tokio::task::spawn_blocking(move || server.drop_client(client));
+            }
+        });
+    }
     (
         [(axum::http::header::CACHE_CONTROL, "no-store")],
         axum::Json(reply),
     )
         .into_response()
 }
+
+/// How long a client has, after `hello`, to open its event stream.
+const UNOPENED_FOR: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// A request's body: a JSON object with its `op`, and (but for `hello`) the
 /// `client` making it (none: absent or null). Anything else is a bad
