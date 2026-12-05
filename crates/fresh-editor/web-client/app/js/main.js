@@ -16,8 +16,7 @@ import { TerminalTabs } from "./terminal_tabs.js";
 import { DocFormat } from "./doc_format.js";
 import { FileOpening } from "./file_opening.js";
 import { everyPaneOf, panesOf, leavesOf, distributeEvenly } from "./splits.js";
-import { settingsOf, loadLocal, EDITOR_DEFAULTS } from "./settings.js";
-import { noEditorKeymap } from "./keymap.js";
+import { settingsOf, loadLocal } from "./settings.js";
 import { Editing, selectWord, selectLine, setBlock, toggleFoldAt, wordAt, bracketPair } from "./editing.js";
 import { Terminals } from "./terminal.js";
 import { UIKit } from "./ui.js";
@@ -118,12 +117,13 @@ async function main() {
     history.replaceState(null, "", `?${params}`);
   }
   // The editor's settings and keymap (its configuration's, for the
-  // workspace viewed); its defaults, when they cannot be had. And its whole
-  // configuration, which its plugins read (`getConfig`).
+  // workspace viewed), and its whole configuration, which its plugins read
+  // (`getConfig`). Without any of them the page does not start (it says
+  // why): it would be another editor than the user's.
   // (All asked at once, then each awaited: they are of different types.)
   const editorAsks = {
-    settings: rpc("settings.get", {}).catch((e) => { console.warn(`settings: ${failure(e)}`); return { settings: EDITOR_DEFAULTS, keymaps: ["default"] }; }),
-    keymap: rpc("keymap.get", {}).catch((e) => { console.warn(`keymap: ${failure(e)}`); return noEditorKeymap(); }),
+    settings: rpc("settings.get", {}),
+    keymap: rpc("keymap.get", {}),
     config: rpc("config.get", {}),
     indentation: rpc("config.indentation", {}),
     // The editor's own words for its language servers and its status
@@ -355,7 +355,7 @@ async function main() {
     // it comes.
     workspaceOpened: (w) => { app.workspaces.added(w); },
     // A terminal in this page's workspace, in a tab of the active split.
-    runInTerminal: (command, resume) => terminalTabs.run(command, resume),
+    runInTerminal: (name, command, resume) => terminalTabs.run(name, command, resume),
     root: () => app.root,
     editorConfig: () => app.editorConfig,
     // The configuration with this session's over it, as the server
@@ -628,4 +628,5 @@ async function main() {
   for (const path of early) openInTab(path, null, 1);
 }
 
-main();
+// What stops it starting is said on the page, not only in the console.
+main().catch((e) => { cannotStart(`${failure(e)}.`); });

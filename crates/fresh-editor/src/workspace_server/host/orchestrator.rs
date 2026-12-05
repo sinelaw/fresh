@@ -1753,9 +1753,8 @@ impl Orchestrator {
     /// `hello`: a new client, viewing the workspace asked for, or the first
     /// one; none when it was closed (the client offers the others). The
     /// one request made before the client has an id.
-    pub fn hello(&self, m: &Value) -> Value {
-        // A malformed hello views the first workspace, as one naming none.
-        let hello: msg::Hello = serde_json::from_value(m.clone()).unwrap_or_default();
+    pub fn hello(&self, m: &Value) -> Result<Value> {
+        let hello: msg::Hello = args("hello", m)?;
         // One asleep starts for the client to view it (one that cannot be
         // started is not viewed: the client offers the others).
         let session = match hello.workspace {
@@ -1766,14 +1765,14 @@ impl Orchestrator {
             self.held.lock().unwrap().insert(s.id);
         }
         let id = self.hub.register(session.as_ref().map(|s| s.id));
-        json!({
+        Ok(json!({
             "client": id,
             "ordered": msg::ORDERED,
             "workspace": session.map(|s| s.hello()),
             "workspaces": self.list(),
             "folders": self.folders(),
             "machines": self.all_machines(),
-        })
+        }))
     }
 
     /// Request `op` of client `client` (every request but `hello`).
@@ -2506,7 +2505,7 @@ mod tests {
         u64,
         UnboundedReceiver<crate::workspace_server::host::hub::Message>,
     ) {
-        let hello = orch.hello(&json!({ "workspace": ws }));
+        let hello = orch.hello(&json!({ "workspace": ws })).unwrap();
         let id = hello["client"].as_u64().unwrap();
         (id, orch.hub.take_stream(id).unwrap())
     }
@@ -2748,7 +2747,7 @@ mod tests {
 
         // A client asking for a closed workspace views none: it has the
         // list, and the built-in skins.
-        let hello = orch.hello(&json!({ "workspace": w1.id }));
+        let hello = orch.hello(&json!({ "workspace": w1.id })).unwrap();
         assert!(hello["workspace"].is_null());
         assert_eq!(hello["workspaces"].as_array().unwrap().len(), 1);
         let c = hello["client"].as_u64().unwrap();

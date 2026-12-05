@@ -439,7 +439,7 @@ mod tests {
             .open(&Open::new(HostSpec::Local, root.to_str().unwrap(), true))
             .unwrap()
             .0;
-        orch.hello(&json!({ "workspace": ws.id }))["client"]
+        orch.hello(&json!({ "workspace": ws.id })).unwrap()["client"]
             .as_u64()
             .unwrap()
     }

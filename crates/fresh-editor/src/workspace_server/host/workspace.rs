@@ -2901,7 +2901,7 @@ mod tests {
         u64,
         tokio::sync::mpsc::UnboundedReceiver<crate::workspace_server::host::hub::Message>,
     ) {
-        let id = orch.hello(&json!({}))["client"].as_u64().unwrap();
+        let id = orch.hello(&json!({})).unwrap()["client"].as_u64().unwrap();
         (id, orch.hub.take_stream(id).unwrap())
     }
 
@@ -2929,7 +2929,7 @@ mod tests {
         let (dir, orch, s) = app(false);
         std::fs::write(dir.path().join("a.py"), "x = 1\n").unwrap();
         let (c, mut rx) = client(&orch);
-        let hello = orch.hello(&json!({}));
+        let hello = orch.hello(&json!({})).unwrap();
         assert_eq!(hello["workspace"]["trusted"], false);
         assert_eq!(
             hello["workspace"]["lsp"],
@@ -3506,7 +3506,7 @@ mod tests {
             "{offers}"
         );
         // A page opened later reads it in `hello`.
-        let hello = orch.hello(&json!({}));
+        let hello = orch.hello(&json!({})).unwrap();
         assert_eq!(&hello["workspace"]["servers"]["python"]["offers"], offers);
         // Registered later: offered from then on, until unregistered.
         let offered = |rx: &mut tokio::sync::mpsc::UnboundedReceiver<

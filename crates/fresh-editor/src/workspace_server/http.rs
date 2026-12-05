@@ -402,7 +402,7 @@ async fn api(
         let mut greeted = None;
         let reply = match request(&body).and_then(|(op, client, msg)| match client {
             None if op == "hello" => {
-                let v = orch.hello(&msg);
+                let v = orch.hello(&msg)?;
                 greeted = v.get("client").and_then(Value::as_u64);
                 Ok(v)
             }

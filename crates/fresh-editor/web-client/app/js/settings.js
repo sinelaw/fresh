@@ -21,15 +21,6 @@ const LOCAL_KEY = "fresh-web:local-settings";
 /** const DEFAULT_LOCAL: LocalSettings */
 const DEFAULT_LOCAL = { show_whitespace: false, scroll_sync: false, zoom: 1, skin_theme: null };
 
-// The editor's settings as the client starts from before it hears them
-// (and when they cannot be asked for): the editor's defaults.
-/** const EDITOR_DEFAULTS: EditorSettings */
-export const EDITOR_DEFAULTS = {
-  keymap: "default", theme: "high-contrast", auto_close: true, auto_save: false, auto_save_seconds: 30,
-  highlight_current_line: true, highlight_occurrences: true, highlight_brackets: true, rainbow_brackets: true,
-  indentation_guide: "none", inlay_hints: true, rulers: [], page_width: 80, preview_tabs: true,
-};
-
 // What this browser kept of the settings.
 /** function loadLocal() => LocalSettings */
 export function loadLocal() {

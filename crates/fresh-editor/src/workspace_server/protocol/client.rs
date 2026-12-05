@@ -94,7 +94,7 @@ impl Transport {
                 tokio::task::spawn_blocking(move || {
                     let op = body.get("op").and_then(Value::as_str).unwrap_or_default();
                     match body.get("client").and_then(Value::as_u64) {
-                        None => Ok(orch.hello(&body)),
+                        None => orch.hello(&body),
                         Some(client) => orch.dispatch(client, op, &body),
                     }
                 })
