@@ -122,7 +122,13 @@ export function hintBar(entries: HintEntry[]): WidgetSpec {
  * the tail (a path). The default clips silently, which is right when the
  * enclosing border already says the row ran out of room. Ask for it here
  * rather than appending your own `…`: only measurement knows whether the
- * text fit, so doing it yourself means being told a width first. */
+ * text fit, so doing it yourself means being told a width first.
+ *
+ * `role` says what the row is for — a `title`, a group's `heading`, a
+ * `note`, a `count`, a `key`, a `warning`, an `error` — so each client
+ * draws it its own way: the terminal in the theme's colours, the browser
+ * as a class a skin styles. Prefer it to a `style` that spells out the
+ * same inks; keep `style` for an ink that is the row's own. */
 export function label(
   content: string | StyledSegment[],
   options?: {
@@ -130,6 +136,7 @@ export function label(
     labelWidth?: number;
     wrap?: boolean;
     elide?: Elide;
+    role?: LabelRole;
   },
 ): WidgetSpec {
   const spec: WidgetSpec = {
@@ -138,6 +145,7 @@ export function label(
     labelWidth: options?.labelWidth ?? 0,
     wrap: options?.wrap ?? false,
     elide: options?.elide ?? "none",
+    role: options?.role ?? "plain",
   };
   if (typeof content !== "string") spec.segments = content;
   if (options?.style !== undefined) spec.style = options.style;

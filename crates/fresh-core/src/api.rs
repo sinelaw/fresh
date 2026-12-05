@@ -2769,6 +2769,38 @@ pub enum Elide {
     Head,
 }
 
+/// What a `Label` is for: the part a skin, a theme or a screen reader keys
+/// on, where a plugin otherwise picked inks itself (a bold title, a dim
+/// counter, a key in the help colour).
+///
+/// **Each client draws a role its own way.** The terminal draws it from the
+/// theme keys the plugins used to spell out (`render_label`); the browser
+/// draws it as a class a skin styles (`.wlabel.title`). A `style` on the
+/// label still applies on top, for an ink that is the row's own (a state's
+/// colour), not the role's.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, TS, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, rename_all = "camelCase")]
+pub enum LabelRole {
+    /// Body text.
+    #[default]
+    Plain,
+    /// What the panel or popup is: its first row.
+    Title,
+    /// A group's heading inside a panel (`PROJECTS`, `ACTIONS`).
+    Heading,
+    /// Secondary text: what the target is, a hint, an empty state.
+    Note,
+    /// A count or position: `3 of 12`, `5 matches / 2 files`.
+    Count,
+    /// A key to press, beside what it does.
+    Key,
+    /// Something to look at before going on.
+    Warning,
+    /// Something that failed or will be lost.
+    Error,
+}
+
 /// A widget's collection — a `List`'s items and keys, a `Tree`'s nodes and
 /// keys — in shared storage.
 ///
@@ -3779,6 +3811,9 @@ pub enum WidgetSpec {
         /// Ignored when `wrap` is set.
         #[serde(default)]
         elide: Elide,
+        /// What the row is for. See `LabelRole`.
+        #[serde(default)]
+        role: LabelRole,
     },
     /// Imperative-virtual-buffer escape hatch. The plugin supplies
     /// `TextPropertyEntry[]` exactly as it would for

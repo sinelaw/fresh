@@ -4,7 +4,7 @@
 // done or idle.
 
 import { FloatingWidgetPanel, type WidgetEvt, type WidgetSpec, button, col, endRow, label, spacer } from "../lib/widgets.ts";
-import { type AgentStateRules, STATE_SYMBOL, recentLineCount } from "./agent_state.ts";
+import { type AgentStateRules, STATE_SYMBOL } from "./agent_state.ts";
 import { type DockStore, workspaceCustomName } from "./dock_store.ts";
 import { withAccel } from "./form_widgets.ts";
 import { type AgentSession, type StateExplanation } from "./types.ts";
@@ -65,11 +65,11 @@ function buildExplainSpec(xp: ExplainPopup, s: AgentSession, ex: StateExplanatio
   if (ex.recentLines.length > 0) {
     parts.push(spacer(0), label(editor.t("explain.recent_lines"), { style: dim }));
     // **Not wrapped.** These are the agent's screen lines, not prose: one
-    // of them can be hundreds of columns, and `recentLines` goes to 50, so
+    // of them can be hundreds of columns, and the server reads up to 50, so
     // reflowing would push the close button off the panel — and a progress
     // bar or a table reflowed is a different picture. The row is cut at the
     // border instead, and says so: the head is the part that matched a rule.
-    for (const l of ex.recentLines.slice(-recentLineCount(xp.agentState))) {
+    for (const l of ex.recentLines) {
       parts.push(label(`  ${l}`, { style: { ...dim, italic: true }, elide: "tail" }));
     }
   }

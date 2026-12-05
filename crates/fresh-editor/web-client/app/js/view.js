@@ -1570,7 +1570,7 @@ export class Pane {
     if (e.target === this.scrollbarEl || e.target === this.thumbEl || this.gutterEl.contains(e.target)) return;
     e.preventDefault();
     this.editor.focus(this);
-    // A widget panel's press is the panel's (widgets.js).
+    // A plugin panel's press is the panel's (widget_runtime.js).
     if (this.panelEl.contains(e.target)) return;
     if (this.shown.length === 0) return;
     const v = this.shown[0];

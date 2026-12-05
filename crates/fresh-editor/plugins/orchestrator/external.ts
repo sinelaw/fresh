@@ -339,9 +339,9 @@ export function isOpenableUrl(url: string): boolean {
   return /^(https?|claude):\/\/[^\s\x00-\x1f\x7f]+$/i.test(url);
 }
 
-// Whether this computer is Windows, as the environment or its machine says.
+// Whether this computer is Windows, as its machine says.
 export function onWindows(): boolean {
-  return editor.getEnv("OS") === "Windows_NT" || hostPlatform === "windows";
+  return hostPlatform === "windows";
 }
 
 // The programs that open a URL with the platform's opener, each as argv:
@@ -377,7 +377,7 @@ export function externalPlan(xs: ExternalSessions, s: LiveSession): LivePlan {
     dataDir: editor.getDataDir(),
     claude: xs.commands.claude,
     codex: xs.commands.codex,
-    windows: editor.getEnv("OS") === "Windows_NT",
+    windows: onWindows(),
   }, false);
 }
 

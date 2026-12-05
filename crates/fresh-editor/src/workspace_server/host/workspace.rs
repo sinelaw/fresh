@@ -8,7 +8,8 @@
 //! each client's operations to the one it views.
 //!
 //! A session also reports its **status**, for the orchestrator's overview:
-//! open and unsaved documents, terminals and what each is doing, processes,
+//! open and unsaved documents, terminals and what each is doing (and the
+//! agent state they decide, `agent`: one reading, every client's), processes,
 //! diagnostics, the git branch, how many clients view it, and whether it
 //! needs the user's attention — a terminal rang the bell, or an agent
 //! session stopped working (it finished, exited, or waits on a question).
@@ -38,6 +39,9 @@ use std::time::Duration;
 
 /// How often a session's status is looked at.
 const STATUS_EVERY: Duration = Duration::from_millis(1000);
+
+/// How often the terminals' state is looked at.
+const TERMS_EVERY: Duration = Duration::from_millis(250);
 
 /// How long a document's text rests after an edit before its diagnostics
 /// are pulled from a server that is asked for them.
@@ -181,6 +185,7 @@ impl Workspace {
         meta: Meta,
         hub: Arc<Hub>,
         config: &crate::config::Config,
+        detection: Arc<crate::workspace_server::host::detection::Detection>,
     ) -> Arc<Workspace> {
         let room = Room::new(hub.clone(), id);
         let docs = Arc::new(Mutex::new(Docs::with_threshold(
@@ -235,7 +240,7 @@ impl Workspace {
                 hub,
                 room: room.clone(),
                 docs,
-                terms: terminal::Terms::default(),
+                terms: terminal::Terms::new(detection),
                 procs: process::Procs::default(),
                 watches: process::Watches::default(),
                 baselines: Default::default(),
@@ -345,6 +350,9 @@ impl Workspace {
         json!({
             "id": self.id, "name": self.name(), "root": self.ws.root.to_string_lossy(),
             "host": crate::workspace_server::host::authority::HostSpec::of(&self.meta().host),
+            // Its host as the editor's window names it (`getAuthorityLabel`;
+            // `""` for this computer).
+            "authority_label": self.ws.authority.editor().display_label,
             "trusted": trusted,
             "terminals": self.terms.list(),
             // Finding the servers runs a probe on the host: only once
@@ -370,6 +378,7 @@ impl Workspace {
 
     /// The workspace's live status (see the module's documentation).
     pub fn status(&self) -> Value {
+        let terms = self.terms.snapshots();
         let (open, modified, ids): (usize, usize, Vec<u64>) = {
             let docs = self.docs.lock().unwrap();
             (
@@ -391,7 +400,8 @@ impl Workspace {
         json!({
             "trusted": self.trusted(),
             "docs": open, "modified": modified,
-            "terminals": self.terms.list(),
+            "terminals": terms.iter().map(terminal::Snapshot::json).collect::<Vec<_>>(),
+            "agent": agent_state(&terms),
             "procs": self.procs.count(),
             "errors": errors, "warnings": warnings,
             "branch": git_branch(&self.ws),
@@ -438,6 +448,12 @@ impl Workspace {
         }
     }
 
+    /// Send `signal` to everything its terminals run: how many process
+    /// groups it reached.
+    pub fn signal(&self, signal: &str) -> Result<usize> {
+        self.terms.signal(signal)
+    }
+
     /// A viewer has seen what needed attention.
     pub fn seen(&self) {
         *self.attention.lock().unwrap() = None;
@@ -445,17 +461,27 @@ impl Workspace {
         self.publish_status();
     }
 
-    /// Look at the status every [`STATUS_EVERY`] while the session lives
-    /// and the server is served over HTTP: the status (its branch read off
-    /// the host's disk among it) is for the clients that list workspaces,
-    /// and only those connect over HTTP.
+    /// Look at the terminals every [`TERMS_EVERY`] while the session
+    /// lives, and the status when they changed (a terminal goes quiet with
+    /// no event to tell it): every client shows their state. The whole
+    /// status (its branch read off the host's disk among it) is looked at
+    /// every [`STATUS_EVERY`] too while the server is served over HTTP: the
+    /// clients that list workspaces connect over HTTP.
     fn follow_status(session: &Arc<Workspace>) {
         let weak = Arc::downgrade(session);
-        std::thread::spawn(move || loop {
-            std::thread::sleep(STATUS_EVERY);
-            let Some(s) = weak.upgrade() else { return };
-            if s.hub.served() {
-                s.publish_status();
+        std::thread::spawn(move || {
+            let mut last: Vec<Value> = Vec::new();
+            let mut whole = std::time::Instant::now();
+            loop {
+                std::thread::sleep(TERMS_EVERY);
+                let Some(s) = weak.upgrade() else { return };
+                let terms = s.terms.list();
+                let due = s.hub.served() && whole.elapsed() >= STATUS_EVERY;
+                if terms != last || due {
+                    whole = std::time::Instant::now();
+                    last = terms;
+                    s.publish_status();
+                }
             }
         });
     }
@@ -1097,6 +1123,20 @@ impl Workspace {
                 let r: msg::FsFind = args(op, m)?;
                 json!(msg::Files {
                     files: ws.find_files(&self.custom_ignore, &r.query, 100)?
+                })
+            }
+            "fs.sub_repos" => {
+                use crate::app::git_index::{find_sub_repos, MONOREPO_MAX_DEPTH};
+                let r: msg::FsSubRepos = args(op, m)?;
+                let never = std::sync::atomic::AtomicBool::new(false);
+                let fs = ws.fs();
+                let depth = r.max_depth.unwrap_or(MONOREPO_MAX_DEPTH);
+                let repos = find_sub_repos(fs.as_ref(), &ws.resolve(&r.root), depth, &never);
+                json!(msg::Files {
+                    files: repos
+                        .into_iter()
+                        .map(|p| p.to_string_lossy().into_owned())
+                        .collect()
                 })
             }
             "fs.create" => {
@@ -2643,6 +2683,22 @@ fn plain(server: &lsp::Server, method: &str, r: Value) -> Value {
 /// through the workspace's filesystem (in a worktree, `.git` is a file
 /// naming the git folder); a detached head is its short hash. `None` outside
 /// a repository.
+/// The workspace's agent state: the state its agent terminals (all of its
+/// terminals, when none runs an agent) decide in [`terminal::State::RANK`]
+/// order, and the terminal that decided it (`idle`, none, with no
+/// terminal).
+fn agent_state(terms: &[terminal::Snapshot]) -> Value {
+    let agents = terms.iter().any(terminal::Snapshot::agent);
+    let pool: Vec<&terminal::Snapshot> = terms.iter().filter(|t| !agents || t.agent()).collect();
+    terminal::State::RANK
+        .iter()
+        .find_map(|s| pool.iter().find(|t| t.state == *s))
+        .map_or_else(
+            || json!({"state": "idle", "terminal": null}),
+            |t| json!({"state": t.state.as_str(), "terminal": t.id}),
+        )
+}
+
 fn git_branch(ws: &Root) -> Option<String> {
     let fs = ws.fs();
     let read = |p: &Path| {

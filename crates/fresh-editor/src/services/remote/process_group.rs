@@ -34,21 +34,34 @@ pub(crate) fn lead_group(cmd: &mut tokio::process::Command) {
 /// Send `SIGKILL` to the process group led by `pid`. Returns whether it was
 /// sent (false off Unix, or when the group is gone).
 pub(crate) fn kill_group(pid: u32) -> bool {
+    signal_group(pid, "SIGKILL") == Ok(true)
+}
+
+/// Send `signal` (`SIGTERM`, `SIGKILL`, `SIGINT` or `SIGHUP`) to the process
+/// group led by `pid`: true when sent, false when the group is gone; an
+/// error for another signal, or off Unix, where there are no groups.
+pub(crate) fn signal_group(pid: u32, signal: &str) -> Result<bool, String> {
     #[cfg(unix)]
     {
-        let Ok(pid) = i32::try_from(pid) else {
-            return false;
+        use nix::sys::signal::Signal;
+        let sig = match signal {
+            "SIGTERM" => Signal::SIGTERM,
+            "SIGKILL" => Signal::SIGKILL,
+            "SIGINT" => Signal::SIGINT,
+            "SIGHUP" => Signal::SIGHUP,
+            other => return Err(format!("not a signal that can be sent: {other}")),
         };
-        nix::sys::signal::killpg(
-            nix::unistd::Pid::from_raw(pid),
-            nix::sys::signal::Signal::SIGKILL,
-        )
-        .is_ok()
+        let pid = i32::try_from(pid).map_err(|e| e.to_string())?;
+        match nix::sys::signal::killpg(nix::unistd::Pid::from_raw(pid), sig) {
+            Ok(()) => Ok(true),
+            Err(nix::errno::Errno::ESRCH) => Ok(false),
+            Err(e) => Err(format!("{signal} to group {pid}: {e}")),
+        }
     }
     #[cfg(not(unix))]
     {
         let _ = pid;
-        false
+        Err(format!("{signal}: this system has no process groups"))
     }
 }
 

@@ -24,13 +24,24 @@ const editor = getEditor();
 export interface Machines {
   sessions: Sessions;
   cache: Machine[] | null;
+  // The hosts `~/.ssh/config` named when last read (`refreshSshHosts`).
+  sshHosts: SshConfigHost[];
 }
 
 export function createMachines(sessions: Sessions): Machines {
   return {
     sessions,
     cache: null,
+    sshHosts: [],
   };
+}
+
+/** Read `~/.ssh/config` again; whether its hosts changed. */
+export async function refreshSshHosts(mx: Machines): Promise<boolean> {
+  const hosts = await sshConfigHosts();
+  if (JSON.stringify(hosts) === JSON.stringify(mx.sshHosts)) return false;
+  mx.sshHosts = hosts;
+  return true;
 }
 
 // Machines live one JSON file per machine under
@@ -106,7 +117,6 @@ function parseMachine(raw: string): Machine | null {
 // the whole registry away to stay usable.
 export function loadMachines(mx: Machines): Machine[] {
   if (mx.cache) return mx.cache;
-  importLegacyMachines();
   const out: Machine[] = [];
   for (const id of editor.stateKeys(MACHINES_NS)) {
     if (id === MACHINES_IMPORTED_KEY) continue;
@@ -130,12 +140,13 @@ export function loadMachines(mx: Machines): Machine[] {
 // a plugin can no longer delete a path it names, and without the marker a
 // machine the user deleted after the import would come back on the next load.
 // The leftovers are inert — nothing reads that directory any more — and a user
-// who wants the disk space back can remove it themselves.
-function importLegacyMachines(): void {
+// who wants the disk space back can remove it themselves. Run once at load;
+// the list is read again after.
+export async function importLegacyMachines(mx: Machines): Promise<void> {
   if (editor.stateGet(MACHINES_NS, MACHINES_IMPORTED_KEY)) return;
-  for (const e of editor.readDir(editor.localPath(machinesDir()))) {
+  for (const e of await editor.readDir(editor.localPath(machinesDir()))) {
     if (!e.is_file || !e.name.endsWith(".json") || e.name.startsWith(".")) continue;
-    const raw = editor.readFile(editor.localPath(editor.pathJoin(machinesDir(), e.name)));
+    const raw = await editor.readFile(editor.localPath(editor.pathJoin(machinesDir(), e.name)));
     if (!raw) continue;
     const m = parseMachine(raw);
     if (m && isSafeMachineId(m.id) && `${m.id}.json` === e.name) {
@@ -143,6 +154,7 @@ function importLegacyMachines(): void {
     }
   }
   editor.stateSet(MACHINES_NS, MACHINES_IMPORTED_KEY, "1");
+  mx.cache = null;
 }
 
 // Write one machine.
@@ -490,7 +502,7 @@ function machineCoversHost(m: Machine, h: SshConfigHost): boolean {
 // the list is the machines — only counted in a hint under it.
 export function unaddedSshHosts(mx: Machines): SshConfigHost[] {
   const saved = loadMachines(mx);
-  return sshConfigHosts().filter((h) => !saved.some((m) => machineCoversHost(m, h)));
+  return mx.sshHosts.filter((h) => !saved.some((m) => machineCoversHost(m, h)));
 }
 
 /** `[user@]host[:port]` split up. Built on `parseSshTarget`, which knows an

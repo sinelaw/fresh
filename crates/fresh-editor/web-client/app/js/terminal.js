@@ -96,9 +96,10 @@ class Term {
   }
 
   // Wire the terminal to the server (once, after `new`): `editorKey(e)`
-  // gives the editor its own keys (true: it took the key).
-  listen(editorKey) {
-    this.xt.onData((data) => { rpc("term.input", { term: this.id, data }); });
+  // gives the editor its own keys (true: it took the key); `typed()`, that
+  // the user typed into it.
+  listen(editorKey, typed) {
+    this.xt.onData((data) => { typed(); rpc("term.input", { term: this.id, data }); });
     this.xt.onBinary((data) => { rpc("term.input", { term: this.id, data }); });
     this.xt.onResize(({ cols, rows }) => { rpc("term.resize", { term: this.id, cols, rows }).catch(() => {}); });
     // The keys the editor keeps while a terminal has the keyboard.
@@ -186,7 +187,7 @@ export class Terminals {
     for (const had of found(this.terms.get(id))) return had;
     const ed /*: TerminalsEditor */ = this.editor;
     const t = new Term(id, () => { ed.changed(id); });
-    t.listen((e) => ed.key(e));
+    t.listen((e) => ed.key(e), () => { ed.typed(); });
     this.terms.set(id, t);
     await t.attach();
     return t;

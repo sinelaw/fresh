@@ -36,7 +36,7 @@ import { gitCwdCandidate } from "./lib/git_repo.ts";
 
 import { Finder, parseGrepOutput, type SearchCancellation } from "./lib/finder.ts";
 import { ackArgs, agArgs, gitGrepArgs, grepArgs, relativeUnder, rgArgs, type GrepArgOpts } from "./lib/grep_args.ts";
-import { col, dropdown, raw, row, spacer, styledRow, toggle, wrappingRow } from "./lib/widgets.ts";
+import { col, dropdown, label, raw, row, spacer, styledRow, toggle, wrappingRow } from "./lib/widgets.ts";
 import { groupByWorkspace, orderWorkspaces, terminalRowName, type Workspace } from "./lib/workspace_groups.ts";
 import { WindowMachines } from "./lib/window_machines.ts";
 
@@ -438,7 +438,7 @@ function toolbarToggle(checked: boolean, text: string, key: string, action: stri
   }
   const parts: WidgetSpec[] = [toggle(checked, text, { key })];
   if (accel) {
-    parts.push(raw([styledRow([{ text: ` ${accel}`, style: { fg: "ui.help_key_fg" } }])]));
+    parts.push(spacer(1), label(accel, { role: "key" }));
   }
   return row(...parts);
 }

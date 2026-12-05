@@ -6,9 +6,9 @@
 import { PathPicker } from "../lib/pickers.ts";
 import { FloatingWidgetPanel, type WidgetEvt, type WidgetSpec, button, col, endRow, flexSpacer, label, radio, row, spacer } from "../lib/widgets.ts";
 import { FORM_LABEL_W, NOTE_STYLE, WARN_STYLE, applyTextChange, field, fieldColumnRow, fieldOf, footerRule, formLabel, splitLabel, withAccel } from "./form_widgets.ts";
-import { type Machines, machineById, newMachineId, removeMachine, sshTargetParts, testMachine, unaddedSshHosts, upsertMachine } from "./machines.ts";
+import { type Machines, machineById, newMachineId, refreshSshHosts, removeMachine, sshTargetParts, testMachine, unaddedSshHosts, upsertMachine } from "./machines.ts";
 import { type Projects, browseSource } from "./repositories.ts";
-import { type SshConfigHost, parseSshTarget, sshConfigHosts, sshResolvedTarget } from "./ssh.ts";
+import { parseSshTarget, sshResolvedTarget } from "./ssh.ts";
 import { type Field, type Machine, type MachineKind, type MachineTest } from "./types.ts";
 import { agoText, parentDir, tildePath } from "./util.ts";
 
@@ -37,9 +37,6 @@ export function createMachineDialog(machines: Machines, projects: Projects): Mac
 interface MachineDialogState {
   id: string | null;
   kind: MachineKind;
-  // The hosts `~/.ssh/config` names: a Host that is one of them shows what
-  // it resolves to.
-  hosts: SshConfigHost[];
   // The last test before this form opened; a test run here replaces it.
   lastTest: MachineTest | null;
   // Remove… was pressed and waits for a yes.
@@ -88,7 +85,6 @@ export function openMachineDialog(
   const d: MachineDialogState = {
     id: existing?.id ?? null,
     kind: m?.kind ?? "ssh",
-    hosts: sshConfigHosts(),
     lastTest: existing?.lastTest ?? null,
     confirmRemove: false,
     name: fieldOf(m?.name ?? ""),
@@ -128,6 +124,10 @@ export function openMachineDialog(
     onClose,
   };
   md.dialog = d;
+  // A Host that `~/.ssh/config` names shows what it resolves to.
+  void refreshSshHosts(md.machines).then((changed) => {
+    if (changed && md.dialog === d) renderMachineDialog(md);
+  });
   md.panel = new FloatingWidgetPanel();
   md.panel.mount(buildMachineDialogSpec(md), {
     widthPct: MACHINE_DIALOG_WIDTH_PCT,
@@ -235,7 +235,7 @@ function buildMachineDialogSpec(md: MachineDialog): WidgetSpec {
         combo: d.id === null && unaddedSshHosts(md.machines).length > 0,
       }),
     );
-    const h = d.hosts.find((x) => x.alias === d.target.value.trim());
+    const h = md.machines.sshHosts.find((x) => x.alias === d.target.value.trim());
     if (h) children.push(machineFact("machine.resolves_to", [{ text: sshResolvedTarget(h) }]));
     // The key file: typed, or picked with the shared browser beside it. The
     // field fills what the row leaves beside the button — the host sizes it

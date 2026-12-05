@@ -81,19 +81,19 @@ export function sessionContent(sy: SessionSync, root: string): SessionContent | 
 // filename was percent-encoded. Best-effort: unreadable / unparseable
 // files are skipped, and a missing summary is treated as "not trivial"
 // (shown) by the filter, so we never hide a session we couldn't classify.
-export function scanSessionContent(sy: SessionSync): void {
-  sy.sessionContentByRoot.clear();
+export async function scanSessionContent(sy: SessionSync): Promise<void> {
   const dir = editor.pathJoin(editor.getDataDir(), "workspaces");
   let entries: DirEntry[];
   try {
-    entries = editor.readDir(editor.localPath(dir));
+    entries = await editor.readDir(editor.localPath(dir));
   } catch {
     return;
   }
   if (!entries) return;
+  sy.sessionContentByRoot.clear();
   for (const e of entries) {
     if (!e.is_file || !e.name.endsWith(".json")) continue;
-    const raw = editor.readFile(editor.localPath(editor.pathJoin(dir, e.name)));
+    const raw = await editor.readFile(editor.localPath(editor.pathJoin(dir, e.name)));
     if (!raw) continue;
     let ws: Record<string, unknown>;
     try {
@@ -184,9 +184,7 @@ export function reconcileSessions(sy: SessionSync): void {
         projectPath: s.project_path,
         sharedWorktree: s.shared_worktree ?? false,
         terminalId: null,
-        // Idle until the terminal actually prints something — we have
-        // no evidence of work yet. `lastOutputAt` is the real signal;
-        // `state` is recomputed from it at render time.
+        // Idle until the server reads its terminals (`sessionState`).
         state: "idle",
         lastOutputAt: null,
         createdAt: Date.now(),

@@ -2306,6 +2306,7 @@ fn node_body(spec: &WidgetSpec, width: u16, cx: &Ctx<'_>, site: Site) -> Node<Ui
             segments,
             wrap,
             elide,
+            role,
             ..
         } => {
             let entry = crate::widgets::render_label(
@@ -2315,6 +2316,7 @@ fn node_body(spec: &WidgetSpec, width: u16, cx: &Ctx<'_>, site: Site) -> Node<Ui
                 cx.marker_gutter,
                 width as u32,
                 segments,
+                *role,
             );
             match wrap {
                 true => entry_rows_wrapped(&entry, &cx.surface),
@@ -6875,6 +6877,7 @@ pub(crate) mod tests {
             segments: Vec::new(),
             wrap,
             elide,
+            role: Default::default(),
         }
     }
 

@@ -5,7 +5,6 @@
 //
 // What it asks of the editor is `KeyboardEditor` (main.js builds it).
 
-import { WidgetPanel } from "./widgets.js";
 import { PluginPanel } from "./widget_runtime.js";
 import { CompositeIn } from "./composite.js";
 import { read, write } from "./store.js";
@@ -37,7 +36,7 @@ const KEY_NAMES = new Map([["ArrowUp", "Up"], ["ArrowDown", "Down"], ["ArrowLeft
 
 // The commands a focused terminal leaves to the editor (their keys): its
 // toggle, moving between tabs, and the workspaces'.
-const TERMINAL_COMMANDS = new Set(["terminal.toggle", "view.nextTab", "view.prevTab", "orchestrator.focus", "orchestrator.switch"]);
+const TERMINAL_COMMANDS = new Set(["terminal.toggle", "view.nextTab", "view.prevTab", "orchestrator.focus"]);
 
 // A key as the keymap names it: its key and code, and whether Shift, Ctrl
 // (or Meta) and Alt were held.
@@ -79,7 +78,7 @@ function keyName(e) { return keyNamed(e.key, e.code, e.shiftKey, e.ctrlKey || e.
  *   run: (String) => Promise<Undefined>,
  *   setStatus: (String) => Undefined,
  *   modeBinding: (String) => ModeKey[],
- *   panelsShown: () => PluginPanel[],
+ *   keyboardOwner: () => PluginPanel[],
  *   compositeShown: () => CompositeIn[],
  *   compositeAction: (EditorBinding) => Undefined,
  *   copied: (String) => Undefined,
@@ -158,9 +157,11 @@ export class Keyboard {
       this.chordKey(`${held} ${k}`);
       return;
     }
-    // A plugin's panel shown in the buffer takes the keyboard, and the
-    // key, as the editor gives a panel its keys (widget_runtime.js).
-    for (const p of this.editor.panelsShown()) {
+    // A plugin's panel holding the keyboard (the page's focus not in it
+    // yet: it was given it this frame), else one shown in the active
+    // split, takes the key, as the editor gives a panel its keys
+    // (widget_runtime.js).
+    for (const p of this.editor.keyboardOwner()) {
       e.preventDefault();
       p.given(k, typedBy(e.key, e.ctrlKey || e.metaKey, e.altKey));
       return;
@@ -185,15 +186,6 @@ export class Keyboard {
     }
     if (this.bindings.prefixes.has(k) || this.keymap().has(k)) { e.preventDefault(); this.editorKey(k); }
   }
-  // A key pressed in a sidebar section that holds the keyboard (a page
-  // event, sections.js): the section's first, routed by the server as the
-  // editor routes a focused section's keys; one it leaves is the editor's.
-  /** method sectionKey(e: Ev, w: WidgetPanel) => Undefined */
-  sectionKey(e, w) {
-    const k = keyNamed(e.key, e.code, e.shiftKey, e.ctrlKey || e.metaKey, e.altKey);
-    e.preventDefault();
-    w.key(k, typedBy(e.key, e.ctrlKey || e.metaKey, e.altKey)).then((f) => { for (const x of listOf(f)) if (!x.consumed) this.editorKey(k); });
-  }
   // Key `k` as the editor's keymap has it: a chord's first key waits for
   // the next, a bound key runs its command.
   /** method editorKey(k: String) => Undefined */
@@ -206,11 +198,16 @@ export class Keyboard {
   /** method chordKey(seq: String) => Undefined */
   chordKey(seq) {
     const said = keyText(seq).at(0) ?? seq;
-    if (this.bindings.prefixes.has(seq)) { this.chord = some(seq); this.editor.setStatus(`${said} …`); return; }
+    // (The chord being typed is the status bar's `{chord}`.)
+    if (this.bindings.prefixes.has(seq)) { this.chord = some(seq); this.editor.setStatus(""); return; }
     const cmd = found(this.keymap().get(seq));
     this.editor.setStatus(cmd.length > 0 ? "" : `${said} does nothing here`);
     for (const c of cmd) this.editor.run(c);
   }
+
+  // The chord being typed, as people write it (none: no chord is).
+  /** method chordText() => String[] */
+  chordText() { return listOf(this.chord).map((c) => keyText(c).at(0) ?? c); }
 
   // A plugin's key for `command`.
   /** method bindKey(key: String, command: String) => Undefined */

@@ -189,17 +189,35 @@ pub struct ConfigSet {
 }
 request!(ConfigSet, "config.set", ResolvedConfig);
 
-/// A plugin `plugin` declared its settings field `field` with `default`
-/// (`defineConfigX`): for the client's session the default is laid under
-/// `plugins.<plugin>.settings.<field>` when the configuration sets none.
-/// Answers the configuration as `config.get` now does.
+/// A plugin `plugin` declared its settings field `field`: the call
+/// (`method`, `defineConfigBoolean` and the like, with its `options`;
+/// `order`, the order a map's `value` names its fields in), read as the
+/// editor reads it. For the client's session the field's default is laid
+/// under `plugins.<plugin>.settings.<field>` when the configuration sets
+/// none, and the field is on its Settings' plugin page. Answers the
+/// configuration as `config.get` now does.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ConfigDeclare {
     pub plugin: String,
+    pub method: String,
     pub field: String,
-    pub default: Value,
+    pub options: Value,
+    #[serde(default)]
+    pub order: Vec<String>,
 }
 request!(ConfigDeclare, "config.declare", ResolvedConfig);
+
+/// A plugin `plugin` registered status-bar token `token`, titled `title`
+/// (`registerStatusBarElement`), as the editor registers one (refused when
+/// a name is empty or the token is taken): the client's Settings offers it
+/// for the status bar, as `{plugin:token}`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StatusRegister {
+    pub plugin: String,
+    pub token: String,
+    pub title: String,
+}
+request!(StatusRegister, "status.register", Empty);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ResolvedConfig {
@@ -309,7 +327,12 @@ pub struct ParsedKeys {
 /// one, in the order the editor loads them, compiled as the editor
 /// compiles them.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub struct PluginsList {}
+pub struct PluginsList {
+    /// The client was opened on a file rather than as a session: the dock
+    /// stays closed (`dock_open`).
+    #[serde(default, deserialize_with = "null_default")]
+    pub file_launch: bool,
+}
 request!(PluginsList, "plugins.list", Plugins);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -320,6 +343,49 @@ pub struct Plugins {
     /// The editor's data folder (`editor.getDataDir()`), where a plugin
     /// keeps state that outlives a session.
     pub data_dir: String,
+    /// The user's home folder as the editor resolves it
+    /// (`editor.getHomeDir()`; `""`: none).
+    #[serde(default)]
+    pub home_dir: String,
+    /// Whether the dock opens at this launch, as the editor decides it: the
+    /// declaring plugin's manifest and setting, and whether the user left
+    /// it open (`chrome.dock_open`).
+    #[serde(default)]
+    pub dock_open: bool,
+}
+
+/// A session ends with the dock `open` or not: the next launch opens it as
+/// the user left it.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ChromeDockOpen {
+    pub open: bool,
+}
+request!(ChromeDockOpen, "chrome.dock_open", Empty);
+
+/// Read the rules that tell a terminal waits on the user again (the data
+/// folder's `orchestrator/detection-rules.json`), and, with `url`, download
+/// the published set and take it when it is newer. Answers with the rules
+/// in force: `{version, source, rules, idle_after_ms, work_min_ms,
+/// recent_lines, problem, messages: [{level, text}]}`; a download's comes
+/// later, to every client, as the `detection.rules` event.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct DetectionLoad {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+}
+request!(DetectionLoad, "detection.load", Value);
+
+/// An environment variable of the server's (the editor's `getEnv`: the
+/// environment its plugins' programs run in); none when unset.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EnvGet {
+    pub name: String,
+}
+request!(EnvGet, "env.get", EnvValue);
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EnvValue {
+    pub value: Option<String>,
 }
 
 /// One plugin: its name (its file's, without the extension), its script
@@ -444,6 +510,36 @@ pub struct GlobalStateSet {
 }
 request!(GlobalStateSet, "global_state.set", Empty);
 
+/// The plugins' namespaced state (the editor's `stateGet`, `stateKeys`):
+/// namespace, then key, then value, as the editor keeps it in its data
+/// folder (a file an entry), read as it is now.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct PluginStateGet {}
+request!(PluginStateGet, "plugin_state.get", PluginState);
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PluginState {
+    pub state: std::collections::HashMap<String, std::collections::HashMap<String, String>>,
+}
+
+/// Set entry `key` of `namespace` (the editor's `stateSet`), or, with no
+/// value, clear it (`stateDelete`), written as the editor writes it.
+/// Answers whether it took (the editor's `false`: a name it refuses, or a
+/// write that failed).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PluginStateSet {
+    pub namespace: String,
+    pub key: String,
+    #[serde(default)]
+    pub value: Option<String>,
+}
+request!(PluginStateSet, "plugin_state.set", PluginStateSetDone);
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PluginStateSetDone {
+    pub ok: bool,
+}
+
 /// The editor settings a client has an equivalent of, by name, as the
 /// editor's configuration holds them for the workspace the client views.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -481,6 +577,233 @@ pub struct ConfigSave {
     pub value: Value,
 }
 request!(ConfigSave, "config.save", Empty);
+
+/// The editor's Settings, as its settings screen builds them
+/// (`view::settings`): pages of items, each item's control as the screen
+/// holds it, for a client to draw and edit. `layer` is the layer edited:
+/// "user" (the default) or "project".
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct SettingsPagesGet {
+    #[serde(default)]
+    pub layer: Option<String>,
+}
+request!(SettingsPagesGet, "settings.pages", SettingsPages);
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SettingsPages {
+    pub pages: Vec<SettingsPage>,
+    /// The layer the pages show as edited ("user" or "project").
+    pub layer: String,
+}
+
+/// A page of settings: a category of the configuration.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SettingsPage {
+    pub name: String,
+    pub display_name: String,
+    pub path: String,
+    pub description: Option<String>,
+    pub items: Vec<SettingItem>,
+    pub subpages: Vec<SettingsPage>,
+    /// The page this one is nested under (plugin pages: "Plugins").
+    pub parent: Option<String>,
+}
+
+/// One setting: its JSON pointer, name and description, its control, its
+/// default, whether the edited layer sets it, the layer its value comes
+/// from ("system", "user", "project" or "session"), and its section.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SettingItem {
+    pub path: String,
+    pub name: String,
+    pub description: Option<String>,
+    pub control: SettingControl,
+    pub default: Option<Value>,
+    pub modified: bool,
+    pub layer: String,
+    pub read_only: bool,
+    pub nullable: bool,
+    pub is_null: bool,
+    pub section: Option<String>,
+}
+
+/// A setting's control, as the editor's settings screen holds it. A map's
+/// `previews` and an array's `rows` are what the screen shows for each
+/// entry; `editable` says its entries open in an entry editor
+/// (`settings.entry`). Inside an entry, a map or array is edited as JSON.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum SettingControl {
+    Toggle {
+        checked: bool,
+        inherited: bool,
+    },
+    Number {
+        value: f64,
+        min: Option<f64>,
+        max: Option<f64>,
+        integer: bool,
+        percent: bool,
+    },
+    Dropdown {
+        options: Vec<String>,
+        values: Vec<String>,
+        selected: usize,
+    },
+    Text {
+        value: String,
+        placeholder: String,
+    },
+    TextList {
+        items: Vec<String>,
+        integer: bool,
+    },
+    DualList {
+        options: Vec<SettingOption>,
+        included: Vec<String>,
+        excluded: Vec<String>,
+    },
+    Map {
+        entries: Vec<SettingEntry>,
+        previews: Vec<String>,
+        no_add: bool,
+        editable: bool,
+        /// A map whose values are plain values (a toggle, a number, a
+        /// choice, text): edited in its rows instead of an entry editor.
+        #[serde(default)]
+        inline: Option<InlineValues>,
+    },
+    ObjectArray {
+        items: Vec<Value>,
+        rows: Vec<SettingRow>,
+        editable: bool,
+    },
+    Json {
+        text: String,
+    },
+    Complex {
+        type_name: String,
+    },
+}
+
+/// A map's entry: its key and value.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SettingEntry {
+    pub key: String,
+    pub value: Value,
+}
+
+/// A dual list's option: the value stored, and its name.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SettingOption {
+    pub value: String,
+    pub name: String,
+}
+
+/// An array item's row as the settings screen shows it.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SettingRow {
+    pub text: String,
+    pub detail: String,
+}
+
+/// A plain-valued map's values as controls: each entry's, in order, and a
+/// new entry's. A client hands back the entries' keys and these controls as
+/// edited; the server reads the values from them.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct InlineValues {
+    pub values: Vec<SettingControl>,
+    pub blank: Box<SettingControl>,
+}
+
+/// A value written at a JSON pointer.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SettingChange {
+    pub path: String,
+    pub value: Value,
+}
+
+/// One entry editor of those a client has open, one over another: the
+/// field of the editor below that holds its entry (`""` for the first, whose
+/// entry is the setting's own), the entry's index there (none: a new one),
+/// and its fields as the client edited them.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct EntryLevel {
+    #[serde(default)]
+    pub field: String,
+    #[serde(default)]
+    pub entry: Option<usize>,
+    #[serde(default)]
+    pub items: Vec<SettingEdit>,
+}
+
+/// The entry editor at the top of `levels`, over the map or array setting
+/// at `path`, the setting's control being `control` (as the client holds
+/// it, edits and all).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SettingsEntryGet {
+    pub path: String,
+    pub control: SettingControl,
+    pub levels: Vec<EntryLevel>,
+}
+request!(SettingsEntryGet, "settings.entry", SettingsEntry);
+
+/// An entry's fields as items (a map entry's first is its key, `__key__`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SettingsEntry {
+    pub items: Vec<SettingItem>,
+    pub is_new: bool,
+    pub no_delete: bool,
+}
+
+/// One edited field of an entry, or one edited setting: its control as the
+/// client has it, and whether it is left unset (inherited).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SettingEdit {
+    pub path: String,
+    pub control: SettingControl,
+    #[serde(default)]
+    pub is_null: bool,
+}
+
+/// The entry editor at the top of `levels` saved (or, `delete`, its entry
+/// removed), as the editor's entry editor saves it. Answers, for the first
+/// level, the setting's control after it and the changes it makes to the
+/// layer; for a level over another, the control of the field it is of in
+/// the level below (that level's save writes it).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SettingsEntrySave {
+    pub path: String,
+    pub control: SettingControl,
+    pub levels: Vec<EntryLevel>,
+    #[serde(default)]
+    pub delete: bool,
+}
+request!(SettingsEntrySave, "settings.entry_save", SettingsEntrySaved);
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SettingsEntrySaved {
+    pub control: SettingControl,
+    pub changes: Vec<SettingChange>,
+    pub deletions: Vec<String>,
+}
+
+/// The client's edits written to `layer` as the editor's settings screen
+/// saves them: settings edited (`edits`), entries' changes (`changes`, as
+/// `settings.entry_save` answered them) and settings reset (`deletions`).
+/// Answers the pages as they now are; every client hears
+/// `settings.changed`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SettingsSave {
+    pub layer: String,
+    #[serde(default)]
+    pub edits: Vec<SettingEdit>,
+    #[serde(default)]
+    pub changes: Vec<SettingChange>,
+    #[serde(default)]
+    pub deletions: Vec<String>,
+}
+request!(SettingsSave, "settings.save", SettingsPages);
 
 /// The editor's release notes for its version, compiled in from its
 /// changelog (`editor.releaseNotes()`).
@@ -606,6 +929,9 @@ pub struct TermOpen {
     /// The command that takes `command` up again later.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resume: Option<String>,
+    /// Another workspace than the one the client views, to open it in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<u64>,
 }
 
 fn default_cols() -> u16 {
@@ -1075,6 +1401,17 @@ pub struct FsFind {
 }
 request!(FsFind, "fs.find", Files);
 
+/// The git repositories nested below `root`, at most `max_depth` levels
+/// down (none: the editor's monorepo depth): `discoverSubRepos`, the scan
+/// the editor's git index watching makes.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FsSubRepos {
+    pub root: String,
+    #[serde(default)]
+    pub max_depth: Option<u32>,
+}
+request!(FsSubRepos, "fs.sub_repos", Files);
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Files {
     pub files: Vec<String>,
@@ -1500,395 +1837,6 @@ pub struct CompositeClose {
 }
 request!(CompositeClose, "composite.close", Empty);
 
-// ---- widget panels -----------------------------------------------------------
-
-/// A plugin widget panel the server lays out for this client: the editor's
-/// `mountWidgetPanel`, for a client that runs the editor's plugins. The
-/// panel is `width` × `height` cells, drawn in theme `theme` (a key
-/// `theme.list` names). Panels are the client's own: `plugin` and `panel`
-/// name one among the client's, as the plugin API's ids do.
-///
-/// `place` says what the panel is, and so how the editor describes it:
-/// `"pane"` (the default) a panel mounted into a pane (`mountWidgetPanel`),
-/// `"section"` the body of a sidebar section (`mountSidebarSection`),
-/// `"toolbar"` a prompt's toolbar (`setPromptToolbar`), `"floating"` a
-/// floating panel (`mountFloatingWidget`: centred, docked or anchored, as
-/// `floating` says; its box is `width` × `height` cells of the client's
-/// page, where the panel is placed as the editor places it in its frame). A
-/// place the server does not host is refused.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct WidgetMount {
-    pub plugin: String,
-    pub panel: u64,
-    pub spec: fresh_core::api::WidgetSpec,
-    #[serde(default, deserialize_with = "null_default")]
-    pub options: fresh_core::api::WidgetPanelOptions,
-    pub width: u16,
-    pub height: u16,
-    pub theme: String,
-    #[serde(default, deserialize_with = "null_default")]
-    pub place: String,
-    /// For a floating panel: the rest of `mountFloatingWidget`'s arguments.
-    #[serde(default)]
-    pub floating: Option<WidgetFloat>,
-    /// For a pane's panel: the column its buffer is composed into
-    /// (`setLayoutHints`' `composeWidth`; none: the whole pane).
-    #[serde(default)]
-    pub compose: Option<u16>,
-}
-request!(WidgetMount, "widget.mount", WidgetFrame);
-
-/// A floating panel's mount (`mountFloatingWidget`'s arguments after the
-/// spec): its size as a share of the page, docked at the left instead of
-/// centred, the `▸` focus marker's gutter, its title and `[×]`, mounted
-/// without the keyboard, its plugin mode, and how its labels align
-/// (`"left"`, `"right"`).
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub struct WidgetFloat {
-    pub width_pct: u8,
-    pub height_pct: u8,
-    #[serde(default)]
-    pub dock: bool,
-    #[serde(default)]
-    pub focus_marker: bool,
-    #[serde(default)]
-    pub title: Option<String>,
-    #[serde(default)]
-    pub closable: bool,
-    #[serde(default)]
-    pub start_blurred: bool,
-    #[serde(default)]
-    pub mode: Option<String>,
-    #[serde(default, deserialize_with = "null_default")]
-    pub label_align: fresh_core::api::LabelAlign,
-}
-
-/// A floating panel moved or restyled (`floatingPanelControl`), as the
-/// editor applies its op (`control`, a field of its own: a request's `op`
-/// is its operation's name): `"dock"`, `"center"`, `"anchor"` (`arg` the cell
-/// `y << 16 | x` of the page), `"focus"`, `"blur"`, `"fullscreen"`,
-/// `"fill"`, `"frameless"` (`arg` non-zero: on). Other ops are the client's
-/// (the dock's width is its column's) or refused.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct WidgetFloating {
-    pub plugin: String,
-    pub panel: u64,
-    pub control: String,
-    #[serde(default)]
-    pub arg: f64,
-}
-request!(WidgetFloating, "widget.floating", WidgetFrame);
-
-/// A mounted panel's spec replaced (`updateWidgetPanel`): its widgets'
-/// state carried over by key.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct WidgetUpdate {
-    pub plugin: String,
-    pub panel: u64,
-    pub spec: fresh_core::api::WidgetSpec,
-}
-request!(WidgetUpdate, "widget.update", WidgetFrame);
-
-/// A panel no longer shown (`unmountWidgetPanel`).
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct WidgetUnmount {
-    pub plugin: String,
-    pub panel: u64,
-}
-request!(WidgetUnmount, "widget.unmount", Empty);
-
-/// A change to a mounted panel's state (`widgetMutate`).
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct WidgetMutate {
-    pub plugin: String,
-    pub panel: u64,
-    pub mutation: fresh_core::api::WidgetMutation,
-}
-request!(WidgetMutate, "widget.mutate", WidgetFrame);
-
-/// An action on a mounted panel's focused widget (`widgetCommand`).
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct WidgetCommand {
-    pub plugin: String,
-    pub panel: u64,
-    pub action: fresh_core::api::WidgetAction,
-}
-request!(WidgetCommand, "widget.command", WidgetFrame);
-
-/// A panel's box changed size.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct WidgetResize {
-    pub plugin: String,
-    pub panel: u64,
-    pub width: u16,
-    pub height: u16,
-    /// For a pane's panel: its buffer's compose column, as at mount.
-    #[serde(default)]
-    pub compose: Option<u16>,
-}
-request!(WidgetResize, "widget.resize", WidgetFrame);
-
-/// A panel drawn again because what is moving in it owes a frame
-/// (`WidgetFrame::wake`): a move preview typing, a board card's gaps.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct WidgetTick {
-    pub plugin: String,
-    pub panel: u64,
-}
-request!(WidgetTick, "widget.tick", WidgetFrame);
-
-/// Every panel of this client drawn in theme `theme` from now on; their
-/// frames, each with its panel.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct WidgetTheme {
-    pub theme: String,
-}
-request!(WidgetTheme, "widget.theme", WidgetFrames);
-
-/// A pointer event on a panel, at a cell of its box.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct WidgetPointer {
-    pub plugin: String,
-    pub panel: u64,
-    pub input: PointerInput,
-}
-request!(WidgetPointer, "widget.pointer", WidgetFrame);
-
-/// What the pointer did, at cell (`x`, `y`) of the panel's box.
-/// `button` ("left", "right", "middle") for a press or release; `clicks`
-/// for a press (2 for the second of a double); `delta` (notches, positive
-/// down or right) and `axis` ("vertical", "horizontal") for a wheel.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub struct PointerInput {
-    /// "press", "release", "move" or "wheel".
-    pub kind: String,
-    pub x: i32,
-    pub y: i32,
-    #[serde(default, deserialize_with = "null_default")]
-    pub button: String,
-    #[serde(default, deserialize_with = "null_default")]
-    pub clicks: u8,
-    #[serde(default, deserialize_with = "null_default")]
-    pub delta: i32,
-    #[serde(default, deserialize_with = "null_default")]
-    pub axis: String,
-    #[serde(default, deserialize_with = "null_default")]
-    pub ctrl: bool,
-    #[serde(default, deserialize_with = "null_default")]
-    pub alt: bool,
-    #[serde(default, deserialize_with = "null_default")]
-    pub shift: bool,
-}
-
-/// A key on a panel that holds the keyboard, in the editor's key notation
-/// (`Down`, `S-Tab`, `C-c`, `a`: one key; the server holds a chord's keys
-/// as they come). `mode`: the plugin mode of the buffer the panel is
-/// mounted into ("" for none), as `widget.mode` defined it: a key the
-/// focused control leaves, a shortcut, and the keys of a chord are the
-/// mode's, resolved by the editor's keymap (`WidgetFrame::action`).
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct WidgetKey {
-    pub plugin: String,
-    pub panel: u64,
-    pub key: String,
-    #[serde(default, deserialize_with = "null_default")]
-    pub mode: String,
-    /// The character the key typed, as the client's keyboard gave it (a
-    /// capital, `!` for Shift+1), when it typed one; empty otherwise. The
-    /// widgets get it as the terminal reports a typed key: that character,
-    /// with the key's modifiers.
-    #[serde(default, deserialize_with = "null_default")]
-    pub text: String,
-}
-request!(WidgetKey, "widget.key", WidgetFrame);
-
-/// A plugin mode the client's panels resolve their keys against
-/// (`defineMode`), in place of one of the same name: each binding's key (a
-/// chord's keys with spaces between) and the command it runs; the keys
-/// that are dialog-wide shortcuts; the keys bound only while one of the
-/// named controls has the focus.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub struct WidgetMode {
-    pub name: String,
-    pub bindings: Vec<(String, String)>,
-    #[serde(default, deserialize_with = "null_default")]
-    pub shortcuts: Vec<String>,
-    #[serde(default, deserialize_with = "null_default")]
-    pub scoped: Vec<(String, Vec<String>)>,
-    #[serde(default, deserialize_with = "null_default")]
-    pub inherit_normal_bindings: bool,
-}
-request!(WidgetMode, "widget.mode", Empty);
-
-/// Text into the panel's focused field: typed, or pasted (the answer to
-/// `WidgetFrame::paste`).
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct WidgetText {
-    pub plugin: String,
-    pub panel: u64,
-    pub text: String,
-}
-request!(WidgetText, "widget.text", WidgetFrame);
-
-/// The control under `key` activated by name, focused or not: a plugin's
-/// own shortcut for a toolbar control (`toggleOverlayToolbarWidget`).
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct WidgetToggle {
-    pub plugin: String,
-    pub panel: u64,
-    pub key: String,
-}
-request!(WidgetToggle, "widget.toggle", WidgetFrame);
-
-/// A sidebar section or a floating panel takes the keyboard (`focused`) or
-/// gives it up: the editor's `focus` and `blur` of one (a press on it, the
-/// keyboard leaving it), each told to its plugin as a `focus` or `blur`
-/// event when it changes anything.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct WidgetFocus {
-    pub plugin: String,
-    pub panel: u64,
-    pub focused: bool,
-}
-request!(WidgetFocus, "widget.focus", WidgetFrame);
-
-/// A sidebar section closed by its user (its `×`, or the buffer it is
-/// about closing): its plugin hears `cancel`, and the panel goes
-/// (`WidgetFrame::closed`).
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct WidgetClose {
-    pub plugin: String,
-    pub panel: u64,
-}
-request!(WidgetClose, "widget.close", WidgetFrame);
-
-/// Where the caret of a page's buffer is (`mountWidgetPanel` with `page`):
-/// the buffer holds the page's rows (`WidgetFrame::mirror`), its caret is
-/// moved by the client's own motions, and the page's reader follows it as
-/// the editor's follows its mirror buffer's caret: `at` is `[row, byte in
-/// the row]`, `anchor` the other end of a selection (none: no selection).
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct WidgetRead {
-    pub plugin: String,
-    pub panel: u64,
-    pub at: [u32; 2],
-    #[serde(default)]
-    pub anchor: Option<[u32; 2]>,
-}
-request!(WidgetRead, "widget.read", WidgetFrame);
-
-/// Where a page's reader moved (a Tab onto a control, a press on the page,
-/// a sweep across it): its buffer's caret goes there, `[row, byte in the
-/// row]` of the rows last sent, extending the selection when `extend`.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub struct WidgetReader {
-    pub at: [u32; 2],
-    #[serde(default)]
-    pub extend: bool,
-}
-
-/// A panel as drawn, and what drawing it did: the events its plugin hears
-/// (the plugin API's `widget_event` hook), in order.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub struct WidgetFrame {
-    pub plugin: String,
-    pub panel: u64,
-    /// One row per line of the box, each a run of cells in one style.
-    pub rows: Vec<Vec<WidgetRun>>,
-    /// The caret: `[x, y]` in the box, when a focused field shows one.
-    pub cursor: Option<[u16; 2]>,
-    /// The widget the panel's focus is on ("" for none): the plugin API's
-    /// `getPanelFocusKey`.
-    pub focus_key: String,
-    pub events: Vec<WidgetEventOut>,
-    /// Text a copy put on the clipboard.
-    pub clipboard: Option<String>,
-    /// A paste was asked for: the client sends its clipboard's text as
-    /// `widget.text`.
-    pub paste: bool,
-    /// For `widget.key`: the panel took the key.
-    pub consumed: bool,
-    /// For `widget.key`: the command the panel's plugin mode bound the key
-    /// (or the chord it ended) to, which the client runs — the plugin's
-    /// handler of that name, else the editor's action.
-    #[serde(default)]
-    pub action: Option<String>,
-    /// The keys of a chord of the panel's mode typed so far, as the editor
-    /// shows keys ("" for none): the next key goes on with it.
-    #[serde(default)]
-    pub chord: String,
-    /// A press on the box that no widget took (`[x, y]`): the panel's own
-    /// surface was pressed.
-    pub pressed: Option<[u16; 2]>,
-    /// A sidebar section took the keyboard (`true`: a press on it) or gave
-    /// it up (`false`: its Esc, a key it passed on): the client moves its
-    /// focus to match.
-    #[serde(default)]
-    pub keyboard: Option<bool>,
-    /// The panel is gone (a section closed): the client draws it no more.
-    #[serde(default)]
-    pub closed: bool,
-    /// Something in the panel is moving (a move preview typing, a board
-    /// card's gaps opening and closing): in this many ms it owes its next
-    /// frame, which the client asks for with `widget.tick`.
-    #[serde(default)]
-    pub wake: Option<u32>,
-    /// For a floating panel: where its box (`rows`) is in the page it was
-    /// laid out in, `[x, y]` in cells. Its pointer is sent in the page's
-    /// cells too, so a press outside the box is the panel's to answer (an
-    /// anchored popup closes; a centred one swallows it).
-    #[serde(default)]
-    pub at: Option<[u16; 2]>,
-    /// For a floating panel: what is behind it recedes (a centred panel is
-    /// modal, as the editor dims behind it).
-    #[serde(default)]
-    pub scrim: bool,
-    /// For a page: its rows as text, every row of its content and not only
-    /// those its window shows, when they changed since the last frame. They
-    /// are its buffer's lines, as the editor mirrors a page into its buffer.
-    #[serde(default)]
-    pub mirror: Option<Vec<String>>,
-    /// For a page: where its reader moved, for its buffer's caret.
-    #[serde(default)]
-    pub reader: Option<WidgetReader>,
-}
-
-/// Every frame `widget.theme` drew.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub struct WidgetFrames {
-    pub frames: Vec<WidgetFrame>,
-}
-
-/// Cells in one style. Colours are `#rrggbb`; none is the theme's own
-/// ground.
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
-pub struct WidgetRun {
-    pub text: String,
-    pub fg: Option<String>,
-    pub bg: Option<String>,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub bold: bool,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub dim: bool,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub italic: bool,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub underline: bool,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub reversed: bool,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub strike: bool,
-}
-
-/// A `widget_event` for the panel's plugin: the hook's fields.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-pub struct WidgetEventOut {
-    pub widget_key: String,
-    pub event_type: String,
-    pub payload: Value,
-    pub focus_key: String,
-}
-
 /// Follow `path` on disk (`fs.changed` events) until unwatched.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FsWatch {
@@ -2091,10 +2039,39 @@ request!(LspStop, "lsp.stop", Value);
 
 // ---- workspaces, machines, folders, looks ------------------------------------
 
-/// The workspace was looked at: what it asked of the user is seen.
+/// The workspace was looked at: what it asked of the user is seen, and the
+/// work it did. The one the client views, or `workspace` (a client that
+/// views none, as the editor's plugins).
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub struct WorkspaceSeen {}
+pub struct WorkspaceSeen {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<u64>,
+}
 request!(WorkspaceSeen, "workspace.seen", Empty);
+
+/// Forget every workspace kept at `root` on the server's machine that is
+/// not started: it is no longer listed, and the registry's files for the
+/// folder go.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WorkspaceForget {
+    pub root: String,
+}
+request!(WorkspaceForget, "workspace.forget", Empty);
+
+/// Send `signal` (`SIGTERM`, `SIGKILL`, `SIGINT`, `SIGHUP`) to what
+/// workspace `workspace`'s terminals run; the terminals stay.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WorkspaceSignal {
+    pub workspace: u64,
+    pub signal: String,
+}
+request!(WorkspaceSignal, "workspace.signal", Signalled);
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Signalled {
+    /// The process groups it reached.
+    pub signalled: usize,
+}
 
 /// Close workspace `workspace`: its terminals and agents stop; `discard`
 /// its unsaved documents; `remove_worktree` the worktree made for it.

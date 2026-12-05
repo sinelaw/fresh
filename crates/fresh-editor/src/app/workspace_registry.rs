@@ -211,6 +211,11 @@ impl Editor {
         client.orch.dispatch(client.id, op, args)
     }
 
+    /// The server's id of the open workspace `stable_id`.
+    pub(crate) fn server_workspace_of(&mut self, stable_id: &str) -> Option<u64> {
+        self.server_client().orch.workspace_id_of(stable_id)
+    }
+
     /// Take what the workspace server told its clients since: a workspace
     /// a browser opened becomes a window, and the plugins are told
     /// (`workspace_server_event`). True when there was something.

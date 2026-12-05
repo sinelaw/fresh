@@ -43,7 +43,7 @@ export function onFailure(p, f) { p.then((_x) => undefined).catch((e) => { f(fai
 const ORDERED = new Set([
   "doc.new", "doc.open", "doc.close", "doc.edit", "doc.save", "doc.save_as", "doc.reload", "doc.set",
   "fs.write", "fs.create", "fs.rename", "fs.delete", "fs.copy", "workspace.trust", "view_state.set",
-  "config.set", "config.declare", "config.save",
+  "config.set", "config.declare", "config.save", "settings.save",
 ]);
 // Settles once the last ordered operation is answered (or refused).
 let ordered = Promise.resolve(undefined);

@@ -166,8 +166,8 @@ export class Palette {
   // `editor` (main.js): where the active view is (to put it back), and the
   // commands, buffers, recent files and files the palette lists; `chrome`:
   // the page, which draws it; `toolbarEl`: the element a plugin's toolbar
-  // for its prompt (`setPromptToolbar`) is drawn into by the server
-  // (widgets.js), which the page places in the prompt.
+  // for its prompt (`setPromptToolbar`) is drawn into by the widget
+  // runtime (widget_runtime.js), which the page places in the prompt.
   /** method constructor(editor: PaletteEditor, chrome: Chrome, toolbarEl: El) => Undefined */
   constructor(editor, chrome, toolbarEl) {
     this.editor = editor;

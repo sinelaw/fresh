@@ -944,6 +944,7 @@ impl TermLink for RemoteTerms {
             name: None,
             command,
             resume: None,
+            workspace: None,
         };
         let client = self.client.clone();
         let trust = self.trust.clone();

@@ -20,6 +20,7 @@ import { color } from "./highlight.js";
 import { MenuLayer, menuSpec, anchorAt, anchorBelow, boxOf, PLAIN } from "./menu.js";
 import { drag } from "../tree/dom.js";
 import { Chrome } from "./chrome.js";
+import { proseView } from "./prose.js";
 
 // ---------------------------------------------------------------- elements
 //
@@ -29,7 +30,7 @@ import { Chrome } from "./chrome.js";
 // A part shown only sometimes is spread in: `...(error ? [text(TEXT, error)] : [])`.
 
 /** const BOX: BoxProps */
-export const BOX = { class: "" };
+export const BOX = { class: "", key: "" };
 /** const TEXT: TextProps */
 export const TEXT = { class: "", dim: false, mono: false, bold: false, color: [], title: "" };
 /** const BUTTON: {
@@ -65,6 +66,9 @@ export function col(p, children) { return { kind: "col", props: p, children }; }
 export function spacer() { return { kind: "spacer" }; }
 /** function text(p: TextProps, s: String) => UINode */
 export function text(p, s) { return { kind: "text", props: p, text: s }; }
+// Markdown, drawn as the page draws prose (prose.js).
+/** function prose(p: BoxProps, md: String) => UINode */
+export function prose(p, md) { return { kind: "prose", props: p, md }; }
 /** function button(p: ButtonProps, label: String) => UINode */
 export function button(p, label) { return { kind: "button", props: p, label }; }
 /** function toggle(p: ToggleProps, label: String) => UINode */
@@ -334,11 +338,12 @@ class Panel {
     this.title = title;
     this.place = place;
     this.onClose = onClose;
-    // Its head's buttons, its own keys (a part's, before Escape's), and a
+    // Its head's buttons, its own keys (a part's, before Escape's: one
+    // that answers true has taken the key), and a
     // focus asked for the panel itself (it has no control to take it).
     /** this.headActions: PanelAction[] */
     this.headActions = [];
-    /** this.keys: ((Ev) => Undefined)[] */
+    /** this.keys: ((Ev) => Boolean)[] */
     this.keys = [];
     this.focusSelf = false;
     // Whether the keyboard is in the panel.
@@ -367,7 +372,7 @@ class Panel {
     b.on("focusin", (_e) => { this.holdsFocus = true; });
     b.on("focusout", (_e) => { this.holdsFocus = false; });
     b.on("keydown", (e) => {
-      for (const k of this.keys) k(e);
+      if (this.keys.some((k) => k(e))) return;
       if (e.key !== "Escape") return;
       e.preventDefault();
       e.stopPropagation();
@@ -427,8 +432,9 @@ class Panel {
     this.kit.chrome.mark();
   }
 
-  // A part's own keys pressed in the panel (before Escape's).
-  /** method onKey(f: (Ev) => Undefined) => Undefined */
+  // A part's own keys pressed in the panel (before Escape's): `f` answers
+  // whether it took the key.
+  /** method onKey(f: (Ev) => Boolean) => Undefined */
   onKey(f) { this.keys.push(f); }
 
   // The keyboard to the control keyed `key`, or to the first control (the
@@ -538,7 +544,7 @@ export class PanelView {
       // menu from one of them dropping from all of it.
       const joined = n.kind === "row" && n.props.class.split(" ").includes("ui-joined");
       const g = groupKey(n);
-      b.open("div", "", cls + (joined && this.dropped.includes(g) ? " open" : ""));
+      b.open("div", n.props.key, cls + (joined && this.dropped.includes(g) ? " open" : ""));
       if (joined) {
         // Its box, as it is pressed (before the press's click on a control
         // in it opens a menu).
@@ -551,6 +557,12 @@ export class PanelView {
     }
     if (n.kind === "spacer") { b.leaf("div", "", "ui-spacer", ""); return; }
     if (n.kind === "text") { textNode(b, n.props, n.text); return; }
+    if (n.kind === "prose") {
+      b.open("div", "", `ui-prose md${n.props.class === "" ? "" : ` ${n.props.class}`}`);
+      proseView(b, n.md);
+      b.close();
+      return;
+    }
     if (n.kind === "button") { this.button(b, n.props, n.label, group); return; }
     if (n.kind === "toggle") {
       const p = n.props;

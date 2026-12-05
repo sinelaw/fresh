@@ -965,5 +965,43 @@ pub unsafe extern "C" fn entries_normalize(ptr: *const u8, len: u32) -> *const u
     })
 }
 
+/// A plugin's `defineConfigX(name, options)` call, read as the editor
+/// reads it (`fresh_core::plugin_schemas::config_field`), for the plugin
+/// API's `defineConfig*`: the JSON `{method, name, options, order,
+/// current}` in (`order`: the order a map's `value` names its fields in;
+/// `current`: the setting's value in the configuration, or null), the JSON
+/// value the call answers out; or why the call is refused.
+///
+/// # Safety
+/// `ptr` points to `len` readable bytes.
+#[no_mangle]
+pub unsafe extern "C" fn config_field(ptr: *const u8, len: u32) -> *const u8 {
+    with(|m| {
+        // SAFETY: the caller's contract.
+        let out = unsafe { text(ptr, len) }.and_then(|json| {
+            let call: serde_json::Value = serde_json::from_str(json).map_err(|e| e.to_string())?;
+            let s = |k: &str| call.get(k).and_then(|v| v.as_str()).unwrap_or("");
+            let order: Vec<String> = call
+                .get("order")
+                .and_then(|o| o.as_array())
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|x| x.as_str().map(str::to_string))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let options = call.get("options").cloned().unwrap_or_default();
+            let field =
+                fresh_core::plugin_schemas::config_field(s("method"), s("name"), &options, &order)?;
+            let current = call.get("current").filter(|v| !v.is_null());
+            serde_json::to_string(&fresh_core::plugin_schemas::config_field_value(
+                &field, current,
+            ))
+            .map_err(|e| e.to_string())
+        });
+        converted(m, out)
+    })
+}
+
 #[cfg(test)]
 mod tests;

@@ -98,10 +98,12 @@ export class TerminalTabs {
     for (const other of ids.slice(1)) this.pane().show(this.buffer(other), false);
   }
   // A terminal running `command` (an agent; `resume` takes it up again
-  // later), in a tab of the active split.
-  /** method run(command: String, resume: String | Null) => Promise<Undefined> */
+  // later; none: the shell), in a tab of the active split: its id.
+  /** method run(command: String | Null, resume: String | Null) => Promise<Number> */
   async run(command, resume) {
-    this.show(await this.terminals.create(null, command, resume), this.editor.activePane());
+    const id = await this.terminals.create(null, command, resume);
+    this.show(id, this.editor.activePane());
+    return id;
   }
   // Terminal `id`'s label changed: its tabs say so.
   /** method changed(id: Number) => Undefined */

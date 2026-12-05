@@ -13,6 +13,7 @@ pub mod assets;
 pub mod authority;
 pub mod baselines;
 pub mod composites;
+pub mod detection;
 #[macro_use]
 pub mod error;
 pub mod docs;
@@ -36,9 +37,9 @@ pub mod scratch;
 pub mod search;
 pub mod session_config;
 pub mod settings;
+pub mod settings_ui;
 pub mod skins;
 pub mod terminal;
 pub mod themes;
 pub mod view_state;
-pub mod widgets;
 pub mod workspace;

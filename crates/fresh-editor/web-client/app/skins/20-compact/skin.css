@@ -19,7 +19,7 @@
   --tint: color-mix(in srgb, var(--accent) 26%, transparent);
   background: var(--shell);
 }
-.skin-compact :is(#topbar, #left-dock, #sidebar, #right-dock, #bar, #dock, #status, .tabs, #prompt, #popup, .ctxmenu, .panel-dialog) {
+.skin-compact :is(#topbar, #left-dock, #sidebar, #right-dock, #bar, #dock, #status, .tabs, #prompt, #popup, .ctxmenu, .panel-dialog, .float-box) {
   --panel: var(--shell); --border: var(--hairline-strong); --muted: color-mix(in srgb, var(--fg) 62%, var(--bg));
   --popup-bg: var(--well); --popup-fg: var(--fg); --popup-border: var(--hairline-strong);
   --control-bg: var(--bg); --control-fg: var(--fg); --hover-bg: color-mix(in srgb, var(--fg) 6%, transparent);
@@ -74,3 +74,22 @@
 .skin-compact .thumb:hover { background: var(--accent); }
 .skin-compact .ctxmenu.attached { --attached-radius: 4px; }
 .skin-compact .ctxmenu.attached.of-field { background: var(--bg); padding: 0 0 3px; }
+
+/* ---- plugins' panels (the panel kit, .w*): the same card language ---- */
+.skin-compact .float-box { background: var(--well); border: 1px solid var(--hairline-strong); border-radius: 4px; box-shadow: 0 10px 28px rgba(0, 0, 0, .4); }
+.skin-compact .float-box.frameless { background: var(--shell); border: 0; border-radius: 0; box-shadow: none; }
+.skin-compact .float-head { font-size: .9em; letter-spacing: .02em; border-bottom-color: var(--hairline); }
+.skin-compact .wbutton { border-radius: 3px; background: var(--well); border-color: var(--hairline-strong); }
+.skin-compact .wbutton.primary { background: var(--accent); border-color: var(--accent); }
+.skin-compact .wbutton.bare { background: none; border-color: transparent; }
+.skin-compact :is(.wfield, .wdropdown-value, .wcombo) { background: var(--bg); border-color: var(--hairline-strong); border-radius: 3px; }
+.skin-compact :is(.wfield, .wdropdown-value):focus { border-color: var(--accent); }
+.skin-compact :is(.wlist-row, .wtree-row) { border-radius: 3px; }
+.skin-compact :is(.wlist:focus .wlist-row.sel, .wtree:focus .wtree-row.sel) { background: var(--tint); color: inherit; }
+.skin-compact :is(.wsection, .wtree.cards .wtree-row) { border-color: var(--hairline-strong); }
+.skin-compact .wdivider, .skin-compact .wboard-rule { border-color: var(--hairline); }
+.skin-compact .wboard-card { background: var(--well); border-color: var(--hairline-strong); }
+.skin-compact .wboard-card.sel { border-color: var(--accent); background: var(--well); box-shadow: inset 2px 0 0 var(--accent); }
+.skin-compact :is(.wboard.focused, .wboard:focus) .wboard-card.sel { background: var(--tint); color: inherit; }
+.skin-compact .wboard-head { font-weight: 600; font-size: .9em; letter-spacing: .04em; color: var(--muted); }
+.skin-compact .whint kbd { border-color: var(--hairline-strong); border-bottom-width: 1px; border-radius: 3px; background: var(--well); }

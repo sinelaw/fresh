@@ -736,6 +736,12 @@ export class Editing {
       return word ? wordEdge(b, c.pos, -1) : c.pos - lenOf(charBefore(b, c.pos));
     }, extend);
   }
+  // Left, but not past the start of the caret's line (vi's `h`).
+  /** method leftInLine(pane: Pane) => Undefined */
+  leftInLine(pane) {
+    const b = pane.view.buf;
+    this.move(pane, (c) => Math.max(lineAt(b, c.pos).start, c.pos - lenOf(charBefore(b, c.pos))), false);
+  }
   /** method right(pane: Pane, extend: Boolean, word: Boolean) => Undefined */
   right(pane, extend, word) {
     const b = pane.view.buf;
@@ -841,6 +847,14 @@ export class Editing {
     });
   }
 
+  // A new line below each cursor's line (vi's `o`): each cursor to its
+  // line's end, and a newline there.
+  /** method insertLineBelow(pane: Pane) => Undefined */
+  insertLineBelow(pane) {
+    const b = pane.view.buf;
+    this.move(pane, (c) => { const ln = lineAt(b, c.pos); return crBefore(ln.text, ln.next !== null) ? ln.end - 1 : ln.end; }, false);
+    this.newline(pane);
+  }
   newline(pane) {
     const b = pane.view.buf;
     const lang = b.language;

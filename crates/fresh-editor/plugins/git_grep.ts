@@ -9,7 +9,7 @@
 
 import { Finder, parseGrepOutput, type SearchCancellation } from "./lib/finder.ts";
 import { git, resolveGitRepo, toAbsInRepo } from "./lib/git_repo.ts";
-import { raw, row, spacer, styledRow, toggle } from "./lib/widgets.ts";
+import { label, row, spacer, toggle } from "./lib/widgets.ts";
 
 const editor = getEditor();
 
@@ -56,9 +56,7 @@ function setToolbar(): void {
   ];
   const accel = editor.getKeybindingLabel("git_grep_toggle_case", "prompt");
   if (accel) {
-    parts.push(
-      raw([styledRow([{ text: ` ${accel}`, style: { fg: "ui.help_key_fg" } }])]),
-    );
+    parts.push(spacer(1), label(accel, { role: "key" }));
   }
   editor.setPromptToolbar(row(...parts));
 }

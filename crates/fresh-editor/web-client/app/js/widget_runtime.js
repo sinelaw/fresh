@@ -26,7 +26,7 @@ import { drawnOf, cssOf } from "./paint.js";
 import { color } from "./highlight.js";
 import { byteLen, byteToIdx } from "./utf8.js";
 import { specOf } from "./widget_spec.js";
-import { parseProse } from "./prose.js";
+import { proseView } from "./prose.js";
 import { viewOf } from "#plugin-scope";
 
 // What the runtime asks of the page: a plugin's `widget_event` hook
@@ -45,9 +45,10 @@ import { viewOf } from "#plugin-scope";
  * } */
 
 // What holds a panel: the buffer it is mounted into (none: a floating
-// panel); where it is now ("pane"; "dock", the left column; "modal", a
-// centred panel; "popup", an anchored one), which says what Esc and a key
-// it leaves do; the plugin mode its keys are read against ("" for none);
+// panel, a section, a toolbar); where it is now ("pane"; "dock", the left
+// column; "modal", a centred panel; "popup", an anchored one; "section",
+// the sidebar's, under the explorer; "toolbar", a prompt's), which says
+// what Esc and a key it leaves do; the plugin mode its keys are read against ("" for none);
 // what the page does when it gives up the keyboard, and when it is
 // cancelled (Esc in a dialog, its `[×]`); whether its focus rests on its
 // first control when it has none (`autoFocusFirst`, else on none); and
@@ -165,58 +166,6 @@ const AREA_KEYS = new Set(["Up", "Down", "PageUp", "PageDown", "Enter", "S-Up", 
 const PROSE_KEYS = new Set(["Up", "Down", "PageUp", "PageDown", "Home", "End", "C-c", "C-a"]);
 
 // One of a plugin's panels: its spec, its state, and where it is drawn.
-// A block of markdown prose, as the page's element (key `key`).
-/** function proseBlock(b: Builder, blk: MdBlock, key: String) => Undefined */
-function proseBlock(b, blk, key) {
-  if (blk.kind === "rule") { b.leaf("hr", key, "", ""); return; }
-  if (blk.kind === "code") {
-    b.open("pre", key, "md-code");
-    b.leaf("code", "c", "", blk.code);
-    b.close();
-    return;
-  }
-  if (blk.kind === "table") {
-    b.open("table", key, "md-table");
-    blk.rows.forEach((row, r) => {
-      b.open("tr", `r${r}`, "");
-      row.forEach((cell, k) => {
-        b.open(r === 0 ? "th" : "td", `c${k}`, "");
-        proseRuns(b, cell);
-        b.close();
-      });
-      b.close();
-    });
-    b.close();
-    return;
-  }
-  if (blk.kind === "item") {
-    b.open("div", key, "md-item");
-    b.style("padding-left", `${blk.depth * 2 + 2}ch`);
-    const mark = blk.check === "open" ? "\u2610" : blk.check === "done" ? "\u2611" : blk.ordered ? `${blk.number}.` : "\u2022";
-    b.leaf("span", "mark", "md-mark", mark);
-  } else b.open(blk.kind === "heading" ? `h${blk.level}` : blk.kind === "quote" ? "blockquote" : "p", key, "");
-  proseRuns(b, blk.runs);
-  b.close();
-}
-
-// Runs of markdown prose: a link opens in a tab of its own when it is a
-// web or mail address, and is only shown as one otherwise.
-/** function proseRuns(b: Builder, runs: MdRun[]) => Undefined */
-function proseRuns(b, runs) {
-  runs.forEach((r, i) => {
-    const key = `t${i}`;
-    if (r.br) { b.leaf("br", key, "", ""); return; }
-    const cls = [r.bold ? "md-b" : "", r.italic ? "md-i" : "", r.strike ? "md-s" : "", r.code ? "md-c" : ""].filter((x) => x !== "").join(" ");
-    if (r.href === "") { b.leaf(r.code ? "code" : "span", key, cls, r.text); return; }
-    b.leaf("a", key, cls, r.text);
-    if (/^(https?:|mailto:)/i.test(r.href)) {
-      b.attr("href", r.href);
-      b.attr("target", "_blank");
-      b.attr("rel", "noopener");
-    }
-  });
-}
-
 export class PluginPanel {
   /** method constructor(
    *   runtime: WidgetRuntime,
@@ -238,10 +187,15 @@ export class PluginPanel {
     // next draw (the keyboard was given the panel, or a key, a command or
     // the plugin moved the focus).
     this.focusNext = false;
-    // Whether the panel holds the keyboard, and whether it ever has (it
-    // taking it back is a re-focus).
+    // Whether the panel holds the keyboard (the page's one owner of it,
+    // WidgetRuntime.owner: from when it is given it, the page's focus
+    // following on the next draw), and whether it ever has, or was put up
+    // without it (`startBlurred`): it taking it then is a re-focus, which
+    // its plugin hears.
     this.active = false;
     this.had = false;
+    // Whether this draw put the page's focus somewhere in the panel.
+    this.placed = false;
     // The selection of each list and tree, by its key (an index into its
     // items or nodes, -1 for none); each tree's expanded nodes' keys.
     /** this.sel: Map<String, Number> */
@@ -501,29 +455,43 @@ export class PluginPanel {
     this.focusOn(ring[((to % ring.length) + ring.length) % ring.length], true);
   }
 
-  // The panel is to take the keyboard: the page's focus goes to its
-  // focused control (to the panel itself, with none) now, as it goes to
-  // the editor's input; a panel not drawn yet takes it when it is. (Put
-  // off to the next frame, it would come after a focus given meanwhile:
-  // the palette's, opened from a menu that gave the keyboard back.)
+  // The panel is to take the keyboard: it holds it now (a key pressed
+  // before the page's focus is in it is still its, keyboard.js), and the
+  // page's focus goes to its focused control (to the panel itself, with
+  // none drawn) now, as it goes to the editor's input; a panel not drawn
+  // yet takes it when it is. (Put off to the next frame, it would come
+  // after a focus given meanwhile: the palette's, opened from a menu that
+  // gave the keyboard back.)
   takeKeyboard() {
+    this.keyboard(true, {});
     this.focusNext = true;
     this.redraw();
     for (const c of this.drawn.values()) c.flush();
   }
 
-  // The page's focus came into the panel or left it. A floating panel's
-  // plugin hears it as the editor tells it: taking it back is a re-focus
-  // of the focused control; giving it up is its blur, with why.
+  // The panel was put up without the keyboard (`startBlurred`): its
+  // plugin hears it taking it (a press in it), as the editor tells it.
+  /** method mountedBlurred() => Undefined */
+  mountedBlurred() { this.had = true; }
+
+  // The panel took the keyboard (given it, or the page's focus came into
+  // it) or gave it up (the page's focus left it, another part took it):
+  // the page's one owner of the keyboard is it, or no longer it. A
+  // floating panel's plugin hears it as the editor tells it: taking it
+  // back is a re-focus of the focused control; giving it up is its blur,
+  // with why.
   /** method keyboard(on: Boolean, why: Dict<Json>) => Undefined */
   keyboard(on, why) {
     if (this.active === on) return;
     this.active = on;
     const floating = this.holder.place() !== "pane";
     if (on) {
+      this.runtime.own(this);
       if (this.had && floating) this.emit(this.focus, "focus", { previous: "(re-focus)" });
       this.had = true;
     } else {
+      this.runtime.disown(this);
+      this.focusNext = false;
       this.open = "";
       if (floating) this.emit(this.focus, "blur", why);
     }
@@ -573,14 +541,18 @@ export class PluginPanel {
       for (const y of this.scrollTo) { b.prop("scrollTop", String(y)); c.once(); }
       this.scrollTo = [];
     }
-    if (this.focusNext && this.focus === "") { b.prop("focus", "true"); c.once(); }
+    this.placed = false;
     b.on("keydown", (e) => { this.keydown(e); });
     b.on("focusin", (e) => { if (!e.inside) this.keyboard(true, {}); });
     b.on("focusout", (e) => { if (!e.inside) this.runtime.left(this); });
     b.on("mousedown", (_e) => { this.pressed(); });
     this.widget(b, c, this.spec, "w");
     b.close();
-    this.focusNext = false;
+    // The page's focus to go into the panel and no control drawn took it
+    // (none focused, or the focused one not drawn yet): the panel itself
+    // takes it, its focused control when that is drawn.
+    if (this.focusNext && !this.placed) { b.prop("focus", "true"); c.once(); }
+    this.focusNext = this.focusNext && !this.placed && this.focus !== "";
   }
 
   // A press in the panel, after what it landed in said so: a keyed
@@ -614,6 +586,7 @@ export class PluginPanel {
     if (!this.focusNext || key !== this.focus) return;
     b.prop("focus", "true");
     c.once();
+    this.placed = true;
   }
 
   // Control `key`'s own focus: a press (or the page) put the page's focus
@@ -707,7 +680,7 @@ export class PluginPanel {
   /** method label(b: Builder, s: WSpec, id: String) => Undefined */
   label(b, s, id) {
     if (s.kind !== "label") return;
-    b.open("span", id, "wlabel" + (s.wrap ? " wrap" : "") + (s.elide !== "none" ? ` elide ${s.elide}` : ""));
+    b.open("span", id, "wlabel" + (s.role !== "plain" ? ` ${s.role}` : "") + (s.wrap ? " wrap" : "") + (s.elide !== "none" ? ` elide ${s.elide}` : ""));
     cells(b, "min-width", s.labelWidth);
     { const st = s.style; if (st !== null) b.attr("style", cssOf(drawnOf(st))); }
     if (s.segments.length === 0) b.text(s.text);
@@ -878,11 +851,11 @@ export class PluginPanel {
   /** method prose(b: Builder, c: Chrome, s: WSpec, id: String) => Undefined */
   prose(b, c, s, id) {
     if (s.kind !== "text") return;
-    b.open("div", id, "wprose" + (this.focus === s.key ? " focused" : ""));
+    b.open("div", id, "wprose md" + (this.focus === s.key ? " focused" : ""));
     b.attr("tabindex", "0");
     if (s.rows > 1) b.style("height", `calc(${s.rows} * var(--lh))`);
     if (s.key !== "") this.focusable(b, c, s.key);
-    parseProse(s.value).forEach((blk, i) => { proseBlock(b, blk, `b${i}`); });
+    proseView(b, s.value);
     b.close();
   }
 
@@ -1812,7 +1785,31 @@ export class WidgetRuntime {
     // "plugin\0id" -> its panel.
     /** this.panels: Map<String, PluginPanel> */
     this.panels = new Map();
+    // The panel holding the keyboard (none: the editor, or another part of
+    // the page, has it): at most one, so one taking it takes it from
+    // another.
+    /** this.owner: PluginPanel[] */
+    this.owner = [];
   }
+
+  // The panel holding the keyboard (a list of at most one).
+  /** method keyboardOwner() => PluginPanel[] */
+  keyboardOwner() { return this.owner; }
+  // Panel `p` took the keyboard: the one that held it gives it up.
+  /** method own(p: PluginPanel) => Undefined */
+  own(p) {
+    const was = this.owner.filter((x) => x !== p);
+    this.owner = [p];
+    for (const x of was) x.keyboard(false, {});
+  }
+  // Panel `p` gave the keyboard up.
+  /** method disown(p: PluginPanel) => Undefined */
+  disown(p) { this.owner = this.owner.filter((x) => x !== p); }
+  // Another part of the page (the editor, a terminal, or panel among
+  // `keep`) takes the keyboard: the panel holding it, if not among
+  // `keep`, gives it up.
+  /** method release(keep: PluginPanel[]) => Undefined */
+  release(keep) { for (const x of this.owner.filter((y) => !keep.includes(y))) x.keyboard(false, {}); }
 
   // Plugin `plugin`'s panel `id` (a list of at most one).
   /** method get(plugin: String, id: Number) => PluginPanel[] */
@@ -1863,10 +1860,12 @@ export class WidgetRuntime {
 
   // Key `k` that panel `p` and its mode left (`typed`: a character),
   // as the panel's place has it: Esc cancels a dialog (the plugin hears
-  // it on the focused control) and blurs the dock; a dialog keeps every
-  // other key; the dock gives up the keyboard with a chord or a named
-  // key, which goes to the editor; a pane keeps a character and gives
-  // another key to the editor (a page scrolled by its own first).
+  // it on the focused control) and blurs the dock and a section; a dialog
+  // keeps every other key; the dock and a section give up the keyboard
+  // with a chord or a named key, which goes to the editor; a prompt's
+  // toolbar gives it back to the prompt with Esc and keeps any other; a
+  // pane keeps a character and gives another key to the editor (a page
+  // scrolled by its own first).
   /** method unclaimed(p: PluginPanel, k: String, typed: Boolean) => Undefined */
   unclaimed(p, k, typed) {
     const { editorKey } = this.host;
@@ -1877,7 +1876,11 @@ export class WidgetRuntime {
       p.holder.cancelled();
       return;
     }
-    if (place === "dock") {
+    if (place === "toolbar") {
+      if (k === "Esc") { p.keyboard(false, {}); p.holder.blurred(); }
+      return;
+    }
+    if (place === "dock" || place === "section") {
       if (k === "Esc") { p.keyboard(false, {}); p.holder.blurred(); return; }
       if (typed) return;
       p.keyboard(false, { passed_on: true });
@@ -1906,6 +1909,14 @@ export class WidgetRuntime {
     else return false;
     p.redraw();
     return true;
+  }
+
+  // Toggle `key` of panel `p` flipped as a press on it flips it
+  // (`toggleOverlayToolbarWidget`): the plugin hears it, and sends the
+  // spec again with its new state.
+  /** method toggleKey(p: PluginPanel, key: String) => Undefined */
+  toggleKey(p, key) {
+    for (const s of p.find(key)) if (s.kind === "toggle" && !s.disabled) p.emit(key, "toggle", { checked: !s.checked });
   }
 
   // Mutation `v` (`widgetMutate`) on panel `p`.

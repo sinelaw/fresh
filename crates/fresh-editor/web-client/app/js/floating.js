@@ -90,7 +90,8 @@ export class Floats {
     const made = { plugin, id, panel, args, slotDock: args.dock, place: args.dock ? "dock" : "modal", at: [0, 0], fullscreen: false, fill: false, frameless: false };
     f.push(made);
     this.list.push(made);
-    if (!args.start_blurred) panel.takeKeyboard();
+    if (args.start_blurred) panel.mountedBlurred();
+    else panel.takeKeyboard();
     this.host.chrome.mark();
     return made;
   }
@@ -105,6 +106,17 @@ export class Floats {
     this.list = this.list.filter((x) => x !== f);
     if (had) this.host.focusEditor();
     this.host.chrome.mark();
+  }
+
+  // The keyboard to the docked panel, or from it back to the editor, as
+  // the editor's `toggle_dock_focus` bounces it: false when none is docked.
+  /** method toggleDockFocus() => Boolean */
+  toggleDockFocus() {
+    for (const f of this.list.filter((x) => x.place === "dock").slice(0, 1)) {
+      this.control(f, f.panel.active ? "blur" : "focus", 0);
+      return true;
+    }
+    return false;
   }
 
   // `floatingPanelControl` op `op` on `f`, as the editor takes it.

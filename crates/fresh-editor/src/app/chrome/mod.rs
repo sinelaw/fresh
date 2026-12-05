@@ -19,7 +19,7 @@
 
 mod base;
 mod context_menu;
-mod dock;
+pub(crate) mod dock;
 mod file_explorer;
 mod menu;
 mod modals;

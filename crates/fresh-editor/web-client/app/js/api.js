@@ -20,6 +20,7 @@ import { rpc, failure } from "./rpc.js";
 import { wordAt as wordAtIn } from "./editing.js";
 import { whenSynced, filePath } from "./buffer.js";
 import { byteLen as byteLenOf } from "./utf8.js";
+import { proseEscaped as proseEscapedOf } from "./prose.js";
 import { lspOffset as lspOffsetIn, lspPosition as lspPositionIn } from "./app.js";
 import { found, listOf } from "./maybe.js";
 import { bufferHandle, viewHandle } from "./host.js";
@@ -215,9 +216,12 @@ export const t = (app, key, args) => app.t(key, args);
 // server's own words), else the error as written.
 export const errorText = failure;
 export const showError = (app, e) => app.setStatus(errorText(e));
-// `text` in a popup under the caret (until the caret moves, or `closePopup`).
-export const popup = (app, text) => app.popupAtCaret(text);
+// Markdown `md` in a popup under the caret (until the caret moves, or
+// `closePopup`).
+export const popup = (app, md) => app.popupAtCaret(md);
 export const closePopup = (app) => { app.hidePopup(); };
+// `text` as markdown that reads as the text itself (its lines kept).
+export const proseEscaped = (text) => text.split("\n").map(proseEscapedOf).join("  \n");
 // Theme `key`'s colours: {"--var": css} for the page's colour variables
 // (style.css).
 export const setTheme = (app, key, vars) => app.applyTheme(key, vars);
@@ -239,6 +243,16 @@ export const read = async (_app, path) => (await rpc("fs.read", { path })).text;
 // (the language-server answers the editor's own plugins show).
 export const editorHook = (app, e) => { app.editorPlugins.fire(e); };
 export const write = (_app, path, text) => rpc("fs.write", { path, text });
+// The editor's Settings, as its settings screen builds them (types/fresh.d.js
+// `SettingsPages`): its pages, editing layer `layer` ("user" or
+// "project"); the entry editor at the top of `levels` (`EntryLevel`), over
+// the map or array setting at `path`, its control being `control`; that
+// entry saved with its fields (or, `del`, removed); and the edits written
+// to `layer`.
+export const settingsPages = (_app, layer) => rpc("settings.pages", { layer });
+export const settingsEntry = (_app, path, control, levels) => rpc("settings.entry", { path, control, levels });
+export const settingsEntrySave = (_app, path, control, levels, del) => rpc("settings.entry_save", { path, control, levels, delete: del });
+export const settingsSave = (_app, layer, edits, changes, deletions) => rpc("settings.save", { layer, edits, changes, deletions });
 export const list = async (_app, path) => (await rpc("fs.list", { path })).entries;
 export const stat = (_app, path) => rpc("fs.stat", { path });
 export const create = (_app, path, dir) => rpc("fs.create", { path, dir });

@@ -128,7 +128,17 @@ export function activate(app) {
     return out;
   };
 
+  // The status bar's `{search_nav}`: next and previous arrows while a
+  // search has matches, as the editor shows them.
+  const navNext = fresh.statusItem(app, "search_nav#next");
+  const navPrev = fresh.statusItem(app, "search_nav#prev");
+  const nav = () => {
+    const on = matches.length > 0;
+    navNext.set(on ? "↓" : "", { title: "Find Next", onClick: () => { void go(1); } });
+    navPrev.set(on ? "↑" : "", { title: "Find Previous", onClick: () => { void go(-1); } });
+  };
   const mark = () => {
+    nav();
     const b = buffer();
     if (!b) return;
     const d = deco(b);
@@ -439,7 +449,7 @@ export function activate(app) {
   // The search commands have the editor's keys (`search`, `replace`,
   // `find_next`, … : keymap.js).
   // The marks of a search made without the bar go with Escape.
-  const clearMarks = () => { const b = buffer(); matches = []; current = -1; if (b) { deco(b).clear(); b.render(); } };
+  const clearMarks = () => { const b = buffer(); matches = []; current = -1; nav(); if (b) { deco(b).clear(); b.render(); } };
   fresh.onBuffer(app, "buffer.changed", (b) => { const a = buffer(); if (findBar() != null && a != null && b.id === a.id) update(); });
   fresh.onBuffer(app, "buffer.activated", (_b) => { if (findBar()) update(); });
   fresh.on(app, "escape", () => { if (findBar()) close(); else clearMarks(); });

@@ -29,6 +29,7 @@
 use crate::config::Config;
 use crate::services::authority::SessionAuthoritySpec;
 use crate::workspace_server::host::authority::{self, Authority, HostSpec};
+use crate::workspace_server::host::detection::Detection;
 use crate::workspace_server::host::error::{err, Code};
 use crate::workspace_server::host::hub::Hub;
 use crate::workspace_server::host::registry::{self, PersistedWindow, Registry};
@@ -392,6 +393,8 @@ pub struct Orchestrator {
     dirs: Option<crate::config_io::DirectoryContext>,
     /// The trust and environment the hosts' programs run with.
     host_env: authority::HostEnv,
+    /// What tells a terminal waits on the user ([`Self::detection`]).
+    detection: Arc<Detection>,
     /// The workspaces the registry does not keep: ones an editor's windows
     /// brought, each on the window's own backend ([`Self::adopt`]), that no
     /// client has opened since (the windows keep them), and ones on the
@@ -411,9 +414,6 @@ pub struct Orchestrator {
     /// started when the last editor window on them goes. Others a window
     /// started go back to sleep with it.
     held: Mutex<std::collections::HashSet<u64>>,
-    /// The plugin widget panels laid out for clients that draw none
-    /// themselves (`widget.*`).
-    widgets: crate::workspace_server::host::widgets::Widgets,
     /// The composite buffers laid out for clients that run the editor's
     /// plugins (`composite.*`).
     composites: crate::workspace_server::host::composites::Composites,
@@ -516,13 +516,13 @@ impl Orchestrator {
             store,
             config: None,
             dirs: None,
+            detection: Arc::default(),
             host_env: authority::HostEnv::default(),
             adopted: Mutex::default(),
             windows: Mutex::default(),
             joining: Mutex::default(),
             loaded: std::sync::atomic::AtomicBool::new(false),
             held: Mutex::default(),
-            widgets: Default::default(),
             composites: Default::default(),
             scratch: Default::default(),
             explorers: Default::default(),
@@ -543,6 +543,19 @@ impl Orchestrator {
     pub fn with_directories(mut self, dirs: crate::config_io::DirectoryContext) -> Self {
         self.dirs = Some(dirs);
         self
+    }
+
+    /// The rules terminals are read by, from the data folder's rules file
+    /// (the registry's data folder: the editor's) once one can be told.
+    fn detection(&self) -> Arc<Detection> {
+        self.detection.init(|| {
+            let data = match &self.store {
+                Some(r) => Some(r.data_dir.clone()),
+                None => self.directories().map(|d| d.data_dir),
+            };
+            data.map(|d| crate::workspace_server::host::detection::folder(&d))
+        });
+        self.detection.clone()
     }
 
     /// Where the editor keeps its configuration, when that can be told.
@@ -620,8 +633,14 @@ impl Orchestrator {
             "config.declare" => {
                 let r: msg::ConfigDeclare = args(op, m)?;
                 self.session_config
-                    .declare(client, r.plugin, r.field, r.default);
+                    .declare(client, r.plugin, &r.method, &r.field, &r.options, &r.order)?;
                 resolved(self.client_config(client, &root))?
+            }
+            "status.register" => {
+                let r: msg::StatusRegister = args(op, m)?;
+                self.session_config
+                    .register_token(client, &r.plugin, &r.token, &r.title)?;
+                serde_json::to_value(msg::Empty {})?
             }
             "config.indentation" => {
                 let r: msg::ConfigIndentation = args(op, m)?;
@@ -646,6 +665,47 @@ impl Orchestrator {
             }
             // As the editor's `handle_save_setting` checks the path and
             // writes it (`persist_config_pointer`).
+            "settings.pages" | "settings.entry" | "settings.entry_save" | "settings.save" => {
+                use crate::workspace_server::host::settings_ui;
+                let Some(dirs) = self.directories() else {
+                    fail!(Failed, "the editor's config folder cannot be found");
+                };
+                let config = self.client_config(client, &root);
+                let plugins = self.session_config.schemas(client);
+                let tokens = self.session_config.tokens(client);
+                let w = settings_ui::Workspace {
+                    dirs: &dirs,
+                    root: &root,
+                    config: &config,
+                    plugins: &plugins,
+                    tokens: &tokens,
+                };
+                match op {
+                    "settings.pages" => serde_json::to_value(settings_ui::get(&w, args(op, m)?)?)?,
+                    "settings.entry" => {
+                        serde_json::to_value(settings_ui::entry(&w, args(op, m)?)?)?
+                    }
+                    "settings.entry_save" => {
+                        serde_json::to_value(settings_ui::entry_save(&w, args(op, m)?)?)?
+                    }
+                    _ => {
+                        let r: msg::SettingsSave = args(op, m)?;
+                        let layer = r.layer.clone();
+                        let written = settings_ui::save(&w, r)?;
+                        // The files hold them now: a session's value there
+                        // is superseded, as the editor's is.
+                        for pointer in &written {
+                            self.session_config.saved(pointer);
+                        }
+                        if !written.is_empty() {
+                            self.hub.broadcast(&json!({ "ev": "settings.changed" }));
+                        }
+                        let now = self.client_config(client, &root);
+                        let after = settings_ui::Workspace { config: &now, ..w };
+                        serde_json::to_value(settings_ui::after_save(&after, &layer)?)?
+                    }
+                }
+            }
             "config.save" => {
                 let r: msg::ConfigSave = args(op, m)?;
                 let pointer = crate::app::json_pointer_for_dot_path(&r.path);
@@ -1053,7 +1113,15 @@ impl Orchestrator {
         let ws = Arc::new(Root { root, authority });
         let resume = r.meta.resume.clone();
         let config = self.config_for(&ws.root);
-        let s = Workspace::new(r.id, ws, r.trusted, r.meta, self.hub.clone(), &config);
+        let s = Workspace::new(
+            r.id,
+            ws,
+            r.trusted,
+            r.meta,
+            self.hub.clone(),
+            &config,
+            self.detection(),
+        );
         self.start_recovery(&s, &config);
         self.workspaces.lock().unwrap().insert(r.id, s.clone());
         // Its agents take up where they left off (a restricted workspace
@@ -1168,7 +1236,15 @@ impl Orchestrator {
                 meta.worktree = worktree;
                 let ws = Arc::new(Root { root, authority });
                 let config = self.config_for(&ws.root);
-                let s = Workspace::new(id, ws, o.trusted, meta, self.hub.clone(), &config);
+                let s = Workspace::new(
+                    id,
+                    ws,
+                    o.trusted,
+                    meta,
+                    self.hub.clone(),
+                    &config,
+                    self.detection(),
+                );
                 self.start_recovery(&s, &config);
                 if kept.is_none() {
                     self.adopted.lock().unwrap().insert(id);
@@ -1279,7 +1355,15 @@ impl Orchestrator {
         }
         // Trusted here: the host's trust, the window's, decides
         // (`Workspace::trusted`).
-        let session = Workspace::new(id, ws, true, meta, self.hub.clone(), &config);
+        let session = Workspace::new(
+            id,
+            ws,
+            true,
+            meta,
+            self.hub.clone(),
+            &config,
+            self.detection(),
+        );
         self.start_recovery(&session, &config);
         self.adopted.lock().unwrap().insert(id);
         *self.windows.lock().unwrap().entry(id).or_default() += 1;
@@ -1395,6 +1479,16 @@ impl Orchestrator {
             )?;
         }
         Ok(())
+    }
+
+    /// The id of the open workspace `stable_id`.
+    pub fn workspace_id_of(&self, stable_id: &str) -> Option<u64> {
+        self.workspaces
+            .lock()
+            .unwrap()
+            .values()
+            .find(|s| s.meta().stable_id == stable_id)
+            .map(|s| s.id)
     }
 
     /// An editor window saved its workspace `stable_id` in the registry,
@@ -1815,8 +1909,19 @@ impl Orchestrator {
             }
             // The editor's keymap and settings, for the client's workspace
             // (or the server's folder, viewing none).
-            "keymap.get" | "settings.get" | "settings.set" | "config.get" | "config.set"
-            | "config.declare" | "config.indentation" | "config.save" => {
+            "keymap.get"
+            | "settings.get"
+            | "settings.set"
+            | "config.get"
+            | "config.set"
+            | "config.declare"
+            | "status.register"
+            | "config.indentation"
+            | "config.save"
+            | "settings.pages"
+            | "settings.entry"
+            | "settings.entry_save"
+            | "settings.save" => {
                 self.known(client)?;
                 self.editor_settings(client, op, m)?
             }
@@ -1865,12 +1970,29 @@ impl Orchestrator {
             // workspace enables them.
             "plugins.list" => {
                 self.known(client)?;
-                let _: msg::PluginsList = args(op, m)?;
+                let r: msg::PluginsList = args(op, m)?;
                 let Some(dirs) = self.directories() else {
                     fail!(Failed, "the editor's config folder cannot be found");
                 };
                 let config = self.config_for(&self.config_root(client));
-                serde_json::to_value(crate::workspace_server::host::plugins::list(&dirs, &config))?
+                serde_json::to_value(crate::workspace_server::host::plugins::list(
+                    &dirs,
+                    &config,
+                    r.file_launch,
+                ))?
+            }
+            "chrome.dock_open" => {
+                self.known(client)?;
+                let r: msg::ChromeDockOpen = args(op, m)?;
+                let Some(dirs) = self.directories() else {
+                    fail!(Failed, "the editor's data folder cannot be found");
+                };
+                crate::app::chrome::dock::remember_dock_open(
+                    &fresh_editor_core::model::filesystem::StdFileSystem,
+                    &dirs.data_dir,
+                    r.open,
+                );
+                json!(msg::Empty {})
             }
             // A picture a program draws (a plugin's `captureProgramImage`),
             // under the editor's configuration for the client's workspace.
@@ -1970,11 +2092,95 @@ impl Orchestrator {
                     json!(msg::Empty {})
                 }
             }
-            // Plugin widget panels, laid out and folded by the editor's own
-            // panel code for a client that runs the editor's plugins.
-            op if op.starts_with("widget.") => {
+            // A terminal in a workspace the client does not view.
+            "term.open" if m.get("workspace").is_some_and(|w| !w.is_null()) => {
                 self.known(client)?;
-                self.widget_op(client, op, m)?
+                let r: msg::TermOpen = args(op, m)?;
+                let id = r.workspace.unwrap_or_default();
+                let w = self.workspaces.lock().unwrap().get(&id).cloned();
+                w.ok_or_else(|| err(Code::NotFound, format!("no workspace {id}")))?
+                    .dispatch(client, op, m)?
+            }
+            // Seeing a workspace the client does not view.
+            "workspace.seen" if m.get("workspace").is_some_and(|w| !w.is_null()) => {
+                self.known(client)?;
+                let r: msg::WorkspaceSeen = args(op, m)?;
+                let id = r.workspace.unwrap_or_default();
+                let w = self.workspaces.lock().unwrap().get(&id).cloned();
+                w.ok_or_else(|| err(Code::NotFound, format!("no workspace {id}")))?
+                    .seen();
+                json!(msg::Empty {})
+            }
+            "workspace.forget" => {
+                self.known(client)?;
+                let r: msg::WorkspaceForget = args(op, m)?;
+                self.forget(Path::new(&r.root))?;
+                json!(msg::Empty {})
+            }
+            "workspace.signal" => {
+                self.known(client)?;
+                let r: msg::WorkspaceSignal = args(op, m)?;
+                let w = self.workspaces.lock().unwrap().get(&r.workspace).cloned();
+                let w =
+                    w.ok_or_else(|| err(Code::NotFound, format!("no workspace {}", r.workspace)))?;
+                let signalled = w
+                    .signal(&r.signal)
+                    .map_err(|e| err(Code::BadRequest, format!("{e:#}")))?;
+                json!(msg::Signalled { signalled })
+            }
+            "detection.load" => {
+                self.known(client)?;
+                let r: msg::DetectionLoad = args(op, m)?;
+                let hub = self.hub.clone();
+                self.detection().load(r.url.as_deref(), move |report| {
+                    let mut ev = report;
+                    ev["ev"] = json!("detection.rules");
+                    hub.broadcast(&ev);
+                })
+            }
+            // An environment variable of the server's, as the editor's
+            // plugins read theirs (`getEnv`).
+            "env.get" => {
+                self.known(client)?;
+                let r: msg::EnvGet = args(op, m)?;
+                json!(msg::EnvValue {
+                    value: std::env::var(&r.name).ok()
+                })
+            }
+            // The plugins' namespaced state, in the editor's data folder,
+            // read and written by the editor's own store.
+            "plugin_state.get" | "plugin_state.set" => {
+                self.known(client)?;
+                let Some(dirs) = self.directories() else {
+                    fail!(Failed, "the editor's data folder cannot be found");
+                };
+                let store = crate::services::plugins::owned_store::OwnedStore::new(
+                    dirs.config_dir.clone(),
+                    dirs.data_dir.clone(),
+                );
+                if op == "plugin_state.get" {
+                    let _: msg::PluginStateGet = args(op, m)?;
+                    let state = store
+                        .state_namespaces()
+                        .into_iter()
+                        .map(|ns| {
+                            let entries = store
+                                .state_keys(&ns)
+                                .into_iter()
+                                .filter_map(|k| store.state_get(&ns, &k).map(|v| (k, v)))
+                                .collect();
+                            (ns, entries)
+                        })
+                        .collect();
+                    json!(msg::PluginState { state })
+                } else {
+                    let r: msg::PluginStateSet = args(op, m)?;
+                    let ok = match &r.value {
+                        Some(v) => store.state_set(&r.namespace, &r.key, v),
+                        None => store.state_delete(&r.namespace, &r.key),
+                    };
+                    json!(msg::PluginStateSetDone { ok })
+                }
             }
             // Composite buffers (a plugin's side-by-side diff), aligned and
             // navigated by the editor's own composite code, with the keymap
@@ -2046,52 +2252,6 @@ impl Orchestrator {
         })
     }
 
-    /// A `widget.*` operation. A panel's theme is resolved here, from the
-    /// client's workspace (whose skins it may name), and its keymap is the
-    /// editor's configuration for that workspace.
-    fn widget_op(&self, client: u64, op: &str, m: &Value) -> Result<Value> {
-        let w = &self.widgets;
-        let theme = |key: &str| {
-            let session = self.viewed(client).ok();
-            crate::workspace_server::host::themes::resolved(session.as_ref().map(|s| &*s.ws), key)
-        };
-        Ok(match op {
-            "widget.mount" => {
-                let r: msg::WidgetMount = args(op, m)?;
-                let t = theme(&r.theme)?;
-                let config = self.config_for(&self.config_root(client));
-                serde_json::to_value(w.mount(client, r, t, config)?)?
-            }
-            "widget.update" => serde_json::to_value(w.update(client, args(op, m)?)?)?,
-            "widget.unmount" => {
-                w.unmount(client, args(op, m)?)?;
-                json!({})
-            }
-            "widget.mutate" => serde_json::to_value(w.mutate(client, args(op, m)?)?)?,
-            "widget.command" => serde_json::to_value(w.command(client, args(op, m)?)?)?,
-            "widget.resize" => serde_json::to_value(w.resize(client, args(op, m)?)?)?,
-            "widget.tick" => serde_json::to_value(w.tick(client, args(op, m)?)?)?,
-            "widget.theme" => {
-                let r: msg::WidgetTheme = args(op, m)?;
-                serde_json::to_value(w.theme(client, theme(&r.theme)?)?)?
-            }
-            "widget.pointer" => serde_json::to_value(w.pointer(client, args(op, m)?)?)?,
-            "widget.key" => serde_json::to_value(w.key(client, args(op, m)?)?)?,
-            "widget.text" => serde_json::to_value(w.text(client, args(op, m)?)?)?,
-            "widget.toggle" => serde_json::to_value(w.toggle(client, args(op, m)?)?)?,
-            "widget.focus" => serde_json::to_value(w.focus(client, args(op, m)?)?)?,
-            "widget.close" => serde_json::to_value(w.close(client, args(op, m)?)?)?,
-            "widget.floating" => serde_json::to_value(w.floating(client, args(op, m)?)?)?,
-            "widget.read" => serde_json::to_value(w.read(client, args(op, m)?)?)?,
-            "widget.mode" => {
-                let config = self.config_for(&self.config_root(client));
-                w.mode(client, args(op, m)?, config)?;
-                json!({})
-            }
-            _ => fail!(UnknownOp, "unknown op {op}"),
-        })
-    }
-
     /// A `composite.*` operation on the client's composites, whose panes
     /// read documents of the workspace it views as they are now.
     fn composite_op(&self, client: u64, op: &str, m: &Value) -> Result<Value> {
@@ -2134,7 +2294,6 @@ impl Orchestrator {
     /// A client's event stream ended: what it opened in its workspace is
     /// released, and it is forgotten.
     pub fn drop_client(&self, client: u64) {
-        self.widgets.drop_client(client);
         self.composites.drop_client(client);
         self.scratch.drop_client(client);
         self.explorers.drop_client(client);
@@ -3099,7 +3258,7 @@ mod tests {
             .dispatch(
                 a,
                 "config.declare",
-                &json!({"plugin": "welcome_screen", "field": "show_on_startup", "default": true}),
+                &json!({"plugin": "welcome_screen", "method": "defineConfigBoolean", "field": "show_on_startup", "options": {"default": true}}),
             )
             .unwrap();
         assert_eq!(shown(&declared), json!(true));
@@ -3306,82 +3465,6 @@ mod tests {
             r,
             json!({"tab_size": editor["tab_size"], "use_tabs": editor["use_tabs"]})
         );
-        orch.shutdown();
-    }
-
-    #[test]
-    fn a_toolbar_control_is_activated_by_name() {
-        let tmp = tempfile::tempdir().unwrap();
-        let orch = Orchestrator::new(false, None);
-        let w = open(&orch, tmp.path(), true);
-        let (a, _rx) = client(&orch, w.id);
-        let spec = json!({"kind": "row", "wrap": false, "justifyEnd": false, "children": [
-            {"kind": "button", "label": "Go", "key": "go"},
-            {"kind": "toggle", "label": "Case", "key": "case", "checked": false,
-             "focused": false, "indeterminate": false},
-        ]});
-        orch.dispatch(
-            a,
-            "widget.mount",
-            &json!({"plugin": "p", "panel": 0, "spec": spec,
-                    "width": 30, "height": 1, "theme": "dark"}),
-        )
-        .unwrap();
-        // Not the focused control (the button is), and toggled all the same.
-        let frame = orch
-            .dispatch(
-                a,
-                "widget.toggle",
-                &json!({"plugin": "p", "panel": 0, "key": "case"}),
-            )
-            .unwrap();
-        let events = frame["events"].as_array().unwrap();
-        assert_eq!(events.len(), 1, "{frame}");
-        assert_eq!(events[0]["widget_key"], "case");
-        assert_eq!(events[0]["event_type"], "toggle");
-        assert_eq!(events[0]["payload"]["checked"], true, "{frame}");
-        orch.shutdown();
-    }
-
-    #[test]
-    fn a_widget_panel_is_the_clients_and_goes_with_it() {
-        let tmp = tempfile::tempdir().unwrap();
-        let orch = Orchestrator::new(false, None);
-        let w = open(&orch, tmp.path(), true);
-        let (a, _rx) = client(&orch, w.id);
-        let spec = json!({"kind": "button", "label": "Save", "key": "save"});
-        let frame = orch
-            .dispatch(
-                a,
-                "widget.mount",
-                &json!({"plugin": "p", "panel": 1, "spec": spec,
-                        "width": 20, "height": 3, "theme": "dark"}),
-            )
-            .unwrap();
-        let text: String = frame["rows"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .flat_map(|row| row.as_array().unwrap().iter())
-            .map(|run| run["text"].as_str().unwrap().to_string())
-            .collect();
-        assert!(text.contains("Save"), "{frame}");
-        assert_eq!(frame["focus_key"], "save");
-
-        // Another client has no such panel.
-        let (b, _rx_b) = client(&orch, w.id);
-        let other = orch.dispatch(
-            b,
-            "widget.update",
-            &json!({"plugin": "p", "panel": 1, "spec": spec}),
-        );
-        assert_eq!(code_of(&other.unwrap_err()), Code::NotFound);
-
-        // Its client gone, it is gone.
-        orch.drop_client(a);
-        let (c, _rx_c) = client(&orch, w.id);
-        let gone = orch.dispatch(c, "widget.unmount", &json!({"plugin": "p", "panel": 1}));
-        assert_eq!(code_of(&gone.unwrap_err()), Code::NotFound);
         orch.shutdown();
     }
 
