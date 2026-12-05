@@ -485,6 +485,9 @@ async function main() {
     renderAll: () => { app.renderAll(); },
   };
   const terminals = new Terminals(terminalsEditor);
+  // A part of the page taking the focus keeps it from a terminal still to
+  // take it.
+  document.addEventListener("focusin", (e) => { terminals.focused(e.target); });
   // The terminals' tabs: the buffers, the splits, the active split, giving
   // one the keyboard, remembering the layout, closing a split, a new split
   // under the active one, and saying something.

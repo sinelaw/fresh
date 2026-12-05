@@ -177,6 +177,16 @@ export class Terminals {
     this.wanted = []; // the one to take the keyboard once on screen: a list of at most one id
   }
 
+  // Element `el` took the page's focus: a terminal still to take the
+  // keyboard does not, unless `el` is in it. (Another part of the page
+  // took it after a terminal asked for it, before the terminal was on
+  // screen: a menu's refocus waits for the next frame, and the palette it
+  // opened takes the focus now. That part keeps it.)
+  /** method focused(el: El) => Undefined */
+  focused(el) {
+    this.wanted = this.wanted.filter((id) => found(this.terms.get(id)).some((t) => t.el.contains(el)));
+  }
+
   // Terminals the server already runs (from another client, or before a
   // reload) are attached as they are.
   /** method adopt(terms: TermInfo[]) => Promise<Undefined> */
