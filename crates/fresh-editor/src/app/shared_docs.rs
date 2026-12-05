@@ -34,7 +34,7 @@ use crate::app::window::Window;
 use crate::app::Editor;
 use crate::model::event::{BufferId, EditText};
 use crate::state::EditorState;
-use crate::workspace_server::editor_client::SharedDocs;
+use crate::workspace_server::editor_client::{Current, SharedDocs};
 
 /// How long a save waits for the edits before it to be acknowledged.
 const FLUSH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
@@ -215,13 +215,19 @@ impl Editor {
             .flat_map(|(w, win)| win.shared_docs.keys().map(move |b| (*w, *b)))
             .collect();
         // What the servers in this process did so far, to their documents'
-        // followers.
+        // followers: every window's client, one with no document open among
+        // them (its events would otherwise pile up unread).
         let mut pumped: Vec<Arc<SharedDocs>> = Vec::new();
         for win in self.windows.values() {
-            for sync in win.shared_docs.values() {
-                if !pumped.iter().any(|d| Arc::ptr_eq(d, &sync.docs)) {
-                    sync.docs.pump();
-                    pumped.push(sync.docs.clone());
+            let clients = win
+                .authority()
+                .shared_docs
+                .iter()
+                .chain(win.shared_docs.values().map(|sync| &sync.docs));
+            for docs in clients {
+                if !pumped.iter().any(|d| Arc::ptr_eq(d, docs)) {
+                    docs.pump();
+                    pumped.push(Arc::clone(docs));
                 }
             }
         }
@@ -296,6 +302,10 @@ impl Editor {
             return false;
         };
         sync.pending.extend(local);
+        // The server refused an edit of ours: this buffer holds edits the
+        // document never will (and waits for an acknowledgement that never
+        // comes). It starts again from the document as the server has it.
+        let refused = sync.docs.take_refusal(sync.doc);
 
         // What the server sequenced since.
         let me = sync.docs.client_id();
@@ -363,7 +373,32 @@ impl Editor {
             }
         }
 
-        if reloaded {
+        if refused.is_some() {
+            // What came before the server's text is in it.
+            remote.clear();
+        }
+        let restarted = match refused {
+            None => false,
+            Some(why) => {
+                let name = self
+                    .windows
+                    .get(&window)
+                    .and_then(|w| w.buffers.get(&buffer))
+                    .and_then(|s| s.buffer.file_path().map(|p| p.display().to_string()))
+                    .unwrap_or_else(|| "the buffer".to_string());
+                let said = match self.restart_from_server(window, buffer) {
+                    Ok(()) => format!("{name}: the server refused an edit ({why}); reloaded"),
+                    Err(e) => format!(
+                        "{name}: the server refused an edit ({why}); and could not reload it: {e:#}"
+                    ),
+                };
+                if let Some(w) = self.windows.get_mut(&window) {
+                    w.status_message = Some(said);
+                }
+                true
+            }
+        };
+        if reloaded && !restarted {
             if let Err(e) = self.reread_buffer(window, buffer) {
                 tracing::warn!("buffer {buffer:?}: not read again: {e:#}");
                 if let Some(s) = self
@@ -375,14 +410,14 @@ impl Editor {
                 }
             }
         }
-        let changed = reloaded || !remote.is_empty();
+        let changed = reloaded || restarted || !remote.is_empty();
         if changed {
             self.with_window_retargeted(window, |ed| {
                 // A read of the file leaves the cursors where they were
                 // (clamped to the new text), as a revert does; another
                 // client's edit moves them along.
                 let kept: Vec<(crate::model::event::LeafId, crate::model::cursor::Cursors)> =
-                    if reread {
+                    if reread || restarted {
                         ed.active_window()
                             .split_view_states()
                             .iter()
@@ -526,6 +561,71 @@ impl Editor {
         if let Some(log) = w.event_logs.get_mut(&buffer) {
             *log = crate::model::event::EventLog::new();
         }
+        Ok(())
+    }
+
+    /// Buffer `buffer` of `window` takes its document's text as the server
+    /// has it, and its version: what it sent and did not have acknowledged,
+    /// and what it has not sent, are dropped. Its undo history is of the old
+    /// text.
+    fn restart_from_server(
+        &mut self,
+        window: fresh_core::WindowId,
+        buffer: BufferId,
+    ) -> anyhow::Result<()> {
+        fn docs(w: &mut Window, buffer: BufferId) -> anyhow::Result<&mut DocSync> {
+            w.shared_docs
+                .get_mut(&buffer)
+                .ok_or_else(|| anyhow::anyhow!("not one of the workspace's documents"))
+        }
+        fn win(ed: &mut Editor, window: fresh_core::WindowId) -> anyhow::Result<&mut Window> {
+            ed.windows
+                .get_mut(&window)
+                .ok_or_else(|| anyhow::anyhow!("the window is gone"))
+        }
+        let (shared, doc) = {
+            let sync = docs(win(self, window)?, buffer)?;
+            sync.inflight = None;
+            sync.pending.clear();
+            (Arc::clone(&sync.docs), sync.doc)
+        };
+        let (info, current) = shared.current(doc)?;
+        let version = match current {
+            Current::Text(text) => {
+                let w = win(self, window)?;
+                let state = w
+                    .buffers
+                    .get_mut(&buffer)
+                    .ok_or_else(|| anyhow::anyhow!("the buffer is gone"))?;
+                state.buffer.replace_content_bytes(&text.text);
+                state.highlighter.invalidate_all();
+                if let Some(log) = w.event_logs.get_mut(&buffer) {
+                    *log = crate::model::event::EventLog::new();
+                }
+                text.version
+            }
+            Current::Changes(at, changes) => {
+                self.reread_buffer(window, buffer)?;
+                if let Some(state) = win(self, window)?.buffers.get_mut(&buffer) {
+                    crate::services::recovery::fill(
+                        &mut state.buffer,
+                        crate::services::recovery::Content::Chunks(changes),
+                    );
+                }
+                at
+            }
+            Current::File(at) => {
+                self.reread_buffer(window, buffer)?;
+                at
+            }
+        };
+        let w = win(self, window)?;
+        if let Some(state) = w.buffers.get_mut(&buffer) {
+            // Not this client's edits: nothing to send.
+            state.buffer.take_journal();
+            state.buffer.set_modified(info.modified);
+        }
+        docs(w, buffer)?.version = version;
         Ok(())
     }
 
@@ -750,5 +850,83 @@ impl Editor {
         state(self, window, buffer)?
             .buffer
             .finalize_external_save(path.to_path_buf(), journaled)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::Config;
+    use crate::config_io::DirectoryContext;
+
+    /// An edit the server refuses leaves the buffer with text the document
+    /// never had, waiting on an acknowledgement that never comes: it starts
+    /// again from the server's text, says so, and its next edits reach the
+    /// server.
+    #[test]
+    fn a_refused_edit_reloads_the_buffer_from_the_server() {
+        let temp = tempfile::tempdir().unwrap();
+        let project = temp.path().join("project");
+        std::fs::create_dir(&project).unwrap();
+        let file = project.join("a.txt");
+        std::fs::write(&file, "hello\n").unwrap();
+        let mut ed = Editor::for_test(
+            Config::default(),
+            80,
+            24,
+            Some(project.clone()),
+            DirectoryContext::for_testing(temp.path()),
+            crate::view::color_support::ColorCapability::TrueColor,
+            Arc::new(crate::model::filesystem::StdFileSystem),
+            None,
+            None,
+            false,
+            false,
+            false,
+        )
+        .unwrap();
+        let buffer = ed.open_file(&file).unwrap();
+        ed.sync_shared_docs();
+        let (docs, doc) = ed
+            .active_window()
+            .shared_doc_of_buffer(buffer)
+            .expect("the file is the workspace's document");
+        let text = |ed: &Editor| {
+            ed.active_window()
+                .buffers
+                .get(&buffer)
+                .unwrap()
+                .buffer
+                .to_string()
+                .unwrap()
+        };
+        let on_server = |docs: &SharedDocs| match docs.current(doc).unwrap().1 {
+            Current::Text(t) => t.text.as_bytes().to_vec(),
+            _ => panic!("a small file's text"),
+        };
+
+        // The buffer goes its own way unsent, and an edit the document
+        // cannot take goes to the server.
+        {
+            let s = ed.active_window_mut().buffers.get_mut(&buffer).unwrap();
+            s.buffer.insert_bytes(0, b"XYZ".to_vec());
+            s.buffer.take_journal();
+        }
+        let version = ed.active_window().shared_docs[&buffer].version;
+        docs.edit(doc, version, vec![Prim::Del { pos: 100, len: 1 }]);
+        ed.sync_shared_docs();
+        assert_eq!(text(&ed), "hello\n");
+        let said = ed
+            .active_window()
+            .status_message
+            .clone()
+            .unwrap_or_default();
+        assert!(said.contains("the server refused an edit"), "{said}");
+
+        ed.insert_text_in_buffer(buffer, 0, EditText::from_bytes(b"A".to_vec()), false);
+        ed.sync_shared_docs();
+        ed.sync_shared_docs();
+        assert_eq!(on_server(&docs), b"Ahello\n");
+        assert_eq!(text(&ed), "Ahello\n");
     }
 }

@@ -34,17 +34,16 @@ export function failure(e) { return String(e); }
 /** function onFailure<T>(p: Promise<T>, f: (String) => Undefined) => Undefined */
 export function onFailure(p, f) { p.then((_x) => undefined).catch((e) => { f(failure(e)); }); }
 
-// Operations that change documents, files or the configuration. A client's
-// are sent one at a time, each once the one before it is answered, so the
-// server applies them in the order the client made them (a close and the
-// reopen after it, an edit and the save after it, a session's setting and
-// the save of it after). Reads, searches and language-server requests go at
-// once.
-const ORDERED = new Set([
-  "doc.new", "doc.open", "doc.close", "doc.edit", "doc.save", "doc.save_as", "doc.reload", "doc.set",
-  "fs.write", "fs.create", "fs.rename", "fs.delete", "fs.copy", "workspace.trust", "view_state.set",
-  "config.set", "config.declare", "config.save", "settings.save",
-]);
+// The operations sent one at a time, each once the one before it is
+// answered, so the server applies them in the order made (an edit and the
+// save after it, a close and the reopen after it): the server's list, which
+// `hello` gives (`orderedBy`). Reads, searches and language-server requests
+// go at once.
+/** const ORDERED: Set<String> */
+const ORDERED = new Set();
+// The server's list of ordered operations.
+/** function orderedBy(ops: String[]) => Undefined */
+export function orderedBy(ops) { for (const op of ops) ORDERED.add(op); }
 // Settles once the last ordered operation is answered (or refused).
 let ordered = Promise.resolve(undefined);
 
@@ -92,6 +91,9 @@ async function send(op, args) {
     if (page.leaving) return new Promise(() => {});
     throw e;
   });
+  // Refused before it reached an operation (403: the page lacks the
+  // server's token): the server's words, as a refusal.
+  if (r.status === 403) return refused("forbidden", await r.text());
   const j = await r.json().catch((e) => {
     if (page.leaving) return new Promise(() => {});
     throw e;
@@ -100,9 +102,20 @@ async function send(op, args) {
   return e ? refused(e.code, e.message) : answered(j.ok);
 }
 
-/** function connectEvents(onEvent: (ServerEvent) => Undefined) => EventSource */
-export function connectEvents(onEvent) {
+// The server's events for this client. The browser reconnects a stream
+// that drops; the server forgets a client whose stream ended, and refuses
+// the reconnection: then (the stream closed for good) `onLost` is called,
+// once, unless the page is going.
+/** function connectEvents(
+ *   onEvent: (ServerEvent) => Undefined,
+ *   onLost: () => Undefined,
+ * ) => EventSource */
+export function connectEvents(onEvent, onLost) {
   const es = new EventSource(`/events?client=${clientId()}`);
   es.onmessage = (m) => { onEvent(JSON.parse(m.data)); };
+  es.onerror = (_e) => {
+    // 2: CLOSED (the browser gave up on it).
+    if (es.readyState === 2 && !page.leaving) onLost();
+  };
   return es;
 }

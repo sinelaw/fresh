@@ -274,7 +274,9 @@ class SessionRecord {
     fn(all);
     try {
       fs.mkdirSync(path.dirname(this.file), { recursive: true });
-      fs.writeFileSync(this.file, JSON.stringify(all, null, 2));
+      // Each holds its editor's token: for this user only.
+      fs.writeFileSync(this.file, JSON.stringify(all, null, 2), { mode: 0o600 });
+      fs.chmodSync(this.file, 0o600);
     } catch { /* best effort: without it a crash just costs the re-attach */ }
   }
 }
@@ -344,7 +346,10 @@ class Backend {
     const port = await freePort();
     this.exited.then(() => claimed.delete(port));
     const addr = `127.0.0.1:${port}`;
-    this.url = `http://${addr}/`;
+    // The server's token, chosen here so a later run of the app can open
+    // its page again (`adopt`); the window's first address carries it.
+    const token = crypto.randomBytes(16).toString('hex');
+    this.url = `http://${addr}/?token=${token}`;
 
     // The editor writes straight into its log file rather than through a pipe
     // to us, so it keeps running (and logging) if this app dies under it.
@@ -357,7 +362,7 @@ class Backend {
     try {
       this.child = spawn(this.binary, args, {
         cwd: this.workingDir,
-        env: this.env,
+        env: { ...this.env, FRESH_WEB_TOKEN: token },
         stdio: ['ignore', logFd, logFd],
         windowsHide: true,
         // Its own process group, so kill() takes the language servers and
@@ -382,7 +387,7 @@ class Backend {
         throw new Error('cancelled');
       }
       try {
-        if ((await request(this.url)) === 200) break;
+        if ((await request(`http://${addr}/`)) === 200) break;
       } catch { /* not listening yet */ }
       if (Date.now() > deadline) {
         this.kill();
@@ -390,7 +395,7 @@ class Backend {
       }
       await Promise.race([new Promise((r) => setTimeout(r, 100)), this.exited]);
     }
-    if (this.pid) this.sessions.update((all) => { all[this.recordKey] = { pid: this.pid, port }; });
+    if (this.pid) this.sessions.update((all) => { all[this.recordKey] = { pid: this.pid, port, token }; });
   }
 
   /** Why the editor exited during startup, as best its output tells. */
@@ -406,15 +411,15 @@ class Backend {
   /** Re-attach to an editor a previous run of the app left serving this directory. */
   async adopt() {
     const rec = this.sessions.read()[this.recordKey];
-    if (!rec || !pidAlive(rec.pid)) return false;
-    const url = `http://127.0.0.1:${rec.port}/`;
+    // One recorded before the server took a token cannot be opened.
+    if (!rec || !pidAlive(rec.pid) || typeof rec.token !== 'string') return false;
     try {
-      if ((await request(url)) !== 200) return false;
+      if ((await request(`http://127.0.0.1:${rec.port}/`)) !== 200) return false;
     } catch {
       return false;
     }
     this.pid = rec.pid;
-    this.url = url;
+    this.url = `http://127.0.0.1:${rec.port}/?token=${rec.token}`;
     claimed.add(rec.port);
     this.exited.then(() => claimed.delete(rec.port));
     // Not our child, so no exit event: watch for the process going away.

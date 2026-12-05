@@ -166,22 +166,22 @@ test("inlay hints are asked again when the server refreshes them", async ({ page
 test("diagnostics are pulled from a server that is asked for them", async ({ page }) => {
   const ed = new Editor(page, server());
   await openPython(ed, "pull.py");
-  await expect(ed.facts).toContainText("▲ 1");
+  await expect(ed.facts).toContainText("W:1");
   await ed.press("Control+End");
   await ed.type("bad");
-  await expect(ed.facts).toContainText("▲ 2");
+  await expect(ed.facts).toContainText("W:2");
 });
 
 test("a page that opens a document another page holds is given its diagnostics", async ({ page }) => {
   const first = new Editor(page, server());
   await openPython(first, "joined.py");
-  await expect(first.facts).toContainText("▲ 1");
+  await expect(first.facts).toContainText("W:1");
   // The document is open already: no language server is asked again, and
   // the report the first page has is the second's too.
   const other = await page.context().newPage();
   const second = new Editor(other, server());
   await openPython(second, "joined.py");
-  await expect(second.facts).toContainText("▲ 1");
+  await expect(second.facts).toContainText("W:1");
   expect(second.consoleErrors).toEqual([]);
   await other.close();
 });
@@ -189,7 +189,7 @@ test("a page that opens a document another page holds is given its diagnostics",
 test("the editor's diagnostics panel lists them in the utility dock, and the one chosen is opened", async ({ page }) => {
   const ed = new Editor(page, server());
   await openPython(ed, "panel.py");
-  await expect(ed.facts).toContainText("▲ 1");
+  await expect(ed.facts).toContainText("W:1");
   await ed.command("Show Diagnostics Panel");
   // The plugin's panel: a split of its own (the dock), with the keys.
   await expect(page.locator(".pane")).toHaveCount(2);

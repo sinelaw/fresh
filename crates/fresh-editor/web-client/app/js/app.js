@@ -84,8 +84,11 @@ function styledPart(r) {
 function procResult(code, stdout, stderr) { return { code, stdout, stderr }; }
 // A part's item in the status bar.
 /** type StatusFact = {text: String, title: String, onClick: (() => Undefined) | Null} */
+// A fact in the status bar, and the configuration's element it shows
+// (`messages`, `cursor`, a plugin's: its token's name).
+/** type StatusPart = {element: String, fact: StatusFact} */
 // The status bar's facts, its two sides', as the configuration lays them.
-/** type StatusBar = {left: StatusFact[], right: StatusFact[], separator: String} */
+/** type StatusBar = {left: StatusPart[], right: StatusPart[], separator: String} */
 /** function statusFact() => StatusFact */
 function statusFact() { return { text: "", title: "", onClick: null }; }
 /** function statusFactOf(
@@ -407,7 +410,7 @@ export class App {
     // The workspace's name heads the page.
     this.workspaces.renderTitle();
     this.showKeys();
-    connectEvents((ev) => { this.onEvent(ev); });
+    connectEvents((ev) => { this.onEvent(ev); }, () => { this.lostServer(); });
     if (ws) this.session.open(hostText(ws.host), ws.root);
     this.activePane.listen();
     this.listenInput();
@@ -2139,6 +2142,7 @@ export class App {
         title: "Open Recent",
         value: "",
         items: list.map((p) => ({ label: rel(p), detail: baseName(p), value: p })),
+        start: 0,
         onAccept: (it) => { this.files.open(it.value, { line: null, column: 1, place: "tab", preview: null, focus: true }); },
         onChange: (_it) => {},
         onCancel: () => {},
@@ -2437,6 +2441,26 @@ export class App {
   // ------------------------------------------------------------- status
 
   setStatus(m) { this.status = m; this.updateStatus(); }
+  // The server's events stopped for good (it restarted, or dropped this
+  // page): nothing here is current any more. Said over the page, with the
+  // way back (a reload: a new client of the server, which kept the
+  // documents' unsaved text).
+  lostServer() {
+    const box = document.createElement("div");
+    box.className = "lost-server";
+    const p = document.createElement("p");
+    p.textContent = "Fresh lost its connection to the server: what this page shows is no longer current. Unsaved edits the server received are kept.";
+    const b = document.createElement("button");
+    b.className = "ui-button primary";
+    b.textContent = "Reload";
+    b.onclick = () => { location.reload(); };
+    const inner = document.createElement("div");
+    inner.className = "lost-server-box";
+    inner.append(p, b);
+    box.append(inner);
+    document.body.append(box);
+    this.setStatus("Lost the connection to the server");
+  }
   // The editor's own words at `key`, its `%{name}` parts filled from
   // `args`, as its `t!` gives them (the key itself when it has none).
   /** method t(key: String, args: Dict<String>) => String */
@@ -2524,8 +2548,10 @@ export class App {
       return items(name);
     };
     const bar = this.editorConfig.editor.status_bar;
-    const left = bar.left.flatMap(element), right = bar.right.flatMap(element);
-    const sig = [bar.separator, ...[...left, statusFactOf("", "\u0003", null), ...right].map((x) => `${x.text}\u0001${x.title}\u0001${x.onClick ? 1 : 0}`)].join("\u0002");
+    /** const parts: (String[]) => StatusPart[] */
+    const parts = (tokens) => tokens.flatMap((token) => element(token).map((fact) => ({ element: token.replace(/^\{/, "").replace(/\}$/, ""), fact })));
+    const left = parts(bar.left), right = parts(bar.right);
+    const sig = [bar.separator, ...[...left, { element: "", fact: statusFactOf("", "\u0003", null) }, ...right].map((x) => `${x.element}\u0001${x.fact.text}\u0001${x.fact.title}\u0001${x.fact.onClick ? 1 : 0}`)].join("\u0002");
     this.statusFacts = { left, right, separator: bar.separator };
     if (sig === this.statusSig) return;
     this.statusSig = sig;
@@ -2538,9 +2564,11 @@ export class App {
     const side = (id, facts) => {
       b.open("span", id, "");
       b.attr("id", id);
-      facts.forEach((x, k) => {
+      facts.forEach(({ element, fact: x }, k) => {
         if (k > 0 && this.statusFacts.separator !== "") b.leaf("span", `sep${k}`, "status-sep", this.statusFacts.separator);
         b.leaf("span", String(k), x.onClick ? "click" : "", x.text);
+        // Which element it shows, for a skin's stylesheet (and the tests).
+        b.attr("data-element", element);
         if (x.title !== "") b.attr("title", x.title);
         for (const run of listOf(x.onClick)) b.on("click", (_e) => { run(); });
       });

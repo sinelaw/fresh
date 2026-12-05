@@ -8,7 +8,14 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { webKey, webKeys, commandOf, bindingsOf, keyText, ACTIONS } from "../js/keymap.js";
-import { settingsOf, editorOf, localOf, changes, EDITOR_DEFAULTS } from "../js/settings.js";
+import { settingsOf, editorOf, localOf, changes } from "../js/settings.js";
+
+// A whole set of the editor's settings (its defaults).
+const EDITOR_DEFAULTS = {
+  keymap: "default", theme: "high-contrast", auto_close: true, auto_save: false, auto_save_seconds: 30,
+  highlight_current_line: true, highlight_occurrences: true, highlight_brackets: true, rainbow_brackets: true,
+  indentation_guide: "none", inlay_hints: true, rulers: [], page_width: 80, preview_tabs: true,
+};
 
 // A binding as the server sends it.
 const bound = (keys, action, args = {}) => ({ keys, action, args });

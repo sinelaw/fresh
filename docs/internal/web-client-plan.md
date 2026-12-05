@@ -215,3 +215,34 @@ the audit first left missing (preview tabs, explorer multi-selection,
 scroll sync, rainbow brackets, untitled buffers, workspace symbols, the
 rarer editing and search commands, restarting a language server and inlay
 hints) were built after it.
+
+## Review: open findings
+
+An independent review of the server and both clients. Fixed: `agent.open`
+needs a trusted workspace; a `doc.edit` batch is all or none; each local
+workspace has its own trust under `--web`/`serve`; every HTTP request needs
+the server's token; the editor reloads a buffer whose edit the server
+refused; no 2 MB request limit; a page says when its event stream is lost;
+terminal input goes in order, binary input as bytes; a client that never
+opens its event stream is dropped, and every editor window's client is
+pumped (one with no document open let its events pile up); the ordered
+operations are one list, the server's, which `hello` gives the browser; the
+page does not start without the editor's settings and keymap (no
+defaults), the server refuses a malformed `hello`, a plugin's terminal takes
+its `title`, `processId` is refused rather than 0, and the plugins the page
+does not run are named in the console. Open, most important first:
+
+| Finding | Where | What |
+|---|---|---|
+| Remote trust per connection | `host/orchestrator.rs` | Workspaces on one SSH or container connection share its trust; local ones have their own |
+| Remote editor needs `agent.open` | `editor_client.rs` `open_pipe(AgentOpen)` | Its files go through the agent pipe, so it cannot open a restricted workspace (now refused). It should use `fs.*` / `proc.*` ops, which the gate already sorts into trusted and not (and drop the duplicate language servers it starts on the agent; `SharedDocs`'s `Link` branches go with it) |
+| Remote signals | `host/terminal.rs` `Terms::signal` | `killpg` reaches the local `ssh`/`docker` process, not the program on the remote host (with `docker exec`, it keeps running) |
+| Duplicates of the server in JS | `lsp.js`, `search.js`, `diff.js`, `editing.js` | Workspace edits are applied in JS (`host/lsp_edit.rs` exists); search re-implemented with `RegExp`; a second Myers diff; editor actions re-implemented (`move_word_end` mismapped) |
+| Language-server edits, three ways | `app/plugins/lsp.js`, `app/lsp_requests.rs`, `host/lsp_edit.rs` | A rename's or code action's `WorkspaceEdit` is resolved and applied by the browser (JS), by the terminal editor (its buffers) and by the server (for a server's own `workspace/applyEdit`). One resolution, the server's, giving each client the edits as its own (so it can undo them), is the shape; not done |
+| `createTerminal` placement | `editor_plugins.js` | `direction`, `ratio`, `focus` and `persistent` are not carried (the terminal opens as a tab) |
+| Rejection tracker | `fresh-plugin-runtime` `thread.rs` | Reports a rejection as fatal when it happens rather than when unhandled; plugins work round it (`yieldToCaller`) |
+| Browser plugin isolation | `editor_plugins.js` | Plugins run with `new Function` in the page and can call `/api` directly |
+| `move()` latency | `editor_plugins.js` | Blocked by `waitForState` delays |
+| Viewed workspaces never sleep | `host/orchestrator.rs` | A workspace a page views is kept awake for good |
+| Remote client transport | `protocol/client.rs` | A TCP connection per request; `block_on` for terminal input; watches polled |
+| Server ops on the UI thread | `editor_client.rs` | Synchronous calls from the editor's render thread |

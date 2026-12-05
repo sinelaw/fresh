@@ -156,6 +156,7 @@ export class Macros {
       title,
       value: "",
       items: REGISTERS.map((r) => ({ label: r, detail: this.registers.has(r) ? plural((this.registers.get(r) ?? []).length, "step") : "empty", value: r })),
+      start: 0,
       onAccept: (it) => { resolve(some(it.value)); },
       onChange: (_it) => {},
       onCancel: () => { resolve(none()); },

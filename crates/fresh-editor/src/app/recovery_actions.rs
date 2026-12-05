@@ -1062,6 +1062,10 @@ impl Editor {
                     &dest_path,
                 ) {
                     Ok(()) => {
+                        // The workspace server sees the restored file now,
+                        // not at its next poll: its word on a buffer with
+                        // unsaved changes comes before this one, not after.
+                        self.check_disk_now();
                         self.reload_buffers_of_restored_file(&dest_path);
                         self.set_status_message(
                             t!("interrupted_save.restored", name = &name).into_owned(),

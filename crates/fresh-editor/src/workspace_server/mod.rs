@@ -13,7 +13,7 @@
 //! - [`protocol`]: the messages, typed, and an async client.
 //! - [`editor_client`]: the terminal editor as a client — an `Authority` whose
 //!   files, processes, language servers and terminals are the server's
-//!   (`fresh --workspace-server ADDR`); `app/shared_docs.rs` keeps its
+//!   (`fresh --workspace-server URL`); `app/shared_docs.rs` keeps its
 //!   buffers in step with the server's documents.
 //! - `http` (the `web` feature): the server over HTTP, with the web client
 //!   (`fresh --cmd serve`).

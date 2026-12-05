@@ -188,6 +188,7 @@ export function activate(app) {
         title: "Theme",
         value: "",
         items: themes.map((t) => ({ label: t.name, detail: t.key === current ? "current" : "", value: t.key })),
+        start: Math.max(0, themes.findIndex((t) => t.key === current)),
         onChange: (it) => { show(it.value); },
         onAccept: (it) => { choose(it.value); },
         onCancel: () => { show(before); },

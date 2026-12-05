@@ -40,7 +40,9 @@ impl Server {
             .unwrap();
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         listener.set_nonblocking(true).unwrap();
-        let addr = listener.local_addr().unwrap().to_string();
+        // As the server prints it: with its token.
+        let addr =
+            crate::workspace_server::http::address(&listener.local_addr().unwrap().to_string());
         let o = orch.clone();
         std::thread::spawn(move || {
             let rt = tokio::runtime::Builder::new_multi_thread()

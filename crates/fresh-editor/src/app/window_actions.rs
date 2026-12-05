@@ -326,28 +326,21 @@ impl crate::app::Editor {
         id
     }
 
-    /// A fresh per-session execution scope (trust + env) for `root` — the one
-    /// blessed factory. Each call mints handles owned by exactly one session,
-    /// so a trust decision or env activation in one window can never leak into
-    /// another. Every per-session window construction goes through this.
+    /// A fresh per-session execution scope (trust + env) for `root`
+    /// ([`SessionScope::for_workspace`], the one blessed factory). Each call
+    /// mints handles owned by exactly one session, so a trust decision or env
+    /// activation in one window can never leak into another. Every
+    /// per-session window construction goes through this.
     ///
-    /// Trust is keyed on the *repo* rather than on `root`: a session opened on
-    /// a linked git worktree is born under the main worktree's recorded
-    /// decision, so forking a worktree per agent doesn't re-ask the trust
-    /// question for code the user already vouched for. Env stays keyed on
-    /// `root` (a worktree can carry its own `.venv`).
+    /// [`SessionScope::for_workspace`]: crate::services::authority::SessionScope::for_workspace
     pub(crate) fn session_scope_for(
         &self,
         root: &std::path::Path,
     ) -> crate::services::authority::SessionScope {
-        let trust_owner = crate::services::workspace_trust::trust_owner_root(
+        crate::services::authority::SessionScope::for_workspace(
             self.authority().filesystem.as_ref(),
+            &self.dir_context,
             root,
-        );
-        crate::services::authority::SessionScope::for_root(
-            root,
-            &self.dir_context.project_state_dir(root),
-            &self.dir_context.project_state_dir(&trust_owner),
         )
     }
 

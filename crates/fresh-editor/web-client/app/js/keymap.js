@@ -235,6 +235,3 @@ function pressText(k) {
   return [[...m[1].split("-").filter(Boolean).map((x) => MODIFIERS.get(x) ?? x), key].join("+")];
 }
 
-// No keymap from the editor (until it is asked for, or when it cannot be).
-/** function noEditorKeymap() => EditorKeymap */
-export function noEditorKeymap() { return { keymap: "default", bindings: [], labels: {} }; }

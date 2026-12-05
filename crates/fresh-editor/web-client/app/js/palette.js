@@ -36,11 +36,13 @@ function previewingItem(label, detail, run, preview) { return { label, detail, r
 // row, if any, and the text) and when it is given up. A prompt asking for
 // text has no rows. A prompt may take keys of its input first (`key`:
 // whether it took the key), and Enter on a row (`enter`: whether it took
-// it, the prompt staying open).
+// it, the prompt staying open). The row selected at first, among those for
+// its first text, is `start` (0: the first).
 /** type PromptSpec = {
  *   label: String,
  *   value: String,
  *   hint: String,
+ *   start: Number,
  *   source: (String) => Promise<PaletteItem[]>,
  *   onChange: (String) => Undefined,
  *   onSelect: (PaletteItem | Undefined) => Undefined,
@@ -60,7 +62,7 @@ function previewingItem(label, detail, run, preview) { return { label, detail, r
  *   onCancel: () => Undefined,
  * ) => PromptSpec */
 function promptSpec(label, value, hint, source, onChange, onSelect, onAccept, onCancel) {
-  return { label, value, hint, source, onChange, onSelect, onAccept, onCancel, key: noKey, enter: noEnter };
+  return { label, value, hint, start: 0, source, onChange, onSelect, onAccept, onCancel, key: noKey, enter: noEnter };
 }
 /** function noKey(e: Ev) => Boolean */
 function noKey(_e) { return false; }
@@ -120,14 +122,17 @@ const ROWS_SHOWN = 300;
 /** function pickSpec<T>(o: PickOptions<T>) => PromptSpec */
 function pickSpec(o) {
   const rows = o.items.map((it) => previewingItem(it.label, it.detail, () => { o.onAccept(it); }, () => { o.onChange(it); }));
-  return promptSpec(o.title, o.value, "", async (q) => matching(rows, q), (_q) => {},
-    (it) => { previewed(it); },
-    (it, _q) => { if (!ran(it)) o.onCancel(); },
-    () => { o.onCancel(); });
+  return {
+    ...promptSpec(o.title, o.value, "", async (q) => matching(rows, q), (_q) => {},
+      (it) => { previewed(it); },
+      (it, _q) => { if (!ran(it)) o.onCancel(); },
+      () => { o.onCancel(); }),
+    start: o.start,
+  };
 }
 
 // Pick one of `choices` in palette `palette`: the current one
-// (none: no choice is) is marked and first selected. Resolves with the
+// (none: no choice is) is marked and selected at first. Resolves with the
 // value picked (a list of at most one: none when given up).
 /** function pickAmong<T>(
  *   palette: Palette,
@@ -137,9 +142,9 @@ function pickSpec(o) {
  * ) => Promise<T[]> */
 export function pickAmong(palette, title, choices, current) {
   const items = choices.map((c) => (c.value === current ? { label: c.label, detail: c.detail ? `${c.detail} · current` : "current", value: c.value } : c));
-  const i = Math.max(0, items.findIndex((c) => c.value === current));
+  const start = Math.max(0, items.findIndex((c) => c.value === current));
   return new Promise((resolve) => {
-    palette.show(pickSpec({ title, value: "", items: [...items.slice(i), ...items.slice(0, i)], onAccept: (it) => { resolve([it.value]); }, onChange: (_it) => {}, onCancel: () => { resolve([]); } }));
+    palette.show(pickSpec({ title, value: "", items, start, onAccept: (it) => { resolve([it.value]); }, onChange: (_it) => {}, onCancel: () => { resolve([]); } }));
   });
 }
 
@@ -338,6 +343,7 @@ export class Palette {
       title,
       value: "",
       items: answers.map((a) => ({ label: a.label, detail: "", value: a.value })),
+      start: 0,
       onAccept: (it) => { resolve(some(it.value)); },
       onChange: (_it) => {},
       onCancel: () => { resolve(none()); },
@@ -348,9 +354,6 @@ export class Palette {
   async confirm(title, yes) {
     return (await this.choose(title, [{ label: yes, value: "yes" }, { label: "Cancel", value: "cancel" }])) === "yes";
   }
-  // Pick an action from a list: each item's value is what choosing it does.
-  /** method openActions(o: PickOptions<() => Undefined>) => Undefined */
-  openActions(o) { this.show(pickSpec(o)); }
 
   // Pick a file folder by folder (file_browser.js), from folder `dir`
   // (none: the active file's, else the workspace's; relative: under the
@@ -484,9 +487,11 @@ export class Palette {
       const r = await s.source(q);
       if (!this.specs.includes(s) || seq !== this.seq) return;
       this.items = r;
-      this.sel = 0;
+      // The row it starts on, for its first text; else the first.
+      const start = q === s.value ? s.start : 0;
+      this.sel = Math.max(0, Math.min(Math.min(r.length, ROWS_SHOWN) - 1, start));
       this.render();
-      if (r.length) s.onSelect(r[0]);
+      if (r.length) s.onSelect(r[this.sel]);
     }
   }
 

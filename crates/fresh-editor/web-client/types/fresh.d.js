@@ -1512,7 +1512,9 @@
  * } */
 
 // Pick from a list (`fresh.pick`): `value` is the text typed at first;
-// `onChange` runs as an item is selected (a preview), `onAccept` with the
+// `start` the index of the item selected at first (the current one, where
+// one is: a theme, a skin); `onChange` runs as an item is selected (a
+// preview, the first one's included), `onAccept` with the
 // item chosen, `onCancel` when it is given up (Escape, or Enter with
 // nothing left to pick).
 /** type PickItem<T> = {label: String, detail: String, value: T} */
@@ -1520,6 +1522,7 @@
  *   title: String,
  *   value: String,
  *   items: PickItem<T>[],
+ *   start: Number,
  *   onAccept: (PickItem<T>) => Undefined,
  *   onChange: (PickItem<T>) => Undefined,
  *   onCancel: () => Undefined,

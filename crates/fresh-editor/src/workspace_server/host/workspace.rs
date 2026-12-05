@@ -1022,7 +1022,11 @@ impl Workspace {
         // what is on `PATH`), once the workspace was trusted here.
         let on_host = op == "proc.run" && m.get("host") == Some(&Value::Bool(true));
         let allowed = trusted || (on_host && self.runs_host_programs());
-        if !allowed && (matches!(op, "proc.run" | "proc.pipe") || op.starts_with("lsp.")) {
+        // `agent.open` too: the agent it starts runs any program it is asked
+        // to (its `exec`).
+        if !allowed
+            && (matches!(op, "proc.run" | "proc.pipe" | "agent.open") || op.starts_with("lsp."))
+        {
             fail!(
                 Untrusted,
                 "workspace is restricted: trust it to run processes, terminals and language servers"
@@ -1689,11 +1693,18 @@ impl Workspace {
         });
     }
 
-    /// Look at the documents' files now, for an editor in this process
-    /// whose poll paces it (the editor's file poll, which it runs instead
-    /// of following the files itself); the server's own follower stops.
-    pub fn check_disk_now(&self) {
+    /// An editor in this process paces the look at the documents' files
+    /// from now on ([`Self::check_disk_now`], on its own poll's clock and
+    /// interval): the server's own follower stands aside from the moment
+    /// the editor joins, not from its first look, so a change does not
+    /// arrive sooner than the editor's interval says.
+    pub fn pace_disk(&self) {
         self.paced.store(true, Ordering::SeqCst);
+    }
+
+    /// Look at the documents' files now, for the editor in this process
+    /// that paces it ([`Self::pace_disk`]).
+    pub fn check_disk_now(&self) {
         self.check_disk();
     }
 
@@ -2897,7 +2908,7 @@ mod tests {
         u64,
         tokio::sync::mpsc::UnboundedReceiver<crate::workspace_server::host::hub::Message>,
     ) {
-        let id = orch.hello(&json!({}))["client"].as_u64().unwrap();
+        let id = orch.hello(&json!({})).unwrap()["client"].as_u64().unwrap();
         (id, orch.hub.take_stream(id).unwrap())
     }
 
@@ -2925,7 +2936,7 @@ mod tests {
         let (dir, orch, s) = app(false);
         std::fs::write(dir.path().join("a.py"), "x = 1\n").unwrap();
         let (c, mut rx) = client(&orch);
-        let hello = orch.hello(&json!({}));
+        let hello = orch.hello(&json!({})).unwrap();
         assert_eq!(hello["workspace"]["trusted"], false);
         assert_eq!(
             hello["workspace"]["lsp"],
@@ -2938,6 +2949,7 @@ mod tests {
         for (op, m) in [
             ("proc.run", run.clone()),
             ("proc.pipe", run.clone()),
+            ("agent.open", json!({})),
             ("term.open", json!({})),
             ("lsp.status", json!({})),
             (
@@ -3501,7 +3513,7 @@ mod tests {
             "{offers}"
         );
         // A page opened later reads it in `hello`.
-        let hello = orch.hello(&json!({}));
+        let hello = orch.hello(&json!({})).unwrap();
         assert_eq!(&hello["workspace"]["servers"]["python"]["offers"], offers);
         // Registered later: offered from then on, until unregistered.
         let offered = |rx: &mut tokio::sync::mpsc::UnboundedReceiver<
