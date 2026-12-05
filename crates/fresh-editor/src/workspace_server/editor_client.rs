@@ -780,22 +780,13 @@ impl SharedDocs {
         }
     }
 
-    /// The buffer's format, which the next save writes the document in.
-    pub fn adopt_format(
-        &self,
-        doc: u64,
-        encoding: crate::model::buffer::Encoding,
-        line_ending: crate::model::buffer::LineEnding,
-    ) -> anyhow::Result<()> {
+    /// Change document `doc`'s line ending, encoding or language
+    /// (`doc.set`): every client holding it is told (`doc.info`), and the
+    /// next save writes it so.
+    pub fn set(&self, r: msg::DocSet) -> anyhow::Result<msg::DocInfo> {
         match &self.link {
-            Link::InProcess { session } => session.doc_adopt_format(doc, encoding, line_ending),
-            Link::Remote { .. } => self
-                .call(&msg::DocAdoptFormat {
-                    doc,
-                    encoding: encoding.display_name().to_string(),
-                    line_ending: line_ending.display_name().to_string(),
-                })
-                .map(|_| ()),
+            Link::InProcess { session } => session.doc_set(r),
+            Link::Remote { .. } => self.call(&r),
         }
     }
 

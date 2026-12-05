@@ -1192,6 +1192,7 @@ impl Editor {
     /// Handle SetLineEnding prompt confirmation.
     fn handle_set_line_ending(&mut self, input: &str) {
         use crate::model::buffer::LineEnding;
+        use crate::workspace_server::protocol::msg::DocSet;
 
         // Extract the line ending code from the input (e.g., "LF" from "LF (Unix/Linux/Mac)")
         let trimmed = input.trim();
@@ -1207,6 +1208,12 @@ impl Editor {
         match line_ending {
             Some(le) => {
                 self.active_state_mut().buffer.set_line_ending(le);
+                self.set_doc_format(self.active_buffer(), |doc| DocSet {
+                    doc,
+                    line_ending: Some(le.display_name().to_string()),
+                    encoding: None,
+                    language: None,
+                });
                 self.set_status_message(
                     t!("settings.line_ending_set", value = le.display_name()).to_string(),
                 );
@@ -1220,6 +1227,7 @@ impl Editor {
     /// Handle SetEncoding prompt confirmation.
     fn handle_set_encoding(&mut self, input: &str) {
         use crate::model::buffer::Encoding;
+        use crate::workspace_server::protocol::msg::DocSet;
 
         let trimmed = input.trim();
 
@@ -1241,6 +1249,12 @@ impl Editor {
         match encoding {
             Some(enc) => {
                 self.active_state_mut().buffer.set_encoding(enc);
+                self.set_doc_format(self.active_buffer(), |doc| DocSet {
+                    doc,
+                    line_ending: None,
+                    encoding: Some(enc.display_name().to_string()),
+                    language: None,
+                });
                 self.set_status_message(format!("Encoding set to {}", enc.display_name()));
             }
             None => {
@@ -1385,6 +1399,7 @@ impl Editor {
     /// Handle SetLanguage prompt confirmation.
     fn handle_set_language(&mut self, input: &str) {
         use crate::primitives::detected_language::DetectedLanguage;
+        use crate::workspace_server::protocol::msg::DocSet;
 
         let trimmed = input.trim();
 
@@ -1401,6 +1416,12 @@ impl Editor {
                 state.apply_language(DetectedLanguage::plain_text());
                 self.set_status_message("Language set to Plain Text".to_string());
             }
+            self.set_doc_format(buffer_id, |doc| DocSet {
+                doc,
+                line_ending: None,
+                encoding: None,
+                language: Some(None),
+            });
             self.refresh_buffer_config(buffer_id);
             #[cfg(feature = "plugins")]
             self.update_plugin_state_snapshot();
@@ -1432,6 +1453,13 @@ impl Editor {
                 state.apply_language(detected);
                 self.set_status_message(format!("Language set to {}", trimmed));
             }
+            let id = language.clone();
+            self.set_doc_format(buffer_id, |doc| DocSet {
+                doc,
+                line_ending: None,
+                encoding: None,
+                language: Some(Some(id)),
+            });
             self.refresh_buffer_config(buffer_id);
             #[cfg(feature = "plugins")]
             self.update_plugin_state_snapshot();

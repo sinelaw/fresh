@@ -1116,18 +1116,6 @@ pub struct DocSave {
 }
 request!(DocSave, "doc.save", DocInfo);
 
-/// The format the next save writes the document in: a client's buffer's
-/// (the editor's encoding and line-ending commands change its buffer's).
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct DocAdoptFormat {
-    pub doc: u64,
-    /// An encoding's name, as `doc.info` gives it.
-    pub encoding: String,
-    /// A line ending's name, as `doc.info` gives it.
-    pub line_ending: String,
-}
-request!(DocAdoptFormat, "doc.adopt_format", Empty);
-
 /// Whether a change of the file on disk replaces the document's text while
 /// it has no unsaved edits (else the change is reported).
 #[derive(Debug, Clone, Serialize, Deserialize)]

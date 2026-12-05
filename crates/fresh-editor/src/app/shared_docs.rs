@@ -28,7 +28,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use crate::model::ot::{transform_seqs, Prim};
-use crate::workspace_server::protocol::msg::Event;
+use crate::workspace_server::protocol::msg::{self, Event};
 
 use crate::app::window::Window;
 use crate::app::Editor;
@@ -317,6 +317,8 @@ impl Editor {
         // The server read a huge file again into a new document log: the
         // buffer reads it again too, from that log's version on.
         let mut reloaded = false;
+        // The document's format, when it changed.
+        let mut format: Option<msg::DocInfo> = None;
         while let Ok(ev) = sync.events.try_recv() {
             match ev {
                 Event::DocOps(o) if o.version <= sync.version => {}
@@ -344,6 +346,16 @@ impl Editor {
                 }
                 Event::Other(v) if v.get("ev").and_then(|e| e.as_str()) == Some("doc.saved") => {
                     saved_elsewhere = true;
+                }
+                // Its line ending, encoding or language changed (a client's
+                // `doc.set`, this one's included).
+                Event::Other(v) if v.get("ev").and_then(|e| e.as_str()) == Some("doc.info") => {
+                    if let Some(info) = v
+                        .get("info")
+                        .and_then(|i| serde_json::from_value::<msg::DocInfo>(i.clone()).ok())
+                    {
+                        format = Some(info);
+                    }
                 }
                 Event::Other(v) if v.get("ev").and_then(|e| e.as_str()) == Some("doc.reloaded") => {
                     // What came before it, and what was not sequenced, was
@@ -373,6 +385,9 @@ impl Editor {
             }
         }
 
+        if let Some(info) = format {
+            self.follow_doc_format(window, buffer, &info);
+        }
         if refused.is_some() {
             // What came before the server's text is in it.
             remote.clear();
@@ -783,9 +798,69 @@ impl Editor {
         Ok(())
     }
 
+    /// Change the document of the active window's buffer `buffer`
+    /// (`doc.set`: its line ending, encoding or language), as the editor's
+    /// commands change the buffer: the server's document is what every
+    /// client shows and a save writes. A buffer of no document has only
+    /// itself to change.
+    pub(crate) fn set_doc_format(
+        &mut self,
+        buffer: BufferId,
+        set: impl FnOnce(u64) -> msg::DocSet,
+    ) {
+        let Some((docs, doc)) = self.active_window().shared_doc_of_buffer(buffer) else {
+            return;
+        };
+        if let Err(e) = docs.set(set(doc)) {
+            self.set_status_message(format!("The workspace server did not take it: {e:#}"));
+        }
+    }
+
+    /// Buffer `buffer` of `window` as document `info` now is: its line
+    /// ending, encoding and language, when another client (or this one)
+    /// changed them.
+    fn follow_doc_format(
+        &mut self,
+        window: fresh_core::WindowId,
+        buffer: BufferId,
+        info: &msg::DocInfo,
+    ) {
+        use crate::primitives::detected_language::DetectedLanguage;
+        let line_ending = crate::workspace_server::host::docs::line_ending_named(&info.line_ending);
+        let encoding = crate::workspace_server::host::docs::encoding_named(&info.encoding);
+        let language = info
+            .language
+            .clone()
+            .unwrap_or_else(|| DetectedLanguage::plain_text().name);
+        let (registry, languages) = (self.grammar_registry.clone(), self.config.languages.clone());
+        let config = self.config.clone();
+        let Some(state) = self
+            .windows
+            .get_mut(&window)
+            .and_then(|w| w.buffers.get_mut(&buffer))
+        else {
+            return;
+        };
+        if let Some(le) = line_ending.filter(|le| *le != state.buffer.line_ending()) {
+            state.buffer.set_line_ending(le);
+        }
+        if let Some(enc) = encoding.filter(|enc| *enc != state.buffer.encoding()) {
+            state.buffer.set_encoding(enc);
+        }
+        if state.language != language {
+            let path = state.buffer.file_path().map(|p| p.to_path_buf());
+            state.apply_language(DetectedLanguage::from_language_id(
+                &language,
+                path.as_deref(),
+                &registry,
+                &languages,
+            ));
+            state.apply_buffer_config(&config);
+        }
+    }
+
     /// Every edit made here to buffer `buffer` of `window` acknowledged by
-    /// the server, and the buffer's format (which the editor's encoding and
-    /// line-ending commands change) the document's: what a save writes.
+    /// the server: what a save writes.
     fn settle_shared_doc(
         &mut self,
         window: fresh_core::WindowId,
@@ -798,9 +873,6 @@ impl Editor {
         let (docs, doc) = w.shared_doc_of_buffer(buffer).ok_or_else(|| {
             anyhow::anyhow!("Cannot save: the buffer is not one of the workspace's documents")
         })?;
-        if let Some(s) = w.buffers.get(&buffer) {
-            docs.adopt_format(doc, s.buffer.encoding(), s.buffer.line_ending())?;
-        }
         let deadline = std::time::Instant::now() + FLUSH_TIMEOUT;
         loop {
             self.sync_shared_doc(window, buffer);

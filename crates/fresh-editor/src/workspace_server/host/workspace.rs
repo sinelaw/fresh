@@ -691,26 +691,6 @@ impl Workspace {
         })
     }
 
-    /// Document `doc` is written in `encoding` with `line_ending` from now
-    /// on: the format of the editor's buffer of it, which the next save
-    /// converts its text to, as the editor's own save does.
-    pub fn doc_adopt_format(
-        &self,
-        doc: u64,
-        encoding: docs::Encoding,
-        line_ending: docs::LineEnding,
-    ) -> Result<()> {
-        let mut docs = self.docs.lock().unwrap();
-        let d = docs.get(doc)?;
-        if d.buffer.encoding() != encoding {
-            d.buffer.set_encoding(encoding);
-        }
-        if d.buffer.line_ending() != line_ending {
-            d.buffer.set_line_ending(line_ending);
-        }
-        Ok(())
-    }
-
     /// Document `doc`'s file was written by a client itself (an editor
     /// saving with sudo) with the document's text: it is saved, as of the
     /// file now.
@@ -1300,7 +1280,7 @@ impl Workspace {
                         .collect(),
                 })
             }
-            "doc.set" => json!(self.set_format(args(op, m)?)?),
+            "doc.set" => json!(self.doc_set(args(op, m)?)?),
             "doc.window" => {
                 // Lines before and after `around` in one read, so both halves
                 // are of one version, at most `bytes` on either side.
@@ -1394,17 +1374,6 @@ impl Workspace {
                 json!(self.doc_save(r.doc, r.force)?)
             }
             "doc.save_as" => json!(self.save_as(args(op, m)?)?),
-            "doc.adopt_format" => {
-                let r: msg::DocAdoptFormat = args(op, m)?;
-                let Some(encoding) = docs::encoding_named(&r.encoding) else {
-                    fail!(BadRequest, "no encoding {}", r.encoding);
-                };
-                let Some(line_ending) = docs::line_ending_named(&r.line_ending) else {
-                    fail!(BadRequest, "no line ending {}", r.line_ending);
-                };
-                self.doc_adopt_format(r.doc, encoding, line_ending)?;
-                json!(msg::Empty {})
-            }
             "doc.set_auto_revert" => {
                 let r: msg::DocSetAutoRevert = args(op, m)?;
                 self.doc_set_auto_revert(r.doc, r.on)?;
@@ -2088,7 +2057,7 @@ impl Workspace {
     /// `didOpen`), and the `line_ending` and `encoding` the next save
     /// writes (the document is then modified). Every client holding it gets
     /// `doc.info`.
-    fn set_format(&self, r: msg::DocSet) -> Result<docs::DocInfo> {
+    pub fn doc_set(&self, r: msg::DocSet) -> Result<docs::DocInfo> {
         let mut docs = self.docs.lock().unwrap();
         let d = docs.get(r.doc)?;
         if let Some(name) = r.line_ending.as_deref() {

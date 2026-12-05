@@ -248,7 +248,11 @@ impl Doc {
     /// line); none while untitled.
     fn detect_language(&self) -> Option<Language> {
         let path = self.origin.path()?;
-        languages::of_path(path, self.buffer.first_line_lossy().as_deref())
+        languages::of_file(
+            path,
+            self.buffer.first_line_lossy().as_deref(),
+            self.buffer.filesystem().as_ref(),
+        )
     }
 
     pub fn info(&self) -> DocInfo {
@@ -755,7 +759,11 @@ impl Docs {
         };
         self.next_id += 1;
         let id = self.next_id;
-        let language = languages::of_path(&path, buffer.first_line_lossy().as_deref());
+        let language = languages::of_file(
+            &path,
+            buffer.first_line_lossy().as_deref(),
+            buffer.filesystem().as_ref(),
+        );
         self.docs.insert(
             id,
             Doc {

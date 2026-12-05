@@ -3,6 +3,8 @@
 //! it with, and its line-comment prefix.
 
 use fresh_editor_core::config::{Config, LanguageConfig};
+use fresh_editor_core::model::filesystem::FileSystem;
+use fresh_editor_core::primitives::detected_language::DetectedLanguage;
 use fresh_editor_core::primitives::grammar::{GrammarEntry, GrammarRegistry};
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -16,6 +18,8 @@ use std::sync::{Arc, OnceLock};
 struct Table {
     registry: Arc<GrammarRegistry>,
     config: HashMap<String, LanguageConfig>,
+    /// The language a file detection finds none for is given.
+    default_language: Option<String>,
 }
 
 impl Table {
@@ -25,6 +29,7 @@ impl Table {
         Table {
             registry,
             config: config.languages.clone(),
+            default_language: config.default_language.clone(),
         }
     }
 }
@@ -89,8 +94,48 @@ impl Language {
     }
 }
 
+/// The language the editor's detection gives: its id (a `[languages]` key
+/// when the user's configuration has one for it), its grammar's syntax
+/// and comment prefix; none for plain text.
+fn of_detected(d: &DetectedLanguage, path: Option<&Path>) -> Option<Language> {
+    if d.name == DetectedLanguage::plain_text().name {
+        return None;
+    }
+    let t = table();
+    let syntax = t
+        .registry
+        .catalog()
+        .iter()
+        .find(|e| e.display_name == d.display_name)
+        .and_then(|e| Language::of_entry(e, path).syntax);
+    Some(Language {
+        id: d.name.clone(),
+        syntax,
+        comment: t
+            .config
+            .get(&d.name)
+            .and_then(|config| config.comment_prefix.clone()),
+    })
+}
+
+/// The language of the file at `path` (on `fs`), whose first line is
+/// `first_line`, detected as the editor detects a file's it opens
+/// ([`DetectedLanguage::from_path_with_fallback`]).
+pub fn of_file(path: &Path, first_line: Option<&str>, fs: &dyn FileSystem) -> Option<Language> {
+    let t = table();
+    let d = DetectedLanguage::from_path_with_fallback(
+        path,
+        first_line,
+        &t.registry,
+        &t.config,
+        t.default_language.as_deref(),
+        fs,
+    );
+    of_detected(&d, Some(path))
+}
+
 /// The language of the file at `path`, whose first line is `first_line`
-/// (for a shebang, when the name says nothing).
+/// (for a shebang, when the name says nothing), by its name alone.
 pub fn of_path(path: &Path, first_line: Option<&str>) -> Option<Language> {
     table()
         .registry
@@ -106,14 +151,13 @@ pub fn of_virtual_name(name: &str) -> Option<Language> {
     of_path(path, None)
 }
 
-/// The language of id `id`, for a document of the file at `path` (if any).
+/// The language of id `id` (a `[languages]` key or a catalog id), for a
+/// document of the file at `path` (if any), as the editor resolves one
+/// ([`DetectedLanguage::from_language_id`]).
 pub fn by_id(id: &str, path: Option<&Path>) -> Option<Language> {
-    table()
-        .registry
-        .catalog()
-        .iter()
-        .find(|entry| entry.language_id == id)
-        .map(|entry| Language::of_entry(entry, path))
+    let t = table();
+    let d = DetectedLanguage::from_language_id(id, path, &t.registry, &t.config);
+    of_detected(&d, path)
 }
 
 /// Every language a document can be set to (`doc.formats`), by display
