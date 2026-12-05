@@ -215,3 +215,32 @@ the audit first left missing (preview tabs, explorer multi-selection,
 scroll sync, rainbow brackets, untitled buffers, workspace symbols, the
 rarer editing and search commands, restarting a language server and inlay
 hints) were built after it.
+
+## Review: open findings
+
+An independent review of the server and both clients. Fixed: `agent.open`
+needs a trusted workspace; a `doc.edit` batch is all or none; each local
+workspace has its own trust under `--web`/`serve`; every HTTP request needs
+the server's token. Open, most important first:
+
+| Finding | Where | What |
+|---|---|---|
+| Remote editor ignores refused edits | `editor_client.rs` (doc edit pump) | A refused `doc.edit` leaves the editor's buffer ahead of the server's document; it must reload or roll back, as the browser does |
+| Remote trust per connection | `host/orchestrator.rs` | Workspaces on one SSH or container connection share its trust; local ones have their own |
+| Remote editor needs `agent.open` | `editor_client.rs` `open_pipe(AgentOpen)` | Its files go through the agent pipe, so it cannot open a restricted workspace (now refused). It should use `fs.*` / `proc.*` ops, which the gate already sorts into trusted and not (and drop the duplicate language servers it starts on the agent; `SharedDocs`'s `Link` branches go with it) |
+| Event stream reconnect | `rpc.js` `connectEvents` | No `onerror`: a dropped stream (server restart, sleep) leaves a page that looks live and gets nothing |
+| Terminal output bytes | `terminal.js` `onBinary` | Bytes are passed as a UTF-16 string; use `data64` |
+| Terminal input order | `rpc.js` `ORDERED` | `term.input` goes at once, so keystrokes can arrive reordered; its promise is unhandled |
+| Request body limit | `http.rs` | Axum's 2 MB default refuses large saves and pastes with a bare 413 |
+| `Terms::signal` | `host/terms.rs` | A `?` ends the loop at the first terminal that fails; `killpg` reaches the local `ssh`/`docker` process, not the remote one |
+| Client leaks | `host/clients` | In-process terminal-only windows are never pumped (kept by `EARLY_KEEP`); an HTTP client that never opens `/events` is never dropped |
+| Duplicates of the server in JS | `lsp.js`, `search.js`, `diff.js`, `editing.js` | Workspace edits are applied in JS (`host/lsp_edit.rs` exists); search re-implemented with `RegExp`; a second Myers diff; editor actions re-implemented (`move_word_end` mismapped) |
+| One ordered-ops list | `protocol/client.rs` vs `rpc.js` | The same list twice; the server should say which ops are ordered |
+| Silent fallbacks | `main.js`, `hello`, `createTerminal` | Default settings/keymap on a failed read; `hello` defaults a malformed request; `createTerminal` options dropped; `processId` always 0; plugins outside `RUNS` dropped unsaid |
+| Rejection tracker | `fresh-plugin-runtime` `thread.rs` | Reports a rejection as fatal when it happens rather than when unhandled; plugins work round it (`yieldToCaller`) |
+| Browser plugin isolation | `editor_plugins.js` | Plugins run with `new Function` in the page and can call `/api` directly |
+| `move()` latency | `editor_plugins.js` | Blocked by `waitForState` delays |
+| Viewed workspaces never sleep | `host/orchestrator.rs` | A workspace a page views is kept awake for good |
+| Remote client transport | `protocol/client.rs` | A TCP connection per request; `block_on` for terminal input; watches polled |
+| Server ops on the UI thread | `editor_client.rs` | Synchronous calls from the editor's render thread |
+| A new token each start | `http.rs` | A page left open across a server restart is refused until the printed address is opened again (Fresh Desktop chooses and keeps its token) |
