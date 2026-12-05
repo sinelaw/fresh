@@ -305,6 +305,8 @@ pub(crate) fn router(orch: Arc<Orchestrator>) -> axum::Router {
     use axum::routing::{get, post};
     orch.hub.set_served();
     axum::Router::new()
+        // Its body has no size limit (a save or a paste is as large as the
+        // file; axum's default was 2 MB): see `api`.
         .route("/api", post(api))
         .route("/events", get(events))
         .route("/skins/{id}/{*path}", get(builtin_skin_file))
@@ -337,13 +339,23 @@ type State = axum::extract::State<Arc<Orchestrator>>;
 
 async fn api(
     axum::extract::State(orch): State,
-    headers: axum::http::HeaderMap,
-    body: axum::body::Bytes,
+    req: axum::extract::Request,
 ) -> axum::response::Response {
     use axum::response::IntoResponse;
-    if !allowed(&headers, true) {
+    // Read only once it is let in: its body has no size limit.
+    if !allowed(req.headers(), true) {
         return forbidden();
     }
+    let body = match axum::body::to_bytes(req.into_body(), usize::MAX).await {
+        Ok(b) => b,
+        Err(e) => {
+            return (
+                axum::http::StatusCode::BAD_REQUEST,
+                format!("the request: {e}"),
+            )
+                .into_response()
+        }
+    };
     let reply = tokio::task::spawn_blocking(move || {
         match request(&body).and_then(|(op, client, msg)| match client {
             None if op == "hello" => Ok(orch.hello(&msg)),
