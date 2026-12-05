@@ -223,14 +223,15 @@ needs a trusted workspace; a `doc.edit` batch is all or none; each local
 workspace has its own trust under `--web`/`serve`; every HTTP request needs
 the server's token; the editor reloads a buffer whose edit the server
 refused; no 2 MB request limit; a page says when its event stream is lost;
-terminal input goes in order, binary input as bytes. Open, most important first:
+terminal input goes in order, binary input as bytes; a client that never
+opens its event stream is dropped, and every editor window's client is
+pumped (one with no document open let its events pile up). Open, most important first:
 
 | Finding | Where | What |
 |---|---|---|
 | Remote trust per connection | `host/orchestrator.rs` | Workspaces on one SSH or container connection share its trust; local ones have their own |
 | Remote editor needs `agent.open` | `editor_client.rs` `open_pipe(AgentOpen)` | Its files go through the agent pipe, so it cannot open a restricted workspace (now refused). It should use `fs.*` / `proc.*` ops, which the gate already sorts into trusted and not (and drop the duplicate language servers it starts on the agent; `SharedDocs`'s `Link` branches go with it) |
-| `Terms::signal` | `host/terms.rs` | A `?` ends the loop at the first terminal that fails; `killpg` reaches the local `ssh`/`docker` process, not the remote one |
-| Client leaks | `host/clients` | In-process terminal-only windows are never pumped (kept by `EARLY_KEEP`); an HTTP client that never opens `/events` is never dropped |
+| Remote signals | `host/terminal.rs` `Terms::signal` | `killpg` reaches the local `ssh`/`docker` process, not the program on the remote host (with `docker exec`, it keeps running) |
 | Duplicates of the server in JS | `lsp.js`, `search.js`, `diff.js`, `editing.js` | Workspace edits are applied in JS (`host/lsp_edit.rs` exists); search re-implemented with `RegExp`; a second Myers diff; editor actions re-implemented (`move_word_end` mismapped) |
 | One ordered-ops list | `protocol/client.rs` vs `rpc.js` | The same list twice; the server should say which ops are ordered |
 | Silent fallbacks | `main.js`, `hello`, `createTerminal` | Default settings/keymap on a failed read; `hello` defaults a malformed request; `createTerminal` options dropped; `processId` always 0; plugins outside `RUNS` dropped unsaid |

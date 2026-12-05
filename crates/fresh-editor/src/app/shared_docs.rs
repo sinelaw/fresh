@@ -215,13 +215,19 @@ impl Editor {
             .flat_map(|(w, win)| win.shared_docs.keys().map(move |b| (*w, *b)))
             .collect();
         // What the servers in this process did so far, to their documents'
-        // followers.
+        // followers: every window's client, one with no document open among
+        // them (its events would otherwise pile up unread).
         let mut pumped: Vec<Arc<SharedDocs>> = Vec::new();
         for win in self.windows.values() {
-            for sync in win.shared_docs.values() {
-                if !pumped.iter().any(|d| Arc::ptr_eq(d, &sync.docs)) {
-                    sync.docs.pump();
-                    pumped.push(sync.docs.clone());
+            let clients = win
+                .authority()
+                .shared_docs
+                .iter()
+                .chain(win.shared_docs.values().map(|sync| &sync.docs));
+            for docs in clients {
+                if !pumped.iter().any(|d| Arc::ptr_eq(d, docs)) {
+                    docs.pump();
+                    pumped.push(Arc::clone(docs));
                 }
             }
         }
