@@ -148,24 +148,9 @@ pub struct Client {
     inner: Arc<Inner>,
 }
 
-/// The operations that change documents or files, sent in order.
+/// The operations sent in order ([`msg::ORDERED`]).
 fn is_ordered(op: &str) -> bool {
-    matches!(
-        op,
-        "doc.open"
-            | "doc.new"
-            | "doc.close"
-            | "doc.edit"
-            | "doc.save"
-            | "doc.save_as"
-            | "doc.reload"
-            | "fs.write"
-            | "fs.create"
-            | "fs.rename"
-            | "fs.delete"
-            | "fs.copy"
-            | "workspace.trust"
-    )
+    msg::ORDERED.contains(&op)
 }
 
 impl Client {

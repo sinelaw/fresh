@@ -88,9 +88,39 @@ pub struct Hello {
 }
 request!(Hello, "hello", HelloReply);
 
+/// The operations that change documents, files or the configuration. A
+/// client sends its own one at a time, each once the one before it is
+/// answered, so the server applies them in the order made (an edit and the
+/// save after it, a close and the reopen after it). Every client keeps this
+/// list: `hello` gives it (`ordered`).
+pub const ORDERED: &[&str] = &[
+    "doc.new",
+    "doc.open",
+    "doc.close",
+    "doc.edit",
+    "doc.save",
+    "doc.save_as",
+    "doc.reload",
+    "doc.set",
+    "fs.write",
+    "fs.create",
+    "fs.rename",
+    "fs.delete",
+    "fs.copy",
+    "workspace.trust",
+    "view_state.set",
+    "config.set",
+    "config.declare",
+    "config.save",
+    "settings.save",
+];
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct HelloReply {
     pub client: u64,
+    /// The operations sent in order ([`ORDERED`]).
+    #[serde(default)]
+    pub ordered: Vec<String>,
     /// The workspace the client views; none when it views none.
     pub workspace: Option<WorkspaceHello>,
 }

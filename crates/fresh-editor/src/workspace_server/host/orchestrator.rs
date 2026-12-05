@@ -1768,6 +1768,7 @@ impl Orchestrator {
         let id = self.hub.register(session.as_ref().map(|s| s.id));
         json!({
             "client": id,
+            "ordered": msg::ORDERED,
             "workspace": session.map(|s| s.hello()),
             "workspaces": self.list(),
             "folders": self.folders(),
