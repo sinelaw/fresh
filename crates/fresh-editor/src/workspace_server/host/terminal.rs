@@ -594,7 +594,9 @@ impl Terms {
     }
 
     /// Send `signal` to every terminal's process group (each shell leads
-    /// one, with what it runs): how many groups it reached.
+    /// one, with what it runs): how many groups it reached. One it cannot
+    /// signal does not keep it from the others; when none was reached, the
+    /// first failure is the answer.
     pub fn signal(&self, signal: &str) -> Result<usize> {
         let pids: Vec<u32> = self
             .map
@@ -604,12 +606,21 @@ impl Terms {
             .filter_map(|t| t.child.process_id())
             .collect();
         let mut sent = 0;
+        let mut failed: Option<anyhow::Error> = None;
         for pid in pids {
-            if crate::services::remote::signal_group(pid, signal).map_err(|e| anyhow!(e))? {
-                sent += 1;
+            match crate::services::remote::signal_group(pid, signal) {
+                Ok(true) => sent += 1,
+                Ok(false) => {}
+                Err(e) => {
+                    tracing::warn!("terminal process group {pid}: {signal} not sent: {e}");
+                    failed.get_or_insert(anyhow!(e));
+                }
             }
         }
-        Ok(sent)
+        match failed {
+            Some(e) if sent == 0 => Err(e),
+            _ => Ok(sent),
+        }
     }
 
     pub fn close_all(&self) {
