@@ -150,6 +150,7 @@ const PointerEvent;
  *   onmessage: ({data: String}) => Undefined,
  *   onerror: ({type: String}) => Undefined,
  *   close: () => Undefined,
+ *   readyState: Number,
  * } */
 /** const EventSource: new (url: String) => EventSource */
 const EventSource;

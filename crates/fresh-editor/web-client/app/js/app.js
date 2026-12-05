@@ -407,7 +407,7 @@ export class App {
     // The workspace's name heads the page.
     this.workspaces.renderTitle();
     this.showKeys();
-    connectEvents((ev) => { this.onEvent(ev); });
+    connectEvents((ev) => { this.onEvent(ev); }, () => { this.lostServer(); });
     if (ws) this.session.open(hostText(ws.host), ws.root);
     this.activePane.listen();
     this.listenInput();
@@ -2437,6 +2437,26 @@ export class App {
   // ------------------------------------------------------------- status
 
   setStatus(m) { this.status = m; this.updateStatus(); }
+  // The server's events stopped for good (it restarted, or dropped this
+  // page): nothing here is current any more. Said over the page, with the
+  // way back (a reload: a new client of the server, which kept the
+  // documents' unsaved text).
+  lostServer() {
+    const box = document.createElement("div");
+    box.className = "lost-server";
+    const p = document.createElement("p");
+    p.textContent = "Fresh lost its connection to the server: what this page shows is no longer current. Unsaved edits the server received are kept.";
+    const b = document.createElement("button");
+    b.className = "ui-button primary";
+    b.textContent = "Reload";
+    b.onclick = () => { location.reload(); };
+    const inner = document.createElement("div");
+    inner.className = "lost-server-box";
+    inner.append(p, b);
+    box.append(inner);
+    document.body.append(box);
+    this.setStatus("Lost the connection to the server");
+  }
   // The editor's own words at `key`, its `%{name}` parts filled from
   // `args`, as its `t!` gives them (the key itself when it has none).
   /** method t(key: String, args: Dict<String>) => String */

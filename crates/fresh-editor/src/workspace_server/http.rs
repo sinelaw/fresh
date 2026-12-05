@@ -9,6 +9,7 @@ use super::host::orchestrator::{Open, Orchestrator};
 use super::host::skins;
 use anyhow::{anyhow, Result};
 use serde_json::{json, Value};
+use std::path::Path;
 use std::sync::Arc;
 
 /// `fresh --cmd serve [--port N] [--restricted] [--ssh [user@]host[:port] |
@@ -81,10 +82,12 @@ pub fn serve_command(args: &[&str]) -> Result<()> {
     let given = root.unwrap_or_else(|| ".".into());
     // The user's registry first (its workspaces asleep), then the command
     // line's folder (which starts the one kept for it, if there is one).
-    let orch = Arc::new(Orchestrator::new(
-        slow,
-        Some(crate::workspace_server::host::registry::Registry::system()?),
-    ));
+    let registry = crate::workspace_server::host::registry::Registry::system()?;
+    keep_token(
+        &registry.data_dir.join("workspace-server"),
+        &format!("127.0.0.1:{port}"),
+    )?;
+    let orch = Arc::new(Orchestrator::new(slow, Some(registry)));
     orch.restore()?;
     let (first, _) = orch
         .open(&Open::new(host, &given, trusted))
@@ -102,8 +105,9 @@ pub fn serve_command(args: &[&str]) -> Result<()> {
 /// Serve `orch` on `addr` (`host:port`) from a thread of its own, for as
 /// long as the process runs: what `fresh --web` does beside its editor. The
 /// address is bound before this returns, so a taken port is an error here.
-pub fn serve_in_background(orch: Arc<Orchestrator>, addr: &str) -> Result<()> {
+pub fn serve_in_background(orch: Arc<Orchestrator>, addr: &str, data_dir: &Path) -> Result<()> {
     allow_bind_host(addr);
+    keep_token(&data_dir.join("workspace-server"), addr)?;
     let listener = std::net::TcpListener::bind(addr)
         .map_err(|e| anyhow!("cannot serve the web client on {addr}: {e}"))?;
     listener.set_nonblocking(true)?;
@@ -197,13 +201,50 @@ fn host_name(host: &str) -> &str {
 /// starts the server and opens its page later (Fresh Desktop, which finds
 /// its editor again after a restart) chooses it, as `FRESH_WEB_TOKEN`.
 pub fn token() -> &'static str {
-    static TOKEN: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    TOKEN.get_or_init(|| {
-        std::env::var(TOKEN_ENV)
-            .ok()
-            .filter(|t| !t.is_empty())
-            .unwrap_or_else(|| uuid::Uuid::new_v4().simple().to_string())
-    })
+    TOKEN.get_or_init(|| chosen_token().unwrap_or_else(new_token))
+}
+
+static TOKEN: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+/// The token the server's starter chose, if it did.
+fn chosen_token() -> Option<String> {
+    std::env::var(TOKEN_ENV).ok().filter(|t| !t.is_empty())
+}
+
+fn new_token() -> String {
+    uuid::Uuid::new_v4().simple().to_string()
+}
+
+/// Use the token kept in `data_dir` for the server on `addr`, or keep a new
+/// one there (for this user only): a page left open across a restart of the
+/// server on the same address is still let in, and its reload finds the
+/// documents' unsaved text the server kept. A token the starter chose comes
+/// first. Before the server serves anything.
+pub fn keep_token(data_dir: &Path, addr: &str) -> Result<()> {
+    if chosen_token().is_some() {
+        return Ok(());
+    }
+    let file = data_dir.join(format!("token-{}", addr.replace([':', '/'], "_")));
+    let kept = std::fs::read_to_string(&file)
+        .ok()
+        .map(|t| t.trim().to_string())
+        .filter(|t| t.len() == 32 && t.bytes().all(|b| b.is_ascii_hexdigit()));
+    let t = match kept {
+        Some(t) => t,
+        None => {
+            let t = new_token();
+            std::fs::create_dir_all(data_dir)?;
+            let mut open = std::fs::OpenOptions::new();
+            open.write(true).create(true).truncate(true);
+            #[cfg(unix)]
+            std::os::unix::fs::OpenOptionsExt::mode(&mut open, 0o600);
+            std::io::Write::write_all(&mut open.open(&file)?, t.as_bytes())?;
+            t
+        }
+    };
+    TOKEN
+        .set(t)
+        .map_err(|_| anyhow!("the server's token was taken before it was kept"))
 }
 
 /// The environment variable a starter chooses the token in.

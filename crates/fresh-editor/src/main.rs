@@ -3592,7 +3592,11 @@ fn run_server_command(args: &Args, web_addr: Option<String>) -> AnyhowResult<()>
     let startup_authority = Some(startup_authority);
     #[cfg(feature = "web")]
     if let Some(addr) = &web_addr {
-        fresh::workspace_server::http::serve_in_background(workspace_server.clone(), addr)?;
+        fresh::workspace_server::http::serve_in_background(
+            workspace_server.clone(),
+            addr,
+            &dir_context.data_dir,
+        )?;
     }
 
     let config = EditorServerConfig {

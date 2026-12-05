@@ -103,9 +103,20 @@ async function send(op, args) {
   return e ? refused(e.code, e.message) : answered(j.ok);
 }
 
-/** function connectEvents(onEvent: (ServerEvent) => Undefined) => EventSource */
-export function connectEvents(onEvent) {
+// The server's events for this client. The browser reconnects a stream
+// that drops; the server forgets a client whose stream ended, and refuses
+// the reconnection: then (the stream closed for good) `onLost` is called,
+// once, unless the page is going.
+/** function connectEvents(
+ *   onEvent: (ServerEvent) => Undefined,
+ *   onLost: () => Undefined,
+ * ) => EventSource */
+export function connectEvents(onEvent, onLost) {
   const es = new EventSource(`/events?client=${clientId()}`);
   es.onmessage = (m) => { onEvent(JSON.parse(m.data)); };
+  es.onerror = (_e) => {
+    // 2: CLOSED (the browser gave up on it).
+    if (es.readyState === 2 && !page.leaving) onLost();
+  };
   return es;
 }

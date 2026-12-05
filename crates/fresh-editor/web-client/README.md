@@ -15,9 +15,14 @@ cargo run -p fresh-editor --features web -- --cmd serve [--port N] [--restricted
 ```
 
 Then open the printed URL (`http://127.0.0.1:8090/?token=…` by default; the
-server listens on loopback only). The token is new each time the server
-starts; the page keeps it as a cookie and drops it from the address, and a
-page without it is refused (`Fresh cannot start: the server refused it`). `DIR` (default: the current directory) on the
+server listens on loopback only). The token is kept, for this user only,
+in the data folder (`workspace-server/token-ADDR`), so a page left open
+across a restart of the server on the same address is still let in (Fresh
+Desktop chooses its own, `FRESH_WEB_TOKEN`). The page keeps it as a cookie
+and drops it from the address; a page without it is refused (`Fresh cannot
+start: the server refused it`). A page whose event stream the server
+dropped (it restarted, or forgot the page) says so over the page, with a
+Reload. `DIR` (default: the current directory) on the
 host the flags name is the first workspace; the web client opens more, on
 any of these hosts, and moves between them (see Orchestrator).
 
@@ -944,6 +949,7 @@ A skin is CSS against the client's stable structure. `<html>` carries
 | `#popup`, `.ctxmenu` | hover and other pop-ups; every menu — the menu bar's, their submenus and the context menus: `.menu-item` rows (`.check`, `.label`, `.keys`; `.hi` highlighted, `.sub`, `.disabled`), `hr` separators, `.checks` on a menu with a check column |
 | `.panel` | a plugin panel: `.panel-head` (`.t`, `.panel-actions` > `.panel-action` buttons, `.x`), `.panel-body`; placed as `.panel-sidebar`, `.panel-right`, `.panel-bar`, `.panel-dialog` (over a `.backdrop`) |
 | `.ui-*` | the client's own controls (the explorer, its dialogs): `.ui-list` / `.ui-list-row` (`.sel`, `.header`; a tree's pinned ancestor rows `.sticky`, the innermost `.last`; while a row is dragged the list is `.dragging` and its landing row (or the list) `.drop-target`), `.ui-tree-row`, `.ui-input`, `.ui-button` (`.primary`), `.ui-toggle` (`.on`), `.ui-select`, `.ui-markdown` |
+| `.lost-server` | over the page when its event stream is lost: `.lost-server-box` (its words, a Reload `.ui-button`) |
 | `.float-layer`, `.float-box` | a plugin's floating panel: the layer over the client (`.scrim` behind a dialog), its box (`.modal`, `.popup`; `.frameless` for a full page such as the Workboard) with `.float-head` (`.float-title`, `.float-close`) over `.float-body`; docked in the left column it is `.panel.float-dock` |
 | `.w*` | a plugin's panel as the widget runtime draws it, in a floating box, a docked panel or a buffer: `.wpanel` holds `.wrow` / `.wcol`, `.wlabel` (its role: `.title`, `.heading`, `.note`, `.count`, `.key`, `.warning`, `.error`), `.wline`, `.wraw` (rows a plugin lays out in cells), `.wsection` (`legend`), `.wdivider`, `.whints` > `.whint` (`kbd` the key), `.wbutton` (`.primary`, `.danger`, `.bare`), `.wtoggle`, `.wradio` (`.wradio-option.on`), `.wdropdown` (`.wdropdown-value`, `.wdropdown-options` > `.wdropdown-option.sel`), `.wtext` > `.wfield` (`.wcombo`, `.wcompletions` > `.wcompletion.sel`), `.wprose` (markdown: `h1`–`h6`, `.md-code`, `.md-table`, `.md-item` with `.md-mark`), `.wlist` > `.wlist-row` and `.wtree` > `.wtree-row` (`.sel`; `.wtree.cards`; `.wtree-head`, `.wtree-check`, `.wtree-disclosure`, `.wtree-action`), `.wboard` > `.wboard-col` (`.wboard-head`, `.wboard-rule`, `.wboard-body` > `.wboard-card.sel`, `.wboard-empty`; `.wboard.focused`) |
 
