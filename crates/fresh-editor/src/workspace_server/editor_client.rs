@@ -437,8 +437,10 @@ impl SharedDocs {
     }
 
     /// The documents of `session`, the server's in this process, held as
-    /// `client` (its events come through it).
+    /// `client` (its events come through it). The editor's file poll paces
+    /// the server's look at their files from now on.
     fn in_process(client: Client, session: Arc<Workspace>) -> Arc<Self> {
+        session.pace_disk();
         Arc::new(SharedDocs {
             client,
             link: Link::InProcess { session },

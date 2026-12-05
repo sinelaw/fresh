@@ -1693,11 +1693,18 @@ impl Workspace {
         });
     }
 
-    /// Look at the documents' files now, for an editor in this process
-    /// whose poll paces it (the editor's file poll, which it runs instead
-    /// of following the files itself); the server's own follower stops.
-    pub fn check_disk_now(&self) {
+    /// An editor in this process paces the look at the documents' files
+    /// from now on ([`Self::check_disk_now`], on its own poll's clock and
+    /// interval): the server's own follower stands aside from the moment
+    /// the editor joins, not from its first look, so a change does not
+    /// arrive sooner than the editor's interval says.
+    pub fn pace_disk(&self) {
         self.paced.store(true, Ordering::SeqCst);
+    }
+
+    /// Look at the documents' files now, for the editor in this process
+    /// that paces it ([`Self::pace_disk`]).
+    pub fn check_disk_now(&self) {
         self.check_disk();
     }
 
