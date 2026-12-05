@@ -274,6 +274,7 @@ export class Skins {
         detail: [s.id === before ? "current" : "", s.description, s.source === "user" ? "skins folder" : ""].filter(Boolean).join(" · "),
         value: s.id,
       })),
+      start: Math.max(0, this.all.findIndex((s) => s.id === before)),
       onChange: (it) => { this.apply(it.value); },
       onAccept: (it) => { this.choose(it.value); },
       onCancel: () => { this.apply(before); },

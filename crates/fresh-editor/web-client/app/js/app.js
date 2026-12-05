@@ -2139,6 +2139,7 @@ export class App {
         title: "Open Recent",
         value: "",
         items: list.map((p) => ({ label: rel(p), detail: baseName(p), value: p })),
+        start: 0,
         onAccept: (it) => { this.files.open(it.value, { line: null, column: 1, place: "tab", preview: null, focus: true }); },
         onChange: (_it) => {},
         onCancel: () => {},

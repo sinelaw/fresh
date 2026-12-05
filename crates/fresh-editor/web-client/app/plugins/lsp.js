@@ -74,7 +74,7 @@ export function activate(app) {
     const r = await ask(v, method, {});
     if (!r.length) return fresh.message(app, what === "definition" ? fresh.t(app, "lsp.no_definition", {}) : `No ${what} found`);
     if (r.length === 1) { await goto(r[0].path, r[0].range, null); return; }
-    fresh.pick(app, { title, value: "", items: r.map((l) => ({ label: `${rel(l.path)}:${l.range.start.line + 1}`, detail: "", value: l })), onAccept: (it) => { goto(it.value.path, it.value.range, null); }, onChange: (_it) => {}, onCancel: () => {} });
+    fresh.pick(app, { title, value: "", items: r.map((l) => ({ label: `${rel(l.path)}:${l.range.start.line + 1}`, detail: "", value: l })), start: 0, onAccept: (it) => { goto(it.value.path, it.value.range, null); }, onChange: (_it) => {}, onCancel: () => {} });
   };
   const definition = () => goTo("textDocument/definition", "definition", "Definitions");
   // The same, for a method not every server answers (`command`: what the
@@ -291,6 +291,7 @@ export function activate(app) {
       title: "Code actions",
       value: "",
       items: r.map((a) => ({ label: a.title, detail: a.kind ?? "", value: a })),
+      start: 0,
       onAccept: ({ value: a }) => { applyAction(v, a).catch((e) => { fresh.showError(app, e); }); },
       onChange: (_it) => {},
       onCancel: () => {},
@@ -383,6 +384,7 @@ export function activate(app) {
       title: "Complete",
       value: word,
       items: items.slice(0, 500).map((i) => ({ label: i.label, detail: i.detail ?? "", value: i })),
+      start: 0,
       onAccept: ({ value: i }) => { selected = null; fresh.closePopup(app); accept(i, full).catch((e) => { fresh.showError(app, e); }); },
       onChange: ({ value: i }) => { showDocs(i); },
       onCancel: () => { selected = null; fresh.closePopup(app); },
@@ -505,6 +507,7 @@ export function activate(app) {
       title: fresh.trusted(app) ? "Language servers" : "Language servers (the workspace is restricted: trust it to start them)",
       value: "",
       items: langs.map((l) => ({ label: l, detail: state(l), value: l })),
+      start: 0,
       onAccept: async (it) => {
         if (!fresh.trusted(app)) return;
         const what = await fresh.choose(app, `${it.value} language server (${state(it.value)})`, [
@@ -729,6 +732,7 @@ export function activate(app) {
       title: "Code lenses",
       value: "",
       items: shown.map((r) => ({ label: r.lens.title ?? r.command.command, detail: `line ${r.lens.range.start.line + 1}`, value: r.command })),
+      start: 0,
       onAccept: ({ value: c }) => { ask(v, "workspace/executeCommand", { command: c.command, arguments: JSON.parse(c.arguments) }).catch((e) => { fresh.showError(app, e); }); },
       onChange: (_it) => {},
       onCancel: () => {},
