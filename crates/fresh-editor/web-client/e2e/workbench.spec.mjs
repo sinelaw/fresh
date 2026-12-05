@@ -41,7 +41,7 @@ test("a Markdown file opens, with its Contents", async ({ page }) => {
   await expect(ed.facts).toContainText("markdown");
   // The editor's markdown_toc opens its Contents section with the file.
   const contents = page.locator("#sidebar .panel-section", { has: page.locator(".panel-head .t", { hasText: /^Contents$/ }) });
-  await expect(contents.locator(".section-surface .row").filter({ hasText: /\S/ })).toHaveText([/Title/, /Second/]);
+  await expect(contents.locator(".section-surface .wtree-row").filter({ hasText: /\S/ })).toHaveText([/Title/, /Second/]);
   expect(ed.consoleErrors).toEqual([]);
 });
 

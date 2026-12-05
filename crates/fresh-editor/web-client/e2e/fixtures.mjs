@@ -248,8 +248,10 @@ export class Editor {
   get activeTab() { return this.page.locator(".pane.active .tab.active"); }
   get rows() { return this.page.locator(".pane.active .surface .text .row"); }
   get carets() { return this.page.locator(".pane.active .caret"); }
-  get status() { return this.page.locator("#status-left"); }
-  get facts() { return this.page.locator("#status-right"); }
+  // The status bar's message (its `messages` element's first), and the
+  // whole bar (the cursor, the language, the counts: the facts).
+  get status() { return this.page.locator('#status [data-element="messages"]').first(); }
+  get facts() { return this.page.locator("#status"); }
   get hint() { return this.page.locator("#topbar .hint"); }
   get prompt() { return this.page.locator("#prompt"); }
   /** The menu bar's title `label`. */

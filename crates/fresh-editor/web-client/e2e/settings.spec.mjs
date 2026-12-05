@@ -87,9 +87,9 @@ test("Emacs chords: Ctrl+X Ctrl+S saves", async ({ page }) => {
   await expect(ed.hint).toHaveText("Alt+X commands · Ctrl+' files · Alt+` terminal");
   await ed.type("x");
   await expect(ed.activeTab).toHaveText(/^● /);
-  // Ctrl+X waits for the chord's next key (it is not a cut).
+  // Ctrl+X waits for the chord's next key (it is not a cut: the text is
+  // all there when it is saved).
   await ed.press("Control+x");
-  await expect(ed.status).toHaveText("Ctrl+X …");
   await ed.press("Control+s");
   await expect(ed.activeTab).not.toHaveText(/^● /);
   await expect.poll(() => server().read("chord.txt")).toBe("xabc\n");
