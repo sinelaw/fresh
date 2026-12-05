@@ -1022,7 +1022,11 @@ impl Workspace {
         // what is on `PATH`), once the workspace was trusted here.
         let on_host = op == "proc.run" && m.get("host") == Some(&Value::Bool(true));
         let allowed = trusted || (on_host && self.runs_host_programs());
-        if !allowed && (matches!(op, "proc.run" | "proc.pipe") || op.starts_with("lsp.")) {
+        // `agent.open` too: the agent it starts runs any program it is asked
+        // to (its `exec`).
+        if !allowed
+            && (matches!(op, "proc.run" | "proc.pipe" | "agent.open") || op.starts_with("lsp."))
+        {
             fail!(
                 Untrusted,
                 "workspace is restricted: trust it to run processes, terminals and language servers"
@@ -2938,6 +2942,7 @@ mod tests {
         for (op, m) in [
             ("proc.run", run.clone()),
             ("proc.pipe", run.clone()),
+            ("agent.open", json!({})),
             ("term.open", json!({})),
             ("lsp.status", json!({})),
             (

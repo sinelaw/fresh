@@ -568,20 +568,43 @@ impl Doc {
         Ok(applied)
     }
 
+    /// Apply `prims` in order, all or none: every one is checked against
+    /// the length the ones before it leave before any is applied, and a
+    /// read that fails part way (a large file's text not yet loaded) undoes
+    /// those already applied, so the text, the version and the log stay one.
     fn apply_each(&mut self, prims: &[Prim], lsp_positions: bool) -> Result<Vec<Applied>> {
-        let mut applied = Vec::new();
+        let mut len = self.len();
         for p in prims {
-            let len = self.len();
             match p {
                 Prim::Ins { pos, text } => {
                     if *pos > len {
                         fail!(BadRequest, "insert at {pos} past the end ({len})");
                     }
+                    len += text.len();
+                }
+                Prim::Del { pos, len: n } => {
+                    if pos + n > len {
+                        fail!(BadRequest, "delete {pos}+{n} past the end ({len})");
+                    }
+                    len -= n;
+                }
+            }
+        }
+        let mut applied = Vec::new();
+        // What undoes each applied primitive, latest last.
+        let mut undo: Vec<Prim> = Vec::new();
+        for p in prims {
+            match p {
+                Prim::Ins { pos, text } => {
                     let lsp = lsp_positions.then(|| {
                         let at = self.buffer.position_to_lsp_position(*pos);
                         (at, at, text.to_str_lossy().into_owned())
                     });
                     self.buffer.insert_bytes(*pos, text.to_vec());
+                    undo.push(Prim::Del {
+                        pos: *pos,
+                        len: text.len(),
+                    });
                     applied.push(Applied {
                         prim: p.clone(),
                         newlines: count_newlines(text.as_bytes()),
@@ -589,10 +612,22 @@ impl Doc {
                     });
                 }
                 Prim::Del { pos, len: n } => {
-                    if pos + n > len {
-                        fail!(BadRequest, "delete {pos}+{n} past the end ({len})");
-                    }
-                    let gone = self.read(*pos, *n)?;
+                    let gone = match self.read(*pos, *n) {
+                        Ok(gone) => gone,
+                        Err(e) => {
+                            for u in undo.iter().rev() {
+                                match u {
+                                    Prim::Ins { pos, text } => {
+                                        self.buffer.insert_bytes(*pos, text.to_vec());
+                                    }
+                                    Prim::Del { pos, len } => {
+                                        self.buffer.delete_bytes(*pos, *len);
+                                    }
+                                }
+                            }
+                            return Err(e);
+                        }
+                    };
                     let lsp = lsp_positions.then(|| {
                         (
                             self.buffer.position_to_lsp_position(*pos),
@@ -601,6 +636,10 @@ impl Doc {
                         )
                     });
                     self.buffer.delete_bytes(*pos, *n);
+                    undo.push(Prim::Ins {
+                        pos: *pos,
+                        text: gone.clone().into(),
+                    });
                     applied.push(Applied {
                         prim: p.clone(),
                         newlines: count_newlines(&gone),
@@ -1085,6 +1124,36 @@ mod tests {
         let mut shuffled = prims.clone();
         shuffled.swap(0, 10);
         assert!(bulk_groups(&shuffled, text.len()).is_none());
+    }
+
+    /// An edit whose last primitive does not fit is refused whole: the text,
+    /// the version and the log are as they were, so the server's document
+    /// still matches every client's.
+    #[test]
+    fn an_edit_that_does_not_fit_changes_nothing() {
+        let (_d, mut docs, id) = doc_with("hello\n");
+        let d = docs.get(id).unwrap();
+        let before = d.version;
+        let prims = vec![
+            Prim::Ins {
+                pos: 0,
+                text: "a".into(),
+            },
+            Prim::Del { pos: 4, len: 10 },
+        ];
+        // Not a bulk run, so it goes one at a time.
+        assert!(bulk_groups(&prims, 6).is_none());
+        let Err(e) = d.edit(before, prims, true) else {
+            panic!("an edit past the end was taken");
+        };
+        assert_eq!(
+            crate::workspace_server::host::error::code_of(&e),
+            Code::BadRequest,
+            "{e}"
+        );
+        let n = d.len();
+        assert_eq!(d.read(0, n).unwrap(), b"hello\n");
+        assert_eq!(d.version, before);
     }
 
     #[test]
