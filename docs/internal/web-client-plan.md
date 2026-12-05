@@ -62,7 +62,8 @@ client plugin doing the same is then removed:
 `pickFile` and 4g lay panels out on the workspace server and draw its
 cells; the browser gets its own widget runtime instead (the plugin's spec
 drawn as real controls with `tree`, its state in the page) and the server's
-`widget.*` ops go. See `workspace-server.md`, "Plugin panels".
+`widget.*` ops are gone (every panel, sections and prompt toolbars
+included, is the page's). See `workspace-server.md`, "Plugin panels".
 
 Plugin freshness was checked (`git log` per file, and every `editor.*` call
 against `fresh.d.ts`): no shipped plugin calls a removed API. The
@@ -103,8 +104,8 @@ days; where they matter the feature is reimplemented rather than run.
 | **Remote editing (SSH)** | Adapt | Done (`--ssh`): files through the editor's remote agent (ranged reads, line counting, walking and searching on the remote side); processes, terminals and language servers through `ssh` with the connection's port, identity and options. Exercised end to end against a local sshd, with and without `--slow-network` |
 | **Devcontainers** | Adapt | Done (`--container`): files stay local; processes, terminals and language servers run through `docker exec -w <dir>` in a container whose workspace is bind-mounted at the same path (checked at start). Exercised against a `docker` stand-in; not yet against a real daemon |
 | **Daemon mode** | Adapt | The server *is* the daemon: clients come and go, documents and terminals stay; a disconnected client's documents, watches and processes are released. Done in substance |
-| **Orchestrator**, agent sessions | Native + server | Done; the gap table against the editor's is below ("Orchestrator: against the editor's") |
-| **Workboard** | Native | Inbox and Board lenses (see below) |
+| **Orchestrator**, agent sessions | Editor plugin | The editor's `orchestrator` runs in the page; the host's gaps are below ("Orchestrator: against the editor's") |
+| **Workboard** | Editor plugin | The editor's `workboard` runs in the page |
 | **Keybinding editor** | Native | A table of the client's keymap with search; edits saved in the browser |
 | **Emacs keymap** | Native | An alternative keymap table for the common movement/editing keys |
 | **Vi mode** | Skip | `vi_mode` depends on key capture and modal editor state across ~4k lines; a native vi layer is its own project |
@@ -114,53 +115,21 @@ days; where they matter the feature is reimplemented rather than run.
 
 ## Orchestrator: against the editor's
 
-Reviewed against `crates/fresh-editor/plugins/orchestrator.ts` (+ i18n),
-`workboard.ts`, `agent_sessions*.ts`, `agent_discovery.ts`,
-`live_sessions.ts`, `lib/agent_*.ts`, and `docs/features/orchestrator.md`,
-`workboard.md`, `session-persistence.md`, `docs/internal/orchestrator-*.md`,
-`tmux-native-sessions.md`, `agent-fresh-cli-exposure-plan.md`.
-Present = done here; Adapt = done differently for this split; Later = worth
-porting, not yet; Skip = with the reason.
+The page runs the editor's own orchestrator plugin (`plugins/orchestrator.ts`,
+in `RUNS`), so the dock, New Workspace, Run Agent, machines, projects,
+attention, Archive / Delete / Stop and the Workboard are the editor's. What
+differs is the host under it (`web-client/app/js/editor_plugins.js`):
+the editor's windows are the server's workspaces, and a page views one.
 
-| Editor feature | Here | Notes |
+| Host behaviour | Here | Notes |
 |---|---|---|
-| Workspaces, each with its own files, terminals, LSP, authority, trust | Present | `Session` per workspace in one server; a page views one (`?ws=`) |
-| Dock: persistent left column, Alt+O focus, View menu, × | Present | `#left-dock` (UI kit place `left`); open state remembered per browser |
-| State marks ● ✓ * · ? and ! (failed + Retry) | Present | Server-side state (`src/terminal.rs`) with the editor's rules: 5 s idle window, 1.5 s work burst, OSC 133 / 9;4, built-in question rules |
-| Attention line, status-bar beacon, Jump to Attention / Jump Back | Present | Waiting first, then done; jump-back per tab |
-| Folders (nested, roll-ups), Move to Folder, New/Rename/Delete folder | Present | Server registry (`folder.*`); drag and drop into folders: Later |
-| Group by date (Today / This week / Older by last worked in) | Present | "Worked in" = typed into its files or terminals |
-| Pins, Rename, auto-name from the agent terminal's title | Present | |
-| Search `/` | Present | |
-| Compact view | Present | |
-| Cards view (branch, changes, PR per card) | Later | The UI kit's virtual list has fixed rows; cards need a variable-height list |
-| Show empty workspaces / All worktrees (on-disk worktrees not open) | Later | Needs `git worktree list` per repository through the authority |
-| Project scope (limit the dock to one project) | Later | |
-| New Workspace: agent picker from the registry (Claude, Codex, OpenCode, Aider, terminal, custom), prompt, auto mode | Present | `web/js/agents.js` mirrors `lib/agent_*.ts` |
-| New Workspace: git — new worktree on a new branch (default) / work in folder; branch and base | Present | Through the workspace's authority; `~/.local/share/`fresh --cmd serve`/worktrees/<repo>/` on the host (the editor: its data dir, `~/.fresh/worktrees` remotely) |
-| Launch / Launch in background, pending row, failure with Retry / Dismiss | Present | Pending rows are this page's; a failed restore is the server's |
-| "Here" mode (run the agent in the current workspace) | Adapt | Run Agent… (palette pick from the registry, then the task) |
-| Teach Fresh CLI (agent drives the editor) | Skip | No scripting surface in this split (PLAN: Scripting) |
-| Agent resume across restarts (`--session-id` provision / `--continue`) | Present (continue) | A registry agent's terminal carries its resume command (`claude --continue`, `codex resume --last`, `opencode --continue`, `aider --restore-chat-history`, with its auto mode); agents running when the registry is written are started that way with their workspace; an imported session resumes by its id. Provisioning a session id at launch: Later |
-| Projects list (repos and folders, main clone per machine, clone from URL) | Adapt / Later | Recent folders per browser; a server-kept project list and cloning: Later |
-| Machines list (saved SSH hosts, Test connection, ssh config hints, host-key prompt) | Adapt / Later | Host and target remembered per browser; SSH runs with `BatchMode`, so no host-key prompt |
-| Kubernetes / devcontainer up | Skip | Containers attach to a running one (`docker exec`); no `devcontainer up` |
-| Workspace persistence across restarts | Present | `~/.local/share/`fresh --cmd serve`/orchestrator-<port>.json`, same ids |
-| Disconnected / unreachable host: listed with why, Retry | Present | Not reconnected in the background |
-| Archive (worktree to `.archived/`, unarchive) | Later | Close and Delete Worktree is there |
-| Delete worktree (branch kept) | Present | `git worktree remove --force` |
-| Stop (kill the agent's process group) | Adapt | Closing a terminal kills its local end (a hang-up through `ssh -t`); per-row Stop: Later |
-| PR pills (gh) | Skip | Needs `gh` and network; out of scope |
-| Git summary (↑ ahead, + changes) | Later | Branch only (read from `.git/HEAD`, no process) |
-| Explain State, detection rules file / URL, Reload Detection Rules | Later | The rules are built in |
-| Notifications settings (needs-you / all / off, bell sound) | Adapt | Status bar beacon and message; no settings |
-| Import Sessions (Claude Code, Codex transcripts) | Present | `agents.scan` through the host's authority; opens New Workspace to resume |
-| Import: tmux / screen / zellij panes, other orchestrators' worktrees, aider/opencode history | Later | Scanners to add to `src/agents.rs` |
-| External live sessions (Claude Desktop, cloud), Teleport, Take Over | Skip | Needs those products' local and cloud APIs |
-| Workboard: Inbox and Board lenses, `n`, Enter | Present | Dialog; lenses Tab / 1–2 |
-| Workboard: Projects and Folders lenses, pins on the Board, time in state, sources API | Later | |
-| Quick switcher | Present | Ctrl+Alt+O (the editor's Open dialog is the dock here) |
-| Kill selected / bulk actions | Later | |
+| `setActiveWindow` | Adapt | The page loads the other workspace once the plugins' work in flight is done (awaited calls, `delay`; timers are not waited on); the dock's open state and keyboard carry over. Each ↑/↓ in the dock is a page load |
+| Next / Previous Window | Later | `setWindowCycleOrder` is kept; the page has no window-cycling command |
+| `createWindowWithTerminal`, `createTerminal` | Adapt | `cwd` must be the workspace's folder and `env` empty (refused otherwise); `resumeRequires`, `relaunch`, `allowScript` and `title` are not carried (no Fresh CLI token for an agent started from the page) |
+| `attachRemoteAgent` | Adapt | SSH, as a window of its own; kubectl and re-pointing the current window: refused |
+| `closeWindow` on the viewed workspace | Adapt | Closed as the page leaves it; one holding unsaved documents is refused then (`unsaved`) |
+| `openMachine` | Skip | The page reaches files only through its workspace |
+| `signalWindow` | Present | `workspace.signal`, the editor's path too. In the editor, a terminal moved to another window stays in its first workspace on the server, so it is signalled with that one |
 
 ## Order
 
@@ -239,7 +208,7 @@ Status: **present** (was there), **fixed** (added by this audit), **missing**
 | Terminal | Restart the terminal, send the selection (or line) to it | fixed |
 | Help | Welcome, keyboard shortcuts (keybinding editor), show log | present |
 | Help | Settings screen | skipped (settings are palette toggles in the browser; a settings UI needs the editor's schema) |
-| Workspaces | Orchestrator / multi-session management | present (dock Alt+O, switcher Ctrl+Alt+O, New Workspace, Run Agent, Import Sessions, Workboard, attention beacon) |
+| Workspaces | Orchestrator / multi-session management | present: the editor's orchestrator plugin (dock Alt+O, New Workspace, Run Agent, machines, projects, Import Sessions, Workboard, attention) |
 
 In all: 56 rows — 17 present, 37 fixed by this audit, 2 skipped. The nine
 the audit first left missing (preview tabs, explorer multi-selection,

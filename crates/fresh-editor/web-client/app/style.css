@@ -44,7 +44,7 @@ body {
   --editor-font-size: calc(13px * var(--ui-scale, 1) * var(--editor-zoom, 1));
   font: var(--ui-font-size) var(--ui-font);
 }
-#app { display: flex; flex-direction: column; height: 100vh; }
+#app { display: flex; flex-direction: column; height: 100vh; position: relative; }
 .cannot-start { margin: 2em; font-family: var(--mono); color: var(--fg); }
 #topbar { display: flex; gap: 12px; align-items: center; padding: 4px 10px; background: var(--panel); border-bottom: 1px solid var(--border); }
 #topbar .brand { font-weight: 600; color: var(--emphasis); }
@@ -150,7 +150,8 @@ body {
 #prompt .label { color: var(--muted); white-space: nowrap; }
 #prompt input { flex: 1; background: var(--control-bg); color: var(--control-fg); border: 1px solid var(--accent); padding: 4px 6px; font: var(--ui-font-size) var(--mono); outline: none; }
 #prompt .list { max-height: 50vh; overflow: auto; }
-#prompt .toolbar { margin: 0 6px; font-family: var(--mono); font-size: var(--editor-font-size); line-height: var(--lh); position: relative; cursor: default; }
+#prompt .toolbar { margin: 0 6px; position: relative; cursor: default; display: flex; flex-direction: column; }
+#prompt .toolbar .wpanel { padding: 2px 0; overflow: visible; }
 #prompt .toolbar:empty { display: none; }
 /* A plugin's panel (widget_runtime.js), in place of the buffer's text. */
 .widget-panel { display: none; }
@@ -168,7 +169,9 @@ body {
 #prompt .item.sel { background: var(--sel-bg); color: var(--sel-fg); }
 #prompt .item.more { color: var(--muted); cursor: default; }
 #prompt .item.sel .d { color: inherit; opacity: .75; }
-#popup { position: fixed; max-width: 600px; max-height: 300px; overflow: auto; background: var(--popup-bg); color: var(--popup-fg); border: 1px solid var(--popup-border); box-shadow: 0 4px 12px var(--shadow); padding: 6px 8px; white-space: pre-wrap; font: var(--ui-font-sm) var(--mono); z-index: 9; }
+#popup { --w-font: var(--ui-font); --w-font-size: var(--ui-font-sm); --w-mono: var(--mono); --w-mono-size: var(--ui-font-sm); --fg: var(--popup-fg);
+  position: fixed; max-width: 600px; max-height: 300px; overflow: auto; background: var(--popup-bg); color: var(--popup-fg); border: 1px solid var(--popup-border); box-shadow: 0 4px 12px var(--shadow); padding: 6px 8px; font: var(--w-font-size) var(--w-font); line-height: 1.45; overflow-wrap: anywhere; z-index: 9; }
+#popup > :last-child { margin-bottom: 0; }
 #input { position: fixed; left: -1000px; top: 0; width: 10px; height: 10px; opacity: 0; }
 .measure { position: absolute; visibility: hidden; white-space: pre; font-family: var(--mono); font-size: var(--editor-font-size); line-height: normal; }
 
@@ -194,11 +197,12 @@ body {
 .panel-section.sized .section-body { flex: 0 0 auto; }
 .panel-section.focused .panel-head { color: var(--fg); }
 .section-body { padding: 0; }
-.section-surface { position: relative; height: 100%; overflow: hidden; font-family: var(--mono); font-size: var(--editor-font-size); line-height: var(--lh); cursor: default; }
-/* A plugin's floating panel (floating.js): a dialog centred over the page
-   (beside the left column, when docked there), the page dimmed behind it;
-   a popup at the cell it is anchored at; or the left column's panel. */
-.float-layer { position: fixed; inset: 0; z-index: 15; display: flex; align-items: center; justify-content: center; }
+.section-surface { position: relative; height: 100%; overflow: hidden; display: flex; flex-direction: column; cursor: default; }
+/* A plugin's floating panel (floating.js): a dialog centred over the client
+   (beside the left column, when docked there), the client dimmed behind it;
+   a popup at the cell it is anchored at; or the left column's panel. It is
+   inside #app, so a bezel skin's frame stays around it. */
+.float-layer { position: absolute; inset: 0; z-index: 15; display: flex; align-items: center; justify-content: center; }
 .float-layer.scrim { background: var(--shadow); }
 .float-box { display: flex; flex-direction: column; min-height: 0; background: var(--popup-bg); color: var(--popup-fg); border: 1px solid var(--popup-border); box-shadow: 0 8px 24px var(--shadow); }
 .float-box.popup { position: absolute; max-width: 80vw; max-height: 80vh; }
@@ -209,9 +213,14 @@ body {
 .float-close:hover { background: var(--hover-bg); color: var(--fg); }
 .float-body { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: auto; }
 .float-dock { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: hidden; outline: none; }
-/* A plugin's panel's controls (widget_runtime.js), in the editor's font and
-   cells: a plugin lays its panel out in character cells. */
-.wpanel { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 2px; padding: 4px 6px; overflow: auto; outline: none; font-family: var(--mono); font-size: var(--editor-font-size); line-height: var(--lh); position: relative; }
+/* A plugin's panel's controls (widget_runtime.js). Its type is the panel
+   kit's own: controls, labels, headings and cards in --w-font (the chrome's
+   face), and what a plugin lays out in cells or what is typed (raw rows,
+   lists, trees, fields) in --w-mono (the editor's). A skin sets these, or
+   any part's colours, on .wpanel. */
+.wpanel { --w-font: var(--ui-font); --w-font-size: var(--ui-font-size); --w-mono: var(--mono); --w-mono-size: var(--editor-font-size);
+  flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 2px; padding: 4px 6px; overflow: auto; outline: none; font: var(--w-font-size) var(--w-font); line-height: var(--lh); position: relative; }
+.wraw, .wlist, .wtree, .wfield, .wcompletions, .wcombo { font-family: var(--w-mono); font-size: var(--w-mono-size); }
 .wpanel.page { margin: 0 auto; width: 100%; }
 /* In a pane a panel has the pane's rows, as in the terminal: no room
    above or below them. */
@@ -225,11 +234,21 @@ body {
 .wspacer.flex { flex: 1 1 0; }
 .wdivider { border-top: 1px solid var(--border); margin: calc(var(--lh) / 2 - 1px) 0; align-self: stretch; }
 .whints { display: flex; flex-wrap: wrap; gap: 0 2ch; color: var(--muted); }
-.whint kbd { font: inherit; color: var(--fg); margin-right: 1ch; }
+/* A key, as a key cap. */
+.whint kbd { font: .92em var(--w-mono); color: var(--fg); margin-right: .6ch; padding: 0 .5ch; border: 1px solid var(--border); border-bottom-width: 2px; border-radius: 4px; background: var(--control-bg); line-height: 1.3; }
 .wlabel { white-space: pre; min-width: 0; }
 .wlabel.wrap { white-space: pre-wrap; overflow-wrap: anywhere; }
 .wlabel.elide { overflow: hidden; text-overflow: ellipsis; }
 .wlabel.elide.start { direction: rtl; text-align: left; }
+/* What a label is for (its role), drawn as the page draws it; a skin
+   restyles each. */
+.wlabel.title { font-weight: 600; }
+.wlabel.heading { color: var(--muted); font-weight: 600; font-size: .85em; letter-spacing: .04em; }
+.wlabel.note, .wlabel.count { color: var(--muted); }
+.wlabel.count { font-variant-numeric: tabular-nums; }
+.wlabel.key { font: .92em var(--w-mono); color: var(--fg); padding: 0 .5ch; border: 1px solid var(--border); border-bottom-width: 2px; border-radius: 4px; background: var(--control-bg); }
+.wlabel.warning { color: var(--warning); }
+.wlabel.error { color: var(--error); font-weight: 600; }
 .wline { display: block; white-space: pre; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .wraw { display: flex; flex-direction: column; min-width: 0; }
 .wsection { border: 1px solid var(--border); border-radius: 3px; margin: 0; padding: 2px 1ch; min-width: 0; display: flex; flex-direction: column; }
@@ -238,7 +257,7 @@ body {
 .wcaption { white-space: pre; color: var(--fg); flex: 0 0 auto; }
 .labels-right .wcaption { text-align: right; padding-right: 1ch; }
 /* A button is a row high, its border included. */
-.wbutton { background: var(--control-bg); color: var(--control-fg); border: 1px solid var(--border); padding: 0 1ch; font: inherit; line-height: calc(var(--lh) - 2px); cursor: pointer; white-space: pre; outline: none; }
+.wbutton { background: var(--control-bg); color: var(--control-fg); border: 1px solid var(--border); border-radius: 4px; padding: 0 1ch; font: inherit; line-height: calc(var(--lh) - 2px); cursor: pointer; white-space: pre; outline: none; }
 .wbutton.primary { background: var(--accent); color: var(--on-accent); border-color: var(--accent); }
 .wbutton.danger { border-color: var(--error); color: var(--error); }
 .wbutton.bare { background: none; border-color: transparent; color: inherit; padding: 0; }
@@ -257,7 +276,7 @@ body {
 .wradio-option.on::before { content: "● "; }
 .wradio:focus .wradio-option.on { border-color: var(--accent); }
 .wdropdown { position: relative; display: inline-flex; align-items: center; gap: 1ch; }
-.wdropdown-value { background: var(--control-bg); color: var(--control-fg); border: 1px solid var(--border); padding: 0 1ch; font: inherit; cursor: pointer; text-align: left; outline: none; }
+.wdropdown-value { background: var(--control-bg); color: var(--control-fg); border: 1px solid var(--border); border-radius: 4px; padding: 0 1ch; font: inherit; cursor: pointer; text-align: left; outline: none; }
 .wdropdown-value:focus { border-color: var(--accent); }
 .wdropdown-options { position: absolute; top: 100%; right: 0; z-index: 3; min-width: 100%; max-height: calc(8 * var(--lh)); overflow: auto; background: var(--popup-bg); border: 1px solid var(--popup-border); box-shadow: 0 4px 12px var(--shadow); }
 .wdropdown-option { padding: 0 1ch; white-space: pre; cursor: pointer; }
@@ -265,28 +284,29 @@ body {
 .wdropdown-option.sel { background: var(--sel-bg); color: var(--sel-fg); }
 .wtext { position: relative; display: flex; align-items: center; gap: 1ch; min-width: 0; }
 .wtext.full { flex: 1; }
-.wfield { flex: 1; min-width: 0; background: var(--control-bg); color: var(--control-fg); border: 1px solid var(--border); padding: 0 1ch; font: inherit; line-height: var(--lh); outline: none; resize: none; }
+.wfield { flex: 1; min-width: 0; background: var(--control-bg); color: var(--control-fg); border: 1px solid var(--border); border-radius: 3px; padding: 0 1ch; font: inherit; line-height: var(--lh); outline: none; resize: none; }
 .wfield:focus { border-color: var(--accent); }
 .wfield[readonly] { color: var(--muted); }
 /* A markdown text (code-tour's step): the page's prose, in its UI font,
-   scrolling in the lines the plugin gives it. */
-.wprose { flex: 1; min-width: 0; overflow: auto; padding: 0 1ch; outline: none; border: 1px solid transparent; font: var(--ui-font-size) var(--ui-font); line-height: 1.5; color: var(--fg); overflow-wrap: anywhere; cursor: text; user-select: text; }
+   scrolling in the lines the plugin gives it. Markdown (`.md`, drawn by
+   prose.js) is set the same wherever it is: here and in the popup. */
+.wprose { flex: 1; min-width: 0; overflow: auto; padding: 0 1ch; outline: none; border: 1px solid transparent; font: var(--w-font-size) var(--w-font); line-height: 1.5; color: var(--fg); overflow-wrap: anywhere; cursor: text; user-select: text; }
 .wprose.focused { border-color: var(--border); }
-.wprose > :first-child { margin-top: 0.25em; }
-.wprose h1, .wprose h2, .wprose h3, .wprose h4, .wprose h5, .wprose h6 { margin: 0.6em 0 0.3em; line-height: 1.25; font-weight: 600; }
-.wprose h1 { font-size: 1.4em; } .wprose h2 { font-size: 1.25em; } .wprose h3 { font-size: 1.1em; } .wprose h4, .wprose h5, .wprose h6 { font-size: 1em; }
-.wprose p, .wprose blockquote, .wprose .md-table, .wprose .md-code { margin: 0 0 0.6em; }
-.wprose blockquote { padding-left: 1ch; border-left: 3px solid var(--border); color: var(--muted); }
-.wprose .md-item { position: relative; margin: 0 0 0.2em; }
-.wprose .md-mark { position: absolute; transform: translateX(-2ch); color: var(--muted); }
-.wprose .md-code { padding: 0.4em 1ch; background: var(--control-bg); border-radius: 4px; overflow: auto; font: var(--editor-font-size) var(--mono); line-height: var(--lh); }
-.wprose code.md-c, .wprose a.md-c { font-family: var(--mono); font-size: 0.92em; padding: 0 0.3ch; background: var(--control-bg); border-radius: 3px; }
-.wprose .md-b { font-weight: 600; } .wprose .md-i { font-style: italic; } .wprose .md-s { text-decoration: line-through; }
-.wprose a { color: var(--accent); }
-.wprose hr { border: 0; border-top: 1px solid var(--border); margin: 0.6em 0; }
-.wprose .md-table { border-collapse: collapse; }
-.wprose .md-table th, .wprose .md-table td { border: 1px solid var(--border); padding: 0.1em 1ch; text-align: left; }
-.wcombo { background: var(--control-bg); color: var(--control-fg); border: 1px solid var(--border); font: inherit; padding: 0 .5ch; cursor: pointer; margin-left: -1ch; }
+.md > :first-child { margin-top: 0.25em; }
+.md h1, .md h2, .md h3, .md h4, .md h5, .md h6 { margin: 0.6em 0 0.3em; line-height: 1.25; font-weight: 600; }
+.md h1 { font-size: 1.4em; } .md h2 { font-size: 1.25em; } .md h3 { font-size: 1.1em; } .md h4, .md h5, .md h6 { font-size: 1em; }
+.md p, .md blockquote, .md .md-table, .md .md-code { margin: 0 0 0.6em; }
+.md blockquote { padding-left: 1ch; border-left: 3px solid var(--border); color: var(--muted); }
+.md .md-item { position: relative; margin: 0 0 0.2em; }
+.md .md-mark { position: absolute; transform: translateX(-2ch); color: var(--muted); }
+.md .md-code { padding: 0.4em 1ch; background: var(--control-bg); border-radius: 4px; overflow: auto; font: var(--w-mono-size) var(--w-mono); line-height: var(--lh); }
+.md code.md-c, .md a.md-c { font-family: var(--w-mono); font-size: 0.92em; padding: 0 0.3ch; background: var(--control-bg); border-radius: 3px; }
+.md .md-b { font-weight: 600; } .md .md-i { font-style: italic; } .md .md-s { text-decoration: line-through; }
+.md a { color: var(--accent); }
+.md hr { border: 0; border-top: 1px solid var(--border); margin: 0.6em 0; }
+.md .md-table { border-collapse: collapse; }
+.md .md-table th, .md .md-table td { border: 1px solid var(--border); padding: 0.1em 1ch; text-align: left; }
+.wcombo { background: var(--control-bg); color: var(--control-fg); border: 1px solid var(--border); padding: 0 .5ch; cursor: pointer; margin-left: -1ch; }
 .wcompletions { position: absolute; top: 100%; left: 0; right: 0; z-index: 3; max-height: calc(8 * var(--lh)); overflow: auto; background: var(--popup-bg); border: 1px solid var(--popup-border); box-shadow: 0 4px 12px var(--shadow); }
 .wcompletion { padding: 0 1ch; white-space: pre; cursor: pointer; }
 .wcompletion:hover { background: var(--hover-bg); }
@@ -343,6 +363,58 @@ body {
 @media (prefers-reduced-motion: reduce) { .wboard-gap.landing, .wboard-gap.closing { animation-duration: 1ms; } }
 .panel-dialog { position: fixed; top: 12vh; left: 50%; transform: translateX(-50%); width: min(820px, 92vw); max-height: 70vh; border: 1px solid var(--popup-border); box-shadow: 0 8px 24px var(--shadow); }
 .backdrop { position: fixed; inset: 0; background: var(--shadow); z-index: 20; }
+/* The Settings (plugins/settings.js): the editor's settings screen as a
+   dialog, its pages listed beside the settings of the one chosen, each a
+   card with its control. (The kit's own rules come after these: each is
+   named with its element's kit class.) */
+.panel-dialog:has(> .panel-body > .settings) { top: 7vh; width: min(1120px, 94vw); height: 82vh; max-height: 82vh; }
+.ui-col.settings { gap: 8px; padding: 4px 2px; }
+.ui-row.settings-bar { flex: none; }
+.settings-bar .ui-input { max-width: 360px; }
+.ui-row.settings-body { flex: 1; min-height: 0; align-items: stretch; gap: 12px; }
+.ui-list.settings-pages { flex: none; width: 210px; border-right: 1px solid var(--border); }
+.settings-pages .ui-list-row { font-family: var(--ui-font); font-size: var(--ui-font-size); }
+.ui-col.settings-items { min-height: 0; overflow: auto; gap: 8px; padding: 2px 8px 12px 2px; }
+.ui-text.settings-section { flex: none; margin-top: 10px; font-size: var(--ui-font-sm); font-weight: 600; letter-spacing: .05em; text-transform: uppercase; color: var(--muted); }
+/* Every card on one grid, so each card's control and action line up with
+   every other's: name and description | control | action; a wide control
+   (a list, a map, JSON) has a row of its own. */
+.ui-col.settings-item { flex: none; display: grid; grid-template-columns: minmax(0, 1fr) minmax(160px, 300px) 72px; column-gap: 16px; row-gap: 4px; align-items: center; padding: 10px 14px; border: 1px solid var(--border); border-radius: 8px; background: color-mix(in srgb, var(--control-bg) 55%, var(--panel)); }
+.ui-col.settings-item.changed { border-color: var(--accent); box-shadow: inset 3px 0 0 var(--accent); }
+.ui-row.settings-name { grid-column: 1; flex-wrap: wrap; gap: 6px; min-width: 0; }
+.ui-row.settings-control { grid-column: 2; min-width: 0; }
+.ui-row.settings-control.settings-wide { grid-column: 1 / -1; align-items: stretch; }
+.ui-row.settings-control.settings-wide > * { flex: 1; min-width: 0; }
+.settings-control > :is(.ui-input, .ui-select) { flex: 1; width: 100%; min-width: 0; }
+.settings-control > .ui-select, .settings-bar .ui-select { border: 1px solid var(--border); padding: 3px 4px; font: var(--ui-font-sm) var(--ui-font); }
+.ui-row.settings-action { grid-column: 3; justify-content: flex-end; }
+.ui-prose { --w-font: var(--ui-font); --w-font-size: var(--ui-font-sm); --w-mono: var(--mono); --w-mono-size: var(--ui-font-sm); min-width: 0; overflow-wrap: anywhere; }
+.ui-prose.settings-desc { grid-column: 1 / 3; color: var(--muted); font-size: var(--ui-font-sm); line-height: 1.45; }
+.settings-desc p { margin: 0 0 0.4em; }
+.settings-desc > :last-child { margin-bottom: 0; }
+.settings-badge { font-size: 11px; line-height: 16px; padding: 0 7px; border: 1px solid var(--border); border-radius: 9px; color: var(--muted); }
+.settings-badge.changed { border-color: var(--accent); color: var(--accent); }
+.ui-col.settings-entries { flex: none; gap: 1px; }
+/* An entry's key, its summary and its Edit, each in its column. */
+.ui-row.settings-entry { display: grid; grid-template-columns: minmax(10ch, 22ch) minmax(0, 1fr) auto; column-gap: 12px; padding: 2px 6px; border-radius: 4px; }
+.settings-entry > .ui-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.settings-entry:hover { background: var(--hover-bg); }
+/* A plain-valued map's row: its key, its value, its remove. */
+.ui-row.settings-pair { display: grid; grid-template-columns: minmax(10ch, 1fr) minmax(0, 1.4fr) auto; column-gap: 8px; }
+.settings-pair > :is(.ui-input, .ui-select) { width: 100%; min-width: 0; }
+/* The open entries: dialogs floating over the Settings, one over another,
+   each a step further in, the ones below dimmed. Its head stays, its
+   fields scroll. */
+.ui-col.settings { position: relative; }
+.ui-col.settings-modals { position: absolute; inset: 0; z-index: 2; }
+.ui-col.settings-scrim { position: absolute; inset: 0; align-items: center; padding: 28px 32px; background: color-mix(in srgb, var(--shadow) 60%, transparent); pointer-events: none; }
+.ui-col.settings-scrim.top { pointer-events: auto; }
+.settings-scrim:nth-child(2) { padding: 56px 32px 20px 64px; }
+.settings-scrim:nth-child(3) { padding: 84px 32px 12px 96px; }
+.settings-scrim:nth-child(n+4) { padding: 112px 32px 8px 128px; }
+.ui-col.settings-modal { flex: 0 1 auto; width: min(880px, 100%); max-height: 100%; min-height: 0; gap: 8px; padding: 12px 14px; background: var(--panel); border: 1px solid var(--popup-border); border-radius: 10px; box-shadow: 0 12px 32px var(--shadow); }
+.ui-row.settings-entry-head { flex: none; padding: 2px 0 8px; border-bottom: 1px solid var(--border); }
+.ui-col.settings-dual { flex: none; gap: 1px; max-height: 240px; overflow: auto; }
 .ui-row { display: flex; gap: 6px; align-items: center; min-width: 0; }
 .ui-col { display: flex; flex-direction: column; gap: 4px; min-height: 0; flex: 1; }
 .ui-text.dim { color: var(--muted); }
@@ -397,9 +469,12 @@ body {
 .sash-dragging body { user-select: none; }
 #status .click { cursor: pointer; }
 #status .click:hover { background: color-mix(in srgb, var(--status-fg) 16%, transparent); }
-#status-right { display: flex; gap: 6px; }
-#status-right > span { padding: 0 4px; border-radius: 3px; }
-#status-left { overflow: hidden; text-overflow: ellipsis; }
+/* The configuration's left and right elements (status_bar.left / right). */
+:is(#status-left, #status-right) { display: flex; gap: 6px; min-width: 0; }
+#status-left { overflow: hidden; }
+:is(#status-left, #status-right) > span { padding: 0 4px; border-radius: 3px; white-space: nowrap; }
+#status-left > span { overflow: hidden; text-overflow: ellipsis; }
+:is(#status-left, #status-right) > .status-sep { padding: 0; opacity: .6; }
 /* Menus (js/menu.js): the menu bar's and every context menu. A row has a
    check column only in a menu with checks, and a key column. */
 #menubar { display: flex; align-items: center; gap: 1px; margin: -4px 0; user-select: none; }
@@ -477,34 +552,10 @@ body {
 .doc-body > :hover .doc-fold, .doc-fold.folded { opacity: 1; }
 .doc-more { margin-left: .4em; padding: 0 .4em; border-radius: 4px; background: var(--code-bg); color: var(--muted); cursor: pointer; }
 
-/* The orchestrator (js/orchestrator.js): the dock and the New Workspace form */
+/* The top bar's workspace name (it opens the dock), the dock's tree, and
+   the UI kit's joined groups. */
 #topbar #ws-name { cursor: pointer; }
-.orch-dock { gap: 4px; }
 #left-dock .ui-tree-row { flex: 1; min-width: 0; }
-.orch-why { color: var(--error); min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-.orch-dock-head { gap: 4px; }
-.orch-row { flex: 1; min-width: 0; }
-.orch-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-.orch-name.keep { flex-shrink: 0; }
-.orch-row.current .orch-name { color: var(--emphasis); }
-.orch-branch { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-.orch-modified { color: var(--warning); flex-shrink: 0; }
-.orch-restricted { color: var(--warning); flex-shrink: 0; }
-.orch-mark { flex-shrink: 0; min-width: 1ch; text-align: center; color: var(--muted); }
-.orch-mark.waiting, .orch-mark.failed { color: var(--error); }
-.orch-mark.working { color: var(--warning); }
-.orch-mark.done { color: var(--git-added); }
-.orch-attention-line { gap: 12px; padding: 0 4px; }
-.orch-error { color: var(--error); white-space: pre-wrap; }
-.orch-form { gap: 6px; padding: 4px 2px; overflow: auto; }
-/* Its rows keep their height: a long form scrolls instead. */
-.orch-form > *, .orch-add-machine > *, .orch-browse > * { flex-shrink: 0; }
-.orch-field { align-items: center; }
-/* New Workspace: the prompt, the options under it, Launch with its ▾. */
-.orch-prompt-form > .ui-textarea { min-height: 7em; }
-.orch-opts { flex-wrap: wrap; gap: 14px; align-items: center; }
-.orch-opt { gap: 6px; align-items: center; }
-.orch-split-button > .ui-button + .ui-button { padding: 0 8px; border-left: 1px solid color-mix(in srgb, currentColor 25%, transparent); }
 /* A joined group (a box and its ▾, a button and its ▾): one shape, its
    corners rounded (as the skin rounds them) only on the outside; with its
    dropdown open, it and the menu under it are one shape too. */
@@ -524,17 +575,6 @@ body .ctxmenu.of-field .menu-item { padding-left: var(--field-text, 14px); text-
 body .ctxmenu.attached.overhang-left { border-top-left-radius: var(--attached-radius, 0); }
 body .ctxmenu.attached.overhang-right { border-top-right-radius: var(--attached-radius, 0); }
 /* An editable box with a ▾ for its recent values, joined to it. */
-.orch-combo { flex: 1; gap: 0; min-width: 0; align-items: stretch; }
-body .orch-combo > .ui-input { border-right: 0; }
 .ui-field-button { padding: 0 8px; border: 1px solid var(--border); background: var(--control-bg); color: var(--control-fg); cursor: pointer; font: var(--ui-font-sm) var(--ui-font); }
 body .ui-joined > .ui-field-button { border-left: 0; }
 .ui-joined:focus-within > .ui-field-button { border-color: var(--accent); }
-.orch-label { width: 90px; flex-shrink: 0; color: var(--muted); }
-.orch-import .orch-import-list { min-height: 260px; }
-/* New Workspace: a machine being declared, and the folder browser. */
-.orch-add-machine { gap: 6px; padding: 6px 0 6px 10px; border-left: 2px solid var(--accent); }
-.orch-browse { gap: 4px; padding: 6px 0 6px 10px; border-left: 2px solid var(--accent); }
-.orch-browse .orch-browse-list { height: 240px; flex: none; }
-.orch-agent-name { color: var(--accent); flex-shrink: 0; width: 6ch; }
-/* On the focused selection, the selection's own colours. */
-.ui-list:focus .ui-list-row.sel .orch-row .ui-text { color: inherit; }

@@ -1,9 +1,10 @@
-// Markdown prose, parsed by the page: a plugin's read-only `text` widget
-// with `markdown: true` (code-tour's step) is drawn from these blocks and
-// runs, as real elements, where the editor renders it with its own
-// markdown engine into cells. Blocks: headings, paragraphs, list items
-// (with their depth, number and check box), quotes, fenced code, rules and
-// tables; runs: bold, italic, struck, code and links, and hard breaks.
+// Markdown prose, parsed and drawn by the page: a plugin's read-only
+// `text` widget with `markdown: true` (code-tour's step), and a language
+// server's hover, are drawn from these blocks and runs, as real elements,
+// where the editor renders them with its own markdown engine into cells.
+// Blocks: headings, paragraphs, list items (with their depth, number and
+// check box), quotes, fenced code, rules and tables; runs: bold, italic,
+// struck, code and links, and hard breaks.
 
 // A stretch of text and how it is set.
 /** type MdRun = {
@@ -201,4 +202,67 @@ export function parseProse(src) {
     out.push({ ...block("para"), runs: runsOf(para.join("\n")) });
   }
   return out;
+}
+
+// Markdown `src` drawn as the page's elements: its blocks in order.
+/** function proseView(b: Builder, src: String) => Undefined */
+export function proseView(b, src) {
+  parseProse(src).forEach((blk, i) => { proseBlock(b, blk, `b${i}`); });
+}
+
+// `text` as markdown that reads as the text itself: its markdown
+// characters escaped.
+/** function proseEscaped(text: String) => String */
+export function proseEscaped(text) { return text.replace(/[!-/:-@[-`{-~]/g, (c) => `\\${c}`); }
+
+// A block of markdown prose, as the page's element (key `key`).
+/** function proseBlock(b: Builder, blk: MdBlock, key: String) => Undefined */
+function proseBlock(b, blk, key) {
+  if (blk.kind === "rule") { b.leaf("hr", key, "", ""); return; }
+  if (blk.kind === "code") {
+    b.open("pre", key, "md-code");
+    b.leaf("code", "c", "", blk.code);
+    b.close();
+    return;
+  }
+  if (blk.kind === "table") {
+    b.open("table", key, "md-table");
+    blk.rows.forEach((row, r) => {
+      b.open("tr", `r${r}`, "");
+      row.forEach((cell, k) => {
+        b.open(r === 0 ? "th" : "td", `c${k}`, "");
+        proseRuns(b, cell);
+        b.close();
+      });
+      b.close();
+    });
+    b.close();
+    return;
+  }
+  if (blk.kind === "item") {
+    b.open("div", key, "md-item");
+    b.style("padding-left", `${blk.depth * 2 + 2}ch`);
+    const mark = blk.check === "open" ? "\u2610" : blk.check === "done" ? "\u2611" : blk.ordered ? `${blk.number}.` : "\u2022";
+    b.leaf("span", "mark", "md-mark", mark);
+  } else b.open(blk.kind === "heading" ? `h${blk.level}` : blk.kind === "quote" ? "blockquote" : "p", key, "");
+  proseRuns(b, blk.runs);
+  b.close();
+}
+
+// Runs of markdown prose: a link opens in a tab of its own when it is a
+// web or mail address, and is only shown as one otherwise.
+/** function proseRuns(b: Builder, runs: MdRun[]) => Undefined */
+function proseRuns(b, runs) {
+  runs.forEach((r, i) => {
+    const key = `t${i}`;
+    if (r.br) { b.leaf("br", key, "", ""); return; }
+    const cls = [r.bold ? "md-b" : "", r.italic ? "md-i" : "", r.strike ? "md-s" : "", r.code ? "md-c" : ""].filter((x) => x !== "").join(" ");
+    if (r.href === "") { b.leaf(r.code ? "code" : "span", key, cls, r.text); return; }
+    b.leaf("a", key, cls, r.text);
+    if (/^(https?:|mailto:)/i.test(r.href)) {
+      b.attr("href", r.href);
+      b.attr("target", "_blank");
+      b.attr("rel", "noopener");
+    }
+  });
 }

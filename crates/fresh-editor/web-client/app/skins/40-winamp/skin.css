@@ -69,7 +69,7 @@
 
 /* The chrome's own colours, where the chrome is: the buffers keep the
    editor theme's. */
-.skin-winamp :is(#topbar, #left-dock, #sidebar, #right-dock, #bar, #dock, #status, .tabs, #prompt, #popup, .ctxmenu, .panel-dialog) {
+.skin-winamp :is(#topbar, #left-dock, #sidebar, #right-dock, #bar, #dock, #status, .tabs, #prompt, #popup, .ctxmenu, .panel-dialog, .float-box) {
   --fg: #e9d9c2; --muted: #bda88c; --faint: #8a7660; --border: #1b1109; --panel: #3c2c23;
   --accent: #4ef07f; --on-accent: #04140a; --emphasis: #f7c978; --link: #7fe8a0;
   --control-bg: #070606; --control-fg: #4ef07f; --hover-bg: rgba(255, 208, 150, .10);
@@ -227,3 +227,39 @@
 .skin-winamp .ctxmenu.of-field .menu-item + .menu-item { box-shadow: none; }
 .skin-winamp .ctxmenu.of-field .menu-item.hi { background: var(--wa-green); color: #000; box-shadow: none; text-shadow: none; }
 .skin-winamp .ctxmenu.of-field .menu-item .keys { color: inherit; opacity: .7; }
+
+/* ---- plugins' panels (the panel kit, .w*): skin windows like the
+   palette's — metal around an inset LCD, its lists lit green, its buttons
+   the hardware switches, its fields sunken wells ---- */
+.skin-winamp .float-box { background: var(--wa-metal); color: #e9d9c2; border: 0; border-radius: 3px;
+  box-shadow: var(--wa-seam), var(--wa-out), 6px 8px 0 rgba(0, 0, 0, .5); }
+.skin-winamp .float-head { color: var(--wa-amber); letter-spacing: .12em; text-transform: uppercase; border-bottom: 0; }
+.skin-winamp .float-close { color: #f0dcc2; background: var(--wa-gloss), var(--wa-plate); box-shadow: var(--wa-ctl); border-radius: 2px; padding: 0 5px; line-height: 1.2; }
+.skin-winamp .float-close:hover { color: var(--wa-amber); background: var(--wa-gloss), var(--wa-plate); }
+.skin-winamp .float-body { margin: 0 6px 6px; background: var(--wa-lcd); box-shadow: var(--wa-in); text-shadow: var(--wa-glow);
+  --fg: var(--wa-lcd-fg); --muted: var(--wa-lcd-dim); --border: rgba(78, 240, 127, .24); --hover-bg: rgba(78, 240, 127, .06); }
+.skin-winamp .float-box.frameless { border-radius: 0; box-shadow: none; }
+.skin-winamp .float-box.frameless .float-body { margin: 0; }
+.skin-winamp :is(.float-body, #left-dock, #sidebar, #dock, #right-dock, #bar) :is(.wlist-row.sel, .wtree-row.sel) { background: var(--wa-lcd-sel); }
+.skin-winamp :is(.wlist:focus .wlist-row.sel, .wtree:focus .wtree-row.sel) { background: var(--wa-lcd-sel); color: #eafff0; }
+.skin-winamp .wbutton { background: var(--wa-gloss), var(--wa-plate); color: #f0dcc2; border: 0; border-radius: 3px;
+  box-shadow: var(--wa-ctl); text-shadow: 0 1px 0 rgba(0, 0, 0, .5); padding: 0 1.2ch; }
+.skin-winamp .wbutton:hover { background: var(--wa-gloss), linear-gradient(180deg, #67503b, #4d392a); color: var(--wa-amber); }
+.skin-winamp .wbutton:active { box-shadow: var(--wa-ctl-press); }
+.skin-winamp .wbutton.primary { background: var(--wa-olive); color: #f4f6df;
+  box-shadow: var(--wa-ring), var(--wa-vbevel), inset 0 1px 0 rgba(255, 255, 255, .32), 0 2px 4px rgba(0, 0, 0, .45); }
+.skin-winamp .wbutton.bare { background: none; box-shadow: none; color: inherit; text-shadow: inherit; padding: 0; }
+.skin-winamp :is(.wfield, .wdropdown-value, .wcombo) { background: var(--wa-lcd); color: var(--wa-green); border: 1px solid #6b5440; border-radius: 0;
+  box-shadow: var(--wa-in); caret-color: var(--wa-green); text-shadow: var(--wa-glow); }
+.skin-winamp :is(.wfield, .wdropdown-value):focus { border-color: var(--wa-green-dim); }
+.skin-winamp :is(.wdropdown-options, .wcompletions, .woverlay) { background: var(--wa-lcd); color: var(--wa-lcd-fg); border: 1px solid #6b5440; }
+.skin-winamp :is(.wdropdown-option.sel, .wcompletion.sel) { background: var(--wa-lcd-sel); color: #eafff0; }
+.skin-winamp .wtoggle input, .skin-winamp .wtree-check { accent-color: var(--wa-green); }
+.skin-winamp .wsection legend, .skin-winamp .wboard-head { color: var(--wa-amber); text-transform: uppercase; letter-spacing: .1em; }
+.skin-winamp .wboard-card { border-radius: 0; border-color: rgba(78, 240, 127, .22); }
+.skin-winamp .wboard-card.sel { border-color: var(--wa-green); background: rgba(78, 240, 127, .08); }
+.skin-winamp :is(.wboard.focused, .wboard:focus) .wboard-card.sel { background: var(--wa-lcd-sel); color: #eafff0; }
+.skin-winamp .wprose :is(h1, h2, h3) { color: var(--wa-amber); }
+/* A key in the hint bar: a little plate, like the buttons. */
+.skin-winamp .whint kbd { background: var(--wa-gloss), var(--wa-plate); color: #f0dcc2; border: 0; border-radius: 2px;
+  box-shadow: var(--wa-ring), var(--wa-vbevel); text-shadow: 0 1px 0 rgba(0, 0, 0, .5); }

@@ -10,6 +10,7 @@ import * as git from "./git.js";
 import * as keybindings from "./keybindings.js";
 import * as themes from "./themes.js";
 import * as bookmarks from "./bookmarks.js";
+import * as settings from "./settings.js";
 
 export const PLUGINS = [
   { name: "explorer", activate: explorer.activate },
@@ -19,4 +20,5 @@ export const PLUGINS = [
   { name: "keybindings", activate: keybindings.activate },
   { name: "themes", activate: themes.activate },
   { name: "bookmarks", activate: bookmarks.activate },
+  { name: "settings", activate: settings.activate },
 ];

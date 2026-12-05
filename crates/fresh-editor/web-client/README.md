@@ -205,9 +205,8 @@ buffer is the active one), which replaced `markdown_contents.js`;
 whole pane, scrolled by the keys none of its controls takes) opened on a
 start that names no file (`?open=`
 is this client's file launch), its toggles saved to the user's config as
-the editor saves a setting (`config.save`; its Settings and Help entries
-name editor actions this client does not have, and `executeAction`
-refuses them), which replaced `welcome.js`; and a client plugin that does
+the editor saves a setting (`config.save`; its Settings entry opens the
+Settings page, `open_settings`), which replaced `welcome.js`; and a client plugin that does
 what one of those does is removed.
 
 `code-tour` is off in the browser for now (left out of `RUNS`, its menu
@@ -293,10 +292,10 @@ wherever the plugin moves it (↑/↓, Home/End, PgUp/PgDn in a column,
 one left, Enter or a double click to open); Shift+arrows and a drag ask
 the plugin to `move` a draggable card, the drag drawn as the editor
 draws it (a ring where the card was, a gap opening where it would land
-with its lines dimmed in it, the gaps it leaves closing). A sidebar section's body and a
-prompt's toolbar are still the server's to lay out and run (`widget.*`,
-below): `app/js/widgets.js` draws the cells it answers and sends the
-pointer, keys and typed text back. Either way the events go to the
+with its lines dimmed in it, the gaps it leaves closing). Every plugin
+panel is drawn this way: in a pane, floating, as a sidebar section's body
+(`mountSidebarSection`, `app/js/sections.js`) and as a prompt's toolbar
+(`setPromptToolbar`); the server lays out none. The events go to the
 owning plugin's `widget_event` hook. A program's picture (`captureProgramImage`) is
 captured on the server as the editor captures it (`image.capture`), at
 this client's cell size in device pixels, and placed
@@ -367,7 +366,18 @@ client.
 Operations:
 
 - `hello`, `workspace.trust`, `workspace.seen` (the user has seen what
-  needed attention)
+  needed attention, and the work its terminals did; `{workspace}` names
+  another workspace, for a client viewing none: the editor's plugins)
+- `detection.load` (`{url}`, optional): read the rules that tell a
+  terminal waits on the user again — the data folder's
+  `orchestrator/detection-rules.json` (`{version, blocked: [regex…],
+  idleAfterMs, workMinMs, recentLines}`), else the built-ins — and, with
+  `url`, download the published set and take it (and keep it in the file)
+  when its version is newer. Answers `{version, source, rules,
+  idle_after_ms, work_min_ms, recent_lines, problem, messages: [{level,
+  text}]}`; a download's answer comes later, to every client, as the
+  `detection.rules` event. One set for the process: every client shows the
+  server's reading.
 - `workspace.open` (`{root, host, trusted, agent, worktree, name, folder}`; `host`
   is `{kind: "local"}`, `{kind: "ssh", target, identity, options}` (an
   identity file and more `ssh` arguments, both optional), `{kind: "container", id}`
@@ -384,6 +394,10 @@ Operations:
   branch stays; a workspace that could not be opened again is dismissed),
   `workspace.list` (`{workspaces, folders}`, as `hello` answers them: for a
   client that says no hello, the editor's plugins),
+  `workspace.signal` (`{workspace, signal}`: a POSIX signal, `INT`,
+  `TERM`, … to every terminal's process group in it, as the editor's
+  `signalWindow`; answers `{signalled}`), `workspace.forget` (`{root}`:
+  the registry's entry for a folder, as the editor's `deleteWorkspace`),
   `workspace.retry` (open again one that could not be), `workspace.set`
   (`{workspace, name, folder, pinned}`), `folder.create` / `folder.rename`
   / `folder.delete` (the dock's folders, `A/B` nested; a renamed folder's
@@ -409,7 +423,9 @@ Operations:
   is in a work tree: `{repo, folder, toplevel}`)
 - `fs.list`, `fs.stat`, `fs.read`, `fs.read_bytes` (`{path}`: the
   file's bytes as they are, base64, `{data64}`; up to 16 MiB), `fs.write`, `fs.find` (`{query}`:
-  the editor's project listing, matched by its fuzzy matcher), `fs.create`,
+  the editor's project listing, matched by its fuzzy matcher), `fs.sub_repos`
+  (`{root, max_depth}`: the git repositories under `root`, found as the
+  editor finds them), `fs.create`,
   `fs.rename`, `fs.delete`, `fs.copy`, `fs.watch`, `fs.unwatch`,
   `search.project`
 - `doc.new` (an untitled document), `doc.open` (`{path}`, or `{untitled:
@@ -430,9 +446,11 @@ Operations:
   encodings and line endings a document can be set to), `doc.set` (a
   document's `language`, or the `line_ending` and `encoding` its next save
   writes)
-- `term.open` (`{cols, rows, name, command, resume}`: the login shell, or
-  `command` in it — an agent session — and `resume`, the command that takes
-  it up again when the server restarts), `term.input` (`{term, data}` as text, or `data64` as base64 bytes), `term.resize`,
+- `term.open` (`{cols, rows, name, command, resume, workspace}`: the login
+  shell, or `command` in it — an agent session — and `resume`, the command
+  that takes it up again when the server restarts; in the viewed
+  workspace, or in `workspace`, another the client does not view, as the
+  orchestrator starts one in a window not in front), `term.input` (`{term, data}` as text, or `data64` as base64 bytes), `term.resize`,
   `term.attach` (the replay, and `{name, command, agent, title, state}`),
   `term.close`
 - `proc.run` (`{program, args, cwd, stdout_to, host}`: answers `{proc}`;
@@ -481,6 +499,28 @@ Operations:
   written to the user's config file through the editor's own writer (the
   file the terminal editor reads; `bad_request` for another name or a value
   of the wrong type); every client then hears `settings.changed`
+- `settings.pages` (`{layer}`: `"user"`, the default, or `"project"`): the
+  editor's Settings as its settings screen builds them
+  (`src/view/settings`, driven by `host/settings_ui.rs`): pages of items,
+  each with its control as the screen holds it (`{kind: "toggle" |
+  "number" | "dropdown" | "text" | "text_list" | "dual_list" | "map" |
+  "object_array" | "json" | "complex", …}`), where its value comes from
+  and whether the layer sets it. A map whose values are plain (a toggle,
+  a number, a choice, text) carries them as controls (`inline: {values,
+  blank}`), edited in its rows and handed back with its keys; the server
+  reads the values from them. `settings.entry` (`{path, control,
+  levels}`): a map's entry or an array's item as the screen's entry editor
+  builds it (its fields as items), `levels` being the entry editors open
+  one over another (`{field, entry, items}`: the field of the one below
+  holding the entry, `""` for the setting's own; its index, none: a new
+  one; the fields as edited), so a map or array inside an entry opens its
+  own; `settings.entry_save` (`{path, control, levels, delete}`): the top
+  one saved or removed as that editor does, answering the setting's control
+  and the changes it makes, or, over another, its field's control there.
+  `settings.save` (`{layer, edits, changes, deletions}`): the edits
+  written to the layer as the screen's save writes them; every client
+  hears `settings.changed`. The browser's Settings page
+  (`app/plugins/settings.js`) draws these
 - `i18n.strings` (`{prefix}`): the editor's own words under `prefix`
   (`"lsp."`) in its locale, each it lacks in English, as its `t!` finds
   them: `{strings: {key: text}}`
@@ -491,8 +531,12 @@ Operations:
 - `keys.parse` (`{keys}`): keys in any spelling the editor reads
   (`Return`, `asterisk`: a plugin's mode bindings), each as `keymap.get`
   writes keys (`{keys}`, null for one it cannot read)
-- `plugins.list`: the editor's plugins, for a client that runs them itself
-  (`{plugins: [{name, js, strings}], errors}`): every one the editor loads
+- `plugins.list` (`{file_launch}`: the page opened naming a file): the
+  editor's plugins, for a client that runs them itself (`{plugins: [{name,
+  js, strings}], errors, data_dir, home_dir, dock_open}`; `dock_open`:
+  whether the dock opens at this launch, as the editor decides it from
+  the plugins' manifests and the dock's state it remembers,
+  `src/app/chrome/dock.rs`): every one the editor loads
   (the bundled ones, the user's, the packages'), enabled and ordered as its
   configuration for the viewed workspace has them, compiled to one script
   by the editor's own compiler, with its strings (`editor.t`'s templates)
@@ -532,118 +576,25 @@ Operations:
   deletes): written there by the editor's own writer
   (`plugin_global_state::write_plugin_state_keys`), one file a plugin,
   shared with every editor on the machine
+- `plugin_state.get`: the plugins' namespaced state (`editor.stateGet`,
+  `stateKeys`), `{state: {namespace: {key: value}}}`, read from the
+  editor's data folder by its own store (`OwnedStore`), and
+  `plugin_state.set` (`{namespace, key, value}`; null clears): written
+  by that store (`stateSet`, `stateDelete`), answering `{ok}` (the
+  editor's `false`: a name it refuses, or a failed write). The page reads
+  it as its plugins load and answers them at once, writing through
+- `chrome.dock_open` (`{open}`): the dock's state the editor remembers
+  for its next launch (open or closed), as the page leaves it.
+- `env.get` (`{name}`): an environment variable of the server's, where
+  its programs run (`editor.getEnv`), `{value}` (null: unset).
+  `plugins.list` also gives the home folder (`home_dir`,
+  `editor.getHomeDir`), and a workspace's hello its host as the editor's
+  window names it (`authority_label`, `editor.getAuthorityLabel`)
 - `plugin.create_dir` (`{path}`) and `plugin.replace_file` (`{path,
   text}`): the editor's `createDir` (the folder and those above it) and
   `replaceFile` (written atomically, replacing the file), through the
   editor's own `PluginFilesystem` on the workspace's filesystem:
   `{ok}`; a replaced file is announced as changed
-- `widget.*`: plugin widget panels (`mountWidgetPanel`, a sidebar
-  section's body, `mountSidebarSection`, a prompt's toolbar,
-  `setPromptToolbar`, and a floating panel, `mountFloatingWidget`),
-  laid out by the server with the
-  editor's own panel code (the description a pane-mounted panel or a
-  sidebar section's body has in the terminal, and the behaviour behind
-  it, `app::panel_host::PanelHost`) and sent back folded into cells, so a
-  client that runs the editor's plugins draws them without a second
-  implementation (`src/workspace_server/host/widgets.rs`). A panel is the
-  client's own, named by `{plugin, panel}`; it goes with the client.
-  - `widget.mount` (`{plugin, panel, spec, options, width, height,
-    theme, place, compose}`: `spec` and `options` as the plugin API has them, the
-    box in cells, `theme` a key `theme.list` names, `place` `"pane"` (the
-    default), `"section"`, a sidebar section's body, or `"toolbar"`, a
-    prompt's toolbar: its frame has as many rows as its controls wrap
-    onto, at most the box's, or `"floating"`, a floating panel: the box
-    is the client's whole page, or its left column for a dock, and
-    `floating` is `{width_pct, height_pct, dock, focus_marker, title,
-    closable, start_blurred, mode, label_align}`, the rest of
-    `mountFloatingWidget`'s arguments; `compose` a pane's buffer's
-    compose column, `setLayoutHints`' `composeWidth`, null for the box's
-    width), `widget.update` (`{plugin,
-    panel, spec}`), `widget.unmount` (`{plugin, panel}`), `widget.mutate`
-    (`{plugin, panel, mutation}`), `widget.command` (`{plugin, panel,
-    action}`), `widget.resize` (`{plugin, panel, width, height,
-    compose}`),
-    `widget.theme` (`{theme}`: every panel of the client; answers
-    `{frames}`)
-  - `widget.pointer` (`{plugin, panel, input}`; `input` is `{kind:
-    "press"|"release"|"move"|"wheel", x, y, button: "left"|"right"|"middle",
-    clicks, delta, axis: "vertical"|"horizontal", ctrl, alt, shift}`, at a
-    cell of the box, or off it: a press holds the pointer, and its moves
-    and release are sent wherever they go, so a `draggable` tree row or
-    board card dragged there is decided by the editor's drag code),
-    `widget.key` (`{plugin, panel, key, mode}`:
-    one key in the editor's notation, `Down`, `S-Tab`, `C-c`, `a`; `mode`
-    the plugin mode of the panel's buffer, "" for none: its shortcuts, the
-    keys the focused control leaves, and a chord's keys, sent one at a time
-    and held by the panel, are resolved by the editor's keymap), `widget.text`
-    (`{plugin, panel, text}`: into the focused field), `widget.tick`
-    (`{plugin, panel}`: the frame a moving panel owes, below)
-  - `widget.mode` (`{name, bindings, shortcuts, scoped,
-    inherit_normal_bindings}`: `bindings` `[[key, command]]`, a chord's
-    keys with spaces between; `shortcuts` the keys that run ahead of the
-    focused control; `scoped` `[[key, [control]]]`): a plugin mode
-    (`defineMode`) the client's panels read their keys against, loaded as
-    the editor loads it, in place of one of the same name
-  - `widget.focus` (`{plugin, panel, focused}`): a section or a
-    floating panel takes the keyboard or gives it up (its plugin hears
-    `focus` / `blur` as the editor sends them); `widget.close` (`{plugin,
-    panel}`): a section closed by its user (its `×`, or the buffer it is
-    about closing), its plugin told `cancel`; both refused for a pane's
-    panel
-  - `widget.floating` (`{plugin, panel, control, arg}`): a floating
-    panel moved or restyled as `floatingPanelControl` asks (its op is
-    `control`: a request's `op` names the request), applied by the
-    editor's code: `"dock"`, `"center"`, `"anchor"` (`arg` the page's
-    cell `y << 16 | x`), `"focus"`, `"blur"`, `"fullscreen"`, `"fill"`,
-    `"frameless"` (`arg` non-zero: on). The dock's width is the client's
-    column's (`"dock_width"` sizes it); a floating panel is moved into
-    the sidebar's sections (`"sidebar"`), or a section out of it, by no
-    client here, which refuses it. The panel's Esc, its `[×]` and a
-    press away from an anchored one close it as the editor closes it:
-    its plugin hears `cancel` and the frame says `closed`
-  - Each answers the panel's frame: `{plugin, panel, rows, cursor,
-    focus_key, events, clipboard, paste, consumed, action, chord, pressed,
-    keyboard, closed, wake, at, scrim, mirror, reader}`. `rows`
-    is one array per line of runs `{text, fg, bg, bold, dim, italic,
-    underline, reversed, strike}` (colours `#rrggbb`, null for the ground;
-    a wide glyph is one run character over two cells); `cursor` is `[x,
-    y]` or null; `events` are the `widget_event`s the plugin hears
-    (`{widget_key, event_type, payload, focus_key}`), in order;
-    `clipboard` is text a copy put there; `paste` asks the client for its
-    clipboard's text as `widget.text`; for `widget.key`, `consumed` says
-    the panel took the key (otherwise it is the client's own), `action`
-    the command of the panel's mode it ran (the client runs it: the
-    plugin's handler of that name, else the editor's action), and `chord`
-    the keys of a chord typed so far, as the editor shows keys ("" for
-    none); `pressed` (`[x, y]`) is
-    a press no widget took, on the panel's own surface; `keyboard` says a
-    section took the keyboard (a press on it) or gave it up (its Esc), so
-    the client moves its focus to match; `closed` that the section is
-    gone; `wake`, in ms, that something in the panel is moving on the
-    server's clock (a tree's move preview, a board card's gaps opening or
-    settling) and the client asks for the next frame then (`widget.tick`);
-    for a floating panel, `rows` are its box's cells and `at` (`[x, y]`)
-    the box's corner in the page (the pointer is sent at the page's
-    cells), and `scrim` says the page behind a centred panel is dimmed
-  - `widget.toggle` (`{plugin, panel, key}`): the control under `key`
-    activated by name, focused or not (`toggleOverlayToolbarWidget`)
-  - A page (a pane's panel with `options.page`, read as the terminal
-    reads one, `app::page_reader::PageReader`): the server keeps it laid
-    out whole and the client keeps its rows as its buffer's text (the
-    editor's page's mirror buffer), so the client's own motions, search
-    and selection move its buffer's caret. A frame's `mirror` is its
-    rows, when they changed; `reader` (`{at: [row, byte], extend}`) is
-    where its reader moved (a Tab, a press, a drag), for the client to
-    seat its buffer's caret there. `widget.read` (`{plugin, panel, at,
-    anchor}`, `[row, byte]` each, `anchor` null with no selection): the
-    caret moved by the client, which the reader follows, the window
-    revealing it, with `focusFollowsCursor` the focus seated on its row,
-    and the selection washed over the page. A page's key the panel does
-    not take is the window's when the editor's keymap resolves it to one
-    (a page up or down: the window moves); otherwise it is the client's
-  - `unsupported`: a window embed, and a place other than a pane's
-    panel, a sidebar section, a prompt's toolbar or a floating panel (a
-    page anywhere but a pane is refused)
 - `config.get`: the editor's whole configuration as it resolves it for the
   workspace viewed, with the client's session laid over it as the editor
   lays its own (`lay_session_settings`: its plugins' `setSetting`s, then
@@ -653,9 +604,13 @@ Operations:
   `config.indentation` read the same
 - `config.set` (`{path, value}`): a plugin's `setSetting`, for the
   client's session, checked as the editor checks it (refused when it makes
-  no configuration); `config.declare` (`{plugin, field, default}`): a
-  settings field a plugin declared (`defineConfigX`), its default laid
-  under the plugin's settings when the configuration sets none. Each
+  no configuration); `config.declare` (`{plugin, method,
+  field, options, order}`): a settings field a plugin declared
+  (`defineConfigX`), read as the editor reads it (fresh-core
+  `plugin_schemas::config_field`, which the page also runs through its
+  wasm module to answer the call at once), its default laid under the
+  plugin's settings when the configuration sets none, and the field on
+  the plugin's Settings page. Each
   answers `{config}` as `config.get` now would; the client's plugins read
   that from then on (`src/workspace_server/host/session_config.rs`). A
   client's session goes with it
@@ -777,8 +732,9 @@ what it offers; `hello` carries it too, as `servers`),
 to the clients of the workspace they concern; and to every client,
 `workspace.added` (`{workspace}`), `workspace.removed` (`{workspace: id}`),
 `workspace.changed` (`{workspace}`: its name, folder, pin, or a retry),
-`orchestrator.folders` (`{folders}`) and `workspace.status` (`{workspace:
-id, status}`, when it changes). A workspace entry: `{id, name, label,
+`orchestrator.folders` (`{folders}`), `workspace.status` (`{workspace:
+id, status}`, when it changes) and `detection.rules` (what
+`detection.load` answers, once its download is over). A workspace entry: `{id, name, label,
 root, host, remote, folder, pinned, created, worktree, status, error}` —
 `label` the user's name, `remote` (`{kind, detail, connected}`, null on
 this machine) as the editor's `listWindows` names one on another machine, `error` (and no `status`) for one that could not be
@@ -786,8 +742,18 @@ opened again.
 
 A workspace's `status`: `trusted`; `docs` and `modified` (open and unsaved
 documents); `terminals` (each `{id, name, command, agent, title, state,
-bells}`; `state` is `working`, `waiting`, `done`, `idle`, `unknown` or
-`exited`); `procs`; `errors` and `warnings` (from the language servers'
+bells, question, lines, output_at, osc, worked}`; `title` the program in
+the foreground and the title it set, as a terminal tab reads; `state` is
+`working`, `waiting`, `done`, `idle`, `unknown` or `exited`, read by the
+server's rules (`detection.load`) from when output came, shell
+integration's marks (`osc`: a command runs, or ended) and the screen the
+server keeps of it: `question` (`{line, rule, index}`) the line on it that
+asks the user, `lines` its last lines once quiet, `output_at` when it last
+printed (epoch ms), `worked` work nobody has seen); `agent` (`{state,
+terminal}`: the state its agent terminals, or all of them when none runs
+an agent, decide — the first of waiting, working, done, idle, unknown,
+exited that one is in — and that terminal's id; `idle` and none with no
+terminal); `procs`; `errors` and `warnings` (from the language servers'
 latest reports for its open documents); `branch` (read from `.git/HEAD`
 through its filesystem); `viewers` (clients viewing it); `worked` (when
 the user last typed into its files or terminals); and `attention`, why it
@@ -797,61 +763,54 @@ waiting, done or exited — until a client viewing it sends
 
 ## Orchestrator
 
-One server, many workspaces — the editor's Orchestrator, for this split.
-Each workspace is a folder on a host (this machine, an SSH host, a
-container, the local agent) with its own trust, files, terminals, agents
-and language servers. A browser tab views one at a time (`?ws=<id>`);
-switching loads the page for the other one, so its tabs, splits, terminals
-and plugins come back as this browser left them and never mix with
-another's. Two tabs can view two workspaces side by side.
+One server, many workspaces — the editor's Orchestrator. Each workspace is
+a folder on a host (this machine, an SSH host, a container, the local
+agent) with its own trust, files, terminals, agents and language servers.
+A browser tab views one at a time (`?ws=<id>`); switching loads the page
+for the other one, so its tabs, splits, terminals and plugins come back as
+this browser left them and never mix with another's. Two tabs can view two
+workspaces side by side.
 
-- **The dock** (View ▸ Orchestrator Dock, the workspace's name in the top
-  bar; Alt+O moves the keyboard to it and back): a column left of the
-  sidebar listing every workspace, its state at the right edge — `●` needs
-  you, `✓` finished work you haven't looked at, `*` working, `·` idle, `?`
-  no signal, `!` could not be opened (Enter retries) — with its branch,
-  unsaved files, `⊘` restricted and a remote host's mark. Pinned ones come
-  first, then folders (nested; each rolls up its `●` and `✓`) and the rest,
-  or **By date** (Today, This week, Older, by when you last typed in it).
-  A click switches; right-click or F2: Switch, Rename (until renamed, a
-  workspace takes its agent terminal's title), Move to Folder, Pin to Top,
-  Run Agent, Close, Close and Delete Worktree; on a folder: New Subfolder,
-  Rename, Delete. `/` searches. **Menu ▾**: grouping, New Workspace, New
-  Folder, Import Sessions, Workboard, Jump to Attention and Back.
-- **New Workspace…** (`+ New`): the agent — Claude Code, Codex, OpenCode or
-  Aider from the editor's registry (`app/js/agents.js`: how each takes a
-  first prompt, its auto-mode flags), a plain terminal, or a command — and
-  its first prompt; the host and folder (`~` for home, recent ones
-  offered); git: **a new worktree on a new branch** (the default; in
-  `~/.local/share/fresh/workspace-server/worktrees/<repo>/` on the host, the branch
-  `<repo>-N` cut from the default branch unless named) or the folder as it
-  is; trust; a name and a dock folder. **Launch** (Ctrl+Enter) switches to
-  it; **Launch in Background** (Alt+Enter) stays, and the dock shows it being
-  made, and why it failed, with Retry.
-- **Run Agent…**: an agent from the same registry, here, in a terminal tab
-  in the active split; its tab shows its state (`*` working, `●` waiting, `✓` done, `·` idle).
-- **Import Sessions…**: the Claude Code and Codex sessions run outside the
-  editor on a machine (their transcripts, read through its authority);
-  Enter opens New Workspace filled in to resume one (`claude --resume`,
-  `codex resume`) in its folder.
-- **Workboard** (Workboard: Open): every workspace on one board by what it
-  needs — Inbox (Needs you, Ready to review, Working, Parked) or Board
-  (Backlog, Needs me, Working, Review); Tab switches, Enter opens, `n` goes
-  to the next that needs you.
-- The status bar counts the other workspaces that need you or finished
-  (`● 1 needs you  ✓ 1 done`); a click, or **Jump to Attention**, goes to
-  the one waiting longest (**Jump Back** returns). Viewing a workspace that
-  needed you says why in the status bar.
-- **Close Workspace** stops its terminals and agents (asking first) and asks
-  before discarding unsaved files; with **Delete Worktree** its git worktree
-  goes too (the branch stays). Pages viewing it are told.
-- The registry — workspaces with their names, folders, pins, trust,
-  worktrees, and the folders — is kept in
-  `~/.local/share/fresh/workspace-server/orchestrator-<port>.json` on this machine and
-  opened again at start, with the same ids, and the agents that were
-  running in them take up where they left off (`claude --continue`, `codex
-  resume --last`, …; an imported session by its id); one that cannot be
-  opened again is listed with why, to retry or dismiss.
+The dock, New Workspace, Run Agent, Import Sessions, the machines and
+repositories, attention and Jump to Attention are the editor's own
+orchestrator plugin (`plugins/orchestrator.ts`), run in the page as the
+editor runs it (`app/js/editor_plugins.js`); the page draws its panels
+with the widget runtime (`app/js/widget_runtime.js`). What the plugin sees as the
+editor's windows are the server's workspaces:
+
+- `listWindows` lists them (a workspace's agent state is the server's,
+  `workspace.status`; the plugin reads it from `workspace_server_event`),
+  and `window_created` / `window_closed` fire as the server adds and
+  removes them.
+- `setActiveWindow` puts one in front: the page goes to it once the
+  plugins' work in flight is done (awaited calls and `delay`; a timer is
+  not work), taking the dock's open state and keyboard with it.
+- `createWindowWithTerminal` and `attachRemoteAgent` (SSH) open a
+  workspace with its agent (`workspace.open`), in front;
+  `createPreparingWindow` is a placeholder the page keeps until one of
+  them adopts it. `createTerminal` opens a terminal in the viewed
+  workspace (in a tab) or another (`term.open` with `workspace`).
+- `closeWindow` closes one (the viewed one as the page leaves it),
+  `signalWindow` signals its terminals (`workspace.signal`),
+  `deleteWorkspace` forgets a folder (`workspace.forget`).
+- The dock opens at launch as the editor's does (`plugins.list`'s
+  `dock_open`), and its state is remembered for the next
+  (`chrome.dock_open`). Alt+O (`toggle_dock_focus`) moves the keyboard to
+  it and back, or opens it; the workspace's name in the top bar opens it.
+
+The page's own part (`app/js/workspaces.js`): the list `hello` gave, kept
+up to date from the server's news, the page's title and the viewed
+workspace's terminals' states for its tabs. (A workspace's work is seen,
+`workspace.seen`, as the plugin sees it: when it comes in front.) A page whose workspace was
+closed goes to another; with none open, the user's home folder is opened.
+
+The registry — workspaces with their names, folders, pins, trust,
+worktrees, and the dock's folders — is the editor's
+(`~/.local/share/fresh/workspace-server/`) and opened again at start, with
+the same ids, and the agents that were running in them take up where they
+left off (`claude --continue`, `codex resume --last`, …; an imported
+session by its id); one that cannot be opened again is listed with why, to
+retry or dismiss.
 
 ## Themes and colours
 
@@ -979,14 +938,16 @@ A skin is CSS against the client's stable structure. `<html>` carries
 | `#prompt` | the palette and prompts: `.bar` (`.label`, `input`), `.list` (`.item`, `.item.sel`, `.d` its detail), `.hint` |
 | `#popup`, `.ctxmenu` | hover and other pop-ups; every menu — the menu bar's, their submenus and the context menus: `.menu-item` rows (`.check`, `.label`, `.keys`; `.hi` highlighted, `.sub`, `.disabled`), `hr` separators, `.checks` on a menu with a check column |
 | `.panel` | a plugin panel: `.panel-head` (`.t`, `.panel-actions` > `.panel-action` buttons, `.x`), `.panel-body`; placed as `.panel-sidebar`, `.panel-right`, `.panel-bar`, `.panel-dialog` (over a `.backdrop`) |
-| `.ui-*` | the panel kit: `.ui-list` / `.ui-list-row` (`.sel`, `.header`; a tree's pinned ancestor rows `.sticky`, the innermost `.last`; while a row is dragged the list is `.dragging` and its landing row (or the list) `.drop-target`), `.ui-tree-row`, `.ui-input`, `.ui-button` (`.primary`), `.ui-toggle` (`.on`), `.ui-select`, `.ui-markdown` |
+| `.ui-*` | the client's own controls (the explorer, its dialogs): `.ui-list` / `.ui-list-row` (`.sel`, `.header`; a tree's pinned ancestor rows `.sticky`, the innermost `.last`; while a row is dragged the list is `.dragging` and its landing row (or the list) `.drop-target`), `.ui-tree-row`, `.ui-input`, `.ui-button` (`.primary`), `.ui-toggle` (`.on`), `.ui-select`, `.ui-markdown` |
+| `.float-layer`, `.float-box` | a plugin's floating panel: the layer over the client (`.scrim` behind a dialog), its box (`.modal`, `.popup`; `.frameless` for a full page such as the Workboard) with `.float-head` (`.float-title`, `.float-close`) over `.float-body`; docked in the left column it is `.panel.float-dock` |
+| `.w*` | a plugin's panel as the widget runtime draws it, in a floating box, a docked panel or a buffer: `.wpanel` holds `.wrow` / `.wcol`, `.wlabel` (its role: `.title`, `.heading`, `.note`, `.count`, `.key`, `.warning`, `.error`), `.wline`, `.wraw` (rows a plugin lays out in cells), `.wsection` (`legend`), `.wdivider`, `.whints` > `.whint` (`kbd` the key), `.wbutton` (`.primary`, `.danger`, `.bare`), `.wtoggle`, `.wradio` (`.wradio-option.on`), `.wdropdown` (`.wdropdown-value`, `.wdropdown-options` > `.wdropdown-option.sel`), `.wtext` > `.wfield` (`.wcombo`, `.wcompletions` > `.wcompletion.sel`), `.wprose` (markdown: `h1`–`h6`, `.md-code`, `.md-table`, `.md-item` with `.md-mark`), `.wlist` > `.wlist-row` and `.wtree` > `.wtree-row` (`.sel`; `.wtree.cards`; `.wtree-head`, `.wtree-check`, `.wtree-disclosure`, `.wtree-action`), `.wboard` > `.wboard-col` (`.wboard-head`, `.wboard-rule`, `.wboard-body` > `.wboard-card.sel`, `.wboard-empty`; `.wboard.focused`) |
 
 **Colours.** The theme sets its variables (the table above) on `<html>`. A
 skin overrides any of them on `body` or on a part — the parts below inherit
 from there — and leaves the buffers' ink to the theme by scoping the chrome's:
 
 ```css
-.skin-neon-night :is(#topbar, #sidebar, #status, .tabs, #prompt, #popup, .ctxmenu) {
+.skin-neon-night :is(#topbar, #sidebar, #status, .tabs, #prompt, #popup, .ctxmenu, .float-box) {
   --fg: #e6e1f0; --muted: #9a93ad; --panel: #16131f; --accent: #ff2fa0;
 }
 ```
@@ -997,7 +958,11 @@ To follow any editor theme, mix from its ground and ink, as Compact does:
 **Type.** On `body`: `--ui-font` (the chrome's face), `--ui-font-size` (and
 `--ui-font-sm`, `--ui-font-xs`, derived from it), `--editor-font-size` (the
 buffers and terminals; keep `--mono` monospace). All follow `@scale` unless
-the skin sets them. A font can come with the skin: an `@font-face` whose
+the skin sets them. A plugin's panel (`.wpanel`) sets its own from them:
+`--w-font` and `--w-font-size` for its controls, labels and cards (the UI
+font), `--w-mono` and `--w-mono-size` for what it lays out in cells or what
+is typed (raw rows, lists, trees, fields); a skin can set either pair on
+`.wpanel`. A font can come with the skin: an `@font-face` whose
 `src` is a file in its folder, as Bridge bundles Antonio.
 
 **Layout** is plain CSS too: Bridge takes the top bar and the status bar out
@@ -1143,5 +1108,5 @@ declarations it lacks).
   read through the filesystem per walk (a round trip on a remote host).
 - An SSH connection is not re-established if it drops. Agent sessions are
   terminals: their state is read from the stream, as the editor does (a
-  full-screen agent that keeps redrawing reads as working). The orchestrator's gaps against the editor's are in
-  `PLAN.md`.
+  full-screen agent that keeps redrawing reads as working). The orchestrator's host gaps against the editor's are in
+  `docs/internal/web-client-plan.md`.

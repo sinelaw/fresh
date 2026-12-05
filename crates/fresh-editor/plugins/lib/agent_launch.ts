@@ -5,7 +5,7 @@
  * through the `env`/`home` the caller passes in.
  */
 
-import { agentEntryForBase, namedSession, UUID_RE } from "./agent_registry.ts";
+import { AGENT_REGISTRY, agentEntryForBase, namedSession, UUID_RE } from "./agent_registry.ts";
 import type { AgentEntry, AgentPromptArg } from "./agent_types.ts";
 
 /** Split a typed command into argv. Single quotes are literal; a backslash
@@ -232,9 +232,15 @@ export interface AgentLaunchOptions {
 }
 
 export interface AgentLaunchContext {
-  /** The editor's environment; the command's own `env K=V` wins over it. */
+  /** The editor's environment (the variables `agentEnvNames` lists); the
+   *  command's own `env K=V` wins over it. */
   env: (name: string) => string;
   home: string;
+}
+
+/** The environment variables an agent's launch is resolved with. */
+export function agentEnvNames(): string[] {
+  return [...new Set(AGENT_REGISTRY.flatMap((e) => (e.spec.provision?.configDir ? [e.spec.provision.configDir.env] : [])))];
 }
 
 /** What to run, per the registry:
@@ -273,8 +279,8 @@ export function resolveAgentLaunch(
   const transcriptOf = (id: string) => {
     const p = entry.spec.provision;
     if (!p?.transcriptFor || !p.configDir) return undefined;
-    const env = (n: string) => found.env[n] ?? ctx.env(n);
-    const dir = p.configDir(env, ctx.home);
+    const name = p.configDir.env;
+    const dir = (found.env[name] ?? ctx.env(name)) || `${ctx.home}/${p.configDir.home}`;
     return (cwd: string) => p.transcriptFor!(cwd, id, dir);
   };
 

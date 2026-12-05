@@ -6,7 +6,7 @@
 
 import { type LivePlan, type LiveSession, liveBaseName, liveNormPath } from "../lib/live_sessions.ts";
 import { FloatingWidgetPanel, type WidgetEvt, type WidgetSpec, button, col, divider, dropdown, flexSpacer, hintBar, label, labeledSection, list, overlay, radio, raw, row, spacer, styledRow, text, toggle, tree, treeNode } from "../lib/widgets.ts";
-import { noteLayoutChange } from "./activity.ts";
+import { frontChanged } from "./activity.ts";
 import { STATE_SYMBOL, explainState } from "./agent_state.ts";
 import { FRESH_CLI_ALLOW_SCRIPT } from "./agents.ts";
 import { sweepAttention } from "./attention.ts";
@@ -14,7 +14,7 @@ import { dismissPending, retryPending, startPendingWorkspace } from "./create.ts
 import { buildSshSpec } from "./create_spec.ts";
 import { type DockMenuTarget, type DockNode, type DockUi, type MovePick, configuredDockMode } from "./dock_state.ts";
 import { FOLDER_NODE_PREFIX, SESSION_NODE_PREFIX, assignSessionToFolder, createFolder, customNameFor, dateBucketOf, deleteFolder, dockGroupBy, folderById, folderNodeKey, folderOfSession, isPinned, lastInteractionMs, markSessionActiveToday, ownRootKey, recordInteraction, renameFolder, sessionNodeKey, sessionShortName, setDockGroupBy, setPinned, workspaceCustomName } from "./dock_store.ts";
-import { DOCK_CARD_HEIGHT, DOCK_PROJECT_OVERLAY_KEY, MAIN_MENU_PREFIX, MAIN_MENU_PROJECT_KEY, MIN_LIST_ROWS, PROJECT_MENU_KEY, buildCreateFolderSpec, buildDockMenuSpec, buildDockSpec, buildMainMenuSpec, clampMenuIndex, dockNodeAt, dockWidth, dropFolderFor, filterSessions, projectMenuKeys, workspaceFolderMissing } from "./dock_view.ts";
+import { DOCK_CARD_HEIGHT, DOCK_PROJECT_OVERLAY_KEY, MAIN_MENU_PREFIX, MAIN_MENU_PROJECT_KEY, MIN_LIST_ROWS, PROJECT_MENU_KEY, buildCreateFolderSpec, buildDockMenuSpec, buildDockSpec, buildMainMenuSpec, clampMenuIndex, dockNodeAt, dockWidth, dropFolderFor, filterSessions, hasLocalFolder, projectMenuKeys, workspaceFolderMissing } from "./dock_view.ts";
 import { openExplainPopup, renderExplainPopup } from "./explain.ts";
 import { EXTERNAL_FOLDERS_KEY, type ExternalUpdate, LIVE_NODE_PREFIX, applyExternalUpdate, desktopLink, dockExpandedKeys, externalCommand, externalFeed, externalFolderOf, externalFoldersMap, externalGroupKey, externalPlan, folderKeyExpanded, isExternalFolder, isSyntheticFolder, isViewFolder, liveByKey, openLiveOutside, setFolderKeyExpanded, teleportedWorkspace } from "./external.ts";
 import { openForm, openWorkspaceForm, renderForm } from "./form.ts";
@@ -287,7 +287,7 @@ export async function openLiveSession(dk: DockUi, key: string, opts: { dive: boo
   } else {
     try {
       // A cloud session's directory is ours to make (under the data dir).
-      editor.createDir(editor.localPath(plan.root));
+      await editor.createDir(editor.localPath(plan.root));
       const result = await editor.createWindowWithTerminal({
         root: plan.root,
         label: plan.label,
@@ -331,6 +331,24 @@ export async function openLiveSession(dk: DockUi, key: string, opts: { dive: boo
   } else if (dk.openPanel) {
     refreshOpenDialog(dk);
     syncDockSelectionToActive(dk);
+  }
+}
+
+/// Look for every local workspace's folder; redraw the dock when one went
+/// missing or came back.
+export async function refreshMissingFolders(dk: DockUi): Promise<void> {
+  if (dk.missingCheck) return;
+  dk.missingCheck = true;
+  try {
+    const missing = new Set<number>();
+    for (const s of allSessions(dk.sessions)) {
+      if (hasLocalFolder(s) && !(await editor.fileExists(editor.localPath(s.root)))) missing.add(s.id);
+    }
+    const same = missing.size === dk.missingFolders.size && [...missing].every((id) => dk.missingFolders.has(id));
+    dk.missingFolders = missing;
+    if (!same) refreshOpenDialog(dk);
+  } finally {
+    dk.missingCheck = false;
   }
 }
 
@@ -418,11 +436,11 @@ export function syncDockSelectionToActive(dk: DockUi): void {
 
 export function openControlRoom(dk: DockUi, opts: { blurred?: boolean } = {}): void {
   if (dk.openPanel) return;
-  noteLayoutChange(dk.activity);
   reconcileSessions(dk.sync);
-  // Summarise on-disk session content up front so the trivial filter
-  // has data on the first render.
-  scanSessionContent(dk.sync);
+  // Summarise on-disk session content for the trivial filter, and look for
+  // the folders; the dock redraws when they are in.
+  void scanSessionContent(dk.sync).then(() => refreshOpenDialog(dk));
+  void refreshMissingFolders(dk);
   const activeId = editor.activeWindow();
   dk.openDialog = {
     filter: fieldOf(""),
@@ -488,7 +506,6 @@ export function openControlRoom(dk: DockUi, opts: { blurred?: boolean } = {}): v
 }
 
 export function closeOpenDialog(dk: DockUi): void {
-  noteLayoutChange(dk.activity);
   // A dropped move still playing out is filed now: the preview goes with
   // the panel, and so would its `movepreviewend`.
   flushCommittedDockDrops(dk);
@@ -1490,9 +1507,7 @@ export async function attachToWorktree(dk: DockUi, opts: {
       sharedWorktree: false,
       terminalId: result.terminalId,
       state: "idle",
-      // Quiet, not unheard-from (`null` would show `?`): the shell's first
-      // prompt arrives before this row exists, so it never stamps it.
-      lastOutputAt: 0,
+      lastOutputAt: null,
       createdAt: Date.now(),
       branch: opts.branch,
     });
@@ -2506,12 +2521,12 @@ export function onConfigChanged(dk: DockUi): void {
 }
 
 export function onActiveWindowChanged(dk: DockUi): void {
+  // Looking at the window is "seeing" its work: a `done` row goes back to
+  // idle the moment the user switches in.
+  frontChanged(dk.activity);
   const s = getSession(dk.sessions, editor.activeWindow());
   if (s) {
     s.activatedAt = Date.now();
-    // Looking at the window is "seeing" its work: a `done` row goes back
-    // to idle the moment the user switches in.
-    s.workedSinceSeen = false;
     // Switching into a workspace counts as activity for the dock's recency
     // order (persisted at day granularity).
     markSessionActiveToday(dk.dockStore, s);
@@ -2531,7 +2546,6 @@ export function onActiveWindowChanged(dk: DockUi): void {
 // against the new screen width itself (see `Editor::resize` in
 // `lifecycle.rs`).
 export function onResize(dk: DockUi): void {
-  noteLayoutChange(dk.activity);
   if (dk.openDialog && dk.openPanel) {
     // The host re-fits the dock column itself; buildDockSpec refits
     // `listVisibleRows` + content width on the refresh.

@@ -681,10 +681,6 @@ impl Window {
     ///   controls whether the new split becomes the window's active
     ///   split.
     ///
-    /// In all cases the leader pid is registered with the window's
-    /// `process_groups` tracker so cross-window signal operations
-    /// (Stop / Archive / Delete) can reach the spawned process group.
-    ///
     /// Returns `(terminal_id, buffer_id, created_split_id)` on
     /// success. `created_split_id` is `Some` when a split was created
     /// (either explicitly via `direction = Some` or implicitly when
@@ -721,13 +717,6 @@ impl Window {
         let terminal_id = self
             .spawn_terminal_session(cwd, persistent, command, env)
             .ok_or_else(|| "Failed to spawn terminal".to_string())?;
-
-        // Register the leader pid with this window's process_groups
-        // so window-level signal operations reach the spawned group.
-        if let Some(pid) = self.terminal_manager.get(terminal_id).and_then(|h| h.pid()) {
-            let label = format!("terminal #{}", terminal_id.0);
-            self.process_groups.register(pid, label);
-        }
 
         // Compute split-creation behaviour. The two cases (with /
         // without direction) diverge in whether we attach to the
@@ -1364,13 +1353,6 @@ impl Window {
                 self.terminal_buffers
                     .insert(buffer_id, TerminalBuffer::new_live(new_id));
             }
-        }
-
-        // Register the reborn leader pid so window-level signal operations
-        // (Stop / Archive / Delete) reach the new process group.
-        if let Some(pid) = self.terminal_manager.get(new_id).and_then(|h| h.pid()) {
-            self.process_groups
-                .register(pid, format!("terminal #{}", new_id.0));
         }
 
         Some(new_id)

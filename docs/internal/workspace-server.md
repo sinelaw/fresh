@@ -137,17 +137,19 @@ server's document until they are saved.
 
 ## Plugin panels: the browser's own (decided 2026-12-04)
 
-The server holds data; it does not host or draw a browser's UI. Today it
-does for plugin widget panels: `host/widgets.rs` runs each browser panel
-with the editor's `PanelHost` on a server thread, lays it out in character
-cells and answers the `widget.*` ops with the cells to draw, so every key
-and click goes to the server and back and a plugin's dialog in the browser
-looks like terminal text. That goes.
+The server holds data; it does not host or draw a browser's UI. It used
+to for plugin widget panels: `host/widgets.rs` ran each browser panel
+with the editor's `PanelHost` on a server thread, laid it out in character
+cells and answered the `widget.*` ops with the cells to draw, so every key
+and click went to the server and back and a plugin's dialog in the browser
+looked like terminal text. That is gone.
 
 The browser gets a widget runtime of its own. The plugin (already in the
 page), its panels' state and their drawing all live in the page: the
 browser reads the plugin's widget spec and draws real controls with `tree`,
-laid out by CSS. `host/widgets.rs` and the `widget.*` ops are removed.
+laid out by CSS. `host/widgets.rs` and the `widget.*` ops are removed
+(2026-12-04): panes, floating panels, sidebar sections and prompt
+toolbars are all the page's.
 
 | Option | What it is | Outcome |
 |---|---|---|
@@ -192,10 +194,8 @@ the plugin sends the board again), the gaps' motion a CSS animation.
 
 Not built: the kinds dualList, number, popup, component, windowEmbed.
 
-Open: sidebar sections (markdown_toc) and prompt toolbars (git_grep,
-live_grep) are still laid out by the server (`widgets.js`, `widget.*`);
-they stop working in the browser when the server's widget host goes,
-unless the runtime grows to cover them first.
+Sidebar sections (markdown_toc) and prompt toolbars (git_grep) run on the
+runtime too (`sections.js`; the toolbar under the palette's prompt).
 
 The cost accepted: widget behaviour (focus, keys, list and tree navigation,
 toolbar wrapping, dragging) exists in the editor and in the browser, and

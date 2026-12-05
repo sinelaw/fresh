@@ -1499,11 +1499,8 @@ impl Editor {
                 // boot-time discovery can't rediscover it. Best-effort, like
                 // discovery's own GC: a failed unlink just leaves the file to
                 // be retried next launch rather than aborting the delete.
-                if let Err(e) = crate::workspace_server::editor_client::process_server(
-                    &self.dir_context.data_dir,
-                )
-                .forget(&root)
-                {
+                let args = serde_json::json!({ "root": root.to_string_lossy() });
+                if let Err(e) = self.workspace_server_request("workspace.forget", &args) {
                     tracing::warn!(
                         "DeleteWorkspace: could not forget workspace for {:?}: {e}",
                         root
@@ -6951,42 +6948,25 @@ impl Editor {
         }
     }
 
-    /// Fan `signal` out to every process group the window
-    /// identified by `id` is tracking. The window's authority-
-    /// configured signaller (see `app/window/process_group.rs`)
-    /// decides how the signal is delivered. Failures from
-    /// individual groups land in the tracing log so a partial
-    /// failure surfaces without aborting the rest of the
-    /// stop flow.
+    /// Send `signal` to what window `id`'s terminals run: the server's
+    /// `workspace.signal` on the window's workspace, as every client
+    /// stops a workspace's processes.
     fn handle_signal_window(&mut self, id: fresh_core::WindowId, signal: &str) {
-        let Some(window) = self.windows.get_mut(&id) else {
+        let Some(stable_id) = self.windows.get(&id).map(|w| w.stable_id.clone()) else {
             tracing::warn!("Plugin SignalWindow targeted unknown window {:?}", id);
             return;
         };
-        let results = window.process_groups.signal_all(signal);
-        for (entry, result) in results {
-            match result {
-                Ok(true) => tracing::info!(
-                    "SignalWindow {:?}: {} → pid {} ({})",
-                    id,
-                    signal,
-                    entry.leader_pid,
-                    entry.label
-                ),
-                Ok(false) => tracing::debug!(
-                    "SignalWindow {:?}: pid {} ({}) already exited",
-                    id,
-                    entry.leader_pid,
-                    entry.label
-                ),
-                Err(e) => tracing::warn!(
-                    "SignalWindow {:?}: pid {} ({}): {}",
-                    id,
-                    entry.leader_pid,
-                    entry.label,
-                    e
-                ),
-            }
+        let Some(workspace) = self.server_workspace_of(&stable_id) else {
+            tracing::warn!(
+                "SignalWindow {:?}: its workspace is not open on the server",
+                id
+            );
+            return;
+        };
+        let args = serde_json::json!({ "workspace": workspace, "signal": signal });
+        match self.workspace_server_request("workspace.signal", &args) {
+            Ok(r) => tracing::info!("SignalWindow {:?}: {signal} → {r}", id),
+            Err(e) => tracing::warn!("SignalWindow {:?}: {e:#}", id),
         }
     }
 }

@@ -212,30 +212,7 @@ impl TerminalHandle {
     /// Only implemented on Linux (via `/proc/<pgid>/comm`); returns `None`
     /// elsewhere so callers fall back to the OSC title or default name.
     pub fn foreground_process_name(&self) -> Option<String> {
-        #[cfg(target_os = "linux")]
-        {
-            let fd = self.master_fd?;
-            // SAFETY: `fd` is the PTY master, kept open by the writer
-            // thread for the terminal's lifetime. `tcgetpgrp` only reads.
-            let pgid = unsafe { libc::tcgetpgrp(fd) };
-            if pgid <= 0 {
-                return None;
-            }
-            // Local OS introspection of a local fd. The `FileSystem` trait
-            // abstracts the *editing* filesystem (possibly remote); it does
-            // not apply to reading this host's `/proc`.
-            let comm = std::fs::read_to_string(format!("/proc/{pgid}/comm")).ok()?;
-            let name = comm.trim();
-            if name.is_empty() {
-                None
-            } else {
-                Some(name.to_string())
-            }
-        }
-        #[cfg(not(target_os = "linux"))]
-        {
-            None
-        }
+        foreground_process_name(self.master_fd?)
     }
 
     /// Get current dimensions
@@ -1540,5 +1517,34 @@ mod tests {
     fn test_detect_shell() {
         let shell = detect_shell();
         assert!(!shell.is_empty());
+    }
+}
+
+/// Name of the command in the foreground of the PTY whose master is `fd`
+/// (see [`TerminalHandle::foreground_process_name`]); `None` off Linux.
+pub fn foreground_process_name(fd: i32) -> Option<String> {
+    #[cfg(target_os = "linux")]
+    {
+        // SAFETY: `fd` is a PTY master the caller keeps open.
+        // `tcgetpgrp` only reads.
+        let pgid = unsafe { libc::tcgetpgrp(fd) };
+        if pgid <= 0 {
+            return None;
+        }
+        // Local OS introspection of a local fd. The `FileSystem` trait
+        // abstracts the *editing* filesystem (possibly remote); it does
+        // not apply to reading this host's `/proc`.
+        let comm = std::fs::read_to_string(format!("/proc/{pgid}/comm")).ok()?;
+        let name = comm.trim();
+        if name.is_empty() {
+            None
+        } else {
+            Some(name.to_string())
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = fd;
+        None
     }
 }

@@ -106,7 +106,7 @@ export function parentDir(dir: string): string {
 // The editor's resolved home, not the process env: a test that redirects the
 // editor's home directory must redirect what `~/.ssh/config` means with it.
 export function homeDir(): string {
-  return editor.getHomeDir() || editor.getEnv("HOME") || editor.getEnv("USERPROFILE") || "";
+  return editor.getHomeDir();
 }
 
 // A path under the home directory as `~/…`, the way it is usually typed.

@@ -27,14 +27,13 @@ import { MenuLayer } from "./menu.js";
 import { Host } from "./host.js";
 import { Palette } from "./palette.js";
 import { Skins } from "./skins.js";
-import { Orchestrator } from "./orchestrator.js";
+import { Workspaces } from "./workspaces.js";
 import { Session } from "./session.js";
 import { MenuBar } from "./menubar.js";
 import { Macros } from "./macros.js";
 import { EditorPlugins, entriesOf } from "./editor_plugins.js";
 import { UnsavedMarks } from "./unsaved.js";
 import { ViewStates } from "./view_state.js";
-import { WidgetPanels } from "./widgets.js";
 import { Sections } from "./sections.js";
 import { Floats } from "./floating.js";
 import { WidgetRuntime } from "./widget_runtime.js";
@@ -92,9 +91,7 @@ async function main() {
   if (loaded.length === 0) return;
   const wasm = loaded[0];
   useClusters(wasm);
-  // The workspace this page views: `?ws=<id>`, or the server's first. None
-  // when it was closed (or none is open): the page is then the
-  // orchestrator's dock alone.
+  // The workspace this page views: `?ws=<id>`, or the server's first.
   const params = new URLSearchParams(location.search);
   // A query parameter of the page (none: not given).
   /** const queryParam: (String) => String | Null */
@@ -103,7 +100,17 @@ async function main() {
   const hello = await rpc("hello", { workspace: asked === null ? null : Number(asked) });
   session.client = hello.client;
   const ws = hello.workspace;
-  if (ws !== null && params.get("ws") !== String(ws.id)) {
+  // None to view (the one asked for was closed, or none is open): the page
+  // goes to the first the server has, else to the user's home folder,
+  // opened as the editor opens the folder it starts in.
+  if (ws === null) {
+    for (const w of hello.workspaces.slice(0, 1)) { location.assign(`${location.pathname}?ws=${w.id}`); return; }
+    const { home_dir } = await rpc("plugins.list", { file_launch: false });
+    const { workspace } = await rpc("workspace.open", { root: home_dir, trusted: false });
+    location.assign(`${location.pathname}?ws=${workspace.id}`);
+    return;
+  }
+  if (params.get("ws") !== String(ws.id)) {
     params.set("ws", String(ws.id));
     history.replaceState(null, "", `?${params}`);
   }
@@ -116,14 +123,19 @@ async function main() {
     keymap: rpc("keymap.get", {}).catch((e) => { console.warn(`keymap: ${failure(e)}`); return noEditorKeymap(); }),
     config: rpc("config.get", {}),
     indentation: rpc("config.indentation", {}),
-    // The editor's own words for its language servers, in its locale.
+    // The editor's own words for its language servers and its status
+    // bar, in its locale.
     lspStrings: rpc("i18n.strings", { prefix: "lsp." }),
+    statusStrings: rpc("i18n.strings", { prefix: "status." }),
   };
   const editorSettings = await editorAsks.settings;
   const editorKeymap = await editorAsks.keymap;
   const editorConfig = await editorAsks.config;
   const plainIndentation = await editorAsks.indentation;
   const lspStrings = await editorAsks.lspStrings;
+  const statusStrings = await editorAsks.statusStrings;
+  /** const editorStrings: Dict<String> */
+  const editorStrings = Object.fromEntries([...Object.entries(lspStrings.strings), ...Object.entries(statusStrings.strings)]);
   // The page (chrome.js), drawn from the parts once they are made.
   const chrome = new Chrome();
   // What each part asks of the editor: the few functions it needs, not the
@@ -134,6 +146,8 @@ async function main() {
     key: (e) => keyboard.terminalKey(e),
     changed: (id) => { terminalTabs.changed(id); },
     appeared: (id) => { terminalTabs.appeared(id); },
+    // The user did something in the workspace (the plugins hear it).
+    typed: () => { editorPlugins.interacted(); },
   };
   // Skins: report a failure, say something, measure the editor's cell
   // again (a skin's fonts are in), put an editor theme on, pick from a
@@ -255,7 +269,7 @@ async function main() {
   // cursor moved, the auto-close setting, and language server positions.
   const editingEditor = {
     say: (text) => { app.setStatus(text); },
-    edit: (b, ops) => { app.applyEdit(b, ops); },
+    edit: (b, ops) => { app.applyEdit(b, ops); editorPlugins.interacted(); },
     moved: (v, old) => { app.cursorMoved(v, old); },
     autoClose: () => app.settings.flags.auto_close === true,
     lspAvailable: (b) => app.lspAvailable(b),
@@ -263,34 +277,10 @@ async function main() {
     lspPosition: (b, pos) => lspPosition(b, pos),
     lspOffset: (b, line, character) => lspOffset(b, line, character),
   };
-  // The orchestrator: the workspace this page views (its id, root and
-  // trust, and that it was closed); saying, asking and confirming; the keys
-  // it binds; its status bar item; the panels and menus it shows; and the
-  // terminals it reports on and runs agents in.
-  const orchestratorEditor = {
-    retitle: () => { chrome.mark(); },
-    workspaceId: () => { const ids = listOf(app.workspace).map((w) => w.id); return ids.length > 0 ? some(ids[0]) : none(); },
-    root: () => app.root,
-    trusted: () => app.trusted,
-    closed: () => { app.workspace = none(); },
-    say: (text) => { app.setStatus(text); },
-    focus: () => { app.focusPane(app.activePane); },
-    pick: (o) => { app.prompt.openActions(o); },
-    ask: (o) => app.prompt.ask(o),
-    confirm: (title, yes) => prompt.confirm(title, yes),
-    bindKey: (key, id) => { keyboard.bindKey(key, id); },
-    passKey: (key) => { keyboard.passKey(key); },
-    status: (text, o) => { app.statusItem("orchestrator").set(text, { title: o.title, onClick: some(o.onClick) }); },
-    panel: (o) => app.ui.panel(o),
-    shown: (id) => app.ui.shown(id),
-    menu: (items, at) => { app.ui.menu(items, at); },
-    terminals: (states) => { app.terminals.states(states); },
-    runInTerminal: (command, resume) => terminalTabs.run(command, resume),
-  };
   // The parts the editor's plugins draw in: the palette (a plugin's
-  // prompt), and the widget panels the server draws, each one's events to
-  // its own plugin; the application's events; the unsaved changes' marks.
-  // A plugin's toolbar for its prompt: an element the server draws into.
+  // prompt); the application's events; the unsaved changes' marks.
+  // A plugin's toolbar for its prompt: an element the widget runtime
+  // draws its panel into.
   const promptToolbar = document.createElement("div");
   promptToolbar.className = "toolbar";
   promptToolbar.id = "prompt-toolbar";
@@ -298,32 +288,6 @@ async function main() {
   // The plugins' composite buffers, which the server lays out
   // (composite.js).
   const composites = new Composites();
-  const widgetPanels = new WidgetPanels(
-    (plugin, args) => {
-      /** const e: HookEvent */
-      const e = { hook: "widget_event", args };
-      editorPlugins.fireFor(plugin, e);
-    },
-    () => app.themeKey,
-    (text) => { app.report(text); });
-  // The sidebar's sections the editor's plugins mount (sections.js): drawn
-  // after the sidebar's own panels; a key in one that holds the keyboard
-  // is its own first, then the editor's.
-  const sections = new Sections({
-    chrome,
-    panels: widgetPanels,
-    surface: (id) => {
-      const el = document.createElement("div");
-      el.id = id;
-      el.className = "section-surface";
-      return el;
-    },
-    activeBufferId: () => editorPlugins.activeBufferId(),
-    metrics: () => app.metrics,
-    revealSidebar: () => { if (!app.ui.sidebarShown) app.ui.showSidebar(true); },
-    focusEditor: () => { app.focusPane(app.activePane); },
-    key: (e, w) => { keyboard.sectionKey(e, w); },
-  });
   // The plugins' own panels, drawn here (widget_runtime.js): each one's
   // events to its plugin; its rows laid out as the editor lays out a
   // plugin's entries; its mode's keys; a key it and its place leave to
@@ -340,6 +304,21 @@ async function main() {
     typed: (e) => typedBy(e.key, e.ctrlKey || e.metaKey, e.altKey),
     editorKey: (k) => { keyboard.editorKey(k); },
     metrics: () => app.metrics,
+  });
+  // The sidebar's sections the editor's plugins mount (sections.js): drawn
+  // after the sidebar's own panels, each a panel of the widget runtime.
+  const sections = new Sections({
+    chrome,
+    runtime,
+    surface: (id) => {
+      const el = document.createElement("div");
+      el.id = id;
+      el.className = "section-surface";
+      return el;
+    },
+    activeBufferId: () => editorPlugins.activeBufferId(),
+    revealSidebar: () => { if (!app.ui.sidebarShown) app.ui.showSidebar(true); },
+    focusEditor: () => { app.focusPane(app.activePane); },
   });
   // The plugins' floating panels (floating.js): over the page, or in the
   // left column.
@@ -367,12 +346,18 @@ async function main() {
   // watches, and those parts.
   const pluginsEditor /*: PluginsEditor */ = {
     workspaceId: () => listOf(app.workspace).map((w) => w.id),
-    workspaces: () => app.orchestrator.list,
+    authorityLabel: () => listOf(app.workspace).map((w) => w.authority_label).join(""),
+    workspaces: () => app.workspaces.list,
+    // A workspace the plugins opened, listed before the server's news of
+    // it comes.
+    workspaceOpened: (w) => { app.workspaces.added(w); },
+    // A terminal in this page's workspace, in a tab of the active split.
+    runInTerminal: (command, resume) => terminalTabs.run(command, resume),
     root: () => app.root,
     editorConfig: () => app.editorConfig,
     // The configuration with this session's over it, as the server
     // answered a change of the session (`config.set`, `config.declare`).
-    useConfig: (config) => { app.editorConfig = config; },
+    useConfig: (config) => { app.editorConfig = config; app.updateStatus(); },
     // The page opened naming a file (`?open=`): the editor's file launch.
     fileLaunch: () => queryParam("open") !== null,
     keyLabelIn: (command, mode) => keyboard.editorKeymap.labels[command]?.[mode] ?? null,
@@ -385,7 +370,6 @@ async function main() {
     wasm,
     host,
     prompt,
-    widgetPanels,
     runtime,
     composites,
     sections,
@@ -457,7 +441,9 @@ async function main() {
     run: (id) => app.run(id, undefined),
     setStatus: (text) => { app.setStatus(text); },
     modeBinding: (k) => app.modeBinding(k),
-    panelsShown: () => app.activePane.shown.flatMap((v) => runtime.ofBuffer(v.buf.id)),
+    // The plugin's panel holding the keyboard, else the one shown in the
+    // active split (the editor's keys are its).
+    keyboardOwner: () => [...runtime.keyboardOwner(), ...app.activePane.shown.flatMap((v) => runtime.ofBuffer(v.buf.id))].slice(0, 1),
     compositeShown: () => app.activePane.shown.flatMap((v) => composites.ofBuffer(v.buf.id).map((c) => new CompositeIn(c, app.activePane.id))),
     compositeAction: (b) => editorPlugins.compositeAction(b),
     copied: (text) => { editorPlugins.copied(text); },
@@ -546,13 +532,21 @@ async function main() {
   input.setAttribute("autocomplete", "off");
   input.setAttribute("autocapitalize", "off");
   const memory = new LayoutMemory(memoryEditor, remembered);
+  // The workspaces: the page's title, the viewed one's terminals' states,
+  // and that it was closed (the page goes to another).
+  /** const workspacesEditor: WorkspacesEditor */
+  const workspacesEditor = {
+    retitle: () => { chrome.mark(); },
+    terminals: (states) => { app.terminals.states(states); },
+    closed: () => { app.workspace = none(); editorPlugins.viewedClosed(); },
+  };
   const app = new App({
     settings: settingsOf(editorSettings.settings, loadLocal()),
     editorSettings: editorSettings.settings,
     keymaps: editorSettings.keymaps,
     editorConfig: editorConfig.config,
     plainIndentation,
-    editorStrings: lspStrings.strings,
+    editorStrings,
     keyboard,
     clipboard,
     memory,
@@ -562,7 +556,8 @@ async function main() {
     session: remembered,
     workspace: ws,
     params: { get: queryParam },
-    orchestrator: new Orchestrator(orchestratorEditor, hello.workspaces, hello.folders, hello.machines),
+    workspaces: new Workspaces(workspacesEditor, hello.workspaces, hello.folders, ws === null ? null : ws.id),
+    dockFocus: () => floats.toggleDockFocus(),
     skins: new Skins(skinsEditor, ws === null ? null : ws.id),
     editing: new Editing(editingEditor),
     ui: new UIKit(uiEditor, chrome, layer),
@@ -578,7 +573,6 @@ async function main() {
     editorPlugins,
     unsaved,
     viewStates,
-    widgetPanels,
     runtime,
     composites,
   });
@@ -588,7 +582,7 @@ async function main() {
   /** const parts: PageParts */
   const parts = {
     menubar: (b) => { app.menubar.view(b); },
-    title: () => ({ text: app.orchestrator.title(), title: app.keysSaid.workspace, open: () => { app.orchestrator.toggleDock(); } }),
+    title: () => ({ text: app.workspaces.title(), title: app.keysSaid.workspace, open: () => { void app.runPluginAction("orchestrator_dock_toggle"); } }),
     hint: () => app.keysSaid.hint,
     skin: () => ({ label: app.skins.label(), title: app.keysSaid.skin, pick: () => { app.skins.pick(); } }),
     docked: (place) => app.ui.docked(place) || (place === "left" && floats.docked()),

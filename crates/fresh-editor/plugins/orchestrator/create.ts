@@ -418,7 +418,7 @@ export async function freeWorktreeName(projectPath: string, name: string): Promi
   const repoRoot = (await resolveCanonicalRepoRoot(projectPath)) ?? projectPath;
   const taken = async (n: string): Promise<boolean> => {
     const root = editor.pathJoin(editor.getDataDir(), "orchestrator", slugify(repoRoot), n);
-    if (editor.fileExists(editor.localPath(root))) return true;
+    if (await editor.fileExists(editor.localPath(root))) return true;
     const ref = await spawnCollect(
       "git",
       ["-C", repoRoot, "rev-parse", "--verify", "--quiet", `refs/heads/${n}`],
@@ -482,14 +482,14 @@ export async function runLocalCreate(cr: Creator, id: number): Promise<void> {
 
   // Recovery idempotency: a worktree left on disk by an interrupted run is
   // reused rather than re-added (a re-add would fail and error the row).
-  const rootExists = createWorktree && editor.fileExists(editor.localPath(root));
+  const rootExists = createWorktree && (await editor.fileExists(editor.localPath(root)));
   // Whether *this* run put the worktree on disk (vs. reusing an existing one),
   // so a mid-flight dismissal can remove exactly what it created.
   let addedWorktree = false;
   if (createWorktree && !rootExists) {
     setPendingMessage(cr, id, editor.t("dock.pending_adding_worktree"));
     const parent = editor.pathDirname(root);
-    if (!editor.createDir(editor.localPath(parent))) {
+    if (!(await editor.createDir(editor.localPath(parent)))) {
       failPending(cr, id, editor.t("err.mkdir_failed", { path: parent }));
       return;
     }
@@ -646,7 +646,7 @@ export async function runLocalCreate(cr: Creator, id: number): Promise<void> {
   const teach = teachEntry?.systemPrompt ?? null;
 
   const argv = splitAgentCmd(cmd);
-  const { launch: launchArgv, resume: resumeArgv, relaunch, transcript } = resolveAgentLaunch(argv, {
+  const { launch: launchArgv, resume: resumeArgv, relaunch, transcript } = await resolveAgentLaunch(argv, {
     auto: spec.auto,
     prompt: spec.startPrompt,
     systemPrompt: teach ? FRESH_CLI_SYSTEM_PROMPT : undefined,
@@ -672,7 +672,7 @@ export async function runLocalCreate(cr: Creator, id: number): Promise<void> {
       relaunch,
       // Only on this computer: the agent's config folder (and so its
       // transcript) is read from here, and a remote one's is elsewhere.
-      resumeRequires: transcript && isLocalDir(root) ? transcript(root) : undefined,
+      resumeRequires: transcript && (await isLocalDir(root)) ? transcript(root) : undefined,
       // Grow the placeholder the user has been looking at (and may have
       // renamed or filed away) into the live session, keeping its window id
       // and durable workspace id.
@@ -733,9 +733,7 @@ export async function runLocalCreate(cr: Creator, id: number): Promise<void> {
       sharedWorktree,
       terminalId: result.terminalId,
       state: "idle",
-      // Quiet, not unheard-from (`null` would show `?`): the shell's first
-      // prompt arrives before this row exists, so it never stamps it.
-      lastOutputAt: 0,
+      lastOutputAt: null,
       createdAt: Date.now(),
       branch: reportedBranch || undefined,
     });

@@ -108,6 +108,90 @@ impl DockOpenPolicy {
     }
 }
 
+/// How a launch finds the dock: the plugin that declared it, its
+/// declaration, and whether the slot opens.
+pub(crate) struct DockStart<'a> {
+    pub(crate) plugin: &'a str,
+    pub(crate) decl: &'a crate::services::plugins::manifest::DockDeclaration,
+    policy: DockOpenPolicy,
+    legacy: bool,
+    pub(crate) open: bool,
+}
+
+/// Whether a launch opens the dock slot (see
+/// [`Editor::apply_startup_dock_chrome`]): the one decision, for the editor
+/// and for the server's other clients. None: no plugin declares a dock.
+pub(crate) fn dock_at_start<'a>(
+    manifests: &'a HashMap<String, PluginManifest>,
+    plugins: &HashMap<String, crate::config::PluginConfig>,
+    remembered_open: Option<bool>,
+    file_launch: bool,
+) -> Option<DockStart<'a>> {
+    // One slot, so one declaration: the lowest name wins, deterministically.
+    let docks = || {
+        manifests
+            .iter()
+            .filter_map(|(name, m)| m.chrome.dock.as_ref().map(|d| (name, d)))
+    };
+    let (name, decl) = docks().min_by_key(|(name, _)| *name)?;
+    let claimants = docks().count();
+    if claimants > 1 {
+        tracing::warn!("plugin manifest: {claimants} plugins declare the dock; {name} wins");
+    }
+    let stored = decl
+        .open_setting
+        .as_deref()
+        .and_then(|key| plugins.get(name.as_str()).and_then(|c| c.settings.get(key)));
+    let policy = DockOpenPolicy::read(stored);
+    let open = match policy {
+        _ if file_launch => false,
+        DockOpenPolicy::Never => false,
+        DockOpenPolicy::Always => true,
+        DockOpenPolicy::Auto => decl.open && remembered_open != Some(false),
+    };
+    Some(DockStart {
+        plugin: name,
+        decl,
+        policy,
+        legacy: DockOpenPolicy::is_legacy(stored),
+        open,
+    })
+}
+
+/// Remember whether the dock was open when a session ended (`chrome.json`,
+/// keeping what else it holds).
+pub(crate) fn remember_dock_open(fs: &dyn FileSystem, data_dir: &Path, open: bool) {
+    let mut dock = read_dock_chrome_state(fs, data_dir);
+    dock.open = Some(open);
+    write_dock_chrome_state(fs, data_dir, dock);
+}
+
+/// Write `chrome.json` as `dock`. Atomic (tmp + rename), best-effort.
+fn write_dock_chrome_state(fs: &dyn FileSystem, data_dir: &Path, dock: DockChromeState) {
+    let path = chrome_state_path(data_dir);
+    let bytes = match serde_json::to_vec_pretty(&ChromeState { dock }) {
+        Ok(b) => b,
+        Err(e) => {
+            tracing::warn!("chrome state: failed to serialise: {e}");
+            return;
+        }
+    };
+    if let Some(dir) = path.parent() {
+        if let Err(e) = fs.create_dir_all(dir.as_host()) {
+            tracing::warn!("chrome state: failed to create {dir:?}: {e}");
+            return;
+        }
+    }
+    let tmp = path.with_extension("json.tmp");
+    if let Err(e) = fs.write_file(tmp.as_host(), &bytes) {
+        tracing::warn!("chrome state: failed to write {tmp:?}: {e}");
+        return;
+    }
+    if let Err(e) = fs.rename(tmp.as_host(), path.as_host()) {
+        tracing::warn!("chrome state: failed to rename {tmp:?} → {path:?}: {e}");
+    }
+}
+
 impl Editor {
     /// Decide the dock's startup chrome, before the first frame. No dock
     /// declared, no column.
@@ -135,36 +219,18 @@ impl Editor {
             self.set_dock_width_cols(cols);
         }
 
-        // One slot, so one declaration: the lowest name wins, deterministically.
-        let docks = || {
-            manifests
-                .iter()
-                .filter_map(|(name, m)| m.chrome.dock.as_ref().map(|d| (name, d)))
-        };
-        let Some((name, decl)) = docks().min_by_key(|(name, _)| *name) else {
+        let Some(start) = dock_at_start(
+            manifests,
+            &self.config.plugins,
+            remembered.open,
+            self.file_launch,
+        ) else {
             return;
         };
-        let claimants = docks().count();
-        if claimants > 1 {
-            tracing::warn!("plugin manifest: {claimants} plugins declare the dock; {name} wins");
-        }
-        self.dock_width_rule = decl.width;
-
-        let setting = decl.open_setting.clone();
-        let stored = setting.as_deref().and_then(|key| {
-            self.config
-                .plugins
-                .get(name.as_str())
-                .and_then(|c| c.settings.get(key))
-        });
-        let policy = DockOpenPolicy::read(stored);
-        let legacy = DockOpenPolicy::is_legacy(stored);
-        self.dock_reserved = match policy {
-            _ if self.file_launch => false,
-            DockOpenPolicy::Never => false,
-            DockOpenPolicy::Always => true,
-            DockOpenPolicy::Auto => decl.open && remembered.open != Some(false),
-        };
+        self.dock_width_rule = start.decl.width;
+        self.dock_reserved = start.open;
+        let (name, policy, legacy) = (start.plugin.to_string(), start.policy, start.legacy);
+        let setting = start.decl.open_setting.clone();
         tracing::debug!(
             plugin = %name,
             reserved = self.dock_reserved,
@@ -290,34 +356,13 @@ impl Editor {
     /// Read-merge-write, atomic (tmp + rename), best-effort.
     fn persist_dock_chrome(&self, open: Option<bool>) {
         let fs = &*self.local_filesystem;
-        let path = chrome_state_path(&self.dir_context.data_dir);
         let mut dock = read_dock_chrome_state(fs, &self.dir_context.data_dir);
         dock.width_percent = self.dock_width_percent;
         dock.width = None;
         if let Some(open) = open {
             dock.open = Some(open);
         }
-        let bytes = match serde_json::to_vec_pretty(&ChromeState { dock }) {
-            Ok(b) => b,
-            Err(e) => {
-                tracing::warn!("chrome state: failed to serialise: {e}");
-                return;
-            }
-        };
-        if let Some(dir) = path.parent() {
-            if let Err(e) = fs.create_dir_all(dir.as_host()) {
-                tracing::warn!("chrome state: failed to create {dir:?}: {e}");
-                return;
-            }
-        }
-        let tmp = path.with_extension("json.tmp");
-        if let Err(e) = fs.write_file(tmp.as_host(), &bytes) {
-            tracing::warn!("chrome state: failed to write {tmp:?}: {e}");
-            return;
-        }
-        if let Err(e) = fs.rename(tmp.as_host(), path.as_host()) {
-            tracing::warn!("chrome state: failed to rename {tmp:?} → {path:?}: {e}");
-        }
+        write_dock_chrome_state(fs, &self.dir_context.data_dir, dock);
     }
 
     /// The dock column's width as the host would carve it now, mounted or

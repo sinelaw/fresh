@@ -12,9 +12,9 @@
  *   | {t: "del", pos: Number, len: Number, nl: Number}
  */
 
-// A JSON value: what a plugin hands the client to pass on as it is (a
-// widget panel's spec, which the server reads), and what the client hands
-// a plugin's handler as the editor would (a hook's arguments).
+// A JSON value: what a plugin hands the client to pass on as it is, and
+// what the client hands a plugin's handler as the editor would (a hook's
+// arguments).
 /** type Json = Null | Boolean | Number | String | Json[] | Dict<Json> */
 // A widget panel's event, as its plugin's `widget_event` hook hears it.
 /** type WidgetEvent = {
@@ -26,21 +26,6 @@
  *   focus_key: String,
  * } */
 
-// An operation on a mounted widget panel (widgets.js `send`), as the
-// server's `widget.*` requests take it, less the panel's plugin and id.
-/** type WidgetOp =
- *   | {op: "widget.mount", args: {spec: Json, options: Json, width: Number, height: Number, theme: String, place: String}}
- *   | {op: "widget.resize", args: {width: Number, height: Number}}
- *   | {op: "widget.update", args: {spec: Json}}
- *   | {op: "widget.mutate", args: {mutation: Json}}
- *   | {op: "widget.command", args: {action: Json}}
- *   | {op: "widget.key", args: {key: String, text: String, mode: String}}
- *   | {op: "widget.text", args: {text: String}}
- *   | {op: "widget.toggle", args: {key: String}}
- *   | {op: "widget.pointer", args: {input: PointerInput}}
- *   | {op: "widget.focus", args: {focused: Boolean}}
- *   | {op: "widget.close", args: {}}
- *   | {op: "widget.tick", args: {}} */
 // A plugin's widget panel as this client's widget runtime reads it
 // (widget_spec.js, from `plugins/lib/widgets.ts`' builders): the kinds the
 // orchestrator and workboard plugins use. `key` is "" for a widget given none.
@@ -48,7 +33,7 @@
  *   | {kind: "row", key: String, children: WSpec[], wrap: Boolean, justifyEnd: Boolean}
  *   | {kind: "col", key: String, children: WSpec[]}
  *   | {kind: "hintBar", key: String, entries: WHint[]}
- *   | {kind: "label", key: String, text: String, segments: WSegment[], style: Style | Null, labelWidth: Number, wrap: Boolean, elide: String}
+ *   | {kind: "label", key: String, text: String, segments: WSegment[], style: Style | Null, labelWidth: Number, wrap: Boolean, elide: String, role: String}
  *   | {kind: "raw", key: String, entries: Entry[]}
  *   | {kind: "toggle", key: String, checked: Boolean, label: String, labelFirst: Boolean, labelWidth: Number, disabled: Boolean, indeterminate: Boolean}
  *   | {kind: "dropdown", key: String, options: String[], selectedIndex: Number, label: String, labelWidth: Number, placeholder: String}
@@ -104,23 +89,6 @@
  *   mode: String | Null,
  *   label_align: String | Null,
  * } */
-// What the pointer did on a panel, at cell (`x`, `y`) of its box: `kind`
-// "press", "release", "move" or "wheel"; `button` ("left", "right",
-// "middle") for a press or release (else ""); `clicks` for a press (else
-// 0); `delta` (notches, positive down or right) and `axis` ("vertical",
-// "horizontal") for a wheel (else 0 and "").
-/** type PointerInput = {
- *   kind: String,
- *   x: Number,
- *   y: Number,
- *   button: String,
- *   clicks: Number,
- *   delta: Number,
- *   axis: String,
- *   ctrl: Boolean,
- *   alt: Boolean,
- *   shift: Boolean,
- * } */
 
 // The editor's plugins' own values (js/boundary/plugin_scope.js): a
 // plugin's scope (its `globalThis`), a function of its, what it names a
@@ -169,6 +137,65 @@
  *   strike: Boolean,
  * } */
 /** type HelpManual = {name: String, text: String, styles: StyledRange[]} */
+// The editor's Settings, as its settings screen builds them (the server's
+// settings_ui.rs: `settings.pages`, `settings.entry`, `settings.entry_save`,
+// `settings.save`): pages of settings, each with its control.
+/** type SettingsPages = {pages: SettingsPage[], layer: String} */
+/** type SettingsPage = {
+ *   name: String,
+ *   display_name: String,
+ *   path: String,
+ *   description: String | Null,
+ *   items: SettingItem[],
+ *   subpages: SettingsPage[],
+ *   parent: String | Null,
+ * } */
+/** type SettingItem = {
+ *   path: String,
+ *   name: String,
+ *   description: String | Null,
+ *   control: SettingControl,
+ *   default: Json,
+ *   modified: Boolean,
+ *   layer: String,
+ *   read_only: Boolean,
+ *   nullable: Boolean,
+ *   is_null: Boolean,
+ *   section: String | Null,
+ * } */
+/** type SettingEntry = {key: String, value: Json} */
+/** type SettingOption = {value: String, name: String} */
+/** type SettingRow = {text: String, detail: String} */
+/** type SettingWrite = {path: String, value: Json} */
+/** type SettingControl =
+ *   | {kind: "toggle", checked: Boolean, inherited: Boolean}
+ *   | {kind: "number", value: Number, min: Number | Null, max: Number | Null, integer: Boolean, percent: Boolean}
+ *   | {kind: "dropdown", options: String[], values: String[], selected: Number}
+ *   | {kind: "text", value: String, placeholder: String}
+ *   | {kind: "text_list", items: String[], integer: Boolean}
+ *   | {kind: "dual_list", options: SettingOption[], included: String[], excluded: String[]}
+ *   | {kind: "map", entries: SettingEntry[], previews: String[], no_add: Boolean, editable: Boolean, inline: InlineValues | Null}
+ *   | {kind: "object_array", items: Json[], rows: SettingRow[], editable: Boolean}
+ *   | {kind: "json", text: String}
+ *   | {kind: "complex", type_name: String}
+ */
+// A plain-valued map's values as controls, edited in its rows: each
+// entry's, in order, and a new entry's (handed back with the keys).
+/** type InlineValues = {values: SettingControl[], blank: SettingControl} */
+// An entry's fields (a map entry's first is its key, `__key__`).
+/** type SettingsEntry = {items: SettingItem[], is_new: Boolean, no_delete: Boolean} */
+// A setting or entry field as edited: its control, and whether it is left
+// unset (inherited).
+/** type SettingEdit = {path: String, control: SettingControl, is_null: Boolean} */
+// An entry editor of those open one over another: the field of the one
+// below holding its entry ("" for the first: the setting's own), the
+// entry's index there (none: a new one), and its fields as edited.
+/** type EntryLevel = {field: String, entry: Number | Null, items: SettingEdit[]} */
+/** type SettingsEntrySaved = {
+ *   control: SettingControl,
+ *   changes: SettingWrite[],
+ *   deletions: String[],
+ * } */
 // A suggestion a plugin gives its prompt (`setPromptSuggestions`): its
 // text, and the value it puts in the input (none: its text).
 /** type PromptSuggestion = {
@@ -360,7 +387,10 @@
 // estimated line length, and each plugin's settings; the plugins read the
 // whole of it (`getConfig`).
 /** type EditorConfig = {
- *   editor: {estimated_line_length: Number},
+ *   editor: {
+ *     estimated_line_length: Number,
+ *     status_bar: {left: String[], right: String[], separator: String},
+ *   },
  *   file_browser: {show_hidden: Boolean},
  *   plugins: Dict<{settings: Dict<Json> | Undefined}>,
  * } */
@@ -400,7 +430,11 @@
  *   | {hook: "plugins_loaded", args: {}}
  *   | {hook: "editor_initialized", args: {}}
  *   | {hook: "after_file_explorer_change", args: {path: String}}
- *   | {hook: "ready", args: {}} */
+ *   | {hook: "ready", args: {}}
+ *   | {hook: "window_created", args: {id: Number, label: String, root: String}}
+ *   | {hook: "window_closed", args: {id: Number}}
+ *   | {hook: "window_interaction", args: {window_id: Number}}
+ *   | {hook: "workspace_server_event", args: {event: ServerEvent}} */
 // Where the keyboard is (`region`: "editor", "explorer", "dock" or
 // "section"; for a section, its plugin and panel).
 /** type ChromeFocusArgs = {
@@ -1002,7 +1036,9 @@
 
 /** type Point = {x: Number, y: Number} */
 
-/** type BoxProps = {class: String} */
+// A box's class, and its key among its siblings ("": its place): a box
+// given another key is another box (its scroll, its children's state anew).
+/** type BoxProps = {class: String, key: String} */
 /** type TextProps = {
  *   class: String,
  *   dim: Boolean,
@@ -1161,6 +1197,7 @@
  *   | {kind: "col", props: BoxProps, children: UINode[]}
  *   | {kind: "spacer"}
  *   | {kind: "text", props: TextProps, text: String}
+ *   | {kind: "prose", props: BoxProps, md: String}
  *   | {kind: "button", props: ButtonProps, label: String}
  *   | {kind: "toggle", props: ToggleProps, label: String}
  *   | {kind: "checkbox", props: CheckboxProps, label: String}
@@ -1520,12 +1557,18 @@
  *   title: String,
  *   state: String,
  *   bells: Number,
+ *   question: {line: String, rule: String, index: Number} | Null,
+ *   lines: String[],
+ *   output_at: Number | Null,
+ *   osc: Boolean | Null,
+ *   worked: Boolean,
  * } */
 /** type WorkspaceStatus = {
  *   trusted: Boolean,
  *   docs: Number,
  *   modified: Number,
  *   terminals: TermInfo[],
+ *   agent: {state: String, terminal: Number | Null},
  *   procs: Number,
  *   errors: Number,
  *   warnings: Number,
@@ -1589,6 +1632,7 @@
  *   name: String,
  *   root: String,
  *   host: HostSpec,
+ *   authority_label: String,
  *   trusted: Boolean,
  *   terminals: TermInfo[],
  *   lsp: String[],
@@ -1672,6 +1716,7 @@
  *   key: (DomEvent<El>) => Boolean,
  *   changed: (Number) => Undefined,
  *   appeared: (Number) => Undefined,
+ *   typed: () => Undefined,
  * } */
 // What the palette asks of the editor (palette.js): where the active view
 // is, go to a line (from 0), the commands, buffers, root and recent files

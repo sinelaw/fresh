@@ -164,8 +164,6 @@ export function activate(app) {
   };
   // The theme shown: the settings' (chosen last, kept with them).
   let current = fresh.settings(app).theme;
-  // The theme's name at the end of the status bar opens the picker.
-  const item = fresh.statusItem(app, "theme");
   // Applying in order: a slow fetch for an earlier preview never lands
   // after a later one.
   let shown = Promise.resolve(undefined);
@@ -174,7 +172,6 @@ export function activate(app) {
     current = key;
     fresh.settings(app).theme = key;
     fresh.saveSettings(app);
-    item.set(key.replace(/^skin\//, ""), { title: "Theme: Select Theme…", onClick: () => { fresh.run(app, "theme.select"); } });
     return show(key);
   };
   fresh.on(app, "app.ready", () => { choose(fresh.settings(app).theme); });

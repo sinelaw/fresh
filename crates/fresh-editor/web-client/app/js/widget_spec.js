@@ -119,7 +119,7 @@ export function specOf(host, v) {
   }
   if (kind === "label") {
     const segments = items(o, "segments").map((s) => { const g = fieldsOf(s, "a segment"); return { text: text(g, "text", ""), style: styleIn(g, "style") }; });
-    return { kind: "label", key, text: text(o, "text", ""), segments, style: styleIn(o, "style"), labelWidth: num(o, "labelWidth", 0), wrap: flag(o, "wrap", false), elide: text(o, "elide", "none") };
+    return { kind: "label", key, text: text(o, "text", ""), segments, style: styleIn(o, "style"), labelWidth: num(o, "labelWidth", 0), wrap: flag(o, "wrap", false), elide: text(o, "elide", "none"), role: text(o, "role", "plain") };
   }
   if (kind === "raw") return { kind: "raw", key, entries: host.entries(items(o, "entries")) };
   if (kind === "toggle") {

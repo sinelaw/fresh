@@ -42,6 +42,9 @@ export interface DockStore {
   server: ServerDock;
   // Called when the server's dock changed behind the plugin's back.
   onServerChange: (() => void) | null;
+  // Given each workspace's status as the server tells it (null: the
+  // workspace stopped), by stable id: the activity module's.
+  onStatus: ((stableId: string, status: unknown) => void) | null;
   // Lazily-hydrated in-memory caches, written through to global state on
   // every mutation so a later read (or the next launch) sees the change.
   folders: DockFolder[] | null;
@@ -63,6 +66,7 @@ export function createDockStore(sessions: Sessions): DockStore {
     sessions,
     server: { folders: [], byStable: new Map() },
     onServerChange: null,
+    onStatus: null,
     folders: null,
     assign: null,
     expanded: null,
@@ -144,7 +148,7 @@ function ask(ds: DockStore, op: string, args: Record<string, unknown>): void {
 }
 
 // The server's workspace `s` is, when it is one.
-function serverWorkspace(ds: DockStore, s: AgentSession) {
+export function serverWorkspace(ds: DockStore, s: AgentSession) {
   return s.stableId ? ds.server.byStable.get(s.stableId) : undefined;
 }
 
@@ -153,13 +157,15 @@ function serverWorkspace(ds: DockStore, s: AgentSession) {
 // while the server did not list them yet go to the server.
 export async function syncDockServer(ds: DockStore): Promise<void> {
   const r = (await editor.workspaceServer("workspace.list", {})) as {
-    workspaces: { id: number; stable_id?: string; root: string; folder: string }[];
+    workspaces: { id: number; stable_id?: string; root: string; folder: string; status?: unknown }[];
     folders: string[];
   };
   ds.server.folders = [...r.folders];
   ds.server.byStable.clear();
   for (const w of r.workspaces) {
-    if (w.stable_id) ds.server.byStable.set(w.stable_id, { id: w.id, root: w.root, folder: w.folder ?? "" });
+    if (!w.stable_id) continue;
+    ds.server.byStable.set(w.stable_id, { id: w.id, root: w.root, folder: w.folder ?? "" });
+    ds.onStatus?.(w.stable_id, w.status ?? null);
   }
   ds.folders = null;
   bringOverLegacyFolders(ds);
@@ -237,16 +243,25 @@ function fileWithServer(ds: DockStore, sid: string): void {
 }
 
 // What the server told its clients: a workspace's folder, or the folders,
-// changed.
+// changed; or a workspace's status (to `onStatus`).
 export function onWorkspaceServerEvent(ds: DockStore, ev: { ev: string; [key: string]: unknown }): void {
+  if (ev.ev === "workspace.status") {
+    for (const [sid, w] of ds.server.byStable) {
+      if (w.id === ev.workspace) ds.onStatus?.(sid, ev.status);
+    }
+    return;
+  }
   if (ev.ev === "workspace.added" || ev.ev === "workspace.changed") {
-    const w = ev.workspace as { id: number; stable_id?: string; root: string; folder?: string };
+    const w = ev.workspace as { id: number; stable_id?: string; root: string; folder?: string; status?: unknown };
     if (!w.stable_id) return;
     ds.server.byStable.set(w.stable_id, { id: w.id, root: w.root, folder: w.folder ?? "" });
+    ds.onStatus?.(w.stable_id, w.status ?? null);
     fileWithServer(ds, w.stable_id);
   } else if (ev.ev === "workspace.removed") {
     for (const [sid, w] of ds.server.byStable) {
-      if (w.id === ev.workspace) ds.server.byStable.delete(sid);
+      if (w.id !== ev.workspace) continue;
+      ds.server.byStable.delete(sid);
+      ds.onStatus?.(sid, null);
     }
   } else if (ev.ev === "orchestrator.folders") {
     ds.server.folders = [...(ev.folders as string[])];

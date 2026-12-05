@@ -2244,6 +2244,18 @@ type LabelAlign = "left" | "right";
 * wrapping text, which has no overflow to mark.
 */
 type Elide = "none" | "tail" | "head";
+/**
+* What a `Label` is for: the part a skin, a theme or a screen reader keys
+* on, where a plugin otherwise picked inks itself (a bold title, a dim
+* counter, a key in the help colour).
+*
+* **Each client draws a role its own way.** The terminal draws it from the
+* theme keys the plugins used to spell out (`render_label`); the browser
+* draws it as a class a skin styles (`.wlabel.title`). A `style` on the
+* label still applies on top, for an ink that is the row's own (a state's
+* colour), not the role's.
+*/
+type LabelRole = "plain" | "title" | "heading" | "note" | "count" | "key" | "warning" | "error";
 type TreeNode = {
 	/**
 	* The pre-rendered row content (text + per-row overlays).
@@ -3205,6 +3217,10 @@ type WidgetSpec = {
 	* Ignored when `wrap` is set.
 	*/
 	elide: Elide;
+	/**
+	* What the row is for. See `LabelRole`.
+	*/
+	role: LabelRole;
 } | {
 	"kind": "raw";
 	entries: Array<TextPropertyEntry>;
@@ -6637,6 +6653,10 @@ interface EditorAPI {
 	off(eventName: string, handlerName: string): void;
 	/**
 	* Get an environment variable
+	* 
+	* The web client answers with a promise of the same value (the
+	* workspace server's environment, where its programs run), so a plugin
+	* that runs there awaits it; awaiting the editor's answer costs nothing.
 	*/
 	getEnv(name: string): string | null;
 	/**
@@ -6997,6 +7017,10 @@ interface EditorAPI {
 	* component, and a key may not be empty or start with a dot; otherwise
 	* nothing is written and false is returned. Use this instead of
 	* hand-rolling a temp-file-and-rename dance in a directory of your own.
+	* 
+	* The web client keeps the state as read when its plugins load: it
+	* answers these at once and writes through to its server, dropping a
+	* value the server refuses once it says so.
 	*/
 	stateSet(namespace: string, key: string, value: string): boolean;
 	/**
@@ -7357,6 +7381,10 @@ interface EditorAPI {
 	* Follows symlinks. Returns `null` for a path that does not exist rather than
 	* throwing. Otherwise returns `{ isFile, isDir, size, readonly }`, with `size`
 	* in bytes.
+	* 
+	* The web client answers with a promise of the same value (its files
+	* are the workspace server's), so a plugin that runs there awaits it;
+	* awaiting the editor's answer costs nothing.
 	*/
 	fileStat(path: string | LocalPath | WindowPath | AuthorityPath): unknown;
 	/**

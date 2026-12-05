@@ -28,14 +28,16 @@ import { listOf, found, some, none } from "./maybe.js";
 import { syncRows, syncMap, syncFlatRows } from "./wasm.js";
 import { bufferHandle } from "./host.js";
 import { action, actionOf, SEPARATOR } from "./menu.js";
-import { cmd as menuRow, SEP, COMPOSE_TOGGLE } from "./menubar.js";
+import { cmd as menuRow, SEP } from "./menubar.js";
 import { Highlighting, LineSyntax, loadHighlighting } from "./hl.js";
 import { Session } from "./session.js";
 import { Terminals } from "./terminal.js";
 import { Grammars } from "./grammars.js";
 import { settingsOf, editorOf, localOf, saveLocal, changes } from "./settings.js";
-import { EditorPlugins } from "./editor_plugins.js";
+import { EditorPlugins, toPlugins } from "./editor_plugins.js";
+import { Workspaces } from "./workspaces.js";
 import { Keyboard } from "./keyboard.js";
+import { proseView } from "./prose.js";
 import { CopyPaste, copyText, UNHELD_COPY } from "./clipboard.js";
 import { LayoutMemory } from "./layout_memory.js";
 import { TerminalTabs } from "./terminal_tabs.js";
@@ -46,7 +48,6 @@ import { leaf, fork, paneAt, forkAt, panesOf, leavesOf, everyPaneOf, withSplitBy
 import { UnsavedMarks } from "./unsaved.js";
 import { ViewStates } from "./view_state.js";
 import { Chrome } from "./chrome.js";
-import { WidgetPanels } from "./widgets.js";
 import { WidgetRuntime } from "./widget_runtime.js";
 import { Composites } from "./composite.js";
 
@@ -83,6 +84,8 @@ function styledPart(r) {
 function procResult(code, stdout, stderr) { return { code, stdout, stderr }; }
 // A part's item in the status bar.
 /** type StatusFact = {text: String, title: String, onClick: (() => Undefined) | Null} */
+// The status bar's facts, its two sides', as the configuration lays them.
+/** type StatusBar = {left: StatusFact[], right: StatusFact[], separator: String} */
 /** function statusFact() => StatusFact */
 function statusFact() { return { text: "", title: "", onClick: null }; }
 /** function statusFactOf(
@@ -200,8 +203,8 @@ export function lspPosition(b, pos) {
 /** function indentationKey(b: Buffer) => String */
 function indentationKey(b) { return JSON.stringify([filePath(b.origin).at(0) ?? null, b.language]); }
 
-// The popup shown: its text and where (`left`, `top`, in px).
-/** type PopupShown = {text: String, left: Number, top: Number} */
+// The popup shown: its markdown and where (`left`, `top`, in px).
+/** type PopupShown = {md: String, left: Number, top: Number} */
 /** function noPopup() => PopupShown[] */
 function noPopup() { return []; }
 
@@ -255,8 +258,8 @@ export class App {
 
 // The status bar's facts, and what they say (to redraw only when that
     // changes).
-    /** this.statusFacts: StatusFact[] */
-    this.statusFacts = [];
+    /** this.statusFacts: StatusBar */
+    this.statusFacts = { left: [], right: [], separator: "" };
     this.statusSig = "";
     // The popup shown (a list of at most one).
     this.popupShown = noPopup();
@@ -318,14 +321,9 @@ export class App {
     // browser keeps (settings.js).
     const settings /*: Settings */ = c.settings;
     this.settings = settings;
-    // The theme the page shows (a preview's while one is up): the key the
-    // server resolves for the widget panels it draws.
+    // The theme the page shows (a preview's while one is up).
     /** this.themeKey: String */
     this.themeKey = settings.theme;
-    // The editor's plugins' widget panels, which the server draws
-    // (widgets.js): each one's events to its own plugin.
-    /** this.widgetPanels: WidgetPanels */
-    this.widgetPanels = c.widgetPanels;
     // The plugins' own panels, drawn here (widget_runtime.js).
     /** this.runtime: WidgetRuntime */
     this.runtime = c.runtime;
@@ -358,7 +356,12 @@ export class App {
     // `getAllDiagnostics`.
     /** this.published: Map<String, PublishedDiagnostic[]> */
     this.published = new Map(ws.flatMap((w) => Object.entries(w.published)));
-    this.orchestrator = c.orchestrator;
+    /** this.workspaces: Workspaces */
+    this.workspaces = c.workspaces;
+    // The keyboard to the docked panel and back (`toggle_dock_focus`):
+    // false when none is docked.
+    /** this.dockFocus: () => Boolean */
+    this.dockFocus = c.dockFocus;
     this.skins = c.skins;
     /** this.editing: Editing */
     this.editing = c.editing;
@@ -401,9 +404,8 @@ export class App {
     await this.skins.load();
     document.body.style.setProperty("--editor-zoom", String(this.settings.zoom));
     this.measure();
-    // The workspace's name heads the page (the orchestrator keeps it).
-    if (ws) this.orchestrator.renderTitle();
-    else document.title = "Workspaces — Fresh";
+    // The workspace's name heads the page.
+    this.workspaces.renderTitle();
     this.showKeys();
     connectEvents((ev) => { this.onEvent(ev); });
     if (ws) this.session.open(hostText(ws.host), ws.root);
@@ -412,10 +414,16 @@ export class App {
     this.registerCoreCommands();
     for (const c of this.macros.commands()) this.commands.set(c.id, { title: c.title, run: asCommand(c.run), source: "core", hidden: () => false });
     for (const c of this.menubar.commands()) this.commands.set(c.id, { title: c.title, run: asCommand(c.run), source: "core", hidden: () => true });
-    for (const c of this.orchestrator.commands()) this.commands.set(c.id, { title: c.title, run: c.run, source: "core", hidden: () => false });
-    this.orchestrator.listen();
+    // The keyboard to the dock and back, as the editor's
+    // `toggle_dock_focus`: with none docked, the orchestrator's dock opens.
+    this.commands.set("orchestrator.focus", {
+      title: "Toggle Dock Focus", source: "core", hidden: () => false,
+      run: async () => { if (!this.dockFocus()) await this.runPluginAction("orchestrator_dock_toggle"); },
+    });
     this.relayout();
     setInterval(() => { this.autoSave(); }, 1000);
+    // The status bar's `{clock}`, kept to the minute.
+    setInterval(() => { this.updateStatus(); }, 15000);
     this.engineLoad.settle(loadHighlighting(this.wasm, (b) => { this.coloursChanged(b); }, (text) => { this.note(text); }).then((hl) => {
       this.hl = [hl];
       for (const b of this.buffers.values()) if (terminalOf(b.source).length === 0) hl.attach(b);
@@ -433,11 +441,14 @@ export class App {
     try { await this.editorPlugins.load(); } catch (e) { this.report(`plugins: ${failure(e)}`); }
     await this.terminals.adopt(ws.terminals);
     // What was open in this workspace last time, unless a file is named;
-    // then an agent's terminal not open in a tab opens in one, in front.
+    // then an agent's terminal not open in a tab opens in one, in front —
+    // on the first visit, each of its terminals, as the editor's new
+    // window shows the terminal it was made with.
     const open = this.params.get("open");
+    const firstVisit = this.session.layout === null;
     if (!open) await this.memory.restore();
     if (!open) await this.showUnshown();
-    for (const id of this.terminals.agents()) if (this.terminalTabs.views(id).length === 0) this.terminalTabs.show(id, this.activePane);
+    for (const id of firstVisit ? this.terminals.ids() : this.terminals.agents()) if (this.terminalTabs.views(id).length === 0) this.terminalTabs.show(id, this.activePane);
     this.memory.restoring = false;
     this.memory.remember();
     window.addEventListener("pagehide", () => { this.memory.remember(); this.session.flush(); this.viewStates.flush(); });
@@ -450,7 +461,8 @@ export class App {
   }
 
   // The hidden input that takes the keyboard, and keys pressed with nothing
-  // focused (after a click on the status bar, say), which go to the editor.
+  // focused (after a click on the status bar, say), which go to the editor
+  // (to the plugin's panel holding the keyboard, if one does).
   listenInput() {
     const input = this.input;
     input.addEventListener("keydown", (e) => { this.keyboard.onKey(e); });
@@ -459,7 +471,11 @@ export class App {
     input.addEventListener("focus", () => { this.keyboardIn = true; this.chrome.mark(); });
     input.addEventListener("blur", () => { this.keyboardIn = false; this.chrome.mark(); });
     window.addEventListener("keydown", (e) => {
-      if (e.target === document.body) { this.focusPane(this.activePane); this.keyboard.onKey(e); return; }
+      if (e.target === document.body) {
+        if (this.runtime.keyboardOwner().length === 0) this.focusPane(this.activePane);
+        this.keyboard.onKey(e);
+        return;
+      }
       if (!e.defaultPrevented && this.keyboard.panelKey(e)) e.preventDefault();
     });
     input.addEventListener("compositionstart", () => { this.composing = true; });
@@ -674,7 +690,12 @@ export class App {
   // Split `p` made the active one, the keyboard to it unless a panel or
   // the palette has it (opened while the window was being restored).
   /** method activate(p: Pane) => Undefined */
-  activate(p) { this.makeActive(p, !keyboardInPanel()); }
+  activate(p) { this.makeActive(p, !this.keyboardElsewhere()); }
+  // Whether a panel holds the keyboard: the page's focus is in one, or a
+  // plugin's panel was given it (drawn or not yet: the dock taking it back
+  // as the page loads).
+  /** method keyboardElsewhere() => Boolean */
+  keyboardElsewhere() { return keyboardInPanel() || this.runtime.keyboardOwner().length > 0; }
   // Split `p` made the active one, with the keyboard.
   /** method focusPane(p: Pane) => Undefined */
   focusPane(p) { this.makeActive(p, true); }
@@ -956,11 +977,14 @@ export class App {
   // The keyboard to what split `p` shows: a terminal's tab gives it to the
   // terminal, any other to the editor.
   giveKeyboard(p) {
+    // A plugin's panel shown in `p` takes it (below); one elsewhere
+    // holding it gives it up.
+    const panels = p.shown.flatMap((v) => this.runtime.ofBuffer(v.buf.id));
+    this.runtime.release(panels);
     const terms = p.shown.filter((v) => terminalOf(v.buf.source).length > 0);
     if (terms.length > 0) { terms.forEach((v) => { terminalOf(v.buf.source).forEach((id) => { this.terminals.focus(id); }); }); return; }
     this.terminals.unfocus();
-    // A plugin's panel shown takes it.
-    for (const panel of p.shown.flatMap((v) => this.runtime.ofBuffer(v.buf.id))) { panel.takeKeyboard(); return; }
+    for (const panel of panels) { panel.takeKeyboard(); return; }
     this.input.focus({ preventScroll: true });
   }
   onViewShown(pane, v) {
@@ -983,7 +1007,7 @@ export class App {
     // The keyboard follows to it, unless it is in a panel or the palette
     // (a list previewing what it selects keeps it).
     if (pane === this.activePane) {
-      if (!keyboardInPanel()) this.giveKeyboard(pane);
+      if (!this.keyboardElsewhere()) this.giveKeyboard(pane);
       this.bufferEvent("buffer.activated", v.buf, [], false);
     }
     this.updateStatus();
@@ -1451,7 +1475,6 @@ export class App {
     if (name === "lineNumbers") return v.some((x) => showsLineNumbers(x));
     if (name === "compose") return v.some((x) => x.mode === "compose");
     if (name === "wrap") return v.some((x) => x.opts.wrap);
-    if (name === "orchestrator") return this.orchestrator.dockOpen();
     if (name === "terminal") return panesOf(this.layoutTree).some((p) => p.shown.some((x) => terminalOf(x.buf.source).length > 0));
     if (name === "keymapDefault") return this.settings.keymap === "default";
     if (name === "keymapEmacs") return this.settings.keymap === "emacs";
@@ -1852,11 +1875,14 @@ export class App {
       this.watches.get(ev.watch)?.(ev.path);
       return;
     }
-    if (ev.ev === "workspace.added") { this.orchestrator.added(ev.workspace); return; }
-    if (ev.ev === "workspace.changed") { this.orchestrator.changed(ev.workspace); return; }
-    if (ev.ev === "workspace.removed") { this.orchestrator.removed(ev.workspace); return; }
-    if (ev.ev === "workspace.status") { this.orchestrator.statusOf(ev.workspace, ev.status); return; }
-    if (ev.ev === "orchestrator.folders") { this.orchestrator.foldersChanged(ev.folders); return; }
+    // The workspaces' news: the page's list first, then the plugins (the
+    // orchestrator's dock) hear it.
+    if (ev.ev === "workspace.added") this.workspaces.added(ev.workspace);
+    if (ev.ev === "workspace.changed") this.workspaces.changed(ev.workspace);
+    if (ev.ev === "workspace.removed") this.workspaces.removed(ev.workspace);
+    if (ev.ev === "workspace.status") this.workspaces.statusOf(ev.workspace, ev.status);
+    if (ev.ev === "orchestrator.folders") this.workspaces.foldersChanged(ev.folders);
+    if (toPlugins(ev)) { this.editorPlugins.serverEvent(ev); return; }
     if (ev.ev === "settings.changed") { onFailure(this.reloadSettings(), (why) => { this.report(`settings: ${why}`); }); return; }
   }
 
@@ -1958,7 +1984,7 @@ export class App {
   applyTheme(key, vars) {
     for (const [k, v] of Object.entries(vars)) document.documentElement.style.setProperty(k, v);
     this.terminals.applyTheme();
-    if (key !== this.themeKey) { this.themeKey = key; this.widgetPanels.retheme(key); this.host.emit("theme.changed"); }
+    if (key !== this.themeKey) { this.themeKey = key; this.host.emit("theme.changed"); }
   }
 
   // What the top bar says of the keys: its hint, and the tooltips of the
@@ -1967,10 +1993,17 @@ export class App {
     const said = (id, what) => this.keyboard.keyLabel(id).map((k) => `${k} ${what}`);
     this.keysSaid = {
       hint: [...said("palette.commands", "commands"), ...said("palette.files", "files"), ...said("terminal.toggle", "terminal")].join(" · "),
-      workspace: this.keyboard.titled("Workspaces", "orchestrator.focus"),
+      workspace: this.keyboard.titled("Dock", "orchestrator.focus"),
       skin: this.keyboard.keyLabel("skin.next").map((k) => `Select Skin… (${k}: next skin)`).at(0) ?? "Select Skin…",
     };
     this.chrome.mark();
+  }
+  // Run the editor plugins' action `name` (a handler `registerCommand`
+  // named): nothing when no plugin registered it.
+  /** method runPluginAction(name: String) => Promise<Undefined> */
+  runPluginAction(name) {
+    for (const id of found(this.keyboard.pluginActions.get(name))) return this.run(id, undefined);
+    return Promise.resolve(undefined);
   }
   // Run command `id`, with its one optional argument (a theme name for
   // `theme.use`, …). Resolves when it is done; a failure is reported. A
@@ -2130,6 +2163,7 @@ export class App {
     cmd("view.toggleRainbow", "View: Toggle Rainbow Brackets", toggle("rainbow_brackets"));
     cmd("view.toggleScrollSync", "View: Toggle Scroll Sync", toggle("scroll_sync"));
     hiddenCmd("view.scrollUp", "View: Scroll Up", () => P().scrollRows(-1));
+    vcmd("view.recenter", "View: Recenter", () => P().reveal(true));
     hiddenCmd("view.scrollDown", "View: Scroll Down", () => P().scrollRows(1));
     cmd("view.addRuler", "View: Add Ruler", async () => {
       for (const t of listOf(await this.prompt.ask({ title: "Ruler at column", value: "80", hint: "", select: true }))) {
@@ -2182,6 +2216,7 @@ export class App {
     function vcmd(id, title, f) { commands.set(id, { title, run: asCommand(() => (hasView() ? f() : undefined)), source: "core", hidden: () => false }); }
     function mv(id, title, f) { commands.set(id, { title, run: asCommand(() => (hasView() ? f() : undefined)), source: "core", hidden: () => true }); }
     mv("cursor.left", "Left", () => ed().left(P(), false, false)); mv("cursor.right", "Right", () => ed().right(P(), false, false));
+    mv("cursor.leftInLine", "Left in Line", () => ed().leftInLine(P()));
     mv("select.left", "Select Left", () => ed().left(P(), true, false)); mv("select.right", "Select Right", () => ed().right(P(), true, false));
     mv("cursor.wordLeft", "Word Left", () => ed().left(P(), false, true)); mv("cursor.wordRight", "Word Right", () => ed().right(P(), false, true));
     mv("select.wordLeft", "Select Word Left", () => ed().left(P(), true, true)); mv("select.wordRight", "Select Word Right", () => ed().right(P(), true, true));
@@ -2214,6 +2249,7 @@ export class App {
     mv("select.blockRight", "Block Select Right", () => blockSelect(P(), 0, 1));
     // Editing.
     mv("edit.newline", "Newline", mutate(() => ed().newline(P())));
+    cmd("edit.insertLineBelow", "Insert Line Below", mutate(() => ed().insertLineBelow(P())));
     mv("edit.backspace", "Backspace", mutate(() => ed().backspace(P(), false)));
     mv("edit.deleteWordBack", "Delete Word Backward", mutate(() => ed().backspace(P(), true)));
     mv("edit.delete", "Delete", mutate(() => ed().del(P(), false)));
@@ -2329,6 +2365,7 @@ export class App {
     this.keymaps = s.keymaps;
     this.keyboard.editorKeymap = k;
     this.editorConfig = c.config;
+    this.updateStatus();
     this.plainIndentation = i;
     for (const b of this.buffers.values()) this.learnIndentation(b);
     this.settings = settingsOf(s.settings, localOf(this.settings));
@@ -2361,18 +2398,19 @@ export class App {
     }, 600);
   }
 
-  // `text` in the popup under the active view's caret.
-  popupAtCaret(text) {
+  // Markdown `md` in the popup under the active view's caret.
+  /** method popupAtCaret(md: String) => Undefined */
+  popupAtCaret(md) {
     const pane = this.activePane;
     const r = pane.surfaceEl.getBoundingClientRect();
     const under = pane.shown.flatMap((v) => pane.caretBox(v.primary.pos)).map((c) => ({ x: c.x, y: c.y + c.h }));
-    this.popup(text, under.at(0) ?? { x: r.left, y: r.top });
+    this.popup(md, under.at(0) ?? { x: r.left, y: r.top });
   }
 
-  // `text` in the popup at `at`.
-  /** method popup(text: String, at: Point) => Undefined */
-  popup(text, at) {
-    this.popupShown = [{ text, left: Math.min(at.x, innerWidth - 420), top: at.y }];
+  // Markdown `md` in the popup at `at`.
+  /** method popup(md: String, at: Point) => Undefined */
+  popup(md, at) {
+    this.popupShown = [{ md, left: Math.min(at.x, innerWidth - 420), top: at.y }];
     this.chrome.mark();
   }
   hidePopup() {
@@ -2380,16 +2418,19 @@ export class App {
     this.popupShown = [];
     this.chrome.mark();
   }
-  // The popup: its text where it was asked for (hidden while none is).
+  // The popup: its markdown drawn where it was asked for (hidden while
+  // none is).
   /** method popupView(b: Builder) => Undefined */
   popupView(b) {
     const shown = this.popupShown;
-    b.leaf("div", "popup", shown.length > 0 ? "" : "hidden", shown.map((p) => p.text).at(0) ?? "");
+    b.open("div", "popup", shown.length > 0 ? "md" : "md hidden");
     b.attr("id", "popup");
     for (const p of shown) {
       b.style("left", `${p.left}px`);
       b.style("top", `${p.top}px`);
+      proseView(b, p.md);
     }
+    b.close();
   }
 
 
@@ -2409,21 +2450,26 @@ export class App {
     return { set: (text, o) => { it.text = text; it.title = o.title; it.onClick = o.onClick; this.updateStatus(); } };
   }
 
-  // The status bar: the message, then the facts. A fact that has an action
-  // (a command, or a plugin item's onClick) runs it when clicked; its
-  // tooltip names it and its key. The bar is written only when what it
+  // The status bar, laid out as the editor lays its own: the elements the
+  // configuration names (`editor.status_bar.left` / `right`, each a
+  // `{token}`), in its order, `separator` between them; each element this
+  // client's fact for it (none: not shown). A plugin's element is the
+  // value it set for the active buffer (`{plugin:token}`); a part of the
+  // page's own sets its element's facts (`statusItem`: `lsp`,
+  // `search_nav#next`). A fact that has an action runs it when clicked;
+  // its tooltip names it and its key. The bar is written only when what it
   // shows changed.
   updateStatus() {
-    /** const items: StatusFact[] */
-    const items = [];
-    // A fact, its tooltip and what clicking it does (none: not clickable).
-    const add = (text, title, run) => { items.push(statusFactOf(text, title, run)); };
     const cmd = (id) => () => { this.run(id, undefined); };
     const titled = (what, id) => this.keyboard.titled(what, id);
-    // A document's facts (a terminal's tab has none).
-    for (const v of listOf(this.view()).filter((x) => terminalOf(x.buf.source).length === 0)) {
-      const b = v.buf;
-      const c = v.primary;
+    const fact = (text, title, run) => [statusFactOf(text, title, run)];
+    /** const items: (String) => StatusFact[] */
+    const items = (element) => [...this.statusItems.entries()].filter(([id, it]) => (id === element || id.startsWith(`${element}#`)) && it.text !== "").map(([_id, it]) => it);
+    // The active document's view (a terminal's tab has none).
+    const views = listOf(this.view()).filter((x) => terminalOf(x.buf.source).length === 0);
+    /** const cursor: (Boolean) => StatusFact[] */
+    const cursor = (compact) => views.flatMap((view) => {
+      const b = view.buf, c = view.primary;
       for (const L of listOf(b.text)) {
         const i = L.indexOf(c.pos);
         if (i < 0) continue;
@@ -2431,46 +2477,77 @@ export class App {
         const col = (L.lens[i] === L.lines[i].length ? idx : codePoints(L.lines[i], idx)) + 1;
         // A line whose start is not held (a window inside a huge line): no
         // column to count.
-        const lineCol = L.startsLine(i) ? listOf(L.firstLine).map((f) => `Ln ${f + i + 1}, Col ${col}`) : [];
-        add(lineCol.at(0) ?? `Byte ${c.pos}`, titled("Go to Line", "palette.line"), cmd("palette.line"));
+        const at = L.startsLine(i) ? listOf(L.firstLine).map((f) => (compact ? `${f + i + 1}:${col}` : `Ln ${f + i + 1}, Col ${col}`)) : [];
+        return fact(at.at(0) ?? `Byte ${c.pos}`, titled("Go to Line", "palette.line"), cmd("palette.line"));
       }
-      if (v.cursors.length > 1) add(`${v.cursors.length} cursors`, titled("Remove the other cursors", "edit.escape"), cmd("edit.escape"));
-      for (const r of this.macros.recording) add(`● REC ${r.register}`, titled("Recording a macro: Stop Recording Macro", "macro.stop"), cmd("macro.stop"));
-      if (b.readOnly && !b.isVirtual) add("[RO]", "Read-only: click to allow editing", cmd("file.toggleReadOnly"));
-      if (b.large) add("large file", "Read from disk as it is viewed; lines are counted in the background", null);
-      if (b.doc !== null) {
-        for (const e of listOf(b.lineEnding)) add(e, titled("Line ending: Set Line Ending", "file.lineEnding"), cmd("file.lineEnding"));
-        for (const e of listOf(b.encoding)) add(e, titled("Encoding: Reopen or Save with Encoding", "file.encoding"), cmd("file.encoding"));
-        add(b.language ?? "plain text", titled("Language: Set Language", "file.language"), cmd("file.language"));
-      } else for (const l of listOf(b.language)) add(l, "", null);
-      const ss = b.decor.severities();
-      if (ss.length > 0) add(`● ${ss.filter((x) => x === 1).length}  ▲ ${ss.filter((x) => x === 2).length}`, titled("Show Diagnostics Panel", "diagnostics_panel.show_diagnostics_panel"), cmd("diagnostics_panel.show_diagnostics_panel"));
-      if (v.mode === "compose") for (const c of found(this.commands.get(COMPOSE_TOGGLE))) add("compose", titled(c.title, COMPOSE_TOGGLE), cmd(COMPOSE_TOGGLE));
-      for (const f of b.file) add(synced(f) ? `v${f.version}` : `v${f.version}…`, "Document log version", null);
-    }
-    for (const it of this.statusItems.values()) if (it.text !== "") add(it.text, it.title, it.onClick);
-    add(this.hostName, "Workspace host", null);
-    const sig = [this.status, ...items.map((x) => `${x.text}\u0001${x.title}\u0001${x.onClick ? 1 : 0}`)].join("\u0002");
-    this.statusFacts = items;
+      return [];
+    });
+    /** const doc: (((Buffer) => StatusFact[])) => StatusFact[] */
+    const doc = (f) => views.flatMap((v) => f(v.buf));
+    /** const element: (String) => StatusFact[] */
+    const element = (token) => {
+      const name = token.replace(/^\{/, "").replace(/\}$/, "");
+      if (name === "cursor") return cursor(false);
+      if (name === "cursor:compact") return cursor(true);
+      if (name === "filename") return doc((b) => fact(`${b.name}${b.modified ? " [+]" : ""}${b.readOnly ? " [RO]" : ""}`, filePath(b.origin).at(0) ?? "", null));
+      if (name === "read_only") return doc((b) => (b.readOnly && !b.isVirtual ? fact("[RO]", "Read-only: click to allow editing", cmd("file.toggleReadOnly")) : []));
+      if (name === "cursor_count") return views.flatMap((v) => (v.cursors.length > 1 ? fact(this.t("status.cursors", { count: String(v.cursors.length) }), titled("Remove the other cursors", "edit.escape"), cmd("edit.escape")) : []));
+      if (name === "diagnostics") {
+        return doc((b) => {
+          const ss = b.decor.severities();
+          // Errors, warnings, and the rest (information, hints).
+          const counts = [{ k: "E", n: ss.filter((x) => x === 1).length }, { k: "W", n: ss.filter((x) => x === 2).length }, { k: "I", n: ss.filter((x) => x >= 3).length }];
+          const parts = counts.filter((c) => c.n > 0).map((c) => `${c.k}:${c.n}`);
+          return parts.length === 0 ? [] : fact(parts.join(" "), titled("Show Diagnostics Panel", "diagnostics_panel.show_diagnostics_panel"), cmd("diagnostics_panel.show_diagnostics_panel"));
+        });
+      }
+      if (name === "line_ending") return doc((b) => listOf(b.doc === null ? null : b.lineEnding).flatMap((e) => fact(e, titled("Line ending: Set Line Ending", "file.lineEnding"), cmd("file.lineEnding"))));
+      if (name === "encoding") return doc((b) => listOf(b.doc === null ? null : b.encoding).flatMap((e) => fact(e, titled("Encoding: Reopen or Save with Encoding", "file.encoding"), cmd("file.encoding"))));
+      if (name === "language") return doc((b) => (b.doc !== null ? fact(b.language ?? "plain text", titled("Language: Set Language", "file.language"), cmd("file.language")) : listOf(b.language).flatMap((l) => fact(l, "", null))));
+      if (name === "messages") {
+        // The message, a macro being recorded, a file read as it is
+        // viewed, and what the page's parts say.
+        return [
+          ...(this.status === "" ? [] : fact(this.status, "", null)),
+          ...this.macros.recording.flatMap((r) => fact(`● REC ${r.register}`, titled("Recording a macro: Stop Recording Macro", "macro.stop"), cmd("macro.stop"))),
+          ...doc((b) => (b.large ? fact("large file", "Read from disk as it is viewed; lines are counted in the background", null) : [])),
+          ...items("messages"),
+        ];
+      }
+      if (name === "chord") return this.keyboard.chordText().flatMap((c) => fact(`[${c}]`, "", null));
+      if (name === "palette") return fact(this.t("status.palette", { shortcut: this.keyboard.keyLabel("palette.commands").at(0) ?? "?" }), titled("Command Palette", "palette.commands"), cmd("palette.commands"));
+      if (name === "clock") {
+        const d = new Date();
+        return fact(`${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`, "", null);
+      }
+      if (name === "remote") return this.hostName === "" ? [] : fact(this.hostName, "Workspace host", null);
+      return items(name);
+    };
+    const bar = this.editorConfig.editor.status_bar;
+    const left = bar.left.flatMap(element), right = bar.right.flatMap(element);
+    const sig = [bar.separator, ...[...left, statusFactOf("", "\u0003", null), ...right].map((x) => `${x.text}\u0001${x.title}\u0001${x.onClick ? 1 : 0}`)].join("\u0002");
+    this.statusFacts = { left, right, separator: bar.separator };
     if (sig === this.statusSig) return;
     this.statusSig = sig;
     this.chrome.mark();
   }
 
-  // The status bar: the message, then the facts (one that has an action
-  // runs it when clicked).
+  // The status bar: its left elements, then its right ones.
   /** method statusView(b: Builder) => Undefined */
   statusView(b) {
-    b.leaf("span", "status-left", "", this.status);
-    b.attr("id", "status-left");
-    b.open("span", "status-right", "");
-    b.attr("id", "status-right");
-    this.statusFacts.forEach((x, k) => {
-      b.leaf("span", String(k), x.onClick ? "click" : "", x.text);
-      if (x.title !== "") b.attr("title", x.title);
-      for (const run of listOf(x.onClick)) b.on("click", (_e) => { run(); });
-    });
-    b.close();
+    const side = (id, facts) => {
+      b.open("span", id, "");
+      b.attr("id", id);
+      facts.forEach((x, k) => {
+        if (k > 0 && this.statusFacts.separator !== "") b.leaf("span", `sep${k}`, "status-sep", this.statusFacts.separator);
+        b.leaf("span", String(k), x.onClick ? "click" : "", x.text);
+        if (x.title !== "") b.attr("title", x.title);
+        for (const run of listOf(x.onClick)) b.on("click", (_e) => { run(); });
+      });
+      b.close();
+    };
+    side("status-left", this.statusFacts.left);
+    side("status-right", this.statusFacts.right);
   }
 }
 
