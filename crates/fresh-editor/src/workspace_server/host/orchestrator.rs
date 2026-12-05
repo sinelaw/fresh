@@ -382,10 +382,6 @@ pub struct Orchestrator {
     next: AtomicU64,
     /// Where its workspaces are kept; none: nothing is kept.
     store: Option<Registry>,
-    /// The editor's configuration its workspaces' language servers are
-    /// configured from; when none is given, each workspace's is loaded as
-    /// the editor loads it for that folder.
-    config: Option<Arc<Config>>,
     /// Where the editor keeps its configuration (the user's config file
     /// among it); the system's when none is given.
     dirs: Option<crate::config_io::DirectoryContext>,
@@ -511,7 +507,6 @@ impl Orchestrator {
             reached: Mutex::default(),
             next: AtomicU64::new(0),
             store,
-            config: None,
             dirs: None,
             detection: Arc::default(),
             host_env: authority::HostEnv::default(),
@@ -525,14 +520,6 @@ impl Orchestrator {
             explorers: Default::default(),
             session_config: Default::default(),
         }
-    }
-
-    /// Workspaces configure their language servers from `config` (an
-    /// editor hosting the server in its process gives its own).
-    pub fn with_config(mut self, config: Arc<Config>) -> Self {
-        crate::workspace_server::host::languages::configure(&config);
-        self.config = Some(config);
-        self
     }
 
     /// The editor's configuration is kept in `dirs` (not the system's
@@ -562,17 +549,16 @@ impl Orchestrator {
             .or_else(|| crate::config_io::DirectoryContext::from_system().ok())
     }
 
-    /// The configuration of a workspace at `root`: the one given, else the
-    /// editor's layers (system, user, the project's) as the editor loads
-    /// them for that folder, else the defaults.
+    /// The configuration of a workspace at `root`, read now: the editor's
+    /// layers (system, user, the project's) as the editor loads them for
+    /// that folder, else the defaults. Read each time, so a setting saved
+    /// (by any client, or in the file) is the next read's.
     fn config_for(&self, root: &Path) -> Arc<Config> {
-        self.config.clone().unwrap_or_else(|| {
-            Arc::new(
-                self.directories()
-                    .map(|dirs| Config::load_with_layers(&dirs, root))
-                    .unwrap_or_default(),
-            )
-        })
+        Arc::new(
+            self.directories()
+                .map(|dirs| Config::load_with_layers(&dirs, root))
+                .unwrap_or_default(),
+        )
     }
 
     /// The folder whose configuration client `client` follows: its

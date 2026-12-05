@@ -3589,8 +3589,6 @@ fn run_server_command(args: &Args, web_addr: Option<String>) -> AnyhowResult<()>
         remote_info
             .is_none()
             .then(|| fresh::workspace_server::editor_client::host_env_of(&authority, &dir_context)),
-        // The editor's configuration: its language servers among it.
-        std::sync::Arc::new(editor_config.clone()),
     )?);
     // Every window of the daemon's editor is a workspace of this server.
     fresh::workspace_server::editor_client::set_process_server(
@@ -3692,11 +3690,13 @@ fn run_server_command(args: &Args, web_addr: Option<String>) -> AnyhowResult<()>
 /// same directory (or `--session-name`) finds it whatever port it serves on:
 /// Fresh Desktop picks a new one every launch. Its workspaces run the
 /// language servers, one set for the browsers and the daemon's editor alike
-/// (the editor's windows attach to them).
+/// (the editor's windows attach to them, its configuration setting up the
+/// languages as it adopts its first). Like every workspace server, it reads
+/// the editor's configuration for a folder when it needs it, so a setting
+/// saved after it started is the browsers' too.
 fn daemon_workspace_server(
     data_dir: &std::path::Path,
     host_env: Option<fresh::workspace_server::host::authority::HostEnv>,
-    config: std::sync::Arc<config::Config>,
 ) -> AnyhowResult<fresh::workspace_server::host::orchestrator::Orchestrator> {
     use fresh::workspace_server::host::orchestrator::Orchestrator;
     use fresh::workspace_server::host::registry::Registry;
@@ -3705,7 +3705,7 @@ fn daemon_workspace_server(
         std::sync::Arc::new(fresh::model::filesystem::StdFileSystem),
         data_dir.to_path_buf(),
     );
-    let mut orch = Orchestrator::new(Some(registry)).with_config(config);
+    let mut orch = Orchestrator::new(Some(registry));
     if let Some(host_env) = host_env {
         orch = orch.with_host_env(host_env);
     }

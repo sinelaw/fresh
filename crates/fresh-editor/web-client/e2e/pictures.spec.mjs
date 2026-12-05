@@ -122,7 +122,7 @@ test.describe("display math", () => {
   // The math program: one that prints the formula it is given, marked.
   const server = useServer({
     "math.md": "# Math\n\n$$ x^2 $$\n\nBetween.\n\n$$\ny^2\n$$\n\nAfter.\n",
-  }, null, null, {
+  }, null, {
     plugins: { markdown_compose: { settings: { renderers: { math: { command: "sh", args: ["-c", "printf 'DRAWN %s\\n' \"$1\"", "sh", "{source}"] } } } } },
   });
 
