@@ -90,9 +90,10 @@ pub fn serve_command(args: &[&str]) -> Result<()> {
         .open(&Open::new(host, &given, trusted))
         .map_err(|e| anyhow!("{given}: {e}"))?;
     println!(
-        "fresh serving {} ({}) on http://127.0.0.1:{port}/",
+        "fresh serving {} ({}) on {}",
         first.ws.root.display(),
-        first.ws.authority.name()
+        first.ws.authority.name(),
+        address(&format!("127.0.0.1:{port}"))
     );
     drop(first);
     tokio::runtime::Runtime::new()?.block_on(serve(orch, listener))
@@ -189,6 +190,62 @@ fn host_name(host: &str) -> &str {
     h.trim()
 }
 
+/// This server's token: a page or a program reaches the server only with
+/// it (the `Host` and `Origin` checks keep other sites' pages out, not other
+/// programs, nor other users of this machine or its network). Made once per
+/// process, and printed in the address the server announces; a program that
+/// starts the server and opens its page later (Fresh Desktop, which finds
+/// its editor again after a restart) chooses it, as `FRESH_WEB_TOKEN`.
+pub fn token() -> &'static str {
+    static TOKEN: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    TOKEN.get_or_init(|| {
+        std::env::var(TOKEN_ENV)
+            .ok()
+            .filter(|t| !t.is_empty())
+            .unwrap_or_else(|| uuid::Uuid::new_v4().simple().to_string())
+    })
+}
+
+/// The environment variable a starter chooses the token in.
+const TOKEN_ENV: &str = "FRESH_WEB_TOKEN";
+
+/// The address to give a person (or a program) for the server on `addr`
+/// (`host:port`): it carries the token, which the page keeps as a cookie.
+pub fn address(addr: &str) -> String {
+    format!("http://{addr}/?{TOKEN_PARAM}={}", token())
+}
+
+/// The query parameter a link carries the token in.
+const TOKEN_PARAM: &str = "token";
+/// The cookie a page keeps the token in.
+const TOKEN_COOKIE: &str = "fresh_token";
+
+/// Whether `given` is this server's token, compared in time that does not
+/// depend on where they differ.
+fn is_token(given: &str) -> bool {
+    let want = token().as_bytes();
+    let given = given.as_bytes();
+    given.len() == want.len() && given.iter().zip(want).fold(0u8, |d, (a, b)| d | (a ^ b)) == 0
+}
+
+/// Whether `headers` carry the token: a program's `Authorization: Bearer`,
+/// or the cookie a page was given when it opened the server's link.
+fn authorized(headers: &axum::http::HeaderMap) -> bool {
+    let bearer = headers
+        .get(axum::http::header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "))
+        .is_some_and(|t| is_token(t.trim()));
+    let cookie = headers
+        .get_all(axum::http::header::COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(';'))
+        .filter_map(|c| c.trim().split_once('='))
+        .any(|(name, value)| name == TOKEN_COOKIE && is_token(value));
+    bearer || cookie
+}
+
 /// Whether a request with `headers` may reach the server (`json`: it must
 /// carry JSON, as `/api` requests do).
 fn allowed(headers: &axum::http::HeaderMap, json: bool) -> bool {
@@ -198,6 +255,9 @@ fn allowed(headers: &axum::http::HeaderMap, json: bool) -> bool {
             .and_then(|v| v.to_str().ok())
             .map(str::to_string)
     };
+    if !authorized(headers) {
+        return false;
+    }
     let Some(host) = header(axum::http::header::HOST) else {
         return false;
     };
@@ -235,7 +295,7 @@ fn forbidden() -> axum::response::Response {
     use axum::response::IntoResponse;
     (
         axum::http::StatusCode::FORBIDDEN,
-        "not from this server's pages",
+        "not from this server's pages: open the address fresh printed, which carries its token",
     )
         .into_response()
 }
@@ -382,6 +442,44 @@ fn file_response(path: &str, found: Option<Vec<u8>>) -> axum::response::Response
 }
 
 async fn static_file(uri: axum::http::Uri) -> axum::response::Response {
+    // The server's link: the page keeps its token as a cookie (unseen by
+    // its scripts, sent only to this server) and drops it from the address.
+    let given = uri
+        .query()
+        .into_iter()
+        .flat_map(|q| q.split('&'))
+        .find_map(|kv| {
+            kv.split_once('=')
+                .filter(|(k, _)| *k == TOKEN_PARAM)
+                .map(|(_, v)| v)
+        });
+    if let Some(given) = given {
+        use axum::response::IntoResponse;
+        if !is_token(given) {
+            return forbidden();
+        }
+        let cookie = format!("{TOKEN_COOKIE}={given}; Path=/; HttpOnly; SameSite=Strict");
+        // The rest of the query (`?open=…`) stays.
+        let rest: Vec<&str> = uri
+            .query()
+            .into_iter()
+            .flat_map(|q| q.split('&'))
+            .filter(|kv| kv.split_once('=').map_or(*kv, |(k, _)| k) != TOKEN_PARAM)
+            .collect();
+        let to = if rest.is_empty() {
+            uri.path().to_string()
+        } else {
+            format!("{}?{}", uri.path(), rest.join("&"))
+        };
+        return (
+            axum::http::StatusCode::SEE_OTHER,
+            [
+                (axum::http::header::SET_COOKIE, cookie),
+                (axum::http::header::LOCATION, to),
+            ],
+        )
+            .into_response();
+    }
     let p = uri.path().trim_start_matches('/');
     let p = if p.is_empty() { "index.html" } else { p };
     file_response(p, asset(p))
@@ -441,4 +539,62 @@ async fn skin_file(
     .ok()
     .flatten();
     file_response(&path, found)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::http::{header, HeaderMap, HeaderValue};
+
+    fn request(extra: &[(header::HeaderName, String)]) -> HeaderMap {
+        let mut h = HeaderMap::new();
+        h.insert(header::HOST, HeaderValue::from_static("127.0.0.1:8090"));
+        h.insert(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("application/json"),
+        );
+        for (name, value) in extra {
+            h.append(name.clone(), HeaderValue::from_str(value).unwrap());
+        }
+        h
+    }
+
+    /// A request reaches the server with its token, from a program (the
+    /// header) or a page (the cookie its link set), and not without it.
+    #[test]
+    fn only_a_request_with_the_token_is_let_in() {
+        assert!(!allowed(&request(&[]), true));
+        let wrong = [(header::AUTHORIZATION, "Bearer nope".to_string())];
+        assert!(!allowed(&request(&wrong), true));
+        let bearer = [(header::AUTHORIZATION, format!("Bearer {}", token()))];
+        assert!(allowed(&request(&bearer), true));
+        let cookie = [(header::COOKIE, format!("a=b; {TOKEN_COOKIE}={}", token()))];
+        assert!(allowed(&request(&cookie), true));
+        // Another site's page, token or not.
+        let elsewhere = [
+            (header::COOKIE, format!("{TOKEN_COOKIE}={}", token())),
+            (header::ORIGIN, "http://example.com".to_string()),
+        ];
+        assert!(!allowed(&request(&elsewhere), true));
+    }
+
+    /// The printed address carries the token, and opening it keeps the
+    /// rest of its query.
+    #[tokio::test]
+    async fn the_printed_address_sets_the_cookie_and_keeps_the_query() {
+        let uri: axum::http::Uri = format!("/?token={}&open=a.txt", token()).parse().unwrap();
+        let r = static_file(uri).await;
+        assert_eq!(r.status(), axum::http::StatusCode::SEE_OTHER);
+        assert_eq!(r.headers()[header::LOCATION], "/?open=a.txt");
+        let set = r.headers()[header::SET_COOKIE].to_str().unwrap();
+        assert!(
+            set.starts_with(&format!("{TOKEN_COOKIE}={}", token())),
+            "{set}"
+        );
+        let bad: axum::http::Uri = "/?token=nope".parse().unwrap();
+        assert_eq!(
+            static_file(bad).await.status(),
+            axum::http::StatusCode::FORBIDDEN
+        );
+    }
 }

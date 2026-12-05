@@ -7,7 +7,7 @@
 import { filePath } from "./buffer.js";
 import { Pane } from "./view.js";
 import { Composites, CompositeIn } from "./composite.js";
-import { rpc, session, failure, leave } from "./rpc.js";
+import { rpc, attempt, session, failure, leave } from "./rpc.js";
 import { App, scrollToFraction, lspPosition, lspOffset } from "./app.js";
 import { Keyboard, loadUserKeys, keyNamed, typedBy } from "./keyboard.js";
 import { CopyPaste } from "./clipboard.js";
@@ -97,7 +97,9 @@ async function main() {
   /** const queryParam: (String) => String | Null */
   const queryParam = (name) => params.get(name);
   const asked = params.get("ws");
-  const hello = await rpc("hello", { workspace: asked === null ? null : Number(asked) });
+  const greeted = await attempt("hello", { workspace: asked === null ? null : Number(asked) });
+  if (greeted.kind === "refused") { cannotStart(`the server refused it: ${greeted.detail}.`); return; }
+  const hello = greeted.value;
   session.client = hello.client;
   const ws = hello.workspace;
   // None to view (the one asked for was closed, or none is open): the page

@@ -184,10 +184,11 @@ struct Cli {
     #[arg(long, hide = true, value_name = "URL")]
     ssh_url: Option<String>,
 
-    /// Open the workspace through a workspace server (`host:port`, e.g. a
-    /// running `fresh --cmd serve`): files, processes and language servers on its
-    /// machine, shared with the browsers attached to it.
-    #[arg(long, value_name = "ADDR")]
+    /// Open the workspace through a workspace server (the address it
+    /// printed, `http://host:port/?token=…`, e.g. a running `fresh --cmd
+    /// serve`): files, processes and language servers on its machine, shared
+    /// with the browsers attached to it.
+    #[arg(long, value_name = "URL")]
     workspace_server: Option<String>,
 
     // === Deprecated flags from pre-subcommand CLI (hidden, with warnings) ===
@@ -3631,7 +3632,10 @@ fn run_server_command(args: &Args, web_addr: Option<String>) -> AnyhowResult<()>
     // session. Sessions are keyed by working directory unless named, which is
     // exactly how `-a` resolves them.
     if let Some(addr) = &web_addr {
-        eprintln!("fresh web on http://{addr}");
+        eprintln!(
+            "fresh web on {}",
+            fresh::workspace_server::http::address(addr)
+        );
         match &args.session_name {
             Some(name) => eprintln!("attach a terminal to this session: fresh -a {name}"),
             None => eprintln!(

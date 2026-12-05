@@ -92,6 +92,9 @@ async function send(op, args) {
     if (page.leaving) return new Promise(() => {});
     throw e;
   });
+  // Refused before it reached an operation (403: the page lacks the
+  // server's token): the server's words, as a refusal.
+  if (r.status === 403) return refused("forbidden", await r.text());
   const j = await r.json().catch((e) => {
     if (page.leaving) return new Promise(() => {});
     throw e;

@@ -117,6 +117,8 @@ export async function startServer(files = {}, registry = null, fakeLsp = null, c
     writeFileSync(join(kept, `orchestrator-${port}.json`), JSON.stringify(registry));
   };
   let output = "";
+  // The token the server printed in its address (a new one each start).
+  let token = "";
   // The server, started (again) on the same port, project and HOME.
   const launch = async () => {
     const proc = spawn(bin, ["--cmd", "serve", "--port", String(port), project], { env, stdio: ["ignore", "pipe", "pipe"] });
@@ -125,7 +127,8 @@ export async function startServer(files = {}, registry = null, fakeLsp = null, c
       const timer = setTimeout(() => fail(new Error(`the server did not start within 30s:\n${output}`)), 30_000);
       const seen = (chunk) => {
         output += chunk;
-        if (output.slice(from).includes(`127.0.0.1:${port}/`)) { clearTimeout(timer); ok(undefined); }
+        const printed = output.slice(from).match(new RegExp(`http://127\\.0\\.0\\.1:${port}/\\?token=(\\w+)`));
+        if (printed !== null) { token = printed[1]; clearTimeout(timer); ok(undefined); }
       };
       proc.stdout.on("data", seen);
       proc.stderr.on("data", (c) => { output += c; });
@@ -156,6 +159,12 @@ export async function startServer(files = {}, registry = null, fakeLsp = null, c
   }
   return {
     url: `http://127.0.0.1:${port}/`,
+    /** The token of the running server, which a page is given in its first
+     * address (`?token=`) and a program sends as `Authorization: Bearer`. */
+    token: () => token,
+    /** The address the server printed: the page's first address, from
+     * which it keeps the token as a cookie; `query` (`?open=…`) is added. */
+    entry: (query = "") => `http://127.0.0.1:${port}/?token=${token}${query.replace(/^\?/, "&")}`,
     project,
     /** A project file's text on disk. */
     read: (name) => readFileSync(join(project, name), "utf8"),
@@ -215,7 +224,7 @@ export class Editor {
 
   // The page never fires `load` (its event stream stays open).
   async goto(query = "") {
-    await this.page.goto(this.server.url + query, { waitUntil: "domcontentloaded" });
+    await this.page.goto(this.server.entry(query), { waitUntil: "domcontentloaded" });
     await this.ready();
   }
   // Started: a tab is showing and the editor has the keyboard.

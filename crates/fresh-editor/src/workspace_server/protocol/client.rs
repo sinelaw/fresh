@@ -46,10 +46,39 @@ struct Routes {
 /// How requests reach the server.
 #[derive(Clone)]
 enum Transport {
-    /// Over HTTP, at `host:port`.
-    Http(String),
+    /// Over HTTP.
+    Http(Server),
     /// Straight to the server in this process.
     InProcess(Arc<Orchestrator>),
+}
+
+/// A workspace server over HTTP: where it is, and the token it takes.
+#[derive(Debug, Clone)]
+struct Server {
+    /// `host:port`.
+    addr: String,
+    token: String,
+}
+
+impl Server {
+    /// The server at `given`: the address it printed,
+    /// `http://host:port/?token=…`.
+    fn parse(given: &str) -> Result<Server> {
+        let rest = given.strip_prefix("http://").unwrap_or(given);
+        let (place, query) = rest.split_once('?').unwrap_or((rest, ""));
+        let addr = place.trim_end_matches('/').to_string();
+        let token = query
+            .split('&')
+            .find_map(|kv| kv.strip_prefix("token="))
+            .filter(|t| !t.is_empty())
+            .with_context(|| {
+                format!("{given}: no token: give the address the workspace server printed")
+            })?;
+        Ok(Server {
+            addr,
+            token: token.to_string(),
+        })
+    }
 }
 
 impl Transport {
@@ -57,7 +86,7 @@ impl Transport {
     /// error.
     async fn send(&self, body: Value) -> Result<Value> {
         match self {
-            Transport::Http(addr) => post(addr, &body).await,
+            Transport::Http(server) => post(server, &body).await,
             Transport::InProcess(orch) => {
                 let orch = orch.clone();
                 // Requests block (on the disk, on processes): off the
@@ -140,8 +169,9 @@ fn is_ordered(op: &str) -> bool {
 }
 
 impl Client {
-    /// Say hello to the server at `addr` (`host:port`), viewing `workspace`,
-    /// and start reading events. Must be called inside a Tokio runtime.
+    /// Say hello to the server at `addr` (the address it printed,
+    /// `http://host:port/?token=…`), viewing `workspace`, and start reading
+    /// events. Must be called inside a Tokio runtime.
     pub async fn connect(addr: &str, workspace: Option<u64>) -> Result<(Client, msg::HelloReply)> {
         Self::start(addr, workspace).await
     }
@@ -168,12 +198,13 @@ impl Client {
     }
 
     async fn start(addr: &str, workspace: Option<u64>) -> Result<(Client, msg::HelloReply)> {
-        let transport = Transport::Http(addr.to_string());
+        let server = Server::parse(addr)?;
+        let transport = Transport::Http(server.clone());
         let reply = transport
             .send(with_op(msg::Hello::OP, None, &msg::Hello { workspace })?)
             .await?;
         let hello: msg::HelloReply = serde_json::from_value(reply)?;
-        let events = open_events(addr, hello.client).await?;
+        let events = open_events(&server, hello.client).await?;
         let inner = Arc::new_cyclic(|weak: &std::sync::Weak<Inner>| {
             let weak = weak.clone();
             let stream = tokio::spawn(async move {
@@ -219,7 +250,7 @@ impl Client {
     /// Where the server is: its address, or "in process".
     pub fn addr(&self) -> &str {
         match &self.inner.transport {
-            Transport::Http(addr) => addr,
+            Transport::Http(server) => &server.addr,
             Transport::InProcess(_) => "in process",
         }
     }
@@ -498,13 +529,14 @@ async fn next_chunk<R: AsyncRead + Unpin>(r: &mut BufReader<R>) -> Result<Option
 }
 
 /// `POST /api` with `body`; the reply's `ok`, or its error.
-async fn post(addr: &str, body: &Value) -> Result<Value> {
+async fn post(server: &Server, body: &Value) -> Result<Value> {
+    let (addr, token) = (&server.addr, &server.token);
     let body = serde_json::to_vec(body)?;
     let mut s = TcpStream::connect(addr)
         .await
         .with_context(|| format!("cannot reach the workspace server at {addr}"))?;
     let head = format!(
-        "POST /api HTTP/1.1\r\nHost: {addr}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        "POST /api HTTP/1.1\r\nHost: {addr}\r\nAuthorization: Bearer {token}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
         body.len()
     );
     s.write_all(head.as_bytes()).await?;
@@ -557,12 +589,13 @@ struct EventStream {
     chunked: bool,
 }
 
-async fn open_events(addr: &str, client: u64) -> Result<EventStream> {
+async fn open_events(server: &Server, client: u64) -> Result<EventStream> {
+    let (addr, token) = (&server.addr, &server.token);
     let mut s = TcpStream::connect(addr)
         .await
         .with_context(|| format!("cannot reach the workspace server at {addr}"))?;
     let head = format!(
-        "GET /events?client={client} HTTP/1.1\r\nHost: {addr}\r\nAccept: text/event-stream\r\n\r\n"
+        "GET /events?client={client} HTTP/1.1\r\nHost: {addr}\r\nAuthorization: Bearer {token}\r\nAccept: text/event-stream\r\n\r\n"
     );
     s.write_all(head.as_bytes()).await?;
     let mut reader = BufReader::new(s);
@@ -640,11 +673,24 @@ mod tests {
             );
             sock.write_all(resp.as_bytes()).await.unwrap();
         });
-        let s = open_events(&addr.to_string(), 1).await.unwrap();
+        let server = Server::parse(&format!("http://{addr}/?token=t")).unwrap();
+        let s = open_events(&server, 1).await.unwrap();
         let mut got = Vec::new();
         read_events(s, |e| got.push(e)).await;
         assert!(matches!(got[0], Event::TermExit { term: 4 }));
         assert!(matches!(&got[1], Event::Other(v) if v["ev"] == "x"));
         assert_eq!(got.len(), 2);
+    }
+
+    /// The server is reached by the address it printed, token and all; one
+    /// without its token is refused here rather than by the server.
+    #[test]
+    fn a_server_is_its_printed_address() {
+        let s = Server::parse("http://127.0.0.1:8080/?token=abc").unwrap();
+        assert_eq!(
+            (s.addr.as_str(), s.token.as_str()),
+            ("127.0.0.1:8080", "abc")
+        );
+        assert!(Server::parse("127.0.0.1:8080").is_err());
     }
 }

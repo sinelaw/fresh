@@ -3,7 +3,7 @@
 Fresh split in two: a Rust **data server** (`src/workspace_server/`) that
 owns the workspaces of a machine, and thick clients that are the whole
 editor experience — the **web client** here (`app/`), and the terminal
-editor (`fresh --workspace-server ADDR`). The server is built on the
+editor (`fresh --workspace-server URL`). The server is built on the
 editor's own engine: the lazy piece-tree buffer, its filesystem
 abstraction, its authorities and the remote agent.
 
@@ -14,8 +14,10 @@ cargo run -p fresh-editor --features web -- --cmd serve [--port N] [--restricted
     [--ssh [user@]host[:port] | --container NAME_OR_ID | --agent] [--slow-network] [DIR]
 ```
 
-Then open the printed URL (`http://127.0.0.1:8090/` by default; the server
-listens on loopback only). `DIR` (default: the current directory) on the
+Then open the printed URL (`http://127.0.0.1:8090/?token=…` by default; the
+server listens on loopback only). The token is new each time the server
+starts; the page keeps it as a cookie and drops it from the address, and a
+page without it is refused (`Fresh cannot start: the server refused it`). `DIR` (default: the current directory) on the
 host the flags name is the first workspace; the web client opens more, on
 any of these hosts, and moves between them (see Orchestrator).
 
@@ -321,7 +323,7 @@ only what the editor has no equivalent of. See `docs/internal/web-client-plan.md
 
 ## The terminal editor as a client
 
-`fresh --workspace-server 127.0.0.1:8090 [DIR]` runs the terminal editor
+`fresh --workspace-server 'http://127.0.0.1:8090/?token=…' [DIR]` (the address the server printed) runs the terminal editor
 as another thick client of this server, next to any browsers: it opens DIR
 (default: the current directory, a path on the server's machine) as a
 workspace and keeps everything of its own — buffers, undo, layout, keymaps,
@@ -342,7 +344,10 @@ The message types and the client are `crates/fresh-editor/src/workspace_server/p
 
 ## Protocol
 
-`POST /api` with a JSON object `{op, client, ...}` answers `{"ok": ...}` or
+Every request carries the server's token: a page as its cookie
+(`fresh_token`, set when the printed address is opened), a program as
+`Authorization: Bearer TOKEN`. One without it is answered 403, as is one
+the page's own origin did not send. `POST /api` with a JSON object `{op, client, ...}` answers `{"ok": ...}` or
 `{"error": {"code", "message"}}`: `code` is stable and meant for programs,
 `message` is for people. The client sends its operations that change
 documents or files (`doc.open`, `doc.close`, `doc.edit`, `doc.save`,
