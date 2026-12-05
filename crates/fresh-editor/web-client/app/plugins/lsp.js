@@ -311,8 +311,10 @@ export function activate(app) {
     if (cmd) await ask(v, "workspace/executeCommand", { command: cmd.command, arguments: JSON.parse(cmd.arguments) });
   };
 
-  /** const FORMAT: {tabSize: Number, insertSpaces: Boolean} */
-  const FORMAT = { tabSize: 4, insertSpaces: true };
+  // The formatting options of buffer `b`: its indentation, as the
+  // terminal editor sends it.
+  /** const formatOf: (BufferHandle) => {tabSize: Number, insertSpaces: Boolean} */
+  const formatOf = (b) => { const i = b.indentation(); return { tabSize: i.tab_size, insertSpaces: !i.use_tabs }; };
   // Format the document; with a selection, only it when the server
   // formats ranges (as the terminal editor's Format Buffer does).
   const format = async () => {
@@ -321,7 +323,7 @@ export function activate(app) {
     const sel = v.selection();
     if (sel !== null && fresh.lspOffers(app, v.buffer, "textDocument/rangeFormatting")) return formatRange(v, sel);
     /** const r: LspTextEdit[] */
-    const r = await ask(v, "textDocument/formatting", { options: FORMAT });
+    const r = await ask(v, "textDocument/formatting", { options: formatOf(v.buffer) });
     if (!r.length) return fresh.message(app, "Already formatted (or the server does not format)");
     fresh.message(app, `Formatted: ${applyTextEdits(v.buffer, r)} edit(s)`);
   };
@@ -338,7 +340,7 @@ export function activate(app) {
   const formatRange = async (v, sel) => {
     const toPos = (p) => fresh.lspPosition(app, v.buffer, p);
     /** const r: LspTextEdit[] */
-    const r = await ask(v, "textDocument/rangeFormatting", { range: { start: toPos(sel.start), end: toPos(sel.end) }, options: FORMAT });
+    const r = await ask(v, "textDocument/rangeFormatting", { range: { start: toPos(sel.start), end: toPos(sel.end) }, options: formatOf(v.buffer) });
     if (!r.length) return fresh.message(app, "The selection is already formatted");
     fresh.message(app, `Formatted the selection: ${applyTextEdits(v.buffer, r)} edit(s)`);
   };

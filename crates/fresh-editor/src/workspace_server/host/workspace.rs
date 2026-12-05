@@ -2651,7 +2651,7 @@ impl Workspace {
                 )
             })?;
             let r = server.request(&method, params, Duration::from_secs(20))?;
-            return Ok(plain(&server, &method, r));
+            return plain(&server, &method, r);
         };
         let server = {
             let mut docs = self.docs.lock().unwrap();
@@ -2670,7 +2670,7 @@ impl Workspace {
             server
         };
         let r = server.request(&method, params, Duration::from_secs(20))?;
-        Ok(plain(&server, &method, r))
+        plain(&server, &method, r)
     }
 
     /// The workspace is closed, or the server is exiting: stop every
@@ -2700,10 +2700,10 @@ impl Workspace {
 
 /// `server`'s answer `r` to `method`, in its one shape (`lsp_shapes`):
 /// semantic tokens are read with the server's legend.
-fn plain(server: &lsp::Server, method: &str, r: Value) -> Value {
+fn plain(server: &lsp::Server, method: &str, r: Value) -> Result<Value> {
     match method {
-        "textDocument/semanticTokens/full" => lsp_shapes::semantic_tokens(&r, &server.legend()),
-        _ => lsp_shapes::plain(method, r),
+        "textDocument/semanticTokens/full" => Ok(lsp_shapes::semantic_tokens(&r, &server.legend())),
+        _ => lsp_shapes::plain(method, r).map_err(|e| err(Code::Failed, format!("{method}: {e}"))),
     }
 }
 

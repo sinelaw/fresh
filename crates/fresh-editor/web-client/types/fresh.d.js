@@ -1259,7 +1259,8 @@
 
 // A buffer: `path()` is its file's path (a list of at most one: none
 // while untitled, or for a plugin's buffer); `whole()`: its whole text is
-// held (an ordinary file, or a virtual buffer); `text(start, end)` is null
+// held (an ordinary file, or a virtual buffer); `indentation()` the
+// editor's for it (`config.indentation`); `text(start, end)` is null
 // where the text is not held; `lines()` the held lines; `propsAt(pos)` a
 // virtual buffer's entries' props there; `setFoldRanges` the foldable
 // blocks as document line ranges (a language server's; folding uses
@@ -1270,6 +1271,7 @@
  *   path: () => String[],
  *   name: () => String,
  *   language: () => String | Null,
+ *   indentation: () => Indentation,
  *   length: () => Number,
  *   modified: () => Boolean,
  *   whole: () => Boolean,

@@ -12,12 +12,14 @@
 //! columns); files are paths (a location outside the file system is
 //! dropped).
 
+use crate::workspace_server::host::lsp_edit;
 use fresh_core::file_uri::file_uri_to_path;
 use serde_json::{json, Value};
 
-/// `r`, the server's answer to `method`, in its one shape.
-pub fn plain(method: &str, r: Value) -> Value {
-    match method {
+/// `r`, the server's answer to `method`, in its one shape; refused when
+/// its edits cannot be made ([`lsp_edit::file_edits`]).
+pub fn plain(method: &str, r: Value) -> Result<Value, String> {
+    Ok(match method {
         // [{path, range}]
         "textDocument/definition"
         | "textDocument/declaration"
@@ -42,11 +44,15 @@ pub fn plain(method: &str, r: Value) -> Value {
         // the item filled in, in the same shape
         "completionItem/resolve" => completion(&r),
         // [{title, kind, edit: [FileEdit] | null, command: {command, arguments} | null, resolve}]
-        "textDocument/codeAction" => list(r).iter().map(code_action).collect(),
+        "textDocument/codeAction" => list(r)
+            .iter()
+            .map(code_action)
+            .collect::<Result<Vec<_>, _>>()?
+            .into(),
         // the action filled in, in the same shape
-        "codeAction/resolve" => code_action(&r),
+        "codeAction/resolve" => code_action(&r)?,
         // [FileEdit]: {path, edits: [{range, newText}]}
-        "textDocument/rename" => workspace_edit(&r),
+        "textDocument/rename" => workspace_edit(&r)?,
         // {range, placeholder} (either null: the client's own word), or
         // null: nothing to rename there
         "textDocument/prepareRename" => prepare_rename(&r),
@@ -75,7 +81,7 @@ pub fn plain(method: &str, r: Value) -> Value {
         // [[range]]: each position's ranges, innermost first
         "textDocument/selectionRange" => list(r).iter().map(selection_ranges).collect(),
         _ => r,
-    }
+    })
 }
 
 /// Semantic tokens (`{data}`: five numbers a token — its line and start
@@ -259,16 +265,16 @@ fn command(c: &Value) -> Value {
 /// text, when it is to be filled in by `codeAction/resolve` before it is
 /// applied (it has `data`, and neither an edit nor a command, as the
 /// terminal editor decides); null when it is complete.
-fn code_action(a: &Value) -> Value {
+fn code_action(a: &Value) -> Result<Value, String> {
     let bare = a["command"].is_string();
     let lazy = !a["data"].is_null() && a["edit"].is_null() && a["command"].is_null();
-    json!({
+    Ok(json!({
         "resolve": if lazy { json!(a.to_string()) } else { Value::Null },
         "title": a["title"].as_str().unwrap_or_default(),
         "kind": text_or_null(&a["kind"]),
-        "edit": if a["edit"].is_object() { workspace_edit(&a["edit"]) } else { Value::Null },
+        "edit": if a["edit"].is_object() { workspace_edit(&a["edit"])? } else { Value::Null },
         "command": if bare { command(a) } else if a["command"].is_object() { command(&a["command"]) } else { Value::Null },
-    })
+    }))
 }
 
 /// A code lens: its range, its command's title and the command (both
@@ -288,35 +294,24 @@ fn text_edit(e: &Value) -> Value {
     json!({"range": range(&e["range"]), "newText": e["newText"].as_str().unwrap_or_default()})
 }
 
-/// A `WorkspaceEdit` (its `changes` or its `documentChanges`' text edits)
-/// as `[{path, edits}]`, a file once.
-fn workspace_edit(e: &Value) -> Value {
-    let mut files: Vec<(String, Vec<Value>)> = vec![];
-    let mut add = |uri: &Value, edits: &Value| {
-        let Some(p) = path(uri) else { return };
-        let edits = list(edits.clone())
-            .iter()
-            .map(text_edit)
-            .collect::<Vec<_>>();
-        match files.iter_mut().find(|(q, _)| *q == p) {
-            Some((_, es)) => es.extend(edits),
-            None => files.push((p, edits)),
-        }
-    };
-    if let Some(changes) = e["changes"].as_object() {
-        for (uri, edits) in changes {
-            add(&json!(uri), edits);
-        }
-    }
-    for dc in list(e["documentChanges"].clone()) {
-        if dc["textDocument"].is_object() {
-            add(&dc["textDocument"]["uri"], &dc["edits"]);
-        }
-    }
-    files
+/// A `WorkspaceEdit` as `[{path, edits}]`, a file once: read as the
+/// server reads one it is asked to apply ([`lsp_edit::file_edits`], which
+/// refuses creating, renaming or deleting files), each document a file.
+fn workspace_edit(e: &Value) -> Result<Value, String> {
+    let at = |(line, character): (usize, usize)| json!({"line": line, "character": character});
+    lsp_edit::file_edits(e)?
         .into_iter()
-        .map(|(p, edits)| json!({"path": p, "edits": edits}))
-        .collect()
+        .map(|f| {
+            let path = path(&json!(f.uri)).ok_or_else(|| format!("not a file: {}", f.uri))?;
+            let edits: Vec<Value> = f
+                .edits
+                .iter()
+                .map(|t| json!({"range": {"start": at(t.start), "end": at(t.end)}, "newText": t.text}))
+                .collect();
+            Ok(json!({"path": path, "edits": edits}))
+        })
+        .collect::<Result<Vec<_>, String>>()
+        .map(Value::from)
 }
 
 /// A `Range`, a `{range, placeholder}` or a `{defaultBehavior}`.
@@ -373,6 +368,11 @@ fn selection_ranges(s: &Value) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `plain`, which these answers pass.
+    fn plain(method: &str, r: Value) -> Value {
+        super::plain(method, r).unwrap()
+    }
 
     const R: fn(u64) -> Value =
         |l| json!({"start": {"line": l, "character": 0}, "end": {"line": l, "character": 3}});
@@ -472,11 +472,14 @@ mod tests {
             plain("textDocument/codeAction", json!([lazy]))[0]["resolve"],
             json!(lazy.to_string())
         );
-        let rename = json!({"documentChanges": [{"textDocument": {"uri": "file:///a.rs", "version": 1}, "edits": [{"range": R(1), "newText": "z"}]}, {"kind": "create", "uri": "file:///n.rs"}]});
+        let rename = json!({"documentChanges": [{"textDocument": {"uri": "file:///a.rs", "version": 1}, "edits": [{"range": R(1), "newText": "z"}]}]});
         assert_eq!(
             plain("textDocument/rename", rename),
             json!([{"path": "/a.rs", "edits": [{"range": R(1), "newText": "z"}]}])
         );
+        // Files are created, renamed and deleted only by the user.
+        let creating = json!({"documentChanges": [{"kind": "create", "uri": "file:///n.rs"}]});
+        assert!(super::plain("textDocument/rename", creating).is_err());
         assert_eq!(plain("textDocument/rename", Value::Null), json!([]));
         for (answer, plained) in [
             (Value::Null, Value::Null),
