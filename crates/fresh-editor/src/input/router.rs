@@ -600,7 +600,10 @@ pub fn mode_key_disposition(
         // end of its chain, so the global entry runs there when nothing more
         // specific claims the key. Modes that own the keyboard (text input,
         // read-only) block unbound keys below, so for them the global entry
-        // still runs here, as before.
+        // still runs here, as before. In a composite buffer the deferred key
+        // reaches the composite router (plain j/k/Tab/BackTab) before the
+        // `CompositeBuffer` resolution — intended: the buffer's own surface
+        // outranks a global entry there too.
         let mode_owns_keyboard = view.allows_text_input || view.global_mode_read_only == Some(true);
         if !mode_owns_keyboard && kb.resolves_via_global(event, &mode_ctx) {
             return ModeKeyDisposition::FallThrough;

@@ -2938,47 +2938,108 @@ impl KeybindingResolver {
 
     /// The key to *show* for the first of `actions` that has one in
     /// `context`, formatted for display — or `None` when no key reaches any
-    /// of them.
+    /// of them. A key sequence (chord) is shown the way the keybinding
+    /// editor shows one: its keys separated by spaces, e.g. `Ctrl+X Ctrl+F`.
     ///
     /// Unlike [`Self::find_keybinding_for_action`], a key is only offered if
     /// pressing it in `context` actually runs the action: a binding that a
-    /// user rebind or `unbind` shadows (or that a more specific context
-    /// claims first) is skipped, so a hint never advertises a key that does
-    /// something else or nothing (issue #3931). Bindings are searched in the
-    /// resolver's own precedence order (see [`Self::probe_order`]), so a
-    /// user's binding is preferred over a built-in one; `actions` lists
-    /// interchangeable actions, most preferred first, tried within each
-    /// source before moving on to the next.
+    /// user rebind or `unbind` shadows (or that a more specific context, or
+    /// a chord it is the prefix of, claims first) is skipped, so a hint never
+    /// advertises a key that does something else or nothing (issue #3931).
+    /// Bindings are searched in the resolver's own precedence order (see
+    /// [`Self::probe_order`]), so a user's binding is preferred over a
+    /// built-in one; `actions` lists interchangeable actions, most preferred
+    /// first, tried within each source before moving on to the next. Within
+    /// one source and context a single key is preferred over a chord.
     pub fn effective_keybinding_for_actions(
         &self,
         actions: &[Action],
         context: KeyContext,
     ) -> Option<String> {
         for (source, bind_context) in self.probe_order(&context) {
-            let Some(map) = self.single_key_map(source).get(&bind_context) else {
-                continue;
-            };
+            let singles = self.single_key_map(source).get(&bind_context);
+            let chords = self.chord_map(source).get(&bind_context);
             for action in actions {
-                let mut keys: Vec<(KeyCode, KeyModifiers)> = map
-                    .iter()
-                    .filter(|(_, a)| *a == action)
-                    .map(|(k, _)| *k)
-                    .filter(|(code, mods)| {
-                        self.resolve(&KeyEvent::new(*code, *mods), context.clone()) == *action
+                let mut keys: Vec<(u32, u32, String)> = singles
+                    .into_iter()
+                    .flatten()
+                    .filter(|(k, a)| *a == action && self.single_key_runs(k, action, &context))
+                    .map(|((code, mods), _)| {
+                        (
+                            keybinding_priority_score(code),
+                            mods.bits().count_ones(),
+                            format_keybinding(code, mods),
+                        )
                     })
                     .collect();
-                keys.sort_by(|(k1, m1), (k2, m2)| {
-                    keybinding_priority_score(k1)
-                        .cmp(&keybinding_priority_score(k2))
-                        .then_with(|| m1.bits().count_ones().cmp(&m2.bits().count_ones()))
-                        .then_with(|| format_keybinding(k1, m1).cmp(&format_keybinding(k2, m2)))
-                });
-                if let Some((code, mods)) = keys.first() {
-                    return Some(format_keybinding(code, mods));
+                keys.sort();
+                if let Some((_, _, label)) = keys.into_iter().next() {
+                    return Some(label);
+                }
+
+                let mut sequences: Vec<(u32, u32, String)> = chords
+                    .into_iter()
+                    .flatten()
+                    .filter(|(seq, a)| *a == action && self.chord_runs(seq, action, &context))
+                    .map(|(seq, _)| {
+                        (
+                            seq.len() as u32,
+                            seq.iter().map(|(_, m)| m.bits().count_ones()).sum(),
+                            seq.iter()
+                                .map(|(code, mods)| format_keybinding(code, mods))
+                                .collect::<Vec<_>>()
+                                .join(" "),
+                        )
+                    })
+                    .collect();
+                sequences.sort();
+                if let Some((_, _, label)) = sequences.into_iter().next() {
+                    return Some(label);
                 }
             }
         }
         None
+    }
+
+    /// `true` when pressing the single key `key` in `context` runs `action`:
+    /// no chord claims it as a prefix (chords are resolved first) and the
+    /// single-key resolution yields `action`.
+    fn single_key_runs(
+        &self,
+        key: &(KeyCode, KeyModifiers),
+        action: &Action,
+        context: &KeyContext,
+    ) -> bool {
+        let event = KeyEvent::new(key.0, key.1);
+        match self.resolve_chord(&[], &event, context.clone()) {
+            ChordResolution::Complete(a) => a == *action,
+            ChordResolution::Partial => false,
+            ChordResolution::NoMatch => self.resolve(&event, context.clone()) == *action,
+        }
+    }
+
+    /// `true` when typing `sequence` in `context` runs `action`: every
+    /// proper prefix keeps the chord pending and the full sequence completes
+    /// to `action`.
+    fn chord_runs(
+        &self,
+        sequence: &[(KeyCode, KeyModifiers)],
+        action: &Action,
+        context: &KeyContext,
+    ) -> bool {
+        let Some((last, prefix)) = sequence.split_last() else {
+            return false;
+        };
+        for (i, (code, mods)) in prefix.iter().enumerate() {
+            let event = KeyEvent::new(*code, *mods);
+            if self.resolve_chord(&prefix[..i], &event, context.clone()) != ChordResolution::Partial
+            {
+                return false;
+            }
+        }
+        let event = KeyEvent::new(last.0, last.1);
+        self.resolve_chord(prefix, &event, context.clone())
+            == ChordResolution::Complete(action.clone())
     }
 
     /// Generate a sort key for KeyCode to ensure deterministic ordering

@@ -991,6 +991,33 @@ mod placeholder_hint_tests {
         );
     }
 
+    /// A keymap that reaches an action only through a key sequence (emacs:
+    /// `C-x C-f` opens a file, `C-x d` the explorer) still gets its entry,
+    /// shown the way the keybinding editor shows a chord.
+    #[test]
+    fn emacs_keymap_hint_shows_chords() {
+        let config = Config {
+            active_keybinding_map: "emacs".into(),
+            ..Config::default()
+        };
+        assert_eq!(
+            placeholder_hint_text(&KeybindingResolver::new(&config)),
+            "Alt+X  command palette   ·   Ctrl+X Ctrl+F  open file   ·   Ctrl+X D  file explorer"
+        );
+    }
+
+    /// A chord shadowed by a user binding of its prefix key is not offered.
+    #[test]
+    fn shadowed_chord_is_not_shown() {
+        let mut config = Config {
+            active_keybinding_map: "emacs".into(),
+            ..Config::default()
+        };
+        config.keybindings = vec![bind("x", &["ctrl"], "cut", "normal")];
+        let hint = placeholder_hint_text(&KeybindingResolver::new(&config));
+        assert!(!hint.contains("Ctrl+X"), "{hint}");
+    }
+
     /// Issue #3931: the hint follows the user's bindings, and leaves out an
     /// action whose key was unbound instead of advertising a dead key.
     #[test]
