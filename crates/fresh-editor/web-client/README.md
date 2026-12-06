@@ -433,7 +433,9 @@ Operations:
   the editor's project listing, matched by its fuzzy matcher), `fs.sub_repos`
   (`{root, max_depth}`: the git repositories under `root`, found as the
   editor finds them), `fs.create`,
-  `fs.rename`, `fs.delete`, `fs.copy`, `fs.watch`, `fs.unwatch`
+  `fs.rename` (never over an existing name; with `ignore_existing`, as a
+  language server's edit may ask, nothing is done then: both answer
+  `{made}`), `fs.delete`, `fs.copy`, `fs.watch`, `fs.unwatch`
 - `doc.new` (an untitled document), `doc.open` (`{path}`, or `{untitled:
   N}` to join an untitled document the server keeps), `doc.close`
   (`discard` to give up unsaved edits; answers `{dropped, others}`), `doc.info`,

@@ -2381,17 +2381,89 @@ impl Workspace {
         });
     }
 
-    /// Apply a language server's `WorkspaceEdit` (`{label, edit}`) to the
-    /// documents of its files, all of it or none: every file's edits are
-    /// resolved (a stale version, an edit off its text, a huge file refuse
-    /// the whole) before any is made. An open document is edited through its
-    /// log, as an edit from the server, so every client sees it; a file not
-    /// open is opened for it, held by no client, and left unsaved, as the
-    /// terminal editor opens it in a buffer. Every client is told
-    /// (`lsp.edited`), with the files opened for it, which it shows.
+    /// Apply a language server's `WorkspaceEdit` (`{label, edit}`), read as
+    /// every client reads one ([`lsp_edit::steps`]; a delete refuses it
+    /// whole), step by step: the files it creates or renames, by
+    /// `fs.create` and `fs.rename`, and the edits of the documents between
+    /// them, each run of them all or none: every file's edits are resolved
+    /// (a stale version, a huge file refuse the run) before any is made. An
+    /// open document is edited through its log, as an edit from the server,
+    /// so every client sees it; a file not open is opened for it, held by
+    /// no client, and left unsaved, as the terminal editor opens it in a
+    /// buffer. A step that fails stops the edit there. Every client is told
+    /// (`lsp.edited`) what was made, with the files opened for it, which it
+    /// shows.
     fn apply_edit(&self, params: &Value) -> Result<()> {
-        let files =
-            lsp_edit::file_edits(&params["edit"]).map_err(|why| err(Code::BadRequest, why))?;
+        let steps = lsp_edit::steps(&params["edit"])
+            .map_err(|why| err(Code::BadRequest, why.to_string()))?;
+        let path = |uri: &str| match file_uri_to_path(uri) {
+            Some(p) => Ok(p.to_string_lossy().into_owned()),
+            None => fail!(NotFound, "{uri} is not a file"),
+        };
+        let mut opened = vec![];
+        let mut changes = 0;
+        let mut rest = steps.as_slice();
+        let made = (|| -> Result<()> {
+            while let Some(step) = rest.first() {
+                let n = match step {
+                    lsp_edit::Step::Create {
+                        uri,
+                        ignore_if_exists,
+                    } => {
+                        let done = msg::FsCreate {
+                            path: path(uri)?,
+                            dir: false,
+                            ignore_existing: *ignore_if_exists,
+                        }
+                        .run(self, 0)?;
+                        changes += usize::from(done.made);
+                        1
+                    }
+                    lsp_edit::Step::Rename {
+                        from,
+                        to,
+                        ignore_if_exists,
+                    } => {
+                        let done = msg::FsRename {
+                            from: path(from)?,
+                            to: path(to)?,
+                            ignore_existing: *ignore_if_exists,
+                        }
+                        .run(self, 0)?;
+                        changes += usize::from(done.made);
+                        1
+                    }
+                    lsp_edit::Step::Edit(_) => {
+                        let files: Vec<&lsp_edit::FileEdit> = rest
+                            .iter()
+                            .map_while(|s| match s {
+                                lsp_edit::Step::Edit(f) => Some(f),
+                                _ => None,
+                            })
+                            .collect();
+                        changes += self.apply_file_edits(&files, &mut opened)?;
+                        files.len()
+                    }
+                };
+                rest = &rest[n..];
+            }
+            Ok(())
+        })();
+        if changes > 0 || !opened.is_empty() {
+            self.room.broadcast(&json!({
+                "ev": "lsp.edited", "label": params["label"].as_str(), "changes": changes, "opened": opened,
+            }));
+        }
+        made
+    }
+
+    /// Edit the documents of `files`, all or none (see [`Self::apply_edit`]),
+    /// adding the files opened for it to `opened`; how many edits were made.
+    fn apply_file_edits(
+        &self,
+        files: &[&lsp_edit::FileEdit],
+        opened: &mut Vec<String>,
+    ) -> Result<usize> {
         let mut docs = self.docs.lock().unwrap();
         // The documents loaded for it: released if it is not made.
         let mut loaded = vec![];
@@ -2428,8 +2500,7 @@ impl Workspace {
                         d.display()
                     );
                 }
-                let prims =
-                    lsp_edit::prims(d, &f.edits).map_err(|why| err(Code::BadRequest, why))?;
+                let prims = lsp_edit::prims(&f.edits, |(l, c)| d.buffer.lsp_position_to_byte(l, c));
                 Ok((id, prims))
             })
             .collect();
@@ -2438,7 +2509,6 @@ impl Workspace {
                 docs.release(*id);
             }
         })?;
-        let mut opened = vec![];
         for (id, prims) in resolved {
             let d = docs.get(id)?;
             if loaded.contains(&id) {
@@ -2450,11 +2520,7 @@ impl Workspace {
                 self.broadcast_ops(d, 0, ops);
             }
         }
-        let changes: usize = files.iter().map(|f| f.edits.len()).sum();
-        self.room.broadcast(&json!({
-            "ev": "lsp.edited", "label": params["label"].as_str(), "changes": changes, "opened": opened,
-        }));
-        Ok(())
+        Ok(files.iter().map(|f| f.edits.len()).sum())
     }
 
     /// Any request about a document, by method: the server fills in the
@@ -2835,16 +2901,24 @@ impl Op for msg::DocTornWrite {
 }
 
 impl Op for msg::FsCreate {
-    fn run(self, w: &Workspace, _: u64) -> Result<msg::Empty> {
-        w.fs_create(&w.ws.resolve(&self.path), self.dir)?;
-        Ok(msg::Empty {})
+    fn run(self, w: &Workspace, _: u64) -> Result<msg::Made> {
+        let path = w.ws.resolve(&self.path);
+        let made = !(self.ignore_existing && w.ws.exists(&path));
+        if made {
+            w.fs_create(&path, self.dir)?;
+        }
+        Ok(msg::Made { made })
     }
 }
 
 impl Op for msg::FsRename {
-    fn run(self, w: &Workspace, _: u64) -> Result<msg::Empty> {
-        w.rename(&w.ws.resolve(&self.from), &w.ws.resolve(&self.to))?;
-        Ok(msg::Empty {})
+    fn run(self, w: &Workspace, _: u64) -> Result<msg::Made> {
+        let to = w.ws.resolve(&self.to);
+        let made = !(self.ignore_existing && w.ws.exists(&to));
+        if made {
+            w.rename(&w.ws.resolve(&self.from), &to)?;
+        }
+        Ok(msg::Made { made })
     }
 }
 
@@ -3836,6 +3910,34 @@ mod tests {
         ]}));
         assert_eq!(r, json!({"applied": true}));
         assert_eq!(text(a), "## a\nx = 1\n");
+
+        // The files it creates and renames are the workspace's file
+        // operations, made in order with the edits between them, never over
+        // a file (`ignoreIfExists`: skipped).
+        let r = apply(json!({"documentChanges": [
+            {"kind": "create", "uri": uri("new.py")},
+            {"textDocument": {"uri": uri("new.py"), "version": null}, "edits": [insert_at_start("n = 1\n")]},
+            {"kind": "rename", "oldUri": uri("c.py"), "newUri": uri("pkg/c.py")},
+            {"kind": "create", "uri": uri("a.py"), "options": {"ignoreIfExists": true}},
+        ]}));
+        assert_eq!(r, json!({"applied": true}));
+        let n = s
+            .docs
+            .lock()
+            .unwrap()
+            .by_path(&root.join("new.py"))
+            .unwrap();
+        assert_eq!(text(n), "n = 1\n");
+        assert!(root.join("pkg/c.py").exists() && !root.join("c.py").exists());
+        assert_eq!(text(a), "## a\nx = 1\n");
+        refused(
+            json!({"documentChanges": [{"kind": "create", "uri": uri("b.py")}]}),
+            "exists",
+        );
+        assert_eq!(
+            std::fs::read_to_string(root.join("b.py")).unwrap(),
+            "y = 2\n"
+        );
     }
 
     #[test]

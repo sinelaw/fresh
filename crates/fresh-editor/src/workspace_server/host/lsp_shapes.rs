@@ -17,7 +17,7 @@ use fresh_core::file_uri::file_uri_to_path;
 use serde_json::{json, Value};
 
 /// `r`, the server's answer to `method`, in its one shape; refused when
-/// its edits cannot be made ([`lsp_edit::file_edits`]).
+/// its edit is ([`lsp_edit::steps`]).
 pub fn plain(method: &str, r: Value) -> Result<Value, String> {
     Ok(match method {
         // [{path, range}]
@@ -43,7 +43,7 @@ pub fn plain(method: &str, r: Value) -> Result<Value, String> {
         }
         // the item filled in, in the same shape
         "completionItem/resolve" => completion(&r),
-        // [{title, kind, edit: [FileEdit] | null, command: {command, arguments} | null, resolve}]
+        // [{title, kind, edit: [EditStep] | null, command: {command, arguments} | null, resolve}]
         "textDocument/codeAction" => list(r)
             .iter()
             .map(code_action)
@@ -51,7 +51,7 @@ pub fn plain(method: &str, r: Value) -> Result<Value, String> {
             .into(),
         // the action filled in, in the same shape
         "codeAction/resolve" => code_action(&r)?,
-        // [FileEdit]: {path, edits: [{range, newText}]}
+        // [EditStep], as `workspace_edit` reads it
         "textDocument/rename" => workspace_edit(&r)?,
         // {range, placeholder} (either null: the client's own word), or
         // null: nothing to rename there
@@ -294,21 +294,40 @@ fn text_edit(e: &Value) -> Value {
     json!({"range": range(&e["range"]), "newText": e["newText"].as_str().unwrap_or_default()})
 }
 
-/// A `WorkspaceEdit` as `[{path, edits}]`, a file once: read as the
-/// server reads one it is asked to apply ([`lsp_edit::file_edits`], which
-/// refuses creating, renaming or deleting files), each document a file.
+/// A `WorkspaceEdit` as its steps, read as every client reads one
+/// ([`lsp_edit::steps`]: a delete refuses it), each document a file:
+/// `{kind: "edit", path, edits: [{range, newText}]}` (the edits in the
+/// order they apply in), `{kind: "create", path, ignore}` and
+/// `{kind: "rename", path, to, ignore}`, made with `fs.create` and
+/// `fs.rename` (`ignore`: nothing when the target exists).
 fn workspace_edit(e: &Value) -> Result<Value, String> {
     let at = |(line, character): (usize, usize)| json!({"line": line, "character": character});
-    lsp_edit::file_edits(e)?
+    let file = |uri: &str| path(&json!(uri)).ok_or_else(|| format!("not a file: {uri}"));
+    lsp_edit::steps(e)
+        .map_err(|why| why.to_string())?
         .into_iter()
-        .map(|f| {
-            let path = path(&json!(f.uri)).ok_or_else(|| format!("not a file: {}", f.uri))?;
-            let edits: Vec<Value> = f
-                .edits
-                .iter()
-                .map(|t| json!({"range": {"start": at(t.start), "end": at(t.end)}, "newText": t.text}))
-                .collect();
-            Ok(json!({"path": path, "edits": edits}))
+        .map(|s| {
+            Ok(match s {
+                lsp_edit::Step::Edit(f) => {
+                    let edits: Vec<Value> = f
+                        .edits
+                        .iter()
+                        .map(|t| json!({"range": {"start": at(t.start), "end": at(t.end)}, "newText": t.text}))
+                        .collect();
+                    json!({"kind": "edit", "path": file(&f.uri)?, "edits": edits})
+                }
+                lsp_edit::Step::Create {
+                    uri,
+                    ignore_if_exists,
+                } => json!({"kind": "create", "path": file(&uri)?, "ignore": ignore_if_exists}),
+                lsp_edit::Step::Rename {
+                    from,
+                    to,
+                    ignore_if_exists,
+                } => json!({
+                    "kind": "rename", "path": file(&from)?, "to": file(&to)?, "ignore": ignore_if_exists,
+                }),
+            })
         })
         .collect::<Result<Vec<_>, String>>()
         .map(Value::from)
@@ -452,7 +471,7 @@ mod tests {
             plain("textDocument/codeAction", r),
             json!([
                 {"title": "Run", "kind": null, "edit": null, "command": {"command": "x.run", "arguments": "[1]"}, "resolve": null},
-                {"title": "Fix", "kind": "quickfix", "edit": [{"path": "/a.rs", "edits": [{"range": R(0), "newText": "y"}]}], "command": null, "resolve": null},
+                {"title": "Fix", "kind": "quickfix", "edit": [{"kind": "edit", "path": "/a.rs", "edits": [{"range": R(0), "newText": "y"}]}], "command": null, "resolve": null},
             ])
         );
         let lens = json!({"range": R(2), "command": {"title": "2 references", "command": "show", "arguments": [1]}});
@@ -475,11 +494,22 @@ mod tests {
         let rename = json!({"documentChanges": [{"textDocument": {"uri": "file:///a.rs", "version": 1}, "edits": [{"range": R(1), "newText": "z"}]}]});
         assert_eq!(
             plain("textDocument/rename", rename),
-            json!([{"path": "/a.rs", "edits": [{"range": R(1), "newText": "z"}]}])
+            json!([{"kind": "edit", "path": "/a.rs", "edits": [{"range": R(1), "newText": "z"}]}])
         );
-        // Files are created, renamed and deleted only by the user.
-        let creating = json!({"documentChanges": [{"kind": "create", "uri": "file:///n.rs"}]});
-        assert!(super::plain("textDocument/rename", creating).is_err());
+        // Files are created and renamed in order; deleted only by the user.
+        let moving = json!({"documentChanges": [
+            {"kind": "create", "uri": "file:///n.rs", "options": {"ignoreIfExists": true}},
+            {"kind": "rename", "oldUri": "file:///n.rs", "newUri": "file:///m/n.rs"},
+        ]});
+        assert_eq!(
+            plain("textDocument/rename", moving),
+            json!([
+                {"kind": "create", "path": "/n.rs", "ignore": true},
+                {"kind": "rename", "path": "/n.rs", "to": "/m/n.rs", "ignore": false},
+            ])
+        );
+        let deleting = json!({"documentChanges": [{"kind": "delete", "uri": "file:///n.rs"}]});
+        assert!(super::plain("textDocument/rename", deleting).is_err());
         assert_eq!(plain("textDocument/rename", Value::Null), json!([]));
         for (answer, plained) in [
             (Value::Null, Value::Null),

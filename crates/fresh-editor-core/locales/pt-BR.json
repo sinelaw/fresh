@@ -1174,7 +1174,6 @@
   "lsp.definition_external_uri": "A definição está em um local externo sem arquivo de origem local: %{uri}",
   "lsp.cannot_rename_unsaved": "Não é possível renomear em buffer não salvo",
   "lsp.implementation_not_supported": "O servidor LSP não oferece suporte a Ir para implementação",
-  "lsp.overwrite_refused": "Solicitação de substituição de %{name} do servidor de linguagem ignorada",
   "lsp.delete_refused": "Solicitação de exclusão de %{name} do servidor de linguagem ignorada",
   "lsp.code_action_applied": "Aplicado: %{title} (%{count} alterações)",
   "lsp.code_action_hint": "Pressione um número para selecionar, Esc para cancelar",

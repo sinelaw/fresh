@@ -1418,22 +1418,36 @@ pub struct Files {
     pub files: Vec<String>,
 }
 
-/// Create the file (or, `dir`, the folder) `path`.
+/// Create the file (or, `dir`, the folder) `path`. An existing file is
+/// refused (`exists`), or with `ignore_existing` left as it is: nothing is
+/// done (a language server's edit that says `ignoreIfExists`).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FsCreate {
     pub path: String,
     #[serde(default, deserialize_with = "null_default")]
     pub dir: bool,
+    #[serde(default, deserialize_with = "null_default")]
+    pub ignore_existing: bool,
 }
-request!(FsCreate, "fs.create", Empty);
+request!(FsCreate, "fs.create", Made);
 
-/// Move `from` to `to`, and its open documents with it.
+/// Whether an operation that may be skipped (`ignore_existing`) was made.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Made {
+    pub made: bool,
+}
+
+/// Move `from` to `to`, and its open documents with it, into the folders
+/// `to` names. An existing `to` is refused (`exists`), or with
+/// `ignore_existing` left as it is: nothing is done.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FsRename {
     pub from: String,
     pub to: String,
+    #[serde(default, deserialize_with = "null_default")]
+    pub ignore_existing: bool,
 }
-request!(FsRename, "fs.rename", Empty);
+request!(FsRename, "fs.rename", Made);
 
 /// Delete the file or folder `path`.
 #[derive(Debug, Clone, Serialize, Deserialize)]

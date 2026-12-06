@@ -739,6 +739,7 @@ impl SharedDocs {
         self.call(msg::FsRename {
             from: from.to_string_lossy().into_owned(),
             to: to.to_string_lossy().into_owned(),
+            ignore_existing: false,
         })
         .map(|_| ())
         .map_err(io_error)
@@ -759,9 +760,38 @@ impl SharedDocs {
         self.call(msg::FsCreate {
             path: path.to_string_lossy().into_owned(),
             dir,
+            ignore_existing: false,
         })
         .map(|_| ())
         .map_err(io_error)
+    }
+
+    /// Create the file a language server's edit creates (`fs.create`; with
+    /// `ignore_existing`, an existing one is left as it is): whether it was.
+    pub fn create_for_edit(&self, path: &Path, ignore_existing: bool) -> anyhow::Result<bool> {
+        self.call(msg::FsCreate {
+            path: path.to_string_lossy().into_owned(),
+            dir: false,
+            ignore_existing,
+        })
+        .map(|r| r.made)
+    }
+
+    /// Move the file or folder a language server's edit moves
+    /// (`fs.rename`; with `ignore_existing`, nothing when `to` exists):
+    /// whether it was.
+    pub fn rename_for_edit(
+        &self,
+        from: &Path,
+        to: &Path,
+        ignore_existing: bool,
+    ) -> anyhow::Result<bool> {
+        self.call(msg::FsRename {
+            from: from.to_string_lossy().into_owned(),
+            to: to.to_string_lossy().into_owned(),
+            ignore_existing,
+        })
+        .map(|r| r.made)
     }
 
     /// Copy the file or folder `from` to `to` (into it, when a folder),

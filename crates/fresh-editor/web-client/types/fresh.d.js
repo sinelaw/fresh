@@ -1430,9 +1430,16 @@
  *   path: String,
  *   range: LspRange,
  * } */
-// formatting, and each file's edits in a rename or a code action:
+// formatting, and a file's edits in a rename or a code action:
 /** type LspTextEdit = {range: LspRange, newText: String} */
-/** type LspFileEdit = {path: String, edits: LspTextEdit[]} */
+// A step of a rename's or a code action's edit (`lsp_edit.rs`): a file's
+// edits, in the order they apply in; a file created; a file or folder moved
+// (`ignore`: nothing when the target exists).
+/** type LspEditStep =
+ *   | {kind: "edit", path: String, edits: LspTextEdit[]}
+ *   | {kind: "create", path: String, ignore: Boolean}
+ *   | {kind: "rename", path: String, to: String, ignore: Boolean}
+ */
 // A command, its arguments as JSON text: the server's own, sent back as
 // they came (workspace/executeCommand).
 /** type LspCommand = {command: String, arguments: String} */
@@ -1442,7 +1449,7 @@
 /** type LspAction = {
  *   title: String,
  *   kind: String | Null,
- *   edit: LspFileEdit[] | Null,
+ *   edit: LspEditStep[] | Null,
  *   command: LspCommand | Null,
  *   resolve: String | Null,
  * } */

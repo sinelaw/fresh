@@ -257,6 +257,10 @@ export const list = async (_app, path) => (await rpc("fs.list", { path })).entri
 export const stat = (_app, path) => rpc("fs.stat", { path });
 export const create = (_app, path, dir) => rpc("fs.create", { path, dir });
 export const rename = (_app, from, to) => rpc("fs.rename", { from, to });
+// The file a language server's edit creates, and the file or folder it
+// moves (`ignore`: nothing when the target exists): `{made}`.
+export const createForEdit = (_app, path, ignore) => rpc("fs.create", { path, dir: false, ignore_existing: ignore });
+export const renameForEdit = (_app, from, to, ignore) => rpc("fs.rename", { from, to, ignore_existing: ignore });
 export const remove = (_app, path) => rpc("fs.delete", { path });
 export const copy = (_app, from, to) => rpc("fs.copy", { from, to });
 export const findFiles = async (_app, query) => (await rpc("fs.find", { query })).files;
