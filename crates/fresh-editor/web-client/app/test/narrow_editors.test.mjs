@@ -40,12 +40,16 @@ function membersOf(text, name) {
 function usedOf(text) {
   return new Set([...text.matchAll(/\b(?:ed|this\.editor)\.([A-Za-z]\w*)/g)].map((m) => m[1]));
 }
-// The keys of the object literal `const <name> ... = {` in main.js.
+// The keys of the object literal `const <name> ... = {` in main.js, at
+// whatever depth it is built (a window's parts are built in `windowParts`).
 function givenIn(text, name) {
-  const start = text.search(new RegExp(`const ${name}\\b[^=]*= \\{`));
-  assert.ok(start >= 0, `main.js builds ${name}`);
-  const end = text.indexOf("\n  };", start);
-  return new Set([...text.slice(start, end).matchAll(/^ {4}([A-Za-z]\w*)(?=[:,])/gm)].map((m) => m[1]));
+  const found = new RegExp(`^( *)const ${name}\\b[^=]*= \\{`, "m").exec(text);
+  assert.ok(found !== null, `main.js builds ${name}`);
+  const indent = found[1];
+  const start = found.index;
+  const end = text.indexOf(`\n${indent}};`, start);
+  const member = new RegExp(`^${indent} {2}([A-Za-z]\\w*)(?=[:,])`, "gm");
+  return new Set([...text.slice(start, end).matchAll(member)].map((m) => m[1]));
 }
 // The methods and fields of class `name` in `text`, and what it calls on
 // `this`.

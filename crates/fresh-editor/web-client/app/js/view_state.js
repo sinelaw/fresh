@@ -109,10 +109,10 @@ export class ViewStates {
   /** method load(b: Buffer) => Promise<Undefined> */
   async load(b) {
     if (!keptFor(b)) return;
-    for (const doc of listOf(b.doc)) {
+    for (const f of b.file) {
       try {
         /** const r: ViewState */
-        const r = await rpc("view_state.get", { doc });
+        const r = await rpc("view_state.get", { workspace: f.workspace, doc: f.doc });
         for (const s of listOf(r.state)) this.kept.set(b.id, s);
       } catch (e) {
         this.report(`${b.name}: its view state was not read: ${failure(e)}`);
@@ -153,7 +153,7 @@ export class ViewStates {
       const text = JSON.stringify(state);
       if (this.written.get(id) === text) return;
       this.written.set(id, text);
-      for (const doc of listOf(b.doc)) rpc("view_state.set", { doc, state }).catch((e) => { this.report(`${b.name}: its view state was not kept: ${failure(e)}`); });
+      for (const f of b.file) rpc("view_state.set", { workspace: f.workspace, doc: f.doc, state }).catch((e) => { this.report(`${b.name}: its view state was not kept: ${failure(e)}`); });
     }
   }
 

@@ -1233,14 +1233,16 @@
 
 // ---------------------------------------------------------------- protocol
 
-// A buffer's replica of a server document (buffer.js): the log version
-// seen; this client's edits sent and not yet sequenced (a batch at most),
+// A buffer's replica of a server document (buffer.js): the workspace
+// the document is of (each request about it names it: its window may not
+// be the one shown), the document, the log version seen; this client's edits sent and not yet sequenced (a batch at most),
 // and those not yet sent; the log as sequenced lately (for a window or
 // diagnostics read at an earlier version), the version its first entry
 // follows (`from`); the window being fetched (at most one); and the waits
 // on its log (each true once over).
 /** type LogEntry = {version: Number, ops: LoggedOp[]} */
 /** type Replica = {
+ *   workspace: WindowId,
  *   doc: Number,
  *   version: Number,
  *   inflight: Op[][],
@@ -1545,10 +1547,12 @@
  *   stored: Boolean,
  *   show: () => Undefined,
  * } */
-// What skins ask of the editor (skins.js): report a failure, say
-// something, measure the cell again, put an editor theme on, pick from a
-// list, and count the open files and their problems.
+// What skins ask of the editor (skins.js): the workspace shown (a user
+// skin is served through its host), report a failure, say something,
+// measure the cell again, put an editor theme on, pick from a list, and
+// count the open files and their problems.
 /** type SkinsEditor = {
+ *   workspace: () => WindowId,
  *   report: (String) => Undefined,
  *   say: (String) => Undefined,
  *   remeasure: () => Undefined,

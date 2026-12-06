@@ -89,7 +89,7 @@ test("a file's kept state is read as its document opens, put on its first view o
   const states = new ViewStates((t) => { reports.push(t); });
   // Document 7's buffer, of file /w/a.txt.
   const text = "ab\ncd\nef\n";
-  const b = fileBuffer({ doc: 7, version: 0, path: "/w/a.txt", untitled: null, len: text.length, large: false, lines: 3, modified: false, language: null, comment: null, syntax: null, encoding: "UTF-8", line_ending: "LF", readonly: false, binary: false, copy_of: null }, w);
+  const b = fileBuffer({ doc: 7, version: 0, path: "/w/a.txt", untitled: null, len: text.length, large: false, lines: 3, modified: false, language: null, comment: null, syntax: null, encoding: "UTF-8", line_ending: "LF", readonly: false, binary: false, copy_of: null }, w, "ws-1");
   b.setHeld(new Lines({ start: 0, text, bof: true, eof: true, firstLine: 0, headCut: false, tailCut: false }));
   await states.load(b);
   assert.deepEqual(requests.map((r) => [r.op, r.doc]), [["view_state.get", 7]]);
@@ -137,7 +137,7 @@ test("an untitled document's kept state is read as it opens and written as it ch
   // Document 9's buffer, Untitled-2, brought back with its unsaved text
   // (the page reloaded, or the server started again).
   const text = "ab\ncd\nef\n";
-  const b = fileBuffer({ doc: 9, version: 0, path: null, untitled: 2, len: text.length, large: false, lines: 3, modified: true, language: null, comment: null, syntax: null, encoding: "UTF-8", line_ending: "LF", readonly: false, binary: false, copy_of: null }, w);
+  const b = fileBuffer({ doc: 9, version: 0, path: null, untitled: 2, len: text.length, large: false, lines: 3, modified: true, language: null, comment: null, syntax: null, encoding: "UTF-8", line_ending: "LF", readonly: false, binary: false, copy_of: null }, w, "ws-1");
   b.setHeld(new Lines({ start: 0, text, bof: true, eof: true, firstLine: 0, headCut: false, tailCut: false }));
   await states.load(b);
   assert.deepEqual(requests.map((r) => [r.op, r.doc]), [["view_state.get", 9]]);
