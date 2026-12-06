@@ -324,6 +324,13 @@ impl Editor {
         if let Some(prompt) = self.active_window_mut().prompt.as_mut() {
             prompt.set_input_plain(String::new());
         }
+        // And the filter it drove: the new listing is built against the
+        // state's filter, and an empty prompt re-applies nothing on load, so
+        // a leftover filter would keep dimming non-matches and revealing
+        // dotfiles it prefixes (issue #3874).
+        if let Some(state) = self.active_window_mut().file_open_state.as_mut() {
+            state.filter.clear();
+        }
 
         // Load the new directory
         self.load_file_open_directory(path);
