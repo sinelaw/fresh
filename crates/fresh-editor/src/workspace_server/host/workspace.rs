@@ -33,7 +33,6 @@ use fresh_core::file_uri::{file_uri_to_path, path_to_file_uri};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -159,18 +158,18 @@ pub struct Workspace {
     /// Its host's CPU counters at the last `host.stats` (none before the
     /// first), which the next one's CPU use is measured from.
     cpu: crate::workspace_server::host::skins::CpuSample,
-    /// An editor in this process paces the look at the documents' files
-    /// ([`Self::check_disk_now`]) on its own poll, by its own clock and
-    /// interval: the server's own follower stands aside.
-    paced: AtomicBool,
+    /// The clients pacing the look at the documents' files (`disk.pace`,
+    /// `disk.check`: an editor, on its own poll's clock and interval):
+    /// while there is one, the server's own follower stands aside.
+    disk_pacers: Mutex<std::collections::HashSet<u64>>,
     /// Its documents' unsaved text kept in the recovery store
     /// ([`super::recovery`]); none when recovery is off or the server keeps
     /// no store.
     recovery: std::sync::OnceLock<Recovery>,
-    /// An editor in this process writes the documents' recovery on its own
-    /// clock ([`Self::write_recovery_now`]) while it has a window on the
-    /// workspace: the server's own writer stands aside.
-    recovery_paced: AtomicBool,
+    /// The clients writing the documents' recovery on their own clock
+    /// (`recovery.write`: an editor): while there is one, the server's own
+    /// writer stands aside.
+    recovery_pacers: Mutex<std::collections::HashSet<u64>>,
     /// The user's patterns for files a project listing leaves out (the
     /// editor's `file_explorer.custom_ignore_patterns`).
     custom_ignore: crate::view::file_tree::ignore::CustomIgnore,
@@ -249,9 +248,9 @@ impl Workspace {
                 seen: Mutex::default(),
                 meta: Mutex::new(meta),
                 cpu: crate::workspace_server::host::skins::CpuSample::default(),
-                paced: AtomicBool::new(false),
+                disk_pacers: Mutex::default(),
                 recovery: std::sync::OnceLock::new(),
-                recovery_paced: AtomicBool::new(false),
+                recovery_pacers: Mutex::default(),
                 custom_ignore: crate::view::file_tree::ignore::CustomIgnore::new(
                     &ws.root,
                     &config.file_explorer.custom_ignore_patterns,
@@ -493,8 +492,7 @@ impl Workspace {
 
     // ---- documents ------------------------------------------------------
     //
-    // What each document request does ([`Op`]): one request is carried out
-    // by these whether it came as JSON or from an editor in this process.
+    // What each document request does ([`Op`]), for every client alike.
 
     /// A new untitled document, held by `client`.
     fn doc_new(&self, client: u64) -> docs::DocInfo {
@@ -909,58 +907,16 @@ impl Workspace {
         Arc::new(SessionServers(Arc::downgrade(self)))
     }
 
-    // ---- terminals: the typed API -------------------------------------
-
-    /// A terminal of `size` running `builder` exactly (its program,
-    /// arguments, folder and environment): an editor in this process's own
-    /// terminal, which the workspace's other clients see too.
-    pub fn term_spawn(
-        &self,
-        size: portable_pty::PtySize,
-        builder: portable_pty::CommandBuilder,
-    ) -> Result<u64> {
-        if !self.runs_terminals() {
-            fail!(
-                Untrusted,
-                "workspace is not trusted: no terminals run in it"
-            );
-        }
-        let id = self
-            .terms
-            .open_command(self.room.clone(), builder, size, None, None, None)?;
-        self.publish_status();
-        Ok(id)
-    }
-
-    /// Terminal `id`'s output as bytes (see [`terminal::Terms::tap`]).
-    pub fn term_tap(&self, id: u64) -> Result<std::sync::mpsc::Receiver<terminal::TermOut>> {
-        self.terms.tap(id)
-    }
-
-    /// Bytes typed into terminal `id`.
-    pub fn term_input(&self, id: u64, data: &[u8]) -> Result<()> {
-        self.worked();
-        self.terms.input(id, data)
-    }
+    // ---- terminals ------------------------------------------------------
 
     /// Size terminal `id`.
-    pub fn term_resize(&self, id: u64, size: portable_pty::PtySize) -> Result<()> {
+    fn term_resize(&self, id: u64, size: portable_pty::PtySize) -> Result<()> {
         let size = portable_pty::PtySize {
             cols: size.cols.max(2),
             rows: size.rows.max(2),
             ..size
         };
         self.terms.resize(&self.room, id, size)
-    }
-
-    /// What runs in terminal `id`.
-    pub fn term_processes(&self, id: u64) -> Result<terminal::TermProcesses> {
-        self.terms.processes(id)
-    }
-
-    /// Stop terminal `id`.
-    pub fn term_close(&self, id: u64) {
-        self.terms.close(id);
     }
 
     /// Request `R`, its arguments read from `m`, carried out for `client`
@@ -1279,20 +1235,51 @@ impl Workspace {
             "doc.changed_on_disk" => self.serve::<msg::DocChangedOnDisk>(client, m)?,
             "doc.saved_externally" => self.serve::<msg::DocSavedExternally>(client, m)?,
             "doc.torn_write" => self.serve::<msg::DocTornWrite>(client, m)?,
+            "doc.begin_external_save" => self.serve::<msg::DocBeginExternalSave>(client, m)?,
+            "doc.abandon_external_save" => self.serve::<msg::DocAbandonExternalSave>(client, m)?,
+            "doc.changes" => self.serve::<msg::DocChanges>(client, m)?,
+            "disk.pace" => self.serve::<msg::DiskPace>(client, m)?,
+            "disk.check" => self.serve::<msg::DiskCheck>(client, m)?,
+            "recovery.write" => self.serve::<msg::RecoveryWrite>(client, m)?,
 
             "term.open" => {
                 let r: msg::TermOpen = args(op, m)?;
                 let nonblank = |c: Option<String>| c.filter(|c| !c.trim().is_empty());
                 let (command, resume) = (nonblank(r.command), nonblank(r.resume));
-                json!(msg::TermOpened {
-                    term: self.open_terminal(
-                        msg::pty_size(r.cols, r.rows, r.px_width, r.px_height),
+                let size = msg::pty_size(r.cols, r.rows, r.px_width, r.px_height);
+                let term = match r.argv.filter(|a| !a.is_empty()) {
+                    Some(argv) => {
+                        let mut builder = portable_pty::CommandBuilder::from_argv(
+                            argv.into_iter().map(Into::into).collect(),
+                        );
+                        builder.cwd(match r.cwd {
+                            Some(cwd) => ws.resolve(&cwd),
+                            None => ws.root.clone(),
+                        });
+                        for k in &r.env_remove {
+                            builder.env_remove(k);
+                        }
+                        for (k, v) in &r.env {
+                            builder.env(k, v);
+                        }
+                        self.open_terminal_as(
+                            builder,
+                            size,
+                            r.name.as_deref(),
+                            command.as_deref(),
+                            resume.as_deref(),
+                        )?
+                    }
+                    None => self.open_terminal(
+                        size,
                         r.name.as_deref(),
                         command.as_deref(),
                         resume.as_deref(),
-                    )?
-                })
+                    )?,
+                };
+                json!(msg::TermOpened { term })
             }
+            "term.processes" => self.serve::<msg::TermProcessesGet>(client, m)?,
             "term.input" => {
                 self.worked();
                 let r: msg::TermInput = args(op, m)?;
@@ -1465,15 +1452,31 @@ impl Workspace {
         command: Option<&str>,
         resume: Option<&str>,
     ) -> Result<u64> {
+        let builder = self.ws.authority.terminal(&self.ws.root, command);
+        self.open_terminal_as(builder, size, name, command, resume)
+    }
+
+    /// A terminal running `builder` (its program, arguments, folder and
+    /// environment); `command` and `resume` as [`Self::open_terminal`]
+    /// records them. Refused while the workspace is not trusted
+    /// ([`Self::runs_terminals`]).
+    fn open_terminal_as(
+        &self,
+        builder: portable_pty::CommandBuilder,
+        size: portable_pty::PtySize,
+        name: Option<&str>,
+        command: Option<&str>,
+        resume: Option<&str>,
+    ) -> Result<u64> {
         if !self.runs_terminals() {
             fail!(
                 Untrusted,
                 "workspace is not trusted: no terminals run in it"
             );
         }
-        let id = self
-            .terms
-            .open(self.room.clone(), &self.ws, size, name, command, resume)?;
+        let id =
+            self.terms
+                .open_command(self.room.clone(), builder, size, name, command, resume)?;
         self.publish_status();
         Ok(id)
     }
@@ -1537,25 +1540,19 @@ impl Workspace {
             let Some(session) = weak.upgrade() else {
                 return;
             };
-            if !session.paced.load(Ordering::SeqCst) {
+            if session.disk_pacers.lock().unwrap().is_empty() {
                 session.check_disk();
             }
         });
     }
 
-    /// An editor in this process paces the look at the documents' files
-    /// from now on ([`Self::check_disk_now`], on its own poll's clock and
-    /// interval): the server's own follower stands aside from the moment
-    /// the editor joins, not from its first look, so a change does not
-    /// arrive sooner than the editor's interval says.
-    pub fn pace_disk(&self) {
-        self.paced.store(true, Ordering::SeqCst);
-    }
-
-    /// Look at the documents' files now, for the editor in this process
-    /// that paces it ([`Self::pace_disk`]).
-    pub fn check_disk_now(&self) {
-        self.check_disk();
+    /// `client` paces the look at the documents' files from now on, while
+    /// it is connected (`disk.pace`, `disk.check`, on its own poll's clock
+    /// and interval): the server's own follower stands aside from the
+    /// moment an editor joins, not from its first look, so a change does
+    /// not arrive sooner than the editor's interval says.
+    fn pace_disk(&self, client: u64) {
+        self.disk_pacers.lock().unwrap().insert(client);
     }
 
     // ---- recovery ---------------------------------------------------------
@@ -1586,24 +1583,18 @@ impl Workspace {
             let Some(session) = weak.upgrade() else {
                 return;
             };
-            if !session.recovery_paced.load(Ordering::SeqCst) {
+            if session.recovery_pacers.lock().unwrap().is_empty() {
                 session.write_recovery();
             }
         });
     }
 
-    /// Write the documents' unsaved text now, for an editor in this process
-    /// whose own recovery clock paces it; the server's own writer stands
-    /// aside until [`Self::unpace_recovery`].
-    pub fn write_recovery_now(&self) {
-        self.recovery_paced.store(true, Ordering::SeqCst);
+    /// Write the documents' unsaved text now, for `client`, whose own
+    /// recovery clock paces it (`recovery.write`): the server's own writer
+    /// stands aside while it is connected.
+    fn write_recovery_for(&self, client: u64) {
+        self.recovery_pacers.lock().unwrap().insert(client);
         self.write_recovery();
-    }
-
-    /// No editor window in this process paces the recovery any more: the
-    /// server writes it on its own clock again.
-    pub fn unpace_recovery(&self) {
-        self.recovery_paced.store(false, Ordering::SeqCst);
     }
 
     fn write_recovery(&self) {
@@ -1722,14 +1713,14 @@ impl Workspace {
     /// crash on either side of the write is settled at the next start.
     /// Returns whether it was recorded; [`Self::doc_saved_externally`]
     /// follows the write, [`Self::doc_abandon_external_save`] a failed one.
-    pub fn doc_begin_external_save(&self, doc: u64, path: &Path, size: u64) -> Result<bool> {
+    fn doc_begin_external_save(&self, doc: u64, path: &Path, size: u64) -> Result<bool> {
         let mut docs = self.docs.lock().unwrap();
         Ok(docs.get(doc)?.buffer.begin_external_save(path, size))
     }
 
     /// The write [`Self::doc_begin_external_save`] recorded (`journaled`)
     /// failed: document `doc`'s recovery entry is its unsaved text again.
-    pub fn doc_abandon_external_save(&self, doc: u64, journaled: bool) -> Result<()> {
+    fn doc_abandon_external_save(&self, doc: u64, journaled: bool) -> Result<()> {
         let mut docs = self.docs.lock().unwrap();
         docs.get(doc)?.buffer.abandon_external_save(journaled);
         Ok(())
@@ -1738,13 +1729,22 @@ impl Workspace {
     /// A large document's unsaved changes to its file, as recovery keeps
     /// them, and the version they are of: what a client that reads the file
     /// itself (the editor) replays over it to hold the document's text.
-    pub fn doc_unsaved_changes(
-        &self,
-        doc: u64,
-    ) -> Result<(u64, Vec<crate::services::recovery::RecoveryChunk>)> {
+    fn doc_changes(&self, doc: u64) -> Result<msg::Changes> {
         let mut docs = self.docs.lock().unwrap();
         let d = docs.get(doc)?;
-        Ok((d.version, d.buffer.get_recovery_chunks()?))
+        Ok(msg::Changes {
+            version: d.version,
+            chunks: d
+                .buffer
+                .get_recovery_chunks()?
+                .into_iter()
+                .map(|c| msg::Chunk {
+                    offset: c.offset,
+                    original_len: c.original_len,
+                    content: c.content.into(),
+                })
+                .collect(),
+        })
     }
 
     /// The editor's own save of document `doc` (with sudo) failed part-way
@@ -2525,6 +2525,8 @@ impl Workspace {
         self.watches.drop_client(client);
         self.baselines.drop_client(client);
         self.procs.drop_client(client);
+        self.disk_pacers.lock().unwrap().remove(&client);
+        self.recovery_pacers.lock().unwrap().remove(&client);
         let closed = self.docs.lock().unwrap().drop_client(client);
         for mut d in closed {
             self.lsp_close(&d);
@@ -2728,9 +2730,9 @@ fn replace_bytes(text: &[u8], from: &[u8], to: &[u8]) -> Vec<u8> {
     out
 }
 
-/// A request a client makes of its workspace, carried out by one handler
-/// whether it came as JSON ([`Workspace::dispatch`]) or from an editor in
-/// this process (its documents: `SharedDocs`).
+/// A request a client makes of its workspace, typed: its arguments are read
+/// from what the client sent ([`Workspace::dispatch`]), over HTTP or from a
+/// client in this process alike.
 pub trait Op: msg::Request + serde::de::DeserializeOwned {
     /// Carry it out for `client`.
     fn run(self, w: &Workspace, client: u64) -> Result<Self::Reply>;
@@ -2839,6 +2841,68 @@ impl Op for msg::DocTornWrite {
         let mtime = std::time::UNIX_EPOCH + Duration::from_nanos(self.mtime_ns);
         w.doc_torn_write(self.doc, w.ws.resolve(&self.path), mtime)?;
         Ok(msg::Empty {})
+    }
+}
+
+impl Op for msg::DocBeginExternalSave {
+    fn run(self, w: &Workspace, _: u64) -> Result<msg::ExternalSave> {
+        Ok(msg::ExternalSave {
+            journaled: w.doc_begin_external_save(self.doc, &w.ws.resolve(&self.path), self.size)?,
+        })
+    }
+}
+
+impl Op for msg::DocAbandonExternalSave {
+    fn run(self, w: &Workspace, _: u64) -> Result<msg::Empty> {
+        w.doc_abandon_external_save(self.doc, self.journaled)?;
+        Ok(msg::Empty {})
+    }
+}
+
+impl Op for msg::DocChanges {
+    fn run(self, w: &Workspace, _: u64) -> Result<msg::Changes> {
+        w.doc_changes(self.doc)
+    }
+}
+
+impl Op for msg::DiskPace {
+    fn run(self, w: &Workspace, client: u64) -> Result<msg::Empty> {
+        w.pace_disk(client);
+        Ok(msg::Empty {})
+    }
+}
+
+impl Op for msg::DiskCheck {
+    fn run(self, w: &Workspace, client: u64) -> Result<msg::Empty> {
+        w.pace_disk(client);
+        w.check_disk();
+        Ok(msg::Empty {})
+    }
+}
+
+impl Op for msg::RecoveryWrite {
+    fn run(self, w: &Workspace, client: u64) -> Result<msg::Empty> {
+        w.write_recovery_for(client);
+        Ok(msg::Empty {})
+    }
+}
+
+impl Op for msg::TermProcessesGet {
+    fn run(self, w: &Workspace, _: u64) -> Result<msg::TermProcesses> {
+        let p = w.terms.processes(self.term)?;
+        #[cfg_attr(not(unix), allow(unused_mut))]
+        let mut out = msg::TermProcesses {
+            process: std::process::id(),
+            pid: p.pid,
+            ..Default::default()
+        };
+        #[cfg(unix)]
+        {
+            out.foreground = p.foreground;
+            out.tty = p.tty.map(|t| t.to_string_lossy().into_owned());
+            out.master_fd = p.master_fd;
+        }
+        Ok(out)
     }
 }
 
@@ -3455,6 +3519,140 @@ mod tests {
         s.check_disk();
         let ev = event(&mut rx, "doc.deleted", Duration::from_secs(1)).unwrap();
         assert_eq!(ev["info"]["modified"], true);
+    }
+
+    #[test]
+    fn a_client_paces_the_look_at_disk_until_it_goes() {
+        let (dir, orch, s) = app(false);
+        let p = dir.path().join("a.txt");
+        std::fs::write(&p, "one\n").unwrap();
+        let (c, mut rx) = client(&orch);
+        let a = orch
+            .dispatch(c, "doc.open", &json!({"path": "a.txt"}))
+            .unwrap()["doc"]
+            .as_u64()
+            .unwrap();
+        orch.dispatch(c, "disk.pace", &json!({})).unwrap();
+        assert!(s.disk_pacers.lock().unwrap().contains(&c));
+
+        // Its `disk.check` is the look.
+        std::fs::write(&p, "two\n").unwrap();
+        orch.dispatch(c, "disk.check", &json!({})).unwrap();
+        let ev = event(&mut rx, "doc.ops", Duration::from_secs(1)).expect("doc.ops");
+        assert_eq!(ev["doc"], json!(a));
+
+        // Its recovery writes are asked for the same way; and both clocks
+        // are the server's own again once it goes.
+        orch.dispatch(c, "recovery.write", &json!({})).unwrap();
+        assert!(s.recovery_pacers.lock().unwrap().contains(&c));
+        orch.drop_client(c);
+        assert!(s.disk_pacers.lock().unwrap().is_empty());
+        assert!(s.recovery_pacers.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_documents_unsaved_changes_are_read_as_chunks_of_its_file() {
+        let (dir, orch, _s) = app(false);
+        let original = "a\nb\nc\n";
+        std::fs::write(dir.path().join("a.txt"), original).unwrap();
+        let (c, _rx) = client(&orch);
+        let a = orch
+            .dispatch(c, "doc.open", &json!({"path": "a.txt"}))
+            .unwrap()["doc"]
+            .as_u64()
+            .unwrap();
+        let changes = || -> msg::Changes {
+            serde_json::from_value(
+                orch.dispatch(c, "doc.changes", &json!({ "doc": a }))
+                    .unwrap(),
+            )
+            .unwrap()
+        };
+        assert!(changes().chunks.is_empty(), "nothing changed yet");
+        orch.dispatch(
+            c,
+            "doc.edit",
+            &json!({"doc": a, "base": 0, "ops": [{"t": "ins", "pos": 2, "text": "new\n"}]}),
+        )
+        .unwrap();
+        let got = changes();
+        assert_eq!(got.version, 1);
+        // Replayed over the file, they are the document's text.
+        let mut text = String::new();
+        let mut at = 0;
+        for ch in &got.chunks {
+            text.push_str(&original[at..ch.offset]);
+            text.push_str(&ch.content.to_str_lossy());
+            at = ch.offset + ch.original_len;
+        }
+        text.push_str(&original[at..]);
+        assert_eq!(text, "a\nnew\nb\nc\n");
+
+        // A sudo save's bookkeeping is the server's too.
+        let path = dir.path().join("a.txt").to_string_lossy().into_owned();
+        let begun = orch
+            .dispatch(
+                c,
+                "doc.begin_external_save",
+                &json!({"doc": a, "path": path, "size": 10}),
+            )
+            .unwrap();
+        orch.dispatch(
+            c,
+            "doc.abandon_external_save",
+            &json!({"doc": a, "journaled": begun["journaled"]}),
+        )
+        .unwrap();
+        let e = orch
+            .dispatch(c, "doc.changes", &json!({"doc": 99}))
+            .unwrap_err();
+        assert_eq!(code_of(&e), Code::NotFound, "{e}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_terminal_runs_a_command_in_a_folder_with_its_environment() {
+        let (dir, orch, _s) = app(true);
+        std::fs::create_dir(dir.path().join("sub")).unwrap();
+        let (c, mut rx) = client(&orch);
+        let t = orch
+            .dispatch(
+                c,
+                "term.open",
+                &json!({
+                    "argv": ["sh", "-c", "echo \"in-$(basename \"$PWD\") $GREETING ${HOME:-unset}\"; sleep 30"],
+                    "cwd": "sub",
+                    "env": [["GREETING", "hello"]],
+                    "env_remove": ["HOME"],
+                }),
+            )
+            .unwrap()["term"]
+            .clone();
+        let mut out = Vec::new();
+        let end = Instant::now() + Duration::from_secs(10);
+        while !String::from_utf8_lossy(&out).contains("unset") && Instant::now() < end {
+            if let Some(ev) = event(&mut rx, "term.data", Duration::from_millis(100)) {
+                assert_eq!(ev["term"], t);
+                out.extend(
+                    base64::engine::general_purpose::STANDARD
+                        .decode(ev["data"].as_str().unwrap())
+                        .unwrap(),
+                );
+            }
+        }
+        let out = String::from_utf8_lossy(&out);
+        assert!(out.contains("in-sub hello unset"), "{out:?}");
+
+        // Its processes, for a client in this process to look at.
+        let p: msg::TermProcesses = serde_json::from_value(
+            orch.dispatch(c, "term.processes", &json!({ "term": t }))
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(p.process, std::process::id());
+        assert!(p.pid.is_some());
+        orch.dispatch(c, "term.close", &json!({ "term": t }))
+            .unwrap();
     }
 
     /// The fake language server (web-client/testdata/fake-lsp.py), with `caps` over

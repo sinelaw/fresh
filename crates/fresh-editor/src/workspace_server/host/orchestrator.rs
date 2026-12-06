@@ -1163,12 +1163,9 @@ impl Orchestrator {
             }
             windows.remove(&id);
         }
+        // Its clients now are the server's own (the window's client, which
+        // paced its recovery and its look at the files, went before it).
         if self.held.lock().unwrap().contains(&id) {
-            // Its clients now are the server's own: it keeps their
-            // documents' recovery on its own clock again.
-            if let Some(session) = self.workspace(id) {
-                session.unpace_recovery();
-            }
             return;
         }
         let Some(session) = self.workspaces.lock().unwrap().remove(&id) else {

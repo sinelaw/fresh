@@ -931,8 +931,8 @@ pub struct Killed {
 // ---- terminals -------------------------------------------------------------
 
 /// A terminal on the host: the user's shell, or `command` (a shell command
-/// line) in it.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+/// line) in it; or, with `argv`, that program exactly.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct TermOpen {
     #[serde(default = "default_cols", deserialize_with = "null_or_cols")]
     pub cols: u16,
@@ -954,6 +954,20 @@ pub struct TermOpen {
     /// Another workspace than the one the client views, to open it in.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workspace: Option<u64>,
+    /// A program and its arguments, run as they are (not in the shell):
+    /// what the terminal editor's own terminals run, its backend's shell
+    /// or an agent's command.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub argv: Option<Vec<String>>,
+    /// With `argv`: the folder it runs in (none: the workspace's root).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
+    /// With `argv`: variables set over the server's environment.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub env: Vec<(String, String)>,
+    /// With `argv`: variables taken out of it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub env_remove: Vec<String>,
 }
 
 fn default_cols() -> u16 {
@@ -1013,6 +1027,30 @@ pub struct TermClose {
     pub term: u64,
 }
 request!(TermClose, "term.close", Empty);
+
+/// What runs in a terminal, as its PTY tells.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TermProcessesGet {
+    pub term: u64,
+}
+request!(TermProcessesGet, "term.processes", TermProcesses);
+
+/// The facts of the server's process and its host: a client in another
+/// process reads none of them as its own.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct TermProcesses {
+    /// The server's process id: whether the facts below are a client's own
+    /// (its process's) to use.
+    pub process: u32,
+    /// The shell's (or program's) process id.
+    pub pid: Option<u32>,
+    /// The process group in the foreground of its PTY.
+    pub foreground: Option<i32>,
+    /// Its PTY's device.
+    pub tty: Option<String>,
+    /// Its PTY master's descriptor, in the server's process.
+    pub master_fd: Option<i32>,
+}
 
 // ---- documents -------------------------------------------------------------
 
@@ -1155,6 +1193,82 @@ pub struct DocTornWrite {
     pub mtime_ns: u64,
 }
 request!(DocTornWrite, "doc.torn_write", Empty);
+
+/// A client is about to write the document's text, `size` bytes, to its
+/// file at `path` itself (with sudo): its recovery entry records the save
+/// first, as the document's own save does, so a crash on either side of
+/// the write is settled at the next start. `doc.saved_externally` follows
+/// the write, `doc.abandon_external_save` a failed one.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DocBeginExternalSave {
+    pub doc: u64,
+    pub path: String,
+    pub size: u64,
+}
+request!(
+    DocBeginExternalSave,
+    "doc.begin_external_save",
+    ExternalSave
+);
+
+/// Whether the save was recorded (never for a file the server reaches on
+/// another host, whose state the next start cannot take).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ExternalSave {
+    pub journaled: bool,
+}
+
+/// The write `doc.begin_external_save` recorded (`journaled`) failed: the
+/// document's recovery entry is its unsaved text again.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DocAbandonExternalSave {
+    pub doc: u64,
+    pub journaled: bool,
+}
+request!(DocAbandonExternalSave, "doc.abandon_external_save", Empty);
+
+/// A large document's unsaved changes to its file, as recovery keeps them:
+/// what a client that reads the file itself (the terminal editor) replays
+/// over it to hold the document's text.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DocChanges {
+    pub doc: u64,
+}
+request!(DocChanges, "doc.changes", Changes);
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Changes {
+    /// The log version they are of.
+    pub version: u64,
+    pub chunks: Vec<Chunk>,
+}
+
+/// `original_len` bytes of the file at `offset` replaced by `content`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Chunk {
+    pub offset: usize,
+    pub original_len: usize,
+    pub content: crate::model::ot::Text,
+}
+
+/// This client paces the server's look at the documents' files from now
+/// on, while it is connected: the server looks when it asks (`disk.check`),
+/// on its own poll's clock, and not on its own.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct DiskPace {}
+request!(DiskPace, "disk.pace", Empty);
+
+/// Look at the documents' files now: what changed comes as their events.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct DiskCheck {}
+request!(DiskCheck, "disk.check", Empty);
+
+/// Write the documents' unsaved text to the recovery store now. The client
+/// paces the recovery from then on, while it is connected: the server's own
+/// clock stands aside.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct RecoveryWrite {}
+request!(RecoveryWrite, "recovery.write", Empty);
 
 /// Replace the document's text, every client's unsaved edits included,
 /// with its file's (sent to every client as edits).

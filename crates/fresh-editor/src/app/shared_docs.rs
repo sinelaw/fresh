@@ -240,9 +240,8 @@ impl Editor {
     /// Have the workspace server of window `window` write its documents'
     /// unsaved text to the recovery store now — every edit made here sent
     /// and acknowledged first, so what it keeps is what this window shows.
-    /// The editor's recovery clock paces a server in its process; one in
-    /// another process keeps its own. Returns whether the documents'
-    /// recovery is in the server's hands.
+    /// The editor's recovery clock paces the server's from then on. Returns
+    /// whether the documents' recovery is in the server's hands.
     pub(crate) fn write_shared_recovery(&mut self, window: fresh_core::WindowId) -> bool {
         let Some(docs) = self
             .windows
@@ -251,9 +250,6 @@ impl Editor {
         else {
             return false;
         };
-        if !docs.is_in_process() {
-            return true;
-        }
         let buffers: Vec<BufferId> = self
             .windows
             .get(&window)
