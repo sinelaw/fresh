@@ -177,6 +177,7 @@ pub mod issue_3748_file_launch_cursor_restore;
 pub mod issue_3777_editorconfig_survives_reapply;
 pub mod issue_3784_line_range_open;
 pub mod issue_3841_wrap_indent_whitespace;
+pub mod issue_3854_quick_open_gitignored_dir;
 pub mod issue_3910_conflict_markers;
 pub mod issue_3916_rename_prompt_mouse_motion;
 pub mod issue_3926_virtual_buffer_whitespace;

@@ -1885,6 +1885,25 @@ mod tests {
         assert!(paths.contains(&"src/foo.rs"));
     }
 
+    /// An unfiltered list cut at `MAX_RESULTS` is the normal state of any
+    /// project past a hundred files, not a scan that gave up: it carries no
+    /// "more files" row, which would show in nearly every project.
+    #[test]
+    fn test_file_provider_empty_query_cut_at_max_results_has_no_status_row() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path();
+        for i in 0..FileProvider::MAX_RESULTS + 1 {
+            std::fs::write(base.join(format!("f{i:03}.txt")), b"").unwrap();
+        }
+
+        let provider = make_file_provider();
+        let context = make_test_context(&base.display().to_string());
+        let suggestions = provider.suggestions("", &context);
+
+        assert_eq!(suggestions.len(), FileProvider::MAX_RESULTS);
+        assert!(suggestions.iter().all(|s| !s.disabled), "{suggestions:?}");
+    }
+
     #[test]
     fn test_file_provider_skips_ignored_dirs() {
         let dir = tempfile::tempdir().unwrap();
