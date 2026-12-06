@@ -1893,6 +1893,21 @@ pub struct SearchCancel {
 }
 request!(SearchCancel, "search.cancel", Empty);
 
+/// A search's matches since its last event (`search.found`); the last says
+/// it is `done`, and whether it stopped at its `max` (`truncated`) or on an
+/// error.
+#[derive(Debug, Clone, Deserialize)]
+pub struct SearchFound {
+    pub search: u64,
+    pub matches: Vec<fresh_core::api::GrepMatch>,
+    #[serde(default)]
+    pub done: bool,
+    #[serde(default)]
+    pub truncated: bool,
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
 /// Each match of `pattern` (a regex, as a search found it) at `matches`
 /// (`[offset, length]`) in document `doc` at log version `version`, its
 /// `replacement` template expanded (`$1`, `${name}`, `\n`) by the
@@ -2180,6 +2195,8 @@ pub enum Route {
     Proc(u64),
     Term(u64),
     Doc(u64),
+    /// A project search this client started (`search.begin`).
+    Search(u64),
 }
 
 /// An event, as far as a Rust client reads it.
@@ -2192,6 +2209,7 @@ pub enum Event {
     TermExit {
         term: u64,
     },
+    SearchFound(SearchFound),
     /// Anything else, as it came.
     Other(Value),
 }
@@ -2208,6 +2226,7 @@ impl Event {
             Some("proc.data") => read(&v).map(Event::ProcData),
             Some("proc.exit") => read(&v).map(Event::ProcExit),
             Some("term.data") => read(&v).map(Event::TermData),
+            Some("search.found") => read(&v).map(Event::SearchFound),
             Some("term.exit") => v
                 .get("term")
                 .and_then(Value::as_u64)
@@ -2225,6 +2244,7 @@ impl Event {
             Event::ProcExit(e) => Some(Route::Proc(e.proc)),
             Event::TermData(d) => Some(Route::Term(d.term)),
             Event::TermExit { term } => Some(Route::Term(*term)),
+            Event::SearchFound(f) => Some(Route::Search(f.search)),
             Event::Other(v) => {
                 let id = |k: &str| v.get(k).and_then(Value::as_u64);
                 match v.get("ev").and_then(Value::as_str)? {

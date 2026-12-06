@@ -1107,16 +1107,8 @@ impl Workspace {
             "fs.rename" => self.serve::<msg::FsRename>(client, m)?,
             "fs.delete" => self.serve::<msg::FsDelete>(client, m)?,
             "fs.copy" => self.serve::<msg::FsCopy>(client, m)?,
-            "search.begin" => {
-                let r: msg::SearchBegin = args(op, m)?;
-                self.begin_search(client, r);
-                json!(msg::Empty {})
-            }
-            "search.cancel" => {
-                let r: msg::SearchCancel = args(op, m)?;
-                self.searches.cancel(client, r.search);
-                json!(msg::Empty {})
-            }
+            "search.begin" => self.serve::<msg::SearchBegin>(client, m)?,
+            "search.cancel" => self.serve::<msg::SearchCancel>(client, m)?,
             "doc.expand" => {
                 let r: msg::DocExpand = args(op, m)?;
                 json!(self.expand(r)?)
@@ -2859,6 +2851,20 @@ impl Op for msg::FsRename {
 impl Op for msg::FsDelete {
     fn run(self, w: &Workspace, _: u64) -> Result<msg::Empty> {
         w.delete(&w.ws.resolve(&self.path))?;
+        Ok(msg::Empty {})
+    }
+}
+
+impl Op for msg::SearchBegin {
+    fn run(self, w: &Workspace, client: u64) -> Result<msg::Empty> {
+        w.begin_search(client, self);
+        Ok(msg::Empty {})
+    }
+}
+
+impl Op for msg::SearchCancel {
+    fn run(self, w: &Workspace, client: u64) -> Result<msg::Empty> {
+        w.searches.cancel(client, self.search);
         Ok(msg::Empty {})
     }
 }

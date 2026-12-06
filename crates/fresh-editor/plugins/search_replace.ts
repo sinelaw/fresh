@@ -1317,8 +1317,8 @@ async function performSearch(
       ...(p.allFiles
         ? {
           fileGlob: p.fileGlob,
-          // Lets the host search an unnamed/unsaved source buffer in-memory;
-          // it has no on-disk file the project walk could otherwise reach.
+          // The source buffer's file goes first, as it is, wherever it is
+          // (the walk may never reach it: outside the root, ignored).
           sourceBufferId: p.sourceBufferId,
         }
         // "Current file only": just that buffer, as it is.

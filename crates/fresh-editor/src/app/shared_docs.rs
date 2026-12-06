@@ -195,6 +195,13 @@ impl Window {
         self.lsp.is_attached() && self.shared_docs.contains_key(&buffer)
     }
 
+    /// This window's buffer of the server's document `doc`, if it has one.
+    pub(crate) fn buffer_of_shared_doc(&self, doc: u64) -> Option<BufferId> {
+        self.shared_docs
+            .iter()
+            .find_map(|(b, sync)| (sync.doc == doc).then_some(*b))
+    }
+
     /// The server's document buffer `buffer` is, if it is one.
     pub(crate) fn shared_doc_of_buffer(&self, buffer: BufferId) -> Option<(Arc<SharedDocs>, u64)> {
         self.shared_docs
@@ -254,6 +261,20 @@ impl Editor {
         if !docs.is_in_process() {
             return true;
         }
+        if !self.settle_shared_docs(window) {
+            tracing::warn!(
+                "Recovery not written: the workspace server did not acknowledge the edits"
+            );
+            return false;
+        }
+        docs.write_recovery();
+        true
+    }
+
+    /// Send every edit window `window`'s shared buffers hold and wait until
+    /// the server acknowledged them, so what it has is what this window
+    /// shows. False when it did not in time.
+    pub(crate) fn settle_shared_docs(&mut self, window: fresh_core::WindowId) -> bool {
         let buffers: Vec<BufferId> = self
             .windows
             .get(&window)
@@ -269,18 +290,13 @@ impl Editor {
                 .get(&window)
                 .is_none_or(|w| w.shared_docs.values().all(DocSync::settled));
             if settled {
-                break;
+                return true;
             }
             if std::time::Instant::now() > deadline {
-                tracing::warn!(
-                    "Recovery not written: the workspace server did not acknowledge the edits"
-                );
                 return false;
             }
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
-        docs.write_recovery();
-        true
     }
 
     fn sync_shared_doc(&mut self, window: fresh_core::WindowId, buffer: BufferId) -> bool {

@@ -823,6 +823,36 @@ impl SharedDocs {
         }
     }
 
+    /// Start project search `r.search` (`search.begin`, after every request
+    /// made before): its matches come as the `search.found` events returned,
+    /// the last with `done`.
+    pub fn begin_search(
+        &self,
+        r: msg::SearchBegin,
+    ) -> anyhow::Result<tokio::sync::mpsc::UnboundedReceiver<Event>> {
+        let route = Route::Search(r.search);
+        let events = self.client.follow(route);
+        match self.call(r) {
+            Ok(msg::Empty {}) => Ok(events),
+            Err(e) => {
+                self.client.unfollow(route);
+                Err(e)
+            }
+        }
+    }
+
+    /// Stop search `search` (its last `search.found` says it is done).
+    pub fn cancel_search(&self, search: u64) {
+        if let Err(e) = self.send(msg::SearchCancel { search }, None) {
+            tracing::debug!("workspace server: a search was not cancelled: {e}");
+        }
+    }
+
+    /// Search `search` is done with: its events are no longer followed.
+    pub fn end_search(&self, search: u64) {
+        self.client.unfollow(Route::Search(search));
+    }
+
     /// Deliver the server's events so far to the documents' followers, on
     /// the editor's thread.
     pub fn pump(&self) {

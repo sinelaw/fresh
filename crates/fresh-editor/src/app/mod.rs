@@ -97,6 +97,8 @@ mod scrollbar_input;
 mod scrollbar_math;
 mod search_ops;
 mod search_scan;
+#[cfg(feature = "plugins")]
+mod server_search;
 mod settings_actions;
 mod settings_prompts;
 pub(crate) mod shared_docs;
@@ -206,6 +208,10 @@ pub fn editor_tick(
         needs_render = true;
     }
     if editor.process_open_buffer_searches() {
+        needs_render = true;
+    }
+    #[cfg(feature = "plugins")]
+    if editor.process_server_searches() {
         needs_render = true;
     }
     let search_overlay_refresh = {
@@ -1363,8 +1369,15 @@ pub struct Editor {
     #[cfg(feature = "plugins")]
     grep_project_cancel: std::collections::HashMap<String, Arc<fresh_core::api::SearchHandleState>>,
 
-    /// Open buffers being searched for project searches, a slice per tick.
+    /// Buffers being searched alone (`searchBuffer`), a slice per tick.
     open_buffer_searches: Vec<open_buffer_search::OpenBufferSearch>,
+
+    /// Project searches the workspace server is making for plugins.
+    #[cfg(feature = "plugins")]
+    server_searches: Vec<server_search::ServerSearch>,
+    /// The last id given a project search on a workspace server.
+    #[cfg(feature = "plugins")]
+    next_server_search: u64,
 
     /// Live `editor.setInterval` / `setTimeout` timers, checked once per
     /// tick by `check_plugin_timers`. Held on the editor rather than in the
