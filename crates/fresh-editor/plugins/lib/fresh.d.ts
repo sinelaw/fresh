@@ -6708,6 +6708,15 @@ interface EditorAPI {
 	*/
 	stdinLaunch(): boolean;
 	/**
+	* Whether these plugins started by attaching to a session that was
+	* already running rather than with it (a browser page opened, or
+	* reloaded, against a `fresh --web` that had a client before). Such a
+	* start is not a launch: plugins leave out startup pages. Always false
+	* here: this editor's plugins start with its session, and a terminal
+	* that attaches to it joins them.
+	*/
+	attachLaunch(): boolean;
+	/**
 	* The two files of a `fresh --diff LEFT RIGHT` launch, as absolute paths
 	* `[left, right]`; empty for any other launch. The editor doesn't open
 	* them: the plugin that reads this at `ready` does (the bundled

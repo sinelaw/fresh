@@ -613,6 +613,7 @@ function commandHandle(started, as) {
  *   editorConfig: () => EditorConfig,
  *   useConfig: (EditorConfig) => Undefined,
  *   fileLaunch: () => Boolean,
+ *   attachLaunch: () => Boolean,
  *   keyLabelIn: (String, String) => String | Null,
  *   pluginAction: (String, String) => Undefined,
  *   pluginActions: () => Map<String, String>,
@@ -2854,6 +2855,7 @@ export class EditorPlugins {
       // is never given piped input.
       fileLaunch: () => ed.fileLaunch(),
       stdinLaunch: () => false,
+      attachLaunch: () => ed.attachLaunch(),
       // An API for other plugins (`getPluginApi`), by name.
       exportPluginApi: (name, api) => {
         if (typeof name !== "string" || name === "") throw new TypeError("exportPluginApi: the name is empty");

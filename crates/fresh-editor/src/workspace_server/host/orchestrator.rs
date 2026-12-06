@@ -331,6 +331,9 @@ pub struct Orchestrator {
     /// The whole registry has been read ([`Self::load`]): until something
     /// lists every workspace, only the folders asked for are read.
     loaded: std::sync::atomic::AtomicBool,
+    /// A client has said `hello`: the next one attaches to the running
+    /// session rather than starting it.
+    greeted: std::sync::atomic::AtomicBool,
     /// The workspaces kept started whoever works in them: opened from the
     /// dock (`workspace.open`), or started to take their agents up. They,
     /// and those a connected client works in (its requests named them,
@@ -447,6 +450,7 @@ impl Orchestrator {
             windows: Mutex::default(),
             joining: Mutex::default(),
             loaded: std::sync::atomic::AtomicBool::new(false),
+            greeted: std::sync::atomic::AtomicBool::new(false),
             held: Mutex::default(),
             composites: Default::default(),
             scratch: Default::default(),
@@ -1631,9 +1635,11 @@ impl Orchestrator {
     pub fn hello(&self, m: &Value) -> Result<Value> {
         let _: msg::Hello = args(msg::Hello::OP, m)?;
         let id = self.hub.register();
+        let attached = self.greeted.swap(true, std::sync::atomic::Ordering::SeqCst);
         Ok(json!({
             "client": id,
             "ordered": msg::ordered(),
+            "attached": attached,
             "workspaces": self.list(),
             "folders": self.folders(),
         }))

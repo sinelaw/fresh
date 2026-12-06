@@ -174,6 +174,11 @@ pub struct HelloReply {
     /// The operations sent in order ([`ordered`]).
     #[serde(default)]
     pub ordered: Vec<String>,
+    /// A client was here before this one: it attaches to the session the
+    /// server keeps rather than starting it (a page reloaded or opened
+    /// again), so it shows no startup pages (`editor.attachLaunch()`).
+    #[serde(default)]
+    pub attached: bool,
 }
 
 /// What a client working in the named workspace starts from: its name,

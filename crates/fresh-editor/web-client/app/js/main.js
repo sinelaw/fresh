@@ -387,6 +387,9 @@ async function main() {
     useConfig: (config) => { app.editorConfig = config; app.updateStatus(); },
     // The page opened naming a file (`?open=`): the editor's file launch.
     fileLaunch: () => params.get("open") !== null,
+    // A client was here before this page (`hello`): it attaches to the
+    // session the server keeps rather than starting it.
+    attachLaunch: () => hello.attached,
     keyLabelIn: (command, mode) => keyboard.editorKeymap.labels[command]?.[mode] ?? null,
     pluginAction: (name, id) => { keyboard.pluginAction(name, id); },
     pluginActions: () => keyboard.pluginActions,
