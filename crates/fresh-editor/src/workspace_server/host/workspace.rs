@@ -1625,6 +1625,12 @@ impl Workspace {
         }
     }
 
+    /// Whether its documents' unsaved text is kept in the recovery store:
+    /// closed, the workspace leaves it there for whoever opens it next.
+    pub fn keeps_unsaved(&self) -> bool {
+        self.recovery.get().is_some()
+    }
+
     /// The workspace is closed with its unsaved text given up: the
     /// documents' recovery entries go, so it does not come back.
     pub fn discard_recovery(&self) {

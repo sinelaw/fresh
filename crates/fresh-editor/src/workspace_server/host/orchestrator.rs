@@ -1315,8 +1315,9 @@ impl Orchestrator {
     }
 
     /// Close a workspace: stop everything it runs on its host and forget
-    /// its documents. Refused while it holds unsaved documents, unless
-    /// `discard`. With `remove_worktree`, its git worktree is removed too
+    /// its documents. Their unsaved text stays in the recovery store for
+    /// whoever opens it next, or goes with `discard`; refused (`unsaved`)
+    /// where the workspace keeps no recovery. With `remove_worktree`, its git worktree is removed too
     /// (its branch stays). Clients viewing it are told
     /// (`workspace.removed`) and can do nothing more there. A workspace that
     /// could not be opened again is dismissed.
@@ -1340,8 +1341,11 @@ impl Orchestrator {
                 session.name()
             );
         }
+        // Unsaved text stays in the recovery store as the workspace stops
+        // (as the editor's `close_window` keeps it): refused only where
+        // nothing would keep it.
         let unsaved = session.modified();
-        if unsaved > 0 && !discard {
+        if unsaved > 0 && !discard && !session.keeps_unsaved() {
             fail!(
                 Unsaved,
                 "{} has {unsaved} unsaved document{}",

@@ -520,6 +520,33 @@ mod tests {
             .collect()
     }
 
+    /// Closing a workspace that holds unsaved text (no `discard`) leaves it
+    /// in the recovery store, as the editor's `close_window` does: opened
+    /// again, the workspace has it back; the file itself is never written.
+    #[test]
+    fn a_workspace_closed_with_unsaved_text_keeps_it_for_the_next_open() {
+        let (data, root) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let file = root.path().join("a.txt");
+        std::fs::write(&file, ORIGINAL).unwrap();
+        let orch = server(data.path());
+        let c = client(&orch, root.path());
+        let doc = call(&orch, &c, "doc.open", json!({"path": "a.txt"}))["doc"].clone();
+        call(
+            &orch,
+            &c,
+            "doc.edit",
+            json!({"doc": doc, "base": 0, "ops": [{"t": "ins", "pos": 0, "text": ["UNSAVED "]}]}),
+        );
+        call(&orch, &c, "workspace.close", json!({"workspace": c.ws}));
+        assert!(orch.workspace(&c.ws).is_none(), "closed");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), ORIGINAL);
+
+        let c = client(&orch, root.path());
+        let info = call(&orch, &c, "doc.open", json!({"path": "a.txt"}));
+        assert_eq!(info["modified"], json!(true));
+        assert_eq!(text(&orch, &c, &info), "UNSAVED original\n");
+    }
+
     /// A file's unsaved text and an untitled document's, edited through a
     /// server that then stops, come back as unsaved when a new server opens
     /// the workspace again; the file itself is never written. Saving the

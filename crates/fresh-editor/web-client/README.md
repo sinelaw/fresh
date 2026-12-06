@@ -784,7 +784,7 @@ Error codes (`src/workspace_server/host/error.rs`):
 | `changed_on_disk` | `doc.save`: the file changed since it was loaded or last saved; `force` overwrites it |
 | `in_use` | `fs.rename`/`fs.delete` of a huge file open as a document (it is read from disk as it is viewed) |
 | `resync` | `doc.edit`: the base version is older than the kept log; reopen the document |
-| `unsaved` | `workspace.close`: the workspace holds unsaved documents; `discard` closes it anyway |
+| `unsaved` | `workspace.close`: the workspace holds unsaved documents and keeps no recovery to leave them in (with recovery they stay there, as the editor keeps a closed window's); `discard` closes it anyway |
 | `binary` | `doc.open`: a binary file |
 | `too_large` | A whole read over the cap (`fs.read`, `doc.text`) |
 | `no_language_server` | No running language server for the document's language |

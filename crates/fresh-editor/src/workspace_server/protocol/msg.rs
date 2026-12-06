@@ -2247,8 +2247,10 @@ pub struct Signalled {
     pub signalled: usize,
 }
 
-/// Close workspace `workspace`: its terminals and agents stop; `discard`
-/// its unsaved documents; `remove_worktree` the worktree made for it.
+/// Close workspace `workspace`: its terminals and agents stop; its unsaved
+/// documents stay in the recovery store for whoever opens it next (refused,
+/// `unsaved`, where nothing keeps them), or go with `discard`;
+/// `remove_worktree` the worktree made for it.
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct WorkspaceClose {
     pub workspace: WindowId,
