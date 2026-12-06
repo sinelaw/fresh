@@ -2114,7 +2114,12 @@ fn initialize_app(args: &Args) -> AnyhowResult<SetupState> {
     tracing::info!("Terminal size: {}x{}", size.width, size.height);
 
     tracing::info!("Loading directory context...");
-    let dir_context = DirectoryContext::from_system()?;
+    let mut dir_context = DirectoryContext::from_system()?;
+    if let Some(config_path) = &args.config {
+        // The `--config` file is the only config read above, so it is also
+        // where the User layer is saved (#3851).
+        dir_context = dir_context.with_config_file(config_path);
+    }
     tracing::info!("Directory context loaded");
     let current_working_dir = working_dir;
 
@@ -3488,10 +3493,17 @@ fn run_server_command(args: &Args, web_addr: Option<String>) -> AnyhowResult<()>
 
     // Load editor config
     boot!("[server] Loading editor config...");
-    let mut editor_config = if let Some(config_path) = &args.config {
-        config::Config::load_from_file(config_path)?
+    let (mut editor_config, dir_context) = if let Some(config_path) = &args.config {
+        // Saves to the User layer must go back to this file (#3851).
+        (
+            config::Config::load_from_file(config_path)?,
+            dir_context.with_config_file(config_path),
+        )
     } else {
-        config::Config::load_with_layers(&dir_context, &config_dir)
+        (
+            config::Config::load_with_layers(&dir_context, &config_dir),
+            dir_context,
+        )
     };
     boot!("[server] Editor config loaded");
 

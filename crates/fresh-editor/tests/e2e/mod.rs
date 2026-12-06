@@ -55,6 +55,7 @@ pub mod duplicate_line_above;
 pub mod emacs_actions;
 pub mod emacs_keymap;
 pub mod encoding;
+pub mod explicit_config_file_saves;
 pub mod explorer_bugs;
 pub mod explorer_context_menu;
 pub mod explorer_focus_terminal_keys;

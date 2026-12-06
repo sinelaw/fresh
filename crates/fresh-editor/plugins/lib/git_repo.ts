@@ -22,10 +22,15 @@ export type GitRepo = { readonly root: string };
  * buffer's own directory (so a monorepo sub-project resolves to its own repo),
  * falling back to the editor cwd. This is only a candidate — pass it through
  * `resolveGitRepo`, which confirms it actually is a repo.
+ *
+ * Only a file buffer's path says where the user is working. A terminal (or
+ * other virtual buffer) can have a path too — a terminal's is its scrollback
+ * file in the editor's data directory — so those use the editor cwd (#3921).
  */
 export function gitCwdCandidate(editor: EditorAPI): string {
   const bufferId = editor.getActiveBufferId();
-  if (bufferId) {
+  const info = bufferId ? editor.getBufferInfo(bufferId) : null;
+  if (bufferId && !(info && (info.is_virtual || info.is_terminal))) {
     const bufPath = editor.getBufferPath(bufferId);
     if (bufPath) {
       const dir = editor.pathDirname(bufPath);
