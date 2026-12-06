@@ -835,7 +835,10 @@ impl SharedDocs {
         let torn = msg::DocTornWrite {
             doc,
             path: path.to_string_lossy().into_owned(),
-            mtime_ms: crate::workspace_server::host::workspace::epoch_ms(mtime),
+            mtime_ns: mtime
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos() as u64)
+                .unwrap_or(0),
         };
         if let Err(e) = self.send(torn, None) {
             tracing::debug!("workspace server: torn write not recorded: {e}");

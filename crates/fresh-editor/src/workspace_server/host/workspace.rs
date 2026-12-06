@@ -2827,7 +2827,7 @@ impl Op for msg::DocSavedExternally {
 
 impl Op for msg::DocTornWrite {
     fn run(self, w: &Workspace, _: u64) -> Result<msg::Empty> {
-        let mtime = std::time::UNIX_EPOCH + Duration::from_millis(self.mtime_ms);
+        let mtime = std::time::UNIX_EPOCH + Duration::from_nanos(self.mtime_ns);
         w.doc_torn_write(self.doc, w.ws.resolve(&self.path), mtime)?;
         Ok(msg::Empty {})
     }

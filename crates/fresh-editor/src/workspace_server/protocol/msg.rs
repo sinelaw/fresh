@@ -1145,12 +1145,14 @@ pub struct DocSavedExternally {
 request!(DocSavedExternally, "doc.saved_externally", DocInfo);
 
 /// A client's own save of the document failed part-way through writing
-/// `path`, leaving it at `mtime_ms`: no one else's change.
+/// `path`, leaving it at `mtime_ns`: no one else's change. In nanoseconds
+/// since the epoch, as exact as the file's: the file is known as the torn
+/// one by that time.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DocTornWrite {
     pub doc: u64,
     pub path: String,
-    pub mtime_ms: u64,
+    pub mtime_ns: u64,
 }
 request!(DocTornWrite, "doc.torn_write", Empty);
 
