@@ -256,13 +256,19 @@ struct LsFiles {
 /// `<mode> <object> <stage>\t<path>` and an untracked one is the bare path
 /// (`<path>/` for a nested repository). Entries under `.git/`, what
 /// `custom_ignore` matches, names that are not UTF-8 (see the module docs)
-/// and the extra stages of an unmerged path are dropped.
+/// and the extra stages of an unmerged path are dropped. Tracked files come
+/// before untracked ones, whatever order git printed them in.
 fn parse_ls_files(stdout: &[u8], custom_ignore: &CustomIgnore) -> LsFiles {
     let mut out = LsFiles {
         files: Vec::new(),
         links: std::collections::HashSet::new(),
         nested_repos: Vec::new(),
     };
+    // Git prints untracked (and, when shown, ignored) files before the
+    // tracked ones. Those come last here, so the project's own files head the
+    // list and a big gitignored directory cannot crowd them out of a capped
+    // listing or the top of an unfiltered one (issue #3854).
+    let mut untracked: Vec<String> = Vec::new();
     let mut last: Option<&[u8]> = None;
     for entry in stdout.split(|&b| b == 0).filter(|e| !e.is_empty()) {
         let (mode, path) = split_stage_entry(entry).unwrap_or((None, entry));
@@ -285,9 +291,14 @@ fn parse_ls_files(stdout: &[u8], custom_ignore: &CustomIgnore) -> LsFiles {
             if mode == Some(b"120000".as_slice()) {
                 out.links.insert(rel.to_string());
             }
-            out.files.push(rel.to_string());
+            if mode.is_some() {
+                out.files.push(rel.to_string());
+            } else {
+                untracked.push(rel.to_string());
+            }
         }
     }
+    out.files.append(&mut untracked);
     out
 }
 
@@ -621,7 +632,8 @@ mod tests {
 
         let listed = parse_ls_files(stdout.as_bytes(), &CustomIgnore::default());
 
-        assert_eq!(rels(&listed), vec!["a.txt", "c.rs", "new.txt", "bin/run"]);
+        // Tracked entries first, untracked after.
+        assert_eq!(rels(&listed), vec!["a.txt", "c.rs", "bin/run", "new.txt"]);
         assert_eq!(listed.nested_repos, vec!["vendor/sub", "nested"]);
     }
 
@@ -732,6 +744,75 @@ mod tests {
             cancel,
         )
         .is_empty());
+    }
+
+    /// Issue #3854: `git ls-files --cached --others` prints untracked and
+    /// ignored files before the tracked ones. Listed in that order, a big
+    /// gitignored directory (shown with Show Gitignored Files) fills the
+    /// file cap and the head of the list, and the project's own files fall
+    /// off both. Tracked files come first. Skipped when `git` is not
+    /// installed.
+    #[test]
+    fn real_git_listing_puts_tracked_files_before_untracked_ones() {
+        use crate::services::env_provider::EnvProvider;
+        use crate::services::remote::LocalProcessSpawner;
+        use crate::services::workspace_trust::WorkspaceTrust;
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_path_buf();
+        let git = |args: &[&str]| {
+            std::process::Command::new("git")
+                .args(args)
+                .current_dir(&root)
+                .output()
+                .map(|o| o.status.success())
+                .unwrap_or(false)
+        };
+        if !git(&["init", "-q"]) {
+            eprintln!("git not available; skipping");
+            return;
+        }
+        std::fs::write(root.join(".gitignore"), "backup/\n").unwrap();
+        touch(&root, "src/main.rs");
+        touch(&root, "README.md");
+        for i in 0..20 {
+            touch(&root, &format!("backup/f{i:02}.pak"));
+        }
+        touch(&root, "new.rs");
+        assert!(git(&["add", ".gitignore", "src/main.rs", "README.md"]));
+
+        let spawner: Arc<dyn ProcessSpawner> = Arc::new(LocalProcessSpawner::new(
+            Arc::new(EnvProvider::inactive()),
+            Arc::new(WorkspaceTrust::permissive()),
+        ));
+        let runtime = LiveRuntime::multi_thread("project-files-test", 1).unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let list_root = root.clone();
+        runtime.spawn_blocking(move || {
+            let custom = CustomIgnore::default();
+            let listing = Listing {
+                include_hidden: false,
+                include_gitignored: true,
+                custom_ignore: &custom,
+            };
+            let files = git_files_blocking(
+                &spawner,
+                &StdFileSystem,
+                &list_root,
+                listing,
+                &AtomicBool::new(false),
+                5,
+            );
+            tx.send(files).unwrap();
+        });
+        let files = rx.recv().unwrap().expect("git should list the repo");
+
+        assert_eq!(files.len(), 5, "{files:?}");
+        assert_eq!(
+            &files[..3],
+            &[".gitignore", "README.md", "src/main.rs"],
+            "tracked files must head the list: {files:?}"
+        );
     }
 
     /// Against a real repository: `.gitignore`d files are left out, untracked
