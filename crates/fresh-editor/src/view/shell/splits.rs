@@ -2075,7 +2075,18 @@ fn content_leaf(id: LeafId, handle: super::buffer_host::PaneHandle, active: bool
             GestureKind::Press,
             Rc::new(move |e: &Event| {
                 if e.button != MouseButton::Left {
-                    return None;
+                    // A right or middle press is reported for the plugin
+                    // hook and left unclaimed: it neither stops nor captures,
+                    // so what else reads a right-click still gets it.
+                    let (x, y) = at(e);
+                    return Some(UiMsg::Ui(UiFact::PaneContentAuxPress {
+                        pane: id,
+                        byte: e.text_byte,
+                        x,
+                        y,
+                        button: e.button,
+                        mods: e.mods,
+                    }));
                 }
                 let (x, y) = at(e);
                 e.capture_pointer();

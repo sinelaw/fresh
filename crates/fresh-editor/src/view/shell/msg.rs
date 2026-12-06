@@ -335,6 +335,19 @@ pub enum UiFact {
         /// off the crossterm event parked on the editor.
         mods: fresh_ui::Mods,
     },
+    /// A right or middle press on a pane's content. The pane does nothing
+    /// with it — the press is not claimed, so the frame's own right-click
+    /// readers still see it — but a plugin listening on `mouse_click` hears
+    /// it, with the button and the modifiers held (#3932).
+    PaneContentAuxPress {
+        pane: LeafId,
+        /// The byte under the cell, as the leaf answered it.
+        byte: Option<usize>,
+        x: u16,
+        y: u16,
+        button: fresh_ui::MouseButton,
+        mods: fresh_ui::Mods,
+    },
     /// A left press on the prompt row's query: the caret goes to the byte
     /// under the pointer, which the input run answered (`Event::text_byte`).
     PromptInputPress {

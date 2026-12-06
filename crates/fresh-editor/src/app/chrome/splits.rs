@@ -627,6 +627,25 @@ impl Editor {
         })
     }
 
+    /// The gutter width a pane's last text pass drew, in cells — what every
+    /// cell-to-byte question about the pane's content subtracts.
+    ///
+    /// **The pane's, not the buffer's.** The buffer's shared `margins` hold
+    /// whichever pane showing it was reconciled last, so with one buffer in
+    /// two panes that draw different gutters (Markdown dual mode's source
+    /// and preview) they answer for the other pane (#3877). The shared value
+    /// is only the fallback for a pane no pass has settled yet.
+    pub(crate) fn pane_gutter_width(&self, pane: LeafId, buffer: BufferId) -> u16 {
+        if let Some(view) = self.active_window().pane_view(pane) {
+            return view.gutter_width;
+        }
+        self.active_window()
+            .buffers
+            .get(&buffer)
+            .map(|s| s.margins.left_total_width() as u16)
+            .unwrap_or(0)
+    }
+
     /// The pane whose tab strip covers a screen cell.
     ///
     /// A pane with no strip has none — which is the whole point: the caller
@@ -1289,6 +1308,7 @@ impl Editor {
         // The rows the pane's last text pass drew, as its leaf keeps them —
         // borrowed for the resolve below, never copied: a drag samples this
         // on every motion report.
+        let pane_gutter_width = self.pane_gutter_width(split_id, buffer_id);
         let view = self.active_window().pane_view(split_id);
         let cached_mappings: Option<&[crate::app::types::ViewLineMapping]> =
             view.as_deref().map(|v| &v.rows[..]);
@@ -1297,7 +1317,7 @@ impl Editor {
             .buffers
             .get(&buffer_id)
             .and_then(|state| {
-                let gutter_width = state.margins.left_total_width() as u16;
+                let gutter_width = pane_gutter_width;
                 let target_position = match terminal_grid_target {
                     Some(pos) => pos,
                     None => {
