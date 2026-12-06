@@ -5,6 +5,7 @@
 // redrawn for it.
 
 import { latestReportByCwd, liveNormPath, parseClaudeReports } from "../lib/live_sessions.ts";
+import { turnEndedUnseen } from "./agent_report.ts";
 import { type AgentStateRules, agentQuestionMatch, sessionState, idleAfterMs, noteRecentLine, noteTerminalExit, noteTerminalOutput, reapTerminalStamps, recentLineCount, workMinMs } from "./agent_state.ts";
 import { type Attention, sweepAttention } from "./attention.ts";
 import { type DockStore, markSessionActiveToday } from "./dock_store.ts";
@@ -366,6 +367,10 @@ async function readAgentReports(ac: Activity): Promise<void> {
       (s.reported !== undefined && next !== undefined && s.reported.status === next.status &&
         s.reported.since === next.since && s.reported.pid === next.pid && s.reported.reason === next.reason);
     if (same) continue;
+    // A turn that ended while you looked elsewhere is unseen work (✓).
+    if (turnEndedUnseen(s.reported?.state, next?.state, s.id === editor.activeWindow())) {
+      s.workedSinceSeen = true;
+    }
     s.reported = next;
     if (sessionState(ac.agentState, s) !== before) changed = true;
   }

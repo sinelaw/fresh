@@ -630,9 +630,10 @@ export function listSpec(lens: LensId, groups: readonly Group[], input: ViewInpu
         treeNode(styledRow([{ text: card.item.title }]), {
           depth: 1,
           // Folders is the lens you arrange by hand: drag a card onto
-          // another folder (or onto a card in it) to file it there. Only
-          // a card its backend files can be.
-          draggable: lens === "folders" && card.item.folder !== undefined,
+          // another folder (or onto a card in it) to file it there. Any
+          // card can be picked up, so one its backend does not file (a
+          // session found in history) is told why it stays put.
+          draggable: lens === "folders",
           cells: [
             mark(card, icons),
             { text: card.item.title, style: card.item.active ? { bold: true, fg: ACCENT } : { bold: true } },

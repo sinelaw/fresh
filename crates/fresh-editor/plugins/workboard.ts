@@ -78,7 +78,7 @@ import {
   type WorkboardSource,
   withoutCovered,
 } from "./workboard/model.ts";
-import { detectedItems, liveSessionItem, parseDetectedItemId } from "./workboard/sources.ts";
+import { claudeTranscriptFolder, detectedItemId, detectedItems, liveSessionItem, parseDetectedItemId } from "./workboard/sources.ts";
 import {
   createTask,
   moveTask,
@@ -99,6 +99,7 @@ import {
   cardKeyOf,
   COLUMNS_KEY,
   groupIdOf,
+  groupItemKey,
   LENS_KEY_PREFIX,
   LIST_KEY_PREFIX,
   listKey,
@@ -382,6 +383,10 @@ registerSource({
   opensOutside: (key) => orchestrator()?.externalSessionOpensOutside?.(key) ?? null,
 });
 
+/** The Claude transcript folder of each found session that recorded no
+ *  directory, by item id: what `withoutCovered` matches it on. */
+const detectedFolders = new Map<string, string>();
+
 /** Sessions the `agent-discovery` scan found on disk or in a multiplexer,
  *  on every reachable machine. Opening one imports it, as the Import
  *  sessions dialog's Enter does. */
@@ -389,7 +394,15 @@ registerSource({
   id: "detected",
   label: "Sessions found in history",
   kind: "history",
-  list: () => detectedItems(editor.getPluginApi("agent-discovery")?.detectedSessions() ?? [], Date.now()),
+  list: () => {
+    const found = editor.getPluginApi("agent-discovery")?.detectedSessions() ?? [];
+    detectedFolders.clear();
+    for (const d of found) {
+      const folder = claudeTranscriptFolder(d);
+      if (folder) detectedFolders.set(detectedItemId(d), folder);
+    }
+    return detectedItems(found, Date.now());
+  },
   refresh: () => editor.getPluginApi("agent-discovery")?.scan(),
   refreshMs: 5 * 60_000,
   open: (id) => {
@@ -458,7 +471,7 @@ function refresh(): void {
       listed.push({ key, source: src.id, kind: src.kind, item: withProject(item), since: now, pin: null, ...(aliases ? { aliases } : {}) });
     }
   }
-  const all = withoutCovered(listed);
+  const all = withoutCovered(listed, (c) => (c.source === "detected" ? detectedFolders.get(c.item.id) ?? null : null));
   since = trackSince(since, all, now);
   for (const c of all) c.since = since.get(c.key)?.since ?? now;
   everyCard = all;
@@ -778,8 +791,9 @@ function syncHost(): void {
       selected.set(tree, cardKeyOf(keys[row])!);
     }
     // A card inside a folded group is not on screen: leave the cursor where
-    // the host has it rather than put it on a hidden row.
-    if (list && insideFolded(keys, row)) continue;
+    // the host has it rather than put it on a hidden row. (A folded
+    // heading is on screen.)
+    if (list && groupIdOf(keys[row]) === null && insideFolded(keys, row)) continue;
     pushSelection(tree, keys[row]);
   }
   const want = selected.get(BOARD_KEY);
@@ -807,8 +821,11 @@ function treeOf(card: Card): string {
 }
 
 /** Put the cursor on `card` in the tree that shows it, unfold the group it
- *  sits in, and focus that tree — the host scrolls the selection into view. */
-function reveal(card: Card): void {
+ *  sits in, and focus that tree — the host scrolls the selection into view.
+ *  With `keepFolds` (a lens switch, a reopen: the cursor only stays with
+ *  its card) a folded group stays folded and the cursor rests on its
+ *  heading instead. */
+function reveal(card: Card, keepFolds = false): void {
   if (!panel) return;
   const lens = currentLens();
   const tree = treeOf(card);
@@ -817,7 +834,8 @@ function reveal(card: Card): void {
   current = card.key;
   if (lens !== "board") {
     const home = groupsFor(lens, cards, currentBoard(), filing()).find((g) => g.cards.some((c) => c.key === card.key));
-    if (home) collapsed.delete(home.id);
+    if (home && keepFolds && collapsed.has(home.id)) onHeading.set(tree, groupItemKey(home.id));
+    else if (home) collapsed.delete(home.id);
   }
   render();
   // The spec may be unchanged (the card was already the tree's), but the
@@ -878,7 +896,7 @@ function openBoard(): void {
   // Back on the card it was closed on — unless something now waits for
   // you, which is what the board opens to show.
   const was = shownCurrent();
-  if (was && !nextAttention(cards.filter((c) => !c.item.active))) reveal(was);
+  if (was && !nextAttention(cards.filter((c) => !c.item.active))) reveal(was, true);
   else focusLensStart();
 }
 
@@ -914,9 +932,10 @@ function setLens(lens: LensId): void {
   board.lens = lens;
   save();
   render();
-  // The same card stays under the cursor, wherever this lens files it.
+  // The same card stays under the cursor, wherever this lens files it —
+  // or on its group's heading, if that group is folded.
   const keep = shownCurrent();
-  if (keep) reveal(keep);
+  if (keep) reveal(keep, true);
   else focusLensStart();
 }
 
@@ -1572,22 +1591,27 @@ function pageEvent(e: { widget_key: string; event_type: string; payload?: unknow
 
 /** Folders lens: a card dropped on a folder heading, or on a card filed in
  *  one, is filed in that folder by its backend ("Not in a folder" unfiles
- *  it). Only within one backend's folders. */
+ *  it). Only within one backend's folders; a drop that cannot file the
+ *  card says why rather than doing nothing. */
 function fileDropped(itemKey: string, target: string): void {
   const card = cardByKey(cardKeyOf(itemKey));
   const src = card && sources.get(card.source);
-  if (!card || !src?.file || card.item.folder === undefined) return;
+  if (!card || !src) return;
   const gid = groupIdOf(target);
-  let folderId: string | null | undefined;
-  if (gid !== null) {
-    const f = parseFolderGroupId(gid);
-    if (!f || f.source !== card.source) return;
-    folderId = f.folderId || null;
-  } else {
-    const other = cardByKey(cardKeyOf(target));
-    if (!other || other.source !== card.source) return;
-    folderId = other.item.folder;
+  const other = gid === null ? cardByKey(cardKeyOf(target)) : null;
+  const folder = gid !== null ? parseFolderGroupId(gid) : null;
+  // Dropped back where it came from, or on nothing to file into.
+  if (other?.key === card.key || (gid !== null && !folder) || (gid === null && other?.item.folder === undefined)) return;
+  if (!src.file || card.item.folder === undefined) {
+    say(`Could not move ${card.item.title}: ${src.label.toLowerCase()} are not filed in folders here`, true);
+    return;
   }
+  const into = folder ? folder.source : other!.source;
+  if (into !== card.source) {
+    say(`Could not move ${card.item.title}: that folder holds another source's cards`, true);
+    return;
+  }
+  const folderId = folder ? folder.folderId || null : other!.item.folder;
   if (folderId === undefined || folderId === card.item.folder) return;
   const why = guarded(src, "file", () => src.file!(card.item.id, folderId!), null);
   if (why) {
