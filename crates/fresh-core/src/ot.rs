@@ -16,6 +16,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::TS;
+
 /// Inserted text: the bytes as a buffer holds them, which need not be
 /// UTF-8 (a file's invalid sequences, put back by an undo). On the wire, a
 /// string when they are UTF-8, else `{"raw": [bytes]}`.
@@ -75,6 +77,30 @@ impl PartialEq<&str> for Text {
     }
 }
 
+// On the wire: a string, or its bytes (see `TextRepr`).
+#[cfg(feature = "ts")]
+impl ts_rs::TS for Text {
+    type WithoutGenerics = Self;
+    type OptionInnerType = Self;
+    fn docs() -> Option<String> {
+        Some(ts_rs::format_docs(&[
+            "Inserted text: a string when its bytes are UTF-8, else the bytes.",
+        ]))
+    }
+    fn name(_: &ts_rs::Config) -> String {
+        "Text".to_owned()
+    }
+    fn inline(_: &ts_rs::Config) -> String {
+        "string | { raw: Array<number> }".to_owned()
+    }
+    fn decl(cfg: &ts_rs::Config) -> String {
+        format!("type Text = {};", Self::inline(cfg))
+    }
+    fn decl_concrete(cfg: &ts_rs::Config) -> String {
+        Self::decl(cfg)
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(untagged)]
 enum TextRepr {
@@ -116,7 +142,7 @@ impl Inserted for Text {
 
 /// One primitive edit, its insertions' text a `T` (the transform reads
 /// only its length).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(tag = "t", rename_all = "lowercase")]
 pub enum Primitive<T> {
     /// Insert `text` at `pos`.

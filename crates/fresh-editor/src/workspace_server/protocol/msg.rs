@@ -14,6 +14,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use super::TS;
 use crate::model::ot::Prim;
 
 /// A request: its operation name and the type of its reply.
@@ -24,14 +25,14 @@ pub trait Request: Serialize {
 
 /// An error reply. `code` is stable and meant for programs; `message` is
 /// for people.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct ErrorReply {
     pub code: String,
     pub message: String,
 }
 
 /// A reply with nothing in it.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
 pub struct Empty {}
 
 /// `null` read as the field's default, as an absent field is: a client
@@ -84,6 +85,13 @@ macro_rules! requests {
         pub const OPERATIONS: &[Operation] = &[
             $(Operation { name: $op, $($flag: true,)* ..Operation::PLAIN },)*
         ];
+
+        /// Every reply type, for the web client's wire types
+        /// ([`super::wire_types`]).
+        #[cfg(feature = "ts")]
+        pub fn visit_replies(v: &mut impl ts_rs::TypeVisitor) {
+            $(v.visit::<$reply>();)*
+        }
     };
 }
 
@@ -127,19 +135,22 @@ pub fn ordered() -> Vec<&'static str> {
 // ---- session ---------------------------------------------------------------
 
 /// Register a client, viewing `workspace` (by default the first open one).
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
 pub struct Hello {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub workspace: Option<u64>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct HelloReply {
     pub client: u64,
     /// The operations sent in order ([`ordered`]).
     #[serde(default)]
     pub ordered: Vec<String>,
     /// The workspace the client views; none when it views none.
+    // The server builds all it sends as JSON (`Workspace::hello`): the
+    // web client's own `WorkspaceHello` declares it.
+    #[ts(type = "Json")]
     pub workspace: Option<WorkspaceHello>,
 }
 
@@ -154,7 +165,7 @@ pub struct WorkspaceHello {
 
 /// Open the folder `root` on the server's machine as a workspace (or give
 /// the one already open there).
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
 pub struct WorkspaceOpen {
     pub root: String,
     #[serde(default, deserialize_with = "null_default")]
@@ -181,7 +192,7 @@ pub struct WorkspaceOpen {
 
 /// A new worktree's branch (default: `<repo>-N`) and the branch it is cut
 /// from (default: the repository's default branch).
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
 pub struct Worktree {
     #[serde(default, deserialize_with = "null_default")]
     pub branch: Option<String>,
@@ -189,8 +200,11 @@ pub struct Worktree {
     pub base: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct WorkspaceOpened {
+    // The server builds all it sends as JSON (`Workspace::entry`): the web
+    // client's own `WorkspaceEntry` declares it.
+    #[ts(type = "Json")]
     pub workspace: WorkspaceEntry,
 }
 
@@ -202,7 +216,7 @@ pub struct WorkspaceEntry {
 
 /// Trust the client's workspace: processes, terminals and language servers
 /// may run.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
 pub struct WorkspaceTrust {}
 
 // ---- the editor's keymap and settings --------------------------------------
@@ -210,7 +224,7 @@ pub struct WorkspaceTrust {}
 /// The keys the editor acts on in a buffer: the active keymap with the
 /// user's own bindings over it, as the editor resolves them (for the
 /// workspace the client views, whose project config may choose the keymap).
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
 pub struct KeymapGet {}
 
 /// The editor's whole configuration as it resolves it for the workspace the
@@ -219,14 +233,14 @@ pub struct KeymapGet {}
 /// plugins set, `config.set`, and the defaults of the settings fields they
 /// declared, `config.declare`), in the shape the plugin API's `getConfig()`
 /// gives it, `plugins.<name>.settings` its `getPluginConfig()`.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
 pub struct ConfigGet {}
 
 /// A plugin's `setSetting(path, value)`: `value` at dot path `path` for the
 /// client's session, over the configuration it reads, never written to a
 /// file; refused, as the editor refuses it, when that makes no
 /// configuration. Answers the configuration as `config.get` now does.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct ConfigSet {
     pub path: String,
     pub value: Value,
@@ -239,7 +253,7 @@ pub struct ConfigSet {
 /// under `plugins.<plugin>.settings.<field>` when the configuration sets
 /// none, and the field is on its Settings' plugin page. Answers the
 /// configuration as `config.get` now does.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct ConfigDeclare {
     pub plugin: String,
     pub method: String,
@@ -253,14 +267,14 @@ pub struct ConfigDeclare {
 /// (`registerStatusBarElement`), as the editor registers one (refused when
 /// a name is empty or the token is taken): the client's Settings offers it
 /// for the status bar, as `{plugin:token}`.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct StatusRegister {
     pub plugin: String,
     pub token: String,
     pub title: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct ResolvedConfig {
     pub config: Value,
 }
@@ -269,7 +283,7 @@ pub struct ResolvedConfig {
 /// (`BufferSettings::apply_config`: the file's `.editorconfig`, else the
 /// configuration for `language`, else the editor's): `path` the file's (none:
 /// a buffer of no file), `language` its language id (none: no language).
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
 pub struct ConfigIndentation {
     #[serde(default)]
     pub path: Option<String>,
@@ -280,7 +294,7 @@ pub struct ConfigIndentation {
 /// The editor's own words under `prefix` (`"lsp."`), in its locale (each
 /// one it lacks in English), as `t!` finds them: what a client shows where
 /// the editor shows those words.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
 pub struct I18nStrings {
     pub prefix: String,
 }
@@ -288,7 +302,7 @@ pub struct I18nStrings {
 /// The language of a virtual buffer named `name`, as the editor detects it
 /// when a plugin makes one: the language of the file the name stands for
 /// (`*abc123:src/a.rs*`, a file at a commit, is Rust).
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
 pub struct LanguageOfName {
     pub name: String,
 }
@@ -296,25 +310,27 @@ pub struct LanguageOfName {
 /// None when the name stands for no file of a known language. `syntax`:
 /// the grammar its text is highlighted with (none for a language only
 /// tree-sitter knows).
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
 pub struct NamedLanguage {
     pub language: Option<String>,
     pub syntax: Option<String>,
 }
 
 /// `{key: text}`.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
 pub struct Strings {
     pub strings: std::collections::BTreeMap<String, String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct Indentation {
     pub tab_size: usize,
     pub use_tabs: bool,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+// As the web client names it: the editor's keymap.
+#[ts(rename = "EditorKeymap")]
 pub struct Keymap {
     /// The active keymap's name (`default`, `emacs`, …).
     pub keymap: String,
@@ -329,7 +345,9 @@ pub struct Keymap {
 }
 
 /// A key or chord and the editor action it runs.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+// As the web client names it: one of the editor's bindings.
+#[ts(rename = "EditorBinding")]
 pub struct KeyBinding {
     /// In the editor's compact syntax: `C-x C-s`, `M-S-<`, `C-S-left`,
     /// `f12` (modifiers `C-`, `M-`, `S-`, `Super-`; named keys in lowercase).
@@ -343,12 +361,12 @@ pub struct KeyBinding {
 
 /// Keys written in any spelling the editor reads (`Return`, `C-x C-s`,
 /// `asterisk`: a plugin's mode bindings), each as `keymap.get` writes keys.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
 pub struct KeysParse {
     pub keys: Vec<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct ParsedKeys {
     /// In the order asked; `None` for one the editor cannot read.
     pub keys: Vec<Option<String>>,
@@ -363,7 +381,7 @@ pub struct ParsedKeys {
 /// The editor's plugins, for a client that runs them itself: every enabled
 /// one, in the order the editor loads them, compiled as the editor
 /// compiles them.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
 pub struct PluginsList {
     /// The client was opened on a file rather than as a session: the dock
     /// stays closed (`dock_open`).
@@ -371,7 +389,7 @@ pub struct PluginsList {
     pub file_launch: bool,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct Plugins {
     pub plugins: Vec<PluginSource>,
     /// Why a plugin could not be prepared, one line each.
@@ -392,7 +410,7 @@ pub struct Plugins {
 
 /// A session ends with the dock `open` or not: the next launch opens it as
 /// the user left it.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct ChromeDockOpen {
     pub open: bool,
 }
@@ -403,7 +421,7 @@ pub struct ChromeDockOpen {
 /// in force: `{version, source, rules, idle_after_ms, work_min_ms,
 /// recent_lines, problem, messages: [{level, text}]}`; a download's comes
 /// later, to every client, as the `detection.rules` event.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
 pub struct DetectionLoad {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub url: Option<String>,
@@ -411,12 +429,12 @@ pub struct DetectionLoad {
 
 /// An environment variable of the server's (the editor's `getEnv`: the
 /// environment its plugins' programs run in); none when unset.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct EnvGet {
     pub name: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct EnvValue {
     pub value: Option<String>,
 }
@@ -424,7 +442,7 @@ pub struct EnvValue {
 /// One plugin: its name (its file's, without the extension), its script
 /// (its imports bundled in), and its strings in the editor's locale
 /// (`editor.t`'s templates, `%{name}` taking an argument).
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct PluginSource {
     pub name: String,
     pub js: String,
@@ -435,32 +453,32 @@ pub struct PluginSource {
 /// (`editor.readDir`, the editor's own `PluginFilesystem`): `{name,
 /// is_file, is_dir}` each, a symlink as its target, in no particular
 /// order; none when the folder cannot be read.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct PluginReadDir {
     pub path: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct DirEntries {
     pub entries: Vec<fresh_core::api::DirEntry>,
 }
 
 /// Create the folder `path` and the folders above it, as the editor's
 /// plugin API does (`editor.createDir`): whether it is there now.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct PluginCreateDir {
     pub path: String,
 }
 
 /// Write `text` to the file `path`, replacing it (atomically), as the
 /// editor's plugin API does (`editor.replaceFile`): whether it was written.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct PluginReplaceFile {
     pub path: String,
     pub text: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct PluginDone {
     pub ok: bool,
 }
@@ -468,10 +486,10 @@ pub struct PluginDone {
 /// The plugins' window state for the client's workspace (the editor's
 /// `getWindowState`): by plugin, then key, as its workspace file keeps it
 /// for every editor window on it.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
 pub struct WindowStateGet {}
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct WindowState {
     pub state: crate::workspace_server::host::registry::PluginState,
 }
@@ -479,7 +497,7 @@ pub struct WindowState {
 /// Set `key` of `plugin`'s window state for the client's workspace, or
 /// for workspace `workspace` (the editor's `setWindowState`, with its
 /// `windowId`): null deletes it.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct WindowStateSet {
     pub plugin: String,
     pub key: String,
@@ -493,21 +511,21 @@ pub struct WindowStateSet {
 /// folds), as the editor keeps it per file and restores it when the file
 /// opens: resolved against the document's text (positions within it, each
 /// fold on the line its header text is now on, or dropped).
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct ViewStateGet {
     pub doc: u64,
 }
 
 /// None: nothing is kept for the file (or it is one the editor keeps none
 /// for: `ephemeral_file_patterns`).
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct ViewState {
     pub state: Option<crate::workspace::SerializedFileState>,
 }
 
 /// Keep `state` as document `doc`'s file's view state (its folds' header
 /// text is taken from the document's text).
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct ViewStateSet {
     pub doc: u64,
     pub state: crate::workspace::SerializedFileState,
@@ -516,17 +534,17 @@ pub struct ViewStateSet {
 /// The plugins' global state (the editor's `getGlobalState`): by plugin,
 /// then key, as the editor keeps it in its data folder (one file a plugin,
 /// shared by every editor and server on the machine), read as it is now.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
 pub struct GlobalStateGet {}
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct GlobalState {
     pub state: std::collections::HashMap<String, std::collections::HashMap<String, Value>>,
 }
 
 /// Set `key` of `plugin`'s global state (the editor's `setGlobalState`),
 /// written as the editor writes it: null deletes it.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct GlobalStateSet {
     pub plugin: String,
     pub key: String,
@@ -537,10 +555,10 @@ pub struct GlobalStateSet {
 /// The plugins' namespaced state (the editor's `stateGet`, `stateKeys`):
 /// namespace, then key, then value, as the editor keeps it in its data
 /// folder (a file an entry), read as it is now.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
 pub struct PluginStateGet {}
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct PluginState {
     pub state: std::collections::HashMap<String, std::collections::HashMap<String, String>>,
 }
@@ -549,7 +567,7 @@ pub struct PluginState {
 /// value, clear it (`stateDelete`), written as the editor writes it.
 /// Answers whether it took (the editor's `false`: a name it refuses, or a
 /// write that failed).
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct PluginStateSet {
     pub namespace: String,
     pub key: String,
@@ -557,17 +575,19 @@ pub struct PluginStateSet {
     pub value: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct PluginStateSetDone {
     pub ok: bool,
 }
 
 /// The editor settings a client has an equivalent of, by name, as the
 /// editor's configuration holds them for the workspace the client views.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
 pub struct SettingsGet {}
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+// As the web client names it: the editor's settings, read.
+#[ts(rename = "EditorSettingsReply")]
 pub struct Settings {
     /// `keymap`, `theme`, `auto_save`, `rulers`, … (the server's
     /// `host/settings.rs` names them all, with where each is in the
@@ -585,7 +605,7 @@ pub struct Settings {
 /// when none does), as the editor writes it; refused when `path` is no
 /// setting the configuration keeps, or `value` not of its shape. Every
 /// client hears `settings.changed`.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct ConfigSave {
     pub path: String,
     pub value: Value,
@@ -595,13 +615,13 @@ pub struct ConfigSave {
 /// (`view::settings`): pages of items, each item's control as the screen
 /// holds it, for a client to draw and edit. `layer` is the layer edited:
 /// "user" (the default) or "project".
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
 pub struct SettingsPagesGet {
     #[serde(default)]
     pub layer: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct SettingsPages {
     pub pages: Vec<SettingsPage>,
     /// The layer the pages show as edited ("user" or "project").
@@ -609,7 +629,7 @@ pub struct SettingsPages {
 }
 
 /// A page of settings: a category of the configuration.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct SettingsPage {
     pub name: String,
     pub display_name: String,
@@ -624,7 +644,7 @@ pub struct SettingsPage {
 /// One setting: its JSON pointer, name and description, its control, its
 /// default, whether the edited layer sets it, the layer its value comes
 /// from ("system", "user", "project" or "session"), and its section.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct SettingItem {
     pub path: String,
     pub name: String,
@@ -643,7 +663,7 @@ pub struct SettingItem {
 /// `previews` and an array's `rows` are what the screen shows for each
 /// entry; `editable` says its entries open in an entry editor
 /// (`settings.entry`). Inside an entry, a map or array is edited as JSON.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum SettingControl {
     Toggle {
@@ -699,21 +719,21 @@ pub enum SettingControl {
 }
 
 /// A map's entry: its key and value.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct SettingEntry {
     pub key: String,
     pub value: Value,
 }
 
 /// A dual list's option: the value stored, and its name.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct SettingOption {
     pub value: String,
     pub name: String,
 }
 
 /// An array item's row as the settings screen shows it.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct SettingRow {
     pub text: String,
     pub detail: String,
@@ -722,14 +742,16 @@ pub struct SettingRow {
 /// A plain-valued map's values as controls: each entry's, in order, and a
 /// new entry's. A client hands back the entries' keys and these controls as
 /// edited; the server reads the values from them.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct InlineValues {
     pub values: Vec<SettingControl>,
     pub blank: Box<SettingControl>,
 }
 
 /// A value written at a JSON pointer.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+// As the web client names it: a value the settings UI writes.
+#[ts(rename = "SettingWrite")]
 pub struct SettingChange {
     pub path: String,
     pub value: Value,
@@ -739,7 +761,7 @@ pub struct SettingChange {
 /// field of the editor below that holds its entry (`""` for the first, whose
 /// entry is the setting's own), the entry's index there (none: a new one),
 /// and its fields as the client edited them.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
 pub struct EntryLevel {
     #[serde(default)]
     pub field: String,
@@ -752,7 +774,7 @@ pub struct EntryLevel {
 /// The entry editor at the top of `levels`, over the map or array setting
 /// at `path`, the setting's control being `control` (as the client holds
 /// it, edits and all).
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct SettingsEntryGet {
     pub path: String,
     pub control: SettingControl,
@@ -760,7 +782,7 @@ pub struct SettingsEntryGet {
 }
 
 /// An entry's fields as items (a map entry's first is its key, `__key__`).
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct SettingsEntry {
     pub items: Vec<SettingItem>,
     pub is_new: bool,
@@ -769,7 +791,7 @@ pub struct SettingsEntry {
 
 /// One edited field of an entry, or one edited setting: its control as the
 /// client has it, and whether it is left unset (inherited).
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct SettingEdit {
     pub path: String,
     pub control: SettingControl,
@@ -782,7 +804,7 @@ pub struct SettingEdit {
 /// level, the setting's control after it and the changes it makes to the
 /// layer; for a level over another, the control of the field it is of in
 /// the level below (that level's save writes it).
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct SettingsEntrySave {
     pub path: String,
     pub control: SettingControl,
@@ -791,7 +813,7 @@ pub struct SettingsEntrySave {
     pub delete: bool,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct SettingsEntrySaved {
     pub control: SettingControl,
     pub changes: Vec<SettingChange>,
@@ -803,7 +825,7 @@ pub struct SettingsEntrySaved {
 /// `settings.entry_save` answered them) and settings reset (`deletions`).
 /// Answers the pages as they now are; every client hears
 /// `settings.changed`.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct SettingsSave {
     pub layer: String,
     #[serde(default)]
@@ -816,25 +838,27 @@ pub struct SettingsSave {
 
 /// The editor's release notes for its version, compiled in from its
 /// changelog (`editor.releaseNotes()`).
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
 pub struct ReleaseNotesGet {}
 
 /// The latest release's notes as written (none: a build without the
 /// changelog).
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
+// As the web client names it: the plugin API's `ReleaseNotes` is what it holds.
+#[ts(rename = "ReleaseNotesReply")]
 pub struct ReleaseNotes {
     pub notes: Option<fresh_core::api::ReleaseNotes>,
 }
 
 /// The editor's manual, compiled in from `docs/fresh.txt`: what its Help
 /// (`Action::ShowHelp`) shows.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
 pub struct HelpManualGet {}
 
 /// The manual as the editor shows it, in the read-only buffer named `name`
 /// (`*Fresh Manual*`): its text as drawn (the escape codes in it hidden, as
 /// the editor's renderer hides them) and the styles those codes give it.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
 pub struct HelpManual {
     pub name: String,
     pub text: String,
@@ -845,7 +869,7 @@ pub struct HelpManual {
 /// (`AnsiParser`) reads the escape codes before it: colours as the plugin
 /// API writes them (`[r, g, b]`, a named colour, `"Indexed:N"`; none: the
 /// text's own).
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, TS)]
 pub struct StyledRange {
     pub start: usize,
     pub end: usize,
@@ -863,12 +887,12 @@ pub struct StyledRange {
 /// The editor's remote agent on the workspace's host, started by the server
 /// (its own program, so a restricted workspace may run it): a pipe speaking
 /// the agent protocol, whose first line says it is ready.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
 pub struct AgentOpen {}
 
 /// `program` with `args` in `cwd` on the host, its standard streams piped
 /// to the client (`proc.data`, `proc.write`).
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct ProcPipe {
     pub program: String,
     #[serde(default, deserialize_with = "null_default")]
@@ -879,31 +903,31 @@ pub struct ProcPipe {
     pub env: Vec<(String, String)>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct PipeOpened {
     pub proc: u64,
 }
 
 /// Bytes for a pipe's standard input, base64.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct ProcWrite {
     pub proc: u64,
     pub data: String,
 }
 
 /// End a pipe's standard input.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct ProcCloseStdin {
     pub proc: u64,
 }
 
 /// Stop a process (a pipe or a `proc.run`) with its process group.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct ProcKill {
     pub proc: u64,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct Killed {
     pub killed: bool,
 }
@@ -912,7 +936,7 @@ pub struct Killed {
 
 /// A terminal on the host: the user's shell, or `command` (a shell command
 /// line) in it.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct TermOpen {
     #[serde(default = "default_cols", deserialize_with = "null_or_cols")]
     pub cols: u16,
@@ -944,13 +968,13 @@ fn default_rows() -> u16 {
     24
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct TermOpened {
     pub term: u64,
 }
 
 /// Input for a terminal: `data` as text, or `data64` as base64 bytes.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct TermInput {
     pub term: u64,
     #[serde(default, deserialize_with = "null_default")]
@@ -959,7 +983,7 @@ pub struct TermInput {
     pub data64: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct TermResize {
     pub term: u64,
     pub cols: u16,
@@ -985,7 +1009,7 @@ pub fn pty_size(cols: u16, rows: u16, px_width: u16, px_height: u16) -> portable
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct TermClose {
     pub term: u64,
 }
@@ -993,7 +1017,7 @@ pub struct TermClose {
 // ---- documents -------------------------------------------------------------
 
 /// Open (or join) the document of the file at `path`.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct DocOpen {
     /// The file (relative: to the workspace's root).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1004,7 +1028,7 @@ pub struct DocOpen {
 }
 
 /// What a document is, at a version.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct DocInfo {
     pub doc: u64,
     pub path: Option<String>,
@@ -1045,14 +1069,16 @@ pub struct DocInfo {
 }
 
 /// The text between two byte offsets, and the version it is of.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct DocText {
     pub doc: u64,
     pub start: usize,
     pub end: usize,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+// As the web client names it: the OT's `Text` is what it holds.
+#[ts(rename = "DocTextReply")]
 pub struct Text {
     /// The exact bytes: a string when they are UTF-8.
     pub text: crate::model::ot::Text,
@@ -1060,20 +1086,20 @@ pub struct Text {
 }
 
 /// An edit made against version `base`.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct DocEdit {
     pub doc: u64,
     pub base: u64,
     pub ops: Vec<Prim>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct Edited {
     pub version: u64,
 }
 
 /// Write the document to its file; `force` over a change made on disk.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct DocSave {
     pub doc: u64,
     #[serde(default, deserialize_with = "null_default")]
@@ -1082,7 +1108,7 @@ pub struct DocSave {
 
 /// Whether a change of the file on disk replaces the document's text while
 /// it has no unsaved edits (else the change is reported).
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct DocSetAutoRevert {
     pub doc: u64,
     #[serde(default = "yes", deserialize_with = "null_or_yes")]
@@ -1095,20 +1121,20 @@ fn yes() -> bool {
 
 /// Whether the document's file changed on disk since it was loaded or last
 /// saved, by the editor's rule.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct DocChangedOnDisk {
     pub doc: u64,
 }
 
 /// The file's mtime (ms since the epoch) when it changed; none when not.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct ChangedOnDisk {
     pub mtime_ms: Option<u64>,
 }
 
 /// A client wrote the document's file itself (with sudo): the document is
 /// saved, as of the file now.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct DocSavedExternally {
     pub doc: u64,
 }
@@ -1117,7 +1143,7 @@ pub struct DocSavedExternally {
 /// `path`, leaving it at `mtime_ns`: no one else's change. In nanoseconds
 /// since the epoch, as exact as the file's: the file is known as the torn
 /// one by that time.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct DocTornWrite {
     pub doc: u64,
     pub path: String,
@@ -1126,7 +1152,7 @@ pub struct DocTornWrite {
 
 /// Replace the document's text, every client's unsaved edits included,
 /// with its file's (sent to every client as edits).
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct DocReload {
     pub doc: u64,
     /// Read in this encoding instead of the detected one.
@@ -1136,7 +1162,7 @@ pub struct DocReload {
 
 /// Stop holding the document; `discard` gives up unsaved edits when no
 /// other client holds it.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct DocClose {
     pub doc: u64,
     #[serde(default, deserialize_with = "null_default")]
@@ -1145,7 +1171,7 @@ pub struct DocClose {
 
 /// A document let go: whether it was dropped, and else how many other
 /// clients still hold it.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct Closed {
     pub dropped: bool,
     pub others: usize,
@@ -1154,28 +1180,40 @@ pub struct Closed {
 // ---- the rest of a workspace's documents ---------------------------------------
 
 /// A new untitled document.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
 pub struct DocNew {}
 
 /// What a document is now.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct DocInfoGet {
     pub doc: u64,
 }
 
 /// The languages, encodings and line endings a document can be set to.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
 pub struct DocFormats {}
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+// As the web client names it: what a document can be set to.
+#[ts(rename = "DocFormats")]
 pub struct Formats {
-    /// `{language, syntax, name}` each.
-    pub languages: Vec<Value>,
+    pub languages: Vec<LanguageName>,
     pub encodings: Vec<EncodingName>,
     pub line_endings: Vec<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+/// A language a document can be set to: its id, its grammar, and its name
+/// for people.
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+// As the web client names it.
+#[ts(rename = "Language")]
+pub struct LanguageName {
+    pub language: String,
+    pub syntax: Option<String>,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct EncodingName {
     pub name: String,
     pub description: String,
@@ -1183,7 +1221,7 @@ pub struct EncodingName {
 
 /// Change a document's line ending (its text follows), encoding or
 /// language (`language`: an id, or null for none).
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct DocSet {
     pub doc: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1201,7 +1239,7 @@ pub struct DocSet {
 
 /// Lines before and after the byte offset `around`, read at once: at most
 /// `bytes` on either side (none: as much as one read returns).
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct DocWindow {
     pub doc: u64,
     pub around: usize,
@@ -1221,13 +1259,13 @@ fn default_after() -> usize {
     400
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct Found {
     pub pos: Option<usize>,
 }
 
 /// Where line `line` (0-based) starts.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct DocLineStart {
     pub doc: u64,
     pub line: usize,
@@ -1237,15 +1275,15 @@ pub struct DocLineStart {
 /// recovery when the workspace started, or left by the last client to let
 /// them go. A client shows one by opening it (`doc.open`, by its path or
 /// its untitled number).
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
 pub struct DocUnshown {}
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct Unshown {
     pub docs: Vec<UnshownDoc>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct UnshownDoc {
     pub doc: u64,
     /// Its file; none while untitled.
@@ -1259,12 +1297,12 @@ pub struct UnshownDoc {
 
 /// The byte ranges where the document differs from its saved text (the
 /// editor's unsaved-change marks: `TextBuffer::diff_since_saved`).
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct DocUnsaved {
     pub doc: u64,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct Unsaved {
     /// The log version the ranges are of.
     pub version: u64,
@@ -1276,7 +1314,7 @@ pub struct Unsaved {
 /// `compareBuffers`, built as the editor builds it:
 /// `fresh_core::diff::compare`); each side's version is its log version.
 /// Refused for a binary or large document.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct DocCompare {
     pub left: u64,
     pub right: u64,
@@ -1284,7 +1322,7 @@ pub struct DocCompare {
 
 /// Write the document to the file `path`, which it is then of;
 /// `overwrite` a file there.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct DocSaveAs {
     pub doc: u64,
     pub path: String,
@@ -1295,56 +1333,56 @@ pub struct DocSaveAs {
 // ---- files ------------------------------------------------------------------------
 
 /// A folder's entries (default: the workspace's root).
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
 pub struct FsList {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct Entries {
     /// `{name, dir, size, mtime, ignored, ...}` each, folders first.
     pub entries: Vec<Value>,
 }
 
 /// What is at `path`: whether it exists, is a folder, its size and mtime.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct FsStat {
     pub path: String,
 }
 
 /// A file's text.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct FsRead {
     pub path: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct FileText {
     pub text: String,
 }
 
 /// A file's bytes, as they are (an image a document shows).
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct FsReadBytes {
     pub path: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct FileBytes {
     /// The bytes, base64.
     pub data64: String,
 }
 
 /// Write `text` to the file `path`.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct FsWrite {
     pub path: String,
     pub text: String,
 }
 
 /// The project's files matching `query`, best first (Quick Open's).
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct FsFind {
     pub query: String,
 }
@@ -1352,20 +1390,20 @@ pub struct FsFind {
 /// The git repositories nested below `root`, at most `max_depth` levels
 /// down (none: the editor's monorepo depth): `discoverSubRepos`, the scan
 /// the editor's git index watching makes.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct FsSubRepos {
     pub root: String,
     #[serde(default)]
     pub max_depth: Option<u32>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct Files {
     pub files: Vec<String>,
 }
 
 /// Create the file (or, `dir`, the folder) `path`.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct FsCreate {
     pub path: String,
     #[serde(default, deserialize_with = "null_default")]
@@ -1373,26 +1411,26 @@ pub struct FsCreate {
 }
 
 /// Move `from` to `to`, and its open documents with it.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct FsRename {
     pub from: String,
     pub to: String,
 }
 
 /// Delete the file or folder `path`.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct FsDelete {
     pub path: String,
 }
 
 /// Copy `from` to `to` (a free name near it when `to` is taken).
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct FsCopy {
     pub from: String,
     pub to: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct Copied {
     pub path: String,
 }
@@ -1403,7 +1441,7 @@ pub struct Copied {
 /// `kind` `disk` (the file on disk), `gitRef` (at `git_ref`: `HEAD`, a
 /// branch, a commit) or `gitIndex` (git's index). The editor's plugin API's
 /// `registerDiffBaseline` for a client that runs the editor's plugins.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct BaselineRegister {
     pub path: String,
     pub kind: String,
@@ -1411,26 +1449,26 @@ pub struct BaselineRegister {
     pub git_ref: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct BaselineId {
     pub baseline: u64,
 }
 
 /// A baseline's text loaded again.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct BaselineRefresh {
     pub baseline: u64,
 }
 
 /// A baseline no longer kept.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct BaselineRelease {
     pub baseline: u64,
 }
 
 /// Two baselines diffed, `old` against `new`: the line hunks
 /// (`fresh_core::api::DiffBaselineResult`, as the plugin API gives them).
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct BaselinePair {
     pub old: u64,
     pub new: u64,
@@ -1439,7 +1477,7 @@ pub struct BaselinePair {
 /// Baseline `baseline` diffed against document `doc` as it is now: the
 /// line hunks, `revision` the document's version (the plugin API's
 /// `diffAgainstBaseline`, as the editor diffs a buffer against one).
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct BaselineDiff {
     pub baseline: u64,
     pub doc: u64,
@@ -1447,13 +1485,15 @@ pub struct BaselineDiff {
 
 /// Lines of baseline `baseline`: each `[start, count]` range of 0-indexed
 /// lines, without their line breaks (the plugin API's `getBaselineLines`).
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct BaselineLines {
     pub baseline: u64,
     pub ranges: Vec<(u32, u32)>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+// As the web client names it: a baseline's lines.
+#[ts(rename = "BaselineLines")]
 pub struct Lines {
     /// One list per range asked, in order.
     pub lines: Vec<Vec<String>>,
@@ -1465,7 +1505,7 @@ pub struct Lines {
 /// (`setFileExplorerDecorations`; the namespace scoped by the plugin, as the
 /// editor scopes it), replacing the ones it had; none: cleared
 /// (`clearFileExplorerDecorations`). Kept for the client by the server.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct ExplorerDecorations {
     pub namespace: String,
     pub decorations: Option<Vec<crate::view::file_tree::FileExplorerDecoration>>,
@@ -1474,7 +1514,7 @@ pub struct ExplorerDecorations {
 /// A namespace of a plugin's file-explorer slot overrides
 /// (`setFileExplorerSlots`), replacing the ones it had; none: cleared
 /// (`clearFileExplorerSlots`).
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct ExplorerSlots {
     pub namespace: String,
     pub slots: Option<Vec<fresh_core::file_explorer::FileExplorerSlotEntry>>,
@@ -1482,7 +1522,7 @@ pub struct ExplorerSlots {
 
 /// The client's explorer rows to resolve, in theme `theme`, with the files
 /// that hold unsaved changes (a folder holding one is marked too).
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct ExplorerRows {
     pub theme: String,
     pub rows: Vec<ExplorerRow>,
@@ -1490,7 +1530,7 @@ pub struct ExplorerRows {
 }
 
 /// A row of the explorer: its path and what it is.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct ExplorerRow {
     pub path: String,
     pub dir: bool,
@@ -1501,7 +1541,7 @@ pub struct ExplorerRow {
 }
 
 /// Each row's slots, in the order asked.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct ExplorerRowSlots {
     pub rows: Vec<ExplorerRowSlot>,
 }
@@ -1509,7 +1549,7 @@ pub struct ExplorerRowSlots {
 /// A row's slots: the leading one (before its name), the trailing one (a
 /// badge after it) with its tooltip, and its name's colour. Colours are
 /// `#rrggbb`, in the theme asked; none is the row's own.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct ExplorerRowSlot {
     pub leading: Option<ExplorerSlotText>,
     pub trailing: Option<ExplorerSlotText>,
@@ -1518,14 +1558,14 @@ pub struct ExplorerRowSlot {
 }
 
 /// A slot's text, its colour and the columns it takes.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct ExplorerSlotText {
     pub text: String,
     pub fg: Option<String>,
     pub width: usize,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct ExplorerTooltip {
     pub title: String,
     pub lines: Vec<String>,
@@ -1536,12 +1576,12 @@ pub struct ExplorerTooltip {
 /// A staging directory for a plugin (`scratchCreate`): made by the editor's
 /// own store, in the server's configuration folder, and named by an opaque
 /// token (none: it could not be made).
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct ScratchCreate {
     pub label: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct ScratchToken {
     pub token: Option<String>,
     /// The directory it names (`scratchPath`).
@@ -1550,12 +1590,12 @@ pub struct ScratchToken {
 
 /// A staging directory let go and removed (`scratchDiscard`): false for a
 /// token that names none.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct ScratchDiscard {
     pub token: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct Discarded {
     pub discarded: bool,
 }
@@ -1565,12 +1605,12 @@ pub struct Discarded {
 /// The old and new line numbers of each line of a unified-diff stream,
 /// derived from its `@@` headers as the editor numbers a buffer's diff
 /// gutter (`setBufferDiffGutter`).
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct DiffGutter {
     pub text: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct DiffGutterRows {
     /// Each line's gutter text, the old and new numbers right-aligned (a
     /// side with none blank), as the editor draws it.
@@ -1587,13 +1627,13 @@ pub struct DiffGutterRows {
 /// order. The alignment, the cursor and every move of it are the editor's
 /// (`app::composite_nav`), and so is the layout of the rows a frame sends.
 /// A client's composites go when it does.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct CompositeCreate {
     pub options: fresh_core::api::CreateCompositeBufferOptions,
     pub sources: Vec<CompositeSource>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct CompositeId {
     pub composite: u64,
 }
@@ -1603,7 +1643,7 @@ pub struct CompositeId {
 /// it is whenever a frame is made; or a buffer of the client's own
 /// (`text`), whose text it sends again whenever it changes
 /// (`composite.source`).
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[serde(rename_all = "snake_case")]
 pub enum CompositeSource {
     Doc(u64),
@@ -1614,7 +1654,7 @@ pub enum CompositeSource {
 /// buffer of the client's own, changed. Its rows stay aligned as they were
 /// (the editor's composite re-aligns only when asked:
 /// `composite.align`).
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct CompositeSourceText {
     pub composite: u64,
     pub pane: usize,
@@ -1623,7 +1663,7 @@ pub struct CompositeSourceText {
 
 /// Composite `composite` aligned again by `hunks` over its sources' lines
 /// as they are now (`updateCompositeAlignment`).
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct CompositeAlign {
     pub composite: u64,
     pub hunks: Vec<fresh_core::api::CompositeHunk>,
@@ -1633,7 +1673,7 @@ pub struct CompositeAlign {
 /// showing it has a view of its own, as the editor keeps one per split),
 /// `width` × `height` cells (its header row included; none: as that split
 /// last showed it), after `act` (none: as it is): its frame.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct CompositeView {
     pub composite: u64,
     pub split: u64,
@@ -1646,7 +1686,7 @@ pub struct CompositeView {
 }
 
 /// What is done to a composite view before its frame is made.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum CompositeAct {
     /// A key pressed in it (as `keymap.get` names keys), resolved as the
@@ -1669,7 +1709,7 @@ pub enum CompositeAct {
 
 /// A composite view as drawn: where it is scrolled to, its cursor and the
 /// rows on screen.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
 pub struct CompositeFrame {
     /// Rows in all.
     pub rows: usize,
@@ -1703,7 +1743,7 @@ pub struct CompositeFrame {
     pub no_hunk: bool,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct CompositePane {
     pub label: String,
     pub width: u16,
@@ -1715,7 +1755,7 @@ pub struct CompositePane {
 /// there), each pane's text as the editor lays it out (none: a padding
 /// row, or a line its source no longer has), and the focused pane's
 /// selected columns on it (`end` none: to the line's end).
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct CompositeRow {
     pub kind: String,
     pub lines: Vec<Option<usize>>,
@@ -1727,7 +1767,7 @@ pub struct CompositeRow {
 /// by the editor's composite renderer (`view::composite_view::pane_row`):
 /// its cells, then `pad` blank columns to the pane's edge, the cursor's
 /// drawn `pad_cursor` columns into them when it is past the text.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct CompositeLine {
     pub cells: Vec<CompositeCell>,
     pub pad: usize,
@@ -1739,7 +1779,7 @@ pub struct CompositeLine {
 /// the source character it shows (a tab's spaces all show the tab; none:
 /// one with no source character), and whether it is a changed character,
 /// selected, or the cursor's (drawn where the split has the focus).
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct CompositeCell {
     pub text: String,
     pub width: usize,
@@ -1750,23 +1790,23 @@ pub struct CompositeCell {
 }
 
 /// A composite let go.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct CompositeClose {
     pub composite: u64,
 }
 
 /// Follow `path` on disk (`fs.changed` events) until unwatched.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct FsWatch {
     pub path: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct Watching {
     pub watch: u64,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct FsUnwatch {
     pub watch: u64,
 }
@@ -1778,7 +1818,7 @@ pub struct FsUnwatch {
 /// `done`. With `doc`, only that document is searched, as it is. Open
 /// documents with unsaved edits are searched as they are; `source_doc`'s go
 /// first. `max` 0 finds every match.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct SearchBegin {
     pub search: u64,
     pub pattern: String,
@@ -1801,7 +1841,7 @@ pub struct SearchBegin {
 }
 
 /// Stop the client's search `search`.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct SearchCancel {
     pub search: u64,
 }
@@ -1811,7 +1851,7 @@ pub struct SearchCancel {
 /// `replacement` template expanded (`$1`, `${name}`, `\n`) by the
 /// editor's own expansion: a plugin's `replaceInFile` with `regex`.
 /// Refused when the document has moved past `version`.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct DocExpand {
     pub doc: u64,
     pub version: u64,
@@ -1824,7 +1864,7 @@ pub struct DocExpand {
     pub replacement: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct Expanded {
     pub texts: Vec<String>,
 }
@@ -1839,7 +1879,7 @@ pub struct Expanded {
 /// workspace is on (a plugin's `spawnHostProcess`), in `cwd` there
 /// (default: the workspace's root when that is a folder on this computer,
 /// else the server's own folder); `stdout_to` is not taken then.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct ProcRun {
     pub program: String,
     #[serde(default, deserialize_with = "null_default")]
@@ -1856,7 +1896,7 @@ pub struct ProcRun {
 /// run on the server's own computer, as `proc.run` with `host` runs it, in
 /// a terminal no pane shows, `cols` × `rows` cells of `cell` pixels (width,
 /// height), and what it draws there with the kitty graphics protocol.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct ImageCapture {
     pub program: String,
     #[serde(default, deserialize_with = "null_default")]
@@ -1870,7 +1910,7 @@ pub struct ImageCapture {
 
 /// What a program drew: the cells it takes, and the picture of them, a PNG
 /// of `width` × `height` pixels (the cells at the cell size asked).
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct CapturedPicture {
     pub cols: u16,
     pub rows: u16,
@@ -1881,7 +1921,7 @@ pub struct CapturedPicture {
 }
 
 /// A terminal's replay (the output so far, base64) and what it is.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct TermAttach {
     pub term: u64,
 }
@@ -1892,7 +1932,7 @@ pub struct TermAttach {
 /// filled in, and `position` from byte offset `pos`), or, without `doc`,
 /// to `language`'s server. The reply is the server's, reduced to one shape
 /// per method.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct LspCall {
     pub method: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1906,17 +1946,17 @@ pub struct LspCall {
 }
 
 /// Each language's server state.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
 pub struct LspStatus {}
 
 /// Start `language`'s server again.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct LspRestart {
     pub language: String,
 }
 
 /// Stop `language`'s server until restarted.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct LspStop {
     pub language: String,
 }
@@ -1926,7 +1966,7 @@ pub struct LspStop {
 /// The workspace was looked at: what it asked of the user is seen, and the
 /// work it did. The one the client views, or `workspace` (a client that
 /// views none, as the editor's plugins).
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
 pub struct WorkspaceSeen {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workspace: Option<u64>,
@@ -1935,20 +1975,20 @@ pub struct WorkspaceSeen {
 /// Forget every workspace kept at `root` on the server's machine that is
 /// not started: it is no longer listed, and the registry's files for the
 /// folder go.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct WorkspaceForget {
     pub root: String,
 }
 
 /// Send `signal` (`SIGTERM`, `SIGKILL`, `SIGINT`, `SIGHUP`) to what
 /// workspace `workspace`'s terminals run; the terminals stay.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct WorkspaceSignal {
     pub workspace: u64,
     pub signal: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct Signalled {
     /// The process groups it reached.
     pub signalled: usize,
@@ -1956,7 +1996,7 @@ pub struct Signalled {
 
 /// Close workspace `workspace`: its terminals and agents stop; `discard`
 /// its unsaved documents; `remove_worktree` the worktree made for it.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct WorkspaceClose {
     pub workspace: u64,
     #[serde(default, deserialize_with = "null_default")]
@@ -1968,12 +2008,12 @@ pub struct WorkspaceClose {
 /// Every workspace (started or asleep) and the dock's folders: what
 /// `hello` gives a client, for one that says no hello (the editor's
 /// plugins).
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
 pub struct WorkspaceList {}
 
 /// Change what the user gave a workspace: its name (null: none), dock
 /// folder, pin.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct WorkspaceSet {
     pub workspace: u64,
     /// Absent: unchanged; null: none.
@@ -1990,38 +2030,38 @@ pub struct WorkspaceSet {
 }
 
 /// The host's load (CPU, memory), for a skin's readouts.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
 pub struct HostStats {}
 
 /// A dock folder: created at `path` (its parents too).
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct FolderCreate {
     pub path: String,
 }
 
 /// A dock folder renamed (or moved) from `from` to `to`.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct FolderRename {
     pub from: String,
     pub to: String,
 }
 
 /// A dock folder deleted; its workspaces move to its parent.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct FolderDelete {
     pub path: String,
 }
 
 /// Every skin's header.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
 pub struct SkinList {}
 
 /// Every theme's key and name.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
 pub struct ThemeList {}
 
 /// One theme, resolved, in the theme file format.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct ThemeGet {
     pub key: String,
 }
@@ -2187,7 +2227,7 @@ requests! {
 
 /// An edit sequenced into a document's log, sent to every client holding
 /// it — the client that made it takes it as the acknowledgement.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, TS)]
 pub struct DocOps {
     pub doc: u64,
     /// The version the edit produced.
@@ -2199,7 +2239,7 @@ pub struct DocOps {
 }
 
 /// Output of a pipe.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, TS)]
 pub struct ProcData {
     pub proc: u64,
     /// `out` or `err`.
@@ -2209,14 +2249,14 @@ pub struct ProcData {
 }
 
 /// A process ended; `code` is none when a signal ended it.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, TS)]
 pub struct ProcExit {
     pub proc: u64,
     pub code: Option<i32>,
 }
 
 /// Terminal output: base64 bytes at stream offset `at`.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, TS)]
 pub struct TermData {
     pub term: u64,
     pub at: u64,

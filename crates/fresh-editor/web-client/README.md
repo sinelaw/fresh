@@ -1044,10 +1044,14 @@ crates/fresh-editor/web-client/typecheck.sh        # INTY=path/to/inty to pick t
 ```
 
 It checks every module under `web/js` and `web/plugins` (not the vendored
-xterm.js) in one run, with two declaration files: `types/browser.d.js`
-(browser APIs inty's DOM library leaves out) and `types/fresh.d.js` (the
-shapes modules share: edit primitives, the server's events, documents,
-diagnostics, colours, syntax spans, and the plugin API's records).
+xterm.js) in one run, with three declaration files: `types/browser.d.js`
+(browser APIs inty's DOM library leaves out), `types/wire.d.js` (the
+workspace server's replies and every type they hold, generated from
+`src/workspace_server/protocol/msg.rs` with ts-rs by `generate_wire_types`
+— `scripts/gen_schema.sh` runs it, and CI's "web client wire types" job
+checks the committed file is current) and `types/fresh.d.js` (the
+shapes modules share: edit primitives, the server's events, diagnostics,
+colours, syntax spans, and the plugin API's records).
 
 `ot.js`, `rpc.js`'s functions and `highlight.js`
 are typed. The client keeps to what inty takes by design: no class

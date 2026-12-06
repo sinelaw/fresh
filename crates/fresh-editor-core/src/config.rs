@@ -385,6 +385,7 @@ impl JsonSchema for LineEndingOption {
 
 /// Where the cursor may move beyond the end of a line (virtual space).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "lowercase")]
 pub enum VirtualSpaceMode {
     /// Cursor is always clamped to line content (traditional behavior)

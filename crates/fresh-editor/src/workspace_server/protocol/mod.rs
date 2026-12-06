@@ -13,5 +13,15 @@
 //! Positions are UTF-8 byte offsets everywhere.
 
 pub mod client;
+#[cfg(feature = "ts")]
+pub mod wire_types;
+
+// `#[derive(TS)]` describes a wire type for the web client's
+// (`wire_types`). With the `ts` feature it is ts-rs's derive; without it, a
+// no-op stand-in that accepts the same `#[ts(...)]` attributes.
+#[cfg(not(feature = "ts"))]
+pub(crate) use fresh_plugin_api_macros::TS;
+#[cfg(feature = "ts")]
+pub(crate) use ts_rs::TS;
 pub mod msg;
 pub use crate::model::ot;

@@ -19,52 +19,6 @@ import { synAt } from "./paint.js";
 import { isPrintable } from "./clusters.js";
 import { listOf, found, some, none } from "./maybe.js";
 
-// A pane of a frame: its label, its width (its gutter's included) and
-// the first column shown.
-/** type CompositePane = {label: String, width: Number, left_column: Number} */
-// A cell of a pane's line, as the editor lays it out: its text (a
-// character, with any zero-width ones after it), its columns, the UTF-16
-// index in the line of the character it shows (none: no source
-// character), and whether it is changed, selected or the cursor's.
-/** type CompositeCell = {
- *   text: String,
- *   width: Number,
- *   at: Number | Null,
- *   changed: Boolean,
- *   selected: Boolean,
- *   cursor: Boolean,
- * } */
-// A pane's line on a row: its cells from the pane's first column shown,
-// then `pad` blank columns, the cursor `pad_cursor` columns into them.
-/** type CompositeLine = {cells: CompositeCell[], pad: Number, pad_cursor: Number | Null} */
-// A row on screen: its kind, each pane's line number (none: a padding
-// row there) and line as laid out (none: a padding row, or a line its
-// source no longer has), and the focused pane's selected columns (`end`
-// none: to the line's end).
-/** type CompositeRow = {
- *   kind: String,
- *   lines: (Number | Null)[],
- *   cells: (CompositeLine | Null)[],
- *   selection: [Number, Number | Null] | Null,
- * } */
-// The server's answer: the composite as a split shows it, and what the
-// act did.
-/** type CompositeFrame = {
- *   rows: Number,
- *   scroll_row: Number,
- *   cursor_row: Number,
- *   cursor_column: Number,
- *   focused_pane: Number,
- *   panes: CompositePane[],
- *   separator_width: Number,
- *   gutter_width: Number,
- *   visible: CompositeRow[],
- *   cursor_lines: (Number | Null)[],
- *   consumed: Boolean,
- *   action: EditorBinding | Null,
- *   copied: String | Null,
- *   no_hunk: Boolean,
- * } */
 // What is done to a composite before its frame is made.
 /** type CompositeAct =
  *   | {kind: "key", key: String}
