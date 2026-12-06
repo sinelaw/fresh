@@ -142,6 +142,8 @@ pub struct Workspace {
     docs: Arc<Mutex<Docs>>,
     terms: terminal::Terms,
     procs: process::Procs,
+    /// The files and walks clients' `fs.call`s have open.
+    fs_calls: crate::workspace_server::host::fs_calls::FsCalls,
     watches: process::Watches,
     /// Diff baselines kept for clients that ask (`baseline.*`).
     baselines: crate::workspace_server::host::baselines::Baselines,
@@ -240,6 +242,7 @@ impl Workspace {
                 docs,
                 terms: terminal::Terms::new(detection),
                 procs: process::Procs::default(),
+                fs_calls: Default::default(),
                 watches: process::Watches::default(),
                 baselines: Default::default(),
                 searches: Default::default(),
@@ -942,11 +945,10 @@ impl Workspace {
         // what is on `PATH`), once the workspace was trusted here.
         let on_host = op == "proc.run" && m.get("host") == Some(&Value::Bool(true));
         let allowed = trusted || (on_host && self.runs_host_programs());
-        // `agent.open` too: the agent it starts runs any program it is asked
-        // to (its `exec`).
-        if !allowed
-            && (matches!(op, "proc.run" | "proc.pipe" | "agent.open") || op.starts_with("lsp."))
-        {
+        // Files are read and written whatever the trust (`fs.*`, and every
+        // `fs.call` but `sudo_write`, which runs `sudo`: refused in its
+        // `Op`).
+        if !allowed && (matches!(op, "proc.run" | "proc.pipe") || op.starts_with("lsp.")) {
             fail!(
                 Untrusted,
                 "workspace is restricted: trust it to run processes, terminals and language servers"
@@ -1063,6 +1065,7 @@ impl Workspace {
             "fs.rename" => self.serve::<msg::FsRename>(client, m)?,
             "fs.delete" => self.serve::<msg::FsDelete>(client, m)?,
             "fs.copy" => self.serve::<msg::FsCopy>(client, m)?,
+            "fs.call" => self.serve::<msg::FsCall>(client, m)?,
             "search.begin" => {
                 let r: msg::SearchBegin = args(op, m)?;
                 self.begin_search(client, r);
@@ -1356,30 +1359,6 @@ impl Workspace {
                         r.env,
                         r.cwd.as_deref(),
                         None
-                    )?
-                })
-            }
-            // The editor's own remote agent, for a client that reads the
-            // workspace's files through it: the server's program, not the
-            // workspace's, so a restricted workspace runs it too.
-            "agent.open" => {
-                let _: msg::AgentOpen = args(op, m)?;
-                let source = crate::services::remote::AGENT_SOURCE;
-                let bootstrap = format!(
-                    "import sys;exec(sys.stdin.buffer.read({}).decode())",
-                    source.len()
-                );
-                let args = vec!["-u".to_string(), "-c".to_string(), bootstrap];
-                json!(msg::PipeOpened {
-                    proc: self.procs.pipe(
-                        self.room.clone(),
-                        ws,
-                        client,
-                        "python3",
-                        &args,
-                        Vec::new(),
-                        None,
-                        Some(source.as_bytes())
                     )?
                 })
             }
@@ -2525,6 +2504,7 @@ impl Workspace {
         self.watches.drop_client(client);
         self.baselines.drop_client(client);
         self.procs.drop_client(client);
+        self.fs_calls.drop_client(client);
         self.disk_pacers.lock().unwrap().remove(&client);
         self.recovery_pacers.lock().unwrap().remove(&client);
         let closed = self.docs.lock().unwrap().drop_client(client);
@@ -2936,6 +2916,25 @@ impl Op for msg::FsCopy {
     }
 }
 
+impl Op for msg::FsCall {
+    /// The workspace's own filesystem makes the call; one that runs a
+    /// program (`sudo_write`) only while the workspace is trusted, as
+    /// `proc.*` do.
+    fn run(
+        self,
+        w: &Workspace,
+        client: u64,
+    ) -> Result<crate::workspace_server::protocol::fs::Outcome> {
+        if self.call.runs_a_program() && !w.trusted() {
+            fail!(
+                Untrusted,
+                "workspace is restricted: trust it to run processes, terminals and language servers"
+            );
+        }
+        Ok(w.fs_calls.call(&w.ws.fs(), client, self.call))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3009,7 +3008,10 @@ mod tests {
         for (op, m) in [
             ("proc.run", run.clone()),
             ("proc.pipe", run.clone()),
-            ("agent.open", json!({})),
+            (
+                "fs.call",
+                json!({"call": {"method": "sudo_write", "path": "/nonexistent/x", "data": "", "mode": null, "owner": null}}),
+            ),
             ("term.open", json!({})),
             ("lsp.status", json!({})),
             (
@@ -3026,9 +3028,36 @@ mod tests {
             orch.dispatch(c, "proc.kill", &json!({"proc": 1})).unwrap(),
             json!({"killed": false})
         );
-        // Files and documents work as ever, without a language server.
+        // Files and documents work as ever, without a language server: the
+        // editor's filesystem calls too, but for the one running `sudo`.
         orch.dispatch(c, "doc.open", &json!({"path": "a.py"}))
             .unwrap();
+        let b = dir.path().join("b.txt").to_string_lossy().into_owned();
+        let call = |call: crate::workspace_server::protocol::fs::Call| {
+            let r = orch
+                .dispatch(c, "fs.call", &json!(msg::FsCall { call }))
+                .unwrap();
+            serde_json::from_value::<crate::workspace_server::protocol::fs::Outcome>(r).unwrap()
+        };
+        {
+            use crate::workspace_server::protocol::fs::{Answer, Bytes, Call};
+            let path = || {
+                fresh_editor_core::model::host_path::HostPathBuf::from_path_buf(b.clone().into())
+            };
+            call(Call::WriteFile {
+                path: path(),
+                data: Bytes(b"written\n".to_vec()),
+            })
+            .unwrap();
+            match call(Call::ReadFile { path: path() }) {
+                Ok(Answer::Bytes(got)) => assert_eq!(got.0, b"written\n"),
+                other => panic!("{other:?}"),
+            }
+            assert!(matches!(
+                call(Call::Metadata { path: path() }),
+                Ok(Answer::Metadata(m)) if m.size == 8
+            ));
+        }
         assert!(!s.lsp.probed());
         assert!(s.terms.list().is_empty());
 

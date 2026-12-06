@@ -19,6 +19,7 @@
 //!   (`fresh --web`).
 
 pub mod editor_client;
+pub mod editor_fs;
 pub mod host;
 #[cfg(feature = "web")]
 pub mod http;

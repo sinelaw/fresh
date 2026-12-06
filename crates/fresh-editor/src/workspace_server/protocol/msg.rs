@@ -873,14 +873,17 @@ pub struct StyledRange {
     pub strike: bool,
 }
 
-// ---- pipes: processes with their standard streams --------------------------
+// ---- files: the editor's filesystem ----------------------------------------
 
-/// The editor's remote agent on the workspace's host, started by the server
-/// (its own program, so a restricted workspace may run it): a pipe speaking
-/// the agent protocol, whose first line says it is ready.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub struct AgentOpen {}
-request!(AgentOpen, "agent.open", PipeOpened);
+/// A call of the workspace's filesystem (`protocol::fs`): what an editor
+/// in another process reads and writes its files with.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FsCall {
+    pub call: super::fs::Call,
+}
+request!(FsCall, "fs.call", super::fs::Outcome);
+
+// ---- pipes: processes with their standard streams --------------------------
 
 /// `program` with `args` in `cwd` on the host, its standard streams piped
 /// to the client (`proc.data`, `proc.write`).
@@ -2273,11 +2276,16 @@ pub struct ProcData {
     pub data: String,
 }
 
-/// A process ended; `code` is none when a signal ended it.
+/// A process ended; `code` is none when a signal ended it. One `proc.run`
+/// started says what it wrote (a pipe's output came as `proc.data`).
 #[derive(Debug, Clone, Deserialize)]
 pub struct ProcExit {
     pub proc: u64,
     pub code: Option<i32>,
+    #[serde(default)]
+    pub stdout: String,
+    #[serde(default)]
+    pub stderr: String,
 }
 
 /// Terminal output: base64 bytes at stream offset `at`.

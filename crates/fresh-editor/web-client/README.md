@@ -349,8 +349,13 @@ workspace and keeps everything of its own — buffers, undo, layout, keymaps,
 plugins, its language-server client — while the workspace is the server's
 (`crates/fresh-editor/src/workspace_server/editor_client.rs`):
 
-- files and one-shot processes through the editor's remote agent, which
-  the server runs on the workspace's host (`agent.open`);
+- files through the workspace's own filesystem on the server: each call
+  of the editor's `FileSystem` is an `fs.call`
+  (`workspace_server/editor_fs.rs`), so a restricted workspace still gives
+  it its files;
+- one-shot processes run by the server on the workspace's host
+  (`proc.run`; `proc.pipe` for output as bytes), refused while the
+  workspace is restricted;
 - language servers as processes the server pipes to it (`proc.pipe`);
 - terminals as the server's (`term.*`), drawn by the editor's emulator;
 - every file buffer a replica of the server's document
@@ -444,6 +449,16 @@ Operations:
   (`{root, max_depth}`: the git repositories under `root`, found as the
   editor finds them), `fs.create`,
   `fs.rename`, `fs.delete`, `fs.copy`, `fs.watch`, `fs.unwatch`
+- `fs.call` (`{call: {method, …}}`): a call of the editor's `FileSystem`
+  (`protocol/fs.rs`: `read_file`, `read_range`, `write_patched`,
+  `metadata`, `read_dir`, `walk`, `search_file`, `sudo_write`, …, each
+  with its arguments), made by the workspace's own filesystem; answers
+  `{"Ok": {kind, value}}` or `{"Err": {io: {kind, message}}}` (the
+  `io::ErrorKind` kept). Files opened for reading or writing and walks
+  stay open on the server as a handle (`write`, `sync_all`, `read`,
+  `seek`, `walk_next`, `close`), let go when the client goes. Every call
+  is served in a restricted workspace but `sudo_write`, which runs `sudo`
+  (`untrusted`, as `proc.*`)
 - `doc.new` (an untitled document), `doc.open` (`{path}`, or `{untitled:
   N}` to join an untitled document the server keeps), `doc.close`
   (`discard` to give up unsaved edits; answers `{dropped, others}`), `doc.info`,

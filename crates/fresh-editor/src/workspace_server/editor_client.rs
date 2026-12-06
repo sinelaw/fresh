@@ -10,10 +10,11 @@
 //!
 //! The server is an [`Authority`], built from parts the editor already has:
 //!
-//! - **Files and one-shot processes**: the editor's own remote agent, which
-//!   the server starts on the workspace's host and pipes to us
-//!   (`agent.open`). The agent channel runs over that pipe, so
-//!   [`RemoteFileSystem`] and [`RemoteProcessSpawner`] work unchanged.
+//! - **Files**: [`ServerFileSystem`], each call of the editor's
+//!   `FileSystem` made by the workspace's own filesystem on the server
+//!   (`fs.call`).
+//! - **One-shot processes**: [`ServerProcessSpawner`], each run on the
+//!   workspace's host by the server (`proc.run`, `proc.pipe`).
 //! - **Language servers**: [`ServerLongRunningSpawner`], each server a
 //!   process the workspace server pipes to us (`proc.pipe`), so the
 //!   editor's own LSP client talks to it as to a local child.
@@ -26,9 +27,9 @@
 //!   workspace, and still running when the editor goes. The editor's own
 //!   emulator draws them.
 //!
-//! What the server refuses because its workspace is restricted is retried
-//! once the editor's own trust allows it: trusting here trusts the server's
-//! workspace too.
+//! The server's workspace runs nothing while it is restricted; what it
+//! refuses for that is made again once the editor trusts the folder
+//! ([`trusted`]): trusting here trusts the server's workspace too.
 
 use std::path::{Path, PathBuf};
 use std::process::ExitStatus;
@@ -40,27 +41,45 @@ use crate::workspace_server::host::workspace::Workspace;
 use crate::workspace_server::protocol::client::{error_code, Client, Killer, Pipe};
 use crate::workspace_server::protocol::msg::{self, Event, Route};
 use anyhow::{anyhow, Context};
-use tokio::io::AsyncBufReadExt;
 
 use crate::services::authority::{Authority, CommandWrap, Connection, PtyHost, TerminalWrapper};
 use crate::services::env_provider::EnvProvider;
 use crate::services::remote::{
-    shell_quote, AgentChannel, AgentResponse, ChildIn, ChildOut, ExternalChild, LongRunningSpawner,
-    ProcessSpawner, RemoteFileSystem, RemoteProcessSpawner, SpawnError, StdioChild,
-    DEFAULT_DATA_CHANNEL_CAPACITY,
+    shell_quote, ChildIn, ChildOut, ExternalChild, LongRunningSpawner, ProcessSpawner,
+    RawSpawnResult, SpawnError, SpawnResult, StdioChild,
 };
 use crate::services::runtime::LiveRuntime;
-use crate::services::workspace_trust::{gate, TrustLevel, WorkspaceTrust};
+use crate::services::workspace_trust::{TrustLevel, WorkspaceTrust};
 use crate::types::ProcessLimits;
+use crate::workspace_server::editor_fs::ServerFileSystem;
 
 /// What keeps a workspace-server session alive: the client (its event
-/// stream), the agent channel over its pipe (none in process), and the
-/// runtime their tasks run on. Dropping it ends the session; the server then
-/// closes what this client opened and stops its processes.
+/// stream) and the runtime its tasks run on. Dropping it ends the session;
+/// the server then closes what this client opened and stops its processes.
 pub struct Keepalive {
     _client: Client,
-    _channel: Arc<AgentChannel>,
     _runtime: LiveRuntime,
+}
+
+/// `req()`, made again once the server's workspace is trusted when the
+/// server refused it for being restricted and the editor trusts the
+/// folder: what the user trusts here, the server's workspace is trusted
+/// for. A restricted editor gets the refusal.
+pub(crate) async fn trusted<T, Fut>(
+    client: &Client,
+    trust: &WorkspaceTrust,
+    mut req: impl FnMut() -> Fut,
+) -> anyhow::Result<T>
+where
+    Fut: std::future::Future<Output = anyhow::Result<T>>,
+{
+    match req().await {
+        Err(e) if error_code(&e) == Some("untrusted") && trust.level() == TrustLevel::Trusted => {
+            client.call(&msg::WorkspaceTrust {}).await?;
+            req().await
+        }
+        other => other,
+    }
 }
 
 /// What a window served by this process's workspace server holds
@@ -284,12 +303,130 @@ fn stdio_child(pipe: Pipe, runtime: &LiveRuntime) -> StdioChild {
     )
 }
 
+/// One-shot processes, run on the workspace's host by the server: to
+/// their end (`proc.run`, the server's own spawner), or, for their output
+/// as bytes, piped (`proc.pipe`).
+pub struct ServerProcessSpawner {
+    client: Client,
+    trust: Arc<WorkspaceTrust>,
+}
+
+impl ServerProcessSpawner {
+    pub fn new(client: Client, trust: Arc<WorkspaceTrust>) -> Self {
+        ServerProcessSpawner { client, trust }
+    }
+}
+
+#[async_trait::async_trait]
+impl ProcessSpawner for ServerProcessSpawner {
+    async fn spawn_raw(
+        &self,
+        command: String,
+        args: Vec<String>,
+        cwd: Option<String>,
+    ) -> Result<RawSpawnResult, SpawnError> {
+        use tokio::io::AsyncReadExt;
+        let req = msg::ProcPipe {
+            program: command.clone(),
+            args,
+            cwd,
+            env: Vec::new(),
+        };
+        let pipe = trusted(&self.client, &self.trust, || self.client.open_pipe(&req))
+            .await
+            .map_err(|e| SpawnError::Process(format!("{command}: {e:#}")))?;
+        let Pipe {
+            stdin,
+            mut stdout,
+            mut stderr,
+            exit,
+            ..
+        } = pipe;
+        // Nothing is written to it: its input ends at once.
+        drop(stdin);
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let (o, e) = tokio::join!(stdout.read_to_end(&mut out), stderr.read_to_end(&mut err));
+        o.and(e)
+            .map_err(|e| SpawnError::Process(format!("{command}: {e}")))?;
+        let code = exit.await.unwrap_or(None);
+        Ok(RawSpawnResult {
+            stdout: out,
+            stderr: String::from_utf8_lossy(&err).into_owned(),
+            exit_code: code.unwrap_or(-1),
+        })
+    }
+
+    async fn spawn_to_file(
+        &self,
+        command: String,
+        args: Vec<String>,
+        cwd: Option<String>,
+        stdout_to: std::path::PathBuf,
+    ) -> Result<SpawnResult, SpawnError> {
+        let (_never, kill_rx) = tokio::sync::oneshot::channel();
+        self.spawn_cancellable(command, args, cwd, Some(stdout_to), kill_rx)
+            .await
+    }
+
+    /// `stdout_to` names a file on the workspace's host, written there.
+    async fn spawn_cancellable(
+        &self,
+        command: String,
+        args: Vec<String>,
+        cwd: Option<String>,
+        stdout_to: Option<std::path::PathBuf>,
+        mut kill_rx: tokio::sync::oneshot::Receiver<()>,
+    ) -> Result<SpawnResult, SpawnError> {
+        let req = msg::ProcRun {
+            program: command.clone(),
+            args,
+            cwd,
+            stdout_to: stdout_to.map(|p| p.to_string_lossy().into_owned()),
+            host: false,
+        };
+        let proc = trusted(&self.client, &self.trust, || self.client.call(&req))
+            .await
+            .map_err(|e| SpawnError::Process(format!("{command}: {e:#}")))?
+            .proc;
+        let mut events = self.client.follow(Route::Proc(proc));
+        let mut armed = true;
+        let exit = loop {
+            tokio::select! {
+                ev = events.recv() => match ev {
+                    Some(Event::ProcExit(exit)) => break Some(exit),
+                    Some(_) => {}
+                    None => break None,
+                },
+                asked = &mut kill_rx, if armed => {
+                    armed = false;
+                    if asked.is_ok() {
+                        if let Err(e) = self.client.call(&msg::ProcKill { proc }).await {
+                            tracing::warn!("workspace server: {command} was not stopped: {e}");
+                        }
+                    }
+                }
+            }
+        };
+        self.client.unfollow(Route::Proc(proc));
+        let exit = exit.ok_or_else(|| {
+            SpawnError::Process(format!(
+                "{command}: the workspace server's connection is gone"
+            ))
+        })?;
+        Ok(SpawnResult {
+            stdout: exit.stdout,
+            stderr: exit.stderr,
+            exit_code: exit.code.unwrap_or(-1),
+        })
+    }
+}
+
 /// Language servers (and any long-lived stdio process) as processes the
 /// workspace server pipes to us.
 pub struct ServerLongRunningSpawner {
     client: Client,
     trust: Arc<WorkspaceTrust>,
-    /// Asks whether a program is on the host: the agent's one-shot spawner.
+    /// Asks whether a program is on the host.
     probe: Arc<dyn ProcessSpawner>,
     runtime: LiveRuntime,
 }
@@ -304,27 +441,15 @@ impl LongRunningSpawner for ServerLongRunningSpawner {
         cwd: Option<&Path>,
         _limits: Option<&ProcessLimits>,
     ) -> Result<StdioChild, SpawnError> {
-        let cwd = cwd.map(|p| p.to_string_lossy().into_owned());
-        gate(&self.trust, command, cwd.as_deref())?;
         let req = msg::ProcPipe {
             program: command.to_string(),
             args: args.to_vec(),
-            cwd,
+            cwd: cwd.map(|p| p.to_string_lossy().into_owned()),
             env,
         };
-        let pipe = match self.client.open_pipe(&req).await {
-            // Our trust allowed it (`gate` above): the server's workspace
-            // is trusted now too.
-            Err(e) if error_code(&e) == Some("untrusted") => {
-                self.client
-                    .call(&msg::WorkspaceTrust {})
-                    .await
-                    .map_err(|e| SpawnError::Process(e.to_string()))?;
-                self.client.open_pipe(&req).await
-            }
-            other => other,
-        }
-        .map_err(|e| SpawnError::Process(format!("{command}: {e}")))?;
+        let pipe = trusted(&self.client, &self.trust, || self.client.open_pipe(&req))
+            .await
+            .map_err(|e| SpawnError::Process(format!("{command}: {e:#}")))?;
         Ok(stdio_child(pipe, &self.runtime))
     }
 
@@ -1110,7 +1235,7 @@ pub fn connect(
     let runtime = LiveRuntime::multi_thread("workspace-server", 2)
         .context("cannot start the workspace server's runtime")?;
     let rt = runtime.clone();
-    let (client, filesystem, process_spawner, label, channel) = runtime.block_on(async {
+    let (client, filesystem, label) = runtime.block_on(async {
         // Open the workspace, then say hello as a client viewing it.
         let (opener, _) = Client::connect(addr, None).await?;
         let opened = opener
@@ -1123,44 +1248,14 @@ pub fn connect(
             .with_context(|| format!("cannot open {} on the workspace server", root.display()))?;
         drop(opener);
         let (client, _) = Client::connect(addr, Some(opened.workspace.id)).await?;
-
-        // The agent, over a pipe: its first line says it is ready.
-        let pipe = client.open_pipe(&msg::AgentOpen {}).await?;
-        let Pipe {
-            stdin,
-            stdout,
-            mut stderr,
-            ..
-        } = pipe;
-        let _drain = tokio::spawn(async move {
-            // The agent's diagnostics are not read; this only keeps its
-            // stream from filling up.
-            #[allow(clippy::let_underscore_must_use)]
-            let _ = tokio::io::copy(&mut stderr, &mut tokio::io::sink()).await;
-        });
-        let mut reader = tokio::io::BufReader::new(stdout);
-        let mut ready = String::new();
-        reader.read_line(&mut ready).await?;
-        let ready: AgentResponse = serde_json::from_str(&ready)
-            .map_err(|e| anyhow!("the agent did not start on the server's host: {e}: {ready:?}"))?;
-        if !ready.is_ready() {
-            return Err(anyhow!("the agent did not say it is ready"));
-        }
-        let channel = Arc::new(AgentChannel::from_transport(
-            reader,
-            stdin,
-            DEFAULT_DATA_CHANNEL_CAPACITY,
-        ));
         let label = format!("server {addr}");
-        let filesystem = RemoteFileSystem::new(channel.clone(), label.clone());
-        filesystem.prime_sys_info().await?;
-        let process_spawner: Arc<dyn ProcessSpawner> = Arc::new(RemoteProcessSpawner::new(
-            channel.clone(),
-            env.clone(),
-            trust.clone(),
-        ));
-        Ok::<_, anyhow::Error>((client, filesystem, process_spawner, label, channel))
+        let filesystem = ServerFileSystem::connect(client.clone(), trust.clone(), label.clone())
+            .await
+            .context("the workspace server's files cannot be reached")?;
+        Ok::<_, anyhow::Error>((client, filesystem, label))
     })?;
+    let process_spawner: Arc<dyn ProcessSpawner> =
+        Arc::new(ServerProcessSpawner::new(client.clone(), trust.clone()));
     let long_running = Arc::new(ServerLongRunningSpawner {
         client: client.clone(),
         trust: trust.clone(),
@@ -1194,7 +1289,6 @@ pub fn connect(
         authority,
         Keepalive {
             _client: client,
-            _channel: channel,
             _runtime: runtime,
         },
     ))
