@@ -1500,7 +1500,23 @@ impl Editor {
         let mut clean_moves: Vec<(PathBuf, PathBuf)> = Vec::with_capacity(total);
         let mut first_error: Option<std::io::Error> = None;
         let mut partial_moves: Vec<(PathBuf, std::io::Error)> = Vec::new();
-        for (src, dst) in safe.into_iter().chain(to_overwrite) {
+        let replacing = to_overwrite.into_iter().map(|entry| (entry, true));
+        for ((src, dst), replace) in safe
+            .into_iter()
+            .map(|entry| (entry, false))
+            .chain(replacing)
+        {
+            // What the user chose to overwrite goes to the trash first (its
+            // documents closed, as any removal's): a move or copy never
+            // lands over an existing name.
+            if replace {
+                if let Err(e) = self.trash_path(&dst) {
+                    if first_error.is_none() {
+                        first_error = Some(e);
+                    }
+                    continue;
+                }
+            }
             match self.paste_one_fs_op(&src, &dst, is_cut) {
                 PasteOpOutcome::Ok => {
                     clean_moves.push((src.clone(), dst.clone()));
