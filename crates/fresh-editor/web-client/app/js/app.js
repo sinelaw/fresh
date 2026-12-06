@@ -2611,7 +2611,8 @@ export class App {
       for (const f of this.hoverProviders) {
         try { const t = await f(b, p); if (t) parts.push(t); } catch {}
       }
-      if (parts.length) this.popup(parts.join("\n\n"), { x, y: y + this.metrics.lh });
+      // (Not once another window is shown: the split is not on screen.)
+      if (parts.length && this.win.hasPane(pane)) this.popup(parts.join("\n\n"), { x, y: y + this.metrics.lh });
     }, 600);
   }
 

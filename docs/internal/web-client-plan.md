@@ -233,7 +233,13 @@ its `title`, `processId` is refused rather than 0, and the plugins the page
 does not run are named in the console; switching workspaces is in place
 (each workspace the page shows is a window of its own, held by its id;
 a preparing window's id is the server's, `window.mint`, and the workspace
-opened for it takes it). Open, most important first:
+opened for it takes it); no request is stamped with the workspace shown:
+each names the one it is about, taken as its operation starts (`rpcIn`), a
+missed one refused by the server (`bad_request`); a closed workspace's
+window goes with its buffers, which the plugins hear closed
+(`buffer_closed`) before the window (`window_closed`), as the editor's;
+each window's sidebar and explorer are its own, and its layout memory
+records its own. Open, most important first:
 
 | Finding | Where | What |
 |---|---|---|
@@ -246,6 +252,7 @@ opened for it takes it). Open, most important first:
 | The page's keybinding editor | `plugins/keybindings.js`, `host/orchestrator.rs` `keymap.bind` | It writes a binding to the configuration's `keybindings` as the editor's keybinding editor does (no browser-local bindings are kept). A menu's or a bookmark's command (an action with args) cannot be bound from it, nor a keymap's own binding removed (the editor writes an `unbind` entry); the server writes `/keybindings` to the layer that defines it (the user's unless the project's does), where the editor always writes the user's |
 | Find in a plugin's buffer, in the browser | `app/plugins/search.js` | Find runs on the server's documents; a buffer a plugin made in the page has none, so it cannot be searched |
 | `createTerminal` placement | `editor_plugins.js` | `direction`, `ratio`, `focus` and `persistent` are not carried (the terminal opens as a tab) |
+| A window's explorer state across a reload | `app/plugins/explorer.js` | Whether the explorer is open is each window's own while the page is open (its tree's `panelOpen`), but not remembered for the next visit, as the editor remembers `file_explorer_visible` with its window: the explorer is a page plugin, and the window's layout memory (`LayoutMemory`, which keeps the sidebar's state) has no place a plugin writes to. Every window's explorer opens when the page loads |
 | Rejection tracker | `fresh-plugin-runtime` `thread.rs` | Reports a rejection as fatal when it happens rather than when unhandled; plugins work round it (`yieldToCaller`) |
 | Browser plugin isolation | `editor_plugins.js` | Plugins run with `new Function` in the page and can call `/api` directly |
 | `move()` latency | `editor_plugins.js` | Blocked by `waitForState` delays |
