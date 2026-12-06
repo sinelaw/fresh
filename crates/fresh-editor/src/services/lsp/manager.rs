@@ -538,8 +538,8 @@ pub struct LspManager {
 
 impl LspManager {
     /// Window that owns this manager.
-    pub fn window_id(&self) -> fresh_core::WindowId {
-        self.window_id
+    pub fn window_id(&self) -> &fresh_core::WindowId {
+        &self.window_id
     }
 
     /// Create a new LSP manager owned by the given window.
@@ -2087,7 +2087,7 @@ mod tests {
     #[test]
     fn test_lsp_manager_new() {
         let root_uri: Option<Uri> = "file:///test".parse().ok();
-        let manager = LspManager::new(fresh_core::WindowId(1), root_uri.clone());
+        let manager = LspManager::new(fresh_core::WindowId::from_string("ws-1"), root_uri.clone());
 
         // Manager should start with no handles
         assert_eq!(manager.handles.len(), 0);
@@ -2099,7 +2099,7 @@ mod tests {
 
     #[test]
     fn test_lsp_manager_set_language_config() {
-        let mut manager = LspManager::new(fresh_core::WindowId(1), None);
+        let mut manager = LspManager::new(fresh_core::WindowId::from_string("ws-1"), None);
 
         let config = LspServerConfig {
             enabled: true,
@@ -2125,7 +2125,7 @@ mod tests {
 
     #[test]
     fn test_lsp_manager_force_spawn_no_runtime() {
-        let mut manager = LspManager::new(fresh_core::WindowId(1), None);
+        let mut manager = LspManager::new(fresh_core::WindowId::from_string("ws-1"), None);
 
         // Add config for rust
         manager.set_language_config(
@@ -2154,7 +2154,7 @@ mod tests {
     #[test]
     fn test_lsp_manager_force_spawn_no_config() {
         let rt = crate::services::runtime::LiveRuntime::multi_thread("lsp-test", 1).unwrap();
-        let mut manager = LspManager::new(fresh_core::WindowId(1), None);
+        let mut manager = LspManager::new(fresh_core::WindowId::from_string("ws-1"), None);
         let async_bridge = AsyncBridge::new();
 
         manager.set_runtime(rt.clone(), async_bridge);
@@ -2167,7 +2167,7 @@ mod tests {
     #[test]
     fn test_lsp_manager_force_spawn_disabled_language() {
         let rt = crate::services::runtime::LiveRuntime::multi_thread("lsp-test", 1).unwrap();
-        let mut manager = LspManager::new(fresh_core::WindowId(1), None);
+        let mut manager = LspManager::new(fresh_core::WindowId::from_string("ws-1"), None);
         let async_bridge = AsyncBridge::new();
 
         manager.set_runtime(rt.clone(), async_bridge);
@@ -2204,7 +2204,7 @@ mod tests {
     #[test]
     fn test_lsp_manager_try_spawn_returns_disabled_when_all_configs_disabled() {
         let rt = crate::services::runtime::LiveRuntime::multi_thread("lsp-test", 1).unwrap();
-        let mut manager = LspManager::new(fresh_core::WindowId(1), None);
+        let mut manager = LspManager::new(fresh_core::WindowId::from_string("ws-1"), None);
         let async_bridge = AsyncBridge::new();
         manager.set_runtime(rt.clone(), async_bridge);
 
@@ -2236,7 +2236,7 @@ mod tests {
     #[test]
     fn test_lsp_manager_try_spawn_returns_disabled_when_globally_disabled() {
         let rt = crate::services::runtime::LiveRuntime::multi_thread("lsp-test", 1).unwrap();
-        let mut manager = LspManager::new(fresh_core::WindowId(1), None);
+        let mut manager = LspManager::new(fresh_core::WindowId::from_string("ws-1"), None);
         let async_bridge = AsyncBridge::new();
         manager.set_runtime(rt.clone(), async_bridge);
 
@@ -2270,7 +2270,7 @@ mod tests {
 
     #[test]
     fn test_lsp_manager_shutdown_all() {
-        let mut manager = LspManager::new(fresh_core::WindowId(1), None);
+        let mut manager = LspManager::new(fresh_core::WindowId::from_string("ws-1"), None);
 
         // shutdown_all should not panic even with no handles
         manager.shutdown_all();
@@ -3004,7 +3004,7 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn resolve_root_uri_keeps_drive_of_verbatim_file_path() {
-        let manager = LspManager::new(fresh_core::WindowId(1), None);
+        let manager = LspManager::new(fresh_core::WindowId::from_string("ws-1"), None);
         let file = Path::new(r"\\?\D:\Code\temp\test_fresh\main.py");
         let uri = manager.resolve_root_uri("python", Some(file)).unwrap();
         assert_eq!(uri.as_str(), "file:///D:/Code/temp/test_fresh");
@@ -3017,7 +3017,10 @@ mod tests {
     fn resolve_root_uri_from_file_matches_global_root_fallback() {
         let dir = std::env::current_dir().unwrap().join("some project");
         let global = path_to_uri(PathStyle::host(), &dir).unwrap();
-        let manager = LspManager::new(fresh_core::WindowId(1), Some(global.clone()));
+        let manager = LspManager::new(
+            fresh_core::WindowId::from_string("ws-1"),
+            Some(global.clone()),
+        );
         let from_file = manager
             .resolve_root_uri("python", Some(&dir.join("main.py")))
             .unwrap();

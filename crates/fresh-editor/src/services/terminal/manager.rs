@@ -364,8 +364,8 @@ impl TerminalManager {
     }
 
     /// The window that owns this manager.
-    pub fn window_id(&self) -> fresh_core::WindowId {
-        self.window_id
+    pub fn window_id(&self) -> &fresh_core::WindowId {
+        &self.window_id
     }
 
     /// Set the async bridge for communication with main loop
@@ -544,7 +544,7 @@ impl TerminalManager {
         // with the reader/wait threads so `adopt` can retag a live terminal
         // when it moves to another window's manager.
         let wt_id: SharedWtId = Arc::new(Mutex::new(fresh_core::WindowTerminalId::new(
-            self.window_id,
+            self.window_id.clone(),
             id,
         )));
 
@@ -642,7 +642,7 @@ impl TerminalManager {
     pub fn adopt(&mut self, handle: TerminalHandle) -> TerminalId {
         let id = self.ids.next();
         if let Ok(mut wt_id) = handle.wt_id.lock() {
-            *wt_id = fresh_core::WindowTerminalId::new(self.window_id, id);
+            *wt_id = fresh_core::WindowTerminalId::new(self.window_id.clone(), id);
         }
         self.terminals.insert(id, handle);
         id
@@ -889,7 +889,7 @@ fn spawn_wait_thread(
         if let Some(bridge) = &async_bridge {
             // Read the tag at exit time — the terminal may have been
             // adopted by another window since it was spawned.
-            let Ok(terminal) = wt_id.lock().map(|id| *id) else {
+            let Ok(terminal) = wt_id.lock().map(|id| id.clone()) else {
                 return;
             };
             #[allow(clippy::let_underscore_must_use)]
@@ -1171,7 +1171,7 @@ impl ReaderLoop {
         if let Some(bridge) = &self.async_bridge {
             // Read the tag per send — the terminal may have been adopted by
             // another window since it was spawned.
-            let Ok(terminal) = self.wt_id.lock().map(|id| *id) else {
+            let Ok(terminal) = self.wt_id.lock().map(|id| id.clone()) else {
                 return;
             };
             #[allow(clippy::let_underscore_must_use)]
@@ -1274,7 +1274,7 @@ mod tests {
         let bridge = AsyncBridge::new();
         let state = Arc::new(Mutex::new(TerminalState::new(40, 5)));
         let wt_id: SharedWtId = Arc::new(Mutex::new(fresh_core::WindowTerminalId::new(
-            fresh_core::WindowId(1),
+            fresh_core::WindowId::from_string("ws-1"),
             TerminalId(7),
         )));
         let (response_tx, _response_rx) = mpsc::channel();
@@ -1472,13 +1472,13 @@ mod tests {
 
         let ids = TerminalIdAllocator::new();
         let win_a = TerminalManager::new(
-            WindowId(1),
+            WindowId::from_string("ws-1"),
             ids.clone(),
             GraphicsHost::new(),
             TerminalColors::new(),
         );
         let win_b = TerminalManager::new(
-            WindowId(2),
+            WindowId::from_string("ws-2"),
             ids.clone(),
             GraphicsHost::new(),
             TerminalColors::new(),
@@ -1498,18 +1498,18 @@ mod tests {
 
         // A separate editor (its own allocator) numbers independently.
         let other_editor = TerminalManager::new(
-            WindowId(1),
+            WindowId::from_string("ws-1"),
             TerminalIdAllocator::new(),
             GraphicsHost::new(),
             TerminalColors::new(),
         );
         assert_eq!(other_editor.next_terminal_id(), TerminalId(0));
 
-        assert_eq!(win_a.window_id(), WindowId(1));
-        assert_eq!(win_b.window_id(), WindowId(2));
+        assert_eq!(win_a.window_id(), &WindowId::from_string("ws-1"));
+        assert_eq!(win_b.window_id(), &WindowId::from_string("ws-2"));
         assert_ne!(
-            WindowTerminalId::new(win_a.window_id(), win_a.next_terminal_id()),
-            WindowTerminalId::new(win_b.window_id(), win_b.next_terminal_id()),
+            WindowTerminalId::new(win_a.window_id().clone(), win_a.next_terminal_id()),
+            WindowTerminalId::new(win_b.window_id().clone(), win_b.next_terminal_id()),
         );
     }
 

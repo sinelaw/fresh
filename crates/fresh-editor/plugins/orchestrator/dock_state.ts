@@ -108,7 +108,7 @@ export interface DockUi {
   // the filesystem when the dock opens and on each agent-report tick
   // (`refreshMissingFolders`). A remote workspace, a pending create and a
   // discovered worktree have no local folder to check.
-  missingFolders: Set<number>;
+  missingFolders: Set<WindowId>;
   // A `refreshMissingFolders` is running: the next one skips.
   missingCheck: boolean;
   // Whether any workspace is remote, settled once per tree build (see
@@ -183,7 +183,7 @@ export function createDockUi(dock: DockView, sessions: Sessions, dockStore: Dock
     dockView: "compact",
     dockViewOverride: null,
     lastDockProjectFilter: null,
-    missingFolders: new Set<number>(),
+    missingFolders: new Set<WindowId>(),
     missingCheck: false,
     dockRemoteThisBuild: null,
     mainMenuPanel: null,
@@ -207,7 +207,7 @@ export interface CreateFolderDialogState {
   // The session the checkbox organizes — the active window for the
   // toolbar / subfolder paths, or the explicitly-moved session for the
   // "Move to → New folder…" path. null ⇒ no session to organize.
-  sessionId: number | null;
+  sessionId: WindowId | null;
   // Rename mode: the id of an existing folder this dialog renames
   // instead of creating a new one (title/button change, the organize
   // checkbox is dropped, and submit renames). Sharing the dialog keeps
@@ -218,7 +218,7 @@ export interface CreateFolderDialogState {
   // exclusive with `renameId` (a folder rename). When set, the dialog
   // prompts for a workspace name and submit pins a manual name on the
   // session's root. null ⇒ not a workspace rename.
-  renameSessionId: number | null;
+  renameSessionId: WindowId | null;
   // An external session row (by `LiveSession.key`) the checkbox organizes instead
   // of a workspace: it is opened as a workspace, filed under the new
   // folder, only once the folder is created — asked first, so the dialog
@@ -234,7 +234,7 @@ export interface OpenDialogState {
   filter: Field;
   // Subset of `orchestratorSessions` keys that pass the filters, in
   // display order. Recomputed on every refresh.
-  filteredIds: number[];
+  filteredIds: WindowId[];
   // Index into `filteredIds` of the row the dock treats as current.
   selectedIndex: number;
   // `true` shows the discovered on-disk worktree rows (Menu ▸ Show ▸ All
@@ -298,7 +298,7 @@ export type DockDropdown = { kind: "main" };
 // Folder). The confirm stage only ever applies to a session's
 // destructive Archive/Delete.
 export type DockMenuTarget =
-  | { kind: "session"; id: number }
+  | { kind: "session"; id: WindowId }
   | { kind: "folder"; id: string }
   // An external session row, by `LiveSession.key`.
   | { kind: "live"; key: string };
@@ -306,7 +306,7 @@ export type DockMenuTarget =
 export type DockMenuState =
   | { target: DockMenuTarget; anchorCol: number; anchorRow: number; stage: "menu" }
   | {
-      target: { kind: "session"; id: number };
+      target: { kind: "session"; id: WindowId };
       anchorCol: number;
       anchorRow: number;
       stage: "confirm";
@@ -318,7 +318,7 @@ export type DockMenuState =
 // `buildDockTree`, mirrored 1:1 with the emitted `TreeNode[]`.
 export type DockNode =
   | { kind: "folder"; folderId: string }
-  | { kind: "session"; sessionId: number }
+  | { kind: "session"; sessionId: WindowId }
   // A row of the external sessions group (whose own header is a `folder` node with
   // a reserved `__external:<agent>` id, so it folds like one).
   | { kind: "live"; liveKey: string };
@@ -329,7 +329,7 @@ export type DockNode =
 // a banner above the tree names what is moving and offers Top level, a new
 // folder and Cancel. Enter on a folder picks it too, Esc cancels.
 export type MovePick =
-  | { kind: "session"; id: number; name: string }
+  | { kind: "session"; id: WindowId; name: string }
   | { kind: "live"; key: string; name: string };
 
 // `auto_open_dock` as the host reads it at startup (`DockOpenPolicy::read`):

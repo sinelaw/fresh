@@ -47,7 +47,7 @@ export const ACTIONS = new Map([
   ["add_cursor_next_match", "select.nextOccurrence"],
   // Files.
   ["save", "file.save"], ["save_as", "file.saveAs"], ["save_all", "file.saveAll"], ["new", "file.new"], ["open", "palette.files"],
-  ["recent_files", "file.recent"], ["revert", "file.revert"], ["toggle_read_only", "file.toggleReadOnly"],
+  ["recent_files", "file.recent"], ["switch_project", "workspace.switchProject"], ["revert", "file.revert"], ["toggle_read_only", "file.toggleReadOnly"],
   ["set_language", "file.language"], ["set_encoding", "file.encoding"], ["reload_with_encoding", "file.encoding"], ["set_line_ending", "file.lineEnding"],
   // Tabs, splits and the view.
   ["close", "view.closeTab"], ["close_tab", "view.closeTab"], ["next_buffer", "view.nextTab"], ["prev_buffer", "view.prevTab"],

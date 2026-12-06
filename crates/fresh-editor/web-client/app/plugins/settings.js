@@ -50,6 +50,10 @@ export function activate(app) {
   /** let pages: SettingsPages */
   let pages = NO_PAGES;
   let layer = "user";
+  // The window the Settings were opened in: its folder's (its project
+  // layer, and the user's on its host), as the editor's are its active
+  // window's, whichever is shown while they are edited.
+  let win = fresh.windowId(app);
   let page = 0;
   let query = "";
   // The controls as edited (by path); the page settings edited; the
@@ -75,7 +79,7 @@ export function activate(app) {
   const load = async () => {
     busy = true;
     refresh();
-    try { pages = await fresh.settingsPages(app, layer); } catch (e) { fresh.showError(app, e); }
+    try { pages = await fresh.settingsPages(app, win, layer); } catch (e) { fresh.showError(app, e); }
     busy = false;
     refresh();
   };
@@ -105,7 +109,7 @@ export function activate(app) {
     try {
       /** const edits: SettingEdit[] */
       const edits = [...held].filter(([path]) => edited.has(path)).map(([path, c]) => ({ path, control: c, is_null: false }));
-      pages = await fresh.settingsSave(app, layer, edits, [...changes].map(([path, value]) => ({ path, value })), [...deletions]);
+      pages = await fresh.settingsSave(app, win, layer, edits, [...changes].map(([path, value]) => ({ path, value })), [...deletions]);
       clear();
       fresh.message(app, `Settings saved to ${LAYERS.find((l) => l.value === layer)?.label ?? layer}`);
     } catch (e) { fresh.showError(app, e); }
@@ -154,7 +158,7 @@ export function activate(app) {
     for (const it of settingAt(path)) {
       try {
         /** const e: SettingsEntry */
-        const e = await fresh.settingsEntry(app, path, control(it), levels([...below, { path, field, title, entry: index, items: [], isNew: false, noDelete: false }]));
+        const e = await fresh.settingsEntry(app, win, path, control(it), levels([...below, { path, field, title, entry: index, items: [], isNew: false, noDelete: false }]));
         const head = below.map((o) => `${o.title} › `).slice(-1).join("");
         entry = [...below, { path, field, title: `${head}${name} › ${title}`, entry: index, items: e.items, isNew: e.is_new, noDelete: e.no_delete }];
       } catch (err) { fresh.showError(app, err); }
@@ -171,7 +175,7 @@ export function activate(app) {
       for (const it of settingAt(top.path)) {
         try {
           /** const r: SettingsEntrySaved */
-          const r = await fresh.settingsEntrySave(app, top.path, control(it), levels(entry), del);
+          const r = await fresh.settingsEntrySave(app, win, top.path, control(it), levels(entry), del);
           entry = entry.slice(0, -1);
           for (const o of entry.slice(-1)) {
             o.items = o.items.map((g) => (g.path === top.field ? { ...g, control: r.control, is_null: false } : g));
@@ -415,6 +419,7 @@ export function activate(app) {
 
   const open = () => {
     const was = listOf(fresh.shown(app, "settings")).length > 0;
+    if (!was) win = fresh.windowId(app);
     const panel = fresh.panel(app, {
       id: "settings", title: "Settings", place: "dialog",
       onClose: () => { if (unsaved() > 0) fresh.message(app, "Settings closed: unsaved changes discarded"); clear(); },

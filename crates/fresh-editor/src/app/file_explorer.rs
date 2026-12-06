@@ -496,7 +496,7 @@ impl Editor {
         };
         self.set_status_message(status_msg);
 
-        let active_id = self.active_window;
+        let active_id = self.active_window.clone();
         // The active backend's filesystem, captured before the mutable
         // window borrow below: `self.authority()` now reads the active
         // window's owned authority, so it can't be read while
@@ -733,7 +733,7 @@ impl Editor {
     /// makes the new entry visible to a walk at all — and then
     /// `expand_and_select_file` walks down to it, loading as it goes.
     fn reveal_created_entry(&mut self, path: &Path) {
-        let active_id = self.active_window;
+        let active_id = self.active_window.clone();
         if let (Some(runtime), Some(explorer)) = (
             self.tokio_runtime.as_ref(),
             self.windows
@@ -863,7 +863,7 @@ impl Editor {
                 self.active_window_mut().closed_files.remove_under(&path);
 
                 // Refresh the parent directory in the file explorer
-                let active_id = self.active_window;
+                let active_id = self.active_window.clone();
                 if let Some(explorer) = self
                     .windows
                     .get_mut(&active_id)
@@ -1694,7 +1694,7 @@ impl Editor {
     /// the cursor to `dst`. Factored out so multi-paste can invoke it
     /// exactly once for a whole batch rather than N times.
     fn refresh_tree_after_paste(&mut self, src: &Path, dst: &Path, is_cut: bool) {
-        let active_id = self.active_window;
+        let active_id = self.active_window.clone();
         // Disjoint borrow on `self.windows` so the body can also read
         // `self.tokio_runtime`.
         let Some(explorer) = self
@@ -2322,7 +2322,7 @@ impl crate::app::window::Window {
         let sender = self.bridge.sender();
         // Tag the result with *this* window so it lands here even if another
         // window is active by the time the async build finishes.
-        let window_id = self.id;
+        let window_id = self.id.clone();
         // Reserve the sidebar column for the duration of the (potentially slow,
         // e.g. remote-SSH) build. Without this the layout only allocates the
         // explorer once `file_explorer` is `Some`, so toggling it on a remote
@@ -2840,7 +2840,7 @@ impl crate::app::window::Window {
         );
         let runtime = self.resources.tokio_runtime.clone();
         let sender = self.resources.async_bridge.as_ref().map(|b| b.sender());
-        let window_id = self.id;
+        let window_id = self.id.clone();
         if let (Some(runtime), Some(sender)) = (runtime, sender) {
             // Mark sync as in progress so render knows to keep the layout
             self.file_explorer_sync_in_progress = true;

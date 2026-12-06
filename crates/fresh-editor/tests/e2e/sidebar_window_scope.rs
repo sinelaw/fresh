@@ -102,7 +102,8 @@ fn each_window_shows_its_own_outline_and_a_row_never_opens_the_other_windows_fil
     );
 
     // Back in A, A's own outline, untouched.
-    h.editor_mut().set_active_window(fresh_core::WindowId(1));
+    h.editor_mut()
+        .set_active_window(fresh_core::WindowId::from_string("ws-1"));
     wait_for(&mut h, "A's outline after the return", |h| {
         has_row(h, "Alpha Doc")
     });

@@ -19,6 +19,7 @@ function rig(modes = new Map()) {
   const heard = [];
   const editorKeys = [];
   const runtime = new WidgetRuntime({
+    window: () => "ws-test",
     hear: (_plugin, e) => { heard.push([e.widget_key, e.event_type, e.payload]); },
     entries: (vs) => vs.map((v) => ({ text: typeof v === "string" ? v : String(v.text ?? ""), props: {}, style: null, inline: typeof v === "string" ? [] : v.inline ?? [] })),
     modeKeys: (mode) => modes.get(mode) ?? [],

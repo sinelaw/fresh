@@ -5,7 +5,7 @@
 // What it asks of the editor is `DocFormatEditor` (main.js builds it).
 
 import { Palette, pickAmong } from "./palette.js";
-import { rpc, attempt } from "./rpc.js";
+import { rpcIn, attemptIn } from "./rpc.js";
 import { some, none } from "./maybe.js";
 
 // Line endings, as the pickers say them.
@@ -35,11 +35,11 @@ export class DocFormat {
   }
 
   // A document's language, line ending and encoding, as the server names
-  // them (asked once).
-  /** method formats() => Promise<DocFormats> */
-  async formats() {
+  // them (asked once, of workspace `workspace`: the window asking's).
+  /** method formats(workspace: WindowId) => Promise<DocFormats> */
+  async formats(workspace) {
     for (const f of this.asked) return f;
-    const f /*: DocFormats */ = await rpc("doc.formats", {});
+    const f /*: DocFormats */ = await rpcIn(workspace, "doc.formats", {});
     this.asked = [f];
     return f;
   }
@@ -48,11 +48,13 @@ export class DocFormat {
     const files = this.editor.activeFile();
     if (files.length === 0) { this.editor.setStatus("Not a file"); return; }
     const b = files[0];
-    const f = await this.formats();
+    const f = await this.formats(b.window);
     const choices = [{ label: "plain text", detail: "", value: none() }, ...f.languages.map((l) => ({ label: l.name, detail: l.language, value: some(l.language) }))];
     for (const language of await pickAmong(this.palette, "Language", choices, b.language)) {
-      const o = await attempt("doc.set", { doc: b.doc, language });
-      if (o.kind === "refused") this.editor.setStatus(o.detail);
+      for (const r of b.file) {
+        const o = await attemptIn(r.workspace, "doc.set", { doc: r.doc, language });
+        if (o.kind === "refused") this.editor.setStatus(o.detail);
+      }
     }
   }
   /** method pickLineEnding() => Promise<Undefined> */
@@ -60,12 +62,14 @@ export class DocFormat {
     const files = this.editor.activeFile();
     if (files.length === 0) { this.editor.setStatus("Not a file"); return; }
     const b = files[0];
-    const f = await this.formats();
+    const f = await this.formats(b.window);
     const choices = f.line_endings.map((l) => ({ label: LINE_ENDINGS.get(l) ?? l, detail: "", value: l }));
     for (const le of await pickAmong(this.palette, "Line ending (saving converts the file)", choices, b.lineEnding)) {
       if (le === b.lineEnding) continue;
-      const o = await attempt("doc.set", { doc: b.doc, line_ending: le });
-      this.editor.setStatus(o.kind === "refused" ? o.detail : `${b.name} is saved with ${le} line endings`);
+      for (const r of b.file) {
+        const o = await attemptIn(r.workspace, "doc.set", { doc: r.doc, line_ending: le });
+        this.editor.setStatus(o.kind === "refused" ? o.detail : `${b.name} is saved with ${le} line endings`);
+      }
     }
   }
   // An encoding, then what to do with it: read the file again in it, or
@@ -75,7 +79,7 @@ export class DocFormat {
     const files = this.editor.activeFile();
     if (files.length === 0) { this.editor.setStatus("Not a file"); return; }
     const b = files[0];
-    const f = await this.formats();
+    const f = await this.formats(b.window);
     const choices = f.encodings.map((e) => ({ label: e.name, detail: e.description, value: e.name }));
     for (const enc of await pickAmong(this.palette, "Encoding", choices, b.encoding)) {
       const how = await this.palette.choose(`${b.name} in ${enc}`, [
@@ -83,13 +87,17 @@ export class DocFormat {
         { label: `Save with ${enc} (the next save writes it)`, value: "save" },
       ]);
       if (how === "save") {
-        const o = await attempt("doc.set", { doc: b.doc, encoding: enc });
-        if (o.kind === "refused") this.editor.setStatus(o.detail);
+        for (const r of b.file) {
+          const o = await attemptIn(r.workspace, "doc.set", { doc: r.doc, encoding: enc });
+          if (o.kind === "refused") this.editor.setStatus(o.detail);
+        }
       }
       if (how === "reopen") {
         if (b.modified && !(await this.palette.confirm(`Reopening ${b.name} gives up its unsaved changes`, "Reopen"))) return;
-        const o = await attempt("doc.reload", { doc: b.doc, encoding: enc });
-        this.editor.setStatus(o.kind === "refused" ? o.detail : `Reopened ${b.name} with ${enc}`);
+        for (const r of b.file) {
+          const o = await attemptIn(r.workspace, "doc.reload", { doc: r.doc, encoding: enc });
+          this.editor.setStatus(o.kind === "refused" ? o.detail : `Reopened ${b.name} with ${enc}`);
+        }
       }
     }
   }

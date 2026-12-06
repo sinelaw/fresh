@@ -129,9 +129,9 @@ fn switching_back_does_not_adopt_the_same_unnamed_buffer_twice() {
     // Several round trips: the duplication grew by one each time, so one
     // switch is not enough to tell a fix from an off-by-one.
     for _ in 0..3 {
-        harness.editor_mut().set_active_window(other);
+        harness.editor_mut().set_active_window(other.clone());
         harness.render().unwrap();
-        harness.editor_mut().set_active_window(home);
+        harness.editor_mut().set_active_window(home.clone());
         harness.render().unwrap();
     }
 
@@ -228,9 +228,9 @@ fn a_restored_unnamed_buffer_survives_repeated_switches() {
         .create_window_at(folder_b.clone(), "folder_b".to_string());
 
     for round in 1..=3 {
-        harness.editor_mut().set_active_window(other);
+        harness.editor_mut().set_active_window(other.clone());
         harness.render().unwrap();
-        harness.editor_mut().set_active_window(home);
+        harness.editor_mut().set_active_window(home.clone());
         harness.render().unwrap();
 
         assert_eq!(

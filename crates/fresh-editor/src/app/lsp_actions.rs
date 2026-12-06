@@ -47,7 +47,7 @@ impl Editor {
 
         // Single server: restart immediately without a prompt (backward compat)
         if configs.len() == 1 {
-            let __active_id = self.active_window;
+            let __active_id = self.active_window.clone();
             let Some(lsp) = self.windows.get_mut(&__active_id).map(|w| &mut w.lsp) else {
                 self.set_status_message(t!("lsp.no_manager").to_string());
                 return;
@@ -176,7 +176,7 @@ impl Editor {
             let line_count = state.buffer.line_count().unwrap_or(1000);
             let buffer_version = state.buffer.version();
 
-            let __active_id = self.active_window;
+            let __active_id = self.active_window.clone();
 
             if let Some(__win) = self.windows.get_mut(&__active_id) {
                 let lsp = &mut __win.lsp;
@@ -227,7 +227,7 @@ impl Editor {
             // done, but servers that don't would otherwise never get a
             // hints request unless the user edits the buffer.
             if enable_inlay_hints {
-                let __active_id = self.active_window;
+                let __active_id = self.active_window.clone();
                 if let Some(__win) = self.windows.get_mut(&__active_id) {
                     let __next_id = &mut __win.next_lsp_request_id;
                     let __pending = &mut __win.pending_inlay_hints_requests;
@@ -479,7 +479,7 @@ impl Editor {
                     .buffer_metadata
                     .get(&self.active_buffer())
                     .and_then(|meta| meta.file_path().cloned());
-                let __active_id = self.active_window;
+                let __active_id = self.active_window.clone();
                 if let Some(lsp) = self.windows.get_mut(&__active_id).map(|w| &mut w.lsp) {
                     let (_, message) = lsp.manual_restart(language, file_path.as_deref());
                     self.active_window_mut().status_message = Some(message);
@@ -499,7 +499,7 @@ impl Editor {
                 .get(&self.active_buffer())
                 .and_then(|meta| meta.file_path().cloned());
 
-            let __active_id = self.active_window;
+            let __active_id = self.active_window.clone();
 
             if let Some(lsp) = self.windows.get_mut(&__active_id).map(|w| &mut w.lsp) {
                 let (_, message) = match server_name {
@@ -521,7 +521,7 @@ impl Editor {
                     .get(&self.active_buffer())
                     .and_then(|meta| meta.file_path().cloned());
 
-                let __active_id = self.active_window;
+                let __active_id = self.active_window.clone();
 
                 if let Some(lsp) = self.windows.get_mut(&__active_id).map(|w| &mut w.lsp) {
                     // Shutdown the specific server first, then re-spawn
@@ -531,7 +531,7 @@ impl Editor {
                 self.active_window_mut()
                     .lsp_server_statuses
                     .remove(&(language.to_string(), server_name.to_string()));
-                let __active_id = self.active_window;
+                let __active_id = self.active_window.clone();
                 if let Some(lsp) = self.windows.get_mut(&__active_id).map(|w| &mut w.lsp) {
                     let _ = lsp.manual_restart(language, file_path.as_deref());
                 }
@@ -928,7 +928,7 @@ impl Editor {
             })
             .collect();
 
-        let __active_id = self.active_window;
+        let __active_id = self.active_window.clone();
 
         if let Some(lsp) = self.windows.get_mut(&__active_id).map(|w| &mut w.lsp) {
             for sh in lsp.get_handles_mut(language) {
@@ -991,7 +991,7 @@ impl Editor {
                 .unwrap_or_default()
         };
 
-        let __active_id = self.active_window;
+        let __active_id = self.active_window.clone();
 
         let stopped = if let Some(lsp) = self.windows.get_mut(&__active_id).map(|w| &mut w.lsp) {
             if let Some(name) = server_name {
@@ -1062,7 +1062,7 @@ impl Editor {
                 .get(&buffer_id)
                 .map(|s| s.language.clone())
                 .unwrap_or_default();
-            let __active_id = self.active_window;
+            let __active_id = self.active_window.clone();
             if let Some(lsp) = self.windows.get_mut(&__active_id).map(|w| &mut w.lsp) {
                 // Broadcast didClose to all handles for this language
                 if !lsp.has_handles(&language) {
@@ -1218,7 +1218,7 @@ impl Editor {
                     state.buffer.version(),
                 )
             });
-        let __active_id = self.active_window;
+        let __active_id = self.active_window.clone();
         let enable_inlay_hints = self.config.editor.enable_inlay_hints;
 
         let Some(__win) = self.windows.get_mut(&__active_id) else {
@@ -1397,7 +1397,7 @@ impl Editor {
                 }
 
                 // Allow TypeScript language so LSP auto-spawns
-                let __active_id = self.active_window;
+                let __active_id = self.active_window.clone();
                 if let Some(lsp) = self.windows.get_mut(&__active_id).map(|w| &mut w.lsp) {
                     lsp.allow_language("typescript");
                 }

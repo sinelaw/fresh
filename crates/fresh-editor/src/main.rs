@@ -3677,12 +3677,14 @@ fn run_server_command(args: &Args, web_addr: Option<String>) -> AnyhowResult<()>
     // terminal attaches and the editor is built: `--web` has no terminal,
     // and its browsers view (and open their files in) this workspace.
     // It is the workspace kept for the folder that the editor reopens there.
-    let reopened = workspace_server.reopened_at(&working_dir);
+    let reopened = workspace_server
+        .reopened_at(&working_dir)
+        .unwrap_or_else(fresh_core::WindowId::generate);
     let startup_authority = fresh::workspace_server::editor_client::serve(
         std::sync::Arc::new(fresh::services::authority::Connection::plain(authority)),
         &dir_context.data_dir,
         &working_dir,
-        reopened.as_deref(),
+        &reopened,
         Some(&editor_config),
     );
     let startup_authority = Some(startup_authority);
@@ -4732,7 +4734,7 @@ fn orchestrator_list_command(
         const rows = api.listWorkspaces().filter(function (w) {{ return {agents_only} ? w.kind === "live" : true; }});
         if ({json}) return JSON.stringify(rows, null, 2);
         if (rows.length === 0) return "no workspaces";
-        const id = function (w) {{ return w.workspaceId || String(w.windowId); }};
+        const id = function (w) {{ return w.workspaceId; }};
         const cols = [["ID", id], ["STATE", function (w) {{ return w.agentState; }}], ["NAME", function (w) {{ return (w.active ? "* " : "  ") + w.name; }}], ["BRANCH", function (w) {{ return w.branch || ""; }}], ["ROOT", function (w) {{ return w.root; }}]];
         const wide = function (v) {{ return editor.stringWidth(String(v)); }};
         const widths = cols.map(function (c) {{ return rows.reduce(function (m, w) {{ return Math.max(m, wide(c[1](w))); }}, wide(c[0])); }});
@@ -4755,7 +4757,7 @@ fn orchestrator_get_command(session: Option<&str>, id: &str, flags: &[&str]) -> 
         if ({json}) return JSON.stringify(w, null, 2);
         const out = [];
         const put = function (k, v) {{ if (v !== undefined && v !== null && v !== "") out.push(k.padEnd(12) + String(v)); }};
-        put("id", w.workspaceId || w.windowId); put("window", w.windowId); put("name", w.name); put("kind", w.kind);
+        put("id", w.workspaceId); put("name", w.name); put("kind", w.kind);
         put("active", w.active); put("state", w.agentState); put("branch", w.branch); put("root", w.root);
         put("project", w.projectPath); put("folder", w.folderId); put("title", w.title); put("backend", w.backend);
         if (w.git) put("git", "dirty " + (w.git.dirty || 0) + "  ahead " + (w.git.ahead || 0) + "  behind " + (w.git.behind || 0));
@@ -4831,7 +4833,7 @@ fn orchestrator_wait_command(session: Option<&str>, id: &str, flags: &[&str]) ->
         r#"{prelude}
         const r = await api.waitForState({target}, {{ until: {until_js}, timeoutMs: {timeout_ms} }});
         const body = ({json}) ? JSON.stringify(r, null, 2)
-            : (r.workspaceId || r.windowId) + " " + r.state + (r.timedOut ? " (timed out after " : " (after ") + (r.elapsedMs / 1000).toFixed(1) + "s)";
+            : r.workspaceId + " " + r.state + (r.timedOut ? " (timed out after " : " (after ") + (r.elapsedMs / 1000).toFixed(1) + "s)";
         return body + (r.timedOut ? {sentinel} : "");
         "#,
         sentinel = serde_json::to_string(SENTINEL_TIMED_OUT)?,
@@ -4870,7 +4872,7 @@ fn orchestrator_start_command(
             readyTimeoutMs: {timeout_ms},
         }});
         const body = ({json}) ? JSON.stringify(r, null, 2)
-            : (r.workspaceId || r.windowId) + " " + r.agent + " " + (r.ready ? "ready" : r.error ? "FAILED: " + r.error : "started (not waited for)") + " state=" + r.state;
+            : r.workspaceId + " " + r.agent + " " + (r.ready ? "ready" : r.error ? "FAILED: " + r.error : "started (not waited for)") + " state=" + r.state;
         return body + (r.ready || !r.error ? "" : {sentinel});
         "#,
         sentinel = serde_json::to_string(SENTINEL_START_FAILED)?,
@@ -5215,10 +5217,11 @@ THE RUNTIME, IN FULL
     is *drawn*. `getBufferText()` returns the text unpadded, so column
     alignment can't be verified by reading back. Embed real spaces with
     `padEnd` if you need alignment that survives read-back.
-  - `listWorkspaces()` reports a negative `windowId` for a workspace that
-    exists on disk but has never been activated — there is no window yet.
-    `setActiveWindow` rejects those; use
-    `getPluginApi("orchestrator").focusWorkspace(workspaceId)` instead.
+  - `listWorkspaces()` also lists worktrees that exist on disk but have
+    never been opened — there is no window yet, and `setActiveWindow` does
+    nothing for their `workspaceId`. Use
+    `getPluginApi("orchestrator").focusWorkspace(workspaceId)`, which opens
+    one first.
 
 WORKED EXAMPLE — a live, auto-refreshing, clickable panel
 
@@ -5232,7 +5235,7 @@ WORKED EXAMPLE — a live, auto-refreshing, clickable panel
     let token = 0;                // invalidates results from a previous open
     let inFlight = false;
     let timer = null;             // the one refresh timer, never two
-    let rows = {};                // buffer row -> windowId
+    let rows = {};                // buffer row -> workspaceId
     let last = null;              // last good data, for stale-while-revalidate
 
     registerHandler("panel_render", async function () {
@@ -5258,7 +5261,7 @@ WORKED EXAMPLE — a live, auto-refreshing, clickable panel
       // Entries are *spans*, not lines: nothing inserts newlines for you,
       // and each must be an object — an array of bare strings is rejected.
       editor.setVirtualBufferContent(panelId, last.map(function (w, i) {
-        rows[i] = w.windowId;
+        rows[i] = w.workspaceId;
         // Real spaces: padToChars is render-only, invisible to getBufferText.
         return { text: w.name.padEnd(24) + " " + (w.branch || "") + "\n" };
       }));
@@ -5310,9 +5313,9 @@ WORKED EXAMPLE — a live, auto-refreshing, clickable panel
     registerHandler("panel_click", function (ev) {
       if (ev.bufferId !== panelId) return;
       const target = rows[ev.buffer_row];
-      // Guard the sign: a workspace that has never been activated reports a
-      // negative placeholder windowId, which setActiveWindow refuses.
-      if (target > 0) editor.setActiveWindow(target);
+      // focusWorkspace, not setActiveWindow: a worktree that has never been
+      // opened has no window to switch to yet.
+      if (target !== undefined) getPluginApi("orchestrator").focusWorkspace(target);
     });
     editor.on("mouse_click", "panel_click");
 

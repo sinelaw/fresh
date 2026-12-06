@@ -9,7 +9,7 @@ import { insOp, delOp } from "./ot.js";
 import { byteLen, holdsBytes } from "./utf8.js";
 import { plural } from "./words.js";
 import { View, Pane, sel, cursorAt, selecting } from "./view.js";
-import { rpc } from "./rpc.js";
+import { rpcIn } from "./rpc.js";
 import { clustersOf, clustersAround, unitsOf, widthOf, widthFrom, wordCharAt } from "./clusters.js";
 import { crBefore } from "./layout.js";
 import { drawsDocument, foldRange as docFoldRange } from "./doc.js";
@@ -602,7 +602,7 @@ export class Editing {
     try {
       // Each position's ranges, innermost first (src/lsp_shapes.rs).
       /** const r: LspRange[][] */
-      const r = await rpc("lsp.call", { doc: b.doc, method: "textDocument/selectionRange", params: { positions } });
+      const r = await rpcIn(b.window, "lsp.call", { doc: b.doc, method: "textDocument/selectionRange", params: { positions } });
       if (r.length !== v.cursors.length) return NO_RANGES;
       return r.map((ranges) => ranges.flatMap((x) => {
         const start = this.editor.lspOffset(b, x.start.line, x.start.character);

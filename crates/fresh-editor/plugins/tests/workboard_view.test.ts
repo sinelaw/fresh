@@ -31,12 +31,10 @@ function eq(actual: unknown, expected: unknown, name: string): void {
   }
 }
 
-let n = 1;
 function card(name: string, state: WorkspaceLike["agentState"], extra: Partial<WorkspaceLike> = {}, question: string | null = null): Card {
   const ws: WorkspaceLike = {
     kind: "live",
     workspaceId: `ws-${name}`,
-    windowId: n++,
     active: false,
     folderId: null,
     name,

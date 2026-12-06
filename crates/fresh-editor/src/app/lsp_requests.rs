@@ -631,7 +631,7 @@ impl Editor {
                 .get(&buffer_id)?
                 .buffer
                 .to_string()?;
-            let active_id = self.active_window;
+            let active_id = self.active_window.clone();
             let __win = self.windows.get_mut(&active_id)?;
             let lsp = &mut __win.lsp;
             for sh in lsp.get_handles_mut(language) {
@@ -2338,7 +2338,7 @@ impl Editor {
             None => return,
         };
 
-        let __active_id = self.active_window;
+        let __active_id = self.active_window.clone();
 
         if let Some(lsp) = self.windows.get_mut(&__active_id).map(|w| &mut w.lsp) {
             for sh in lsp.get_handles_mut(&language) {
@@ -2366,7 +2366,7 @@ impl Editor {
         self.active_window_mut().next_lsp_request_id += 1;
         let request_id = self.active_window_mut().next_lsp_request_id;
 
-        let __active_id = self.active_window;
+        let __active_id = self.active_window.clone();
 
         if let Some(lsp) = self.windows.get_mut(&__active_id).map(|w| &mut w.lsp) {
             for sh in lsp.get_handles_mut(&language) {
@@ -2486,7 +2486,7 @@ impl Editor {
         self.active_window_mut().next_lsp_request_id += 1;
         let request_id = self.active_window_mut().next_lsp_request_id;
 
-        let __active_id = self.active_window;
+        let __active_id = self.active_window.clone();
 
         if let Some(lsp) = self.windows.get_mut(&__active_id).map(|w| &mut w.lsp) {
             if let Some(sh) = lsp.handle_for_feature_mut(&language, LspFeature::Format) {
@@ -3558,7 +3558,7 @@ impl Editor {
             return;
         };
 
-        let __active_id = self.active_window;
+        let __active_id = self.active_window.clone();
         // Pre-collect buffer version so we don't re-read self.buffers
         // while the &mut lsp borrow is alive.
         let __buffer_version_for_request = self
@@ -3653,7 +3653,7 @@ impl Editor {
             return;
         };
 
-        let __active_id = self.active_window;
+        let __active_id = self.active_window.clone();
         // Pre-extract buffer state info so we don't re-borrow self
         // while the &mut lsp borrow is alive.
         let Some((buffer_version, existing_version, previous_result_id)) = self
@@ -3809,7 +3809,7 @@ impl Editor {
             return;
         };
 
-        let __active_id = self.active_window;
+        let __active_id = self.active_window.clone();
         // Single &mut on the active window — split-borrow into &mut lsp
         // and &buffers so we can use both concurrently.
         let __win = self
@@ -4067,9 +4067,9 @@ mod tests {
         let other_root = temp.path().join("other");
         std::fs::create_dir(&other_root).unwrap();
         let other = editor.create_window_at(other_root, "other".to_string());
-        editor.set_active_window(other);
+        editor.set_active_window(other.clone());
         editor.open_file(&there).unwrap();
-        editor.set_active_window(home);
+        editor.set_active_window(home.clone());
 
         let edit_for = |path: &std::path::Path| {
             let uri = crate::services::lsp::manager::path_to_uri(

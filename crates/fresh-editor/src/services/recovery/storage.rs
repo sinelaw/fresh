@@ -174,7 +174,7 @@ impl RecoveryStorage {
         line_count: Option<usize>,
         original_file_size: usize,
         final_size: usize,
-        workspace_id: Option<&str>,
+        workspace_id: Option<&fresh_core::WindowId>,
         root: Option<&Path>,
         host: Option<&str>,
     ) -> io::Result<RecoveryMetadata> {
@@ -225,7 +225,7 @@ impl RecoveryStorage {
                     original_mtime,
                     chunked_data.chunks.len(),
                     original_file_size,
-                    workspace_id.map(|w| w.to_string()),
+                    workspace_id.cloned(),
                 )
             })
         } else {
@@ -237,7 +237,7 @@ impl RecoveryStorage {
                 original_mtime,
                 chunked_data.chunks.len(),
                 original_file_size,
-                workspace_id.map(|w| w.to_string()),
+                workspace_id.cloned(),
             )
         };
 
@@ -253,7 +253,7 @@ impl RecoveryStorage {
         // (see `SaveIntent`), so that save no longer says anything about it.
         metadata.saving = None;
         if let Some(workspace_id) = workspace_id {
-            metadata.workspace_id = Some(workspace_id.to_string());
+            metadata.workspace_id = Some(workspace_id.clone());
         }
         // Rewritten every save, so it follows a buffer moved to a window on
         // another root (Extract Tab to New Workspace)

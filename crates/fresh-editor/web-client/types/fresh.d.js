@@ -20,7 +20,7 @@
 
 // A widget panel's event, as its plugin's `widget_event` hook hears it.
 /** type WidgetEvent = {
- *   window_id: Number,
+ *   window_id: WindowId,
  *   panel_id: Number,
  *   widget_key: String,
  *   event_type: String,
@@ -113,8 +113,8 @@
 // workspace, its project (the repository it is a worktree of, else its
 // root), and `remote` for one on another machine (else undefined).
 /** type WindowInfo = {
- *   id: Number,
- *   stable_id: String,
+ *   id: WindowId,
+ *   base: Boolean,
  *   label: String,
  *   root: String,
  *   project_path: String,
@@ -272,7 +272,7 @@
 // A buffer as the editor's `listBuffers` describes it.
 /** type BufferInfo = {
  *   id: Number,
- *   window_id: Number,
+ *   window_id: WindowId,
  *   path: String,
  *   name: String,
  *   modified: Boolean,
@@ -294,8 +294,7 @@
 // window, and its panes, each with its place and size in cells.
 /** type WorkspaceDescription = {
  *   cwd: String,
- *   windowId: Number,
- *   stableId: String,
+ *   windowId: WindowId,
  *   windows: WindowInfo[],
  *   panes: PaneDescription[],
  *   activeSplitId: Number,
@@ -334,14 +333,14 @@
  *   | {hook: "after_file_open", args: BufferPathArgs}
  *   | {hook: "after_file_save", args: BufferPathArgs}
  *   | {hook: "after_file_revert", args: BufferPathArgs}
- *   | {hook: "buffer_closed", args: BufferPathArgs}
- *   | {hook: "buffer_modified", args: {buffer_id: Number, window_id: Number}}
+ *   | {hook: "buffer_closed", args: {buffer_id: Number, path: String, window_id: WindowId}}
+ *   | {hook: "buffer_modified", args: {buffer_id: Number, window_id: WindowId}}
  *   | {hook: "after_insert", args: AfterInsertArgs}
  *   | {hook: "after_delete", args: AfterDeleteArgs}
  *   | {hook: "cursor_moved", args: CursorMovedArgs}
  *   | {hook: "viewport_changed", args: ViewportArgs}
  *   | {hook: "lines_changed", args: LinesChangedArgs}
- *   | {hook: "buffer_group_closed", args: {group_id: Number, window_id: Number}}
+ *   | {hook: "buffer_group_closed", args: {group_id: Number, window_id: WindowId}}
  *   | {hook: "prompt_changed", args: {prompt_type: String, input: String}}
  *   | {hook: "prompt_selection_changed", args: {prompt_type: String, selected_index: Number}}
  *   | {hook: "prompt_confirmed", args: {prompt_type: String, input: String, selected_index: Number | Null}}
@@ -352,7 +351,7 @@
  *   | {hook: "lsp_implementation", args: LspListedArgs}
  *   | {hook: "widget_event", args: WidgetEvent}
  *   | {hook: "chrome_focus_changed", args: ChromeFocusArgs}
- *   | {hook: "active_window_changed", args: {previous_id: Number, active_id: Number}}
+ *   | {hook: "active_window_changed", args: {previous_id: WindowId, active_id: WindowId}}
  *   | {hook: "resize", args: {width: Number, height: Number}}
  *   | {hook: "mouse_click", args: MouseClickArgs}
  *   | {hook: "confirm_result", args: {id: String, button_id: String}}
@@ -362,14 +361,14 @@
  *   | {hook: "editor_initialized", args: {}}
  *   | {hook: "after_file_explorer_change", args: {path: String}}
  *   | {hook: "ready", args: {}}
- *   | {hook: "window_created", args: {id: Number, label: String, root: String}}
- *   | {hook: "window_closed", args: {id: Number}}
- *   | {hook: "window_interaction", args: {window_id: Number}}
+ *   | {hook: "window_created", args: {id: WindowId, label: String, root: String}}
+ *   | {hook: "window_closed", args: {id: WindowId}}
+ *   | {hook: "window_interaction", args: {window_id: WindowId}}
  *   | {hook: "workspace_server_event", args: {event: ServerEvent}} */
 // Where the keyboard is (`region`: "editor", "explorer", "dock" or
 // "section"; for a section, its plugin and panel).
 /** type ChromeFocusArgs = {
- *   window_id: Number,
+ *   window_id: WindowId,
  *   region: String,
  *   plugin: String | Null,
  *   panel_id: Number | Null,
@@ -393,7 +392,7 @@
 /** type BufferPathArgs = {buffer_id: Number, path: String} */
 /** type AfterInsertArgs = {
  *   buffer_id: Number,
- *   window_id: Number,
+ *   window_id: WindowId,
  *   position: Number,
  *   text: String,
  *   affected_start: Number,
@@ -404,7 +403,7 @@
  * } */
 /** type AfterDeleteArgs = {
  *   buffer_id: Number,
- *   window_id: Number,
+ *   window_id: WindowId,
  *   start: Number,
  *   end: Number,
  *   deleted_text: String,
@@ -427,7 +426,7 @@
 /** type ViewportArgs = {
  *   split_id: Number,
  *   buffer_id: Number,
- *   window_id: Number,
+ *   window_id: WindowId,
  *   top_byte: Number,
  *   top_line: Number | Null,
  *   width: Number,
@@ -1185,6 +1184,7 @@
 // indentation where none are given).
 /** type BufferHandle = {
  *   id: Number,
+ *   window: WindowId,
  *   isVirtual: Boolean,
  *   path: () => String[],
  *   name: () => String,
@@ -1234,14 +1234,16 @@
 
 // ---------------------------------------------------------------- protocol
 
-// A buffer's replica of a server document (buffer.js): the log version
-// seen; this client's edits sent and not yet sequenced (a batch at most),
+// A buffer's replica of a server document (buffer.js): the workspace
+// the document is of (each request about it names it: its window may not
+// be the one shown), the document, the log version seen; this client's edits sent and not yet sequenced (a batch at most),
 // and those not yet sent; the log as sequenced lately (for a window or
 // diagnostics read at an earlier version), the version its first entry
 // follows (`from`); the window being fetched (at most one); and the waits
 // on its log (each true once over).
 /** type LogEntry = {version: Number, ops: LoggedOp[]} */
 /** type Replica = {
+ *   workspace: WindowId,
  *   doc: Number,
  *   version: Number,
  *   inflight: Op[][],
@@ -1487,8 +1489,7 @@
 // it is connected.
 /** type RemoteBackend = {kind: String, detail: String, connected: Boolean} */
 /** type WorkspaceEntry = {
- *   id: Number,
- *   stable_id: String,
+ *   id: WindowId,
  *   name: String,
  *   label: String | Null,
  *   root: String,
@@ -1502,11 +1503,11 @@
  *   error: String | Null,
  * } */
 
-// The workspace a page views, as `hello` answers with it: its terminals,
+// A workspace as a window starts from it (`workspace.hello`): its terminals,
 // whether it is trusted, and the languages whose servers it has (none
 // until it is trusted).
 /** type WorkspaceHello = {
- *   id: Number,
+ *   id: WindowId,
  *   name: String,
  *   root: String,
  *   host: HostSpec,
@@ -1547,10 +1548,12 @@
  *   stored: Boolean,
  *   show: () => Undefined,
  * } */
-// What skins ask of the editor (skins.js): report a failure, say
-// something, measure the cell again, put an editor theme on, pick from a
-// list, and count the open files and their problems.
+// What skins ask of the editor (skins.js): the workspace shown (a user
+// skin is served through its host), report a failure, say something,
+// measure the cell again, put an editor theme on, pick from a list, and
+// count the open files and their problems.
 /** type SkinsEditor = {
+ *   workspace: () => WindowId,
  *   report: (String) => Undefined,
  *   say: (String) => Undefined,
  *   remeasure: () => Undefined,
@@ -1604,10 +1607,11 @@
  *   goto: (Number) => Undefined,
  *   commands: () => PaletteCommand[],
  *   buffers: () => PaletteBuffer[],
+ *   window: () => WindowId,
  *   root: () => String,
  *   recent: () => String[],
- *   open: (String) => Undefined,
- *   openAt: (String, Number, Number) => Undefined,
+ *   open: (WindowId, String) => Undefined,
+ *   openAt: (WindowId, String, Number, Number) => Undefined,
  *   focus: () => Undefined,
  *   activeFile: () => String[],
  *   showHidden: () => Boolean,
@@ -1664,8 +1668,8 @@
  *   | {ev: "lsp.refresh", language: String, what: String}
  *   | {ev: "workspace.added", workspace: WorkspaceEntry}
  *   | {ev: "workspace.changed", workspace: WorkspaceEntry}
- *   | {ev: "workspace.removed", workspace: Number}
- *   | {ev: "workspace.status", workspace: Number, status: WorkspaceStatus}
+ *   | {ev: "workspace.removed", workspace: WindowId}
+ *   | {ev: "workspace.status", workspace: WindowId, status: WorkspaceStatus}
  *   | {ev: "orchestrator.folders", folders: String[]}
  *   | {ev: "doc.indexing", doc: Number, done: Number, total: Number}
  *   | {ev: "doc.indexed", doc: Number, lines: Number, version: Number}
@@ -1696,6 +1700,9 @@
  *   truncated: Boolean,
  *   error: String | Null,
  * } */
+// A diff baseline the server holds for the plugins: its id in workspace
+// `workspace` (each numbers its own), and the buffer it is of.
+/** type HeldBaseline = {id: Number, workspace: WindowId, buffer: Number} */
 // A search's matches not yet taken, and how it ended.
 /** type SearchFound = {
  *   matches: GrepMatch[],

@@ -82,28 +82,66 @@ impl std::fmt::Display for TerminalId {
     }
 }
 
-/// Unique identifier for an editor `Window` — a project-rooted unit
-/// of editor state (file tree, LSP set, splits, buffer set, …) that
-/// the user can switch between as a whole. Modelled on a VS Code
-/// window. See `docs/internal/orchestrator-sessions-design.md`.
-///
-/// Windows are 1-indexed; the editor always boots with id=1 (the
-/// "base" window) so the previous single-root behaviour is the
-/// WindowId(1) special case. Ids are stable within a process and
-/// monotonic — closing a window does not free its id.
-///
-/// Note on naming: Orchestrator presents windows as "agent sessions"
-/// in its UX (matching the parallel-agents domain language), but
-/// internally the editor calls them windows to disambiguate from
-/// Fresh's pre-existing workspace-recovery and config-layer
-/// "session" concepts.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize, TS)]
+/// A window's id: the durable identity (`ws-…`) of its workspace — a
+/// project-rooted unit of editor state (file tree, language servers,
+/// splits, buffers) the user switches between as a whole. It is unique
+/// across processes and machines and kept across restarts, so it still
+/// names the same workspace after the editor comes back.
+// Workspace files, recovery entries and the workspace server's registry
+// are keyed by it, and requests name a workspace by it
+// (`docs/internal/orchestrator-sessions-design.md`). Minted by
+// `WindowId::generate`; read from the wire, a URL or a workspace file by
+// `WindowId::from_string` (serde reads it as a plain string through it).
+// Orchestrator presents windows as "agent sessions" in its UX; internally
+// they are windows, apart from Fresh's workspace-recovery and config-layer
+// "session" concepts.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, TS)]
+#[serde(transparent)]
 #[ts(export)]
-pub struct WindowId(pub u64);
+pub struct WindowId(String);
+
+impl WindowId {
+    /// A new id, unique across processes and machines.
+    pub fn generate() -> WindowId {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static SEQ: AtomicU64 = AtomicU64::new(0);
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        WindowId(format!(
+            "ws-{:x}-{:x}",
+            nanos,
+            SEQ.fetch_add(1, Ordering::Relaxed)
+        ))
+    }
+
+    /// The id written `s` (in a request, a URL, a workspace file).
+    pub fn from_string(s: impl Into<String>) -> WindowId {
+        WindowId(s.into())
+    }
+
+    /// As written.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl<'de> Deserialize<'de> for WindowId {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        String::deserialize(d).map(WindowId::from_string)
+    }
+}
 
 impl std::fmt::Display for WindowId {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "Window-{}", self.0)
+        f.write_str(&self.0)
+    }
+}
+
+impl std::borrow::Borrow<str> for WindowId {
+    fn borrow(&self) -> &str {
+        &self.0
     }
 }
 
@@ -115,7 +153,7 @@ impl std::fmt::Display for WindowId {
 /// async PTY-output and exit messages routed through the main loop — use
 /// `window` to reach the owning window directly instead of searching every
 /// window for the id.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct WindowTerminalId {
     pub window: WindowId,
     pub terminal: TerminalId,
@@ -186,8 +224,13 @@ mod tests {
     }
 
     #[test]
-    fn window_id_display_format() {
-        assert_eq!(WindowId(1).to_string(), "Window-1");
-        assert_eq!(WindowId(42).to_string(), "Window-42");
+    fn window_id_is_its_stable_id_as_written() {
+        let id = WindowId::generate();
+        assert!(id.as_str().starts_with("ws-"));
+        assert_ne!(id, WindowId::generate(), "unique");
+        assert_eq!(WindowId::from_string(id.to_string()), id);
+        assert_eq!(serde_json::to_value(&id).unwrap(), id.as_str());
+        let read: WindowId = serde_json::from_value(serde_json::json!("ws-1")).unwrap();
+        assert_eq!(read, WindowId::from_string("ws-1"));
     }
 }

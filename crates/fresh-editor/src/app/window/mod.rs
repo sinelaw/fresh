@@ -439,8 +439,18 @@ pub struct UnopenedFile {
 }
 
 pub struct Window {
-    /// Stable identifier. The base window is always `WindowId(1)`.
+    /// Its identity: its workspace's durable `stable_id` (`ws-…`), minted
+    /// once when the workspace is created (by the caller, before the
+    /// window is built: the workspace server adopts the workspace under
+    /// it) and kept across restarts and relabels. Keys this workspace's
+    /// on-disk snapshot (`workspaces/<root>.<id>.json`) and its recovery
+    /// entries.
     pub id: WindowId,
+
+    /// Whether this is the base window: the one the editor started with
+    /// at its launch directory when no workspace of that directory was
+    /// kept.
+    pub base: bool,
 
     /// The connection this workspace acts through: where it acts, whether it
     /// may (`workspace_trust`), with what env, and what keeps the carrier alive.
@@ -452,16 +462,6 @@ pub struct Window {
     /// "main" when the root is the original process cwd). Not
     /// required to be unique.
     pub label: String,
-
-    /// Durable workspace identity: minted once at construction, replaced
-    /// by the persisted id when a saved workspace is applied
-    /// (`apply_workspace_layout`), and stable from then on across
-    /// restarts and relabels. Keys this workspace's on-disk snapshot
-    /// (`workspaces/<stable_id>.json`) — unlike `WindowId`, which is a
-    /// per-process runtime handle re-derived from the root set at every
-    /// boot, and unlike `root`, which identifies the *directory* rather
-    /// than the workspace on it.
-    pub stable_id: String,
 
     /// When this window was last brought to the foreground, in Unix epoch
     /// milliseconds. Seeded at construction (a window is created *because*
@@ -2546,14 +2546,20 @@ impl Window {
         // construction (see `build_window_lsp`). `&root`/`&resources`
         // are borrowed here, then moved into the struct below.
         let bridge = crate::services::async_bridge::AsyncBridge::new();
-        let lsp = build_window_lsp(id, &root, &connection.authority, &resources, &bridge);
+        let lsp = build_window_lsp(
+            id.clone(),
+            &root,
+            &connection.authority,
+            &resources,
+            &bridge,
+        );
         // The match toggles a search starts on, before any workspace
         // restore has a say.
         let search_defaults = resources.config.editor.search.clone();
         Self {
-            id,
+            id: id.clone(),
+            base: false,
             label,
-            stable_id: crate::workspace::generate_stable_id(),
             // A window is created because someone is about to work in it,
             // so it starts as the most recently focused one. Without a seed
             // a brand-new workspace would rank below every restored one and
@@ -2831,6 +2837,17 @@ impl Window {
 
     pub fn authority(&self) -> &crate::services::authority::Authority {
         &self.connection.authority
+    }
+
+    /// The workspace server's workspace this window's files, documents and
+    /// processes are: its own, or the one a co-tenant at its root brought
+    /// there. `None` for a window that is not the server's client (a
+    /// remote session not yet connected).
+    pub fn server_workspace(&self) -> Option<fresh_core::WindowId> {
+        self.authority()
+            .shared_docs
+            .as_ref()
+            .and_then(|d| d.workspace().cloned())
     }
 
     /// Allocate the next globally-unique `BufferId`.

@@ -20,7 +20,7 @@ before(async () => { w = await wasmModule(); });
 // A buffer of `text`, whose held window starts at document line
 // `firstLine` (byte `start`).
 function bufferOf(text, firstLine = 0, start = 0) {
-  const b = virtualBuffer("t", [], null, false, w);
+  const b = virtualBuffer("t", [], null, false, w, "ws-1");
   b.setHeld(new Lines({ start, text, bof: start === 0, eof: true, firstLine, headCut: false, tailCut: false }));
   b.len = start + Buffer.byteLength(text);
   return b;
@@ -89,7 +89,7 @@ test("a file's kept state is read as its document opens, put on its first view o
   const states = new ViewStates((t) => { reports.push(t); });
   // Document 7's buffer, of file /w/a.txt.
   const text = "ab\ncd\nef\n";
-  const b = fileBuffer({ doc: 7, version: 0, path: "/w/a.txt", untitled: null, len: text.length, large: false, lines: 3, modified: false, language: null, comment: null, syntax: null, encoding: "UTF-8", line_ending: "LF", readonly: false, binary: false, copy_of: null }, w);
+  const b = fileBuffer({ doc: 7, version: 0, path: "/w/a.txt", untitled: null, len: text.length, large: false, lines: 3, modified: false, language: null, comment: null, syntax: null, encoding: "UTF-8", line_ending: "LF", readonly: false, binary: false, copy_of: null }, w, "ws-1");
   b.setHeld(new Lines({ start: 0, text, bof: true, eof: true, firstLine: 0, headCut: false, tailCut: false }));
   await states.load(b);
   assert.deepEqual(requests.map((r) => [r.op, r.doc]), [["view_state.get", 7]]);
@@ -137,7 +137,7 @@ test("an untitled document's kept state is read as it opens and written as it ch
   // Document 9's buffer, Untitled-2, brought back with its unsaved text
   // (the page reloaded, or the server started again).
   const text = "ab\ncd\nef\n";
-  const b = fileBuffer({ doc: 9, version: 0, path: null, untitled: 2, len: text.length, large: false, lines: 3, modified: true, language: null, comment: null, syntax: null, encoding: "UTF-8", line_ending: "LF", readonly: false, binary: false, copy_of: null }, w);
+  const b = fileBuffer({ doc: 9, version: 0, path: null, untitled: 2, len: text.length, large: false, lines: 3, modified: true, language: null, comment: null, syntax: null, encoding: "UTF-8", line_ending: "LF", readonly: false, binary: false, copy_of: null }, w, "ws-1");
   b.setHeld(new Lines({ start: 0, text, bof: true, eof: true, firstLine: 0, headCut: false, tailCut: false }));
   await states.load(b);
   assert.deepEqual(requests.map((r) => [r.op, r.doc]), [["view_state.get", 9]]);
@@ -153,5 +153,41 @@ test("an untitled document's kept state is read as it opens and written as it ch
   assert.equal(set.length, 1);
   assert.equal(set[0].doc, 9);
   assert.equal(set[0].state.cursor.position, 8);
+  assert.deepEqual(reports, []);
+});
+
+test("a window whose workspace closes has its views' states written first, and nothing of them after, unless the close is refused", async () => {
+  const requests = [];
+  globalThis.fetch = async (_url, init) => {
+    const r = JSON.parse(init.body);
+    requests.push(r);
+    return { json: async () => ({ ok: r.op === "view_state.get" ? { state: null } : {} }) };
+  };
+  const reports = [];
+  const states = new ViewStates((t) => { reports.push(t); });
+  const text = "ab\ncd\n";
+  const b = fileBuffer({ doc: 3, version: 0, path: "/w/b.txt", untitled: null, len: text.length, large: false, lines: 2, modified: false, language: null, comment: null, syntax: null, encoding: "UTF-8", line_ending: "LF", readonly: false, binary: false, copy_of: null }, w, "ws-2");
+  b.setHeld(new Lines({ start: 0, text, bof: true, eof: true, firstLine: 0, headCut: false, tailCut: false }));
+  await states.load(b);
+  const v = viewOf(b);
+  states.restore(v);
+  const sets = () => requests.filter((r) => r.op === "view_state.set");
+  // Moved, its write waiting: the close writes it, and settles once sent.
+  v.cursors = [cursorAt(4)];
+  states.note(v);
+  await states.settle("ws-2", [b]);
+  assert.deepEqual(sets().map((r) => [r.workspace, r.doc, r.state.cursor.position]), [["ws-2", 3, 4]]);
+  // Drawn again after (the workspace gone): nothing is written.
+  v.cursors = [cursorAt(1)];
+  states.note(v);
+  states.flush();
+  await new Promise((r) => { setTimeout(r, 0); });
+  assert.equal(sets().length, 1);
+  // The close refused: its views are written again.
+  states.reopened("ws-2");
+  states.note(v);
+  states.flush();
+  await new Promise((r) => { setTimeout(r, 0); });
+  assert.deepEqual(sets().map((r) => r.state.cursor.position), [4, 1]);
   assert.deepEqual(reports, []);
 });

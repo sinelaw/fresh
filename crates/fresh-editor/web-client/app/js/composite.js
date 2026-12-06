@@ -12,7 +12,7 @@
 // them, and `~` past the last row. Each split showing a composite has a
 // view of its own on the server, as the editor keeps one per split.
 
-import { rpc, failure } from "./rpc.js";
+import { rpc, rpcIn, failure } from "./rpc.js";
 import { escapeHtml } from "./dom.js";
 import { themed } from "./highlight.js";
 import { synAt } from "./paint.js";
@@ -164,19 +164,24 @@ export function frameHtml(f, rows, d) {
   return html;
 }
 
-// One composite buffer: the server's composite, the buffer of this
-// client's that shows it, its sources' buffers, and each split showing
-// it (by the split's id), drawn with the frame last answered for it.
+// One composite buffer: the server's composite, the workspace whose
+// documents it reads (its window's: what it asks names it), the buffer of
+// this client's that shows it, its sources' buffers, and each split
+// showing it (by the split's id), drawn with the frame last answered for
+// it.
 export class CompositeView {
   /** method constructor(
    *   id: Number,
+   *   workspace: WindowId,
    *   bufferId: Number,
    *   sources: Number[],
    *   report: (String) => Undefined,
    * ) => Undefined */
-  constructor(id, bufferId, sources, report) {
+  constructor(id, workspace, bufferId, sources, report) {
     /** this.id: Number */
     this.id = id;
+    /** this.workspace: WindowId */
+    this.workspace = workspace;
     /** this.bufferId: Number */
     this.bufferId = bufferId;
     /** this.sources: Number[] */
@@ -213,7 +218,7 @@ export class CompositeView {
       const s = this.shown.get(split);
       const [w, h] = s === undefined ? [0, 0] : s.size;
       /** const f: CompositeFrame */
-      const f = await rpc("composite.view", { composite: this.id, split, width: w > 0 ? w : null, height: h > 0 ? h : null, act });
+      const f = await rpcIn(this.workspace, "composite.view", { composite: this.id, split, width: w > 0 ? w : null, height: h > 0 ? h : null, act });
       for (const now of found(this.shown.get(split))) { now.frame = f; this.draw(split); }
       return some(f);
     });
@@ -294,7 +299,7 @@ export class CompositeView {
   // sources as they are then; the splits drawn again.
   /** method align(hunks: PluginValue) => Undefined */
   align(hunks) {
-    this.after("align", async () => { await rpc("composite.align", { composite: this.id, hunks }); });
+    this.after("align", async () => { await rpcIn(this.workspace, "composite.align", { composite: this.id, hunks }); });
     this.refresh();
   }
 

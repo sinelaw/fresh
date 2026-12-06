@@ -18,6 +18,20 @@ test("starts without console errors or page errors", async ({ page }) => {
   expect(ed.consoleErrors).toEqual([]);
 });
 
+test("the address names the workspace shown by its id; one the server does not have shows its first", async ({ page }) => {
+  const ed = new Editor(page, server());
+  await ed.goto();
+  // The server's one workspace, the project, by its durable id.
+  const shown = new URL(page.url()).searchParams.get("ws");
+  expect(shown).toMatch(/^ws-[0-9a-f]+-[0-9a-f]+$/);
+  await expect(page.locator("#ws-name")).toContainText("project");
+  // An id the server has none for: the page shows its first, and says so.
+  await ed.goto("?ws=ws-0-0");
+  await expect(page.locator("#ws-name")).toContainText("project");
+  expect(new URL(page.url()).searchParams.get("ws")).toBe(shown);
+  expect(ed.consoleErrors).toEqual([]);
+});
+
 test("a file opens from the explorer, syntax highlighted", async ({ page }) => {
   const ed = new Editor(page, server());
   await ed.goto();

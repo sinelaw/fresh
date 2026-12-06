@@ -121,6 +121,7 @@ fn a_window_switch_and_close_fire_the_buffer_hooks() {
 
     // Opening a file in window 1 activates its buffer — the baseline the
     // announcer diffs against. The hook names the window.
+    let w1 = h.editor().active_window_id();
     h.editor_mut().open_file(&project.join("a.txt")).unwrap();
     h.wait_until(|_| {
         log_lines(&project)
@@ -131,7 +132,7 @@ fn a_window_switch_and_close_fire_the_buffer_hooks() {
     let a = last_activated(&log_lines(&project));
     assert_eq!(
         window_of(&a),
-        "1",
+        w1.as_str(),
         "window 1's buffer is announced as such: {a}"
     );
 
@@ -140,13 +141,13 @@ fn a_window_switch_and_close_fire_the_buffer_hooks() {
     let b = h
         .editor_mut()
         .create_window_at(other.clone(), "other".to_string());
-    h.editor_mut().set_active_window(b);
+    h.editor_mut().set_active_window(b.clone());
     // The composed hook is the last of the sequence: once it is in the
     // file, the whole switch has been recorded.
     let after_switch = wait_for_sequence(
         &mut h,
         &project,
-        &format!("active_window_changed 1->{}", b.0),
+        &format!("active_window_changed {w1}->{b}"),
         "active_buffer_changed ",
     );
     let after_switch = &after_switch[..];
@@ -160,9 +161,9 @@ fn a_window_switch_and_close_fire_the_buffer_hooks() {
     assert_ne!(
         bb, a,
         "the dive activates window {}'s own buffer: {after_switch:?}",
-        b.0
+        b
     );
-    assert_eq!(window_of(&bb), b.0.to_string(), "{after_switch:?}");
+    assert_eq!(window_of(&bb), b.as_str(), "{after_switch:?}");
     assert!(
         after_switch
             .iter()
@@ -183,11 +184,11 @@ fn a_window_switch_and_close_fire_the_buffer_hooks() {
     );
 
     // Back to window 1: the same hooks, the other way round.
-    h.editor_mut().set_active_window(fresh_core::WindowId(1));
+    h.editor_mut().set_active_window(w1.clone());
     let after_back = wait_for_sequence(
         &mut h,
         &project,
-        &format!("active_window_changed {}->1", b.0),
+        &format!("active_window_changed {b}->{w1}"),
         "active_buffer_changed ",
     );
     let after_back = &after_back[..];
@@ -201,15 +202,15 @@ fn a_window_switch_and_close_fire_the_buffer_hooks() {
 
     // Closing window B closes its buffers, naming the window, and says so
     // before the window.
-    assert!(h.editor_mut().close_window(b));
-    let lines = wait_for_line(&mut h, &project, &format!("window_closed {}", b.0));
+    assert!(h.editor_mut().close_window(b.clone()));
+    let lines = wait_for_line(&mut h, &project, &format!("window_closed {b}"));
     let closed_at = lines
         .iter()
         .position(|l| l == &format!("buffer_closed {bb}"))
         .unwrap_or_else(|| panic!("buffer_closed {bb} in {lines:?}"));
     let window_closed_at = lines
         .iter()
-        .position(|l| l == &format!("window_closed {}", b.0))
+        .position(|l| l == &format!("window_closed {b}"))
         .unwrap();
     assert!(closed_at < window_closed_at, "{lines:?}");
 
@@ -218,10 +219,10 @@ fn a_window_switch_and_close_fire_the_buffer_hooks() {
     // asynchronously, so an empty tail only means "not yet" — so the no-op
     // is followed by a change that must announce, and the gap between them
     // is what gets asserted on.
-    h.editor_mut().set_active_window(fresh_core::WindowId(1));
+    h.editor_mut().set_active_window(w1.clone());
     fs::write(project.join("c.txt"), "world\n").unwrap();
     h.editor_mut().open_file(&project.join("c.txt")).unwrap();
-    let window_closed = format!("window_closed {}", b.0);
+    let window_closed = format!("window_closed {b}");
     // The open activates a buffer neither window held before.
     let seen = &[
         format!("buffer_activated {a}"),

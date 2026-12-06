@@ -383,7 +383,7 @@ impl Editor {
         for (window_id, _) in &dirty {
             match per_window.last_mut() {
                 Some((id, n)) if id == window_id => *n += 1,
-                _ => per_window.push((*window_id, 1)),
+                _ => per_window.push((window_id.clone(), 1)),
             }
         }
         // All of it in the workspace on screen: the plain prompt is enough.
@@ -581,7 +581,7 @@ impl Editor {
             window.adopt_screen(width, height, dock_cols);
         }
         self.refresh_pane_rects();
-        let active = self.active_window;
+        let active = self.active_window.clone();
         for (id, window) in self.windows.iter_mut() {
             if *id != active {
                 window.layout_panes_offscreen();
@@ -720,7 +720,7 @@ impl crate::app::window::Window {
                         .and_then(|meta| meta.file_path())
                         .is_some_and(|path| path.as_os_str().is_empty());
                 ExitSaveEntry {
-                    window: window_id,
+                    window: window_id.clone(),
                     buffer: *buffer_id,
                     save,
                     asked: !(self.quit_skips_buffer(*buffer_id) || recovered_unasked),

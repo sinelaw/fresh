@@ -348,7 +348,7 @@ impl Editor {
                 .unwrap_or(false)
         });
 
-        let __active_id = self.active_window;
+        let __active_id = self.active_window.clone();
         let __win = self
             .windows
             .get_mut(&__active_id)
@@ -833,8 +833,8 @@ impl Editor {
         // painted into. A window the frame did not draw last time may have had
         // its terminals sized elsewhere (another window's preview of it): the
         // frame forgets what it asked of them before and sizes them afresh.
-        let window = self.active_window;
-        if self.last_framed_window.replace(window) != Some(window) {
+        let window = self.active_window.clone();
+        if self.last_framed_window.replace(window.clone()) != Some(window) {
             self.active_window_mut().frame_fitted_terminals.clear();
         }
         self.active_window_mut().fit_terminals_to_panes();
@@ -889,7 +889,7 @@ impl Editor {
             let _s = tracing::info_span!("reconcile_panes").entered();
             crate::app::shell_host::reconcile_body(
                 self,
-                self.active_window,
+                self.active_window.clone(),
                 body_state,
                 &pane_rects,
                 size.width,
@@ -982,7 +982,7 @@ impl Editor {
             let _s = tracing::info_span!("content_pass").entered();
             crate::app::shell_host::content_body(
                 self,
-                self.active_window,
+                self.active_window.clone(),
                 body_state,
                 size.width,
                 &pane_chrome,
@@ -1025,7 +1025,7 @@ impl Editor {
         // it is the same map the description above already carries.
         let mut body = crate::app::shell_host::BodyPainter::new(
             self,
-            self.active_window,
+            self.active_window.clone(),
             body_state,
             pane_chrome,
             pane_rects,
@@ -1179,7 +1179,7 @@ impl Editor {
                             crate::services::plugins::hooks::HookArgs::ViewportChanged {
                                 split_id: (*split_id).into(),
                                 buffer_id,
-                                window_id: self.active_window.0,
+                                window_id: self.active_window.clone(),
                                 top_byte: view_state.buffer_tab_state().viewport.top_byte(),
                                 top_line,
                                 width: view_state.buffer_tab_state().viewport.width,
@@ -3515,7 +3515,7 @@ impl Editor {
             answered: view.answered_token(),
             caret: focused,
             start: to_window(view.window_top()),
-            owner: win.id.0,
+            owner: win.id.clone(),
             pager: Some(win.file_explorer_pager.clone()),
         })
     }
@@ -3985,7 +3985,7 @@ impl Editor {
             // One retained tree, N windows: without this the two match each
             // other and window B's first pane inherits window A's element
             // state. See `Frame::window`.
-            window: Some(self.active_window.0),
+            window: Some(self.active_window.clone()),
             theme_info,
             browser,
             trust,
@@ -4514,7 +4514,7 @@ impl Editor {
         {
             return None;
         }
-        let active_id = self.active_window;
+        let active_id = self.active_window.clone();
         let window = self.windows.get(&active_id)?;
         let pane = window.buffers.splits().map(|(mgr, _)| {
             crate::model::event::LeafId(fresh_core::SplitId(mgr.active_split().0 .0))
@@ -4529,9 +4529,9 @@ impl Editor {
                     format!("{glyph} {label} — {}", r.detail)
                 })
                 .unwrap_or_else(|| format!("⇅ {label}"));
-            let connecting = self
-                .remote_attach_inflight
-                .contains(&(u64::MAX - active_id.0));
+            let connecting = self.remote_attach_inflight.contains(
+                &crate::app::window_actions::reconnect_request_id(&active_id),
+            );
             let state = if connecting {
                 "Connecting…".to_string()
             } else if let Some(reason) = &window.remote_reconnect_error {
@@ -4711,7 +4711,7 @@ impl Editor {
         let _span = tracing::info_span!("prepare_for_render").entered();
         // Pre-collect targets so we can take a mut borrow on buffers below
         // without holding the immutable read borrow on self.windows.
-        let active_id = self.active_window;
+        let active_id = self.active_window.clone();
         let prep_targets: Vec<(BufferId, usize, u16)> = {
             let win = self
                 .windows
@@ -5011,7 +5011,7 @@ impl Editor {
                     .as_ref()
                     .map(|st| st.loaded_buffers.clone())
                     .unwrap_or_default();
-                let __active_id = self.active_window;
+                let __active_id = self.active_window.clone();
                 let __win = self
                     .windows
                     .get_mut(&__active_id)
@@ -5182,7 +5182,7 @@ impl Editor {
             "overlay-preview-search".to_string(),
         );
 
-        let active_id = self.active_window;
+        let active_id = self.active_window.clone();
         if let Some(win) = self.windows.get_mut(&active_id) {
             // `buffers` and `overlay_preview_state` are distinct fields, so
             // these mutable borrows are disjoint.
@@ -5309,6 +5309,7 @@ impl Editor {
         let theme = self.theme.read().unwrap().clone();
         if let Some(sid) = self
             .preview_window_id
+            .clone()
             .filter(|sid| *sid != self.active_window && self.windows.contains_key(sid))
         {
             // Another window's whole grid, as an embed paints it.
@@ -5521,7 +5522,7 @@ impl Editor {
         };
         if let Some(mut prepared) = crate::app::shell_host::reconcile_body(
             self,
-            self.active_window,
+            self.active_window.clone(),
             body_state,
             &pane_rects,
             size.width,
@@ -5529,7 +5530,7 @@ impl Editor {
         ) {
             crate::app::shell_host::content_body(
                 self,
-                self.active_window,
+                self.active_window.clone(),
                 body_state,
                 size.width,
                 &pane_chrome,
@@ -6267,10 +6268,9 @@ impl Editor {
         // The active window is a remote session whose window-derived
         // connect (dive / retry; see `start_remote_reconnect`'s request-id
         // scheme) is still in flight — its shell shows `Connecting`.
-        let remote_connecting = self
-            .remote_attach_inflight
-            .contains(&(u64::MAX - self.active_window_id().0))
-            && self.active_window().authority_spec.is_remote();
+        let remote_connecting = self.remote_attach_inflight.contains(
+            &crate::app::window_actions::reconnect_request_id(&self.active_window_id()),
+        ) && self.active_window().authority_spec.is_remote();
 
         // Get session label for display (only in session mode). The display
         // name, not `session_name`: an unnamed working-directory daemon has
@@ -6354,7 +6354,7 @@ impl Editor {
         };
         // Single window borrow, split into buffers + cursors so the
         // status-bar context can hold both.
-        let __active_id = self.active_window;
+        let __active_id = self.active_window.clone();
         let __win = self
             .windows
             .get_mut(&__active_id)

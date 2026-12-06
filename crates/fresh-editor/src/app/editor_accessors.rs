@@ -445,7 +445,7 @@ impl Editor {
 
     /// Configure LSP server for a specific language
     pub fn set_lsp_config(&mut self, language: String, config: Vec<LspServerConfig>) {
-        let __active_id = self.active_window;
+        let __active_id = self.active_window.clone();
         if let Some(lsp) = self.windows.get_mut(&__active_id).map(|w| &mut w.lsp) {
             lsp.set_language_configs(language, config);
         }
@@ -517,11 +517,11 @@ impl Editor {
         // backend the user explicitly left.
         self.active_window_mut().authority_spec =
             crate::services::authority::SessionAuthoritySpec::Local;
-        let active = self.active_window;
+        let active = self.active_window.clone();
         let connection = std::sync::Arc::new(crate::services::authority::Connection::plain(
             crate::services::authority::Authority::local(trust, env),
         ));
-        self.set_session_connection(active, connection);
+        self.set_session_connection(active.clone(), connection);
         // The terminals are still shells inside the container just left; move them.
         self.move_window_terminals_to_its_authority(active);
         self.prune_connections();
@@ -550,8 +550,8 @@ impl Editor {
         // trusting/activating in the active project never leaks into them. The
         // active window owns `authority`; per-window LSP backends are
         // re-pointed from whatever authority that window will own.
-        let active_id = self.active_window;
-        let bg_roots: Vec<(fresh_core::WindowId, std::path::PathBuf, String, bool)> = self
+        let active_id = self.active_window.clone();
+        let bg_roots: Vec<(fresh_core::WindowId, std::path::PathBuf, bool)> = self
             .windows
             .iter()
             .filter(|(id, _)| **id != active_id)
@@ -560,17 +560,16 @@ impl Editor {
                     w.authority_spec,
                     crate::services::authority::SessionAuthoritySpec::Local
                 );
-                (*id, w.root.clone(), w.stable_id.clone(), local)
+                (id.clone(), w.root.clone(), local)
             })
             .collect();
         let active_root = self.active_window().root.clone();
-        let active_stable_id = self.active_window().stable_id.clone();
         // (root → its own fresh local connection) for every background window.
         let mut installs: Vec<(
             fresh_core::WindowId,
             std::sync::Arc<crate::services::authority::Connection>,
         )> = Vec::with_capacity(bg_roots.len() + 1);
-        for (id, root, stable_id, local) in bg_roots {
+        for (id, root, local) in bg_roots {
             let scope = self.session_scope_for(&root);
             let connection = crate::services::authority::Connection::plain(
                 crate::services::authority::Authority::local_scoped(scope),
@@ -578,16 +577,14 @@ impl Editor {
             // A remote session not connected yet holds a placeholder until
             // it is (`promote_dormant_remote`, a reconnect).
             let connection = if local {
-                self.adopt_connection(std::sync::Arc::new(connection), &root, Some(&stable_id))
+                self.adopt_connection(std::sync::Arc::new(connection), &root, &id)
             } else {
                 self.open_connection(connection)
             };
             installs.push((id, connection));
         }
-        installs.push((
-            active_id,
-            self.adopt_connection(connection, &active_root, Some(&active_stable_id)),
-        ));
+        let active_connection = self.adopt_connection(connection, &active_root, &active_id);
+        installs.push((active_id, active_connection));
         // Re-point each window's LSP backend, then give the window its connection.
         for (id, connection) in installs {
             if let Some(w) = self.windows.get_mut(&id) {
@@ -617,7 +614,7 @@ impl Editor {
     /// The active window's id. The active session under the (in-progress)
     /// per-session model; today pinned to the single window.
     pub fn active_window_id(&self) -> fresh_core::WindowId {
-        self.active_window
+        self.active_window.clone()
     }
 
     /// Swap a *single* session's (window's) authority without a restart —
@@ -677,14 +674,10 @@ impl Editor {
         window_id: fresh_core::WindowId,
         connection: std::sync::Arc<crate::services::authority::Connection>,
     ) {
-        let Some((root, stable_id)) = self
-            .windows
-            .get(&window_id)
-            .map(|w| (w.root.clone(), w.stable_id.clone()))
-        else {
+        let Some(root) = self.windows.get(&window_id).map(|w| w.root.clone()) else {
             return;
         };
-        let connection = self.adopt_connection(connection, &root, Some(&stable_id));
+        let connection = self.adopt_connection(connection, &root, &window_id);
         let is_active = self.active_window == window_id;
         if let Some(w) = self.windows.get_mut(&window_id) {
             w.set_connection(connection);
@@ -750,7 +743,7 @@ impl Editor {
         &mut self,
         connection: std::sync::Arc<crate::services::authority::Connection>,
         root: &std::path::Path,
-        stable_id: Option<&str>,
+        stable_id: &fresh_core::WindowId,
     ) -> std::sync::Arc<crate::services::authority::Connection> {
         #[cfg(feature = "runtime")]
         let connection = crate::workspace_server::editor_client::serve(
@@ -788,9 +781,9 @@ impl Editor {
     /// Whether `window_id` is on its remote backend (SSH, Kubernetes), rather
     /// than a local one or a dormant session's local placeholder.
     #[cfg(feature = "plugins")]
-    pub(crate) fn window_connection_is_live(&self, window_id: fresh_core::WindowId) -> bool {
+    pub(crate) fn window_connection_is_live(&self, window_id: &fresh_core::WindowId) -> bool {
         self.windows
-            .get(&window_id)
+            .get(window_id)
             .is_some_and(|w| w.authority().session_spec().is_remote())
     }
 
@@ -901,11 +894,7 @@ impl Editor {
         &self.dir_context
     }
 
-    /// The currently active `Session`. Always `WindowId(1)` until
-    /// the multi-session migration step lands; until then this is
-    /// effectively a typed wrapper around `working_dir`. New code
-    /// should prefer this accessor so the eventual migration is a
-    /// no-op for the call site.
+    /// The currently active `Session`.
     ///
     /// Panics if the active session id is not present in the
     /// `sessions` map. That invariant is upheld by the constructor
@@ -931,7 +920,7 @@ impl Editor {
 
     /// The active session's id.
     pub fn active_session_id(&self) -> fresh_core::WindowId {
-        self.active_window
+        self.active_window.clone()
     }
 
     /// True iff the editor-global dock is open AND currently holds
@@ -1000,7 +989,7 @@ impl Editor {
     pub fn dormant_remote_sessions_for_test(&self) -> Vec<(fresh_core::WindowId, String)> {
         self.dormant_remote
             .iter()
-            .map(|(id, d)| (*id, d.label.clone()))
+            .map(|(id, d)| (id.clone(), d.label.clone()))
             .collect()
     }
 
@@ -1052,7 +1041,7 @@ impl Editor {
     /// that re-targets per-session state (renaming, etc.). Same
     /// panic invariant as `active_window()`.
     pub fn active_window_mut(&mut self) -> &mut crate::app::window::Window {
-        let id = self.active_window;
+        let id = self.active_window.clone();
         self.windows
             .get_mut(&id)
             .expect("active_window id must be a member of sessions")
@@ -1208,9 +1197,9 @@ impl Editor {
     /// Every open window's id, ascending. `windows` is a `HashMap`, so
     /// shutdown work that touches every workspace needs an order of its own to
     /// be reproducible.
-    pub(crate) fn window_ids_sorted(&self) -> Vec<fresh_core::WindowId> {
-        let mut ids: Vec<_> = self.windows.keys().copied().collect();
-        ids.sort_by_key(|id| id.0);
+    pub fn window_ids_sorted(&self) -> Vec<fresh_core::WindowId> {
+        let mut ids: Vec<_> = self.windows.keys().cloned().collect();
+        ids.sort();
         ids
     }
 
@@ -1236,7 +1225,7 @@ impl Editor {
             tracing::warn!("with_window_retargeted: unknown window id {window_id}");
             return f(self);
         }
-        let previous = self.active_window;
+        let previous = self.active_window.clone();
         self.active_window = window_id;
         let out = f(self);
         self.active_window = previous;
@@ -1370,7 +1359,7 @@ impl Editor {
     /// terminal buffer regardless of any remote authority attached to the
     /// window. If the buffer has since been closed, report that instead.
     pub fn show_self_update_output(&mut self) {
-        if let Some((window, buffer)) = self.self_update_output {
+        if let Some((window, buffer)) = self.self_update_output.clone() {
             let exists = self
                 .windows
                 .get(&window)

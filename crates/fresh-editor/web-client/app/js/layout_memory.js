@@ -50,8 +50,9 @@ function tabRef(b) {
 
 // What the memory asks of the editor: the editor area's layout and its
 // active split (and both put in place), the split whose tab bar a split
-// shows in, a new split, laying the area out again, whether the sidebar
-// shows (and showing it or not), a remembered tab's buffer (a file's, an
+// shows in, a new split, laying the area out again, whether its window's
+// sidebar shows (and showing it or not: its own, drawn while its window is
+// the one shown), a remembered tab's buffer (a file's, an
 // untitled document's, a terminal's: a list of at most one), closing a
 // split, giving one the keyboard, and drawing.
 /** type LayoutMemoryEditor = {

@@ -38,8 +38,9 @@ import { PluginPanel, WidgetRuntime } from "./widget_runtime.js";
 
 // What the floating panels ask of the page: the page itself (which draws
 // them), the widget runtime, the sidebar's sections (an id moved out of
-// it), the cell size, the editor given the keyboard, and the left
-// column's width set, in cells (`dock_width`), and as it is, in px.
+// it), the cell size, the editor given the keyboard, the left column's
+// width set, in cells (`dock_width`), and as it is, in px, and that the
+// dock opened or closed (the editor remembers it for its next start).
 /** type FloatsHost = {
  *   chrome: Chrome,
  *   runtime: WidgetRuntime,
@@ -48,6 +49,7 @@ import { PluginPanel, WidgetRuntime } from "./widget_runtime.js";
  *   focusEditor: () => Undefined,
  *   setDockWidth: (Number) => Undefined,
  *   dockWidth: () => Number,
+ *   dockOpened: (Boolean) => Undefined,
  * } */
 
 export class Floats {
@@ -73,8 +75,9 @@ export class Floats {
   // keyboard unless it starts blurred.
   /** method mount(plugin: String, id: Number, spec: PluginValue, args: FloatArgs) => Float */
   mount(plugin, id, spec, args) {
+    const docked = this.docked();
     for (const s of this.host.sections.get(plugin, id)) this.host.sections.unmount(s);
-    for (const old of this.list.filter((f) => f.slotDock === args.dock || (f.plugin === plugin && f.id === id))) this.unmount(old);
+    for (const old of this.list.filter((f) => f.slotDock === args.dock || (f.plugin === plugin && f.id === id))) this.drop(old);
     /** const f: Float[] */
     const f = [];
     const mode = args.mode ?? "";
@@ -93,13 +96,25 @@ export class Floats {
     if (args.start_blurred) panel.mountedBlurred();
     else panel.takeKeyboard();
     this.host.chrome.mark();
+    this.dockSaid(docked);
     return made;
   }
 
-  // Panel `f` taken down (`unmountFloatingWidget`, cancelled, or another
-  // mounted in its slot): the keyboard it held goes back to the editor.
+  // Panel `f` taken down (`unmountFloatingWidget`, or cancelled).
   /** method unmount(f: Float) => Undefined */
   unmount(f) {
+    const docked = this.docked();
+    this.drop(f);
+    this.dockSaid(docked);
+  }
+  // The dock opened or closed since it was `was` (open or not): said.
+  /** method dockSaid(was: Boolean) => Undefined */
+  dockSaid(was) { if (this.docked() !== was) this.host.dockOpened(!was); }
+
+  // Panel `f` taken down (unmounted, or another mounted in its slot): the
+  // keyboard it held goes back to the editor.
+  /** method drop(f: Float) => Undefined */
+  drop(f) {
     if (!this.list.includes(f)) return;
     const had = f.panel.active;
     this.host.runtime.unmount(f.panel);
@@ -124,6 +139,7 @@ export class Floats {
   // keeps apart: refused.)
   /** method control(f: Float, op: String, arg: Number) => Undefined */
   control(f, op, arg) {
+    const docked = this.docked();
     if (op === "dock_width") { this.host.setDockWidth(Math.max(1, Math.floor(arg))); return; }
     if (op === "sidebar") throw new Error(`floatingPanelControl(${f.id}, "sidebar"): a floating panel moved into the sidebar is not supported by this client`);
     if (op === "sidebar_rows" || op === "reveal") return;
@@ -145,6 +161,7 @@ export class Floats {
     else if (op === "fill") f.fill = arg !== 0;
     else if (op === "frameless") f.frameless = arg !== 0;
     this.host.chrome.mark();
+    this.dockSaid(docked);
   }
 
   // Dialog or popup `f` cancelled (its `[×]`, a press outside a popup):

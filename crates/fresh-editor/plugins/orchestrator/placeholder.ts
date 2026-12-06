@@ -6,6 +6,7 @@
 
 import { WidgetPanel, type WidgetSpec, button, col, endRow, label, row, spacer } from "../lib/widgets.ts";
 import { type DockStore, hasLiveCoTenant, loadNames, saveNames, stableIdKey, workspaceDisplayName } from "./dock_store.ts";
+import { ownsWindow, workspaceIdOf } from "./sessions.ts";
 import { type AgentSession, type DockView, type PendingCreate } from "./types.ts";
 import { normRoot } from "./util.ts";
 
@@ -18,17 +19,20 @@ export interface PlaceholderPages {
   dock: DockView;
   dockStore: DockStore;
   /** The panel each placeholder page is drawn by, keyed by window id. */
-  placeholderPanels: Map<number, WidgetPanel>;
+  placeholderPanels: Map<WindowId, WidgetPanel>;
   /** Reverse lookup for `widget_event`: which window a panel id belongs to. */
-  placeholderWindows: Map<number, number>;
+  placeholderWindows: Map<number, WindowId>;
+  /** The panel id the next placeholder page gets. */
+  nextPanelId: number;
 }
 
 export function createPlaceholderPages(dock: DockView, dockStore: DockStore): PlaceholderPages {
   return {
     dock,
     dockStore,
-    placeholderPanels: new Map<number, WidgetPanel>(),
-    placeholderWindows: new Map<number, number>(),
+    placeholderPanels: new Map<WindowId, WidgetPanel>(),
+    placeholderWindows: new Map<number, WindowId>(),
+    nextPanelId: PLACEHOLDER_PANEL_BASE,
   };
 }
 
@@ -52,7 +56,7 @@ export function applyResolvedLabel(ph: PlaceholderPages, s: AgentSession): void 
 // inside its window. A no-op for a finished workspace, and for a windowless
 // (remote) placeholder, which has no page to write to.
 export function syncPreparingPage(ph: PlaceholderPages, s: AgentSession): void {
-  if (!s.pending || s.id <= 0) return;
+  if (!s.pending || !ownsWindow(s.id)) return;
   // Keep the host's record of "this window is a placeholder" current: it is
   // what makes the window adoptable when the create lands, and it carries the
   // fallback page for anyone who is not us.
@@ -168,7 +172,7 @@ export function renderPlaceholderPage(ph: PlaceholderPages, s: AgentSession): vo
   if (!bufferId) return;
   let panel = ph.placeholderPanels.get(s.id);
   if (!panel) {
-    const panelId = PLACEHOLDER_PANEL_BASE + s.id;
+    const panelId = ph.nextPanelId++;
     // `autoFocusFirst: false`: the page opens as something to read. The
     // buttons are there when there is something to decide, and Tab reaches
     // them; seeding focus onto Retry the moment a create starts would arm
@@ -182,16 +186,18 @@ export function renderPlaceholderPage(ph: PlaceholderPages, s: AgentSession): vo
 
 /** Drop a placeholder page — the workspace became real, or went away. */
 // The workspace whose placeholder page is this panel, if it is one.
-export function placeholderWindowOf(ph: PlaceholderPages, panelId: number): number | undefined {
+export function placeholderWindowOf(ph: PlaceholderPages, panelId: number): WindowId | undefined {
   return ph.placeholderWindows.get(panelId);
 }
 
-export function dropPlaceholderPage(ph: PlaceholderPages, id: number): void {
+export function dropPlaceholderPage(ph: PlaceholderPages, id: WindowId): void {
   const panel = ph.placeholderPanels.get(id);
   if (!panel) return;
   panel.unmount();
   ph.placeholderPanels.delete(id);
-  ph.placeholderWindows.delete(PLACEHOLDER_PANEL_BASE + id);
+  for (const [panelId, window] of ph.placeholderWindows) {
+    if (window === id) ph.placeholderWindows.delete(panelId);
+  }
 }
 
 // ── Pending placeholder row presentation (single source of truth) ─────────
@@ -222,8 +228,9 @@ export function renameWorkspace(ph: PlaceholderPages, s: AgentSession, name: str
   const rootKey = normRoot(s.root);
   const store = loadNames(ph.dockStore);
   const trimmed = name.trim();
-  if (s.stableId) {
-    const idKey = stableIdKey(s.stableId);
+  const id = workspaceIdOf(s);
+  if (id) {
+    const idKey = stableIdKey(id);
     if (trimmed) store[idKey] = trimmed;
     else delete store[idKey];
     // Keep the per-root entry in step when it can only mean this

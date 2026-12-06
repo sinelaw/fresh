@@ -1,23 +1,26 @@
 // The server's workspaces as this page knows them: the list `hello` gave,
 // kept up to date from the server's news of them (`workspace.added`,
 // `workspace.changed`, `workspace.removed`, `workspace.status`), the dock's
-// folders, and the one this page views. The editor's plugins see them as
+// folders, and the one this page shows. The editor's plugins see them as
 // the editor's windows (editor_plugins.js `listWindows`); the orchestrator
 // plugin draws them in the dock.
 //
-// What is the page's own: its title (the viewed workspace's name, host and
-// trust) and the viewed workspace's terminals' states for its tabs. (Its
-// work is seen as the plugin sees it, when it comes in front.)
+// What is the page's own: its title (the shown workspace's name, host and
+// trust), each workspace's terminals' states for its window's tabs, and
+// which workspace to show when none is asked for or the one shown is
+// closed (`choose`). (A workspace's work is seen as the plugin sees it,
+// when it comes in front.)
 
+import { rpc } from "./rpc.js";
 import { hostText } from "./hosts.js";
 import { listOf } from "./maybe.js";
 
-// What the workspaces tell the page: its title changed, its terminals'
-// states, and that the workspace it views was closed.
+// What the workspaces tell the page: its title changed, a workspace's
+// terminals' states, and that a workspace was closed.
 /** type WorkspacesEditor = {
  *   retitle: () => Undefined,
- *   terminals: (TermInfo[]) => Undefined,
- *   closed: () => Undefined,
+ *   terminals: (WindowId, TermInfo[]) => Undefined,
+ *   removed: (WindowId) => Undefined,
  * } */
 
 // A workspace's name as the dock shows it: the user's, else its agent's
@@ -33,23 +36,43 @@ export class Workspaces {
    *   editor: WorkspacesEditor,
    *   list: WorkspaceEntry[],
    *   folders: String[],
-   *   current: Number | Null,
    * ) => Undefined */
-  constructor(editor, list, folders, current) {
+  constructor(editor, list, folders) {
     /** this.editor: WorkspacesEditor */
     this.editor = editor;
     /** this.list: WorkspaceEntry[] */
     this.list = list;
     /** this.folders: String[] */
     this.folders = folders;
-    // The workspace this page views (none: none, or it was closed).
-    /** this.current: Number | Null */
-    this.current = current;
+    // The workspace this page shows (none: none yet, or it was closed).
+    /** this.current: WindowId | Null */
+    this.current = null;
     this.closedHere = false;
   }
 
   /** method viewed() => WorkspaceEntry[] */
   viewed() { return this.list.filter((w) => w.id === this.current).slice(0, 1); }
+
+  // The workspace to show: `asked` when the server has it, else its
+  // first, else the user's home folder, opened as the editor opens the
+  // folder it starts in (and listed now). As the page starts (`?ws=`), and
+  // when the one shown was closed.
+  /** method choose(asked: WindowId | Null) => Promise<WindowId> */
+  async choose(asked) {
+    for (const w of [...this.list.filter((x) => x.id === asked), ...this.list].slice(0, 1)) return w.id;
+    // (Of no workspace: the one shown, if any, is gone.)
+    const { home_dir } = await rpc("plugins.list", { file_launch: false });
+    const { workspace } = await rpc("workspace.open", { root: home_dir, trusted: false });
+    this.added(workspace);
+    return workspace.id;
+  }
+
+  // Workspace `id` is the one shown now.
+  /** method show(id: WindowId) => Undefined */
+  show(id) {
+    this.current = id;
+    this.closedHere = false;
+  }
 
   // ----------------------------------------------------------- the server's news
 
@@ -66,23 +89,21 @@ export class Workspaces {
     this.list = had.length > 0 ? this.list.map((x) => (x.id === w.id ? next : x)) : [...this.list, next];
     if (w.id === this.current) this.renderTitle();
   }
-  /** method removed(id: Number) => Undefined */
+  /** method removed(id: WindowId) => Undefined */
   removed(id) {
     this.list = this.list.filter((w) => w.id !== id);
-    if (id !== this.current) return;
-    this.current = null;
-    this.closedHere = true;
-    this.editor.closed();
-    this.renderTitle();
+    if (id === this.current) {
+      this.closedHere = true;
+      this.renderTitle();
+    }
+    this.editor.removed(id);
   }
-  /** method statusOf(id: Number, status: WorkspaceStatus) => Undefined */
+  /** method statusOf(id: WindowId, status: WorkspaceStatus) => Undefined */
   statusOf(id, status) {
     for (const w of this.list.filter((x) => x.id === id)) {
       w.status = status;
-      if (w.id === this.current) {
-        this.editor.terminals(status.terminals);
-        this.renderTitle();
-      }
+      this.editor.terminals(id, status.terminals);
+      if (w.id === this.current) this.renderTitle();
     }
   }
   /** method foldersChanged(folders: String[]) => Undefined */
@@ -96,15 +117,16 @@ export class Workspaces {
     this.editor.retitle();
   }
 
-  // What the top bar says of the workspace this page views: its name, its
+  // What the top bar says of the workspace this page shows: its name, its
   // host and whether it is trusted; that it was closed; or that there is
   // none.
   /** method title() => String */
   title() {
+    if (this.closedHere) return "Closed workspace";
     for (const w of this.viewed()) {
       const trusted = listOf(w.status).some((s) => s.trusted);
       return `${displayName(w)} · ${hostText(w.host)}${trusted ? "" : " · restricted"}`;
     }
-    return this.closedHere ? "Closed workspace" : "No workspace";
+    return "No workspace";
   }
 }

@@ -770,7 +770,7 @@ registerHandler("devcontainer_run_lifecycle", devcontainer_run_lifecycle);
 
 /// A window, as a command found it when it started.
 interface WindowRef {
-  id: number;
+  id: WindowId;
   /// Its folder, as the editor names it: buffer paths and state keys.
   root: string;
   /// The container it is attached to, from its authority label.
@@ -796,7 +796,7 @@ function activeWindowRef(): WindowRef {
 }
 
 /// Effects that came due while their window was in the background.
-const deferredEffects = new Map<number, Array<() => void>>();
+const deferredEffects = new Map<WindowId, Array<() => void>>();
 
 /// Run `effect` while `window` is the active window: now if it is,
 /// otherwise when the user returns to it.
@@ -810,7 +810,7 @@ function inWindow(window: WindowRef, effect: () => void): void {
   else deferredEffects.set(window.id, [effect]);
 }
 
-function runDeferredEffects(windowId: number): void {
+function runDeferredEffects(windowId: WindowId): void {
   const queued = deferredEffects.get(windowId);
   if (!queued) return;
   deferredEffects.delete(windowId);
@@ -1895,7 +1895,7 @@ interface AttachSession {
   cancelled: boolean;
 }
 
-const attaches = new Map<number, AttachSession>();
+const attaches = new Map<WindowId, AttachSession>();
 
 function failAttach(session: AttachSession, errText: string): void {
   inWindow(session.window, () => enterFailedAttach(errText));
@@ -2651,7 +2651,7 @@ editor.on("authority_changed", () => {
 /// Per window, the `port/protocol` keys the `onAutoForward: notify` toast
 /// already fired for in its current attach. Cleared on detach so a
 /// re-attach notifies again.
-const notifiedPorts = new Map<number, Set<string>>();
+const notifiedPorts = new Map<WindowId, Set<string>>();
 
 /// Bug #4 (L171): emit the spec'd `onAutoForward: notify` toast
 /// for ports that are both declared in `forwardPorts` AND

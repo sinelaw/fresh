@@ -226,7 +226,7 @@ fn with_hot_exit_off_a_closed_windows_work_survives_the_exit() {
     let other = harness
         .editor_mut()
         .create_window_at(other_root.clone(), "other".to_string());
-    harness.editor_mut().set_active_window(other);
+    harness.editor_mut().set_active_window(other.clone());
     harness.render().unwrap();
     harness.new_buffer().unwrap();
     harness.type_text("CLOSED-WINDOW-WORK").unwrap();

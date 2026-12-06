@@ -21,6 +21,8 @@ use std::time::{Duration, Instant};
 struct Server {
     addr: String,
     root: PathBuf,
+    /// Its workspace, which every request names.
+    workspace: msg::WindowId,
     _orch: Arc<Orchestrator>,
     _dir: tempfile::TempDir,
 }
@@ -38,8 +40,10 @@ impl Server {
         }
         let root = dir.path().canonicalize().unwrap();
         let orch = Arc::new(Orchestrator::new(None));
-        orch.open(&Open::new(HostSpec::Local, root.to_str().unwrap(), trusted))
+        let (opened, _) = orch
+            .open(&Open::new(HostSpec::Local, root.to_str().unwrap(), trusted))
             .unwrap();
+        let workspace = opened.id.clone();
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         listener.set_nonblocking(true).unwrap();
         // As the server prints it: with its token.
@@ -62,6 +66,7 @@ impl Server {
         Server {
             addr,
             root,
+            workspace,
             _orch: orch,
             _dir: dir,
         }
@@ -69,6 +74,12 @@ impl Server {
 
     fn path(&self, name: &str) -> PathBuf {
         self.root.join(name)
+    }
+
+    /// A client of this server, its requests naming the workspace.
+    async fn client(&self) -> Client {
+        let (c, _) = Client::connect(&self.addr).await.unwrap();
+        c.in_workspace(self.workspace.clone())
     }
 
     /// The editor's authority for this server's workspace.
@@ -143,8 +154,8 @@ async fn text_of(c: &Client, doc: u64) -> String {
 fn two_clients_edit_one_document_concurrently_and_converge() {
     let s = Server::start(&[("a.txt", "hello\n")]);
     runtime().block_on(async {
-        let (a, _) = Client::connect(&s.addr, None).await.unwrap();
-        let (b, _) = Client::connect(&s.addr, None).await.unwrap();
+        let a = s.client().await;
+        let b = s.client().await;
         let path = s.path("a.txt").to_string_lossy().into_owned();
         let open = msg::DocOpen {
             path: Some(path),
@@ -199,7 +210,7 @@ fn a_piped_process_echoes_and_ends() {
     let s = Server::start(&[]);
     runtime().block_on(async {
         use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
-        let (c, _) = Client::connect(&s.addr, None).await.unwrap();
+        let c = s.client().await;
         let mut pipe = c
             .open_pipe(&msg::ProcPipe {
                 program: "cat".into(),
@@ -447,7 +458,7 @@ fn the_editor_and_another_client_share_a_document() {
 
     // The other client.
     let rt = runtime();
-    let (other, _) = rt.block_on(Client::connect(&s.addr, None)).unwrap();
+    let other = rt.block_on(s.client());
     let doc = rt
         .block_on(other.call(&msg::DocOpen {
             path: Some(path.to_string_lossy().into_owned()),

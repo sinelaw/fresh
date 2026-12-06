@@ -54,11 +54,14 @@ export function activate(app) {
   // The same, about position `pos` of view `v`'s buffer.
   const askAt = (v, method, params, pos) => fresh.lspRequestAt(app, v.buffer, method, params, pos);
   const rel = (p) => fresh.shownFrom(fresh.root(app), p);
-  // Open a location: `preview` as for OpenOptions (a list's selection
-  // previews it, the keyboard staying in the list).
-  /** const goto: (String, LspRange, Boolean | Null) => Promise<Undefined> */
-  const goto = async (path, range, preview) => {
-    await fresh.open(app, path, { line: range.start.line + 1, column: range.start.character + 1, place: "tab", preview, focus: preview !== true });
+  // Open a location in window `win` (the one the question was asked in):
+  // `preview` as for OpenOptions (a list's selection previews it, the
+  // keyboard staying in the list). Not once another window is shown: the
+  // tab and its focus are that window's.
+  /** const goto: (WindowId, String, LspRange, Boolean | Null) => Promise<Undefined> */
+  const goto = async (win, path, range, preview) => {
+    if (fresh.windowId(app) !== win) return;
+    await fresh.open(app, win, path, { line: range.start.line + 1, column: range.start.character + 1, place: "tab", preview, focus: preview !== true });
   };
 
   // ---------------------------------------------------------------- navigation
@@ -72,9 +75,12 @@ export function activate(app) {
     if (!v) return;
     /** const r: LspLocation[] */
     const r = await ask(v, method, {});
+    // (Answered once another window is shown: nothing to show there.)
+    const win = v.buffer.window;
+    if (fresh.windowId(app) !== win) return;
     if (!r.length) return fresh.message(app, what === "definition" ? fresh.t(app, "lsp.no_definition", {}) : `No ${what} found`);
-    if (r.length === 1) { await goto(r[0].path, r[0].range, null); return; }
-    fresh.pick(app, { title, value: "", items: r.map((l) => ({ label: `${rel(l.path)}:${l.range.start.line + 1}`, detail: "", value: l })), start: 0, onAccept: (it) => { goto(it.value.path, it.value.range, null); }, onChange: (_it) => {}, onCancel: () => {} });
+    if (r.length === 1) { await goto(win, r[0].path, r[0].range, null); return; }
+    fresh.pick(app, { title, value: "", items: r.map((l) => ({ label: `${rel(l.path)}:${l.range.start.line + 1}`, detail: "", value: l })), start: 0, onAccept: (it) => { goto(win, it.value.path, it.value.range, null); }, onChange: (_it) => {}, onCancel: () => {} });
   };
   const definition = () => goTo("textDocument/definition", "definition", "Definitions");
   // The same, for a method not every server answers (`command`: what the
@@ -166,24 +172,27 @@ export function activate(app) {
   const statusOf = (d) => new Map(Object.entries(d));
   /** const isUp: (String) => Boolean */
   const isUp = (l) => found(running.get(l)).some((s) => s.kind === "running");
-  const runningLanguages = async () => {
-    try { running = statusOf(await fresh.lspStatus(app)); } catch { running = new Map(); }
+  // (Of window `win`'s servers.)
+  /** const runningLanguages: (WindowId) => Promise<String[]> */
+  const runningLanguages = async (win) => {
+    try { running = statusOf(await fresh.lspStatus(app, win)); } catch { running = new Map(); }
     return [...running].filter(([, s]) => s.kind === "running").map(([l]) => l).sort();
   };
   fresh.paletteMode(app, "%", {
     hint: "workspace symbols",
     items: async (q) => {
       if (!q) return [note("Type a symbol's name")];
-      const langs = await runningLanguages();
+      const win = fresh.windowId(app);
+      const langs = await runningLanguages(win);
       if (!langs.length) return [note(fresh.t(app, "lsp.no_servers_running", {}))];
       /** const out: PaletteItem[] */
       const out = [];
       for (const l of langs) {
         /** let found: LspWorkspaceSymbol[] */
         let found = [];
-        try { found = await fresh.lspWorkspaceRequest(app, l, "workspace/symbol", { query: q }); } catch { continue; }
+        try { found = await fresh.lspWorkspaceRequest(app, win, l, "workspace/symbol", { query: q }); } catch { continue; }
         for (const s of found) {
-          const go = () => { goto(s.path, s.range, false); };
+          const go = () => { goto(win, s.path, s.range, false); };
           out.push({
             label: s.name,
             detail: [kindName(s.kind), s.container ?? "", `${rel(s.path)}:${s.range.start.line + 1}`].filter(Boolean).join(" · "),
@@ -206,16 +215,17 @@ export function activate(app) {
   // each document's edits, in the order given, through the document (open
   // or not), so every client and every undo sees them. A step that fails
   // stops it there.
-  /** const applyWorkspaceEdit: (LspEditStep[]) => Promise<Number> */
-  const applyWorkspaceEdit = async (steps) => {
+  // (In window `win`: the one whose server answered it.)
+  /** const applyWorkspaceEdit: (WindowId, LspEditStep[]) => Promise<Number> */
+  const applyWorkspaceEdit = async (win, steps) => {
     let n = 0;
     for (const s of steps) {
       if (s.kind === "create") {
-        if ((await fresh.createForEdit(app, s.path, s.ignore)).made) n++;
+        if ((await fresh.createForEdit(app, win, s.path, s.ignore)).made) n++;
       } else if (s.kind === "rename") {
-        if ((await fresh.renameForEdit(app, s.path, s.to, s.ignore)).made) n++;
+        if ((await fresh.renameForEdit(app, win, s.path, s.to, s.ignore)).made) n++;
       } else {
-        const b = await fresh.load(app, s.path);
+        const b = await fresh.load(app, win, s.path);
         if (b) n += applyOrderedEdits(b, s.edits);
       }
     }
@@ -287,7 +297,7 @@ export function activate(app) {
     /** const r: LspEditStep[] */
     const r = await ask(v, "textDocument/rename", { newName: name });
     if (!r.length) return fresh.message(app, "Nothing to rename here");
-    fresh.message(app, fresh.t(app, "lsp.renamed", { count: String(await applyWorkspaceEdit(r)) }));
+    fresh.message(app, fresh.t(app, "lsp.renamed", { count: String(await applyWorkspaceEdit(v.buffer.window, r)) }));
   };
 
   const codeActions = async () => {
@@ -320,9 +330,9 @@ export function activate(app) {
     const lazy = given.resolve, lang = v.buffer.language();
     /** let a: LspAction */
     let a = given;
-    if (lazy !== null && lang !== null && fresh.lspOffers(app, v.buffer, "codeAction/resolve")) a = await fresh.lspWorkspaceRequest(app, lang, "codeAction/resolve", JSON.parse(lazy));
+    if (lazy !== null && lang !== null && fresh.lspOffers(app, v.buffer, "codeAction/resolve")) a = await fresh.lspWorkspaceRequest(app, v.buffer.window, lang, "codeAction/resolve", JSON.parse(lazy));
     const edit = a.edit, cmd = a.command;
-    if (edit) fresh.message(app, fresh.t(app, "lsp.code_action_applied", { title: a.title, count: String(await applyWorkspaceEdit(edit)) }));
+    if (edit) fresh.message(app, fresh.t(app, "lsp.code_action_applied", { title: a.title, count: String(await applyWorkspaceEdit(v.buffer.window, edit)) }));
     if (cmd) await ask(v, "workspace/executeCommand", { command: cmd.command, arguments: JSON.parse(cmd.arguments) });
   };
 
@@ -381,7 +391,7 @@ export function activate(app) {
       const known = filled.get(i.resolve);
       if (known !== undefined) return known;
       /** const asked: Promise<LspCompletion> */
-      const asked = fresh.lspWorkspaceRequest(app, lang, "completionItem/resolve", JSON.parse(i.resolve)).catch(() => i);
+      const asked = fresh.lspWorkspaceRequest(app, v.buffer.window, lang, "completionItem/resolve", JSON.parse(i.resolve)).catch(() => i);
       filled.set(i.resolve, asked);
       return asked;
     };
@@ -512,7 +522,10 @@ export function activate(app) {
   // file), or none found on the host.
   // Picking one offers to restart or stop it.
   const lspStatus = async () => {
-    await runningLanguages();
+    const win = fresh.windowId(app);
+    await runningLanguages(win);
+    // (Of the window asked about: nothing is listed once another is shown.)
+    if (fresh.windowId(app) !== win) return;
     const langs = [...new Set([...fresh.lspLanguages(app), ...running.keys()])].sort();
     /** const state: (String) => String */
     const state = (l) => {
@@ -531,7 +544,7 @@ export function activate(app) {
           { label: isUp(it.value) ? "Restart" : "Start", value: "restart" },
           ...(isUp(it.value) ? [{ label: "Stop", value: "stop" }] : []),
         ]);
-        if (what) await serverOp(what, it.value);
+        if (what) await serverOp(win, what, it.value);
       },
       onChange: (_it) => {},
       onCancel: () => {},
@@ -548,12 +561,13 @@ export function activate(app) {
   const activeServerOp = (what) => {
     const l = activeLanguage();
     if (l === null) lspStatus();
-    else serverOp(what, l);
+    else serverOp(fresh.windowId(app), what, l);
   };
-  // Restart or stop language `l`'s server.
-  const serverOp = async (what, l) => {
+  // Restart or stop language `l`'s server in window `win`.
+  /** const serverOp: (WindowId, String, String) => Promise<Undefined> */
+  const serverOp = async (win, what, l) => {
     try {
-      running = statusOf(await (what === "stop" ? fresh.lspStop(app, l) : fresh.lspRestart(app, l)));
+      running = statusOf(await (what === "stop" ? fresh.lspStop(app, win, l) : fresh.lspRestart(app, win, l)));
       fresh.message(app, what === "stop" ? `Stopped the ${l} language server` : `Restarted the ${l} language server`);
     } catch (e) { fresh.showError(app, e); }
   };
@@ -713,7 +727,7 @@ export function activate(app) {
     try { given = await fresh.lspRequest(app, b, "textDocument/codeLens", {}); } catch { return; }
     const resolves = fresh.lspOffers(app, b, "codeLens/resolve");
     /** const lenses: LspLens[] */
-    const lenses = await Promise.all(given.map((l) => (l.command !== null || !resolves ? Promise.resolve(l) : fresh.lspWorkspaceRequest(app, lang, "codeLens/resolve", JSON.parse(l.resolve)).catch(() => l))));
+    const lenses = await Promise.all(given.map((l) => (l.command !== null || !resolves ? Promise.resolve(l) : fresh.lspWorkspaceRequest(app, b.window, lang, "codeLens/resolve", JSON.parse(l.resolve)).catch(() => l))));
     if (b.length() !== len || b.text(0, Math.min(len, 64)) !== text0) return;
     deco.clear();
     lensesOf.set(b.id, lenses);

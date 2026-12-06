@@ -13,7 +13,7 @@ import { EXTERNAL_GROUPS, type ExternalGroup, LIVE_NODE_PREFIX, PINNED_VIEW_ID, 
 import { SECTION_STYLE, footerRule, withAccel } from "./form_widgets.ts";
 import { actionEligible, buildConfirmBody, busyAction } from "./lifecycle.ts";
 import { pendingActionable, pendingMsgFg } from "./placeholder.ts";
-import { allSessions, getSession, sessionEntries, sessionIds, stableOrderKey } from "./sessions.ts";
+import { allSessions, getSession, sessionEntries, sessionIds, stableOrderKey, ownsWindow } from "./sessions.ts";
 import { reconcileSessions, requestAllWorkspaces, sessionContent } from "./sync.ts";
 import { type AgentSession, type DockFolder, type Entry, type SessionBackend } from "./types.ts";
 import { normRoot, utf8Len } from "./util.ts";
@@ -113,7 +113,7 @@ export interface DockTree {
 // sessions at top level. When a search is active, folders with no
 // matching descendant are dropped so results aren't buried under empty
 // folders.
-export function buildDockTree(dk: DockUi, filtered: number[]): DockTree {
+export function buildDockTree(dk: DockUi, filtered: WindowId[]): DockTree {
   dk.dockRemoteThisBuild = null;
   dk.dockRemoteThisBuild = dockHasRemote(dk);
   try {
@@ -132,7 +132,7 @@ export function workspaceFolderMissing(dk: DockUi, s: AgentSession): boolean {
   return hasLocalFolder(s) && dk.missingFolders.has(s.id);
 }
 
-export function buildDockTreeRows(dk: DockUi, filtered: number[]): DockTree {
+export function buildDockTreeRows(dk: DockUi, filtered: WindowId[]): DockTree {
   const nodes: TreeNode[] = [];
   const keys: string[] = [];
   const model: DockNode[] = [];
@@ -145,7 +145,7 @@ export function buildDockTreeRows(dk: DockUi, filtered: number[]): DockTree {
     })
     : [];
   const pinnedSet = new Set(pinned);
-  const membersByFolder = new Map<string | null, number[]>();
+  const membersByFolder = new Map<string | null, WindowId[]>();
   for (const id of filtered) {
     if (pinnedSet.has(id)) continue;
     const fid = folderOfSession(dk.dockStore, id);
@@ -174,7 +174,7 @@ export function buildDockTreeRows(dk: DockUi, filtered: number[]): DockTree {
   };
   // Every session under a folder, recursively — for the attention
   // roll-up (`●2 ✓1`) on the folder row.
-  const membersRec = (fid: string): number[] => {
+  const membersRec = (fid: string): WindowId[] => {
     const out = [...(membersByFolder.get(fid) ?? [])];
     for (const c of childFoldersOf(dk.dockStore, fid)) out.push(...membersRec(c.id));
     return out;
@@ -219,7 +219,7 @@ export function buildDockTreeRows(dk: DockUi, filtered: number[]): DockTree {
   // tree); "compact" keeps the single-line row. Folders stay one
   // single-row line either way.
   const card = dk.openPanel !== null && dk.dockView === "card";
-  const emitSession = (id: number, depth: number): void => {
+  const emitSession = (id: WindowId, depth: number): void => {
     const plain = card ? sessionCardPrimary(dk, id) : sessionNodeEntry(dk, id);
     // Choosing a folder: a workspace is not a target. Dragged: lifted.
     const primary = dk.movePick
@@ -282,7 +282,7 @@ export function buildDockTreeRows(dk: DockUi, filtered: number[]): DockTree {
     // One heading per stretch of time, nearest first; under each, the most
     // recently interacted-with first, and never-used rows last, in their
     // own order.
-    const byBucket = new Map<DateBucket, { id: number; at: number | null }[]>();
+    const byBucket = new Map<DateBucket, { id: WindowId; at: number | null }[]>();
     const now = new Date();
     for (const id of filtered) {
       if (pinnedSet.has(id)) continue;
@@ -411,7 +411,7 @@ export function sessionNameSegs(dk: DockUi, s: AgentSession): Entry[] {
 // and the name (highlighted when it's the active window). A single
 // line — the tree owns indentation and the disclosure column. The branch is deliberately dropped in this density
 // (it's the "compact" trade — card view carries it on its second line).
-export function sessionNodeEntry(dk: DockUi, id: number): TextPropertyEntry {
+export function sessionNodeEntry(dk: DockUi, id: WindowId): TextPropertyEntry {
   const s = getSession(dk.sessions, id);
   if (!s) return styledRow([{ text: editor.t("pill.unknown") }]);
   // The state and location are on the right (see `indicatorColumn`).
@@ -548,7 +548,7 @@ export function cardSplitRow(left: Entry[], right: Entry[]): TextPropertyEntry {
 // session — its backend target, with the git summary flush right.
 // Distinct from the compact `sessionNodeEntry`, which trails the git
 // summary on the single line it has.
-export function sessionCardPrimary(dk: DockUi, id: number): TextPropertyEntry {
+export function sessionCardPrimary(dk: DockUi, id: WindowId): TextPropertyEntry {
   const s = getSession(dk.sessions, id);
   if (!s) return styledRow([{ text: editor.t("pill.unknown") }]);
   // The state and location are on the right (see `indicatorColumn`).
@@ -581,7 +581,7 @@ export function sessionCardPrimary(dk: DockUi, id: number): TextPropertyEntry {
 // left — its branch when that says something the name doesn't, else the
 // project it belongs to — and its PR badge (or the on-disk tag) flush
 // right.
-export function sessionCardExtraLines(dk: DockUi, id: number): TextPropertyEntry[] {
+export function sessionCardExtraLines(dk: DockUi, id: WindowId): TextPropertyEntry[] {
   const s = getSession(dk.sessions, id);
   if (!s) return [];
   // A being-created placeholder spends the row on its status message
@@ -635,7 +635,7 @@ export function sessionCardExtraLines(dk: DockUi, id: number): TextPropertyEntry
 
 // How many live sessions currently need the user / have unseen work —
 // the numbers on the dock's attention line and in the folder roll-ups.
-export function attentionCounts(dk: DockUi, ids: Iterable<number>): { blocked: number; done: number } {
+export function attentionCounts(dk: DockUi, ids: Iterable<WindowId>): { blocked: number; done: number } {
   let blocked = 0;
   let done = 0;
   for (const id of ids) {
@@ -732,7 +732,7 @@ export function projectLabel(key: string): string {
 // the worse surprise. `scope === "all"` always shows everything,
 // sorted by project (current project first) so rows are grouped
 // rather than interleaved.
-export function filterSessions(dk: DockUi, needle: string): number[] {
+export function filterSessions(dk: DockUi, needle: string): WindowId[] {
   requestAllWorkspaces(dk.sync);
   reconcileSessions(dk.sync);
   const showWorktrees = dk.openDialog?.showWorktrees ?? false;
@@ -810,7 +810,7 @@ export function filterSessions(dk: DockUi, needle: string): number[] {
   }
 
   const n = needle.toLowerCase();
-  type Scored = { id: number; score: number; len: number };
+  type Scored = { id: WindowId; score: number; len: number };
   const matches: Scored[] = [];
   for (const id of allIds) {
     const s = getSession(dk.sessions, id)!;
@@ -835,7 +835,7 @@ export function filterSessions(dk: DockUi, needle: string): number[] {
       isWorktree(getSession(dk.sessions, a.id)!) -
         isWorktree(getSession(dk.sessions, b.id)!) ||
       a.len - b.len ||
-      a.id - b.id,
+      (a.id < b.id ? -1 : a.id > b.id ? 1 : 0),
   );
   return matches.map((m) => m.id);
 }
@@ -1658,7 +1658,7 @@ export function buildDockMenuSpec(dk: DockUi, state: DockMenuState): WidgetSpec 
   // A *windowless* placeholder (a remote create, whose window is born by the
   // connect) genuinely has nothing to visit or rename, so it keeps the
   // narrow retry/dismiss menu.
-  if (s?.pending && sid <= 0) {
+  if (s?.pending && !ownsWindow(sid)) {
     const items: { label: string; key: string; intent?: "primary" | "danger" }[] = [];
     if (pendingActionable(s.pending)) {
       items.push({ label: editor.t("dock.ctx_retry"), key: "ctx-retry", intent: "primary" });

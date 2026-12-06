@@ -8,7 +8,7 @@ import { FloatingWidgetPanel, type WidgetEvt, type WidgetSpec, button, col, flex
 import { FORM_WIDTH_PCT, NOTE_STYLE, footerRule, isListEvent, withAccel } from "./form_widgets.ts";
 import { type MachineDialog, openMachineDialog } from "./machine_dialog.ts";
 import { type Machines, invalidateMachines, refreshSshHosts, loadMachines, machineKindTag, machineSummary, machineWorkspaceCount, sshTargetParts, unaddedSshHosts } from "./machines.ts";
-import { type Sessions, allSessions } from "./sessions.ts";
+import { type Sessions, allSessions, ownsWindow } from "./sessions.ts";
 import { type AgentSession, type Machine } from "./types.ts";
 import { agoText } from "./util.ts";
 
@@ -90,7 +90,7 @@ export function scanTargets(ml: MachinesList): DiscoverTarget[] {
   const byMachine = new Map<string, DiscoverTarget>();
   for (const s of allSessions(ml.sessions)) {
     // Discovered worktrees and placeholders have no window to borrow.
-    if (s.id <= 0 || s.pending) continue;
+    if (!ownsWindow(s.id) || s.pending) continue;
     const key = s.remote ? `${s.remote.kind}:${s.remote.detail}` : "local";
     const label = s.remote ? `${s.remote.detail} · ${s.remote.kind}` : editor.t("machine.local");
     const seen = byMachine.get(key);

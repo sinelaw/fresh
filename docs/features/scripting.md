@@ -112,7 +112,7 @@ echo 'return editor.getPluginApi("orchestrator").newWorkspace({ agent: "claude",
 ```
 
 ```json
-{"workspaceId":"ws-18c8fc1278905b84-6","windowId":7,"root":"…/orchestrator/fresh-2"}
+{"workspaceId":"ws-18c8fc1278905b84-6","root":"…/orchestrator/fresh-2"}
 ```
 
 That is a git worktree, a window, and an agent running in it — one line, and it resolves once the workspace is actually up.

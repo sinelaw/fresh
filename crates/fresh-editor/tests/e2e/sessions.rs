@@ -6,7 +6,7 @@
 //! them silently:
 //!
 //! - The editor boots with exactly one session.
-//! - That session's id is `WindowId(1)` (the "base").
+//! - That session's id is a minted stable id (`ws-…`), the "base".
 //! - Its `root` matches `editor.working_dir()` — call sites can swap
 //!   from `working_dir()` to `active_window().root` and read the
 //!   same value.
@@ -25,7 +25,10 @@ fn editor_boots_with_one_base_session() {
     let harness = EditorTestHarness::new(80, 24).unwrap();
     let editor = harness.editor();
     assert_eq!(editor.session_count(), 1, "expected exactly one session");
-    assert_eq!(editor.active_session_id(), WindowId(1));
+    assert!(
+        editor.active_session_id().as_str().starts_with("ws-"),
+        "the base window is named by a minted stable id"
+    );
 }
 
 #[test]
@@ -81,13 +84,18 @@ fn open_file_in_background_targets_inactive_session() {
         .create_window_at(project_dir.join("wt-alpha-open"), "alpha".into());
 
     let active_buffer_before = harness.editor().active_buffer();
-    let alpha_count_before = harness.editor().session(alpha).unwrap().buffers.len();
+    let alpha_count_before = harness
+        .editor()
+        .session(alpha.clone())
+        .unwrap()
+        .buffers
+        .len();
 
     harness
         .editor_mut()
         .handle_plugin_command(PluginCommand::OpenFileInBackground {
             path: f.clone(),
-            window_id: Some(alpha),
+            window_id: Some(alpha.clone()),
         })
         .unwrap();
 
@@ -100,7 +108,12 @@ fn open_file_in_background_targets_inactive_session() {
 
     // Alpha's membership has gained the file's buffer on top of
     // whatever seed buffers create_window_at installed.
-    let alpha_count = harness.editor().session(alpha).unwrap().buffers.len();
+    let alpha_count = harness
+        .editor()
+        .session(alpha.clone())
+        .unwrap()
+        .buffers
+        .len();
     assert_eq!(
         alpha_count,
         alpha_count_before + 1,
@@ -137,7 +150,12 @@ fn create_terminal_targets_inactive_session_via_session_id() {
 
     let active_before = harness.editor().active_session_id();
     let active_buffer_before = harness.editor().active_buffer();
-    let alpha_count_before = harness.editor().session(alpha).unwrap().buffers.len();
+    let alpha_count_before = harness
+        .editor()
+        .session(alpha.clone())
+        .unwrap()
+        .buffers
+        .len();
 
     // Drive the dispatch path directly — going through the JS
     // runtime would require a full plugin load with TS compile.
@@ -150,7 +168,7 @@ fn create_terminal_targets_inactive_session_via_session_id() {
             ratio: None,
             focus: None,
             persistent: false,
-            window_id: Some(alpha),
+            window_id: Some(alpha.clone()),
             command: None,
             title: None,
             resume: None,
@@ -177,7 +195,12 @@ fn create_terminal_targets_inactive_session_via_session_id() {
 
     // Alpha's membership set has gained a new buffer (the terminal)
     // on top of whatever seed buffers create_window_at installed.
-    let alpha_buffers_count = harness.editor().session(alpha).unwrap().buffers.len();
+    let alpha_buffers_count = harness
+        .editor()
+        .session(alpha.clone())
+        .unwrap()
+        .buffers
+        .len();
     assert_eq!(
         alpha_buffers_count,
         alpha_count_before + 1,
@@ -199,23 +222,21 @@ fn create_terminal_targets_inactive_session_via_session_id() {
 }
 
 #[test]
-fn create_session_inserts_with_monotonic_id() {
+fn create_session_inserts_with_a_fresh_id() {
     let mut harness = EditorTestHarness::with_temp_project(80, 24).unwrap();
     let editor = harness.editor_mut();
+    let base = editor.active_session_id();
 
     let id_a = editor.create_window_at(PathBuf::from("/tmp/wt-a"), "alpha".into());
     let id_b = editor.create_window_at(PathBuf::from("/tmp/wt-b"), "beta".into());
 
-    assert_eq!(
-        id_a,
-        WindowId(2),
-        "first new session should take id 2 (after base)"
-    );
-    assert_eq!(id_b, WindowId(3), "ids must be monotonic");
+    assert!(id_a.as_str().starts_with("ws-") && id_b.as_str().starts_with("ws-"));
+    assert_ne!(id_a, base, "a new window gets its own id");
+    assert_ne!(id_a, id_b, "ids are never reused");
     assert_eq!(editor.session_count(), 3);
 
     // Active session is unchanged by createSession alone.
-    assert_eq!(editor.active_session_id(), WindowId(1));
+    assert_eq!(editor.active_session_id(), base);
 }
 
 #[test]
@@ -240,7 +261,7 @@ fn set_active_session_swaps_pointer_and_working_dir() {
         .editor_mut()
         .create_window_at(new_root.clone(), "feat-auth".into());
 
-    harness.editor_mut().set_active_window(new_id);
+    harness.editor_mut().set_active_window(new_id.clone());
 
     assert_eq!(harness.editor().active_session_id(), new_id);
     assert_eq!(
@@ -262,7 +283,9 @@ fn set_active_session_unknown_id_is_noop() {
     let original_root = harness.editor().working_dir().to_path_buf();
     let original_active = harness.editor().active_session_id();
 
-    harness.editor_mut().set_active_window(WindowId(99));
+    harness
+        .editor_mut()
+        .set_active_window(WindowId::from_string("ws-0-0"));
 
     assert_eq!(harness.editor().active_session_id(), original_active);
     assert_eq!(harness.editor().working_dir(), original_root);
@@ -271,6 +294,7 @@ fn set_active_session_unknown_id_is_noop() {
 #[test]
 fn close_session_drops_inactive_session() {
     let mut harness = EditorTestHarness::with_temp_project(80, 24).unwrap();
+    let base = harness.editor().active_session_id();
     let id = harness
         .editor_mut()
         .create_window_at(PathBuf::from("/tmp/wt-feat"), "feat".into());
@@ -282,7 +306,7 @@ fn close_session_drops_inactive_session() {
         "close_window should succeed for an inactive session"
     );
     assert_eq!(harness.editor().session_count(), 1);
-    assert_eq!(harness.editor().active_session_id(), WindowId(1));
+    assert_eq!(harness.editor().active_session_id(), base);
 }
 
 #[test]
@@ -291,7 +315,7 @@ fn close_session_refuses_active_session() {
     let id = harness
         .editor_mut()
         .create_window_at(PathBuf::from("/tmp/wt-feat"), "feat".into());
-    harness.editor_mut().set_active_window(id);
+    harness.editor_mut().set_active_window(id.clone());
 
     let removed = harness.editor_mut().close_window(id);
 
@@ -311,13 +335,14 @@ fn close_session_refuses_active_session() {
 #[test]
 fn dive_swaps_split_tree_and_active_buffer() {
     let mut harness = EditorTestHarness::with_temp_project(80, 24).unwrap();
+    let base = harness.editor().active_session_id();
     let base_active = harness.editor().active_buffer();
 
     let alpha = harness
         .editor_mut()
         .create_window_at(PathBuf::from("/tmp/wt-alpha-splits"), "alpha".into());
 
-    harness.editor_mut().set_active_window(alpha);
+    harness.editor_mut().set_active_window(alpha.clone());
     let alpha_active = harness.editor().active_buffer();
     assert_ne!(
         alpha_active, base_active,
@@ -325,7 +350,7 @@ fn dive_swaps_split_tree_and_active_buffer() {
          not inherit the base session's active buffer"
     );
 
-    harness.editor_mut().set_active_window(WindowId(1));
+    harness.editor_mut().set_active_window(base);
     assert_eq!(
         harness.editor().active_buffer(),
         base_active,
@@ -352,6 +377,7 @@ fn dive_swaps_split_tree_and_active_buffer() {
 #[test]
 fn dive_gives_each_window_its_own_lsp_manager() {
     let mut harness = EditorTestHarness::with_temp_project(80, 24).unwrap();
+    let base = harness.editor().active_session_id();
 
     let alpha = harness
         .editor_mut()
@@ -367,7 +393,7 @@ fn dive_gives_each_window_its_own_lsp_manager() {
          alpha's path — an empty slot is the 'No LSP manager available' bug"
     );
 
-    harness.editor_mut().set_active_window(WindowId(1));
+    harness.editor_mut().set_active_window(base);
     assert!(
         harness.editor().has_lsp_for_test(),
         "the base session keeps its own manager across dives"
@@ -381,6 +407,7 @@ fn dive_gives_each_window_its_own_lsp_manager() {
 #[test]
 fn dive_stashes_and_restores_panel_ids() {
     let mut harness = EditorTestHarness::with_temp_project(80, 24).unwrap();
+    let base = harness.editor().active_session_id();
 
     let alpha = harness
         .editor_mut()
@@ -398,7 +425,7 @@ fn dive_stashes_and_restores_panel_ids() {
         "alpha's dock starts empty — base's claim must have been stashed away"
     );
 
-    harness.editor_mut().set_active_window(WindowId(1));
+    harness.editor_mut().set_active_window(base);
     assert_eq!(
         harness.editor().panel_ids_for_test().get("search").copied(),
         Some(BufferId(42)),
@@ -417,6 +444,7 @@ fn dive_stashes_and_restores_panel_ids() {
 #[test]
 fn dive_stashes_and_restores_file_explorer_view() {
     let mut harness = EditorTestHarness::with_temp_project(80, 24).unwrap();
+    let base = harness.editor().active_session_id();
 
     // Spawn a side session to dive into.
     let alpha = harness
@@ -448,7 +476,7 @@ fn dive_stashes_and_restores_file_explorer_view() {
     );
 
     // Dive back. Base's stashed view returns.
-    harness.editor_mut().set_active_window(WindowId(1));
+    harness.editor_mut().set_active_window(base);
     assert!(
         harness.editor().file_explorer().is_some(),
         "base session's file explorer should be restored from its stash"
@@ -461,12 +489,13 @@ fn dive_stashes_and_restores_file_explorer_view() {
 #[test]
 fn opening_a_file_attaches_buffer_to_active_session() {
     let mut harness = EditorTestHarness::with_temp_project(80, 24).unwrap();
+    let base = harness.editor().active_session_id();
     let project_dir = harness.project_dir().unwrap();
 
     let alpha = harness
         .editor_mut()
         .create_window_at(PathBuf::from("/tmp/wt-alpha-bufs"), "alpha".into());
-    harness.editor_mut().set_active_window(alpha);
+    harness.editor_mut().set_active_window(alpha.clone());
 
     let file_path = project_dir.join("attaches.txt");
     std::fs::write(&file_path, "hello").unwrap();
@@ -479,7 +508,7 @@ fn opening_a_file_attaches_buffer_to_active_session() {
         alpha_set.contains_key(&buffer_id),
         "buffer must be attached to active session at open time"
     );
-    let base_set = &harness.editor().session(WindowId(1)).unwrap().buffers;
+    let base_set = &harness.editor().session(base).unwrap().buffers;
     assert!(
         !base_set.contains_key(&buffer_id),
         "buffer must NOT be attached to non-active sessions"
@@ -489,18 +518,19 @@ fn opening_a_file_attaches_buffer_to_active_session() {
 #[test]
 fn close_session_refuses_last_window() {
     let mut harness = EditorTestHarness::with_temp_project(80, 24).unwrap();
-    // id 1 is no longer a magic, undeletable "base": it's just the
+    let base = harness.editor().active_session_id();
+    // The base is no longer magic and undeletable: it's just the
     // window the editor launched into, closable like any other once a
     // second window exists. The only invariant is "the editor always
     // hosts at least one window".
     let id = harness
         .editor_mut()
         .create_window_at(PathBuf::from("/tmp/wt-feat"), "feat".into());
-    harness.editor_mut().set_active_window(id);
+    harness.editor_mut().set_active_window(id.clone());
 
-    // Two windows exist, so closing id 1 (now inactive) succeeds.
-    let removed = harness.editor_mut().close_window(WindowId(1));
-    assert!(removed, "id 1 is closable once another window exists");
+    // Two windows exist, so closing the base (now inactive) succeeds.
+    let removed = harness.editor_mut().close_window(base);
+    assert!(removed, "the base is closable once another window exists");
     assert_eq!(harness.editor().session_count(), 1);
 
     // The sole remaining window must not be closable.

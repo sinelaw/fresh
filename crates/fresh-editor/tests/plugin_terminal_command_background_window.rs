@@ -99,7 +99,7 @@ fn two_windows(script: &str) -> TwoWindows {
     assert_ne!(win_a, win_b);
 
     // The user goes back to A; B keeps running in the background.
-    h.editor_mut().set_active_window(win_a);
+    h.editor_mut().set_active_window(win_a.clone());
     h.process_async_and_render().unwrap();
     assert_eq!(h.editor().active_window().id, win_a);
 
@@ -147,8 +147,8 @@ fn plugin_input_to_background_terminal_does_not_reach_active_terminal() {
     // exits B; a misrouted one exits A. Either way this eventually holds, so
     // a regression fails by assertion rather than by hanging.
     h.wait_until(|h| {
-        let a = h.editor().session(win_a).unwrap();
-        let b = h.editor().session(win_b).unwrap();
+        let a = h.editor().session(win_a.clone()).unwrap();
+        let b = h.editor().session(win_b.clone()).unwrap();
         !a.is_terminal_buffer(buf_a) || !b.is_terminal_buffer(buf_b)
     })
     .unwrap();
@@ -196,7 +196,7 @@ fn plugin_close_of_background_terminal_does_not_close_active_terminal() {
         .unwrap();
 
     {
-        let a = h.editor().session(win_a).unwrap();
+        let a = h.editor().session(win_a.clone()).unwrap();
         assert!(
             a.is_terminal_buffer(buf_a),
             "window A's terminal buffer must survive a plugin closing B's terminal"
@@ -208,7 +208,7 @@ fn plugin_close_of_background_terminal_does_not_close_active_terminal() {
             "window A's `sleep 600` must not have been closed by a plugin \
              targeting B's terminal"
         );
-        let b = h.editor().session(win_b).unwrap();
+        let b = h.editor().session(win_b.clone()).unwrap();
         assert!(
             b.terminal_manager.get(term_b).is_none(),
             "window B's terminal must be closed in B"
@@ -219,7 +219,7 @@ fn plugin_close_of_background_terminal_does_not_close_active_terminal() {
     // read-only scrollback; A is untouched throughout.
     h.wait_until(|h| {
         !h.editor()
-            .session(win_b)
+            .session(win_b.clone())
             .unwrap()
             .is_terminal_buffer(buf_b)
     })

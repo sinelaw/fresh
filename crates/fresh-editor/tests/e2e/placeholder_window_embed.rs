@@ -1,21 +1,19 @@
 //! Issue #1971: a `windowEmbed` naming a window that does not exist froze
 //! the panel it lived in.
 //!
-//! `WidgetSpec::WindowEmbed::window_id` is a `u32`, and its own contract
-//! says an unknown id renders placeholder blanks. But a plugin whose row
-//! has no window *yet* — the orchestrator gives a workspace being created
-//! a synthetic id below every real one — sent a value that could not
-//! deserialise at all, and serde fails the **whole spec**: the host logged
-//! `updateFloatingWidget: invalid spec: invalid value: integer -1000000,
-//! expected u32` and dropped the update. The panel then kept painting the
-//! last spec that *had* parsed. In the orchestrator's picker that was the
-//! "Archiving… / Waiting for git…" card, still up long after the worktree
-//! had moved to `.archived/` and the manifest had been written, and the
-//! picker took no further keys.
+//! The embed's contract says an id that names no window renders
+//! placeholder blanks. But a plugin whose row had no window *yet* sent an
+//! id that could not deserialise at all (a synthetic negative number, when
+//! window ids were numbers), and serde fails the **whole spec**: the host
+//! logged `updateFloatingWidget: invalid spec` and dropped the update. The
+//! panel then kept painting the last spec that *had* parsed. In the
+//! orchestrator's picker that was the "Archiving… / Waiting for git…" card,
+//! still up long after the worktree had moved to `.archived/` and the
+//! manifest had been written, and the picker took no further keys.
 //!
-//! `windowEmbed()` now normalises an id that names no window to 0 — the
-//! value the widget already documents for exactly this state — so the
-//! placeholder renders as blanks and the panel keeps updating.
+//! Window ids are strings now; the fixture embeds a well-formed id that
+//! names no window, so the placeholder renders as blanks and the panel
+//! keeps updating.
 //!
 //! Per CONTRIBUTING.md §2 the assertion is on rendered output only: mount
 //! a panel carrying a placeholder embed and marker V1, replace it with

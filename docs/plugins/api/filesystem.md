@@ -299,7 +299,7 @@ Construct a `WindowPath` — a path that resolves on a specific window's
 authority filesystem, regardless of which window is focused.
 
 ```typescript
-windowPath(windowId: number, path: string): WindowPath;
+windowPath(windowId: WindowId, path: string): WindowPath;
 ```
 
 ### `authorityPath`
@@ -615,7 +615,7 @@ The state is per plugin. It follows the session across saves and
 restores instead of applying globally.
 
 ```typescript
-setWindowState(key: string, value: unknown, windowId?: number | null): boolean;
+setWindowState(key: string, value: unknown, windowId?: WindowId | null): boolean;
 ```
 
 | Parameter | Description |
@@ -744,7 +744,7 @@ clearRemoteIndicatorState(): void;
 ### `openMachine`
 
 Open a machine to read without attaching it to a window.
- `{ kind: "window", window?: number }` borrows a window's own authority
+ `{ kind: "window", window?: WindowId }` borrows a window's own authority
  (the active window's when `window` is omitted): `run` on it runs where
  that window's files are, whichever window is active.
  `{ kind: "ssh" | "kubectl-exec", ... }` connects to a machine nothing is
@@ -754,7 +754,7 @@ Open a machine to read without attaching it to a window.
 ```typescript
 openMachine(spec: {
   kind: "window";
-  window?: number;
+  window?: WindowId;
 } | RemoteAgentTransport | AuthorityPayload): Promise<FreshMachine>;
 ```
 

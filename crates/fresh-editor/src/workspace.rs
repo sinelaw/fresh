@@ -219,7 +219,7 @@ pub struct Workspace {
     /// the next save re-keys the file (then retires the root-keyed
     /// duplicate).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub stable_id: Option<String>,
+    pub stable_id: Option<fresh_core::WindowId>,
 }
 
 /// Now, in Unix epoch milliseconds — the clock behind
@@ -235,19 +235,12 @@ pub fn now_millis() -> u64 {
         .as_millis() as u64
 }
 
-/// Mint a new durable workspace identity: creation-time nanoseconds plus a
+/// Mint a new durable workspace identity — a window's id
+/// ([`fresh_core::WindowId::generate`]): creation-time nanoseconds plus a
 /// process-local sequence number, so two windows created in the same
 /// instant (e.g. a test spawning windows in a loop) can never collide.
-/// Deliberately dependency-free (same approach as the recovery service's
-/// `generate_buffer_id`).
-pub fn generate_stable_id() -> String {
-    use std::sync::atomic::{AtomicU64, Ordering};
-    static SEQ: AtomicU64 = AtomicU64::new(0);
-    let nanos = std::time::SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    format!("ws-{:x}-{:x}", nanos, SEQ.fetch_add(1, Ordering::Relaxed))
+pub fn generate_stable_id() -> fresh_core::WindowId {
+    fresh_core::WindowId::generate()
 }
 
 /// Skip-serialize predicate so workspace files for ordinary local sessions
@@ -1269,8 +1262,9 @@ pub fn get_workspace_path(working_dir: &Path) -> io::Result<PathBuf> {
 /// already is; this is a defensive net so a hand-edited file can never
 /// smuggle path separators or dots into a workspace filename (dots are the
 /// root/id delimiter — see [`workspace_path_for`]).
-fn sanitize_stable_id(stable_id: &str) -> String {
+fn sanitize_stable_id(stable_id: &fresh_core::WindowId) -> String {
     stable_id
+        .as_str()
         .chars()
         .map(|c| {
             if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
@@ -1290,7 +1284,10 @@ fn sanitize_stable_id(stable_id: &str) -> String {
 /// is what distinguishes the workspace (and, in the future, same-root
 /// siblings). Content (`working_dir` inside the file) stays authoritative
 /// wherever names collide.
-pub fn workspace_path_for(working_dir: &Path, stable_id: &str) -> io::Result<PathBuf> {
+pub fn workspace_path_for(
+    working_dir: &Path,
+    stable_id: &fresh_core::WindowId,
+) -> io::Result<PathBuf> {
     Ok(workspace_path_in(
         &get_workspaces_dir()?,
         working_dir,
@@ -1299,7 +1296,11 @@ pub fn workspace_path_for(working_dir: &Path, stable_id: &str) -> io::Result<Pat
 }
 
 /// [`workspace_path_for`] in the workspaces directory `dir`.
-pub fn workspace_path_in(dir: &Path, working_dir: &Path, stable_id: &str) -> PathBuf {
+pub fn workspace_path_in(
+    dir: &Path,
+    working_dir: &Path,
+    stable_id: &fresh_core::WindowId,
+) -> PathBuf {
     let canonical = working_dir
         .canonicalize()
         .unwrap_or_else(|_| working_dir.to_path_buf());
@@ -1314,7 +1315,7 @@ pub fn workspace_path_in(dir: &Path, working_dir: &Path, stable_id: &str) -> Pat
 /// keeps `/a`'s files apart from `/a.b`'s), plus the id recorded inside a
 /// pre-stable-id `<encoded root>.json`. Recovery uses it to leave an entry
 /// stamped for one of them to that workspace.
-pub fn workspace_ids_for_root(root: &Path) -> std::collections::HashSet<String> {
+pub fn workspace_ids_for_root(root: &Path) -> std::collections::HashSet<fresh_core::WindowId> {
     let mut ids = std::collections::HashSet::new();
     let Ok(dir) = get_workspaces_dir() else {
         return ids;
@@ -1339,7 +1340,7 @@ pub fn workspace_ids_for_root(root: &Path) -> std::collections::HashSet<String> 
                 continue;
             };
             if !rest.is_empty() && !rest.contains('.') {
-                ids.insert(rest.to_string());
+                ids.insert(fresh_core::WindowId::from_string(rest));
             }
         }
     }
@@ -1347,7 +1348,11 @@ pub fn workspace_ids_for_root(root: &Path) -> std::collections::HashSet<String> 
     if let Some(id) = std::fs::read_to_string(legacy)
         .ok()
         .and_then(|content| serde_json::from_str::<serde_json::Value>(&content).ok())
-        .and_then(|val| val.get("stable_id")?.as_str().map(str::to_string))
+        .and_then(|val| {
+            val.get("stable_id")?
+                .as_str()
+                .map(fresh_core::WindowId::from_string)
+        })
     {
         ids.insert(id);
     }
@@ -1358,10 +1363,13 @@ pub fn workspace_ids_for_root(root: &Path) -> std::collections::HashSet<String> 
 /// place in their layouts, by recovery id: the unsaved work those
 /// workspaces come back with, which another window on the root leaves to
 /// them.
-pub fn unnamed_refs_for_root(root: &Path, except: &str) -> std::collections::HashSet<String> {
+pub fn unnamed_refs_for_root(
+    root: &Path,
+    except: &fresh_core::WindowId,
+) -> std::collections::HashSet<String> {
     let mut refs = std::collections::HashSet::new();
     for id in workspace_ids_for_root(root) {
-        if id == except {
+        if &id == except {
             continue;
         }
         let Ok(path) = workspace_path_for(root, &id) else {
@@ -1379,7 +1387,7 @@ pub fn unnamed_refs_for_root(root: &Path, except: &str) -> std::collections::Has
 /// dot, and an encoded root never ends in one. Recovery uses it to tell an
 /// entry stamped for some other project's workspace from one whose
 /// workspace was never saved.
-pub fn all_workspace_ids() -> std::collections::HashSet<String> {
+pub fn all_workspace_ids() -> std::collections::HashSet<fresh_core::WindowId> {
     let mut ids = std::collections::HashSet::new();
     let Ok(entries) = get_workspaces_dir().and_then(std::fs::read_dir) else {
         return ids;
@@ -1391,7 +1399,7 @@ pub fn all_workspace_ids() -> std::collections::HashSet<String> {
         };
         if let Some((_, id)) = stem.rsplit_once('.') {
             if !id.is_empty() {
-                ids.insert(id.to_string());
+                ids.insert(fresh_core::WindowId::from_string(id));
             }
         }
     }
@@ -1402,7 +1410,7 @@ pub fn all_workspace_ids() -> std::collections::HashSet<String> {
 struct WorkspaceFileIdentity {
     path: PathBuf,
     saved_at: u64,
-    stable_id: Option<String>,
+    stable_id: Option<fresh_core::WindowId>,
 }
 
 /// All workspace files claiming `working_dir`: the legacy root-keyed name
@@ -1497,7 +1505,7 @@ fn candidate_files_in(dir: &Path, working_dir: &Path) -> io::Result<Vec<Workspac
             stable_id: val
                 .get("stable_id")
                 .and_then(|v| v.as_str())
-                .map(str::to_owned),
+                .map(fresh_core::WindowId::from_string),
         });
     }
     Ok(found)
@@ -1626,7 +1634,7 @@ impl Workspace {
     /// when the id-keyed file is absent (a legacy snapshot the window adopts).
     pub fn load_by_id(
         working_dir: &Path,
-        stable_id: &str,
+        stable_id: &fresh_core::WindowId,
     ) -> Result<Option<Workspace>, WorkspaceError> {
         let path = workspace_path_for(working_dir, stable_id)?;
         if path.exists() {
@@ -1837,7 +1845,10 @@ impl Workspace {
     /// (`workspaces/<encoded-root>.<stable_id>.json`), leaving any co-tenant
     /// workspaces on the same root untouched. Used when one session is closed
     /// or killed. Best-effort: `NotFound` is success (already gone).
-    pub fn delete_by_id(working_dir: &Path, stable_id: &str) -> Result<(), WorkspaceError> {
+    pub fn delete_by_id(
+        working_dir: &Path,
+        stable_id: &fresh_core::WindowId,
+    ) -> Result<(), WorkspaceError> {
         let path = workspace_path_for(working_dir, stable_id)?;
         match std::fs::remove_file(&path) {
             Ok(()) => Ok(()),
@@ -2423,7 +2434,7 @@ mod tests {
             .expect("found by id");
         assert_eq!(loaded.working_dir, root);
         let loaded = Workspace::load(&root).unwrap().expect("found by root");
-        assert_eq!(loaded.stable_id.as_deref(), Some(id.as_str()));
+        assert_eq!(loaded.stable_id.as_ref(), Some(&id));
         assert!(workspace_ids_for_root(&root).contains(&id));
     }
 
@@ -2486,7 +2497,7 @@ mod tests {
     fn workspace_names_that_fit_are_unchanged() {
         let temp = tempfile::TempDir::new().unwrap();
         let _guard = DataDirGuard::new(temp.path());
-        let id = "ws-18a2b3c4d5e6f708-3";
+        let id = &fresh_core::WindowId::from_string("ws-18a2b3c4d5e6f708-3");
         for len in [20, 150, 200, 220] {
             let root = root_of_encoded_len(len);
             let encoded = encode_path_for_filename(&root);

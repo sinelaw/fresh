@@ -53,7 +53,7 @@ fn opening_a_file_open_in_another_workspace_goes_there() {
     let first = h.editor_mut().open_file(&file).unwrap();
 
     let other = h.editor_mut().create_window_at(b, "b".to_string());
-    h.editor_mut().set_active_window(other);
+    h.editor_mut().set_active_window(other.clone());
     h.render().unwrap();
     assert!(
         h.editor_mut().open_file_no_focus(&file).is_err(),

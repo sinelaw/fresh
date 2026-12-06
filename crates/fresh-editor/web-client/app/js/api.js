@@ -7,7 +7,10 @@
 //
 // Events come on these channels: `on` (no payload: "app.ready", "escape",
 // "workspace.trusted", "theme.changed", "explorer.slots": the editor
-// plugins' file-explorer decorations or slots changed), `onBuffer`
+// plugins' file-explorer decorations or slots changed, "window.shown":
+// another workspace's window is shown, in place of the one shown before;
+// what this API says of the workspace and its buffers is now that one's),
+// `onBuffer`
 // ("buffer.changed" with its ops — `onBufferChanged` —, "buffer.saved", "buffer.activated", "buffer.info",
 // "buffer.opened" (a file's buffer, made), "buffer.synced" (its text is
 // its file's again: saved by another client, or reloaded),
@@ -16,7 +19,7 @@
 // `onLspRefresh`; and `onPath` ("explorer.changed" with the path the
 // explorer changed on disk).
 
-import { rpc, failure } from "./rpc.js";
+import { rpcIn, failure } from "./rpc.js";
 import { selectedWordAt } from "./text_ops.js";
 import { whenSynced, filePath } from "./buffer.js";
 import { byteLen as byteLenOf } from "./utf8.js";
@@ -77,17 +80,30 @@ export { textWidth } from "./clusters.js";
 /** function textLines(L: HeldLines) => String[] */
 export function textLines(L) { return L.lines[L.lines.length - 1] === "" ? L.lines.slice(0, -1) : L.lines; }
 
-// The application's buffer a handle is of (none once it is closed).
-const held = (app, buffer) => app.buffers.get(buffer.id);
+// The application's buffer a handle is of (none once it is closed): in
+// its own window, shown or not.
+const held = (app, buffer) => app.windows.get(buffer.window)?.buffers.get(buffer.id);
 // The server document of the buffer a handle names (none: it is gone, or
 // virtual).
 const docOfHeld = (app, buffer) => found(held(app, buffer)).flatMap((b) => listOf(b.doc)).at(0) ?? null;
 
 // ---------------------------------------------------------------- the workspace
 
-export const root = (app) => app.root;
-export const hostName = (app) => app.hostName;
-export const trusted = (app) => app.trusted;
+// The window shown: its workspace's id, which a plugin keeps its state
+// of each workspace by. What a plugin asks of a workspace (its files, its
+// processes, its language servers, its configuration) names the window
+// it is about (`win`): this, taken as the plugin's work starts, or the
+// window a state of the plugin's is of. An answer that comes once another
+// window is shown is still that window's, and what it does is done there;
+// a window that is gone by then refuses it. A buffer's (a handle's) are
+// about its own window (`buffer.window`).
+export const windowId = (app) => app.win.id;
+// Whether workspace `id`'s window is still open here (one closed is let go
+// of, with its work).
+export const windowOpen = (app, id) => app.windows.has(id);
+export const root = (app) => app.win.root;
+export const hostName = (app) => app.win.hostName;
+export const trusted = (app) => app.win.trusted;
 // The settings (a plugin may change them, then saveSettings).
 export const settings = (app) => app.settings;
 // Keep a change a plugin made to the settings (the editor's in its config,
@@ -133,7 +149,9 @@ export const keysByCommand = (app) => new Map(app.keyboard.keysByCommand());
 // Bind `key` to `command` in the editor's configuration, as the editor's
 // keybinding editor writes a binding (`remove`: take the user's binding
 // out): false when the command is the page's own, with no editor action.
-export const bindInConfig = (app, key, command, remove) => app.keyboard.bindInConfig(key, command, remove);
+// (The configuration of window `win`'s folder, as the editor's is its
+// active window's.)
+export const bindInConfig = (app, win, key, command, remove) => app.keyboard.bindInConfig(win, key, command, remove);
 // Whether `command` runs one of the editor's actions (a key can be bound
 // to it in the editor's configuration).
 export const bindable = (app, command) => app.keyboard.actionOf(command).length > 0;
@@ -174,16 +192,17 @@ export const onLspRefresh = (app, f) => app.host.onRefresh((language, what) => {
 // ---------------------------------------------------------------- buffers and views
 
 export const activeBuffer = (app) => { const v = app.view(); return v ? bufferHandle(app, v.buf) : null; };
-export const buffers = (app) => [...app.buffers.values()].map((b) => bufferHandle(app, b));
-export const bufferById = (app, id) => { const b = app.buffers.get(id); return b === undefined ? null : bufferHandle(app, b); };
-export const bufferByPath = (app, path) => { const b = [...app.buffers.values()].find((x) => filePath(x.origin).includes(path)); return b === undefined ? null : bufferHandle(app, b); };
-// `at`: OpenOptions (types/fresh.d.js).
-export const open = async (app, path, at) => (await app.files.open(path, at)).map((v) => bufferHandle(app, v.buf)).at(0) ?? null;
-// The buffer for a file, without showing it.
-export const load = async (app, path) => bufferHandle(app, await app.loadFile(path));
+export const buffers = (app) => [...app.win.buffers.values()].map((b) => bufferHandle(app, b));
+export const bufferById = (app, id) => { const b = app.win.buffers.get(id); return b === undefined ? null : bufferHandle(app, b); };
+export const bufferByPath = (app, path) => { const b = [...app.win.buffers.values()].find((x) => filePath(x.origin).includes(path)); return b === undefined ? null : bufferHandle(app, b); };
+// `at`: OpenOptions (types/fresh.d.js). In window `win`.
+export const open = async (app, win, path, at) => (await app.windowById(win).files.open(path, at)).map((v) => bufferHandle(app, v.buf)).at(0) ?? null;
+// The buffer for a file of window `win`, without showing it.
+export const load = async (app, win, path) => bufferHandle(app, await app.loadFile(app.windowById(win), path));
 // A VirtualOptions (types/fresh.d.js).
-export const createVirtual = (app, o) => bufferHandle(app, app.createVirtual(o));
-export const show = (app, buffer, place) => { const b = held(app, buffer); if (b !== undefined) app.showBuffer(b, place, { preview: null, focus: true }); };
+export const createVirtual = (app, o) => bufferHandle(app, app.createVirtual(app.win, o));
+// (A buffer of a window not shown is shown in none.)
+export const show = (app, buffer, place) => { const b = held(app, buffer); if (b !== undefined && b.window === app.win.id) app.showBuffer(b, place, { preview: null, focus: true }); };
 export const closeBuffer = async (app, buffer) => { const b = held(app, buffer); if (b !== undefined) await app.closeBuffer(b); };
 // The word at byte `pos` of a held buffer, as the editor's Select Word takes
 // it (text_ops.js): its bytes (none: no word there, or not held).
@@ -235,44 +254,47 @@ export const hoverProvider = (app, f) => app.hoverProvide((b, p) => f(bufferHand
 
 // ---------------------------------------------------------------- the workspace's host
 
-// A process run to its end (`opts`: {cwd}): its {code, stdout, stderr}.
-export const runProcess = (app, program, args, opts) => app.runProcess(program, args, opts);
+// A process run to its end on window `win`'s host (`opts`: {cwd}): its
+// {code, stdout, stderr}.
+export const runProcess = (app, win, program, args, opts) => app.runProcess(app.windowById(win), program, args, opts);
 // A process started: a handle with its `id`, its `result` once it exits,
 // and `kill()` (whether it was still running), as the terminal editor's
 // process handles have.
-export const startProcess = (app, program, args, opts) => app.startProcess(program, args, opts, []);
-export const watch = (app, path, f) => app.watch(path, f);
-export const read = async (_app, path) => (await rpc("fs.read", { path })).text;
+export const startProcess = (app, win, program, args, opts) => app.startProcess(app.windowById(win), program, args, opts, []);
+export const watch = (app, win, path, f) => app.watch(app.windowById(win), path, f);
+export const read = async (_app, win, path) => (await rpcIn(win, "fs.read", { path })).text;
 // Fire the editor's plugin hook `e` (editor_plugins.js): what
 // the editor's core fires, from the client feature that does that work here
 // (the language-server answers the editor's own plugins show).
 export const editorHook = (app, e) => { app.editorPlugins.fire(e); };
-export const write = (_app, path, text) => rpc("fs.write", { path, text });
+export const write = (_app, win, path, text) => rpcIn(win, "fs.write", { path, text });
 // The editor's Settings, as its settings screen builds them (types/fresh.d.js
-// `SettingsPages`): its pages, editing layer `layer` ("user" or
+// `SettingsPages`) for window `win`'s folder (as the editor's are for its
+// active window's): its pages, editing layer `layer` ("user" or
 // "project"); the entry editor at the top of `levels` (`EntryLevel`), over
 // the map or array setting at `path`, its control being `control`; that
 // entry saved with its fields (or, `del`, removed); and the edits written
 // to `layer`.
-export const settingsPages = (_app, layer) => rpc("settings.pages", { layer });
-export const settingsEntry = (_app, path, control, levels) => rpc("settings.entry", { path, control, levels });
-export const settingsEntrySave = (_app, path, control, levels, del) => rpc("settings.entry_save", { path, control, levels, delete: del });
-export const settingsSave = (_app, layer, edits, changes, deletions) => rpc("settings.save", { layer, edits, changes, deletions });
-export const list = async (_app, path) => (await rpc("fs.list", { path })).entries;
-export const stat = (_app, path) => rpc("fs.stat", { path });
-export const create = (_app, path, dir) => rpc("fs.create", { path, dir });
-export const rename = (_app, from, to) => rpc("fs.rename", { from, to });
+export const settingsPages = (_app, win, layer) => rpcIn(win, "settings.pages", { layer });
+export const settingsEntry = (_app, win, path, control, levels) => rpcIn(win, "settings.entry", { path, control, levels });
+export const settingsEntrySave = (_app, win, path, control, levels, del) => rpcIn(win, "settings.entry_save", { path, control, levels, delete: del });
+export const settingsSave = (_app, win, layer, edits, changes, deletions) => rpcIn(win, "settings.save", { layer, edits, changes, deletions });
+export const list = async (_app, win, path) => (await rpcIn(win, "fs.list", { path })).entries;
+export const stat = (_app, win, path) => rpcIn(win, "fs.stat", { path });
+export const create = (_app, win, path, dir) => rpcIn(win, "fs.create", { path, dir });
+export const rename = (_app, win, from, to) => rpcIn(win, "fs.rename", { from, to });
 // The file a language server's edit creates, and the file or folder it
 // moves (`ignore`: nothing when the target exists): `{made}`.
-export const createForEdit = (_app, path, ignore) => rpc("fs.create", { path, dir: false, ignore_existing: ignore });
-export const renameForEdit = (_app, from, to, ignore) => rpc("fs.rename", { from, to, ignore_existing: ignore });
-export const remove = (_app, path) => rpc("fs.delete", { path });
-export const copy = (_app, from, to) => rpc("fs.copy", { from, to });
-export const findFiles = async (_app, query) => (await rpc("fs.find", { query })).files;
-// Explorer rows with their slots, resolved by the server in theme `theme`
-// (the editor plugins' decorations and overrides, file-type icons), with
-// the files that hold unsaved changes: one per row, in order.
-export const explorerRows = async (_app, theme, rows, unsaved) => (await rpc("explorer.rows", { theme, rows, unsaved })).rows;
+export const createForEdit = (_app, win, path, ignore) => rpcIn(win, "fs.create", { path, dir: false, ignore_existing: ignore });
+export const renameForEdit = (_app, win, from, to, ignore) => rpcIn(win, "fs.rename", { from, to, ignore_existing: ignore });
+export const remove = (_app, win, path) => rpcIn(win, "fs.delete", { path });
+export const copy = (_app, win, from, to) => rpcIn(win, "fs.copy", { from, to });
+export const findFiles = async (_app, win, query) => (await rpcIn(win, "fs.find", { query })).files;
+// Explorer rows of window `win` with their slots, resolved by the server
+// in theme `theme` (the editor plugins' decorations and overrides,
+// file-type icons), with the files that hold unsaved changes: one per
+// row, in order.
+export const explorerRows = async (_app, win, theme, rows, unsaved) => (await rpcIn(win, "explorer.rows", { theme, rows, unsaved })).rows;
 // Every match of `query` in a buffer, found by the editor's buffer search
 // on its document (the server's, once this client's edits are in): byte
 // ranges ({pos, len}), the first `max`, whether there were more, and why
@@ -293,14 +315,15 @@ export const expandReplacements = async (app, buffer, query, o, matches, replace
   for (const b of found(held(app, buffer))) {
     for (const f of b.file) {
       await whenSynced(f);
-      return (await rpc("doc.expand", { doc: f.doc, version: f.version, pattern: query, case: o.case, whole: o.whole, matches: matches.map((m) => [m.pos, m.len]), replacement })).texts;
+      return (await rpcIn(f.workspace, "doc.expand", { doc: f.doc, version: f.version, pattern: query, case: o.case, whole: o.whole, matches: matches.map((m) => [m.pos, m.len]), replacement })).texts;
     }
   }
   throw new Error("the buffer has no document");
 };
-// The editor's themes: [{key, name}], and one fully resolved.
-export const themes = async (_app) => (await rpc("theme.list", {})).themes;
-export const theme = (_app, key) => rpc("theme.get", { key });
+// The editor's themes (the user's own from window `win`'s host): [{key,
+// name}], and one fully resolved.
+export const themes = async (_app, win) => (await rpcIn(win, "theme.list", {})).themes;
+export const theme = (_app, win, key) => rpcIn(win, "theme.get", { key });
 
 // ---------------------------------------------------------------- syntax
 
@@ -345,11 +368,11 @@ export const lspOffers = (app, buffer, method) => { const b = held(app, buffer);
 // A request about a buffer is sent once every edit made in it here is
 // sequenced: the server then has the text its positions were taken from.
 const edited = async (app, buffer) => { for (const b of found(held(app, buffer))) for (const f of b.file) await whenSynced(f); };
-export const lspRequest = async (app, buffer, method, params) => { await edited(app, buffer); return rpc("lsp.call", { doc: docOfHeld(app, buffer), method, params, pos: null }); };
-export const lspRequestAt = async (app, buffer, method, params, pos) => { await edited(app, buffer); return rpc("lsp.call", { doc: docOfHeld(app, buffer), method, params, pos }); };
+export const lspRequest = async (app, buffer, method, params) => { await edited(app, buffer); return rpcIn(buffer.window, "lsp.call", { doc: docOfHeld(app, buffer), method, params, pos: null }); };
+export const lspRequestAt = async (app, buffer, method, params, pos) => { await edited(app, buffer); return rpcIn(buffer.window, "lsp.call", { doc: docOfHeld(app, buffer), method, params, pos }); };
 // A request about no document (`workspace/symbol`, `completionItem/resolve`)
-// to `language`'s server.
-export const lspWorkspaceRequest = (_app, language, method, params) => rpc("lsp.call", { language, method, params });
+// to `language`'s server in window `win`.
+export const lspWorkspaceRequest = (_app, win, language, method, params) => rpcIn(win, "lsp.call", { language, method, params });
 // LSP (line, character) to a byte offset in a held buffer, and back.
 export const lspOffset = (app, buffer, line, character) => { const b = held(app, buffer); return b !== undefined ? lspOffsetIn(b, line, character) : null; };
 export const lspPosition = (app, buffer, pos) => { const b = held(app, buffer); return b !== undefined ? lspPositionIn(b, pos) : null; };
@@ -357,10 +380,10 @@ export const lspPosition = (app, buffer, pos) => { const b = held(app, buffer); 
 // covers the byte at its position), by start.
 export const diagnostics = (app, buffer, start, end) => found(held(app, buffer)).flatMap((b) => b.decor.diagsIn(start, end)).map((d) => ({ start: d.start, end: d.end, severity: d.severity, message: d.message, source: d.source }));
 // The languages with a server on the host.
-export const lspLanguages = (app) => [...app.lspLanguages];
-// Which servers run: {language: running}.
-export const lspStatus = (_app) => rpc("lsp.status", {});
-// Stop a language's server (until restarted), or start it again; both
-// resolve with {language: running}.
-export const lspStop = (_app, language) => rpc("lsp.stop", { language });
-export const lspRestart = (_app, language) => rpc("lsp.restart", { language });
+export const lspLanguages = (app) => [...app.win.lspLanguages];
+// Which servers run in window `win`: {language: running}.
+export const lspStatus = (_app, win) => rpcIn(win, "lsp.status", {});
+// Stop a language's server there (until restarted), or start it again;
+// both resolve with {language: running}.
+export const lspStop = (_app, win, language) => rpcIn(win, "lsp.stop", { language });
+export const lspRestart = (_app, win, language) => rpcIn(win, "lsp.restart", { language });

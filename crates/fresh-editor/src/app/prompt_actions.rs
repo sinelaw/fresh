@@ -904,7 +904,7 @@ impl Editor {
         );
 
         let active_buffer = self.active_buffer();
-        match self.save_shared_doc_as(self.active_window, active_buffer, &full_path) {
+        match self.save_shared_doc_as(self.active_window.clone(), active_buffer, &full_path) {
             Ok(()) => {
                 // The content is in the file now. Left behind, the entry came
                 // back as an unsaved buffer at the next switch to this
@@ -992,7 +992,7 @@ impl Editor {
                     "after_file_save",
                     crate::services::plugins::hooks::HookArgs::AfterFileSave {
                         buffer_id: self.active_buffer(),
-                        window_id: self.active_window.0,
+                        window_id: self.active_window.clone(),
                         path: full_path.clone(),
                     },
                 );
@@ -1895,7 +1895,7 @@ impl Editor {
 
         let (success, message) = if let Some(name) = server_name {
             // Restart a specific server
-            let __active_id = self.active_window;
+            let __active_id = self.active_window.clone();
             if let Some(lsp) = self.windows.get_mut(&__active_id).map(|w| &mut w.lsp) {
                 lsp.manual_restart_server(language, name, file_path.as_deref())
             } else {
@@ -1903,7 +1903,7 @@ impl Editor {
             }
         } else {
             // Restart all enabled servers for the language
-            let __active_id = self.active_window;
+            let __active_id = self.active_window.clone();
             if let Some(lsp) = self.windows.get_mut(&__active_id).map(|w| &mut w.lsp) {
                 lsp.manual_restart(language, file_path.as_deref())
             } else {

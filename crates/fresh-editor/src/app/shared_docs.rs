@@ -219,7 +219,7 @@ impl Editor {
         let targets: Vec<(fresh_core::WindowId, BufferId)> = self
             .windows
             .iter()
-            .flat_map(|(w, win)| win.shared_docs.keys().map(move |b| (*w, *b)))
+            .flat_map(|(w, win)| win.shared_docs.keys().map(move |b| (w.clone(), *b)))
             .collect();
         // What the servers in this process did so far, to their documents'
         // followers: every window's client, one with no document open among
@@ -279,7 +279,7 @@ impl Editor {
         let deadline = std::time::Instant::now() + FLUSH_TIMEOUT;
         loop {
             for b in &buffers {
-                self.sync_shared_doc(window, *b);
+                self.sync_shared_doc(window.clone(), *b);
             }
             let settled = self
                 .windows
@@ -392,7 +392,7 @@ impl Editor {
         }
 
         if let Some(info) = format {
-            self.follow_doc_format(window, buffer, &info);
+            self.follow_doc_format(window.clone(), buffer, &info);
         }
         if refused.is_some() {
             // What came before the server's text is in it.
@@ -407,7 +407,7 @@ impl Editor {
                     .and_then(|w| w.buffers.get(&buffer))
                     .and_then(|s| s.buffer.file_path().map(|p| p.display().to_string()))
                     .unwrap_or_else(|| "the buffer".to_string());
-                let said = match self.restart_from_server(window, buffer) {
+                let said = match self.restart_from_server(window.clone(), buffer) {
                     Ok(()) => format!("{name}: the server refused an edit ({why}); reloaded"),
                     Err(e) => format!(
                         "{name}: the server refused an edit ({why}); and could not reload it: {e:#}"
@@ -420,7 +420,7 @@ impl Editor {
             }
         };
         if reloaded && !restarted {
-            if let Err(e) = self.reread_buffer(window, buffer) {
+            if let Err(e) = self.reread_buffer(window.clone(), buffer) {
                 tracing::warn!("buffer {buffer:?}: not read again: {e:#}");
                 if let Some(s) = self
                     .windows
@@ -433,7 +433,7 @@ impl Editor {
         }
         let changed = reloaded || restarted || !remote.is_empty();
         if changed {
-            self.with_window_retargeted(window, |ed| {
+            self.with_window_retargeted(window.clone(), |ed| {
                 // A read of the file leaves the cursors where they were
                 // (clamped to the new text), as a revert does; another
                 // client's edit moves them along.
@@ -605,7 +605,7 @@ impl Editor {
                 .ok_or_else(|| anyhow::anyhow!("the window is gone"))
         }
         let (shared, doc) = {
-            let sync = docs(win(self, window)?, buffer)?;
+            let sync = docs(win(self, window.clone())?, buffer)?;
             sync.inflight = None;
             sync.pending.clear();
             (Arc::clone(&sync.docs), sync.doc)
@@ -613,7 +613,7 @@ impl Editor {
         let (info, current) = shared.current(doc)?;
         let version = match current {
             Current::Text(text) => {
-                let w = win(self, window)?;
+                let w = win(self, window.clone())?;
                 let state = w
                     .buffers
                     .get_mut(&buffer)
@@ -626,8 +626,8 @@ impl Editor {
                 text.version
             }
             Current::Changes(at, changes) => {
-                self.reread_buffer(window, buffer)?;
-                if let Some(state) = win(self, window)?.buffers.get_mut(&buffer) {
+                self.reread_buffer(window.clone(), buffer)?;
+                if let Some(state) = win(self, window.clone())?.buffers.get_mut(&buffer) {
                     crate::services::recovery::fill(
                         &mut state.buffer,
                         crate::services::recovery::Content::Chunks(changes),
@@ -636,7 +636,7 @@ impl Editor {
                 at
             }
             Current::File(at) => {
-                self.reread_buffer(window, buffer)?;
+                self.reread_buffer(window.clone(), buffer)?;
                 at
             }
         };
@@ -662,7 +662,7 @@ impl Editor {
             .shared_doc_of_buffer(buffer)
             .ok_or_else(|| anyhow::anyhow!("not one of the workspace's documents"))?;
         docs.reload_in(doc, encoding.display_name())?;
-        let window = self.active_window;
+        let window = self.active_window.clone();
         self.sync_shared_doc(window, buffer);
         // What the next save writes the text in.
         if let Some(s) = self.buffers_mut().get_mut(&buffer) {
@@ -683,7 +683,7 @@ impl Editor {
         // The file's text is the buffer's when the revert returns, as the
         // editor's own revert leaves it (a server in this process has
         // sent it already).
-        let window = self.active_window;
+        let window = self.active_window.clone();
         self.sync_shared_doc(window, buffer);
         true
     }
@@ -726,7 +726,7 @@ impl Editor {
             .and_then(|w| w.buffers.get(&buffer))
             .and_then(|s| s.buffer.file_path().map(Path::to_path_buf))
             .ok_or_else(|| anyhow::anyhow!("Cannot save: the buffer has no file"))?;
-        let (docs, doc) = self.settle_shared_doc(window, buffer)?;
+        let (docs, doc) = self.settle_shared_doc(window.clone(), buffer)?;
         self.saved_by_server(window, buffer, &path, || docs.save(doc).map(|_| ()))
     }
 
@@ -748,8 +748,8 @@ impl Editor {
         if own {
             return self.save_shared_doc(window, buffer);
         }
-        self.share_new_doc(window, buffer)?;
-        let (docs, doc) = self.settle_shared_doc(window, buffer)?;
+        self.share_new_doc(window.clone(), buffer)?;
+        let (docs, doc) = self.settle_shared_doc(window.clone(), buffer)?;
         self.saved_by_server(window, buffer, path, || docs.save_as(doc, path).map(|_| ()))
     }
 
@@ -881,7 +881,7 @@ impl Editor {
         })?;
         let deadline = std::time::Instant::now() + FLUSH_TIMEOUT;
         loop {
-            self.sync_shared_doc(window, buffer);
+            self.sync_shared_doc(window.clone(), buffer);
             let settled = self
                 .windows
                 .get(&window)
@@ -917,10 +917,10 @@ impl Editor {
                 .and_then(|w| w.buffers.get_mut(&buffer))
                 .ok_or_else(|| anyhow::anyhow!("Cannot save: the buffer is gone"))
         }
-        let s = state(self, window, buffer)?;
+        let s = state(self, window.clone(), buffer)?;
         let journaled = s.buffer.begin_external_save(path, s.buffer.written_len()?);
         if let Err(e) = save() {
-            if let Ok(s) = state(self, window, buffer) {
+            if let Ok(s) = state(self, window.clone(), buffer) {
                 s.buffer.abandon_external_save(journaled);
             }
             // A save the server staged for sudo: its temp file is the

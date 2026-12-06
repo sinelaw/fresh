@@ -4174,7 +4174,7 @@ fn node_body(spec: &WidgetSpec, width: u16, cx: &Ctx<'_>, site: Site) -> Node<Ui
         // the spec's `rows`, unchanged — a plugin sizes its own embed.
         WidgetSpec::WindowEmbed {
             window_id, rows, ..
-        } => fresh_ui::host(super::frame::embed_host_id(*window_id))
+        } => fresh_ui::host(super::frame::embed_host_id(window_id))
             .h(Sizing::Cells((*rows).min(u16::MAX as u32) as u16)),
         // **Unreachable, and the attribute is the proof**: the arms above are
         // exhaustive over `WidgetSpec`, which is what lets a card list build
@@ -6182,7 +6182,7 @@ pub(crate) mod tests {
         // described, so the gate has been deleted — and this case simply
         // renders, like the rest.
         let embed = WidgetSpec::WindowEmbed {
-            window_id: 1,
+            window_id: fresh_core::WindowId::from_string("ws-1"),
             rows: 3,
             key: None,
         };

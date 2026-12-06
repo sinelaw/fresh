@@ -163,7 +163,8 @@ all.
 
 *What a script cannot rely on.* The window it starts on is only the *starting*
 window — the user keeps working, so after an `await` the active window may be
-someone else's. `FRESH_WINDOW_ID` holds the token's window, and the
+someone else's. `FRESH_WINDOW_ID` holds the token's window (its workspace's durable id,
+`ws-…`, so it still names that window after a restart), and the
 window-addressed API calls (`editor.windowPath`, `openFileInBackground`) take it
 explicitly. That is advice, not enforcement; a deterministic window-targeting
 API is the real fix and is still open (see below).
