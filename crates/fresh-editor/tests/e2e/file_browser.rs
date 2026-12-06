@@ -1463,3 +1463,65 @@ fn test_file_browser_page_down_moves_by_the_window() {
     harness.render().unwrap();
     assert_eq!(selected(&harness), Some(from));
 }
+
+/// Issue #3874: navigating into a directory with Tab clears the prompt, and
+/// the new listing must not keep the filter the user typed in the previous
+/// directory. A stale filter shows up two ways on screen: dotfiles whose
+/// name it prefixes stay revealed, and entries it does not match stay
+/// dimmed even though the prompt is empty.
+#[test]
+fn test_file_browser_navigate_clears_stale_filter_issue_3874() {
+    let temp_dir = TempDir::new().unwrap();
+    let project_root = temp_dir.path().to_path_buf();
+
+    let cfg = project_root.join(".cfg");
+    fs::create_dir(&cfg).unwrap();
+    // Prefixed by the stale ".cfg" filter, so it would be revealed by it.
+    fs::write(cfg.join(".cfg_local"), "hidden").unwrap();
+    // Does not fuzzy-match ".cfg": dimmed under the stale filter.
+    fs::write(cfg.join("alpha.txt"), "a").unwrap();
+    // Fuzzy-matches ".cfg": rendered normally under the stale filter.
+    fs::write(cfg.join("x.cfg.txt"), "x").unwrap();
+    fs::write(project_root.join("top.txt"), "top").unwrap();
+
+    let mut harness = EditorTestHarness::with_config_and_working_dir(
+        100,
+        30,
+        Default::default(),
+        project_root.clone(),
+    )
+    .unwrap();
+
+    harness
+        .send_key(KeyCode::Char('o'), KeyModifiers::CONTROL)
+        .unwrap();
+    harness
+        .wait_until(|h| h.screen_to_string().contains("top.txt"))
+        .expect("Files should load");
+
+    // Filter down to the hidden directory, then Tab into it.
+    harness.type_text(".cfg").unwrap();
+    harness
+        .wait_until(|h| h.screen_to_string().contains(".cfg"))
+        .expect("Typing '.cfg' should reveal the hidden directory");
+    harness.send_key(KeyCode::Tab, KeyModifiers::NONE).unwrap();
+    harness
+        .wait_until(|h| {
+            let s = h.screen_to_string();
+            s.contains("alpha.txt") && s.contains("x.cfg.txt")
+        })
+        .expect("Tab should navigate into .cfg");
+
+    // The prompt is empty, so hidden files are not revealed.
+    harness.assert_screen_not_contains(".cfg_local");
+
+    // And no entry is dimmed: both files render with the same style.
+    let (ax, ay) = harness.find_text_on_screen("alpha.txt").unwrap();
+    let (xx, xy) = harness.find_text_on_screen("x.cfg.txt").unwrap();
+    let alpha_style = harness.get_cell_style(ax, ay).unwrap_or_default();
+    let x_style = harness.get_cell_style(xx, xy).unwrap_or_default();
+    assert_eq!(
+        alpha_style.fg, x_style.fg,
+        "alpha.txt should not be dimmed by the previous directory's filter"
+    );
+}
