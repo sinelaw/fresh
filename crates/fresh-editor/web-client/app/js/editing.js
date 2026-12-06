@@ -1040,7 +1040,10 @@ export class Editing {
     // Its first line, then each line that starts before its end.
     const lines = [L.indexOf(s.start)];
     for (let i = lines[0] + 1; i < L.count && L.starts[i] < s.end && L.starts[i] < b.len; i++) lines.push(i);
-    const heads = lines.map((i) => b.textRange(L.starts[i], Math.min(L.heldEnd(), L.starts[i] + COMMENT_HEAD)) ?? "");
+    // Each cut on a character boundary.
+    /** function headEnd(i: Number) => Number */
+    function headEnd(i) { return L.starts[i] + COMMENT_HEAD < L.heldEnd() ? L.charStart(L.starts[i] + COMMENT_HEAD) : L.heldEnd(); }
+    const heads = lines.map((i) => b.textRange(L.starts[i], headEnd(i)) ?? "");
     const t = toggleComment(prefix, heads);
     if (t.patches.length === 0) return;
     /** const ops: Op[] */

@@ -54,8 +54,11 @@ export function wordMotion(motion, before, after, p) {
 /** function around(b: Buffer, p: Number) => {before: String, after: String} */
 export function around(b, p) {
   const L = b.held;
-  const before = b.textRange(Math.max(L.start, p - WINDOW), p);
-  const after = b.textRange(p, Math.min(L.heldEnd(), p + WINDOW));
+  // Cut on character boundaries: the window's byte bounds can fall
+  // inside one.
+  const before = b.textRange(L.charStart(Math.max(L.start, p - WINDOW)), p);
+  const end = L.heldEnd();
+  const after = b.textRange(p, p + WINDOW < end ? L.charStart(p + WINDOW) : end);
   return { before: before ?? "", after: after ?? "" };
 }
 

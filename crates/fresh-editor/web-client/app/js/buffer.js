@@ -249,6 +249,16 @@ export class Lines {
     }
     return at;
   }
+  // The document byte of the last code point boundary at or before
+  // document byte `b` (a window cut by bytes, such as a word motion's,
+  // whose end falls inside a character). `b` is held.
+  /** method charStart(b: Number) => Number */
+  charStart(b) {
+    const i = this.indexOf(b);
+    if (i < 0) throw new Error(`byte ${b} is not held`);
+    if (b > this.lineEnd(i)) return b;
+    return this.starts[i] + this.byteAt(i, this.idxBefore(i, b - this.starts[i]));
+  }
   // The UTF-16 index `idx` of line `i` from outside (a language server's
   // column, a column typed): clamped to the line, and back to a code point
   // boundary from the second half of a surrogate pair.
