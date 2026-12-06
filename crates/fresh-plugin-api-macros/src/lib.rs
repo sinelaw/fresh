@@ -729,7 +729,7 @@ interface MouseClickHookArgs {
   row: number;
   /** Mouse button: "left", "right", "middle". */
   button: string;
-  /** Modifier keys (e.g. "shift"). */
+  /** Modifier keys held, joined by "+" in the order ctrl, alt, shift (e.g. "ctrl", "ctrl+shift"); "" for none. */
   modifiers: string;
   /** X offset of the content area the click landed in. */
   content_x: number;

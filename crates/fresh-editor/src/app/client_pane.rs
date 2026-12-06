@@ -284,17 +284,19 @@ impl Editor {
         // A live terminal's grid over the rows the text pass drew, as the
         // terminal's own pane paints it.
         let win = self.windows.get(&window)?;
+        // The gutter the pass just drew: `render_view` reconciled this one
+        // pane into the buffer's margins a moment ago, so they are its own.
+        let gutter = win
+            .buffers
+            .get(&buffer)
+            .map(|s| s.margins.left_total_width() as u16)
+            .unwrap_or(0);
         // Its caret is the terminal's cursor, not the cursor of the text
         // behind the grid (which sits at the start, and blinked there). The
         // grid does not paint the cursor into the cells: the view draws it
         // as its caret, so there is one cursor.
         if win.is_terminal_buffer(buffer) {
             if win.split_terminal_scrollback(leaf, buffer) {
-                let gutter = win
-                    .buffers
-                    .get(&buffer)
-                    .map(|s| s.margins.left_total_width() as u16)
-                    .unwrap_or(0);
                 win.paint_terminal_scrollback_images(
                     &mut cells, buffer, area, &rows, gutter, false,
                 );
@@ -308,6 +310,7 @@ impl Editor {
             leaf,
             area,
             rows,
+            gutter,
             caret,
             true,
             caret_by_terminal,

@@ -3053,6 +3053,9 @@ function on_review_mouse_click(data: {
     content_x: number; content_y: number;
     buffer_id: number | null; buffer_row: number | null; buffer_col: number | null;
 }): void {
+    // Right and middle presses are reported too; only a left click is a
+    // focus or fold gesture here.
+    if (data.button !== "left") return;
     if (state.groupId === null) return;
     if (data.buffer_id === null || data.buffer_row === null) return;
 

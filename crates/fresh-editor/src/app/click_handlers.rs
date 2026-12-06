@@ -62,7 +62,7 @@ impl Editor {
                         .collapsed_header_bytes(&state.buffer, &state.marker_list)
                 })
                 .unwrap_or_default();
-            (state.margins.left_total_width() as u16, headers)
+            (self.pane_gutter_width(*split_id, *buffer_id), headers)
         };
 
         let cached_mappings = self
@@ -121,6 +121,102 @@ impl Editor {
         None
     }
 
+    /// The buffer row and byte column of a press on `buffer_id`'s pane, as
+    /// the `mouse_click` hook reports them.
+    ///
+    /// **A described pane has no screen-to-line projection, and must say
+    /// so rather than answer.** Its content is the panel's subtree, not the
+    /// buffer's leaf, so no rows are settled for it and a byte would be a
+    /// number that is wrong for every click but one; `None` is what the
+    /// `mouse_click` hook's `Option` fields mean by "no position".
+    fn click_buffer_row_col(
+        &self,
+        buffer_id: BufferId,
+        byte: Option<usize>,
+    ) -> (Option<u32>, Option<u32>) {
+        if self.pane_panel_is_described(buffer_id) {
+            return (None, None);
+        }
+        let Some(byte_pos) = byte else {
+            return (None, None);
+        };
+        let Some(state) = self
+            .windows
+            .get(&self.active_window)
+            .and_then(|w| w.buffers.get(&buffer_id))
+        else {
+            return (None, None);
+        };
+        let (line, col_b) = state.buffer.position_to_line_col(byte_pos);
+        (
+            Some(line.min(u32::MAX as usize) as u32),
+            Some(col_b.min(u32::MAX as usize) as u32),
+        )
+    }
+
+    /// Tell plugins listening on `mouse_click` about a press on a pane's
+    /// content: which button, and every modifier held with it (#3932).
+    #[allow(clippy::too_many_arguments)]
+    fn run_mouse_click_hook(
+        &self,
+        button: &str,
+        modifiers: crossterm::event::KeyModifiers,
+        col: u16,
+        row: u16,
+        content_rect: ratatui::layout::Rect,
+        buffer_id: BufferId,
+        (buffer_row, buffer_col): (Option<u32>, Option<u32>),
+    ) {
+        let plugins = self.plugin_manager.read().unwrap();
+        if !plugins.has_subscribers("mouse_click") {
+            return;
+        }
+        plugins.run_hook(
+            "mouse_click",
+            HookArgs::MouseClick {
+                column: col,
+                row,
+                button: button.to_string(),
+                modifiers: mouse_click_modifiers(modifiers),
+                content_x: content_rect.x,
+                content_y: content_rect.y,
+                buffer_id: Some(buffer_id.0 as u64),
+                buffer_row,
+                buffer_col,
+            },
+        );
+    }
+
+    /// A right or middle press on a pane's content: the `mouse_click` hook
+    /// hears it, as its documentation promises, and nothing else changes —
+    /// the press is not the pane's to act on (`UiFact::PaneContentAuxPress`).
+    pub(crate) fn aux_press_pane_content(
+        &self,
+        pane: crate::model::event::LeafId,
+        byte: Option<usize>,
+        col: u16,
+        row: u16,
+        button: &str,
+        modifiers: crossterm::event::KeyModifiers,
+    ) {
+        let (Some(buffer_id), Some(content_rect)) = (
+            self.active_window().pane_buffer(pane),
+            self.pane_content_rect(pane),
+        ) else {
+            return;
+        };
+        let position = self.click_buffer_row_col(buffer_id, byte);
+        self.run_mouse_click_hook(
+            button,
+            modifiers,
+            col,
+            row,
+            content_rect,
+            buffer_id,
+            position,
+        );
+    }
+
     /// Handle click in editor content area
     #[allow(clippy::too_many_arguments)]
     pub(super) fn handle_editor_click(
@@ -136,45 +232,7 @@ impl Editor {
         use crate::model::event::{CursorId, Event};
         use crossterm::event::KeyModifiers;
 
-        // Build modifiers string for plugins
-        let modifiers_str = if modifiers.contains(KeyModifiers::SHIFT) {
-            "shift".to_string()
-        } else {
-            String::new()
-        };
-
-        // Compute buffer-local row/col once. Both the widget hit-test
-        // and the mouse_click hook need them, and the cost (a single
-        // `screen_to_buffer_position` call) is non-trivial — share the
-        // result.
-        // **A described pane has no screen-to-line projection, and must say
-        // so rather than answer.** Its content is the panel's subtree, not
-        // the buffer's leaf, so no rows are settled for it and a byte would
-        // be a number that is wrong for every click but one; `None` is what
-        // both readers below expect for "no position", and what the
-        // `mouse_click` hook's `Option` fields mean.
-        let described_pane = self.pane_panel_is_described(buffer_id);
-        let (mc_buffer_row, mc_buffer_col) = match byte.filter(|_| !described_pane) {
-            Some(byte_pos) => {
-                let state = self
-                    .windows
-                    .get(&self.active_window)
-                    .map(|w| &w.buffers)
-                    .expect("active window present")
-                    .get(&buffer_id);
-                match state {
-                    Some(s) => {
-                        let (line, col_b) = s.buffer.position_to_line_col(byte_pos);
-                        (
-                            Some(line.min(u32::MAX as usize) as u32),
-                            Some(col_b.min(u32::MAX as usize) as u32),
-                        )
-                    }
-                    None => (None, None),
-                }
-            }
-            None => (None, None),
-        };
+        let (mc_buffer_row, mc_buffer_col) = self.click_buffer_row_col(buffer_id, byte);
 
         // A press on a widget never reaches here: a mounted panel's widgets
         // are nodes in the tree, and a node answers its own press and stops
@@ -195,27 +253,15 @@ impl Editor {
 
         // Dispatch MouseClick hook to plugins
         // Plugins can handle clicks on their virtual buffers
-        if self
-            .plugin_manager
-            .read()
-            .unwrap()
-            .has_subscribers("mouse_click")
-        {
-            self.plugin_manager.read().unwrap().run_hook(
-                "mouse_click",
-                HookArgs::MouseClick {
-                    column: col,
-                    row,
-                    button: "left".to_string(),
-                    modifiers: modifiers_str,
-                    content_x: content_rect.x,
-                    content_y: content_rect.y,
-                    buffer_id: Some(buffer_id.0 as u64),
-                    buffer_row: mc_buffer_row,
-                    buffer_col: mc_buffer_col,
-                },
-            );
-        }
+        self.run_mouse_click_hook(
+            "left",
+            modifiers,
+            col,
+            row,
+            content_rect,
+            buffer_id,
+            (mc_buffer_row, mc_buffer_col),
+        );
 
         // Fixed buffer-group panels (toolbars/headers/footers) aren't
         // interactive targets: focusing them would let arrow keys move an
@@ -324,6 +370,8 @@ impl Editor {
             modifiers.contains(KeyModifiers::SHIFT) || modifiers.contains(KeyModifiers::CONTROL);
         let add_cursor = self.alt_click_adds_cursor(modifiers, buffer_id);
 
+        let pane_gutter_width = self.pane_gutter_width(split_id, buffer_id);
+
         // Calculate clicked position in buffer
         let (toggle_fold_byte, onclick_action, click_target, cursor_snapshot) = if let Some(state) =
             self.windows
@@ -332,7 +380,7 @@ impl Editor {
                 .expect("active window present")
                 .get(&buffer_id)
         {
-            let gutter_width = state.margins.left_total_width() as u16;
+            let gutter_width = pane_gutter_width;
 
             // **The byte is the leaf's; the overshoot is read from the same
             // rows.** The press carries the byte the pane's leaf answered
@@ -749,5 +797,46 @@ impl Editor {
             None => self.active_window_mut().mouse_state.drag = None,
         }
         Ok(())
+    }
+}
+
+/// The modifiers held with a click, as the `mouse_click` hook spells them:
+/// `"ctrl"`, `"alt"` and `"shift"`, in that order, joined by `+`
+/// (`"ctrl+shift"`), and `""` for none.
+pub(crate) fn mouse_click_modifiers(modifiers: crossterm::event::KeyModifiers) -> String {
+    use crossterm::event::KeyModifiers;
+    [
+        (KeyModifiers::CONTROL, "ctrl"),
+        (KeyModifiers::ALT, "alt"),
+        (KeyModifiers::SHIFT, "shift"),
+    ]
+    .into_iter()
+    .filter(|(m, _)| modifiers.contains(*m))
+    .map(|(_, name)| name)
+    .collect::<Vec<_>>()
+    .join("+")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::mouse_click_modifiers;
+    use crossterm::event::KeyModifiers;
+
+    /// Every modifier held with a click reaches the hook, not just Shift
+    /// (#3932).
+    #[test]
+    fn mouse_click_modifiers_names_every_held_modifier() {
+        assert_eq!(mouse_click_modifiers(KeyModifiers::NONE), "");
+        assert_eq!(mouse_click_modifiers(KeyModifiers::SHIFT), "shift");
+        assert_eq!(mouse_click_modifiers(KeyModifiers::CONTROL), "ctrl");
+        assert_eq!(mouse_click_modifiers(KeyModifiers::ALT), "alt");
+        assert_eq!(
+            mouse_click_modifiers(KeyModifiers::CONTROL | KeyModifiers::SHIFT),
+            "ctrl+shift"
+        );
+        assert_eq!(
+            mouse_click_modifiers(KeyModifiers::SHIFT | KeyModifiers::ALT | KeyModifiers::CONTROL),
+            "ctrl+alt+shift"
+        );
     }
 }
