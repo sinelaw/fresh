@@ -970,13 +970,39 @@ pub(crate) fn placeholder_hint_text(kb: &crate::input::keybindings::KeybindingRe
 mod placeholder_hint_tests {
     use super::placeholder_hint_text;
     use crate::config::{Config, Keybinding};
-    use crate::input::keybindings::KeybindingResolver;
+    use crate::input::keybindings::{format_keybinding, KeybindingResolver};
+    use crossterm::event::{KeyCode, KeyModifiers};
 
     fn bind(key: &str, mods: &[&str], action: &str, when: &str) -> Keybinding {
         serde_json::from_value(serde_json::json!({
             "key": key, "modifiers": mods, "action": action, "when": when
         }))
         .unwrap()
+    }
+
+    // Expected labels go through the same formatter the hint uses, so the
+    // assertions hold on every platform (macOS spells modifiers ⌃ ⌥ ⇧).
+    const CTRL: KeyModifiers = KeyModifiers::CONTROL;
+    const ALT: KeyModifiers = KeyModifiers::ALT;
+    const NONE: KeyModifiers = KeyModifiers::NONE;
+    fn ctrl_shift() -> KeyModifiers {
+        KeyModifiers::CONTROL | KeyModifiers::SHIFT
+    }
+
+    /// The display label of a key or key sequence.
+    fn keys(seq: &[(char, KeyModifiers)]) -> String {
+        seq.iter()
+            .map(|(c, m)| format_keybinding(&KeyCode::Char(*c), m))
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
+    fn entry(key: &str, label: &str) -> String {
+        format!("{key}  {label}")
+    }
+
+    fn hint_of(entries: &[String]) -> String {
+        entries.join("   ·   ")
     }
 
     #[test]
@@ -987,7 +1013,11 @@ mod placeholder_hint_tests {
         };
         assert_eq!(
             placeholder_hint_text(&KeybindingResolver::new(&config)),
-            "Ctrl+P  command palette   ·   Ctrl+O  open file   ·   Ctrl+E  file explorer"
+            hint_of(&[
+                entry(&keys(&[('p', CTRL)]), "command palette"),
+                entry(&keys(&[('o', CTRL)]), "open file"),
+                entry(&keys(&[('e', CTRL)]), "file explorer"),
+            ])
         );
     }
 
@@ -1002,7 +1032,11 @@ mod placeholder_hint_tests {
         };
         assert_eq!(
             placeholder_hint_text(&KeybindingResolver::new(&config)),
-            "Alt+X  command palette   ·   Ctrl+X Ctrl+F  open file   ·   Ctrl+X D  file explorer"
+            hint_of(&[
+                entry(&keys(&[('x', ALT)]), "command palette"),
+                entry(&keys(&[('x', CTRL), ('f', CTRL)]), "open file"),
+                entry(&keys(&[('x', CTRL), ('d', NONE)]), "file explorer"),
+            ])
         );
     }
 
@@ -1014,8 +1048,10 @@ mod placeholder_hint_tests {
             ..Config::default()
         };
         config.keybindings = vec![bind("x", &["ctrl"], "cut", "normal")];
-        let hint = placeholder_hint_text(&KeybindingResolver::new(&config));
-        assert!(!hint.contains("Ctrl+X"), "{hint}");
+        assert_eq!(
+            placeholder_hint_text(&KeybindingResolver::new(&config)),
+            hint_of(&[entry(&keys(&[('x', ALT)]), "command palette")])
+        );
     }
 
     /// Issue #3931: the hint follows the user's bindings, and leaves out an
@@ -1032,26 +1068,32 @@ mod placeholder_hint_tests {
             bind("e", &["ctrl", "shift"], "focus_file_explorer", "normal"),
             bind("e", &["ctrl"], "unbind", "normal"),
         ];
-        let hint = placeholder_hint_text(&KeybindingResolver::new(&config));
-        assert!(
-            hint.starts_with("Ctrl+Shift+P  command palette"),
-            "palette key must be the rebound one: {hint}"
+        assert_eq!(
+            placeholder_hint_text(&KeybindingResolver::new(&config)),
+            hint_of(&[
+                entry(&keys(&[('p', ctrl_shift())]), "command palette"),
+                entry(&keys(&[('o', CTRL)]), "open file"),
+                entry(&keys(&[('e', ctrl_shift())]), "file explorer"),
+            ])
         );
-        assert!(hint.contains("Ctrl+O  open file"), "{hint}");
-        assert!(hint.contains("Ctrl+Shift+E  file explorer"), "{hint}");
-        assert!(!hint.contains("Ctrl+P "), "Ctrl+P now opens files: {hint}");
-        assert!(!hint.contains("Ctrl+E "), "Ctrl+E is unbound: {hint}");
 
         // With Ctrl+E unbound the explorer is still reachable through its
         // toggle (Ctrl+B); with that gone too the entry is dropped.
         config.keybindings = vec![bind("e", &["ctrl"], "unbind", "normal")];
         let hint = placeholder_hint_text(&KeybindingResolver::new(&config));
-        assert!(hint.ends_with("Ctrl+B  file explorer"), "{hint}");
+        assert!(
+            hint.ends_with(&entry(&keys(&[('b', CTRL)]), "file explorer")),
+            "{hint}"
+        );
         config
             .keybindings
             .push(bind("b", &["ctrl"], "unbind", "normal"));
-        let hint = placeholder_hint_text(&KeybindingResolver::new(&config));
-        assert!(!hint.contains("file explorer"), "{hint}");
-        assert!(hint.contains("open file"), "{hint}");
+        assert_eq!(
+            placeholder_hint_text(&KeybindingResolver::new(&config)),
+            hint_of(&[
+                entry(&keys(&[('p', CTRL)]), "command palette"),
+                entry(&keys(&[('o', CTRL)]), "open file"),
+            ])
+        );
     }
 }
