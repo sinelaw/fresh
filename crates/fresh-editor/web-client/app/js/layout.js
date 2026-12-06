@@ -34,7 +34,7 @@
 import { listOf, found } from "./maybe.js";
 import { Lines } from "./buffer.js";
 import { EMPTY, restyler, drawnOf, plainStyle } from "./paint.js";
-import { clustersIn, unitsOf, bytesOf, widthOf, widthFrom, textWidth } from "./clusters.js";
+import { clustersIn, unitsOf, bytesOf, widthOf, widthFrom, textWidth, drawnByteAt, byteCell } from "./clusters.js";
 import { byteToIdx, byteLen } from "./utf8.js";
 
 // A folded line's marker; a shown tab or space.
@@ -403,7 +403,7 @@ export function* blockRows(x, li, from, col0, stopCol, mark) {
       put(o.whitespace ? "→" : " ", b, o.whitespace ? WHITESPACE(st) : st, 1);
       for (let n = 1; n < w; n++) put(" ", null, st, 1);
     } else if (code === 32 && o.whitespace) put("·", b, WHITESPACE(st), 1);
-    else put(text.slice(i, i + units), b, st, w);
+    else put(drawnText(text, i, units, crlf), b, st, w);
     putInlines(inlinesAt(cur, b, "after"), false);
     i += units;
     b += bytes;
@@ -429,6 +429,15 @@ export function* blockRows(x, li, from, col0, stopCol, mark) {
 // a newline, held after it).
 /** function crBefore(text: String, newline: Boolean) => Boolean */
 export function crBefore(text, newline) { return newline && text.endsWith("\r"); }
+// What the cell of the cluster of `units` UTF-16 units at index `i` of
+// `text` shows: the cluster, or a byte as the editor draws it, `<XX>`
+// (clusters.js `drawnByteAt`), but a CRLF's carriage return (`crlf`),
+// which is drawn as none.
+/** function drawnText(text: String, i: Number, units: Number, crlf: Boolean) => String */
+function drawnText(text, i, units, crlf) {
+  const b = crlf ? -1 : drawnByteAt(text, i);
+  return b >= 0 ? byteCell(b) : text.slice(i, i + units);
+}
 
 // How many clusters apart, without wrapping, columns are marked.
 const MARK_EVERY = 1024;
@@ -507,7 +516,7 @@ function putCells(r, text, src, style) {
   let i = 0;
   for (let k = 0; k < c.n; k++) {
     const u = unitsOf(c, k);
-    const ch = text.slice(i, i + u);
+    const ch = drawnText(text, i, u, false);
     const w = ch === "\t" ? r.tab - (r.col % r.tab) : widthOf(c, k);
     r.cells.push({ ch, src, style, w });
     r.col += w;

@@ -4,6 +4,9 @@
 import { test, expect, useServer, Editor } from "./fixtures.mjs";
 
 const OCCURRENCES = "hello world\nfoo bar foo baz foo\n";
+// UTF-8 for longer than the 8 KB a file's encoding is told from, so a
+// stray byte after it stays in a UTF-8 file, as the editor loads it.
+const STRAY_HEAD = Buffer.from("valid line\n".repeat(900));
 const server = useServer({
   "type.txt": "hello world\n",
   "word.txt": OCCURRENCES,
@@ -18,6 +21,7 @@ const server = useServer({
   "trim.txt": "keep  \nclean\ntabs\t\t\nnone\n   \n",
   "view.txt": "top\n  a\n  b\nnext\nlast line\n",
   "over.txt": "first line\nsecond line\n",
+  "stray.txt": Buffer.concat([STRAY_HEAD, Buffer.from([0x61, 0x62, 0xff, 0x63, 0x64, 0x0a])]),
 });
 
 test("typing, undo, redo and save", async ({ page }) => {
@@ -145,6 +149,30 @@ test("the caret moves and deletes one character at a time over emoji and CJK", a
   await ed.press("ArrowDown", "Home", "ArrowRight", "Shift+ArrowRight");
   await ed.type("X");
   await ed.expectLine(1, "aXb");
+});
+
+test("a stray byte is drawn <XX>, stepped over as one byte, and saved as it was", async ({ page }) => {
+  const ed = new Editor(page, server());
+  await ed.open("stray.txt");
+  const shown = (line) => expect.poll(async () => (await ed.lines()).includes(line)).toBe(true);
+  // The last line, "ab", 0xFF, "cd": the byte drawn as the editor draws it.
+  await ed.press("Control+End", "ArrowUp", "Home");
+  await shown("ab<FF>cd");
+  // Typed after it: one step over each of a, b and the byte.
+  await ed.press("ArrowRight", "ArrowRight", "ArrowRight");
+  await ed.type("Z");
+  await shown("ab<FF>Zcd");
+  await ed.press("Control+s");
+  await expect(ed.status).toHaveText("Saved stray.txt");
+  await expect.poll(() => server().readBytes("stray.txt")).toEqual(Buffer.concat([STRAY_HEAD, Buffer.from([0x61, 0x62, 0xff, 0x5a, 0x63, 0x64, 0x0a])]));
+  // Taken out and put back by an undo: the byte itself, not U+FFFD.
+  await ed.press("Backspace", "Backspace");
+  await shown("abcd");
+  await ed.press("Control+z");
+  await shown("ab<FF>cd");
+  await ed.press("Control+s");
+  await expect.poll(() => server().readBytes("stray.txt")).toEqual(Buffer.concat([STRAY_HEAD, Buffer.from([0x61, 0x62, 0xff, 0x63, 0x64, 0x0a])]));
+  expect(ed.consoleErrors).toEqual([]);
 });
 
 // Where word motion stops is the editor's choice; it must never be inside

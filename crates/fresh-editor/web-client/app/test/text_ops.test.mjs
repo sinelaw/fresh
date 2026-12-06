@@ -8,7 +8,8 @@ import { test, before } from "node:test";
 import assert from "node:assert/strict";
 import { wasmModule } from "./support.mjs";
 import { wordMotion, smartHome, dedentLen, backspaceOf, toggleComment, sortLines, newLine, statusText } from "../js/text_ops.js";
-import { byteLen } from "../js/utf8.js";
+import { byteLen, byteToIdx, loneByte } from "../js/utf8.js";
+import { clustersOf, unitsOf, bytesOf, widthOf, drawnByteAt, byteCell } from "../js/clusters.js";
 
 before(async () => { await wasmModule(); });
 
@@ -42,6 +43,30 @@ test("word end is the editor's move_word_end, not the next word's start", () => 
 test("word motions step over whole clusters", () => {
   assert.equal(moved("end_right", "foo| 👨‍👩‍👧 中文"), "foo 👨‍👩‍👧| 中文");
   assert.equal(moved("start_left", "foo 👨‍👩‍👧 中文|"), "foo 👨‍👩‍👧 |中文");
+});
+
+test("a word motion over stray bytes lands on the document's bytes", () => {
+  // "ab", a stray 0xFF, "cd", a stray E2 82, " ef": one byte each.
+  const text = `ab${loneByte(0xff)}cd${loneByte(0xe2)}${loneByte(0x82)} ef`;
+  const ends = [];
+  for (let p = 0; p < byteLen(text);) {
+    const to = wordMotion("end_right", text.slice(0, byteToIdx(text, p)), text.slice(byteToIdx(text, p)), p);
+    ends.push(to);
+    p = to;
+  }
+  assert.deepEqual(ends, [2, 3, 5, 7, 10]);
+  assert.equal(wordMotion("start_left", text, "", byteLen(text)), 8);
+});
+
+test("a stray byte, and a control character, is a cluster of its own drawn four columns wide", () => {
+  const text = `a${loneByte(0xc3)}\x01é`;
+  const c = clustersOf(text);
+  assert.deepEqual([0, 1, 2, 3].map((k) => [unitsOf(c, k), bytesOf(c, k), widthOf(c, k)]), [[1, 1, 1], [1, 1, 4], [1, 1, 4], [1, 2, 1]]);
+  assert.deepEqual([0, 1, 2, 3].map((i) => drawnByteAt(text, i)), [-1, 0xc3, 1, -1]);
+  assert.equal(byteCell(0xc3), "<C3>");
+  assert.equal(byteCell(0x1), "<01>");
+  assert.equal(drawnByteAt("\t\x1b", 0), -1);
+  assert.equal(drawnByteAt("\t\x1b", 1), -1);
 });
 
 test("the word Select Word takes runs from its start to its end", () => {

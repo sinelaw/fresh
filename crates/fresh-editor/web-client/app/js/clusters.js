@@ -10,7 +10,7 @@
 // text at a time, never a whole long line on the keystroke.
 
 import { listOf } from "./maybe.js";
-import { isHigh, isLow } from "./utf8.js";
+import { isHigh, isLow, pairAt, loneByteAt } from "./utf8.js";
 import { Wasm, withText } from "./wasm.js";
 
 // The module clusters are measured by (main.js sets it once, before
@@ -40,13 +40,36 @@ const PRINTABLE = /^[\x20-\x7e]*$/;
 /** function isPrintable(text: String) => Boolean */
 export function isPrintable(text) { return PRINTABLE.test(text); }
 
-// The clusters of `text`, the last of which may continue past its end.
+// The clusters of `text`, the last of which may continue past its end. A
+// unit drawn as its byte (`drawnByteAt`) is a cluster of its own,
+// `BYTE_COLS` wide.
 /** function clustersOf(text: String) => Clusters */
 export function clustersOf(text) {
   if (isPrintable(text)) return asciiClusters(text.length);
   const w = moduleOf();
-  return measuredClusters(withText(w, text, (p, n) => w.words(w.x.uc_clusters(p, n))));
+  const words = withText(w, text, (p, n) => w.words(w.x.uc_clusters(p, n)));
+  for (let k = 0, i = 0; k < words.length; k += 3) {
+    if (words[k + 1] === 1 && drawnByteAt(text, i) >= 0) words[k + 2] = BYTE_COLS;
+    i += words[k + 1];
+  }
+  return measuredClusters(words);
 }
+
+// A unit drawn as the byte it is, `<XX>` (`byteCell`), `BYTE_COLS` columns
+// wide, as the editor draws it (`BinaryByte`, `format_unprintable_byte`):
+// a byte held for none of a character (utf8.js), or a control character
+// but tab, newline and escape (`is_control_char`). A carriage return
+// ending a line is its line break's, drawn as none (layout.js). Its byte,
+// or -1.
+/** function drawnByteAt(text: String, i: Number) => Number */
+export function drawnByteAt(text, i) {
+  const c = text.charCodeAt(i);
+  if (c < 0x20) return c === 9 || c === 10 || c === 0x1b ? -1 : c;
+  return c === 0x7f ? c : loneByteAt(text, i);
+}
+export const BYTE_COLS = 4;
+/** function byteCell(b: Number) => String */
+export function byteCell(b) { return `<${b.toString(16).toUpperCase().padStart(2, "0")}>`; }
 // Cluster `k`'s UTF-16 units, UTF-8 bytes and columns.
 /** function unitsOf(c: Clusters, k: Number) => Number */
 export function unitsOf(c, k) { return c.ascii ? 1 : c.words[3 * k + 1]; }
@@ -116,7 +139,7 @@ const NEAR = 128;
 /** function clustersAround(text: String, i: Number) => Around */
 export function clustersAround(text, i) {
   let from = Math.max(0, i - NEAR);
-  while (from > 0 && isLow(text.charCodeAt(from))) from--;
+  if (from > 0 && pairAt(text, from - 1)) from--;
   while (from > 0 && isRegional(text, from)) from -= 2;
   const c = clustersIn(text, from, Math.min(text.length, i + NEAR));
   let at = from, prev = from < i ? from : i;
