@@ -3614,3 +3614,106 @@ fn test_git_blame_jumps_to_cursor_line_with_multibyte_and_goto() {
         .wait_until(|h| parse_ln(&h.screen_to_string()) == Some(5000))
         .unwrap();
 }
+
+// =============================================================================
+// Which repository git runs in
+// =============================================================================
+
+/// Issue #3921: with a terminal tab focused, git commands ran outside the
+/// repository. A terminal's buffer is backed by a scrollback file in the
+/// editor's data directory, and that file's directory was taken as the place
+/// to look for the repo — so Git Grep found nothing ("No matches") and Git
+/// Log reported "not a git repository". They now run in the workspace.
+#[test]
+fn test_git_grep_works_with_a_terminal_focused() {
+    if portable_pty::native_pty_system()
+        .openpty(portable_pty::PtySize {
+            rows: 1,
+            cols: 1,
+            pixel_width: 0,
+            pixel_height: 0,
+        })
+        .is_err()
+    {
+        eprintln!("Skipping terminal test: PTY not available in this environment");
+        return;
+    }
+
+    let repo = GitTestRepo::new();
+    repo.setup_typical_project();
+    repo.setup_git_plugins();
+    let _guard = repo.change_to_repo_dir();
+
+    let mut harness = EditorTestHarness::with_config_and_working_dir(
+        120,
+        40,
+        Config::default(),
+        repo.path.clone(),
+    )
+    .unwrap();
+
+    harness.editor_mut().open_terminal();
+    harness.render().unwrap();
+    let active = harness.editor().active_buffer();
+    assert!(
+        harness.editor().active_window().is_terminal_buffer(active),
+        "the terminal is the active buffer"
+    );
+
+    trigger_git_grep(&mut harness);
+    harness.type_text("config").unwrap();
+    harness
+        .wait_until(|h| {
+            let screen = h.screen_to_string();
+            screen.contains(".rs:") || screen.contains("No matches")
+        })
+        .unwrap();
+
+    let screen = harness.screen_to_string();
+    assert!(
+        screen.contains(".rs:"),
+        "git grep should search the workspace's repo, not the terminal's \
+         backing-file directory:\n{screen}"
+    );
+}
+
+/// The other side of #3921's fix: a file buffer still resolves to the repo
+/// its own file is in, not the workspace's (#2591). Here the workspace is not
+/// a repository at all, like the root of a monorepo of separate repos, so
+/// git grep only works by looking next to the open file.
+#[test]
+fn test_git_grep_uses_the_repo_of_the_active_file() {
+    let repo = GitTestRepo::new();
+    repo.setup_typical_project();
+
+    let workspace = tempfile::TempDir::new().unwrap();
+    let plugins_dir = workspace.path().join("plugins");
+    std::fs::create_dir_all(&plugins_dir).unwrap();
+    crate::common::harness::copy_plugin_lib(&plugins_dir);
+    crate::common::harness::copy_plugin(&plugins_dir, "git_grep");
+
+    let mut harness = EditorTestHarness::with_config_and_working_dir(
+        120,
+        40,
+        Config::default(),
+        workspace.path().to_path_buf(),
+    )
+    .unwrap();
+    harness.open_file(&repo.path.join("src/main.rs")).unwrap();
+    harness.render().unwrap();
+
+    trigger_git_grep(&mut harness);
+    harness.type_text("config").unwrap();
+    harness
+        .wait_until(|h| {
+            let screen = h.screen_to_string();
+            screen.contains(".rs:") || screen.contains("No matches")
+        })
+        .unwrap();
+
+    let screen = harness.screen_to_string();
+    assert!(
+        screen.contains(".rs:"),
+        "git grep should search the active file's repo:\n{screen}"
+    );
+}

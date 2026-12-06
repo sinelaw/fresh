@@ -684,8 +684,18 @@ impl ConfigResolver {
         self.load_layer_from_path(&self.user_config_path())
     }
 
+    /// Whether a `--config` file replaces the layered system (see
+    /// [`DirectoryContext::config_file`]). It is then the only file read, as
+    /// at startup, so the platform, project and session layers load as empty.
+    fn explicit_config_file(&self) -> bool {
+        self.dir_context.config_file.is_some()
+    }
+
     /// Load the platform-specific user layer from disk.
     pub fn load_user_platform_layer(&self) -> Result<Option<PartialConfig>, ConfigError> {
+        if self.explicit_config_file() {
+            return Ok(None);
+        }
         if let Some(path) = self.user_platform_config_path() {
             self.load_layer_from_path(&path)
         } else {
@@ -695,11 +705,17 @@ impl ConfigResolver {
 
     /// Load the project layer from disk.
     pub fn load_project_layer(&self) -> Result<Option<PartialConfig>, ConfigError> {
+        if self.explicit_config_file() {
+            return Ok(None);
+        }
         self.load_layer_from_path(&self.project_config_path())
     }
 
     /// Load the session layer from disk.
     pub fn load_session_layer(&self) -> Result<Option<PartialConfig>, ConfigError> {
+        if self.explicit_config_file() {
+            return Ok(None);
+        }
         self.load_layer_from_path(&self.session_config_path())
     }
 
@@ -1460,6 +1476,16 @@ pub struct DirectoryContext {
 
     /// User's downloads directory (for file open dialog shortcuts)
     pub downloads_dir: Option<std::path::PathBuf>,
+
+    /// The config file given with `--config`, when there is one.
+    ///
+    /// That file replaces the layered config system: it is the only file
+    /// read at startup, so it is also where the User layer lives —
+    /// [`Self::config_path`] returns it, and every User-layer write (Settings
+    /// UI, theme and toggle saves, keybinding editor) goes to it rather than
+    /// to `config_dir/config.json`, which nothing would read back (#3851).
+    /// [`ConfigResolver`] reads no other layer while it is set.
+    pub config_file: Option<std::path::PathBuf>,
 }
 
 impl DirectoryContext {
@@ -1486,7 +1512,17 @@ impl DirectoryContext {
             home_dir: dirs::home_dir(),
             documents_dir: dirs::document_dir(),
             downloads_dir: dirs::download_dir(),
+            config_file: None,
         })
+    }
+
+    /// Use `path` (the `--config` file) as the User config file; see
+    /// [`Self::config_file`]. A relative path is made absolute against the
+    /// current directory, so it keeps naming the same file if the editor's
+    /// working directory changes later.
+    pub fn with_config_file(mut self, path: &std::path::Path) -> Self {
+        self.config_file = Some(std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf()));
+        self
     }
 
     /// Create a DirectoryContext for testing with a temp directory
@@ -1498,6 +1534,7 @@ impl DirectoryContext {
             home_dir: Some(temp_dir.join("home")),
             documents_dir: Some(temp_dir.join("documents")),
             downloads_dir: Some(temp_dir.join("downloads")),
+            config_file: None,
         }
     }
 
@@ -1621,9 +1658,13 @@ impl DirectoryContext {
         Self::keyed_dir_for(&self.data_dir.join("workdirs"), working_dir)
     }
 
-    /// Get the config file path
+    /// Get the User config file path: the `--config` file when one was
+    /// given, otherwise `config.json` in the config directory.
     pub fn config_path(&self) -> std::path::PathBuf {
-        self.config_dir.join(Config::FILENAME)
+        match &self.config_file {
+            Some(path) => path.clone(),
+            None => self.config_dir.join(Config::FILENAME),
+        }
     }
 
     /// Get the themes directory path
@@ -1922,6 +1963,53 @@ mod tests {
         std::fs::create_dir_all(&working_dir).unwrap();
         let resolver = ConfigResolver::new(dir_context, working_dir);
         (temp_dir, resolver)
+    }
+
+    /// Under `--config <file>` that file is the User layer (#3851): saves go
+    /// to it, not to `config_dir/config.json`, and resolving reads only it,
+    /// as startup does, so the live config after a save matches the next start.
+    #[test]
+    fn explicit_config_file_is_the_user_layer() {
+        let temp_dir = TempDir::new().unwrap();
+        let config_file = temp_dir.path().join("dotfiles").join("config.json");
+        std::fs::create_dir_all(config_file.parent().unwrap()).unwrap();
+        std::fs::write(&config_file, r#"{"theme": "dark"}"#).unwrap();
+        let dir_context =
+            DirectoryContext::for_testing(temp_dir.path()).with_config_file(&config_file);
+        let default_user_config = dir_context.config_dir.join(Config::FILENAME);
+        let working_dir = temp_dir.path().join("project");
+        std::fs::create_dir_all(working_dir.join(".fresh")).unwrap();
+        // Layers startup does not read under `--config`.
+        std::fs::write(
+            working_dir.join(".fresh").join("config.json"),
+            r#"{"editor": {"tab_size": 8}}"#,
+        )
+        .unwrap();
+        let resolver = ConfigResolver::new(dir_context, working_dir);
+
+        assert_eq!(resolver.user_config_path(), config_file);
+
+        let mut config = resolver.resolve().unwrap();
+        assert_eq!(config.theme.0, "dark");
+        assert_eq!(
+            config.editor.tab_size, 4,
+            "the project layer is not read under --config"
+        );
+
+        config.editor.tab_size = 3;
+        resolver.save_to_layer(&config, ConfigLayer::User).unwrap();
+        let mut changes = std::collections::HashMap::new();
+        changes.insert("/auto_attach".to_string(), serde_json::json!(false));
+        resolver
+            .save_changes_to_layer(&changes, &Default::default(), ConfigLayer::User)
+            .unwrap();
+
+        assert!(!default_user_config.exists());
+        let reloaded = Config::load_from_file(&config_file).unwrap();
+        assert_eq!(reloaded.theme.0, "dark");
+        assert_eq!(reloaded.editor.tab_size, 3);
+        assert!(!reloaded.auto_attach);
+        assert_eq!(resolver.resolve().unwrap().editor.tab_size, 3);
     }
 
     #[test]

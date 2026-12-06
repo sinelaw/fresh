@@ -238,6 +238,7 @@ pub fn isolated_dir_context(
         home_dir: Some(base.join("home")),
         documents_dir: None,
         downloads_dir: None,
+        config_file: None,
     };
     (dir_context, pin)
 }
