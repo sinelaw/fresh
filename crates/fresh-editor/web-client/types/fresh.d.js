@@ -975,6 +975,8 @@
  *   rulers: Number[],
  *   page_width: Number | Null,
  *   preview_tabs: Boolean,
+ *   explorer_hidden: Boolean,
+ *   explorer_ignored: Boolean,
  * } */
 /** type EditorSettingsReply = {settings: EditorSettings, paths: Dict<String>, keymaps: String[]} */
 // What this browser keeps of the settings (settings.js says why each).

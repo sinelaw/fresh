@@ -34,6 +34,8 @@ pub const SETTINGS: &[(&str, &str)] = &[
     ("rulers", "/editor/rulers"),
     ("page_width", "/editor/page_width"),
     ("preview_tabs", "/file_explorer/preview_tabs"),
+    ("explorer_hidden", "/file_explorer/show_hidden"),
+    ("explorer_ignored", "/file_explorer/show_gitignored"),
 ];
 
 /// A key in the editor's compact syntax as [`Key`] prints it (`C-S-left`,

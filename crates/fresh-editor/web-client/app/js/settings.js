@@ -39,7 +39,8 @@ export function settingsOf(e, local) {
     flags: {
       auto_close: e.auto_close, auto_save: e.auto_save, highlight_current_line: e.highlight_current_line,
       highlight_occurrences: e.highlight_occurrences, highlight_brackets: e.highlight_brackets, rainbow_brackets: e.rainbow_brackets,
-      inlay_hints: e.inlay_hints, preview_tabs: e.preview_tabs, show_indent_guides: e.indentation_guide !== "none",
+      inlay_hints: e.inlay_hints, preview_tabs: e.preview_tabs, explorer_hidden: e.explorer_hidden,
+      explorer_ignored: e.explorer_ignored, show_indent_guides: e.indentation_guide !== "none",
       show_whitespace: local.show_whitespace, scroll_sync: local.scroll_sync,
     },
     auto_save_seconds: e.auto_save_seconds,
@@ -79,6 +80,8 @@ export function editorOf(s, was) {
     rulers: s.rulers,
     page_width: s.page_width === 0 && was.page_width === null ? null : s.page_width,
     preview_tabs: f.preview_tabs === true,
+    explorer_hidden: f.explorer_hidden === true,
+    explorer_ignored: f.explorer_ignored === true,
   };
 }
 
@@ -92,6 +95,7 @@ function texts(e) {
     highlight_brackets: JSON.stringify(e.highlight_brackets), rainbow_brackets: JSON.stringify(e.rainbow_brackets),
     indentation_guide: JSON.stringify(e.indentation_guide), inlay_hints: JSON.stringify(e.inlay_hints),
     rulers: JSON.stringify(e.rulers), page_width: JSON.stringify(e.page_width), preview_tabs: JSON.stringify(e.preview_tabs),
+    explorer_hidden: JSON.stringify(e.explorer_hidden), explorer_ignored: JSON.stringify(e.explorer_ignored),
   };
 }
 // The settings `now` changes from `was`, in the editor's order.
