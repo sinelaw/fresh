@@ -24,6 +24,10 @@ lsp-types.workspace = true
 ts-rs = { workspace = true, optional = true }
 fresh-plugin-api-macros.workspace = true
 unicode-width = "0.2"
+# Grapheme clusters (`grapheme`), which the word motions step by.
+unicode-segmentation = "1.12"
+# The regex `\w` class, a word character as `word_navigation` counts one.
+regex-syntax = "0.8"
 # Patterns of plugin-registered edit rules (`edit_rules`).
 regex = { version = "1.12" }
 # The JS engine, behind Fresh's engine boundary (only with `plugins`).

@@ -2228,11 +2228,15 @@ export class App {
     // Commands on the active view (nothing without one); a motion's is hidden.
     function vcmd(id, title, f) { commands.set(id, { title, run: asCommand(() => (hasView() ? f() : undefined)), source: "core", hidden: () => false }); }
     function mv(id, title, f) { commands.set(id, { title, run: asCommand(() => (hasView() ? f() : undefined)), source: "core", hidden: () => true }); }
-    mv("cursor.left", "Left", () => ed().left(P(), false, false)); mv("cursor.right", "Right", () => ed().right(P(), false, false));
+    mv("cursor.left", "Left", () => ed().left(P(), false)); mv("cursor.right", "Right", () => ed().right(P(), false));
     mv("cursor.leftInLine", "Left in Line", () => ed().leftInLine(P()));
-    mv("select.left", "Select Left", () => ed().left(P(), true, false)); mv("select.right", "Select Right", () => ed().right(P(), true, false));
-    mv("cursor.wordLeft", "Word Left", () => ed().left(P(), false, true)); mv("cursor.wordRight", "Word Right", () => ed().right(P(), false, true));
-    mv("select.wordLeft", "Select Word Left", () => ed().left(P(), true, true)); mv("select.wordRight", "Select Word Right", () => ed().right(P(), true, true));
+    mv("select.left", "Select Left", () => ed().left(P(), true)); mv("select.right", "Select Right", () => ed().right(P(), true));
+    // The editor's word motions (`move_word_left`, `move_word_right`,
+    // `move_word_end` and their selecting kin), run by its own code.
+    mv("cursor.wordLeft", "Word Left", () => ed().word(P(), "start_left", false)); mv("cursor.wordRight", "Word Right", () => ed().word(P(), "start_right", false));
+    mv("cursor.wordEnd", "Word End", () => ed().word(P(), "end_right", false));
+    mv("select.wordLeft", "Select Word Left", () => ed().word(P(), "start_left", true)); mv("select.wordRight", "Select Word Right", () => ed().word(P(), "start_right", true));
+    mv("select.wordEnd", "Select to Word End", () => ed().word(P(), "end_right", true));
     mv("cursor.up", "Up", () => ed().vertical(P(), -1, false)); mv("cursor.down", "Down", () => ed().vertical(P(), 1, false));
     mv("select.up", "Select Up", () => ed().vertical(P(), -1, true)); mv("select.down", "Select Down", () => ed().vertical(P(), 1, true));
     mv("cursor.home", "Line Start", () => ed().home(P(), false)); mv("cursor.end", "Line End", () => ed().end(P(), false));

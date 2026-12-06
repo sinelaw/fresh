@@ -1036,5 +1036,80 @@ pub unsafe extern "C" fn fuzzy_scores(ptr: *const u8, len: u32) -> *const u8 {
     })
 }
 
+// ---------------------------------------------------------------- editing
+
+/// A JSON call's field `k` as a byte offset into `text`, which it must lie
+/// on a character boundary of.
+fn offset_in(call: &serde_json::Value, k: &str, text: &str) -> Result<usize, String> {
+    let at = call
+        .get(k)
+        .and_then(|a| a.as_u64())
+        .map_or(0, |a| a as usize)
+        .min(text.len());
+    if text.is_char_boundary(at) {
+        Ok(at)
+    } else {
+        Err(format!("byte {at} is inside a character"))
+    }
+}
+
+/// Where one of the editor's word motions (fresh-core `word_navigation`)
+/// goes from byte `at` of `text`, a window of the buffer around it: the
+/// JSON `{motion, text, at}` in, the JSON offset into `text` out. `motion`
+/// is `start_left` (Ctrl+Left), `start_right` (Ctrl+Right), `end_right`
+/// (word end), `vi_end` (vi's `e`), `word_start` / `word_end` (the word at
+/// `at`, as Select Word finds it).
+///
+/// # Safety
+/// `ptr` points to `len` readable bytes.
+#[no_mangle]
+pub unsafe extern "C" fn word_motion(ptr: *const u8, len: u32) -> *const u8 {
+    use fresh_core::word_navigation as w;
+    with(|m| {
+        // SAFETY: the caller's contract.
+        let out = unsafe { text(ptr, len) }.and_then(|json| {
+            let call: serde_json::Value = serde_json::from_str(json).map_err(|e| e.to_string())?;
+            let text = call.get("text").and_then(|t| t.as_str()).unwrap_or("");
+            let at = offset_in(&call, "at", text)?;
+            let (before, after) = text.split_at(at);
+            let to = match call.get("motion").and_then(|x| x.as_str()).unwrap_or("") {
+                "start_left" => w::word_start_left_in(before),
+                "start_right" => at + w::word_start_right_in(after),
+                "end_right" => at + w::word_end_right_in(after),
+                "vi_end" => at + w::vi_word_end_in(after),
+                "word_start" => w::word_start_in(text, at),
+                "word_end" => at + w::word_end_in(after),
+                other => return Err(format!("no word motion {other:?}")),
+            };
+            serde_json::to_string(&to).map_err(|e| e.to_string())
+        });
+        converted(m, out)
+    })
+}
+
+/// The word under a cursor at byte `at` of `text` as the editor's
+/// occurrence highlight takes it (fresh-core `word_navigation::word_around`):
+/// the JSON `{text, at}` in, the JSON `[start, end]` of it in `text` out,
+/// or null when the cursor is on no word.
+///
+/// # Safety
+/// `ptr` points to `len` readable bytes.
+#[no_mangle]
+pub unsafe extern "C" fn word_at(ptr: *const u8, len: u32) -> *const u8 {
+    with(|m| {
+        // SAFETY: the caller's contract.
+        let out = unsafe { text(ptr, len) }.and_then(|json| {
+            let call: serde_json::Value = serde_json::from_str(json).map_err(|e| e.to_string())?;
+            let text = call.get("text").and_then(|t| t.as_str()).unwrap_or("");
+            let at = offset_in(&call, "at", text)?;
+            let (before, after) = text.split_at(at);
+            let word = fresh_core::word_navigation::word_around(before, after)
+                .map(|(back, on)| [at - back, at + on]);
+            serde_json::to_string(&word).map_err(|e| e.to_string())
+        });
+        converted(m, out)
+    })
+}
+
 #[cfg(test)]
 mod tests;

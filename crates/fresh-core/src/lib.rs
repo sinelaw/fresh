@@ -143,12 +143,18 @@ pub mod file_uri;
 /// The editor's fuzzy matcher (Quick Open's, the command palette's): here
 /// so the web client's WebAssembly module ranks with it too.
 pub mod fuzzy;
+/// Grapheme clusters: what a cursor steps over.
+pub mod grapheme;
 pub mod menu;
 pub mod overlay;
 pub mod plugin_schemas;
 pub mod scroll_sync;
 pub mod services;
 pub mod text_property;
+/// The editor's word motions over a window of text (Ctrl+Left/Right, word
+/// end, vi's `e`, the word at a position): here so the web client's
+/// WebAssembly module moves by words as the editor does.
+pub mod word_navigation;
 
 #[cfg(test)]
 mod tests {

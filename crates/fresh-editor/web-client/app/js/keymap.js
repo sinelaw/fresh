@@ -29,7 +29,7 @@ export const ACTIONS = new Map([
   ["remove_secondary_cursors", "edit.escape"], ["insert_line_below", "edit.insertLineBelow"],
   // Moving.
   ["move_left", "cursor.left"], ["move_left_in_line", "cursor.leftInLine"], ["move_right", "cursor.right"], ["move_up", "cursor.up"], ["move_down", "cursor.down"],
-  ["move_word_left", "cursor.wordLeft"], ["move_word_right", "cursor.wordRight"], ["move_word_end", "cursor.wordRight"],
+  ["move_word_left", "cursor.wordLeft"], ["move_word_right", "cursor.wordRight"], ["move_word_end", "cursor.wordEnd"],
   ["move_line_start", "cursor.home"], ["smart_home", "cursor.home"], ["move_line_end", "cursor.end"],
   ["move_page_up", "cursor.pageUp"], ["move_page_down", "cursor.pageDown"],
   ["move_document_start", "cursor.docStart"], ["move_document_end", "cursor.docEnd"],
@@ -37,7 +37,7 @@ export const ACTIONS = new Map([
   ["goto_matching_bracket", "cursor.matchingBracket"], ["add_cursor_above", "cursor.addAbove"], ["add_cursor_below", "cursor.addBelow"],
   // Selecting.
   ["select_left", "select.left"], ["select_right", "select.right"], ["select_up", "select.up"], ["select_down", "select.down"],
-  ["select_word_left", "select.wordLeft"], ["select_word_right", "select.wordRight"], ["select_word_end", "select.wordRight"],
+  ["select_word_left", "select.wordLeft"], ["select_word_right", "select.wordRight"], ["select_word_end", "select.wordEnd"],
   ["select_line_start", "select.home"], ["select_smart_home", "select.home"], ["select_line_end", "select.end"],
   ["select_document_start", "select.docStart"], ["select_document_end", "select.docEnd"],
   ["select_page_up", "select.pageUp"], ["select_page_down", "select.pageDown"],

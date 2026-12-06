@@ -17,7 +17,7 @@ import { DocFormat } from "./doc_format.js";
 import { FileOpening } from "./file_opening.js";
 import { everyPaneOf, panesOf, leavesOf, distributeEvenly } from "./splits.js";
 import { settingsOf, loadLocal } from "./settings.js";
-import { Editing, selectWord, selectLine, setBlock, toggleFoldAt, wordAt, bracketPair } from "./editing.js";
+import { Editing, selectWord, selectLine, setBlock, toggleFoldAt, bracketPair } from "./editing.js";
 import { Terminals } from "./terminal.js";
 import { UIKit } from "./ui.js";
 import { Chrome, pageView } from "./chrome.js";
@@ -39,14 +39,10 @@ import { WidgetRuntime } from "./widget_runtime.js";
 import { PLUGINS } from "../plugins/index.js";
 import { loadWasm, fuzzyScores } from "./wasm.js";
 import { useClusters } from "./clusters.js";
+import { useTextOps, occurrenceWordAt } from "./text_ops.js";
 
 import { $ } from "./dom.js";
 import { found, listOf, some, none } from "./maybe.js";
-
-// The longest word, in UTF-16 units either side of the cursor, whose
-// occurrences are highlighted (a run of letters longer than that, as CJK
-// prose without spaces is, has none).
-const OCCURRENCE_MAX = 256;
 
 // The editor's menu context keys of its file explorer, each the explorer's
 // menu check here (the command whose rows it checks).
@@ -90,6 +86,7 @@ async function main() {
   if (loaded.length === 0) return;
   const wasm = loaded[0];
   useClusters(wasm);
+  useTextOps(wasm);
   // The workspace this page views: `?ws=<id>`, or the server's first.
   const params = new URLSearchParams(location.search);
   // A query parameter of the page (none: not given).
@@ -263,7 +260,7 @@ async function main() {
     viewport: (pane, v) => { app.editorPlugins.viewport(pane, v); viewStates.note(v); },
     offerLines: (pane, v, drawn) => { app.editorPlugins.offerLines(pane, v, drawn); },
     pendingLines: (buf, lines) => app.editorPlugins.pendingLines(buf, lines),
-    wordAt: (buf, pos) => wordAt(buf, pos, OCCURRENCE_MAX),
+    wordAt: (buf, pos) => occurrenceWordAt(buf, pos),
     lspOffers: (buf, method) => app.lspOffers(buf, method),
     bracketPair: (buf, pos) => bracketPair(app.syntaxOf(buf), buf, pos),
     syntaxOf: (buf) => app.syntaxOf(buf),

@@ -6,7 +6,7 @@
 
 import { listOf, found, some, none } from "./maybe.js";
 import { insOp, delOp } from "./ot.js";
-import { byteLen, isLow } from "./utf8.js";
+import { byteLen } from "./utf8.js";
 import { plural } from "./words.js";
 import { View, Pane, sel, cursorAt, selecting } from "./view.js";
 import { rpc } from "./rpc.js";
@@ -15,6 +15,7 @@ import { crBefore } from "./layout.js";
 import { drawsDocument, foldRange as docFoldRange } from "./doc.js";
 import { CLOSE, partnerOf, openerBefore } from "./brackets.js";
 import { LineSyntax } from "./hl.js";
+import { wordMotionIn, selectedWordAt } from "./text_ops.js";
 
 const PAIRS = new Map([["(", ")"], ["[", "]"], ["{", "}"], ['"', '"'], ["'", "'"], ["`", "`"]]);
 
@@ -285,63 +286,12 @@ export function addCursorVertical(pane, dir) {
   pane.scheduleRender();
 }
 
-// Where a run of characters that are (`word`) or are not words, from
-// UTF-16 index `i` of `text` in direction `dir`, ends, at most `max` units
-// on.
-/** function runEnd(text: String, i: Number, dir: Number, word: Boolean, max: Number) => Number */
-function runEnd(text, i, dir, word, max) {
-  let k = i;
-  while (Math.abs(k - i) < max) {
-    if (dir > 0) {
-      if (k >= text.length || wordCharAt(text, k) !== word) return k;
-      k += (text.codePointAt(k) ?? 0) > 0xffff ? 2 : 1;
-    } else {
-      if (k <= 0) return k;
-      const at = k >= 2 && isLow(text.charCodeAt(k - 1)) ? k - 2 : k - 1;
-      if (wordCharAt(text, at) !== word) return k;
-      k = at;
-    }
-  }
-  return k;
-}
 // UTF-16 index `i` of `text` on a cluster boundary: `i`, or the boundary
 // before it (`dir` < 0) or after it.
 /** function onCluster(text: String, i: Number, dir: Number) => Number */
 function onCluster(text, i, dir) {
   const around = clustersAround(text, i);
   return around.on ? i : dir < 0 ? around.prev : around.next;
-}
-
-// Where a word motion from byte `p` of buffer `b` goes in direction `dir`:
-// past what is not a word on the line, then the word after it (or a
-// character, the line break at a line's edge).
-function wordEdge(b, p, dir) {
-  for (const ln of linesAt(b, p)) {
-    const L = b.held;
-    const text = ln.text;
-    const i = L.idxOf(ln.i, p);
-    if (dir > 0 ? i >= text.length : i === 0) return p + dir * lenOf(dir > 0 ? charAtPos(b, p) : charBefore(b, p));
-    const k = runEnd(text, runEnd(text, i, dir, false, Infinity), dir, true, Infinity);
-    const to = k === i ? (dir > 0 ? clustersAround(text, i).next : clustersAround(text, i).prev) : onCluster(text, k, dir);
-    return L.posAt(ln.i, to);
-  }
-  return p;
-}
-
-// The word at byte `p` of buffer `b` ({start, end}; none: not in or next
-// to a word), looked for at most `max` UTF-16 units either side (a word
-// reaching further: none).
-/** function wordAt(b: Buffer, p: Number, max: Number) => Range | Null */
-export function wordAt(b, p, max) {
-  for (const ln of linesAt(b, p)) {
-    const L = b.held;
-    const text = ln.text;
-    const i = L.idxOf(ln.i, p);
-    const s = runEnd(text, i, -1, true, max), e = runEnd(text, i, 1, true, max);
-    if (i - s >= max || e - i >= max || s === e) return null;
-    return { start: L.posAt(ln.i, onCluster(text, s, -1)), end: L.posAt(ln.i, onCluster(text, e, 1)) };
-  }
-  return null;
 }
 
 // A rectangle of text, from screen column and line `anchor` to `head`
@@ -439,7 +389,7 @@ function structureAround(syn, b, s) {
   const L = b.held;
   const out = [];
   const add = (start, end) => { if (start <= s.start && end >= s.end && end > start) out.push({ start, end }); };
-  const w = wordAt(b, s.start, Infinity);
+  const w = selectedWordAt(b, s.start);
   if (w) add(w.start, w.end);
   const li = L.indexOf(s.start);
   if (li < 0) return out;
@@ -502,7 +452,7 @@ export function blockSelect(pane, dl, dc) {
 
 export function selectWord(pane) {
   const v = pane.view;
-  const w = wordAt(v.buf, v.primary.pos, Infinity);
+  const w = selectedWordAt(v.buf, v.primary.pos);
   for (const x of listOf(w)) { v.primary.anchor = some(x.start); v.primary.pos = x.end; }
   pane.scheduleRender();
 }
@@ -729,13 +679,19 @@ export class Editing {
 
   // ---------------------------------------------------------------- motion
 
-  /** method left(pane: Pane, extend: Boolean, word: Boolean) => Undefined */
-  left(pane, extend, word) {
+  /** method left(pane: Pane, extend: Boolean) => Undefined */
+  left(pane, extend) {
     const b = pane.view.buf;
     this.move(pane, (c) => {
-      if (!extend && !word) for (const s of listOf(sel(c))) return s.start;
-      return word ? wordEdge(b, c.pos, -1) : c.pos - lenOf(charBefore(b, c.pos));
+      if (!extend) for (const s of listOf(sel(c))) return s.start;
+      return c.pos - lenOf(charBefore(b, c.pos));
     }, extend);
+  }
+  // Every cursor moved by one of the editor's word motions (text_ops.js).
+  /** method word(pane: Pane, motion: WordMotion, extend: Boolean) => Undefined */
+  word(pane, motion, extend) {
+    const b = pane.view.buf;
+    this.move(pane, (c) => wordMotionIn(b, motion, c.pos), extend);
   }
   // Left, but not past the start of the caret's line (vi's `h`).
   /** method leftInLine(pane: Pane) => Undefined */
@@ -743,12 +699,12 @@ export class Editing {
     const b = pane.view.buf;
     this.move(pane, (c) => Math.max(lineAt(b, c.pos).start, c.pos - lenOf(charBefore(b, c.pos))), false);
   }
-  /** method right(pane: Pane, extend: Boolean, word: Boolean) => Undefined */
-  right(pane, extend, word) {
+  /** method right(pane: Pane, extend: Boolean) => Undefined */
+  right(pane, extend) {
     const b = pane.view.buf;
     this.move(pane, (c) => {
-      if (!extend && !word) for (const s of listOf(sel(c))) return s.end;
-      return word ? wordEdge(b, c.pos, 1) : c.pos + lenOf(charAtPos(b, c.pos));
+      if (!extend) for (const s of listOf(sel(c))) return s.end;
+      return c.pos + lenOf(charAtPos(b, c.pos));
     }, extend);
   }
   // Home: on a wrapped line's later rows, the start of the caret's row
@@ -893,7 +849,8 @@ export class Editing {
       const s = sel(c);
       if (s) return put(s.start, s.end, "");
       if (c.pos === 0) return KEEP;
-      if (word) return put(wordEdge(b, c.pos, -1), c.pos, "");
+      // The editor's Delete Word Backward: back to where Ctrl+Left goes.
+      if (word) return put(wordMotionIn(b, "start_left", c.pos), c.pos, "");
       const ln = lineAt(b, c.pos);
       const before = ln.text.slice(0, b.held.idxOf(ln.i, c.pos));
       // In leading whitespace, remove one indent level.
@@ -915,7 +872,8 @@ export class Editing {
       if (s) return put(s.start, s.end, "");
       const next = charAtPos(b, c.pos);
       if (next == null) return KEEP;
-      return putWith(c.pos, word ? wordEdge(b, c.pos, 1) : c.pos + byteLen(next), "", 0, null);
+      // The editor's Delete Word Forward: on to where Ctrl+Right goes.
+      return putWith(c.pos, word ? wordMotionIn(b, "start_right", c.pos) : c.pos + byteLen(next), "", 0, null);
     });
   }
 
@@ -983,7 +941,7 @@ export class Editing {
   /** method transform(pane: Pane, f: (String) => String) => Undefined */
   transform(pane, f) {
     const b = pane.view.buf;
-    for (const held of this.held(b, pane.view.cursors, (c) => sel(c) ?? wordAt(b, c.pos, Infinity))) {
+    for (const held of this.held(b, pane.view.cursors, (c) => sel(c) ?? selectedWordAt(b, c.pos))) {
       this.replace(pane, (c) => {
         for (const s of found(held.get(c))) {
           const text = f(s.text);
@@ -1112,7 +1070,7 @@ export class Editing {
   selectAllOccurrences(pane) {
     const v = pane.view;
     const b = v.buf;
-    const found = [...listOf(sel(v.cursors[0])), ...listOf(wordAt(b, v.primary.pos, Infinity))];
+    const found = [...listOf(sel(v.cursors[0])), ...listOf(selectedWordAt(b, v.primary.pos))];
     if (found.length === 0) return;
     const s = found[0];
     for (const needle of listOf(b.textRange(s.start, s.end))) this.selectAll(pane, needle, s.start);

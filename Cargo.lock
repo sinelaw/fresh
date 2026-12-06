@@ -1444,10 +1444,12 @@ dependencies = [
  "lsp-types",
  "proptest",
  "regex",
+ "regex-syntax",
  "schemars",
  "serde",
  "serde_json",
  "ts-rs",
+ "unicode-segmentation",
  "unicode-width",
 ]
 

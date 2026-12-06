@@ -16,7 +16,9 @@
 // Pure modules - available for both runtime and WASM
 pub mod display_width;
 pub mod glob_match;
-pub mod grapheme;
+// The editor's grapheme clusters: in fresh-core, so the web client's
+// WebAssembly module steps through text with them too.
+pub use fresh_core::grapheme;
 pub mod line_wrapping;
 pub mod path_utils;
 pub mod snippet;

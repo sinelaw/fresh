@@ -17,7 +17,7 @@
 // explorer changed on disk).
 
 import { rpc, failure } from "./rpc.js";
-import { wordAt as wordAtIn } from "./editing.js";
+import { selectedWordAt } from "./text_ops.js";
 import { whenSynced, filePath } from "./buffer.js";
 import { byteLen as byteLenOf } from "./utf8.js";
 import { proseEscaped as proseEscapedOf } from "./prose.js";
@@ -180,9 +180,9 @@ export const load = async (app, path) => bufferHandle(app, await app.loadFile(pa
 export const createVirtual = (app, o) => bufferHandle(app, app.createVirtual(o));
 export const show = (app, buffer, place) => { const b = held(app, buffer); if (b !== undefined) app.showBuffer(b, place, { preview: null, focus: true }); };
 export const closeBuffer = async (app, buffer) => { const b = held(app, buffer); if (b !== undefined) await app.closeBuffer(b); };
-// The word (letters, digits, `_`, by grapheme) at byte `pos` of a held
-// buffer: its bytes (none: not in or next to a word, or not held).
-export const wordAt = (app, buffer, pos) => { const b = held(app, buffer); return b === undefined ? null : wordAtIn(b, pos, Infinity); };
+// The word at byte `pos` of a held buffer, as the editor's Select Word takes
+// it (text_ops.js): its bytes (none: no word there, or not held).
+export const wordAt = (app, buffer, pos) => { const b = held(app, buffer); return b === undefined ? null : selectedWordAt(b, pos); };
 export const activeView = (app) => { const v = app.view(); return v ? viewHandle(app, v) : null; };
 export const views = (app) => app.panes().flatMap((p) => p.views).map((v) => viewHandle(app, v));
 
