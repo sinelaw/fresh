@@ -799,3 +799,27 @@ fn typing_in_the_dual_preview_edits_the_source() {
     })
     .unwrap();
 }
+
+/// A click in dual mode's source panel lands on the character under the
+/// pointer (#3877). The source panel draws its line-number gutter and the
+/// preview draws almost none; a click used to be projected through the
+/// preview's gutter — the one the buffer's shared margins held last — so the
+/// caret landed several columns right of the click.
+#[test]
+fn a_click_in_the_dual_source_panel_lands_where_it_was_aimed() {
+    let (mut h, _tmp) = setup();
+    run(&mut h, DUAL);
+    h.wait_until(dual).unwrap();
+
+    let col = left_column_of(&h, "**boldword**").expect("the source panel shows the line");
+    let (left, _) = halves(&h);
+    let row = left
+        .lines()
+        .position(|r| r.contains("**boldword**"))
+        .expect("the source panel shows the line");
+    // On the `b` of `boldword`.
+    h.mouse_click((col + 2) as u16, row as u16).unwrap();
+    h.type_text("Z").unwrap();
+    h.wait_until(|h| halves(h).0.contains("**Zboldword**"))
+        .unwrap();
+}

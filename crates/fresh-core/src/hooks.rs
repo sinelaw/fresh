@@ -349,7 +349,8 @@ pub enum HookArgs {
         row: u16,
         /// Mouse button: "left", "right", "middle"
         button: String,
-        /// Modifier keys
+        /// Modifier keys held, joined by `+` in the order ctrl, alt, shift
+        /// (`"ctrl"`, `"ctrl+shift"`); empty for none.
         modifiers: String,
         /// Content area X offset
         content_x: u16,

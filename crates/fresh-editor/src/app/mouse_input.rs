@@ -160,22 +160,27 @@ impl Editor {
         // deliberately cannot. See `view::shell::modal`.
         self.shell_pointer_event = Some((mouse_event, is_double_click));
 
-        // Cancel the LSP-rename prompt on ANY mouse interaction that
-        // reaches normal routing. RULING — a pre-WALK observer of the
-        // non-modal channel: it fires on every event kind the capture
-        // band above lets through (click, wheel, even bare motion)
-        // wherever it lands, which no box on the walk can express (a
-        // box fires only when hit, and only for gestures with arms),
-        // then continues — the walk proceeds as if it weren't here.
-        // Deliberately BELOW the capture band, unlike the keyboard's
-        // transient-popup dismissal (which observes even under
-        // modals): a capturing modal owns its events wholly, and a
-        // click aimed at Settings must not reach through it to cancel
-        // a rename prompt the user cannot see. The `prompt_type`
-        // match is the observer's own gate, not surface routing.
+        // Cancel the LSP-rename prompt when a mouse button is pressed
+        // anywhere that reaches normal routing. RULING — a pre-WALK
+        // observer of the non-modal channel: it fires on a press wherever
+        // it lands, which no box on the walk can express (a box fires only
+        // when hit), then continues — the walk proceeds as if it weren't
+        // here. Deliberately BELOW the capture band, unlike the keyboard's
+        // transient-popup dismissal (which observes even under modals): a
+        // capturing modal owns its events wholly, and a click aimed at
+        // Settings must not reach through it to cancel a rename prompt the
+        // user cannot see. The `prompt_type` match is the observer's own
+        // gate, not surface routing.
+        //
+        // **Only a press.** Bare motion, a release, a drag and the wheel
+        // leave the prompt up, as they leave every other prompt up (#3916):
+        // a terminal that reports motion sends one the moment the mouse
+        // stirs, and the release of the click that chose Rename Symbol from
+        // the LSP menu arrives after the prompt opened.
         let mut needs_render = false;
+        let is_press = matches!(mouse_event.kind, MouseEventKind::Down(_));
         if let Some(ref prompt) = self.active_window_mut().prompt {
-            if matches!(prompt.prompt_type, PromptType::LspRename { .. }) {
+            if is_press && matches!(prompt.prompt_type, PromptType::LspRename { .. }) {
                 self.cancel_prompt();
                 needs_render = true;
             }
@@ -753,11 +758,7 @@ impl Editor {
             .active_window()
             .pane_view(split_id)
             .map(|v| v.rows.clone());
-        let gutter_width = self
-            .buffers()
-            .get(&buffer_id)
-            .map(|s| s.margins.left_total_width() as u16)
-            .unwrap_or(0);
+        let gutter_width = self.pane_gutter_width(split_id, buffer_id);
         let fallback = self
             .buffers()
             .get(&buffer_id)

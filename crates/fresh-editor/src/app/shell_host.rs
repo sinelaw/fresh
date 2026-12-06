@@ -643,6 +643,11 @@ fn settle_views(editor: &mut Editor, window: fresh_core::WindowId, prepared: &mu
     for (leaf, c) in prepared.contents.iter_mut() {
         let rect = c.rect;
         let rows = std::mem::take(&mut c.layout.view_line_mappings);
+        // The gutter this pane drew, not the buffer's shared margin: two
+        // panes on one buffer can draw two gutters (Markdown dual mode's
+        // source and preview), and the shared margin holds whichever pane
+        // reconciled last (#3877).
+        let gutter_width = u16::try_from(c.layout.gutter_width).unwrap_or(u16::MAX);
         let caret = c
             .caret
             .map(|(x, y)| (x.saturating_sub(rect.x), y.saturating_sub(rect.y)));
@@ -652,6 +657,7 @@ fn settle_views(editor: &mut Editor, window: fresh_core::WindowId, prepared: &mu
             *leaf,
             rect,
             rows,
+            gutter_width,
             caret,
             c.caret_shown,
             c.caret_by_terminal,
@@ -711,8 +717,14 @@ pub fn content_body(
 
 /// Settle what a text pass drew for `pane` on the pane's leaf: the rows, at
 /// the content rectangle they were drawn into, with the projection's other
-/// inputs — the gutter width, the compose-mode paper width, the viewport's
-/// top byte — as they stand.
+/// inputs — the gutter width the pass drew, the compose-mode paper width, the
+/// viewport's top byte — as they stand.
+///
+/// **The gutter width is the pass's, passed in.** It used to be read back
+/// here from the buffer's shared `margins`, which every pane showing the
+/// buffer writes while it is reconciled: with the buffer in two panes that
+/// draw different gutters, the last one won, and a click in the other was
+/// projected through the wrong gutter (#3877).
 ///
 /// The one writer of a pane's view. The frame's content pass calls it per
 /// pane of the window it laid out — the active window's at the frame's
@@ -724,6 +736,7 @@ pub(crate) fn settle_pane_view(
     pane: LeafId,
     rect: Rect,
     rows: Vec<crate::app::types::ViewLineMapping>,
+    gutter_width: u16,
     caret: Option<(u16, u16)>,
     caret_shown: bool,
     caret_by_terminal: bool,
@@ -734,11 +747,6 @@ pub(crate) fn settle_pane_view(
     let Some(buffer_id) = win.pane_buffer(pane) else {
         return;
     };
-    let gutter_width = win
-        .buffers
-        .get(&buffer_id)
-        .map(|s| s.margins.left_total_width() as u16)
-        .unwrap_or(0);
     let drawn_from = win
         .buffers
         .get(&buffer_id)
@@ -3061,6 +3069,22 @@ impl Editor {
                 if let Err(e) = self.press_pane_content(pane, byte, x, y, clicks, mods) {
                     tracing::warn!("pane content click failed: {e}");
                 }
+            }
+            UiFact::PaneContentAuxPress {
+                pane,
+                byte,
+                x,
+                y,
+                button,
+                mods,
+            } => {
+                let button = match button {
+                    fresh_ui::MouseButton::Left => "left",
+                    fresh_ui::MouseButton::Right => "right",
+                    fresh_ui::MouseButton::Middle => "middle",
+                };
+                let mods = crate::view::shell::input::crossterm_mods(mods);
+                self.aux_press_pane_content(pane, byte, x, y, button, mods);
             }
             // **The content leaf holds the pointer its press captured.** A
             // move is the drag the press armed, if any — the buffer's text
