@@ -27,6 +27,22 @@ struct Slot {
     rx: Option<Receiver<Message>>,
     /// The workspace the client views.
     workspace: Option<u64>,
+    /// Told each time an event is queued: a client in this process, which
+    /// delivers its events as they come ([`Hub::set_wake`]).
+    wake: Option<Wake>,
+}
+
+/// What a client in this process is told when an event is queued for it.
+pub type Wake = Arc<dyn Fn() + Send + Sync>;
+
+impl Slot {
+    fn push(&self, msg: Message) {
+        if self.tx.send(msg).is_ok() {
+            if let Some(wake) = &self.wake {
+                wake();
+            }
+        }
+    }
 }
 
 #[derive(Default)]
@@ -59,9 +75,20 @@ impl Hub {
                 tx,
                 rx: Some(rx),
                 workspace,
+                wake: None,
             },
         );
         id
+    }
+
+    /// `wake` is called each time an event is queued for `client` from now
+    /// on: a client in this process takes its stream and delivers what
+    /// comes as it comes. Called with the hub's clients held, so it must
+    /// only signal.
+    pub fn set_wake(&self, client: u64, wake: Wake) {
+        if let Some(s) = self.clients.lock().unwrap().get_mut(&client) {
+            s.wake = Some(wake);
+        }
     }
 
     /// The receiving end of `client`'s events, once: the stream takes it.
@@ -111,7 +138,7 @@ impl Hub {
 
     pub fn send(&self, client: u64, ev: &Value) {
         if let Some(s) = self.clients.lock().unwrap().get(&client) {
-            let _ = s.tx.send(Arc::new(ev.clone()));
+            s.push(Arc::new(ev.clone()));
         }
     }
 
@@ -121,7 +148,7 @@ impl Hub {
         let msg: Message = Arc::new(ev.clone());
         for s in self.clients.lock().unwrap().values() {
             if workspace.is_none() || s.workspace == workspace {
-                let _ = s.tx.send(msg.clone());
+                s.push(msg.clone());
             }
         }
     }

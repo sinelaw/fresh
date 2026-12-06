@@ -85,3 +85,58 @@ pub fn modifiers_to_config_names(modifiers: KeyModifiers) -> Vec<String> {
     }
     names
 }
+
+/// The config entry the keybinding editor writes for a binding of `key`
+/// (its code and modifiers), or else of the chord `chord_keys`, to
+/// `action_text` (qualified, e.g. `menu_open:File`: split into the bare
+/// action and its args so it parses back to the right variant) in
+/// `context`. The web client's keybinding editor writes the same
+/// (`keymap.bind`).
+pub fn custom_binding(
+    key: Option<(KeyCode, KeyModifiers)>,
+    chord_keys: Vec<KeyPress>,
+    action_text: &str,
+    context: &str,
+) -> crate::config::Keybinding {
+    let (key_name, modifier_names, keys) = match key {
+        Some((code, modifiers)) => (
+            key_code_to_config_name(code),
+            modifiers_to_config_names(modifiers),
+            Vec::new(),
+        ),
+        None => (String::new(), Vec::new(), chord_keys),
+    };
+    let (action, args) = crate::input::keybindings::Action::unqualify_action(action_text);
+    crate::config::Keybinding {
+        key: key_name,
+        modifiers: modifier_names,
+        keys,
+        chord: String::new(),
+        action,
+        args,
+        when: Some(context.to_string()),
+    }
+}
+
+/// The keybinding editor's save, on the configuration's `keybindings`:
+/// each of `removes` dropped (matched by action, key, chord and context),
+/// then `adds` appended.
+pub fn apply_keybinding_changes(
+    keybindings: &mut Vec<crate::config::Keybinding>,
+    removes: &[crate::config::Keybinding],
+    adds: Vec<crate::config::Keybinding>,
+) {
+    for remove in removes {
+        keybindings.retain(|kb| {
+            !(kb.action == remove.action
+                && kb.key == remove.key
+                && kb.modifiers == remove.modifiers
+                // Chords carry an empty key/modifiers pair, so without
+                // this every custom chord for the same action+context
+                // would match and be dropped together.
+                && kb.keys == remove.keys
+                && kb.when == remove.when)
+        });
+    }
+    keybindings.extend(adds);
+}

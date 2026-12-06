@@ -9,7 +9,7 @@ import { Pane } from "./view.js";
 import { Composites, CompositeIn } from "./composite.js";
 import { rpc, attempt, session, failure, leave, orderedBy } from "./rpc.js";
 import { App, scrollToFraction, lspPosition, lspOffset } from "./app.js";
-import { Keyboard, loadUserKeys, keyNamed, typedBy } from "./keyboard.js";
+import { Keyboard, keyNamed, typedBy } from "./keyboard.js";
 import { CopyPaste } from "./clipboard.js";
 import { LayoutMemory } from "./layout_memory.js";
 import { TerminalTabs } from "./terminal_tabs.js";
@@ -17,7 +17,7 @@ import { DocFormat } from "./doc_format.js";
 import { FileOpening } from "./file_opening.js";
 import { everyPaneOf, panesOf, leavesOf, distributeEvenly } from "./splits.js";
 import { settingsOf, loadLocal } from "./settings.js";
-import { Editing, selectWord, selectLine, setBlock, toggleFoldAt, wordAt, bracketPair } from "./editing.js";
+import { Editing, selectWord, selectLine, setBlock, toggleFoldAt, bracketPair } from "./editing.js";
 import { Terminals } from "./terminal.js";
 import { UIKit } from "./ui.js";
 import { Chrome, pageView } from "./chrome.js";
@@ -39,14 +39,10 @@ import { WidgetRuntime } from "./widget_runtime.js";
 import { PLUGINS } from "../plugins/index.js";
 import { loadWasm, fuzzyScores } from "./wasm.js";
 import { useClusters } from "./clusters.js";
+import { useTextOps, occurrenceWordAt } from "./text_ops.js";
 
 import { $ } from "./dom.js";
 import { found, listOf, some, none } from "./maybe.js";
-
-// The longest word, in UTF-16 units either side of the cursor, whose
-// occurrences are highlighted (a run of letters longer than that, as CJK
-// prose without spaces is, has none).
-const OCCURRENCE_MAX = 256;
 
 // The editor's menu context keys of its file explorer, each the explorer's
 // menu check here (the command whose rows it checks).
@@ -90,6 +86,7 @@ async function main() {
   if (loaded.length === 0) return;
   const wasm = loaded[0];
   useClusters(wasm);
+  useTextOps(wasm);
   // The workspace this page views: `?ws=<id>`, or the server's first.
   const params = new URLSearchParams(location.search);
   // A query parameter of the page (none: not given).
@@ -126,19 +123,23 @@ async function main() {
     keymap: rpc("keymap.get", {}),
     config: rpc("config.get", {}),
     indentation: rpc("config.indentation", {}),
+    newLine: rpc("config.new_line", {}),
     // The editor's own words for its language servers and its status
     // bar, in its locale.
     lspStrings: rpc("i18n.strings", { prefix: "lsp." }),
     statusStrings: rpc("i18n.strings", { prefix: "status." }),
+    linesStrings: rpc("i18n.strings", { prefix: "lines." }),
   };
   const editorSettings = await editorAsks.settings;
   const editorKeymap = await editorAsks.keymap;
   const editorConfig = await editorAsks.config;
   const plainIndentation = await editorAsks.indentation;
+  const plainNewLine = await editorAsks.newLine;
   const lspStrings = await editorAsks.lspStrings;
   const statusStrings = await editorAsks.statusStrings;
+  const linesStrings = await editorAsks.linesStrings;
   /** const editorStrings: Dict<String> */
-  const editorStrings = Object.fromEntries([...Object.entries(lspStrings.strings), ...Object.entries(statusStrings.strings)]);
+  const editorStrings = Object.fromEntries([...Object.entries(lspStrings.strings), ...Object.entries(statusStrings.strings), ...Object.entries(linesStrings.strings)]);
   // The page (chrome.js), drawn from the parts once they are made.
   const chrome = new Chrome();
   // What each part asks of the editor: the few functions it needs, not the
@@ -263,7 +264,7 @@ async function main() {
     viewport: (pane, v) => { app.editorPlugins.viewport(pane, v); viewStates.note(v); },
     offerLines: (pane, v, drawn) => { app.editorPlugins.offerLines(pane, v, drawn); },
     pendingLines: (buf, lines) => app.editorPlugins.pendingLines(buf, lines),
-    wordAt: (buf, pos) => wordAt(buf, pos, OCCURRENCE_MAX),
+    wordAt: (buf, pos) => occurrenceWordAt(buf, pos),
     lspOffers: (buf, method) => app.lspOffers(buf, method),
     bracketPair: (buf, pos) => bracketPair(app.syntaxOf(buf), buf, pos),
     syntaxOf: (buf) => app.syntaxOf(buf),
@@ -274,12 +275,14 @@ async function main() {
   // cursor moved, the auto-close setting, and language server positions.
   const editingEditor = {
     say: (text) => { app.setStatus(text); },
+    t: (key, args) => app.t(key, args),
     edit: (b, ops) => { app.applyEdit(b, ops); editorPlugins.interacted(); },
     moved: (v, old) => { app.cursorMoved(v, old); },
     autoClose: () => app.settings.flags.auto_close === true,
     lspAvailable: (b) => app.lspAvailable(b),
     syntaxOf: (b) => app.syntaxOf(b),
     indentationOf: (b) => app.indentationOf(b),
+    newLineOf: (b) => app.newLineOf(b),
     lspPosition: (b, pos) => lspPosition(b, pos),
     lspOffset: (b, line, character) => lspOffset(b, line, character),
   };
@@ -456,7 +459,7 @@ async function main() {
     input: () => app.input,
     keysChanged: () => { app.showKeys(); app.menubar.render(); },
   };
-  const keyboard = new Keyboard(keyboardEditor, editorKeymap, loadUserKeys());
+  const keyboard = new Keyboard(keyboardEditor, editorKeymap);
   // Copy, cut and paste: the active split's view, editing it, the macro
   // being recorded, and saying something.
   const clipboardEditor /*: CopyPasteEditor */ = {
@@ -556,6 +559,7 @@ async function main() {
     keymaps: editorSettings.keymaps,
     editorConfig: editorConfig.config,
     plainIndentation,
+    plainNewLine,
     editorStrings,
     keyboard,
     clipboard,

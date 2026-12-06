@@ -27,7 +27,7 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use crate::model::ot::{transform_seqs, Prim};
+use crate::model::ot::{rebase, Prim};
 use crate::workspace_server::protocol::msg::{self, Event};
 
 use crate::app::window::Window;
@@ -247,9 +247,8 @@ impl Editor {
     /// Have the workspace server of window `window` write its documents'
     /// unsaved text to the recovery store now — every edit made here sent
     /// and acknowledged first, so what it keeps is what this window shows.
-    /// The editor's recovery clock paces a server in its process; one in
-    /// another process keeps its own. Returns whether the documents'
-    /// recovery is in the server's hands.
+    /// The editor's recovery clock paces the server's from then on. Returns
+    /// whether the documents' recovery is in the server's hands.
     pub(crate) fn write_shared_recovery(&mut self, window: fresh_core::WindowId) -> bool {
         let Some(docs) = self
             .windows
@@ -258,9 +257,6 @@ impl Editor {
         else {
             return false;
         };
-        if !docs.is_in_process() {
-            return true;
-        }
         if !self.settle_shared_docs(window) {
             tracing::warn!(
                 "Recovery not written: the workspace server did not acknowledge the edits"
@@ -349,18 +345,8 @@ impl Editor {
                 Event::DocOps(o) => {
                     // Ordered before what this client has not had
                     // acknowledged: it goes first, and ours moves past it.
-                    let mut incoming = o.ops;
-                    if let Some(inflight) = sync.inflight.take() {
-                        let (ours, theirs) = transform_seqs(&inflight, &incoming, false);
-                        sync.inflight = Some(ours);
-                        incoming = theirs;
-                    }
-                    if !sync.pending.is_empty() {
-                        let (ours, theirs) = transform_seqs(&sync.pending, &incoming, false);
-                        sync.pending = ours;
-                        incoming = theirs;
-                    }
-                    remote.extend(incoming);
+                    let ours = sync.inflight.iter_mut().chain([&mut sync.pending]);
+                    remote.extend(rebase(ours, o.ops));
                     sync.version = o.version;
                     reread |= o.client == 0;
                 }

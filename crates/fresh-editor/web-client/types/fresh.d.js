@@ -1,5 +1,6 @@
 // Types shared by the web client's modules, for the inty checker
-// (`../typecheck.sh`). Declarations only: nothing here runs.
+// (`../typecheck.sh`). Declarations only: nothing here runs. The workspace
+// server's replies are in `wire.d.js`, generated from the server's types.
 
 // An edit primitive over byte offsets (ot.js); an edit is a sequence of them.
 /** type Op = {t: "ins", pos: Number, text: String} | {t: "del", pos: Number, len: Number} */
@@ -12,10 +13,6 @@
  *   | {t: "del", pos: Number, len: Number, nl: Number}
  */
 
-// A JSON value: what a plugin hands the client to pass on as it is, and
-// what the client hands a plugin's handler as the editor would (a hook's
-// arguments).
-/** type Json = Null | Boolean | Number | String | Json[] | Dict<Json> */
 // A widget panel's event, as its plugin's `widget_event` hook hears it.
 /** type WidgetEvent = {
  *   window_id: Number,
@@ -118,72 +115,6 @@
  *   project_path: String,
  *   remote: RemoteBackend?,
  * } */
-// The latest release's notes, as the editor compiled them in
-// (`releaseNotes`, `release.notes`): its version, and its notes in
-// markdown.
-/** type ReleaseNotes = {version: String, markdown: String} */
-// The editor's manual (`help.manual`): the name of the buffer the editor
-// shows it in, its text as drawn, and the styles its escape codes give
-// byte ranges of it (colours as a plugin's overlay writes them).
-/** type StyledRange = {
- *   start: Number,
- *   end: Number,
- *   fg: Color | Null,
- *   bg: Color | Null,
- *   bold: Boolean,
- *   italic: Boolean,
- *   underline: Boolean,
- *   reverse: Boolean,
- *   strike: Boolean,
- * } */
-/** type HelpManual = {name: String, text: String, styles: StyledRange[]} */
-// The editor's Settings, as its settings screen builds them (the server's
-// settings_ui.rs: `settings.pages`, `settings.entry`, `settings.entry_save`,
-// `settings.save`): pages of settings, each with its control.
-/** type SettingsPages = {pages: SettingsPage[], layer: String} */
-/** type SettingsPage = {
- *   name: String,
- *   display_name: String,
- *   path: String,
- *   description: String | Null,
- *   items: SettingItem[],
- *   subpages: SettingsPage[],
- *   parent: String | Null,
- * } */
-/** type SettingItem = {
- *   path: String,
- *   name: String,
- *   description: String | Null,
- *   control: SettingControl,
- *   default: Json,
- *   modified: Boolean,
- *   layer: String,
- *   read_only: Boolean,
- *   nullable: Boolean,
- *   is_null: Boolean,
- *   section: String | Null,
- * } */
-/** type SettingEntry = {key: String, value: Json} */
-/** type SettingOption = {value: String, name: String} */
-/** type SettingRow = {text: String, detail: String} */
-/** type SettingWrite = {path: String, value: Json} */
-/** type SettingControl =
- *   | {kind: "toggle", checked: Boolean, inherited: Boolean}
- *   | {kind: "number", value: Number, min: Number | Null, max: Number | Null, integer: Boolean, percent: Boolean}
- *   | {kind: "dropdown", options: String[], values: String[], selected: Number}
- *   | {kind: "text", value: String, placeholder: String}
- *   | {kind: "text_list", items: String[], integer: Boolean}
- *   | {kind: "dual_list", options: SettingOption[], included: String[], excluded: String[]}
- *   | {kind: "map", entries: SettingEntry[], previews: String[], no_add: Boolean, editable: Boolean, inline: InlineValues | Null}
- *   | {kind: "object_array", items: Json[], rows: SettingRow[], editable: Boolean}
- *   | {kind: "json", text: String}
- *   | {kind: "complex", type_name: String}
- */
-// A plain-valued map's values as controls, edited in its rows: each
-// entry's, in order, and a new entry's (handed back with the keys).
-/** type InlineValues = {values: SettingControl[], blank: SettingControl} */
-// An entry's fields (a map entry's first is its key, `__key__`).
-/** type SettingsEntry = {items: SettingItem[], is_new: Boolean, no_delete: Boolean} */
 // A setting or entry field as edited: its control, and whether it is left
 // unset (inherited).
 /** type SettingEdit = {path: String, control: SettingControl, is_null: Boolean} */
@@ -191,11 +122,6 @@
 // below holding its entry ("" for the first: the setting's own), the
 // entry's index there (none: a new one), and its fields as edited.
 /** type EntryLevel = {field: String, entry: Number | Null, items: SettingEdit[]} */
-/** type SettingsEntrySaved = {
- *   control: SettingControl,
- *   changes: SettingWrite[],
- *   deletions: String[],
- * } */
 // A suggestion a plugin gives its prompt (`setPromptSuggestions`): its
 // text, and the value it puts in the input (none: its text).
 /** type PromptSuggestion = {
@@ -458,11 +384,6 @@
  *   buffer_row: Number | Null,
  *   buffer_col: Number | Null,
  * } */
-// A line hunk between a baseline and a text (`diffAgainstBaseline`).
-/** type LineDiffHunk = {oldStart: Number, oldCount: Number, newStart: Number, newCount: Number} */
-// A text diffed against a baseline: the hunks, and the version of the
-// text diffed.
-/** type DiffBaselineResult = {revision: Number, fidelity: String, hunks: LineDiffHunk[]} */
 // A buffer and its file's path ("": none).
 /** type BufferPathArgs = {buffer_id: Number, path: String} */
 /** type AfterInsertArgs = {
@@ -532,8 +453,9 @@
  * } */
 
 // A colour as plugins and themes give it: a theme key ("syntax.keyword"), a
-// CSS colour, a colour name, "Indexed:N", or [r, g, b].
-/** type Color = String | Number[] */
+// CSS colour, a colour name, "Indexed:N", or [r, g, b] (the server's
+// `TokenColor` is the triple).
+/** type Color = String | Number[] | [Number, Number, Number] */
 
 // A style as drawn: CSS colours (null for none) and attributes. `mono` is
 // inline code; `markup` a document's markup shown as written (on a line
@@ -978,7 +900,6 @@
  *   explorer_hidden: Boolean,
  *   explorer_ignored: Boolean,
  * } */
-/** type EditorSettingsReply = {settings: EditorSettings, paths: Dict<String>, keymaps: String[]} */
 // What this browser keeps of the settings (settings.js says why each).
 /** type LocalSettings = {
  *   show_whitespace: Boolean,
@@ -988,13 +909,6 @@
  * } */
 // A setting to write: its name and its value as JSON.
 /** type SettingChange = {name: String, json: String} */
-// The editor's keymap (`keymap.get`): each key or chord in the editor's
-// compact syntax ("C-x C-s", "M-S-<", "f12") with the action it runs and
-// the action's arguments, single keys first and fewer modifiers first.
-/** type EditorBinding = {keys: String, action: String, args: Dict<String>} */
-// `labels`: what `getKeybindingLabel(action, context)` answers, by action then
-// context.
-/** type EditorKeymap = {keymap: String, bindings: EditorBinding[], labels: Dict<Dict<String>>} */
 // A keymap both ways (keymap.js): key -> command, command -> its keys
 // (the first is the one shown), and the keys that begin a chord.
 /** type Bindings = {
@@ -1214,11 +1128,7 @@
 // and its panes redrawn (the dock took or gave room).
 /** type UIKitEditor = {focus: () => Undefined, redraw: () => Undefined} */
 
-
 // ---------------------------------------------------------------- buffers
-
-// A buffer's indentation as the editor resolves it (`config.indentation`).
-/** type Indentation = {tab_size: Number, use_tabs: Boolean} */
 
 // A piece of a virtual buffer's text: `props` are the plugin's own (read
 // back with `propsAt`), `style` overlays it.
@@ -1319,35 +1229,6 @@
 
 // ---------------------------------------------------------------- protocol
 
-// A document as the server describes it (`doc.open`, `doc.saved`).
-/** type DocInfo = {
- *   doc: Number,
- *   path: String | Null,
- *   untitled: Number | Null,
- *   len: Number,
- *   version: Number,
- *   lines: Number | Null,
- *   large: Boolean,
- *   modified: Boolean,
- *   language: String | Null,
- *   syntax: String | Null,
- *   comment: String | Null,
- *   encoding: String,
- *   line_ending: String,
- *   readonly: Boolean,
- *   binary: Boolean,
- *   copy_of: String | Null,
- * } */
-// A document holding unsaved text no client shows (`doc.unshown`): its
-// file, or its number while untitled, and the file it is an unsaved copy
-// of (none: it is no copy).
-/** type UnshownDoc = {
- *   doc: Number,
- *   path: String | Null,
- *   untitled: Number | Null,
- *   copy_of: String | Null,
- * } */
-
 // A buffer's replica of a server document (buffer.js): the log version
 // seen; this client's edits sent and not yet sequenced (a batch at most),
 // and those not yet sent; the log as sequenced lately (for a window or
@@ -1391,16 +1272,6 @@
 
 // What `fresh.lspRequest` answers, one shape per method (src/lsp_shapes.rs).
 // Positions are the protocol's: lines and UTF-16 columns.
-// An explorer row's slots as the server resolves them (`explorer.rows`):
-// its leading slot (a file-type icon or a plugin's), its badge and the
-// badge's tooltip, and its name's colour. Colours are "#rrggbb".
-/** type ExplorerSlotText = {text: String, fg: String | Null, width: Number} */
-/** type ExplorerRowSlot = {
- *   leading: ExplorerSlotText | Null,
- *   trailing: ExplorerSlotText | Null,
- *   tooltip: {title: String, lines: String[]} | Null,
- *   name: String | Null,
- * } */
 /** type LspPos = {line: Number, character: Number} */
 /** type LspRange = {start: LspPos, end: LspPos} */
 // A language server's diagnostic as it sent it (`lsp.published`, a
@@ -1593,19 +1464,6 @@
  *   attention: String | Null,
  * } */
 /** type Worktree = {repo: String, branch: String} */
-// The document formats the server knows (`doc.formats`): languages,
-// encodings (a name and what it is) and line endings.
-// A language the server's grammar catalog knows: its id (the language
-// server's key), the grammar that colours it, and its name.
-/** type Language = {language: String, syntax: String | Null, name: String} */
-/** type DocFormats = {
- *   languages: Language[],
- *   encodings: {name: String, description: String}[],
- *   line_endings: String[],
- * } */
-// The language a virtual buffer's name stands for (`language.of_name`),
-// none when it stands for no file of a known one.
-/** type NamedLanguage = {language: String | Null, syntax: String | Null} */
 // A machine a workspace is on (host/authority.rs HostSpec): this one,
 // another over ssh (with an identity file and more ssh options), a
 // container, the remote agent here, or one an editor window reached another

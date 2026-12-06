@@ -17,5 +17,6 @@ exec "$inty" \
   --lib builtin:worker \
   --lib "$here/types/browser.d.js" \
   --lib tree/types.d.js \
+  --lib "$here/types/wire.d.js" \
   --lib "$here/types/fresh.d.js" \
   "$@" js/*.js plugins/*.js tree/tree.js tree/dom.js tree/memory.js tree/ids.js

@@ -385,6 +385,7 @@ impl JsonSchema for LineEndingOption {
 
 /// Where the cursor may move beyond the end of a line (virtual space).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "lowercase")]
 pub enum VirtualSpaceMode {
     /// Cursor is always clamped to line content (traditional behavior)
@@ -2832,48 +2833,9 @@ pub struct LanguageConfig {
     pub edit_rules: Vec<ConfiguredEditRule>,
 }
 
-/// Auto-indent rules used when you press Enter. Each is an optional regex (no
-/// look-around or back-references), matched with strings and comments ignored.
-/// Unset patterns keep the language's built-in rules.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
-pub struct IndentRulesConfig {
-    /// If the current line matches, the new line is indented one level deeper.
-    /// E.g. `[\{\[\(]\s*$` (ends with an open bracket) or `:\s*$` (Python).
-    #[serde(default)]
-    pub increase_indent_pattern: Option<String>,
-
-    /// If a line matches, it is dedented one level, also while typing.
-    /// E.g. `^\s*[\}\]\)]` (starts with a closing bracket). Include terminators
-    /// like Python's `:` so words starting with a keyword don't dedent.
-    #[serde(default)]
-    pub decrease_indent_pattern: Option<String>,
-
-    /// Like `increase_indent_pattern`, but only for the next line.
-    /// E.g. `^\s*(if|for|while)\b.*\)\s*$` (an `if` without braces).
-    #[serde(default)]
-    pub indent_next_line_pattern: Option<String>,
-
-    /// If the current line matches, the next line is dedented one level.
-    /// E.g. `^\s*(return|pass|raise|break|continue)\b` (Python).
-    #[serde(default)]
-    pub dedent_next_line_pattern: Option<String>,
-
-    /// Cancels `increase_indent_pattern` when the line also closes its block,
-    /// e.g. Ruby `\bend\b` for `def f; end`.
-    #[serde(default)]
-    pub self_close_pattern: Option<String>,
-}
-
-impl IndentRulesConfig {
-    /// True when no pattern is set (so there is nothing to register).
-    pub fn is_empty(&self) -> bool {
-        self.increase_indent_pattern.is_none()
-            && self.decrease_indent_pattern.is_none()
-            && self.indent_next_line_pattern.is_none()
-            && self.dedent_next_line_pattern.is_none()
-            && self.self_close_pattern.is_none()
-    }
-}
+// A language's `[languages.<id>.indent]` patterns: in fresh-core, beside
+// the rules they become, so the web client's indenter reads them too.
+pub use fresh_core::indent_rules::IndentRulesConfig;
 
 /// Markdown's built-in `edit_rules` ([`fresh_core::edit_rules::markdown_list_rules`]),
 /// as the default `languages.markdown` holds them.

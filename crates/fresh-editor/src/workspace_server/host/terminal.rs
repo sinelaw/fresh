@@ -20,7 +20,6 @@
 use crate::services::terminal::TerminalState;
 use crate::workspace_server::host::detection::{Detection, Question, Rules};
 use crate::workspace_server::host::hub::Room;
-use crate::workspace_server::host::root::Root;
 use anyhow::{anyhow, Result};
 use base64::Engine;
 use portable_pty::{native_pty_system, Child, MasterPty, PtySize};
@@ -211,9 +210,6 @@ struct Output {
     /// The screen, as the program draws it.
     screen: TerminalState,
     activity: Activity,
-    /// Clients in this process that take the bytes as they come
-    /// ([`Terms::tap`]).
-    taps: Vec<std::sync::mpsc::Sender<TermOut>>,
 }
 
 impl Output {
@@ -239,13 +235,6 @@ pub struct TermProcesses {
     #[cfg(unix)]
     pub master_fd: Option<std::os::unix::io::RawFd>,
     pub pid: Option<u32>,
-}
-
-/// A terminal's output, to a client in this process.
-#[derive(Debug)]
-pub enum TermOut {
-    Data(Vec<u8>),
-    Exit,
 }
 
 struct Term {
@@ -385,27 +374,11 @@ impl Terms {
         self.detection.rules()
     }
 
-    /// A terminal running the user's shell, or `command` in it (with
-    /// `resume`, the command that takes it up again later), in the
-    /// workspace's root. `name` labels it (default: the command, or
-    /// "Terminal").
-    pub fn open(
-        &self,
-        room: Room,
-        ws: &Root,
-        size: PtySize,
-        name: Option<&str>,
-        command: Option<&str>,
-        resume: Option<&str>,
-    ) -> Result<u64> {
-        let builder = ws.authority.terminal(&ws.root, command);
-        self.open_command(room, builder, size, name, command, resume)
-    }
-
-    /// A terminal running `builder` as given (its program, arguments,
-    /// folder and environment): what an editor in this process asks for
-    /// its own terminals. `command` and `resume` are as [`Self::open`]
-    /// records them.
+    /// A terminal running `builder` (its program, arguments, folder and
+    /// environment): `command`, a command line it runs in the user's shell
+    /// (none: the shell, or a program run as it is), with `resume`, the
+    /// command that takes it up again later. `name` labels it (default: the
+    /// command, or "Terminal").
     pub fn open_command(
         &self,
         room: Room,
@@ -432,7 +405,6 @@ impl Terms {
             exited: false,
             screen: TerminalState::screen_only(size.cols, size.rows),
             activity: Activity::new(Instant::now()),
-            taps: Vec::new(),
         }));
         {
             let out = out.clone();
@@ -452,21 +424,13 @@ impl Terms {
                             o.replay.drain(..over);
                             o.end += n as u64;
                             o.scan(&buf[..n], Instant::now(), &detection.rules());
-                            o.taps
-                                .retain(|t| t.send(TermOut::Data(buf[..n].to_vec())).is_ok());
                             room.broadcast(
                                 &json!({"ev": "term.data", "term": id, "at": at, "data": b64(&buf[..n])}),
                             );
                         }
                     }
                 }
-                {
-                    let mut o = out.lock().unwrap();
-                    o.exited = true;
-                    for t in o.taps.drain(..) {
-                        let _ = t.send(TermOut::Exit);
-                    }
-                }
+                out.lock().unwrap().exited = true;
                 room.broadcast(&json!({"ev": "term.exit", "term": id}));
             });
         }
@@ -506,29 +470,6 @@ impl Terms {
         v["cols"] = json!(t.size.cols);
         v["rows"] = json!(t.size.rows);
         Ok(v)
-    }
-
-    /// Terminal `id`'s output as bytes, for a client in this process: what
-    /// the replay buffer holds, then each read as it comes, then its exit.
-    pub fn tap(&self, id: u64) -> Result<std::sync::mpsc::Receiver<TermOut>> {
-        let out = self
-            .map
-            .lock()
-            .unwrap()
-            .get(&id)
-            .map(|t| t.out.clone())
-            .ok_or_else(|| not_found(id))?;
-        let (tx, rx) = std::sync::mpsc::channel();
-        let mut o = out.lock().unwrap();
-        if !o.replay.is_empty() {
-            let _ = tx.send(TermOut::Data(o.replay.iter().copied().collect()));
-        }
-        if o.exited {
-            let _ = tx.send(TermOut::Exit);
-        } else {
-            o.taps.push(tx);
-        }
-        Ok(rx)
     }
 
     /// The process group in the foreground of terminal `id`'s PTY (the

@@ -1,15 +1,21 @@
-//! An async client of the workspace server.
+//! A client of the workspace server.
 //!
 //! Over HTTP (a server on loopback, or through a tunnel to it), requests
 //! are `POST /api`, one connection each, and events come over one long `GET
 //! /events` (Server-Sent Events). In process ([`Client::attach`]), the
 //! same requests go straight to the server's [`Orchestrator`] and the
-//! events come off its hub. Each event goes (over HTTP from a task, in
-//! process when the client is pumped, [`Client::pump`]) to whoever
+//! events come off its hub. Each event goes, as it comes, to whoever
 //! follows its pipe, terminal or document ([`Client::follow`]), or to the
-//! stream of everything else ([`Client::events`]). An event that arrives for
-//! a route before anyone follows it is kept until someone does, since a
+//! stream of everything else ([`Client::events`]). An event that arrives
+//! before anyone follows its route is kept until someone does, since a
 //! process's first output can beat the reply that names it.
+//!
+//! Requests are made from a task ([`Client::call`]), or from a thread that
+//! is no runtime's ([`Client::call_here`], [`Client::send_here`]): those go
+//! in the order made, the server in this process answering on the calling
+//! thread, one over HTTP from one queue. [`Client::pump`] delivers, on the
+//! calling thread, every event the server sent before it: what the server
+//! did before a call returned is there for the caller's next look.
 //!
 //! Dropping the last handle to the client ends its event stream, and the
 //! server forgets the client: what it opened is closed, its processes
@@ -41,6 +47,67 @@ struct Routes {
     followers: HashMap<Route, UnboundedSender<Event>>,
     early: HashMap<Route, Vec<Event>>,
     other: Option<UnboundedSender<Event>>,
+    /// Events about no route that came before anyone took them
+    /// ([`Client::events`]).
+    early_other: Vec<Event>,
+}
+
+/// How long a request made from a thread ([`Client::call_here`]) waits for
+/// a server over HTTP to answer.
+const HERE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// A request made from a thread to a server over HTTP, in the one queue.
+struct Job {
+    op: String,
+    args: Value,
+    done: Done,
+}
+
+/// Where a queued request's answer goes.
+enum Done {
+    /// To the thread waiting for it.
+    Reply(std::sync::mpsc::SyncSender<Result<Value>>),
+    /// Its error, if it failed; nobody waits.
+    Failed(Box<dyn FnOnce(anyhow::Error) + Send>),
+}
+
+impl Done {
+    fn finish(self, r: Result<Value>) {
+        match self {
+            // Whoever asked may have given up waiting.
+            Done::Reply(tx) => {
+                let _ = tx.send(r);
+            }
+            Done::Failed(failed) => {
+                if let Err(e) = r {
+                    failed(e);
+                }
+            }
+        }
+    }
+}
+
+/// What wakes a client's delivery thread (in process).
+#[derive(Default)]
+struct Bell {
+    rung: Mutex<bool>,
+    cv: std::sync::Condvar,
+}
+
+impl Bell {
+    fn ring(&self) {
+        *self.rung.lock().unwrap_or_else(|e| e.into_inner()) = true;
+        self.cv.notify_one();
+    }
+
+    /// Wait until rung, and take the ring.
+    fn wait(&self) {
+        let mut rung = self.rung.lock().unwrap_or_else(|e| e.into_inner());
+        while !*rung {
+            rung = self.cv.wait(rung).unwrap_or_else(|e| e.into_inner());
+        }
+        *rung = false;
+    }
 }
 
 /// How requests reach the server.
@@ -124,12 +191,18 @@ struct Inner {
     ordered: tokio::sync::Mutex<()>,
     /// The task reading the event stream (over HTTP).
     stream: Option<tokio::task::JoinHandle<()>>,
-    /// In process, the events waiting in the hub, delivered when the client
-    /// is pumped ([`Client::pump`]) on its user's own thread: what the
-    /// server did before a call returned is there for the user's next look.
+    /// In process, the events waiting in the hub, delivered as they come
+    /// (by the client's delivery thread, which the hub wakes) and by
+    /// [`Client::pump`].
     queued: Mutex<
         Option<tokio::sync::mpsc::UnboundedReceiver<crate::workspace_server::host::hub::Message>>,
     >,
+    /// In process, what wakes the delivery thread: an event queued, or the
+    /// client gone.
+    bell: Option<Arc<Bell>>,
+    /// Over HTTP, the queue of requests made from threads
+    /// ([`Client::call_here`]).
+    here: Option<UnboundedSender<Job>>,
 }
 
 impl Drop for Inner {
@@ -138,9 +211,12 @@ impl Drop for Inner {
             stream.abort();
         }
         // Over HTTP the server forgets the client when its event stream
-        // closes; in process, it is told.
+        // closes; in process, it is told, and the delivery thread ends.
         if let Transport::InProcess(orch) = &self.transport {
             orch.drop_client(self.client);
+        }
+        if let Some(bell) = &self.bell {
+            bell.ring();
         }
     }
 }
@@ -151,9 +227,9 @@ pub struct Client {
     inner: Arc<Inner>,
 }
 
-/// The operations sent in order ([`msg::ORDERED`]).
+/// The operations sent in order ([`msg::Operation::ordered`]).
 fn is_ordered(op: &str) -> bool {
-    msg::ORDERED.contains(&op)
+    msg::operation(op).is_some_and(|o| o.ordered)
 }
 
 impl Client {
@@ -173,16 +249,33 @@ impl Client {
             .hub
             .take_stream(client)
             .expect("a client just registered has its stream");
-        Client {
-            inner: Arc::new(Inner {
-                transport: Transport::InProcess(orch),
-                client,
-                routes: Mutex::new(Routes::default()),
-                ordered: tokio::sync::Mutex::new(()),
-                stream: None,
-                queued: Mutex::new(Some(events)),
-            }),
+        let bell = Arc::new(Bell::default());
+        let ring = bell.clone();
+        orch.hub.set_wake(client, Arc::new(move || ring.ring()));
+        let inner = Arc::new(Inner {
+            transport: Transport::InProcess(orch),
+            client,
+            routes: Mutex::new(Routes::default()),
+            ordered: tokio::sync::Mutex::new(()),
+            stream: None,
+            queued: Mutex::new(Some(events)),
+            bell: Some(bell.clone()),
+            here: None,
+        });
+        // Each event to its follower as it comes (a terminal's output is
+        // read as it is written), until the client goes.
+        let weak = Arc::downgrade(&inner);
+        let started = std::thread::Builder::new()
+            .name("workspace-events".into())
+            .spawn(move || loop {
+                bell.wait();
+                let Some(inner) = weak.upgrade() else { return };
+                inner.pump();
+            });
+        if let Err(e) = started {
+            tracing::warn!("workspace server: its events wait for the editor's ticks: {e}");
         }
+        Client { inner }
     }
 
     async fn start(addr: &str, workspace: Option<u64>) -> Result<(Client, msg::HelloReply)> {
@@ -194,6 +287,17 @@ impl Client {
         let hello: msg::HelloReply = serde_json::from_value(reply)?;
         let events = open_events(&server, hello.client).await?;
         let inner = Arc::new_cyclic(|weak: &std::sync::Weak<Inner>| {
+            // The requests made from threads, one at a time, in order.
+            let (here, mut jobs) = unbounded_channel::<Job>();
+            let queue = weak.clone();
+            tokio::spawn(async move {
+                while let Some(job) = jobs.recv().await {
+                    let Some(inner) = queue.upgrade() else { return };
+                    let r = inner.request(&job.op, job.args).await;
+                    drop(inner);
+                    job.done.finish(r);
+                }
+            });
             let weak = weak.clone();
             let stream = tokio::spawn(async move {
                 read_events(events, |ev| {
@@ -213,21 +317,18 @@ impl Client {
                 ordered: tokio::sync::Mutex::new(()),
                 stream: Some(stream),
                 queued: Mutex::new(None),
+                bell: None,
+                here: Some(here),
             }
         });
         Ok((Client { inner }, hello))
     }
 
-    /// In process: deliver the events the server has sent so far to their
-    /// followers, now, on the calling thread. (Over HTTP they are delivered
-    /// as they come.)
+    /// Every event the server sent so far delivered to its follower by the
+    /// time this returns: in process, those not delivered yet, on the
+    /// calling thread (over HTTP they are delivered as they come).
     pub fn pump(&self) {
-        let mut queued = self.inner.queued.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(rx) = queued.as_mut() {
-            while let Ok(v) = rx.try_recv() {
-                self.inner.deliver(Event::parse(Value::clone(&v)));
-            }
-        }
+        self.inner.pump();
     }
 
     /// This client's id: the one `doc.ops` names for its own edits.
@@ -251,24 +352,75 @@ impl Client {
 
     /// Send `op` with `args` (an object); its reply.
     pub async fn request(&self, op: &str, args: Value) -> Result<Value> {
-        let body = with_op(op, Some(self.inner.client), &args)?;
-        if is_ordered(op) {
-            let _turn = self.inner.ordered.lock().await;
-            self.inner.transport.send(body).await
-        } else {
-            self.inner.transport.send(body).await
-        }
+        self.inner.request(op, args).await
     }
 
-    /// In process: `op` with `args` (an object), carried out on the calling
-    /// thread, which waits for its reply (no runtime is needed). A client
-    /// over HTTP is refused: its requests go over the network
-    /// ([`Self::request`]).
+    /// `op` with `args` (an object), made from a thread that is no
+    /// runtime's, after every request made before it from threads: its
+    /// reply, waited for. The server in this process answers on the calling
+    /// thread; one over HTTP is sent from the client's queue.
     pub fn request_here(&self, op: &str, args: &Value) -> Result<Value> {
-        let Transport::InProcess(orch) = &self.inner.transport else {
-            anyhow::bail!("{op}: a client over HTTP is answered over the network");
+        let queue = match (&self.inner.transport, &self.inner.here) {
+            (Transport::InProcess(orch), _) => {
+                return dispatch_here(orch, &with_op(op, Some(self.inner.client), args)?)
+            }
+            (Transport::Http(_), Some(queue)) => queue,
+            (Transport::Http(_), None) => unreachable!("a client over HTTP has its queue"),
         };
-        dispatch_here(orch, &with_op(op, Some(self.inner.client), args)?)
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        queue
+            .send(Job {
+                op: op.to_string(),
+                args: args.clone(),
+                done: Done::Reply(tx),
+            })
+            .map_err(|_| anyhow!("the workspace server's connection is gone"))?;
+        rx.recv_timeout(HERE_TIMEOUT).map_err(|e| match e {
+            std::sync::mpsc::RecvTimeoutError::Timeout => {
+                anyhow!("{op}: the workspace server did not answer")
+            }
+            std::sync::mpsc::RecvTimeoutError::Disconnected => {
+                anyhow!("the workspace server's connection is gone")
+            }
+        })?
+    }
+
+    /// A typed request made from a thread ([`Self::request_here`]).
+    pub fn call_here<R: Request>(&self, req: &R) -> Result<R::Reply> {
+        let v = self.request_here(R::OP, &serde_json::to_value(req)?)?;
+        serde_json::from_value(v).with_context(|| format!("{}: unexpected reply", R::OP))
+    }
+
+    /// [`Self::call_here`], not waited for: its error, if it fails, goes to
+    /// `failed` (at once, from the server in this process).
+    pub fn send_here<R: Request>(
+        &self,
+        req: &R,
+        failed: impl FnOnce(anyhow::Error) + Send + 'static,
+    ) {
+        let args = match serde_json::to_value(req) {
+            Ok(args) => args,
+            Err(e) => return failed(e.into()),
+        };
+        let queue = match (&self.inner.transport, &self.inner.here) {
+            (Transport::InProcess(_), _) => {
+                if let Err(e) = self.request_here(R::OP, &args) {
+                    failed(e);
+                }
+                return;
+            }
+            (Transport::Http(_), Some(queue)) => queue,
+            (Transport::Http(_), None) => unreachable!("a client over HTTP has its queue"),
+        };
+        let job = Job {
+            op: R::OP.to_string(),
+            args,
+            done: Done::Failed(Box::new(failed)),
+        };
+        if let Err(tokio::sync::mpsc::error::SendError(job)) = queue.send(job) {
+            job.done
+                .finish(Err(anyhow!("the workspace server's connection is gone")));
+        }
     }
 
     /// The events about `route`, from now on (and any that came before
@@ -295,11 +447,11 @@ impl Client {
     /// [`Event::Other`]). One receiver: a second replaces the first.
     pub fn events(&self) -> UnboundedReceiver<Event> {
         let (tx, rx) = unbounded_channel();
-        self.inner
-            .routes
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .other = Some(tx);
+        let mut r = self.inner.routes.lock().unwrap_or_else(|e| e.into_inner());
+        for ev in std::mem::take(&mut r.early_other) {
+            let _ = tx.send(ev);
+        }
+        r.other = Some(tx);
         rx
     }
 
@@ -314,6 +466,28 @@ impl Client {
 }
 
 impl Inner {
+    async fn request(&self, op: &str, args: Value) -> Result<Value> {
+        let body = with_op(op, Some(self.client), &args)?;
+        if is_ordered(op) {
+            let _turn = self.ordered.lock().await;
+            self.transport.send(body).await
+        } else {
+            self.transport.send(body).await
+        }
+    }
+
+    /// In process: the events queued in the hub so far, delivered. One
+    /// delivery at a time, so when this returns every event queued before
+    /// it was delivered.
+    fn pump(&self) {
+        let mut queued = self.queued.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(rx) = queued.as_mut() {
+            while let Ok(v) = rx.try_recv() {
+                self.deliver(Event::parse(Value::clone(&v)));
+            }
+        }
+    }
+
     fn deliver(&self, ev: Event) {
         let mut r = self.routes.lock().unwrap_or_else(|e| e.into_inner());
         match ev.route() {
@@ -330,11 +504,13 @@ impl Inner {
                     early.push(ev);
                 }
             }
-            None => {
-                if let Some(tx) = &r.other {
+            None => match &r.other {
+                Some(tx) => {
                     let _ = tx.send(ev);
                 }
-            }
+                None if r.early_other.len() < EARLY_KEEP => r.early_other.push(ev),
+                None => {}
+            },
         }
     }
 

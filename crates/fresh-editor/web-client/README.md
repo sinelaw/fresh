@@ -86,7 +86,7 @@ window costs. A file over 10 MB opens without a line index; the index is
 built in the background, counting newlines through the filesystem (on the
 remote side over SSH). Each document has one ordered edit log: clients edit
 optimistically against a log version, the server transforms late edits past
-what was sequenced since (`src/workspace_server/host/ot.rs`, mirrored by `app/js/ot.js`) and
+what was sequenced since (fresh-core `ot`, which the page runs through its WebAssembly module: `app/js/wasm.js` `rebase`) and
 broadcasts each batch with the newlines it changed. A document is shared by
 every client that opens it; it is dropped when the last one closes it,
 unless it has unsaved edits, which wait for the next client. Closing with
@@ -359,6 +359,16 @@ plugins, its language-server client — while the workspace is the server's
   edits (cursors, markers and undo follow them), and saves, reverts and
   closes through the server. Huge files are not shared.
 
+`fresh` itself is the same client of the server it runs in its own
+process: its documents, terminals, disk checks and recovery writes are
+the same requests, sent through the same `protocol::Client` (in process,
+not over HTTP), so a window of `fresh` and an editor attached from
+elsewhere behave alike. The two differ only where a process boundary
+does not let one thing be shared: the editor in `fresh`'s process uses
+the server's language servers, and one attached over HTTP gets its files
+from the agent and runs its own (see `docs/internal/web-client-plan.md`,
+"Review: open findings").
+
 The message types and the client are `crates/fresh-editor/src/workspace_server/protocol`.
 
 ## Protocol
@@ -372,7 +382,7 @@ the page's own origin did not send. `POST /api` with a JSON object `{op, client,
 documents, files or the configuration one at a time, each after the
 previous one is answered, so the server applies them in the order they were
 made; reads, searches and language-server requests are not held back. Which
-they are is the server's list (`msg::ORDERED`), which `hello` gives
+they are is declared with each operation (`ordered` in `msg.rs`'s `requests!` table), and `hello` gives the list
 (`ordered`). `hello` registers a client and returns its id; the
 client then opens `GET /events?client=ID`, a Server-Sent Events stream of
 JSON events. When that stream ends the client is forgotten: its documents
@@ -461,9 +471,26 @@ Operations:
   shell, or `command` in it — an agent session — and `resume`, the command
   that takes it up again when the server restarts; in the viewed
   workspace, or in `workspace`, another the client does not view, as the
-  orchestrator starts one in a window not in front), `term.input` (`{term, data}` as text, or `data64` as base64 bytes), `term.resize`,
+  orchestrator starts one in a window not in front; or `argv`, run as it
+  is rather than in the shell, in `cwd` (default: the workspace's root)
+  with `env` (`[[name, value]]`) set after `env_remove` is unset, as the
+  terminal editor opens one), `term.input` (`{term, data}` as text, or `data64` as base64 bytes), `term.resize`,
   `term.attach` (the replay, and `{name, command, agent, title, state}`),
-  `term.close`
+  `term.close`, `term.processes` (`{term}`: `{process, pid, foreground,
+  tty, master_fd}`, the server's own process id and the terminal's child,
+  foreground process group, tty and PTY descriptor, which only a client
+  in the server's process can use)
+- what the terminal editor asks of its documents beyond the above:
+  `doc.changes` (`{doc}`: `{version, chunks}`, a large document's unsaved
+  changes as `{offset, original_len, content}` over its file, for a client
+  that reads the file itself), `doc.begin_external_save` (`{doc, path,
+  size}`: a save the client writes itself, with sudo, is about to start;
+  answers `{journaled}`), `doc.abandon_external_save` (`{doc, journaled}`:
+  it failed), `doc.torn_write`; `disk.pace` (from now on, while the
+  client is connected, the server looks at the documents' files for
+  changes only when asked) and `disk.check` (look now); `recovery.write`
+  (write the documents' unsaved text to recovery now; the server's own
+  clock stops while the client is connected)
 - `proc.run` (`{program, args, cwd, stdout_to, host}`: answers `{proc}`;
   `proc.exit` says how it ended; with `host`, it runs on the server's own
   computer whatever host the workspace is on, as the editor's
@@ -1055,10 +1082,14 @@ crates/fresh-editor/web-client/typecheck.sh        # INTY=path/to/inty to pick t
 ```
 
 It checks every module under `web/js` and `web/plugins` (not the vendored
-xterm.js) in one run, with two declaration files: `types/browser.d.js`
-(browser APIs inty's DOM library leaves out) and `types/fresh.d.js` (the
-shapes modules share: edit primitives, the server's events, documents,
-diagnostics, colours, syntax spans, and the plugin API's records).
+xterm.js) in one run, with three declaration files: `types/browser.d.js`
+(browser APIs inty's DOM library leaves out), `types/wire.d.js` (the
+workspace server's replies and every type they hold, generated from
+`src/workspace_server/protocol/msg.rs` with ts-rs by `generate_wire_types`
+— `scripts/gen_schema.sh` runs it, and CI's "web client wire types" job
+checks the committed file is current) and `types/fresh.d.js` (the
+shapes modules share: edit primitives, the server's events, diagnostics,
+colours, syntax spans, and the plugin API's records).
 
 `ot.js`, `rpc.js`'s functions and `highlight.js`
 are typed. The client keeps to what inty takes by design: no class

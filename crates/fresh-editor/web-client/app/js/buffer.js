@@ -13,11 +13,11 @@
 
 import { rpc, attempt, failure } from "./rpc.js";
 import { some, none, listOf } from "./maybe.js";
-import { transformSeqs, insOp, delOp } from "./ot.js";
+import { insOp, delOp } from "./ot.js";
 import { byteLen, charBytes, charUnits, pairAt } from "./utf8.js";
 import { baseName } from "./paths.js";
 import { Decor } from "./decor.js";
-import { Wasm } from "./wasm.js";
+import { Wasm, rebase } from "./wasm.js";
 
 // A window: this many lines before and after the line asked for, and of
 // a huge file at most WINDOW_BYTES on either side (a huge line is held as
@@ -248,6 +248,16 @@ export class Lines {
       at += charUnits(w);
     }
     return at;
+  }
+  // The document byte of the last code point boundary at or before
+  // document byte `b` (a window cut by bytes, such as a word motion's,
+  // whose end falls inside a character). `b` is held.
+  /** method charStart(b: Number) => Number */
+  charStart(b) {
+    const i = this.indexOf(b);
+    if (i < 0) throw new Error(`byte ${b} is not held`);
+    if (b > this.lineEnd(i)) return b;
+    return this.starts[i] + this.byteAt(i, this.idxBefore(i, b - this.starts[i]));
   }
   // The UTF-16 index `idx` of line `i` from outside (a language server's
   // column, a column typed): clamped to the line, and back to a code point
@@ -489,6 +499,8 @@ export class Buffer {
     this.textGen = 0; // bumped on every change to the held text
     this.len = 0;
     this.totalLines = none(); // none while a huge file has no line index
+    /** this.wasm: Wasm */
+    this.wasm = wasm; // its edits are moved past others' there too (`rebase`)
     this.decor = new Decor(wasm);
     // The URI its language server names it by (its diagnostics' last:
     // none before any).
@@ -511,6 +523,10 @@ export class Buffer {
     this.version = 0;
     /** this.indentation: Indentation[] */
     this.indentation = []; // as the editor resolves it (app.js learnIndentation); none yet
+    // What the editor's Enter reads of its language (`config.new_line`,
+    // app.js learnIndentation); none yet.
+    /** this.newLine: {auto_indent: Boolean, indent: Json, edit_rules: Json[]}[] */
+    this.newLine = [];
     this.discard = false; // closing gives up its unsaved changes
     this.keepMine = false; // the next save overwrites a change on disk
     this.foldRanges = noFoldRanges(); // a language server's, as line ranges (none known: empty)
@@ -816,25 +832,21 @@ export class Buffer {
         this.flush(f);
       } else {
         const logged = ev.ops;
-        let remote = logged.map(plainOp);
-        f.inflight = f.inflight.map((batch) => {
-          const [ours, theirs] = transformSeqs(batch, remote, false);
-          remote = theirs;
-          return ours;
-        });
-        if (f.pending.length) {
-          const [ours, theirs] = transformSeqs(f.pending, remote, false);
-          f.pending = ours;
-          remote = theirs;
-        }
+        // Ours (sent, then not sent) and the undo history moved past theirs,
+        // and theirs past ours, in one call to the editor's transform.
+        const sent = f.inflight.length, undone = this.undo.length;
+        const moved = rebase(this.wasm, [...f.inflight, f.pending], logged.map(plainOp), [...this.undo, ...this.redo]);
+        f.inflight = moved.ours.slice(0, sent);
+        f.pending = moved.ours[sent];
+        this.undo = moved.steps.slice(0, undone);
+        this.redo = moved.steps.slice(undone);
+        const remote = moved.theirs;
         // The newlines each deleted, as the log says (moved through ours,
         // a deletion split by our insertion is counted from its text alone).
         const deleted = remote.length === logged.length ? logged.map(deletedLines) : remote.map(() => 0);
         remote.forEach((op, i) => {
           const gone = this.applyText(op, deleted[i]);
           this.moveThrough(op);
-          this.undo = this.undo.map((u) => transformSeqs(u, [op], false)[0]);
-          this.redo = this.redo.map((u) => transformSeqs(u, [op], false)[0]);
           this.emit(editNews(op, gone, false));
         });
         f.version = ev.version;
