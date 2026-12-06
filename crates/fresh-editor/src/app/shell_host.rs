@@ -906,6 +906,19 @@ fn with_grid<R>(
         editor.linux_console,
     );
     let hardware_cursor = editor.session_mode || !editor.software_cursor_only;
+    // Only the empty-workspace placeholder pane shows this, so the keymap is
+    // consulted only on a frame that has one.
+    let placeholder_hint = if editor
+        .windows
+        .get(&window)?
+        .buffer_metadata
+        .values()
+        .any(|m| m.synthetic_placeholder)
+    {
+        crate::view::ui::split_rendering::placeholder_hint_text(&editor.keybindings.read().unwrap())
+    } else {
+        String::new()
+    };
 
     let win = editor.windows.get_mut(&window)?;
 
@@ -933,6 +946,7 @@ fn with_grid<R>(
             hide_cursor: state.hide_cursor,
             hardware_cursor,
             screen_width,
+            placeholder_hint: &placeholder_hint,
         };
         let mut stores = Stores {
             buffers: buffers_mut,

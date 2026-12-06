@@ -2484,3 +2484,41 @@ fn win32_carried_text_is_still_text() {
         ]
     );
 }
+
+#[test]
+fn kitty_unmodified_f1_f2_f4_csi_form() {
+    // #3915: under the kitty keyboard protocol foot/Ghostty send unmodified
+    // F1/F2/F4 as bare `CSI P/Q/S`. These were dropped, so F2 (rename) did
+    // nothing.
+    let mut p = InputParser::new();
+    assert_eq!(
+        keys(&p.parse(b"\x1b[P")),
+        vec![(KeyCode::F(1), KeyModifiers::empty())]
+    );
+    assert_eq!(
+        keys(&p.parse(b"\x1b[Q")),
+        vec![(KeyCode::F(2), KeyModifiers::empty())]
+    );
+    assert_eq!(
+        keys(&p.parse(b"\x1b[S")),
+        vec![(KeyCode::F(4), KeyModifiers::empty())]
+    );
+    // `1;1` with an event type (release) is still F2, unmodified.
+    let evs = p.parse(b"\x1b[1;1:3Q");
+    assert_eq!(evs.len(), 1);
+    match &evs[0] {
+        Event::Key(k) => {
+            assert_eq!(k.code, KeyCode::F(2));
+            assert_eq!(k.modifiers, KeyModifiers::empty());
+            assert_eq!(k.kind, KeyEventKind::Release);
+        }
+        other => panic!("expected key, got {other:?}"),
+    }
+    // Ctrl+F2 in kitty form.
+    assert_eq!(
+        keys(&p.parse(b"\x1b[1;5Q")),
+        vec![(KeyCode::F(2), KeyModifiers::CONTROL)]
+    );
+    // Foreign shapes stay out.
+    assert!(keys(&p.parse(b"\x1b[2;5Q")).is_empty());
+}
