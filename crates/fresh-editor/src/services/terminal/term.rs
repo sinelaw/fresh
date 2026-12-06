@@ -91,6 +91,8 @@ struct PtyWriteListener {
     /// The pane's colors, for answering color queries (OSC 4/10/11/12).
     /// Shared with the editor, which can swap in its own.
     colors: Arc<Mutex<TerminalColors>>,
+    /// How many times the program rang the bell.
+    bells: Arc<std::sync::atomic::AtomicU64>,
 }
 
 impl PtyWriteListener {
@@ -100,6 +102,7 @@ impl PtyWriteListener {
             pending_title: Arc::new(Mutex::new(None)),
             pending_clipboard: Arc::new(Mutex::new(Vec::new())),
             colors: Arc::new(Mutex::new(TerminalColors::new())),
+            bells: Arc::default(),
         }
     }
 
@@ -159,6 +162,10 @@ impl EventListener for PtyWriteListener {
                         queue.push(answer);
                     }
                 }
+            }
+            Event::Bell => {
+                self.bells
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             }
             // Other events (ClipboardLoad, etc.) are ignored for now.
             _ => {}
@@ -557,6 +564,8 @@ pub struct TerminalState {
     /// The pane's colors, shared with the event listener that answers color
     /// queries.
     colors: Arc<Mutex<TerminalColors>>,
+    /// The bells rung, counted by the event listener.
+    bells: Arc<std::sync::atomic::AtomicU64>,
     /// OSC 7577 state; `None` when this terminal got no token.
     program_resume: Option<crate::services::program_resume::ResumeTracker>,
     program_resume_scanner: crate::services::program_resume::ReportScanner,
@@ -650,12 +659,28 @@ impl TerminalState {
     /// emulator's in-memory window (what the live viewport can scroll over
     /// without reading the file back).
     pub fn with_scrollback(cols: u16, rows: u16, scrollback_lines: usize) -> Self {
+        // Staging space above the retained window: the flush trims history
+        // down to `scrollback_lines` itself so the emulator never evicts a
+        // row out from under the sync pointer. See SCROLLBACK_DRAIN_MARGIN.
+        Self::with_history(
+            cols,
+            rows,
+            scrollback_lines,
+            scrollback_lines.saturating_add(SCROLLBACK_DRAIN_MARGIN),
+        )
+    }
+
+    /// The screen alone, keeping no scrollback: what is read of a terminal
+    /// that nothing draws (the workspace server's, for what its program
+    /// shows: a question, its title, its bells).
+    pub fn screen_only(cols: u16, rows: u16) -> Self {
+        Self::with_history(cols, rows, 0, 0)
+    }
+
+    fn with_history(cols: u16, rows: u16, scrollback_lines: usize, history: usize) -> Self {
         let size = TermSize::new(cols as usize, rows as usize);
         let config = TermConfig {
-            // Staging space above the retained window: the flush trims history
-            // down to `scrollback_lines` itself so the emulator never evicts a
-            // row out from under the sync pointer. See SCROLLBACK_DRAIN_MARGIN.
-            scrolling_history: scrollback_lines.saturating_add(SCROLLBACK_DRAIN_MARGIN),
+            scrolling_history: history,
             // Answer the kitty keyboard protocol's query and track the flags a
             // child pushes, so a TUI can ask for Shift+Enter and friends in
             // CSI-u form (see `kitty_key_flags`). Not on Windows:
@@ -669,6 +694,7 @@ impl TerminalState {
         let pending_title = listener.pending_title.clone();
         let pending_clipboard = listener.pending_clipboard.clone();
         let colors = listener.colors.clone();
+        let bells = listener.bells.clone();
         let term = Term::new(config, &size, listener);
 
         Self {
@@ -694,6 +720,7 @@ impl TerminalState {
             osc_activity: OscActivityScanner::default(),
             graphics: TerminalGraphics::default(),
             colors,
+            bells,
             program_resume: None,
             program_resume_scanner: Default::default(),
             program_resume_clock: crate::services::program_resume::unix_now,
@@ -1145,12 +1172,32 @@ impl TerminalState {
     /// searching it: one entry per logical line, the rows a wrap continues
     /// joined, wide characters' spacer cells and right-edge padding left out.
     pub fn screen_lines(&self) -> Vec<String> {
+        self.screen_lines_from(0)
+    }
+
+    /// What the program shows where it waits for input, as
+    /// [`Self::screen_lines`] gives it: the screen from the line the cursor
+    /// is on down (what a shell printed before its prompt is history, and a
+    /// full-screen program parks the cursor at the top of what it asks); all
+    /// of it while the cursor is hidden.
+    pub fn input_lines(&self) -> Vec<String> {
+        if !self.cursor_visible() {
+            return self.screen_lines();
+        }
+        let mut row = self.cursor_position().1.min(self.rows.saturating_sub(1));
+        while row > 0 && self.row_wraps(Line(row as i32 - 1)) {
+            row -= 1;
+        }
+        self.screen_lines_from(row)
+    }
+
+    fn screen_lines_from(&self, first: u16) -> Vec<String> {
         use alacritty_terminal::term::cell::Flags;
         let grid = self.term.grid();
         let rows = self.rows as i32;
         let mut lines = Vec::new();
         let mut line = String::new();
-        for row in 0..rows {
+        for row in first as i32..rows {
             let cells = &grid[Line(row)];
             for col in 0..self.cols as usize {
                 let cell = &cells[Column(col)];
@@ -1186,6 +1233,11 @@ impl TerminalState {
     pub fn history_size(&self) -> usize {
         use alacritty_terminal::grid::Dimensions;
         self.term.grid().history_size()
+    }
+
+    /// How many times the program rang the bell.
+    pub fn bells(&self) -> u64 {
+        self.bells.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// Get the title (if set by escape sequence)

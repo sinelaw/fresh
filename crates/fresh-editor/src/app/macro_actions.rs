@@ -202,7 +202,7 @@ impl Editor {
         }
         self.macro_replay = Some(MacroReplay {
             key,
-            window: self.active_window,
+            window: self.active_window.clone(),
             group_buffer,
             total: actions.len(),
             steps: actions.into(),
@@ -235,7 +235,7 @@ impl Editor {
             // and clears it once the handler is on its way.
             #[cfg(feature = "plugins")]
             let request_id = matches!(action, Action::PluginAction(_)).then(|| {
-                let id = crate::server::command_access::next_request_id();
+                let id = crate::session_daemon::command_access::next_request_id();
                 replay.dispatch_request = Some(id);
                 id
             });
@@ -293,8 +293,9 @@ impl Editor {
         };
         let mut blocked = false;
         replay.waits.retain_mut(|wait| {
-            let outcomes =
-                crate::server::command_access::take_completed_where(|id| id == wait.request_id);
+            let outcomes = crate::session_daemon::command_access::take_completed_where(|id| {
+                id == wait.request_id
+            });
             if !outcomes.is_empty() {
                 for failed in outcomes.iter().filter(|o| !o.ok) {
                     tracing::warn!(

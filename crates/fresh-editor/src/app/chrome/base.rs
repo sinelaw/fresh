@@ -29,18 +29,16 @@ impl Editor {
     pub(crate) fn note_window_interaction(&mut self) {
         let window = self.active_window_id();
         let now = self.time_source.now();
-        if let Some((w, at)) = self.last_interaction_hook {
-            if w == window && now.saturating_duration_since(at) < INTERACTION_HOOK_EVERY {
+        if let Some((w, at)) = &self.last_interaction_hook {
+            if *w == window && now.saturating_duration_since(*at) < INTERACTION_HOOK_EVERY {
                 return;
             }
         }
-        self.last_interaction_hook = Some((window, now));
+        self.last_interaction_hook = Some((window.clone(), now));
         #[cfg(feature = "plugins")]
         self.plugin_manager.read().unwrap().run_hook(
             "window_interaction",
-            fresh_core::hooks::HookArgs::WindowInteraction {
-                window_id: window.0,
-            },
+            fresh_core::hooks::HookArgs::WindowInteraction { window_id: window },
         );
     }
 

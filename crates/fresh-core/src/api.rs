@@ -443,13 +443,6 @@ fn default_action_count() -> u32 {
     1
 }
 
-/// `serde(default)` fallback for `EditorStateSnapshot.active_window_id`
-/// — old serialized snapshots predate the field. Falls back to the
-/// always-present base session (id 1).
-fn default_window_id() -> WindowId {
-    WindowId(1)
-}
-
 // Mirrors the editor-side `Session` struct — see
 // `crates/fresh-editor/src/app/session.rs` and
 // `docs/internal/orchestrator-sessions-design.md`.
@@ -458,17 +451,15 @@ fn default_window_id() -> WindowId {
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[ts(export)]
 pub struct WindowInfo {
-    /// Stable session id. The base session is always `1`.
-    #[ts(type = "number")]
+    /// The window's id: its workspace's durable identity (`ws-…`), minted
+    /// once when the workspace is created and carried in its on-disk
+    /// snapshot. It survives restarts, relabels and moves, and is the id the
+    /// workspace server knows the workspace by.
     pub id: WindowId,
-    /// Durable workspace identity (`ws-…`), minted once when the workspace is
-    /// created and carried in its on-disk snapshot. Unlike `id` — a per-process
-    /// handle re-derived at every boot — this survives restarts, relabels and
-    /// moves, so it is the id to hand out to anything that must still mean the
-    /// same workspace later (an agent recording where it put its work, say).
-    /// Empty only for a legacy workspace file written before stable ids.
+    /// Whether this is the base window: the one the editor started with at
+    /// its launch directory.
     #[serde(default)]
-    pub stable_id: String,
+    pub base: bool,
     /// User-visible label (defaults to root basename).
     pub label: String,
     /// Absolute project root.
@@ -530,7 +521,7 @@ pub struct RemoteBackendInfo {
 /// A sidebar section's scope as a plugin asks for it. None set is the
 /// default: the window the mount came from. If more than one is set,
 /// `editor` wins over `buffer`, and `buffer` over `window`.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export)]
 pub struct SectionScopeSpec {
     /// Editor-wide: every window, always.
@@ -538,7 +529,7 @@ pub struct SectionScopeSpec {
     pub editor: bool,
     /// Scoped to this window.
     #[serde(default)]
-    pub window: Option<u64>,
+    pub window: Option<WindowId>,
     /// Scoped to this buffer, in whichever window owns it.
     #[serde(default)]
     pub buffer: Option<u64>,
@@ -555,9 +546,7 @@ pub struct BufferInfo {
     /// window — the same file open in two windows is two buffers with two
     /// ids — so a plugin that keeps a buffer id keeps this with it, and
     /// checks it against the window it is acting in.
-    #[ts(type = "number")]
-    #[serde(default)]
-    pub window_id: u64,
+    pub window_id: crate::WindowId,
     /// File path (if any)
     #[serde(serialize_with = "serialize_path")]
     #[ts(type = "string")]
@@ -882,10 +871,8 @@ pub struct PaneDescription {
 pub struct WorkspaceDescription {
     /// Working directory of the active window.
     pub cwd: PathBuf,
-    /// The window this script is pointed at.
-    pub window_id: u64,
-    /// Durable id of that window — the one still valid after a restart.
-    pub stable_id: String,
+    /// The window this script is pointed at (valid after a restart too).
+    pub window_id: crate::WindowId,
     /// Every open workspace, so a script can tell whether the thing it
     /// wants is in another window.
     pub windows: Vec<WindowInfo>,
@@ -1094,12 +1081,181 @@ pub struct SoftBreakPrefix {
     pub italic: bool,
 }
 
+/// What a source line is in a document's structure (`addDocumentLine`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "lowercase")]
+#[ts(export, rename_all = "lowercase")]
+pub enum DocumentLineKind {
+    Paragraph,
+    Heading,
+    Item,
+    Quote,
+    Code,
+    Table,
+    Rule,
+    /// An image on a line of its own (`src`, `alt`).
+    Image,
+}
+
+/// A table line's row: its header, the delimiter row under it, or a body row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "lowercase")]
+#[ts(export, rename_all = "lowercase")]
+pub enum DocumentTableRow {
+    Header,
+    Delimiter,
+    Body,
+}
+
+/// A table column's alignment.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "lowercase")]
+#[ts(export, rename_all = "lowercase")]
+pub enum DocumentAlign {
+    Left,
+    Center,
+    Right,
+}
+
+/// A byte range of a buffer, `[start, end)`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+#[ts(export)]
+pub struct DocumentRange {
+    pub start: u32,
+    pub end: u32,
+}
+
+/// A drawing a program made of a code block (a diagram, a formula), which
+/// a document shows in the block's place: rows of text, each with the
+/// colours the program printed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+#[ts(export)]
+pub struct DocumentDrawing {
+    /// What it is and what drew it, as the block's label
+    /// (`"mermaid · termaid"`).
+    pub title: String,
+    pub rows: Vec<DocumentDrawingRow>,
+}
+
+/// A row of a [`DocumentDrawing`]: its text, and its styled parts (byte
+/// ranges of the text).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+#[ts(export)]
+pub struct DocumentDrawingRow {
+    pub text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub overlays: Option<Vec<VirtualLineTextOverlay>>,
+}
+
+/// Source bytes `[start, end)` that are markup: a document hides them (or
+/// shows `text` in their place), except on a line holding a cursor, where
+/// they show as written.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+#[ts(export)]
+pub struct DocumentMarkup {
+    pub start: u32,
+    pub end: u32,
+    /// Drawn in the markup's place (an entity's character, a line break as
+    /// `"\n"`); none: nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub text: Option<String>,
+}
+
+/// A source line's place in a document's structure, for a client that draws
+/// a compose view as a document (headings, flowing paragraphs, lists,
+/// quotes, code blocks, tables) rather than in character cells.
+///
+/// Lines that `continues` join the block of the line above when it is one
+/// they can continue: a paragraph line joins a paragraph or a list item, a
+/// quote line a quote as deep, a code or table line a block of its kind.
+/// A line that `underlines` joins a paragraph above as its underline,
+/// making it a heading of that level (a setext heading), the whole line
+/// markup; with no paragraph above it is its own `kind`. No line joins
+/// below a joined underline. Every other line starts a block; a line with
+/// no document line is a paragraph of its own.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[ts(export, rename_all = "camelCase")]
+pub struct DocumentLine {
+    pub kind: DocumentLineKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub continues: Option<bool>,
+    /// A heading's level, 1 to 6.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub level: Option<u8>,
+    /// A quote's nesting, 1 outermost.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub depth: Option<u32>,
+    /// A list item's indent as written: the column its text starts at in
+    /// the source (tabs to the next multiple of four), which is where an
+    /// item nested in it puts its marker. A document lays items out by it,
+    /// as the source aligns them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub indent: Option<u32>,
+    /// The level (1 or 2) of the heading this line makes of a paragraph
+    /// right above it, as its underline (`===`, `---`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub underlines: Option<u8>,
+    /// A list item's marker as drawn: `"•"`, `"1."`, `"☐"`, `"☑"`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub marker: Option<String>,
+    /// A code block's language, on its opening line.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub lang: Option<String>,
+    /// A table line's row.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub row: Option<DocumentTableRow>,
+    /// On a table's delimiter row: each column's alignment.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub align: Option<Vec<Option<DocumentAlign>>>,
+    /// A table row's cells, in order: each from where its text may start to
+    /// where the next begins.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub cells: Option<Vec<DocumentRange>>,
+    /// The line's markup.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub markup: Option<Vec<DocumentMarkup>>,
+    /// An image's file (`kind: "image"`): its absolute path, on the
+    /// document's filesystem. Only a file is named here, never a URL: the
+    /// editor fetches nothing from the network to show a document.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub src: Option<String>,
+    /// An image's text, said in its place where it is not shown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub alt: Option<String>,
+    /// On a code block's opening line: a program's drawing of the block,
+    /// shown in its place while no cursor is in the block (the source is
+    /// shown then, to edit).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub drawing: Option<DocumentDrawing>,
+}
+
 /// Styling for a byte range within a piece of injected text: a virtual
 /// line's text, or the replacement text a conceal shows. Live diff uses it
 /// to bold and underline the removed words on a deletion line; Markdown
 /// compose uses it to keep the colours a renderer printed. Anything left
 /// out keeps the text's own style.
-#[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(export, rename_all = "camelCase")]
 pub struct VirtualLineTextOverlay {
@@ -1632,7 +1788,7 @@ pub enum ViewTokenWireKind {
 // `Color::Indexed(N)` round-trips through the `"Indexed:N"` form so
 // 256-color values from a ratatui `Color` survive the `ViewTokenStyle`
 // boundary.
-#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(untagged)]
 #[ts(export)]
 pub enum TokenColor {
@@ -1754,15 +1910,15 @@ pub struct EditorStateSnapshot {
     /// Plugins that just need "where am I" can read this directly; plugins
     /// orchestrating multiple sessions (Orchestrator) iterate `sessions`.
     pub working_dir: PathBuf,
-    /// All editor sessions, in id order. Always non-empty (the base
-    /// session is `id == 1`). Updated when sessions are
-    /// created/closed or relabelled.
+    /// All editor sessions, in creation order. Non-empty once the editor
+    /// has filled the snapshot. Updated when sessions are created/closed or
+    /// relabelled.
     #[serde(default)]
     pub windows: Vec<WindowInfo>,
-    /// Id of the currently active session. Always present in
-    /// `sessions`. Read by plugins via `editor.activeWindow()`.
-    #[serde(default = "default_window_id")]
-    pub active_window_id: WindowId,
+    /// Id of the currently active session; none until the editor has
+    /// filled the snapshot. Read by plugins via `editor.activeWindow()`.
+    #[serde(default)]
+    pub active_window_id: Option<WindowId>,
     /// Status-bar / explorer label for the active authority.
     ///
     /// Empty = the local (default) authority with nothing to render.
@@ -2018,7 +2174,7 @@ impl EditorStateSnapshot {
             clipboard: String::new(),
             working_dir: std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
             windows: Vec::new(),
-            active_window_id: WindowId(1),
+            active_window_id: None,
             authority_label: String::new(),
             workspace_trust_level: String::new(),
             env_active: false,
@@ -2600,6 +2756,38 @@ pub enum Elide {
     Head,
 }
 
+/// What a `Label` is for: the part a skin, a theme or a screen reader keys
+/// on, where a plugin otherwise picked inks itself (a bold title, a dim
+/// counter, a key in the help colour).
+///
+/// **Each client draws a role its own way.** The terminal draws it from the
+/// theme keys the plugins used to spell out (`render_label`); the browser
+/// draws it as a class a skin styles (`.wlabel.title`). A `style` on the
+/// label still applies on top, for an ink that is the row's own (a state's
+/// colour), not the role's.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, TS, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, rename_all = "camelCase")]
+pub enum LabelRole {
+    /// Body text.
+    #[default]
+    Plain,
+    /// What the panel or popup is: its first row.
+    Title,
+    /// A group's heading inside a panel (`PROJECTS`, `ACTIONS`).
+    Heading,
+    /// Secondary text: what the target is, a hint, an empty state.
+    Note,
+    /// A count or position: `3 of 12`, `5 matches / 2 files`.
+    Count,
+    /// A key to press, beside what it does.
+    Key,
+    /// Something to look at before going on.
+    Warning,
+    /// Something that failed or will be lost.
+    Error,
+}
+
 /// A widget's collection — a `List`'s items and keys, a `Tree`'s nodes and
 /// keys — in shared storage.
 ///
@@ -3066,6 +3254,11 @@ pub enum WidgetSpec {
         /// Glyph repeated across the full width. Defaults to `─`.
         #[serde(default = "default_divider_char")]
         ch: String,
+        /// What the rule heads: a section's name, at its start
+        /// (`NAME ───` in a terminal; a browser draws its own heading and
+        /// line). Unset or empty: a plain rule.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        title: Option<String>,
         /// Optional whole-rule styling (e.g. a dim `fg`). Same shape as a
         /// styled segment's `style`.
         #[ts(type = "Partial<OverlayOptions>")]
@@ -3560,13 +3753,9 @@ pub enum WidgetSpec {
     /// dialog so the preview pane shows a live render of the
     /// highlighted session.
     WindowEmbed {
-        /// Numeric editor-window id, matching `WindowId(N).0`.
-        /// `0` (or any unknown id) renders empty placeholder
-        /// rows without dispatching the per-window render.
-        // `u32` rather than `u64` to keep the TS binding a
-        // plain `number`; window ids never exceed 4B in
-        // practice.
-        window_id: u32,
+        /// The editor window's id. An unknown id renders empty
+        /// placeholder rows without dispatching the per-window render.
+        window_id: crate::WindowId,
         /// Number of visible rows the embed should occupy.
         rows: u32,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -3587,6 +3776,11 @@ pub enum WidgetSpec {
         /// this label width. `0` = flush left.
         #[serde(default)]
         label_width: u32,
+        /// With a `label_width`: what the label column holds beside the
+        /// text, as a control's label (`Remote: origin`). The text is then
+        /// a value shown on the form's grid, not edited.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        caption: Option<String>,
         /// Two or more styled runs on the one row — a state glyph in the
         /// state's colour, then the name it belongs to. When non-empty
         /// these replace `text`, exactly as they do on a
@@ -3610,6 +3804,9 @@ pub enum WidgetSpec {
         /// Ignored when `wrap` is set.
         #[serde(default)]
         elide: Elide,
+        /// What the row is for. See `LabelRole`.
+        #[serde(default)]
+        role: LabelRole,
     },
     /// Imperative-virtual-buffer escape hatch. The plugin supplies
     /// `TextPropertyEntry[]` exactly as it would for
@@ -4236,8 +4433,8 @@ pub enum PluginCommand {
         value: String,
     },
 
-    /// Publish a named value for web UI skins: a skin's furniture shows it
-    /// with `data-bind="plugin_name:name"` (docs/features/web-ui-skins.md).
+    /// Publish a named value for skins: a skin's furniture shows it with
+    /// `data-bind="plugin_name:name"`.
     /// Editor-global (not per buffer) and never persisted; an empty value
     /// removes it. `key` is the full "plugin_name:name" form.
     SetSkinValue { key: String, value: String },
@@ -4367,6 +4564,17 @@ pub enum PluginCommand {
     /// the rest of the registry is read when something lists them. The
     /// callback resolves once the list (`listWindows`) includes them all.
     LoadWorkspaces { callback_id: JsCallbackId },
+
+    /// Request `op` of the workspace server of this editor's process, as a
+    /// client of it (the requests a browser makes: `workspace.list`,
+    /// `workspace.set`, `folder.create`, ...). The callback resolves with
+    /// the server's reply, or is rejected with its error.
+    WorkspaceServer {
+        op: String,
+        #[ts(type = "Record<string, unknown>")]
+        args: JsonValue,
+        callback_id: JsCallbackId,
+    },
 
     /// Forget a directory's persisted workspace registry entry (the
     /// `workspaces/<encoded-root>.json` file(s) the boot-time session
@@ -7463,7 +7671,6 @@ pub struct TabMenuItemOptions {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(tag = "kind", rename = "authority")]
 pub struct WindowPath {
-    #[ts(type = "number")]
     pub window: crate::WindowId,
     pub value: String,
 }
@@ -7501,7 +7708,6 @@ pub struct FileExplorerMenuTarget {
 pub struct TabMenuTarget {
     /// The window the tab is in. Act there: read its buffers with
     /// `listBuffers(windowId)`.
-    #[ts(type = "number")]
     pub window_id: crate::WindowId,
     /// The split (pane) whose tab bar the tab is in.
     #[ts(type = "number")]
@@ -7787,24 +7993,19 @@ pub struct JsTextPropertyEntry {
     #[ts(optional)]
     pub inline_overlays: Option<Vec<crate::text_property::InlineOverlay>>,
     /// Pad this entry's text with spaces to this many columns (Unicode
-    /// codepoints) when drawing. No-op when the text already has at least
-    /// this many codepoints. Applied before overlays are resolved.
-    ///
-    /// **Render-only**: the padding is applied at draw time, so
-    /// `getBufferText()` returns the unpadded text you supplied. Column
-    /// alignment cannot be checked by reading the buffer back — if you need
-    /// that, embed real spaces with `padEnd` instead.
+    /// codepoints). No-op when the text already has at least this many
+    /// codepoints. Applied before overlays are resolved, when the entry is
+    /// laid into the buffer: the padding is part of the buffer's text, and
+    /// `getBufferText()` returns it.
     #[serde(default)]
     #[ts(optional)]
     pub pad_to_chars: Option<u32>,
     /// Truncate this entry's text to at most this many columns (Unicode
-    /// codepoints) when drawing. When the budget is greater than 3 the
-    /// truncated tail is replaced with `...`; when it is 3 or less the text
-    /// is cut at exactly the budget. Applied before `padToChars` and before
-    /// overlays are resolved.
-    ///
-    /// **Render-only**, like `padToChars`: `getBufferText()` returns the full
-    /// untruncated text.
+    /// codepoints). When the budget is greater than 3 the truncated tail
+    /// is replaced with `...`; when it is 3 or less the text is cut at
+    /// exactly the budget. Applied before `padToChars` and before overlays
+    /// are resolved, when the entry is laid into the buffer: `getBufferText()`
+    /// returns the truncated text.
     #[serde(default)]
     #[ts(optional)]
     pub truncate_to_chars: Option<u32>,
@@ -8342,7 +8543,7 @@ pub struct CreateWindowWithTerminalOptions {
     pub allow_script: Option<bool>,
     /// Seed the terminal into this **existing** window — one created by
     /// `createPreparingWindow` — instead of opening a new one. The window
-    /// keeps its id, its durable `stableId`, and everything keyed off them
+    /// keeps its id (its durable workspace identity) and everything keyed off it
     /// (a manual rename, its folder, its dock position), so a workspace the
     /// user has been looking at (and organising) since they asked for it
     /// becomes the live session rather than being replaced by one.
@@ -8352,8 +8553,8 @@ pub struct CreateWindowWithTerminalOptions {
     /// that was finally created. Ignored — and the call falls back to
     /// creating a fresh window — when the id names no preparing window.
     #[serde(default, rename = "adoptWindow")]
-    #[ts(optional, rename = "adoptWindow", type = "number")]
-    pub adopt_window: Option<u64>,
+    #[ts(optional, rename = "adoptWindow")]
+    pub adopt_window: Option<WindowId>,
 }
 
 /// Options for `createPreparingWindow` — a workspace opened before its
@@ -8387,13 +8588,9 @@ pub struct CreatePreparingWindowOptions {
 #[serde(rename_all = "camelCase")]
 #[ts(export, rename_all = "camelCase")]
 pub struct PreparingWindowResult {
-    /// The new window's id — a per-process handle, valid until this editor
-    /// exits.
-    #[ts(type = "number")]
-    pub window_id: u64,
-    /// The new workspace's durable identity (`ws-…`), stable across restarts.
-    #[serde(default)]
-    pub stable_id: String,
+    /// The new window's id: its workspace's durable identity (`ws-…`),
+    /// stable across restarts.
+    pub window_id: crate::WindowId,
     /// The placeholder's seed buffer. Mount a widget panel here
     /// (`mountWidgetPanel`) to describe the page yourself: the plugin
     /// building the workspace knows what it is waiting on, what failed and
@@ -8411,13 +8608,9 @@ pub struct PreparingWindowResult {
 #[serde(rename_all = "camelCase")]
 #[ts(export, rename_all = "camelCase")]
 pub struct SessionWithTerminalResult {
-    /// The new window's id — a per-process handle, valid until this editor
-    /// exits. Use `stableId` for anything that has to outlive the process.
-    #[ts(type = "number")]
-    pub window_id: u64,
-    /// The new workspace's durable identity (`ws-…`), stable across restarts.
-    #[serde(default)]
-    pub stable_id: String,
+    /// The new window's id: its workspace's durable identity (`ws-…`),
+    /// stable across restarts.
+    pub window_id: crate::WindowId,
     /// The seeded terminal's id (for `sendTerminalInput`, etc.).
     #[ts(type = "number")]
     pub terminal_id: u64,
@@ -8461,7 +8654,7 @@ pub enum PluginPath {
     /// window; `None` means the active window.
     Authority {
         /// The owning window's id, or `None` for the active window.
-        window: Option<u64>,
+        window: Option<WindowId>,
         /// The path string.
         path: String,
     },
@@ -8558,7 +8751,10 @@ mod fromjs_impls {
                     "local" => Ok(PluginPath::Local(path)),
                     "authority" | "" => Ok(PluginPath::Authority {
                         // Absent/undefined `window` ⇒ active window.
-                        window: obj.get::<_, u64>("window").ok(),
+                        window: obj
+                            .get::<_, String>("window")
+                            .ok()
+                            .map(WindowId::from_string),
                         path,
                     }),
                     other => Err(fresh_js::Error::new_from_js_message(
@@ -9633,7 +9829,7 @@ mod tests {
             let mut snapshot = state_snapshot.write().unwrap();
             let buffer_info = BufferInfo {
                 id: BufferId(1),
-                window_id: 1,
+                window_id: crate::WindowId::from_string("ws-1"),
                 path: Some(std::path::PathBuf::from("/test/file.txt")),
                 name: "file.txt".to_string(),
                 modified: true,
@@ -9686,7 +9882,7 @@ mod tests {
                 BufferId(1),
                 BufferInfo {
                     id: BufferId(1),
-                    window_id: 1,
+                    window_id: crate::WindowId::from_string("ws-1"),
                     path: Some(std::path::PathBuf::from("/file1.txt")),
                     name: "file1.txt".to_string(),
                     modified: false,
@@ -9709,7 +9905,7 @@ mod tests {
                 BufferId(2),
                 BufferInfo {
                     id: BufferId(2),
-                    window_id: 1,
+                    window_id: crate::WindowId::from_string("ws-1"),
                     path: Some(std::path::PathBuf::from("/file2.txt")),
                     name: "file2.txt".to_string(),
                     modified: true,
@@ -9732,7 +9928,7 @@ mod tests {
                 BufferId(3),
                 BufferInfo {
                     id: BufferId(3),
-                    window_id: 1,
+                    window_id: crate::WindowId::from_string("ws-1"),
                     path: None,
                     // A virtual buffer: no path, but it still has the name it
                     // was created with — which is the whole point of the field.

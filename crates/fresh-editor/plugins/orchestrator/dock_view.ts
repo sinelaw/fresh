@@ -5,15 +5,15 @@
 // does that and calls these to redraw.
 
 import { type LiveSession } from "../lib/live_sessions.ts";
-import { type WidgetSpec, button, col, divider, dropdown, flexSpacer, hintBar, label, labeledSection, list, overlay, radio, raw, row, spacer, styledRow, text, toggle, tree, treeNode } from "../lib/widgets.ts";
+import { type WidgetSpec, button, col, divider, dropdown, flexSpacer, hintBar, label, labeledSection, list, overlay, radio, row, spacer, styledRow, text, toggle, tree, treeNode } from "../lib/widgets.ts";
 import { STATE_SYMBOL, sessionState } from "./agent_state.ts";
 import { type DockMenuState, type DockNode, type DockUi } from "./dock_state.ts";
 import { DATE_BUCKETS, type DateBucket, FOLDER_NODE_PREFIX, childFoldersOf, dateBucketOf, dockGroupBy, folderById, folderNodeKey, folderOfSession, isPinned, lastInteractionMs, sessionLastActiveDay, sessionNodeKey } from "./dock_store.ts";
 import { EXTERNAL_GROUPS, type ExternalGroup, LIVE_NODE_PREFIX, PINNED_VIEW_ID, dateViewId, desktopLink, dockExpandedKeys, externalFeed, externalFolderId, externalFolderOf, externalGroupKey, externalGroupName, externalGroupOf, externalGroupProblems, externalPlan, externalUnrepresented, isExternalFolder, isViewFolder, liveByKey, liveInfoLines, liveNodeKey, liveTail, teleportedWorkspace } from "./external.ts";
-import { SECTION_STYLE, footerRule, withAccel } from "./form_widgets.ts";
+import { footerRule, withAccel } from "./form_widgets.ts";
 import { actionEligible, buildConfirmBody, busyAction } from "./lifecycle.ts";
 import { pendingActionable, pendingMsgFg } from "./placeholder.ts";
-import { allSessions, getSession, sessionEntries, sessionIds, stableOrderKey } from "./sessions.ts";
+import { allSessions, getSession, sessionEntries, sessionIds, stableOrderKey, ownsWindow } from "./sessions.ts";
 import { reconcileSessions, requestAllWorkspaces, sessionContent } from "./sync.ts";
 import { type AgentSession, type DockFolder, type Entry, type SessionBackend } from "./types.ts";
 import { normRoot, utf8Len } from "./util.ts";
@@ -113,28 +113,26 @@ export interface DockTree {
 // sessions at top level. When a search is active, folders with no
 // matching descendant are dropped so results aren't buried under empty
 // folders.
-export function buildDockTree(dk: DockUi, filtered: number[]): DockTree {
+export function buildDockTree(dk: DockUi, filtered: WindowId[]): DockTree {
   dk.dockRemoteThisBuild = null;
   dk.dockRemoteThisBuild = dockHasRemote(dk);
-  dk.dockMissingThisBuild = new Map();
   try {
     return buildDockTreeRows(dk, filtered);
   } finally {
     dk.dockRemoteThisBuild = null;
-    dk.dockMissingThisBuild = null;
   }
 }
 
-export function workspaceFolderMissing(dk: DockUi, s: AgentSession): boolean {
-  if (s.remote || s.pending || s.discovered || !s.root) return false;
-  const cached = dk.dockMissingThisBuild?.get(s.id);
-  if (cached !== undefined) return cached;
-  const missing = !editor.fileExists(editor.localPath(s.root));
-  dk.dockMissingThisBuild?.set(s.id, missing);
-  return missing;
+// A workspace with a folder on this computer to look for.
+export function hasLocalFolder(s: AgentSession): boolean {
+  return !s.remote && !s.pending && !s.discovered && !!s.root;
 }
 
-export function buildDockTreeRows(dk: DockUi, filtered: number[]): DockTree {
+export function workspaceFolderMissing(dk: DockUi, s: AgentSession): boolean {
+  return hasLocalFolder(s) && dk.missingFolders.has(s.id);
+}
+
+export function buildDockTreeRows(dk: DockUi, filtered: WindowId[]): DockTree {
   const nodes: TreeNode[] = [];
   const keys: string[] = [];
   const model: DockNode[] = [];
@@ -147,7 +145,7 @@ export function buildDockTreeRows(dk: DockUi, filtered: number[]): DockTree {
     })
     : [];
   const pinnedSet = new Set(pinned);
-  const membersByFolder = new Map<string | null, number[]>();
+  const membersByFolder = new Map<string | null, WindowId[]>();
   for (const id of filtered) {
     if (pinnedSet.has(id)) continue;
     const fid = folderOfSession(dk.dockStore, id);
@@ -176,7 +174,7 @@ export function buildDockTreeRows(dk: DockUi, filtered: number[]): DockTree {
   };
   // Every session under a folder, recursively — for the attention
   // roll-up (`●2 ✓1`) on the folder row.
-  const membersRec = (fid: string): number[] => {
+  const membersRec = (fid: string): WindowId[] => {
     const out = [...(membersByFolder.get(fid) ?? [])];
     for (const c of childFoldersOf(dk.dockStore, fid)) out.push(...membersRec(c.id));
     return out;
@@ -221,7 +219,7 @@ export function buildDockTreeRows(dk: DockUi, filtered: number[]): DockTree {
   // tree); "compact" keeps the single-line row. Folders stay one
   // single-row line either way.
   const card = dk.openPanel !== null && dk.dockView === "card";
-  const emitSession = (id: number, depth: number): void => {
+  const emitSession = (id: WindowId, depth: number): void => {
     const plain = card ? sessionCardPrimary(dk, id) : sessionNodeEntry(dk, id);
     // Choosing a folder: a workspace is not a target. Dragged: lifted.
     const primary = dk.movePick
@@ -284,7 +282,7 @@ export function buildDockTreeRows(dk: DockUi, filtered: number[]): DockTree {
     // One heading per stretch of time, nearest first; under each, the most
     // recently interacted-with first, and never-used rows last, in their
     // own order.
-    const byBucket = new Map<DateBucket, { id: number; at: number | null }[]>();
+    const byBucket = new Map<DateBucket, { id: WindowId; at: number | null }[]>();
     const now = new Date();
     for (const id of filtered) {
       if (pinnedSet.has(id)) continue;
@@ -413,7 +411,7 @@ export function sessionNameSegs(dk: DockUi, s: AgentSession): Entry[] {
 // and the name (highlighted when it's the active window). A single
 // line — the tree owns indentation and the disclosure column. The branch is deliberately dropped in this density
 // (it's the "compact" trade — card view carries it on its second line).
-export function sessionNodeEntry(dk: DockUi, id: number): TextPropertyEntry {
+export function sessionNodeEntry(dk: DockUi, id: WindowId): TextPropertyEntry {
   const s = getSession(dk.sessions, id);
   if (!s) return styledRow([{ text: editor.t("pill.unknown") }]);
   // The state and location are on the right (see `indicatorColumn`).
@@ -550,7 +548,7 @@ export function cardSplitRow(left: Entry[], right: Entry[]): TextPropertyEntry {
 // session — its backend target, with the git summary flush right.
 // Distinct from the compact `sessionNodeEntry`, which trails the git
 // summary on the single line it has.
-export function sessionCardPrimary(dk: DockUi, id: number): TextPropertyEntry {
+export function sessionCardPrimary(dk: DockUi, id: WindowId): TextPropertyEntry {
   const s = getSession(dk.sessions, id);
   if (!s) return styledRow([{ text: editor.t("pill.unknown") }]);
   // The state and location are on the right (see `indicatorColumn`).
@@ -583,7 +581,7 @@ export function sessionCardPrimary(dk: DockUi, id: number): TextPropertyEntry {
 // left — its branch when that says something the name doesn't, else the
 // project it belongs to — and its PR badge (or the on-disk tag) flush
 // right.
-export function sessionCardExtraLines(dk: DockUi, id: number): TextPropertyEntry[] {
+export function sessionCardExtraLines(dk: DockUi, id: WindowId): TextPropertyEntry[] {
   const s = getSession(dk.sessions, id);
   if (!s) return [];
   // A being-created placeholder spends the row on its status message
@@ -637,7 +635,7 @@ export function sessionCardExtraLines(dk: DockUi, id: number): TextPropertyEntry
 
 // How many live sessions currently need the user / have unseen work —
 // the numbers on the dock's attention line and in the folder roll-ups.
-export function attentionCounts(dk: DockUi, ids: Iterable<number>): { blocked: number; done: number } {
+export function attentionCounts(dk: DockUi, ids: Iterable<WindowId>): { blocked: number; done: number } {
   let blocked = 0;
   let done = 0;
   for (const id of ids) {
@@ -734,7 +732,7 @@ export function projectLabel(key: string): string {
 // the worse surprise. `scope === "all"` always shows everything,
 // sorted by project (current project first) so rows are grouped
 // rather than interleaved.
-export function filterSessions(dk: DockUi, needle: string): number[] {
+export function filterSessions(dk: DockUi, needle: string): WindowId[] {
   requestAllWorkspaces(dk.sync);
   reconcileSessions(dk.sync);
   const showWorktrees = dk.openDialog?.showWorktrees ?? false;
@@ -812,7 +810,7 @@ export function filterSessions(dk: DockUi, needle: string): number[] {
   }
 
   const n = needle.toLowerCase();
-  type Scored = { id: number; score: number; len: number };
+  type Scored = { id: WindowId; score: number; len: number };
   const matches: Scored[] = [];
   for (const id of allIds) {
     const s = getSession(dk.sessions, id)!;
@@ -837,7 +835,7 @@ export function filterSessions(dk: DockUi, needle: string): number[] {
       isWorktree(getSession(dk.sessions, a.id)!) -
         isWorktree(getSession(dk.sessions, b.id)!) ||
       a.len - b.len ||
-      a.id - b.id,
+      (a.id < b.id ? -1 : a.id > b.id ? 1 : 0),
   );
   return matches.map((m) => m.id);
 }
@@ -1267,18 +1265,10 @@ export function buildDockSpec(dk: DockUi): WidgetSpec {
 
   const expandedSeed = dockTreeExpandedKeys(dk, dockTree);
 
-  // Pin the hint bar to the dock's bottom edge. The host tree renders
-  // only its actual content rows (it does not pad itself out to
-  // `visibleRows`), so with few sessions the hints used to sit directly
-  // under the last card with dead space *below* them. Measure the rows
-  // the visible tree content occupies and fill the gap with blank,
-  // non-interactive rows so `bottom` always lands on the dock's last
-  // rows. Zero when the tree fills or overflows its budget.
-  const treeRows = Math.min(listRows, dockTreeContentRows(dk, dockTree, expandedSeed));
-  const padRows = bottomRows > 0 ? Math.max(0, listRows - treeRows) : 0;
-  const bottomPad: WidgetSpec[] = padRows > 0
-    ? [raw(Array.from({ length: padRows }, () => ({ text: "" })))]
-    : [];
+  // Pin the hint bar to the dock's bottom edge: the spacer takes the rows
+  // the tree leaves (none when it fills its budget), as the host lays the
+  // dock out at its own height.
+  const bottomPad: WidgetSpec[] = bottomRows > 0 ? [flexSpacer("dock-bottom-pad")] : [];
 
   return col(
     dockTitleRow(),
@@ -1341,33 +1331,6 @@ export function buildDockSpec(dk: DockUi): WidgetSpec {
   );
 }
 
-// Screen rows the dock tree's *visible* content occupies, mirroring the
-// host renderer's accounting: descendants of a collapsed folder are
-// skipped (same ancestor-stack walk as the host's `visible_indices`,
-// against the same expansion set the tree is seeded/reconciled with), a
-// folder header is one row, and a session leaf is a bordered card
-// (`DOCK_CARD_HEIGHT` content rows + 2 border rows) in card density or
-// a single row in compact.
-export function dockTreeContentRows(dk: DockUi, t: DockTree, expandedKeys: string[]): number {
-  const card = dk.dockView === "card";
-  const open = new Set(expandedKeys);
-  const ancestorOpen: boolean[] = [];
-  let rows = 0;
-  for (let i = 0; i < t.nodes.length; i++) {
-    const depth = t.nodes[i].depth ?? 0;
-    // Truncate the ancestor stack to this node's depth, then the node
-    // is visible iff every remaining ancestor folder is open.
-    ancestorOpen.length = Math.min(ancestorOpen.length, depth);
-    if (ancestorOpen.every((o) => o)) {
-      rows += card && t.model[i].kind !== "folder" ? DOCK_CARD_HEIGHT + 2 : 1;
-    }
-    // Push this node's own openness so descendants see it; leaves act
-    // as open (they have no descendants to hide).
-    ancestorOpen.push(t.model[i].kind !== "folder" || open.has(t.keys[i]));
-  }
-  return rows;
-}
-
 // The folder keys to seed the tree's expansion with. During a search
 // every folder is force-open so matches aren't hidden; otherwise the
 // user's persisted expansion set is used.
@@ -1377,41 +1340,29 @@ export function dockTreeExpandedKeys(dk: DockUi, t: DockTree): string[] {
   return dockExpandedKeys(dk.external);
 }
 
-// The header's Menu offers its options as `MenuOption`s, grouped below. The
-// `●` / `[✓]` marks the applied choice.
-
-export interface MenuOption {
-  key: string; // action key, e.g. "main:folder"
-  label: string;
-  marked?: boolean;
-}
-
 // The header's Menu, as groups: actions on the left (they open something),
-// the dock's settings on the right (they flip in place, marked as the
-// controls they are: `(•)` for the one view, `[✓]` for each switch), and
-// hiding the dock on its own below.
-export interface DockMenuGroup {
-  heading: string;
-  side: "left" | "right";
-  opts: MenuOption[];
-}
+// the dock's settings on the right (they flip in place: the one view and the
+// one grouping are choices, each show switch a toggle), and the project
+// scope below them.
+export type DockMenuGroup =
+  | { heading: string; side: "left"; kind: "actions"; opts: { key: string; label: string }[] }
+  | { heading: string; side: "right"; kind: "choice"; key: string; opts: { key: string; label: string }[]; selected: number }
+  | { heading: string; side: "right"; kind: "switches"; opts: { key: string; label: string; on: boolean }[] };
 
 export function dockMainGroups(dk: DockUi): DockMenuGroup[] {
   if (!dk.openDialog) return [];
-  const projWord = dk.openDialog.projectFilter === null
-    ? editor.t("dock.all_projects")
-    : editor.pathBasename(dk.openDialog.projectFilter);
-  const radio = (on: boolean): string => (on ? "(•) " : "( ) ");
-  const check = (on: boolean): string => (on ? "[✓] " : "[ ] ");
+  const feed = externalFeed();
   return [
     {
       heading: editor.t("dock.menu_h_create"),
       side: "left",
+      kind: "actions",
       opts: [{ key: "main:folder", label: editor.t("dock.new_menu_folder") }],
     },
     {
       heading: editor.t("dock.menu_h_manage"),
       side: "left",
+      kind: "actions",
       opts: [
         { key: "main:machines", label: editor.t("dock.menu_machines") },
         { key: "main:discover", label: editor.t("dock.menu_discover") },
@@ -1420,44 +1371,52 @@ export function dockMainGroups(dk: DockUi): DockMenuGroup[] {
     {
       heading: editor.t("dock.menu_h_view"),
       side: "right",
+      kind: "choice",
+      key: "main:view",
       opts: [
-        { key: "main:view:compact", label: radio(dk.dockView === "compact") + editor.t("dock.menu_view_compact") },
-        { key: "main:view:card", label: radio(dk.dockView === "card") + editor.t("dock.menu_view_card") },
+        { key: "main:view:compact", label: editor.t("dock.menu_view_compact") },
+        { key: "main:view:card", label: editor.t("dock.menu_view_card") },
       ],
+      selected: dk.dockView === "card" ? 1 : 0,
     },
     {
       heading: editor.t("dock.menu_h_group"),
       side: "right",
+      kind: "choice",
+      key: "main:group",
       opts: [
-        { key: "main:group:folders", label: radio(dockGroupBy() === "folders") + editor.t("dock.menu_group_folders") },
-        { key: "main:group:date", label: radio(dockGroupBy() === "date") + editor.t("dock.menu_group_date") },
+        { key: "main:group:folders", label: editor.t("dock.menu_group_folders") },
+        { key: "main:group:date", label: editor.t("dock.menu_group_date") },
       ],
+      selected: dockGroupBy() === "date" ? 1 : 0,
     },
     {
       heading: editor.t("dock.menu_h_show"),
       side: "right",
+      kind: "switches",
       opts: [
-        { key: "main:empty", label: check(!dk.openDialog.hideTrivial) + editor.t("dock.show_empty") },
-        { key: "main:worktrees", label: check(dk.openDialog.showWorktrees) + editor.t("dock.all_worktrees") },
-        // The external sessions source that reads the Claude CLI's sign-in and a
-        // private API, switchable here rather than only in Settings.
+        { key: "main:empty", label: editor.t("dock.show_empty"), on: !dk.openDialog.hideTrivial },
+        { key: "main:worktrees", label: editor.t("dock.all_worktrees"), on: dk.openDialog.showWorktrees },
         // The Claude sources, off until asked for: each runs the user's Claude
-        // CLI, and the cloud one reads its sign-in and a private API.
-        ...(externalFeed()
+        // CLI, and the cloud one reads its sign-in and a private API —
+        // switchable here rather than only in Settings.
+        ...(feed
           ? [
-            {
-              key: "main:claude-local",
-              label: check(externalFeed()!.claudeLocalEnabled()) + editor.t("dock.claude_local"),
-            },
-            {
-              key: "main:claude-cloud",
-              label: check(externalFeed()!.claudeCloudEnabled()) + editor.t("dock.claude_cloud"),
-            },
+            { key: "main:claude-local", label: editor.t("dock.claude_local"), on: feed.claudeLocalEnabled() },
+            { key: "main:claude-cloud", label: editor.t("dock.claude_cloud"), on: feed.claudeCloudEnabled() },
           ]
           : []),
       ],
     },
   ];
+}
+
+// The option a Menu choice's `index` names (none: no such option).
+export function mainMenuChoice(dk: DockUi, choiceKey: string, index: number): string | null {
+  for (const g of dockMainGroups(dk)) {
+    if (g.kind === "choice" && g.key === choiceKey) return g.opts[index]?.key ?? null;
+  }
+  return null;
 }
 
 // A dropdown/context-menu row. Menu entries are *rows in a list*, not
@@ -1515,45 +1474,35 @@ export const MAIN_MENU_PROJECT_KEY = "mm-project";
 
 export function buildMainMenuSpec(dk: DockUi): WidgetSpec {
   const groups = dockMainGroups(dk);
-  const colW = (which: DockMenuGroup["side"]): number => Math.max(
-    ...groups.filter((g) => g.side === which)
-      .flatMap((g) => [editor.stringWidth(g.heading), ...g.opts.map((o) => editor.stringWidth(o.label))]),
-  ) + 3;
-  const leftW = colW("left");
-  const rightW = colW("right");
-  const text = (t: string, w: number, style?: Partial<OverlayOptions>): WidgetSpec =>
-    ({ kind: "raw", entries: [styledRow([style ? { text: t.padEnd(w), style } : { text: t.padEnd(w) }])] });
-  const column = (which: DockMenuGroup["side"], w: number): WidgetSpec[] => {
-    const out: WidgetSpec[] = [];
-    groups.filter((g) => g.side === which).forEach((g, i) => {
-      if (i > 0) out.push(text("", w));
-      out.push(text(` ${g.heading.toUpperCase()}`, w, SECTION_STYLE));
-      out.push(...g.opts.map((o) =>
-        button(` ${o.label}`.padEnd(w), { key: MAIN_MENU_PREFIX + o.key, bare: true })));
-    });
-    return out;
+  // A group: its heading, then its controls — an action a menu row, a
+  // choice one radio group, a switch a toggle.
+  const group = (g: DockMenuGroup): WidgetSpec[] => {
+    const head = label(g.heading.toUpperCase(), { role: "heading" });
+    if (g.kind === "actions") return [head, ...g.opts.map((o) => menuItemButton(o.label, MAIN_MENU_PREFIX + o.key))];
+    if (g.kind === "choice") {
+      return [head, radio(g.opts.map((o) => o.label), { selectedIndex: g.selected, key: MAIN_MENU_PREFIX + g.key })];
+    }
+    return [head, ...g.opts.map((o) => toggle(o.on, o.label, { key: MAIN_MENU_PREFIX + o.key }))];
   };
-  const left = column("left", leftW);
-  const right = column("right", rightW);
+  // The groups of a side down a column, a blank between two.
+  const column = (which: DockMenuGroup["side"]): WidgetSpec[] =>
+    groups.filter((g) => g.side === which).flatMap((g, i) => [...(i > 0 ? [spacer(0)] : []), ...group(g)]);
   // The project filter is a real dropdown: it drops its list where it
   // sits, over the panel, and scrolls when there are many projects.
   const projects = dockProjectOptions(dk);
   const cur = dk.openDialog?.projectFilter ?? null;
   const at = cur === null ? 0 : projects.indexOf(cur) + 1;
-  right.push(text("", rightW));
-  right.push(text(` ${editor.t("dock.menu_h_project").toUpperCase()}`, rightW, SECTION_STYLE));
-  right.push(row(spacer(1), dropdown([editor.t("dock.all_projects"), ...projects.map(projectLabel)], {
-    selectedIndex: Math.max(0, at),
-    key: MAIN_MENU_PROJECT_KEY,
-  })));
-  // Two columns side by side, one rule between them: each line is a row of
-  // single-line cells, so the panel stays as wide as its content.
-  const rule = text(" │ ", 3, { fg: "ui.popup_border_fg" });
-  const lines: WidgetSpec[] = [];
-  for (let i = 0; i < Math.max(left.length, right.length); i++) {
-    lines.push(row(left[i] ?? text("", leftW), rule, right[i] ?? text("", rightW)));
-  }
-  return col(...lines);
+  const right = [
+    ...column("right"),
+    spacer(0),
+    label(editor.t("dock.menu_h_project").toUpperCase(), { role: "heading" }),
+    dropdown([editor.t("dock.all_projects"), ...projects.map(projectLabel)], {
+      selectedIndex: Math.max(0, at),
+      key: MAIN_MENU_PROJECT_KEY,
+    }),
+  ];
+  // Two columns side by side, the actions and the settings.
+  return row(col(...column("left")), spacer(3), col(...right));
 }
 
 // The dialog spec: a titled section with a "Folder name:" field, an
@@ -1695,7 +1644,7 @@ export function buildDockMenuSpec(dk: DockUi, state: DockMenuState): WidgetSpec 
   // A *windowless* placeholder (a remote create, whose window is born by the
   // connect) genuinely has nothing to visit or rename, so it keeps the
   // narrow retry/dismiss menu.
-  if (s?.pending && sid <= 0) {
+  if (s?.pending && !ownsWindow(sid)) {
     const items: { label: string; key: string; intent?: "primary" | "danger" }[] = [];
     if (pendingActionable(s.pending)) {
       items.push({ label: editor.t("dock.ctx_retry"), key: "ctx-retry", intent: "primary" });
@@ -1759,21 +1708,11 @@ export function contextMenuSpec(
   info: string[] = [],
 ): WidgetSpec {
   return col(
-    { kind: "raw", entries: [styledRow([{ text: " " + title, style: { bold: true } }])] },
-    ...info.map((n): WidgetSpec => ({
-      kind: "raw",
-      entries: [styledRow([{ text: " " + n, style: { fg: "ui.menu_disabled_fg" } }])],
-    })),
+    label(" " + title, { role: "title" }),
+    ...info.map((n) => label(" " + n, { role: "note" })),
     ...menuRows(items),
-    ...notes.map((n): WidgetSpec => ({
-      kind: "raw",
-      entries: [styledRow([{ text: " " + n, style: { fg: "diagnostic.warning_fg" } }])],
-    })),
-    { kind: "raw", entries: [
-      styledRow([
-        { text: " " + editor.t("dock.ctx_esc_close"), style: { fg: "ui.menu_disabled_fg" } },
-      ]),
-    ] },
+    ...notes.map((n) => label(" " + n, { role: "warning" })),
+    label(" " + editor.t("dock.ctx_esc_close"), { role: "note" }),
   );
 }
 

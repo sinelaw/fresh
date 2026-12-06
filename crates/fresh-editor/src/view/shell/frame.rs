@@ -63,7 +63,8 @@ impl HostRegion {
 pub enum HostTarget {
     /// One pane's content, by the leaf showing it.
     Pane(crate::model::event::LeafId),
-    /// An editor window embedded in a plugin panel, by its window id.
+    /// An editor window embedded in a plugin panel, by its window id's
+    /// [`embed_key`].
     ///
     /// **This is what `WindowEmbed` is**: a real editor window inside a
     /// panel — cells, and permanently so — which is precisely what a `Host`
@@ -83,9 +84,9 @@ pub enum HostTarget {
 /// a per-window counter.
 const PANE_TAG: u64 = 1 << 32;
 
-/// The same, for an embedded window. Window ids come from another counter
-/// that collides with leaf ids, so each id space gets its own bit rather than
-/// a range.
+/// The same, for an embedded window, whose id is a string: the leaf carries
+/// its [`embed_key`], which collides with leaf ids, so each id space gets its
+/// own bit rather than a range.
 const EMBED_TAG: u64 = 1 << 33;
 
 /// The same, for the overlay prompt's card bands, whose discriminants are
@@ -98,8 +99,16 @@ pub fn pane_host_id(id: crate::model::event::LeafId) -> HostId {
 }
 
 /// The `HostId` an embedded editor window carries.
-pub fn embed_host_id(window_id: u32) -> HostId {
-    HostId(EMBED_TAG | window_id as u64)
+pub fn embed_host_id(window_id: &fresh_core::WindowId) -> HostId {
+    HostId(EMBED_TAG | embed_key(window_id) as u64)
+}
+
+/// The number a host id carries for window `window_id`: its id hashed
+/// (FNV-1a), which the painter matches against the windows it has.
+pub fn embed_key(window_id: &fresh_core::WindowId) -> u32 {
+    window_id.as_str().bytes().fold(0x811c_9dc5u32, |h, b| {
+        (h ^ b as u32).wrapping_mul(0x0100_0193)
+    })
 }
 
 /// The `HostId` one band of the overlay prompt's card carries.
@@ -323,7 +332,7 @@ pub struct Frame {
     ///
     /// `None` is "one unnamed window", which is what every test that does not
     /// care about workspaces gets from `Frame::default`.
-    pub window: Option<u64>,
+    pub window: Option<fresh_core::WindowId>,
     /// The floating plugin panel's frame, when one is mounted. Its *interior*
     /// is still the widget runtime's; what the tree owns is the box — where it
     /// goes, its ring, its title and its `[×]`.
@@ -504,7 +513,7 @@ pub fn chrome_key() -> fresh_ui::Key {
 /// `Editor::forget_window_ui_state` drops it when the window closes. Spelled
 /// apart, a rename in one place leaks every closed window's values forever and
 /// nothing fails.
-pub fn window_scope(id: u64) -> String {
+pub fn window_scope(id: &fresh_core::WindowId) -> String {
     format!("window:{id}")
 }
 
@@ -757,7 +766,7 @@ pub fn frame_tree(f: Frame) -> Node<UiMsg> {
     // the same `(type, key)` at the same position. `fresh_ui::scope` is one
     // node for the key and the `PersistenceScope`, because a subtree that
     // declares only one of them is silently wrong in either direction.
-    let window_area = match f.window {
+    let window_area = match &f.window {
         Some(id) => fresh_ui::scope(window_scope(id), chrome),
         None => chrome,
     };
@@ -1125,7 +1134,7 @@ mod tests {
     /// than a contrived one.
     fn one_pane_in(window: Option<u64>) -> Frame {
         Frame {
-            window,
+            window: window.map(|n| fresh_core::WindowId::from_string(format!("ws-{n}"))),
             splits: Some(Splits {
                 root: SplitNode::leaf(BufferId(1), SplitId(1)),
                 maximized: None,
@@ -1198,7 +1207,7 @@ mod tests {
 
     fn frame_with(menu: bool, status: bool, prompt: bool, dock: Option<u16>) -> Frame {
         Frame {
-            window: Some(1),
+            window: Some(fresh_core::WindowId::from_string("ws-1")),
             menu_bar: menu,
             status_bar: status,
             prompt_line: prompt,
@@ -1253,8 +1262,9 @@ mod tests {
     /// nothing else fails.
     #[test]
     fn a_windows_scope_is_named_after_its_id() {
-        assert_eq!(window_scope(7), "window:7");
-        assert_ne!(window_scope(1), window_scope(10));
+        let id = |s: &str| fresh_core::WindowId::from_string(s);
+        assert_eq!(window_scope(&id("ws-7")), "window:ws-7");
+        assert_ne!(window_scope(&id("ws-1")), window_scope(&id("ws-10")));
     }
 
     /// **This is `layer_rank` now**, and the order below is the whole of it

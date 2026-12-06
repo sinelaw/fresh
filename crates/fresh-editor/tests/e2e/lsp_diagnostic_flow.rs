@@ -823,7 +823,8 @@ while true; do
             ;;
         "textDocument/didChange")
             CHANGE_COUNT=$((CHANGE_COUNT + 1))
-            VERSION=$((VERSION + 1))
+            # The version the client gave the document (its numbering).
+            VERSION=$(echo "$msg" | grep -o '"version":[0-9]*' | head -1 | cut -d':' -f2)
             echo "ACTION: didChange count=$CHANGE_COUNT version=$VERSION" >> "$LOG_FILE"
 
             # On the first didChange, record the version as stale.
@@ -945,10 +946,13 @@ fn test_stale_diagnostics_dropped_during_rapid_typing() -> anyhow::Result<()> {
         log.contains("ACTION: didOpen")
     })?;
 
-    // Type rapidly: "import os" — each character triggers a didChange.
-    // On the 2nd didChange, the server sends diagnostics tagged with the
-    // 1st didChange's version, which is already stale.
-    harness.type_text("import os")?;
+    // Type rapidly: "import os" — at least two didChanges (each character,
+    // or each batch a workspace server sends: one before the editor's next
+    // tick, one after). On the 2nd didChange, the server sends diagnostics
+    // tagged with the 1st didChange's version, which is already stale.
+    harness.type_text("import")?;
+    harness.process_async_and_render()?;
+    harness.type_text(" os")?;
     harness.render()?;
 
     // Wait for the server to have sent the stale diagnostics

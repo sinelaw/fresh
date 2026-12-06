@@ -7,7 +7,7 @@
 //! - Configured via config.json
 
 use crate::services::async_bridge::AsyncBridge;
-use crate::services::lsp::async_handler::LspHandle;
+use crate::services::lsp::async_handler::{LspHandle, ServerRequestHook};
 use crate::types::{FeatureFilter, LspFeature, LspServerConfig};
 use fresh_editor_core::model::host_path::{AsHostPath, PathStyle};
 use lsp_types::{SemanticTokensLegend, Uri};
@@ -220,6 +220,11 @@ pub struct ServerCapabilitySummary {
     /// How the server asked to be told about edits (`textDocumentSync`):
     /// range edits, the whole document, or nothing (#3436).
     pub text_document_sync: crate::services::lsp::sync_policy::ServerSync,
+    /// The `capabilities` of the server's `initialize` answer as it sent
+    /// them (null before it answered), for a host that reads more of them
+    /// than the flags above: the workspace server's adapter
+    /// (`workspace_server::host::lsp`) reads what a server offers from it.
+    pub raw: serde_json::Value,
 }
 
 impl ServerCapabilitySummary {
@@ -365,9 +370,38 @@ impl ServerCapabilitySummary {
     }
 }
 
+/// The language servers of a workspace server, for a manager attached to it
+/// ([`LspManager::attach`]): one set per workspace, the editor's and the
+/// server's other clients' alike.
+pub trait SharedServers: Send + Sync {
+    /// The servers of `language`, started there if they are not running yet
+    /// (by its configuration; `manual`: as the user started them, whatever
+    /// their auto-start).
+    fn servers_for(
+        &self,
+        language: &str,
+        file_path: Option<&Path>,
+        manual: bool,
+    ) -> Vec<ServerHandle>;
+    /// Start `language`'s servers again (for the file at `file_path`, whose
+    /// workspace root they are started in).
+    fn restart(&self, language: &str, file_path: Option<&Path>);
+    /// Stop `language`'s servers.
+    fn shutdown(&self, language: &str);
+    /// `language`'s servers are configured as `configs` from now on.
+    fn configure(&self, language: &str, configs: Vec<LspServerConfig>);
+    /// `language`'s server `server_name` crashed: handled there as this
+    /// manager would (restarted with backoff, or given up on); what to
+    /// tell the user.
+    fn crashed(&self, language: &str, server_name: &str) -> String;
+    /// The restarts due there, started: as [`LspManager::process_pending_restarts`].
+    fn process_pending_restarts(&self) -> Vec<(String, bool, String)>;
+}
+
 /// A named LSP handle with feature filter metadata and per-server capabilities.
 /// Wraps an LspHandle with the server's display name, feature routing filter,
 /// and the capabilities reported by this specific server during initialization.
+#[derive(Clone)]
 pub struct ServerHandle {
     /// Display name for this server (e.g., "rust-analyzer", "eslint")
     pub name: String,
@@ -493,12 +527,19 @@ pub struct LspManager {
     /// still work — an explicit user action overrides the global opt-out,
     /// matching how manual start already overrides per-server `enabled=false`.
     globally_enabled: bool,
+
+    /// What the servers spawned from now on consult first for each request
+    /// they make of the client; see [`Self::set_server_request_hook`].
+    server_request_hook: Option<ServerRequestHook>,
+    /// The workspace server whose language servers this manager uses
+    /// instead of starting its own ([`Self::attach`]).
+    shared: Option<std::sync::Arc<dyn SharedServers>>,
 }
 
 impl LspManager {
     /// Window that owns this manager.
-    pub fn window_id(&self) -> fresh_core::WindowId {
-        self.window_id
+    pub fn window_id(&self) -> &fresh_core::WindowId {
+        &self.window_id
     }
 
     /// Create a new LSP manager owned by the given window.
@@ -522,6 +563,8 @@ impl LspManager {
             allowed_languages: HashSet::new(),
             disabled_languages: HashSet::new(),
             globally_enabled: true,
+            server_request_hook: None,
+            shared: None,
         }
     }
 
@@ -529,6 +572,15 @@ impl LspManager {
     /// server auto-starts for any language (see `try_spawn`).
     pub fn set_globally_enabled(&mut self, enabled: bool) {
         self.globally_enabled = enabled;
+    }
+
+    /// Let `hook` see the requests servers spawned from now on make of the
+    /// client, ahead of the client's own handling, and answer those it
+    /// takes (see [`ServerRequestHook`]). The editor sets none; the
+    /// workspace server, which hosts this client for its documents, answers
+    /// the edits a server asks it to apply.
+    pub fn set_server_request_hook(&mut self, hook: ServerRequestHook) {
+        self.server_request_hook = Some(hook);
     }
 
     /// Wire the long-running spawner from the active `Authority`.
@@ -631,6 +683,11 @@ impl LspManager {
     /// Get the configurations for a specific language (one or more servers).
     pub fn get_configs(&self, language: &str) -> Option<&[LspServerConfig]> {
         self.config.get(language).map(|v| v.as_slice())
+    }
+
+    /// Every language with servers configured (enabled or not).
+    pub fn configured_languages(&self) -> Vec<String> {
+        self.config.keys().cloned().collect()
     }
 
     /// Get the primary (first) configuration for a specific language.
@@ -846,6 +903,18 @@ impl LspManager {
         }
     }
 
+    /// Use `shared`'s language servers instead of starting any here: the
+    /// editor on a workspace server in its process shares the workspace's
+    /// one set with the server's other clients.
+    pub fn attach(&mut self, shared: Option<std::sync::Arc<dyn SharedServers>>) {
+        self.shared = shared;
+    }
+
+    /// Whether this manager uses a workspace server's language servers.
+    pub fn is_attached(&self) -> bool {
+        self.shared.is_some()
+    }
+
     /// Set the Tokio runtime and async bridge
     ///
     /// Must be called before spawning any servers
@@ -860,11 +929,15 @@ impl LspManager {
 
     /// Set configuration for a language (single server).
     pub fn set_language_config(&mut self, language: String, config: LspServerConfig) {
-        self.config.insert(language, vec![config]);
+        self.set_language_configs(language, vec![config]);
     }
 
     /// Set configurations for a language (one or more servers).
     pub fn set_language_configs(&mut self, language: String, configs: Vec<LspServerConfig>) {
+        // Attached: the servers are started there, by its configuration.
+        if let Some(shared) = &self.shared {
+            shared.configure(&language, configs.clone());
+        }
         self.config.insert(language, configs);
     }
 
@@ -1174,6 +1247,21 @@ impl LspManager {
             return None;
         }
 
+        // Attached: the workspace server's servers, started there.
+        if let Some(shared) = self.shared.clone() {
+            let manual = self.allowed_languages.contains(language);
+            let got = shared.servers_for(language, file_path, manual);
+            if got.is_empty() {
+                return None;
+            }
+            self.handles.extend(got);
+            return self
+                .handles
+                .iter_mut()
+                .find(|sh| sh.handle.scope().accepts(language))
+                .map(|sh| &mut sh.handle);
+        }
+
         // Get configs for this language
         let configs = match self.config.get(language) {
             Some(configs) if !configs.is_empty() => configs.clone(),
@@ -1297,7 +1385,7 @@ impl LspManager {
                 language
             );
 
-            match LspHandle::spawn(
+            match LspHandle::spawn_hooked(
                 &runtime,
                 &config.command,
                 config.args(),
@@ -1308,6 +1396,7 @@ impl LspManager {
                 config.process_limits.clone(),
                 config.language_id_overrides.clone(),
                 long_running_spawner.clone(),
+                self.server_request_hook.clone(),
             ) {
                 Ok(handle) => {
                     let effective_root = self.resolve_root_uri(language, file_path);
@@ -1413,7 +1502,7 @@ impl LspManager {
             let server_name = config.display_name();
             tracing::info!("Spawning universal LSP server '{}'", server_name);
 
-            match LspHandle::spawn(
+            match LspHandle::spawn_hooked(
                 &runtime,
                 &config.command,
                 config.args(),
@@ -1424,6 +1513,7 @@ impl LspManager {
                 config.process_limits.clone(),
                 config.language_id_overrides.clone(),
                 long_running_spawner.clone(),
+                self.server_request_hook.clone(),
             ) {
                 Ok(handle) => {
                     let effective_root = file_path
@@ -1471,6 +1561,13 @@ impl LspManager {
     ///
     /// Returns a message describing the action taken (for UI notification)
     pub fn handle_server_crash(&mut self, language: &str, server_name: &str) -> String {
+        // Attached: the crash is the server's to handle (with the same
+        // backoff); this manager takes the new handles when it next asks.
+        if let Some(shared) = self.shared.clone() {
+            self.handles
+                .retain(|sh| !sh.handle.scope().accepts(language));
+            return shared.crashed(language, server_name);
+        }
         // Check if the crashed server is a universal handle
         if self
             .handles
@@ -1567,6 +1664,16 @@ impl LspManager {
     ///
     /// Returns list of (language, success, message) for each restart attempted
     pub fn process_pending_restarts(&mut self) -> Vec<(String, bool, String)> {
+        // Attached: they are pending there; started, they are taken from
+        // there when next asked for.
+        if let Some(shared) = self.shared.clone() {
+            let done = shared.process_pending_restarts();
+            for (language, _, _) in &done {
+                self.handles
+                    .retain(|sh| !sh.handle.scope().accepts(language));
+            }
+            return done;
+        }
         let now = Instant::now();
         let mut results = Vec::new();
 
@@ -1618,6 +1725,15 @@ impl LspManager {
     ///
     /// Returns (success, message) tuple
     pub fn manual_restart(&mut self, language: &str, file_path: Option<&Path>) -> (bool, String) {
+        if let Some(shared) = self.shared.clone() {
+            self.disabled_languages.remove(language);
+            self.allowed_languages.insert(language.to_string());
+            self.handles
+                .retain(|sh| !sh.handle.scope().accepts(language));
+            shared.restart(language, file_path);
+            let started = self.force_spawn(language, file_path).is_some();
+            return (started, format!("Restarted the {language} language server"));
+        }
         // Clear any existing state
         self.clear_cooldown(language);
 
@@ -1736,7 +1852,7 @@ impl LspManager {
             LanguageScope::single(language)
         };
 
-        match LspHandle::spawn(
+        match LspHandle::spawn_hooked(
             &runtime,
             &config.command,
             config.args(),
@@ -1747,6 +1863,7 @@ impl LspManager {
             config.process_limits.clone(),
             config.language_id_overrides.clone(),
             long_running_spawner,
+            self.server_request_hook.clone(),
         ) {
             Ok(handle) => {
                 let effective_root = if is_universal {
@@ -1866,6 +1983,17 @@ impl LspManager {
     /// This marks the language as disabled, preventing auto-restart until the user
     /// explicitly restarts it using the restart command.
     pub fn shutdown_server(&mut self, language: &str) -> bool {
+        if let Some(shared) = self.shared.clone() {
+            let found = self
+                .handles
+                .iter()
+                .any(|sh| sh.handle.scope().accepts(language));
+            self.handles
+                .retain(|sh| !sh.handle.scope().accepts(language));
+            self.disabled_languages.insert(language.to_string());
+            shared.shutdown(language);
+            return found;
+        }
         let mut found = false;
         let mut i = 0;
         while i < self.handles.len() {
@@ -1917,6 +2045,33 @@ impl Drop for LspManager {
     }
 }
 
+/// Give `lsp` the servers `config` declares: the `lsp_enabled` master
+/// switch, each language's servers, and the universal ones. Every editor
+/// window's manager is configured this way, and so is each workspace's in
+/// the workspace server.
+pub fn configure_lsp_servers(lsp: &mut LspManager, config: &crate::config::Config) {
+    // Global master switch — gates auto-start of every server below.
+    lsp.set_globally_enabled(config.lsp_enabled);
+
+    // Per-language servers from config.
+    for (language, lsp_configs) in &config.lsp {
+        lsp.set_language_configs(language.clone(), lsp_configs.as_slice().to_vec());
+    }
+
+    // Universal (global) servers — spawned once, shared across languages.
+    let universal_servers: Vec<LspServerConfig> = config
+        .universal_lsp
+        .values()
+        .flat_map(|lc| lc.as_slice().to_vec())
+        .filter(|c| c.enabled)
+        .collect();
+    lsp.set_universal_configs(universal_servers);
+
+    // Project conventions that pick a different server for a language —
+    // `deno lsp` for a workspace with a `deno.json` — live in plugins
+    // (`plugins/deno_lsp.ts`), not here (#2981).
+}
+
 // Language detection by config lives in `fresh-editor-core`: the routing
 // rules read `config::LanguageConfig` and `primitives::detected_language`
 // needs them too, so they sit below both callers. Re-exported here so
@@ -1932,7 +2087,7 @@ mod tests {
     #[test]
     fn test_lsp_manager_new() {
         let root_uri: Option<Uri> = "file:///test".parse().ok();
-        let manager = LspManager::new(fresh_core::WindowId(1), root_uri.clone());
+        let manager = LspManager::new(fresh_core::WindowId::from_string("ws-1"), root_uri.clone());
 
         // Manager should start with no handles
         assert_eq!(manager.handles.len(), 0);
@@ -1944,7 +2099,7 @@ mod tests {
 
     #[test]
     fn test_lsp_manager_set_language_config() {
-        let mut manager = LspManager::new(fresh_core::WindowId(1), None);
+        let mut manager = LspManager::new(fresh_core::WindowId::from_string("ws-1"), None);
 
         let config = LspServerConfig {
             enabled: true,
@@ -1970,7 +2125,7 @@ mod tests {
 
     #[test]
     fn test_lsp_manager_force_spawn_no_runtime() {
-        let mut manager = LspManager::new(fresh_core::WindowId(1), None);
+        let mut manager = LspManager::new(fresh_core::WindowId::from_string("ws-1"), None);
 
         // Add config for rust
         manager.set_language_config(
@@ -1999,7 +2154,7 @@ mod tests {
     #[test]
     fn test_lsp_manager_force_spawn_no_config() {
         let rt = crate::services::runtime::LiveRuntime::multi_thread("lsp-test", 1).unwrap();
-        let mut manager = LspManager::new(fresh_core::WindowId(1), None);
+        let mut manager = LspManager::new(fresh_core::WindowId::from_string("ws-1"), None);
         let async_bridge = AsyncBridge::new();
 
         manager.set_runtime(rt.clone(), async_bridge);
@@ -2012,7 +2167,7 @@ mod tests {
     #[test]
     fn test_lsp_manager_force_spawn_disabled_language() {
         let rt = crate::services::runtime::LiveRuntime::multi_thread("lsp-test", 1).unwrap();
-        let mut manager = LspManager::new(fresh_core::WindowId(1), None);
+        let mut manager = LspManager::new(fresh_core::WindowId::from_string("ws-1"), None);
         let async_bridge = AsyncBridge::new();
 
         manager.set_runtime(rt.clone(), async_bridge);
@@ -2049,7 +2204,7 @@ mod tests {
     #[test]
     fn test_lsp_manager_try_spawn_returns_disabled_when_all_configs_disabled() {
         let rt = crate::services::runtime::LiveRuntime::multi_thread("lsp-test", 1).unwrap();
-        let mut manager = LspManager::new(fresh_core::WindowId(1), None);
+        let mut manager = LspManager::new(fresh_core::WindowId::from_string("ws-1"), None);
         let async_bridge = AsyncBridge::new();
         manager.set_runtime(rt.clone(), async_bridge);
 
@@ -2081,7 +2236,7 @@ mod tests {
     #[test]
     fn test_lsp_manager_try_spawn_returns_disabled_when_globally_disabled() {
         let rt = crate::services::runtime::LiveRuntime::multi_thread("lsp-test", 1).unwrap();
-        let mut manager = LspManager::new(fresh_core::WindowId(1), None);
+        let mut manager = LspManager::new(fresh_core::WindowId::from_string("ws-1"), None);
         let async_bridge = AsyncBridge::new();
         manager.set_runtime(rt.clone(), async_bridge);
 
@@ -2115,7 +2270,7 @@ mod tests {
 
     #[test]
     fn test_lsp_manager_shutdown_all() {
-        let mut manager = LspManager::new(fresh_core::WindowId(1), None);
+        let mut manager = LspManager::new(fresh_core::WindowId::from_string("ws-1"), None);
 
         // shutdown_all should not panic even with no handles
         manager.shutdown_all();
@@ -2849,7 +3004,7 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn resolve_root_uri_keeps_drive_of_verbatim_file_path() {
-        let manager = LspManager::new(fresh_core::WindowId(1), None);
+        let manager = LspManager::new(fresh_core::WindowId::from_string("ws-1"), None);
         let file = Path::new(r"\\?\D:\Code\temp\test_fresh\main.py");
         let uri = manager.resolve_root_uri("python", Some(file)).unwrap();
         assert_eq!(uri.as_str(), "file:///D:/Code/temp/test_fresh");
@@ -2862,7 +3017,10 @@ mod tests {
     fn resolve_root_uri_from_file_matches_global_root_fallback() {
         let dir = std::env::current_dir().unwrap().join("some project");
         let global = path_to_uri(PathStyle::host(), &dir).unwrap();
-        let manager = LspManager::new(fresh_core::WindowId(1), Some(global.clone()));
+        let manager = LspManager::new(
+            fresh_core::WindowId::from_string("ws-1"),
+            Some(global.clone()),
+        );
         let from_file = manager
             .resolve_root_uri("python", Some(&dir.join("main.py")))
             .unwrap();

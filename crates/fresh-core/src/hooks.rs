@@ -10,15 +10,15 @@ use crate::action::Action;
 use crate::{BufferId, CursorId, SplitId};
 
 /// A buffer named together with the window it belongs to.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct BufferRef {
-    pub window_id: u64,
+    pub window_id: crate::WindowId,
     pub buffer_id: BufferId,
 }
 
 /// Arguments passed to hook callbacks.
 ///
-/// A `window_id` next to a `buffer_id` is the window (`WindowId.0`) the
+/// A `window_id` next to a `buffer_id` is the window (`WindowId`) the
 /// buffer belongs to; a buffer lives in one window, so hold the pair together.
 #[derive(Debug, Clone, serde::Serialize)]
 #[serde(untagged)]
@@ -29,21 +29,21 @@ pub enum HookArgs {
     /// After a file is successfully opened
     AfterFileOpen {
         buffer_id: BufferId,
-        window_id: u64,
+        window_id: crate::WindowId,
         path: PathBuf,
     },
 
     /// Before a buffer is saved to disk
     BeforeFileSave {
         buffer_id: BufferId,
-        window_id: u64,
+        window_id: crate::WindowId,
         path: PathBuf,
     },
 
     /// After a buffer is successfully saved
     AfterFileSave {
         buffer_id: BufferId,
-        window_id: u64,
+        window_id: crate::WindowId,
         path: PathBuf,
     },
 
@@ -65,16 +65,22 @@ pub enum HookArgs {
     AfterFileExplorerChange { path: PathBuf },
 
     /// A buffer was closed
-    BufferClosed { buffer_id: BufferId, window_id: u64 },
+    BufferClosed {
+        buffer_id: BufferId,
+        window_id: crate::WindowId,
+    },
 
     /// A buffer group was closed, by its plugin, by the user closing its
     /// tab, or because a buffer it showed was closed
-    BufferGroupClosed { group_id: u64, window_id: u64 },
+    BufferGroupClosed {
+        group_id: u64,
+        window_id: crate::WindowId,
+    },
 
     /// Before text is inserted
     BeforeInsert {
         buffer_id: BufferId,
-        window_id: u64,
+        window_id: crate::WindowId,
         position: usize,
         text: String,
     },
@@ -82,7 +88,7 @@ pub enum HookArgs {
     /// After text was inserted
     AfterInsert {
         buffer_id: BufferId,
-        window_id: u64,
+        window_id: crate::WindowId,
         position: usize,
         text: String,
         /// Byte position where the affected range starts
@@ -100,7 +106,7 @@ pub enum HookArgs {
     /// Before text is deleted
     BeforeDelete {
         buffer_id: BufferId,
-        window_id: u64,
+        window_id: crate::WindowId,
         start: usize,
         end: usize,
     },
@@ -108,7 +114,7 @@ pub enum HookArgs {
     /// After text was deleted
     AfterDelete {
         buffer_id: BufferId,
-        window_id: u64,
+        window_id: crate::WindowId,
         start: usize,
         end: usize,
         deleted_text: String,
@@ -138,12 +144,15 @@ pub enum HookArgs {
     /// Your own edits are included. A handler that edits the buffer it was
     /// told about is called again, so guard it with a flag of your own
     /// rather than expecting to be skipped.
-    BufferModified { buffer_id: BufferId, window_id: u64 },
+    BufferModified {
+        buffer_id: BufferId,
+        window_id: crate::WindowId,
+    },
 
     /// Cursor moved to a new position
     CursorMoved {
         buffer_id: BufferId,
-        window_id: u64,
+        window_id: crate::WindowId,
         cursor_id: CursorId,
         old_position: usize,
         new_position: usize,
@@ -154,10 +163,16 @@ pub enum HookArgs {
     },
 
     /// Buffer became active
-    BufferActivated { buffer_id: BufferId, window_id: u64 },
+    BufferActivated {
+        buffer_id: BufferId,
+        window_id: crate::WindowId,
+    },
 
     /// Buffer was deactivated
-    BufferDeactivated { buffer_id: BufferId, window_id: u64 },
+    BufferDeactivated {
+        buffer_id: BufferId,
+        window_id: crate::WindowId,
+    },
 
     /// LSP diagnostics were updated for a file
     DiagnosticsUpdated {
@@ -410,7 +425,7 @@ pub enum HookArgs {
     ViewportChanged {
         split_id: SplitId,
         buffer_id: BufferId,
-        window_id: u64,
+        window_id: crate::WindowId,
         top_byte: usize,
         top_line: Option<usize>,
         width: u16,
@@ -491,8 +506,8 @@ pub enum HookArgs {
     /// (like Orchestrator) use this to reconcile their per-session
     /// bookkeeping with the editor.
     WindowCreated {
-        /// The new session's stable id.
-        id: u64,
+        /// The new window's id.
+        id: crate::WindowId,
         /// Resolved label (basename fallback applied).
         label: String,
         /// Absolute project root.
@@ -507,13 +522,19 @@ pub enum HookArgs {
     /// half-minute, so a handler can afford to persist on every call.
     WindowInteraction {
         /// The window the key went to.
-        window_id: u64,
+        window_id: crate::WindowId,
     },
 
     /// An editor session was closed and its state dropped. The id
     /// is still valid in the payload but is no longer present in
     /// `editor.listWindows()`.
-    WindowClosed { id: u64 },
+    WindowClosed { id: crate::WindowId },
+
+    /// What the workspace server told its clients: a workspace added,
+    /// changed (`workspace.changed`) or removed, the dock's folders
+    /// (`orchestrator.folders`). `event` is the server's event as sent
+    /// (its kind in `ev`).
+    WorkspaceServerEvent { event: serde_json::Value },
 
     /// The active session changed. Fires after the editor's UI has
     /// retargeted (file tree, working_dir, snapshot). Plugins
@@ -523,10 +544,10 @@ pub enum HookArgs {
         /// The previously active session id, or `None` only on
         /// first switch from the initial base session — currently
         /// always `Some` since the base session always exists.
-        previous_id: Option<u64>,
+        previous_id: Option<crate::WindowId>,
         /// The newly active session id. Always present in the
         /// `sessions` list.
-        active_id: u64,
+        active_id: crate::WindowId,
     },
 
     /// Which chrome region holds the keyboard changed: `"editor"` (a pane),
@@ -536,7 +557,7 @@ pub enum HookArgs {
     /// focus events (sinelaw/fresh#3326, G).
     ChromeFocusChanged {
         /// The active window.
-        window_id: u64,
+        window_id: crate::WindowId,
         region: String,
         plugin: Option<String>,
         panel_id: Option<u64>,
@@ -550,7 +571,7 @@ pub enum HookArgs {
     /// `buffer_activated` for the same change.
     ActiveBufferChanged {
         /// The window now active.
-        window_id: u64,
+        window_id: crate::WindowId,
         /// The buffer now active in it.
         buffer_id: BufferId,
         /// What was active before, or `None` on the first announcement.
@@ -571,13 +592,13 @@ pub enum HookArgs {
     TerminalOutput {
         /// Stable terminal session id (matches `TerminalId.0`).
         terminal_id: u64,
-        /// Editor window that owns this terminal (matches `WindowId.0`).
+        /// Editor window that owns this terminal (its `WindowId`).
         /// Lets a plugin attribute output to a *session* — Orchestrator
         /// keys activity off the window, so output from ANY terminal in
         /// the window (not just the one the plugin spawned) counts. Fires
         /// on every PTY read, so in-place redraws and carriage-return
         /// progress bars register as activity too, not just newlines.
-        window_id: u64,
+        window_id: crate::WindowId,
         /// Snapshot of the cursor row's text content. May be empty
         /// (just-resized terminal, cleared screen). Trailing whitespace
         /// is preserved because prompt detection often depends on it
@@ -607,8 +628,8 @@ pub enum HookArgs {
     TerminalExited {
         /// Stable terminal session id (matches `TerminalId.0`).
         terminal_id: u64,
-        /// Editor window that owned this terminal (matches `WindowId.0`).
-        window_id: u64,
+        /// Editor window that owned this terminal (its `WindowId`).
+        window_id: crate::WindowId,
         /// Process exit code if known. `None` when the platform did
         /// not report a status (signal, detach, kill before wait).
         /// Plugins that can't distinguish should treat `None` as
@@ -681,7 +702,7 @@ pub enum HookArgs {
     WidgetEvent {
         /// The window that was active when the widget fired. A panel
         /// scoped to a buffer or window belongs to this one.
-        window_id: u64,
+        window_id: crate::WindowId,
         /// The plugin-allocated panel ID from the original
         /// `MountWidgetPanel`.
         panel_id: u64,
@@ -1018,14 +1039,14 @@ mod tests {
     fn hook_args_to_json_terminal_output_fields_are_flat() {
         let json = hook_args_to_json(&HookArgs::TerminalOutput {
             terminal_id: 7,
-            window_id: 2,
+            window_id: crate::WindowId::from_string("ws-2"),
             last_line: "Do you want me to attempt a fix? (Y/n): ".into(),
             terminal_title: "bash \u{2014} root@host: ~/proj".into(),
             osc_activity: Some(true),
         })
         .unwrap();
         assert_eq!(json["terminal_id"], 7);
-        assert_eq!(json["window_id"], 2);
+        assert_eq!(json["window_id"], "ws-2");
         assert_eq!(
             json["last_line"],
             "Do you want me to attempt a fix? (Y/n): "
@@ -1038,17 +1059,17 @@ mod tests {
     fn hook_args_to_json_terminal_exited_serializes_exit_code() {
         let json_some = hook_args_to_json(&HookArgs::TerminalExited {
             terminal_id: 3,
-            window_id: 1,
+            window_id: crate::WindowId::from_string("ws-1"),
             exit_code: Some(0),
         })
         .unwrap();
         assert_eq!(json_some["terminal_id"], 3);
-        assert_eq!(json_some["window_id"], 1);
+        assert_eq!(json_some["window_id"], "ws-1");
         assert_eq!(json_some["exit_code"], 0);
 
         let json_err = hook_args_to_json(&HookArgs::TerminalExited {
             terminal_id: 4,
-            window_id: 1,
+            window_id: crate::WindowId::from_string("ws-1"),
             exit_code: Some(2),
         })
         .unwrap();
@@ -1056,7 +1077,7 @@ mod tests {
 
         let json_none = hook_args_to_json(&HookArgs::TerminalExited {
             terminal_id: 5,
-            window_id: 1,
+            window_id: crate::WindowId::from_string("ws-1"),
             exit_code: None,
         })
         .unwrap();
@@ -1070,7 +1091,7 @@ mod tests {
     fn hook_args_to_json_delete_fields_are_flat() {
         let json = hook_args_to_json(&HookArgs::BeforeDelete {
             buffer_id: crate::BufferId(1),
-            window_id: 1,
+            window_id: crate::WindowId::from_string("ws-1"),
             start: 10,
             end: 20,
         })

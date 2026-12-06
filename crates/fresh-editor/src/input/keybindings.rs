@@ -2127,6 +2127,51 @@ impl KeybindingResolver {
             .insert(sequence, action);
     }
 
+    /// A plugin mode's keys (`defineMode`), in place of any it had: each
+    /// binding's key (a key, or a chord's keys with spaces between) runs its
+    /// command — the editor's action of that name, else the plugin's own
+    /// (`Action::PluginAction`). `shortcuts` are the keys a panel's keymap
+    /// takes ahead of its focused control, and `scoped` the keys bound only
+    /// while one of the named controls has a panel's focus. A key that does
+    /// not parse is left out. The editor's `defineMode` and the workspace
+    /// server's widget host both load a mode with this.
+    pub fn define_plugin_mode(
+        &mut self,
+        name: &str,
+        bindings: &[(String, String)],
+        shortcuts: &[String],
+        scoped: &[(String, Vec<String>)],
+        inherit_normal_bindings: bool,
+    ) {
+        self.clear_plugin_defaults_for_mode(name);
+        self.set_mode_inherits_normal_bindings(name, inherit_normal_bindings);
+        let context = KeyContext::Mode(name.to_string());
+        for (key_str, command) in bindings {
+            let Some(seq) = parse_key_seq(key_str) else {
+                tracing::warn!("Failed to parse key binding: {}", key_str);
+                continue;
+            };
+            let action = Action::from_str(command, &HashMap::new())
+                .unwrap_or_else(|| Action::PluginAction(command.clone()));
+            match seq.single() {
+                Some(key) => {
+                    if shortcuts.contains(key_str) {
+                        self.set_mode_shortcut(name, key.code(), key.mods());
+                    }
+                    if let Some((_, widgets)) = scoped.iter().find(|(k, _)| k == key_str) {
+                        self.set_mode_binding_scope(name, key.code(), key.mods(), widgets.clone());
+                    }
+                    self.load_plugin_default(context.clone(), key.code(), key.mods(), action)
+                }
+                None => {
+                    tracing::debug!("Adding chord binding: {} -> {}", seq, command);
+                    let sequence = seq.keys().iter().map(|k| (k.code(), k.mods())).collect();
+                    self.load_plugin_chord_default(context.clone(), sequence, action)
+                }
+            }
+        }
+    }
+
     /// Clear all plugin default bindings (single-key and chord) for a specific mode
     pub fn clear_plugin_defaults_for_mode(&mut self, mode_name: &str) {
         let context = KeyContext::Mode(mode_name.to_string());
@@ -2840,6 +2885,102 @@ impl KeybindingResolver {
             out.extend(m.iter().map(|(k, a)| (*k, a.clone())));
         }
         out.into_iter().collect()
+    }
+
+    /// Every key and chord that does something in `context`, with what it
+    /// does there: for a client that reads keys itself (the web client) and
+    /// must resolve them as the editor does.
+    ///
+    /// The candidates are what the configuration writes — the user's
+    /// bindings and the active keymap's, in `context` and the contexts it
+    /// falls back to — and each is resolved by [`Self::resolve_chord`] and
+    /// [`Self::resolve`], so precedence is the editor's own. Left out: the
+    /// terminal-equivalent aliases the resolver adds for terminals
+    /// (`Ctrl+7` for `Ctrl+/`), a key that resolves to nothing (`noop`, text
+    /// input, a menu mnemonic switched off), a single key that begins a live
+    /// chord (the chord holds it), and a chord whose prefix is not held.
+    ///
+    /// In the order [`Self::find_keybinding_for_action`] prefers keys:
+    /// single keys before chords, fewer modifiers first, then by key.
+    pub fn effective_bindings(
+        &self,
+        context: KeyContext,
+    ) -> Vec<(Vec<(KeyCode, KeyModifiers)>, Action)> {
+        let chain = Self::context_chain(&context);
+        let mut singles: Vec<(KeyCode, KeyModifiers)> = Vec::new();
+        let mut chords: Vec<Vec<(KeyCode, KeyModifiers)>> = Vec::new();
+        for ctx in &chain {
+            let written = |key: &&(KeyCode, KeyModifiers)| {
+                !self.default_binding_aliases.contains(&(ctx.clone(), **key))
+            };
+            let custom = self.bindings.get(ctx).into_iter().flat_map(|m| m.keys());
+            let defaults = self
+                .default_bindings
+                .get(ctx)
+                .into_iter()
+                .flat_map(|m| m.keys())
+                .filter(written);
+            for key in custom.chain(defaults) {
+                let key = normalize_key(key.0, key.1);
+                if !singles.contains(&key) {
+                    singles.push(key);
+                }
+            }
+            for map in [&self.chord_bindings, &self.default_chord_bindings] {
+                for seq in map.get(ctx).into_iter().flat_map(|m| m.keys()) {
+                    if !chords.contains(seq) {
+                        chords.push(seq.clone());
+                    }
+                }
+            }
+        }
+        let event = |(code, mods): (KeyCode, KeyModifiers)| KeyEvent::new(code, mods);
+        let mut out: Vec<(Vec<(KeyCode, KeyModifiers)>, Action)> = Vec::new();
+        for key in singles {
+            if !matches!(
+                self.resolve_chord(&[], &event(key), context.clone()),
+                ChordResolution::NoMatch
+            ) {
+                continue;
+            }
+            match self.resolve(&event(key), context.clone()) {
+                Action::None | Action::InsertChar(_) => {}
+                action => out.push((vec![key], action)),
+            }
+        }
+        for seq in chords {
+            let Some((last, prefix)) = seq.split_last() else {
+                continue;
+            };
+            // Each key before the last must hold the sequence open.
+            let held = (0..prefix.len()).all(|i| {
+                matches!(
+                    self.resolve_chord(&prefix[..i], &event(prefix[i]), context.clone()),
+                    ChordResolution::Partial
+                )
+            });
+            if !held {
+                continue;
+            }
+            if let ChordResolution::Complete(action) =
+                self.resolve_chord(prefix, &event(*last), context.clone())
+            {
+                if action != Action::None {
+                    out.push((seq.clone(), action));
+                }
+            }
+        }
+        out.sort_by_cached_key(|(seq, _)| {
+            let (code, mods) = seq[0];
+            (
+                seq.len(),
+                mods.bits().count_ones(),
+                mods.bits(),
+                Self::key_code_sort_key(&code),
+                format!("{seq:?}"),
+            )
+        });
+        out
     }
 
     pub fn find_keybinding_for_action(
@@ -3623,6 +3764,47 @@ impl KeybindingResolver {
                 }
             }
         }
+    }
+}
+
+/// The contexts whose labels `getKeybindingLabel` answers for built-in
+/// actions.
+pub const LABEL_CONTEXTS: [KeyContext; 9] = [
+    KeyContext::Normal,
+    KeyContext::Prompt,
+    KeyContext::Popup,
+    KeyContext::Completion,
+    KeyContext::FileExplorer,
+    KeyContext::Menu,
+    KeyContext::Terminal,
+    KeyContext::Settings,
+    KeyContext::CompositeBuffer,
+];
+
+impl KeybindingResolver {
+    /// Every bound action's label in each of [`LABEL_CONTEXTS`], as
+    /// `(action, context's when-clause, label)` (e.g. `("cycle_live_grep_provider",
+    /// "prompt", "Alt+P")`): built-in actions plus any plugin actions that are
+    /// actually bound (e.g. the Universal Search scope toggles
+    /// `live_grep_toggle_*`), so `getKeybindingLabel` can resolve a plugin
+    /// control's accelerator. The editor's plugin snapshot and the workspace
+    /// server's `keymap.get` (for the web client's plugins) both read this.
+    pub fn action_labels(&self) -> Vec<(String, String, String)> {
+        let resolver = self;
+        let plugin_action_names = resolver.bound_plugin_action_names();
+        let action_names = Action::all_action_names()
+            .into_iter()
+            .chain(plugin_action_names);
+        let mut out = Vec::new();
+        for action_name in action_names {
+            for ctx in &LABEL_CONTEXTS {
+                if let Some(label) = resolver.find_keybinding_for_action(&action_name, ctx.clone())
+                {
+                    out.push((action_name.clone(), ctx.to_when_clause(), label));
+                }
+            }
+        }
+        out
     }
 }
 

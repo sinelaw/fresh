@@ -20,7 +20,8 @@ use crate::model::host_path::{AsHostPath, HostPath, HostPathBuf, PathStyle, Unde
 // ============================================================================
 
 /// Type of filesystem entry
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum EntryType {
     File,
     Directory,
@@ -82,7 +83,8 @@ pub struct WalkEntry<'a> {
 }
 
 /// A directory entry returned by `read_dir`
-#[derive(Debug, Clone)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(rename = "FsDirEntry"))]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct DirEntry {
     /// Full path to the entry, in the listing filesystem's own spelling.
     pub path: HostPathBuf,
@@ -148,11 +150,16 @@ impl DirEntry {
 // ============================================================================
 
 /// Metadata about a file or directory
-#[derive(Debug, Clone)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct FileMetadata {
     /// Size in bytes (0 for directories)
     pub size: u64,
     /// Last modification time
+    #[cfg_attr(
+        feature = "ts",
+        ts(type = "{ secs_since_epoch: number, nanos_since_epoch: number } | null")
+    )]
     pub modified: Option<SystemTime>,
     /// File permissions (opaque, platform-specific)
     pub permissions: Option<FilePermissions>,
@@ -162,9 +169,11 @@ pub struct FileMetadata {
     pub is_readonly: bool,
     /// File owner UID (Unix only)
     #[cfg(unix)]
+    #[serde(default)]
     pub uid: Option<u32>,
     /// File owner GID (Unix only)
     #[cfg(unix)]
+    #[serde(default)]
     pub gid: Option<u32>,
 }
 
@@ -216,12 +225,32 @@ impl Default for FileMetadata {
 }
 
 /// Opaque file permissions wrapper
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(type = "number"))]
 #[derive(Debug, Clone)]
 pub struct FilePermissions {
     #[cfg(unix)]
     mode: u32,
     #[cfg(not(unix))]
     readonly: bool,
+}
+
+/// Permissions travel as Unix mode bits, whatever platform reads them: a
+/// platform without them keeps what it can ([`FilePermissions::from_mode`]),
+/// and sends its read-only flag as the bits that mean it.
+impl serde::Serialize for FilePermissions {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        #[cfg(unix)]
+        let mode = self.mode;
+        #[cfg(not(unix))]
+        let mode: u32 = if self.readonly { 0o444 } else { 0o644 };
+        s.serialize_u32(mode)
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for FilePermissions {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        Ok(Self::from_mode(u32::deserialize(d)?))
+    }
 }
 
 impl FilePermissions {
@@ -391,7 +420,8 @@ impl FileReader for StdFileReader {}
 // matches and the same `SearchMatch`.
 
 /// Options for searching within a file via `FileSystem::search_file`.
-#[derive(Clone, Debug)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct FileSearchOptions {
     /// If true, treat pattern as a literal string (regex-escape it).
     pub fixed_string: bool,
@@ -410,9 +440,11 @@ pub use crate::model::buffer::SearchMatch;
 /// still holds bytes seen earlier, without keeping them. SHA-256 so the
 /// answer is the same on any host and in any release — a remote agent
 /// computes it where the file lives ([`FileSystem::content_digest`]).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ContentDigest {
     pub size: u64,
+    #[cfg_attr(feature = "ts", ts(type = "number[]"))]
     pub sha256: [u8; 32],
 }
 

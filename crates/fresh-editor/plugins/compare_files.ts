@@ -88,7 +88,7 @@ type Side = "left" | "right";
 
 interface Comparison {
   groupId: number;
-  windowId: number;
+  windowId: WindowId;
   /** The right panel's split id: unique while the panel lives. */
   syncGroupId: number;
   leftSplit: number;
@@ -390,7 +390,8 @@ async function compare(leftPath: string, rightPath: string): Promise<boolean> {
   const leftAbs = absolute(leftPath);
   const rightAbs = absolute(rightPath);
   for (const p of [leftAbs, rightAbs]) {
-    if (!editor.fileExists(p)) {
+    // (A client that asks a server for it answers asynchronously.)
+    if (!(await editor.fileExists(p))) {
       editor.setStatus(editor.t("status.no_such_file", { path: p }));
       return false;
     }

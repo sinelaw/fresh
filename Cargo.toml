@@ -17,7 +17,6 @@ members = [
     "crates/fresh-js",
     "crates/fresh-quickjs-sys",
     "crates/fresh-js-macros",
-    "crates/fresh-web-poc",
     "crates/fresh-highlight",
     "crates/fresh-highlight-wasm",
     "crates/fresh-markers",
@@ -205,7 +204,7 @@ panic = "abort"
 strip = true
 
 # The web client's highlighter (`crates/fresh-highlight-wasm`), built for
-# wasm32 by `crates/fresh-web-poc/build.rs`. A profile of its own, so these
+# wasm32 by `crates/fresh-editor/web-client/build_web_client.rs` (the `web` feature). A profile of its own, so these
 # settings reach no other crate: regex matching dominates its time, so it is
 # built for speed (opt-level 3) rather than the size `release` favours, and
 # without unwinding. Fat LTO and one codegen unit come from `release`.

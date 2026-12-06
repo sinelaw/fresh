@@ -2050,7 +2050,7 @@ pub fn marks(spec: &WidgetSpec, focus_key: &str) -> bool {
 ///
 /// Written on one side and read on the other, so it is named once:
 /// [`on_the_ring`] puts it on the wrapper it builds, the tree names the
-/// wrapper by it when it reports a landing, and `Editor::handle_widget_focus_advance`
+/// wrapper by it when it reports a landing, and `PanelHost::handle_widget_focus_advance`
 /// reads the panel's ring off the wrappers that carry it. Two copies of the
 /// format string would be two answers to "which element is this widget",
 /// which is the shape the focus mirror exists to remove.
@@ -2129,7 +2129,7 @@ fn on_the_ring(spec: &WidgetSpec, cx: &Ctx<'_>, n: Node<UiMsg>) -> Node<UiMsg> {
     // so a Tab the mode binds is the plugin's before the ring sees it and a
     // Tab it does not bind is the tree's, confined to the panel by the
     // pane's keyboard layer. The ring the host's advance walks
-    // (`Editor::handle_widget_focus_advance`, through `Ui::next_in`) is read
+    // (`PanelHost::handle_widget_focus_advance`, through `Ui::next_in`) is read
     // off these wrappers, which is why they are not `skip_traversal`: a
     // skipped node is off every ring, the host's included, and Search &
     // Replace could not move off its search field.
@@ -2277,7 +2277,9 @@ fn node_body(spec: &WidgetSpec, width: u16, cx: &Ctx<'_>, site: Site) -> Node<Ui
         // whatever that width settled on. The dock's one-column divergence
         // goes with it — there is no parameter left to disagree with the
         // laid width.
-        WidgetSpec::Divider { ch, style, .. } => {
+        WidgetSpec::Divider {
+            ch, style, title, ..
+        } => {
             let glyph = match ch.is_empty() {
                 true => "─",
                 false => ch.as_str(),
@@ -2286,11 +2288,28 @@ fn node_body(spec: &WidgetSpec, width: u16, cx: &Ctx<'_>, site: Site) -> Node<Ui
                 Some(o) => ink_of(o, &cx.surface),
                 None => cx.surface.clone(),
             };
-            row()
+            let rule = row()
                 .rule(glyph)
                 .theme(ink.to_string())
                 .w(Sizing::Auto)
-                .h(Sizing::Cells(1))
+                .h(Sizing::Cells(1));
+            // A titled rule: its title, a heading, painted over the start of
+            // the rule it heads (`NAME ───`).
+            match title.as_deref().filter(|t| !t.is_empty()) {
+                Some(t) => rule.child(entry_row(
+                    &crate::widgets::render_label(
+                        &format!("{t} "),
+                        None,
+                        0,
+                        cx.marker_gutter,
+                        width as u32,
+                        &[],
+                        fresh_core::api::LabelRole::Heading,
+                    ),
+                    &cx.surface,
+                )),
+                None => rule,
+            }
         }
         // The formatter is the runtime's own: what a hint row *says* is domain
         // knowledge and does not move.
@@ -2303,18 +2322,22 @@ fn node_body(spec: &WidgetSpec, width: u16, cx: &Ctx<'_>, site: Site) -> Node<Ui
             text,
             style,
             label_width,
+            caption,
             segments,
             wrap,
             elide,
+            role,
             ..
         } => {
-            let entry = crate::widgets::render_label(
+            let entry = crate::widgets::render_label_captioned(
                 text,
                 style.as_ref(),
                 *label_width,
+                caption.as_deref().map(|c| (c, cx.label_align)),
                 cx.marker_gutter,
                 width as u32,
                 segments,
+                *role,
             );
             match wrap {
                 true => entry_rows_wrapped(&entry, &cx.surface),
@@ -3443,7 +3466,7 @@ fn node_body(spec: &WidgetSpec, width: u16, cx: &Ctx<'_>, site: Site) -> Node<Ui
         // this surface always had, said as a byte rather than a row overlay.
         // A press answers with `Event::text_byte`, the run captures the
         // pointer for the drag, and `Up`/`Down` are resolved host-side from
-        // the rows the tree shaped (`Editor::prose_vertical_key`). The
+        // the rows the tree shaped (`PanelHost::prose_vertical_key`). The
         // document's state holds the document, so Copy yields it.
         //
         // This was the last widget kind whose description ran the old
@@ -4172,7 +4195,7 @@ fn node_body(spec: &WidgetSpec, width: u16, cx: &Ctx<'_>, site: Site) -> Node<Ui
         // the spec's `rows`, unchanged — a plugin sizes its own embed.
         WidgetSpec::WindowEmbed {
             window_id, rows, ..
-        } => fresh_ui::host(super::frame::embed_host_id(*window_id))
+        } => fresh_ui::host(super::frame::embed_host_id(window_id))
             .h(Sizing::Cells((*rows).min(u16::MAX as u32) as u16)),
         // **Unreachable, and the attribute is the proof**: the arms above are
         // exhaustive over `WidgetSpec`, which is what lets a card list build
@@ -6180,7 +6203,7 @@ pub(crate) mod tests {
         // described, so the gate has been deleted — and this case simply
         // renders, like the rest.
         let embed = WidgetSpec::WindowEmbed {
-            window_id: 1,
+            window_id: fresh_core::WindowId::from_string("ws-1"),
             rows: 3,
             key: None,
         };
@@ -6872,9 +6895,11 @@ pub(crate) mod tests {
             text: text.into(),
             style: None,
             label_width,
+            caption: None,
             segments: Vec::new(),
             wrap,
             elide,
+            role: Default::default(),
         }
     }
 
@@ -7024,6 +7049,7 @@ pub(crate) mod tests {
             child: Box::new(WidgetSpec::Divider {
                 ch: "─".into(),
                 style: None,
+                title: None,
                 key: None,
             }),
             width_pct: None,
@@ -8465,6 +8491,7 @@ pub(crate) mod tests {
         let rule = WidgetSpec::Divider {
             ch: String::new(),
             style: None,
+            title: None,
             key: None,
         };
         let mut ui: Ui<UiMsg> = Ui::new();

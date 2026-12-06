@@ -22,7 +22,7 @@ impl WidgetImpl for Label {
 #[cfg(test)]
 mod tests {
     use crate::widgets::render::render_label;
-    use fresh_core::api::{OverlayColorSpec, OverlayOptions};
+    use fresh_core::api::{LabelRole, OverlayColorSpec, OverlayOptions};
     use fresh_core::text_property::StyledSegment;
 
     fn seg(text: &str, fg: &str) -> StyledSegment {
@@ -38,7 +38,15 @@ mod tests {
 
     #[test]
     fn a_label_is_its_text() {
-        let e = render_label("\u{21b3} blank = remote home", None, 0, false, 60, &[]);
+        let e = render_label(
+            "\u{21b3} blank = remote home",
+            None,
+            0,
+            false,
+            60,
+            &[],
+            LabelRole::Plain,
+        );
         assert_eq!(e.text.trim_end(), "\u{21b3} blank = remote home");
     }
 
@@ -47,7 +55,7 @@ mod tests {
         // A `Text` with the same `label_width` opens its value cell at
         // `label_width + 2` (label, then `: `); the label's text lands
         // there too, so a hint sits under the value it describes.
-        let e = render_label("\u{21b3} hint", None, 8, false, 60, &[]);
+        let e = render_label("\u{21b3} hint", None, 8, false, 60, &[], LabelRole::Plain);
         assert_eq!(e.text.trim_end(), "          \u{21b3} hint");
     }
 
@@ -63,6 +71,7 @@ mod tests {
             false,
             60,
             &[seg("\u{25cf} blocked", "attention"), seg("   ux-3", "fg")],
+            LabelRole::Plain,
         );
         e.normalize_widths();
         assert_eq!(e.text, "\u{25cf} blocked   ux-3");
@@ -80,11 +89,56 @@ mod tests {
         );
     }
 
+    /// A role is the inks a plugin used to spell out: the terminal draws it
+    /// from the same theme keys, and a style of the row's own still wins.
+    #[test]
+    fn a_role_draws_its_theme_keys_under_the_rows_own_style() {
+        let ink = |e: &fresh_core::text_property::TextPropertyEntry| {
+            let o = &e.inline_overlays[0].style;
+            (o.fg.clone(), o.bold)
+        };
+        let warning = render_label("careful", None, 0, false, 60, &[], LabelRole::Warning);
+        assert_eq!(
+            ink(&warning),
+            (
+                Some(OverlayColorSpec::ThemeKey("diagnostic.warning_fg".into())),
+                false
+            )
+        );
+        let own = OverlayOptions {
+            fg: Some(OverlayColorSpec::ThemeKey("attention".into())),
+            ..Default::default()
+        };
+        let heading = render_label(
+            "PROJECTS",
+            Some(&own),
+            0,
+            false,
+            60,
+            &[],
+            LabelRole::Heading,
+        );
+        assert_eq!(
+            ink(&heading),
+            (Some(OverlayColorSpec::ThemeKey("attention".into())), true)
+        );
+        let plain = render_label("text", None, 0, false, 60, &[], LabelRole::Plain);
+        assert!(plain.inline_overlays.is_empty());
+    }
+
     #[test]
     fn an_indented_run_is_shifted_past_the_field_column() {
         // The runs are handed on as segments, so their offsets are
         // resolved against the row the gutter and indent already lead.
-        let mut e = render_label("", None, 8, false, 60, &[seg("done", "ok")]);
+        let mut e = render_label(
+            "",
+            None,
+            8,
+            false,
+            60,
+            &[seg("done", "ok")],
+            LabelRole::Plain,
+        );
         e.normalize_widths();
         assert_eq!(e.text, "          done");
         let o = &e.inline_overlays[0];

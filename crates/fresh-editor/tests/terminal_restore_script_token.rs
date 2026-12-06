@@ -33,7 +33,7 @@
 use fresh::config::Config;
 use fresh::config_io::DirectoryContext;
 use fresh::model::filesystem::StdFileSystem;
-use fresh::server::command_access;
+use fresh::session_daemon::command_access;
 use fresh_core::api::PluginCommand;
 use std::path::Path;
 use std::sync::Arc;
@@ -204,7 +204,7 @@ fn a_restored_agent_terminal_can_still_drive_the_editor() {
     );
     assert_eq!(
         grant.window_id,
-        Some(restored_window.0),
+        Some(restored_window.clone()),
         "the restored agent's token must drive the window it came back in"
     );
 }

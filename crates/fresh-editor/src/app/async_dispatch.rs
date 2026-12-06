@@ -159,6 +159,10 @@ impl Editor {
         // This ensures plugin errors surface quickly instead of causing silent hangs
         self.plugin_manager.write().unwrap().check_thread_health();
 
+        // Buffers shared with a workspace server's other clients: send what
+        // was edited here, apply what was edited there.
+        let synced = self.sync_shared_docs();
+
         // Lazily wire an event-driven reconnect forwarder for each remote
         // window (idempotent; cheap when already wired). This replaces the old
         // per-frame connection-state poll: the forwarder awaits the channel's
@@ -172,7 +176,7 @@ impl Editor {
         self.drive_pending_content_loads();
 
         let Some(bridge) = &self.async_bridge else {
-            return false;
+            return synced;
         };
 
         // Drain editor-global async messages first (plugin runtime
@@ -413,9 +417,6 @@ impl Editor {
                         register,
                         registrations,
                     );
-                }
-                AsyncMessage::FileChanged { path } => {
-                    self.handle_async_file_changed(path);
                 }
                 AsyncMessage::GitStatusChanged { status } => {
                     tracing::info!("Git status changed: {}", status);
@@ -726,6 +727,7 @@ impl Editor {
         // A frame the last reconcile owes (`Editor::frame_requested`).
         let frame_requested = std::mem::take(&mut self.frame_requested);
         needs_render
+            || synced
             || processed_any_commands
             || plugin_render
             || frame_requested
@@ -770,7 +772,7 @@ impl Editor {
             capabilities.semantic_tokens_full || capabilities.semantic_tokens_range;
 
         // Store capabilities on the specific server handle
-        let __active_id = self.active_window;
+        let __active_id = self.active_window.clone();
         if let Some(lsp) = self.windows.get_mut(&__active_id).map(|w| &mut w.lsp) {
             lsp.set_server_capabilities(&language, &server_name, capabilities);
         }
@@ -1068,7 +1070,7 @@ impl Editor {
         // than scanning windows for a matching id (which would
         // attribute output to the wrong session).
         let terminal_id = terminal.terminal;
-        let owner = terminal.window;
+        let owner = terminal.window.clone();
         // Terminal output received - check if we should auto-jump back to terminal mode
         tracing::trace!("Terminal output received for {}", terminal);
 
@@ -1149,7 +1151,7 @@ impl Editor {
             "terminal_output",
             crate::services::plugins::hooks::HookArgs::TerminalOutput {
                 terminal_id: terminal_id.0 as u64,
-                window_id: owner.0,
+                window_id: owner.clone(),
                 last_line,
                 terminal_title,
                 osc_activity,
@@ -1362,7 +1364,7 @@ impl Editor {
             }
             let fs = std::sync::Arc::clone(&window.authority().filesystem);
             for (bid, path) in window.pending_content_load.drain(..) {
-                jobs.push((*wid, bid, path, std::sync::Arc::clone(&fs)));
+                jobs.push((wid.clone(), bid, path, std::sync::Arc::clone(&fs)));
             }
         }
         if jobs.is_empty() {
@@ -1486,7 +1488,7 @@ impl Editor {
                 // filesystem's default `is_remote_connected() == true` is noise.
                 fs.remote_connection_info()
                     .is_some()
-                    .then(|| (*id, fs.is_remote_connected()))
+                    .then(|| (id.clone(), fs.is_remote_connected()))
             })
             .collect();
         if current != self.remote_connected_cache {
@@ -1511,7 +1513,8 @@ impl Editor {
     /// the background reconnect task via `AsyncMessage::RemoteReconnected`.
     fn handle_remote_reconnected(&mut self, connection_id: u64) {
         let Some(window_id) = self.windows.iter().find_map(|(id, w)| {
-            (w.authority().filesystem.remote_channel_id() == Some(connection_id)).then_some(*id)
+            (w.authority().filesystem.remote_channel_id() == Some(connection_id))
+                .then_some(id.clone())
         }) else {
             // The window was closed, or its authority was swapped out from under
             // this connection — nothing to reattach.
@@ -1575,7 +1578,7 @@ impl Editor {
         // the active window would tear down (and kill) an unrelated terminal
         // there while leaving the dead one registered as live.
         let terminal_id = terminal.terminal;
-        let exited_window_id = terminal.window;
+        let exited_window_id = terminal.window.clone();
         tracing::info!("Terminal {} exited", terminal);
         // The owning window may already be gone (closed while its PTY was
         // winding down); then there is nothing left to tear down, but the
@@ -1615,11 +1618,11 @@ impl Editor {
             }
         }
         if resume_records_changed {
-            self.checkpoint_window_workspace(exited_window_id);
+            self.checkpoint_window_workspace(exited_window_id.clone());
         }
         // The self-update terminal is where its outcome is read.
-        let close_buffer =
-            close_buffer.filter(|&id| self.self_update_output != Some((exited_window_id, id)));
+        let close_buffer = close_buffer
+            .filter(|&id| self.self_update_output != Some((exited_window_id.clone(), id)));
 
         // Notify plugins after the editor's own exit handling
         // is complete. Orchestrator's state machine reads this
@@ -1630,7 +1633,7 @@ impl Editor {
             "terminal_exit",
             crate::services::plugins::hooks::HookArgs::TerminalExited {
                 terminal_id: terminal_id.0 as u64,
-                window_id: exited_window_id.0,
+                window_id: exited_window_id.clone(),
                 exit_code,
             },
         );
@@ -1961,7 +1964,7 @@ impl Editor {
                     // authority and reaches the same `reattach_window` via
                     // `AsyncMessage::RemoteReconnected`.
                     self.set_session_connection(
-                        window_id,
+                        window_id.clone(),
                         std::sync::Arc::new(crate::services::authority::Connection {
                             authority,
                             keepalive: std::sync::Mutex::new(Some(keepalive)),
@@ -2197,14 +2200,14 @@ mod tests {
         // error on its own window, which drives the status-bar remote indicator
         // into FailedAttach for that workspace.
         let mut editor = test_editor();
-        let win = editor.active_window;
+        let win = editor.active_window.clone();
 
         let sender = editor.async_bridge.as_ref().unwrap().sender();
         sender
             .send(AsyncMessage::RemoteAttachFailed {
                 error: "Agent failed to start: SSH could not connect\nsecond line".to_string(),
-                request_id: u64::MAX - win.0,
-                reconnect_window: Some(win),
+                request_id: crate::app::window_actions::reconnect_request_id(&win),
+                reconnect_window: Some(win.clone()),
             })
             .unwrap();
         editor.process_async_messages();
@@ -2228,7 +2231,7 @@ mod tests {
         // their failure via the launching plugin's rejected promise, not the
         // per-window indicator — so no window error is recorded.
         let mut editor = test_editor();
-        let win = editor.active_window;
+        let win = editor.active_window.clone();
 
         let sender = editor.async_bridge.as_ref().unwrap().sender();
         sender

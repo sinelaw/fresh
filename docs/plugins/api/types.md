@@ -329,7 +329,7 @@ type BufferInfo = {
   * ids — so a plugin that keeps a buffer id keeps this with it, and
   * checks it against the window it is acting in.
   */
-  window_id: number;
+  window_id: WindowId;
   /**
   * File path (if any)
   */
@@ -1129,7 +1129,7 @@ type CreateWindowWithTerminalOptions = {
   /**
   * Seed the terminal into this **existing** window — one created by
   * `createPreparingWindow` — instead of opening a new one. The window
-  * keeps its id, its durable `stableId`, and everything keyed off them
+  * keeps its id (its durable workspace identity) and everything keyed off it
   * (a manual rename, its folder, its dock position), so a workspace the
   * user has been looking at (and organising) since they asked for it
   * becomes the live session rather than being replaced by one.
@@ -1139,7 +1139,7 @@ type CreateWindowWithTerminalOptions = {
   * that was finally created. Ignored — and the call falls back to
   * creating a fresh window — when the id names no preparing window.
   */
-  adoptWindow?: number;
+  adoptWindow?: WindowId;
 };
 ```
 
@@ -1221,6 +1221,171 @@ type DirEntry = {
   */
   is_dir: boolean;
 };
+```
+
+### `DocumentAlign`
+
+A table column's alignment.
+
+```typescript
+type DocumentAlign = "left" | "center" | "right";
+```
+
+### `DocumentDrawing`
+
+A drawing a program made of a code block (a diagram, a formula), which
+a document shows in the block's place: rows of text, each with the
+colours the program printed.
+
+```typescript
+type DocumentDrawing = {
+  /**
+  * What it is and what drew it, as the block's label
+  * (`"mermaid · termaid"`).
+  */
+  title: string;
+  rows: Array<DocumentDrawingRow>;
+};
+```
+
+### `DocumentDrawingRow`
+
+A row of a [`DocumentDrawing`]: its text, and its styled parts (byte
+ranges of the text).
+
+```typescript
+type DocumentDrawingRow = {
+  text: string;
+  overlays?: Array<VirtualLineTextOverlay>;
+};
+```
+
+### `DocumentLine`
+
+A source line's place in a document's structure, for a client that draws
+a compose view as a document (headings, flowing paragraphs, lists,
+quotes, code blocks, tables) rather than in character cells.
+
+Lines that `continues` join the block of the line above when it is one
+they can continue: a paragraph line joins a paragraph or a list item, a
+quote line a quote as deep, a code or table line a block of its kind.
+A line that `underlines` joins a paragraph above as its underline,
+making it a heading of that level (a setext heading), the whole line
+markup; with no paragraph above it is its own `kind`. No line joins
+below a joined underline. Every other line starts a block; a line with
+no document line is a paragraph of its own.
+
+```typescript
+type DocumentLine = {
+  kind: DocumentLineKind;
+  continues?: boolean;
+  /**
+  * A heading's level, 1 to 6.
+  */
+  level?: number;
+  /**
+  * A quote's nesting, 1 outermost.
+  */
+  depth?: number;
+  /**
+  * A list item's indent as written: the column its text starts at in
+  * the source (tabs to the next multiple of four), which is where an
+  * item nested in it puts its marker. A document lays items out by it,
+  * as the source aligns them.
+  */
+  indent?: number;
+  /**
+  * The level (1 or 2) of the heading this line makes of a paragraph
+  * right above it, as its underline (`===`, `---`).
+  */
+  underlines?: number;
+  /**
+  * A list item's marker as drawn: `"•"`, `"1."`, `"☐"`, `"☑"`.
+  */
+  marker?: string;
+  /**
+  * A code block's language, on its opening line.
+  */
+  lang?: string;
+  /**
+  * A table line's row.
+  */
+  row?: DocumentTableRow;
+  /**
+  * On a table's delimiter row: each column's alignment.
+  */
+  align?: Array<DocumentAlign | null>;
+  /**
+  * A table row's cells, in order: each from where its text may start to
+  * where the next begins.
+  */
+  cells?: Array<DocumentRange>;
+  /**
+  * The line's markup.
+  */
+  markup?: Array<DocumentMarkup>;
+  /**
+  * An image's file (`kind: "image"`): its absolute path, on the
+  * document's filesystem. Only a file is named here, never a URL: the
+  * editor fetches nothing from the network to show a document.
+  */
+  src?: string;
+  /**
+  * An image's text, said in its place where it is not shown.
+  */
+  alt?: string;
+  /**
+  * On a code block's opening line: a program's drawing of the block,
+  * shown in its place while no cursor is in the block (the source is
+  * shown then, to edit).
+  */
+  drawing?: DocumentDrawing;
+};
+```
+
+### `DocumentLineKind`
+
+What a source line is in a document's structure (`addDocumentLine`).
+
+```typescript
+type DocumentLineKind = "paragraph" | "heading" | "item" | "quote" | "code" | "table" | "rule" | "image";
+```
+
+### `DocumentMarkup`
+
+Source bytes `[start, end)` that are markup: a document hides them (or
+shows `text` in their place), except on a line holding a cursor, where
+they show as written.
+
+```typescript
+type DocumentMarkup = {
+  start: number;
+  end: number;
+  /**
+  * Drawn in the markup's place (an entity's character, a line break as
+  * `"\n"`); none: nothing.
+  */
+  text?: string;
+};
+```
+
+### `DocumentRange`
+
+A byte range of a buffer, `[start, end)`.
+
+```typescript
+type DocumentRange = {
+  start: number;
+  end: number;
+};
+```
+
+### `DocumentTableRow`
+
+A table line's row: its header, the delimiter row under it, or a body row.
+
+```typescript
+type DocumentTableRow = "header" | "delimiter" | "body";
 ```
 
 ### `EditRule`
@@ -2400,8 +2565,8 @@ interface EditorConfig {
     */
     read_concurrency?: number;
     /**
-    * How often (ms) the file explorer checks open folders for added or removed
-    * files. Lower is faster but uses more CPU. Default: 3000
+    * How often (ms) the file explorer updates which open folders the workspace
+    * server watches for added or removed files. Default: 3000
     *
     * Default: `3000`
     */
@@ -3754,6 +3919,22 @@ the siblings sharing that column, so it is not a per-control field.
 type LabelAlign = "left" | "right";
 ```
 
+### `LabelRole`
+
+What a `Label` is for: the part a skin, a theme or a screen reader keys
+on, where a plugin otherwise picked inks itself (a bold title, a dim
+counter, a key in the help colour).
+
+**Each client draws a role its own way.** The terminal draws it from the
+theme keys the plugins used to spell out (`render_label`); the browser
+draws it as a class a skin styles (`.wlabel.title`). A `style` on the
+label still applies on top, for an ink that is the row's own (a state's
+colour), not the role's.
+
+```typescript
+type LabelRole = "plain" | "title" | "heading" | "note" | "count" | "key" | "warning" | "error";
+```
+
 ### `LanguagePackConfig`
 
 Language configuration for language packs
@@ -4147,14 +4328,10 @@ which are already final: adopting it later keeps both.
 ```typescript
 type PreparingWindowResult = {
   /**
-  * The new window's id — a per-process handle, valid until this editor
-  * exits.
+  * The new window's id: its workspace's durable identity (`ws-…`),
+  * stable across restarts.
   */
-  windowId: number;
-  /**
-  * The new workspace's durable identity (`ws-…`), stable across restarts.
-  */
-  stableId: string;
+  windowId: WindowId;
   /**
   * The placeholder's seed buffer. Mount a widget panel here
   * (`mountWidgetPanel`) to describe the page yourself: the plugin
@@ -4299,7 +4476,7 @@ type RemoteAgentSpec = {
   * only in the dock. Ignored if the window is gone by the time the connect
   * lands.
   */
-  adopt_window?: number;
+  adopt_window?: WindowId;
 };
 ```
 
@@ -4516,14 +4693,10 @@ window plus the terminal seeded into its split layout.
 ```typescript
 type SessionWithTerminalResult = {
   /**
-  * The new window's id — a per-process handle, valid until this editor
-  * exits. Use `stableId` for anything that has to outlive the process.
+  * The new window's id: its workspace's durable identity (`ws-…`),
+  * stable across restarts.
   */
-  windowId: number;
-  /**
-  * The new workspace's durable identity (`ws-…`), stable across restarts.
-  */
-  stableId: string;
+  windowId: WindowId;
   /**
   * The seeded terminal's id (for `sendTerminalInput`, etc.).
   */
@@ -4805,7 +4978,7 @@ type TabMenuTarget = {
   * The window the tab is in. Act there: read its buffers with
   * `listBuffers(windowId)`.
   */
-  windowId: number;
+  windowId: WindowId;
   /**
   * The split (pane) whose tab bar the tab is in.
   */
@@ -4908,24 +5081,19 @@ type TextPropertyEntry = {
   inlineOverlays?: Array<InlineOverlay>;
   /**
   * Pad this entry's text with spaces to this many columns (Unicode
-  * codepoints) when drawing. No-op when the text already has at least
-  * this many codepoints. Applied before overlays are resolved.
-  *
-  * **Render-only**: the padding is applied at draw time, so
-  * `getBufferText()` returns the unpadded text you supplied. Column
-  * alignment cannot be checked by reading the buffer back — if you need
-  * that, embed real spaces with `padEnd` instead.
+  * codepoints). No-op when the text already has at least this many
+  * codepoints. Applied before overlays are resolved, when the entry is
+  * laid into the buffer: the padding is part of the buffer's text, and
+  * `getBufferText()` returns it.
   */
   padToChars?: number;
   /**
   * Truncate this entry's text to at most this many columns (Unicode
-  * codepoints) when drawing. When the budget is greater than 3 the
-  * truncated tail is replaced with `...`; when it is 3 or less the text
-  * is cut at exactly the budget. Applied before `padToChars` and before
-  * overlays are resolved.
-  *
-  * **Render-only**, like `padToChars`: `getBufferText()` returns the full
-  * untruncated text.
+  * codepoints). When the budget is greater than 3 the truncated tail
+  * is replaced with `...`; when it is 3 or less the text is cut at
+  * exactly the budget. Applied before `padToChars` and before overlays
+  * are resolved, when the entry is laid into the buffer: `getBufferText()`
+  * returns the truncated text.
   */
   truncateToChars?: number;
   /**
@@ -6113,6 +6281,12 @@ type WidgetSpec = {
   */
   ch: string;
   /**
+  * What the rule heads: a section's name, at its start
+  * (`NAME ───` in a terminal; a browser draws its own heading and
+  * line). Unset or empty: a plain rule.
+  */
+  title?: string | null;
+  /**
   * Optional whole-rule styling (e.g. a dim `fg`). Same shape as a
   * styled segment's `style`.
   */
@@ -6477,11 +6651,10 @@ type WidgetSpec = {
 } | {
   "kind": "windowEmbed";
   /**
-  * Numeric editor-window id, matching `WindowId(N).0`.
-  * `0` (or any unknown id) renders empty placeholder
-  * rows without dispatching the per-window render.
+  * The editor window's id. An unknown id renders empty
+  * placeholder rows without dispatching the per-window render.
   */
-  windowId: number;
+  windowId: WindowId;
   /**
   * Number of visible rows the embed should occupy.
   */
@@ -6496,6 +6669,12 @@ type WidgetSpec = {
   * this label width. `0` = flush left.
   */
   labelWidth: number;
+  /**
+  * With a `label_width`: what the label column holds beside the
+  * text, as a control's label (`Remote: origin`). The text is then
+  * a value shown on the form's grid, not edited.
+  */
+  caption?: string | null;
   /**
   * Two or more styled runs on the one row — a state glyph in the
   * state's colour, then the name it belongs to. When non-empty
@@ -6522,6 +6701,10 @@ type WidgetSpec = {
   * Ignored when `wrap` is set.
   */
   elide: Elide;
+  /**
+  * What the row is for. See `LabelRole`.
+  */
+  role: LabelRole;
 } | {
   "kind": "raw";
   entries: Array<TextPropertyEntry>;
@@ -6555,6 +6738,18 @@ type WidgetSpec = {
 };
 ```
 
+### `WindowId`
+
+A window's id: the durable identity (`ws-…`) of its workspace — a
+project-rooted unit of editor state (file tree, language servers,
+splits, buffers) the user switches between as a whole. It is unique
+across processes and machines and kept across restarts, so it still
+names the same workspace after the editor comes back.
+
+```typescript
+type WindowId = string;
+```
+
 ### `WindowInfo`
 
 Information about an editor session (plugin-visible). Returned
@@ -6563,18 +6758,17 @@ by `editor.listWindows()` and carried in the snapshot.
 ```typescript
 type WindowInfo = {
   /**
-  * Stable session id. The base session is always `1`.
+  * The window's id: its workspace's durable identity (`ws-…`), minted
+  * once when the workspace is created and carried in its on-disk
+  * snapshot. It survives restarts, relabels and moves, and is the id the
+  * workspace server knows the workspace by.
   */
-  id: number;
+  id: WindowId;
   /**
-  * Durable workspace identity (`ws-…`), minted once when the workspace is
-  * created and carried in its on-disk snapshot. Unlike `id` — a per-process
-  * handle re-derived at every boot — this survives restarts, relabels and
-  * moves, so it is the id to hand out to anything that must still mean the
-  * same workspace later (an agent recording where it put its work, say).
-  * Empty only for a legacy workspace file written before stable ids.
+  * Whether this is the base window: the one the editor started with at
+  * its launch directory.
   */
-  stable_id: string;
+  base: boolean;
   /**
   * User-visible label (defaults to root basename).
   */
@@ -6617,7 +6811,7 @@ type WindowInfo = {
 ```typescript
 type WindowPath = {
   kind: "authority";
-  window: number;
+  window: WindowId;
   value: string;
 };
 ```
@@ -6634,13 +6828,9 @@ type WorkspaceDescription = {
   */
   cwd: string;
   /**
-  * The window this script is pointed at.
+  * The window this script is pointed at (valid after a restart too).
   */
-  windowId: bigint;
-  /**
-  * Durable id of that window — the one still valid after a restart.
-  */
-  stableId: string;
+  windowId: WindowId;
   /**
   * Every open workspace, so a script can tell whether the thing it
   * wants is in another window.

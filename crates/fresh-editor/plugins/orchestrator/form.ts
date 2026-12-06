@@ -703,7 +703,9 @@ export async function probeProjectPathDefaults(wf: WorkspaceForm): Promise<void>
   wf.form.projectPathIsGit = isGit;
   // A missing folder also reads as "not git", which would show the plan for a
   // plain folder; this is what tells the two apart.
-  wf.form.projectPathMissing = !isLocalDir(effectivePath);
+  const here = await isLocalDir(effectivePath);
+  if (!wf.form || wf.form.probeToken !== token) return;
+  wf.form.projectPathMissing = !here;
   // The folder's origin, so a clone of a known repository can say so.
   if (isGit) {
     const o = await editor.spawnHostProcess("git", ["-C", effectivePath, "remote", "get-url", "origin"]);
@@ -814,18 +816,17 @@ export function scheduleCompletionRefresh(
   const token = ++wf.form.completion.token;
   wf.form.completion.field = field;
   wf.form.completion.anchor = anchor;
-  // Path completion reads from `editor.readDir`, which is a
-  // synchronous host call (no IPC waiting). Run it inline so
-  // Tab pressed immediately after the last keystroke picks
-  // from the up-to-date candidate list rather than a stale
-  // one — the user reported that with the debounce in place,
-  // typing "repo" + Tab would accept the *previous* prefix's
-  // top match (e.g. "Desktop") because the popup hadn't
-  // refreshed yet.
+  // Path completion reads the folder at once, no debounce, so Tab
+  // pressed right after the last keystroke picks from the up-to-date
+  // candidate list rather than a stale one — with a debounce, typing
+  // "repo" + Tab accepted the *previous* prefix's top match (e.g.
+  // "Desktop") because the popup hadn't refreshed yet. (In the editor the
+  // read answers before the next key is handled.)
   if (field === "project_path") {
-    const items = computePathCompletions(wf, anchor);
-    if (!wf.form || wf.form.completion.token !== token) return;
-    setCompletionItems(wf, field, items);
+    void computePathCompletions(wf, anchor).then((items) => {
+      if (!wf.form || wf.form.completion.token !== token) return;
+      setCompletionItems(wf, field, items);
+    });
     return;
   }
   // Branch completion shells out to `git for-each-ref` — that
@@ -843,13 +844,8 @@ export function scheduleCompletionRefresh(
   });
 }
 
-/// Synchronous variant of `fetchPathCompletions` — same logic,
-/// but doesn't go through a `Promise` so it can run inline from
-/// the `change` event handler. `fetchPathCompletions` keeps the
-/// async signature for the legacy debounce path (in case the
-/// fetcher ever grows an async step), but delegates here so the
-/// two paths can't drift.
-export function computePathCompletions(wf: WorkspaceForm, typed: string): string[] {
+/// The folders and files under the typed path's parent that complete it.
+export async function computePathCompletions(wf: WorkspaceForm, typed: string): Promise<string[]> {
   const slashIdx = typed.lastIndexOf("/");
   let parent: string;
   let basename: string;
@@ -869,7 +865,7 @@ export function computePathCompletions(wf: WorkspaceForm, typed: string): string
   // accepting one leaves `~/src/…` in the field rather than rewriting it to an
   // absolute path the user did not type. Everything that turns the field into
   // a real path expands it the same way.
-  const entries = editor.readDir(editor.localPath(expandHome(parent)));
+  const entries = await editor.readDir(editor.localPath(expandHome(parent)));
   const matches = entries
     .filter((e) => !basename || e.name.startsWith(basename))
     .filter((e) => !e.name.startsWith(".") || basename.startsWith("."));
@@ -1252,10 +1248,10 @@ export async function submitFormNow(wf: WorkspaceForm, visit: boolean): Promise<
   }
   const id = await startPendingWorkspace(wf.creator, captured.spec, { visit });
   const bornWs = teleportOf ? getSession(wf.sessions, id) : undefined;
-  if (teleportOf && bornWs?.stableId) rememberTeleport(wf.external, teleportOf, bornWs.stableId);
+  if (teleportOf && bornWs) rememberTeleport(wf.external, teleportOf, bornWs.id);
   // Named from birth: a local workspace has its durable id already.
   const born = displayName ? getSession(wf.sessions, id) : undefined;
-  if (born?.stableId && displayName) {
+  if (born && displayName) {
     renameWorkspace(wf.placeholders, born, displayName);
     wf.dock.rebuild();
   }

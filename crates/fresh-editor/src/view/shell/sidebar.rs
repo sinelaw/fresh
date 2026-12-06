@@ -292,21 +292,27 @@ fn section(s: &Sidebar, i: usize, sec: &Section) -> Node<UiMsg> {
         // focus cover the whole section, header row included, exactly as the
         // component bound them to the whole panel.
         SectionKind::Explorer(_) => file_explorer::union_box(c),
-        // A panel's widgets answer their own presses and stop the flow, so
-        // what reaches here is a press they declined: the section's dead
-        // space, and the focus is the whole of it — `dock::column`'s rule.
-        SectionKind::Panel(_) => gesture(c).on(
-            GestureKind::Press,
-            Rc::new(move |e: &Event| {
-                if e.button != fresh_ui::MouseButton::Left {
-                    return None;
-                }
-                e.stop();
-                Some(UiMsg::Ui(UiFact::SectionFocus { index: i }))
-            }),
-        ),
+        SectionKind::Panel(_) => focus_on_press(i, c),
         SectionKind::Unavailable(_) => c,
     }
+}
+
+/// A plugin section's press: its widgets answer their own presses and stop
+/// the flow, so what reaches here is a press they declined — the section's
+/// dead space, and the focus is the whole of it (`dock::column`'s rule).
+/// A host that lays a section's body out on its own (the workspace server's
+/// widget host) wraps the body in the same press.
+pub(crate) fn focus_on_press(i: usize, n: Node<UiMsg>) -> Node<UiMsg> {
+    gesture(n).on(
+        GestureKind::Press,
+        Rc::new(move |e: &Event| {
+            if e.button != fresh_ui::MouseButton::Left {
+                return None;
+            }
+            e.stop();
+            Some(UiMsg::Ui(UiFact::SectionFocus { index: i }))
+        }),
+    )
 }
 
 /// A section's body: two walls, and the content between them.
@@ -370,7 +376,7 @@ fn body(s: &Sidebar, i: usize, sec: &Section) -> Node<UiMsg> {
 /// Wrapped in [`super::panel::interior`] when there is something in it to
 /// focus, so the keys layer the frame raises for a focused section has a
 /// scope to name, exactly as the dock's does.
-fn panel_body(i: usize, p: &super::panel::Interior) -> Node<UiMsg> {
+pub(crate) fn panel_body(i: usize, p: &super::panel::Interior) -> Node<UiMsg> {
     let interior = p.clone();
     let node = layout_reader(move |info: LayoutInfo| {
         let inner_w = info.constraints.max_w.max(1);

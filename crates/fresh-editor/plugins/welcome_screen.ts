@@ -38,7 +38,8 @@ const editor = getEditor();
 //   there. It never takes the foreground on its own, never closes
 //   another buffer, and never reopens because something else went away.
 //   A file launch (`fresh FILE`, `$EDITOR`) or piped input (`cmd | fresh`,
-//   `fresh -`) does not open it. Closing it
+//   `fresh -`) does not open it, nor does a client attaching to a session
+//   that is already running (a browser page reloaded). Closing it
 //   is the reader's (Escape, or the tab's ×), and `Welcome` in the
 //   palette brings it back. `show_on_startup` (plugin setting, and the
 //   toggle at the bottom of the page) turns the startup open off.
@@ -514,7 +515,7 @@ async function openWelcome(force: boolean): Promise<void> {
   }
   if (opening) return;
   if (!force && !showOnStartup()) return;
-  if (!force && (editor.fileLaunch() || editor.stdinLaunch())) return;
+  if (!force && (editor.fileLaunch() || editor.stdinLaunch() || editor.attachLaunch())) return;
   opening = true;
   try {
     const res = await editor.createVirtualBuffer({

@@ -144,7 +144,7 @@ input_mode_changed: {
 ```typescript
 buffer_activated: {
   buffer_id: number;
-  window_id: number;
+  window_id: WindowId;
 };
 ```
 
@@ -153,7 +153,7 @@ buffer_activated: {
 ```typescript
 buffer_deactivated: {
   buffer_id: number;
-  window_id: number;
+  window_id: WindowId;
 };
 ```
 
@@ -162,7 +162,7 @@ buffer_deactivated: {
 ```typescript
 buffer_closed: {
   buffer_id: number;
-  window_id: number;
+  window_id: WindowId;
 };
 ```
 
@@ -175,7 +175,7 @@ ids are per window, so match on `window_id` as well as `group_id`.
 ```typescript
 buffer_group_closed: {
   group_id: number;
-  window_id: number;
+  window_id: WindowId;
 };
 ```
 
@@ -195,7 +195,7 @@ before_file_open: {
 after_file_open: {
   path: string;
   buffer_id: number;
-  window_id: number;
+  window_id: WindowId;
 };
 ```
 
@@ -205,7 +205,7 @@ after_file_open: {
 before_file_save: {
   path: string;
   buffer_id: number;
-  window_id: number;
+  window_id: WindowId;
 };
 ```
 
@@ -215,7 +215,7 @@ before_file_save: {
 after_file_save: {
   path: string;
   buffer_id: number;
-  window_id: number;
+  window_id: WindowId;
 };
 ```
 
@@ -256,7 +256,7 @@ after_file_explorer_change: {
 ```typescript
 before_insert: {
   buffer_id: number;
-  window_id: number;
+  window_id: WindowId;
   position: number;
   text: string;
 };
@@ -267,7 +267,7 @@ before_insert: {
 ```typescript
 after_insert: {
   buffer_id: number;
-  window_id: number;
+  window_id: WindowId;
   position: number;
   text: string;
   affected_start: number;
@@ -283,7 +283,7 @@ after_insert: {
 ```typescript
 before_delete: {
   buffer_id: number;
-  window_id: number;
+  window_id: WindowId;
   start: number;
   end: number;
 };
@@ -294,7 +294,7 @@ before_delete: {
 ```typescript
 after_delete: {
   buffer_id: number;
-  window_id: number;
+  window_id: WindowId;
   start: number;
   end: number;
   deleted_text: string;
@@ -325,7 +325,7 @@ told about is called again. Guard it with a flag of your own.
 ```typescript
 buffer_modified: {
   buffer_id: number;
-  window_id: number;
+  window_id: WindowId;
 };
 ```
 
@@ -336,7 +336,7 @@ buffer_modified: {
 ```typescript
 cursor_moved: {
   buffer_id: number;
-  window_id: number;
+  window_id: WindowId;
   cursor_id: number;
   old_position: number;
   new_position: number;
@@ -351,7 +351,7 @@ cursor_moved: {
 viewport_changed: {
   split_id: number;
   buffer_id: number;
-  window_id: number;
+  window_id: WindowId;
   top_byte: number;
   top_line: number | null;
   width: number;
@@ -770,7 +770,7 @@ which session the output belongs to.
 ```typescript
 terminal_output: {
   terminal_id: number;
-  window_id: number;
+  window_id: WindowId;
   last_line: string;
   /** The terminal's tab title; empty until it has a meaningful one. */
   terminal_title: string;
@@ -788,7 +788,7 @@ A terminal's process exited. `exit_code` is `null` when a signal ended it.
 ```typescript
 terminal_exit: {
   terminal_id: number;
-  window_id: number;
+  window_id: WindowId;
   exit_code: number | null;
 };
 ```
@@ -817,7 +817,7 @@ or when sessions are restored at startup.
 
 ```typescript
 window_created: {
-  id: number;
+  id: WindowId;
   label: string;
   root: string;
 };
@@ -829,7 +829,22 @@ A window was closed.
 
 ```typescript
 window_closed: {
-  id: number;
+  id: WindowId;
+};
+```
+
+#### `workspace_server_event`
+
+What the workspace server told its clients (see `workspaceServer`):
+a workspace added, changed or removed, the dock's folders. Its kind is
+`event.ev`.
+
+```typescript
+workspace_server_event: {
+  event: {
+    ev: string;
+    [key: string]: unknown;
+  };
 };
 ```
 
@@ -841,7 +856,7 @@ window does not fire it. At most once per window per half-minute.
 
 ```typescript
 window_interaction: {
-  window_id: number;
+  window_id: WindowId;
 };
 ```
 
@@ -851,8 +866,8 @@ The active window changed, once the switch has finished.
 
 ```typescript
 active_window_changed: {
-  previous_id: number | null;
-  active_id: number;
+  previous_id: WindowId | null;
+  active_id: WindowId;
 };
 ```
 
@@ -869,10 +884,10 @@ another file in place).
 
 ```typescript
 active_buffer_changed: {
-  window_id: number;
+  window_id: WindowId;
   buffer_id: number;
   previous: {
-    window_id: number;
+    window_id: WindowId;
     buffer_id: number;
   } | null;
   reason: string;
@@ -889,7 +904,7 @@ inferring it from its own focus events.
 
 ```typescript
 chrome_focus_changed: {
-  window_id: number;
+  window_id: WindowId;
   region: string;
   plugin: string | null;
   panel_id: number | null;
@@ -921,7 +936,7 @@ widget spec node, or empty when the spec did not assign one).
 
 ```typescript
 widget_event: {
-  window_id: number;
+  window_id: WindowId;
   panel_id: number;
   widget_key: string;
   event_type: string;

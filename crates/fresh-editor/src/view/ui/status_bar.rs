@@ -288,12 +288,6 @@ pub struct TerminalRestartState {
     pub resumes_agent: bool,
 }
 
-/// Minimum column-width to reserve for the column number portion of the
-/// cursor indicator. Chosen so the bar stays stable across lines with up
-/// to 3-digit column numbers without showing leading padding for the
-/// common single-digit case (the text is suffix-padded, not number-padded).
-const CURSOR_COL_RESERVE: usize = 3;
-
 /// Compute the cursor column as the number of grapheme clusters between the
 /// start of the cursor's line and the cursor. The line start is derived from
 /// the live cursor byte position (not a cached line number), so it stays
@@ -324,7 +318,7 @@ fn cursor_column(buffer: &mut crate::model::buffer::TextBuffer, cursor_position:
             while end > 0 && !text.is_char_boundary(end) {
                 end -= 1;
             }
-            crate::primitives::grapheme::grapheme_count(&text[..end])
+            fresh_core::status_text::cursor_column(&text[..end])
         }
         _ => byte_col,
     }
@@ -360,39 +354,10 @@ fn virtual_space_adjusted_position(
     }
 }
 
-/// Format the cursor's `Ln X, Col Y` indicator so its rendered width is
-/// stable as the cursor moves. The numbers themselves are emitted with
-/// their natural width — preserving the format existing tests and screen-
-/// readers rely on — and trailing spaces are appended to reach a minimum
-/// width derived from the buffer's total line count and a fixed reserve
-/// for the column number. Fixes the status bar shifting reported in
-/// issue #1967.
-fn format_cursor_position(line: usize, col: usize, line_count: usize) -> String {
-    let text = format!("Ln {line}, Col {col}");
-    let line_digits = line_count.max(1).to_string().len();
-    // "Ln , Col " literals are 9 ASCII chars.
-    let min_width = 9 + line_digits + CURSOR_COL_RESERVE;
-    if text.len() < min_width {
-        format!("{text:<min_width$}")
-    } else {
-        text
-    }
-}
-
-/// Compact variant of `format_cursor_position`, used by
-/// `StatusBarElement::CursorCompact`. Renders as `line:col` with the same
-/// stable-width trailing-space strategy.
-fn format_cursor_position_compact(line: usize, col: usize, line_count: usize) -> String {
-    let text = format!("{line}:{col}");
-    let line_digits = line_count.max(1).to_string().len();
-    // ":" literal is 1 ASCII char.
-    let min_width = 1 + line_digits + CURSOR_COL_RESERVE;
-    if text.len() < min_width {
-        format!("{text:<min_width$}")
-    } else {
-        text
-    }
-}
+use fresh_core::status_text::{
+    cursor_position as format_cursor_position,
+    cursor_position_compact as format_cursor_position_compact,
+};
 
 /// Renders the status bar.
 pub struct StatusBarRenderer;
@@ -429,12 +394,6 @@ impl StatusBarRenderer {
         };
         match element {
             StatusBarElement::Filename => {
-                let modified = if ctx.state.buffer.is_modified() {
-                    " [+]"
-                } else {
-                    ""
-                };
-                let read_only_indicator = if ctx.read_only { " [RO]" } else { "" };
                 let remote_disconnected = ctx
                     .remote_connection
                     .map(|conn| conn.contains("(Disconnected)"))
@@ -463,8 +422,10 @@ impl StatusBarRenderer {
                     .map(|name| format!("[{}] ", name))
                     .unwrap_or_default();
                 let display_name = ctx.display_name;
-                let text = format!(
-                    "{session_prefix}{remote_prefix}{display_name}{modified}{read_only_indicator}"
+                let text = fresh_core::status_text::filename(
+                    &format!("{session_prefix}{remote_prefix}{display_name}"),
+                    ctx.state.buffer.is_modified(),
+                    ctx.read_only,
                 );
                 if remote_disconnected {
                     disconnected_filename(text)
@@ -509,7 +470,7 @@ impl StatusBarRenderer {
                     );
                     format_cursor_position(line + 1, col + 1, lc)
                 } else {
-                    format!("Byte {}", cursor.position)
+                    fresh_core::status_text::cursor_byte(cursor.position, false)
                 };
                 item(text, "text", BAR, None, hovered)
             }
@@ -532,7 +493,7 @@ impl StatusBarRenderer {
                     );
                     format_cursor_position_compact(line + 1, col + 1, lc)
                 } else {
-                    format!("{}", cursor.position)
+                    fresh_core::status_text::cursor_byte(cursor.position, true)
                 };
                 item(text, "text", BAR, None, hovered)
             }
@@ -553,17 +514,12 @@ impl StatusBarRenderer {
                         _ => info_count += 1,
                     }
                 }
-                let mut parts = Vec::new();
-                if error_count > 0 {
-                    parts.push(format!("E:{}", error_count));
-                }
-                if warning_count > 0 {
-                    parts.push(format!("W:{}", warning_count));
-                }
-                if info_count > 0 {
-                    parts.push(format!("I:{}", info_count));
-                }
-                item(parts.join(" "), "text", BAR, None, hovered)
+                let text = fresh_core::status_text::diagnostic_counts(
+                    error_count,
+                    warning_count,
+                    info_count,
+                );
+                item(text, "text", BAR, None, hovered)
             }
             // Two items, each answering its own click: `search_nav_items`.
             StatusBarElement::SearchNav => None,
@@ -605,9 +561,14 @@ impl StatusBarRenderer {
                     .map(|(code, modifiers)| {
                         crate::input::keybindings::format_keybinding(code, modifiers)
                     })
-                    .collect::<Vec<_>>()
-                    .join(" ");
-                item(format!("[{}]", chord_str), "text", BAR, None, hovered)
+                    .collect::<Vec<_>>();
+                item(
+                    fresh_core::status_text::chord(&chord_str),
+                    "text",
+                    BAR,
+                    None,
+                    hovered,
+                )
             }
             StatusBarElement::LineEnding => clickable(
                 ctx.state.buffer.line_ending().display_name().to_string(),
@@ -748,7 +709,7 @@ impl StatusBarRenderer {
             }
             StatusBarElement::Clock => {
                 let now = chrono::Local::now();
-                let text = format!("{:02}:{:02}", now.hour(), now.minute());
+                let text = fresh_core::status_text::clock(now.hour(), now.minute());
                 item(text, "text", BAR, None, hovered)
             }
             StatusBarElement::RemoteIndicator => {

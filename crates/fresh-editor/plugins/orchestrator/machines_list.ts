@@ -7,8 +7,8 @@ import { DISCOVER_ALL_KEY, type DiscoverTarget, type FormSeed } from "../lib/dis
 import { FloatingWidgetPanel, type WidgetEvt, type WidgetSpec, button, col, flexSpacer, label, labeledSection, list, row, spacer, styledRow } from "../lib/widgets.ts";
 import { FORM_WIDTH_PCT, NOTE_STYLE, footerRule, isListEvent, withAccel } from "./form_widgets.ts";
 import { type MachineDialog, openMachineDialog } from "./machine_dialog.ts";
-import { type Machines, invalidateMachines, loadMachines, machineKindTag, machineSummary, machineWorkspaceCount, sshTargetParts, unaddedSshHosts } from "./machines.ts";
-import { type Sessions, allSessions } from "./sessions.ts";
+import { type Machines, invalidateMachines, refreshSshHosts, loadMachines, machineKindTag, machineSummary, machineWorkspaceCount, sshTargetParts, unaddedSshHosts } from "./machines.ts";
+import { type Sessions, allSessions, ownsWindow } from "./sessions.ts";
 import { type AgentSession, type Machine } from "./types.ts";
 import { agoText } from "./util.ts";
 
@@ -90,7 +90,7 @@ export function scanTargets(ml: MachinesList): DiscoverTarget[] {
   const byMachine = new Map<string, DiscoverTarget>();
   for (const s of allSessions(ml.sessions)) {
     // Discovered worktrees and placeholders have no window to borrow.
-    if (s.id <= 0 || s.pending) continue;
+    if (!ownsWindow(s.id) || s.pending) continue;
     const key = s.remote ? `${s.remote.kind}:${s.remote.detail}` : "local";
     const label = s.remote ? `${s.remote.detail} · ${s.remote.kind}` : editor.t("machine.local");
     const seen = byMachine.get(key);
@@ -178,6 +178,9 @@ export function openMachinesDialog(ml: MachinesList): void {
   // Another `fresh` may have added, edited or removed a machine since this
   // session last read them. Re-read before the list goes on screen.
   invalidateMachines(ml.machines);
+  void refreshSshHosts(ml.machines).then((changed) => {
+    if (changed) renderMachinesDialog(ml);
+  });
   const idx = ml.cursor?.index ?? 0;
   ml.cursor = { index: Math.max(0, Math.min(idx, machinesRows(ml).length - 1)) };
   ml.panel = new FloatingWidgetPanel();

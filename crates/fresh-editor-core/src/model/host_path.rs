@@ -25,7 +25,8 @@ use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 
 /// Which platform's rules a path follows.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum PathStyle {
     /// `/` separates; every other byte, `\` included, is part of a name.
     Posix,
@@ -696,8 +697,25 @@ impl ToOwned for HostPath {
 }
 
 /// An owned path belonging to some filesystem. The borrowed form is [`HostPath`].
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(type = "string"))]
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 pub struct HostPathBuf(OsString);
+
+/// A host path travels as its wire string ([`HostPath::to_wire_string`]):
+/// the bytes its host names the file by.
+impl serde::Serialize for HostPathBuf {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(&self.as_host_path().to_wire_string())
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for HostPathBuf {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        Ok(HostPathBuf::from_os_string(OsString::from(
+            String::deserialize(d)?,
+        )))
+    }
+}
 
 impl HostPathBuf {
     /// Take ownership of `s` as a host path.

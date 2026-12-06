@@ -9,7 +9,7 @@ import { type Creator, claimPendingRemoteFacet, settleDismissed } from "./create
 import { type DockStore, customNameFor, workspaceCustomName } from "./dock_store.ts";
 import { isInternalWorktreePath, listLinkedWorktrees, resolveCanonicalRepoRoot } from "./git.ts";
 import { type PlaceholderPages, applyResolvedLabel } from "./placeholder.ts";
-import { type Sessions, allSessions, discoveredIdFor, dropSession, forgetDiscoveredId, getSession, isClosing, putSession, sessionEntries, sessionIds, settleClosing } from "./sessions.ts";
+import { type Sessions, allSessions, discoveredIdFor, dropSession, forgetDiscoveredId, getSession, isClosing, putSession, sessionEntries, sessionIds, settleClosing, ownsWindow } from "./sessions.ts";
 import { configuredWorktreeRefreshMs } from "./settings.ts";
 import { type AgentSession, type DockView, type SessionBackend } from "./types.ts";
 import { normRoot } from "./util.ts";
@@ -81,19 +81,19 @@ export function sessionContent(sy: SessionSync, root: string): SessionContent | 
 // filename was percent-encoded. Best-effort: unreadable / unparseable
 // files are skipped, and a missing summary is treated as "not trivial"
 // (shown) by the filter, so we never hide a session we couldn't classify.
-export function scanSessionContent(sy: SessionSync): void {
-  sy.sessionContentByRoot.clear();
+export async function scanSessionContent(sy: SessionSync): Promise<void> {
   const dir = editor.pathJoin(editor.getDataDir(), "workspaces");
   let entries: DirEntry[];
   try {
-    entries = editor.readDir(editor.localPath(dir));
+    entries = await editor.readDir(editor.localPath(dir));
   } catch {
     return;
   }
   if (!entries) return;
+  sy.sessionContentByRoot.clear();
   for (const e of entries) {
     if (!e.is_file || !e.name.endsWith(".json")) continue;
-    const raw = editor.readFile(editor.localPath(editor.pathJoin(dir, e.name)));
+    const raw = await editor.readFile(editor.localPath(editor.pathJoin(dir, e.name)));
     if (!raw) continue;
     let ws: Record<string, unknown>;
     try {
@@ -157,7 +157,7 @@ export function requestAllWorkspaces(sy: SessionSync): void {
 
 export function reconcileSessions(sy: SessionSync): void {
   const editorSessions = editor.listWindows();
-  const seen = new Set<number>();
+  const seen = new Set<WindowId>();
   for (const s of editorSessions) {
     seen.add(s.id);
     // A window we just closed for a lifecycle action still shows up in the
@@ -177,16 +177,13 @@ export function reconcileSessions(sy: SessionSync): void {
       const remote = s.id === editor.activeWindow() ? claimPendingRemoteFacet(sy.creator) : undefined;
       putSession(sy.sessions, s.id, {
         id: s.id,
-        stableId: s.stable_id || undefined,
-        label: customNameFor(sy.dockStore, s.stable_id || undefined, s.root) ?? s.label,
+        label: customNameFor(sy.dockStore, s.id, s.root) ?? s.label,
         hostLabel: s.label,
         root: s.root,
         projectPath: s.project_path,
         sharedWorktree: s.shared_worktree ?? false,
         terminalId: null,
-        // Idle until the terminal actually prints something — we have
-        // no evidence of work yet. `lastOutputAt` is the real signal;
-        // `state` is recomputed from it at render time.
+        // Idle until the server reads its terminals (`sessionState`).
         state: "idle",
         lastOutputAt: null,
         createdAt: Date.now(),
@@ -194,9 +191,7 @@ export function reconcileSessions(sy: SessionSync): void {
       });
     } else {
       // Track the host's raw label, then re-resolve the display name (a
-      // manual rename or terminal auto-name overrides it). The stable id
-      // is adopted first — the manual-name lookup is keyed by it.
-      existing.stableId = s.stable_id || undefined;
+      // manual rename or terminal auto-name overrides it).
       existing.hostLabel = s.label;
       applyResolvedLabel(sy.placeholders, existing);
       existing.root = s.root;
@@ -223,13 +218,12 @@ export function reconcileSessions(sy: SessionSync): void {
       }
     }
   }
-  // Live windows live in the positive id space; their absence from
-  // `listWindows()` means they were closed, so drop them. Discovered
-  // worktrees (negative ids) are NOT backed by a window and must
+  // A live window's absence from `listWindows()` means it was closed, so
+  // drop it. Discovered worktrees are NOT backed by a window and must
   // survive this sweep — they're pruned separately, against the
   // on-disk worktree set, by `refreshDiscoveredWorktrees`.
   for (const id of sessionIds(sy.sessions)) {
-    if (id > 0 && !seen.has(id)) {
+    if (ownsWindow(id) && !seen.has(id)) {
       // A placeholder's window closed under it: its create is over.
       if (getSession(sy.sessions, id)?.pending) settleDismissed(sy.creator, id);
       dropSession(sy.sessions, id);
@@ -366,20 +360,13 @@ export function syncWorktreeRefreshTimer(sy: SessionSync): void {
 /// created moments ago is only in the model once the host's window list has
 /// been folded in, and a caller acting on an id it was just handed should not
 /// have to sleep first.
-export function resolveWorkspace(sy: SessionSync, target: string | number): AgentSession | null {
+export function resolveWorkspace(sy: SessionSync, target: string): AgentSession | null {
   reconcileSessions(sy);
-  // Match on either identity. `workspaceId` (the host's `stable_id`) is the
-  // one worth recording; `windowId` is accepted because it is right there in
-  // the same summary and a caller reaching for it is not wrong to.
-  if (typeof target === "number") return getSession(sy.sessions, target) ?? null;
   if (!target) return null;
-  const windows = editor.listWindows();
-  for (const session of allSessions(sy.sessions)) {
-    const stable = windows.find((w) => w.id === session.id)?.stable_id;
-    if (stable === target) return session;
-  }
-  // A CLI caller may only have the dock's name or the window number.
-  if (/^-?\d+$/.test(target)) return getSession(sy.sessions, Number(target)) ?? null;
+  // By its id (`workspaceId`)...
+  const byId = getSession(sy.sessions, target);
+  if (byId) return byId;
+  // ...or, for a CLI caller that has only that, the dock's name.
   for (const session of allSessions(sy.sessions)) {
     if (session.label === target || session.hostLabel === target || workspaceCustomName(sy.dockStore, session) === target) {
       return session;

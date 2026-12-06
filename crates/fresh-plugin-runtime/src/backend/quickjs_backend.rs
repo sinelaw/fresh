@@ -591,80 +591,13 @@ fn run_pending_jobs_checked(ctx: &fresh_js::Ctx<'_>, context: &str) -> usize {
     count
 }
 
-/// Parse a TextPropertyEntry from a JS Object
+/// Parse a TextPropertyEntry from a JS Object, as every client reads one
+/// (`TextPropertyEntry::from_plugin`).
 fn parse_text_property_entry(
     ctx: &fresh_js::Ctx<'_>,
     obj: &Object<'_>,
 ) -> Option<TextPropertyEntry> {
-    let text: String = obj.get("text").ok()?;
-    let properties: HashMap<String, serde_json::Value> = obj
-        .get::<_, Object>("properties")
-        .ok()
-        .map(|props_obj| {
-            let mut map = HashMap::new();
-            for key in props_obj.keys::<String>().flatten() {
-                if let Ok(v) = props_obj.get::<_, Value>(&key) {
-                    map.insert(key, js_to_json(ctx, v));
-                }
-            }
-            map
-        })
-        .unwrap_or_default();
-
-    // Parse optional style field
-    let style: Option<fresh_core::api::OverlayOptions> =
-        obj.get::<_, Object>("style").ok().and_then(|style_obj| {
-            let json_val = js_to_json(ctx, Value::from_object(style_obj));
-            serde_json::from_value(json_val).ok()
-        });
-
-    // Parse optional inlineOverlays array
-    let inline_overlays: Vec<fresh_core::text_property::InlineOverlay> = obj
-        .get::<_, fresh_js::Array>("inlineOverlays")
-        .ok()
-        .map(|arr| {
-            arr.iter::<Object>()
-                .flatten()
-                .filter_map(|item| {
-                    let json_val = js_to_json(ctx, Value::from_object(item));
-                    serde_json::from_value(json_val).ok()
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-
-    let pad_to_chars: Option<u32> = obj
-        .get::<_, f64>("padToChars")
-        .ok()
-        .map(|v| v.max(0.0) as u32);
-    let truncate_to_chars: Option<u32> = obj
-        .get::<_, f64>("truncateToChars")
-        .ok()
-        .map(|v| v.max(0.0) as u32);
-
-    let segments: Vec<fresh_core::text_property::StyledSegment> = obj
-        .get::<_, fresh_js::Array>("segments")
-        .ok()
-        .map(|arr| {
-            arr.iter::<Object>()
-                .flatten()
-                .filter_map(|item| {
-                    let json_val = js_to_json(ctx, Value::from_object(item));
-                    serde_json::from_value(json_val).ok()
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-
-    Some(TextPropertyEntry {
-        text,
-        properties,
-        style,
-        inline_overlays,
-        segments,
-        pad_to_chars,
-        truncate_to_chars,
-    })
+    TextPropertyEntry::from_plugin(&js_to_json(ctx, Value::from_object(obj.clone())))
 }
 
 /// Pending response senders type alias
@@ -926,7 +859,7 @@ pub struct JsEditorApi {
     pub plugin_name: String,
 }
 
-// ─── Helpers for the defineConfigX methods ────────────────────────────
+// ─── Helpers for the options-taking methods ───────────────────────────
 // Free functions kept out of the impl block (which is processed by the
 // `plugin_api_impl` macro and would otherwise try to export them).
 
@@ -978,149 +911,6 @@ fn validate_allowed_keys<'js>(
     Ok(())
 }
 
-/// Whether `v` is a value of a `defineConfigMap` field type.
-fn map_field_matches(ty: &str, v: &serde_json::Value) -> bool {
-    match ty {
-        "string" => v.is_string(),
-        "string[]" => v
-            .as_array()
-            .is_some_and(|a| a.iter().all(|x| x.is_string())),
-        "boolean" => v.is_boolean(),
-        // A whole number may arrive as a float (a JS value computed by division).
-        "integer" => v.is_i64() || v.is_u64() || v.as_f64().is_some_and(|f| f.fract() == 0.0),
-        "number" => v.is_number(),
-        _ => false,
-    }
-}
-
-fn string_opt(opts: &serde_json::Map<String, serde_json::Value>, key: &str) -> Option<String> {
-    opts.get(key)
-        .and_then(|v| v.as_str())
-        .map(|s| s.to_string())
-}
-
-fn require_integer<'js>(
-    ctx: &fresh_js::Ctx<'js>,
-    method: &str,
-    field: &str,
-    opts: &serde_json::Map<String, serde_json::Value>,
-    key: &str,
-) -> fresh_js::Result<i64> {
-    match opts.get(key) {
-        Some(v) => v.as_i64().ok_or_else(|| {
-            throw_js(
-                ctx,
-                &format!("{}(\"{}\"): `{}` must be an integer", method, field, key),
-            )
-        }),
-        None => Err(throw_js(
-            ctx,
-            &format!("{}(\"{}\"): `{}` is required", method, field, key),
-        )),
-    }
-}
-
-fn optional_integer<'js>(
-    ctx: &fresh_js::Ctx<'js>,
-    method: &str,
-    field: &str,
-    opts: &serde_json::Map<String, serde_json::Value>,
-    key: &str,
-) -> fresh_js::Result<Option<i64>> {
-    match opts.get(key) {
-        None => Ok(None),
-        Some(v) => v.as_i64().map(Some).ok_or_else(|| {
-            throw_js(
-                ctx,
-                &format!("{}(\"{}\"): `{}` must be an integer", method, field, key),
-            )
-        }),
-    }
-}
-
-fn require_number<'js>(
-    ctx: &fresh_js::Ctx<'js>,
-    method: &str,
-    field: &str,
-    opts: &serde_json::Map<String, serde_json::Value>,
-    key: &str,
-) -> fresh_js::Result<f64> {
-    match opts.get(key) {
-        Some(v) => v.as_f64().ok_or_else(|| {
-            throw_js(
-                ctx,
-                &format!("{}(\"{}\"): `{}` must be a number", method, field, key),
-            )
-        }),
-        None => Err(throw_js(
-            ctx,
-            &format!("{}(\"{}\"): `{}` is required", method, field, key),
-        )),
-    }
-}
-
-fn optional_number<'js>(
-    ctx: &fresh_js::Ctx<'js>,
-    method: &str,
-    field: &str,
-    opts: &serde_json::Map<String, serde_json::Value>,
-    key: &str,
-) -> fresh_js::Result<Option<f64>> {
-    match opts.get(key) {
-        None => Ok(None),
-        Some(v) => v.as_f64().map(Some).ok_or_else(|| {
-            throw_js(
-                ctx,
-                &format!("{}(\"{}\"): `{}` must be a number", method, field, key),
-            )
-        }),
-    }
-}
-
-fn check_range<'js>(
-    ctx: &fresh_js::Ctx<'js>,
-    method: &str,
-    field: &str,
-    default: f64,
-    minimum: Option<f64>,
-    maximum: Option<f64>,
-) -> fresh_js::Result<()> {
-    if let Some(min) = minimum {
-        if default < min {
-            return Err(throw_js(
-                ctx,
-                &format!(
-                    "{}(\"{}\"): default ({}) is below minimum ({})",
-                    method, field, default, min
-                ),
-            ));
-        }
-    }
-    if let Some(max) = maximum {
-        if default > max {
-            return Err(throw_js(
-                ctx,
-                &format!(
-                    "{}(\"{}\"): default ({}) is above maximum ({})",
-                    method, field, default, max
-                ),
-            ));
-        }
-    }
-    if let (Some(min), Some(max)) = (minimum, maximum) {
-        if min > max {
-            return Err(throw_js(
-                ctx,
-                &format!(
-                    "{}(\"{}\"): minimum ({}) is greater than maximum ({})",
-                    method, field, min, max
-                ),
-            ));
-        }
-    }
-    Ok(())
-}
-
 // Internal helpers used by the macro-processed `impl JsEditorApi` below.
 // Kept in a plain impl block so they don't get exported as JS methods.
 impl JsEditorApi {
@@ -1134,9 +924,39 @@ impl JsEditorApi {
         match path {
             fresh_core::api::PluginPath::Local(_) => self.services.local_filesystem(),
             fresh_core::api::PluginPath::Authority { window, .. } => {
-                self.services.authority_filesystem(*window)
+                self.services.authority_filesystem(window.as_ref())
             }
         }
+    }
+
+    /// A `defineConfigX(name, options)` call (`method`): its field checked
+    /// and built as every client's plugin host builds it
+    /// (`fresh_core::plugin_schemas::config_field`), registered with the
+    /// host, and the value the call answers (the user's when the field
+    /// takes it, else the default).
+    fn define_config<'js>(
+        &self,
+        ctx: &fresh_js::Ctx<'js>,
+        method: &str,
+        name: &str,
+        options: fresh_js::Object<'js>,
+    ) -> fresh_js::Result<serde_json::Value> {
+        // The order a map's `value` names its fields in, read from the JS
+        // object itself: the JSON form sorts its keys.
+        let order: Vec<String> = options
+            .get::<_, fresh_js::Object>("value")
+            .map(|v| v.keys::<String>().flatten().collect())
+            .unwrap_or_default();
+        let options: serde_json::Value = fresh_js::serde::from_value(options.into_value())
+            .map_err(|e| fresh_js::Error::new_from_js_message("serialize", "", &e.to_string()))?;
+        let field = fresh_core::plugin_schemas::config_field(method, name, &options, &order)
+            .map_err(|e| throw_js(ctx, &e))?;
+        let value = fresh_core::plugin_schemas::config_field_value(
+            &field,
+            self.current_field_value(name).as_ref(),
+        );
+        self.send_field_registration(name, field);
+        Ok(value)
     }
 
     /// Send an AddPluginConfigField command to the host.
@@ -1399,11 +1219,11 @@ impl JsEditorApi {
     pub fn list_buffers<'js>(
         &self,
         ctx: fresh_js::Ctx<'js>,
-        window_id: fresh_js::function::Opt<u64>,
+        #[plugin_api(ts_type = "WindowId")] window_id: fresh_js::function::Opt<String>,
     ) -> fresh_js::Result<Value<'js>> {
         let buffers: Vec<BufferInfo> = if let Ok(s) = self.state_snapshot.read() {
-            match window_id.0.map(fresh_core::WindowId) {
-                Some(id) if id != s.active_window_id => {
+            match window_id.0.map(fresh_core::WindowId::from_string) {
+                Some(id) if Some(&id) != s.active_window_id.as_ref() => {
                     s.background_buffers.get(&id).cloned().unwrap_or_default()
                 }
                 _ => s.buffers.values().cloned().collect(),
@@ -2602,12 +2422,12 @@ impl JsEditorApi {
     pub fn open_file_in_background(
         &self,
         path: String,
-        window_id: fresh_js::function::Opt<u64>,
+        #[plugin_api(ts_type = "WindowId")] window_id: fresh_js::function::Opt<String>,
     ) -> bool {
         self.command_sender
             .send(PluginCommand::OpenFileInBackground {
                 path: PathBuf::from(path),
-                window_id: window_id.0.map(fresh_core::WindowId),
+                window_id: window_id.0.map(fresh_core::WindowId::from_string),
             })
             .is_ok()
     }
@@ -2954,6 +2774,10 @@ impl JsEditorApi {
 
     #[plugin_api(section = "Environment")]
     /// Get an environment variable
+    ///
+    /// The web client answers with a promise of the same value (the
+    /// workspace server's environment, where its programs run), so a plugin
+    /// that runs there awaits it; awaiting the editor's answer costs nothing.
     pub fn get_env(&self, name: String) -> Option<String> {
         std::env::var(&name).ok()
     }
@@ -3043,6 +2867,16 @@ impl JsEditorApi {
             .read()
             .map(|s| s.stdin_launch)
             .unwrap_or(false)
+    }
+
+    /// Whether these plugins started by attaching to a session that was
+    /// already running rather than with it (a browser page opened, or
+    /// reloaded, against a `fresh --web` that had a client before). Such a
+    /// start is not a launch: plugins leave out startup pages. Always false
+    /// here: this editor's plugins start with its session, and a terminal
+    /// that attaches to it joins them.
+    pub fn attach_launch(&self) -> bool {
+        false
     }
 
     /// The two files of a `fresh --diff LEFT RIGHT` launch, as absolute paths
@@ -3297,6 +3131,10 @@ impl JsEditorApi {
     ///
     /// The path may be a file or a directory. Use `fileStat` for more detailed
     /// information.
+    ///
+    /// The web client answers with a promise of the same value (its files
+    /// are the workspace server's), so a plugin that runs there awaits it;
+    /// awaiting the editor's answer costs nothing.
     pub fn file_exists(
         &self,
         #[plugin_api(ts_type = "string | LocalPath | WindowPath | AuthorityPath")]
@@ -3310,6 +3148,10 @@ impl JsEditorApi {
     /// The file is read as a UTF-8 string. Returns `null` if the file does not
     /// exist, cannot be read, or is not valid UTF-8, so binary files cannot be
     /// read this way.
+    ///
+    /// The web client answers with a promise of the same value (its files
+    /// are the workspace server's), so a plugin that runs there awaits it;
+    /// awaiting the editor's answer costs nothing.
     pub fn read_file(
         &self,
         #[plugin_api(ts_type = "string | LocalPath | WindowPath | AuthorityPath")]
@@ -3325,6 +3167,10 @@ impl JsEditorApi {
     /// exists — use `replaceFile` to replace a file deliberately.
     ///
     /// @param content - UTF-8 string to write
+    ///
+    /// The web client answers with a promise of the same value (its files
+    /// are the workspace server's), so a plugin that runs there awaits it;
+    /// awaiting the editor's answer costs nothing.
     pub fn write_file(
         &self,
         #[plugin_api(ts_type = "string | LocalPath | WindowPath | AuthorityPath")]
@@ -3344,6 +3190,10 @@ impl JsEditorApi {
     /// user asked for again. The write is atomic: the content goes to a temp
     /// file which is renamed over the destination, so a reader sees either the
     /// old file or the new one, never a partial one.
+    ///
+    /// The web client answers with a promise of the same value (its files
+    /// are the workspace server's), so a plugin that runs there awaits it;
+    /// awaiting the editor's answer costs nothing.
     pub fn replace_file(
         &self,
         #[plugin_api(ts_type = "string | LocalPath | WindowPath | AuthorityPath")]
@@ -3367,6 +3217,10 @@ impl JsEditorApi {
     ///   const fullPath = editor.pathJoin("/home/user", e.name);
     /// }
     /// ```
+    ///
+    /// The web client answers with a promise of the same value (its files
+    /// are the workspace server's), so a plugin that runs there awaits it;
+    /// awaiting the editor's answer costs nothing.
     #[plugin_api(ts_return = "DirEntry[]")]
     pub fn read_dir<'js>(
         &self,
@@ -3412,6 +3266,10 @@ impl JsEditorApi {
     /// Create a directory (and all parent directories) recursively on the
     /// path's filesystem. Returns true if the directory was created or already
     /// exists.
+    ///
+    /// The web client answers with a promise of the same value (its files
+    /// are the workspace server's), so a plugin that runs there awaits it;
+    /// awaiting the editor's answer costs nothing.
     pub fn create_dir(
         &self,
         #[plugin_api(ts_type = "string | LocalPath | WindowPath | AuthorityPath")]
@@ -3520,6 +3378,10 @@ impl JsEditorApi {
     /// component, and a key may not be empty or start with a dot; otherwise
     /// nothing is written and false is returned. Use this instead of
     /// hand-rolling a temp-file-and-rename dance in a directory of your own.
+    ///
+    /// The web client keeps the state as read when its plugins load: it
+    /// answers these at once and writes through to its server, dropping a
+    /// value the server refuses once it says so.
     pub fn state_set(&self, namespace: String, key: String, value: String) -> bool {
         self.services.state_set(&namespace, &key, &value)
     }
@@ -3578,20 +3440,20 @@ impl JsEditorApi {
     pub fn window_path<'js>(
         &self,
         ctx: fresh_js::Ctx<'js>,
-        window_id: u64,
+        #[plugin_api(ts_type = "WindowId")] window_id: String,
         path: String,
     ) -> fresh_js::Result<Value<'js>> {
         #[derive(serde::Serialize)]
         struct WindowPathJs<'a> {
             kind: &'static str,
-            window: u64,
+            window: fresh_core::WindowId,
             value: &'a str,
         }
         fresh_js::serde::to_value(
             ctx,
             &WindowPathJs {
                 kind: "authority",
-                window: window_id,
+                window: fresh_core::WindowId::from_string(window_id),
                 value: &path,
             },
         )
@@ -3710,38 +3572,8 @@ impl JsEditorApi {
         #[plugin_api(ts_type = "{ default: boolean; description?: string }")]
         options: fresh_js::Object<'js>,
     ) -> fresh_js::Result<bool> {
-        let opts = parse_options(&ctx, "defineConfigBoolean", &name, options)?;
-        validate_allowed_keys(
-            &ctx,
-            "defineConfigBoolean",
-            &name,
-            &opts,
-            &["default", "description"],
-        )?;
-        let default = match opts.get("default") {
-            Some(serde_json::Value::Bool(b)) => *b,
-            _ => {
-                return Err(throw_js(
-                    &ctx,
-                    &format!(
-                        "defineConfigBoolean(\"{}\"): `default` (boolean) is required",
-                        name
-                    ),
-                ));
-            }
-        };
-        let description = string_opt(&opts, "description");
-        let mut field = serde_json::Map::new();
-        field.insert("type".into(), serde_json::json!("boolean"));
-        field.insert("default".into(), serde_json::json!(default));
-        if let Some(d) = description {
-            field.insert("description".into(), serde_json::json!(d));
-        }
-        self.send_field_registration(&name, serde_json::Value::Object(field));
-        Ok(self
-            .current_field_value(&name)
-            .and_then(|v| v.as_bool())
-            .unwrap_or(default))
+        let value = self.define_config(&ctx, "defineConfigBoolean", &name, options)?;
+        Ok(value.as_bool().unwrap_or_default())
     }
 
     /// Declare an integer config field for the calling plugin. Throws on
@@ -3756,43 +3588,8 @@ impl JsEditorApi {
         )]
         options: fresh_js::Object<'js>,
     ) -> fresh_js::Result<i64> {
-        let opts = parse_options(&ctx, "defineConfigInteger", &name, options)?;
-        validate_allowed_keys(
-            &ctx,
-            "defineConfigInteger",
-            &name,
-            &opts,
-            &["default", "description", "minimum", "maximum"],
-        )?;
-        let default = require_integer(&ctx, "defineConfigInteger", &name, &opts, "default")?;
-        let minimum = optional_integer(&ctx, "defineConfigInteger", &name, &opts, "minimum")?;
-        let maximum = optional_integer(&ctx, "defineConfigInteger", &name, &opts, "maximum")?;
-        check_range(
-            &ctx,
-            "defineConfigInteger",
-            &name,
-            default as f64,
-            minimum.map(|v| v as f64),
-            maximum.map(|v| v as f64),
-        )?;
-        let description = string_opt(&opts, "description");
-        let mut field = serde_json::Map::new();
-        field.insert("type".into(), serde_json::json!("integer"));
-        field.insert("default".into(), serde_json::json!(default));
-        if let Some(d) = description {
-            field.insert("description".into(), serde_json::json!(d));
-        }
-        if let Some(v) = minimum {
-            field.insert("minimum".into(), serde_json::json!(v));
-        }
-        if let Some(v) = maximum {
-            field.insert("maximum".into(), serde_json::json!(v));
-        }
-        self.send_field_registration(&name, serde_json::Value::Object(field));
-        Ok(self
-            .current_field_value(&name)
-            .and_then(|v| v.as_i64())
-            .unwrap_or(default))
+        let value = self.define_config(&ctx, "defineConfigInteger", &name, options)?;
+        Ok(value.as_i64().unwrap_or_default())
     }
 
     /// Declare a floating-point number config field. Throws on bad
@@ -3807,36 +3604,8 @@ impl JsEditorApi {
         )]
         options: fresh_js::Object<'js>,
     ) -> fresh_js::Result<f64> {
-        let opts = parse_options(&ctx, "defineConfigNumber", &name, options)?;
-        validate_allowed_keys(
-            &ctx,
-            "defineConfigNumber",
-            &name,
-            &opts,
-            &["default", "description", "minimum", "maximum"],
-        )?;
-        let default = require_number(&ctx, "defineConfigNumber", &name, &opts, "default")?;
-        let minimum = optional_number(&ctx, "defineConfigNumber", &name, &opts, "minimum")?;
-        let maximum = optional_number(&ctx, "defineConfigNumber", &name, &opts, "maximum")?;
-        check_range(&ctx, "defineConfigNumber", &name, default, minimum, maximum)?;
-        let description = string_opt(&opts, "description");
-        let mut field = serde_json::Map::new();
-        field.insert("type".into(), serde_json::json!("number"));
-        field.insert("default".into(), serde_json::json!(default));
-        if let Some(d) = description {
-            field.insert("description".into(), serde_json::json!(d));
-        }
-        if let Some(v) = minimum {
-            field.insert("minimum".into(), serde_json::json!(v));
-        }
-        if let Some(v) = maximum {
-            field.insert("maximum".into(), serde_json::json!(v));
-        }
-        self.send_field_registration(&name, serde_json::Value::Object(field));
-        Ok(self
-            .current_field_value(&name)
-            .and_then(|v| v.as_f64())
-            .unwrap_or(default))
+        let value = self.define_config(&ctx, "defineConfigNumber", &name, options)?;
+        Ok(value.as_f64().unwrap_or_default())
     }
 
     /// Declare a free-form string config field.
@@ -3848,38 +3617,8 @@ impl JsEditorApi {
         #[plugin_api(ts_type = "{ default: string; description?: string }")]
         options: fresh_js::Object<'js>,
     ) -> fresh_js::Result<String> {
-        let opts = parse_options(&ctx, "defineConfigString", &name, options)?;
-        validate_allowed_keys(
-            &ctx,
-            "defineConfigString",
-            &name,
-            &opts,
-            &["default", "description"],
-        )?;
-        let default = match opts.get("default") {
-            Some(serde_json::Value::String(s)) => s.clone(),
-            _ => {
-                return Err(throw_js(
-                    &ctx,
-                    &format!(
-                        "defineConfigString(\"{}\"): `default` (string) is required",
-                        name
-                    ),
-                ));
-            }
-        };
-        let description = string_opt(&opts, "description");
-        let mut field = serde_json::Map::new();
-        field.insert("type".into(), serde_json::json!("string"));
-        field.insert("default".into(), serde_json::json!(default));
-        if let Some(d) = description {
-            field.insert("description".into(), serde_json::json!(d));
-        }
-        self.send_field_registration(&name, serde_json::Value::Object(field));
-        Ok(self
-            .current_field_value(&name)
-            .and_then(|v| v.as_str().map(|s| s.to_string()))
-            .unwrap_or(default))
+        let value = self.define_config(&ctx, "defineConfigString", &name, options)?;
+        Ok(value.as_str().unwrap_or_default().to_string())
     }
 
     /// Declare a string config field constrained to one of a fixed set
@@ -3895,80 +3634,8 @@ impl JsEditorApi {
         name: String,
         options: fresh_js::Object<'js>,
     ) -> fresh_js::Result<String> {
-        let opts = parse_options(&ctx, "defineConfigEnum", &name, options)?;
-        validate_allowed_keys(
-            &ctx,
-            "defineConfigEnum",
-            &name,
-            &opts,
-            &["default", "description", "values"],
-        )?;
-        let values: Vec<String> = match opts.get("values") {
-            Some(serde_json::Value::Array(arr)) if !arr.is_empty() => {
-                let mut out = Vec::with_capacity(arr.len());
-                for v in arr {
-                    match v {
-                        serde_json::Value::String(s) => out.push(s.clone()),
-                        _ => {
-                            return Err(throw_js(
-                                &ctx,
-                                &format!(
-                                    "defineConfigEnum(\"{}\"): `values` must be an array of strings",
-                                    name
-                                ),
-                            ));
-                        }
-                    }
-                }
-                out
-            }
-            _ => {
-                return Err(throw_js(
-                    &ctx,
-                    &format!(
-                        "defineConfigEnum(\"{}\"): `values` (non-empty string[]) is required",
-                        name
-                    ),
-                ));
-            }
-        };
-        let default = match opts.get("default") {
-            Some(serde_json::Value::String(s)) => s.clone(),
-            _ => {
-                return Err(throw_js(
-                    &ctx,
-                    &format!(
-                        "defineConfigEnum(\"{}\"): `default` (string) is required",
-                        name
-                    ),
-                ));
-            }
-        };
-        if !values.contains(&default) {
-            return Err(throw_js(
-                &ctx,
-                &format!(
-                    "defineConfigEnum(\"{}\"): `default` must be one of {:?}",
-                    name, values
-                ),
-            ));
-        }
-        let description = string_opt(&opts, "description");
-        let mut field = serde_json::Map::new();
-        field.insert("type".into(), serde_json::json!("string"));
-        field.insert("enum".into(), serde_json::json!(values));
-        field.insert("default".into(), serde_json::json!(default));
-        if let Some(d) = description {
-            field.insert("description".into(), serde_json::json!(d));
-        }
-        self.send_field_registration(&name, serde_json::Value::Object(field));
-        let current = self
-            .current_field_value(&name)
-            .and_then(|v| v.as_str().map(|s| s.to_string()));
-        // Only honour current if it's still one of the declared values
-        // (the user could have hand-edited config.json to something
-        // stale after the plugin's enum changed).
-        Ok(current.filter(|v| values.contains(v)).unwrap_or(default))
+        let value = self.define_config(&ctx, "defineConfigEnum", &name, options)?;
+        Ok(value.as_str().unwrap_or_default().to_string())
     }
 
     /// Declare an array-of-strings config field (e.g. a list of
@@ -3981,62 +3648,15 @@ impl JsEditorApi {
         #[plugin_api(ts_type = "{ default: string[]; description?: string }")]
         options: fresh_js::Object<'js>,
     ) -> fresh_js::Result<Vec<String>> {
-        let opts = parse_options(&ctx, "defineConfigStringArray", &name, options)?;
-        validate_allowed_keys(
-            &ctx,
-            "defineConfigStringArray",
-            &name,
-            &opts,
-            &["default", "description"],
-        )?;
-        let default: Vec<String> = match opts.get("default") {
-            Some(serde_json::Value::Array(arr)) => {
-                let mut out = Vec::with_capacity(arr.len());
-                for v in arr {
-                    match v {
-                        serde_json::Value::String(s) => out.push(s.clone()),
-                        _ => {
-                            return Err(throw_js(
-                                &ctx,
-                                &format!(
-                                    "defineConfigStringArray(\"{}\"): `default` entries must all be strings",
-                                    name
-                                ),
-                            ));
-                        }
-                    }
-                }
-                out
-            }
-            _ => {
-                return Err(throw_js(
-                    &ctx,
-                    &format!(
-                        "defineConfigStringArray(\"{}\"): `default` (string[]) is required",
-                        name
-                    ),
-                ));
-            }
-        };
-        let description = string_opt(&opts, "description");
-        let mut field = serde_json::Map::new();
-        field.insert("type".into(), serde_json::json!("array"));
-        field.insert("items".into(), serde_json::json!({"type": "string"}));
-        field.insert("default".into(), serde_json::json!(default));
-        if let Some(d) = description {
-            field.insert("description".into(), serde_json::json!(d));
-        }
-        self.send_field_registration(&name, serde_json::Value::Object(field));
-        Ok(self
-            .current_field_value(&name)
-            .and_then(|v| {
-                v.as_array().map(|arr| {
-                    arr.iter()
-                        .filter_map(|x| x.as_str().map(|s| s.to_string()))
-                        .collect::<Vec<_>>()
-                })
+        let value = self.define_config(&ctx, "defineConfigStringArray", &name, options)?;
+        Ok(value
+            .as_array()
+            .map(|a| {
+                a.iter()
+                    .filter_map(|x| x.as_str().map(str::to_string))
+                    .collect()
             })
-            .unwrap_or(default))
+            .unwrap_or_default())
     }
 
     /// Declare a map config field: named entries, each a small record of
@@ -4063,161 +3683,8 @@ impl JsEditorApi {
         )]
         options: fresh_js::Object<'js>,
     ) -> fresh_js::Result<Value<'js>> {
-        const METHOD: &str = "defineConfigMap";
-        // The order `value` declares its fields in, which the entry dialog
-        // follows. Read from the JS object itself: the JSON form below sorts
-        // its keys.
-        let field_order: Vec<String> = options
-            .get::<_, fresh_js::Object>("value")
-            .map(|v| v.keys::<String>().flatten().collect())
-            .unwrap_or_default();
-        let opts = parse_options(&ctx, METHOD, &name, options)?;
-        validate_allowed_keys(
-            &ctx,
-            METHOD,
-            &name,
-            &opts,
-            &["default", "value", "displayField", "description"],
-        )?;
-
-        // The entry's fields: name → (JSON Schema for it, its type name).
-        let value_spec = match opts.get("value") {
-            Some(serde_json::Value::Object(m)) if !m.is_empty() => m,
-            _ => {
-                return Err(throw_js(
-                    &ctx,
-                    &format!(
-                        "{}(\"{}\"): `value` (an object naming each entry's fields) is required",
-                        METHOD, name
-                    ),
-                ))
-            }
-        };
-        let mut properties = serde_json::Map::new();
-        let mut field_types: Vec<(String, String)> = Vec::new();
-        for (field, spec) in value_spec {
-            let (ty, description) = match spec {
-                serde_json::Value::String(t) => (t.clone(), None),
-                serde_json::Value::Object(o) => (
-                    o.get("type")
-                        .and_then(|t| t.as_str())
-                        .unwrap_or("")
-                        .to_string(),
-                    o.get("description")
-                        .and_then(|d| d.as_str())
-                        .map(|d| d.to_string()),
-                ),
-                _ => (String::new(), None),
-            };
-            let mut schema = match ty.as_str() {
-                "string" => serde_json::json!({ "type": "string" }),
-                "string[]" => serde_json::json!({ "type": "array", "items": { "type": "string" } }),
-                "boolean" => serde_json::json!({ "type": "boolean" }),
-                "integer" => serde_json::json!({ "type": "integer" }),
-                "number" => serde_json::json!({ "type": "number" }),
-                _ => {
-                    return Err(throw_js(
-                        &ctx,
-                        &format!(
-                            "{}(\"{}\"): field `{}` has type {:?}; use \"string\", \"string[]\", \"boolean\", \"integer\" or \"number\"",
-                            METHOD, name, field, ty
-                        ),
-                    ))
-                }
-            };
-            if let Some(d) = description {
-                schema["description"] = serde_json::json!(d);
-            }
-            if let Some(i) = field_order.iter().position(|f| f == field) {
-                schema["x-order"] = serde_json::json!(i);
-            }
-            properties.insert(field.clone(), schema);
-            field_types.push((field.clone(), ty));
-        }
-
-        let display_field = string_opt(&opts, "displayField");
-        if let Some(df) = &display_field {
-            if !properties.contains_key(df) {
-                return Err(throw_js(
-                    &ctx,
-                    &format!(
-                        "{}(\"{}\"): `displayField` {:?} is not one of the fields in `value`",
-                        METHOD, name, df
-                    ),
-                ));
-            }
-        }
-
-        let default = match opts.get("default") {
-            Some(serde_json::Value::Object(m)) => m.clone(),
-            _ => {
-                return Err(throw_js(
-                    &ctx,
-                    &format!(
-                        "{}(\"{}\"): `default` (an object of entries) is required",
-                        METHOD, name
-                    ),
-                ))
-            }
-        };
-        for (key, entry) in &default {
-            let entry = entry.as_object().ok_or_else(|| {
-                throw_js(
-                    &ctx,
-                    &format!(
-                        "{}(\"{}\"): default entry `{}` must be an object",
-                        METHOD, name, key
-                    ),
-                )
-            })?;
-            for (field, v) in entry {
-                let Some((_, ty)) = field_types.iter().find(|(f, _)| f == field) else {
-                    return Err(throw_js(
-                        &ctx,
-                        &format!(
-                            "{}(\"{}\"): default entry `{}` has field `{}`, which `value` does not name",
-                            METHOD, name, key, field
-                        ),
-                    ));
-                };
-                if !map_field_matches(ty, v) {
-                    return Err(throw_js(
-                        &ctx,
-                        &format!(
-                            "{}(\"{}\"): default entry `{}`: field `{}` must be {}",
-                            METHOD, name, key, field, ty
-                        ),
-                    ));
-                }
-            }
-        }
-
-        let mut value_schema = serde_json::Map::new();
-        value_schema.insert("type".into(), serde_json::json!("object"));
-        value_schema.insert("properties".into(), serde_json::Value::Object(properties));
-        if let Some(df) = &display_field {
-            value_schema.insert(
-                "x-display-field".into(),
-                serde_json::json!(format!("/{}", df)),
-            );
-        }
-        let mut field = serde_json::Map::new();
-        field.insert("type".into(), serde_json::json!("object"));
-        field.insert(
-            "additionalProperties".into(),
-            serde_json::Value::Object(value_schema),
-        );
-        field.insert("default".into(), serde_json::Value::Object(default.clone()));
-        if let Some(d) = string_opt(&opts, "description") {
-            field.insert("description".into(), serde_json::json!(d));
-        }
-        self.send_field_registration(&name, serde_json::Value::Object(field));
-
-        let current = self
-            .current_field_value(&name)
-            .filter(|v| v.is_object())
-            .unwrap_or(serde_json::Value::Object(default));
-        fresh_js::serde::to_value(ctx, &current)
+        let value = self.define_config(&ctx, "defineConfigMap", &name, options)?;
+        fresh_js::serde::to_value(ctx, &value)
             .map_err(|e| fresh_js::Error::new_from_js_message("serialize", "", &e.to_string()))
     }
 
@@ -4504,9 +3971,12 @@ impl JsEditorApi {
     ///
     /// @param windowId - The directory of this window's root instead (from
     /// `listWindows()`); `""` for an unknown window.
-    pub fn get_terminal_dir(&self, window_id: fresh_js::function::Opt<u64>) -> String {
+    pub fn get_terminal_dir(
+        &self,
+        #[plugin_api(ts_type = "WindowId")] window_id: fresh_js::function::Opt<String>,
+    ) -> String {
         let working_dir = match self.state_snapshot.read() {
-            Ok(s) => match window_id.0.map(fresh_core::WindowId) {
+            Ok(s) => match window_id.0.map(fresh_core::WindowId::from_string) {
                 Some(id) => match s.windows.iter().find(|w| w.id == id) {
                     Some(w) => w.root.clone(),
                     None => return String::new(),
@@ -4732,6 +4202,10 @@ impl JsEditorApi {
     /// Follows symlinks. Returns `null` for a path that does not exist rather than
     /// throwing. Otherwise returns `{ isFile, isDir, size, readonly }`, with `size`
     /// in bytes.
+    ///
+    /// The web client answers with a promise of the same value (its files
+    /// are the workspace server's), so a plugin that runs there awaits it;
+    /// awaiting the editor's answer costs nothing.
     pub fn file_stat<'js>(
         &self,
         ctx: fresh_js::Ctx<'js>,
@@ -4930,14 +4404,16 @@ impl JsEditorApi {
             })
             .collect();
 
-        let active = snapshot
-            .windows
-            .iter()
-            .find(|w| w.id == snapshot.active_window_id);
+        let Some(window_id) = snapshot.active_window_id.clone() else {
+            return Err(fresh_js::Error::new_from_js_message(
+                "describeWorkspace",
+                "",
+                "the editor has no window yet",
+            ));
+        };
         let description = fresh_core::api::WorkspaceDescription {
             cwd: snapshot.working_dir.clone(),
-            window_id: snapshot.active_window_id.0,
-            stable_id: active.map(|w| w.stable_id.clone()).unwrap_or_default(),
+            window_id,
             windows: snapshot.windows.clone(),
             panes,
             active_split_id,
@@ -5722,6 +5198,55 @@ impl JsEditorApi {
                 hints: parsed_hints,
             })
             .is_ok())
+    }
+
+    #[plugin_api(section = "Document Structure")]
+    /// Declare what the line starting at `lineStart` is in the document
+    /// a compose view of the buffer shows (`DocumentLine`): its block, how
+    /// it continues the one above, and its markup.
+    ///
+    /// A client that draws a compose view as a document — the web client,
+    /// in a proportional font, with sized headings, flowing paragraphs and
+    /// tables — draws the buffer's lines as these blocks. There the blocks
+    /// take the place of the buffer's compose-only conceals, soft breaks,
+    /// virtual lines and virtual text, which draw the same document in
+    /// character cells; its overlays still style the text. The terminal
+    /// editor draws compose views in cells: it checks the declaration and
+    /// keeps nothing of it.
+    ///
+    /// Throws when `line` is not a `DocumentLine`.
+    pub fn add_document_line<'js>(
+        &self,
+        ctx: fresh_js::Ctx<'js>,
+        buffer_id: u32,
+        namespace: String,
+        line_start: u32,
+        #[plugin_api(ts_type = "DocumentLine")] line: fresh_js::Value<'js>,
+    ) -> fresh_js::Result<bool> {
+        let _ = (buffer_id, namespace, line_start);
+        fresh_js::serde::from_value::<fresh_core::api::DocumentLine>(line)
+            .map(|_| true)
+            .map_err(|e| throw_js(&ctx, &format!("addDocumentLine: {}", e)))
+    }
+
+    /// Remove namespace `namespace`'s document lines that start in
+    /// `[start, end)` (`addDocumentLine`).
+    pub fn clear_document_lines_in_range(
+        &self,
+        buffer_id: u32,
+        namespace: String,
+        start: u32,
+        end: u32,
+    ) -> bool {
+        let _ = (buffer_id, namespace, start, end);
+        true
+    }
+
+    /// Remove all of namespace `namespace`'s document lines
+    /// (`addDocumentLine`).
+    pub fn clear_document_line_namespace(&self, buffer_id: u32, namespace: String) -> bool {
+        let _ = (buffer_id, namespace);
+        true
     }
 
     #[plugin_api(section = "File Explorer")]
@@ -6938,45 +6463,17 @@ impl JsEditorApi {
     /// switching back to one does not recreate buffers or restart its
     /// language servers.
     ///
-    /// **Not every id you can read is a window id.** The orchestrator's
-    /// `listWorkspaces()` reports a *negative* `windowId` for a workspace it
-    /// discovered on disk but has never activated — there is no window yet,
-    /// so the negative value is a placeholder, not a handle. Passing one here
-    /// returns `false`; to open such a workspace use
+    /// A workspace the orchestrator lists that has no window yet (one
+    /// discovered on disk, never activated) has an id but no window: this
+    /// does nothing for it; open it with
     /// `getPluginApi("orchestrator").focusWorkspace(workspaceId)`, which
     /// attaches a session at the worktree first.
-    ///
-    /// Returns `false` for any non-positive id rather than throwing.
-    // It used to be declared as an unsigned integer, so a negative id failed
-    // inside the JS→Rust conversion with `Error converting from js 'f64' into
-    // type 'u64': Underflow` — an exception, from a line that looked fine,
-    // naming nothing the caller had written.
-    pub fn set_active_window(&self, id: i64) -> bool {
-        let Some(id) = Self::window_id_arg(id, "setActiveWindow") else {
-            return false;
-        };
+    pub fn set_active_window(&self, #[plugin_api(ts_type = "WindowId")] id: String) -> bool {
         self.command_sender
-            .send(PluginCommand::SetActiveWindow { id })
+            .send(PluginCommand::SetActiveWindow {
+                id: fresh_core::WindowId::from_string(id),
+            })
             .is_ok()
-    }
-
-    /// Validate a JS-supplied window id.
-    ///
-    /// Shared by the two `setActiveWindow*` entry points so they cannot
-    /// disagree about what a negative id means.
-    #[plugin_api(skip)]
-    #[qjs(skip)]
-    fn window_id_arg(id: i64, api: &str) -> Option<fresh_core::WindowId> {
-        if id > 0 {
-            return Some(fresh_core::WindowId(id as u64));
-        }
-        tracing::warn!(
-            "{api}: {id} is not a window id. Negative ids come from \
-             listWorkspaces() for workspaces that have never been activated \
-             (no window exists yet) — open those with the orchestrator's \
-             focusWorkspace(workspaceId) instead."
-        );
-        None
     }
 
     // See `PluginCommand::SetActiveWindowAnimated`.
@@ -6984,30 +6481,36 @@ impl JsEditorApi {
     /// incoming content. `fromEdge`: "top" | "bottom" | "left" |
     /// "right".
     ///
-    /// Same id rules as `setActiveWindow`: a non-positive id returns `false`.
+    /// Same id rules as `setActiveWindow`.
     #[qjs(rename = "setActiveWindowAnimated")]
-    pub fn set_active_window_animated(&self, id: i64, from_edge: String) -> bool {
-        let Some(id) = Self::window_id_arg(id, "setActiveWindowAnimated") else {
-            return false;
-        };
+    pub fn set_active_window_animated(
+        &self,
+        #[plugin_api(ts_type = "WindowId")] id: String,
+        from_edge: String,
+    ) -> bool {
         self.command_sender
-            .send(PluginCommand::SetActiveWindowAnimated { id, from_edge })
+            .send(PluginCommand::SetActiveWindowAnimated {
+                id: fresh_core::WindowId::from_string(id),
+                from_edge,
+            })
             .is_ok()
     }
 
     /// Restrict (and order) the windows that Next/Prev Window cycle
     /// through to `ids`, in this order. An empty array clears the
-    /// override (back to every window, by id). Non-open ids are skipped
-    /// at cycle time.
+    /// override (back to every window, in creation order). Non-open ids
+    /// are skipped at cycle time.
     // See `PluginCommand::SetWindowCycleOrder`.
     #[qjs(rename = "setWindowCycleOrder")]
-    pub fn set_window_cycle_order(&self, ids: Vec<i64>) -> bool {
+    pub fn set_window_cycle_order(
+        &self,
+        #[plugin_api(ts_type = "WindowId[]")] ids: Vec<String>,
+    ) -> bool {
         self.command_sender
             .send(PluginCommand::SetWindowCycleOrder {
                 ids: ids
                     .into_iter()
-                    .filter(|n| *n > 0)
-                    .map(|n| fresh_core::WindowId(n as u64))
+                    .map(fresh_core::WindowId::from_string)
                     .collect(),
             })
             .is_ok()
@@ -7030,14 +6533,42 @@ impl JsEditorApi {
         id
     }
 
+    /// Request `op` of the workspace server, as one of its clients: the
+    /// requests the web client makes (`workspace.list`, `workspace.set`,
+    /// `folder.create`, `folder.rename`, `folder.delete`, ...), with `args`
+    /// as their fields. Resolves with the server's reply; rejects with its
+    /// error. What the server tells its clients arrives in the
+    /// `workspace_server_event` hook.
+    #[plugin_api(async_promise, js_name = "workspaceServer", ts_return = "unknown")]
+    #[qjs(rename = "_workspaceServerStart")]
+    pub fn workspace_server_start<'js>(
+        &self,
+        ctx: fresh_js::Ctx<'js>,
+        op: String,
+        #[plugin_api(ts_type = "Record<string, unknown>")] args: fresh_js::Value<'js>,
+    ) -> u64 {
+        let args = if args.is_undefined() || args.is_null() {
+            serde_json::json!({})
+        } else {
+            js_to_json(&ctx, args)
+        };
+        let id = self.alloc_request_id();
+        let _ = self.command_sender.send(PluginCommand::WorkspaceServer {
+            op,
+            args,
+            callback_id: JsCallbackId::new(id),
+        });
+        id
+    }
+
     /// Close session `id`. Refuses to close the active session or
-    /// the base session (id 1). Logs and no-ops on failure.
+    /// the base session (`WindowInfo.base`). Logs and no-ops on failure.
     ///
     /// The session's buffers close with it.
-    pub fn close_window(&self, id: u64) -> bool {
+    pub fn close_window(&self, #[plugin_api(ts_type = "WindowId")] id: String) -> bool {
         self.command_sender
             .send(PluginCommand::CloseWindow {
-                id: fresh_core::WindowId(id),
+                id: fresh_core::WindowId::from_string(id),
             })
             .is_ok()
     }
@@ -7060,10 +6591,10 @@ impl JsEditorApi {
     /// Eagerly initialise an inactive session's per-session state
     /// (file tree walk, ignore matcher, etc.) without diving.
     /// No-op for the active session or unknown id.
-    pub fn prewarm_window(&self, id: u64) -> bool {
+    pub fn prewarm_window(&self, #[plugin_api(ts_type = "WindowId")] id: String) -> bool {
         self.command_sender
             .send(PluginCommand::PrewarmWindow {
-                id: fresh_core::WindowId(id),
+                id: fresh_core::WindowId::from_string(id),
             })
             .is_ok()
     }
@@ -7115,36 +6646,31 @@ impl JsEditorApi {
     #[plugin_api(section = "Windows")]
     /// Tell the editor that the floating-overlay prompt's
     /// preview pane should render the entire split tree of
-    /// session `id` natively. `0` (or any unknown id) clears the
-    /// override and the preview falls back to the existing
-    /// path-based phantom-leaf renderer. `clearWindowPreview` clears it
-    /// too.
+    /// session `id` natively. An unknown id draws nothing there;
+    /// `clearWindowPreview` clears the override, and the preview falls back
+    /// to the existing path-based phantom-leaf renderer.
     ///
     /// Orchestrator calls this on each prompt-selection-change so
     /// the right pane shows the highlighted session's full
     /// editor UI live — splits, terminals, syntax highlighting,
     /// decorations — at native rendering cost.
-    pub fn preview_window_in_rect(&self, id: u64) -> bool {
-        let sid = if id == 0 {
-            None
-        } else {
-            Some(fresh_core::WindowId(id))
-        };
+    pub fn preview_window_in_rect(&self, #[plugin_api(ts_type = "WindowId")] id: String) -> bool {
         self.command_sender
-            .send(PluginCommand::PreviewWindowInRect { id: sid })
+            .send(PluginCommand::PreviewWindowInRect {
+                id: Some(fresh_core::WindowId::from_string(id)),
+            })
             .is_ok()
     }
 
-    /// Clear the session-preview override. Equivalent to
-    /// `previewWindowInRect(0)` but reads better at call sites.
+    /// Clear the session-preview override.
     pub fn clear_window_preview(&self) -> bool {
         self.command_sender
             .send(PluginCommand::PreviewWindowInRect { id: None })
             .is_ok()
     }
 
-    /// All editor sessions, sorted by id (creation order). Always
-    /// non-empty (the base session is always present).
+    /// All editor sessions, in creation order. Always non-empty (the base
+    /// session is always present).
     ///
     /// Each entry gives the session's id, label and root, among other
     /// fields.
@@ -7160,13 +6686,26 @@ impl JsEditorApi {
         })
     }
 
-    /// The currently active session id. Always present in
+    /// The currently active window's id. Always present in
     /// `listWindows()`.
-    pub fn active_window(&self) -> u64 {
+    #[plugin_api(ts_return = "WindowId")]
+    pub fn active_window<'js>(&self, ctx: fresh_js::Ctx<'js>) -> fresh_js::Result<String> {
+        // The editor names its window before any plugin loads; only a
+        // runtime with no editor behind it has none.
+        match self.active_window_id() {
+            Some(id) => Ok(id.to_string()),
+            None => Err(throw_js(&ctx, "activeWindow: the editor has no window")),
+        }
+    }
+
+    /// The active window's id, once the editor has one.
+    #[plugin_api(skip)]
+    #[qjs(skip)]
+    fn active_window_id(&self) -> Option<fresh_core::WindowId> {
         self.state_snapshot
             .read()
-            .map(|s| s.active_window_id.0)
-            .unwrap_or(1)
+            .ok()
+            .and_then(|s| s.active_window_id.clone())
     }
 
     #[plugin_api(section = "Dialogs & Widgets")]
@@ -7995,21 +7534,23 @@ impl JsEditorApi {
         ctx: fresh_js::Ctx<'js>,
         key: String,
         value: Value<'js>,
-        #[plugin_api(ts_type = "number | null")] window_id: fresh_js::function::Opt<Option<u64>>,
+        #[plugin_api(ts_type = "WindowId | null")] window_id: fresh_js::function::Opt<
+            Option<String>,
+        >,
     ) -> bool {
         let json_value = if value.is_undefined() || value.is_null() {
             None
         } else {
             Some(js_to_json(&ctx, value))
         };
-        let window_id = window_id.0.flatten().map(fresh_core::WindowId);
+        let window_id = window_id.0.flatten().map(fresh_core::WindowId::from_string);
         // Write-through to snapshot's active-session map so the
         // very next getWindowState observes our write without
         // waiting for a tick. A write to another window does not touch
         // the active window's state.
         if let Ok(mut snapshot) = self.state_snapshot.write() {
             // Another window's state has nothing in the snapshot to update.
-            if window_id.is_none_or(|id| id == snapshot.active_window_id) {
+            if window_id.is_none() || window_id == snapshot.active_window_id {
                 match &json_value {
                     Some(v) => {
                         snapshot
@@ -8430,7 +7971,10 @@ impl JsEditorApi {
         let path = match path {
             PluginPath::Local(path) => FileLocation::ThisComputer(path),
             PluginPath::Authority { window, path } => FileLocation::InWindow(WindowPath {
-                window: fresh_core::WindowId(window.unwrap_or_else(|| self.active_window())),
+                window: match window.or_else(|| self.active_window_id()) {
+                    Some(window) => window,
+                    None => return 0,
+                },
                 value: path,
             }),
         };
@@ -9303,7 +8847,7 @@ impl JsEditorApi {
         title: String,
         rows: f64,
         #[plugin_api(
-            ts_type = "{ closable?: boolean; startBlurred?: boolean; scope?: { buffer: number } | { window: number } | 'editor' }"
+            ts_type = "{ closable?: boolean; startBlurred?: boolean; scope?: { buffer: number } | { window: WindowId } | 'editor' }"
         )]
         opts: fresh_js::function::Opt<fresh_js::Value<'js>>,
     ) -> fresh_js::Result<bool> {
@@ -9332,7 +8876,10 @@ impl JsEditorApi {
             }
             Some(serde_json::Value::Object(o)) => fresh_core::api::SectionScopeSpec {
                 editor: false,
-                window: o.get("window").and_then(|v| v.as_u64()),
+                window: o
+                    .get("window")
+                    .and_then(|v| v.as_str())
+                    .map(fresh_core::WindowId::from_string),
                 buffer: o.get("buffer").and_then(|v| v.as_u64()),
             },
             _ => fresh_core::api::SectionScopeSpec::default(),
@@ -10594,7 +10141,7 @@ impl JsEditorApi {
                 relaunch: opts.relaunch,
                 env: opts.env,
                 allow_script: opts.allow_script.unwrap_or(false),
-                adopt_window: opts.adopt_window.map(fresh_core::WindowId),
+                adopt_window: opts.adopt_window,
                 request_id: id,
             });
         Ok(id)
@@ -10645,7 +10192,7 @@ impl JsEditorApi {
     /// example while it shuts down).
     pub fn set_window_preparing(
         &self,
-        id: u64,
+        #[plugin_api(ts_type = "WindowId")] id: String,
         message: String,
         label: Option<String>,
         failed: bool,
@@ -10653,7 +10200,7 @@ impl JsEditorApi {
     ) -> bool {
         self.command_sender
             .send(PluginCommand::SetWindowPreparing {
-                id: fresh_core::WindowId(id),
+                id: fresh_core::WindowId::from_string(id),
                 message,
                 label: label.unwrap_or_default(),
                 failed,
@@ -10674,10 +10221,13 @@ impl JsEditorApi {
         ts_return = "TerminalScreen[]"
     )]
     #[qjs(rename = "_getTerminalScreensStart")]
-    pub fn get_terminal_screens_start(&self, window_id: fresh_js::function::Opt<u64>) -> u64 {
+    pub fn get_terminal_screens_start(
+        &self,
+        #[plugin_api(ts_type = "WindowId")] window_id: fresh_js::function::Opt<String>,
+    ) -> u64 {
         let id = self.alloc_request_id();
         let _ = self.command_sender.send(PluginCommand::GetTerminalScreens {
-            window_id: window_id.0.map(fresh_core::WindowId),
+            window_id: window_id.0.map(fresh_core::WindowId::from_string),
             callback_id: fresh_core::api::JsCallbackId::new(id),
         });
         id
@@ -10712,10 +10262,14 @@ impl JsEditorApi {
     /// owns" rather than reaching at the terminal level. Returns
     /// `false` only when the editor can no longer take commands (for
     /// example while it shuts down).
-    pub fn signal_window(&self, id: f64, signal: String) -> bool {
+    pub fn signal_window(
+        &self,
+        #[plugin_api(ts_type = "WindowId")] id: String,
+        signal: String,
+    ) -> bool {
         self.command_sender
             .send(PluginCommand::SignalWindow {
-                id: fresh_core::WindowId(id as u64),
+                id: fresh_core::WindowId::from_string(id),
                 signal,
             })
             .is_ok()
@@ -12774,7 +12328,7 @@ mod tests {
         }
         fn authority_filesystem(
             &self,
-            _window: Option<u64>,
+            _window: Option<&fresh_core::WindowId>,
         ) -> Arc<dyn fresh_core::services::PluginFilesystem> {
             Arc::clone(&self.fs)
         }
@@ -14817,7 +14371,7 @@ mod tests {
         }
         fn authority_filesystem(
             &self,
-            window: Option<u64>,
+            window: Option<&fresh_core::WindowId>,
         ) -> Arc<dyn fresh_core::services::PluginFilesystem> {
             self.inner.authority_filesystem(window)
         }
@@ -14953,8 +14507,8 @@ mod tests {
                 r#"
             const editor = getEditor();
             editor.createWindow("/tmp/wt-feat", "feat");
-            editor.setActiveWindow(7);
-            editor.closeWindow(3);
+            editor.setActiveWindow("ws-7");
+            editor.closeWindow("ws-3");
         "#,
                 "test.js",
             )
@@ -14972,7 +14526,7 @@ mod tests {
         let activate = rx.try_recv().unwrap();
         match activate {
             fresh_core::api::PluginCommand::SetActiveWindow { id } => {
-                assert_eq!(id, fresh_core::WindowId(7));
+                assert_eq!(id, fresh_core::WindowId::from_string("ws-7"));
             }
             other => panic!("Expected SetActiveWindow, got {:?}", other),
         }
@@ -14980,7 +14534,7 @@ mod tests {
         let close = rx.try_recv().unwrap();
         match close {
             fresh_core::api::PluginCommand::CloseWindow { id } => {
-                assert_eq!(id, fresh_core::WindowId(3));
+                assert_eq!(id, fresh_core::WindowId::from_string("ws-3"));
             }
             other => panic!("Expected CloseWindow, got {:?}", other),
         }
@@ -14998,8 +14552,8 @@ mod tests {
             let mut state = state_snapshot.write().unwrap();
             state.windows = vec![
                 fresh_core::api::WindowInfo {
-                    id: fresh_core::WindowId(1),
-                    stable_id: "ws-main".into(),
+                    id: fresh_core::WindowId::from_string("ws-main"),
+                    base: true,
                     label: "main".into(),
                     root: std::path::PathBuf::from("/repo"),
                     project_path: std::path::PathBuf::from("/repo"),
@@ -15007,8 +14561,8 @@ mod tests {
                     remote: None,
                 },
                 fresh_core::api::WindowInfo {
-                    id: fresh_core::WindowId(2),
-                    stable_id: "ws-feat-auth".into(),
+                    id: fresh_core::WindowId::from_string("ws-feat-auth"),
+                    base: false,
                     label: "feat-auth".into(),
                     root: std::path::PathBuf::from("/wt/feat-auth"),
                     project_path: std::path::PathBuf::from("/wt/feat-auth"),
@@ -15016,7 +14570,7 @@ mod tests {
                     remote: None,
                 },
             ];
-            state.active_window_id = fresh_core::WindowId(2);
+            state.active_window_id = Some(fresh_core::WindowId::from_string("ws-feat-auth"));
         }
 
         let services = Arc::new(fresh_core::services::NoopServiceBridge);
@@ -15047,11 +14601,11 @@ mod tests {
                 let count: u32 = global.get("_sessionCount").unwrap();
                 let label: String = global.get("_secondLabel").unwrap();
                 let root: String = global.get("_secondRoot").unwrap();
-                let active: u32 = global.get("_activeId").unwrap();
+                let active: String = global.get("_activeId").unwrap();
                 assert_eq!(count, 2);
                 assert_eq!(label, "feat-auth");
                 assert_eq!(root, "/wt/feat-auth");
-                assert_eq!(active, 2);
+                assert_eq!(active, "ws-feat-auth");
             });
     }
 
@@ -15067,7 +14621,7 @@ mod tests {
                 BufferId(0),
                 BufferInfo {
                     id: BufferId(0),
-                    window_id: 1,
+                    window_id: fresh_core::WindowId::from_string("ws-1"),
                     path: Some(PathBuf::from("/test1.txt")),
                     name: "test1.txt".to_string(),
                     modified: false,
@@ -15090,7 +14644,7 @@ mod tests {
                 BufferId(1),
                 BufferInfo {
                     id: BufferId(1),
-                    window_id: 1,
+                    window_id: fresh_core::WindowId::from_string("ws-1"),
                     path: Some(PathBuf::from("/test2.txt")),
                     name: "test2.txt".to_string(),
                     modified: true,

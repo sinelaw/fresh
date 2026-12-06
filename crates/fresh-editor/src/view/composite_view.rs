@@ -2,9 +2,14 @@
 //!
 //! Manages viewport, cursor, and focus state for composite buffer rendering.
 
+use crate::model::buffer::TextBuffer;
 use crate::model::composite_buffer::{CompositeBuffer, CompositeLayout};
 use crate::model::cursor::Cursors;
 use crate::model::event::BufferId;
+use crate::primitives::display_width::char_width;
+use crate::view::ui::view_pipeline::{should_show_line_number, ViewLine, ViewLineIterator};
+use std::collections::HashMap;
+use std::ops::Range;
 
 /// The line-number gutter each composite pane draws before its text.
 pub const PANE_GUTTER_WIDTH: u16 = 4;
@@ -390,6 +395,131 @@ impl CompositeViewState {
 pub struct PaneViewport {
     /// Horizontal scroll offset for this pane
     pub left_column: usize,
+}
+
+/// One cell of a pane's row as a composite draws it: a character of the
+/// line as laid out ([`ViewLine::text`]: tabs expanded), the columns it
+/// takes, the source byte it came from, and whether it is a changed
+/// character, selected, or under the cursor.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PaneCell {
+    pub ch: char,
+    pub width: usize,
+    pub source_byte: Option<usize>,
+    pub changed: bool,
+    pub selected: bool,
+    pub cursor: bool,
+}
+
+/// A pane's row of text as a composite draws it, from its first column
+/// shown: the cells, the columns they take, and where the cursor is drawn
+/// in the blank after them (columns past the last cell), if there.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PaneRow {
+    pub cells: Vec<PaneCell>,
+    pub rendered: usize,
+    pub padding_cursor: Option<usize>,
+}
+
+/// Line `view_line` of a pane laid out in `max_width` columns from column
+/// `left_column`: each character a cell of its display width, marked
+/// changed where its index is in `inline_ranges`, selected where its
+/// column is in `selection_cols`, and the cursor's cell where its column
+/// is `cursor_column` (`show_cursor`: the row holds the cursor). The
+/// editor's renderer styles these cells, and the workspace server sends
+/// them to a client that draws composites itself.
+pub fn pane_row(
+    view_line: &ViewLine,
+    left_column: usize,
+    max_width: usize,
+    show_cursor: bool,
+    cursor_column: usize,
+    inline_ranges: &[Range<usize>],
+    selection_cols: Option<(usize, usize)>,
+) -> PaneRow {
+    let mut row = PaneRow::default();
+    let mut col = 0usize;
+    for (char_idx, ch) in view_line.text.chars().enumerate() {
+        let cw = char_width(ch);
+        // Skip characters before left_column
+        if col < left_column {
+            col += cw;
+            continue;
+        }
+        if row.rendered >= max_width {
+            break;
+        }
+        row.cells.push(PaneCell {
+            ch,
+            width: cw,
+            source_byte: view_line.char_source_bytes.get(char_idx).and_then(|b| *b),
+            changed: inline_ranges.iter().any(|r| r.contains(&char_idx)),
+            selected: selection_cols
+                .map(|(start, end)| col >= start && col < end)
+                .unwrap_or(false),
+            cursor: show_cursor && col == cursor_column,
+        });
+        col += cw;
+        row.rendered += cw;
+    }
+    if row.rendered < max_width {
+        let cursor_visual = cursor_column.saturating_sub(left_column);
+        if show_cursor && cursor_visual >= row.rendered && cursor_visual < max_width {
+            row.padding_cursor = Some(cursor_visual - row.rendered);
+        }
+    }
+    row
+}
+
+/// Each source line's index in `lines`, a pane's [`ViewLine`]s laid out
+/// from the start of line `first_line`: a row that shows a line number
+/// starts the next line.
+pub fn view_line_index(lines: &[ViewLine], first_line: usize) -> HashMap<usize, usize> {
+    let mut index = HashMap::new();
+    let mut current_line = first_line;
+    for (idx, view_line) in lines.iter().enumerate() {
+        if should_show_line_number(view_line) {
+            index.insert(current_line, idx);
+            current_line += 1;
+        }
+    }
+    index
+}
+
+/// Lines `first_line..=last_line` of `buffer` laid out as a composite pane
+/// lays out its source's lines (wrapping off, tabs `tab_size` wide), by
+/// the editor's view pipeline: its base tokens and [`ViewLineIterator`].
+/// For a source with no decorations of its own (a workspace server's
+/// composite, whose sources are texts and documents) this is what the
+/// editor's renderer builds. With each line's index.
+pub fn source_view_lines(
+    buffer: &mut TextBuffer,
+    first_line: usize,
+    last_line: usize,
+    tab_size: usize,
+) -> (Vec<ViewLine>, HashMap<usize, usize>) {
+    let top_byte = buffer.line_start_offset(first_line).unwrap_or(0);
+    let is_binary = buffer.is_binary();
+    let line_ending = buffer.line_ending();
+    let tokens = crate::view::ui::split_rendering::SplitRenderer::build_base_tokens_for_hook(
+        buffer,
+        top_byte,
+        80,
+        last_line - first_line + 10,
+        is_binary,
+        line_ending,
+    );
+    let at_buffer_end = tokens
+        .iter()
+        .filter_map(|t| t.source_offset)
+        .max()
+        .unwrap_or(0)
+        + 2
+        >= buffer.len();
+    let lines: Vec<ViewLine> =
+        ViewLineIterator::new(&tokens, is_binary, !is_binary, tab_size, at_buffer_end).collect();
+    let index = view_line_index(&lines, first_line);
+    (lines, index)
 }
 
 #[cfg(test)]

@@ -190,14 +190,11 @@ fn launch_in_project_roots_rendered_ui_at_project() {
     );
 }
 
-/// Find the window id whose root equals `root` (scans the small
-/// monotonic id space).
+/// Find the window id whose root equals `root`.
 fn window_id_with_root(h: &EditorTestHarness, root: &Path) -> WindowId {
-    for id in 1..=64u64 {
-        if let Some(w) = h.editor().session(WindowId(id)) {
-            if w.root == root {
-                return WindowId(id);
-            }
+    for id in h.editor().window_ids_sorted() {
+        if h.editor().session(id.clone()).is_some_and(|w| w.root == root) {
+            return id;
         }
     }
     panic!("no window rooted at {}", root.display());

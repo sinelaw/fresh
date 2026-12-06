@@ -71,7 +71,7 @@ await editor.splitWindow({
   direction: "horizontal",
   place: "before",
   ratio: 0.7,
-  file: "crates/fresh-editor/src/server/command_access.rs",
+  file: "crates/fresh-editor/src/session_daemon/command_access.rs",
 });
 await editor.splitWindow({
   direction: "vertical",
@@ -112,7 +112,7 @@ echo 'return editor.getPluginApi("orchestrator").newWorkspace({ agent: "claude",
 ```
 
 ```json
-{"workspaceId":"ws-18c8fc1278905b84-6","windowId":7,"root":"…/orchestrator/fresh-2"}
+{"workspaceId":"ws-18c8fc1278905b84-6","root":"…/orchestrator/fresh-2"}
 ```
 
 That is a git worktree, a window, and an agent running in it — one line, and it resolves once the workspace is actually up.
@@ -141,7 +141,7 @@ Archiving a workspace does not destroy it: the worktree moves to a graveyard and
 ```sh
 echo '
   const orch = editor.getPluginApi("orchestrator");
-  return orch.listArchived().map(a => `${a.name}  ${a.branch}  ${a.archivedAt}`);
+  return (await orch.listArchived()).map(a => `${a.name}  ${a.branch}  ${a.archivedAt}`);
 ' | fresh --cmd script run
 ```
 

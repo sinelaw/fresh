@@ -923,10 +923,15 @@ node's.
 
 ### The web
 
-**The web does not use the shell.** It is a client-side app on the core's data
-and commands — buffers served as views of visual lines, editing as commands —
-and owns all of its UI; the descriptions, elements, layout and display list
-here are the terminal's. See [web-ui.md](web-ui.md).
+**The web does not use the shell.** It is a client-side app on the core's
+data and commands — buffers served as views of visual lines, editing as
+commands — and owns its own UI, plugin widget panels included: the page's
+widget runtime (`web-client/app/js/widget_runtime.js`) reads a plugin's
+widget spec and draws real controls, with the editor's `PanelHost` as the
+reference for what each kind does with keys and focus. (The workspace
+server once laid browser panels out with the shell and answered
+`widget.*` ops with cells; that is gone.) See [web-ui.md](web-ui.md) and
+the web client's README.
 
 ### The shell's stylesheet
 

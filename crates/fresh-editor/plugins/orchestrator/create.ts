@@ -45,12 +45,12 @@ export interface Creator {
   // holds the pending ids waiting their turn. Local creates have no such
   // constraint and run immediately, in parallel.
   remoteAttachBusy: boolean;
-  remoteCreateQueue: number[];
+  remoteCreateQueue: WindowId[];
   // The pending id whose remote connect is currently in flight (null when
   // none). Dismissing exactly this row must tear the connect down via
   // `cancelRemoteAgent`; a queued row hasn't started one.
-  remoteInFlightId: number | null;
-  createOutcomeResolvers: Map<number, (r: CreateOutcome) => void>;
+  remoteInFlightId: WindowId | null;
+  createOutcomeResolvers: Map<WindowId, (r: CreateOutcome) => void>;
 }
 
 export function createCreator(dock: DockView, form: FormView, sessions: Sessions, dockStore: DockStore, hostKey: HostKeyQuestion, placeholders: PlaceholderPages): Creator {
@@ -65,7 +65,7 @@ export function createCreator(dock: DockView, form: FormView, sessions: Sessions
     remoteAttachBusy: false,
     remoteCreateQueue: [],
     remoteInFlightId: null,
-    createOutcomeResolvers: new Map<number, (r: CreateOutcome) => void>(),
+    createOutcomeResolvers: new Map<WindowId, (r: CreateOutcome) => void>(),
   };
 }
 
@@ -116,7 +116,7 @@ export async function startPendingWorkspace(
   cr: Creator,
   spec: CreateSpec,
   opts?: { restored?: boolean; visit?: boolean; label?: string },
-): Promise<number> {
+): Promise<WindowId> {
   const restored = opts?.restored === true;
   const remoteFacet: RemoteFacet | undefined =
     spec.backend === "local" ? undefined : { ...spec.facet };
@@ -132,8 +132,7 @@ export async function startPendingWorkspace(
   // after the click interrupts whatever the user moved on to.
   const visit = !restored && opts?.visit === true;
 
-  let id: number;
-  let stableId: string | undefined;
+  let id: WindowId;
   let bufferId: number | undefined;
   let root: string;
   if (spec.backend === "local") {
@@ -147,7 +146,6 @@ export async function startPendingWorkspace(
       activate: visit,
     });
     id = born.windowId;
-    stableId = born.stableId || undefined;
     bufferId = born.bufferId || undefined;
     root = spec.projectPath;
   } else {
@@ -174,13 +172,11 @@ export async function startPendingWorkspace(
       activate: visit,
     });
     id = born.windowId;
-    stableId = born.stableId || undefined;
     bufferId = born.bufferId || undefined;
     root = `pending:${id}`;
   }
   putSession(cr.sessions, id, {
     id,
-    stableId,
     label,
     hostLabel: label,
     root,
@@ -218,7 +214,7 @@ export async function startPendingWorkspace(
 
 // Dispatch the background worker for a placeholder (local runs immediately;
 // remote queues behind any in-flight connect).
-export function launchPendingCreate(cr: Creator, id: number): void {
+export function launchPendingCreate(cr: Creator, id: WindowId): void {
   const s = getSession(cr.sessions, id);
   if (!s || !s.pending) return;
   if (s.pending.spec.backend === "local") void runCreateJob(cr, id, (i) => runLocalCreate(cr, i));
@@ -241,10 +237,8 @@ export function launchPendingCreate(cr: Creator, id: number): void {
 
 export interface CreateOutcome {
   ok: boolean;
-  /// Per-process window handle. Valid until this editor exits.
-  windowId?: number;
-  /// Durable workspace identity — the id to keep. Survives restarts.
-  workspaceId?: string;
+  /// Its window's id: the workspace's durable identity, the id to keep.
+  workspaceId?: WindowId;
   /// The workspace's root directory (its worktree, when it has one).
   root?: string;
   error?: string;
@@ -252,7 +246,7 @@ export interface CreateOutcome {
 
 // Await the outcome of the pending create `id`. The promise settles exactly
 // once; a create that is dismissed or fails settles with `ok: false`.
-export function awaitCreateOutcome(cr: Creator, id: number): Promise<CreateOutcome> {
+export function awaitCreateOutcome(cr: Creator, id: WindowId): Promise<CreateOutcome> {
   return new Promise((resolve) => {
     cr.createOutcomeResolvers.set(id, resolve);
   });
@@ -260,7 +254,7 @@ export function awaitCreateOutcome(cr: Creator, id: number): Promise<CreateOutco
 
 // Settle a pending create's outcome, if anyone is waiting on it. Safe to call
 // on every terminal path — a create nobody awaited simply has no resolver.
-export function settleCreateOutcome(cr: Creator, id: number, outcome: CreateOutcome): void {
+export function settleCreateOutcome(cr: Creator, id: WindowId, outcome: CreateOutcome): void {
   const resolve = cr.createOutcomeResolvers.get(id);
   if (!resolve) return;
   cr.createOutcomeResolvers.delete(id);
@@ -270,14 +264,14 @@ export function settleCreateOutcome(cr: Creator, id: number, outcome: CreateOutc
 // A create that ends without a result (its row was dismissed or its window
 // closed) still answers whoever awaits it. Settling is first-wins, so this is
 // a no-op after a success or a `failPending`.
-export function settleDismissed(cr: Creator, id: number): void {
+export function settleDismissed(cr: Creator, id: WindowId): void {
   settleCreateOutcome(cr, id, { ok: false, error: "workspace creation was dismissed" });
 }
 
 // Run one attempt at a create. Whatever way it ends, a caller awaiting the
 // create gets an answer: success and failure settle inside `run`, and any
 // other ending (a dismissal noticed at a checkpoint, a throw) settles here.
-export async function runCreateJob(cr: Creator, id: number, run: (id: number) => Promise<void>): Promise<void> {
+export async function runCreateJob(cr: Creator, id: WindowId, run: (id: WindowId) => Promise<void>): Promise<void> {
   try {
     await run(id);
     settleDismissed(cr, id);
@@ -298,7 +292,7 @@ export function setPendingStatus(cr: Creator, s: AgentSession, message: string):
 // same line narrates the dock row and — for a workspace that already owns a
 // window — the page inside it, so the user sees one story whether they are
 // watching the list or sitting in the workspace.
-export function setPendingMessage(cr: Creator, id: number, msg: string): void {
+export function setPendingMessage(cr: Creator, id: WindowId, msg: string): void {
   const s = getSession(cr.sessions, id);
   if (!s || !s.pending) return;
   setPendingStatus(cr, s, msg);
@@ -307,7 +301,7 @@ export function setPendingMessage(cr: Creator, id: number, msg: string): void {
 
 // Keep the placeholder's label in step with the resolved session name (local
 // auto-generates it only inside the worker).
-export function relabelPending(cr: Creator, id: number, label: string): void {
+export function relabelPending(cr: Creator, id: WindowId, label: string): void {
   const s = getSession(cr.sessions, id);
   if (!s || !s.pending || !label || s.label === label) return;
   // A manual rename outranks the auto-resolved name: the user may well have
@@ -323,7 +317,7 @@ export function relabelPending(cr: Creator, id: number, label: string): void {
 
 // Flip a placeholder into its error state with `reason`, surfacing it on the
 // row (and the status bar) and dropping it from the persisted set.
-export function failPending(cr: Creator, id: number, reason: string): void {
+export function failPending(cr: Creator, id: WindowId, reason: string): void {
   const s = getSession(cr.sessions, id);
   if (!s || !s.pending) return;
   s.pending.phase = "error";
@@ -345,14 +339,14 @@ export function failPending(cr: Creator, id: number, reason: string): void {
 // Return keyboard focus to the window that was active before a spawn/attach
 // dove into its new window — the "stay put, mark ready" contract. Safe if the
 // target window has since closed.
-export function restoreActiveWindow(id: number): void {
-  if (id <= 0 || editor.activeWindow() === id) return;
+export function restoreActiveWindow(id: WindowId): void {
+  if (editor.activeWindow() === id) return;
   if (!editor.listWindows().some((w) => w.id === id)) return;
   editor.setActiveWindow(id);
 }
 
 // Re-run a failed or paused (restored) placeholder from scratch.
-export function retryPending(cr: Creator, id: number): void {
+export function retryPending(cr: Creator, id: WindowId): void {
   const s = getSession(cr.sessions, id);
   if (!s || !s.pending) return;
   s.pending.phase = "creating";
@@ -366,7 +360,7 @@ export function retryPending(cr: Creator, id: number): void {
 // Drop a placeholder for good. If it is the remote connect currently in
 // flight, tear that connect down first (the host's `cancelRemoteAgent`
 // cancels the single in-flight attach); a queued one is just removed.
-export function dismissPending(cr: Creator, id: number): void {
+export function dismissPending(cr: Creator, id: WindowId): void {
   const s = getSession(cr.sessions, id);
   if (!s || !s.pending) return;
   settleDismissed(cr, id);
@@ -379,19 +373,17 @@ export function dismissPending(cr: Creator, id: number): void {
   const qi = cr.remoteCreateQueue.indexOf(id);
   if (qi >= 0) cr.remoteCreateQueue.splice(qi, 1);
   dropSession(cr.sessions, id);
-  // A local placeholder owns a real window; dismissing the workspace has to
-  // close it, or the user is left sitting in a page for a create that is no
+  // A placeholder owns a real window; dismissing the workspace has to close
+  // it, or the user is left sitting in a page for a create that is no
   // longer running. Move off it first — the host refuses to close the active
   // window — and mark it closing so `reconcileSessions` doesn't resurrect
   // the row from the host snapshot before the close lands.
-  if (id > 0) {
-    markClosing(cr.sessions, id);
-    if (editor.activeWindow() === id) {
-      const other = editor.listWindows().find((w) => w.id !== id);
-      if (other) editor.setActiveWindow(other.id);
-    }
-    editor.closeWindow(id);
+  markClosing(cr.sessions, id);
+  if (editor.activeWindow() === id) {
+    const other = editor.listWindows().find((w) => w.id !== id);
+    if (other) editor.setActiveWindow(other.id);
   }
+  editor.closeWindow(id);
   savePendingSpecs(cr);
   cr.dock.followActive();
 }
@@ -418,7 +410,7 @@ export async function freeWorktreeName(projectPath: string, name: string): Promi
   const repoRoot = (await resolveCanonicalRepoRoot(projectPath)) ?? projectPath;
   const taken = async (n: string): Promise<boolean> => {
     const root = editor.pathJoin(editor.getDataDir(), "orchestrator", slugify(repoRoot), n);
-    if (editor.fileExists(editor.localPath(root))) return true;
+    if (await editor.fileExists(editor.localPath(root))) return true;
     const ref = await spawnCollect(
       "git",
       ["-C", repoRoot, "rev-parse", "--verify", "--quiet", `refs/heads/${n}`],
@@ -443,7 +435,7 @@ export async function freeWorktreeName(projectPath: string, name: string): Promi
 // Because a local create has real side effects (a worktree on disk, a spawned
 // window), the checkpoints after those effects undo them rather than just
 // bailing — so a dismissed create leaves nothing behind.
-export async function runLocalCreate(cr: Creator, id: number): Promise<void> {
+export async function runLocalCreate(cr: Creator, id: WindowId): Promise<void> {
   const s0 = getSession(cr.sessions, id);
   if (!s0 || !s0.pending || s0.pending.spec.backend !== "local") return;
   const spec = s0.pending.spec;
@@ -482,14 +474,14 @@ export async function runLocalCreate(cr: Creator, id: number): Promise<void> {
 
   // Recovery idempotency: a worktree left on disk by an interrupted run is
   // reused rather than re-added (a re-add would fail and error the row).
-  const rootExists = createWorktree && editor.fileExists(editor.localPath(root));
+  const rootExists = createWorktree && (await editor.fileExists(editor.localPath(root)));
   // Whether *this* run put the worktree on disk (vs. reusing an existing one),
   // so a mid-flight dismissal can remove exactly what it created.
   let addedWorktree = false;
   if (createWorktree && !rootExists) {
     setPendingMessage(cr, id, editor.t("dock.pending_adding_worktree"));
     const parent = editor.pathDirname(root);
-    if (!editor.createDir(editor.localPath(parent))) {
+    if (!(await editor.createDir(editor.localPath(parent)))) {
       failPending(cr, id, editor.t("err.mkdir_failed", { path: parent }));
       return;
     }
@@ -646,7 +638,7 @@ export async function runLocalCreate(cr: Creator, id: number): Promise<void> {
   const teach = teachEntry?.systemPrompt ?? null;
 
   const argv = splitAgentCmd(cmd);
-  const { launch: launchArgv, resume: resumeArgv, relaunch, transcript } = resolveAgentLaunch(argv, {
+  const { launch: launchArgv, resume: resumeArgv, relaunch, transcript } = await resolveAgentLaunch(argv, {
     auto: spec.auto,
     prompt: spec.startPrompt,
     systemPrompt: teach ? FRESH_CLI_SYSTEM_PROMPT : undefined,
@@ -672,11 +664,10 @@ export async function runLocalCreate(cr: Creator, id: number): Promise<void> {
       relaunch,
       // Only on this computer: the agent's config folder (and so its
       // transcript) is read from here, and a remote one's is elsewhere.
-      resumeRequires: transcript && isLocalDir(root) ? transcript(root) : undefined,
+      resumeRequires: transcript && (await isLocalDir(root)) ? transcript(root) : undefined,
       // Grow the placeholder the user has been looking at (and may have
-      // renamed or filed away) into the live session, keeping its window id
-      // and durable workspace id.
-      adoptWindow: id > 0 ? id : undefined,
+      // renamed or filed away) into the live session, keeping its window id.
+      adoptWindow: id,
       // Always mint the capability token bound to this window so
       // `fresh --cmd script ...` from inside the workspace is authorised —
       // whether or not the agent was taught about it. `teach` only gates the
@@ -703,7 +694,7 @@ export async function runLocalCreate(cr: Creator, id: number): Promise<void> {
       return;
     }
     // Creating it is the user's doing: it is dated today until they type in it.
-    recordInteraction(cr.dockStore, result.stableId || undefined, normRoot(root));
+    recordInteraction(cr.dockStore, winId, normRoot(root));
     // Tag the new window by id: a background or scripted create leaves
     // another window active, and the tag must not land there (#3786).
     editor.setWindowState("project_path", effectiveProjectPath, winId);
@@ -722,8 +713,7 @@ export async function runLocalCreate(cr: Creator, id: number): Promise<void> {
     savePendingSpecs(cr);
     putSession(cr.sessions, winId, {
       id: winId,
-      stableId: result.stableId || undefined,
-      label: customNameFor(cr.dockStore, result.stableId || undefined, root) ?? sessionName,
+      label: customNameFor(cr.dockStore, winId, root) ?? sessionName,
       hostLabel: sessionName,
       root,
       // Keep the slot the row has occupied since the user asked for it, so
@@ -733,19 +723,15 @@ export async function runLocalCreate(cr: Creator, id: number): Promise<void> {
       sharedWorktree,
       terminalId: result.terminalId,
       state: "idle",
-      // Quiet, not unheard-from (`null` would show `?`): the shell's first
-      // prompt arrives before this row exists, so it never stamps it.
-      lastOutputAt: 0,
+      lastOutputAt: null,
       createdAt: Date.now(),
       branch: reportedBranch || undefined,
     });
-    // The workspace exists and is running: hand a waiting caller its ids. The
-    // durable `stableId` is minted with the window, so it is already final —
-    // this is the only moment it can be reported from.
+    // The workspace exists and is running: hand a waiting caller its id,
+    // minted with the window, so already final.
     settleCreateOutcome(cr, id, {
       ok: true,
-      windowId: winId,
-      workspaceId: result.stableId,
+      workspaceId: winId,
       root,
     });
     // Put the active window back where it was a moment ago. This is NOT the
@@ -767,7 +753,7 @@ export async function runLocalCreate(cr: Creator, id: number): Promise<void> {
 }
 
 // Queue a remote placeholder and pump the (serialised) remote worker.
-export function enqueueRemoteCreate(cr: Creator, id: number): void {
+export function enqueueRemoteCreate(cr: Creator, id: WindowId): void {
   const s = getSession(cr.sessions, id);
   if (s?.pending && cr.remoteInFlightId !== null) {
     // Something is already connecting — show that this one is waiting.
@@ -781,7 +767,7 @@ export function enqueueRemoteCreate(cr: Creator, id: number): void {
 // placeholders that were dismissed or errored while waiting.
 export function pumpRemoteQueue(cr: Creator): void {
   if (cr.remoteAttachBusy) return;
-  let next: number | undefined;
+  let next: WindowId | undefined;
   for (;;) {
     next = cr.remoteCreateQueue.shift();
     if (next === undefined) return;
@@ -804,7 +790,7 @@ export function pumpRemoteQueue(cr: Creator): void {
 // any other. `attachRemoteAgent` resolves only once the authority AND the
 // born-attached window exist, so the placeholder is dropped only when the
 // session is truly real.
-export async function runRemoteCreate(cr: Creator, id: number): Promise<void> {
+export async function runRemoteCreate(cr: Creator, id: WindowId): Promise<void> {
   const s = getSession(cr.sessions, id);
   if (
     !s || !s.pending ||
@@ -902,9 +888,9 @@ export async function runRemoteCreate(cr: Creator, id: number): Promise<void> {
     }
     // Grow the placeholder the user has been sitting in since they pressed
     // Create into the live session, rather than minting a second window
-    // beside it. Keeps its window id, its durable workspace id and its dock
-    // slot across the connect — the same adoption the local path does.
-    if (id > 0) spec.spec.adopt_window = id;
+    // beside it. Keeps its window id and its dock slot across the connect —
+    // the same adoption the local path does.
+    spec.spec.adopt_window = id;
     await editor.attachRemoteAgent(spec.spec);
     // Success: the workspace is live in the window the user has been sitting
     // in. Its page has done its job, so take it down before the row is
@@ -921,8 +907,7 @@ export async function runRemoteCreate(cr: Creator, id: number): Promise<void> {
     const born = editor.listWindows().find((w) => w.id === bornId);
     settleCreateOutcome(cr, id, {
       ok: true,
-      windowId: bornId,
-      workspaceId: born?.stable_id,
+      workspaceId: bornId,
       root: born?.root,
     });
     if (spec.persistCmd) editor.setGlobalState("orchestrator.last_cmd", spec.persistCmd);

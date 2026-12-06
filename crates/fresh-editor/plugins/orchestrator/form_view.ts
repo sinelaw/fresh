@@ -9,13 +9,13 @@ import { machinePicker } from "../lib/pickers.ts";
 import { type WidgetSpec, button, col, dropdown, endRow, label, labeledSection, radio, row, spacer, text, toggle } from "../lib/widgets.ts";
 import { agentEntryForCmd, agentPresets } from "./agents.ts";
 import { type NewSessionForm, type WorkspaceForm } from "./form_state.ts";
-import { FORM_LABEL_W, NOTE_STYLE, WARN_STYLE, actionButton, field, fieldColumnRow, fieldNote, footerRule, formLabel, formRoomy, gap, noteText, sectionHeader, splitPlaceholder, withAccel } from "./form_widgets.ts";
+import { FORM_LABEL_W, NOTE_STYLE, WARN_STYLE, actionButton, field, fieldColumnRow, fieldNote, footerRule, formLabel, formRoomy, gap, noteText, readout, sectionHeader, splitPlaceholder, withAccel } from "./form_widgets.ts";
 import { loadMachines, machineById, machineKindTag, machineSummary } from "./machines.ts";
 import { sessionNameBaseFor } from "./names.ts";
 import { type PlaceAsk, placeAskRows, placeGoLabel, placeReady } from "./projects_dialog.ts";
 import { type MachineOption, loadRepositories, machineKeyLabel, machineOptionKey, repoById, sameRemote } from "./repositories.ts";
 import { allSessions, getSession } from "./sessions.ts";
-import { isHostKeyFailure, isLocalDir } from "./ssh.ts";
+import { isHostKeyFailure } from "./ssh.ts";
 import { type AgentSession, type Repository } from "./types.ts";
 import { expandHome, homeDir, slugify, tildePath } from "./util.ts";
 
@@ -686,7 +686,7 @@ export function repoWhereRows(wf: WorkspaceForm, f: NewSessionForm, r: Repositor
     return [label(editor.t(line, { path: tildePath(clone) }), { labelWidth: FORM_LABEL_W, style: NOTE_STYLE, wrap: true })];
   }
   return [
-    label(`${formLabel(r.kind === "folder" ? "repo.folder" : "form.main_clone").padStart(FORM_LABEL_W)}: ${tildePath(clone)}`),
+    readout(formLabel(r.kind === "folder" ? "repo.folder" : "form.main_clone"), tildePath(clone)),
     fieldColumnRow(actionButton(editor.t("form.change_clone"), "change_clone")),
   ];
 }
@@ -853,14 +853,13 @@ export function localProjectDefault(wf: WorkspaceForm): string {
   if (!activeIsRemote) return cwd;
   // Active window is remote: pick the lowest-id local (non-remote, non-
   // discovered) session's root — in practice the launch/base window. If there
-  // is no local session at all, the remote cwd is only usable if the same
-  // folder happens to exist here; otherwise the home folder, rather than a
-  // default the form would flag as missing.
+  // is no local session at all, the home folder: the remote cwd names a
+  // folder on the other machine.
   let base: AgentSession | null = null;
   for (const s of allSessions(wf.sessions)) {
     if (s.remote || s.discovered) continue;
     if (base === null || s.id < base.id) base = s;
   }
   if (base) return base.root;
-  return isLocalDir(cwd) ? cwd : homeDir() || cwd;
+  return homeDir() || cwd;
 }

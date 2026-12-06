@@ -571,6 +571,16 @@ impl EditRuleRegistry {
 /// rules, then the plugin-registered sets for the language. The first rule
 /// that applies wins, so a configured rule shadows a plugin's rule for the
 /// same line, and `"edit_rules": []` leaves only the plugins' rules.
+/// Byte length of the longest common prefix of `a` and `b`, on a character
+/// boundary of both: how much of a line's text before the cursor a rule's
+/// rewrite keeps.
+pub fn common_prefix_len(a: &str, b: &str) -> usize {
+    a.char_indices()
+        .zip(b.chars())
+        .find(|((_, ca), cb)| ca != cb)
+        .map_or(a.len().min(b.len()), |((i, _), _)| i)
+}
+
 #[derive(Clone, Copy)]
 pub struct BufferEditRules<'a> {
     pub language: &'a str,

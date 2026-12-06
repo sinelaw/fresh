@@ -219,7 +219,7 @@ pub struct Workspace {
     /// the next save re-keys the file (then retires the root-keyed
     /// duplicate).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub stable_id: Option<String>,
+    pub stable_id: Option<fresh_core::WindowId>,
 }
 
 /// Now, in Unix epoch milliseconds — the clock behind
@@ -235,19 +235,12 @@ pub fn now_millis() -> u64 {
         .as_millis() as u64
 }
 
-/// Mint a new durable workspace identity: creation-time nanoseconds plus a
+/// Mint a new durable workspace identity — a window's id
+/// ([`fresh_core::WindowId::generate`]): creation-time nanoseconds plus a
 /// process-local sequence number, so two windows created in the same
 /// instant (e.g. a test spawning windows in a loop) can never collide.
-/// Deliberately dependency-free (same approach as the recovery service's
-/// `generate_buffer_id`).
-pub fn generate_stable_id() -> String {
-    use std::sync::atomic::{AtomicU64, Ordering};
-    static SEQ: AtomicU64 = AtomicU64::new(0);
-    let nanos = std::time::SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    format!("ws-{:x}-{:x}", nanos, SEQ.fetch_add(1, Ordering::Relaxed))
+pub fn generate_stable_id() -> fresh_core::WindowId {
+    fresh_core::WindowId::generate()
 }
 
 /// Skip-serialize predicate so workspace files for ordinary local sessions
@@ -346,7 +339,7 @@ pub struct SerializedSplitViewState {
 // the fields are simply ignored.
 
 /// Per-file state within a split
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, crate::workspace_server::protocol::TS)]
 pub struct SerializedFileState {
     /// Primary cursor position (byte offset)
     pub cursor: SerializedCursor,
@@ -435,7 +428,7 @@ pub struct SerializedFileState {
 }
 
 /// Line-based folded range for persistence
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, crate::workspace_server::protocol::TS)]
 pub struct SerializedFoldRange {
     /// Header line number (visible line that owns the fold)
     pub header_line: usize,
@@ -456,7 +449,7 @@ pub struct SerializedFoldRange {
     pub header_text: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, crate::workspace_server::protocol::TS)]
 pub struct SerializedCursor {
     /// Cursor position as byte offset from start of file
     pub position: usize,
@@ -468,7 +461,7 @@ pub struct SerializedCursor {
     pub sticky_column: usize,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, crate::workspace_server::protocol::TS)]
 pub struct SerializedScroll {
     /// Top visible position as byte offset
     pub top_byte: usize,
@@ -480,7 +473,9 @@ pub struct SerializedScroll {
     pub left_column: usize,
 }
 
-#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
+#[derive(
+    Debug, Clone, Copy, Default, Serialize, Deserialize, crate::workspace_server::protocol::TS,
+)]
 pub enum SerializedViewMode {
     #[default]
     Source,
@@ -987,13 +982,14 @@ pub fn is_ephemeral_file(path: &Path, patterns: &[String]) -> bool {
 pub struct PersistedFileWorkspace;
 
 impl PersistedFileWorkspace {
-    /// Get the directory for file state files
-    fn states_dir() -> io::Result<PathBuf> {
-        Ok(get_data_dir()?.join("file_states"))
+    /// The directory for file state files under the data directory `data_dir`.
+    fn states_dir_in(data_dir: &Path) -> PathBuf {
+        data_dir.join("file_states")
     }
 
-    /// Get the state file path for a source file
-    fn state_file_path(source_path: &Path) -> io::Result<PathBuf> {
+    /// The state file path for a source file, under the data directory
+    /// `data_dir`.
+    fn state_file_path_in(data_dir: &Path, source_path: &Path) -> PathBuf {
         let canonical = source_path
             .canonicalize()
             .unwrap_or_else(|_| source_path.to_path_buf());
@@ -1003,26 +999,37 @@ impl PersistedFileWorkspace {
         // so this one key finds both what older releases wrote and new files.
         let encoded = encode_path_for_filename(&canonical);
         let filename = format!("{}.json", workspace_root_key(&encoded, ".json"));
-        Ok(Self::states_dir()?.join(filename))
+        Self::states_dir_in(data_dir).join(filename)
     }
 
     /// Load the state for a file by its absolute path (from disk).
     /// `ephemeral_patterns` is `editor.ephemeral_file_patterns`.
     pub fn load(path: &Path, ephemeral_patterns: &[String]) -> Option<SerializedFileState> {
+        Self::load_in(&get_data_dir().ok()?, path, ephemeral_patterns)
+    }
+
+    /// [`Self::load`] from the data directory `data_dir` (the workspace
+    /// server's, which is the editor's on its machine).
+    pub fn load_in(
+        data_dir: &Path,
+        path: &Path,
+        ephemeral_patterns: &[String],
+    ) -> Option<SerializedFileState> {
         // Never restore state an older build may have persisted (#2761).
         if is_ephemeral_file(path, ephemeral_patterns) {
             return None;
         }
-        let state_path = match Self::state_file_path(path) {
-            Ok(p) => p,
-            Err(_) => return None,
-        };
+        Self::read_state(&Self::state_file_path_in(data_dir, path))
+    }
 
+    /// The state kept in the file `state_path` (none there, unreadable, or
+    /// of a newer version: none).
+    fn read_state(state_path: &Path) -> Option<SerializedFileState> {
         if !state_path.exists() {
             return None;
         }
 
-        let content = match std::fs::read_to_string(&state_path) {
+        let content = match std::fs::read_to_string(state_path) {
             Ok(c) => c,
             Err(_) => return None,
         };
@@ -1043,52 +1050,97 @@ impl PersistedFileWorkspace {
     /// Save the state for a file by its absolute path (to disk, atomic write).
     /// `ephemeral_patterns` is `editor.ephemeral_file_patterns`.
     pub fn save(path: &Path, state: SerializedFileState, ephemeral_patterns: &[String]) {
-        if is_ephemeral_file(path, ephemeral_patterns) {
-            return;
+        let saved =
+            get_data_dir().and_then(|dir| Self::save_in(&dir, path, state, ephemeral_patterns));
+        match saved {
+            Ok(()) => tracing::trace!("File state saved for {:?}", path),
+            Err(e) => tracing::warn!("Failed to save file state for {:?}: {}", path, e),
         }
-        let state_path = match Self::state_file_path(path) {
-            Ok(p) => p,
-            Err(e) => {
-                tracing::warn!("Failed to get state path for {:?}: {}", path, e);
-                return;
-            }
-        };
+    }
 
+    /// [`Self::save`] into the data directory `data_dir`, saying why it
+    /// could not be written. An ephemeral file's state is not kept (`Ok`).
+    pub fn save_in(
+        data_dir: &Path,
+        path: &Path,
+        state: SerializedFileState,
+        ephemeral_patterns: &[String],
+    ) -> io::Result<()> {
+        if is_ephemeral_file(path, ephemeral_patterns) {
+            return Ok(());
+        }
+        Self::write_state(&Self::state_file_path_in(data_dir, path), state)
+    }
+
+    /// Keep `state` in the file `state_path`, atomically.
+    fn write_state(state_path: &Path, state: SerializedFileState) -> io::Result<()> {
         // Ensure directory exists
         if let Some(parent) = state_path.parent() {
-            if let Err(e) = std::fs::create_dir_all(parent) {
-                tracing::warn!("Failed to create state dir: {}", e);
-                return;
-            }
+            std::fs::create_dir_all(parent)?;
         }
 
         let persisted = PersistedFileState::new(state);
-        let content = match serde_json::to_string_pretty(&persisted) {
-            Ok(c) => c,
-            Err(e) => {
-                tracing::warn!("Failed to serialize file state: {}", e);
-                return;
-            }
-        };
+        let content = serde_json::to_string_pretty(&persisted)?;
 
         // Write atomically: temp file + rename
         let temp_path = state_path.with_extension("json.tmp");
+        let mut file = std::fs::File::create(&temp_path)?;
+        file.write_all(content.as_bytes())?;
+        file.sync_all()?;
+        std::fs::rename(&temp_path, state_path)
+    }
 
-        let write_result = (|| -> io::Result<()> {
-            let mut file = std::fs::File::create(&temp_path)?;
-            file.write_all(content.as_bytes())?;
-            file.sync_all()?;
-            std::fs::rename(&temp_path, &state_path)?;
-            Ok(())
-        })();
+    /// The state file of the unnamed buffer whose unsaved text is kept in
+    /// recovery entry `recovery_id`, under the data directory `data_dir`:
+    /// named by the key a workspace keeps an unnamed buffer's state under
+    /// ([`unnamed_state_key`]).
+    fn unnamed_state_file_in(data_dir: &Path, recovery_id: &str) -> PathBuf {
+        let key = unnamed_state_key(recovery_id);
+        Self::states_dir_in(data_dir).join(format!("{}.json", key.display()))
+    }
 
-        if let Err(e) = write_result {
-            tracing::warn!("Failed to save file state for {:?}: {}", path, e);
-        } else {
-            tracing::trace!("File state saved for {:?}", path);
+    /// The state kept for the unnamed buffer of recovery entry
+    /// `recovery_id` (an untitled document of the workspace server, which
+    /// no workspace file lists), from the data directory `data_dir`.
+    pub fn load_unnamed_in(data_dir: &Path, recovery_id: &str) -> Option<SerializedFileState> {
+        Self::read_state(&Self::unnamed_state_file_in(data_dir, recovery_id))
+    }
+
+    /// Keep `state` for the unnamed buffer of recovery entry
+    /// `recovery_id`, in the data directory `data_dir`.
+    pub fn save_unnamed_in(
+        data_dir: &Path,
+        recovery_id: &str,
+        state: SerializedFileState,
+    ) -> io::Result<()> {
+        Self::write_state(&Self::unnamed_state_file_in(data_dir, recovery_id), state)
+    }
+
+    /// Forget the state kept for the unnamed buffer of recovery entry
+    /// `recovery_id` (its unsaved text was saved or given up), in the data
+    /// directory `data_dir`. None kept is no error.
+    pub fn remove_unnamed_in(data_dir: &Path, recovery_id: &str) -> io::Result<()> {
+        match std::fs::remove_file(Self::unnamed_state_file_in(data_dir, recovery_id)) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+            _ => Ok(()),
         }
     }
 }
+
+/// What an unnamed buffer's state is kept under in a workspace's
+/// `file_states` (and, for the workspace server's untitled documents, in
+/// the per-file store): its recovery entry's id, as no path names it.
+pub fn unnamed_state_key(recovery_id: &str) -> PathBuf {
+    PathBuf::from(format!("{UNNAMED_STATE_PREFIX}{recovery_id}"))
+}
+
+/// The recovery id of the unnamed buffer whose state `key` names
+/// ([`unnamed_state_key`]); none for a file's key.
+pub fn unnamed_state_recovery_id(key: &str) -> Option<&str> {
+    key.strip_prefix(UNNAMED_STATE_PREFIX)
+}
+
+const UNNAMED_STATE_PREFIX: &str = "__unnamed__";
 
 // ============================================================================
 // Workspace file management
@@ -1210,8 +1262,9 @@ pub fn get_workspace_path(working_dir: &Path) -> io::Result<PathBuf> {
 /// already is; this is a defensive net so a hand-edited file can never
 /// smuggle path separators or dots into a workspace filename (dots are the
 /// root/id delimiter — see [`workspace_path_for`]).
-fn sanitize_stable_id(stable_id: &str) -> String {
+fn sanitize_stable_id(stable_id: &fresh_core::WindowId) -> String {
     stable_id
+        .as_str()
         .chars()
         .map(|c| {
             if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
@@ -1231,14 +1284,30 @@ fn sanitize_stable_id(stable_id: &str) -> String {
 /// is what distinguishes the workspace (and, in the future, same-root
 /// siblings). Content (`working_dir` inside the file) stays authoritative
 /// wherever names collide.
-pub fn workspace_path_for(working_dir: &Path, stable_id: &str) -> io::Result<PathBuf> {
+pub fn workspace_path_for(
+    working_dir: &Path,
+    stable_id: &fresh_core::WindowId,
+) -> io::Result<PathBuf> {
+    Ok(workspace_path_in(
+        &get_workspaces_dir()?,
+        working_dir,
+        stable_id,
+    ))
+}
+
+/// [`workspace_path_for`] in the workspaces directory `dir`.
+pub fn workspace_path_in(
+    dir: &Path,
+    working_dir: &Path,
+    stable_id: &fresh_core::WindowId,
+) -> PathBuf {
     let canonical = working_dir
         .canonicalize()
         .unwrap_or_else(|_| working_dir.to_path_buf());
     let encoded = encode_path_for_filename(&canonical);
     let suffix = format!(".{}.json", sanitize_stable_id(stable_id));
     let filename = format!("{}{suffix}", workspace_root_key(&encoded, &suffix));
-    Ok(get_workspaces_dir()?.join(filename))
+    dir.join(filename)
 }
 
 /// The stable ids of the workspaces saved for `root`: read from the names
@@ -1246,7 +1315,7 @@ pub fn workspace_path_for(working_dir: &Path, stable_id: &str) -> io::Result<Pat
 /// keeps `/a`'s files apart from `/a.b`'s), plus the id recorded inside a
 /// pre-stable-id `<encoded root>.json`. Recovery uses it to leave an entry
 /// stamped for one of them to that workspace.
-pub fn workspace_ids_for_root(root: &Path) -> std::collections::HashSet<String> {
+pub fn workspace_ids_for_root(root: &Path) -> std::collections::HashSet<fresh_core::WindowId> {
     let mut ids = std::collections::HashSet::new();
     let Ok(dir) = get_workspaces_dir() else {
         return ids;
@@ -1271,7 +1340,7 @@ pub fn workspace_ids_for_root(root: &Path) -> std::collections::HashSet<String> 
                 continue;
             };
             if !rest.is_empty() && !rest.contains('.') {
-                ids.insert(rest.to_string());
+                ids.insert(fresh_core::WindowId::from_string(rest));
             }
         }
     }
@@ -1279,7 +1348,11 @@ pub fn workspace_ids_for_root(root: &Path) -> std::collections::HashSet<String> 
     if let Some(id) = std::fs::read_to_string(legacy)
         .ok()
         .and_then(|content| serde_json::from_str::<serde_json::Value>(&content).ok())
-        .and_then(|val| val.get("stable_id")?.as_str().map(str::to_string))
+        .and_then(|val| {
+            val.get("stable_id")?
+                .as_str()
+                .map(fresh_core::WindowId::from_string)
+        })
     {
         ids.insert(id);
     }
@@ -1290,10 +1363,13 @@ pub fn workspace_ids_for_root(root: &Path) -> std::collections::HashSet<String> 
 /// place in their layouts, by recovery id: the unsaved work those
 /// workspaces come back with, which another window on the root leaves to
 /// them.
-pub fn unnamed_refs_for_root(root: &Path, except: &str) -> std::collections::HashSet<String> {
+pub fn unnamed_refs_for_root(
+    root: &Path,
+    except: &fresh_core::WindowId,
+) -> std::collections::HashSet<String> {
     let mut refs = std::collections::HashSet::new();
     for id in workspace_ids_for_root(root) {
-        if id == except {
+        if &id == except {
             continue;
         }
         let Ok(path) = workspace_path_for(root, &id) else {
@@ -1311,7 +1387,7 @@ pub fn unnamed_refs_for_root(root: &Path, except: &str) -> std::collections::Has
 /// dot, and an encoded root never ends in one. Recovery uses it to tell an
 /// entry stamped for some other project's workspace from one whose
 /// workspace was never saved.
-pub fn all_workspace_ids() -> std::collections::HashSet<String> {
+pub fn all_workspace_ids() -> std::collections::HashSet<fresh_core::WindowId> {
     let mut ids = std::collections::HashSet::new();
     let Ok(entries) = get_workspaces_dir().and_then(std::fs::read_dir) else {
         return ids;
@@ -1323,7 +1399,7 @@ pub fn all_workspace_ids() -> std::collections::HashSet<String> {
         };
         if let Some((_, id)) = stem.rsplit_once('.') {
             if !id.is_empty() {
-                ids.insert(id.to_string());
+                ids.insert(fresh_core::WindowId::from_string(id));
             }
         }
     }
@@ -1334,7 +1410,7 @@ pub fn all_workspace_ids() -> std::collections::HashSet<String> {
 struct WorkspaceFileIdentity {
     path: PathBuf,
     saved_at: u64,
-    stable_id: Option<String>,
+    stable_id: Option<fresh_core::WindowId>,
 }
 
 /// All workspace files claiming `working_dir`: the legacy root-keyed name
@@ -1344,6 +1420,11 @@ struct WorkspaceFileIdentity {
 /// before it counts. Unparseable files are skipped (a torn write just
 /// means "not a workspace").
 fn candidate_files_for_root(working_dir: &Path) -> io::Result<Vec<WorkspaceFileIdentity>> {
+    candidate_files_in(&get_workspaces_dir()?, working_dir)
+}
+
+/// [`candidate_files_for_root`] in the workspaces directory `dir`.
+fn candidate_files_in(dir: &Path, working_dir: &Path) -> io::Result<Vec<WorkspaceFileIdentity>> {
     let target = working_dir
         .canonicalize()
         .unwrap_or_else(|_| working_dir.to_path_buf());
@@ -1354,8 +1435,7 @@ fn candidate_files_for_root(working_dir: &Path) -> io::Result<Vec<WorkspaceFileI
         .map(|key| format!("{key}."))
         .collect();
 
-    let dir = get_workspaces_dir()?;
-    let entries = match std::fs::read_dir(&dir) {
+    let entries = match std::fs::read_dir(dir) {
         Ok(e) => e,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(e) => return Err(e),
@@ -1425,7 +1505,7 @@ fn candidate_files_for_root(working_dir: &Path) -> io::Result<Vec<WorkspaceFileI
             stable_id: val
                 .get("stable_id")
                 .and_then(|v| v.as_str())
-                .map(str::to_owned),
+                .map(fresh_core::WindowId::from_string),
         });
     }
     Ok(found)
@@ -1439,7 +1519,7 @@ fn candidate_files_for_root(working_dir: &Path) -> io::Result<Vec<WorkspaceFileI
 /// pre-migration id-less copy.
 ///
 /// This is the single source of truth for that rule. Boot-time session
-/// discovery (`orchestrator_persistence::discover_sessions`) and the
+/// discovery (`registry::discover_sessions`) and the
 /// per-root read chokepoint ([`find_workspace_file_by_root`]) feed the two
 /// separate `stable_id` adoption sites, and MUST rank identically — if they
 /// disagreed on which file is authoritative for a root, a window could adopt
@@ -1554,7 +1634,7 @@ impl Workspace {
     /// when the id-keyed file is absent (a legacy snapshot the window adopts).
     pub fn load_by_id(
         working_dir: &Path,
-        stable_id: &str,
+        stable_id: &fresh_core::WindowId,
     ) -> Result<Option<Workspace>, WorkspaceError> {
         let path = workspace_path_for(working_dir, stable_id)?;
         if path.exists() {
@@ -1674,33 +1754,23 @@ impl Workspace {
             std::fs::create_dir_all(parent)?;
         }
 
-        // Serialize to JSON
-        let content = serde_json::to_string_pretty(self)?;
-        tracing::trace!("Workspace JSON size: {} bytes", content.len());
-
-        // Write atomically: temp file + rename
-        let temp_path = path.with_extension("json.tmp");
-
-        // Owner-only: OSC 7577 records may carry secrets, and the spec
-        // requires that other users can't read or change them.
-        {
-            let mut options = std::fs::OpenOptions::new();
-            options.write(true).create(true).truncate(true);
-            #[cfg(unix)]
-            std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-            let mut file = options.open(&temp_path)?;
-            // `mode` only applies on create; fix a leftover temp file too.
-            #[cfg(unix)]
-            std::fs::set_permissions(
-                &temp_path,
-                <std::fs::Permissions as std::os::unix::fs::PermissionsExt>::from_mode(0o600),
-            )?;
-            file.write_all(content.as_bytes())?;
-            file.sync_all()?; // Ensure data is on disk before rename
-        }
-
-        // Atomic rename
-        std::fs::rename(&temp_path, &path)?;
+        // The server's part of the file (`registry`: the dock folder, pin,
+        // times, agents and trust it keeps) stays as the server wrote it.
+        let layout = match serde_json::to_value(self)? {
+            serde_json::Value::Object(o) => o,
+            _ => serde_json::Map::new(),
+        };
+        crate::workspace_server::host::registry::update_file(
+            &crate::model::filesystem::StdFileSystem,
+            &path,
+            |file| {
+                let registry = file.remove("registry");
+                *file = layout;
+                if let Some(r) = registry {
+                    file.insert("registry".into(), r);
+                }
+            },
+        )?;
         tracing::info!("Workspace saved to {:?}", path);
 
         // Migration completion: retire ONLY the legacy root-keyed file this
@@ -1747,8 +1817,14 @@ impl Workspace {
     /// behind for the next boot to rediscover. The first hard error (if any)
     /// is returned after every candidate has been attempted.
     pub fn delete(working_dir: &Path) -> Result<(), WorkspaceError> {
+        Self::delete_in(&get_workspaces_dir()?, working_dir)
+    }
+
+    /// [`Self::delete`] in the workspaces directory `dir` (a registry's:
+    /// the workspace server forgets a folder's workspaces with it).
+    pub fn delete_in(dir: &Path, working_dir: &Path) -> Result<(), WorkspaceError> {
         let mut first_err: Option<io::Error> = None;
-        for ident in candidate_files_for_root(working_dir)? {
+        for ident in candidate_files_in(dir, working_dir)? {
             if let Err(e) = std::fs::remove_file(&ident.path) {
                 if e.kind() == io::ErrorKind::NotFound {
                     continue;
@@ -1769,7 +1845,10 @@ impl Workspace {
     /// (`workspaces/<encoded-root>.<stable_id>.json`), leaving any co-tenant
     /// workspaces on the same root untouched. Used when one session is closed
     /// or killed. Best-effort: `NotFound` is success (already gone).
-    pub fn delete_by_id(working_dir: &Path, stable_id: &str) -> Result<(), WorkspaceError> {
+    pub fn delete_by_id(
+        working_dir: &Path,
+        stable_id: &fresh_core::WindowId,
+    ) -> Result<(), WorkspaceError> {
         let path = workspace_path_for(working_dir, stable_id)?;
         match std::fs::remove_file(&path) {
             Ok(()) => Ok(()),
@@ -2355,7 +2434,7 @@ mod tests {
             .expect("found by id");
         assert_eq!(loaded.working_dir, root);
         let loaded = Workspace::load(&root).unwrap().expect("found by root");
-        assert_eq!(loaded.stable_id.as_deref(), Some(id.as_str()));
+        assert_eq!(loaded.stable_id.as_ref(), Some(&id));
         assert!(workspace_ids_for_root(&root).contains(&id));
     }
 
@@ -2393,7 +2472,7 @@ mod tests {
         PersistedFileWorkspace::save(&deep, state(7), &[]);
         let loaded = PersistedFileWorkspace::load(&deep, &[]).expect("saved and found");
         assert_eq!(loaded.cursor.position, 7);
-        let name = PersistedFileWorkspace::state_file_path(&deep).unwrap();
+        let name = PersistedFileWorkspace::state_file_path_in(temp.path(), &deep);
         let name = name.file_name().unwrap().to_str().unwrap();
         assert!(name.len() + 4 <= 255, "{} bytes: {name}", name.len());
 
@@ -2418,7 +2497,7 @@ mod tests {
     fn workspace_names_that_fit_are_unchanged() {
         let temp = tempfile::TempDir::new().unwrap();
         let _guard = DataDirGuard::new(temp.path());
-        let id = "ws-18a2b3c4d5e6f708-3";
+        let id = &fresh_core::WindowId::from_string("ws-18a2b3c4d5e6f708-3");
         for len in [20, 150, 200, 220] {
             let root = root_of_encoded_len(len);
             let encoded = encode_path_for_filename(&root);

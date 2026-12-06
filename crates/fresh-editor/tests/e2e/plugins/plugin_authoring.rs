@@ -75,28 +75,28 @@ fn pump_until(harness: &mut EditorTestHarness, done: impl Fn(&EditorTestHarness)
     done(harness)
 }
 
-/// A negative window id is refused, not thrown on.
+/// An id that names no window is ignored, not thrown on.
 ///
-/// `listWorkspaces()` reports a negative `windowId` for a workspace that
-/// exists on disk but has never been activated. Feeding that straight back to
+/// `listWorkspaces()` reports a workspace id for a worktree that exists on
+/// disk but has no window yet. Feeding that straight back to
 /// `setActiveWindow` — the obvious thing to do with an id you were just
-/// handed — used to abort the whole script with
-/// `Error converting from js 'f64' into type 'u64': Underflow`: an exception
-/// about a numeric conversion, naming nothing the author had written, from a
-/// line that looked correct. Returning `false` lets the caller branch.
+/// handed — once aborted the whole script with an exception about a numeric
+/// conversion, naming nothing the author had written. Window ids are strings
+/// now, so the call goes through and the editor leaves the active window
+/// where it was.
 #[test]
-fn set_active_window_refuses_a_negative_id_instead_of_throwing() {
+fn set_active_window_ignores_an_id_that_names_no_window() {
     let (mut harness, _tmp, config_dir) = harness_with_scratch_config_dir();
+    let before = harness.editor().active_window_id();
 
     write_init_ts(
         &config_dir,
         r#"
         const editor = getEditor();
         try {
-            // The sentinel listWorkspaces() reports for a workspace with no
-            // window yet.
-            const ok = editor.setActiveWindow(-3);
-            editor.setStatus(ok ? "RETURNED_TRUE" : "RETURNED_FALSE");
+            // The id listWorkspaces() reports for a worktree with no window.
+            editor.setActiveWindow("discovered:/nowhere");
+            editor.setStatus("RETURNED");
         } catch (e) {
             editor.setStatus("THREW");
         }
@@ -107,15 +107,20 @@ fn set_active_window_refuses_a_negative_id_instead_of_throwing() {
     assert!(
         pump_until(&mut harness, |h| {
             let s = status(h);
-            s.contains("RETURNED_") || s.contains("THREW")
+            s.contains("RETURNED") || s.contains("THREW")
         }),
         "init.ts never reported; status = {:?}",
         status(&harness)
     );
     assert!(
-        status(&harness).contains("RETURNED_FALSE"),
-        "a non-positive window id must be refused, not thrown on; status = {:?}",
+        status(&harness).contains("RETURNED"),
+        "an id that names no window must not throw; status = {:?}",
         status(&harness)
+    );
+    assert_eq!(
+        harness.editor().active_window_id(),
+        before,
+        "the active window stays where it was"
     );
 }
 

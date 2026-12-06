@@ -319,7 +319,7 @@ function guarded<T>(src: WorkboardSource, what: string, f: () => T, fallback: T)
 // to ask and how to open or file one.
 
 /** How to reach each listed workspace, by its item id. */
-const workspaceTargets = new Map<string, string | number>();
+const workspaceTargets = new Map<string, WindowId>();
 
 registerSource({
   id: "workspaces",
@@ -337,14 +337,14 @@ registerSource({
         let question: string | null = null;
         if (panel && ws.kind !== "pending" && workspaceState(ws) === "blocked") {
           try {
-            question = orch.getWorkspace(ws.workspaceId || ws.windowId)?.explain?.question?.trim() || null;
+            question = orch.getWorkspace(ws.workspaceId)?.explain?.question?.trim() || null;
           } catch {
             question = null;
           }
         }
-        const machine = ws.backend ? (ws.windowId >= 0 ? `window:${ws.windowId}` : null) : "local";
+        const machine = ws.backend ? `window:${ws.workspaceId}` : "local";
         const item = workspaceItem(ws, question, machine);
-        workspaceTargets.set(item.id, ws.workspaceId || ws.windowId);
+        workspaceTargets.set(item.id, ws.workspaceId);
         return item;
       });
   },
@@ -498,7 +498,7 @@ function machineOf(item: WorkboardItem): string | null {
 }
 
 function openMachine(machine: string): Promise<FreshMachine> {
-  if (machine.startsWith("window:")) return windowMachines.get(Number(machine.slice("window:".length)));
+  if (machine.startsWith("window:")) return windowMachines.get(machine.slice("window:".length));
   if (!localMachine) {
     localMachine = editor.openMachine(LOCAL_AUTHORITY);
     localMachine.catch(() => (localMachine = null));

@@ -67,14 +67,14 @@ fn dive_commits_switch_while_connect_is_still_pending() {
     let ssh_id = dormant
         .iter()
         .find(|(_, l)| l == "ssh-dead")
-        .map(|(id, _)| *id)
+        .map(|(id, _)| id.clone())
         .expect("the SSH session must come back as a dormant descriptor");
 
     // Dive, exactly as the dock's click/live-switch does. The fake ssh hangs
     // forever, so nothing below is reachable by waiting for the connect to
     // resolve — the switch has to happen up front.
     h.editor_mut()
-        .handle_plugin_command(PluginCommand::SetActiveWindow { id: ssh_id })
+        .handle_plugin_command(PluginCommand::SetActiveWindow { id: ssh_id.clone() })
         .unwrap();
 
     // The switch is committed immediately: the previous workspace's buffer

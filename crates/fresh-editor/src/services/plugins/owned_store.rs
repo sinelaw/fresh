@@ -518,6 +518,19 @@ impl OwnedStore {
         std::fs::read_to_string(path).ok()
     }
 
+    /// The namespaces that hold state, in no particular order.
+    pub fn state_namespaces(&self) -> Vec<String> {
+        let Ok(entries) = std::fs::read_dir(self.data_dir.join("state")) else {
+            return Vec::new();
+        };
+        entries
+            .flatten()
+            .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+            .map(|e| e.file_name().to_string_lossy().to_string())
+            .filter(|n| self.state_dir(n).is_some())
+            .collect()
+    }
+
     /// The keys set in a namespace, in no particular order.
     pub fn state_keys(&self, namespace: &str) -> Vec<String> {
         let Some(dir) = self.state_dir(namespace) else {

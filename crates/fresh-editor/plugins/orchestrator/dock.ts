@@ -6,7 +6,7 @@
 
 import { type LivePlan, type LiveSession, liveBaseName, liveNormPath } from "../lib/live_sessions.ts";
 import { FloatingWidgetPanel, type WidgetEvt, type WidgetSpec, button, col, divider, dropdown, flexSpacer, hintBar, label, labeledSection, list, overlay, radio, raw, row, spacer, styledRow, text, toggle, tree, treeNode } from "../lib/widgets.ts";
-import { noteLayoutChange } from "./activity.ts";
+import { frontChanged } from "./activity.ts";
 import { STATE_SYMBOL, explainState } from "./agent_state.ts";
 import { FRESH_CLI_ALLOW_SCRIPT } from "./agents.ts";
 import { sweepAttention } from "./attention.ts";
@@ -14,7 +14,7 @@ import { dismissPending, retryPending, startPendingWorkspace } from "./create.ts
 import { buildSshSpec } from "./create_spec.ts";
 import { type DockMenuTarget, type DockNode, type DockUi, type MovePick, configuredDockMode } from "./dock_state.ts";
 import { FOLDER_NODE_PREFIX, SESSION_NODE_PREFIX, assignSessionToFolder, createFolder, customNameFor, dateBucketOf, deleteFolder, dockGroupBy, folderById, folderNodeKey, folderOfSession, isPinned, lastInteractionMs, markSessionActiveToday, ownRootKey, recordInteraction, renameFolder, sessionNodeKey, sessionShortName, setDockGroupBy, setPinned, workspaceCustomName } from "./dock_store.ts";
-import { DOCK_CARD_HEIGHT, DOCK_PROJECT_OVERLAY_KEY, MAIN_MENU_PREFIX, MAIN_MENU_PROJECT_KEY, MIN_LIST_ROWS, PROJECT_MENU_KEY, buildCreateFolderSpec, buildDockMenuSpec, buildDockSpec, buildMainMenuSpec, clampMenuIndex, dockNodeAt, dockWidth, dropFolderFor, filterSessions, projectMenuKeys, workspaceFolderMissing } from "./dock_view.ts";
+import { DOCK_CARD_HEIGHT, DOCK_PROJECT_OVERLAY_KEY, MAIN_MENU_PREFIX, MAIN_MENU_PROJECT_KEY, MIN_LIST_ROWS, PROJECT_MENU_KEY, buildCreateFolderSpec, buildDockMenuSpec, buildDockSpec, buildMainMenuSpec, clampMenuIndex, mainMenuChoice, dockNodeAt, dockWidth, dropFolderFor, filterSessions, hasLocalFolder, projectMenuKeys, workspaceFolderMissing } from "./dock_view.ts";
 import { openExplainPopup, renderExplainPopup } from "./explain.ts";
 import { EXTERNAL_FOLDERS_KEY, type ExternalUpdate, LIVE_NODE_PREFIX, applyExternalUpdate, desktopLink, dockExpandedKeys, externalCommand, externalFeed, externalFolderOf, externalFoldersMap, externalGroupKey, externalPlan, folderKeyExpanded, isExternalFolder, isSyntheticFolder, isViewFolder, liveByKey, openLiveOutside, setFolderKeyExpanded, teleportedWorkspace } from "./external.ts";
 import { openForm, openWorkspaceForm, renderForm } from "./form.ts";
@@ -24,7 +24,7 @@ import { renderMachineDialog } from "./machine_dialog.ts";
 import { openMachinesDialog, renderMachinesDialog } from "./machines_list.ts";
 import { renameWorkspace } from "./placeholder.ts";
 import { startProbePolling } from "./probes.ts";
-import { allSessions, dropSession, forgetDiscoveredId, getSession, hasSession, putSession, sessionIds } from "./sessions.ts";
+import { allSessions, dropSession, forgetDiscoveredId, getSession, hasSession, ownsWindow, putSession, sessionIds, workspaceIdOf } from "./sessions.ts";
 import { dockSettings } from "./settings.ts";
 import { reconcileSessions, refreshDiscoveredWorktrees, resolveWorkspace, scanSessionContent, syncWorktreeRefreshTimer } from "./sync.ts";
 import { type AgentSession, type LifecycleAction, type StateExplanation } from "./types.ts";
@@ -36,7 +36,7 @@ const editor = getEditor();
 // made by that module's `create…` and only ever handed to that module's
 // functions, which are the only code that reads or changes it.
 // What the dock does for the other modules (see `DockView`).
-export function dockRowsShown(dk: DockUi): readonly number[] | null {
+export function dockRowsShown(dk: DockUi): readonly WindowId[] | null {
   return dk.openPanel && dk.openDialog ? dk.openDialog.filteredIds : null;
 }
 
@@ -170,7 +170,7 @@ export function teleportLiveSession(dk: DockUi, key: string): void {
   const repoName = s.repo ? liveBaseName(s.repo) : undefined;
   const match = repoName
     ? [...allSessions(dk.sessions)].find((w) =>
-      w.id > 0 && !w.remote && liveBaseName(w.projectPath) === repoName
+      ownsWindow(w.id) && !w.remote && liveBaseName(w.projectPath) === repoName
     )
     : undefined;
   openWorkspaceForm(dk.workspaceForm, { kind: "option", key: "local" }, {
@@ -255,11 +255,11 @@ export async function openLiveSession(dk: DockUi, key: string, opts: { dive: boo
     await takeOverOnHost(dk, s, plan, opts);
     return;
   }
-  let id: number;
+  let id: WindowId;
   // One workspace per directory: a session whose directory is already open
   // (a second session in the same checkout) joins that workspace.
   const existing = [...allSessions(dk.sessions)].find(
-    (w) => w.id > 0 && !w.remote && liveNormPath(w.root) === liveNormPath(plan.root),
+    (w) => ownsWindow(w.id) && !w.remote && liveNormPath(w.root) === liveNormPath(plan.root),
   );
   if (existing) {
     id = existing.id;
@@ -287,7 +287,7 @@ export async function openLiveSession(dk: DockUi, key: string, opts: { dive: boo
   } else {
     try {
       // A cloud session's directory is ours to make (under the data dir).
-      editor.createDir(editor.localPath(plan.root));
+      await editor.createDir(editor.localPath(plan.root));
       const result = await editor.createWindowWithTerminal({
         root: plan.root,
         label: plan.label,
@@ -305,8 +305,7 @@ export async function openLiveSession(dk: DockUi, key: string, opts: { dive: boo
       editor.setWindowState("shared_worktree", true, id);
       putSession(dk.sessions, id, {
         id,
-        stableId: result.stableId || undefined,
-        label: customNameFor(dk.dockStore, result.stableId || undefined, plan.root) ?? plan.label,
+        label: customNameFor(dk.dockStore, id, plan.root) ?? plan.label,
         hostLabel: plan.label,
         root: plan.root,
         projectPath: plan.root,
@@ -334,8 +333,26 @@ export async function openLiveSession(dk: DockUi, key: string, opts: { dive: boo
   }
 }
 
+/// Look for every local workspace's folder; redraw the dock when one went
+/// missing or came back.
+export async function refreshMissingFolders(dk: DockUi): Promise<void> {
+  if (dk.missingCheck) return;
+  dk.missingCheck = true;
+  try {
+    const missing = new Set<WindowId>();
+    for (const s of allSessions(dk.sessions)) {
+      if (hasLocalFolder(s) && !(await editor.fileExists(editor.localPath(s.root)))) missing.add(s.id);
+    }
+    const same = missing.size === dk.missingFolders.size && [...missing].every((id) => dk.missingFolders.has(id));
+    dk.missingFolders = missing;
+    if (!same) refreshOpenDialog(dk);
+  } finally {
+    dk.missingCheck = false;
+  }
+}
+
 /// Say why the workspace just switched to is empty, when its folder is gone.
-export function noteMissingFolder(dk: DockUi, id: number): void {
+export function noteMissingFolder(dk: DockUi, id: WindowId): void {
   const s = getSession(dk.sessions, id);
   if (s && workspaceFolderMissing(dk, s)) {
     editor.setStatus(`${s.root}: ${editor.t("form.folder_missing")}`);
@@ -382,7 +399,7 @@ export function refreshOpenDialog(dk: DockUi): void {
   // so paging sessions matches what the dock shows. Discovered worktrees
   // (negative ids) aren't windows, so they're dropped here; the host also
   // skips any id that isn't currently open. Cleared in `closeOpenDialog`.
-  editor.setWindowCycleOrder(dk.openDialog.filteredIds.filter((id) => id > 0));
+  editor.setWindowCycleOrder(dk.openDialog.filteredIds.filter((id) => ownsWindow(id)));
   // The tree's `expandedKeys` is a seed too, and a rebuild can change
   // what it should be (a search opening every folder, or clearing).
   applyDockExpansion(dk);
@@ -398,7 +415,7 @@ export function refreshOpenDialog(dk: DockUi): void {
 // Move the dock's highlight onto one session's row. A no-op when the dock
 // isn't showing, or when the row isn't in the tree (filtered out, or inside a
 // collapsed folder) — the highlight is a pointer into the rendered list.
-export function selectDockRow(dk: DockUi, id: number): void {
+export function selectDockRow(dk: DockUi, id: WindowId): void {
   if (!dk.openDialog || !dk.openPanel) return;
   const key = sessionNodeKey(id);
   const idx = dk.openDialog.dockKeys.indexOf(key);
@@ -418,11 +435,11 @@ export function syncDockSelectionToActive(dk: DockUi): void {
 
 export function openControlRoom(dk: DockUi, opts: { blurred?: boolean } = {}): void {
   if (dk.openPanel) return;
-  noteLayoutChange(dk.activity);
   reconcileSessions(dk.sync);
-  // Summarise on-disk session content up front so the trivial filter
-  // has data on the first render.
-  scanSessionContent(dk.sync);
+  // Summarise on-disk session content for the trivial filter, and look for
+  // the folders; the dock redraws when they are in.
+  void scanSessionContent(dk.sync).then(() => refreshOpenDialog(dk));
+  void refreshMissingFolders(dk);
   const activeId = editor.activeWindow();
   dk.openDialog = {
     filter: fieldOf(""),
@@ -488,7 +505,6 @@ export function openControlRoom(dk: DockUi, opts: { blurred?: boolean } = {}): v
 }
 
 export function closeOpenDialog(dk: DockUi): void {
-  noteLayoutChange(dk.activity);
   // A dropped move still playing out is filed now: the preview goes with
   // the panel, and so would its `movepreviewend`.
   flushCommittedDockDrops(dk);
@@ -639,7 +655,7 @@ export function runDockMenuOption(dk: DockUi, optKey: string): void {
     return;
   }
   // The settings flip in place and the menu stays up, so a second choice
-  // is one key away; its `●` marks move with the flip. Each goes through
+  // is one key away; its marks move with the flip. Each goes through
   // the published verb, so the menu and a script take the same path.
   if (optKey === "main:view:compact" || optKey === "main:view:card") {
     apiSetDockView(dk, optKey === "main:view:card" ? "card" : "compact");
@@ -690,7 +706,7 @@ export function dockSelectedNode(dk: DockUi): DockNode | null {
   return idx >= 0 ? dk.openDialog.dockNodes[idx] ?? null : null;
 }
 
-export function dockSelectedSessionId(dk: DockUi): number | null {
+export function dockSelectedSessionId(dk: DockUi): WindowId | null {
   const node = dockSelectedNode(dk);
   return node && node.kind === "session" ? node.sessionId : null;
 }
@@ -707,16 +723,14 @@ export function dockSelectedSessionId(dk: DockUi): number | null {
 export function openCreateFolderDialog(
   dk: DockUi,
   parent: string | null,
-  assignSession?: number,
+  assignSession?: WindowId,
   assignLive?: string,
 ): void {
   // The session the "organize under this folder" checkbox targets: the
   // explicitly-moved session when given, else the active window — unless
   // an external session row is being filed, which the checkbox then names.
-  const candidate = typeof assignSession === "number"
-    ? assignSession
-    : editor.activeWindow();
-  const sessionId = assignLive === undefined && candidate > 0 && hasSession(dk.sessions, candidate)
+  const candidate = assignSession ?? editor.activeWindow();
+  const sessionId = assignLive === undefined && ownsWindow(candidate) && hasSession(dk.sessions, candidate)
     ? candidate
     : null;
   dk.createFolderDialog = {
@@ -758,7 +772,7 @@ export function openRenameFolderDialog(dk: DockUi, id: string): void {
 // Pre-fills the current display name so the user edits it in place; an
 // emptied-out name clears the manual rename and restores the auto-name /
 // host label.
-export function openRenameWorkspaceDialog(dk: DockUi, id: number): void {
+export function openRenameWorkspaceDialog(dk: DockUi, id: WindowId): void {
   const s = getSession(dk.sessions, id);
   if (!s) return;
   // Seed with the manual name if one exists, else the plain host label
@@ -896,7 +910,7 @@ export function applyDockExpansion(dk: DockUi): void {
 // it and hand keyboard focus to the editor (the dock stays visible). A
 // discovered on-disk worktree has no live window, so attach a fresh
 // session to it instead — mirrors the dock's Enter (`dock_activate`).
-export function dockMenuVisit(dk: DockUi, id: number): void {
+export function dockMenuVisit(dk: DockUi, id: WindowId): void {
   const s = getSession(dk.sessions, id);
   if (!s) return;
   if (s.discovered) {
@@ -912,7 +926,7 @@ export function dockMenuVisit(dk: DockUi, id: number): void {
     });
     return;
   }
-  if (id > 0 && id !== editor.activeWindow()) editor.setActiveWindow(id);
+  if (ownsWindow(id) && id !== editor.activeWindow()) editor.setActiveWindow(id);
   if (dk.openPanel) {
     dk.dockBlurred = true;
     editor.floatingPanelControl(dk.openPanel.id(), "blur", 0);
@@ -1141,7 +1155,7 @@ export function openMoveToFolderForCurrent(dk: DockUi): void {
     openControlRoom(dk);
   }
   if (!dk.openDialog || !dk.openPanel) return;
-  let id: number | null = null;
+  let id: WindowId | null = null;
   const selKey = dk.openDialog.dockSelKey;
   // An external session row is filed as it is: the row moves, nothing opens.
   if (selKey?.startsWith(LIVE_NODE_PREFIX)) {
@@ -1150,7 +1164,7 @@ export function openMoveToFolderForCurrent(dk: DockUi): void {
     return;
   }
   if (selKey?.startsWith(SESSION_NODE_PREFIX)) {
-    const sel = Number(selKey.slice(SESSION_NODE_PREFIX.length));
+    const sel = selKey.slice(SESSION_NODE_PREFIX.length);
     if (hasSession(dk.sessions, sel)) id = sel;
   }
   if (id === null) {
@@ -1217,14 +1231,14 @@ export function scheduleDockSwitch(dk: DockUi, fromEdge: "top" | "bottom" | null
     if (token !== dk.dockSwitchToken) return;
     if (!dk.openDialog || !dk.openPanel || dk.dockBlurred) return;
     const id = dockSelectedSessionId(dk);
-    if (typeof id !== "number") return;
+    if (id === null) return;
     const sess = getSession(dk.sessions, id);
     // A being-created workspace switches like any other — its window exists
     // and shows the build's progress. Only a *windowless* placeholder (a
     // remote create, whose window is born by the connect) has nothing to
     // switch to; arrow-nav must never spawn/retry from one, which would fire
     // on every scroll-past during the debounce.
-    if (sess?.pending && id <= 0) return;
+    if (sess?.pending && !ownsWindow(id)) return;
     // A discovered (on-disk) worktree has no window to switch to — in the
     // dock's live-switch model the highlighted row *is* the active
     // session, so opening it means attaching a fresh session at the
@@ -1243,7 +1257,7 @@ export function scheduleDockSwitch(dk: DockUi, fromEdge: "top" | "bottom" | null
       });
       return;
     }
-    if (id <= 0) return;
+    if (!ownsWindow(id)) return;
     if (id === editor.activeWindow()) return;
     // Switching to a not-yet-connected remote (a dormant row restored from a
     // previous run, or one whose link dropped) is non-blocking: the host
@@ -1282,7 +1296,7 @@ export function scheduleDockSwitch(dk: DockUi, fromEdge: "top" | "bottom" | null
  *  what let the three call sites disagree in the first place.
  */
 export type RowActivation =
-  | { kind: "enter"; windowId: number }
+  | { kind: "enter"; windowId: WindowId }
   | { kind: "attach"; session: AgentSession }
   | { kind: "inert" };
 
@@ -1291,7 +1305,7 @@ export function rowActivation(sess: AgentSession | undefined): RowActivation {
   // A discovered on-disk worktree has no window yet: opening it means
   // attaching a session to it first.
   if (sess.discovered) return { kind: "attach", session: sess };
-  if (sess.id > 0) return { kind: "enter", windowId: sess.id };
+  if (ownsWindow(sess.id)) return { kind: "enter", windowId: sess.id };
   // A placeholder that owns no window: nothing to enter, and the caller must
   // not blur to the editor — that would drop focus onto whatever buffer sits
   // behind the phantom row.
@@ -1310,7 +1324,7 @@ export function diveDockSelectionFromClick(dk: DockUi, fromEdge: "top" | "bottom
   if (!dk.openDialog || !dk.openPanel) return;
   dk.dockSwitchToken++;
   const id = dockSelectedSessionId(dk);
-  if (typeof id !== "number") return;
+  if (id === null) return;
   const act = rowActivation(getSession(dk.sessions, id));
   if (act.kind === "inert") return;
   if (act.kind === "attach") {
@@ -1453,7 +1467,7 @@ export async function attachToWorktree(dk: DockUi, opts: {
   projectPath: string;
   label: string;
   branch?: string;
-  discoveredId?: number;
+  discoveredId?: WindowId;
   /**
    * Whether to hand keyboard focus to the new window (blur the dock) once
    * attached. `true` for the "dive in" gestures (Enter, Visit) — mirrors
@@ -1482,17 +1496,14 @@ export async function attachToWorktree(dk: DockUi, opts: {
     }
     putSession(dk.sessions, id, {
       id,
-      stableId: result.stableId || undefined,
-      label: customNameFor(dk.dockStore, result.stableId || undefined, opts.root) ?? opts.label,
+      label: customNameFor(dk.dockStore, id, opts.root) ?? opts.label,
       hostLabel: opts.label,
       root: opts.root,
       projectPath: opts.projectPath,
       sharedWorktree: false,
       terminalId: result.terminalId,
       state: "idle",
-      // Quiet, not unheard-from (`null` would show `?`): the shell's first
-      // prompt arrives before this row exists, so it never stamps it.
-      lastOutputAt: 0,
+      lastOutputAt: null,
       createdAt: Date.now(),
       branch: opts.branch,
     });
@@ -1529,35 +1540,18 @@ export async function attachToWorktree(dk: DockUi, opts: {
 /// what `buildDockSpec` last laid out; with no dock up there are none, and the
 /// model's first-seen order — the one the dock falls back to within a day —
 /// stands in.
-export function workspaceOrder(dk: DockUi): { windowId: number; name: string }[] {
+export function workspaceOrder(dk: DockUi): { windowId: WindowId; name: string }[] {
   const fromDock = dk.openDialog
     ? dk.openDialog.dockKeys
       .filter((k) => k.startsWith(SESSION_NODE_PREFIX))
-      .map((k) => Number(k.slice(SESSION_NODE_PREFIX.length)))
+      .map((k) => k.slice(SESSION_NODE_PREFIX.length))
     : [];
   reconcileSessions(dk.sync);
   const rest = [...sessionIds(dk.sessions)].filter((id) => !fromDock.includes(id));
   return [...fromDock, ...rest].flatMap((id) => {
     const session = getSession(dk.sessions, id);
-    return id > 0 && session ? [{ windowId: id, name: sessionShortName(dk.dockStore, session) }] : [];
+    return ownsWindow(id) && session ? [{ windowId: id, name: sessionShortName(dk.dockStore, session) }] : [];
   });
-}
-
-/// A workspace still being created has no durable identity and no worktree
-/// yet — the dock offers it Retry / Dismiss and nothing else, so the verbs
-/// that organise a *real* workspace refuse it here rather than writing a name
-/// or a folder assignment against a placeholder key that is about to vanish.
-// Guard the verbs that need somewhere durable to record their result.
-//
-// A workspace still being created keys its name and its folder off the
-// durable `stableId` it was born with, so both survive the build and both
-// are safe to set while it runs. A *windowless* placeholder (a remote
-// create, whose window is born by the connect) has no such id yet — there
-// is nothing to file the change against, so it is still refused.
-export function rejectPending(s: AgentSession, verb: string): void {
-  if (s.pending && !s.stableId) {
-    throw new Error(`workspace is still being created and cannot be ${verb}`);
-  }
 }
 
 /// Push folder-tree changes into an open dock. The tree's expansion set is
@@ -1571,10 +1565,9 @@ export function refreshDockTree(dk: DockUi): void {
   refreshOpenDialog(dk);
 }
 
-export function apiRenameWorkspace(dk: DockUi, target: string | number, name?: string): boolean {
+export function apiRenameWorkspace(dk: DockUi, target: string, name?: string): boolean {
   const s = resolveWorkspace(dk.sync, target);
   if (!s) return false;
-  rejectPending(s, "renamed");
   // An omitted / empty name clears the manual rename, exactly as submitting
   // the dialog's emptied-out field does.
   renameWorkspace(dk.placeholders, s, typeof name === "string" ? name : "");
@@ -1584,12 +1577,11 @@ export function apiRenameWorkspace(dk: DockUi, target: string | number, name?: s
 
 export function apiMoveWorkspace(
   dk: DockUi,
-  target: string | number,
+  target: string,
   folderId: string | null,
 ): boolean {
   const s = resolveWorkspace(dk.sync, target);
   if (!s) return false;
-  rejectPending(s, "filed");
   // An unknown folder id throws rather than silently filing at the top
   // level: `assignSessionToFolder` would happily record it, and the row
   // would then read as unfiled because `folderOfSession` drops assignments
@@ -1739,7 +1731,7 @@ export function dockActivate(dk: DockUi): void {
     return;
   }
   const id = dockSelectedSessionId(dk);
-  const sel = typeof id === "number" ? getSession(dk.sessions, id) : undefined;
+  const sel = id !== null ? getSession(dk.sessions, id) : undefined;
   const act = rowActivation(sel);
   if (act.kind === "inert") return;
   if (act.kind === "attach") {
@@ -1951,10 +1943,15 @@ export function routeMainMenuEvent(dk: DockUi, e: WidgetEvt): boolean {
     applyProjectFilter(dk, projectMenuKeys(dk)[index] ?? "");
     return true;
   }
-  if (e.event_type === "activate" && typeof e.widget_key === "string" && e.widget_key.startsWith(MAIN_MENU_PREFIX)) {
-    runDockMenuOption(dk, e.widget_key.slice(MAIN_MENU_PREFIX.length));
+  if (typeof e.widget_key !== "string" || !e.widget_key.startsWith(MAIN_MENU_PREFIX)) return true;
+  const key = e.widget_key.slice(MAIN_MENU_PREFIX.length);
+  // An action pressed, or a switch flipped: the option itself. A choice
+  // changed: the option it now names.
+  if (e.event_type === "activate" || e.event_type === "toggle") runDockMenuOption(dk, key);
+  if (e.event_type === "change") {
+    const opt = mainMenuChoice(dk, key, Number(((e.payload ?? {}) as Record<string, unknown>).index ?? -1));
+    if (opt !== null) runDockMenuOption(dk, opt);
   }
-  return true;
   return true;
 }
 
@@ -2472,7 +2469,7 @@ export function onWindowInteraction(dk: DockUi, args: HookEventMap["window_inter
   const s = getSession(dk.sessions, args.window_id);
   if (!s) return;
   const before = dateBucketOf(lastInteractionMs(dk.dockStore, s));
-  recordInteraction(dk.dockStore, s.stableId, ownRootKey(dk.dockStore, s));
+  recordInteraction(dk.dockStore, workspaceIdOf(s), ownRootKey(dk.dockStore, s));
   if (dk.openPanel && dockGroupBy() === "date" && before !== "today") refreshOpenDialog(dk);
 }
 
@@ -2506,12 +2503,12 @@ export function onConfigChanged(dk: DockUi): void {
 }
 
 export function onActiveWindowChanged(dk: DockUi): void {
+  // Looking at the window is "seeing" its work: a `done` row goes back to
+  // idle the moment the user switches in.
+  frontChanged(dk.activity);
   const s = getSession(dk.sessions, editor.activeWindow());
   if (s) {
     s.activatedAt = Date.now();
-    // Looking at the window is "seeing" its work: a `done` row goes back
-    // to idle the moment the user switches in.
-    s.workedSinceSeen = false;
     // Switching into a workspace counts as activity for the dock's recency
     // order (persisted at day granularity).
     markSessionActiveToday(dk.dockStore, s);
@@ -2531,7 +2528,6 @@ export function onActiveWindowChanged(dk: DockUi): void {
 // against the new screen width itself (see `Editor::resize` in
 // `lifecycle.rs`).
 export function onResize(dk: DockUi): void {
-  noteLayoutChange(dk.activity);
   if (dk.openDialog && dk.openPanel) {
     // The host re-fits the dock column itself; buildDockSpec refits
     // `listVisibleRows` + content width on the refresh.
@@ -2553,10 +2549,10 @@ export function onResize(dk: DockUi): void {
 // one): a popup with the chain, one line in the status bar, all of it in the log.
 // Palette: explain the dock's highlighted workspace, else the active one.
 export function explainSelected(dk: DockUi): void {
-  let id: number | null = null;
+  let id: WindowId | null = null;
   const selKey = dk.openDialog?.dockSelKey;
   if (selKey?.startsWith(SESSION_NODE_PREFIX)) {
-    const sel = Number(selKey.slice(SESSION_NODE_PREFIX.length));
+    const sel = selKey.slice(SESSION_NODE_PREFIX.length);
     if (hasSession(dk.sessions, sel)) id = sel;
   }
   if (id === null) id = editor.activeWindow();

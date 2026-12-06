@@ -2304,7 +2304,7 @@ fn test_quick_open_follows_show_hidden_files_of_active_window() {
     let beta_window = harness
         .editor_mut()
         .create_window_at(beta.clone(), "beta".to_string());
-    harness.editor_mut().set_active_window(beta_window);
+    harness.editor_mut().set_active_window(beta_window.clone());
     toggle_hidden_in_explorer(&mut harness);
     open_quick_open(&mut harness);
     harness.assert_screen_not_contains(".winswitch_dotfile");

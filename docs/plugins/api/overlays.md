@@ -448,6 +448,47 @@ setLayoutHints(bufferId: number, splitId: number | null, hints: LayoutHints): bo
 |-----------|-------------|
 | `splitId` | The pane to set them in; omitted or `null`, the pane the user is in (inside a buffer group, its focused panel). |
 
+## Document Structure
+
+### `addDocumentLine`
+
+Declare what the line starting at `lineStart` is in the document
+a compose view of the buffer shows (`DocumentLine`): its block, how
+it continues the one above, and its markup.
+
+A client that draws a compose view as a document — the web client,
+in a proportional font, with sized headings, flowing paragraphs and
+tables — draws the buffer's lines as these blocks. There the blocks
+take the place of the buffer's compose-only conceals, soft breaks,
+virtual lines and virtual text, which draw the same document in
+character cells; its overlays still style the text. The terminal
+editor draws compose views in cells: it checks the declaration and
+keeps nothing of it.
+
+Throws when `line` is not a `DocumentLine`.
+
+```typescript
+addDocumentLine(bufferId: number, namespace: string, lineStart: number, line: DocumentLine): boolean;
+```
+
+### `clearDocumentLinesInRange`
+
+Remove namespace `namespace`'s document lines that start in
+`[start, end)` (`addDocumentLine`).
+
+```typescript
+clearDocumentLinesInRange(bufferId: number, namespace: string, start: number, end: number): boolean;
+```
+
+### `clearDocumentLineNamespace`
+
+Remove all of namespace `namespace`'s document lines
+(`addDocumentLine`).
+
+```typescript
+clearDocumentLineNamespace(bufferId: number, namespace: string): boolean;
+```
+
 ## Folds
 
 ### `addFold`

@@ -18,7 +18,11 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const desktop = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const electron = createRequire(import.meta.url)('electron');
+const require = createRequire(import.meta.url);
+const electron = require('electron');
+// The `fresh` the app runs (see freshBinary): ending a session goes to it.
+const { freshBinary } = require('../src/backend.js');
+const fresh = freshBinary({ isPackaged: false });
 
 // ── Harness ─────────────────────────────────────────────────────────────────
 
@@ -43,12 +47,16 @@ function sandbox() {
   return { root, project, home, env };
 }
 
-/** The pids of editors serving `project` (their file arguments name it). */
+/** The pids of editors serving `project` (`fresh --web` run in it). */
 function editorsIn(project) {
   const out = execFileSync('ps', ['-eo', 'pid=,args='], { encoding: 'utf8' });
+  const cwd = (pid) => {
+    try { return fs.readlinkSync(`/proc/${pid}/cwd`); } catch { return null; }
+  };
   return out.split('\n')
-    .filter((l) => /\bfresh\b.*--web=/.test(l) && l.includes(project))
-    .map((l) => Number(l.trim().split(/\s+/)[0]));
+    .filter((l) => /\bfresh\b.*--web=/.test(l))
+    .map((l) => Number(l.trim().split(/\s+/)[0]))
+    .filter((pid) => cwd(pid) === fs.realpathSync(project));
 }
 
 async function until(fn, what, timeout = 15_000) {
@@ -70,26 +78,32 @@ function launch(sb, args = ['a.txt']) {
   });
 }
 
-/** Launch and wait for the editor's page to render its first frame. */
+/** Launch and wait for the web client to show `a.txt` (the file it opens). */
 async function open(sb, args) {
   const app = await launch(sb, args);
   const page = await app.firstWindow();
   await page.waitForURL(/^http:\/\/127\.0\.0\.1:\d+\/$/, { timeout: 60_000 });
-  // Connected, and drawing the core's lines in an editor view.
-  await page.waitForFunction(() => typeof core !== 'undefined' && !!core.layout
-    && [...views.values()].some((v) => v.data), null, { timeout: 60_000 });
+  // Started, with the file in a tab and its text on screen.
+  await page.waitForFunction(() => !!document.querySelector('.pane.active .tab.active')
+    && document.querySelectorAll('.pane.active .surface .text .row').length > 0, null, { timeout: 60_000 });
   return { app, page };
 }
 
 const windowCount = (app) => app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().length);
 const closeWindow = (app) => app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.close());
-const confirmShown = (page) => page.evaluate(() => !!(core.ask && core.ask.kind === 'confirm'));
-/** Whether the page shows `text` anywhere: a tab, the status bar, or an editor view's rows. */
-const pageHas = (page, text) => page.evaluate((t) => document.getElementById('app').textContent.includes(t)
-  || [...views.values()].some((v) => v.data && v.data.rows.some((row) => rowText(row).includes(t))), text);
-const typeChar = (page, ch) => page.evaluate((key) => api.send('key', {
-  view: activeView().id, key, code: `Key${key.toUpperCase()}`, shift: key !== key.toLowerCase(),
-}), ch);
+/** The unsaved-changes question answers `response` (0: discard, 1: cancel);
+ * how many times it was asked so far is `asked(app)`. */
+const answerUnsaved = (app, response) => app.evaluate(({ dialog }, r) => {
+  globalThis.unsavedAsked = globalThis.unsavedAsked ?? 0;
+  dialog.showMessageBox = async () => { globalThis.unsavedAsked += 1; return { response: r }; };
+}, response);
+const asked = (app) => app.evaluate(() => globalThis.unsavedAsked ?? 0);
+/** Whether the page shows `text` anywhere: a tab, the status bar, the rows. */
+const pageHas = (page, text) => page.evaluate((t) => document.body.innerText.replace(/\u200b/g, '').includes(t), text);
+const typeChar = async (page, ch) => {
+  await page.focus('#input');
+  await page.keyboard.type(ch);
+};
 const closed = (app, timeout = 20_000) =>
   app.waitForEvent('close', { timeout }).then(() => true, () => false);
 
@@ -134,19 +148,16 @@ test('closing asks about unsaved work; cancel keeps everything, discard closes',
   await until(() => pageHas(page, 'Qhello'), 'the edit to show');
   const [pid] = editorsIn(sb.project);
 
+  await answerUnsaved(app, 1);
   await closeWindow(app);
-  await until(() => confirmShown(page), 'the unsaved-changes card');
-  assert(await windowCount(app) === 1, 'the window closed while asking');
-  await page.keyboard.press('Escape');
-  await until(async () => !(await confirmShown(page)), 'the card to go');
+  await until(async () => (await asked(app)) === 1, 'the unsaved-changes question');
   await new Promise((r) => setTimeout(r, 500));
   assert(await windowCount(app) === 1, 'cancelling closed the window');
   assert(editorsIn(sb.project).includes(pid), 'cancelling stopped the editor');
 
-  await closeWindow(app);
-  await until(() => confirmShown(page), 'the card, asked again');
+  await answerUnsaved(app, 0);
   const gone = closed(app);
-  await page.keyboard.press('d'); // Discard and Quit
+  await closeWindow(app);
   assert(await gone, 'discarding did not close the app');
   await until(() => editorsIn(sb.project).length === 0, 'the editor to exit');
   const text = fs.readFileSync(path.join(sb.project, 'a.txt'), 'utf8');
@@ -172,10 +183,10 @@ test('closing during startup leaves no editor behind', async (sb) => {
   assert(editorsIn(sb.project).length === 0, 'an editor was left running');
 });
 
-test('quitting from the editor closes the window', async (sb) => {
-  const { app, page } = await open(sb);
+test('ending the session closes the window', async (sb) => {
+  const { app } = await open(sb);
   const gone = closed(app);
-  await page.evaluate(() => api.send('action', { name: 'force_quit' }));
+  execFileSync(fresh, ['--cmd', 'session', 'kill'], { cwd: sb.project, env: sb.env, stdio: 'ignore' });
   assert(await gone, 'the window outlived its editor');
 });
 

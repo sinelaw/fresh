@@ -71,6 +71,14 @@ fn fit_poll_message(harness: &mut EditorTestHarness, path: &Path) {
     harness.resize(width, HEIGHT).unwrap();
 }
 
+/// The editor has seen `path`'s change on disk, as a user would before
+/// saving. Its notice comes in on the server's own tick and would otherwise
+/// land over the "Not saved" report a test reads.
+fn see_disk_change(harness: &mut EditorTestHarness, path: &Path) {
+    fit_poll_message(harness, path);
+    harness.wait_for_screen_contains("changed on disk").unwrap();
+}
+
 fn run_command(harness: &mut EditorTestHarness, name: &str) {
     harness
         .send_key(KeyCode::Char('p'), KeyModifiers::CONTROL)
@@ -89,6 +97,7 @@ fn save_all_leaves_a_file_changed_on_disk_alone() {
     let (mut harness, files) = dirty_buffers(Config::default(), &["mine.txt", "theirs.txt"]);
     let (mine, theirs) = (&files[0], &files[1]);
     change_externally(theirs, "orig1\norig2\nexternal\n");
+    see_disk_change(&mut harness, theirs);
 
     run_command(&mut harness, "Save All");
 
@@ -113,6 +122,7 @@ fn save_all_leaves_a_file_changed_on_disk_alone() {
 fn save_and_quit_stays_open_when_a_file_changed_on_disk() {
     let (mut harness, files) = dirty_buffers(Config::default(), &["notes.txt"]);
     change_externally(&files[0], "external\n");
+    see_disk_change(&mut harness, &files[0]);
 
     harness
         .send_key(KeyCode::Char('q'), KeyModifiers::CONTROL)
@@ -255,6 +265,7 @@ fn quit_confirmation_with_auto_save_asks_first_about_a_file_changed_on_disk() {
 fn save_on_close_keeps_the_buffer_when_its_file_changed_on_disk() {
     let (mut harness, files) = dirty_buffers(Config::default(), &["notes.txt"]);
     change_externally(&files[0], "external\n");
+    see_disk_change(&mut harness, &files[0]);
 
     harness
         .send_key(KeyCode::Char('w'), KeyModifiers::ALT)
@@ -272,15 +283,19 @@ fn save_on_close_keeps_the_buffer_when_its_file_changed_on_disk() {
     harness.assert_screen_contains("Not saved");
 }
 
+/// The auto-save after the change was seen says why it left the file alone.
 #[test]
 fn auto_save_skips_a_file_changed_on_disk() {
     let mut config = Config::default();
     config.editor.auto_save_enabled = true;
-    config.editor.auto_save_interval_secs = 2;
+    // Due only after the file-change poll (every 2s) has told of the
+    // change: due together, either could be the last to speak.
+    config.editor.auto_save_interval_secs = 30;
     let (mut harness, files) = dirty_buffers(config, &["notes.txt"]);
     change_externally(&files[0], "external\n");
+    see_disk_change(&mut harness, &files[0]);
 
-    harness.advance_time(Duration::from_secs(3));
+    harness.advance_time(Duration::from_secs(31));
     harness.tick_and_render().unwrap();
 
     assert_eq!(std::fs::read_to_string(&files[0]).unwrap(), "external\n");

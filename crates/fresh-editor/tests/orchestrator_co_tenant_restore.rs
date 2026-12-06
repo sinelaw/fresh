@@ -99,8 +99,8 @@ fn co_tenants_persist_and_restore_each_own_file() {
     e2.materialize_all_windows();
 
     let mut file_sets: Vec<BTreeSet<PathBuf>> = Vec::new();
-    for id in 1..=64u64 {
-        if let Some(w) = e2.session(fresh_core::WindowId(id)) {
+    for id in e2.window_ids_sorted() {
+        if let Some(w) = e2.session(id) {
             if w.root != project {
                 continue;
             }

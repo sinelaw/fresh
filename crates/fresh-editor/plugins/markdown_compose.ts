@@ -359,6 +359,30 @@ function singleLineDisplayMath(trimmed: string): string | null {
 }
 
 /**
+ * Display math written on one line, as the math program draws it: the
+ * block's indent and measure and the program's rows; null while it is not
+ * drawn (no program, still running, failed), undefined for any other line.
+ * `bufferId` is the buffer redrawn when the drawing arrives; without one,
+ * only a drawing already made is read. The per-line pass draws it in the
+ * cells, and the document declares the same rows for a client that draws
+ * a document.
+ */
+function oneLineMathDrawing(
+  lineContent: string,
+  region: RegionLine | undefined,
+  measure: number,
+  bufferId: number | null,
+): { blockIndent: number; blockMeasure: number; rows: ToolRow[] } | null | undefined {
+  if (isCodeRegion(region) || looksLikeFence(lineContent)) return undefined;
+  const formula = singleLineDisplayMath(lineContent.trim());
+  if (formula === null) return undefined;
+  const blockIndent = leadingIndent(lineContent);
+  const blockMeasure = Math.max(4, measure - blockIndent);
+  const rows = externalRows("math", formula, codeInnerWidth(blockMeasure), bufferId);
+  return rows === null ? null : { blockIndent, blockMeasure, rows };
+}
+
+/**
  * A line that opens display math running over several lines, and the
  * delimiter that closes it: `$$` (with or without a formula after it), or a
  * `\[` alone on its line. A `\[` followed by text is not taken as an opener,
@@ -637,6 +661,80 @@ function forgetPictures(): void {
   pictureCache.clear();
 }
 
+/** The pictures of image file `path` let go of, so the next drawing of
+ * its lines captures it again. */
+function forgetPicturesOf(path: string): void {
+  for (const [key, entry] of pictureCache) {
+    if (key.split("\u0000")[2] !== path) continue;
+    if (entry !== null && entry !== "pending") editor.releaseProgramImage(entry.handle);
+    pictureCache.delete(key);
+  }
+}
+
+// The image files composed documents show, followed on disk
+// (`watchPath`), so a picture is drawn again when its file changes: by
+// path, the watch's handle (null while it is asked for, or when it could
+// not be set up) and the buffers showing the file.
+type ImageWatch = { handle: number | null; buffers: Set<number> };
+const imageWatches = new Map<string, ImageWatch>();
+/** Image files changed on disk, not yet drawn again. */
+const changedImages = new Set<string>();
+/** A program writing an image changes it several times over: its lines are
+ * drawn again this long after the first change, once, with what it wrote. */
+const IMAGE_SETTLE_MS = 200;
+
+/** Follow image file `path`, shown by `bufferId`. */
+function followImage(bufferId: number, path: string): void {
+  const known = imageWatches.get(path);
+  if (known !== undefined) {
+    known.buffers.add(bufferId);
+    return;
+  }
+  const watch: ImageWatch = { handle: null, buffers: new Set([bufferId]) };
+  imageWatches.set(path, watch);
+  editor.watchPath(path, false).then(
+    (handle) => {
+      // Let go of while the watch was being set up.
+      if (imageWatches.get(path) !== watch) editor.unwatchPath(handle);
+      else watch.handle = handle;
+    },
+    // Not followed (no file there yet, a kernel limit): its picture is
+    // drawn as it was read.
+    (e) => { editor.debug(`markdown_compose: ${path} not followed: ${e}`); },
+  );
+}
+
+/** The image files `bufferId` shows no longer followed for it. */
+function unfollowImages(bufferId: number): void {
+  for (const [path, w] of imageWatches) {
+    if (!w.buffers.delete(bufferId) || w.buffers.size > 0) continue;
+    imageWatches.delete(path);
+    if (w.handle !== null) editor.unwatchPath(w.handle);
+  }
+}
+
+// An image file changed: its pictures are captured again and the buffers
+// showing it drawn again (a client that reads the file itself reads it
+// again as it draws it).
+editor.on("path_changed", (data) => {
+  for (const [path, w] of imageWatches) {
+    if (w.handle !== data.handle) continue;
+    if (changedImages.size === 0) void redrawChangedImages();
+    changedImages.add(path);
+  }
+});
+
+async function redrawChangedImages(): Promise<void> {
+  await editor.delay(IMAGE_SETTLE_MS);
+  const buffers = new Set<number>();
+  for (const path of changedImages) {
+    forgetPicturesOf(path);
+    for (const b of imageWatches.get(path)?.buffers ?? []) buffers.add(b);
+  }
+  changedImages.clear();
+  for (const b of buffers) editor.refreshLines(b);
+}
+
 let lastImagesOn = externalImageProgramsOn();
 // Turned off or on: the active composed buffer's image lines are drawn again
 // (others are as they are next shown), as pictures or as the lines naming
@@ -653,28 +751,36 @@ editor.on("config_changed", () => {
   }
 });
 
-/** The local file an image link names, or null for a URL, a file that isn't
- * there, one not of an image type, or a document on another machine. A
- * relative path is the document's folder's. */
-function localImagePath(bufferId: number, target: string): string | null {
+/** The file an image link names, on the document's filesystem, or null
+ * for a URL (nothing is fetched from the network to show a document) or
+ * one not of an image type. A relative path is the document's folder's.
+ * (Whether it is there is for whoever reads it to find.) */
+function imageFilePath(bufferId: number, target: string): string | null {
   // `![alt](path "title")` and `![alt](<path with spaces>)`.
   let path = target.trim();
   const angled = path.match(/^<([^>]+)>/);
   path = angled ? angled[1] : path.split(/\s+/)[0];
   if (!path || /^[a-z][a-z0-9+.-]*:/i.test(path)) return null;
   const ext = editor.pathExtname(path).toLowerCase().replace(/^\./, "");
-  if (!IMAGE_EXTENSIONS.has(ext) || !filesAreLocal()) return null;
+  if (!IMAGE_EXTENSIONS.has(ext)) return null;
   if (!editor.pathIsAbsolute(path)) {
     const doc = editor.getBufferPath(bufferId);
     if (!doc) return null;
     path = editor.pathJoin(editor.pathDirname(doc), path);
   }
-  return editor.fileExists(path) ? path : null;
+  return path;
+}
+
+/** The local file an image link names, where the `image` program runs on
+ * it: as `imageFilePath`, and null for a document on another machine. */
+function localImagePath(bufferId: number, target: string): string | null {
+  return filesAreLocal() ? imageFilePath(bufferId, target) : null;
 }
 
 /** The picture of the image at `path`, at most `width` columns wide, or
- * null while there is none: no program for it, it failed, or it is still
- * running (then `bufferId`'s lines are redrawn when it is done). */
+ * null while there is none: no file there, no program for it, it failed, or
+ * it is still running (then `bufferId`'s lines are redrawn when it is
+ * done). */
 function picture(bufferId: number, path: string, width: number): Picture | null {
   if (!externalImageProgramsOn()) return null;
   const tool = rendererFor(IMAGE_RENDERER);
@@ -686,7 +792,10 @@ function picture(bufferId: number, path: string, width: number): Picture | null 
   pictureCache.set(key, "pending");
   const values: Record<string, string> = { file: path, width: String(width), height: String(IMAGE_MAX_ROWS) };
   const args = tool.args.map((a) => a.replace(/\{(file|width|height)\}/g, (_m, name: string) => values[name]));
-  editor.captureProgramImage(tool.command, args, width, IMAGE_MAX_ROWS).then(
+  // No file there: no picture (asked before the program is run on it).
+  const draw = async (): Promise<Picture | null> =>
+    (await editor.fileExists(path)) ? await editor.captureProgramImage(tool.command, args, width, IMAGE_MAX_ROWS) : null;
+  draw().then(
     (drawn) => {
       pictureCache.set(key, drawn);
       editor.refreshLines(bufferId);
@@ -714,10 +823,10 @@ const INPUT_FILE_SLOTS = 16;
 let nextInputSlot = 0;
 let inputDirReady = false;
 
-function writeInputFile(lang: string, source: string): string | null {
+async function writeInputFile(lang: string, source: string): Promise<string | null> {
   const dir = editor.pathJoin(editor.getDataDir(), "markdown_compose", "renderer-input");
   if (!inputDirReady) {
-    editor.createDir(editor.localPath(dir));
+    await editor.createDir(editor.localPath(dir));
     inputDirReady = true;
   }
   // Named with the language as its extension, for a tool that reads the
@@ -725,7 +834,7 @@ function writeInputFile(lang: string, source: string): string | null {
   const ext = lang.replace(/[^a-z0-9_+-]/gi, "") || "txt";
   const file = editor.pathJoin(dir, `input-${nextInputSlot}.${ext}`);
   nextInputSlot = (nextInputSlot + 1) % INPUT_FILE_SLOTS;
-  return editor.replaceFile(editor.localPath(file), source) ? file : null;
+  return (await editor.replaceFile(editor.localPath(file), source)) ? file : null;
 }
 
 /** `{file}`, `{width}`, `{lang}` and `{source}` in an argument, each
@@ -935,7 +1044,7 @@ async function runExternal(
 ): Promise<ToolRow[] | null | undefined> {
   let file = "";
   if (tool.args.some((a) => a.includes("{file}"))) {
-    const written = writeInputFile(lang, source);
+    const written = await writeInputFile(lang, source);
     if (written === null) return null;
     file = written;
   }
@@ -2098,6 +2207,7 @@ function clearComposeDecorations(bufferId: number): void {
   editor.clearVirtualTextNamespace(bufferId, MERMAID_VIRTUAL_LINE_NS);
   editor.clearVirtualTextNamespace(bufferId, MATH_VIRTUAL_LINE_NS);
   editor.clearVirtualTextNamespace(bufferId, IMAGE_NS);
+  unfollowImages(bufferId);
   specialBlockRangesByBuffer.delete(bufferId);
   // And the code blocks' side rails, which are inline virtual text rather
   // than virtual lines and so are not covered by the namespace clears.
@@ -2113,6 +2223,7 @@ function clearComposeDecorations(bufferId: number): void {
   editor.clearConcealNamespace(bufferId, "md-syntax");
   editor.clearSoftBreakNamespace(bufferId, "md-wrap");
   editor.clearScrollbarMarkers(bufferId, HEADING_MARKER_NS);
+  editor.clearDocumentLineNamespace(bufferId, DOC_NS);
 
   editor.refreshLines(bufferId);
 }
@@ -2181,7 +2292,7 @@ registerHandler("markdownToggleComposeAll", markdownToggleComposeAll);
  * in. Group ids are per window, so the window is part of its name. */
 interface DualView {
   groupId: number;
-  windowId: number;
+  windowId: WindowId;
   bufferId: number;
   hostSplit: number;
 }
@@ -2285,7 +2396,7 @@ async function markdownModeDual(): Promise<void> {
     );
     duals.push({
       groupId: group.groupId,
-      windowId: editor.getBufferInfo(bufferId)?.window_id ?? 0,
+      windowId: editor.getBufferInfo(bufferId)?.window_id ?? editor.activeWindow(),
       bufferId,
       hostSplit,
     });
@@ -2908,17 +3019,13 @@ function processLineConceals(
   if (looksLikeFence(lineContent)) return;
 
   // --- Display math on a single line: `$$formula$$` or `\[formula\]` ---
-  const singleLineMath = singleLineDisplayMath(trimmed);
-  if (singleLineMath !== null) {
-    const content = singleLineMath;
-    const blockIndent = leadingIndent(lineContent);
-    const blockMeasure = Math.max(4, measure - blockIndent);
+  const oneLineMath = oneLineMathDrawing(lineContent, region, measure, bufferId);
+  if (oneLineMath !== undefined) {
+    // Not drawn (yet): shown as written.
+    if (oneLineMath === null) return;
     // A tool's drawing can take several rows: the first replaces the line,
     // the rest are virtual lines under it, above the frame's bottom.
-    const toolRows = externalRows("math", content, codeInnerWidth(blockMeasure), bufferId);
-    // Not drawn (yet): shown as written.
-    if (toolRows === null) return;
-    const rows = toolRows;
+    const { blockIndent, blockMeasure, rows } = oneLineMath;
     const mathLabel = `math · ${toolName("math")}`;
     const frameStart = byteStart;
     const frameEnd = lineContentEndByte(lineContent, byteStart);
@@ -4232,6 +4339,164 @@ function computeRowWidths(bufferId: number, lines: LineInfoLike[]): boolean {
 
 
 // Register hooks
+// =============================================================================
+// Document structure, for a client that draws compose views as documents
+// =============================================================================
+//
+// The web client draws a compose view as a document — headings at their
+// sizes, paragraphs its browser flows, lists, quotes, code blocks and tables
+// as themselves — rather than in character cells. What each line is in that
+// document comes from here (`addDocumentLine`), read from the line with the
+// same helpers the conceal pass reads it with: the cells the passes above
+// draw are the same document, for a client that draws cells. As with every
+// per-line pass here, a line's declaration is decided from the line alone,
+// so a batch holding only an edited line redeclares it as a whole viewport
+// would.
+const DOC_NS = "md-doc";
+
+/** The columns `text` takes in the source: a tab to the next multiple of
+ * four, as Markdown counts indentation. */
+function sourceColumns(text: string): number {
+  let col = 0;
+  for (const ch of text) col = ch === "\t" ? col + 4 - (col % 4) : col + 1;
+  return col;
+}
+
+/** A table delimiter cell's column alignment (`:--`, `--:`, `:-:`). */
+function columnAlign(cell: string): DocumentAlign | null {
+  const c = cell.trim();
+  if (c.startsWith(":") && c.endsWith(":") && c.length > 1) return "center";
+  if (c.endsWith(":")) return "right";
+  if (c.startsWith(":")) return "left";
+  return null;
+}
+
+function declareDocumentLine(bufferId: number, line: LineInfoLike, verbatim: boolean | null): void {
+  const s = line.byte_start;
+  editor.clearDocumentLinesInRange(bufferId, DOC_NS, s, Math.max(line.byte_end, s + 1));
+  const t = lineText(line);
+  const at = (i: number) => charToByte(t, i, s);
+  const end = at(t.length);
+  const declare = (d: DocumentLine) => { editor.addDocumentLine(bufferId, DOC_NS, s, d); };
+  // The whole line is markup (a fence, a delimiter row, a rule).
+  const whole: DocumentMarkup[] = end > s ? [{ start: s, end }] : [];
+  // Markup from character `a` to `b` of the line.
+  const span = (a: number, b: number): DocumentMarkup[] => (b > a ? [{ start: at(a), end: at(b) }] : []);
+  // The inline markup the conceal pass hides (`**`, backticks, link targets,
+  // entities, drawn math), with what it shows in its place.
+  const inline = (): DocumentMarkup[] =>
+    findInlineSpans(t, bufferId).flatMap((sp) => sp.concealRanges.map((r) => (
+      r.replacement !== null
+        ? { start: at(r.start), end: at(r.end), text: r.replacement }
+        : { start: at(r.start), end: at(r.end) }
+    )));
+  // A hard break (two trailing spaces or a backslash): the trailing run
+  // hidden, the line break drawn as one.
+  const hardBreak = (): DocumentMarkup[] => {
+    const m = /( {2,}|\\)$/.exec(t);
+    if (!m || !line.content.endsWith("\n")) return [];
+    const nl = charToByte(line.content, line.content.length - 1, s);
+    return [...span(m.index, t.length), { start: end, end: nl + 1, text: "\n" }];
+  };
+
+  if (isCodeRegion(line.region)) {
+    if (line.region === "open") declare({ kind: "code", lang: getFenceLanguage(t), markup: whole });
+    else declare({ kind: "code", continues: true, markup: line.region === "close" ? whole : [] });
+    return;
+  }
+  // Raw HTML, front matter, an indented code block: shown as written.
+  if (verbatim === true) { declare({ kind: "code", continues: true }); return; }
+  if (t.trim() === "") return;
+
+  if (line.table) {
+    const role = line.table.role;
+    const row: DocumentTableRow = role === "row" ? "body" : role;
+    if (role === "delimiter") {
+      declare({ kind: "table", continues: true, row, align: tableCells(t).map(columnAlign), markup: whole });
+      return;
+    }
+    // A cell starts at the line's start (when no pipe leads) and at every
+    // pipe with text after it; a closing pipe, and each cell's pipe and the
+    // blanks around its text, are markup.
+    const pipes: number[] = [];
+    for (let x = 0; x < t.length; x++) if (t[x] === "|" && t[x - 1] !== "\\") pipes.push(x);
+    const cuts = pipes.length === 0 || t.slice(0, pipes[0]).trim() !== "" ? [0, ...pipes] : pipes;
+    const closed = cuts.length > 1 && t.slice(cuts[cuts.length - 1] + 1).trim() === "";
+    const close = closed ? cuts[cuts.length - 1] : t.length;
+    const bounds = closed ? cuts.slice(0, -1) : cuts;
+    const cells: DocumentRange[] = [];
+    const markup: DocumentMarkup[] = [...span(close, t.length)];
+    bounds.forEach((a, k) => {
+      const last = k + 1 === bounds.length;
+      const z = last ? close : bounds[k + 1];
+      const raw = t.slice(a, z);
+      const lead = (/^\|?\s*/.exec(raw) ?? [""])[0].length;
+      const trail = raw.length - raw.trimEnd().length;
+      cells.push({ start: at(a), end: last ? end : at(z) });
+      markup.push(...span(a, a + lead));
+      if (z - trail > a + lead) markup.push(...span(z - trail, z));
+    });
+    declare({ kind: "table", continues: role !== "header", row, cells, markup: [...markup, ...inline()] });
+    return;
+  }
+
+  // A line of `=`s or `-`s underlines a paragraph right above it, making it
+  // a heading (setext); with none above it is what it is alone (`---` a
+  // rule, `-` an empty item, `===` text).
+  const underline = /^ {0,3}(=+|-+)[ \t]*$/.exec(t);
+  const under: { underlines?: number } = underline === null ? {} : { underlines: underline[1][0] === "=" ? 1 : 2 };
+  if (/^(-{3,}|\*{3,}|_{3,})$/.test(t.trim())) { declare({ kind: "rule", ...under, markup: whole }); return; }
+
+  // An image on a line of its own: the picture, read from its file (a URL
+  // is not fetched); its line names it where it is not shown, as the
+  // cells do.
+  const image = /^!\[([^\]]*)\]\(([^)]+)\)$/.exec(t.trim());
+  if (image) {
+    const src = imageFilePath(bufferId, image[2]);
+    // Followed on disk where this editor's watches reach it (its own
+    // computer): drawn again when it changes.
+    const local = localImagePath(bufferId, image[2]);
+    if (local !== null) followImage(bufferId, local);
+    const named: DocumentMarkup[] = end > s ? [{ start: s, end, text: `Image: ${image[1]} — ${image[2]}` }] : [];
+    declare({ kind: "image", alt: image[1], ...(src === null ? {} : { src }), markup: named });
+    return;
+  }
+
+  const heading = atxHeading(t);
+  if (heading) {
+    const [indent, markerLen, level] = heading;
+    declare({ kind: "heading", level, markup: [...span(0, indent + markerLen), ...inline()] });
+    return;
+  }
+
+  const item = listItemInfo(t, 0);
+  if (item) {
+    let markEnd = item.sourceIndent + item.markerLen;
+    const box = /^\[([ xX])\][ \t]+/.exec(t.slice(markEnd));
+    const marker = box !== null
+      ? (box[1] === " " ? "☐" : "☑")
+      : item.bullet !== null ? "•" : t.slice(item.sourceIndent, markEnd).trim();
+    if (box !== null) markEnd += box[0].length;
+    declare({
+      kind: "item", ...under, indent: sourceColumns(t.slice(0, markEnd)), marker,
+      markup: [...span(0, markEnd), ...inline(), ...hardBreak()],
+    });
+    return;
+  }
+
+  const run = quoteMarkerRun(t);
+  if (run) {
+    declare({
+      kind: "quote", continues: true, depth: quoteDepth(run.rendered),
+      markup: [...span(0, run.runEnd), ...inline(), ...hardBreak()],
+    });
+    return;
+  }
+
+  const lead = t.length - t.trimStart().length;
+  declare({ kind: "paragraph", continues: true, ...under, markup: [...span(0, lead), ...inline(), ...hardBreak()] });
+}
+
 editor.on("lines_changed", (data) => {
   // Gate on the batch's OWN compose flag, not on `getBufferInfo`. The two
   // answer the same question, but only this one is guaranteed to be about the
@@ -4558,6 +4823,46 @@ editor.on("lines_changed", (data) => {
     processFlowBlock(data.buffer_id, block, measure, blockIndents, specialBodyLineStarts);
   }
 
+  // What each line is in the document (for a client that draws one).
+  data.lines.forEach((line, i) => { declareDocumentLine(data.buffer_id, line, verbatim[i]); });
+  // Display math on one line, drawn by the per-line pass, is a block of one
+  // line here, with the rows the cells show.
+  const oneLineMath: SpecialBlock[] = [];
+  for (const line of data.lines) {
+    if (specialBlockLineStarts.has(line.byte_start)) continue;
+    const drawn = oneLineMathDrawing(line.content, line.region, measure, null);
+    if (!drawn) continue;
+    oneLineMath.push({
+      kind: "math", lang: "math", openLine: line, closeLine: line, bodyLines: [],
+      blockIndent: drawn.blockIndent, rows: drawn.rows,
+    });
+  }
+  // A block its program drew is a code block whose drawing takes its place
+  // (the source shows while a cursor is in it), as the cells draw it.
+  for (const sb of [...specialBlocks, ...oneLineMath]) {
+    const lines = sb.openLine === sb.closeLine ? [sb.openLine] : [sb.openLine, ...sb.bodyLines, sb.closeLine];
+    const label = sb.kind === "fence" ? sb.lang : "math";
+    lines.forEach((line, i) => {
+      const s = line.byte_start;
+      editor.clearDocumentLinesInRange(data.buffer_id, DOC_NS, s, Math.max(line.byte_end, s + 1));
+      // A fence is markup, as in any code block; display math is shown as
+      // written.
+      const e = lineContentEndByte(line.content, s);
+      const fence = sb.kind === "fence" && (i === 0 || i === lines.length - 1) && e > s;
+      const markup: DocumentMarkup[] = fence ? [{ start: s, end: e }] : [];
+      if (i > 0) { editor.addDocumentLine(data.buffer_id, DOC_NS, s, { kind: "code", continues: true, markup }); return; }
+      editor.addDocumentLine(data.buffer_id, DOC_NS, s, {
+        kind: "code",
+        ...(sb.kind === "fence" ? { lang: sb.lang } : {}),
+        markup,
+        drawing: {
+          title: `${label} · ${toolName(sb.lang)}`,
+          rows: sb.rows!.map((row) => ({ text: row.text, overlays: rowOverlays(row, "") })),
+        },
+      });
+    });
+  }
+
   // Special blocks: Mermaid diagrams and LaTeX Math blocks
   const cursorPos = composeCursor(data.buffer_id);
   const rangesForBuf: Array<{ start: number; end: number }> = [...waitingRanges];
@@ -4869,6 +5174,7 @@ editor.on("cursor_moved", (data) => {
 
 editor.on("buffer_closed", (data) => {
   specialBlockRangesByBuffer.delete(data.buffer_id);
+  unfollowImages(data.buffer_id);
   // View state is cleaned up automatically when the buffer is removed from keyed_states
 });
 editor.on("viewport_changed", (data) => {

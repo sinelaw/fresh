@@ -22,7 +22,8 @@
 
 use crate::widgets::registry::WidgetInstanceState;
 use fresh_core::api::{
-    DualListOption, HintEntry, LabelAlign, OverlayColorSpec, OverlayOptions, TreeNode, WidgetSpec,
+    DualListOption, HintEntry, LabelAlign, LabelRole, OverlayColorSpec, OverlayOptions, TreeNode,
+    WidgetSpec,
 };
 use fresh_core::text_property::{InlineOverlay, OffsetUnit, StyledSegment, TextPropertyEntry};
 use std::collections::{HashMap, HashSet};
@@ -1688,6 +1689,47 @@ pub fn field_column_indent(label_width: u32, marker_cols: usize, panel_width: u3
     }
 }
 
+/// The inks a `LabelRole` stands for in the terminal: the theme keys the
+/// plugins spelled out themselves before the role existed. The browser
+/// draws a role as a class instead (`.wlabel.title`), which a skin styles.
+pub fn label_role_style(role: LabelRole) -> Option<OverlayOptions> {
+    let ink = |key: &str, bold: bool| OverlayOptions {
+        fg: Some(OverlayColorSpec::ThemeKey(key.into())),
+        bold,
+        ..Default::default()
+    };
+    match role {
+        LabelRole::Plain => None,
+        LabelRole::Title => Some(OverlayOptions {
+            bold: true,
+            ..Default::default()
+        }),
+        LabelRole::Heading => Some(ink("ui.menu_disabled_fg", true)),
+        LabelRole::Note | LabelRole::Count => Some(ink("ui.menu_disabled_fg", false)),
+        LabelRole::Key => Some(ink("ui.help_key_fg", false)),
+        LabelRole::Warning => Some(ink("diagnostic.warning_fg", false)),
+        LabelRole::Error => Some(ink("diagnostic.error_fg", true)),
+    }
+}
+
+/// A label's own `style` over its role's: the row's colours win where it
+/// sets them, and an emphasis either asks for is kept.
+fn role_under(role: LabelRole, style: Option<&OverlayOptions>) -> Option<OverlayOptions> {
+    match (label_role_style(role), style) {
+        (None, top) => top.cloned(),
+        (Some(base), None) => Some(base),
+        (Some(base), Some(top)) => Some(OverlayOptions {
+            fg: top.fg.clone().or(base.fg),
+            bg: top.bg.clone().or(base.bg),
+            underline: top.underline || base.underline,
+            bold: top.bold || base.bold,
+            italic: top.italic || base.italic,
+            strikethrough: top.strikethrough || base.strikethrough,
+            ..top.clone()
+        }),
+    }
+}
+
 /// Render a `Label` row: `{gutter}{indent}{text}`, styled as a whole.
 pub fn render_label(
     text: &str,
@@ -1696,7 +1738,37 @@ pub fn render_label(
     marker_gutter: bool,
     panel_width: u32,
     segments: &[StyledSegment],
+    role: LabelRole,
 ) -> TextPropertyEntry {
+    render_label_captioned(
+        text,
+        style,
+        label_width,
+        None,
+        marker_gutter,
+        panel_width,
+        segments,
+        role,
+    )
+}
+
+/// [`render_label`] with a `caption` in the label column, laid out as a
+/// form control's label is (`{gutter}{caption}: {text}`): a value shown,
+/// not edited, on the form's grid. Without a label column (`label_width`
+/// 0, or none left on a narrow panel) the caption is dropped with it.
+#[allow(clippy::too_many_arguments)]
+pub fn render_label_captioned(
+    text: &str,
+    style: Option<&OverlayOptions>,
+    label_width: u32,
+    caption: Option<(&str, LabelAlign)>,
+    marker_gutter: bool,
+    panel_width: u32,
+    segments: &[StyledSegment],
+    role: LabelRole,
+) -> TextPropertyEntry {
+    let style = role_under(role, style);
+    let style = style.as_ref();
     let marker = focus_gutter_prefix(false, marker_gutter);
     let indent = field_column_indent(
         label_width,
@@ -1705,7 +1777,13 @@ pub fn render_label(
     );
     let mut prefix = String::with_capacity(marker.len() + indent);
     prefix.push_str(marker);
-    prefix.extend(std::iter::repeat_n(' ', indent));
+    match caption {
+        Some((c, align)) if indent >= 2 => {
+            prefix.push_str(&fit_label(c, indent - 2, align));
+            prefix.push_str(": ");
+        }
+        _ => prefix.extend(std::iter::repeat_n(' ', indent)),
+    }
 
     // Styled runs carry their own inks, so the row is handed on as segments
     // for `normalize_widths` to concatenate — the same path a plugin's own

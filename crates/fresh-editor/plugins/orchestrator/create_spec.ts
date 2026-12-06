@@ -4,9 +4,9 @@
 // plain values (CreateSpec) for a local, SSH or Kubernetes target, so the
 // create itself never reads the form.
 
-import { splitAgentCmd } from "../lib/agent_launch.ts";
+import { resolveAgentLaunch, splitAgentCmd } from "../lib/agent_launch.ts";
 import { label } from "../lib/widgets.ts";
-import { agentEntryForCmd, resolveAgentLaunch } from "./agents.ts";
+import { agentEntryForCmd } from "./agents.ts";
 import { parseSshTarget } from "./ssh.ts";
 import { type CreateSpec, type RemoteWorktreePlan } from "./types.ts";
 
@@ -55,7 +55,10 @@ export function gateAgentOptions(
 function remoteAgentArgv(cmd: string, o: AgentOptionInputs): string[] {
   const argv = splitAgentCmd(cmd);
   const gated = gateAgentOptions(cmd, o);
-  return resolveAgentLaunch(argv, { auto: gated.auto, prompt: gated.startPrompt, pinSession: false }).launch;
+  // The launch argv alone: what it takes of the environment is where a
+  // pinned session's conversation goes, and there is no pinned session.
+  const here = { env: () => "", home: "" };
+  return resolveAgentLaunch(argv, { auto: gated.auto, prompt: gated.startPrompt, pinSession: false }, here).launch;
 }
 
 interface LocalSpecInputs extends AgentOptionInputs {

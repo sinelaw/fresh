@@ -718,7 +718,7 @@ mod tests {
     /// the ring is the panel's widgets, and Tab reaches the runtime — where the
     /// focused control answers it first (a field accepting a suggestion) and
     /// what it leaves moves focus along that ring with `Ui::move_focus`
-    /// (`Editor::advance_panel_focus_in_tree`).
+    /// (`PanelHost::advance_panel_focus_in_tree`).
     #[test]
     fn tab_in_a_focused_dock_steps_along_the_widgets() {
         let mut ui = described_with_buttons();
@@ -763,7 +763,7 @@ mod tests {
     /// **Which ring is authoritative is a question only the tree can answer,
     /// and this is the answer the host reads.**
     ///
-    /// `Editor::advance_panel_focus_in_tree` routes a plugin's
+    /// `PanelHost::advance_panel_focus_in_tree` routes a plugin's
     /// `WidgetAction::FocusAdvance` — and every other host-driven advance —
     /// to `Ui::move_focus` when the tree is holding this panel's focus, and
     /// leaves it to the runtime's box arena when it is not. The test is that

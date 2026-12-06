@@ -75,12 +75,6 @@ impl Editor {
             if let Err(e) = self.resave_buffer(buffer_id) {
                 return Err(format!("Failed to re-save after whitespace cleanup: {}", e));
             }
-            // Refresh the recorded on-disk mtime after our own re-write (see the
-            // note on the trailing `watch_file` below). This must happen here —
-            // not only at the end of the function — because the language lookup
-            // right below can `return` early for languages with no config
-            // (e.g. plain-text files), which would otherwise skip the refresh.
-            self.watch_file(&path);
         }
 
         // Get language from buffer's stored state
@@ -104,8 +98,6 @@ impl Editor {
                         if let Err(e) = self.resave_buffer(buffer_id) {
                             return Err(format!("Failed to re-save after format: {}", e));
                         }
-                        // Refresh the recorded on-disk mtime after our own write.
-                        self.watch_file(&path);
                         ran_any_action = true;
                     }
                     ActionResult::CommandNotFound(cmd) => {
@@ -144,16 +136,15 @@ impl Editor {
         }
 
         // A file-modifying on-save linter (e.g. one that rewrites `$FILE` in
-        // place) also advances the on-disk mtime past the value recorded by
-        // `finalize_save_buffer`, which ran *before* these actions. Refresh the
-        // recorded on-disk state one final time so a subsequent save's conflict
-        // check and the auto-revert poll don't mistake the editor's own on-save
-        // write for an external modification. Without keeping this state in sync
-        // the next Ctrl+S false-positives a "File changed on disk" prompt
-        // (#2706) and the poll fires a spurious "Reverted to saved file" reload
-        // (#2711).
+        // place) also advances the on-disk mtime past the one the save
+        // recorded. The workspace server takes the file as it is now as the
+        // document's save, so a later save's conflict check and its disk
+        // poll don't mistake the editor's own on-save write for an external
+        // modification: the next Ctrl+S false-positived a "File changed on
+        // disk" prompt (#2706) and the poll fired a spurious "Reverted to
+        // saved file" reload (#2711).
         if ran_any_action {
-            self.watch_file(&path);
+            self.own_write(&path);
         }
 
         Ok(ran_any_action)
@@ -707,11 +698,8 @@ impl Editor {
     /// Write `buffer_id` again after an on-save action changed it, and mark
     /// its undo history saved there.
     fn resave_buffer(&mut self, buffer_id: BufferId) -> anyhow::Result<()> {
-        let recovery_dir = self.dir_context.recovery_dir();
+        self.write_buffer(buffer_id)?;
         let window = self.active_window_mut();
-        if let Some(state) = window.buffers.get_mut(&buffer_id) {
-            state.buffer.save(&recovery_dir)?;
-        }
         if let Some(log) = window.event_logs.get_mut(&buffer_id) {
             log.mark_saved();
         }

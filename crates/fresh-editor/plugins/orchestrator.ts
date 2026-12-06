@@ -118,18 +118,17 @@ import {
 import {
   createActivity,
   AGENT_REPORT_MS,
-  onTerminalExit,
-  onTerminalOutput,
+  applyReadings,
   refreshAgentReports,
 } from "./orchestrator/activity.ts";
 import {
+  adoptDetectionRules,
   createAgentStateRules,
   explainState,
   loadDetectionRules,
+  readingFor,
   rulesFileProblem,
   sessionState,
-  terminalExitTime,
-  terminalOutputTime,
 } from "./orchestrator/agent_state.ts";
 import {
   agentEntryForCmd,
@@ -191,6 +190,7 @@ import {
   selectDockRow,
   setExternalSessions,
   showDockUnfocused,
+  refreshMissingFolders,
   workspaceOrder,
 } from "./orchestrator/dock.ts";
 import {
@@ -200,6 +200,8 @@ import {
   childFoldersOf,
   createDockStore,
   folderOfSession,
+  onWorkspaceServerEvent,
+  syncDockServer,
 } from "./orchestrator/dock_store.ts";
 import {
   createExplainPopup,
@@ -250,6 +252,7 @@ import {
 } from "./orchestrator/machine_dialog.ts";
 import {
   createMachines,
+  importLegacyMachines,
 } from "./orchestrator/machines.ts";
 import {
   createMachinesList,
@@ -298,6 +301,7 @@ import {
   type DockView,
   type FormView,
   type LifecycleAction,
+  type DetectionReport,
   type StateExplanation,
 } from "./orchestrator/types.ts";
 import {
@@ -402,9 +406,19 @@ function createContext(dock: DockView, formView: FormView) {
 
 const ctx = createContext(dockLink, formHandle);
 
+// Machines saved by the version that kept its own folder, into the store.
+importLegacyMachines(ctx.machines).catch((e) => editor.warn(`orchestrator: importing machines: ${e}`));
+
+// The rules the server reads terminals by, for Explain State; a published
+// set is downloaded once the editor is up (`ready`).
+loadDetectionRules(ctx.agentState, false).catch((e) => editor.warn(`orchestrator: detection rules: ${e}`));
+
 // What running agents report about themselves (Claude Code's session
 // registry), read for every local workspace.
-registerHandler("orchestrator_agent_report_tick", () => void refreshAgentReports(ctx.activity));
+registerHandler("orchestrator_agent_report_tick", () => {
+  void refreshAgentReports(ctx.activity);
+  void refreshMissingFolders(ctx.dockUi);
+});
 editor.setInterval(AGENT_REPORT_MS, "orchestrator_agent_report_tick");
 
 // The modes and keys of the dialogs the modules own.
@@ -508,12 +522,11 @@ function startNewSession(): void {
 // incantation an agent has to be told about.
 // =============================================================================
 
-/// The ids that name a workspace to a caller. `workspaceId` is the durable
-/// identity — still valid after a restart, and the one to record; `windowId`
-/// is a per-process handle, useful only for the rest of this run.
+/// What names a workspace to a caller: `workspaceId`, its window's id — the
+/// workspace's durable identity, still valid after a restart, and the one
+/// to record.
 export type WorkspaceIds = {
-  workspaceId: string;
-  windowId: number;
+  workspaceId: WindowId;
   root: string;
 };
 
@@ -533,8 +546,7 @@ export type AgentLaunchResult = WorkspaceIds & {
 
 /// What `waitForState` resolves with.
 export type WaitResult = {
-  workspaceId: string;
-  windowId: number;
+  workspaceId: WindowId;
   state: AgentState;
   elapsedMs: number;
   timedOut: boolean;
@@ -614,28 +626,20 @@ export type NewWorkspaceOptions = LocalWorkspaceOptions | SshWorkspaceOptions;
 export type WorkspaceSummary = {
   /** What kind of row this is — the dock lists three, and they are not
    *  interchangeable:
-   *   * `"live"` — a real workspace with an editor window behind it. The
-   *     only kind with a usable `workspaceId` and a positive `windowId`.
+   *   * `"live"` — a real workspace with an editor window behind it.
    *   * `"discovered"` — a worktree found on disk that has never been
-   *     opened. No window yet, so `workspaceId` is `""` and `windowId` is a
-   *     synthetic *negative* placeholder. `focusWorkspace` opens it.
+   *     opened. No window yet: its `workspaceId` names the row while it is
+   *     listed, and `focusWorkspace` opens it.
    *   * `"pending"` — a workspace still being created (or one whose create
-   *     failed and is waiting for a retry). A local one owns a real window
-   *     and real ids from the moment it was asked for, so it can be
-   *     focused, renamed and filed like any workspace — only its
-   *     *contents* are still on their way. A remote one has no window
-   *     until its connect resolves: synthetic ids, and it cannot be
-   *     renamed or filed until it lands.
-   *  Branch on this rather than on the sign of `windowId`. */
+   *     failed and is waiting for a retry). It owns its window and its id
+   *     from the moment it was asked for, so it can be focused, renamed
+   *     and filed like any workspace — only its *contents* are still on
+   *     their way. */
   kind: "live" | "discovered" | "pending";
-  /** Durable identity — survives editor restarts. Record this one. Empty
-   *  for a `discovered` row, and for a `pending` row that has no window
-   *  yet. */
-  workspaceId: string;
-  /** Per-process window id; valid only for this editor run. Negative for a
-   *  `discovered` row, and for a `pending` row with no window (see
-   *  `kind`). */
-  windowId: number;
+  /** Its window's id: the workspace's durable identity, the same after an
+   *  editor restart. Record this one. (A `discovered` row's names the row
+   *  only.) */
+  workspaceId: WindowId;
   /** `true` for the one workspace the editor is focused on right now. */
   active: boolean;
   /** Dock folder this workspace is filed under (`listFolders()` reports the
@@ -761,33 +765,31 @@ export type OrchestratorApi = DiscoveryHost & {
   listWorkspaces(): WorkspaceSummary[];
   /** The open workspaces, top to bottom as the dock rows list them (folders
    *  flattened) while the dock is up, and in the order it first saw them
-   *  otherwise: each one's `windowId` and its short name (a rename, else its
+   *  otherwise: each one's window id and its short name (a rename, else its
    *  directory's name — a row's label without the terminal title). Universal
    *  Search's "All workspaces" groups its results in this order. */
-  workspaceOrder(): { windowId: number; name: string }[];
-  /** One workspace — by `workspaceId`, `windowId` (or its decimal string),
-   *  or dock name — with the decision chain behind its `agentState`
+  workspaceOrder(): { windowId: WindowId; name: string }[];
+  /** One workspace — by `workspaceId` or dock name — with the decision chain behind its `agentState`
    *  (`explain`: reasons, the question line and rule that matched, output
    *  age, the rule set in force). `null` when there is no such workspace. */
-  getWorkspace(target: string | number): (WorkspaceSummary & { explain: StateExplanation }) | null;
+  getWorkspace(target: string): (WorkspaceSummary & { explain: StateExplanation }) | null;
   /** Block until the workspace's agent state is one of `until` (default:
    *  anything but `working`), polling every `pollMs` (250). Resolves with
    *  `timedOut: true` after `timeoutMs` (default 5 minutes; 0 = no limit).
    *  Throws for an unknown workspace. The synchronisation primitive a lead
    *  agent needs to dispatch work and collect it. */
   waitForState(
-    target: string | number,
+    target: string,
     options?: { until?: AgentState | AgentState[]; timeoutMs?: number; pollMs?: number },
   ): Promise<WaitResult>;
-  /** Focus a workspace by its durable `workspaceId` (or its `windowId`) —
-   *  what `listWorkspaces()` reports.
+  /** Focus a workspace by its `workspaceId` — what `listWorkspaces()`
+   *  reports.
    *
-   *  Use this rather than `editor.setActiveWindow(w.windowId)`. A workspace
-   *  discovered on disk but never activated has no window yet, and
-   *  `listWorkspaces()` reports a placeholder *negative* `windowId` for it,
-   *  which `setActiveWindow` rejects. This attaches a session at the worktree
-   *  first when that is what the row needs, so one call works for every row
-   *  the list returns.
+   *  Use this rather than `editor.setActiveWindow(w.workspaceId)`. A
+   *  workspace discovered on disk but never activated has no window yet,
+   *  which `setActiveWindow` cannot switch to. This attaches a session at
+   *  the worktree first when that is what the row needs, so one call works
+   *  for every row the list returns.
    *
    *  Resolves `true` once the workspace is active, `false` if no workspace
    *  matches.
@@ -795,12 +797,12 @@ export type OrchestratorApi = DiscoveryHost & {
    *  `asJump` counts the switch as a jump to attention, so
    *  **Orchestrator: Jump Back** returns to the workspace you were in (the
    *  Workboard's Next Waiting Agent does this). */
-  focusWorkspace(target: string | number, options?: { asJump?: boolean }): Promise<boolean>;
+  focusWorkspace(target: string, options?: { asJump?: boolean }): Promise<boolean>;
 
   // ── organising the dock ────────────────────────────────────────────────
   // The headless twins of the dock's row context menu and its "New Task… ▾"
-  // / "Move…" dropdowns. `target` is a `workspaceId` or a `windowId`, the
-  // same pair `focusWorkspace` accepts.
+  // / "Move…" dropdowns. `target` is a `workspaceId` or a dock name, as
+  // `focusWorkspace` accepts.
 
   /** Rename a workspace — the dock's "Rename…". Omit `name` (or pass an
    *  empty one) to clear the manual name and let the auto-name (the
@@ -808,13 +810,13 @@ export type OrchestratorApi = DiscoveryHost & {
    *
    *  Throws for a workspace still being created — it has no durable
    *  identity to hang a name on yet. */
-  renameWorkspace(target: string | number, name?: string): boolean;
+  renameWorkspace(target: string, name?: string): boolean;
   /** File a workspace under a dock folder — the dock's "Move to Folder…".
    *  `null` moves it back to the top level.
    *
    *  Throws on an unknown `folderId`, and for a workspace still being
    *  created. */
-  moveWorkspace(target: string | number, folderId: string | null): boolean;
+  moveWorkspace(target: string, folderId: string | null): boolean;
 
   /** Every dock folder, parents before children, siblings in the order the
    *  dock shows them. */
@@ -840,18 +842,18 @@ export type OrchestratorApi = DiscoveryHost & {
    *  an agent that ignores it) and leave the workspace in place.
    *
    *  Throws for a workspace with no agent terminal to signal. */
-  stopWorkspace(target: string | number): boolean;
+  stopWorkspace(target: string): boolean;
   /** Stop the workspace and move its worktree to the archive, recording it
    *  in the archive manifest so it can be recovered later. Resolves once the
    *  move has finished.
    *
    *  Throws if the workspace cannot be archived, or if the archive fails. */
-  archiveWorkspace(target: string | number): Promise<boolean>;
+  archiveWorkspace(target: string): Promise<boolean>;
   /** Forget the workspace, removing its worktree when it owns one outright.
    *  Resolves once the removal has finished.
    *
    *  Throws if the workspace cannot be deleted, or if the delete fails. */
-  deleteWorkspace(target: string | number): Promise<boolean>;
+  deleteWorkspace(target: string): Promise<boolean>;
 
   // ── the archive ────────────────────────────────────────────────────────
   // Archived workspaces are off the dock entirely: no window, no row, their
@@ -860,7 +862,7 @@ export type OrchestratorApi = DiscoveryHost & {
 
   /** Every archived workspace on this machine, across every repo, newest
    *  first. */
-  listArchived(): ArchivedWorkspace[];
+  listArchived(): Promise<ArchivedWorkspace[]>;
   /** Put an archived workspace back where it came from: its worktree returns
    *  to `originalRoot` and its archive entry is dropped. `target` is the
    *  `archivedRoot` (or the `name`) that `listArchived()` reports.
@@ -919,8 +921,7 @@ function currentWorkspaceIds(): WorkspaceIds {
   const id = editor.activeWindow();
   const info = editor.listWindows().find((w) => w.id === id);
   return {
-    workspaceId: info?.stable_id ?? "",
-    windowId: id,
+    workspaceId: id,
     root: info?.root ?? editor.getCwd(),
   };
 }
@@ -961,6 +962,14 @@ async function runAgent(options: RunAgentOptions = {}): Promise<AgentLaunchResul
   // Same gating and the same launch function as `submitForm`'s
   // current-workspace branch, so a bare terminal never gets stray flags.
   const gated = gateAgentOptions(cmd, agentOptionsFrom(options));
+  // The terminals the workspace has now: the launch's is a newer one (the
+  // server numbers them in order).
+  const before = currentWorkspaceIds();
+  const known = (): number[] => {
+    const s0 = getSession(ctx.sessions, before.workspaceId);
+    return s0 ? (readingFor(ctx.agentState, s0)?.terminals ?? []).map((t) => t.id) : [];
+  };
+  const last = Math.max(0, ...known());
   const launchedAt = Date.now();
   const terminalId = await launchAgentInCurrentWorkspace(cmd, {
     auto: gated.auto,
@@ -973,7 +982,7 @@ async function runAgent(options: RunAgentOptions = {}): Promise<AgentLaunchResul
   const entry = cmd ? agentEntryForCmd(cmd) : null;
   const argv0 = splitAgentCmd(cmd)[0] ?? "";
   const agent = !cmd ? "terminal" : (entry?.id ?? (editor.pathBasename(argv0) || argv0 || "unknown"));
-  const s = getSession(ctx.sessions, ids.windowId);
+  const s = getSession(ctx.sessions, ids.workspaceId);
   const stateOf = (): AgentState => (s ? sessionState(ctx.agentState, s) : "unknown");
   if (terminalId === null) {
     return { ...ids, agent, ready: false, state: stateOf(), error: `could not open a terminal for ${cmd || "the shell"}` };
@@ -983,14 +992,16 @@ async function runAgent(options: RunAgentOptions = {}): Promise<AgentLaunchResul
   }
   // A launch is "up" once *its* terminal has said anything; one that exits
   // first is the silent failure this exists to catch (a missing binary, a
-  // bad flag, an auth prompt on a tty that closed). Judged per terminal, so
-  // another shell printing in the same window cannot vouch for it.
+  // bad flag, an auth prompt on a tty that closed). Judged by its terminal
+  // as the server reads it (the first opened since), so another shell
+  // printing in the same window cannot vouch for it.
   const deadline = launchedAt + Math.max(1000, options.readyTimeoutMs ?? 15000);
   while (Date.now() < deadline) {
-    const out = terminalOutputTime(ctx.agentState, terminalId);
-    const exit = terminalExitTime(ctx.agentState, terminalId);
-    const printed = out !== undefined && out >= launchedAt;
-    if (exit !== undefined && exit >= launchedAt) {
+    const t = s
+      ? (readingFor(ctx.agentState, s)?.terminals ?? []).filter((x) => x.id > last).sort((a, b) => a.id - b.id)[0]
+      : undefined;
+    const printed = t?.output_at != null && t.output_at >= launchedAt;
+    if (t?.state === "exited") {
       return {
         ...ids,
         agent,
@@ -1018,7 +1029,7 @@ async function runAgent(options: RunAgentOptions = {}): Promise<AgentLaunchResul
 /// with `timedOut: true` after `timeoutMs` (default 5 minutes; `0` = no
 /// limit). Throws for an unknown workspace.
 async function waitForState(
-  target: string | number,
+  target: string,
   options: { until?: AgentState | AgentState[]; timeoutMs?: number; pollMs?: number } = {},
 ): Promise<WaitResult> {
   await yieldToCaller();
@@ -1034,10 +1045,7 @@ async function waitForState(
   const started = Date.now();
   const timeout = options.timeoutMs ?? 300_000;
   const poll = Math.max(50, options.pollMs ?? 250);
-  const ids = (): { workspaceId: string; windowId: number } => ({
-    workspaceId: editor.listWindows().find((w) => w.id === s.id)?.stable_id ?? "",
-    windowId: s.id,
-  });
+  const ids = (): { workspaceId: WindowId } => ({ workspaceId: s.id });
   for (;;) {
     const state = sessionState(ctx.agentState, s);
     if (until.has(state)) {
@@ -1051,10 +1059,10 @@ async function waitForState(
 }
 
 /// One workspace with the decision chain behind its state, or `null`.
-function getWorkspace(target: string | number): (WorkspaceSummary & { explain: StateExplanation }) | null {
+function getWorkspace(target: string): (WorkspaceSummary & { explain: StateExplanation }) | null {
   const s = resolveWorkspace(ctx.sync, target);
   if (!s) return null;
-  const row = listWorkspaces().find((w) => w.windowId === s.id);
+  const row = listWorkspaces().find((w) => w.workspaceId === s.id);
   if (!row) return null;
   return { ...row, explain: explainState(ctx.agentState, s) };
 }
@@ -1064,7 +1072,9 @@ function getWorkspace(target: string | number): (WorkspaceSummary & { explain: S
 /// the API's defaults and the validation the dialog gets from its own widgets
 /// (a path field that completes against the filesystem, a host field that
 /// refuses to submit empty).
-function specForNewWorkspace(options: NewWorkspaceOptions): CreateSpec {
+async function specForNewWorkspace(options: NewWorkspaceOptions): Promise<CreateSpec> {
+  // It rejects on a bad host or path: see `yieldToCaller`.
+  await yieldToCaller();
   const cmd = trimmed(options.agent);
   const name = trimmed(options.name);
   const agentOptions = agentOptionsFrom(options);
@@ -1099,7 +1109,7 @@ function specForNewWorkspace(options: NewWorkspaceOptions): CreateSpec {
   // the filesystem, so a human sees a wrong path immediately; a caller passing
   // `path` by hand does not, and the create would otherwise "succeed" into a
   // workspace rooted at a directory that isn't there.
-  if (requestedPath && !editor.fileExists(editor.localPath(requestedPath))) {
+  if (requestedPath && !(await editor.fileExists(editor.localPath(requestedPath)))) {
     throw new Error(`project path does not exist: ${requestedPath}`);
   }
   const local = buildLocalSpec({
@@ -1124,7 +1134,7 @@ async function newWorkspace(
 ): Promise<WorkspaceIds> {
   // Before `specForNewWorkspace`, which rejects a bad host / missing path.
   await yieldToCaller();
-  const spec = specForNewWorkspace(options);
+  const spec = await specForNewWorkspace(options);
   const pendingId = await startPendingWorkspace(ctx.creator, spec, { visit: options.visit ?? false });
   const outcome = await awaitCreateOutcome(ctx.creator, pendingId);
   if (!outcome.ok) {
@@ -1134,8 +1144,7 @@ async function newWorkspace(
     throw new Error(outcome.error || "workspace creation failed");
   }
   return {
-    workspaceId: outcome.workspaceId ?? "",
-    windowId: outcome.windowId ?? 0,
+    workspaceId: outcome.workspaceId ?? pendingId,
     root: outcome.root ?? "",
   };
 }
@@ -1150,21 +1159,17 @@ function listWorkspaces(): WorkspaceSummary[] {
   // the dialog) is only in the model once the host's window list has been
   // folded in, and a caller listing right after creating should see it.
   reconcileSessions(ctx.sync);
-  const windows = editor.listWindows();
   const activeId = editor.activeWindow();
   return [...allSessions(ctx.sessions)].map((session) => {
-    const win = windows.find((w) => w.id === session.id);
     const git = session.git?.info;
     return {
-      // The three row kinds the dock lists. A caller used to have to infer
-      // this from a negative `windowId` — a sentinel the type never named.
+      // The three row kinds the dock lists.
       kind: session.pending
         ? "pending" as const
         : session.discovered
           ? "discovered" as const
           : "live" as const,
-      workspaceId: win?.stable_id ?? "",
-      windowId: session.id,
+      workspaceId: session.id,
       active: session.id === activeId,
       folderId: folderOfSession(ctx.dockStore, session.id),
       name: session.label,
@@ -1190,18 +1195,17 @@ function listWorkspaces(): WorkspaceSummary[] {
   });
 }
 
-/// Focus a workspace by durable `workspaceId` or per-process `windowId`.
+/// Focus a workspace by its `workspaceId`.
 ///
 /// The reason this exists rather than leaving callers to
-/// `editor.setActiveWindow(w.windowId)`: a workspace the orchestrator found
-/// on disk but has never activated has no window at all, and the
-/// `windowId` reported for it is a synthetic negative placeholder. Handing
-/// that to `setActiveWindow` cannot work — so the "focus a workspace I got
+/// `editor.setActiveWindow(w.workspaceId)`: a workspace the orchestrator
+/// found on disk but has never activated has no window at all, so handing
+/// its id to `setActiveWindow` cannot work — so the "focus a workspace I got
 /// from listWorkspaces()" operation has to know how to *make* the window when
 /// there isn't one. That is what `attachToWorktree` does, and doing it behind
 /// one verb means a caller never has to learn the distinction.
 async function focusWorkspace(
-  target: string | number,
+  target: string,
   options?: { asJump?: boolean },
 ): Promise<boolean> {
   const match = resolveWorkspace(ctx.sync, target);
@@ -1220,7 +1224,6 @@ async function focusWorkspace(
     return true;
   }
 
-  if (match.id <= 0) return false;
   if (match.id !== editor.activeWindow()) {
     if (options?.asJump) recordJump(ctx.attention, match.id);
     editor.setActiveWindow(match.id);
@@ -1253,7 +1256,7 @@ function requireEligible(s: AgentSession, action: LifecycleAction): void {
   throw new Error(`workspace cannot be ${action === "archive" ? "archived" : "deleted"}`);
 }
 
-function apiStopWorkspace(target: string | number): boolean {
+function apiStopWorkspace(target: string): boolean {
   const s = resolveWorkspace(ctx.sync, target);
   if (!s) return false;
   requireEligible(s, "stop");
@@ -1267,7 +1270,7 @@ function apiStopWorkspace(target: string | number): boolean {
 /// the dock's confirmed action uses — so the cross-machine manifest sync,
 /// and anything added to that path later, applies to a scripted archive too.
 async function runLifecycle(
-  target: string | number,
+  target: string,
   action: "archive" | "delete",
 ): Promise<boolean> {
   // Before `requireEligible`, which rejects an ineligible workspace.
@@ -1283,9 +1286,9 @@ async function runLifecycle(
   return true;
 }
 
-function apiListArchived(): ArchivedWorkspace[] {
+async function apiListArchived(): Promise<ArchivedWorkspace[]> {
   const out: ArchivedWorkspace[] = [];
-  for (const { manifest } of scanArchiveManifests()) {
+  for (const { manifest } of await scanArchiveManifests()) {
     for (const e of manifest.sessions) {
       out.push({
         archivedRoot: e.root,
@@ -1310,7 +1313,7 @@ async function apiUnarchiveWorkspace(target: string): Promise<boolean> {
   // is what a human reads off the listing. A name shared by two archived
   // workspaces resolves to the newest, matching the listing's own order.
   let match: ArchivedSession | null = null;
-  for (const { manifest } of scanArchiveManifests()) {
+  for (const { manifest } of await scanArchiveManifests()) {
     for (const e of manifest.sessions) {
       if (e.root === want) {
         match = e;
@@ -1358,8 +1361,8 @@ editor.exportPluginApi("orchestrator", {
   renameFolder: withState(ctx.dockUi, apiRenameFolder),
   deleteFolder: withState(ctx.dockUi, apiDeleteFolder),
   stopWorkspace: apiStopWorkspace,
-  archiveWorkspace: (target: string | number) => runLifecycle(target, "archive"),
-  deleteWorkspace: (target: string | number) => runLifecycle(target, "delete"),
+  archiveWorkspace: (target: string) => runLifecycle(target, "archive"),
+  deleteWorkspace: (target: string) => runLifecycle(target, "delete"),
   listArchived: apiListArchived,
   unarchiveWorkspace: apiUnarchiveWorkspace,
   setDockView: withState(ctx.dockUi, apiSetDockView),
@@ -1424,8 +1427,9 @@ editor.on("window_created", () => {
   // before returning), so by the time this hook fires for one of
   // our spawns the session is already tracked. Other plugins or
   // host actions creating windows just need the dock to
-  // refresh.
+  // refresh, and the server's reading of the new row.
   refreshOpenDialog(ctx.dockUi);
+  applyReadings(ctx.activity);
 });
 
 editor.on("window_interaction", (args) => onWindowInteraction(ctx.dockUi, args));
@@ -1446,8 +1450,13 @@ editor.on("window_closed", (args) => {
 // editor last quit. They come back as paused placeholder rows the user
 // resumes (Enter) or dismisses — nothing auto-runs (§ recoverPendingWorkspaces).
 editor.on("ready", () => {
+  // The dock's folders are the workspace server's.
+  ctx.dockStore.onServerChange = () => refreshDockTree(ctx.dockUi);
+  syncDockServer(ctx.dockStore)
+    .then(() => applyReadings(ctx.activity))
+    .catch((e) => editor.warn(`orchestrator: the dock's folders: ${e}`));
   syncWorktreeRefreshTimer(ctx.sync);
-  void loadDetectionRules(ctx.agentState);
+  void loadDetectionRules(ctx.agentState, true);
   recoverPendingWorkspaces(ctx.creator);
   // Blurred, so the keyboard stays with the editor. Whether it opens is the
   // host's call (`orchestrator.manifest.json`, what the user left, and never
@@ -1459,13 +1468,21 @@ editor.on("ready", () => {
 
 editor.on("config_changed", () => onConfigChanged(ctx.dockUi));
 
+editor.on("workspace_server_event", (args) => {
+  const ev = args.event as { ev: string; [key: string]: unknown };
+  // A download of the detection rules finished.
+  if (ev.ev === "detection.rules") {
+    adoptDetectionRules(ctx.agentState, ev as unknown as DetectionReport);
+    refreshOpenDialog(ctx.dockUi);
+    return;
+  }
+  onWorkspaceServerEvent(ctx.dockStore, ev);
+});
+
 editor.on("active_window_changed", () => onActiveWindowChanged(ctx.dockUi));
 
 editor.on("resize", () => onResize(ctx.dockUi));
 
-editor.on("terminal_output", (payload) => onTerminalOutput(ctx.activity, payload));
-
-editor.on("terminal_exit", (payload) => onTerminalExit(ctx.activity, payload));
 
 // =============================================================================
 // Commands
@@ -1529,7 +1546,7 @@ editor.registerCommand("%cmd.explain", "%cmd.explain_desc", "orchestrator_explai
   terminalBypass: true,
 });
 registerHandler("orchestrator_reload_rules", () => {
-  void loadDetectionRules(ctx.agentState).then((r) => {
+  void loadDetectionRules(ctx.agentState, true).then((r) => {
     const loaded = editor.t("explain.rules_loaded", { version: String(r.version), source: r.source });
     const bad = rulesFileProblem(ctx.agentState);
     editor.setStatus(bad !== null ? editor.t("explain.rules_bad", { path: bad, loaded }) : loaded);

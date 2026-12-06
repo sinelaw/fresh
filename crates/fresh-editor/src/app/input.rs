@@ -16,6 +16,7 @@
 //! Executing a resolved [`Action`] is the editor's own high-level
 //! behaviour and lives in `app/action_dispatch.rs`.
 
+use super::panel_host::PanelHost as _;
 use super::*;
 use crate::input::router;
 use anyhow::Result as AnyhowResult;
@@ -632,10 +633,11 @@ impl Editor {
         self.dispatch_widget_panel_key(panel_key, None, true, code, modifiers)
     }
 
-    /// The one key path every described panel's widgets share. `slot` is
-    /// the panel's slot when it has one — the blur and cancel outcomes act
-    /// on it — and `None` for a pane's panel, which the router never asks
-    /// to blur or cancel.
+    /// The editor's half of the one key path every described panel's
+    /// widgets share ([`PanelHost::route_panel_key`]): what the route leaves
+    /// to the surface the panel is on. `slot` is the panel's slot when it has
+    /// one — the blur and cancel outcomes act on it — and `None` for a pane's
+    /// panel, which the router never asks to blur or cancel.
     fn dispatch_widget_panel_key(
         &mut self,
         panel_key: &crate::widgets::PanelKey,
@@ -644,125 +646,32 @@ impl Editor {
         code: crossterm::event::KeyCode,
         modifiers: crossterm::event::KeyModifiers,
     ) -> bool {
-        use crate::input::router::WidgetKeyOutcome;
-        let panel_key = panel_key.clone();
-        let view = router::WidgetPanelView {
-            non_modal,
-            pane: slot.is_none(),
-            focus_key: self
-                .widget_registry
-                .focus_key(&panel_key)
-                .map(str::to_string),
-            focused_widget_is_text: self.panel_focused_widget_is_text(&panel_key),
-            page: self.widget_registry.get(&panel_key).is_some_and(|p| p.page),
-        };
-        let outcome = {
-            let kb = self.keybindings.read().unwrap();
-            router::widget_panel_key(&view, &kb, code, modifiers)
-        };
-        tracing::debug!(
-            target: "fresh::dock",
-            panel = %panel_key,
-            ?slot,
-            ?code,
-            modifiers = ?modifiers,
-            focus_key = ?view.focus_key,
-            ?outcome,
-            "dispatch_widget_panel_key: decision"
-        );
-        // **1. The focused control.** It is offered every key exactly as
-        // typed — never one the router masked a modifier off (Ctrl+Enter is
-        // not Enter to a text area) — a printable character as text, and
-        // anything else as the key itself: Esc, which closes a control's own
-        // pop-up before it closes the panel, and a chord like Ctrl+C, which a
-        // read-only document copies with. `Consumed` ends the key here;
-        // `Pass` and `PassAfter` go on.
-        use crate::widgets::kinds::KeyDisposition;
-        let exact = crate::input::keybindings::KeySeq::one(crate::input::keybindings::Key::new(
-            code, modifiers,
-        ));
-        let offered = match &outcome {
-            WidgetKeyOutcome::TextChar(ch) => {
-                Some(self.handle_widget_text_char(&panel_key, &ch.to_string()))
-            }
-            WidgetKeyOutcome::SmartKey(k) if router::widget_key_is_exact(k, code, modifiers) => {
-                Some(self.widget_control_key(&panel_key, k))
-            }
-            _ => Some(self.widget_control_key(&panel_key, &exact)),
-        };
-        if offered == Some(KeyDisposition::Consumed) {
-            return true;
-        }
-        // **2. The panel's mode** — the plugin's commands, for a key the
-        // control left. (Its declared shortcuts never get here: the
-        // interior's capture leg took them ahead of the control.)
-        if let Some(keymap) = self.panel_keymap(&panel_key) {
-            use crate::view::shell::panel::Bound;
-            let ev = crossterm::event::KeyEvent::new(code, modifiers);
-            // A binding scoped to named controls (`"on:a,b"`) is the mode's
-            // only while one of them has focus; otherwise the key is unbound.
-            let focus_now = self
-                .widget_registry
-                .focus_key(&panel_key)
-                .map(str::to_string)
-                .unwrap_or_default();
-            let out_of_scope = self.keybindings.read().ok().is_some_and(|kb| {
-                kb.mode_binding_scope(&keymap.mode, &ev)
-                    .is_some_and(|w| !w.contains(&focus_now))
-            });
-            let bound = match out_of_scope {
-                true => Bound::None,
-                false => keymap.resolve(&ev),
-            };
-            match bound {
-                Bound::Run(action) => {
-                    self.active_window_mut().chord_state.clear();
-                    if let Err(e) = self.handle_action(action) {
-                        tracing::warn!("panel mode action failed: {e}");
-                    }
-                    return true;
-                }
-                Bound::Pending => {
-                    self.active_window_mut().chord_state.push((code, modifiers));
-                    return true;
-                }
-                Bound::None => self.active_window_mut().chord_state.clear(),
-            }
-        }
-        // **3. The panel's own defaults.** What the control already had its
-        // turn at is not offered to it again.
-        match outcome {
-            WidgetKeyOutcome::SmartKey(key)
-                if router::widget_key_is_exact(&key, code, modifiers) =>
-            {
-                self.widget_panel_default_key(&panel_key, &key);
-                true
-            }
-            // The field declined the character and no binding wanted it.
-            WidgetKeyOutcome::TextChar(_) => true,
-            WidgetKeyOutcome::FallThrough => false,
-            WidgetKeyOutcome::Blur => {
+        use super::panel_host::PanelKeyRest;
+        match self.route_panel_key(panel_key, non_modal, slot.is_none(), code, modifiers) {
+            PanelKeyRest::Taken => true,
+            PanelKeyRest::Declined => false,
+            PanelKeyRest::Blur => {
                 if let Some(slot) = slot {
                     self.blur_floating_panel(slot);
                 }
                 true
             }
-            WidgetKeyOutcome::BlurUnconsumed => {
+            PanelKeyRest::BlurUnconsumed => {
                 if let Some(slot) = slot {
                     self.blur_floating_panel_passing_key(slot);
                 }
                 false
             }
-            WidgetKeyOutcome::CancelAndUnmount => {
+            PanelKeyRest::CancelAndUnmount => {
                 // Fire a `widget_event` `cancel` so the plugin can clean up
                 // its own state (clear mode, drop form state, etc.).
                 let widget_key = self
                     .widget_registry
-                    .get(&panel_key)
+                    .get(panel_key)
                     .map(|p| p.focus_key.clone())
                     .unwrap_or_default();
                 self.fire_widget_event(
-                    &panel_key,
+                    panel_key,
                     widget_key,
                     "cancel".to_string(),
                     serde_json::json!({}),
@@ -770,43 +679,61 @@ impl Editor {
                 if let Some(o) = slot.and_then(|s| self.panel_opt_mut(s)) {
                     *o = None;
                 }
-                let _ = self.widget_registry.unmount(&panel_key);
+                let _ = self.widget_registry.unmount(panel_key);
                 true
             }
-            WidgetKeyOutcome::SmartKey(key) => {
-                // The wire stays a string: `widgetKey(...)` is public API.
-                self.handle_widget_command(
-                    &panel_key,
-                    fresh_core::api::WidgetAction::Key {
-                        key: key.to_string(),
-                    },
-                );
-                true
-            }
-            WidgetKeyOutcome::Paste => {
-                if let Some(text) = self.clipboard.paste() {
-                    // Normalise line endings to LF, matching the
-                    // Action::Paste widget branch; single-line TextEdit
-                    // strips embedded newlines itself.
-                    let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
-                    self.handle_widget_insert_str(&panel_key, &normalized);
-                    self.set_status_message(t!("clipboard.pasted").to_string());
+        }
+    }
+
+    /// Step 2 of [`PanelHost::route_panel_key`] for the editor: the panel's
+    /// plugin mode, for a key the focused control left. (Its declared
+    /// shortcuts never get here: the interior's capture leg took them ahead
+    /// of the control.)
+    pub(super) fn editor_panel_mode_key(
+        &mut self,
+        panel_key: &crate::widgets::PanelKey,
+        code: crossterm::event::KeyCode,
+        modifiers: crossterm::event::KeyModifiers,
+    ) -> bool {
+        let Some(keymap) = self.panel_keymap(panel_key) else {
+            return false;
+        };
+        use crate::view::shell::panel::Bound;
+        let ev = crossterm::event::KeyEvent::new(code, modifiers);
+        let focus_now = self
+            .widget_registry
+            .focus_key(panel_key)
+            .map(str::to_string)
+            .unwrap_or_default();
+        let bound = keymap.resolve_passed(&ev, &focus_now);
+        match bound {
+            Bound::Run(action) => {
+                self.active_window_mut().chord_state.clear();
+                if let Err(e) = self.handle_action(action) {
+                    tracing::warn!("panel mode action failed: {e}");
                 }
                 true
             }
-            WidgetKeyOutcome::Copy => {
-                self.handle_widget_copy(&panel_key);
+            Bound::Pending => {
+                self.active_window_mut().chord_state.push((code, modifiers));
                 true
             }
-            WidgetKeyOutcome::Cut => {
-                self.handle_widget_cut(&panel_key);
-                true
+            Bound::None => {
+                self.active_window_mut().chord_state.clear();
+                false
             }
-            WidgetKeyOutcome::SelectAll => {
-                self.handle_widget_select_all(&panel_key);
-                true
-            }
-            WidgetKeyOutcome::Swallow => true,
+        }
+    }
+
+    /// The editor's clipboard into the panel's focused field.
+    pub(super) fn editor_paste_into_panel(&mut self, panel_key: &crate::widgets::PanelKey) {
+        if let Some(text) = self.clipboard.paste() {
+            // Normalise line endings to LF, matching the
+            // Action::Paste widget branch; single-line TextEdit
+            // strips embedded newlines itself.
+            let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
+            self.handle_widget_insert_str(panel_key, &normalized);
+            self.set_status_message(t!("clipboard.pasted").to_string());
         }
     }
 }

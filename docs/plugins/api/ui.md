@@ -711,7 +711,7 @@ mountSidebarSection(panelId: number, specObj: unknown, title: string, rows: numb
   scope?: {
     buffer: number;
   } | {
-    window: number;
+    window: WindowId;
   } | "editor";
 }): boolean;
 ```

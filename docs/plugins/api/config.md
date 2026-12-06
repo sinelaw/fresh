@@ -268,7 +268,7 @@ working directory. Each project root / worktree has its own subdir, so
 Universal Search's terminal scope can stay scoped to one project.
 
 ```typescript
-getTerminalDir(windowId?: number): string;
+getTerminalDir(windowId?: WindowId): string;
 ```
 
 | Parameter | Description |

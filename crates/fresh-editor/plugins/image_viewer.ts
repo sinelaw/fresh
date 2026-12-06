@@ -72,12 +72,33 @@ function externalImageProgramsOn(): boolean {
 }
 
 /** Whether `windowId`'s files are on this computer. */
-function isLocal(windowId: number): boolean {
+function isLocal(windowId: WindowId): boolean {
   const window = editor.listWindows().find((w) => w.id === windowId);
   return window === undefined || !window.remote;
 }
 
-async function showPicture(path: string, fileBuffer: number, windowId: number): Promise<void> {
+/** A picture shown: its file, the program and size it was drawn with, and
+ * the watch following its file (null while it is asked for, or when it
+ * could not be set up). */
+interface Shown {
+  path: string;
+  command: string;
+  args: string[];
+  width: number;
+  height: number;
+  watch: number | null;
+}
+
+/** The pictures shown, by the buffer showing each. */
+const shown = new Map<number, Shown>();
+
+/** A program writing an image changes it several times over: it is drawn
+ * again this long after the first change, once, with what it wrote. */
+const SETTLE_MS = 200;
+/** The buffers whose files changed, not yet drawn again. */
+const changed = new Set<number>();
+
+async function showPicture(path: string, fileBuffer: number, windowId: WindowId): Promise<void> {
   const s = settings();
   if (!s.command || !externalImageProgramsOn()) return;
   const ext = editor.pathExtname(path).toLowerCase().replace(/^\./, "");
@@ -108,13 +129,71 @@ async function showPicture(path: string, fileBuffer: number, windowId: number): 
     // and the picture under it is placed for a one-row line.
     entries: [{ text: `${name}\n` }],
   });
-  editor.placeProgramImage(bufferId, 0, drawn.handle, PICTURE_NS, false);
-  // Placed, the picture is held by its placement: the handle isn't needed.
-  editor.releaseProgramImage(drawn.handle);
+  place(bufferId, drawn.handle);
   // The picture takes the file's place.
   editor.closeBuffer(fileBuffer);
+
+  // Its file followed on disk: drawn again when it changes.
+  const picture: Shown = { path, command: s.command, args, width, height, watch: null };
+  shown.set(bufferId, picture);
+  editor.watchPath(path, false).then(
+    (handle) => {
+      // Closed while the watch was being set up.
+      if (shown.get(bufferId) !== picture) editor.unwatchPath(handle);
+      else picture.watch = handle;
+    },
+    (e) => { editor.debug(`image_viewer: ${path} not followed: ${e}`); },
+  );
+}
+
+/** Picture `handle` shown in `bufferId`, under the line naming its file, in
+ * place of the one shown before. */
+function place(bufferId: number, handle: number): void {
+  editor.clearVirtualTextNamespace(bufferId, PICTURE_NS);
+  editor.placeProgramImage(bufferId, 0, handle, PICTURE_NS, false);
+  // Placed, the picture is held by its placement: the handle isn't needed.
+  editor.releaseProgramImage(handle);
+}
+
+/** The pictures whose files changed, drawn again by their programs as
+ * they were first drawn. One that cannot be keeps the picture it had, and
+ * the status bar says why. */
+async function redrawChanged(): Promise<void> {
+  await editor.delay(SETTLE_MS);
+  const buffers = [...changed];
+  changed.clear();
+  for (const bufferId of buffers) {
+    const p = shown.get(bufferId);
+    if (p === undefined) continue;
+    let drawn: { handle: number; cols: number; rows: number };
+    try {
+      drawn = await editor.captureProgramImage(p.command, p.args, p.width, p.height);
+    } catch (e) {
+      const name = editor.pathBasename(p.path) || p.path;
+      editor.setStatus(editor.t("status.not_drawn", { name, command: p.command, error: String(e) }));
+      continue;
+    }
+    // Closed while it was drawn.
+    if (shown.get(bufferId) !== p) editor.releaseProgramImage(drawn.handle);
+    else place(bufferId, drawn.handle);
+  }
 }
 
 editor.on("after_file_open", (e) => {
   showPicture(e.path, e.buffer_id, e.window_id).catch((err) => editor.error(`image_viewer: ${err}`));
+});
+
+editor.on("path_changed", (data) => {
+  for (const [bufferId, p] of shown) {
+    if (p.watch !== data.handle) continue;
+    if (changed.size === 0) redrawChanged().catch((err) => editor.error(`image_viewer: ${err}`));
+    changed.add(bufferId);
+  }
+});
+
+editor.on("buffer_closed", (data) => {
+  const p = shown.get(data.buffer_id);
+  if (p === undefined) return;
+  shown.delete(data.buffer_id);
+  if (p.watch !== null) editor.unwatchPath(p.watch);
 });

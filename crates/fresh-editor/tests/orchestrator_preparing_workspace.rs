@@ -130,12 +130,12 @@ fn finishing_a_background_create_leaves_the_user_where_they_are() {
 
     let stable_id = h
         .editor()
-        .session(placeholder)
+        .session(placeholder.clone())
         .expect("the placeholder is a real window")
-        .stable_id
+        .id
         .clone();
     assert!(
-        !stable_id.is_empty(),
+        stable_id.as_str().starts_with("ws-"),
         "a placeholder is minted with a durable workspace id, so a rename or a \
          folder filed against it mid-build has something to hold onto"
     );
@@ -154,7 +154,7 @@ fn finishing_a_background_create_leaves_the_user_where_they_are() {
             None,
             None,
             false,
-            Some(placeholder),
+            Some(placeholder.clone()),
         )
         .expect("adopting the placeholder should succeed")
         .0;
@@ -171,9 +171,9 @@ fn finishing_a_background_create_leaves_the_user_where_they_are() {
     );
     assert_eq!(
         h.editor()
-            .session(adopted)
+            .session(adopted.clone())
             .expect("the adopted window is live")
-            .stable_id,
+            .id,
         stable_id,
         "the durable workspace id survives the adopt — a rename or folder filed \
          against the workspace while it was building must still point at it"
@@ -227,7 +227,7 @@ fn a_placeholder_page_panel_is_not_mirrored_into_the_seed_buffer() {
         "wip-workspace".into(),
         "Adding worktree…".into(),
     );
-    h.editor_mut().set_active_window(placeholder);
+    h.editor_mut().set_active_window(placeholder.clone());
     h.process_async_and_render().unwrap();
     let seed = h
         .editor()

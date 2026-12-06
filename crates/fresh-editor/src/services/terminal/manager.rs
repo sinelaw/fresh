@@ -212,30 +212,7 @@ impl TerminalHandle {
     /// Only implemented on Linux (via `/proc/<pgid>/comm`); returns `None`
     /// elsewhere so callers fall back to the OSC title or default name.
     pub fn foreground_process_name(&self) -> Option<String> {
-        #[cfg(target_os = "linux")]
-        {
-            let fd = self.master_fd?;
-            // SAFETY: `fd` is the PTY master, kept open by the writer
-            // thread for the terminal's lifetime. `tcgetpgrp` only reads.
-            let pgid = unsafe { libc::tcgetpgrp(fd) };
-            if pgid <= 0 {
-                return None;
-            }
-            // Local OS introspection of a local fd. The `FileSystem` trait
-            // abstracts the *editing* filesystem (possibly remote); it does
-            // not apply to reading this host's `/proc`.
-            let comm = std::fs::read_to_string(format!("/proc/{pgid}/comm")).ok()?;
-            let name = comm.trim();
-            if name.is_empty() {
-                None
-            } else {
-                Some(name.to_string())
-            }
-        }
-        #[cfg(not(target_os = "linux"))]
-        {
-            None
-        }
+        foreground_process_name(self.master_fd?)
     }
 
     /// Get current dimensions
@@ -387,8 +364,8 @@ impl TerminalManager {
     }
 
     /// The window that owns this manager.
-    pub fn window_id(&self) -> fresh_core::WindowId {
-        self.window_id
+    pub fn window_id(&self) -> &fresh_core::WindowId {
+        &self.window_id
     }
 
     /// Set the async bridge for communication with main loop
@@ -472,7 +449,13 @@ impl TerminalManager {
         extra_env: HashMap<String, String>,
     ) -> Result<TerminalHandle, String> {
         let (px_width, px_height) = pixel_size(&self.graphics, cols, rows);
-        let pty_pair = open_pty(cols, rows, px_width, px_height)?;
+        let pty_pair = open_pty(
+            terminal_wrapper.pty.as_ref(),
+            cols,
+            rows,
+            px_width,
+            px_height,
+        )?;
         let cwd_is_local = !terminal_wrapper.manages_cwd;
 
         // OSC 7577: the token must stay on this machine, with this user.
@@ -561,7 +544,7 @@ impl TerminalManager {
         // with the reader/wait threads so `adopt` can retag a live terminal
         // when it moves to another window's manager.
         let wt_id: SharedWtId = Arc::new(Mutex::new(fresh_core::WindowTerminalId::new(
-            self.window_id,
+            self.window_id.clone(),
             id,
         )));
 
@@ -659,7 +642,7 @@ impl TerminalManager {
     pub fn adopt(&mut self, handle: TerminalHandle) -> TerminalId {
         let id = self.ids.next();
         if let Ok(mut wt_id) = handle.wt_id.lock() {
-            *wt_id = fresh_core::WindowTerminalId::new(self.window_id, id);
+            *wt_id = fresh_core::WindowTerminalId::new(self.window_id.clone(), id);
         }
         self.terminals.insert(id, handle);
         id
@@ -706,18 +689,22 @@ impl TerminalManager {
 /// Open a native PTY of the given size, mapping the platform error into a
 /// human-readable string (with a ConPTY hint on Windows).
 pub(super) fn open_pty(
+    host: Option<&crate::services::authority::PtyHost>,
     cols: u16,
     rows: u16,
     pixel_width: u16,
     pixel_height: u16,
 ) -> Result<portable_pty::PtyPair, String> {
-    native_pty_system()
-        .openpty(PtySize {
-            rows,
-            cols,
-            pixel_width,
-            pixel_height,
-        })
+    let size = PtySize {
+        rows,
+        cols,
+        pixel_width,
+        pixel_height,
+    };
+    match host {
+        Some(host) => host.0.openpty(size),
+        None => native_pty_system().openpty(size),
+    }
         .map_err(|e| {
             #[cfg(windows)]
             {
@@ -749,6 +736,7 @@ fn build_shell_command(
         command: shell,
         args: cmd_args,
         manages_cwd: skip_cwd,
+        ..
     } = terminal_wrapper;
     tracing::info!("Spawning terminal with shell: {}", shell);
 
@@ -780,7 +768,7 @@ fn build_shell_command(
     // Advertise this editor's local control socket so a nested `fresh` forwards
     // file/dir opens back to us instead of starting a second editor.
     if !skip_cwd {
-        if let Some(session_id) = crate::server::local_control::local_session_id() {
+        if let Some(session_id) = crate::session_daemon::local_control::local_session_id() {
             cmd.env("FRESH_SESSION", session_id);
         }
         // Advertise the running fresh executable's own path so a nested `fresh`
@@ -901,7 +889,7 @@ fn spawn_wait_thread(
         if let Some(bridge) = &async_bridge {
             // Read the tag at exit time — the terminal may have been
             // adopted by another window since it was spawned.
-            let Ok(terminal) = wt_id.lock().map(|id| *id) else {
+            let Ok(terminal) = wt_id.lock().map(|id| id.clone()) else {
                 return;
             };
             #[allow(clippy::let_underscore_must_use)]
@@ -1183,7 +1171,7 @@ impl ReaderLoop {
         if let Some(bridge) = &self.async_bridge {
             // Read the tag per send — the terminal may have been adopted by
             // another window since it was spawned.
-            let Ok(terminal) = self.wt_id.lock().map(|id| *id) else {
+            let Ok(terminal) = self.wt_id.lock().map(|id| id.clone()) else {
                 return;
             };
             #[allow(clippy::let_underscore_must_use)]
@@ -1286,7 +1274,7 @@ mod tests {
         let bridge = AsyncBridge::new();
         let state = Arc::new(Mutex::new(TerminalState::new(40, 5)));
         let wt_id: SharedWtId = Arc::new(Mutex::new(fresh_core::WindowTerminalId::new(
-            fresh_core::WindowId(1),
+            fresh_core::WindowId::from_string("ws-1"),
             TerminalId(7),
         )));
         let (response_tx, _response_rx) = mpsc::channel();
@@ -1484,13 +1472,13 @@ mod tests {
 
         let ids = TerminalIdAllocator::new();
         let win_a = TerminalManager::new(
-            WindowId(1),
+            WindowId::from_string("ws-1"),
             ids.clone(),
             GraphicsHost::new(),
             TerminalColors::new(),
         );
         let win_b = TerminalManager::new(
-            WindowId(2),
+            WindowId::from_string("ws-2"),
             ids.clone(),
             GraphicsHost::new(),
             TerminalColors::new(),
@@ -1510,18 +1498,18 @@ mod tests {
 
         // A separate editor (its own allocator) numbers independently.
         let other_editor = TerminalManager::new(
-            WindowId(1),
+            WindowId::from_string("ws-1"),
             TerminalIdAllocator::new(),
             GraphicsHost::new(),
             TerminalColors::new(),
         );
         assert_eq!(other_editor.next_terminal_id(), TerminalId(0));
 
-        assert_eq!(win_a.window_id(), WindowId(1));
-        assert_eq!(win_b.window_id(), WindowId(2));
+        assert_eq!(win_a.window_id(), &WindowId::from_string("ws-1"));
+        assert_eq!(win_b.window_id(), &WindowId::from_string("ws-2"));
         assert_ne!(
-            WindowTerminalId::new(win_a.window_id(), win_a.next_terminal_id()),
-            WindowTerminalId::new(win_b.window_id(), win_b.next_terminal_id()),
+            WindowTerminalId::new(win_a.window_id().clone(), win_a.next_terminal_id()),
+            WindowTerminalId::new(win_b.window_id().clone(), win_b.next_terminal_id()),
         );
     }
 
@@ -1529,5 +1517,34 @@ mod tests {
     fn test_detect_shell() {
         let shell = detect_shell();
         assert!(!shell.is_empty());
+    }
+}
+
+/// Name of the command in the foreground of the PTY whose master is `fd`
+/// (see [`TerminalHandle::foreground_process_name`]); `None` off Linux.
+pub fn foreground_process_name(fd: i32) -> Option<String> {
+    #[cfg(target_os = "linux")]
+    {
+        // SAFETY: `fd` is a PTY master the caller keeps open.
+        // `tcgetpgrp` only reads.
+        let pgid = unsafe { libc::tcgetpgrp(fd) };
+        if pgid <= 0 {
+            return None;
+        }
+        // Local OS introspection of a local fd. The `FileSystem` trait
+        // abstracts the *editing* filesystem (possibly remote); it does
+        // not apply to reading this host's `/proc`.
+        let comm = std::fs::read_to_string(format!("/proc/{pgid}/comm")).ok()?;
+        let name = comm.trim();
+        if name.is_empty() {
+            None
+        } else {
+            Some(name.to_string())
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = fd;
+        None
     }
 }

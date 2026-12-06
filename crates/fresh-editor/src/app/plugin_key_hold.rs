@@ -80,7 +80,7 @@ impl Editor {
                     .window_or_input_mode()
                     .and_then(|mode| self.mode_registry.get(mode))
                     .is_some_and(|mode| mode.hold_keys)))
-        .then(crate::server::command_access::next_request_id)
+        .then(crate::session_daemon::command_access::next_request_id)
     }
 
     /// Dispatch a plugin action known to open a prompt, holding typed keys
@@ -130,7 +130,8 @@ impl Editor {
         };
         let request_id = hold.request_id;
         let settled =
-            !crate::server::command_access::take_completed_where(|id| id == request_id).is_empty();
+            !crate::session_daemon::command_access::take_completed_where(|id| id == request_id)
+                .is_empty();
         let prompted = (self.active_window().prompt.is_some() && !hold.prompt_open_at_start)
             || hold.popup_opened;
         let timed_out = hold.since.elapsed() >= KEY_HOLD_TIMEOUT;
