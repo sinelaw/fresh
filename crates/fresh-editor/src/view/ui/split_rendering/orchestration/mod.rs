@@ -113,6 +113,10 @@ pub(crate) struct FrameFacts<'a> {
     /// (a terminal, or a daemon client's terminal) — false in the GUI.
     pub hardware_cursor: bool,
     pub screen_width: u16,
+    /// The centered hint painted on the empty workspace placeholder pane,
+    /// built from the active keymap by [`placeholder_hint_text`]. Empty when
+    /// no pane needs it this frame.
+    pub placeholder_hint: &'a str,
 }
 
 /// The stores a pane paints out of and writes its viewport back into.
@@ -181,6 +185,7 @@ pub(crate) fn paint_leaf(
         style,
         buffer_metadata,
         described_panes,
+        placeholder_hint,
         ..
     } = *f;
     let theme = style.theme;
@@ -292,6 +297,7 @@ pub(crate) fn paint_leaf(
             effective_bg,
             s.cell_theme_map,
             f.screen_width,
+            placeholder_hint,
         );
         return;
     }
@@ -890,6 +896,7 @@ pub(crate) fn build_base_tokens_for_hook(
 /// `Color::Reset` cannot be darkened by a modal's scrim: `dim_color` returns
 /// `None` for `Reset`, and its `Modifier::DIM` fallback needs a foreground
 /// (#3452).
+#[allow(clippy::too_many_arguments)]
 fn render_placeholder_hint(
     buf: &mut ratatui::buffer::Buffer,
     area: Rect,
@@ -898,6 +905,7 @@ fn render_placeholder_hint(
     effective_bg: ratatui::style::Color,
     cell_theme_map: &mut [crate::app::types::CellThemeInfo],
     screen_width: u16,
+    hint: &str,
 ) {
     if area.height == 0 || area.width == 0 {
         return;
@@ -915,15 +923,108 @@ fn render_placeholder_hint(
     // The text pass does this for a pane with a buffer and never runs here.
     render_line::prefill_cell_theme_map(cell_theme_map, screen_width, area, 0);
 
-    const HINT: &str =
-        "Ctrl+P  command palette   ·   Ctrl+O  open file   ·   Ctrl+E  file explorer";
-    let needed_width = HINT.chars().count() as u16;
-    if area.width < needed_width {
+    let needed_width = unicode_width::UnicodeWidthStr::width(hint) as u16;
+    if needed_width == 0 || area.width < needed_width {
         return;
     }
     let x = area.x + area.width.saturating_sub(needed_width) / 2;
     let y = area.y + area.height / 2;
     let hint_area = Rect::new(x, y, needed_width, 1);
     let style = Style::default().theme_fg(theme, "syntax.comment");
-    Paragraph::new(HINT).style(style).render(hint_area, buf);
+    Paragraph::new(hint).style(style).render(hint_area, buf);
+}
+
+/// The empty-workspace hint: the keys that open the command palette, open a
+/// file and reach the file explorer, as the active keymap binds them in the
+/// buffer's (`Normal`) context. An entry whose action no key reaches — its
+/// key was unbound or rebound to something else — is left out rather than
+/// advertising a key that does nothing (issue #3931). Empty when none of
+/// them is bound.
+pub(crate) fn placeholder_hint_text(kb: &crate::input::keybindings::KeybindingResolver) -> String {
+    use crate::input::keybindings::{Action, KeyContext};
+    // Each entry lists interchangeable actions, most preferred first:
+    // `quick_open` *is* the palette (it opens on the command mode), and
+    // either explorer action gets the user there.
+    let entries: [(&[Action], &str); 3] = [
+        (
+            &[Action::QuickOpen, Action::CommandPalette],
+            "command palette",
+        ),
+        (&[Action::Open], "open file"),
+        (
+            &[Action::FocusFileExplorer, Action::ToggleFileExplorer],
+            "file explorer",
+        ),
+    ];
+    entries
+        .iter()
+        .filter_map(|(actions, label)| {
+            kb.effective_keybinding_for_actions(actions, KeyContext::Normal)
+                .map(|key| format!("{key}  {label}"))
+        })
+        .collect::<Vec<_>>()
+        .join("   ·   ")
+}
+
+#[cfg(test)]
+mod placeholder_hint_tests {
+    use super::placeholder_hint_text;
+    use crate::config::{Config, Keybinding};
+    use crate::input::keybindings::KeybindingResolver;
+
+    fn bind(key: &str, mods: &[&str], action: &str, when: &str) -> Keybinding {
+        serde_json::from_value(serde_json::json!({
+            "key": key, "modifiers": mods, "action": action, "when": when
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn default_keymap_hint_names_the_default_keys() {
+        let config = Config {
+            active_keybinding_map: "default".into(),
+            ..Config::default()
+        };
+        assert_eq!(
+            placeholder_hint_text(&KeybindingResolver::new(&config)),
+            "Ctrl+P  command palette   ·   Ctrl+O  open file   ·   Ctrl+E  file explorer"
+        );
+    }
+
+    /// Issue #3931: the hint follows the user's bindings, and leaves out an
+    /// action whose key was unbound instead of advertising a dead key.
+    #[test]
+    fn hint_follows_custom_keybindings() {
+        let mut config = Config {
+            active_keybinding_map: "vscode".into(),
+            ..Config::default()
+        };
+        config.keybindings = vec![
+            bind("p", &["ctrl"], "quick_open_files", "global"),
+            bind("p", &["ctrl", "shift"], "command_palette", "global"),
+            bind("e", &["ctrl", "shift"], "focus_file_explorer", "normal"),
+            bind("e", &["ctrl"], "unbind", "normal"),
+        ];
+        let hint = placeholder_hint_text(&KeybindingResolver::new(&config));
+        assert!(
+            hint.starts_with("Ctrl+Shift+P  command palette"),
+            "palette key must be the rebound one: {hint}"
+        );
+        assert!(hint.contains("Ctrl+O  open file"), "{hint}");
+        assert!(hint.contains("Ctrl+Shift+E  file explorer"), "{hint}");
+        assert!(!hint.contains("Ctrl+P "), "Ctrl+P now opens files: {hint}");
+        assert!(!hint.contains("Ctrl+E "), "Ctrl+E is unbound: {hint}");
+
+        // With Ctrl+E unbound the explorer is still reachable through its
+        // toggle (Ctrl+B); with that gone too the entry is dropped.
+        config.keybindings = vec![bind("e", &["ctrl"], "unbind", "normal")];
+        let hint = placeholder_hint_text(&KeybindingResolver::new(&config));
+        assert!(hint.ends_with("Ctrl+B  file explorer"), "{hint}");
+        config
+            .keybindings
+            .push(bind("b", &["ctrl"], "unbind", "normal"));
+        let hint = placeholder_hint_text(&KeybindingResolver::new(&config));
+        assert!(!hint.contains("file explorer"), "{hint}");
+        assert!(hint.contains("open file"), "{hint}");
+    }
 }
