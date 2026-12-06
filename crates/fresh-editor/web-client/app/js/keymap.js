@@ -162,6 +162,16 @@ export function commandOf(b, pluginActions) {
   const own = found(ACTIONS.get(b.action));
   return own.length > 0 ? own : found(pluginActions.get(b.action));
 }
+// The editor's action command `id` runs, as a binding in its keymap names
+// it (`commandOf` the other way): one of its own, or a plugin's handler (a
+// list of at most one: none for a command of this page's own, or a menu's
+// or a bookmark's, whose action takes args).
+/** function actionOf(id: String, pluginActions: Map<String, String>) => String[] */
+export function actionOf(id, pluginActions) {
+  const own = [...ACTIONS].filter(([, c]) => c === id).map(([a]) => a);
+  const plugin = [...pluginActions].filter(([, c]) => c === id).map(([a]) => a);
+  return [...own, ...plugin].slice(0, 1);
+}
 // Whether command `id` is an editor action's here (its keys are the
 // editor's, then): one of its own, or a plugin's action.
 /** function isEditorCommand(id: String, pluginActions: Map<String, String>) => Boolean */
@@ -181,9 +191,8 @@ export function isEditorCommand(id, pluginActions) {
  *   editor: EditorKeymap,
  *   pluginActions: Map<String, String>,
  *   plugins: Map<String, String>,
- *   user: Dict<String>,
  * ) => Bindings */
-export function bindingsOf(editor, pluginActions, plugins, user) {
+export function bindingsOf(editor, pluginActions, plugins) {
   /** const all: Map<String, String> */
   const all = new Map();
   // The keys the editor binds, to something here or not, and the keys its
@@ -204,8 +213,6 @@ export function bindingsOf(editor, pluginActions, plugins, user) {
   for (const [k, c] of [...Object.entries(WEB_KEYS), ...plugins]) {
     if (!isEditorCommand(c, pluginActions) && !taken.has(k) && !prefixes.has(k) && !all.has(k)) all.set(k, c);
   }
-  for (const [k, c] of Object.entries(user)) all.set(k, c);
-  for (const k of Object.keys(user)) prefixes.delete(k);
   /** const byKey: Map<String, String> */
   const byKey = new Map();
   /** const byCommand: Map<String, String[]> */

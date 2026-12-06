@@ -618,6 +618,46 @@ impl Orchestrator {
                     }
                 }
             }
+            "keymap.bind" => {
+                let r: msg::KeymapBind = args(op, m)?;
+                use crate::app::keybinding_editor::helpers as kb;
+                let Some(seq) = crate::input::keybindings::parse_key_seq(&r.keys) else {
+                    fail!(BadRequest, "{}: not a key the editor reads", r.keys);
+                };
+                let chord = seq
+                    .keys()
+                    .iter()
+                    .map(|k| crate::config::KeyPress {
+                        key: kb::key_code_to_config_name(k.code()),
+                        modifiers: kb::modifiers_to_config_names(k.mods()),
+                    })
+                    .collect();
+                let single = seq.single().map(|k| (k.code(), k.mods()));
+                // The keybinding editor's context for a binding of the
+                // whole editor.
+                let binding = kb::custom_binding(single, chord, &r.action, "normal");
+                let mut keybindings = self.client_config(client, &root).keybindings;
+                let (removes, adds) = if r.remove {
+                    (vec![binding], Vec::new())
+                } else {
+                    (Vec::new(), vec![binding])
+                };
+                kb::apply_keybinding_changes(&mut keybindings, &removes, adds);
+                let Some(dirs) = self.directories() else {
+                    fail!(Failed, "the editor's config folder cannot be found");
+                };
+                let pointer = "/keybindings";
+                crate::app::persist_config_pointer_in(
+                    dirs,
+                    &root,
+                    pointer,
+                    serde_json::to_value(&keybindings)?,
+                )
+                .map_err(|e| err(Code::Failed, format!("keybindings: {e}")))?;
+                self.session_config.saved(pointer);
+                self.hub.broadcast(&json!({ "ev": "settings.changed" }));
+                json!({})
+            }
             "config.save" => {
                 let r: msg::ConfigSave = args(op, m)?;
                 let pointer = crate::app::json_pointer_for_dot_path(&r.path);
@@ -1638,6 +1678,7 @@ impl Orchestrator {
             | "config.indentation"
             | "config.new_line"
             | "config.save"
+            | "keymap.bind"
             | "settings.pages"
             | "settings.entry"
             | "settings.entry_save"

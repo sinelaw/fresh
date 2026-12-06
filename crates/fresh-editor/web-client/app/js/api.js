@@ -129,9 +129,14 @@ export const keymap = (app) => new Map(app.keyboard.keymap());
 // clipboard keys among them, unless the keymap takes them).
 export const keysByCommand = (app) => new Map(app.keyboard.keysByCommand());
 // The user's own bindings (saved in the browser), over the defaults.
-export const userKeys = (app) => new Map(Object.entries(app.keyboard.userKeys));
 // Bind a key for the user (null: unbind it).
-export const setUserKey = (app, key, command) => { app.keyboard.setUserKey(key, command); };
+// Bind `key` to `command` in the editor's configuration, as the editor's
+// keybinding editor writes a binding (`remove`: take the user's binding
+// out): false when the command is the page's own, with no editor action.
+export const bindInConfig = (app, key, command, remove) => app.keyboard.bindInConfig(key, command, remove);
+// Whether `command` runs one of the editor's actions (a key can be bound
+// to it in the editor's configuration).
+export const bindable = (app, command) => app.keyboard.actionOf(command).length > 0;
 // The next key pressed, as the keymap names it.
 export const captureKey = (app) => app.keyboard.captureKey();
 // A row at the end of a menu bar menu: addMenuItem(app, "Go",

@@ -9,7 +9,7 @@ import { Pane } from "./view.js";
 import { Composites, CompositeIn } from "./composite.js";
 import { rpc, attempt, session, failure, leave, orderedBy } from "./rpc.js";
 import { App, scrollToFraction, lspPosition, lspOffset } from "./app.js";
-import { Keyboard, loadUserKeys, keyNamed, typedBy } from "./keyboard.js";
+import { Keyboard, keyNamed, typedBy } from "./keyboard.js";
 import { CopyPaste } from "./clipboard.js";
 import { LayoutMemory } from "./layout_memory.js";
 import { TerminalTabs } from "./terminal_tabs.js";
@@ -459,7 +459,7 @@ async function main() {
     input: () => app.input,
     keysChanged: () => { app.showKeys(); app.menubar.render(); },
   };
-  const keyboard = new Keyboard(keyboardEditor, editorKeymap, loadUserKeys());
+  const keyboard = new Keyboard(keyboardEditor, editorKeymap);
   // Copy, cut and paste: the active split's view, editing it, the macro
   // being recorded, and saying something.
   const clipboardEditor /*: CopyPasteEditor */ = {

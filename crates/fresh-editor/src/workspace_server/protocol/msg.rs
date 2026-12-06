@@ -359,6 +359,21 @@ pub struct KeysParse {
 }
 request!(KeysParse, "keys.parse", ParsedKeys);
 
+/// A binding of `keys` (in any spelling the editor reads: `C-S-p`,
+/// `C-x C-s`) to the editor's `action` (`menu_open:File` with its args)
+/// added to the configuration's `keybindings` (with `remove`: the user's
+/// binding of them to it taken out), written to the user's configuration as
+/// the editor's keybinding editor writes one. Every client hears
+/// `settings.changed`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct KeymapBind {
+    pub keys: String,
+    pub action: String,
+    #[serde(default)]
+    pub remove: bool,
+}
+request!(KeymapBind, "keymap.bind", Empty);
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ParsedKeys {
     /// In the order asked; `None` for one the editor cannot read.

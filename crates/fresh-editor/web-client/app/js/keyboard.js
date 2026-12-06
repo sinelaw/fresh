@@ -7,23 +7,9 @@
 
 import { PluginPanel } from "./widget_runtime.js";
 import { CompositeIn } from "./composite.js";
-import { read, write } from "./store.js";
-import { bindingsOf, keyText } from "./keymap.js";
+import { bindingsOf, keyText, actionOf } from "./keymap.js";
+import { rpc } from "./rpc.js";
 import { listOf, found, some, none } from "./maybe.js";
-
-// The user's own key bindings' storage key (it names their shape: what is
-// kept in another shape is left alone). They bind this client's commands,
-// most of which the editor has no action for, so this browser keeps them;
-// the settings are the editor's (settings.js).
-const KEYS_KEY = "fresh-web:keys";
-
-// The user's own key bindings this browser remembers.
-/** function loadUserKeys() => Dict<String> */
-export function loadUserKeys() {
-  /** const keys: Dict<String> | Null */
-  const keys = read(KEYS_KEY);
-  return keys ?? {};
-}
 
 // The plugins' key bindings, typed.
 /** function noKeys() => Map<String, String> */
@@ -87,8 +73,8 @@ function keyName(e) { return keyNamed(e.key, e.code, e.shiftKey, e.ctrlKey || e.
  * } */
 
 export class Keyboard {
-  /** constructor(editor: KeyboardEditor, editorKeymap: EditorKeymap, userKeys: Dict<String>) */
-  constructor(editor, editorKeymap, userKeys) {
+  /** constructor(editor: KeyboardEditor, editorKeymap: EditorKeymap) */
+  constructor(editor, editorKeymap) {
     /** this.editor: KeyboardEditor */
     this.editor = editor;
     // The editor's keymap (`keymap.get`), read again with the settings.
@@ -98,8 +84,6 @@ export class Keyboard {
     // The editor's plugins' actions: a handler name a binding can name
     // (`registerCommand`'s) -> the command that runs it.
     this.pluginActions = noKeys();
-    /** this.userKeys: Dict<String> */
-    this.userKeys = userKeys;
     // Keys a focused terminal leaves to the editor besides its commands'
     // (`TERMINAL_COMMANDS`): those parts ask for (`passKey`).
     /** this.terminalKeys: Set<String> */
@@ -110,7 +94,7 @@ export class Keyboard {
     // A chord of a panel's mode is being typed (the server holds its keys;
     // the status says them).
     /** this.bindings: Bindings */
-    this.bindings = bindingsOf(this.editorKeymap, this.pluginActions, this.keys, this.userKeys);
+    this.bindings = bindingsOf(this.editorKeymap, this.pluginActions, this.keys);
   }
 
   // A key pressed in a panel (a button, a list, a field) that the control
@@ -257,17 +241,25 @@ export class Keyboard {
   // again, and what the page says of the keys.
   /** method rebind() => Undefined */
   rebind() {
-    this.bindings = bindingsOf(this.editorKeymap, this.pluginActions, this.keys, this.userKeys);
+    this.bindings = bindingsOf(this.editorKeymap, this.pluginActions, this.keys);
     this.chord = none();
     this.editor.keysChanged();
   }
-  // Bind `key` to `command` for this user (null: unbind it), kept in the
-  // browser.
-  /** method setUserKey(key: String, command: String | Null) => Undefined */
-  setUserKey(key, command) {
-    const others = Object.entries(this.userKeys).filter(([k]) => k !== key);
-    this.userKeys = Object.fromEntries(command === null ? others : [...others, [key, command]]);
-    write(KEYS_KEY, this.userKeys);
-    this.rebind();
+  // The editor's action command `id` runs (a list of at most one: none for
+  // a command of this page's own).
+  /** method actionOf(id: String) => String[] */
+  actionOf(id) { return actionOf(id, this.pluginActions); }
+  // Bind `key` to command `id` in the editor's configuration (`remove`:
+  // take the user's binding of it out), as the editor's keybinding editor
+  // writes one (`keymap.bind`): terminal and browser then both have it, and
+  // the keymap comes back with the settings. False when `id` has no editor
+  // action to bind.
+  /** method bindInConfig(key: String, id: String, remove: Boolean) => Promise<Boolean> */
+  async bindInConfig(key, id, remove) {
+    for (const action of this.actionOf(id)) {
+      await rpc("keymap.bind", { keys: key, action, remove });
+      return true;
+    }
+    return false;
   }
 }
