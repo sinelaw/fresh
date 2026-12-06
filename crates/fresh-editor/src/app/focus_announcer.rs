@@ -86,7 +86,7 @@ impl Editor {
         self.plugin_manager.read().unwrap().run_hook(
             "chrome_focus_changed",
             HookArgs::ChromeFocusChanged {
-                window_id: self.active_window.0,
+                window_id: self.active_window.clone(),
                 region: region.to_string(),
                 plugin,
                 panel_id,
@@ -97,7 +97,7 @@ impl Editor {
     /// The triple as it stands, or `None` while the active window has no split
     /// layout yet (a window seeded but not materialised).
     pub(crate) fn current_focus(&self) -> Option<FocusTriple> {
-        let window = self.active_window;
+        let window = self.active_window.clone();
         let win = self.windows.get(&window)?;
         let (mgr, _) = win.buffers.splits()?;
         Some((window, mgr.active_split(), win.active_buffer()))
@@ -107,11 +107,11 @@ impl Editor {
         let Some(current) = self.current_focus() else {
             return;
         };
-        let previous = self.last_announced_focus;
-        if previous == Some(current) && !force_buffer {
+        let previous = self.last_announced_focus.clone();
+        if previous.as_ref() == Some(&current) && !force_buffer {
             return;
         }
-        self.last_announced_focus = Some(current);
+        self.last_announced_focus = Some(current.clone());
         let (window, _split, buffer) = current;
 
         // The column shows the sections that belong to this window and
@@ -123,18 +123,18 @@ impl Editor {
         #[cfg(feature = "plugins")]
         self.update_plugin_state_snapshot();
 
-        let prev_window = previous.map(|p| p.0);
-        let prev_buffer = previous.map(|p| p.2);
+        let prev_window = previous.as_ref().map(|p| p.0.clone());
+        let prev_buffer = previous.as_ref().map(|p| p.2);
         // The buffer the user left belongs to the window it was left in.
-        let pw_for_buffer = prev_window.map(|w| w.0).unwrap_or(window.0);
+        let pw_for_buffer = prev_window.clone().unwrap_or_else(|| window.clone());
         let plugins = self.plugin_manager.read().unwrap();
-        if let Some(pw) = prev_window {
-            if pw != window {
+        if let Some(pw) = &prev_window {
+            if *pw != window {
                 plugins.run_hook(
                     "active_window_changed",
                     HookArgs::ActiveWindowChanged {
-                        previous_id: Some(pw.0),
-                        active_id: window.0,
+                        previous_id: Some(pw.clone()),
+                        active_id: window.clone(),
                     },
                 );
             }
@@ -155,14 +155,14 @@ impl Editor {
                 "buffer_activated",
                 HookArgs::BufferActivated {
                     buffer_id: buffer,
-                    window_id: window.0,
+                    window_id: window.clone(),
                 },
             );
             // The composed hook: one event for "what the user is looking at
             // changed", with the window attached and the reason named.
             let reason = if force_buffer && prev_buffer == Some(buffer) {
                 "open"
-            } else if prev_window.is_some_and(|pw| pw != window) {
+            } else if prev_window.as_ref().is_some_and(|pw| *pw != window) {
                 "window"
             } else {
                 "buffer"
@@ -170,10 +170,10 @@ impl Editor {
             plugins.run_hook(
                 "active_buffer_changed",
                 HookArgs::ActiveBufferChanged {
-                    window_id: window.0,
+                    window_id: window.clone(),
                     buffer_id: buffer,
                     previous: previous.map(|(w, _, b)| BufferRef {
-                        window_id: w.0,
+                        window_id: w,
                         buffer_id: b,
                     }),
                     reason: reason.to_string(),

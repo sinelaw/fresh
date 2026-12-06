@@ -921,7 +921,7 @@ impl Editor {
         self.active_window_mut().prompt_line_visible = self.config.editor.show_prompt_line;
 
         // Update LSP configs
-        let __active_id = self.active_window;
+        let __active_id = self.active_window.clone();
         if let Some(lsp) = self.windows.get_mut(&__active_id).map(|w| &mut w.lsp) {
             lsp.set_globally_enabled(self.config.lsp_enabled);
             for (language, lsp_configs) in &self.config.lsp {

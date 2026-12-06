@@ -26,7 +26,7 @@ use fresh_core::{BufferId, WindowId};
 /// section scoped to the window it mounted from. Editor-wide has to be asked
 /// for by name, so no section inherits the dock's global lifetime by
 /// accident again (sinelaw/fresh#3326, D).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 // `Buffer` is only a plugin-mounted section's scope.
 #[cfg_attr(not(feature = "plugins"), allow(dead_code))]
 pub(crate) enum SectionScope {
@@ -45,23 +45,23 @@ pub(crate) enum SectionScope {
 impl SectionScope {
     /// Whether a section with this scope belongs on screen while `window`
     /// is active with `buffer` as its active buffer.
-    pub(crate) fn shows_for(self, window: WindowId, buffer: BufferId) -> bool {
+    pub(crate) fn shows_for(&self, window: &WindowId, buffer: BufferId) -> bool {
         match self {
             SectionScope::Editor => true,
             SectionScope::Window(w) => w == window,
-            SectionScope::Buffer { buffer: b } => b == buffer,
+            SectionScope::Buffer { buffer: b } => *b == buffer,
         }
     }
 
     /// Whether the section is dropped when `buffer` closes.
-    fn dies_with_buffer(self, buffer: BufferId) -> bool {
-        matches!(self, SectionScope::Buffer { buffer: b } if b == buffer)
+    fn dies_with_buffer(&self, buffer: BufferId) -> bool {
+        matches!(self, SectionScope::Buffer { buffer: b } if *b == buffer)
     }
 
     /// Whether the section is dropped when `window` closes. A buffer-scoped
     /// section is dropped with its buffer instead, which the window close
     /// reports one by one.
-    fn dies_with_window(self, window: WindowId) -> bool {
+    fn dies_with_window(&self, window: &WindowId) -> bool {
         matches!(self, SectionScope::Window(w) if w == window)
     }
 }
@@ -672,7 +672,7 @@ impl super::Editor {
                     title.clone(),
                     rows,
                     collapsed,
-                    scope,
+                    scope.clone(),
                 ));
                 self.sidebar_sections.len() - 1
             }
@@ -759,9 +759,9 @@ impl super::Editor {
         self.sidebar_sections
             .iter()
             .chain(self.parked_sidebar_sections.iter())
-            .filter(|s| match s.scope {
+            .filter(|s| match &s.scope {
                 SectionScope::Editor => true,
-                SectionScope::Window(w) => w == window,
+                SectionScope::Window(w) => *w == window,
                 SectionScope::Buffer { .. } => false,
             })
             .map(|s| SectionState {
@@ -827,7 +827,7 @@ impl super::Editor {
                     let key = PanelKey::new(plugin.clone(), *id);
                     let scope = match st.scope {
                         SectionScopeState::Editor => SectionScope::Editor,
-                        SectionScopeState::Window => SectionScope::Window(window),
+                        SectionScopeState::Window => SectionScope::Window(window.clone()),
                     };
                     if !active {
                         if self.section_exists(&key) {
@@ -850,7 +850,13 @@ impl super::Editor {
                         Some(sec) => sec,
                         None => {
                             placeholders = true;
-                            SidebarSection::placeholder(key, st.title.clone(), 0, false, scope)
+                            SidebarSection::placeholder(
+                                key,
+                                st.title.clone(),
+                                0,
+                                false,
+                                scope.clone(),
+                            )
                         }
                     };
                     sec.rows = st.rows;
@@ -942,7 +948,7 @@ impl super::Editor {
         let mut i = 0;
         while i < self.sidebar_sections.len() {
             let s = &self.sidebar_sections[i];
-            if s.is_explorer() || s.scope.shows_for(window, buffer) {
+            if s.is_explorer() || s.scope.shows_for(&window, buffer) {
                 i += 1;
                 continue;
             }
@@ -956,7 +962,7 @@ impl super::Editor {
         }
         let parked = std::mem::take(&mut self.parked_sidebar_sections);
         for sec in parked {
-            if sec.scope.shows_for(window, buffer) {
+            if sec.scope.shows_for(&window, buffer) {
                 self.sidebar_sections.push(sec);
                 changed = true;
             } else {
@@ -1024,7 +1030,7 @@ impl super::Editor {
     /// `window` closed: the sections scoped to it, or to a buffer in it, go
     /// with it.
     pub(crate) fn drop_sidebar_sections_for_window(&mut self, window: WindowId) {
-        self.drop_sidebar_sections_where(|s| !s.scope.dies_with_window(window));
+        self.drop_sidebar_sections_where(|s| !s.scope.dies_with_window(&window));
     }
 
     /// Count down the grace a restore gave its placeholders, and when it

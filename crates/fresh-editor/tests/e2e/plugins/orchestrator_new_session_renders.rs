@@ -87,7 +87,7 @@ fn new_session_renders_terminal_output_without_keypress() {
     let new_window = harness
         .editor_mut()
         .create_window_at(project_root.clone(), "agent-session".into());
-    harness.editor_mut().set_active_window(new_window);
+    harness.editor_mut().set_active_window(new_window.clone());
     harness.tick_and_render().unwrap();
 
     harness

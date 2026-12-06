@@ -19,7 +19,7 @@
 // The choice is per browser (store.js); `?skin=<id>` overrides it, to
 // recover from a skin that hides the way back.
 
-import { rpc, attempt, failure } from "./rpc.js";
+import { rpcIn, attemptIn, failure } from "./rpc.js";
 import { $ } from "./dom.js";
 import { listOf, found } from "./maybe.js";
 import { read, write } from "./store.js";
@@ -85,23 +85,22 @@ function resolvedSkin(id, chain, base) {
 }
 // Where skin `id`'s files are served: a built-in skin's beside the
 // client's own files, a user skin's through workspace `ws`, whose host has
-// it (none: the page views no workspace).
-/** function skinBase(all: SkinInfo[], ws: Number | Null, id: String) => String */
+// it.
+/** function skinBase(all: SkinInfo[], ws: WindowId, id: String) => String */
 function skinBase(all, ws, id) {
   const s = skinIn(all, id);
-  return s !== null && s.source === "user" && ws !== null ? `workspaces/${ws}/skins/${id}/` : `skins/${id}/`;
+  return s !== null && s.source === "user" ? `workspaces/${encodeURIComponent(ws)}/skins/${id}/` : `skins/${id}/`;
 }
 
 /** function noSkins() => SkinInfo[] */
 function noSkins() { return []; }
 
 export class Skins {
-  // `editor`: what skins ask of the editor (js/main.js); `workspace`: the
-  // id of the workspace the page views (none: the dock alone).
-  constructor(editor, workspace) {
+  // `editor`: what skins ask of the editor (js/main.js).
+  /** method constructor(editor: SkinsEditor) => Undefined */
+  constructor(editor) {
     const port /*: SkinsEditor */ = editor;
     this.editor = port;
-    this.workspace = workspace;
     this.all = noSkins();
     this.current = noShown(); // the resolved skin on screen: a list of at most one
     this.timer = 0;
@@ -120,7 +119,8 @@ export class Skins {
   // The skins as the server lists them now (on failure, as they were, and
   // why is reported).
   async reread() {
-    try { this.all = (await rpc("skin.list", {})).skins; } catch (e) { this.editor.report(`Skins: ${failure(e)}`); }
+    // (The user's own from the window shown's host.)
+    try { this.all = (await rpcIn(this.editor.workspace(), "skin.list", {})).skins; } catch (e) { this.editor.report(`Skins: ${failure(e)}`); }
   }
 
   byId(id) { return skinIn(this.all, id); }
@@ -131,12 +131,12 @@ export class Skins {
 
   // Where a skin's files are served: a built-in skin's beside the client's
   // own files, a user skin's through the workspace whose host has it.
-  base(id) { return skinBase(this.all, this.workspace, id); }
+  base(id) { return skinBase(this.all, this.editor.workspace(), id); }
 
   // A skin with what it extends folded in: the chain base first; the last
   // skin to set a frame, scale, furniture or theme wins.
   resolve(id) {
-    const all = this.all, ws = this.workspace;
+    const all = this.all, ws = this.editor.workspace();
     return resolvedSkin(id, chainOf(all, id, 0), (x) => skinBase(all, ws, x));
   }
 
@@ -226,7 +226,8 @@ export class Skins {
     const names = bound.flatMap((e) => [...found(e.dataset.bind), ...found(e.dataset.bindVar).map((b) => b.split(":")[1])]);
     const v = this.localValues();
     if (names.some((n) => HOST_VALUES.has(n))) {
-      const o = await attempt("host.stats", {});
+      // (The window shown's host's, as the refresh starts.)
+      const o = await attemptIn(this.editor.workspace(), "host.stats", {});
       if (o.kind === "ok") for (const [k, x] of Object.entries(o.value)) v.set(k, String(x));
     }
     for (const e of bound) {

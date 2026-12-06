@@ -23,7 +23,7 @@ getActiveBufferId(): number;
 List all open buffers - returns array of BufferInfo objects
 
 ```typescript
-listBuffers(windowId?: number): BufferInfo[];
+listBuffers(windowId?: WindowId): BufferInfo[];
 ```
 
 | Parameter | Description |
@@ -380,7 +380,7 @@ Pairs with `createTerminal`'s `windowId` for setting up an inactive
 session's contents without diving.
 
 ```typescript
-openFileInBackground(path: string, windowId?: number): boolean;
+openFileInBackground(path: string, windowId?: WindowId): boolean;
 ```
 
 ### `openFileInSplit`

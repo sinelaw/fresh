@@ -14,8 +14,9 @@ import type { AgentState, WorkboardItem } from "./model.ts";
 export interface WorkspaceLike {
   /** `live`, `discovered`, `pending`. */
   kind: "live" | "discovered" | "pending";
-  workspaceId: string;
-  windowId: number;
+  /** Its window's id, the workspace's durable identity (a `discovered`
+   *  row's names the row only). */
+  workspaceId: WindowId;
   active: boolean;
   folderId: string | null;
   name: string;
@@ -29,10 +30,11 @@ export interface WorkspaceLike {
   pending?: { phase: "creating" | "error" | "paused"; message: string };
 }
 
-/** A workspace's item id: its workspace id, or its root when it has none
- *  yet. The same key pins were saved under, so they still land. */
-export function workspaceItemId(ws: Pick<WorkspaceLike, "workspaceId" | "root">): string {
-  return ws.workspaceId !== "" ? ws.workspaceId : `root:${ws.root}`;
+/** A workspace's item id: its workspace id, or its root for a discovered
+ *  worktree, which has no workspace yet. The same key pins were saved
+ *  under, so they still land. */
+export function workspaceItemId(ws: Pick<WorkspaceLike, "kind" | "workspaceId" | "root">): string {
+  return ws.kind !== "discovered" ? ws.workspaceId : `root:${ws.root}`;
 }
 
 /** The state a workspace is shown in. One still being created counts as
@@ -98,7 +100,7 @@ export function workspaceItem(ws: WorkspaceLike, question: string | null, machin
     id: workspaceItemId(ws),
     // Its folder, which outlives its id: a window not saved on exit (it
     // was opened on a file, or it crashed) comes back with a new id.
-    ...(ws.workspaceId !== "" && ws.root ? { aliases: [`root:${ws.root}`] } : {}),
+    ...(ws.kind !== "discovered" && ws.root ? { aliases: [`root:${ws.root}`] } : {}),
     title: ws.name,
     state,
     // Its project is resolved from its root, as the Projects lens files it.

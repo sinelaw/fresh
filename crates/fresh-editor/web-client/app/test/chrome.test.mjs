@@ -66,6 +66,7 @@ function page() {
     runtime,
     surface: (id) => ({ owner: id }),
     activeBufferId: () => host.active,
+    windowId: () => "ws-1",
     revealSidebar: () => { host.revealed += 1; kit.showSidebar(true); },
     focusEditor: () => { host.toEditor += 1; },
   });
@@ -164,7 +165,7 @@ test("a sidebar panel is drawn in the sidebar, with its head", () => {
 test("a plugin's section is drawn in the sidebar after its panels, its body its panel's own element", () => {
   const { mem, chrome, kit, sections, runtime } = page();
   kit.panel({ id: "explorer", title: "Explorer", place: "sidebar", onClose: null });
-  const s = sections.mount("markdown_toc", 1, { kind: "tree" }, "Contents", 10, true, { buffer: null });
+  const s = sections.mount("markdown_toc", 1, { kind: "tree" }, "Contents", 10, true, { buffer: null, window: null });
   chrome.flush();
   // Its panel is the runtime's, held as a section's, with no mode.
   const [p] = runtime.mounted;
@@ -189,7 +190,7 @@ test("a plugin's section is drawn in the sidebar after its panels, its body its 
   assert.equal(style(byClass(mem, "section-body")[0], "height"), "calc(4 * var(--lh))");
   // A remount keeps its place and its element: a new panel drawn there,
   // under the new title; the old one goes.
-  const again = sections.mount("markdown_toc", 1, { kind: "tree" }, "Contents (stale)", 4, true, { buffer: null });
+  const again = sections.mount("markdown_toc", 1, { kind: "tree" }, "Contents (stale)", 4, true, { buffer: null, window: null });
   chrome.flush();
   assert.equal(again, s);
   assert.equal(runtime.mounted.length, 2);
@@ -214,7 +215,7 @@ test("a plugin's section is drawn in the sidebar after its panels, its body its 
 test("a section shows the sidebar on its own, and one about another buffer is parked", () => {
   const { mem, chrome, sections, runtime, host } = page();
   host.active = 1;
-  sections.mount("markdown_toc", 1, { kind: "tree" }, "Contents", 10, true, { buffer: 2 });
+  sections.mount("markdown_toc", 1, { kind: "tree" }, "Contents", 10, true, { buffer: 2, window: null });
   chrome.flush();
   assert.ok(byId(mem, "sidebar")[0].cls.includes("hidden"));
   assert.equal(byClass(mem, "panel-section").length, 0);
@@ -245,7 +246,7 @@ test("a section shows the sidebar on its own, and one about another buffer is pa
 
 test("a section's close tells its plugin and takes it out; so does its buffer closing", () => {
   const { mem, chrome, sections, runtime } = page();
-  sections.mount("markdown_toc", 1, { kind: "tree" }, "Contents", 10, true, { buffer: null });
+  sections.mount("markdown_toc", 1, { kind: "tree" }, "Contents", 10, true, { buffer: null, window: null });
   chrome.flush();
   const [p] = runtime.mounted;
   assert.ok(mem.fire("x", "mousedown", blankEvent()));
@@ -257,13 +258,13 @@ test("a section's close tells its plugin and takes it out; so does its buffer cl
   assert.deepEqual(sections.get("markdown_toc", 1), []);
   // Esc in a section its plugin cancels (the runtime's `cancelled`) drops
   // it, too.
-  sections.mount("markdown_toc", 1, { kind: "tree" }, "Contents", 10, true, { buffer: null });
+  sections.mount("markdown_toc", 1, { kind: "tree" }, "Contents", 10, true, { buffer: null, window: null });
   chrome.flush();
   runtime.mounted[1].holder.cancelled();
   chrome.flush();
   assert.equal(byClass(mem, "panel-section").length, 0);
   // Its buffer closed closes it as its × does; one not closable has none.
-  sections.mount("other", 2, { kind: "tree" }, "Other", 0, false, { buffer: 1 });
+  sections.mount("other", 2, { kind: "tree" }, "Other", 0, false, { buffer: 1, window: null });
   chrome.flush();
   const [other] = byClass(mem, "panel-section");
   assert.deepEqual(under(mem, other).filter((n) => n.cls.split(" ").includes("x")), []);
@@ -276,7 +277,7 @@ test("a section's close tells its plugin and takes it out; so does its buffer cl
 
 test("the keyboard follows a section: asked for, given up by its keys, and given back", () => {
   const { mem, chrome, sections, runtime, host } = page();
-  const s = sections.mount("markdown_toc", 1, { kind: "tree" }, "Contents", 10, true, { buffer: null });
+  const s = sections.mount("markdown_toc", 1, { kind: "tree" }, "Contents", 10, true, { buffer: null, window: null });
   chrome.flush();
   const [p] = runtime.mounted;
   // `focus`: the sidebar shown, the panel holding the keyboard, drawn as

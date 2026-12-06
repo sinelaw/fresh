@@ -81,7 +81,7 @@ impl Editor {
 
         let mut results: Vec<(usize, usize)> = Vec::new();
         let mut io_work: Vec<(usize, std::path::PathBuf, u64, usize)> = Vec::new();
-        let active_id = self.active_window;
+        let active_id = self.active_window.clone();
         let has_state = self
             .windows
             .get(&active_id)

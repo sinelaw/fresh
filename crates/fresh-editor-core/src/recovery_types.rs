@@ -167,7 +167,7 @@ pub struct RecoveryMetadata {
     /// nothing but their content, and placed by the file they name or the
     /// workspace layout that refers to them (see [`Self::root`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub workspace_id: Option<String>,
+    pub workspace_id: Option<fresh_core::WindowId>,
 
     /// The project root of the window the buffer was last edited in. Not
     /// what finds the entry — its file does, or the layout that refers to
@@ -212,7 +212,7 @@ impl RecoveryMetadata {
         original_mtime: Option<u64>,
         chunk_count: usize,
         original_file_size: usize,
-        workspace_id: Option<String>,
+        workspace_id: Option<fresh_core::WindowId>,
     ) -> Self {
         let now = SystemTime::now()
             .duration_since(SystemTime::UNIX_EPOCH)

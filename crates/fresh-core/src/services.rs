@@ -114,7 +114,7 @@ pub trait PluginServiceBridge: Send + Sync + 'static {
     /// `window` selects which window; `None` means the active window (where a
     /// bare string path resolves). A `None` return of an operation on a window
     /// that no longer exists is treated as a failed op, never a silent fallback.
-    fn authority_filesystem(&self, window: Option<u64>) -> Arc<dyn PluginFilesystem>;
+    fn authority_filesystem(&self, window: Option<&crate::WindowId>) -> Arc<dyn PluginFilesystem>;
 
     /// The filesystem plugins use for explicitly local file I/O — always the
     /// editor host, regardless of the active authority. This is where a
@@ -315,7 +315,7 @@ impl PluginServiceBridge for NoopServiceBridge {
     fn as_any(&self) -> &dyn std::any::Any {
         self
     }
-    fn authority_filesystem(&self, _window: Option<u64>) -> Arc<dyn PluginFilesystem> {
+    fn authority_filesystem(&self, _window: Option<&crate::WindowId>) -> Arc<dyn PluginFilesystem> {
         Arc::new(NoopPluginFilesystem)
     }
     fn local_filesystem(&self) -> Arc<dyn PluginFilesystem> {

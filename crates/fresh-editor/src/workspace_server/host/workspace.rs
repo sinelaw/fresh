@@ -133,7 +133,12 @@ struct Seen {
 }
 
 pub struct Workspace {
-    pub id: u64,
+    /// Its identity: its `stable_id`, the editor window's and the
+    /// registry's, which every request about it names (`workspace`).
+    pub id: fresh_core::WindowId,
+    /// Where it is listed among the server's workspaces (the order they
+    /// were listed in): not an identity.
+    pub seq: u64,
     /// Itself, for the work it hands to other threads.
     me: std::sync::Weak<Workspace>,
     pub ws: Arc<Root>,
@@ -179,7 +184,7 @@ pub struct Workspace {
 
 impl Workspace {
     pub fn new(
-        id: u64,
+        seq: u64,
         ws: Arc<Root>,
         trusted: bool,
         meta: Meta,
@@ -187,7 +192,8 @@ impl Workspace {
         config: &crate::config::Config,
         detection: Arc<crate::workspace_server::host::detection::Detection>,
     ) -> Arc<Workspace> {
-        let room = Room::new(hub.clone(), id);
+        let id = meta.stable_id.clone();
+        let room = Room::new(hub.clone(), &id);
         let docs = Arc::new(Mutex::new(Docs::with_threshold(
             config.editor.large_file_threshold_bytes as usize,
         )));
@@ -233,9 +239,10 @@ impl Workspace {
                 })
             };
             Workspace {
-                id,
+                id: id.clone(),
+                seq,
                 me: weak.clone(),
-                lsp: lsp::Lsp::new(ws.clone(), config, on_notify, on_request),
+                lsp: lsp::Lsp::new(&id, ws.clone(), config, on_notify, on_request),
                 ws: ws.clone(),
                 hub,
                 room: room.clone(),
@@ -328,7 +335,7 @@ impl Workspace {
             .filter_map(|t| t["resume"].as_str().map(str::to_string))
             .collect();
         Record {
-            id: self.id,
+            seq: self.seq,
             root: self.ws.root.to_string_lossy().into_owned(),
             trusted: self.runs_host_programs(),
             meta,
@@ -340,7 +347,7 @@ impl Workspace {
     pub fn entry(&self) -> Value {
         let m = self.meta();
         json!({
-            "id": self.id, "stable_id": m.stable_id, "name": self.name(), "label": m.name,
+            "id": m.stable_id, "name": self.name(), "label": m.name,
             "root": self.ws.root.to_string_lossy(),
             "host": crate::workspace_server::host::authority::HostSpec::of(&m.host),
             // On another machine: how the editor's `listWindows` names it
@@ -351,7 +358,8 @@ impl Workspace {
         })
     }
 
-    /// What a client viewing the workspace starts from.
+    /// What a client working in the workspace starts from
+    /// (`workspace.hello`).
     pub fn hello(&self) -> Value {
         let trusted = self.trusted();
         json!({
@@ -449,7 +457,7 @@ impl Workspace {
         let status = self.status();
         if seen.sent.as_ref() != Some(&status) {
             self.hub.broadcast(
-                &json!({"ev": "workspace.status", "workspace": self.id, "status": status}),
+                &json!({"ev": "workspace.status", "workspace": &self.id, "status": status}),
             );
             seen.sent = Some(status);
         }
@@ -1642,6 +1650,12 @@ impl Workspace {
         if let Some(recovery) = self.recovery.get() {
             recovery.write(&mut self.docs.lock().unwrap());
         }
+    }
+
+    /// Whether its documents' unsaved text is kept in the recovery store:
+    /// closed, the workspace leaves it there for whoever opens it next.
+    pub fn keeps_unsaved(&self) -> bool {
+        self.recovery.get().is_some()
     }
 
     /// The workspace is closed with its unsaved text given up: the
@@ -3119,7 +3133,8 @@ mod tests {
     use super::*;
     use crate::workspace_server::host::authority::HostSpec;
     use crate::workspace_server::host::error::code_of;
-    use crate::workspace_server::host::orchestrator::{Open, Orchestrator};
+    use crate::workspace_server::host::orchestrator::tests::C;
+    use crate::workspace_server::host::orchestrator::{self, Open, Orchestrator};
     use docs::Docs;
     use fresh_editor_core::model::filesystem::StdFileSystem;
     use std::time::Instant;
@@ -3139,15 +3154,15 @@ mod tests {
     }
 
     /// A client of the first workspace with its event stream open, as after
-    /// `GET /events`.
+    /// `GET /events`; its requests name that workspace.
     pub fn client(
         orch: &Orchestrator,
     ) -> (
-        u64,
+        C,
         tokio::sync::mpsc::UnboundedReceiver<crate::workspace_server::host::hub::Message>,
     ) {
-        let id = orch.hello(&json!({})).unwrap()["client"].as_u64().unwrap();
-        (id, orch.hub.take_stream(id).unwrap())
+        let first = fresh_core::WindowId::from_string(orch.list()[0]["id"].as_str().unwrap());
+        orchestrator::tests::client(orch, &first)
     }
 
     pub fn event(
@@ -3174,13 +3189,9 @@ mod tests {
         let (dir, orch, s) = app(false);
         std::fs::write(dir.path().join("a.py"), "x = 1\n").unwrap();
         let (c, mut rx) = client(&orch);
-        let hello = orch.hello(&json!({})).unwrap();
-        assert_eq!(hello["workspace"]["trusted"], false);
-        assert_eq!(
-            hello["workspace"]["lsp"],
-            json!([]),
-            "no probe while restricted"
-        );
+        let hello = orch.ask(&c, "workspace.hello", &json!({})).unwrap();
+        assert_eq!(hello["trusted"], false);
+        assert_eq!(hello["lsp"], json!([]), "no probe while restricted");
         assert!(!s.lsp.probed(), "nothing was run");
 
         let run = json!({"program": "sh", "args": ["-c", "echo ran"]});
@@ -3198,23 +3209,22 @@ mod tests {
                 json!({"doc": 1, "method": "textDocument/hover"}),
             ),
         ] {
-            let e = orch.dispatch(c, op, &m).unwrap_err();
+            let e = orch.ask(&c, op, &m).unwrap_err();
             assert_eq!(code_of(&e), Code::Untrusted, "{op}: {e}");
         }
         // What acts only on a process already started needs no trust: there
         // is none here to act on.
         assert_eq!(
-            orch.dispatch(c, "proc.kill", &json!({"proc": 1})).unwrap(),
+            orch.ask(&c, "proc.kill", &json!({"proc": 1})).unwrap(),
             json!({"killed": false})
         );
         // Files and documents work as ever, without a language server: the
         // editor's filesystem calls too, but for the one running `sudo`.
-        orch.dispatch(c, "doc.open", &json!({"path": "a.py"}))
-            .unwrap();
+        orch.ask(&c, "doc.open", &json!({"path": "a.py"})).unwrap();
         let b = dir.path().join("b.txt").to_string_lossy().into_owned();
         let call = |call: crate::workspace_server::protocol::fs::Call| {
             let r = orch
-                .dispatch(c, "fs.call", &json!(msg::FsCall { call }))
+                .ask(&c, "fs.call", &json!(msg::FsCall { call }))
                 .unwrap();
             serde_json::from_value::<crate::workspace_server::protocol::fs::Outcome>(r).unwrap()
         };
@@ -3240,10 +3250,10 @@ mod tests {
         assert!(!s.lsp.probed());
         assert!(s.terms.list().is_empty());
 
-        orch.dispatch(c, "workspace.trust", &json!({})).unwrap();
+        orch.ask(&c, "workspace.trust", &json!({})).unwrap();
         let ev = event(&mut rx, "workspace.trusted", Duration::from_secs(5)).unwrap();
         assert!(ev["lsp"].is_array());
-        let p = orch.dispatch(c, "proc.run", &run).unwrap()["proc"].clone();
+        let p = orch.ask(&c, "proc.run", &run).unwrap()["proc"].clone();
         let exit = event(&mut rx, "proc.exit", Duration::from_secs(10)).unwrap();
         assert_eq!(
             (exit["proc"].clone(), exit["stdout"].clone()),
@@ -3256,8 +3266,7 @@ mod tests {
         let (dir, orch, _s) = app(true);
         let (c, mut rx) = client(&orch);
         let p = orch
-            .dispatch(
-                c,
+            .ask(&c,
                 "proc.run",
                 &json!({"program": "sh", "args": ["-c", "echo to-file"], "stdout_to": "out/run.txt"}),
             )
@@ -3285,8 +3294,8 @@ mod tests {
         let (dir, orch, _s) = app(true);
         let (c, mut rx) = client(&orch);
         let p = orch
-            .dispatch(
-                c,
+            .ask(
+                &c,
                 "proc.run",
                 &json!({"program": "sh", "args": ["-c", "pwd; exit 3"], "host": true}),
             )
@@ -3300,8 +3309,8 @@ mod tests {
             here
         );
         let e = orch
-            .dispatch(
-                c,
+            .ask(
+                &c,
                 "proc.run",
                 &json!({"program": "true", "host": true, "stdout_to": "x"}),
             )
@@ -3314,13 +3323,10 @@ mod tests {
         let (_dir, orch, _s) = app(true);
         let (c, mut rx) = client(&orch);
         let p = orch
-            .dispatch(c, "proc.run", &json!({"program": "sleep", "args": ["30"]}))
+            .ask(&c, "proc.run", &json!({"program": "sleep", "args": ["30"]}))
             .unwrap()["proc"]
             .clone();
-        let kill = |p: &Value| {
-            orch.dispatch(c, "proc.kill", &json!({ "proc": p }))
-                .unwrap()
-        };
+        let kill = |p: &Value| orch.ask(&c, "proc.kill", &json!({ "proc": p })).unwrap();
         assert_eq!(kill(&p), json!({"killed": true}));
         // It ends with no code: a signal ended it.
         let exit = event(&mut rx, "proc.exit", Duration::from_secs(10)).unwrap();
@@ -3338,15 +3344,13 @@ mod tests {
         let (dir, orch, _s) = app(false);
         std::fs::write(dir.path().join("a.txt"), "a\r\nb\r\n").unwrap();
         let (c, mut rx) = client(&orch);
-        let info = orch
-            .dispatch(c, "doc.open", &json!({"path": "a.txt"}))
-            .unwrap();
+        let info = orch.ask(&c, "doc.open", &json!({"path": "a.txt"})).unwrap();
         assert_eq!(info["line_ending"], "CRLF");
         let doc = info["doc"].as_u64().unwrap();
         let set = |m: Value| {
             let mut m = m;
             m["doc"] = json!(doc);
-            orch.dispatch(c, "doc.set", &m)
+            orch.ask(&c, "doc.set", &m)
         };
         let info = set(json!({"line_ending": "LF", "language": "python"})).unwrap();
         assert_eq!(info["line_ending"], "LF");
@@ -3354,23 +3358,27 @@ mod tests {
         assert_eq!(info["modified"], true, "the next save converts the file");
         let ev = event(&mut rx, "doc.info", Duration::from_secs(1)).expect("doc.info");
         assert_eq!(ev["info"]["line_ending"], "LF");
-        orch.dispatch(c, "doc.save", &json!({"doc": doc})).unwrap();
+        orch.ask(&c, "doc.save", &json!({"doc": doc})).unwrap();
         assert_eq!(std::fs::read(dir.path().join("a.txt")).unwrap(), b"a\nb\n");
 
         // Saved in another encoding; reopened in one.
         set(json!({"encoding": "UTF-16 LE"})).unwrap();
-        orch.dispatch(c, "doc.save", &json!({"doc": doc})).unwrap();
+        orch.ask(&c, "doc.save", &json!({"doc": doc})).unwrap();
         assert_eq!(
             std::fs::read(dir.path().join("a.txt")).unwrap(),
             b"\xff\xfea\0\n\0b\0\n\0"
         );
         std::fs::write(dir.path().join("a.txt"), b"caf\xe9\n").unwrap();
         let info = orch
-            .dispatch(c, "doc.reload", &json!({"doc": doc, "encoding": "Latin-1"}))
+            .ask(
+                &c,
+                "doc.reload",
+                &json!({"doc": doc, "encoding": "Latin-1"}),
+            )
             .unwrap();
         assert_eq!(info["encoding"], "Latin-1");
         let text = orch
-            .dispatch(c, "doc.text", &json!({"doc": doc, "start": 0, "end": 6}))
+            .ask(&c, "doc.text", &json!({"doc": doc, "start": 0, "end": 6}))
             .unwrap();
         assert_eq!(text["text"], json!(["café\n"]));
 
@@ -3393,28 +3401,26 @@ mod tests {
         let (c, _rx) = client(&orch);
         let (other, _orx) = client(&orch);
         let open = |client, p: &str| {
-            orch.dispatch(client, "doc.open", &json!({ "path": p }))
-                .unwrap()["doc"]
+            orch.ask(client, "doc.open", &json!({ "path": p })).unwrap()["doc"]
                 .as_u64()
                 .unwrap()
         };
-        let a = open(c, "a.txt");
-        let b = open(c, "b.txt");
-        let shared = open(other, "a.txt");
+        let a = open(&c, "a.txt");
+        let b = open(&c, "b.txt");
+        let shared = open(&other, "a.txt");
         assert_eq!(shared, a);
-        orch.dispatch(
-            c,
+        orch.ask(
+            &c,
             "doc.edit",
             &json!({"doc": b, "base": 0, "ops": [{"t": "ins", "pos": 0, "text": ["x"]}]}),
         )
         .unwrap();
-        orch.dispatch(c, "fs.watch", &json!({"path": "a.txt"}))
-            .unwrap();
-        orch.dispatch(c, "proc.run", &json!({"program": "sleep", "args": ["30"]}))
+        orch.ask(&c, "fs.watch", &json!({"path": "a.txt"})).unwrap();
+        orch.ask(&c, "proc.run", &json!({"program": "sleep", "args": ["30"]}))
             .unwrap();
         assert_eq!((s.watches.count(), s.procs.count()), (1, 1));
 
-        orch.drop_client(c);
+        orch.drop_client(c.id);
         assert_eq!(s.watches.count(), 0);
         let end = Instant::now() + Duration::from_secs(5);
         while s.procs.count() > 0 && Instant::now() < end {
@@ -3424,15 +3430,15 @@ mod tests {
         {
             let mut docs = s.docs.lock().unwrap();
             // Still open by the other client; unsaved edits are kept.
-            assert_eq!(docs.get(a).unwrap().clients, [other].into());
+            assert_eq!(docs.get(a).unwrap().clients, [other.id].into());
             assert!(docs.get(b).unwrap().clients.is_empty());
         }
         let e = orch
-            .dispatch(c, "doc.open", &json!({"path": "a.txt"}))
+            .ask(&c, "doc.open", &json!({"path": "a.txt"}))
             .unwrap_err();
         assert_eq!(code_of(&e), Code::UnknownClient, "{e}");
 
-        orch.drop_client(other);
+        orch.drop_client(other.id);
         let mut docs = s.docs.lock().unwrap();
         assert!(docs.get(a).is_err(), "closed by every client: dropped");
         assert!(docs.get(b).is_ok());
@@ -3443,7 +3449,7 @@ mod tests {
         let (_dir, orch, s) = app(true);
         let (c, mut rx) = client(&orch);
         let status = orch
-            .dispatch(c, "lsp.stop", &json!({"language": "python"}))
+            .ask(&c, "lsp.stop", &json!({"language": "python"}))
             .unwrap();
         assert_eq!(status["python"], json!({"kind": "stopped"}));
         let ev = event(&mut rx, "lsp.status", Duration::from_secs(1)).unwrap();
@@ -3452,8 +3458,7 @@ mod tests {
         // the workspace find none.
         assert!(s.lsp.server("python").is_none());
         let e = orch
-            .dispatch(
-                c,
+            .ask(&c,
                 "lsp.call",
                 &json!({"language": "python", "method": "workspace/symbol", "params": {"query": "x"}}),
             )
@@ -3461,11 +3466,11 @@ mod tests {
         assert_eq!(code_of(&e), Code::NoLanguageServer);
         // A language with no server on the host cannot be restarted.
         let e = orch
-            .dispatch(c, "lsp.restart", &json!({"language": "cobol"}))
+            .ask(&c, "lsp.restart", &json!({"language": "cobol"}))
             .unwrap_err();
         assert_eq!(code_of(&e), Code::NoLanguageServer);
         let e = orch
-            .dispatch(c, "lsp.call", &json!({"method": "workspace/symbol"}))
+            .ask(&c, "lsp.call", &json!({"method": "workspace/symbol"}))
             .unwrap_err();
         assert_eq!(code_of(&e), Code::BadRequest, "a document or a language");
     }
@@ -3475,43 +3480,39 @@ mod tests {
         let (dir, orch, _s) = app(true);
         let root = dir.path().canonicalize().unwrap();
         let (c, rx) = client(&orch);
-        let new = |c: u64| orch.dispatch(c, "doc.new", &json!({})).unwrap();
-        let a = new(c);
+        let new = |c: &C| orch.ask(c, "doc.new", &json!({})).unwrap();
+        let a = new(&c);
         assert_eq!(
             (a["path"].clone(), a["untitled"].clone()),
             (Value::Null, json!(1))
         );
-        let b = new(c);
+        let b = new(&c);
         assert_eq!(b["untitled"], 2, "the smallest number not taken");
         let (a, b) = (a["doc"].as_u64().unwrap(), b["doc"].as_u64().unwrap());
-        let e = orch
-            .dispatch(c, "doc.save", &json!({"doc": a}))
-            .unwrap_err();
+        let e = orch.ask(&c, "doc.save", &json!({"doc": a})).unwrap_err();
         assert_eq!(code_of(&e), Code::BadRequest, "no file to save to");
 
         // Closed empty, it goes; its number is free again.
-        orch.dispatch(c, "doc.close", &json!({"doc": b})).unwrap();
-        assert_eq!(new(c)["untitled"], 2);
+        orch.ask(&c, "doc.close", &json!({"doc": b})).unwrap();
+        assert_eq!(new(&c)["untitled"], 2);
 
         // With text, it outlives its client, and the next one joins it.
-        orch.dispatch(
-            c,
+        orch.ask(
+            &c,
             "doc.edit",
             &json!({"doc": a, "base": 0, "ops": [{"t": "ins", "pos": 0, "text": ["hello\n"]}]}),
         )
         .unwrap();
-        orch.drop_client(c);
+        orch.drop_client(c.id);
         drop(rx);
         let (c, mut rx) = client(&orch);
-        let info = orch
-            .dispatch(c, "doc.open", &json!({"untitled": 1}))
-            .unwrap();
+        let info = orch.ask(&c, "doc.open", &json!({"untitled": 1})).unwrap();
         assert_eq!(
             (info["doc"].as_u64(), info["modified"].clone()),
             (Some(a), json!(true))
         );
         let e = orch
-            .dispatch(c, "doc.open", &json!({"untitled": 9}))
+            .ask(&c, "doc.open", &json!({"untitled": 9}))
             .unwrap_err();
         assert_eq!(code_of(&e), Code::NotFound);
 
@@ -3519,11 +3520,11 @@ mod tests {
         // is there is overwritten only when asked.
         std::fs::write(root.join("taken.py"), "x\n").unwrap();
         let e = orch
-            .dispatch(c, "doc.save_as", &json!({"doc": a, "path": "taken.py"}))
+            .ask(&c, "doc.save_as", &json!({"doc": a, "path": "taken.py"}))
             .unwrap_err();
         assert_eq!(code_of(&e), Code::Exists);
         let info = orch
-            .dispatch(c, "doc.save_as", &json!({"doc": a, "path": "sub/n.py"}))
+            .ask(&c, "doc.save_as", &json!({"doc": a, "path": "sub/n.py"}))
             .unwrap();
         assert_eq!(info["path"], json!(root.join("sub/n.py")));
         assert_eq!(
@@ -3541,20 +3542,20 @@ mod tests {
         let ev = event(&mut rx, "doc.renamed", Duration::from_secs(1)).unwrap();
         assert_eq!(ev["from"], Value::Null);
         let again = orch
-            .dispatch(c, "doc.open", &json!({"path": "sub/n.py"}))
+            .ask(&c, "doc.open", &json!({"path": "sub/n.py"}))
             .unwrap();
         assert_eq!(again["doc"], a, "found by its file now");
 
         // A file's document saved as another: it moves there, the old file
         // stays as it was last saved.
-        orch.dispatch(
-            c,
+        orch.ask(
+            &c,
             "doc.edit",
             &json!({"doc": a, "base": 1, "ops": [{"t": "ins", "pos": 0, "text": ["# "]}]}),
         )
         .unwrap();
-        orch.dispatch(
-            c,
+        orch.ask(
+            &c,
             "doc.save_as",
             &json!({"doc": a, "path": "taken.py", "overwrite": true}),
         )
@@ -3570,13 +3571,13 @@ mod tests {
             "hello\n"
         );
         let other = orch
-            .dispatch(c, "doc.open", &json!({"path": "sub/n.py"}))
+            .ask(&c, "doc.open", &json!({"path": "sub/n.py"}))
             .unwrap()["doc"]
             .as_u64()
             .unwrap();
         let e = orch
-            .dispatch(
-                c,
+            .ask(
+                &c,
                 "doc.save_as",
                 &json!({"doc": other, "path": "taken.py", "overwrite": true}),
             )
@@ -3592,13 +3593,13 @@ mod tests {
         std::fs::write(root.join("src/a.txt"), "a\n").unwrap();
         let (c, mut rx) = client(&orch);
         let a = orch
-            .dispatch(c, "doc.open", &json!({"path": "src/a.txt"}))
+            .ask(&c, "doc.open", &json!({"path": "src/a.txt"}))
             .unwrap()["doc"]
             .as_u64()
             .unwrap();
         let edit = |doc: u64, base: u64| {
-            orch.dispatch(
-                c,
+            orch.ask(
+                &c,
                 "doc.edit",
                 &json!({"doc": doc, "base": base, "ops": [{"t": "ins", "pos": 0, "text": ["x"]}]}),
             )
@@ -3607,8 +3608,8 @@ mod tests {
         edit(a, 0);
 
         // A file: the document follows, with the language of its new name.
-        orch.dispatch(
-            c,
+        orch.ask(
+            &c,
             "fs.rename",
             &json!({"from": "src/a.txt", "to": "src/b.py"}),
         )
@@ -3618,7 +3619,7 @@ mod tests {
         assert_eq!(ev["from"], json!(root.join("src/a.txt")));
         assert_eq!(ev["info"]["path"], json!(root.join("src/b.py")));
         assert_eq!(ev["info"]["language"], "python");
-        orch.dispatch(c, "doc.save", &json!({"doc": a})).unwrap();
+        orch.ask(&c, "doc.save", &json!({"doc": a})).unwrap();
         assert_eq!(
             std::fs::read_to_string(root.join("src/b.py")).unwrap(),
             "xa\n"
@@ -3626,25 +3627,25 @@ mod tests {
         assert!(!root.join("src/a.txt").exists(), "the old name stays gone");
 
         // A folder holding it: the same.
-        orch.dispatch(c, "fs.rename", &json!({"from": "src", "to": "lib"}))
+        orch.ask(&c, "fs.rename", &json!({"from": "src", "to": "lib"}))
             .unwrap();
         let ev = event(&mut rx, "doc.renamed", Duration::from_secs(1)).unwrap();
         assert_eq!(ev["info"]["path"], json!(root.join("lib/b.py")));
         let again = orch
-            .dispatch(c, "doc.open", &json!({"path": "lib/b.py"}))
+            .ask(&c, "doc.open", &json!({"path": "lib/b.py"}))
             .unwrap();
         assert_eq!(again["doc"], a, "found under its new path");
 
         // Never onto a name an unsaved document holds.
         let n = orch
-            .dispatch(c, "doc.open", &json!({"path": "new.txt"}))
+            .ask(&c, "doc.open", &json!({"path": "new.txt"}))
             .unwrap()["doc"]
             .as_u64()
             .unwrap();
         edit(n, 0);
         let e = orch
-            .dispatch(
-                c,
+            .ask(
+                &c,
                 "fs.rename",
                 &json!({"from": "lib/b.py", "to": "new.txt"}),
             )
@@ -3653,15 +3654,14 @@ mod tests {
 
         // Deleted: the document keeps its text, unsaved; saving writes the
         // file again.
-        orch.dispatch(c, "fs.delete", &json!({"path": "lib"}))
-            .unwrap();
+        orch.ask(&c, "fs.delete", &json!({"path": "lib"})).unwrap();
         let ev = event(&mut rx, "doc.deleted", Duration::from_secs(1)).unwrap();
         assert_eq!(
             (ev["doc"].clone(), ev["info"]["modified"].clone()),
             (json!(a), json!(true))
         );
         assert!(!root.join("lib").exists());
-        orch.dispatch(c, "doc.save", &json!({"doc": a})).unwrap();
+        orch.ask(&c, "doc.save", &json!({"doc": a})).unwrap();
         assert_eq!(
             std::fs::read_to_string(root.join("lib/b.py")).unwrap(),
             "xa\n"
@@ -3674,21 +3674,19 @@ mod tests {
         let p = dir.path().join("a.txt");
         std::fs::write(&p, "one\ntwo\nthree\n").unwrap();
         let (c, mut rx) = client(&orch);
-        let a = orch
-            .dispatch(c, "doc.open", &json!({"path": "a.txt"}))
-            .unwrap()["doc"]
+        let a = orch.ask(&c, "doc.open", &json!({"path": "a.txt"})).unwrap()["doc"]
             .as_u64()
             .unwrap();
         let text = |s: &Workspace| s.docs.lock().unwrap().get(a).unwrap().full_text().unwrap();
 
         // The editor's own save is not a change on disk.
-        orch.dispatch(
-            c,
+        orch.ask(
+            &c,
             "doc.edit",
             &json!({"doc": a, "base": 0, "ops": [{"t": "ins", "pos": 0, "text": ["zero\n"]}]}),
         )
         .unwrap();
-        orch.dispatch(c, "doc.save", &json!({"doc": a})).unwrap();
+        orch.ask(&c, "doc.save", &json!({"doc": a})).unwrap();
         while rx.try_recv().is_ok() {}
         s.check_disk();
         assert!(rx.try_recv().is_err(), "nothing to follow after a save");
@@ -3706,8 +3704,8 @@ mod tests {
         assert!(event(&mut rx, "doc.ops", Duration::from_millis(50)).is_none());
 
         // Unsaved edits: reported once; a reload takes the disk's text.
-        orch.dispatch(
-            c,
+        orch.ask(
+            &c,
             "doc.edit",
             &json!({"doc": a, "base": 2, "ops": [{"t": "ins", "pos": 0, "text": ["mine "]}]}),
         )
@@ -3718,7 +3716,7 @@ mod tests {
         s.check_disk();
         assert!(event(&mut rx, "doc.changed_on_disk", Duration::from_millis(50)).is_none());
         assert_eq!(text(&s), "mine zero\none\n2\nthree\nfour\n");
-        let info = orch.dispatch(c, "doc.reload", &json!({"doc": a})).unwrap();
+        let info = orch.ask(&c, "doc.reload", &json!({"doc": a})).unwrap();
         assert_eq!(info["modified"], false);
         assert_eq!(text(&s), "theirs\n");
 
@@ -3735,25 +3733,23 @@ mod tests {
         let p = dir.path().join("a.txt");
         std::fs::write(&p, "one\n").unwrap();
         let (c, mut rx) = client(&orch);
-        let a = orch
-            .dispatch(c, "doc.open", &json!({"path": "a.txt"}))
-            .unwrap()["doc"]
+        let a = orch.ask(&c, "doc.open", &json!({"path": "a.txt"})).unwrap()["doc"]
             .as_u64()
             .unwrap();
-        orch.dispatch(c, "disk.pace", &json!({})).unwrap();
-        assert!(s.disk_pacers.lock().unwrap().contains(&c));
+        orch.ask(&c, "disk.pace", &json!({})).unwrap();
+        assert!(s.disk_pacers.lock().unwrap().contains(&c.id));
 
         // Its `disk.check` is the look.
         std::fs::write(&p, "two\n").unwrap();
-        orch.dispatch(c, "disk.check", &json!({})).unwrap();
+        orch.ask(&c, "disk.check", &json!({})).unwrap();
         let ev = event(&mut rx, "doc.ops", Duration::from_secs(1)).expect("doc.ops");
         assert_eq!(ev["doc"], json!(a));
 
         // Its recovery writes are asked for the same way; and both clocks
         // are the server's own again once it goes.
-        orch.dispatch(c, "recovery.write", &json!({})).unwrap();
-        assert!(s.recovery_pacers.lock().unwrap().contains(&c));
-        orch.drop_client(c);
+        orch.ask(&c, "recovery.write", &json!({})).unwrap();
+        assert!(s.recovery_pacers.lock().unwrap().contains(&c.id));
+        orch.drop_client(c.id);
         assert!(s.disk_pacers.lock().unwrap().is_empty());
         assert!(s.recovery_pacers.lock().unwrap().is_empty());
     }
@@ -3764,21 +3760,16 @@ mod tests {
         let original = "a\nb\nc\n";
         std::fs::write(dir.path().join("a.txt"), original).unwrap();
         let (c, _rx) = client(&orch);
-        let a = orch
-            .dispatch(c, "doc.open", &json!({"path": "a.txt"}))
-            .unwrap()["doc"]
+        let a = orch.ask(&c, "doc.open", &json!({"path": "a.txt"})).unwrap()["doc"]
             .as_u64()
             .unwrap();
         let changes = || -> msg::Changes {
-            serde_json::from_value(
-                orch.dispatch(c, "doc.changes", &json!({ "doc": a }))
-                    .unwrap(),
-            )
-            .unwrap()
+            serde_json::from_value(orch.ask(&c, "doc.changes", &json!({ "doc": a })).unwrap())
+                .unwrap()
         };
         assert!(changes().chunks.is_empty(), "nothing changed yet");
-        orch.dispatch(
-            c,
+        orch.ask(
+            &c,
             "doc.edit",
             &json!({"doc": a, "base": 0, "ops": [{"t": "ins", "pos": 2, "text": ["new\n"]}]}),
         )
@@ -3799,20 +3790,20 @@ mod tests {
         // A sudo save's bookkeeping is the server's too.
         let path = dir.path().join("a.txt").to_string_lossy().into_owned();
         let begun = orch
-            .dispatch(
-                c,
+            .ask(
+                &c,
                 "doc.begin_external_save",
                 &json!({"doc": a, "path": path, "size": 10}),
             )
             .unwrap();
-        orch.dispatch(
-            c,
+        orch.ask(
+            &c,
             "doc.abandon_external_save",
             &json!({"doc": a, "journaled": begun["journaled"]}),
         )
         .unwrap();
         let e = orch
-            .dispatch(c, "doc.changes", &json!({"doc": 99}))
+            .ask(&c, "doc.changes", &json!({"doc": 99}))
             .unwrap_err();
         assert_eq!(code_of(&e), Code::NotFound, "{e}");
     }
@@ -3824,8 +3815,7 @@ mod tests {
         std::fs::create_dir(dir.path().join("sub")).unwrap();
         let (c, mut rx) = client(&orch);
         let t = orch
-            .dispatch(
-                c,
+            .ask(&c,
                 "term.open",
                 &json!({
                     "argv": ["sh", "-c", "echo \"in-$(basename \"$PWD\") $GREETING ${HOME:-unset}\"; sleep 30"],
@@ -3853,14 +3843,13 @@ mod tests {
 
         // Its processes, for a client in this process to look at.
         let p: msg::TermProcesses = serde_json::from_value(
-            orch.dispatch(c, "term.processes", &json!({ "term": t }))
+            orch.ask(&c, "term.processes", &json!({ "term": t }))
                 .unwrap(),
         )
         .unwrap();
         assert_eq!(p.process, std::process::id());
         assert!(p.pid.is_some());
-        orch.dispatch(c, "term.close", &json!({ "term": t }))
-            .unwrap();
+        orch.ask(&c, "term.close", &json!({ "term": t })).unwrap();
     }
 
     /// The fake language server (web-client/testdata/fake-lsp.py), with `caps` over
@@ -3878,8 +3867,8 @@ mod tests {
     }
 
     /// Ask the fake python server to run `command` with `arguments`.
-    fn fake_command(orch: &Orchestrator, c: u64, command: &str, arguments: Value) -> Value {
-        orch.dispatch(
+    fn fake_command(orch: &Orchestrator, c: &C, command: &str, arguments: Value) -> Value {
+        orch.ask(
             c,
             "lsp.call",
             &json!({"language": "python", "method": "workspace/executeCommand",
@@ -3896,7 +3885,7 @@ mod tests {
     #[test]
     fn what_a_language_server_offers_reaches_every_client() {
         let (_dir, orch, s) = app(true);
-        let (_c, mut rx) = client(&orch);
+        let (c, mut rx) = client(&orch);
         let caps = json!({"documentHighlightProvider": null});
         assert!(s.lsp.start("python", &fake_lsp(caps)).is_some());
         let ev = event(&mut rx, "lsp.status", Duration::from_secs(10)).unwrap();
@@ -3916,8 +3905,8 @@ mod tests {
             "{offers}"
         );
         // A page opened later reads it in `hello`.
-        let hello = orch.hello(&json!({})).unwrap();
-        assert_eq!(&hello["workspace"]["servers"]["python"]["offers"], offers);
+        let hello = orch.ask(&c, "workspace.hello", &json!({})).unwrap();
+        assert_eq!(&hello["servers"]["python"]["offers"], offers);
         // Registered later: offered from then on, until unregistered.
         let offered = |rx: &mut tokio::sync::mpsc::UnboundedReceiver<
             crate::workspace_server::host::hub::Message,
@@ -3933,7 +3922,7 @@ mod tests {
             json!({"registrations": [{"id": "h", "method": "textDocument/documentHighlight"}]});
         fake_command(
             &orch,
-            c,
+            &c,
             "fake.request",
             json!(["client/registerCapability", reg]),
         );
@@ -3942,7 +3931,7 @@ mod tests {
             json!({"unregisterations": [{"id": "h", "method": "textDocument/documentHighlight"}]});
         fake_command(
             &orch,
-            c,
+            &c,
             "fake.request",
             json!(["client/unregisterCapability", unreg]),
         );
@@ -3965,11 +3954,11 @@ mod tests {
         let reg = json!({"registrations": [{"id": "w", "method": "workspace/didChangeWatchedFiles", "registerOptions": watchers}]});
         fake_command(
             &orch,
-            c,
+            &c,
             "fake.request",
             json!(["client/registerCapability", reg]),
         );
-        let op = |op: &str, m: Value| orch.dispatch(c, op, &m).unwrap();
+        let op = |op: &str, m: Value| orch.ask(&c, op, &m).unwrap();
         op("fs.write", json!({"path": "n.py", "text": "1\n"}));
         op("fs.write", json!({"path": "n.py", "text": "2\n"}));
         op("fs.write", json!({"path": "x.txt", "text": ""}));
@@ -3984,7 +3973,7 @@ mod tests {
         op("doc.save", json!({"doc": a}));
         let told = fake_command(
             &orch,
-            c,
+            &c,
             "fake.received",
             json!(["workspace/didChangeWatchedFiles"]),
         );
@@ -4019,9 +4008,7 @@ mod tests {
         std::fs::write(dir.path().join("a.py"), "x = bad\n").unwrap();
         assert!(s.lsp.start("python", &fake_lsp(json!({}))).is_some());
         let (c, mut rx) = client(&orch);
-        let a = orch
-            .dispatch(c, "doc.open", &json!({"path": "a.py"}))
-            .unwrap()["doc"]
+        let a = orch.ask(&c, "doc.open", &json!({"path": "a.py"})).unwrap()["doc"]
             .as_u64()
             .unwrap();
         // Waits for a report of `expected` (a report may come twice: asked
@@ -4052,8 +4039,8 @@ mod tests {
         // Pulled once it is open (and the server has started).
         expect(&mut rx, &["bad on line 1"]);
         // Pulled again once an edit rests.
-        orch.dispatch(
-            c,
+        orch.ask(
+            &c,
             "doc.edit",
             &json!({"doc": a, "base": 0, "ops": [{"t": "ins", "pos": 0, "text": ["bad\n"]}]}),
         )
@@ -4063,14 +4050,14 @@ mod tests {
         // clients' to ask again.
         fake_command(
             &orch,
-            c,
+            &c,
             "fake.request",
             json!(["workspace/diagnostic/refresh"]),
         );
         expect(&mut rx, &["bad on line 1", "bad on line 2"]);
         fake_command(
             &orch,
-            c,
+            &c,
             "fake.request",
             json!(["workspace/inlayHint/refresh"]),
         );
@@ -4093,14 +4080,13 @@ mod tests {
         assert!(s.lsp.start("python", &fake_lsp(json!({}))).is_some());
         let (c, mut rx) = client(&orch);
         // Started with a document of its language.
-        orch.dispatch(c, "doc.open", &json!({"path": "a.py"}))
-            .unwrap();
+        orch.ask(&c, "doc.open", &json!({"path": "a.py"})).unwrap();
         let item = json!({"range": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 1}},
                           "severity": 2, "message": "unused", "source": "fake"});
         let publish = |items: Value| {
             fake_command(
                 &orch,
-                c,
+                &c,
                 "fake.notify",
                 json!(["textDocument/publishDiagnostics", {"uri": b, "diagnostics": items}]),
             )
@@ -4123,8 +4109,7 @@ mod tests {
         // the fake server warns of each "bad".
         std::fs::write(root.join("c.py"), "x = bad\n").unwrap();
         let c_uri = path_to_file_uri(&root.join("c.py")).unwrap();
-        orch.dispatch(c, "doc.open", &json!({"path": "c.py"}))
-            .unwrap();
+        orch.ask(&c, "doc.open", &json!({"path": "c.py"})).unwrap();
         let ev = event(&mut rx, "lsp.published", Duration::from_secs(10)).unwrap();
         let pulled = json!({"range": {"start": {"line": 0, "character": 4}, "end": {"line": 0, "character": 7}},
                             "severity": 2, "message": "bad on line 1", "source": "fake"});
@@ -4145,16 +4130,14 @@ mod tests {
         let uri = |f: &str| path_to_file_uri(&root.join(f)).unwrap();
         assert!(s.lsp.start("python", &fake_lsp(json!({}))).is_some());
         let (c, mut rx) = client(&orch);
-        let a = orch
-            .dispatch(c, "doc.open", &json!({"path": "a.py"}))
-            .unwrap()["doc"]
+        let a = orch.ask(&c, "doc.open", &json!({"path": "a.py"})).unwrap()["doc"]
             .as_u64()
             .unwrap();
         let text = |id: u64| s.docs.lock().unwrap().get(id).unwrap().full_text().unwrap();
         let apply = |edit: Value| {
             fake_command(
                 &orch,
-                c,
+                &c,
                 "fake.apply",
                 json!([{"label": "Header", "edit": edit}]),
             )
@@ -4190,16 +4173,14 @@ mod tests {
         }
         assert_eq!(text(b), "# b\ny = 2\n");
         assert_eq!(
-            fake_command(&orch, c, "fake.text", json!([uri("b.py")])),
+            fake_command(&orch, &c, "fake.text", json!([uri("b.py")])),
             json!("# b\ny = 2\n")
         );
         assert_eq!(
-            fake_command(&orch, c, "fake.text", json!([uri("a.py")])),
+            fake_command(&orch, &c, "fake.text", json!([uri("a.py")])),
             json!("# a\nx = 1\n")
         );
-        let joined = orch
-            .dispatch(c, "doc.open", &json!({"path": "b.py"}))
-            .unwrap();
+        let joined = orch.ask(&c, "doc.open", &json!({"path": "b.py"})).unwrap();
         assert_eq!(
             (joined["doc"].as_u64(), joined["modified"].clone()),
             (Some(b), json!(true))
@@ -4292,7 +4273,11 @@ mod tests {
             )
             .unwrap();
         }
-        build_line_index(&docs, &Room::new(Arc::default(), 1), id);
+        build_line_index(
+            &docs,
+            &Room::new(Arc::default(), &fresh_core::WindowId::from_string("ws-1")),
+            id,
+        );
         let mut g = docs.lock().unwrap();
         let d = g.get(id).unwrap();
         assert_eq!(d.buffer.line_count(), Some(n + 3));

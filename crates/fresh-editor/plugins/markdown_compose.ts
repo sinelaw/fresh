@@ -2292,7 +2292,7 @@ registerHandler("markdownToggleComposeAll", markdownToggleComposeAll);
  * in. Group ids are per window, so the window is part of its name. */
 interface DualView {
   groupId: number;
-  windowId: number;
+  windowId: WindowId;
   bufferId: number;
   hostSplit: number;
 }
@@ -2396,7 +2396,7 @@ async function markdownModeDual(): Promise<void> {
     );
     duals.push({
       groupId: group.groupId,
-      windowId: editor.getBufferInfo(bufferId)?.window_id ?? 0,
+      windowId: editor.getBufferInfo(bufferId)?.window_id ?? editor.activeWindow(),
       bufferId,
       hostSplit,
     });

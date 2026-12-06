@@ -920,7 +920,7 @@ impl Editor {
             })
             .collect();
 
-        let __active_id = self.active_window;
+        let __active_id = self.active_window.clone();
 
         let Some(__win) = self.windows.get_mut(&__active_id) else {
             return;
@@ -1020,7 +1020,7 @@ impl Editor {
             registrations.len()
         );
 
-        let __active_id = self.active_window;
+        let __active_id = self.active_window.clone();
         let changed = self
             .windows
             .get_mut(&__active_id)
@@ -1061,7 +1061,7 @@ impl Editor {
             return;
         }
 
-        let __active_id = self.active_window;
+        let __active_id = self.active_window.clone();
         let Some(__win) = self.windows.get_mut(&__active_id) else {
             return;
         };
@@ -1273,7 +1273,7 @@ impl Editor {
                 // don't linger on screen while we wait for a restart.
                 self.clear_diagnostics_for_server(&server_name_ref);
 
-                let __active_id = self.active_window;
+                let __active_id = self.active_window.clone();
 
                 if let Some(lsp) = self.windows.get_mut(&__active_id).map(|w| &mut w.lsp) {
                     let message = lsp.handle_server_crash(&language, &server_name_ref);
@@ -1791,7 +1791,7 @@ impl Editor {
 
     /// Process pending LSP server restarts (with exponential backoff)
     pub(super) fn process_pending_lsp_restarts(&mut self) {
-        let __active_id = self.active_window;
+        let __active_id = self.active_window.clone();
         let Some(lsp) = self.windows.get_mut(&__active_id).map(|w| &mut w.lsp) else {
             return;
         };
@@ -1846,7 +1846,7 @@ impl Editor {
 
                 if let Some(uri) = uri {
                     let lang_id = state.language.clone();
-                    let __active_id = self.active_window;
+                    let __active_id = self.active_window.clone();
                     if let Some(__win) = self.windows.get_mut(&__active_id) {
                         {
                             let lsp = &mut __win.lsp;

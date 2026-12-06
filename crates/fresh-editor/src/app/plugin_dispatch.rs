@@ -284,7 +284,9 @@ impl Editor {
     /// consequence is that a buffer opened *and* edited before the next pass
     /// — `replaceInBuffer` on a file that was not open — is announced only
     /// from its next edit, which is what that path's only caller wants.
-    fn take_modified_buffers(&mut self) -> Vec<(u64, crate::model::event::BufferId)> {
+    fn take_modified_buffers(
+        &mut self,
+    ) -> Vec<(fresh_core::WindowId, crate::model::event::BufferId)> {
         use std::collections::hash_map::Entry;
 
         let mut modified = Vec::new();
@@ -297,7 +299,7 @@ impl Editor {
                     Entry::Occupied(mut seen) => {
                         if *seen.get() != version {
                             seen.insert(version);
-                            modified.push((window_id.0, *buffer_id));
+                            modified.push((window_id.clone(), *buffer_id));
                         }
                     }
                     Entry::Vacant(unseen) => {
@@ -318,9 +320,12 @@ impl Editor {
     fn remote_liveness_signature(&self) -> u64 {
         self.windows
             .keys()
-            .filter(|id| self.window_connection_is_live(**id))
+            .filter(|id| self.window_connection_is_live(id))
             .fold(0u64, |acc, id| {
-                acc ^ id.0.wrapping_add(1).wrapping_mul(0x9E37_79B9_7F4A_7C15)
+                use std::hash::{Hash, Hasher};
+                let mut h = std::collections::hash_map::DefaultHasher::new();
+                id.hash(&mut h);
+                acc ^ h.finish()
             })
     }
 
@@ -455,14 +460,14 @@ impl Editor {
         // create/close and focus changes without hooking each site.
         #[cfg(feature = "plugins")]
         if let Some(registry) = self.plugin_manager.read().unwrap().window_fs_registry() {
-            let active = self.active_window;
+            let active = self.active_window.clone();
             let entries: Vec<(
                 fresh_core::WindowId,
                 std::sync::Arc<dyn crate::model::filesystem::FileSystem + Send + Sync>,
             )> = self
                 .windows
                 .iter()
-                .map(|(id, w)| (*id, std::sync::Arc::clone(&w.authority().filesystem)))
+                .map(|(id, w)| (id.clone(), std::sync::Arc::clone(&w.authority().filesystem)))
                 .collect();
             registry.rebuild(active, entries);
         }
@@ -479,7 +484,7 @@ impl Editor {
             .active_window_mut()
             .populate_plugin_state_snapshot(&mut snapshot);
         self.perf_counters.text_property_shares += shares;
-        let active = self.active_window;
+        let active = self.active_window.clone();
         // Plugin markers live only in the snapshot, keyed by buffer id, which
         // is unique editor-wide. Drop the markers of buffers that are closed —
         // open in no window. Pruning against the active window's buffers
@@ -493,7 +498,7 @@ impl Editor {
             .windows
             .iter()
             .filter(|(id, _)| **id != active)
-            .map(|(id, w)| (*id, w.background_buffer_infos()))
+            .map(|(id, w)| (id.clone(), w.background_buffer_infos()))
             .collect();
 
         // Editor-wide fields below — these reach state outside any
@@ -554,8 +559,8 @@ impl Editor {
         // Publish the session list so plugins (Orchestrator, etc.)
         // see updates from createWindow/closeWindow without
         // a separate notification path. Sorted by id for
-        // deterministic order — `next_window_id` is monotonic
-        // so this is "creation order".
+        // deterministic order — an id leads with the time it was
+        // minted, so this is roughly creation order.
         // Dormant remote sessions (SSH / kube discovered at boot, not yet
         // connected) usually have no `Window` — they live in `dormant_remote`
         // as authority-less descriptors. They must still appear in the dock,
@@ -567,7 +572,7 @@ impl Editor {
         let dormant_infos = self
             .dormant_remote
             .iter()
-            .filter(|(id, _)| !self.windows.contains_key(id))
+            .filter(|(id, _)| !self.windows.contains_key(*id))
             .map(|(_, d)| {
                 let slot = d.plugin_state.get("orchestrator");
                 let project_path = slot
@@ -581,10 +586,8 @@ impl Editor {
                 // authority spec already says whether it is a remote one.
                 let local = d.authority_spec.remote_backend_info(false).is_none();
                 fresh_core::api::WindowInfo {
-                    id: fresh_core::WindowId(d.id),
-                    // A dormant shell carries the persisted id when its
-                    // workspace file had one; legacy files leave it empty.
-                    stable_id: d.stable_id.clone().unwrap_or_default(),
+                    id: d.id.clone(),
+                    base: false,
                     label: d.label.clone(),
                     root: normalize_plugin_path(local, d.root.clone()),
                     project_path: normalize_plugin_path(local, project_path),
@@ -617,8 +620,8 @@ impl Editor {
                     .unwrap_or(false);
                 let local = s.authority().filesystem.remote_connection_info().is_none();
                 fresh_core::api::WindowInfo {
-                    id: s.id,
-                    stable_id: s.stable_id.clone(),
+                    id: s.id.clone(),
+                    base: s.base,
                     label: s.label.clone(),
                     root: normalize_plugin_path(local, s.root.clone()),
                     project_path: normalize_plugin_path(local, project_path),
@@ -627,14 +630,14 @@ impl Editor {
                     // window from a dormant one's disconnected shell.
                     remote: s
                         .authority_spec
-                        .remote_backend_info(self.window_connection_is_live(s.id)),
+                        .remote_backend_info(self.window_connection_is_live(&s.id)),
                 }
             })
             .collect();
         session_infos.extend(dormant_infos);
-        session_infos.sort_by_key(|s| s.id.0);
+        session_infos.sort_by(|a, b| a.id.cmp(&b.id));
         snapshot.windows = session_infos;
-        snapshot.active_window_id = self.active_window;
+        snapshot.active_window_id = Some(self.active_window.clone());
 
         // Reserialize config only when the underlying `Arc<Config>`
         // pointer has actually moved since the last refresh —
@@ -1464,8 +1467,8 @@ impl Editor {
                 // (`promote_dormant_remote`); a failure records the reason on
                 // it (Disconnected + Retry).
                 if self.dormant_remote.contains_key(&id) {
-                    self.ensure_dormant_shell(id);
-                    self.set_active_window(id);
+                    self.ensure_dormant_shell(id.clone());
+                    self.set_active_window(id.clone());
                     // Start (or join) the backend connect AFTER the switch:
                     // status messages are per-window, so its "Connecting
                     // to …" lands on the now-active shell rather than on
@@ -1479,8 +1482,8 @@ impl Editor {
                 // See `SetActiveWindow`: the dive commits into the session's
                 // shell while its backend connects.
                 if self.dormant_remote.contains_key(&id) {
-                    self.ensure_dormant_shell(id);
-                    self.set_active_window_animated(id, &from_edge);
+                    self.ensure_dormant_shell(id.clone());
+                    self.set_active_window_animated(id.clone(), &from_edge);
                     // See `SetActiveWindow`: connect starts after the
                     // switch so its status lands on the shell.
                     self.bring_dormant_remote_online(id);
@@ -2309,7 +2312,7 @@ impl Editor {
                 window_id,
                 callback_id,
             } => {
-                let window_id = window_id.unwrap_or(self.active_window);
+                let window_id = window_id.unwrap_or_else(|| self.active_window.clone());
                 let screens = self
                     .windows
                     .get(&window_id)
@@ -2750,7 +2753,7 @@ impl Editor {
     /// running and only adopt the new env when reopened (matching the env
     /// subsystem's lazy, capture-at-spawn model).
     pub(super) fn refresh_active_window_lsp_for_env(&mut self) {
-        let active_id = self.active_window;
+        let active_id = self.active_window.clone();
         let running: Vec<String> = self
             .windows
             .get(&active_id)
@@ -2780,7 +2783,7 @@ impl Editor {
         window_id: Option<fresh_core::WindowId>,
     ) {
         let route_to_inactive =
-            window_id.filter(|&id| id != self.active_window && self.windows.contains_key(&id));
+            window_id.filter(|id| *id != self.active_window && self.windows.contains_key(id));
         if let Some(target) = route_to_inactive {
             self.handle_open_file_in_inactive_session(target, path);
         } else {
@@ -3162,7 +3165,7 @@ impl Editor {
             tracing::warn!("SaveBufferToPath: buffer {:?} not found", buffer_id);
             return;
         }
-        match self.save_shared_doc_as(self.active_window, buffer_id, &path) {
+        match self.save_shared_doc_as(self.active_window.clone(), buffer_id, &path) {
             Ok(()) => {
                 // Finalize the buffer that was saved, which need not be
                 // the active one: finalizing the active buffer deleted
@@ -5087,13 +5090,8 @@ impl Editor {
             return;
         }
         let id = self.open_preparing_window(root, label, message);
-        let stable_id = self
-            .windows
-            .get(&id)
-            .map(|w| w.stable_id.clone())
-            .unwrap_or_default();
         if activate {
-            self.set_active_window(id);
+            self.set_active_window(id.clone());
         }
         self.relayout();
         #[cfg(feature = "plugins")]
@@ -5105,8 +5103,7 @@ impl Editor {
             .map(|w| w.active_buffer().0 as u64)
             .unwrap_or_default();
         let api_result = fresh_core::api::PreparingWindowResult {
-            window_id: id.0,
-            stable_id,
+            window_id: id,
             buffer_id,
         };
         self.plugin_manager.read().unwrap().resolve_callback(
@@ -5220,15 +5217,7 @@ impl Editor {
         ) {
             Ok((window_id, terminal_id, buffer_id)) => {
                 let api_result = fresh_core::api::SessionWithTerminalResult {
-                    window_id: window_id.0,
-                    // The durable id is minted with the window, so a caller
-                    // gets it in the same breath as the create — no lookup,
-                    // and nothing to miss if the window is closed later.
-                    stable_id: self
-                        .windows
-                        .get(&window_id)
-                        .map(|w| w.stable_id.clone())
-                        .unwrap_or_default(),
+                    window_id,
                     terminal_id: terminal_id.0 as u64,
                     buffer_id: buffer_id.0 as u64,
                 };
@@ -5272,7 +5261,7 @@ impl Editor {
         // between windows.
         let target_id = target_session_id
             .filter(|id| self.windows.contains_key(id))
-            .unwrap_or(self.active_window);
+            .unwrap_or_else(|| self.active_window.clone());
         let is_active_target = target_id == self.active_window;
 
         let cwd_buf = cwd.map(std::path::PathBuf::from);
@@ -5300,7 +5289,8 @@ impl Editor {
         // `FRESH_SESSION`). This is what lets an agent spawned into an
         // *existing* window drive the editor exactly like one born via
         // `createWindowWithTerminal` — both paths share the same helper.
-        let terminal_env = crate::app::terminal::agent_command_env(target_id, env, allow_script);
+        let terminal_env =
+            crate::app::terminal::agent_command_env(target_id.clone(), env, allow_script);
 
         let result = {
             let target = self
@@ -5336,7 +5326,7 @@ impl Editor {
                 // The spawn may have split the target's grid, and the window
                 // sized its PTYs before the new pane was placed; place the
                 // panes as the grid is now and size them again.
-                self.resize_window_terminals(target_id);
+                self.resize_window_terminals(target_id.clone());
                 if is_active_target {
                     let new_active = self.active_window().active_buffer();
                     if prev_active != Some(new_active) {
@@ -5632,7 +5622,7 @@ impl Editor {
         // holds its connection, so leave it alone here — switching to an
         // already-connected window must not tear down and rebuild it. A local
         // session has nothing to reconnect.
-        if self.window_connection_is_live(window_id) {
+        if self.window_connection_is_live(&window_id) {
             return;
         }
         // A session still descriptor-backed in `dormant_remote` (its window,
@@ -5674,10 +5664,9 @@ impl Editor {
         match spec {
             crate::services::authority::SessionAuthoritySpec::Local => {}
             crate::services::authority::SessionAuthoritySpec::RemoteAgent(agent_spec) => {
-                // Synthetic, window-derived request id (well clear of the
-                // low-numbered JS callback ids) so the in-flight/cancel
+                // Synthetic, window-derived request id so the in-flight/cancel
                 // tracking works and a repeated switch doesn't double-connect.
-                let request_id = u64::MAX - window_id.0;
+                let request_id = crate::app::window_actions::reconnect_request_id(&window_id);
                 if self.remote_attach_inflight.contains(&request_id) {
                     return;
                 }
@@ -5752,7 +5741,7 @@ impl Editor {
         // restarting the whole editor.
         let window_mode = spec.window;
         // The placeholder the Orchestrator already put the user in, if any.
-        let window_adopt = spec.adopt_window.map(fresh_core::WindowId);
+        let window_adopt = spec.adopt_window.clone();
         let window_label = spec.label.clone();
         let window_command = spec.command.clone();
         // A remote session gets its **own** fresh trust + env handles — never
@@ -5786,13 +5775,13 @@ impl Editor {
         let mode_for = |label: &str| {
             if for_machine {
                 crate::services::async_bridge::RemoteAttachMode::Machine
-            } else if let Some(window_id) = reconnect_window {
+            } else if let Some(window_id) = reconnect_window.clone() {
                 crate::services::async_bridge::RemoteAttachMode::Reconnect { window_id }
             } else if window_mode {
                 crate::services::async_bridge::RemoteAttachMode::Window {
                     label: window_label.clone().unwrap_or_else(|| label.to_string()),
                     command: window_command.clone(),
-                    adopt: window_adopt,
+                    adopt: window_adopt.clone(),
                 }
             } else {
                 crate::services::async_bridge::RemoteAttachMode::Restart
@@ -6274,9 +6263,9 @@ impl Editor {
                 buffer: fresh_core::BufferId(b as usize),
             }
         } else if let Some(w) = scope_spec.window {
-            SectionScope::Window(fresh_core::WindowId(w))
+            SectionScope::Window(w)
         } else {
-            SectionScope::Window(self.active_window)
+            SectionScope::Window(self.active_window.clone())
         };
         // One slot per identity: a dock or centred panel with this key
         // moves into the section, and a parked section comes back. A
@@ -6311,7 +6300,7 @@ impl Editor {
             hovered_item_key: String::new(),
             hovered_popup_row: String::new(),
         });
-        let index = self.place_panel_in_sidebar(panel, title, rows, closable, scope);
+        let index = self.place_panel_in_sidebar(panel, title, rows, closable, scope.clone());
         let slot = super::PanelSlot::Sidebar(index);
         if let Some(p) = self.panel_mut(slot) {
             p.focused = false;
@@ -6507,7 +6496,7 @@ impl Editor {
                     closable,
                     // Re-anchored from the dock or the centre: the window
                     // the user did it in, the narrow default.
-                    crate::app::sidebar::SectionScope::Window(self.active_window),
+                    crate::app::sidebar::SectionScope::Window(self.active_window.clone()),
                 );
                 if from == super::PanelSlot::Dock {
                     self.request_full_redraw();
@@ -6687,7 +6676,7 @@ impl Editor {
 
     fn handle_disable_lsp_for_language(&mut self, language: String) {
         tracing::info!("Disabling LSP for language: {}", language);
-        let __active_id = self.active_window;
+        let __active_id = self.active_window.clone();
         if let Some(lsp) = self.windows.get_mut(&__active_id).map(|w| &mut w.lsp) {
             lsp.shutdown_server(&language);
             tracing::info!("Stopped LSP server for {}", language);
@@ -6719,7 +6708,7 @@ impl Editor {
             .buffer_metadata
             .get(&self.active_buffer())
             .and_then(|meta| meta.file_path().cloned());
-        let __active_id = self.active_window;
+        let __active_id = self.active_window.clone();
         let success = if let Some(lsp) = self.windows.get_mut(&__active_id).map(|w| &mut w.lsp) {
             let (ok, msg) = lsp.manual_restart(&language, file_path.as_deref());
             self.active_window_mut().status_message = Some(msg);
@@ -6761,7 +6750,7 @@ impl Editor {
         tracing::info!("Plugin setting LSP root URI for {}: {}", language, uri);
         match uri.parse::<lsp_types::Uri>() {
             Ok(parsed_uri) => {
-                let __active_id = self.active_window;
+                let __active_id = self.active_window.clone();
                 if let Some(lsp) = self.windows.get_mut(&__active_id).map(|w| &mut w.lsp) {
                     let restarted = lsp.set_language_root_uri(&language, parsed_uri);
                     if restarted {
@@ -6886,7 +6875,7 @@ impl Editor {
         self.windows
             .iter()
             .find(|(_, w)| w.terminal_manager.get(terminal_id).is_some())
-            .map(|(&id, _)| id)
+            .map(|(id, _)| id.clone())
     }
 
     fn handle_send_terminal_input(
@@ -6915,13 +6904,13 @@ impl Editor {
 
     fn handle_close_terminal(&mut self, terminal_id: crate::services::terminal::TerminalId) {
         let owner = self.window_owning_terminal(terminal_id);
-        if owner.is_some_and(|w| w != self.active_window) {
+        if owner.clone().is_some_and(|w| w != self.active_window) {
             // A background window's terminal: `close_buffer` works on the
             // active window, so stop the process in its owning window. The
             // exit it causes is handled in that window too
             // (`handle_terminal_exited`), leaving its tab as read-only
             // scrollback.
-            if let Some(window) = owner.and_then(|w| self.windows.get_mut(&w)) {
+            if let Some(window) = owner.clone().and_then(|w| self.windows.get_mut(&w)) {
                 window.terminal_manager.close(terminal_id);
             }
             tracing::info!(
@@ -6952,11 +6941,11 @@ impl Editor {
     /// `workspace.signal` on the window's workspace, as every client
     /// stops a workspace's processes.
     fn handle_signal_window(&mut self, id: fresh_core::WindowId, signal: &str) {
-        let Some(stable_id) = self.windows.get(&id).map(|w| w.stable_id.clone()) else {
+        let Some(window) = self.windows.get(&id) else {
             tracing::warn!("Plugin SignalWindow targeted unknown window {:?}", id);
             return;
         };
-        let Some(workspace) = self.server_workspace_of(&stable_id) else {
+        let Some(workspace) = window.server_workspace() else {
             tracing::warn!(
                 "SignalWindow {:?}: its workspace is not open on the server",
                 id
@@ -6998,7 +6987,7 @@ impl Window {
                 let meta = self.buffer_metadata.get(buffer_id);
                 fresh_core::api::BufferInfo {
                     id: *buffer_id,
-                    window_id: self.id.0,
+                    window_id: self.id.clone(),
                     path: state.buffer.file_path().map(|p| p.to_path_buf()),
                     name: meta.map(|m| m.display_name.clone()).unwrap_or_default(),
                     modified: state.buffer.is_modified(),
@@ -7149,7 +7138,7 @@ impl Window {
                 .collect();
             let buffer_info = BufferInfo {
                 id: *buffer_id,
-                window_id: self.id.0,
+                window_id: self.id.clone(),
                 path: state.buffer.file_path().map(|p| p.to_path_buf()),
                 // The tab label. For a virtual buffer this is the `name` the
                 // creating plugin chose, which is the only stable way for it

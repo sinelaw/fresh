@@ -1057,8 +1057,8 @@ pub struct Editor {
     /// the editor's working directory — see `working_dir()`, which
     /// derives it. There is deliberately no separate `working_dir`
     /// field: it cannot drift out of sync with the active window
-    /// (issue #2056). Holds exactly one session (`WindowId(1)`, the
-    /// "base") until the orchestrator adds more.
+    /// (issue #2056). Holds exactly one session (the "base") until the
+    /// orchestrator adds more.
     pub(crate) windows: HashMap<fresh_core::WindowId, crate::app::window::Window>,
 
     /// Request ids of `attachRemoteAgent` connects currently in flight (added
@@ -1079,8 +1079,7 @@ pub struct Editor {
     pub(crate) remote_attach_cancels:
         std::collections::HashMap<u64, tokio::sync::oneshot::Sender<()>>,
 
-    /// Id of the currently active session. Always `WindowId(1)` for
-    /// now; multi-session support arrives in a follow-up commit.
+    /// Id of the currently active session.
     pub(crate) active_window: fresh_core::WindowId,
 
     /// Windows whose persisted workspace (files/splits) has not yet
@@ -1132,13 +1131,6 @@ pub struct Editor {
     /// into it (via `create_window_with_terminal`'s adopt path), at which
     /// point the window renders as the ordinary session it has become.
     pub(crate) preparing_windows: std::collections::HashMap<fresh_core::WindowId, PreparingWindow>,
-
-    /// Monotonic counter for the next session id. The base session
-    /// uses 1; new sessions take 2, 3, …. Closing a session does
-    /// not free its id (per design, ids are stable within a process).
-    /// Unused until `createWindow` lands in the next migration step.
-    #[allow(dead_code)]
-    pub(crate) next_window_id: u64,
 
     /// Optional plugin-provided order/subset for the Next/Prev Window
     /// commands. When `Some`, those commands cycle through exactly these

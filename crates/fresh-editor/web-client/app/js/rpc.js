@@ -1,7 +1,13 @@
 // Transport to the data server: requests as JSON POSTs, pushed events over
 // one Server-Sent Events stream.
 
-// This page's client id: none until `hello` gives it one.
+// This page's client id (none until `hello` gives it one). The server
+// keeps no record of which workspace a client looks at: a request about a
+// workspace names it itself (`rpcIn`, `attemptIn`), from what it is about
+// (a document's, a terminal's, a split's own window), and one about none
+// names none (`rpc`, `attempt`). Nothing names the workspace shown for a
+// request that did not: one that should have is refused by the server
+// (`bad_request`), not sent to whichever workspace the page shows.
 /** const session: {client: Number | Null} */
 export const session = { client: null };
 // The client id, once `hello` gave it (every request but `hello` is made
@@ -47,7 +53,8 @@ export function orderedBy(ops) { for (const op of ops) ORDERED.add(op); }
 // Settles once the last ordered operation is answered (or refused).
 let ordered = Promise.resolve(undefined);
 
-// Operation `op`: its answer, or (thrown) an RpcError.
+// Operation `op`, about no workspace: its answer, or (thrown) an
+// RpcError.
 export function rpc(op, args) {
   return attempt(op, args).then((o) => {
     if (o.kind === "refused") throw new RpcError(op, { code: o.code, message: o.detail });
@@ -55,15 +62,23 @@ export function rpc(op, args) {
   });
 }
 
-// Operation `op`, a refusal being an answer too: `{kind: "ok", value}`,
-// or `{kind: "refused", code, detail}` with the server's reason (for the
-// callers that act on it).
+// Operation `op`, about no workspace, a refusal being an answer too:
+// `{kind: "ok", value}`, or `{kind: "refused", code, detail}` with the
+// server's reason (for the callers that act on it).
 export function attempt(op, args) {
   if (!ORDERED.has(op)) return send(op, args);
   const p = ordered.then(() => send(op, args));
   ordered = p.then(() => undefined).catch(() => undefined);
   return p;
 }
+
+// Operation `op` about workspace `workspace` (a window's: what the request
+// is about is in it), as `rpc` and `attempt`: the request names it. The
+// caller takes it from what it acts on, as the operation starts — a
+// document's, a terminal's, a split's own window — never from the window
+// shown once an answer came: that may be another by then.
+export function rpcIn(workspace, op, args) { return rpc(op, { ...args, workspace }); }
+export function attemptIn(workspace, op, args) { return attempt(op, { ...args, workspace }); }
 /** function answered<T>(value: T) => Outcome<T> */
 function answered(value) { return { kind: "ok", value }; }
 /** function refused<T>(code: String, detail: String) => Outcome<T> */
@@ -77,7 +92,8 @@ const page = { leaving: false };
 /** function leave() => Undefined */
 export function leave() { page.leaving = true; }
 
-// The answer is `{ok: result}` or `{error: {code, message}}`. A request the
+// The answer is `{ok: result}` or `{error: {code, message}}`. A request
+// names the workspace `args` name (`rpcIn`), else none. A request the
 // browser cuts off as the page goes is not answered at all: nothing on a
 // page that is going acts on it, or reports it as a failure.
 async function send(op, args) {
@@ -102,17 +118,27 @@ async function send(op, args) {
   return e ? refused(e.code, e.message) : answered(j.ok);
 }
 
-// The server's events for this client. The browser reconnects a stream
+// The server's events for this client, each with its `workspace`: the
+// server tags a workspace's own events with it, for a client working in
+// several (the workspaces' news names the workspace it is about there).
+// The browser reconnects a stream
 // that drops; the server forgets a client whose stream ended, and refuses
 // the reconnection: then (the stream closed for good) `onLost` is called,
 // once, unless the page is going.
 /** function connectEvents(
- *   onEvent: (ServerEvent) => Undefined,
+ *   onEvent: (ServerEvent, WindowId | Undefined) => Undefined,
  *   onLost: () => Undefined,
  * ) => EventSource */
 export function connectEvents(onEvent, onLost) {
   const es = new EventSource(`/events?client=${clientId()}`);
-  es.onmessage = (m) => { onEvent(JSON.parse(m.data)); };
+  es.onmessage = (m) => {
+    // (Read twice: as the event, and for the tag every event may carry.)
+    /** const ev: ServerEvent */
+    const ev = JSON.parse(m.data);
+    /** const tag: {workspace: WindowId?} */
+    const tag = JSON.parse(m.data);
+    onEvent(ev, tag.workspace);
+  };
   es.onerror = (_e) => {
     // 2: CLOSED (the browser gave up on it).
     if (es.readyState === 2 && !page.leaving) onLost();

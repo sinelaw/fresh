@@ -7,7 +7,7 @@
 // replays the server's buffer, which ends at a known offset, and then takes
 // only the bytes after it, so nothing is lost or written twice.
 
-import { rpc } from "./rpc.js";
+import { rpcIn } from "./rpc.js";
 import { found } from "./maybe.js";
 
 // The terminal's colours, from the theme's variables (xterm draws on a
@@ -64,10 +64,14 @@ function streamAt(end) { return { end }; }
 const NOT_ATTACHED = null;
 
 class Term {
-  // `changed()`: its label changed (its title, its agent's state, or it
-  // exited).
-  constructor(id, changed) {
+  // Workspace `workspace`'s terminal `id` (each request about it names the
+  // workspace: its window may not be the one shown); `changed()`: its
+  // label changed (its title, its agent's state, or it exited).
+  /** method constructor(workspace: WindowId, id: Number, changed: () => Undefined) => Undefined */
+  constructor(workspace, id, changed) {
     this.changed = changed;
+    /** this.workspace: WindowId */
+    this.workspace = workspace;
     this.id = id;
     this.stream = streamAt(NOT_ATTACHED); // the stream offset written so far
     this.queue = []; // chunks that arrived before the replay
@@ -105,7 +109,7 @@ class Term {
     this.xt.onData((data) => { typed(); this.input(data, ""); });
     // Bytes, one per character (xterm's binary input): sent as bytes.
     this.xt.onBinary((data) => { this.input("", btoa(data)); });
-    this.xt.onResize(({ cols, rows }) => { rpc("term.resize", { term: this.id, cols, rows }).catch(() => {}); });
+    this.xt.onResize(({ cols, rows }) => { rpcIn(this.workspace, "term.resize", { term: this.id, cols, rows }).catch(() => {}); });
     // The keys the editor keeps while a terminal has the keyboard.
     this.xt.attachCustomKeyEventHandler((e) => !editorKey(e));
     this.xt.onTitleChange((t) => { this.title = t; this.changed(); });
@@ -117,7 +121,7 @@ class Term {
   // terminal is gone) is said in the console.
   input(data, data64) {
     const p = this.typing
-      .then(() => rpc("term.input", { term: this.id, data, data64: data64 === "" ? null : data64 }))
+      .then(() => rpcIn(this.workspace, "term.input", { term: this.id, data, data64: data64 === "" ? null : data64 }))
       .then((_x) => undefined)
       .catch((e) => { console.warn(`terminal ${this.id}: input not sent: ${String(e)}`); });
     this.typing = p;
@@ -125,7 +129,7 @@ class Term {
   }
 
   async attach() {
-    const r = await rpc("term.attach", { term: this.id });
+    const r = await rpcIn(this.workspace, "term.attach", { term: this.id });
     // What it is: its name, and whether it runs an agent's command.
     this.name = r.name;
     this.agent = r.agent;
@@ -166,12 +170,17 @@ class Term {
   }
 }
 
-// The workspace's terminals. Each is shown as a tab (a terminal buffer,
-// buffer.js): `mount` puts its screen in the box of the split showing it.
+// A workspace's terminals (its window's). Each is shown as a tab (a
+// terminal buffer, buffer.js): `mount` puts its screen in the box of the
+// split showing it.
 export class Terminals {
-  // `editor`: what terminals ask of the editor (js/main.js).
-  constructor(editor) {
+  // `editor`: what terminals ask of the editor (js/main.js); `workspace`:
+  // the workspace they are in.
+  /** method constructor(editor: TerminalsEditor, workspace: WindowId) => Undefined */
+  constructor(editor, workspace) {
     this.editor = editor;
+    /** this.workspace: WindowId */
+    this.workspace = workspace;
     this.terms = new Map(); // by id
     this.closed = new Set(); // ids closed here: their last output is not a new terminal
     this.wanted = []; // the one to take the keyboard once on screen: a list of at most one id
@@ -212,7 +221,7 @@ export class Terminals {
   async add(id) {
     for (const had of found(this.terms.get(id))) return had;
     const ed /*: TerminalsEditor */ = this.editor;
-    const t = new Term(id, () => { ed.changed(id); });
+    const t = new Term(this.workspace, id, () => { ed.changed(id); });
     t.listen((e) => ed.key(e), () => { ed.typed(); });
     this.terms.set(id, t);
     await t.attach();
@@ -227,7 +236,7 @@ export class Terminals {
    *   resume: String | Null,
    * ) => Promise<Number> */
   async create(name, command, resume) {
-    const id = (await rpc("term.open", { cols: 100, rows: 24, name, command, resume })).term;
+    const id = (await rpcIn(this.workspace, "term.open", { cols: 100, rows: 24, name, command, resume })).term;
     await this.add(id);
     return id;
   }
@@ -263,11 +272,23 @@ export class Terminals {
   close(id) {
     for (const t of found(this.terms.get(id))) {
       this.closed.add(id);
-      rpc("term.close", { term: id }).catch((_e) => {});
+      rpcIn(this.workspace, "term.close", { term: id }).catch((_e) => {});
       t.xt.dispose();
       t.el.remove();
       this.terms.delete(id);
     }
+  }
+
+  // Their workspace was closed (the server closed them): their screens
+  // go.
+  /** method dispose() => Undefined */
+  dispose() {
+    for (const [id, t] of this.terms) {
+      this.closed.add(id);
+      t.xt.dispose();
+      t.el.remove();
+    }
+    this.terms.clear();
   }
 
   applyTheme() {

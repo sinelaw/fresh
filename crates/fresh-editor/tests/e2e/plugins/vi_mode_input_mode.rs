@@ -107,7 +107,7 @@ fn open_window_b(s: &mut Setup) -> WindowId {
     let window_b =
         s.h.editor_mut()
             .create_window_at(s.other_root.clone(), "other".into());
-    s.h.editor_mut().set_active_window(window_b);
+    s.h.editor_mut().set_active_window(window_b.clone());
     s.h.open_file(&s.b_file).unwrap();
     s.h.wait_until(|h| h.screen_to_string().contains("b.txt"))
         .unwrap();
@@ -156,7 +156,7 @@ fn vi_autostart_applies_in_a_window_created_later() {
 #[test]
 fn vi_stays_active_across_window_switches() {
     let mut s = setup();
-    let window_a = s.window_a;
+    let window_a = s.window_a.clone();
     assert_vi_j_moves_to(&mut s.h, 2, "window A");
     let window_b = open_window_b(&mut s);
     assert_vi_j_moves_to(&mut s.h, 2, "window B");
@@ -171,9 +171,9 @@ fn vi_stays_active_across_window_switches() {
 #[test]
 fn a_panel_mode_in_one_window_leaves_vi_alone_elsewhere_and_after_close() {
     let mut s = setup();
-    let window_a = s.window_a;
+    let window_a = s.window_a.clone();
     let window_b = open_window_b(&mut s);
-    switch_to(&mut s.h, window_a, "a.txt");
+    switch_to(&mut s.h, window_a.clone(), "a.txt");
 
     s.h.editor_mut()
         .dispatch_action_for_tests(PluginAction("tim_open_panel".to_string()));
@@ -200,7 +200,7 @@ fn a_panel_mode_in_one_window_leaves_vi_alone_elsewhere_and_after_close() {
 #[test]
 fn a_window_scoped_mode_does_not_leak_into_another_window() {
     let mut s = setup();
-    let window_a = s.window_a;
+    let window_a = s.window_a.clone();
     let window_b = open_window_b(&mut s);
     switch_to(&mut s.h, window_a, "a.txt");
 
@@ -221,7 +221,7 @@ fn a_window_scoped_mode_does_not_leak_into_another_window() {
 #[test]
 fn disabling_vi_takes_effect_in_every_window() {
     let mut s = setup();
-    let window_a = s.window_a;
+    let window_a = s.window_a.clone();
     let window_b = open_window_b(&mut s);
     assert_vi_j_moves_to(&mut s.h, 2, "window B, before disabling vi");
 

@@ -924,7 +924,7 @@ impl JsEditorApi {
         match path {
             fresh_core::api::PluginPath::Local(_) => self.services.local_filesystem(),
             fresh_core::api::PluginPath::Authority { window, .. } => {
-                self.services.authority_filesystem(*window)
+                self.services.authority_filesystem(window.as_ref())
             }
         }
     }
@@ -1219,11 +1219,11 @@ impl JsEditorApi {
     pub fn list_buffers<'js>(
         &self,
         ctx: fresh_js::Ctx<'js>,
-        window_id: fresh_js::function::Opt<u64>,
+        #[plugin_api(ts_type = "WindowId")] window_id: fresh_js::function::Opt<String>,
     ) -> fresh_js::Result<Value<'js>> {
         let buffers: Vec<BufferInfo> = if let Ok(s) = self.state_snapshot.read() {
-            match window_id.0.map(fresh_core::WindowId) {
-                Some(id) if id != s.active_window_id => {
+            match window_id.0.map(fresh_core::WindowId::from_string) {
+                Some(id) if Some(&id) != s.active_window_id.as_ref() => {
                     s.background_buffers.get(&id).cloned().unwrap_or_default()
                 }
                 _ => s.buffers.values().cloned().collect(),
@@ -2422,12 +2422,12 @@ impl JsEditorApi {
     pub fn open_file_in_background(
         &self,
         path: String,
-        window_id: fresh_js::function::Opt<u64>,
+        #[plugin_api(ts_type = "WindowId")] window_id: fresh_js::function::Opt<String>,
     ) -> bool {
         self.command_sender
             .send(PluginCommand::OpenFileInBackground {
                 path: PathBuf::from(path),
-                window_id: window_id.0.map(fresh_core::WindowId),
+                window_id: window_id.0.map(fresh_core::WindowId::from_string),
             })
             .is_ok()
     }
@@ -2867,6 +2867,16 @@ impl JsEditorApi {
             .read()
             .map(|s| s.stdin_launch)
             .unwrap_or(false)
+    }
+
+    /// Whether these plugins started by attaching to a session that was
+    /// already running rather than with it (a browser page opened, or
+    /// reloaded, against a `fresh --web` that had a client before). Such a
+    /// start is not a launch: plugins leave out startup pages. Always false
+    /// here: this editor's plugins start with its session, and a terminal
+    /// that attaches to it joins them.
+    pub fn attach_launch(&self) -> bool {
+        false
     }
 
     /// The two files of a `fresh --diff LEFT RIGHT` launch, as absolute paths
@@ -3430,20 +3440,20 @@ impl JsEditorApi {
     pub fn window_path<'js>(
         &self,
         ctx: fresh_js::Ctx<'js>,
-        window_id: u64,
+        #[plugin_api(ts_type = "WindowId")] window_id: String,
         path: String,
     ) -> fresh_js::Result<Value<'js>> {
         #[derive(serde::Serialize)]
         struct WindowPathJs<'a> {
             kind: &'static str,
-            window: u64,
+            window: fresh_core::WindowId,
             value: &'a str,
         }
         fresh_js::serde::to_value(
             ctx,
             &WindowPathJs {
                 kind: "authority",
-                window: window_id,
+                window: fresh_core::WindowId::from_string(window_id),
                 value: &path,
             },
         )
@@ -3961,9 +3971,12 @@ impl JsEditorApi {
     ///
     /// @param windowId - The directory of this window's root instead (from
     /// `listWindows()`); `""` for an unknown window.
-    pub fn get_terminal_dir(&self, window_id: fresh_js::function::Opt<u64>) -> String {
+    pub fn get_terminal_dir(
+        &self,
+        #[plugin_api(ts_type = "WindowId")] window_id: fresh_js::function::Opt<String>,
+    ) -> String {
         let working_dir = match self.state_snapshot.read() {
-            Ok(s) => match window_id.0.map(fresh_core::WindowId) {
+            Ok(s) => match window_id.0.map(fresh_core::WindowId::from_string) {
                 Some(id) => match s.windows.iter().find(|w| w.id == id) {
                     Some(w) => w.root.clone(),
                     None => return String::new(),
@@ -4391,14 +4404,16 @@ impl JsEditorApi {
             })
             .collect();
 
-        let active = snapshot
-            .windows
-            .iter()
-            .find(|w| w.id == snapshot.active_window_id);
+        let Some(window_id) = snapshot.active_window_id.clone() else {
+            return Err(fresh_js::Error::new_from_js_message(
+                "describeWorkspace",
+                "",
+                "the editor has no window yet",
+            ));
+        };
         let description = fresh_core::api::WorkspaceDescription {
             cwd: snapshot.working_dir.clone(),
-            window_id: snapshot.active_window_id.0,
-            stable_id: active.map(|w| w.stable_id.clone()).unwrap_or_default(),
+            window_id,
             windows: snapshot.windows.clone(),
             panes,
             active_split_id,
@@ -6448,45 +6463,17 @@ impl JsEditorApi {
     /// switching back to one does not recreate buffers or restart its
     /// language servers.
     ///
-    /// **Not every id you can read is a window id.** The orchestrator's
-    /// `listWorkspaces()` reports a *negative* `windowId` for a workspace it
-    /// discovered on disk but has never activated — there is no window yet,
-    /// so the negative value is a placeholder, not a handle. Passing one here
-    /// returns `false`; to open such a workspace use
+    /// A workspace the orchestrator lists that has no window yet (one
+    /// discovered on disk, never activated) has an id but no window: this
+    /// does nothing for it; open it with
     /// `getPluginApi("orchestrator").focusWorkspace(workspaceId)`, which
     /// attaches a session at the worktree first.
-    ///
-    /// Returns `false` for any non-positive id rather than throwing.
-    // It used to be declared as an unsigned integer, so a negative id failed
-    // inside the JS→Rust conversion with `Error converting from js 'f64' into
-    // type 'u64': Underflow` — an exception, from a line that looked fine,
-    // naming nothing the caller had written.
-    pub fn set_active_window(&self, id: i64) -> bool {
-        let Some(id) = Self::window_id_arg(id, "setActiveWindow") else {
-            return false;
-        };
+    pub fn set_active_window(&self, #[plugin_api(ts_type = "WindowId")] id: String) -> bool {
         self.command_sender
-            .send(PluginCommand::SetActiveWindow { id })
+            .send(PluginCommand::SetActiveWindow {
+                id: fresh_core::WindowId::from_string(id),
+            })
             .is_ok()
-    }
-
-    /// Validate a JS-supplied window id.
-    ///
-    /// Shared by the two `setActiveWindow*` entry points so they cannot
-    /// disagree about what a negative id means.
-    #[plugin_api(skip)]
-    #[qjs(skip)]
-    fn window_id_arg(id: i64, api: &str) -> Option<fresh_core::WindowId> {
-        if id > 0 {
-            return Some(fresh_core::WindowId(id as u64));
-        }
-        tracing::warn!(
-            "{api}: {id} is not a window id. Negative ids come from \
-             listWorkspaces() for workspaces that have never been activated \
-             (no window exists yet) — open those with the orchestrator's \
-             focusWorkspace(workspaceId) instead."
-        );
-        None
     }
 
     // See `PluginCommand::SetActiveWindowAnimated`.
@@ -6494,30 +6481,36 @@ impl JsEditorApi {
     /// incoming content. `fromEdge`: "top" | "bottom" | "left" |
     /// "right".
     ///
-    /// Same id rules as `setActiveWindow`: a non-positive id returns `false`.
+    /// Same id rules as `setActiveWindow`.
     #[qjs(rename = "setActiveWindowAnimated")]
-    pub fn set_active_window_animated(&self, id: i64, from_edge: String) -> bool {
-        let Some(id) = Self::window_id_arg(id, "setActiveWindowAnimated") else {
-            return false;
-        };
+    pub fn set_active_window_animated(
+        &self,
+        #[plugin_api(ts_type = "WindowId")] id: String,
+        from_edge: String,
+    ) -> bool {
         self.command_sender
-            .send(PluginCommand::SetActiveWindowAnimated { id, from_edge })
+            .send(PluginCommand::SetActiveWindowAnimated {
+                id: fresh_core::WindowId::from_string(id),
+                from_edge,
+            })
             .is_ok()
     }
 
     /// Restrict (and order) the windows that Next/Prev Window cycle
     /// through to `ids`, in this order. An empty array clears the
-    /// override (back to every window, by id). Non-open ids are skipped
-    /// at cycle time.
+    /// override (back to every window, in creation order). Non-open ids
+    /// are skipped at cycle time.
     // See `PluginCommand::SetWindowCycleOrder`.
     #[qjs(rename = "setWindowCycleOrder")]
-    pub fn set_window_cycle_order(&self, ids: Vec<i64>) -> bool {
+    pub fn set_window_cycle_order(
+        &self,
+        #[plugin_api(ts_type = "WindowId[]")] ids: Vec<String>,
+    ) -> bool {
         self.command_sender
             .send(PluginCommand::SetWindowCycleOrder {
                 ids: ids
                     .into_iter()
-                    .filter(|n| *n > 0)
-                    .map(|n| fresh_core::WindowId(n as u64))
+                    .map(fresh_core::WindowId::from_string)
                     .collect(),
             })
             .is_ok()
@@ -6569,13 +6562,13 @@ impl JsEditorApi {
     }
 
     /// Close session `id`. Refuses to close the active session or
-    /// the base session (id 1). Logs and no-ops on failure.
+    /// the base session (`WindowInfo.base`). Logs and no-ops on failure.
     ///
     /// The session's buffers close with it.
-    pub fn close_window(&self, id: u64) -> bool {
+    pub fn close_window(&self, #[plugin_api(ts_type = "WindowId")] id: String) -> bool {
         self.command_sender
             .send(PluginCommand::CloseWindow {
-                id: fresh_core::WindowId(id),
+                id: fresh_core::WindowId::from_string(id),
             })
             .is_ok()
     }
@@ -6598,10 +6591,10 @@ impl JsEditorApi {
     /// Eagerly initialise an inactive session's per-session state
     /// (file tree walk, ignore matcher, etc.) without diving.
     /// No-op for the active session or unknown id.
-    pub fn prewarm_window(&self, id: u64) -> bool {
+    pub fn prewarm_window(&self, #[plugin_api(ts_type = "WindowId")] id: String) -> bool {
         self.command_sender
             .send(PluginCommand::PrewarmWindow {
-                id: fresh_core::WindowId(id),
+                id: fresh_core::WindowId::from_string(id),
             })
             .is_ok()
     }
@@ -6653,36 +6646,31 @@ impl JsEditorApi {
     #[plugin_api(section = "Windows")]
     /// Tell the editor that the floating-overlay prompt's
     /// preview pane should render the entire split tree of
-    /// session `id` natively. `0` (or any unknown id) clears the
-    /// override and the preview falls back to the existing
-    /// path-based phantom-leaf renderer. `clearWindowPreview` clears it
-    /// too.
+    /// session `id` natively. An unknown id draws nothing there;
+    /// `clearWindowPreview` clears the override, and the preview falls back
+    /// to the existing path-based phantom-leaf renderer.
     ///
     /// Orchestrator calls this on each prompt-selection-change so
     /// the right pane shows the highlighted session's full
     /// editor UI live — splits, terminals, syntax highlighting,
     /// decorations — at native rendering cost.
-    pub fn preview_window_in_rect(&self, id: u64) -> bool {
-        let sid = if id == 0 {
-            None
-        } else {
-            Some(fresh_core::WindowId(id))
-        };
+    pub fn preview_window_in_rect(&self, #[plugin_api(ts_type = "WindowId")] id: String) -> bool {
         self.command_sender
-            .send(PluginCommand::PreviewWindowInRect { id: sid })
+            .send(PluginCommand::PreviewWindowInRect {
+                id: Some(fresh_core::WindowId::from_string(id)),
+            })
             .is_ok()
     }
 
-    /// Clear the session-preview override. Equivalent to
-    /// `previewWindowInRect(0)` but reads better at call sites.
+    /// Clear the session-preview override.
     pub fn clear_window_preview(&self) -> bool {
         self.command_sender
             .send(PluginCommand::PreviewWindowInRect { id: None })
             .is_ok()
     }
 
-    /// All editor sessions, sorted by id (creation order). Always
-    /// non-empty (the base session is always present).
+    /// All editor sessions, in creation order. Always non-empty (the base
+    /// session is always present).
     ///
     /// Each entry gives the session's id, label and root, among other
     /// fields.
@@ -6698,13 +6686,26 @@ impl JsEditorApi {
         })
     }
 
-    /// The currently active session id. Always present in
+    /// The currently active window's id. Always present in
     /// `listWindows()`.
-    pub fn active_window(&self) -> u64 {
+    #[plugin_api(ts_return = "WindowId")]
+    pub fn active_window<'js>(&self, ctx: fresh_js::Ctx<'js>) -> fresh_js::Result<String> {
+        // The editor names its window before any plugin loads; only a
+        // runtime with no editor behind it has none.
+        match self.active_window_id() {
+            Some(id) => Ok(id.to_string()),
+            None => Err(throw_js(&ctx, "activeWindow: the editor has no window")),
+        }
+    }
+
+    /// The active window's id, once the editor has one.
+    #[plugin_api(skip)]
+    #[qjs(skip)]
+    fn active_window_id(&self) -> Option<fresh_core::WindowId> {
         self.state_snapshot
             .read()
-            .map(|s| s.active_window_id.0)
-            .unwrap_or(1)
+            .ok()
+            .and_then(|s| s.active_window_id.clone())
     }
 
     #[plugin_api(section = "Dialogs & Widgets")]
@@ -7533,21 +7534,23 @@ impl JsEditorApi {
         ctx: fresh_js::Ctx<'js>,
         key: String,
         value: Value<'js>,
-        #[plugin_api(ts_type = "number | null")] window_id: fresh_js::function::Opt<Option<u64>>,
+        #[plugin_api(ts_type = "WindowId | null")] window_id: fresh_js::function::Opt<
+            Option<String>,
+        >,
     ) -> bool {
         let json_value = if value.is_undefined() || value.is_null() {
             None
         } else {
             Some(js_to_json(&ctx, value))
         };
-        let window_id = window_id.0.flatten().map(fresh_core::WindowId);
+        let window_id = window_id.0.flatten().map(fresh_core::WindowId::from_string);
         // Write-through to snapshot's active-session map so the
         // very next getWindowState observes our write without
         // waiting for a tick. A write to another window does not touch
         // the active window's state.
         if let Ok(mut snapshot) = self.state_snapshot.write() {
             // Another window's state has nothing in the snapshot to update.
-            if window_id.is_none_or(|id| id == snapshot.active_window_id) {
+            if window_id.is_none() || window_id == snapshot.active_window_id {
                 match &json_value {
                     Some(v) => {
                         snapshot
@@ -7968,7 +7971,10 @@ impl JsEditorApi {
         let path = match path {
             PluginPath::Local(path) => FileLocation::ThisComputer(path),
             PluginPath::Authority { window, path } => FileLocation::InWindow(WindowPath {
-                window: fresh_core::WindowId(window.unwrap_or_else(|| self.active_window())),
+                window: match window.or_else(|| self.active_window_id()) {
+                    Some(window) => window,
+                    None => return 0,
+                },
                 value: path,
             }),
         };
@@ -8841,7 +8847,7 @@ impl JsEditorApi {
         title: String,
         rows: f64,
         #[plugin_api(
-            ts_type = "{ closable?: boolean; startBlurred?: boolean; scope?: { buffer: number } | { window: number } | 'editor' }"
+            ts_type = "{ closable?: boolean; startBlurred?: boolean; scope?: { buffer: number } | { window: WindowId } | 'editor' }"
         )]
         opts: fresh_js::function::Opt<fresh_js::Value<'js>>,
     ) -> fresh_js::Result<bool> {
@@ -8870,7 +8876,10 @@ impl JsEditorApi {
             }
             Some(serde_json::Value::Object(o)) => fresh_core::api::SectionScopeSpec {
                 editor: false,
-                window: o.get("window").and_then(|v| v.as_u64()),
+                window: o
+                    .get("window")
+                    .and_then(|v| v.as_str())
+                    .map(fresh_core::WindowId::from_string),
                 buffer: o.get("buffer").and_then(|v| v.as_u64()),
             },
             _ => fresh_core::api::SectionScopeSpec::default(),
@@ -10132,7 +10141,7 @@ impl JsEditorApi {
                 relaunch: opts.relaunch,
                 env: opts.env,
                 allow_script: opts.allow_script.unwrap_or(false),
-                adopt_window: opts.adopt_window.map(fresh_core::WindowId),
+                adopt_window: opts.adopt_window,
                 request_id: id,
             });
         Ok(id)
@@ -10183,7 +10192,7 @@ impl JsEditorApi {
     /// example while it shuts down).
     pub fn set_window_preparing(
         &self,
-        id: u64,
+        #[plugin_api(ts_type = "WindowId")] id: String,
         message: String,
         label: Option<String>,
         failed: bool,
@@ -10191,7 +10200,7 @@ impl JsEditorApi {
     ) -> bool {
         self.command_sender
             .send(PluginCommand::SetWindowPreparing {
-                id: fresh_core::WindowId(id),
+                id: fresh_core::WindowId::from_string(id),
                 message,
                 label: label.unwrap_or_default(),
                 failed,
@@ -10212,10 +10221,13 @@ impl JsEditorApi {
         ts_return = "TerminalScreen[]"
     )]
     #[qjs(rename = "_getTerminalScreensStart")]
-    pub fn get_terminal_screens_start(&self, window_id: fresh_js::function::Opt<u64>) -> u64 {
+    pub fn get_terminal_screens_start(
+        &self,
+        #[plugin_api(ts_type = "WindowId")] window_id: fresh_js::function::Opt<String>,
+    ) -> u64 {
         let id = self.alloc_request_id();
         let _ = self.command_sender.send(PluginCommand::GetTerminalScreens {
-            window_id: window_id.0.map(fresh_core::WindowId),
+            window_id: window_id.0.map(fresh_core::WindowId::from_string),
             callback_id: fresh_core::api::JsCallbackId::new(id),
         });
         id
@@ -10250,10 +10262,14 @@ impl JsEditorApi {
     /// owns" rather than reaching at the terminal level. Returns
     /// `false` only when the editor can no longer take commands (for
     /// example while it shuts down).
-    pub fn signal_window(&self, id: f64, signal: String) -> bool {
+    pub fn signal_window(
+        &self,
+        #[plugin_api(ts_type = "WindowId")] id: String,
+        signal: String,
+    ) -> bool {
         self.command_sender
             .send(PluginCommand::SignalWindow {
-                id: fresh_core::WindowId(id as u64),
+                id: fresh_core::WindowId::from_string(id),
                 signal,
             })
             .is_ok()
@@ -12312,7 +12328,7 @@ mod tests {
         }
         fn authority_filesystem(
             &self,
-            _window: Option<u64>,
+            _window: Option<&fresh_core::WindowId>,
         ) -> Arc<dyn fresh_core::services::PluginFilesystem> {
             Arc::clone(&self.fs)
         }
@@ -14355,7 +14371,7 @@ mod tests {
         }
         fn authority_filesystem(
             &self,
-            window: Option<u64>,
+            window: Option<&fresh_core::WindowId>,
         ) -> Arc<dyn fresh_core::services::PluginFilesystem> {
             self.inner.authority_filesystem(window)
         }
@@ -14491,8 +14507,8 @@ mod tests {
                 r#"
             const editor = getEditor();
             editor.createWindow("/tmp/wt-feat", "feat");
-            editor.setActiveWindow(7);
-            editor.closeWindow(3);
+            editor.setActiveWindow("ws-7");
+            editor.closeWindow("ws-3");
         "#,
                 "test.js",
             )
@@ -14510,7 +14526,7 @@ mod tests {
         let activate = rx.try_recv().unwrap();
         match activate {
             fresh_core::api::PluginCommand::SetActiveWindow { id } => {
-                assert_eq!(id, fresh_core::WindowId(7));
+                assert_eq!(id, fresh_core::WindowId::from_string("ws-7"));
             }
             other => panic!("Expected SetActiveWindow, got {:?}", other),
         }
@@ -14518,7 +14534,7 @@ mod tests {
         let close = rx.try_recv().unwrap();
         match close {
             fresh_core::api::PluginCommand::CloseWindow { id } => {
-                assert_eq!(id, fresh_core::WindowId(3));
+                assert_eq!(id, fresh_core::WindowId::from_string("ws-3"));
             }
             other => panic!("Expected CloseWindow, got {:?}", other),
         }
@@ -14536,8 +14552,8 @@ mod tests {
             let mut state = state_snapshot.write().unwrap();
             state.windows = vec![
                 fresh_core::api::WindowInfo {
-                    id: fresh_core::WindowId(1),
-                    stable_id: "ws-main".into(),
+                    id: fresh_core::WindowId::from_string("ws-main"),
+                    base: true,
                     label: "main".into(),
                     root: std::path::PathBuf::from("/repo"),
                     project_path: std::path::PathBuf::from("/repo"),
@@ -14545,8 +14561,8 @@ mod tests {
                     remote: None,
                 },
                 fresh_core::api::WindowInfo {
-                    id: fresh_core::WindowId(2),
-                    stable_id: "ws-feat-auth".into(),
+                    id: fresh_core::WindowId::from_string("ws-feat-auth"),
+                    base: false,
                     label: "feat-auth".into(),
                     root: std::path::PathBuf::from("/wt/feat-auth"),
                     project_path: std::path::PathBuf::from("/wt/feat-auth"),
@@ -14554,7 +14570,7 @@ mod tests {
                     remote: None,
                 },
             ];
-            state.active_window_id = fresh_core::WindowId(2);
+            state.active_window_id = Some(fresh_core::WindowId::from_string("ws-feat-auth"));
         }
 
         let services = Arc::new(fresh_core::services::NoopServiceBridge);
@@ -14585,11 +14601,11 @@ mod tests {
                 let count: u32 = global.get("_sessionCount").unwrap();
                 let label: String = global.get("_secondLabel").unwrap();
                 let root: String = global.get("_secondRoot").unwrap();
-                let active: u32 = global.get("_activeId").unwrap();
+                let active: String = global.get("_activeId").unwrap();
                 assert_eq!(count, 2);
                 assert_eq!(label, "feat-auth");
                 assert_eq!(root, "/wt/feat-auth");
-                assert_eq!(active, 2);
+                assert_eq!(active, "ws-feat-auth");
             });
     }
 
@@ -14605,7 +14621,7 @@ mod tests {
                 BufferId(0),
                 BufferInfo {
                     id: BufferId(0),
-                    window_id: 1,
+                    window_id: fresh_core::WindowId::from_string("ws-1"),
                     path: Some(PathBuf::from("/test1.txt")),
                     name: "test1.txt".to_string(),
                     modified: false,
@@ -14628,7 +14644,7 @@ mod tests {
                 BufferId(1),
                 BufferInfo {
                     id: BufferId(1),
-                    window_id: 1,
+                    window_id: fresh_core::WindowId::from_string("ws-1"),
                     path: Some(PathBuf::from("/test2.txt")),
                     name: "test2.txt".to_string(),
                     modified: true,

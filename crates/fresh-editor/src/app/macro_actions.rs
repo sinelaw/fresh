@@ -202,7 +202,7 @@ impl Editor {
         }
         self.macro_replay = Some(MacroReplay {
             key,
-            window: self.active_window,
+            window: self.active_window.clone(),
             group_buffer,
             total: actions.len(),
             steps: actions.into(),

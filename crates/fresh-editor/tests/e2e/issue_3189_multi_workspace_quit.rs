@@ -540,9 +540,9 @@ fn reactivating_a_workspace_does_not_duplicate_its_unnamed_buffers() {
         .create_window_at(other_root, "workspace_b".to_string());
 
     for _ in 0..3 {
-        harness.editor_mut().set_active_window(other);
+        harness.editor_mut().set_active_window(other.clone());
         harness.render().unwrap();
-        harness.editor_mut().set_active_window(home);
+        harness.editor_mut().set_active_window(home.clone());
         harness.render().unwrap();
     }
 

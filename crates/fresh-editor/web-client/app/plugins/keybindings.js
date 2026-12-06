@@ -23,15 +23,17 @@ export function activate(app) {
       .sort((a, b) => a.title.localeCompare(b.title))
       .map((c) => ({ ...c, keys: keysOf(c.id), bindable: fresh.bindable(app, c.id) }));
   };
+  // (Each into the configuration of the window shown as it starts.)
   const record = async (row) => {
     if (!row) return;
+    const win = fresh.windowId(app);
     if (!row.bindable) { fresh.message(app, `${row.title} is this page's own command: the editor has no action to bind a key to`); return; }
     recording = row.id;
     refresh();
     const key = await fresh.captureKey(app);
     recording = null;
     if (key) {
-      await fresh.bindInConfig(app, key, row.id, false);
+      await fresh.bindInConfig(app, win, key, row.id, false);
       fresh.message(app, `${key} → ${row.title}`);
     }
     refresh();
@@ -40,7 +42,8 @@ export function activate(app) {
   // (the keymap's own stay).
   const remove = async (row) => {
     if (!row || !row.bindable) return;
-    for (const k of row.keys) await fresh.bindInConfig(app, k, row.id, true);
+    const win = fresh.windowId(app);
+    for (const k of row.keys) await fresh.bindInConfig(app, win, k, row.id, true);
     refresh();
   };
   // Redraw the editor if it is on screen.

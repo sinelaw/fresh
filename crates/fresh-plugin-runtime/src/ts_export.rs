@@ -57,6 +57,7 @@ fn get_type_decl(type_name: &str) -> Option<String> {
         "PluginAnimationKind" => Some(decl_with_docs::<PluginAnimationKind>(&cfg)),
 
         // Core types
+        "WindowId" => Some(decl_with_docs::<fresh_core::WindowId>(&cfg)),
         "BufferInfo" => Some(decl_with_docs::<BufferInfo>(&cfg)),
         "WindowInfo" => Some(decl_with_docs::<WindowInfo>(&cfg)),
         "RemoteBackendInfo" => Some(decl_with_docs::<RemoteBackendInfo>(&cfg)),
@@ -269,7 +270,7 @@ const LOCAL_PATH_DECL: &str = r#"type LocalPath = { kind: "local"; value: string
 /// A path that resolves on a specific window's authority filesystem. Built via
 /// `editor.windowPath(windowId, ...)`.
 const WINDOW_PATH_DECL: &str =
-    r#"type WindowPath = { kind: "authority"; window: number; value: string };"#;
+    r#"type WindowPath = { kind: "authority"; window: WindowId; value: string };"#;
 
 /// A path that resolves on the active window's authority filesystem, stated
 /// explicitly. Built via `editor.authorityPath(...)`.
@@ -378,7 +379,7 @@ type RemoteAgentSpec = {
    * only in the dock. Ignored if the window is gone by the time the connect
    * lands.
    */
-  adopt_window?: number;
+  adopt_window?: WindowId;
 };"#;
 
 /// Hand-written declaration for `RemoteIndicatorStatePayload`. Keep in
@@ -396,6 +397,7 @@ const REMOTE_INDICATOR_STATE_DECL: &str = r#"type RemoteIndicatorStatePayload =
 /// These are types referenced inside option structs or other complex types
 /// that aren't directly in method signatures.
 const DEPENDENCY_TYPES: &[&str] = &[
+    "WindowId",                        // A window's (and its workspace's) id, everywhere
     "TextPropertyEntry",               // Used in CreateVirtualBuffer*Options.entries
     "TsCompositeLayoutConfig",         // Used in createCompositeBuffer opts
     "TsCompositeSourceConfig",         // Used in createCompositeBuffer opts.sources
@@ -688,7 +690,7 @@ interface CommandResult {
 /** Bare shapes bound to machine 0, the active window's own authority. */
 interface EditorAPI {
   /** Open a machine to read without attaching it to a window.
-   *  `{ kind: "window", window?: number }` borrows a window's own authority
+   *  `{ kind: "window", window?: WindowId }` borrows a window's own authority
    *  (the active window's when `window` is omitted): `run` on it runs where
    *  that window's files are, whichever window is active.
    *  `{ kind: "ssh" | "kubectl-exec", ... }` connects to a machine nothing is
@@ -696,7 +698,7 @@ interface EditorAPI {
    *  `AuthorityPayload`, as `setAuthority` takes. */
   openMachine(
     spec:
-      | { kind: "window"; window?: number }
+      | { kind: "window"; window?: WindowId }
       | RemoteAgentTransport
       | AuthorityPayload,
   ): Promise<FreshMachine>;
@@ -794,21 +796,21 @@ interface HookEventMap {
   input_mode_changed: { mode: string | null };
 
   // ── buffer lifecycle ─────────────────────────────────────────────────────
-  buffer_activated: { buffer_id: number; window_id: number };
-  buffer_deactivated: { buffer_id: number; window_id: number };
-  buffer_closed: { buffer_id: number; window_id: number };
+  buffer_activated: { buffer_id: number; window_id: WindowId };
+  buffer_deactivated: { buffer_id: number; window_id: WindowId };
+  buffer_closed: { buffer_id: number; window_id: WindowId };
   /**
    * A buffer group closed: its plugin closed it, the user closed its tab,
    * or a buffer one of its panels named by `bufferId` was closed. Group
    * ids are per window, so match on `window_id` as well as `group_id`.
    */
-  buffer_group_closed: { group_id: number; window_id: number };
+  buffer_group_closed: { group_id: number; window_id: WindowId };
 
   // ── file I/O ─────────────────────────────────────────────────────────────
   before_file_open: { path: string };
-  after_file_open: { path: string; buffer_id: number; window_id: number };
-  before_file_save: { path: string; buffer_id: number; window_id: number };
-  after_file_save: { path: string; buffer_id: number; window_id: number };
+  after_file_open: { path: string; buffer_id: number; window_id: WindowId };
+  before_file_save: { path: string; buffer_id: number; window_id: WindowId };
+  after_file_save: { path: string; buffer_id: number; window_id: WindowId };
   /**
    * Fired after a buffer is reloaded from disk: auto-revert picked up an
    * external change (e.g. `git checkout <ref> -- <file>` in another
@@ -828,10 +830,10 @@ interface HookEventMap {
   after_file_explorer_change: { path: string };
 
   // ── text edits ───────────────────────────────────────────────────────────
-  before_insert: { buffer_id: number; window_id: number; position: number; text: string };
+  before_insert: { buffer_id: number; window_id: WindowId; position: number; text: string };
   after_insert: {
     buffer_id: number;
-    window_id: number;
+    window_id: WindowId;
     position: number;
     text: string;
     affected_start: number;
@@ -840,10 +842,10 @@ interface HookEventMap {
     end_line: number;
     lines_added: number;
   };
-  before_delete: { buffer_id: number; window_id: number; start: number; end: number };
+  before_delete: { buffer_id: number; window_id: WindowId; start: number; end: number };
   after_delete: {
     buffer_id: number;
-    window_id: number;
+    window_id: WindowId;
     start: number;
     end: number;
     deleted_text: string;
@@ -868,12 +870,12 @@ interface HookEventMap {
    * Your own edits are included, so a handler that edits the buffer it was
    * told about is called again. Guard it with a flag of your own.
    */
-  buffer_modified: { buffer_id: number; window_id: number };
+  buffer_modified: { buffer_id: number; window_id: WindowId };
 
   // ── cursor & viewport ────────────────────────────────────────────────────
   cursor_moved: {
     buffer_id: number;
-    window_id: number;
+    window_id: WindowId;
     cursor_id: number;
     old_position: number;
     new_position: number;
@@ -883,7 +885,7 @@ interface HookEventMap {
   viewport_changed: {
     split_id: number;
     buffer_id: number;
-    window_id: number;
+    window_id: WindowId;
     top_byte: number;
     top_line: number | null;
     width: number;
@@ -1089,7 +1091,7 @@ interface HookEventMap {
    */
   terminal_output: {
     terminal_id: number;
-    window_id: number;
+    window_id: WindowId;
     last_line: string;
     /** The terminal's tab title; empty until it has a meaningful one. */
     terminal_title: string;
@@ -1099,7 +1101,7 @@ interface HookEventMap {
     osc_activity: boolean | null;
   };
   /** A terminal's process exited. `exit_code` is `null` when a signal ended it. */
-  terminal_exit: { terminal_id: number; window_id: number; exit_code: number | null };
+  terminal_exit: { terminal_id: number; window_id: WindowId; exit_code: number | null };
 
   // ── file watching ────────────────────────────────────────────────────────
   /** A path watched with `editor.watchPath` changed. */
@@ -1117,9 +1119,9 @@ interface HookEventMap {
    * A window (an Orchestrator session) was created, by `editor.createWindow`
    * or when sessions are restored at startup.
    */
-  window_created: { id: number; label: string; root: string };
+  window_created: { id: WindowId; label: string; root: string };
   /** A window was closed. */
-  window_closed: { id: number };
+  window_closed: { id: WindowId };
   /**
    * What the workspace server told its clients (see `workspaceServer`):
    * a workspace added, changed or removed, the dock's folders. Its kind is
@@ -1131,9 +1133,9 @@ interface HookEventMap {
    * buffers or its terminal, not the chrome around them. Switching to a
    * window does not fire it. At most once per window per half-minute.
    */
-  window_interaction: { window_id: number };
+  window_interaction: { window_id: WindowId };
   /** The active window changed, once the switch has finished. */
-  active_window_changed: { previous_id: number | null; active_id: number };
+  active_window_changed: { previous_id: WindowId | null; active_id: WindowId };
   /**
    * What the user is looking at changed: the active buffer of the active
    * window is a different `(window, buffer)` than before. The one hook to
@@ -1145,9 +1147,9 @@ interface HookEventMap {
    * another file in place).
    */
   active_buffer_changed: {
-    window_id: number;
+    window_id: WindowId;
     buffer_id: number;
-    previous: { window_id: number; buffer_id: number } | null;
+    previous: { window_id: WindowId; buffer_id: number } | null;
     reason: string;
   };
   /**
@@ -1158,7 +1160,7 @@ interface HookEventMap {
    * inferring it from its own focus events.
    */
   chrome_focus_changed: {
-    window_id: number;
+    window_id: WindowId;
     region: string;
     plugin: string | null;
     panel_id: number | null;
@@ -1186,7 +1188,7 @@ interface HookEventMap {
    *     `event_type = "cancel"`. The host has already unmounted the panel.
    */
   widget_event: {
-    window_id: number;
+    window_id: WindowId;
     panel_id: number;
     widget_key: string;
     event_type: string;

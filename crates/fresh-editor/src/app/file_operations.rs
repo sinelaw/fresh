@@ -187,7 +187,7 @@ impl Editor {
     /// Write buffer `id` of the active window to its file: the workspace
     /// server writes it.
     pub(crate) fn write_buffer(&mut self, id: BufferId) -> anyhow::Result<()> {
-        self.save_shared_doc(self.active_window, id)
+        self.save_shared_doc(self.active_window.clone(), id)
     }
 
     /// Internal helper to finalize save state (mark as saved, notify LSP, etc.)
@@ -275,7 +275,7 @@ impl Editor {
                 "after_file_save",
                 crate::services::plugins::hooks::HookArgs::AfterFileSave {
                     buffer_id,
-                    window_id: self.active_window.0,
+                    window_id: self.active_window.clone(),
                     path: p.clone(),
                 },
             );
@@ -455,16 +455,16 @@ impl Editor {
             // Dive into the next workspace that still owes a Save-As. A real
             // dive, not a silent retarget: the user is about to name a buffer
             // and needs to see which workspace it belongs to (issue #3189).
-            let active = self.active_window;
+            let active = self.active_window.clone();
             let next = self
                 .windows
                 .iter()
                 .filter(|(id, w)| **id != active && !w.pending_quit_unnamed_save.is_empty())
-                .map(|(id, _)| *id)
-                .min_by_key(|id| id.0);
+                .map(|(id, _)| id.clone())
+                .min();
             match next {
                 Some(id) => {
-                    self.set_active_window(id);
+                    self.set_active_window(id.clone());
                     if self.active_window != id {
                         // The dive was refused (unknown id). Bail rather than
                         // spin on the same window forever.
@@ -496,7 +496,7 @@ impl Editor {
             let Some(plan) = self
                 .windows
                 .get(&window_id)
-                .map(|window| window.exit_save_plan(window_id, hot_exit))
+                .map(|window| window.exit_save_plan(window_id.clone(), hot_exit))
             else {
                 continue;
             };
@@ -635,7 +635,7 @@ impl Editor {
         // The cursors stay where they were (clamped to the new text).
         let buffer = self.active_buffer();
         if !self.revert_shared_doc(buffer) {
-            let window = self.active_window;
+            let window = self.active_window.clone();
             self.reread_buffer(window, buffer)
                 .map_err(|e| anyhow::anyhow!("{}: not read again: {e:#}", path.display()))?;
         }
@@ -870,7 +870,7 @@ impl Editor {
     /// case with no runtime to reload on, where there is no status line to
     /// mislead.
     pub fn refresh_file_tree_dirs(&mut self, paths: &[PathBuf]) -> Option<String> {
-        let active_id = self.active_window;
+        let active_id = self.active_window.clone();
         let (Some(runtime), Some(explorer)) = (
             self.tokio_runtime.as_ref(),
             self.windows
@@ -937,7 +937,7 @@ impl Editor {
         path: &Path,
     ) -> anyhow::Result<()> {
         if !self.revert_shared_doc(buffer_id) {
-            let window = self.active_window;
+            let window = self.active_window.clone();
             self.reread_buffer(window, buffer_id)
                 .map_err(|e| anyhow::anyhow!("{}: not read again: {e:#}", path.display()))?;
         }

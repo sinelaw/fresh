@@ -37,9 +37,7 @@ impl Editor {
     /// root rather than mint a duplicate.
     ///
     /// Each newly found workspace becomes an inert shell, exactly as at boot,
-    /// under a fresh window id: ids carry no meaning across launches (boot
-    /// assigns them by sorted root), so continuing from `next_window_id`
-    /// never collides with a window the plugins already know.
+    /// under its own id.
     pub fn ensure_all_workspaces_loaded(&mut self) {
         if self.all_workspaces_loaded {
             return;
@@ -60,44 +58,33 @@ impl Editor {
     }
 
     /// The workspaces of `env` no window is yet, each as an inert shell
-    /// under a new window id; their ids.
+    /// under its id; their ids.
     fn add_workspace_windows(
         &mut self,
         mut env: crate::workspace_server::host::registry::PersistedWindows,
     ) -> Vec<fresh_core::WindowId> {
         // Already here: the launch directory's workspaces, and any window
-        // created since. Matched by durable identity; an id-less legacy file
-        // is the one a window at its root adopted.
-        let live_ids: std::collections::HashSet<String> = self
+        // created since. Matched by id; a legacy file the registry minted an
+        // id for as it read it is the one a window at its root adopted.
+        let live_ids: std::collections::HashSet<fresh_core::WindowId> = self
             .windows
-            .values()
-            .map(|w| w.stable_id.clone())
-            .chain(
-                self.dormant_remote
-                    .values()
-                    .filter_map(|d| d.stable_id.clone()),
-            )
+            .keys()
+            .chain(self.dormant_remote.keys())
+            .cloned()
             .collect();
         let live_roots: std::collections::HashSet<PathBuf> = self
             .windows
             .values()
             .map(|w| canonical_key(&w.root))
             .collect();
-        env.windows.retain(|ps| match &ps.stable_id {
-            Some(id) => !live_ids.contains(id),
-            None => !live_roots.contains(&canonical_key(&ps.root)),
+        env.windows.retain(|ps| {
+            if ps.durable {
+                !live_ids.contains(&ps.id)
+            } else {
+                !live_roots.contains(&canonical_key(&ps.root))
+            }
         });
-        let mut next = self.next_window_id;
-        for ps in &mut env.windows {
-            ps.id = next;
-            next += 1;
-        }
-        env.next_id = next;
-        let added: Vec<fresh_core::WindowId> = env
-            .windows
-            .iter()
-            .map(|ps| fresh_core::WindowId(ps.id))
-            .collect();
+        let added: Vec<fresh_core::WindowId> = env.windows.iter().map(|ps| ps.id.clone()).collect();
 
         let mut shell_resources = self.window_resources();
         shell_resources.fs_manager = std::sync::Arc::new(crate::services::fs::FsManager::new(
@@ -106,18 +93,17 @@ impl Editor {
         let (shells, dormant) = super::editor_init::build_persisted_window_shells(
             Some(&env),
             false,
-            self.active_window,
+            self.active_window.clone(),
             self.terminal_width,
             self.terminal_height,
             &self.dir_context,
             &shell_resources,
         );
-        self.next_window_id = self.next_window_id.max(next);
         for (id, shell) in shells {
-            self.windows.insert(id, shell);
+            self.windows.insert(id.clone(), shell);
             // Renderable before the first dive, as boot's shells are.
             if let Some((buf, state, metadata, event_log, mgr, vs)) =
-                self.build_fresh_layout_if_needed(id)
+                self.build_fresh_layout_if_needed(id.clone())
             {
                 if let Some(s) = self.windows.get_mut(&id) {
                     s.buffers.set_splits((mgr, vs));
@@ -142,16 +128,12 @@ impl Editor {
             return;
         }
         let w = &ev["workspace"];
-        let (Some(sid), Some(root)) = (w["stable_id"].as_str(), w["root"].as_str()) else {
+        let (Some(id), Some(root)) = (w["id"].as_str(), w["root"].as_str()) else {
             return;
         };
+        let id = fresh_core::WindowId::from_string(id);
         // A window's own workspace (it brought it to the server).
-        if self.windows.values().any(|w| w.stable_id == sid)
-            || self
-                .dormant_remote
-                .values()
-                .any(|d| d.stable_id.as_deref() == Some(sid))
-        {
+        if self.windows.contains_key(&id) || self.dormant_remote.contains_key(&id) {
             return;
         }
         let Some(mut env) = process_server(&self.dir_context.data_dir)
@@ -159,8 +141,7 @@ impl Editor {
         else {
             return;
         };
-        env.windows
-            .retain(|ps| ps.stable_id.as_deref() == Some(sid));
+        env.windows.retain(|ps| ps.durable && ps.id == id);
         if env.windows.is_empty() {
             return;
         }
@@ -171,7 +152,7 @@ impl Editor {
                 self.plugin_manager.read().unwrap().run_hook(
                     "window_created",
                     fresh_core::hooks::HookArgs::WindowCreated {
-                        id: id.0,
+                        id: id.clone(),
                         label,
                         root,
                     },
@@ -185,7 +166,7 @@ impl Editor {
     /// The editor as a client of the process's workspace server.
     fn server_client(&mut self) -> &mut ServerClient {
         self.workspace_server_client.get_or_insert_with(|| {
-            let client = Client::attach(process_server(&self.dir_context.data_dir), None);
+            let client = Client::attach(process_server(&self.dir_context.data_dir));
             let events = client.events();
             ServerClient { client, events }
         })
@@ -200,11 +181,6 @@ impl Editor {
         args: &serde_json::Value,
     ) -> anyhow::Result<serde_json::Value> {
         self.server_client().client.request_here(op, args)
-    }
-
-    /// The server's id of the open workspace `stable_id`.
-    pub(crate) fn server_workspace_of(&mut self, stable_id: &str) -> Option<u64> {
-        process_server(&self.dir_context.data_dir).workspace_id_of(stable_id)
     }
 
     /// Take what the workspace server told its clients since: a workspace

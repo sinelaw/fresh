@@ -38,6 +38,7 @@ export function bufferHandle(app, buf) {
   const edit = (ops) => { app.applyEdit(buf, ops); };
   return asBuffer({
     id: buf.id,
+    window: buf.window,
     isVirtual: buf.isVirtual,
     path: () => filePath(buf.origin),
     name: () => buf.name,

@@ -48,7 +48,7 @@ async function build(): Promise<void> {
   // Fill docs-site with buffers and terminals, then come back.
   const home = editor.activeWindow();
   if (docs) {
-    editor.setActiveWindow(docs.windowId);
+    editor.setActiveWindow(docs.workspaceId);
     await editor.delay(300);
     editor.openFile(`${docs.root}/README.md`);
     editor.openFile(`${docs.root}/src/lib.rs`);
@@ -142,7 +142,7 @@ registerHandler("scenario_dump", () => {
   const ws = orch.listWorkspaces();
   editor.writeFile(`${R}/../dump.json`, JSON.stringify({
     ws,
-    ex: ws.map((w: any) => { try { return orch.getWorkspace(w.workspaceId || w.windowId)?.explain ?? null; } catch (e) { return String(e); } }),
+    ex: ws.map((w: any) => { try { return orch.getWorkspace(w.workspaceId)?.explain ?? null; } catch (e) { return String(e); } }),
     folders: orch.listFolders(),
     windows: editor.listWindows(),
   }, null, 1));

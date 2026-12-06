@@ -88,7 +88,7 @@ type Side = "left" | "right";
 
 interface Comparison {
   groupId: number;
-  windowId: number;
+  windowId: WindowId;
   /** The right panel's split id: unique while the panel lives. */
   syncGroupId: number;
   leftSplit: number;

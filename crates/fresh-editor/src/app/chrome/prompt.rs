@@ -55,7 +55,7 @@ impl Editor {
                     );
                 }
             }
-            let active_window_id = self.active_window;
+            let active_window_id = self.active_window.clone();
             let __win = self
                 .windows
                 .get_mut(&active_window_id)

@@ -164,8 +164,10 @@ export async function startServer(files = {}, fakeLsp = null, config = null) {
     if (answer.error !== undefined) throw new Error(`${op}: ${JSON.stringify(answer.error)}`);
     return answer.ok;
   };
-  const hello = await api("hello", null, { workspace: null });
-  await api("workspace.trust", hello.client);
+  // (The server's one workspace, the project, named as every request
+  // about a workspace names it.)
+  const hello = await api("hello", null);
+  await api("workspace.trust", hello.client, { workspace: hello.workspaces[0].id });
   return {
     url: `http://127.0.0.1:${port}/`,
     /** The token of the running server, which a page is given in its first

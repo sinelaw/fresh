@@ -184,7 +184,7 @@ pub struct Tree {
     pub start: usize,
     /// Which window's explorer this is: each window's tree is its own list,
     /// with its own window.
-    pub owner: u64,
+    pub owner: fresh_core::WindowId,
     /// Where the owner's page keys ask how far a page is.
     pub pager: Option<Rc<fresh_ui::behavior::Pager>>,
 }
@@ -228,7 +228,7 @@ impl Tree {
             answered: 0,
             caret: false,
             start,
-            owner: 1,
+            owner: fresh_core::WindowId::from_string("ws-1"),
             pager: None,
         }
     }
@@ -329,8 +329,8 @@ fn os_string(b: Vec<u8>) -> std::ffi::OsString {
 }
 
 /// The list's own key, per window: see [`Tree::owner`].
-pub fn list_key(owner: u64) -> Key {
-    Key::Pair("explorer_list".into(), owner)
+pub fn list_key(owner: &fresh_core::WindowId) -> Key {
+    Key::Str(format!("explorer_list:{owner}").into())
 }
 
 fn hover_msg(t: Option<HoverTarget>) -> fresh_ui::Handler<UiMsg> {
@@ -416,7 +416,7 @@ pub fn rows(e: &Explorer) -> Node<UiMsg> {
     // listener carries is the part the library cannot know about — the
     // plugin `mouse_scroll` hook wants the pointer, and a wheel over the
     // panel dismisses a transient popup — as it did when the rows claimed it.
-    gesture(list.node().key(list_key(t.owner))).on(
+    gesture(list.node().key(list_key(&t.owner))).on(
         GestureKind::Wheel,
         Rc::new(move |e: &Event| {
             Some(UiMsg::Ui(UiFact::ExplorerWheel {
@@ -737,7 +737,7 @@ pub fn slot_rect(
 /// drew above it, as many as the box has rows the run does not use.
 pub fn window_rows(
     ui: &fresh_ui::Ui<UiMsg>,
-    owner: u64,
+    owner: &fresh_core::WindowId,
 ) -> Option<(usize, usize, Vec<std::path::PathBuf>)> {
     let list = ui.find_by_key(&list_key(owner))?;
     let run = ui.window(list)?;
@@ -1516,7 +1516,8 @@ mod tests {
             _ => unreachable!("the fixture is an explorer"),
         };
         let mut ui = laid_out(panel_with(tree.clone(), 20), 20, 10);
-        let (first, height, shown) = window_rows(&ui, 1).expect("laid out");
+        let (first, height, shown) =
+            window_rows(&ui, &fresh_core::WindowId::from_string("ws-1")).expect("laid out");
         assert_eq!(first, 0);
         assert_eq!(height, 8, "the body's height");
         assert_eq!(shown.len(), 8, "a body of eight rows: {shown:?}");
@@ -1533,7 +1534,8 @@ mod tests {
             }),
             Size::new(20, 10),
         );
-        let (first, height, shown) = window_rows(&ui, 1).expect("laid out");
+        let (first, height, shown) =
+            window_rows(&ui, &fresh_core::WindowId::from_string("ws-1")).expect("laid out");
         assert_eq!(height, 8, "the body's height, pins and all");
         let names: Vec<String> = shown.iter().map(|p| p.display().to_string()).collect();
         assert_eq!(first, 34, "the last offset, past `40 - 8` by the two pins");
@@ -1578,11 +1580,23 @@ mod tests {
         tree.reveal = 5;
         tree.answered = 5;
         let ui = laid_out(panel_with(tree.clone(), 20), 20, 10);
-        assert_eq!(window_rows(&ui, 1).expect("laid out").0, 30, "where it was");
+        assert_eq!(
+            window_rows(&ui, &fresh_core::WindowId::from_string("ws-1"))
+                .expect("laid out")
+                .0,
+            30,
+            "where it was"
+        );
 
         tree.reveal = 6;
         let ui = laid_out(panel_with(tree, 20), 20, 10);
-        assert_eq!(window_rows(&ui, 1).expect("laid out").0, 0, "the selection");
+        assert_eq!(
+            window_rows(&ui, &fresh_core::WindowId::from_string("ws-1"))
+                .expect("laid out")
+                .0,
+            0,
+            "the selection"
+        );
     }
 
     /// **A right-click on a pinned folder does not scroll.** It picks the row
@@ -1595,19 +1609,32 @@ mod tests {
         tree.reveal = 1;
         tree.answered = 1;
         let mut ui = laid_out(panel_with(tree.clone(), 20), 20, 10);
-        assert_eq!(window_rows(&ui, 1).expect("laid out").0, 32);
+        assert_eq!(
+            window_rows(&ui, &fresh_core::WindowId::from_string("ws-1"))
+                .expect("laid out")
+                .0,
+            32
+        );
 
         tree.selected = Some(1);
         reframe(&mut ui, tree.clone());
         assert_eq!(
-            window_rows(&ui, 1).expect("laid out").0,
+            window_rows(&ui, &fresh_core::WindowId::from_string("ws-1"))
+                .expect("laid out")
+                .0,
             32,
             "no reveal asked"
         );
 
         tree.reveal = 2;
         reframe(&mut ui, tree);
-        assert_eq!(window_rows(&ui, 1).expect("laid out").0, 1, "asked: shown");
+        assert_eq!(
+            window_rows(&ui, &fresh_core::WindowId::from_string("ws-1"))
+                .expect("laid out")
+                .0,
+            1,
+            "asked: shown"
+        );
     }
 
     /// **Collapsing a pinned folder keeps it on screen.** Collapsed, the
@@ -1626,7 +1653,8 @@ mod tests {
         folded.reveal = 2;
         folded.answered = 1;
         reframe(&mut ui, folded);
-        let (_, _, shown) = window_rows(&ui, 1).expect("laid out");
+        let (_, _, shown) =
+            window_rows(&ui, &fresh_core::WindowId::from_string("ws-1")).expect("laid out");
         assert!(
             shown.iter().any(|p| p == std::path::Path::new("f1")),
             "the folder is on screen: {shown:?}"

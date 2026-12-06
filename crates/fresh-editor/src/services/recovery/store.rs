@@ -34,6 +34,7 @@
 
 use super::storage::RecoveryStorage;
 use super::types::{generate_buffer_id, HotExitEntry, RecoveryEntry, SaveOutcome};
+use fresh_core::WindowId;
 use std::collections::HashSet;
 use std::fs;
 use std::io;
@@ -238,7 +239,7 @@ impl Store {
     /// belong to that root (see [`Self::legacy_entries`]), recorded as last
     /// edited there. Saves they record as interrupted are settled first, and
     /// an entry a save wrote is not listed. Newest first.
-    pub fn recoverable(&self, legacy: Option<(&Path, &HashSet<String>)>) -> Vec<RecoveryEntry> {
+    pub fn recoverable(&self, legacy: Option<(&Path, &HashSet<WindowId>)>) -> Vec<RecoveryEntry> {
         let entries_dir = entries_dir(&self.base);
         let mut entries = Vec::new();
         if let Ok(dir) = fs::read_dir(&entries_dir) {
@@ -304,7 +305,7 @@ impl Store {
     ///
     /// A store whose editor is still running is its live buffers', and is
     /// skipped.
-    fn legacy_entries(&self, root: &Path, known_ids: &HashSet<String>) -> Vec<RecoveryEntry> {
+    fn legacy_entries(&self, root: &Path, known_ids: &HashSet<WindowId>) -> Vec<RecoveryEntry> {
         let canonical = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
         let mut own: Vec<PathBuf> = [root, canonical.as_path()]
             .iter()
@@ -322,7 +323,7 @@ impl Store {
 
         let mut entries = Vec::new();
         // Read only if a launch store has a stamped entry to place
-        let mut saved_anywhere: Option<HashSet<String>> = None;
+        let mut saved_anywhere: Option<HashSet<WindowId>> = None;
         for (dir, launch_store) in own
             .into_iter()
             .map(|d| (d, true))
@@ -768,7 +769,7 @@ mod tests {
                 Some(1),
                 0,
                 1,
-                ws,
+                ws.map(WindowId::from_string).as_ref(),
                 None,
                 None,
             )
@@ -784,7 +785,7 @@ mod tests {
         );
 
         let store = Store::open(base.path()).unwrap();
-        let known = HashSet::from(["ws-here".to_string()]);
+        let known = HashSet::from([WindowId::from_string("ws-here")]);
         assert_eq!(
             ids(&store.recoverable(Some((&root, &known)))),
             ["mine", "unstamped"]
@@ -878,7 +879,7 @@ mod tests {
                 Some(1),
                 0,
                 1,
-                stamp,
+                stamp.map(WindowId::from_string).as_ref(),
                 None,
                 None,
             )
@@ -886,7 +887,7 @@ mod tests {
         }
 
         let store = Store::open(base.path()).unwrap();
-        let known = HashSet::from(["ws-here".to_string()]);
+        let known = HashSet::from([WindowId::from_string("ws-here")]);
         let listed = ids(&store.recoverable(Some((&root, &known))));
         fresh_editor_core::data_dir::set_data_dir_override(previous);
         assert_eq!(listed, ["here", "unsaved-window", "unstamped"]);

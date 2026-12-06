@@ -1051,11 +1051,9 @@ pub struct RemoteAgentSpec {
     /// lands (the user closed it), which falls back to minting one.
     ///
     /// Never serialized: this is an instruction for *one* attach, not part of
-    /// the backend's identity, and a `WindowId` is a per-process handle that
-    /// would be meaningless — and possibly point at someone else's
-    /// workspace — by the time a persisted spec was read back.
+    /// the backend's identity.
     #[serde(default, skip_serializing)]
-    pub adopt_window: Option<u64>,
+    pub adopt_window: Option<fresh_core::WindowId>,
 }
 
 /// Transport kind for [`RemoteAgentSpec`]. Tagged + additive so new

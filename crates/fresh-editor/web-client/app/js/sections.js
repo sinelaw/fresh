@@ -15,10 +15,9 @@ import { PluginPanel, WidgetRuntime } from "./widget_runtime.js";
 import { listOf } from "./maybe.js";
 
 // What a section is about, and so when it is on screen (the editor's
-// `SectionScope`): every buffer, or one buffer while it is the active one.
-// (This client is one window, so a scope naming this window is every
-// buffer's.)
-/** type SectionScope = {buffer: Number | Null} */
+// `SectionScope`): every buffer, one buffer while it is the active one, or
+// one window (a workspace's) while it is the one shown.
+/** type SectionScope = {buffer: Number | Null, window: WindowId | Null} */
 
 // One section: its plugin and id, its header's title and close, the rows
 // its plugin asks for (0: what the column has left), its scope, and its
@@ -36,13 +35,14 @@ import { listOf } from "./maybe.js";
 
 // What the sections ask of the page: the page itself, the widget runtime,
 // a new element for a section's panel to be drawn in (by its id), the
-// buffer that is active, the sidebar shown, and the editor given the
-// keyboard.
+// buffer that is active, the window shown, the sidebar shown, and the
+// editor given the keyboard.
 /** type SectionsHost = {
  *   chrome: Chrome,
  *   runtime: WidgetRuntime,
  *   surface: (String) => El,
  *   activeBufferId: () => Number,
+ *   windowId: () => WindowId,
  *   revealSidebar: () => Undefined,
  *   focusEditor: () => Undefined,
  * } */
@@ -67,6 +67,7 @@ export class Sections {
   // Whether `s` is on screen: its scope is what is active.
   /** method shows(s: Section) => Boolean */
   shows(s) {
+    if (listOf(s.scope.window).some((w) => w !== this.host.windowId())) return false;
     for (const b of listOf(s.scope.buffer)) return b === this.host.activeBufferId();
     return true;
   }
@@ -145,8 +146,8 @@ export class Sections {
     for (const s of this.list.filter((x) => x.scope.buffer === id)) this.close(s);
   }
 
-  // The active buffer changed: a section that leaves the screen gives up
-  // the keyboard first, as the editor parks it.
+  // The active buffer changed, or the window shown: a section that leaves
+  // the screen gives up the keyboard first, as the editor parks it.
   /** method activated() => Undefined */
   activated() {
     for (const s of this.list) if (s.panel.active && !this.shows(s)) s.panel.keyboard(false, {});

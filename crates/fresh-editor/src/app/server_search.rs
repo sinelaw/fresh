@@ -54,7 +54,7 @@ impl Editor {
         handle: Arc<SearchHandleState>,
         settle: Option<(JsCallbackId, usize)>,
     ) -> Result<(), String> {
-        let window = self.active_window;
+        let window = self.active_window.clone();
         let docs = self
             .active_window()
             .authority()
@@ -62,7 +62,7 @@ impl Editor {
             .clone()
             .ok_or_else(|| "the workspace is not connected".to_string())?;
         // What the server searches is what this window shows.
-        if !self.settle_shared_docs(window) {
+        if !self.settle_shared_docs(window.clone()) {
             return Err("the workspace server did not take this window's edits".to_string());
         }
         let source_doc = source

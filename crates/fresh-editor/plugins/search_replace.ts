@@ -67,7 +67,7 @@ type QueryField = "search" | "replace";
 interface PanelState {
   /** The window the panel lives in. Its buffer and splits belong to that
    *  window, and split ids mean nothing outside it (#3704). */
-  windowId: number;
+  windowId: WindowId;
   /** The panel's window's root, for project-relative paths. Kept because
    *  `getCwd()` answers for the active window, which a search running in
    *  the background is not. */
@@ -179,7 +179,7 @@ interface PanelState {
 /** Each window's panel, by window id. A window has its own panel — query,
  *  results, selection and scroll — and switching windows leaves the other
  *  windows' panels as they were (#3704). */
-const panels = new Map<number, PanelState>();
+const panels = new Map<WindowId, PanelState>();
 /** Run `fn` with `panel` pointing at `p`. The view builders read the
  *  module-level `panel`; a search runs for the panel it started in, which
  *  may no longer be the active one. Synchronous, so nothing else can observe
@@ -197,7 +197,7 @@ function withPanel<T>(p: PanelState, fn: () => T): T {
 /** A window's open buffers, by path. Per window (`listBuffers(windowId)`),
  *  never the active one's: buffer ids are unique editor-wide, but two
  *  windows can each hold a buffer of the same file. */
-function windowBuffersByPath(windowId: number): Map<string, number> {
+function windowBuffersByPath(windowId: WindowId): Map<string, number> {
   const byPath = new Map<string, number>();
   for (const b of editor.listBuffers(windowId)) {
     if (b.path) byPath.set(b.path, b.id);

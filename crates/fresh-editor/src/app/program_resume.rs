@@ -98,7 +98,7 @@ impl Editor {
     pub(crate) fn check_program_resume_records(&mut self) {
         let now = self.time_source().now();
         let mut changed = Vec::new();
-        for (&id, window) in self.windows.iter_mut() {
+        for (id, window) in self.windows.iter_mut() {
             if window
                 .program_resume_polled_at
                 .is_some_and(|at| now.saturating_duration_since(at) < POLL_INTERVAL)
@@ -114,7 +114,7 @@ impl Editor {
                 }
             }
             if any {
-                changed.push(id);
+                changed.push(id.clone());
             }
         }
         for id in changed {

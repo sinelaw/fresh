@@ -210,7 +210,7 @@ mod stable_id {
         let mut e2 = editor_in(&project, &dir_context);
         assert!(e2.try_restore_workspace().unwrap());
         assert_eq!(
-            e2.active_window().stable_id,
+            e2.active_window().id.as_str(),
             first_id,
             "the restored window adopts the persisted identity"
         );
@@ -259,7 +259,7 @@ mod stable_id {
         // A fresh editor finds the legacy file by root...
         let mut e = editor_in(&project, &dir_context);
         assert!(e.try_restore_workspace().unwrap());
-        let adopted = e.active_window().stable_id.clone();
+        let adopted = e.active_window().id.to_string();
         assert!(!adopted.is_empty());
 
         // ...and the next save re-keys it: the id-keyed file appears, the
@@ -281,7 +281,7 @@ mod stable_id {
             .unwrap()
             .expect("loadable by root");
         assert_eq!(
-            loaded.stable_id.as_deref(),
+            loaded.stable_id.as_ref().map(|id| id.as_str()),
             Some(adopted.as_str()),
             "the re-keyed snapshot carries the adopted identity"
         );
@@ -310,7 +310,7 @@ mod stable_id {
         let mut new = Workspace::new(project.clone());
         new.label = Some("new".to_string());
         new.saved_at = 200;
-        new.stable_id = Some("ws-test-1".to_string());
+        new.stable_id = Some(fresh_core::WindowId::from_string("ws-test-1"));
         std::fs::write(
             dir.join(format!("{encoded}.ws-test-1.json")),
             serde_json::to_vec(&new).unwrap(),
@@ -346,7 +346,7 @@ mod stable_id {
 
         let mut ws_long = Workspace::new(long.clone());
         ws_long.label = Some("long-root".to_string());
-        ws_long.stable_id = Some("ws-test-long".to_string());
+        ws_long.stable_id = Some(fresh_core::WindowId::from_string("ws-test-long"));
         ws_long.save().unwrap();
 
         assert!(
@@ -376,7 +376,7 @@ mod stable_id {
         let mut peer = Workspace::new(project.clone());
         peer.label = Some("peer".to_string());
         peer.saved_at = 100;
-        peer.stable_id = Some("ws-peer".to_string());
+        peer.stable_id = Some(fresh_core::WindowId::from_string("ws-peer"));
         std::fs::write(
             dir.join(format!("{encoded}.ws-peer.json")),
             serde_json::to_vec(&peer).unwrap(),
@@ -397,7 +397,7 @@ mod stable_id {
         let mut current = Workspace::new(project.clone());
         current.label = Some("current".to_string());
         current.saved_at = 200;
-        current.stable_id = Some("ws-current".to_string());
+        current.stable_id = Some(fresh_core::WindowId::from_string("ws-current"));
         current.save().unwrap();
 
         // The legacy file is retired; both co-tenant id-files survive.
@@ -436,7 +436,7 @@ mod stable_id {
 
         for id in ["ws-a", "ws-b"] {
             let mut ws = Workspace::new(project.clone());
-            ws.stable_id = Some(id.to_string());
+            ws.stable_id = Some(fresh_core::WindowId::from_string(id));
             std::fs::write(
                 dir.join(format!("{encoded}.{id}.json")),
                 serde_json::to_vec(&ws).unwrap(),
@@ -445,7 +445,7 @@ mod stable_id {
         }
         assert_eq!(files_for_root(&project).len(), 2);
 
-        Workspace::delete_by_id(&project, "ws-a").unwrap();
+        Workspace::delete_by_id(&project, &fresh_core::WindowId::from_string("ws-a")).unwrap();
 
         let survivors: Vec<Option<String>> = files_for_root(&project)
             .iter()
@@ -457,7 +457,7 @@ mod stable_id {
             "only the named identity is deleted; the co-tenant survives"
         );
         // Deleting an already-absent identity is a no-op success.
-        Workspace::delete_by_id(&project, "ws-a").unwrap();
+        Workspace::delete_by_id(&project, &fresh_core::WindowId::from_string("ws-a")).unwrap();
 
         Workspace::delete(&project).unwrap();
     }
@@ -483,7 +483,7 @@ mod stable_id {
         for (name, id, at) in &variants {
             let mut ws = Workspace::new(project.clone());
             ws.saved_at = *at;
-            ws.stable_id = id.map(str::to_string);
+            ws.stable_id = id.map(fresh_core::WindowId::from_string);
             std::fs::write(dir.join(name), serde_json::to_vec(&ws).unwrap()).unwrap();
         }
         assert_eq!(files_for_root(&project).len(), 3);
@@ -513,7 +513,7 @@ mod stable_id {
         // Two co-tenants; ws-b is fresher, so plain `load` would pick it.
         for (id, at, label) in [("ws-a", 100u64, "alpha"), ("ws-b", 200, "beta")] {
             let mut ws = Workspace::new(project.clone());
-            ws.stable_id = Some(id.to_string());
+            ws.stable_id = Some(fresh_core::WindowId::from_string(id));
             ws.saved_at = at;
             ws.label = Some(label.to_string());
             std::fs::write(
@@ -530,7 +530,7 @@ mod stable_id {
         );
         // ...but `load_by_id` returns each specific identity.
         assert_eq!(
-            Workspace::load_by_id(&project, "ws-a")
+            Workspace::load_by_id(&project, &fresh_core::WindowId::from_string("ws-a"))
                 .unwrap()
                 .unwrap()
                 .label
@@ -538,7 +538,7 @@ mod stable_id {
             Some("alpha")
         );
         assert_eq!(
-            Workspace::load_by_id(&project, "ws-b")
+            Workspace::load_by_id(&project, &fresh_core::WindowId::from_string("ws-b"))
                 .unwrap()
                 .unwrap()
                 .label

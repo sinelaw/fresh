@@ -22,7 +22,7 @@ impl Editor {
         buffer_id: BufferId,
         command: &str,
     ) -> bool {
-        let active = self.active_window;
+        let active = self.active_window.clone();
         let owned_by = |id: &fresh_core::WindowId| {
             self.windows
                 .get(id)
@@ -38,8 +38,8 @@ impl Editor {
         {
             tracing::warn!(
                 buffer = buffer_id.0,
-                owner_window = owner.0,
-                active_window = active.0,
+                owner_window = %owner,
+                active_window = %active,
                 command,
                 "plugin command names a buffer of another window; commands act on the \
                  active window only, so this one is a no-op. Hold (window_id, buffer_id) \
@@ -49,7 +49,7 @@ impl Editor {
                 panic!(
                     "plugin command {command} names buffer {} of window {} while window {} \
                      is active (FRESH_STRICT_PLUGIN_IDS is set)",
-                    buffer_id.0, owner.0, active.0
+                    buffer_id.0, owner, active
                 );
             }
         }

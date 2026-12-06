@@ -6,7 +6,7 @@
 import { text } from "../lib/widgets.ts";
 import { type AgentStateRules, STATE_SYMBOL, agentQuestionLine, sessionState } from "./agent_state.ts";
 import { type DockStore, workspaceCustomName } from "./dock_store.ts";
-import { type Sessions, allSessions, getSession, hasSession } from "./sessions.ts";
+import { type Sessions, allSessions, getSession, hasSession, ownsWindow } from "./sessions.ts";
 import { dockSettings } from "./settings.ts";
 import { type AgentSession, type AgentState } from "./types.ts";
 
@@ -19,17 +19,17 @@ export interface Attention {
   agentState: AgentStateRules;
   dockStore: DockStore;
   // Where "Jump Back" returns to: the window the first jump of a chain left.
-  jumpReturnId: number | null;
+  jumpReturnId: WindowId | null;
   // The windows visited by the current chain of jumps (blocked → done → …),
   // so the same command walks each pending workspace once and then goes
   // back, instead of bouncing between two that stay pending.
-  jumpVisited: Set<number>;
+  jumpVisited: Set<WindowId>;
   // The notice currently in the status bar, so it can be retired when its
   // workspace is looked at or moves on. `setStatus` writes to whichever window
   // is active at the time and only that window can clear it, so the notice has
   // to remember where it landed or a retired one lingers there.
-  lastNotice: { id: number; state: AgentState; windowId: number } | null;
-  noticeWindows: Set<number>;
+  lastNotice: { id: WindowId; state: AgentState; windowId: WindowId } | null;
+  noticeWindows: Set<WindowId>;
 }
 
 export function createAttention(sessions: Sessions, agentState: AgentStateRules, dockStore: DockStore): Attention {
@@ -38,9 +38,9 @@ export function createAttention(sessions: Sessions, agentState: AgentStateRules,
     agentState,
     dockStore,
     jumpReturnId: null,
-    jumpVisited: new Set<number>(),
+    jumpVisited: new Set<WindowId>(),
     lastNotice: null,
-    noticeWindows: new Set<number>(),
+    noticeWindows: new Set<WindowId>(),
   };
 }
 
@@ -129,17 +129,17 @@ export function sweepAttention(at: Attention): void {
 
 // The workspace the user should look at next: blocked before done, each in
 // the order the dock lists them, never the one they are already in.
-export function attentionTarget(at: Attention): number | null {
+export function attentionTarget(at: Attention): WindowId | null {
   const active = editor.activeWindow();
   // A create that failed waits on the user (retry or dismiss) just as a
   // blocked agent does, and the Workboard's beacon counts it as waiting.
   const failed = (s: AgentSession): boolean => s.pending?.phase === "error";
   const live = [...allSessions(at.sessions)].filter(
     (s) =>
-      !s.discovered && (!s.pending || failed(s)) && s.id > 0 && s.id !== active &&
+      !s.discovered && (!s.pending || failed(s)) && ownsWindow(s.id) && s.id !== active &&
       !at.jumpVisited.has(s.id),
   );
-  const pick = (st: AgentState): number | null =>
+  const pick = (st: AgentState): WindowId | null =>
     live.find((s) => (failed(s) ? "blocked" : sessionState(at.agentState, s)) === st)?.id ?? null;
   return pick("blocked") ?? pick("done");
 }
@@ -147,7 +147,7 @@ export function attentionTarget(at: Attention): number | null {
 // Remember where a jump to `target` came from, so Jump Back returns there.
 // A fresh chain starts from wherever the user is; a continued one keeps its
 // original return point.
-export function recordJump(at: Attention, target: number): void {
+export function recordJump(at: Attention, target: WindowId): void {
   const from = editor.activeWindow();
   if (!at.jumpVisited.has(from)) {
     at.jumpReturnId = from;

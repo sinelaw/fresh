@@ -162,7 +162,7 @@ pub(crate) fn agent_command_env(
             ),
         }
         let token = crate::session_daemon::command_access::mint(
-            crate::session_daemon::command_access::Grant::new(Some(window.0), true),
+            crate::session_daemon::command_access::Grant::new(Some(window), true),
         );
         env.insert("FRESH_CMD_TOKEN".to_string(), token);
     }
@@ -217,7 +217,7 @@ impl Window {
         if let Some(stale) = self.terminal_script_tokens.remove(&key) {
             crate::session_daemon::command_access::revoke(&stale);
         }
-        let env = agent_command_env(self.id, None, true);
+        let env = agent_command_env(self.id.clone(), None, true);
         self.record_terminal_script_token(key, &env);
         env
     }
@@ -1557,7 +1557,7 @@ impl Editor {
             argv.push(flag.to_string());
         }
         let title = t!("update.terminal_title").to_string();
-        let window = self.active_window;
+        let window = self.active_window.clone();
         let Some((terminal_id, buffer_id)) = self
             .active_window_mut()
             .open_local_command_terminal(argv, title)
@@ -1581,7 +1581,7 @@ impl Editor {
     /// retained rects are refreshed with one `layout_only` of the frame
     /// first (`refresh_pane_rects`), then read.
     pub(crate) fn resize_visible_terminals(&mut self) {
-        self.resize_window_terminals(self.active_window);
+        self.resize_window_terminals(self.active_window.clone());
     }
 
     /// [`Self::resize_visible_terminals`] for `window`, active or not: the

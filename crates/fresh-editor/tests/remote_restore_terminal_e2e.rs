@@ -298,7 +298,7 @@ fn restored_remote_terminal_reconnects_over_ssh_after_restart() -> anyhow::Resul
         let a = h
             .editor_mut()
             .create_window_at(remote_a.clone(), "ssh-remote-A".to_string());
-        h.editor_mut().set_active_window(a);
+        h.editor_mut().set_active_window(a.clone());
         h.editor_mut().open_terminal();
         h.wait_until(|h| h.screen_to_string().contains("*Terminal"))?;
         h.editor_mut()
@@ -309,7 +309,7 @@ fn restored_remote_terminal_reconnects_over_ssh_after_restart() -> anyhow::Resul
         let b = h
             .editor_mut()
             .create_window_at(remote_b.clone(), "ssh-remote-B".to_string());
-        h.editor_mut().set_active_window(b);
+        h.editor_mut().set_active_window(b.clone());
         h.editor_mut()
             .set_session_authority_spec(b, server.spec(&remote_b, "ssh-remote-B"));
 
@@ -340,7 +340,7 @@ fn restored_remote_terminal_reconnects_over_ssh_after_restart() -> anyhow::Resul
     let a_id = dormant
         .iter()
         .find(|(_, l)| l == "ssh-remote-A")
-        .map(|(id, _)| *id)
+        .map(|(id, _)| id.clone())
         .expect("dormant id for ssh-remote-A");
 
     // Dive into A exactly as the dock does: connect the SSH backend and promote

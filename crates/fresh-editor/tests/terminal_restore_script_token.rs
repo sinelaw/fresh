@@ -204,7 +204,7 @@ fn a_restored_agent_terminal_can_still_drive_the_editor() {
     );
     assert_eq!(
         grant.window_id,
-        Some(restored_window.0),
+        Some(restored_window.clone()),
         "the restored agent's token must drive the window it came back in"
     );
 }

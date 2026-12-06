@@ -51,7 +51,7 @@ export class TerminalTabs {
   buffer(id) {
     const had = this.editor.buffers().find((b) => terminalOf(b.source).includes(id));
     if (had !== undefined) return had;
-    const b = terminalBuffer(id, this.terminals.label(id), this.wasm);
+    const b = terminalBuffer(id, this.terminals.label(id), this.wasm, this.terminals.workspace);
     b.keep = true;
     this.editor.addBuffer(b);
     return b;

@@ -8,7 +8,7 @@
 //                    selected item previewed, Escape puts the view back
 // — and the general pick-from-a-list / ask-for-text prompts plugins use.
 
-import { rpc } from "./rpc.js";
+import { rpcIn } from "./rpc.js";
 import { shownFrom, parentOf } from "./paths.js";
 import { FilePicker, startFolder, joined } from "./file_browser.js";
 
@@ -294,8 +294,11 @@ export class Palette {
       }));
   }
 
+  // (Of the window shown as `q` was typed: its files are found and opened
+  // there.)
   async paletteItems(q) {
     const ed /*: PaletteEditor */ = this.editor;
+    const win = ed.window();
     if (q.startsWith(">")) {
       const commands /*: PaletteCommand[] */ = ed.commands();
       const sorted = [...commands].sort((a, b) => a.title.localeCompare(b.title));
@@ -317,22 +320,22 @@ export class Palette {
     // Nothing typed: the files opened lately.
     if (!q.trim()) {
       const recent /*: String[] */ = ed.recent();
-      return recent.map((p) => paletteItem(shownFrom(ed.root(), p), "recent", () => { ed.open(p); }));
+      return recent.map((p) => paletteItem(shownFrom(ed.root(), p), "recent", () => { ed.open(win, p); }));
     }
     if (!m) return [];
-    const files = (await rpc("fs.find", { query: m[1] })).files;
-    return files.map((f) => paletteItem(f, null, () => { this.openAt(f, m[2], m[3]); }));
+    const files = (await rpcIn(win, "fs.find", { query: m[1] })).files;
+    return files.map((f) => paletteItem(f, null, () => { this.openAt(win, f, m[2], m[3]); }));
   }
 
   openTyped(q) {
     const m = /^(.+?)(?::(\d+)(?::(\d+))?)?$/.exec(q.trim());
-    if (m && !/^[>#:]/.test(q) && !this.providers.has(q[0])) this.openAt(m[1], m[2], m[3]);
+    if (m && !/^[>#:]/.test(q) && !this.providers.has(q[0])) this.openAt(this.editor.window(), m[1], m[2], m[3]);
   }
-  // Open `path` at `line` and `column` as typed after it (`path:line:col`;
-  // either may be missing).
-  openAt(path, line, column) {
-    if (line) this.editor.openAt(path, Number(line), column ? Number(column) : 1);
-    else this.editor.open(path);
+  // Open `path` in window `win` at `line` and `column` as typed after it
+  // (`path:line:col`; either may be missing).
+  openAt(win, path, line, column) {
+    if (line) this.editor.openAt(win, path, Number(line), column ? Number(column) : 1);
+    else this.editor.open(win, path);
   }
 
   // Pick a value from a list (`o`: a PickOptions, types/fresh.d.js).
@@ -375,20 +378,57 @@ export class Palette {
    *   dir: String | Null,
    *   hidden: Boolean | Null,
    * ) => Promise<String[]> */
-  pickFile(title, dir, hidden) {
+  pickFile(title, dir, hidden) { return this.pick(title, dir, hidden, false); }
+
+  // Pick a folder (Switch Project's, as the editor's browser chooses one):
+  // as `pickFile`, but Enter chooses a folder: the one the text names,
+  // else the folder's row selected ("./", first: the folder shown), else
+  // (no row) the folder shown; on a file's row it does nothing, and "../"
+  // goes up.
+  /** method pickFolder(title: String, dir: String | Null) => Promise<String[]> */
+  pickFolder(title, dir) { return this.pick(title, dir, null, true); }
+
+  // A file, or a folder (`folder`), picked folder by folder.
+  /** method pick(
+   *   title: String,
+   *   dir: String | Null,
+   *   hidden: Boolean | Null,
+   *   folder: Boolean,
+   * ) => Promise<String[]> */
+  pick(title, dir, hidden, folder) {
     const ed = this.editor;
-    const picker = new FilePicker(hidden ?? ed.showHidden());
+    const picker = new FilePicker(ed.window(), hidden ?? ed.showHidden(), folder);
     // Each row shown, by its palette row.
     /** const shown: Map<PaletteItem, Pickable> */
     const shown = new Map();
     return new Promise((resolve) => {
-      // Show folder `path`, the text gone: whether it could be listed.
-      /** let into: (String) => Promise<Boolean> */
-      let into = async (_path) => false;
+      // The folder last gone to (the one shown once it is listed): typed
+      // text is read against it, so what is typed while a folder is
+      // listed lands in that folder.
+      let target = "";
+      // The folders gone to, listed one after another: whether the last
+      // could be.
+      /** let going: Promise<Boolean> */
+      let going = Promise.resolve(true);
+      // Go to folder `path`, the text kept (`keep`) or gone: whether it
+      // could be listed (if not, the folder shown stays).
+      /** let into: (String, Boolean) => Promise<Boolean> */
+      let into = async (_path, _keep) => false;
       /** const rows: (String) => Promise<PaletteItem[]> */
       const rows = async (q) => {
-        // Text naming a folder: that folder's rows (`into` asks for them).
-        if (q.endsWith("/") && q !== "/" && await into(joined(picker.at, q))) return this.items;
+        // Text with a "/": the folder it names is gone to and the text
+        // keeps what follows (as the editor's browser does), at once, so
+        // the next keys add to it; a folder that cannot be listed gives
+        // the text back.
+        const cut = q.lastIndexOf("/");
+        if (cut >= 0) {
+          const head = q.slice(0, cut + 1);
+          this.query = q.slice(cut + 1);
+          this.focusInput(false);
+          if (await into(joined(target, head), true)) return this.items;
+          this.query = head + this.query;
+          this.focusInput(false);
+        }
         shown.clear();
         return picker.rows(q).map((r) => {
           const it = givenItem(r.label, null);
@@ -398,47 +438,72 @@ export class Palette {
       };
       /** const spec: PromptSpec */
       const spec = {
-        ...promptSpec(title, "", "", rows, (_q) => {}, (_it) => {}, (it, q) => {
-          for (const r of found(it === undefined ? undefined : shown.get(it))) { resolve([r.path]); return; }
+        // (Once the folders gone to are listed: a row of a folder left
+        // is no longer one.)
+        ...promptSpec(title, "", "", rows, (_q) => {}, (_it) => {}, (it, q) => { void going.then(() => {
+          const row = found(it === undefined ? undefined : shown.get(it));
+          if (folder) {
+            // The folder the text names, else the selected row's, else
+            // the one shown.
+            const chosen = () => {
+              for (const r of row.filter((x) => !x.dir)) ed.report(`${r.label}: not a folder`);
+              resolve(row.length > 0 ? row.filter((r) => r.dir).map((r) => r.path) : [picker.at]);
+            };
+            if (q === "") { chosen(); return; }
+            const path = joined(picker.at, q);
+            picker.is(path, true).then((yes) => { if (yes) resolve([path]); else chosen(); });
+            return;
+          }
+          for (const r of row) { resolve([r.path]); return; }
           if (q === "") { resolve([]); return; }
           const path = joined(picker.at, q);
-          picker.isFile(path).then((yes) => {
+          picker.is(path, false).then((yes) => {
             if (!yes) ed.report(`${q}: not a file`);
             resolve(yes ? [path] : []);
           });
-        }, () => { resolve([]); }),
+        }); }, () => { resolve([]); }),
         key: (e) => {
-          if (e.key === "Backspace" && this.query === "" && picker.at !== "/") { into(parentOf(picker.at)); return true; }
+          if (e.key === "Backspace" && this.query === "" && target !== "/") { into(parentOf(target), false); return true; }
           if (e.altKey && e.code === "Period") { picker.hidden = !picker.hidden; this.changed(); return true; }
           return false;
         },
         enter: (it) => {
           for (const r of found(it === undefined ? undefined : shown.get(it))) {
+            // Picking a folder, a folder's row is chosen and a file's is
+            // nothing (unless the text names a folder); "../" goes up.
+            if (folder && !r.up) return !r.dir && this.query === "";
             if (!r.dir) return false;
-            into(r.path);
+            into(r.path, false);
             return true;
           }
           return false;
         },
       };
-      into = async (path) => {
-        if (!(await picker.go(path)) || !this.showing(spec)) return false;
-        this.query = "";
-        this.setHint(spec, shownFrom(ed.root(), picker.at));
-        this.focusInput(false);
-        await this.changed();
-        return true;
+      into = (path, keep) => {
+        target = path;
+        if (!keep) { this.query = ""; this.focusInput(false); }
+        going = going.then(async () => {
+          if (!(await picker.go(path))) { target = picker.at; return false; }
+          if (!this.showing(spec)) return false;
+          this.setHint(spec, shownFrom(ed.root(), picker.at));
+          await this.changed();
+          return true;
+        });
+        return going;
       };
       this.show(spec);
       // The folder it starts in (the workspace's, when that one is gone).
       const root = ed.root();
-      const start = async () => {
-        if (!(await picker.go(startFolder(dir, ed.activeFile(), root)))) await picker.go(root);
-        if (!this.showing(spec)) return;
+      const first = startFolder(dir, ed.activeFile(), root);
+      target = first;
+      going = (async () => {
+        if (!(await picker.go(first))) await picker.go(root);
+        if (target === first) target = picker.at;
+        if (!this.showing(spec)) return false;
         this.setHint(spec, shownFrom(root, picker.at));
         await this.changed();
-      };
-      start();
+        return true;
+      })();
     });
   }
 

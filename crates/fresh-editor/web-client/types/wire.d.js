@@ -218,7 +218,7 @@
 
 /** type GlobalState = {state: Dict<Dict<Json>>} */
 
-/** type HelloReply = {client: Number, ordered: String[], workspace: Json} */
+/** type HelloReply = {client: Number, ordered: String[], attached: Boolean} */
 
 // The manual as the editor shows it, in the read-only buffer named `name`
 // (`*Fresh Manual*`): its text as drawn (the escape codes in it hidden, as
@@ -247,6 +247,11 @@
 // insertion, `new_count == 0` a pure deletion, both non-zero a
 // replacement. Equal regions between hunks are not reported.
 /** type LineDiffHunk = {oldStart: Number, oldCount: Number, newStart: Number, newCount: Number} */
+
+// Whether an operation that may be skipped (`ignore_existing`) was made.
+/** type Made = {made: Boolean} */
+
+/** type MintedWindow = {id: WindowId} */
 
 // None when the name stands for no file of a known language. `syntax`:
 // the grammar its text is highlighted with (none for a language only
@@ -456,6 +461,13 @@
 /** type VirtualSpaceMode = "off" | "block" | "on" */
 
 /** type Watching = {watch: Number} */
+
+// A window's id: the durable identity (`ws-…`) of its workspace — a
+// project-rooted unit of editor state (file tree, language servers,
+// splits, buffers) the user switches between as a whole. It is unique
+// across processes and machines and kept across restarts, so it still
+// names the same workspace after the editor comes back.
+/** type WindowId = String */
 
 /** type WindowState = {state: Dict<Dict<Json>>} */
 

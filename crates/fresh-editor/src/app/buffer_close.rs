@@ -343,7 +343,7 @@ impl Editor {
             "buffer_closed",
             fresh_core::hooks::HookArgs::BufferClosed {
                 buffer_id: id,
-                window_id: self.active_window.0,
+                window_id: self.active_window.clone(),
             },
         );
         // The sidebar sections scoped to this buffer go with it.

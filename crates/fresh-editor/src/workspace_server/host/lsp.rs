@@ -1227,11 +1227,18 @@ pub struct Lsp {
 }
 
 impl Lsp {
-    /// The servers of `ws`, as `config` declares them (`lsp`).
-    pub fn new(ws: Arc<Root>, config: &Config, on_notify: OnNotify, on_request: OnRequest) -> Self {
+    /// The servers of workspace `id` on `ws`, as `config` declares them
+    /// (`lsp`).
+    pub fn new(
+        id: &fresh_core::WindowId,
+        ws: Arc<Root>,
+        config: &Config,
+        on_notify: OnNotify,
+        on_request: OnRequest,
+    ) -> Self {
         let root_uri = path_to_file_uri(&ws.root).and_then(|u| u.parse().ok());
         // One client per workspace, its own bridge drained by its pump.
-        let mut manager = LspManager::new(fresh_core::WindowId(0), root_uri);
+        let mut manager = LspManager::new(id.clone(), root_uri);
         let bridge = AsyncBridge::new();
         manager.set_runtime(runtime().clone(), bridge.clone());
         // Its servers run on the workspace's host, as the editor's do on

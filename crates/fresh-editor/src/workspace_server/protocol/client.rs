@@ -17,6 +17,13 @@
 //! calling thread, every event the server sent before it: what the server
 //! did before a call returned is there for the caller's next look.
 //!
+//! A [`Client`] is a connection; [`Client::in_workspace`] is a handle to it
+//! for one workspace (an editor window's), which names that workspace
+//! (`workspace`, its `stable_id`) on every request it sends: the server
+//! routes requests by the workspace they name and keeps no record of what a
+//! client looks at. A workspace's events come tagged with it, and go to the
+//! followers of that workspace's handles.
+//!
 //! Dropping the last handle to the client ends its event stream, and the
 //! server forgets the client: what it opened is closed, its processes
 //! killed.
@@ -36,16 +43,20 @@ use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWriteExt, BufRead
 use tokio::net::TcpStream;
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
 
-use super::msg::{self, Event, Request, Route};
+use super::msg::{self, Event, Request, Route, WindowId};
 use crate::workspace_server::host::{error, orchestrator::Orchestrator};
 
 /// Events kept for a route nobody follows yet, at most.
 const EARLY_KEEP: usize = 4096;
 
+/// A route in a workspace: the events a workspace's handle follows
+/// (none: events about no workspace).
+type Followed = (Option<WindowId>, Route);
+
 #[derive(Default)]
 struct Routes {
-    followers: HashMap<Route, UnboundedSender<Event>>,
-    early: HashMap<Route, Vec<Event>>,
+    followers: HashMap<Followed, UnboundedSender<Event>>,
+    early: HashMap<Followed, Vec<Event>>,
     other: Option<UnboundedSender<Event>>,
     /// Events about no route that came before anyone took them
     /// ([`Client::events`]).
@@ -224,9 +235,13 @@ impl Drop for Inner {
 }
 
 /// A connected client. Cheap to clone; every clone is the same client.
+/// One made for a workspace ([`Client::in_workspace`]) names it on each
+/// request it sends.
 #[derive(Clone)]
 pub struct Client {
     inner: Arc<Inner>,
+    /// The workspace this handle's requests are about.
+    workspace: Option<WindowId>,
 }
 
 /// The operations sent in order ([`msg::Operation::ordered`]).
@@ -236,17 +251,17 @@ fn is_ordered(op: &str) -> bool {
 
 impl Client {
     /// Say hello to the server at `addr` (the address it printed,
-    /// `http://host:port/?token=…`), viewing `workspace`, and start reading
-    /// events. Must be called inside a Tokio runtime.
-    pub async fn connect(addr: &str, workspace: Option<u64>) -> Result<(Client, msg::HelloReply)> {
-        Self::start(addr, workspace).await
+    /// `http://host:port/?token=…`), and start reading events. Must be
+    /// called inside a Tokio runtime.
+    pub async fn connect(addr: &str) -> Result<(Client, msg::HelloReply)> {
+        Self::start(addr).await
     }
 
-    /// A client of the server running in this process, viewing
-    /// `workspace`: said hello to directly (no runtime is needed; its
-    /// events are delivered when it is pumped, [`Client::pump`]).
-    pub fn attach(orch: Arc<Orchestrator>, workspace: Option<u64>) -> Client {
-        let client = orch.hub.register(workspace);
+    /// A client of the server running in this process: said hello to
+    /// directly (no runtime is needed; its events are delivered when it is
+    /// pumped, [`Client::pump`]).
+    pub fn attach(orch: Arc<Orchestrator>) -> Client {
+        let client = orch.hub.register();
         let events = orch
             .hub
             .take_stream(client)
@@ -277,14 +292,43 @@ impl Client {
         if let Err(e) = started {
             tracing::warn!("workspace server: its events wait for the editor's ticks: {e}");
         }
-        Client { inner }
+        Client {
+            inner,
+            workspace: None,
+        }
     }
 
-    async fn start(addr: &str, workspace: Option<u64>) -> Result<(Client, msg::HelloReply)> {
+    /// This connection, as the handle of workspace `workspace`: every
+    /// request it sends names the workspace (`workspace`), and what it
+    /// follows are that workspace's events.
+    pub fn in_workspace(&self, workspace: WindowId) -> Client {
+        Client {
+            inner: self.inner.clone(),
+            workspace: Some(workspace),
+        }
+    }
+
+    /// The workspace this handle's requests name.
+    pub fn workspace(&self) -> Option<&WindowId> {
+        self.workspace.as_ref()
+    }
+
+    /// `args` as this handle sends them: naming its workspace, unless they
+    /// name one already (a request about another workspace:
+    /// `workspace.close`, `workspace.set`).
+    fn stamped(&self, mut args: Value) -> Value {
+        if let (Some(ws), Some(obj)) = (&self.workspace, args.as_object_mut()) {
+            obj.entry("workspace")
+                .or_insert_with(|| Value::from(ws.as_str()));
+        }
+        args
+    }
+
+    async fn start(addr: &str) -> Result<(Client, msg::HelloReply)> {
         let server = Server::parse(addr)?;
         let transport = Transport::Http(server.clone());
         let reply = transport
-            .send(with_op(msg::Hello::OP, None, &msg::Hello { workspace })?)
+            .send(with_op(msg::Hello::OP, None, &msg::Hello {})?)
             .await?;
         let hello: msg::HelloReply = serde_json::from_value(reply)?;
         let events = open_events(&server, hello.client).await?;
@@ -323,7 +367,13 @@ impl Client {
                 here: Some(here),
             }
         });
-        Ok((Client { inner }, hello))
+        Ok((
+            Client {
+                inner,
+                workspace: None,
+            },
+            hello,
+        ))
     }
 
     /// Every event the server sent so far delivered to its follower by the
@@ -354,7 +404,7 @@ impl Client {
 
     /// Send `op` with `args` (an object); its reply.
     pub async fn request(&self, op: &str, args: Value) -> Result<Value> {
-        self.inner.request(op, args).await
+        self.inner.request(op, self.stamped(args)).await
     }
 
     /// `op` with `args` (an object), made from a thread that is no
@@ -362,6 +412,7 @@ impl Client {
     /// reply, waited for. The server in this process answers on the calling
     /// thread; one over HTTP is sent from the client's queue.
     pub fn request_here(&self, op: &str, args: &Value) -> Result<Value> {
+        let args = &self.stamped(args.clone());
         let queue = match (&self.inner.transport, &self.inner.here) {
             (Transport::InProcess(orch), _) => {
                 return dispatch_here(orch, &with_op(op, Some(self.inner.client), args)?)
@@ -401,7 +452,7 @@ impl Client {
         failed: impl FnOnce(anyhow::Error) + Send + 'static,
     ) {
         let args = match serde_json::to_value(req) {
-            Ok(args) => args,
+            Ok(args) => self.stamped(args),
             Err(e) => return failed(e.into()),
         };
         let queue = match (&self.inner.transport, &self.inner.here) {
@@ -425,11 +476,12 @@ impl Client {
         }
     }
 
-    /// The events about `route`, from now on (and any that came before
-    /// anyone followed it). One follower per route: a second replaces the
-    /// first.
+    /// The events about `route` in this handle's workspace, from now on
+    /// (and any that came before anyone followed it). One follower per
+    /// route: a second replaces the first.
     pub fn follow(&self, route: Route) -> UnboundedReceiver<Event> {
         let (tx, rx) = unbounded_channel();
+        let route = (self.workspace.clone(), route);
         let mut r = self.inner.routes.lock().unwrap_or_else(|e| e.into_inner());
         for ev in r.early.remove(&route).unwrap_or_default() {
             let _ = tx.send(ev);
@@ -440,6 +492,7 @@ impl Client {
 
     /// Stop following `route`; later events about it are dropped.
     pub fn unfollow(&self, route: Route) {
+        let route = (self.workspace.clone(), route);
         let mut r = self.inner.routes.lock().unwrap_or_else(|e| e.into_inner());
         r.followers.remove(&route);
         r.early.remove(&route);
@@ -485,15 +538,23 @@ impl Inner {
         let mut queued = self.queued.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(rx) = queued.as_mut() {
             while let Ok(v) = rx.try_recv() {
-                self.deliver(Event::parse(Value::clone(&v)));
+                self.deliver(Value::clone(&v));
             }
         }
     }
 
-    fn deliver(&self, ev: Event) {
+    /// Event `v` to whoever follows its route in the workspace it is
+    /// tagged with (`workspace`), or to the stream of everything else.
+    fn deliver(&self, v: Value) {
+        let workspace = v
+            .get("workspace")
+            .and_then(Value::as_str)
+            .map(WindowId::from_string);
+        let ev = Event::parse(v);
         let mut r = self.routes.lock().unwrap_or_else(|e| e.into_inner());
         match ev.route() {
             Some(route) => {
+                let route = (workspace, route);
                 if let Some(tx) = r.followers.get(&route) {
                     if tx.send(ev).is_ok() {
                         return;
@@ -805,7 +866,7 @@ async fn open_events(server: &Server, client: u64) -> Result<EventStream> {
 
 /// Read Server-Sent Events, each `data:` line's JSON to `on`, until the
 /// stream ends.
-async fn read_events(mut s: EventStream, mut on: impl FnMut(Event)) {
+async fn read_events(mut s: EventStream, mut on: impl FnMut(Value)) {
     let mut pending: Vec<u8> = Vec::new();
     let mut data = String::new();
     loop {
@@ -832,7 +893,7 @@ async fn read_events(mut s: EventStream, mut on: impl FnMut(Event)) {
             if line.is_empty() {
                 if !data.is_empty() {
                     if let Ok(v) = serde_json::from_str::<Value>(&data) {
-                        on(Event::parse(v));
+                        on(v);
                     }
                     data.clear();
                 }
@@ -870,7 +931,7 @@ mod tests {
         let server = Server::parse(&format!("http://{addr}/?token=t")).unwrap();
         let s = open_events(&server, 1).await.unwrap();
         let mut got = Vec::new();
-        read_events(s, |e| got.push(e)).await;
+        read_events(s, |e| got.push(Event::parse(e))).await;
         assert!(matches!(got[0], Event::TermExit { term: 4 }));
         assert!(matches!(&got[1], Event::Other(v) if v["ev"] == "x"));
         assert_eq!(got.len(), 2);

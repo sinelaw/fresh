@@ -22,7 +22,10 @@
 //! beside it. When the server starts, every workspace kept is listed
 //! asleep: nothing runs for it, and its host is not reached, until a client
 //! views it, a window takes it up, or it is opened again; one whose agents
-//! were running starts at once, to take them up. A workspace that cannot
+//! were running starts at once, to take them up. One an editor window took
+//! up goes back to sleep when its last window goes, unless a connected
+//! client works in it (a request of the client named it) or it was opened
+//! (`workspace.open`) or started for its agents. A workspace that cannot
 //! be started (its host unreachable, its folder gone) stays listed with
 //! why, to retry or dismiss.
 
@@ -38,9 +41,10 @@ use crate::workspace_server::host::root::{self, Fs, Root};
 use crate::workspace_server::host::workspace::{args, Workspace};
 use crate::workspace_server::protocol::msg::{self, Request as _};
 use anyhow::{anyhow, Result};
+use fresh_core::WindowId;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -56,8 +60,9 @@ pub fn now_ms() -> u64 {
 /// What the user gave a workspace, and when it was made and last worked in.
 #[derive(Clone, Debug)]
 pub struct Meta {
-    /// Its identity in the registry, which outlives this server's ids.
-    pub stable_id: String,
+    /// Its identity: the editor window's, the registry's, the one
+    /// requests name it by (`workspace`).
+    pub stable_id: WindowId,
     /// Its host, as the registry keeps it.
     pub host: SessionAuthoritySpec,
     /// The user's name for it; without one, it is named after its agent's
@@ -80,7 +85,7 @@ impl Meta {
     pub fn new(host: SessionAuthoritySpec) -> Self {
         let now = now_ms();
         Meta {
-            stable_id: crate::workspace::generate_stable_id(),
+            stable_id: WindowId::generate(),
             host,
             name: None,
             folder: String::new(),
@@ -96,24 +101,28 @@ impl Meta {
 /// A workspace as the registry keeps it.
 #[derive(Clone, Debug)]
 pub struct Record {
-    pub id: u64,
+    /// Where it is listed (the order the server listed it in).
+    pub seq: u64,
     pub root: String,
     pub trusted: bool,
     pub meta: Meta,
 }
 
 impl Record {
-    /// The workspace the registry found as `e`, under this server's `id`;
-    /// none for a file that predates durable ids (its window gives it one
-    /// when it next saves it).
-    fn found(id: u64, e: PersistedWindow) -> Option<Record> {
+    /// The workspace the registry found as `e`, listed `seq`th; none for a
+    /// file that predates durable ids (its window gives it one when it next
+    /// saves it).
+    fn found(seq: u64, e: PersistedWindow) -> Option<Record> {
+        if !e.durable {
+            return None;
+        }
         let k = e.kept;
         Some(Record {
-            id,
+            seq,
             root: e.root.to_string_lossy().into_owned(),
             trusted: k.trusted,
             meta: Meta {
-                stable_id: e.stable_id?,
+                stable_id: e.id,
                 host: e.authority_spec,
                 name: Some(e.label).filter(|l| !l.trim().is_empty()),
                 folder: k.folder,
@@ -151,7 +160,7 @@ impl Record {
             kept: &self.kept(),
         });
         if let Err(e) = written {
-            tracing::warn!("workspace {}: {e:#}", self.id);
+            tracing::warn!("workspace {}: {e:#}", self.meta.stable_id);
         }
     }
 
@@ -161,7 +170,7 @@ impl Record {
         let written =
             registry.write_kept(Path::new(&self.root), &self.meta.stable_id, &self.kept());
         if let Err(e) = written {
-            tracing::warn!("workspace {}: {e:#}", self.id);
+            tracing::warn!("workspace {}: {e:#}", self.meta.stable_id);
         }
     }
 }
@@ -270,7 +279,7 @@ fn fold_server_files(registry: &Registry) -> Result<()> {
             meta.worktree = w.worktree;
             meta.resume = w.resume;
             Record {
-                id: 0,
+                seq: 0,
                 root: w.root,
                 trusted: w.trusted,
                 meta,
@@ -290,10 +299,12 @@ fn fold_server_files(registry: &Registry) -> Result<()> {
 
 pub struct Orchestrator {
     pub hub: Arc<Hub>,
-    workspaces: Mutex<BTreeMap<u64, Arc<Workspace>>>,
+    /// The started workspaces, by `stable_id`: each request names the one
+    /// it is about (`workspace`).
+    workspaces: Mutex<BTreeMap<WindowId, Arc<Workspace>>>,
     /// Workspaces kept that are not started: asleep, or, with why, ones
     /// that could not be started.
-    asleep: Mutex<BTreeMap<u64, (Record, Option<String>)>>,
+    asleep: Mutex<BTreeMap<WindowId, (Record, Option<String>)>>,
     /// The dock's folders, in order.
     folders: Mutex<Vec<String>>,
     next: AtomicU64,
@@ -310,27 +321,33 @@ pub struct Orchestrator {
     /// brought, each on the window's own backend ([`Self::adopt`]), that no
     /// client has opened since (the windows keep them), and ones on the
     /// agent here, which go with this server.
-    adopted: Mutex<std::collections::HashSet<u64>>,
+    adopted: Mutex<HashSet<WindowId>>,
     /// How many editor windows are clients of each workspace
     /// ([`Self::adopt`]); a workspace they hold is not closed under them.
-    windows: Mutex<BTreeMap<u64, usize>>,
+    windows: Mutex<BTreeMap<WindowId, usize>>,
     /// Held while a workspace is found or made for a folder, so two asking
     /// for one folder at once get one workspace.
     joining: Mutex<()>,
     /// The whole registry has been read ([`Self::load`]): until something
     /// lists every workspace, only the folders asked for are read.
     loaded: std::sync::atomic::AtomicBool,
-    /// The workspaces a client of the server asked for (opened from the
-    /// dock, viewed, started again, taken up with their agents): they stay
-    /// started when the last editor window on them goes. Others a window
-    /// started go back to sleep with it.
-    held: Mutex<std::collections::HashSet<u64>>,
+    /// A client has said `hello`: the next one attaches to the running
+    /// session rather than starting it.
+    greeted: std::sync::atomic::AtomicBool,
+    /// The workspaces kept started whoever works in them: opened from the
+    /// dock (`workspace.open`), or started to take their agents up. They,
+    /// and those a connected client works in (its requests named them,
+    /// [`Hub::join`]), stay started when the last editor window on them
+    /// goes ([`Self::is_held`]); others a window started go back to sleep
+    /// with it.
+    held: Mutex<HashSet<WindowId>>,
     /// The composite buffers laid out for clients that run the editor's
     /// plugins (`composite.*`).
     composites: crate::workspace_server::host::composites::Composites,
     /// The plugins' staging directories (`scratch.*`).
     scratch: crate::workspace_server::host::scratch::Scratch,
-    /// Each client's file-explorer decorations and slot overrides.
+    /// Each client's file-explorer decorations and slot overrides, in each
+    /// workspace.
     explorers: crate::workspace_server::host::explorer::Explorers,
     /// Each client's session layers over the configuration (`config.set`,
     /// `config.declare`).
@@ -359,6 +376,9 @@ pub struct Open<'a> {
     pub worktree: Option<WorktreePlan<'a>>,
     pub name: Option<&'a str>,
     pub folder: &'a str,
+    /// The id a new workspace takes (`window.mint`'s, for the window
+    /// prepared for it); none: a new one.
+    pub id: Option<&'a WindowId>,
 }
 
 impl<'a> Open<'a> {
@@ -374,6 +394,7 @@ impl<'a> Open<'a> {
             worktree: None,
             name: None,
             folder: "",
+            id: None,
         }
     }
 }
@@ -429,6 +450,7 @@ impl Orchestrator {
             windows: Mutex::default(),
             joining: Mutex::default(),
             loaded: std::sync::atomic::AtomicBool::new(false),
+            greeted: std::sync::atomic::AtomicBool::new(false),
             held: Mutex::default(),
             composites: Default::default(),
             scratch: Default::default(),
@@ -476,13 +498,14 @@ impl Orchestrator {
         )
     }
 
-    /// The folder whose configuration client `client` follows: its
-    /// workspace's root, or the server's own folder when it views none.
-    fn config_root(&self, client: u64) -> PathBuf {
-        match self.viewed(client) {
-            Ok(s) => s.ws.root.clone(),
-            Err(_) => std::env::current_dir().unwrap_or_default(),
-        }
+    /// The folder whose configuration request `m` of client `client`
+    /// reads: the root of the workspace it names (the project's layer is
+    /// that folder's), or the server's own folder when it names none.
+    fn config_root(&self, client: u64, m: &Value) -> Result<PathBuf> {
+        Ok(match named_in(m)? {
+            Some(_) => self.named(client, m)?.ws.root.clone(),
+            None => std::env::current_dir().unwrap_or_default(),
+        })
     }
 
     /// The configuration client `client` reads: the editor's for its
@@ -492,22 +515,24 @@ impl Orchestrator {
         self.session_config.resolve(client, &self.config_for(root))
     }
 
-    /// The configuration client `client` reads, for the folder it follows
-    /// ([`Self::config_root`]).
-    fn config_of(&self, client: u64) -> Config {
-        self.client_config(client, &self.config_root(client))
+    /// The configuration request `m` of client `client` reads, for the
+    /// folder it names ([`Self::config_root`]).
+    fn config_of(&self, client: u64, m: &Value) -> Result<Config> {
+        Ok(self.client_config(client, &self.config_root(client, m)?))
     }
 
-    /// The settings UI's view of client `client`'s configuration, for `f`.
+    /// The settings UI's view of client `client`'s configuration, for the
+    /// folder request `m` names, for `f`.
     fn with_settings_ui<R>(
         &self,
         client: u64,
+        m: &Value,
         f: impl FnOnce(&crate::workspace_server::host::settings_ui::Workspace) -> Result<R>,
     ) -> Result<R> {
         let Some(dirs) = self.directories() else {
             fail!(Failed, "the editor's config folder cannot be found");
         };
-        let root = self.config_root(client);
+        let root = self.config_root(client, m)?;
         let config = self.client_config(client, &root);
         let plugins = self.session_config.schemas(client);
         let tokens = self.session_config.tokens(client);
@@ -523,8 +548,8 @@ impl Orchestrator {
     /// Request `op` of client `client` that [`Self::dispatch`] does not
     /// carry out itself: the editor's keymap and settings (see
     /// [`crate::workspace_server::host::settings`]) as its configuration for
-    /// the client's workspace has them, and `config.*`, that configuration;
-    /// any other operation, the workspace the client views.
+    /// the workspace the request names has them, and `config.*`, that
+    /// configuration; any other operation, the workspace it names.
     fn dispatch_settings(&self, client: u64, op: &str, m: &Value) -> Result<Value> {
         use crate::workspace_server::host::settings;
         use crate::workspace_server::host::settings_ui;
@@ -537,23 +562,23 @@ impl Orchestrator {
         Ok(match op {
             msg::KeymapGet::OP => {
                 let _: msg::KeymapGet = args(op, m)?;
-                serde_json::to_value(settings::keymap(&self.config_of(client)))?
+                serde_json::to_value(settings::keymap(&self.config_of(client, m)?))?
             }
             msg::SettingsGet::OP => {
                 let _: msg::SettingsGet = args(op, m)?;
-                serde_json::to_value(settings::settings(&self.config_of(client))?)?
+                serde_json::to_value(settings::settings(&self.config_of(client, m)?)?)?
             }
             msg::ConfigGet::OP => {
                 let _: msg::ConfigGet = args(op, m)?;
-                resolved(self.config_of(client))?
+                resolved(self.config_of(client, m)?)?
             }
             // A plugin's `setSetting`, for the client's session, as the
             // editor's `handle_set_setting` checks and keeps it.
             msg::ConfigSet::OP => {
                 let r: msg::ConfigSet = args(op, m)?;
-                let now = self.config_of(client);
+                let now = self.config_of(client, m)?;
                 self.session_config.set(client, &now, &r.path, r.value)?;
-                resolved(self.config_of(client))?
+                resolved(self.config_of(client, m)?)?
             }
             // A plugin's settings field declared (`defineConfigX`): its
             // default, for the client's session, as the editor's
@@ -562,7 +587,7 @@ impl Orchestrator {
                 let r: msg::ConfigDeclare = args(op, m)?;
                 self.session_config
                     .declare(client, r.plugin, &r.method, &r.field, &r.options, &r.order)?;
-                resolved(self.config_of(client))?
+                resolved(self.config_of(client, m)?)?
             }
             msg::StatusRegister::OP => {
                 let r: msg::StatusRegister = args(op, m)?;
@@ -576,14 +601,15 @@ impl Orchestrator {
                 // file's `.editorconfig` (read through the workspace's
                 // filesystem), then the language's and global settings.
                 let mut buffer = crate::state::BufferSettings::default();
-                if let (Some(path), Ok(s)) = (&r.path, self.viewed(client)) {
+                if let (Some(path), Some(_)) = (&r.path, named_in(m)?) {
+                    let s = self.named(client, m)?;
                     buffer.editorconfig = crate::services::editorconfig::resolve_for_file(
                         &*s.ws.fs(),
                         Path::new(path),
                     );
                 }
                 buffer.apply_config(&crate::config::BufferConfig::resolve(
-                    &self.config_of(client),
+                    &self.config_of(client, m)?,
                     r.language.as_deref(),
                 ));
                 serde_json::to_value(msg::Indentation {
@@ -593,24 +619,40 @@ impl Orchestrator {
             }
             msg::SettingsPagesGet::OP => {
                 let r: msg::SettingsPagesGet = args(op, m)?;
-                serde_json::to_value(self.with_settings_ui(client, |w| settings_ui::get(w, r))?)?
+                serde_json::to_value(self.with_settings_ui(client, m, |w| settings_ui::get(w, r))?)?
             }
             msg::SettingsEntryGet::OP => {
                 let r: msg::SettingsEntryGet = args(op, m)?;
-                serde_json::to_value(self.with_settings_ui(client, |w| settings_ui::entry(w, r))?)?
+                serde_json::to_value(
+                    self.with_settings_ui(client, m, |w| settings_ui::entry(w, r))?,
+                )?
             }
             msg::SettingsEntrySave::OP => {
                 let r: msg::SettingsEntrySave = args(op, m)?;
                 serde_json::to_value(
-                    self.with_settings_ui(client, |w| settings_ui::entry_save(w, r))?,
+                    self.with_settings_ui(client, m, |w| settings_ui::entry_save(w, r))?,
                 )?
+            }
+            msg::ConfigNewLine::OP => {
+                let r: msg::ConfigNewLine = args(op, m)?;
+                let config = self.config_of(client, m)?;
+                let language = r.language.as_deref();
+                let own = language.and_then(|l| config.languages.get(l));
+                serde_json::to_value(msg::NewLineConfig {
+                    auto_indent: crate::config::BufferConfig::resolve(&config, language)
+                        .auto_indent,
+                    indent: own.and_then(|l| l.indent.clone()).filter(|i| !i.is_empty()),
+                    edit_rules: own
+                        .map(|l| l.edit_rules.iter().map(|r| r.rule().clone()).collect())
+                        .unwrap_or_default(),
+                })?
             }
             // As the editor's `handle_save_setting` checks the path and
             // writes it (`persist_config_pointer`).
             msg::SettingsSave::OP => {
                 let r: msg::SettingsSave = args(op, m)?;
                 let layer = r.layer.clone();
-                let written = self.with_settings_ui(client, |w| settings_ui::save(w, r))?;
+                let written = self.with_settings_ui(client, m, |w| settings_ui::save(w, r))?;
                 // The files hold them now: a session's value there is
                 // superseded, as the editor's is.
                 for pointer in &written {
@@ -620,8 +662,49 @@ impl Orchestrator {
                     self.hub.broadcast(&json!({ "ev": "settings.changed" }));
                 }
                 serde_json::to_value(
-                    self.with_settings_ui(client, |w| settings_ui::after_save(w, &layer))?,
+                    self.with_settings_ui(client, m, |w| settings_ui::after_save(w, &layer))?,
                 )?
+            }
+            msg::KeymapBind::OP => {
+                let r: msg::KeymapBind = args(op, m)?;
+                use crate::app::keybinding_editor::helpers as kb;
+                let Some(seq) = crate::input::keybindings::parse_key_seq(&r.keys) else {
+                    fail!(BadRequest, "{}: not a key the editor reads", r.keys);
+                };
+                let chord = seq
+                    .keys()
+                    .iter()
+                    .map(|k| crate::config::KeyPress {
+                        key: kb::key_code_to_config_name(k.code()),
+                        modifiers: kb::modifiers_to_config_names(k.mods()),
+                    })
+                    .collect();
+                let single = seq.single().map(|k| (k.code(), k.mods()));
+                // The keybinding editor's context for a binding of the
+                // whole editor.
+                let binding = kb::custom_binding(single, chord, &r.action, "normal");
+                let root = self.config_root(client, m)?;
+                let mut keybindings = self.client_config(client, &root).keybindings;
+                let (removes, adds) = if r.remove {
+                    (vec![binding], Vec::new())
+                } else {
+                    (Vec::new(), vec![binding])
+                };
+                kb::apply_keybinding_changes(&mut keybindings, &removes, adds);
+                let Some(dirs) = self.directories() else {
+                    fail!(Failed, "the editor's config folder cannot be found");
+                };
+                let pointer = "/keybindings";
+                crate::app::persist_config_pointer_in(
+                    dirs,
+                    &root,
+                    pointer,
+                    serde_json::to_value(&keybindings)?,
+                )
+                .map_err(|e| err(Code::Failed, format!("keybindings: {e}")))?;
+                self.session_config.saved(pointer);
+                self.hub.broadcast(&json!({ "ev": "settings.changed" }));
+                json!({})
             }
             msg::ConfigSave::OP => {
                 let r: msg::ConfigSave = args(op, m)?;
@@ -632,7 +715,7 @@ impl Orchestrator {
                 let Some(dirs) = self.directories() else {
                     fail!(Failed, "the editor's config folder cannot be found");
                 };
-                let root = self.config_root(client);
+                let root = self.config_root(client, m)?;
                 crate::app::persist_config_pointer_in(dirs, &root, &pointer, r.value)
                     .map_err(|e| err(Code::Failed, format!("saveSetting({}): {e}", r.path)))?;
                 // The file holds it now: a session's value there is
@@ -641,7 +724,7 @@ impl Orchestrator {
                 self.hub.broadcast(&json!({ "ev": "settings.changed" }));
                 json!({})
             }
-            _ => self.viewed(client)?.dispatch(client, op, m)?,
+            _ => self.named(client, m)?.dispatch(client, op, m)?,
         })
     }
 
@@ -654,11 +737,11 @@ impl Orchestrator {
 
     /// The workspace kept for `root` that an editor launched there reopens
     /// ([`registry::pick_active_window_for_cwd`]), by its stable id.
-    pub fn reopened_at(&self, root: &Path) -> Option<String> {
+    pub fn reopened_at(&self, root: &Path) -> Option<WindowId> {
         let found = self.registered(root, registry::WorkspaceScope::LaunchDir)?;
-        registry::pick_active_window_for_cwd(Some(&found), root)?
-            .stable_id
-            .clone()
+        registry::pick_active_window_for_cwd(Some(&found), root)
+            .filter(|w| w.durable)
+            .map(|w| w.id.clone())
     }
 
     /// The workspaces the registry keeps in `scope` of `at` (an editor's
@@ -688,7 +771,7 @@ impl Orchestrator {
 
     /// List the workspaces in `found` the server does not know yet, asleep.
     fn found(&self, found: &[PersistedWindow]) {
-        let mut known: std::collections::HashSet<String> = self
+        let mut known: HashSet<WindowId> = self
             .workspaces
             .lock()
             .unwrap()
@@ -698,13 +781,13 @@ impl Orchestrator {
         let mut asleep = self.asleep.lock().unwrap();
         known.extend(asleep.values().map(|(r, _)| r.meta.stable_id.clone()));
         for e in found {
-            if e.stable_id.as_ref().is_none_or(|sid| known.contains(sid)) {
+            if known.contains(&e.id) {
                 continue;
             }
-            let id = self.next.fetch_add(1, Ordering::SeqCst) + 1;
-            if let Some(r) = Record::found(id, e.clone()) {
+            let seq = self.next.fetch_add(1, Ordering::SeqCst) + 1;
+            if let Some(r) = Record::found(seq, e.clone()) {
                 known.insert(r.meta.stable_id.clone());
-                asleep.insert(id, (r, None));
+                asleep.insert(r.meta.stable_id.clone(), (r, None));
             }
         }
     }
@@ -728,8 +811,9 @@ impl Orchestrator {
         }
     }
 
-    pub fn workspace(&self, id: u64) -> Option<Arc<Workspace>> {
-        self.workspaces.lock().unwrap().get(&id).cloned()
+    /// The started workspace `id` (its `stable_id`).
+    pub fn workspace(&self, id: &WindowId) -> Option<Arc<Workspace>> {
+        self.workspaces.lock().unwrap().get(id).cloned()
     }
 
     /// Every workspace, in the order opened: the started ones, and the ones
@@ -738,11 +822,11 @@ impl Orchestrator {
         self.load(None);
         let sessions: Vec<Arc<Workspace>> =
             self.workspaces.lock().unwrap().values().cloned().collect();
-        let mut out: Vec<(u64, Value)> = sessions.iter().map(|s| (s.id, s.entry())).collect();
-        for (id, (r, why)) in self.asleep.lock().unwrap().iter() {
-            out.push((*id, asleep_entry(r, why.as_deref())));
+        let mut out: Vec<(u64, Value)> = sessions.iter().map(|s| (s.seq, s.entry())).collect();
+        for (r, why) in self.asleep.lock().unwrap().values() {
+            out.push((r.seq, asleep_entry(r, why.as_deref())));
         }
-        out.sort_by_key(|(id, _)| *id);
+        out.sort_by_key(|(seq, _)| *seq);
         out.into_iter().map(|(_, e)| e).collect()
     }
 
@@ -800,16 +884,16 @@ impl Orchestrator {
     pub fn restore(&self) -> Result<()> {
         self.open_registry()?;
         self.load(None);
-        let agents: Vec<u64> = self
+        let agents: Vec<WindowId> = self
             .asleep
             .lock()
             .unwrap()
             .iter()
             .filter(|(_, (r, _))| r.trusted && !r.meta.resume.is_empty())
-            .map(|(id, _)| *id)
+            .map(|(id, _)| id.clone())
             .collect();
         for id in agents {
-            match self.wake(id, None) {
+            match self.wake(&id, None) {
                 Ok(_) => {
                     self.held.lock().unwrap().insert(id);
                 }
@@ -836,12 +920,12 @@ impl Orchestrator {
     /// Start asleep workspace `id`: on `host` when a window brings it,
     /// else reached the way the registry keeps it. One that can't be stays
     /// asleep, with why.
-    fn wake(&self, id: u64, host: Option<Arc<Authority>>) -> Result<Arc<Workspace>> {
+    fn wake(&self, id: &WindowId, host: Option<Arc<Authority>>) -> Result<Arc<Workspace>> {
         let (r, _) = self
             .asleep
             .lock()
             .unwrap()
-            .remove(&id)
+            .remove(id)
             .ok_or_else(|| err(Code::NotFound, format!("no workspace {id} asleep")))?;
         match self.start(r.clone(), host) {
             Ok(s) => {
@@ -854,7 +938,10 @@ impl Orchestrator {
                 self.hub.broadcast(
                     &json!({"ev": "workspace.changed", "workspace": asleep_entry(&r, Some(&why))}),
                 );
-                self.asleep.lock().unwrap().insert(id, (r, Some(why)));
+                self.asleep
+                    .lock()
+                    .unwrap()
+                    .insert(id.clone(), (r, Some(why)));
                 Err(e)
             }
         }
@@ -898,7 +985,7 @@ impl Orchestrator {
         let resume = r.meta.resume.clone();
         let config = self.config_for(&ws.root);
         let s = Workspace::new(
-            r.id,
+            r.seq,
             ws,
             r.trusted,
             r.meta,
@@ -907,7 +994,10 @@ impl Orchestrator {
             self.detection(),
         );
         self.start_recovery(&s, &config);
-        self.workspaces.lock().unwrap().insert(r.id, s.clone());
+        self.workspaces
+            .lock()
+            .unwrap()
+            .insert(s.id.clone(), s.clone());
         // Its agents take up where they left off (a restricted workspace
         // runs none).
         if r.trusted {
@@ -915,7 +1005,7 @@ impl Orchestrator {
                 if let Err(e) =
                     s.open_terminal(msg::pty_size(120, 30, 0, 0), None, Some(cmd), Some(cmd))
                 {
-                    eprintln!("workspace {}: {cmd}: {e}", r.id);
+                    eprintln!("workspace {}: {cmd}: {e}", s.id);
                 }
             }
         }
@@ -924,7 +1014,7 @@ impl Orchestrator {
 
     /// The asleep workspace at `root` (as `fs` finds it) on the host the
     /// registry keeps as `host`.
-    fn asleep_at(&self, host: &SessionAuthoritySpec, fs: &Fs, root: &Path) -> Option<u64> {
+    fn asleep_at(&self, host: &SessionAuthoritySpec, fs: &Fs, root: &Path) -> Option<WindowId> {
         let canonical = |p: &Path| {
             fs.canonicalize(root::host(p).as_host_path())
                 .map(PathBuf::from)
@@ -936,7 +1026,7 @@ impl Orchestrator {
             .unwrap()
             .iter()
             .find(|(_, (r, _))| r.meta.host == *host && canonical(Path::new(&r.root)) == root)
-            .map(|(id, _)| *id)
+            .map(|(id, _)| id.clone())
     }
 
     /// Open a workspace: reach its host, find its root there (`~` is the
@@ -1019,17 +1109,26 @@ impl Orchestrator {
                 }
                 (s, false)
             }
-            (None, Some(id)) => (self.wake(id, Some(authority))?, false),
+            (None, Some(id)) => (self.wake(&id, Some(authority))?, false),
             (None, None) => {
-                let id = self.next.fetch_add(1, Ordering::SeqCst) + 1;
+                if let Some(id) = o.id {
+                    if self.workspace(id).is_some() || self.asleep.lock().unwrap().contains_key(id)
+                    {
+                        fail!(BadRequest, "{id} is a workspace's id already");
+                    }
+                }
+                let seq = self.next.fetch_add(1, Ordering::SeqCst) + 1;
                 let mut meta = Meta::new(kept.clone().unwrap_or_default());
+                if let Some(id) = o.id {
+                    meta.stable_id = id.clone();
+                }
                 meta.name = o.name.filter(|n| !n.trim().is_empty()).map(str::to_string);
                 meta.folder = o.folder.to_string();
                 meta.worktree = worktree;
                 let ws = Arc::new(Root { root, authority });
                 let config = self.config_for(&ws.root);
                 let s = Workspace::new(
-                    id,
+                    seq,
                     ws,
                     o.trusted,
                     meta,
@@ -1039,13 +1138,16 @@ impl Orchestrator {
                 );
                 self.start_recovery(&s, &config);
                 if kept.is_none() {
-                    self.adopted.lock().unwrap().insert(id);
+                    self.adopted.lock().unwrap().insert(s.id.clone());
                 }
-                self.workspaces.lock().unwrap().insert(id, s.clone());
+                self.workspaces
+                    .lock()
+                    .unwrap()
+                    .insert(s.id.clone(), s.clone());
                 (s, true)
             }
         };
-        self.held.lock().unwrap().insert(session.id);
+        self.held.lock().unwrap().insert(session.id.clone());
         drop(_joining);
         if added {
             self.hub
@@ -1101,29 +1203,26 @@ impl Orchestrator {
         &self,
         host: Arc<Authority>,
         root: PathBuf,
-        stable_id: Option<&str>,
+        stable_id: &WindowId,
         config: Option<&Config>,
     ) -> Arc<Workspace> {
-        if stable_id.is_some() {
-            self.load(Some(&root));
-        }
+        self.load(Some(&root));
         let _joining = self.joining.lock().unwrap();
         if let Some(session) = self.open_at(&host.name(), &host.fs(), &root) {
-            *self.windows.lock().unwrap().entry(session.id).or_default() += 1;
-            return session;
-        }
-        let asleep = stable_id.and_then(|sid| {
-            self.asleep
+            *self
+                .windows
                 .lock()
                 .unwrap()
-                .iter()
-                .find(|(_, (r, _))| r.meta.stable_id == sid)
-                .map(|(id, _)| *id)
-        });
-        if let Some(id) = asleep {
+                .entry(session.id.clone())
+                .or_default() += 1;
+            return session;
+        }
+        let asleep = self.asleep.lock().unwrap().contains_key(stable_id);
+        if asleep {
+            let id = stable_id;
             match self.wake(id, Some(host.clone())) {
                 Ok(session) => {
-                    *self.windows.lock().unwrap().entry(id).or_default() += 1;
+                    *self.windows.lock().unwrap().entry(id.clone()).or_default() += 1;
                     return session;
                 }
                 Err(e) => tracing::warn!("workspace {id}: not started for its window: {e:#}"),
@@ -1140,15 +1239,13 @@ impl Orchestrator {
             root,
             authority: host,
         });
-        let id = self.next.fetch_add(1, Ordering::SeqCst) + 1;
+        let seq = self.next.fetch_add(1, Ordering::SeqCst) + 1;
         let mut meta = Meta::new(SessionAuthoritySpec::Local);
-        if let Some(sid) = stable_id {
-            meta.stable_id = sid.to_string();
-        }
+        meta.stable_id = stable_id.clone();
         // Trusted here: the host's trust, the window's, decides
         // (`Workspace::trusted`).
         let session = Workspace::new(
-            id,
+            seq,
             ws,
             true,
             meta,
@@ -1157,8 +1254,9 @@ impl Orchestrator {
             self.detection(),
         );
         self.start_recovery(&session, &config);
-        self.adopted.lock().unwrap().insert(id);
-        *self.windows.lock().unwrap().entry(id).or_default() += 1;
+        let id = session.id.clone();
+        self.adopted.lock().unwrap().insert(id.clone());
+        *self.windows.lock().unwrap().entry(id.clone()).or_default() += 1;
         self.workspaces.lock().unwrap().insert(id, session.clone());
         drop(_joining);
         self.hub
@@ -1166,33 +1264,42 @@ impl Orchestrator {
         session
     }
 
+    /// Whether workspace `id` stays started without an editor window on
+    /// it: it was opened from the dock or taken up with its agents
+    /// ([`Self::held`]), or a connected client works in it.
+    fn is_held(&self, id: &WindowId) -> bool {
+        self.held.lock().unwrap().contains(id) || self.hub.viewers(id) > 0
+    }
+
     /// A window that was a client of workspace `id` ([`Self::adopt`]) is
-    /// gone. When it was the last, and no client of the server asked for
-    /// the workspace, what it ran there stops and its documents are
+    /// gone. When it was the last, and nothing else holds the workspace
+    /// ([`Self::is_held`]), what it ran there stops and its documents are
     /// forgotten: one the registry keeps goes back to sleep, listed still.
-    pub fn release(&self, id: u64) {
+    pub fn release(&self, id: &WindowId) {
         let _joining = self.joining.lock().unwrap();
         {
             let mut windows = self.windows.lock().unwrap();
-            let Some(n) = windows.get_mut(&id) else {
+            let Some(n) = windows.get_mut(id) else {
                 return;
             };
             *n -= 1;
             if *n > 0 {
                 return;
             }
-            windows.remove(&id);
+            windows.remove(id);
         }
         // Its clients now are the server's own (the window's client, which
-        // paced its recovery and its look at the files, went before it).
-        if self.held.lock().unwrap().contains(&id) {
+        // paced its recovery and its look at the files, left it before,
+        // [`Self::leave`]).
+        if self.is_held(id) {
             return;
         }
-        let Some(session) = self.workspaces.lock().unwrap().remove(&id) else {
+        let Some(session) = self.workspaces.lock().unwrap().remove(id) else {
             return;
         };
-        if self.adopted.lock().unwrap().remove(&id) {
+        if self.adopted.lock().unwrap().remove(id) {
             session.shutdown();
+            self.hub.closed(id);
             self.hub
                 .broadcast(&json!({"ev": "workspace.removed", "workspace": id}));
             return;
@@ -1205,17 +1312,21 @@ impl Orchestrator {
         self.hub.broadcast(
             &json!({"ev": "workspace.changed", "workspace": asleep_entry(&record, None)}),
         );
-        self.asleep.lock().unwrap().insert(id, (record, None));
+        self.asleep
+            .lock()
+            .unwrap()
+            .insert(id.clone(), (record, None));
     }
 
     /// Close a workspace: stop everything it runs on its host and forget
-    /// its documents. Refused while it holds unsaved documents, unless
-    /// `discard`. With `remove_worktree`, its git worktree is removed too
+    /// its documents. Their unsaved text stays in the recovery store for
+    /// whoever opens it next, or goes with `discard`; refused (`unsaved`)
+    /// where the workspace keeps no recovery. With `remove_worktree`, its git worktree is removed too
     /// (its branch stays). Clients viewing it are told
     /// (`workspace.removed`) and can do nothing more there. A workspace that
     /// could not be opened again is dismissed.
-    pub fn close(&self, id: u64, discard: bool, remove_worktree: bool) -> Result<()> {
-        let asleep = self.asleep.lock().unwrap().remove(&id);
+    pub fn close(&self, id: &WindowId, discard: bool, remove_worktree: bool) -> Result<()> {
+        let asleep = self.asleep.lock().unwrap().remove(id);
         if let Some((r, _)) = asleep {
             if let Some(registry) = &self.store {
                 registry.remove(Path::new(&r.root), &r.meta.stable_id);
@@ -1227,15 +1338,18 @@ impl Orchestrator {
         let session = self
             .workspace(id)
             .ok_or_else(|| err(Code::NotFound, format!("no workspace {id}")))?;
-        if self.windows.lock().unwrap().contains_key(&id) {
+        if self.windows.lock().unwrap().contains_key(id) {
             fail!(
                 Failed,
                 "{} is open in an editor window: close it there",
                 session.name()
             );
         }
+        // Unsaved text stays in the recovery store as the workspace stops
+        // (as the editor's `close_window` keeps it): refused only where
+        // nothing would keep it.
         let unsaved = session.modified();
-        if unsaved > 0 && !discard {
+        if unsaved > 0 && !discard && !session.keeps_unsaved() {
             fail!(
                 Unsaved,
                 "{} has {unsaved} unsaved document{}",
@@ -1247,16 +1361,17 @@ impl Orchestrator {
         if remove_worktree && worktree.is_none() {
             fail!(BadRequest, "{} is not a worktree", session.name());
         }
-        self.workspaces.lock().unwrap().remove(&id);
-        self.held.lock().unwrap().remove(&id);
+        self.workspaces.lock().unwrap().remove(id);
+        self.held.lock().unwrap().remove(id);
         if discard {
             session.discard_recovery();
         }
         session.shutdown();
-        let kept = !self.adopted.lock().unwrap().remove(&id);
+        let kept = !self.adopted.lock().unwrap().remove(id);
         if let (true, Some(registry)) = (kept, &self.store) {
             registry.remove(&session.ws.root, &session.meta().stable_id);
         }
+        self.hub.closed(id);
         self.hub
             .broadcast(&json!({"ev": "workspace.removed", "workspace": id}));
         if let (true, Some(wt)) = (remove_worktree, worktree) {
@@ -1270,29 +1385,12 @@ impl Orchestrator {
         Ok(())
     }
 
-    /// The id of the open workspace `stable_id`.
-    pub fn workspace_id_of(&self, stable_id: &str) -> Option<u64> {
-        self.workspaces
-            .lock()
-            .unwrap()
-            .values()
-            .find(|s| s.meta().stable_id == stable_id)
-            .map(|s| s.id)
-    }
-
     /// An editor window saved its workspace `stable_id` in the registry,
     /// named `label`: the registry keeps it from now on (it stays listed
     /// when the window goes), under the window's name, with the server's
     /// state of it written beside the window's layout.
-    pub fn window_saved(&self, stable_id: &str, label: Option<&str>) {
-        let session = self
-            .workspaces
-            .lock()
-            .unwrap()
-            .values()
-            .find(|s| s.meta().stable_id == stable_id)
-            .cloned();
-        let Some(s) = session else {
+    pub fn window_saved(&self, stable_id: &WindowId, label: Option<&str>) {
+        let Some(s) = self.workspace(stable_id) else {
             return;
         };
         let name = label
@@ -1318,14 +1416,14 @@ impl Orchestrator {
     /// registry's files for the folder go.
     pub fn forget(&self, root: &Path) -> Result<()> {
         let key = registry::canonical_key(root);
-        let gone: Vec<u64> = {
+        let gone: Vec<WindowId> = {
             let mut asleep = self.asleep.lock().unwrap();
-            let ids: Vec<u64> = asleep
+            let ids: Vec<WindowId> = asleep
                 .iter()
                 .filter(|(_, (r, _))| {
                     !r.meta.host.is_remote() && registry::canonical_key(Path::new(&r.root)) == key
                 })
-                .map(|(id, _)| *id)
+                .map(|(id, _)| id.clone())
                 .collect();
             for id in &ids {
                 asleep.remove(id);
@@ -1346,7 +1444,7 @@ impl Orchestrator {
 
     /// A workspace's name, folder or pin.
     fn set(&self, r: msg::WorkspaceSet) -> Result<Value> {
-        let id = r.workspace;
+        let id = r.workspace.clone();
         if let Some(folder) = &r.folder {
             self.check_folder(folder)?;
         }
@@ -1367,7 +1465,7 @@ impl Orchestrator {
         };
         // Its name is written when it is what changed.
         let named = r.name.is_some();
-        let entry = match self.workspace(id) {
+        let entry = match self.workspace(&id) {
             Some(s) => {
                 s.edit_meta(edit);
                 if named {
@@ -1513,35 +1611,35 @@ impl Orchestrator {
         Ok(json!({ "folders": folders }))
     }
 
-    /// The session `client` views, for an operation on it.
-    fn viewed(&self, client: u64) -> Result<Arc<Workspace>> {
-        match self.hub.workspace_of(client)? {
-            None => fail!(NotFound, "no workspace: open one"),
-            Some(id) => self
-                .workspace(id)
-                .ok_or_else(|| err(Code::NotFound, format!("workspace {id} was closed"))),
-        }
+    /// The workspace request `m` of client `client` names (`workspace`):
+    /// started when it is asleep, and the client works in it from now on:
+    /// it gets its events, and holds it started until it goes
+    /// ([`Self::drop_client`]) or leaves it ([`Self::leave`]). A request
+    /// that names none, or one the server does not have, is refused.
+    fn named(&self, client: u64, m: &Value) -> Result<Arc<Workspace>> {
+        let Some(id) = named_in(m)? else {
+            fail!(BadRequest, "name the workspace this is about (`workspace`)");
+        };
+        let s = match self.workspace(&id) {
+            Some(s) => s,
+            None if self.asleep.lock().unwrap().contains_key(&id) => self.wake(&id, None)?,
+            None => fail!(NotFound, "no workspace {id}"),
+        };
+        self.hub.join(client, &id)?;
+        Ok(s)
     }
 
-    /// `hello`: a new client, viewing the workspace asked for, or the first
-    /// one; none when it was closed (the client offers the others). The
-    /// one request made before the client has an id.
+    /// `hello`: a new client, working in no workspace until a request of
+    /// its names one; with every workspace and the dock's folders, for it to
+    /// choose. The one request made before the client has an id.
     pub fn hello(&self, m: &Value) -> Result<Value> {
-        let hello: msg::Hello = args(msg::Hello::OP, m)?;
-        // One asleep starts for the client to view it (one that cannot be
-        // started is not viewed: the client offers the others).
-        let session = match hello.workspace {
-            Some(id) => self.workspace(id).or_else(|| self.wake(id, None).ok()),
-            None => self.workspaces.lock().unwrap().values().next().cloned(),
-        };
-        if let Some(s) = &session {
-            self.held.lock().unwrap().insert(s.id);
-        }
-        let id = self.hub.register(session.as_ref().map(|s| s.id));
+        let _: msg::Hello = args(msg::Hello::OP, m)?;
+        let id = self.hub.register();
+        let attached = self.greeted.swap(true, std::sync::atomic::Ordering::SeqCst);
         Ok(json!({
             "client": id,
             "ordered": msg::ordered(),
-            "workspace": session.map(|s| s.hello()),
+            "attached": attached,
             "workspaces": self.list(),
             "folders": self.folders(),
         }))
@@ -1575,15 +1673,30 @@ impl Orchestrator {
                     worktree,
                     name: name.as_deref(),
                     folder: &r.folder,
+                    id: r.id.as_ref(),
                 })?;
                 // The entry is the dock's whole record of it.
                 json!({ "workspace": session.entry(), "agent": agent })
             }
+            // An id for a window being prepared, which its workspace takes
+            // when it opens: minted here, as the editor mints one.
+            msg::WindowMint::OP => {
+                self.known(client)?;
+                let _: msg::WindowMint = args(op, m)?;
+                json!(msg::MintedWindow {
+                    id: WindowId::generate()
+                })
+            }
             msg::WorkspaceClose::OP => {
                 self.known(client)?;
                 let r: msg::WorkspaceClose = args(op, m)?;
-                self.close(r.workspace, r.discard, r.remove_worktree)?;
+                self.close(&r.workspace, r.discard, r.remove_worktree)?;
                 json!(msg::Empty {})
+            }
+            // What a client working in the workspace starts from.
+            msg::WorkspaceHello::OP => {
+                let _: msg::WorkspaceHello = args(op, m)?;
+                self.named(client, m)?.hello()
             }
             msg::WorkspaceList::OP => {
                 self.known(client)?;
@@ -1610,24 +1723,24 @@ impl Orchestrator {
                 let r: msg::FolderDelete = args(op, m)?;
                 self.folder(Folder::Delete(r.path))?
             }
-            // Skins and themes: a user's own come from the viewed
+            // Skins and themes: a user's own come from the named
             // workspace's host; without one, the built-in ones.
             msg::SkinList::OP => {
                 self.known(client)?;
                 let _: msg::SkinList = args(op, m)?;
-                let session = self.viewed(client).ok();
+                let session = self.named_if_any(client, m)?;
                 crate::workspace_server::host::skins::list(session.as_ref().map(|s| &*s.ws))
             }
             msg::ThemeList::OP => {
                 self.known(client)?;
                 let _: msg::ThemeList = args(op, m)?;
-                let session = self.viewed(client).ok();
+                let session = self.named_if_any(client, m)?;
                 crate::workspace_server::host::themes::list(session.as_ref().map(|s| &*s.ws))
             }
             msg::ThemeGet::OP => {
                 self.known(client)?;
                 let r: msg::ThemeGet = args(op, m)?;
-                let session = self.viewed(client).ok();
+                let session = self.named_if_any(client, m)?;
                 crate::workspace_server::host::themes::get(
                     session.as_ref().map(|s| &*s.ws),
                     &r.key,
@@ -1682,7 +1795,7 @@ impl Orchestrator {
                 let Some(dirs) = self.directories() else {
                     fail!(Failed, "the editor's config folder cannot be found");
                 };
-                let config = self.config_for(&self.config_root(client));
+                let config = self.config_for(&self.config_root(client, m)?);
                 serde_json::to_value(crate::workspace_server::host::plugins::list(
                     &dirs,
                     &config,
@@ -1706,7 +1819,7 @@ impl Orchestrator {
             // under the editor's configuration for the client's workspace.
             msg::ImageCapture::OP => {
                 let r: msg::ImageCapture = args(op, m)?;
-                let viewed = self.viewed(client)?;
+                let viewed = self.named(client, m)?;
                 let config = self.config_for(&viewed.ws.root);
                 json!(crate::workspace_server::host::images::capture(
                     &viewed, &config, r
@@ -1717,7 +1830,7 @@ impl Orchestrator {
             msg::WindowStateGet::OP => {
                 self.known(client)?;
                 let _: msg::WindowStateGet = args(op, m)?;
-                let viewed = self.viewed(client)?;
+                let viewed = self.named(client, m)?;
                 let stable_id = viewed.meta().stable_id;
                 json!(msg::WindowState {
                     state: self
@@ -1729,14 +1842,9 @@ impl Orchestrator {
             msg::WindowStateSet::OP => {
                 self.known(client)?;
                 let r: msg::WindowStateSet = args(op, m)?;
-                // Another window's (`setWindowState`'s `windowId`): that
-                // workspace's, kept as its own window keeps it.
-                let session = match r.workspace {
-                    None => self.viewed(client)?,
-                    Some(id) => self
-                        .workspace(id)
-                        .ok_or_else(|| err(Code::NotFound, format!("no workspace {id} is open")))?,
-                };
+                // The named window's (`setWindowState`'s `windowId`, else
+                // the active one's), kept as its own window keeps it.
+                let session = self.named(client, m)?;
                 let stable_id = session.meta().stable_id;
                 self.window_store()?
                     .set_plugin_state(&session.ws.root, &stable_id, r.plugin, r.key, r.value)
@@ -1749,7 +1857,7 @@ impl Orchestrator {
             msg::ViewStateGet::OP => {
                 self.known(client)?;
                 let r: msg::ViewStateGet = args(op, m)?;
-                let viewed = self.viewed(client)?;
+                let viewed = self.named(client, m)?;
                 let data_dir = self.data_dirs()?.data_dir;
                 let config = self.config_for(&viewed.ws.root);
                 let ephemeral = &config.editor.ephemeral_file_patterns;
@@ -1760,7 +1868,7 @@ impl Orchestrator {
             msg::ViewStateSet::OP => {
                 self.known(client)?;
                 let r: msg::ViewStateSet = args(op, m)?;
-                let viewed = self.viewed(client)?;
+                let viewed = self.named(client, m)?;
                 let data_dir = self.data_dirs()?.data_dir;
                 let config = self.config_for(&viewed.ws.root);
                 let ephemeral = &config.editor.ephemeral_file_patterns;
@@ -1794,25 +1902,6 @@ impl Orchestrator {
                 .map_err(|e| err(Code::Failed, e))?;
                 json!(msg::Empty {})
             }
-            // A terminal in a workspace the client does not view.
-            msg::TermOpen::OP if m.get("workspace").is_some_and(|w| !w.is_null()) => {
-                self.known(client)?;
-                let r: msg::TermOpen = args(op, m)?;
-                let id = r.workspace.unwrap_or_default();
-                let w = self.workspaces.lock().unwrap().get(&id).cloned();
-                w.ok_or_else(|| err(Code::NotFound, format!("no workspace {id}")))?
-                    .dispatch(client, op, m)?
-            }
-            // Seeing a workspace the client does not view.
-            msg::WorkspaceSeen::OP if m.get("workspace").is_some_and(|w| !w.is_null()) => {
-                self.known(client)?;
-                let r: msg::WorkspaceSeen = args(op, m)?;
-                let id = r.workspace.unwrap_or_default();
-                let w = self.workspaces.lock().unwrap().get(&id).cloned();
-                w.ok_or_else(|| err(Code::NotFound, format!("no workspace {id}")))?
-                    .seen();
-                json!(msg::Empty {})
-            }
             msg::WorkspaceForget::OP => {
                 self.known(client)?;
                 let r: msg::WorkspaceForget = args(op, m)?;
@@ -1822,7 +1911,7 @@ impl Orchestrator {
             msg::WorkspaceSignal::OP => {
                 self.known(client)?;
                 let r: msg::WorkspaceSignal = args(op, m)?;
-                let w = self.workspaces.lock().unwrap().get(&r.workspace).cloned();
+                let w = self.workspace(&r.workspace);
                 let w =
                     w.ok_or_else(|| err(Code::NotFound, format!("no workspace {}", r.workspace)))?;
                 let signalled = w
@@ -1887,8 +1976,8 @@ impl Orchestrator {
             msg::CompositeCreate::OP => {
                 self.known(client)?;
                 let r = args(op, m)?;
-                let config = self.config_for(&self.config_root(client));
-                let composite = self.with_composite_docs(client, |docs| {
+                let config = self.config_for(&self.config_root(client, m)?);
+                let composite = self.with_composite_docs(client, m, |docs| {
                     self.composites
                         .create(client, r, config.editor.tab_size, docs)
                 })?;
@@ -1897,11 +1986,9 @@ impl Orchestrator {
             msg::CompositeView::OP => {
                 self.known(client)?;
                 let r = args(op, m)?;
-                let keys = || {
-                    let config = self.config_for(&self.config_root(client));
-                    crate::input::keybindings::KeybindingResolver::new(&config)
-                };
-                serde_json::to_value(self.with_composite_docs(client, |docs| {
+                let config = self.config_for(&self.config_root(client, m)?);
+                let keys = || crate::input::keybindings::KeybindingResolver::new(&config);
+                serde_json::to_value(self.with_composite_docs(client, m, |docs| {
                     self.composites.view(client, r, keys, docs)
                 })?)?
             }
@@ -1913,7 +2000,7 @@ impl Orchestrator {
             msg::CompositeAlign::OP => {
                 self.known(client)?;
                 let r = args(op, m)?;
-                self.with_composite_docs(client, |docs| self.composites.align(client, r, docs))?;
+                self.with_composite_docs(client, m, |docs| self.composites.align(client, r, docs))?;
                 json!(msg::Empty {})
             }
             msg::CompositeClose::OP => {
@@ -1947,9 +2034,9 @@ impl Orchestrator {
             // client, and its explorer's rows resolved with them.
             msg::ExplorerDecorations::OP => {
                 let r: msg::ExplorerDecorations = args(op, m)?;
-                let s = self.viewed(client)?;
+                let s = self.named(client, m)?;
                 self.explorers.decorations(
-                    client,
+                    (client, s.id.clone()),
                     &s.ws.fs(),
                     &s.ws.root,
                     r.namespace,
@@ -1959,44 +2046,61 @@ impl Orchestrator {
             }
             msg::ExplorerSlots::OP => {
                 let r: msg::ExplorerSlots = args(op, m)?;
-                let s = self.viewed(client)?;
-                self.explorers
-                    .slots(client, &s.ws.fs(), &s.ws.root, r.namespace, r.slots);
+                let s = self.named(client, m)?;
+                self.explorers.slots(
+                    (client, s.id.clone()),
+                    &s.ws.fs(),
+                    &s.ws.root,
+                    r.namespace,
+                    r.slots,
+                );
                 json!(msg::Empty {})
             }
             msg::ExplorerRows::OP => {
                 let r: msg::ExplorerRows = args(op, m)?;
-                let s = self.viewed(client)?;
+                let s = self.named(client, m)?;
                 let mut theme =
                     crate::workspace_server::host::themes::resolved(Some(&*s.ws), &r.theme)?;
-                let config = self.config_for(&self.config_root(client));
+                let config = self.config_for(&s.ws.root);
                 theme.chrome.use_nerd_font(config.editor.nerd_font_icons);
-                json!(self
-                    .explorers
-                    .rows(client, &s.ws.fs(), &s.ws.root, &theme, r))
+                json!(self.explorers.rows(
+                    (client, s.id.clone()),
+                    &s.ws.fs(),
+                    &s.ws.root,
+                    &theme,
+                    r
+                ))
             }
-            // The editor's keymap and settings, for the client's workspace
-            // (or the server's folder, viewing none), and the workspace's
-            // own operations.
+            // The editor's keymap and settings, for the workspace named (or
+            // the server's folder, naming none), and the workspace's own
+            // operations.
             _ => self.dispatch_settings(client, op, m)?,
         })
     }
 
-    /// `f` with the documents client `client`'s composites read: the
-    /// workspace's it views, as they are now.
+    /// `f` with the documents client `client`'s composites read: those of
+    /// the workspace request `m` names, as they are now.
     fn with_composite_docs<R>(
         &self,
         client: u64,
+        m: &Value,
         f: impl FnOnce(crate::workspace_server::host::composites::Docs) -> Result<R>,
     ) -> Result<R> {
-        let session = self.viewed(client).ok();
+        let session = self.named(client, m)?;
         f(
-            &|doc: u64, visit: &mut dyn FnMut(&mut crate::model::buffer::TextBuffer)| match &session
-            {
-                Some(s) => s.with_doc_mut(doc, visit),
-                None => fail!(NotFound, "no workspace: no document {doc}"),
+            &|doc: u64, visit: &mut dyn FnMut(&mut crate::model::buffer::TextBuffer)| {
+                session.with_doc_mut(doc, visit)
             },
         )
+    }
+
+    /// The workspace request `m` names, when it names one
+    /// ([`Self::named`]).
+    fn named_if_any(&self, client: u64, m: &Value) -> Result<Option<Arc<Workspace>>> {
+        match named_in(m)? {
+            Some(_) => self.named(client, m).map(Some),
+            None => Ok(None),
+        }
     }
 
     /// Where the plugins' window state is kept: with the workspaces.
@@ -2029,20 +2133,28 @@ impl Orchestrator {
     }
 
     fn known(&self, client: u64) -> Result<()> {
-        self.hub.workspace_of(client).map(|_| ())
+        self.hub.known(client)
     }
 
-    /// A client's event stream ended: what it opened in its workspace is
-    /// released, and it is forgotten.
+    /// Client `client` no longer works in workspace `id`: what it opened
+    /// there is released, and it no longer holds the workspace started
+    /// (an editor window's client, when its window goes).
+    pub fn leave(&self, client: u64, id: &WindowId) {
+        if let Some(s) = self.workspace(id) {
+            s.drop_client(client);
+        }
+        self.hub.leave(client, id);
+    }
+
+    /// A client's event stream ended: it leaves each workspace it worked
+    /// in ([`Self::leave`]), and it is forgotten.
     pub fn drop_client(&self, client: u64) {
         self.composites.drop_client(client);
         self.scratch.drop_client(client);
         self.explorers.drop_client(client);
         self.session_config.drop_client(client);
-        if let Ok(Some(id)) = self.hub.workspace_of(client) {
-            if let Some(s) = self.workspace(id) {
-                s.drop_client(client);
-            }
+        for id in self.hub.joined(client) {
+            self.leave(client, &id);
         }
         self.hub.forget(client);
     }
@@ -2061,6 +2173,16 @@ impl Orchestrator {
     }
 }
 
+/// The workspace request `m` names (`workspace`, its `stable_id`); none
+/// when it names none.
+fn named_in(m: &Value) -> Result<Option<WindowId>> {
+    match m.get("workspace") {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(id)) => Ok(Some(WindowId::from_string(id.as_str()))),
+        Some(other) => fail!(BadRequest, "workspace {other}: not a workspace's id"),
+    }
+}
+
 /// A workspace asleep, as the dock lists it: no `status`, and `error`, why
 /// it could not be started, when it could not.
 fn asleep_entry(r: &Record, why: Option<&str>) -> Value {
@@ -2069,7 +2191,7 @@ fn asleep_entry(r: &Record, why: Option<&str>) -> Value {
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_else(|| r.root.clone());
     json!({
-        "id": r.id, "stable_id": r.meta.stable_id, "name": name, "label": r.meta.name, "root": r.root,
+        "id": r.meta.stable_id, "name": name, "label": r.meta.name, "root": r.root,
         "host": HostSpec::of(&r.meta.host),
         // On another machine: how the editor's `listWindows` names it
         // (`remote`), not connected while asleep.
@@ -2192,7 +2314,7 @@ fn check_mounted(authority: &Authority, root: &Path) -> Result<()> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::workspace_server::host::error::code_of;
     use std::time::{Duration, Instant};
@@ -2208,7 +2330,7 @@ mod tests {
             options: vec![],
         };
         let record = |host: &HostSpec| Record {
-            id: 7,
+            seq: 7,
             root: "/srv/app".into(),
             trusted: true,
             meta: Meta::new(host.spec(None).unwrap().unwrap()),
@@ -2229,17 +2351,40 @@ mod tests {
             .0
     }
 
-    /// A client viewing workspace `ws`, with its event stream open.
-    fn client(
+    /// A client with its event stream open, and the workspace its
+    /// requests name.
+    pub(crate) struct C {
+        pub(crate) id: u64,
+        pub(crate) ws: WindowId,
+    }
+
+    /// A client of workspace `ws`, with its event stream open.
+    pub(crate) fn client(
         orch: &Orchestrator,
-        ws: u64,
+        ws: &WindowId,
     ) -> (
-        u64,
+        C,
         UnboundedReceiver<crate::workspace_server::host::hub::Message>,
     ) {
-        let hello = orch.hello(&json!({ "workspace": ws })).unwrap();
+        let hello = orch.hello(&json!({})).unwrap();
         let id = hello["client"].as_u64().unwrap();
-        (id, orch.hub.take_stream(id).unwrap())
+        let rx = orch.hub.take_stream(id).unwrap();
+        (C { id, ws: ws.clone() }, rx)
+    }
+
+    impl Orchestrator {
+        /// `op` of client `c`, naming its workspace unless `args` names one.
+        pub(crate) fn ask(&self, c: &C, op: &str, args: &Value) -> Result<Value> {
+            let mut args = args.clone();
+            if let Some(o) = args.as_object_mut() {
+                o.entry("workspace").or_insert_with(|| json!(c.ws));
+            }
+            self.dispatch(c.id, op, &args)
+        }
+    }
+
+    fn wid(v: &Value) -> WindowId {
+        WindowId::from_string(v.as_str().expect("an id"))
     }
 
     fn events(
@@ -2272,30 +2417,23 @@ mod tests {
         let w1 = open(&orch, d1.path(), true);
         let w2 = open(&orch, d2.path(), true);
         assert_ne!(w1.id, w2.id);
-        let ids: Vec<u64> = orch
-            .list()
-            .iter()
-            .map(|e| e["id"].as_u64().unwrap())
-            .collect();
-        assert_eq!(ids, [w1.id, w2.id], "in the order opened");
+        let ids: Vec<WindowId> = orch.list().iter().map(|e| wid(&e["id"])).collect();
+        assert_eq!(ids, [w1.id.clone(), w2.id.clone()], "in the order opened");
 
-        let (c1, mut rx1) = client(&orch, w1.id);
-        let (c2, mut rx2) = client(&orch, w2.id);
+        let (c1, mut rx1) = client(&orch, &w1.id);
+        let (c2, mut rx2) = client(&orch, &w2.id);
         // The same relative path is each one's own file.
-        let text = |c: u64| {
-            let doc = orch
-                .dispatch(c, "doc.open", &json!({"path": "a.txt"}))
-                .unwrap()["doc"]
-                .clone();
-            orch.dispatch(c, "doc.text", &json!({"doc": doc, "start": 0, "end": 4}))
+        let text = |c: &C| {
+            let doc = orch.ask(c, "doc.open", &json!({"path": "a.txt"})).unwrap()["doc"].clone();
+            orch.ask(c, "doc.text", &json!({"doc": doc, "start": 0, "end": 4}))
                 .unwrap()["text"]
                 .clone()
         };
-        assert_eq!((text(c1), text(c2)), (json!(["one\n"]), json!(["two\n"])));
+        assert_eq!((text(&c1), text(&c2)), (json!(["one\n"]), json!(["two\n"])));
 
         // A terminal's output goes to its workspace's clients only.
         let t = orch
-            .dispatch(c2, "term.open", &json!({"command": "echo hi from two"}))
+            .ask(&c2, "term.open", &json!({"command": "echo hi from two"}))
             .unwrap()["term"]
             .clone();
         assert!(until(|| events(&mut rx2)
@@ -2304,7 +2442,7 @@ mod tests {
         assert!(events(&mut rx1)
             .iter()
             .all(|e| !e["ev"].as_str().unwrap().starts_with("term.")));
-        let attach = orch.dispatch(c1, "term.attach", &json!({ "term": t }));
+        let attach = orch.ask(&c1, "term.attach", &json!({ "term": t }));
         assert_eq!(code_of(&attach.unwrap_err()), Code::NotFound);
 
         // Status: each its own; every client hears every workspace's.
@@ -2317,7 +2455,75 @@ mod tests {
         w2.publish_status();
         assert!(events(&mut rx1)
             .iter()
-            .any(|e| e["ev"] == "workspace.status" && e["workspace"] == w2.id));
+            .any(|e| e["ev"] == "workspace.status" && e["workspace"] == w2.id.as_str()));
+    }
+
+    /// One client works in several workspaces at once, with nothing held
+    /// for it at `hello`: each request names the workspace it is about
+    /// (`workspace`), the client hears the events of every workspace it
+    /// works in, each tagged with that workspace's id, and a request that
+    /// names none, or one the server does not have, is refused.
+    #[test]
+    fn a_client_works_in_every_workspace_its_requests_name() {
+        let (d1, d2) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        std::fs::write(d1.path().join("a.txt"), "one\n").unwrap();
+        std::fs::write(d2.path().join("a.txt"), "two\n").unwrap();
+        let orch = Orchestrator::new(None);
+        let w1 = open(&orch, d1.path(), true);
+        let w2 = open(&orch, d2.path(), true);
+        let (c, mut rx) = client(&orch, &w1.id);
+        let ask_in = |ws: &WindowId, op: &str, args: Value| {
+            let mut args = args;
+            args["workspace"] = json!(ws);
+            orch.dispatch(c.id, op, &args)
+        };
+
+        // The same relative path is the named workspace's own file.
+        let text_in = |ws: &WindowId| {
+            let doc = ask_in(ws, "doc.open", json!({"path": "a.txt"})).unwrap()["doc"].clone();
+            ask_in(ws, "doc.text", json!({"doc": doc, "start": 0, "end": 4})).unwrap()["text"]
+                .clone()
+        };
+        assert_eq!(
+            (text_in(&w1.id), text_in(&w2.id), text_in(&w1.id)),
+            (json!(["one\n"]), json!(["two\n"]), json!(["one\n"]))
+        );
+        assert_eq!(
+            (
+                w1.status()["viewers"].clone(),
+                w2.status()["viewers"].clone()
+            ),
+            (json!(1), json!(1)),
+            "the client works in both"
+        );
+
+        // Both workspaces' events reach it, each tagged with its workspace.
+        let t1 =
+            ask_in(&w1.id, "term.open", json!({"command": "echo one"})).unwrap()["term"].clone();
+        let t2 =
+            ask_in(&w2.id, "term.open", json!({"command": "echo two"})).unwrap()["term"].clone();
+        let mut seen = Vec::new();
+        let exited = |seen: &[Value], t: &Value, ws: &WindowId| {
+            seen.iter()
+                .any(|e| e["ev"] == "term.exit" && e["term"] == *t && e["workspace"] == ws.as_str())
+        };
+        assert!(
+            until(|| {
+                seen.extend(events(&mut rx));
+                exited(&seen, &t1, &w1.id) && exited(&seen, &t2, &w2.id)
+            }),
+            "{seen:?}"
+        );
+
+        // A workspace-scoped request names a workspace the server has.
+        let unknown = ask_in(
+            &WindowId::from_string("ws-0-0"),
+            "doc.open",
+            json!({"path": "a.txt"}),
+        );
+        assert_eq!(code_of(&unknown.unwrap_err()), Code::NotFound);
+        let unnamed = orch.dispatch(c.id, "doc.open", &json!({"path": "a.txt"}));
+        assert_eq!(code_of(&unnamed.unwrap_err()), Code::BadRequest);
     }
 
     #[test]
@@ -2325,36 +2531,92 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let orch = Orchestrator::new(None);
         let w = open(&orch, d.path(), false);
-        let (c, mut rx) = client(&orch, w.id);
+        let (c, mut rx) = client(&orch, &w.id);
         let again = orch
-            .dispatch(
-                c,
+            .ask(
+                &c,
                 "workspace.open",
                 &json!({"root": d.path(), "host": {"kind": "local"}, "trusted": true}),
             )
             .unwrap();
-        assert_eq!(again["workspace"]["id"], w.id);
+        assert_eq!(again["workspace"]["id"], w.id.as_str());
         assert_eq!(again["workspace"]["status"]["trusted"], false, "as it was");
         assert_eq!(orch.list().len(), 1);
         assert!(events(&mut rx).iter().all(|e| e["ev"] != "workspace.added"));
 
         let missing = orch
-            .dispatch(c, "workspace.open", &json!({"root": d.path().join("nope")}))
+            .ask(
+                &c,
+                "workspace.open",
+                &json!({"root": d.path().join("nope")}),
+            )
             .unwrap_err();
         assert_eq!(code_of(&missing), Code::NotFound);
         std::fs::write(d.path().join("f"), "").unwrap();
         let file = orch
-            .dispatch(c, "workspace.open", &json!({"root": d.path().join("f")}))
+            .ask(&c, "workspace.open", &json!({"root": d.path().join("f")}))
             .unwrap_err();
         assert_eq!(code_of(&file), Code::BadRequest);
         let agent = orch
-            .dispatch(
-                c,
+            .ask(
+                &c,
                 "workspace.open",
                 &json!({"root": d.path(), "agent": "sh"}),
             )
             .unwrap_err();
         assert_eq!(code_of(&agent), Code::Untrusted, "an agent needs trust");
+    }
+
+    /// A window prepared before its workspace opens has an id the server
+    /// minted (`window.mint`), and the workspace opened for it takes that
+    /// id (`workspace.open`'s `id`), as the editor's preparing window grows
+    /// into its workspace. An id that is a workspace's already is refused;
+    /// a folder open already is that workspace, with its own id.
+    #[test]
+    fn a_workspace_opened_for_a_prepared_window_takes_its_minted_id() {
+        let (d, other) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let orch = Orchestrator::new(None);
+        let w = open(&orch, other.path(), true);
+        let (c, mut rx) = client(&orch, &w.id);
+        let minted = wid(&orch.ask(&c, "window.mint", &json!({})).unwrap()["id"]);
+        let again = wid(&orch.ask(&c, "window.mint", &json!({})).unwrap()["id"]);
+        assert_ne!(minted, again, "each mint is a new id");
+        assert!(orch.workspace(&minted).is_none(), "no workspace yet");
+
+        let opened = orch
+            .ask(
+                &c,
+                "workspace.open",
+                &json!({"root": d.path(), "trusted": true, "id": minted}),
+            )
+            .unwrap();
+        assert_eq!(opened["workspace"]["id"], minted.as_str());
+        assert_eq!(
+            orch.workspace(&minted).unwrap().ws.root,
+            d.path().canonicalize().unwrap()
+        );
+        assert!(events(&mut rx)
+            .iter()
+            .any(|e| e["ev"] == "workspace.added" && e["workspace"]["id"] == minted.as_str()));
+
+        let taken = orch
+            .ask(
+                &c,
+                "workspace.open",
+                &json!({"root": d.path().join("."), "id": again}),
+            )
+            .unwrap();
+        assert_eq!(
+            taken["workspace"]["id"],
+            minted.as_str(),
+            "the folder's own"
+        );
+        let sub = d.path().join("sub");
+        std::fs::create_dir(&sub).unwrap();
+        let reused = orch
+            .ask(&c, "workspace.open", &json!({"root": sub, "id": w.id}))
+            .unwrap_err();
+        assert_eq!(code_of(&reused), Code::BadRequest);
     }
 
     #[test]
@@ -2365,7 +2627,7 @@ mod tests {
             orch.adopt(
                 Arc::new(Authority::local()),
                 d.path().join("."),
-                None,
+                &WindowId::generate(),
                 Some(&Config::default()),
             )
         };
@@ -2377,25 +2639,88 @@ mod tests {
             browser.id, first.id,
             "a browser opens the windows' workspace"
         );
-        let (c, _rx) = client(&orch, first.id);
+        let (c, _rx) = client(&orch, &first.id);
         let close = json!({"workspace": first.id});
-        let held = orch.dispatch(c, "workspace.close", &close).unwrap_err();
+        let held = orch.ask(&c, "workspace.close", &close).unwrap_err();
         assert_eq!(code_of(&held), Code::Failed, "not closed under a window");
 
-        orch.release(first.id);
-        orch.release(first.id);
+        orch.release(&first.id);
+        orch.release(&first.id);
         assert!(
-            orch.workspace(first.id).is_some(),
+            orch.workspace(&first.id).is_some(),
             "the registry keeps what a browser opened"
         );
-        orch.dispatch(c, "workspace.close", &close).unwrap();
+        orch.ask(&c, "workspace.close", &close).unwrap();
 
         let alone = window(&orch);
-        orch.release(alone.id);
+        orch.release(&alone.id);
         assert!(
-            orch.workspace(alone.id).is_none(),
+            orch.workspace(&alone.id).is_none(),
             "a window's own workspace goes with its last window"
         );
+    }
+
+    /// A workspace is held started while a connected client works in it,
+    /// not for good: a window's workspace two clients named stays started
+    /// when its window goes while one of them is still connected, and goes
+    /// with its last window once neither is. A window's own client leaves
+    /// it with its window, though a clone of that client lives on.
+    #[test]
+    fn a_workspace_is_held_while_a_client_works_in_it() {
+        let (d, reg) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let orch = Orchestrator::new(store(reg.path()));
+        let window = |orch: &Orchestrator| {
+            orch.adopt(
+                Arc::new(Authority::local()),
+                d.path().join("."),
+                &WindowId::generate(),
+                Some(&Config::default()),
+            )
+        };
+        let w = window(&orch);
+        assert!(!orch.is_held(&w.id), "only its window has it");
+        let (c1, _rx1) = client(&orch, &w.id);
+        let (c2, _rx2) = client(&orch, &w.id);
+        orch.ask(&c1, "workspace.hello", &json!({})).unwrap();
+        orch.ask(&c2, "workspace.hello", &json!({})).unwrap();
+
+        orch.drop_client(c1.id);
+        assert!(orch.is_held(&w.id), "the other client still works in it");
+        orch.release(&w.id);
+        assert!(
+            orch.workspace(&w.id).is_some(),
+            "kept started for the client working in it"
+        );
+
+        let again = window(&orch);
+        assert_eq!(again.id, w.id, "a window takes it up again");
+        let (own, _rx_own) = client(&orch, &w.id);
+        orch.ask(&own, "workspace.hello", &json!({})).unwrap();
+        orch.drop_client(c2.id);
+        assert!(orch.is_held(&w.id), "the window's client works in it");
+        orch.leave(own.id, &w.id);
+        assert!(!orch.is_held(&w.id), "no client works in it");
+        orch.release(&w.id);
+        assert!(
+            orch.workspace(&w.id).is_none(),
+            "it goes with its last window"
+        );
+    }
+
+    /// Closing a workspace ends every client's hold on it.
+    #[test]
+    fn closing_a_workspace_releases_its_clients_hold() {
+        let d = tempfile::tempdir().unwrap();
+        let orch = Orchestrator::new(None);
+        let w = open(&orch, d.path(), true);
+        let (c, _rx) = client(&orch, &w.id);
+        orch.ask(&c, "workspace.hello", &json!({})).unwrap();
+        assert!(orch.is_held(&w.id));
+        assert_eq!(orch.hub.joined(c.id), std::slice::from_ref(&w.id));
+        orch.ask(&c, "workspace.close", &json!({"workspace": w.id}))
+            .unwrap();
+        assert!(!orch.is_held(&w.id), "nothing holds it");
+        assert!(orch.hub.joined(c.id).is_empty(), "the client works in none");
     }
 
     #[test]
@@ -2405,26 +2730,26 @@ mod tests {
         let orch = Orchestrator::new(None);
         let w1 = open(&orch, d1.path(), true);
         let w2 = open(&orch, d2.path(), true);
-        let (c1, mut rx1) = client(&orch, w1.id);
-        let (c2, mut rx2) = client(&orch, w2.id);
+        let (c1, mut rx1) = client(&orch, &w1.id);
+        let (c2, mut rx2) = client(&orch, &w2.id);
         let doc = orch
-            .dispatch(c1, "doc.open", &json!({"path": "a.txt"}))
+            .ask(&c1, "doc.open", &json!({"path": "a.txt"}))
             .unwrap()["doc"]
             .clone();
-        orch.dispatch(
-            c1,
+        orch.ask(
+            &c1,
             "doc.edit",
             &json!({"doc": doc, "base": 0, "ops": [{"t": "ins", "pos": 0, "text": ["x"]}]}),
         )
         .unwrap();
-        orch.dispatch(c1, "term.open", &json!({"command": "sleep 7303"}))
+        orch.ask(&c1, "term.open", &json!({"command": "sleep 7303"}))
             .unwrap();
 
         let close = json!({ "workspace": w1.id });
-        let e = orch.dispatch(c2, "workspace.close", &close).unwrap_err();
+        let e = orch.ask(&c2, "workspace.close", &close).unwrap_err();
         assert_eq!(code_of(&e), Code::Unsaved);
-        orch.dispatch(
-            c2,
+        orch.ask(
+            &c2,
             "workspace.close",
             &json!({"workspace": w1.id, "discard": true}),
         )
@@ -2437,25 +2762,29 @@ mod tests {
         for rx in [&mut rx1, &mut rx2] {
             assert!(events(rx)
                 .iter()
-                .any(|e| e["ev"] == "workspace.removed" && e["workspace"] == w1.id));
+                .any(|e| e["ev"] == "workspace.removed" && e["workspace"] == w1.id.as_str()));
         }
-        let gone = orch.dispatch(c1, "fs.list", &json!({})).unwrap_err();
+        let gone = orch.ask(&c1, "fs.list", &json!({})).unwrap_err();
         assert_eq!(code_of(&gone), Code::NotFound);
         assert_eq!(orch.list().len(), 1);
 
-        // A client asking for a closed workspace views none: it has the
-        // list, and the built-in skins.
-        let hello = orch.hello(&json!({ "workspace": w1.id })).unwrap();
-        assert!(hello["workspace"].is_null());
+        // A new client has the list, and the built-in skins; one naming
+        // the closed workspace is told there is none.
+        let hello = orch.hello(&json!({})).unwrap();
         assert_eq!(hello["workspaces"].as_array().unwrap().len(), 1);
-        let c = hello["client"].as_u64().unwrap();
+        let c = C {
+            id: hello["client"].as_u64().unwrap(),
+            ws: w1.id.clone(),
+        };
         // (The built-in skins are the web client's, embedded with it.)
         #[cfg(feature = "web")]
-        assert!(orch.dispatch(c, "skin.list", &json!({})).unwrap()["skins"]
-            .as_array()
-            .is_some_and(|s| !s.is_empty()));
+        assert!(
+            orch.dispatch(c.id, "skin.list", &json!({})).unwrap()["skins"]
+                .as_array()
+                .is_some_and(|s| !s.is_empty())
+        );
         assert_eq!(
-            code_of(&orch.dispatch(c, "fs.list", &json!({})).unwrap_err()),
+            code_of(&orch.ask(&c, "fs.list", &json!({})).unwrap_err()),
             Code::NotFound
         );
         assert_eq!(
@@ -2498,13 +2827,13 @@ mod tests {
         w.seen();
         assert!(state(&w).1.is_null());
         // Answered: it works, then rings the bell.
-        let (c, _rx) = client(&orch, w.id);
-        orch.dispatch(c, "term.input", &json!({"term": agent, "data": "y\n"}))
+        let (c, _rx) = client(&orch, &w.id);
+        orch.ask(&c, "term.input", &json!({"term": agent, "data": "y\n"}))
             .unwrap();
         assert!(until(
             || state(&w).1 == json!(format!("{name} rang the bell"))
         ));
-        orch.dispatch(c, "workspace.seen", &json!({})).unwrap();
+        orch.ask(&c, "workspace.seen", &json!({})).unwrap();
         assert!(state(&w).1.is_null());
         orch.shutdown();
     }
@@ -2528,24 +2857,24 @@ mod tests {
             open(&orch, a_root.path(), true),
             open(&orch, b_root.path(), true),
         );
-        let (c, _rx) = client(&orch, a.id);
-        orch.dispatch(
-            c,
+        let (c, _rx) = client(&orch, &a.id);
+        orch.ask(
+            &c,
             "window_state.set",
             &json!({"plugin": "p", "key": "k", "value": 1, "workspace": b.id}),
         )
         .unwrap();
-        // That window's, not the one viewed.
-        let mine = orch.dispatch(c, "window_state.get", &json!({})).unwrap();
+        // The named workspace's, not the client's first.
+        let mine = orch.ask(&c, "window_state.get", &json!({})).unwrap();
         assert_eq!(mine["state"], json!({}));
-        let (d, _rx) = client(&orch, b.id);
-        let theirs = orch.dispatch(d, "window_state.get", &json!({})).unwrap();
+        let (d, _rx) = client(&orch, &b.id);
+        let theirs = orch.ask(&d, "window_state.get", &json!({})).unwrap();
         assert_eq!(theirs["state"], json!({"p": {"k": 1}}));
         // One the server does not hold: refused.
-        let gone = orch.dispatch(
-            c,
+        let gone = orch.ask(
+            &c,
             "window_state.set",
-            &json!({"plugin": "p", "key": "k", "value": 1, "workspace": 999_999}),
+            &json!({"plugin": "p", "key": "k", "value": 1, "workspace": "ws-none"}),
         );
         assert!(gone.is_err());
         orch.shutdown();
@@ -2558,16 +2887,16 @@ mod tests {
             tempfile::tempdir().unwrap(),
             tempfile::tempdir().unwrap(),
         );
-        {
+        let kept = {
             let orch = Orchestrator::new(store(state.path()));
-            let w1 = open(&orch, d1.path(), true).id;
-            let w2 = open(&orch, d2.path(), false).id;
-            let (c, mut rx) = client(&orch, w1);
-            orch.dispatch(c, "folder.create", &json!({"path": "Features/Login"}))
+            let w1 = open(&orch, d1.path(), true).id.clone();
+            let w2 = open(&orch, d2.path(), false).id.clone();
+            let (c, mut rx) = client(&orch, &w1);
+            orch.ask(&c, "folder.create", &json!({"path": "Features/Login"}))
                 .unwrap();
             assert_eq!(orch.folders(), ["Features", "Features/Login"]);
             let set = json!({"workspace": w1, "name": "login fix", "folder": "Features/Login", "pinned": true});
-            let e = orch.dispatch(c, "workspace.set", &set).unwrap()["workspace"].clone();
+            let e = orch.ask(&c, "workspace.set", &set).unwrap()["workspace"].clone();
             assert_eq!(
                 (e["label"].clone(), e["folder"].clone(), e["pinned"].clone()),
                 (json!("login fix"), json!("Features/Login"), json!(true))
@@ -2576,26 +2905,26 @@ mod tests {
             assert!(evs.iter().any(|e| e["ev"] == "orchestrator.folders"));
             assert!(evs
                 .iter()
-                .any(|e| e["ev"] == "workspace.changed" && e["workspace"]["id"] == w1));
+                .any(|e| e["ev"] == "workspace.changed" && e["workspace"]["id"] == w1.as_str()));
             let nowhere = json!({"workspace": w1, "folder": "Nope"});
             assert_eq!(
-                code_of(&orch.dispatch(c, "workspace.set", &nowhere).unwrap_err()),
+                code_of(&orch.ask(&c, "workspace.set", &nowhere).unwrap_err()),
                 Code::NotFound
             );
             // A folder renamed carries its subfolders and workspaces.
-            orch.dispatch(
-                c,
+            orch.ask(
+                &c,
                 "folder.rename",
                 &json!({"from": "Features", "to": "Work"}),
             )
             .unwrap();
             assert_eq!(orch.folders(), ["Work", "Work/Login"]);
-            assert_eq!(orch.workspace(w1).unwrap().meta().folder, "Work/Login");
-            let _ = w2;
+            assert_eq!(orch.workspace(&w1).unwrap().meta().folder, "Work/Login");
             orch.shutdown();
-        }
-        // Every workspace comes back asleep, as it was kept, under ids of
-        // this start.
+            (w1, w2)
+        };
+        // Every workspace comes back asleep, as it was kept, under the id
+        // it had.
         let orch = Orchestrator::new(store(state.path()));
         orch.restore().unwrap();
         assert_eq!(orch.folders(), ["Work", "Work/Login"]);
@@ -2617,28 +2946,33 @@ mod tests {
             (json!("login fix"), json!("Work/Login"), json!(true))
         );
         assert!(e1["status"].is_null() && e1["error"].is_null(), "asleep");
-        let (w1, w2) = (e1["id"].as_u64().unwrap(), e2["id"].as_u64().unwrap());
-        let _ = (w1, w2);
-        // Viewed, one starts as it was.
-        let (c, _rx) = client(&orch, w1);
-        assert_eq!(orch.workspace(w1).unwrap().status()["trusted"], true);
+        let (w1, w2) = (wid(&e1["id"]), wid(&e2["id"]));
+        assert_eq!((w1.clone(), w2.clone()), kept);
+        // Named, one starts as it was.
+        let (c, _rx) = client(&orch, &w1);
+        orch.ask(&c, "workspace.hello", &json!({})).unwrap();
+        assert_eq!(orch.workspace(&w1).unwrap().status()["trusted"], true);
         // One that cannot be started stays asleep, with why, to retry.
         let d2_path = d2.path().to_path_buf();
         drop(d2);
-        assert!(orch.wake(w2, None).is_err());
-        let failed = orch.list().into_iter().find(|e| e["id"] == w2).unwrap();
+        assert!(orch.wake(&w2, None).is_err());
+        let failed = orch
+            .list()
+            .into_iter()
+            .find(|e| e["id"] == w2.as_str())
+            .unwrap();
         assert!(failed["error"].as_str().unwrap().contains("not a folder"));
         std::fs::create_dir_all(&d2_path).unwrap();
-        let back = orch.wake(w2, None).unwrap();
+        let back = orch.wake(&w2, None).unwrap();
         assert_eq!(back.status()["trusted"], false, "as it was");
-        // A new workspace takes the next id; deleting a folder moves its
-        // workspaces up.
+        // A new workspace's id is minted after theirs; deleting a folder
+        // moves its workspaces up.
         let d3 = tempfile::tempdir().unwrap();
-        assert!(open(&orch, d3.path(), false).id > w2.max(w1));
-        orch.dispatch(c, "folder.delete", &json!({"path": "Work"}))
+        assert!(open(&orch, d3.path(), false).id > w2.clone().max(w1.clone()));
+        orch.ask(&c, "folder.delete", &json!({"path": "Work"}))
             .unwrap();
         assert_eq!(orch.folders(), ["Login"]);
-        assert_eq!(orch.workspace(w1).unwrap().meta().folder, "Login");
+        assert_eq!(orch.workspace(&w1).unwrap().meta().folder, "Login");
         // A workspace whose folder is gone by a start is gone from the
         // registry.
         orch.shutdown();
@@ -2744,13 +3078,13 @@ mod tests {
 
         // Closing with the worktree removes it; its branch stays.
         let dir = w.ws.root.clone();
-        orch.close(w.id, false, true).unwrap();
+        orch.close(&w.id, false, true).unwrap();
         assert!(!dir.exists());
         git(&["rev-parse", "--verify", "--quiet", &format!("{name}-1")]);
-        orch.close(w2.id, false, true).unwrap();
+        orch.close(&w2.id, false, true).unwrap();
         let plain = open(&orch, &repo, true);
         assert_eq!(
-            code_of(&orch.close(plain.id, false, true).unwrap_err()),
+            code_of(&orch.close(&plain.id, false, true).unwrap_err()),
             Code::BadRequest,
             "not a worktree"
         );
@@ -2780,11 +3114,11 @@ mod tests {
             .unwrap();
             assert!(until(|| w.status()["terminals"][1]["state"] == "exited"));
             orch.shutdown();
-            w.id
+            w.id.clone()
         };
         let orch = Orchestrator::new(store(state.path()));
         orch.restore().unwrap();
-        let w = orch.workspace(id).unwrap();
+        let w = orch.workspace(&id).unwrap();
         let terms = w.status()["terminals"].clone();
         let commands: Vec<&str> = terms
             .as_array()
@@ -2805,13 +3139,13 @@ mod tests {
         let dirs = crate::config_io::DirectoryContext::for_testing(&tmp.path().join("editor"));
         let orch = Orchestrator::new(None).with_directories(dirs.clone());
         let w = open(&orch, &root, false);
-        let (a, mut rx) = client(&orch, w.id);
+        let (a, mut rx) = client(&orch, &w.id);
         let save = json!({"path": "editor.nerd_font_icons", "value": true});
-        orch.dispatch(a, "config.save", &save).unwrap();
+        orch.ask(&a, "config.save", &save).unwrap();
         assert!(events(&mut rx)
             .iter()
             .any(|e| e["ev"] == "settings.changed"));
-        let config = orch.dispatch(a, "config.get", &json!({})).unwrap();
+        let config = orch.ask(&a, "config.get", &json!({})).unwrap();
         assert_eq!(config["config"]["editor"]["nerd_font_icons"], true);
         // A path the configuration does not keep, or a value not of its
         // shape, is refused, as the editor refuses it.
@@ -2819,11 +3153,11 @@ mod tests {
             json!({"path": "editor.no_such_setting", "value": true}),
             json!({"path": "editor.nerd_font_icons", "value": "yes"}),
         ] {
-            let refused = orch.dispatch(a, "config.save", &bad).unwrap_err();
+            let refused = orch.ask(&a, "config.save", &bad).unwrap_err();
             assert_eq!(code_of(&refused), Code::BadRequest);
         }
         // The release notes the editor was built with, as it has them.
-        let notes = orch.dispatch(a, "release.notes", &json!({})).unwrap();
+        let notes = orch.ask(&a, "release.notes", &json!({})).unwrap();
         let typed: crate::workspace_server::protocol::msg::ReleaseNotes =
             serde_json::from_value(notes).unwrap();
         assert_eq!(
@@ -2838,9 +3172,9 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let orch = Orchestrator::new(None);
         let w = open(&orch, tmp.path(), false);
-        let (a, _rx) = client(&orch, w.id);
+        let (a, _rx) = client(&orch, &w.id);
         // The manual as the editor shows it, in the buffer it names.
-        let manual = orch.dispatch(a, "help.manual", &json!({})).unwrap();
+        let manual = orch.ask(&a, "help.manual", &json!({})).unwrap();
         let typed: crate::workspace_server::protocol::msg::HelpManual =
             serde_json::from_value(manual).unwrap();
         assert_eq!(typed.name, crate::app::help::HELP_MANUAL_BUFFER_NAME);
@@ -2860,17 +3194,17 @@ mod tests {
         let dirs = crate::config_io::DirectoryContext::for_testing(&tmp.path().join("editor"));
         let orch = Orchestrator::new(None).with_directories(dirs.clone());
         let w = open(&orch, &root, false);
-        let (a, mut rx) = client(&orch, w.id);
+        let (a, mut rx) = client(&orch, &w.id);
 
-        let km = orch.dispatch(a, "keymap.get", &json!({})).unwrap();
+        let km = orch.ask(&a, "keymap.get", &json!({})).unwrap();
         assert_eq!(km["keymap"], "default");
-        let s = orch.dispatch(a, "settings.get", &json!({})).unwrap();
+        let s = orch.ask(&a, "settings.get", &json!({})).unwrap();
         assert_eq!(s["settings"]["keymap"], "default");
 
         assert_eq!(s["paths"]["keymap"], "active_keybinding_map");
         let set = json!({"path": "active_keybinding_map", "value": "emacs"});
-        orch.dispatch(a, "config.save", &set).unwrap();
-        let s = orch.dispatch(a, "settings.get", &json!({})).unwrap();
+        orch.ask(&a, "config.save", &set).unwrap();
+        let s = orch.ask(&a, "settings.get", &json!({})).unwrap();
         assert_eq!(s["settings"]["keymap"], "emacs");
         assert!(events(&mut rx)
             .iter()
@@ -2878,7 +3212,7 @@ mod tests {
         // In the user's config file, where the terminal editor reads it.
         let file = std::fs::read_to_string(dirs.config_path()).unwrap();
         assert!(file.contains("emacs"), "{file}");
-        let km = orch.dispatch(a, "keymap.get", &json!({})).unwrap();
+        let km = orch.ask(&a, "keymap.get", &json!({})).unwrap();
         assert_eq!(km["keymap"], "emacs");
         let typed: crate::workspace_server::protocol::msg::Keymap =
             serde_json::from_value(km).unwrap();
@@ -2902,16 +3236,16 @@ mod tests {
         let dirs = crate::config_io::DirectoryContext::for_testing(&tmp.path().join("editor"));
         let orch = Orchestrator::new(None).with_directories(dirs);
         let w = open(&orch, &root, false);
-        let (a, _rx) = client(&orch, w.id);
-        let (b, _rx_b) = client(&orch, w.id);
+        let (a, _rx) = client(&orch, &w.id);
+        let (b, _rx_b) = client(&orch, &w.id);
         let shown = |config: &Value| {
             config["config"]["plugins"]["welcome_screen"]["settings"]["show_on_startup"].clone()
         };
-        let get = |c: u64| orch.dispatch(c, "config.get", &json!({})).unwrap();
+        let get = |c: &C| orch.ask(c, "config.get", &json!({})).unwrap();
 
         let declared = orch
-            .dispatch(
-                a,
+            .ask(
+                &a,
                 "config.declare",
                 &json!({"plugin": "welcome_screen", "method": "defineConfigBoolean", "field": "show_on_startup", "options": {"default": true}}),
             )
@@ -2919,25 +3253,25 @@ mod tests {
         assert_eq!(shown(&declared), json!(true));
         let path = "plugins.welcome_screen.settings.show_on_startup";
         let set = orch
-            .dispatch(a, "config.set", &json!({"path": path, "value": false}))
+            .ask(&a, "config.set", &json!({"path": path, "value": false}))
             .unwrap();
         assert_eq!(shown(&set), json!(false));
-        assert_eq!(shown(&get(a)), json!(false));
+        assert_eq!(shown(&get(&a)), json!(false));
         // Another client's session is its own.
-        assert_eq!(shown(&get(b)), Value::Null);
+        assert_eq!(shown(&get(&b)), Value::Null);
         // Refused as the editor refuses it: no config of that shape.
-        let refused = orch.dispatch(
-            a,
+        let refused = orch.ask(
+            &a,
             "config.set",
             &json!({"path": "editor.tab_size", "value": "wide"}),
         );
         assert_eq!(code_of(&refused.unwrap_err()), Code::BadRequest);
 
         // Saved to the user's file: the file's value from now on.
-        orch.dispatch(a, "config.save", &json!({"path": path, "value": true}))
+        orch.ask(&a, "config.save", &json!({"path": path, "value": true}))
             .unwrap();
-        assert_eq!(shown(&get(a)), json!(true));
-        assert_eq!(shown(&get(b)), json!(true));
+        assert_eq!(shown(&get(&a)), json!(true));
+        assert_eq!(shown(&get(&b)), json!(true));
         orch.shutdown();
     }
 
@@ -2967,12 +3301,12 @@ mod tests {
 
         let orch = Orchestrator::new(None);
         let w = open(&orch, &root, true);
-        let (a, _rx) = client(&orch, w.id);
+        let (a, _rx) = client(&orch, &w.id);
         let path = file.to_string_lossy().into_owned();
         let register = |kind: &str, git_ref: Value| {
             let r = orch
-                .dispatch(
-                    a,
+                .ask(
+                    &a,
                     "baseline.register",
                     &json!({"path": path, "kind": kind, "git_ref": git_ref}),
                 )
@@ -2982,7 +3316,7 @@ mod tests {
         let head = register("gitRef", json!("HEAD"));
         let disk = register("disk", Value::Null);
         let pair = orch
-            .dispatch(a, "baseline.pair", &json!({"old": head, "new": disk}))
+            .ask(&a, "baseline.pair", &json!({"old": head, "new": disk}))
             .unwrap();
         let typed: fresh_core::api::DiffBaselineResult = serde_json::from_value(pair).unwrap();
         // "two" became "TWO" (line 1), and "four" was added (line 3).
@@ -2995,20 +3329,20 @@ mod tests {
 
         // Refreshed after the file changes back, the two are the same.
         std::fs::write(&file, "one\ntwo\nthree\n").unwrap();
-        orch.dispatch(a, "baseline.refresh", &json!({"baseline": disk}))
+        orch.ask(&a, "baseline.refresh", &json!({"baseline": disk}))
             .unwrap();
         let pair = orch
-            .dispatch(a, "baseline.pair", &json!({"old": head, "new": disk}))
+            .ask(&a, "baseline.pair", &json!({"old": head, "new": disk}))
             .unwrap();
         assert_eq!(pair["hunks"], json!([]));
 
         // Another client does not see them; released, they are gone.
-        let (b, _rx_b) = client(&orch, w.id);
-        let other = orch.dispatch(b, "baseline.pair", &json!({"old": head, "new": disk}));
+        let (b, _rx_b) = client(&orch, &w.id);
+        let other = orch.ask(&b, "baseline.pair", &json!({"old": head, "new": disk}));
         assert_eq!(code_of(&other.unwrap_err()), Code::NotFound);
-        orch.dispatch(a, "baseline.release", &json!({"baseline": disk}))
+        orch.ask(&a, "baseline.release", &json!({"baseline": disk}))
             .unwrap();
-        let gone = orch.dispatch(a, "baseline.pair", &json!({"old": head, "new": disk}));
+        let gone = orch.ask(&a, "baseline.pair", &json!({"old": head, "new": disk}));
         assert_eq!(code_of(&gone.unwrap_err()), Code::NotFound);
         orch.shutdown();
     }
@@ -3018,15 +3352,15 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let orch = Orchestrator::new(None);
         let w = open(&orch, tmp.path(), true);
-        let (a, _rx) = client(&orch, w.id);
+        let (a, _rx) = client(&orch, &w.id);
         // Markdown's list continuation is its configured edit rules.
         let r = orch
-            .dispatch(a, "config.new_line", &json!({"language": "markdown"}))
+            .ask(&a, "config.new_line", &json!({"language": "markdown"}))
             .unwrap();
         assert!(r["auto_indent"].is_boolean(), "{r}");
         assert!(!r["edit_rules"].as_array().unwrap().is_empty(), "{r}");
         // No language: none, and no indent patterns of its own.
-        let r = orch.dispatch(a, "config.new_line", &json!({})).unwrap();
+        let r = orch.ask(&a, "config.new_line", &json!({})).unwrap();
         assert_eq!(r["edit_rules"], json!([]));
         assert_eq!(r["indent"], Value::Null);
         orch.shutdown();
@@ -3037,10 +3371,10 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let orch = Orchestrator::new(None);
         let w = open(&orch, tmp.path(), true);
-        let (a, _rx) = client(&orch, w.id);
+        let (a, _rx) = client(&orch, &w.id);
         let r = orch
-            .dispatch(
-                a,
+            .ask(
+                &a,
                 "keys.parse",
                 &json!({"keys": ["Return", "Escape", "C-x C-s", "q", "S-Tab", "nonsense-key"]}),
             )
@@ -3072,8 +3406,8 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let orch = Orchestrator::new(None);
         let w = open(&orch, tmp.path(), true);
-        let (a, _rx) = client(&orch, w.id);
-        let r = orch.dispatch(a, "keymap.get", &json!({})).unwrap();
+        let (a, _rx) = client(&orch, &w.id);
+        let r = orch.ask(&a, "keymap.get", &json!({})).unwrap();
         let config = crate::config::Config::default();
         let resolver = crate::input::keybindings::KeybindingResolver::new(&config);
         let (action, context, label) = resolver
@@ -3095,8 +3429,8 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let orch = Orchestrator::new(None);
         let w = open(&orch, tmp.path(), true);
-        let (a, _rx) = client(&orch, w.id);
-        let r = orch.dispatch(a, "config.get", &json!({})).unwrap();
+        let (a, _rx) = client(&orch, &w.id);
+        let r = orch.ask(&a, "config.get", &json!({})).unwrap();
         // Settings no client has an equivalent of are there too.
         assert!(r["config"]["editor"]["search"].is_object(), "{r}");
         assert!(r["config"]["active_keybinding_map"].is_string(), "{r}");
@@ -3113,10 +3447,10 @@ mod tests {
         .unwrap();
         let orch = Orchestrator::new(None);
         let w = open(&orch, tmp.path(), true);
-        let (a, _rx) = client(&orch, w.id);
+        let (a, _rx) = client(&orch, &w.id);
         // The editor's own words, as `t!` finds them.
         let r = orch
-            .dispatch(a, "i18n.strings", &json!({"prefix": "lsp."}))
+            .ask(&a, "i18n.strings", &json!({"prefix": "lsp."}))
             .unwrap();
         let strings = r["strings"].as_object().unwrap();
         assert!(strings.contains_key("lsp.no_references"), "{r}");
@@ -3124,17 +3458,17 @@ mod tests {
         // A file the project's .editorconfig names: its indentation.
         let c = tmp.path().join("x.c").to_string_lossy().into_owned();
         let r = orch
-            .dispatch(
-                a,
+            .ask(
+                &a,
                 "config.indentation",
                 &json!({"path": c, "language": "c"}),
             )
             .unwrap();
         assert_eq!(r, json!({"tab_size": 8, "use_tabs": true}));
         // No file: the configuration's.
-        let config = orch.dispatch(a, "config.get", &json!({})).unwrap();
+        let config = orch.ask(&a, "config.get", &json!({})).unwrap();
         let editor = &config["config"]["editor"];
-        let r = orch.dispatch(a, "config.indentation", &json!({})).unwrap();
+        let r = orch.ask(&a, "config.indentation", &json!({})).unwrap();
         assert_eq!(
             r,
             json!({"tab_size": editor["tab_size"], "use_tabs": editor["use_tabs"]})
@@ -3150,21 +3484,18 @@ mod tests {
         std::fs::write(tmp.path().join("c.bin"), b"\x00\x01\x02binary").unwrap();
         let orch = Orchestrator::new(None);
         let w = open(&orch, tmp.path(), true);
-        let (a, _rx) = client(&orch, w.id);
-        let doc = |path: &str| {
-            orch.dispatch(a, "doc.open", &json!({ "path": path }))
-                .unwrap()["doc"]
-                .clone()
-        };
+        let (a, _rx) = client(&orch, &w.id);
+        let doc =
+            |path: &str| orch.ask(&a, "doc.open", &json!({ "path": path })).unwrap()["doc"].clone();
         let (left, right) = (doc("a.txt"), doc("b.txt"));
-        orch.dispatch(
-            a,
+        orch.ask(
+            &a,
             "doc.edit",
             &json!({"doc": right, "base": 0, "ops": [{"t": "ins", "pos": 0, "text": ["zero\n"]}]}),
         )
         .unwrap();
         let got = orch
-            .dispatch(a, "doc.compare", &json!({"left": left, "right": right}))
+            .ask(&a, "doc.compare", &json!({"left": left, "right": right}))
             .unwrap();
         // The live text, edits included, read at the documents' versions.
         let want =
@@ -3173,8 +3504,8 @@ mod tests {
         assert_eq!(got["rightVersion"], 1);
         assert!(!want.hunks.is_empty());
 
-        let binary = orch.dispatch(
-            a,
+        let binary = orch.ask(
+            &a,
             "doc.compare",
             &json!({"left": left, "right": doc("c.bin")}),
         );
@@ -3190,18 +3521,12 @@ mod tests {
         std::fs::write(tmp.path().join("a.txt"), "one\ntwo\nthree\n").unwrap();
         let orch = Orchestrator::new(None);
         let w = open(&orch, tmp.path(), true);
-        let (a, _rx) = client(&orch, w.id);
-        let doc = orch
-            .dispatch(a, "doc.open", &json!({"path": "a.txt"}))
-            .unwrap()["doc"]
-            .clone();
-        let unsaved = || {
-            orch.dispatch(a, "doc.unsaved", &json!({"doc": doc}))
-                .unwrap()
-        };
+        let (a, _rx) = client(&orch, &w.id);
+        let doc = orch.ask(&a, "doc.open", &json!({"path": "a.txt"})).unwrap()["doc"].clone();
+        let unsaved = || orch.ask(&a, "doc.unsaved", &json!({"doc": doc})).unwrap();
         assert_eq!(unsaved()["ranges"], json!([]));
-        orch.dispatch(
-            a,
+        orch.ask(
+            &a,
             "doc.edit",
             &json!({"doc": doc, "base": 0, "ops": [{"t": "ins", "pos": 4, "text": ["TWO "]}]}),
         )
@@ -3219,7 +3544,7 @@ mod tests {
             "{:?}",
             after.ranges
         );
-        orch.dispatch(a, "doc.save", &json!({"doc": doc})).unwrap();
+        orch.ask(&a, "doc.save", &json!({"doc": doc})).unwrap();
         assert_eq!(unsaved()["ranges"], json!([]));
         orch.shutdown();
     }
@@ -3229,9 +3554,9 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let orch = Orchestrator::new(None);
         let w = open(&orch, tmp.path(), true);
-        let (a, _rx) = client(&orch, w.id);
+        let (a, _rx) = client(&orch, &w.id);
         let of = |name: &str| {
-            orch.dispatch(a, "language.of_name", &json!({ "name": name }))
+            orch.ask(&a, "language.of_name", &json!({ "name": name }))
                 .unwrap()
         };
         // A file at a commit (git_log, git_blame): the file's language.
@@ -3260,13 +3585,10 @@ mod tests {
         let dirs = crate::config_io::DirectoryContext::for_testing(&tmp.path().join("editor"));
         let orch = Orchestrator::new(None).with_directories(dirs.clone());
         let w = open(&orch, &root, true);
-        let (a, _rx) = client(&orch, w.id);
-        let doc = orch
-            .dispatch(a, "doc.open", &json!({"path": "a.rs"}))
-            .unwrap()["doc"]
-            .clone();
+        let (a, _rx) = client(&orch, &w.id);
+        let doc = orch.ask(&a, "doc.open", &json!({"path": "a.rs"})).unwrap()["doc"].clone();
         let get = || {
-            orch.dispatch(a, "view_state.get", &json!({"doc": doc}))
+            orch.ask(&a, "view_state.get", &json!({"doc": doc}))
                 .unwrap()["state"]
                 .clone()
         };
@@ -3277,7 +3599,7 @@ mod tests {
             "scroll": {"top_byte": 18, "left_column": 2},
             "folds": [{"header_line": 4, "end_line": 5}],
         });
-        orch.dispatch(a, "view_state.set", &json!({"doc": doc, "state": state}))
+        orch.ask(&a, "view_state.set", &json!({"doc": doc, "state": state}))
             .unwrap();
         // In the editor's own per-file store, where the terminal editor
         // reads it when it opens the file; the fold's header text taken
@@ -3301,8 +3623,8 @@ mod tests {
 
         // Two lines added above: the fold is found on the line its header
         // is now on, its end moved as much.
-        orch.dispatch(
-            a,
+        orch.ask(
+            &a,
             "doc.edit",
             &json!({"doc": doc, "base": 0, "ops": [{"t": "ins", "pos": 0, "text": ["// a\n// b\n"]}]}),
         )
@@ -3312,8 +3634,8 @@ mod tests {
         assert_eq!(got["folds"][0]["end_line"], 7);
         // The header's text gone: the fold is dropped, not put on other text.
         let at = "// a\n// b\nfn a() {\n    x\n}\n\n".len();
-        orch.dispatch(
-            a,
+        orch.ask(
+            &a,
             "doc.edit",
             &json!({"doc": doc, "base": 1, "ops": [{"t": "del", "pos": at, "len": "fn b() {".len()}, {"t": "ins", "pos": at, "text": ["struct S {"]}]}),
         )
@@ -3323,7 +3645,7 @@ mod tests {
 
         // Positions past the end are brought within the text.
         let state = json!({"cursor": {"position": 10_000}, "scroll": {"top_byte": 10_000}});
-        orch.dispatch(a, "view_state.set", &json!({"doc": doc, "state": state}))
+        orch.ask(&a, "view_state.set", &json!({"doc": doc, "state": state}))
             .unwrap();
         let len = text.len() + "// a\n// b\n".len() + "struct S {".len() - "fn b() {".len();
         assert_eq!(get()["cursor"]["position"], len);
@@ -3331,25 +3653,25 @@ mod tests {
 
         // An untitled document's is its own, kept while it is (and by its
         // recovery entry: `recovery.rs`), brought within its text.
-        let untitled = orch.dispatch(a, "doc.new", &json!({})).unwrap()["doc"].clone();
+        let untitled = orch.ask(&a, "doc.new", &json!({})).unwrap()["doc"].clone();
         let none = orch
-            .dispatch(a, "view_state.get", &json!({"doc": untitled}))
+            .ask(&a, "view_state.get", &json!({"doc": untitled}))
             .unwrap();
         assert!(none["state"].is_null());
-        orch.dispatch(
-            a,
+        orch.ask(
+            &a,
             "doc.edit",
             &json!({"doc": untitled, "base": 0, "ops": [{"t": "ins", "pos": 0, "text": ["one\ntwo\n"]}]}),
         )
         .unwrap();
-        orch.dispatch(
-            a,
+        orch.ask(
+            &a,
             "view_state.set",
             &json!({"doc": untitled, "state": {"cursor": {"position": 6, "anchor": 4}, "scroll": {"top_byte": 400}}}),
         )
         .unwrap();
         let got = orch
-            .dispatch(a, "view_state.get", &json!({"doc": untitled}))
+            .ask(&a, "view_state.get", &json!({"doc": untitled}))
             .unwrap()["state"]
             .clone();
         assert_eq!(got["cursor"]["position"], 6);
@@ -3386,9 +3708,9 @@ mod tests {
         let dirs_data = dirs.data_dir.clone();
         let orch = Orchestrator::new(None).with_directories(dirs);
         let w = open(&orch, &root, false);
-        let (a, _rx) = client(&orch, w.id);
+        let (a, _rx) = client(&orch, &w.id);
 
-        let listed = orch.dispatch(a, "plugins.list", &json!({})).unwrap();
+        let listed = orch.ask(&a, "plugins.list", &json!({})).unwrap();
         let typed: crate::workspace_server::protocol::msg::Plugins =
             serde_json::from_value(listed).unwrap();
         let hello = typed.plugins.iter().find(|p| p.name == "hello").unwrap();

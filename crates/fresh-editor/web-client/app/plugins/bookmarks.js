@@ -63,8 +63,11 @@ export function activate(app) {
     }
     const m = marks.get(n);
     if (!m) { fresh.message(app, `No bookmark ${n}`); return; }
-    for (const b of listOf(await fresh.open(app, m.path, { line: null, column: 1, place: "tab", preview: null, focus: true }))) {
+    const win = fresh.windowId(app);
+    for (const b of listOf(await fresh.open(app, win, m.path, { line: null, column: 1, place: "tab", preview: null, focus: true }))) {
       set(n)(b).gutter(m.pos, { glyph: String(n), color: "ui.accent_fg", title: `Bookmark ${n}` });
+      // (Its cursor moved while its window is the one shown.)
+      if (fresh.windowId(app) !== win) return;
       for (const v of listOf(fresh.activeView(app))) await v.setCursor(Math.min(m.pos, b.length()), { center: true });
     }
   };
