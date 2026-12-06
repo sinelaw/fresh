@@ -7,8 +7,8 @@
 //!   pipe, terminal and document's events routed to its own channel.
 //! - [`ot`]: an edit is a sequence of [`ot::Prim`]s made against a document
 //!   version; the server orders concurrent edits and transforms late ones,
-//!   and every client runs the same transform on its side
-//!   (`web-client/app/js/ot.js` in the browser).
+//!   and every client runs the same transform on its side (the browser
+//!   through its WebAssembly module, `ot_rebase`).
 //!
 //! Positions are UTF-8 byte offsets everywhere.
 

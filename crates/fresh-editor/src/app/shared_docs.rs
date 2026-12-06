@@ -27,7 +27,7 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use crate::model::ot::{transform_seqs, Prim};
+use crate::model::ot::{rebase, Prim};
 use crate::workspace_server::protocol::msg::{self, Event};
 
 use crate::app::window::Window;
@@ -329,18 +329,8 @@ impl Editor {
                 Event::DocOps(o) => {
                     // Ordered before what this client has not had
                     // acknowledged: it goes first, and ours moves past it.
-                    let mut incoming = o.ops;
-                    if let Some(inflight) = sync.inflight.take() {
-                        let (ours, theirs) = transform_seqs(&inflight, &incoming, false);
-                        sync.inflight = Some(ours);
-                        incoming = theirs;
-                    }
-                    if !sync.pending.is_empty() {
-                        let (ours, theirs) = transform_seqs(&sync.pending, &incoming, false);
-                        sync.pending = ours;
-                        incoming = theirs;
-                    }
-                    remote.extend(incoming);
+                    let ours = sync.inflight.iter_mut().chain([&mut sync.pending]);
+                    remote.extend(rebase(ours, o.ops));
                     sync.version = o.version;
                     reread |= o.client == 0;
                 }

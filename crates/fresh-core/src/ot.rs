@@ -4,7 +4,9 @@
 //! A client edits its own copy optimistically and sends its edits tagged with
 //! the log version they were based on; the server transforms them past every
 //! entry sequenced since, so the result is the same whatever the interleaving.
-//! The client runs the identical rules (`web/js/ot.js`) on its side.
+//! The clients run these same rules on their side: the terminal editor
+//! (`SharedDocs`) and the web client, through its WebAssembly module
+//! (`ot_rebase`).
 //!
 //! Positions are byte offsets. An edit is a sequence of primitives, each
 //! relative to the document after the ones before it.
@@ -101,21 +103,36 @@ impl<'de> Deserialize<'de> for Text {
     }
 }
 
-/// One primitive edit.
+/// What a transform needs of an insertion's text: its length in bytes.
+pub trait Inserted: Clone {
+    fn byte_len(&self) -> usize;
+}
+
+impl Inserted for Text {
+    fn byte_len(&self) -> usize {
+        self.0.len()
+    }
+}
+
+/// One primitive edit, its insertions' text a `T` (the transform reads
+/// only its length).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "t", rename_all = "lowercase")]
-pub enum Prim {
+pub enum Primitive<T> {
     /// Insert `text` at `pos`.
-    Ins { pos: usize, text: Text },
+    Ins { pos: usize, text: T },
     /// Delete `len` bytes at `pos`.
     Del { pos: usize, len: usize },
 }
 
-impl Prim {
+/// One primitive edit, with the text it inserts.
+pub type Prim = Primitive<Text>;
+
+impl<T: Inserted> Primitive<T> {
     fn is_noop(&self) -> bool {
         match self {
-            Prim::Ins { text, .. } => text.is_empty(),
-            Prim::Del { len, .. } => *len == 0,
+            Primitive::Ins { text, .. } => text.byte_len() == 0,
+            Primitive::Del { len, .. } => *len == 0,
         }
     }
 }
@@ -126,15 +143,19 @@ impl Prim {
 ///
 /// Returns a list because a delete that `b` inserted into the middle of is
 /// split in two.
-pub fn transform(a: &Prim, b: &Prim, a_first: bool) -> Vec<Prim> {
-    use Prim::*;
+pub fn transform<T: Inserted>(
+    a: &Primitive<T>,
+    b: &Primitive<T>,
+    a_first: bool,
+) -> Vec<Primitive<T>> {
+    use Primitive::*;
     let out = match (a, b) {
         (Ins { pos: pa, text: ta }, Ins { pos: pb, text: tb }) => {
             if *pa < *pb || (*pa == *pb && a_first) {
                 vec![a.clone()]
             } else {
                 vec![Ins {
-                    pos: pa + tb.len(),
+                    pos: pa + tb.byte_len(),
                     text: ta.clone(),
                 }]
             }
@@ -157,7 +178,7 @@ pub fn transform(a: &Prim, b: &Prim, a_first: bool) -> Vec<Prim> {
         (Del { pos: pa, len: la }, Ins { pos: pb, text: tb }) => {
             if *pb <= *pa {
                 vec![Del {
-                    pos: pa + tb.len(),
+                    pos: pa + tb.byte_len(),
                     len: *la,
                 }]
             } else if *pb >= pa + la {
@@ -171,7 +192,7 @@ pub fn transform(a: &Prim, b: &Prim, a_first: bool) -> Vec<Prim> {
                         len: before,
                     },
                     Del {
-                        pos: pa + tb.len(),
+                        pos: pa + tb.byte_len(),
                         len: la - before,
                     },
                 ]
@@ -201,7 +222,11 @@ pub fn transform(a: &Prim, b: &Prim, a_first: bool) -> Vec<Prim> {
 /// Transform the sequence `a` against the sequence `b` (both made against the
 /// same document). Returns `(a', b')`: `a'` applies after `b`, `b'` after `a`.
 /// `a_first` orders all of `a` before all of `b`.
-pub fn transform_seqs(a: &[Prim], b: &[Prim], a_first: bool) -> (Vec<Prim>, Vec<Prim>) {
+pub fn transform_seqs<T: Inserted>(
+    a: &[Primitive<T>],
+    b: &[Primitive<T>],
+    a_first: bool,
+) -> (Vec<Primitive<T>>, Vec<Primitive<T>>) {
     if a.is_empty() || b.is_empty() {
         return (a.to_vec(), b.to_vec());
     }
@@ -221,6 +246,23 @@ pub fn transform_seqs(a: &[Prim], b: &[Prim], a_first: bool) -> (Vec<Prim>, Vec<
     let (a1, b1) = transform_seqs(a, &b[..1], a_first);
     let (a2, rest) = transform_seqs(&a1, &b[1..], a_first);
     (a2, [b1, rest].concat())
+}
+
+/// Edits the server sequenced (`theirs`) reaching a client that has edits
+/// of its own not yet sequenced (`ours`: those sent, then those not sent,
+/// each a batch made after the one before): theirs come first, so each of
+/// ours moves past them (in place), and theirs move past all of ours, as
+/// they apply to the client's text (returned).
+pub fn rebase<'a, T: Inserted + 'a>(
+    ours: impl IntoIterator<Item = &'a mut Vec<Primitive<T>>>,
+    mut theirs: Vec<Primitive<T>>,
+) -> Vec<Primitive<T>> {
+    for batch in ours {
+        let (moved, past) = transform_seqs(batch, &theirs, false);
+        *batch = moved;
+        theirs = past;
+    }
+    theirs
 }
 
 /// Apply a primitive to a byte string.

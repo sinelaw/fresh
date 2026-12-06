@@ -13,11 +13,11 @@
 
 import { rpc, attempt, failure } from "./rpc.js";
 import { some, none, listOf } from "./maybe.js";
-import { transformSeqs, insOp, delOp } from "./ot.js";
+import { insOp, delOp } from "./ot.js";
 import { byteLen, charBytes, charUnits, pairAt } from "./utf8.js";
 import { baseName } from "./paths.js";
 import { Decor } from "./decor.js";
-import { Wasm } from "./wasm.js";
+import { Wasm, rebase } from "./wasm.js";
 
 // A window: this many lines before and after the line asked for, and of
 // a huge file at most WINDOW_BYTES on either side (a huge line is held as
@@ -489,6 +489,8 @@ export class Buffer {
     this.textGen = 0; // bumped on every change to the held text
     this.len = 0;
     this.totalLines = none(); // none while a huge file has no line index
+    /** this.wasm: Wasm */
+    this.wasm = wasm; // its edits are moved past others' there too (`rebase`)
     this.decor = new Decor(wasm);
     // The URI its language server names it by (its diagnostics' last:
     // none before any).
@@ -816,25 +818,21 @@ export class Buffer {
         this.flush(f);
       } else {
         const logged = ev.ops;
-        let remote = logged.map(plainOp);
-        f.inflight = f.inflight.map((batch) => {
-          const [ours, theirs] = transformSeqs(batch, remote, false);
-          remote = theirs;
-          return ours;
-        });
-        if (f.pending.length) {
-          const [ours, theirs] = transformSeqs(f.pending, remote, false);
-          f.pending = ours;
-          remote = theirs;
-        }
+        // Ours (sent, then not sent) and the undo history moved past theirs,
+        // and theirs past ours, in one call to the editor's transform.
+        const sent = f.inflight.length, undone = this.undo.length;
+        const moved = rebase(this.wasm, [...f.inflight, f.pending], logged.map(plainOp), [...this.undo, ...this.redo]);
+        f.inflight = moved.ours.slice(0, sent);
+        f.pending = moved.ours[sent];
+        this.undo = moved.steps.slice(0, undone);
+        this.redo = moved.steps.slice(undone);
+        const remote = moved.theirs;
         // The newlines each deleted, as the log says (moved through ours,
         // a deletion split by our insertion is counted from its text alone).
         const deleted = remote.length === logged.length ? logged.map(deletedLines) : remote.map(() => 0);
         remote.forEach((op, i) => {
           const gone = this.applyText(op, deleted[i]);
           this.moveThrough(op);
-          this.undo = this.undo.map((u) => transformSeqs(u, [op], false)[0]);
-          this.redo = this.redo.map((u) => transformSeqs(u, [op], false)[0]);
           this.emit(editNews(op, gone, false));
         });
         f.version = ev.version;

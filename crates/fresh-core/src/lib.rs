@@ -144,6 +144,9 @@ pub mod file_uri;
 /// so the web client's WebAssembly module ranks with it too.
 pub mod fuzzy;
 pub mod menu;
+/// Operational transform over a document's bytes: the server's and both
+/// clients' (the web client's through its WebAssembly module).
+pub mod ot;
 pub mod overlay;
 pub mod plugin_schemas;
 pub mod scroll_sync;

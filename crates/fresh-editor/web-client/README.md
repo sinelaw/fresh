@@ -86,7 +86,7 @@ window costs. A file over 10 MB opens without a line index; the index is
 built in the background, counting newlines through the filesystem (on the
 remote side over SSH). Each document has one ordered edit log: clients edit
 optimistically against a log version, the server transforms late edits past
-what was sequenced since (`src/workspace_server/host/ot.rs`, mirrored by `app/js/ot.js`) and
+what was sequenced since (fresh-core `ot`, which the page runs through its WebAssembly module: `app/js/wasm.js` `rebase`) and
 broadcasts each batch with the newlines it changed. A document is shared by
 every client that opens it; it is dropped when the last one closes it,
 unless it has unsaved edits, which wait for the next client. Closing with
