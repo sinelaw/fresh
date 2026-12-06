@@ -19,8 +19,9 @@ use serde::{Deserialize, Serialize};
 use crate::TS;
 
 /// Inserted text: the bytes as a buffer holds them, which need not be
-/// UTF-8 (a file's invalid sequences, put back by an undo). On the wire, a
-/// string when they are UTF-8, else `{"raw": [bytes]}`.
+/// UTF-8 (a file's invalid sequences, put back by an undo). On the wire,
+/// its [`parts`]: an array of its UTF-8 runs (strings) and of the bytes that
+/// are part of no character (numbers), so every byte travels as it is.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Text(Vec<u8>);
 
@@ -77,21 +78,22 @@ impl PartialEq<&str> for Text {
     }
 }
 
-// On the wire: a string, or its bytes (see `TextRepr`).
+// On the wire: its parts (see `parts`).
 #[cfg(feature = "ts")]
 impl ts_rs::TS for Text {
     type WithoutGenerics = Self;
     type OptionInnerType = Self;
     fn docs() -> Option<String> {
         Some(ts_rs::format_docs(&[
-            "Inserted text: a string when its bytes are UTF-8, else the bytes.",
+            "Bytes of a document, in order: its UTF-8 runs (strings) and the bytes",
+            "that are part of no character (numbers).",
         ]))
     }
     fn name(_: &ts_rs::Config) -> String {
         "Text".to_owned()
     }
     fn inline(_: &ts_rs::Config) -> String {
-        "string | { raw: Array<number> }".to_owned()
+        "Array<string | number>".to_owned()
     }
     fn decl(cfg: &ts_rs::Config) -> String {
         format!("type Text = {};", Self::inline(cfg))
@@ -101,31 +103,79 @@ impl ts_rs::TS for Text {
     }
 }
 
-#[derive(Serialize, Deserialize)]
+/// A run of bytes as the wire carries it: UTF-8 (a string), or one byte
+/// that is part of no character (a number).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(untagged)]
-enum TextRepr {
-    Str(String),
-    Raw { raw: Vec<u8> },
+pub enum Part<'a> {
+    Str(std::borrow::Cow<'a, str>),
+    Byte(u8),
+}
+
+impl Part<'_> {
+    /// The part, holding its text.
+    pub fn into_owned(self) -> Part<'static> {
+        match self {
+            Part::Str(s) => Part::Str(s.into_owned().into()),
+            Part::Byte(b) => Part::Byte(b),
+        }
+    }
+}
+
+/// `bytes` as parts: each run of UTF-8 one string, each byte of an invalid
+/// sequence a number of its own (the runs `utf8_chunks` finds, as the
+/// terminal editor draws a line: an invalid byte is one `<XX>`). With
+/// `bytewise`, each byte past ASCII is a number of its own too, valid or
+/// not: a binary file's, which the editor shows a byte at a time.
+pub fn parts(bytes: &[u8], bytewise: bool) -> Vec<Part<'_>> {
+    let mut out = Vec::new();
+    for chunk in bytes.utf8_chunks() {
+        let mut valid = chunk.valid();
+        while !valid.is_empty() {
+            let run = if bytewise {
+                valid
+                    .bytes()
+                    .position(|b| !b.is_ascii())
+                    .unwrap_or(valid.len())
+            } else {
+                valid.len()
+            };
+            if run > 0 {
+                out.push(Part::Str(valid[..run].into()));
+            }
+            // Past ASCII (bytewise): up to the next ASCII byte, which starts
+            // a character.
+            let high = valid.as_bytes()[run..].iter().take_while(|b| !b.is_ascii());
+            let n = high.clone().count();
+            out.extend(high.map(|&b| Part::Byte(b)));
+            valid = &valid[run + n..];
+        }
+        out.extend(chunk.invalid().iter().map(|&b| Part::Byte(b)));
+    }
+    out
+}
+
+/// The bytes `parts` stand for.
+pub fn bytes_of(parts: &[Part<'_>]) -> Vec<u8> {
+    let mut out = Vec::new();
+    for p in parts {
+        match p {
+            Part::Str(s) => out.extend_from_slice(s.as_bytes()),
+            Part::Byte(b) => out.push(*b),
+        }
+    }
+    out
 }
 
 impl Serialize for Text {
     fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
-        match std::str::from_utf8(&self.0) {
-            Ok(t) => s.serialize_str(t),
-            Err(_) => TextRepr::Raw {
-                raw: self.0.clone(),
-            }
-            .serialize(s),
-        }
+        parts(&self.0, false).serialize(s)
     }
 }
 
 impl<'de> Deserialize<'de> for Text {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        Ok(match TextRepr::deserialize(d)? {
-            TextRepr::Str(t) => Text(t.into_bytes()),
-            TextRepr::Raw { raw } => Text(raw),
-        })
+        Ok(Text(bytes_of(&Vec::<Part<'static>>::deserialize(d)?)))
     }
 }
 
@@ -342,19 +392,35 @@ mod tests {
     }
 
     #[test]
-    fn text_travels_as_a_string_or_its_bytes() {
+    fn text_travels_as_its_parts() {
         let t = serde_json::to_value(ins(0, "é")).unwrap();
-        assert_eq!(t, serde_json::json!({"t": "ins", "pos": 0, "text": "é"}));
+        assert_eq!(t, serde_json::json!({"t": "ins", "pos": 0, "text": ["é"]}));
         let raw = Prim::Ins {
             pos: 0,
-            text: vec![b'a', 0xff].into(),
+            text: vec![b'a', 0xff, 0xe2, 0x82, b'b', 0xc3, 0xa9].into(),
         };
         let v = serde_json::to_value(&raw).unwrap();
         assert_eq!(
             v,
-            serde_json::json!({"t": "ins", "pos": 0, "text": {"raw": [97, 255]}})
+            serde_json::json!({"t": "ins", "pos": 0, "text": ["a", 255, 226, 130, "bé"]})
         );
         assert_eq!(serde_json::from_value::<Prim>(v).unwrap(), raw);
+        assert_eq!(
+            serde_json::to_value(Text::default()).unwrap(),
+            serde_json::json!([])
+        );
+    }
+
+    #[test]
+    fn bytewise_parts_hold_each_byte_past_ascii_alone() {
+        let bytes = [b'P', 0x89, b'N', 0xc3, 0xa9, 0xff, b'G'];
+        let p = parts(&bytes, true);
+        assert_eq!(
+            serde_json::to_value(&p).unwrap(),
+            serde_json::json!(["P", 137, "N", 195, 169, 255, "G"])
+        );
+        assert_eq!(bytes_of(&p), bytes);
+        assert_eq!(bytes_of(&parts(&bytes, false)), bytes);
     }
 
     #[test]

@@ -4,12 +4,17 @@
 
 // An edit primitive over byte offsets (ot.js); an edit is a sequence of them.
 /** type Op = {t: "ins", pos: Number, text: String} | {t: "del", pos: Number, len: Number} */
-// The server sends an insert's text as `{raw: [byte]}` when it is not UTF-8
-// (a binary file read again): see `onEvent`.
 // An op as a document's log has it: with the newlines it inserted or
 // deleted (`doc.ops`).
 /** type LoggedOp =
  *   | {t: "ins", pos: Number, text: String, nl: Number}
+ *   | {t: "del", pos: Number, len: Number, nl: Number}
+ */
+// The two on the wire: an insertion's text as its bytes (`Text`, utf8.js
+// `toWire` / `fromWire`).
+/** type WireOp = {t: "ins", pos: Number, text: Text} | {t: "del", pos: Number, len: Number} */
+/** type WireLoggedOp =
+ *   | {t: "ins", pos: Number, text: Text, nl: Number}
  *   | {t: "del", pos: Number, len: Number, nl: Number}
  */
 
@@ -1630,7 +1635,7 @@
  *   doc: Number,
  *   version: Number,
  *   client: Number,
- *   ops: LoggedOp[],
+ *   ops: WireLoggedOp[],
  *   len: Number,
  *   lines: Number | Null,
  *   modified: Boolean,

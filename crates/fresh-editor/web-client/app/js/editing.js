@@ -6,7 +6,7 @@
 
 import { listOf, found, some, none } from "./maybe.js";
 import { insOp, delOp } from "./ot.js";
-import { byteLen } from "./utf8.js";
+import { byteLen, holdsBytes } from "./utf8.js";
 import { plural } from "./words.js";
 import { View, Pane, sel, cursorAt, selecting } from "./view.js";
 import { rpc } from "./rpc.js";
@@ -969,7 +969,12 @@ export class Editing {
     const le = insertionBreak(b);
     for (const held of this.held(b, pane.view.cursors, sel)) {
       this.replace(pane, (c) => {
-        for (const h of found(held.get(c))) for (const text of listOf(sortLines(h.text, le))) return putWith(h.start, h.end, text, byteLen(text), 0);
+        for (const h of found(held.get(c))) {
+          // The sorted lines come back as text: a byte that is part of no
+          // character would not come back as it was.
+          if (holdsBytes(h.text)) { this.editor.say("Sort Lines: the selection holds bytes that are not text; not sorted"); return KEEP; }
+          for (const text of listOf(sortLines(h.text, le))) return putWith(h.start, h.end, text, byteLen(text), 0);
+        }
         return KEEP;
       });
     }

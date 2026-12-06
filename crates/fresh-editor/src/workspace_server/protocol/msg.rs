@@ -1430,6 +1430,36 @@ fn default_after() -> usize {
     400
 }
 
+/// A window of a document's text: bytes `start` to `end`, of a document
+/// `len` bytes long at log version `version`, starting at line
+/// `first_line` (none: the document has no line index yet). A window of a
+/// huge line starts or ends inside it: `head_cut`, its first line starts
+/// before `start`; `tail_cut`, its last line goes on past `end`.
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(rename = "DocWindowReply")]
+pub struct TextWindow {
+    pub start: usize,
+    pub end: usize,
+    /// The bytes as they are (`ot::parts`): a binary file's a byte at a
+    /// time past ASCII, as the editor shows it.
+    #[ts(as = "crate::model::ot::Text")]
+    pub text: Vec<crate::model::ot::Part<'static>>,
+    pub first_line: Option<usize>,
+    pub bof: bool,
+    pub eof: bool,
+    pub head_cut: bool,
+    pub tail_cut: bool,
+    pub len: usize,
+    pub version: u64,
+}
+
+impl TextWindow {
+    /// The bytes its text stands for.
+    pub fn bytes(&self) -> Vec<u8> {
+        crate::model::ot::bytes_of(&self.text)
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct Found {
     pub pos: Option<usize>,
@@ -2369,7 +2399,7 @@ requests! {
     DocSet = "doc.set" -> DocInfo, ordered;
     /// Its lines with where each starts, whether it was cut at either end, and
     /// the version it is of (see `Doc::window`).
-    DocWindow = "doc.window" -> Value;
+    DocWindow = "doc.window" -> TextWindow;
     /// None: the document has no such line.
     DocLineStart = "doc.line_start" -> Found;
     DocUnshown = "doc.unshown" -> Unshown;
@@ -2600,7 +2630,7 @@ mod tests {
     fn events_read_as_the_server_sends_them() {
         let e = Event::parse(json!({
             "ev": "doc.ops", "doc": 7, "version": 42, "client": 3,
-            "ops": [{"t": "ins", "pos": 1, "text": "x", "nl": 0}, {"t": "del", "pos": 0, "len": 1, "nl": 0}],
+            "ops": [{"t": "ins", "pos": 1, "text": ["x"], "nl": 0}, {"t": "del", "pos": 0, "len": 1, "nl": 0}],
             "len": 10, "lines": 1, "modified": true,
         }));
         let Event::DocOps(o) = &e else {
@@ -2654,7 +2684,7 @@ mod tests {
         assert_eq!(DocEdit::OP, "doc.edit");
         assert_eq!(
             serde_json::to_value(&edit).unwrap(),
-            json!({"doc": 1, "base": 4, "ops": [{"t": "ins", "pos": 0, "text": "a"}]})
+            json!({"doc": 1, "base": 4, "ops": [{"t": "ins", "pos": 0, "text": ["a"]}]})
         );
     }
 }

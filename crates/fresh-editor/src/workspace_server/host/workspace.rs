@@ -1169,12 +1169,12 @@ impl Workspace {
                 }
                 // No cap asked for: as much as one read returns.
                 let bytes = r.bytes.unwrap_or(u64::MAX);
-                d.window(
+                serde_json::to_value(d.window(
                     r.around,
                     r.before,
                     r.after,
                     usize::try_from(bytes).unwrap_or(usize::MAX),
-                )?
+                )?)?
             }
             msg::DocText::OP => self.serve::<msg::DocText>(client, m)?,
             msg::DocLineStart::OP => {
@@ -3345,7 +3345,7 @@ mod tests {
         let text = orch
             .dispatch(c, "doc.text", &json!({"doc": doc, "start": 0, "end": 6}))
             .unwrap();
-        assert_eq!(text["text"], "café\n");
+        assert_eq!(text["text"], json!(["café\n"]));
 
         for bad in [json!({"line_ending": "NL"}), json!({"encoding": "EBCDIC"})] {
             let e = set(bad).unwrap_err();
@@ -3378,7 +3378,7 @@ mod tests {
         orch.dispatch(
             c,
             "doc.edit",
-            &json!({"doc": b, "base": 0, "ops": [{"t": "ins", "pos": 0, "text": "x"}]}),
+            &json!({"doc": b, "base": 0, "ops": [{"t": "ins", "pos": 0, "text": ["x"]}]}),
         )
         .unwrap();
         orch.dispatch(c, "fs.watch", &json!({"path": "a.txt"}))
@@ -3470,7 +3470,7 @@ mod tests {
         orch.dispatch(
             c,
             "doc.edit",
-            &json!({"doc": a, "base": 0, "ops": [{"t": "ins", "pos": 0, "text": "hello\n"}]}),
+            &json!({"doc": a, "base": 0, "ops": [{"t": "ins", "pos": 0, "text": ["hello\n"]}]}),
         )
         .unwrap();
         orch.drop_client(c);
@@ -3523,7 +3523,7 @@ mod tests {
         orch.dispatch(
             c,
             "doc.edit",
-            &json!({"doc": a, "base": 1, "ops": [{"t": "ins", "pos": 0, "text": "# "}]}),
+            &json!({"doc": a, "base": 1, "ops": [{"t": "ins", "pos": 0, "text": ["# "]}]}),
         )
         .unwrap();
         orch.dispatch(
@@ -3573,7 +3573,7 @@ mod tests {
             orch.dispatch(
                 c,
                 "doc.edit",
-                &json!({"doc": doc, "base": base, "ops": [{"t": "ins", "pos": 0, "text": "x"}]}),
+                &json!({"doc": doc, "base": base, "ops": [{"t": "ins", "pos": 0, "text": ["x"]}]}),
             )
             .unwrap();
         };
@@ -3658,7 +3658,7 @@ mod tests {
         orch.dispatch(
             c,
             "doc.edit",
-            &json!({"doc": a, "base": 0, "ops": [{"t": "ins", "pos": 0, "text": "zero\n"}]}),
+            &json!({"doc": a, "base": 0, "ops": [{"t": "ins", "pos": 0, "text": ["zero\n"]}]}),
         )
         .unwrap();
         orch.dispatch(c, "doc.save", &json!({"doc": a})).unwrap();
@@ -3682,7 +3682,7 @@ mod tests {
         orch.dispatch(
             c,
             "doc.edit",
-            &json!({"doc": a, "base": 2, "ops": [{"t": "ins", "pos": 0, "text": "mine "}]}),
+            &json!({"doc": a, "base": 2, "ops": [{"t": "ins", "pos": 0, "text": ["mine "]}]}),
         )
         .unwrap();
         std::fs::write(&p, "theirs\n").unwrap();
@@ -3753,7 +3753,7 @@ mod tests {
         orch.dispatch(
             c,
             "doc.edit",
-            &json!({"doc": a, "base": 0, "ops": [{"t": "ins", "pos": 2, "text": "new\n"}]}),
+            &json!({"doc": a, "base": 0, "ops": [{"t": "ins", "pos": 2, "text": ["new\n"]}]}),
         )
         .unwrap();
         let got = changes();
@@ -3952,7 +3952,7 @@ mod tests {
         let a = op("doc.open", json!({"path": "a.py"}))["doc"].clone();
         op(
             "doc.edit",
-            json!({"doc": a, "base": 0, "ops": [{"t": "ins", "pos": 0, "text": "y"}]}),
+            json!({"doc": a, "base": 0, "ops": [{"t": "ins", "pos": 0, "text": ["y"]}]}),
         );
         op("doc.save", json!({"doc": a}));
         let told = fake_command(
@@ -4028,7 +4028,7 @@ mod tests {
         orch.dispatch(
             c,
             "doc.edit",
-            &json!({"doc": a, "base": 0, "ops": [{"t": "ins", "pos": 0, "text": "bad\n"}]}),
+            &json!({"doc": a, "base": 0, "ops": [{"t": "ins", "pos": 0, "text": ["bad\n"]}]}),
         )
         .unwrap();
         expect(&mut rx, &["bad on line 1", "bad on line 2"]);
@@ -4271,13 +4271,13 @@ mod tests {
         assert_eq!(d.buffer.line_count(), Some(n + 3));
         let w = d.window(14 * 100 + 3, 0, 1, usize::MAX).unwrap();
         assert_eq!(
-            (w["first_line"].clone(), w["text"].clone()),
-            (json!(100), json!("line 00000100\n"))
+            (w.first_line, w.bytes()),
+            (Some(100), b"line 00000100\n".to_vec())
         );
         let w = d.window(14 * 700_000 + 4, 0, 1, usize::MAX).unwrap();
         assert_eq!(
-            (w["first_line"].clone(), w["text"].clone()),
-            (json!(700_002), json!("line 00700000\n"))
+            (w.first_line, w.bytes()),
+            (Some(700_002), b"line 00700000\n".to_vec())
         );
         assert_eq!(d.info().lines, Some(n + 3));
     }

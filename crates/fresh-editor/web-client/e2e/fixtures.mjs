@@ -177,6 +177,8 @@ export async function startServer(files = {}, fakeLsp = null, config = null) {
     project,
     /** A project file's text on disk. */
     read: (name) => readFileSync(join(project, name), "utf8"),
+    /** A project file's bytes on disk. */
+    readBytes: (name) => readFileSync(join(project, name)),
     /** The view state kept for project file `name` (a plain name) in the
      * editor's data folder, its per-file store (`file_states/`, named by
      * the file's encoded path), as the editor writes it: `{version, state,

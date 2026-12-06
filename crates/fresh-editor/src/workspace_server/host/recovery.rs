@@ -481,15 +481,17 @@ mod tests {
 
     fn text(orch: &Orchestrator, c: u64, info: &Value) -> String {
         let end = info["len"].as_u64().unwrap();
-        call(
-            orch,
-            c,
-            "doc.text",
-            json!({"doc": info["doc"], "start": 0, "end": end}),
-        )["text"]
-            .as_str()
-            .unwrap()
-            .to_string()
+        let text: crate::model::ot::Text = serde_json::from_value(
+            call(
+                orch,
+                c,
+                "doc.text",
+                json!({"doc": info["doc"], "start": 0, "end": end}),
+            )["text"]
+                .clone(),
+        )
+        .unwrap();
+        String::from_utf8(text.into_bytes()).unwrap()
     }
 
     fn insert(doc: &mut Doc, at: usize, s: &str) {
@@ -530,14 +532,14 @@ mod tests {
                 &orch,
                 c,
                 "doc.edit",
-                json!({"doc": doc, "base": 0, "ops": [{"t": "ins", "pos": 0, "text": "UNSAVED "}]}),
+                json!({"doc": doc, "base": 0, "ops": [{"t": "ins", "pos": 0, "text": ["UNSAVED "]}]}),
             );
             let new = call(&orch, c, "doc.new", json!({}));
             call(
                 &orch,
                 c,
                 "doc.edit",
-                json!({"doc": new["doc"], "base": new["version"], "ops": [{"t": "ins", "pos": 0, "text": "scratch"}]}),
+                json!({"doc": new["doc"], "base": new["version"], "ops": [{"t": "ins", "pos": 0, "text": ["scratch"]}]}),
             );
             orch.shutdown();
             new["untitled"].as_u64().unwrap()
@@ -601,7 +603,7 @@ mod tests {
                 &orch,
                 c,
                 "doc.edit",
-                json!({"doc": new["doc"], "base": new["version"], "ops": [{"t": "ins", "pos": 0, "text": "one\ntwo\n"}]}),
+                json!({"doc": new["doc"], "base": new["version"], "ops": [{"t": "ins", "pos": 0, "text": ["one\ntwo\n"]}]}),
             );
             call(
                 &orch,
@@ -659,7 +661,7 @@ mod tests {
                 &orch,
                 c,
                 "doc.edit",
-                json!({"doc": doc, "base": 0, "ops": [{"t": "ins", "pos": 0, "text": "UNSAVED "}]}),
+                json!({"doc": doc, "base": 0, "ops": [{"t": "ins", "pos": 0, "text": ["UNSAVED "]}]}),
             );
             orch.shutdown();
         }
@@ -779,7 +781,7 @@ mod tests {
         );
         let d = docs.docs.values_mut().next().unwrap();
         assert!(d.unshown && d.buffer.is_modified());
-        assert_eq!(d.text(0, d.len()).unwrap(), "UNSAVED original\n");
+        assert_eq!(d.bytes(0, d.len()).unwrap(), b"UNSAVED original\n");
         assert_eq!(std::fs::read_to_string(&file).unwrap(), ORIGINAL);
 
         // Undone back to its file: no unsaved text, no entry.
@@ -828,7 +830,7 @@ mod tests {
             1
         );
         let d = docs.docs.values_mut().next().unwrap();
-        assert_eq!(d.text(0, d.len()).unwrap(), "original\nNEW LINE\n");
+        assert_eq!(d.bytes(0, d.len()).unwrap(), b"original\nNEW LINE\n");
         assert_eq!(std::fs::read_to_string(&file).unwrap(), ORIGINAL);
     }
 

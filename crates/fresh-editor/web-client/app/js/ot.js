@@ -5,13 +5,20 @@
 // module (wasm.js `rebase`); here are the primitives, and positions moved
 // through them.
 
-import { byteLen } from "./utf8.js";
+import { byteLen, fromWire, toWire } from "./utf8.js";
 
 // An insertion, a deletion.
 /** function insOp(pos: Number, text: String) => Op */
 export function insOp(pos, text) { return { t: "ins", pos, text }; }
 /** function delOp(pos: Number, len: Number) => Op */
 export function delOp(pos, len) { return { t: "del", pos, len }; }
+
+// A primitive as the server takes it (an insertion's text as its bytes:
+// utf8.js `toWire`), and a logged one as it comes from the server's log.
+/** function wireOp(o: Op) => WireOp */
+export function wireOp(o) { return o.t === "ins" ? { t: "ins", pos: o.pos, text: toWire(o.text) } : { t: "del", pos: o.pos, len: o.len }; }
+/** function loggedOp(o: WireLoggedOp) => LoggedOp */
+export function loggedOp(o) { return o.t === "ins" ? { t: "ins", pos: o.pos, text: fromWire(o.text), nl: o.nl } : { t: "del", pos: o.pos, len: o.len, nl: o.nl }; }
 
 // The bytes it inserts or deletes.
 /** function len(p: Op) => Number */

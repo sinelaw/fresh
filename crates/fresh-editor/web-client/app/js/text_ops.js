@@ -2,10 +2,12 @@
 // (crates/fresh-highlight-wasm, from fresh-core): where a word motion
 // goes. The page asks them with a window of the text it holds around the
 // position, as the editor reads a window of its buffer; positions stay
-// UTF-8 bytes.
+// UTF-8 bytes. A byte the page holds for none of a character crosses as
+// one byte (utf8.js `forModule`), so the offsets that come back are the
+// document's; no answer that is text is built from text holding one.
 
 import { Wasm, withText } from "./wasm.js";
-import { byteLen } from "./utf8.js";
+import { byteLen, holdsBytes, forModule } from "./utf8.js";
 import { listOf } from "./maybe.js";
 import { Buffer } from "./buffer.js";
 import { LineSyntax } from "./hl.js";
@@ -45,7 +47,7 @@ export function wordMotion(motion, before, after, p) {
   const w = moduleOf();
   const at = byteLen(before);
   /** const to: Number */
-  const to = JSON.parse(withText(w, JSON.stringify({ motion, text: before + after, at }), (q, n) => w.str(w.x.word_motion(q, n))));
+  const to = JSON.parse(withText(w, JSON.stringify({ motion, text: forModule(before + after), at }), (q, n) => w.str(w.x.word_motion(q, n))));
   return p - at + to;
 }
 
@@ -58,19 +60,6 @@ export function around(b, p) {
   // inside one.
   const before = b.textRange(L.charStart(Math.max(L.start, p - WINDOW)), p);
   const end = L.heldEnd();
-  const after = b.textRange(p, p + WINDOW < end ? L.charStart(p + WINDOW) : end);
-  return { before: before ?? "", after: after ?? "" };
-}
-
-// The held text of buffer `b` either side of byte `p` on its line only (up
-// to the editor's window), for a word that cannot cross a line.
-/** function aroundInLine(b: Buffer, p: Number) => {before: String, after: String} */
-function aroundInLine(b, p) {
-  const L = b.held;
-  const i = L.indexOf(p);
-  if (i < 0) return { before: "", after: "" };
-  const start = L.starts[i], end = L.lineEnd(i);
-  const before = b.textRange(p - WINDOW > start ? L.charStart(p - WINDOW) : start, p);
   const after = b.textRange(p, p + WINDOW < end ? L.charStart(p + WINDOW) : end);
   return { before: before ?? "", after: after ?? "" };
 }
@@ -97,11 +86,11 @@ export function selectedWordAt(b, p) {
 // cursor is on no word character.
 /** function occurrenceWordAt(b: Buffer, p: Number) => Range | Null */
 export function occurrenceWordAt(b, p) {
-  const t = aroundInLine(b, p);
+  const t = around(b, p);
   const w = moduleOf();
   const at = byteLen(t.before);
   /** const word: Number[] | Null */
-  const word = JSON.parse(withText(w, JSON.stringify({ text: t.before + t.after, at }), (q, n) => w.str(w.x.word_at(q, n))));
+  const word = JSON.parse(withText(w, JSON.stringify({ text: forModule(t.before + t.after), at }), (q, n) => w.str(w.x.word_at(q, n))));
   /** const range: Range | Null */
   const range = word === null ? null : { start: p - at + word[0], end: p - at + word[1] };
   return range;
@@ -130,7 +119,7 @@ function lineEdit(call) {
  * ) => Number | Null */
 export function smartHome(row, rowLen, first, cursor) {
   /** const to: {at: Number | Null} */
-  const to = lineEdit(JSON.stringify({ op: "smart_home", row, row_len: rowLen, first, cursor }));
+  const to = lineEdit(JSON.stringify({ op: "smart_home", row: forModule(row), row_len: rowLen, first, cursor }));
   return to.at ?? null;
 }
 
@@ -147,7 +136,7 @@ export function indentation(useTabs, tabSize, width) {
 
 // The bytes a dedent takes from a line starting with `head`.
 /** function dedentLen(head: String, tabSize: Number) => Number */
-export function dedentLen(head, tabSize) { return lineEdit(JSON.stringify({ op: "dedent", head, tab_size: tabSize })); }
+export function dedentLen(head, tabSize) { return lineEdit(JSON.stringify({ op: "dedent", head: forModule(head), tab_size: tabSize })); }
 
 // What Backspace does from a caret with `prefix` before it on its line,
 // between characters `before` and `after` (null at an edge): `dedent`, the
@@ -160,7 +149,7 @@ export function dedentLen(head, tabSize) { return lineEdit(JSON.stringify({ op: 
  *   after: String | Null,
  * ) => {dedent: Number | Null, pair: Boolean} */
 export function backspaceOf(prefix, tabSize, before, after) {
-  return lineEdit(JSON.stringify({ op: "backspace", prefix, tab_size: tabSize, before, after }));
+  return lineEdit(JSON.stringify({ op: "backspace", prefix: forModule(prefix), tab_size: tabSize, before: before === null ? null : forModule(before), after: after === null ? null : forModule(after) }));
 }
 
 // An edit of line `line` of those a command was given: at byte `at` of
@@ -176,10 +165,11 @@ export const COMMENT_HEAD = 100;
  *   uncomment: Boolean,
  *   patches: LinePatch[],
  * } */
-export function toggleComment(prefix, heads) { return lineEdit(JSON.stringify({ op: "toggle_comment", prefix, heads })); }
+export function toggleComment(prefix, heads) { return lineEdit(JSON.stringify({ op: "toggle_comment", prefix, heads: heads.map((h) => forModule(h)) })); }
 
 // Sort Lines over a selection's text: the sorted text (null: nothing to
-// sort, or already sorted).
+// sort, or already sorted). Its answer is text, so the text holds no byte
+// held for none of a character (utf8.js `holdsBytes`: the caller refuses).
 /** function sortLines(text: String, lineEnding: String) => String | Null */
 export function sortLines(text, lineEnding) { return lineEdit(JSON.stringify({ op: "sort_lines", text, line_ending: lineEnding })); }
 
@@ -196,7 +186,10 @@ const ENTER_AFTER = 1000;
 // [`from`, `to`) it replaces with `text`, and where the caret goes. `alone`:
 // the cursor has no selection and shares its line with no other, so the
 // language's edit rules may rewrite the line; `syn`: the buffer's colours,
-// whose strings and comments the indent rules do not read.
+// whose strings and comments the indent rules do not read. The rules
+// rewrite no line holding a byte that is part of no character: what they
+// put back is text, and the byte would not come back as it was (the
+// indenters put back only whitespace and line breaks).
 /** function newLineIn(
  *   b: Buffer,
  *   p: Number,
@@ -227,11 +220,11 @@ export function newLineIn(b, p, o) {
     else literal.push([q - start, q - start + 1]);
   }
   const call = {
-    text: b.textRange(start, end) ?? "",
+    text: forModule(b.textRange(start, end) ?? ""),
     at: p - start,
     language: b.language,
     syntax: listOf(b.syntax).at(0) ?? null,
-    alone: o.alone,
+    alone: o.alone && !holdsBytes(L.lines[li]),
     edit_rules: o.config.edit_rules,
     auto_indent: o.config.auto_indent,
     indent: o.config.indent,

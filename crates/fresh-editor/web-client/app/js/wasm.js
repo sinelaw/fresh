@@ -10,6 +10,7 @@
 // says why. Answers live in the module's memory until its next call.
 
 import { insOp, delOp, len } from "./ot.js";
+import { forModule } from "./utf8.js";
 
 const dec = new TextDecoder();
 const enc = new TextEncoder();
@@ -120,12 +121,15 @@ export function withBytes(w, bytes, f) {
     return f(p, bytes.length);
   });
 }
-// `f(ptr, len)` with `text`'s UTF-8 written into module `w`'s memory.
+// `f(ptr, len)` with `text`'s UTF-8 written into module `w`'s memory: a
+// byte held for none of a character as one byte still (utf8.js
+// `forModule`), so the module's byte offsets are the text's.
 /** function withText<T>(w: Wasm, text: String, f: (Number, Number) => T) => T */
 export function withText(w, text, f) {
+  const t = forModule(text);
   // UTF-16 to UTF-8 is at most three bytes a unit.
-  const cap = 3 * text.length;
-  return withSpace(w, cap, (p) => f(p, enc.encodeInto(text, w.bytesAt(p, cap)).written));
+  const cap = 3 * t.length;
+  return withSpace(w, cap, (p) => f(p, enc.encodeInto(t, w.bytesAt(p, cap)).written));
 }
 
 // The editor's own `file://` URI conversions (fresh-core `file_uri`), as
