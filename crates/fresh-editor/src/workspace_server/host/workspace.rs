@@ -3093,14 +3093,15 @@ mod tests {
             .unwrap();
         assert_eq!(text["text"], "café\n");
 
-        for bad in [
-            json!({"line_ending": "NL"}),
-            json!({"encoding": "EBCDIC"}),
-            json!({"language": "cobol"}),
-        ] {
+        for bad in [json!({"line_ending": "NL"}), json!({"encoding": "EBCDIC"})] {
             let e = set(bad).unwrap_err();
             assert_eq!(code_of(&e), Code::BadRequest, "{e}");
         }
+        // A language with no grammar keeps its id, unhighlighted, as the
+        // editor's Set Language does.
+        let info = set(json!({"language": "cobol"})).unwrap();
+        assert_eq!(info["language"], "cobol");
+        assert_eq!(info["syntax"], Value::Null);
     }
 
     #[test]
