@@ -4,7 +4,9 @@
 //! A client edits its own copy optimistically and sends its edits tagged with
 //! the log version they were based on; the server transforms them past every
 //! entry sequenced since, so the result is the same whatever the interleaving.
-//! The client runs the identical rules (`web/js/ot.js`) on its side.
+//! The clients run these same rules on their side: the terminal editor
+//! (`SharedDocs`) and the web client, through its WebAssembly module
+//! (`ot_rebase`).
 //!
 //! Positions are byte offsets. An edit is a sequence of primitives, each
 //! relative to the document after the ones before it.
@@ -14,9 +16,12 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::TS;
+
 /// Inserted text: the bytes as a buffer holds them, which need not be
-/// UTF-8 (a file's invalid sequences, put back by an undo). On the wire, a
-/// string when they are UTF-8, else `{"raw": [bytes]}`.
+/// UTF-8 (a file's invalid sequences, put back by an undo). On the wire,
+/// its [`parts`]: an array of its UTF-8 runs (strings) and of the bytes that
+/// are part of no character (numbers), so every byte travels as it is.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Text(Vec<u8>);
 
@@ -73,49 +78,137 @@ impl PartialEq<&str> for Text {
     }
 }
 
-#[derive(Serialize, Deserialize)]
+// On the wire: its parts (see `parts`).
+#[cfg(feature = "ts")]
+impl ts_rs::TS for Text {
+    type WithoutGenerics = Self;
+    type OptionInnerType = Self;
+    fn docs() -> Option<String> {
+        Some(ts_rs::format_docs(&[
+            "Bytes of a document, in order: its UTF-8 runs (strings) and the bytes",
+            "that are part of no character (numbers).",
+        ]))
+    }
+    fn name(_: &ts_rs::Config) -> String {
+        "Text".to_owned()
+    }
+    fn inline(_: &ts_rs::Config) -> String {
+        "Array<string | number>".to_owned()
+    }
+    fn decl(cfg: &ts_rs::Config) -> String {
+        format!("type Text = {};", Self::inline(cfg))
+    }
+    fn decl_concrete(cfg: &ts_rs::Config) -> String {
+        Self::decl(cfg)
+    }
+}
+
+/// A run of bytes as the wire carries it: UTF-8 (a string), or one byte
+/// that is part of no character (a number).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(untagged)]
-enum TextRepr {
-    Str(String),
-    Raw { raw: Vec<u8> },
+pub enum Part<'a> {
+    Str(std::borrow::Cow<'a, str>),
+    Byte(u8),
+}
+
+impl Part<'_> {
+    /// The part, holding its text.
+    pub fn into_owned(self) -> Part<'static> {
+        match self {
+            Part::Str(s) => Part::Str(s.into_owned().into()),
+            Part::Byte(b) => Part::Byte(b),
+        }
+    }
+}
+
+/// `bytes` as parts: each run of UTF-8 one string, each byte of an invalid
+/// sequence a number of its own (the runs `utf8_chunks` finds, as the
+/// terminal editor draws a line: an invalid byte is one `<XX>`). With
+/// `bytewise`, each byte past ASCII is a number of its own too, valid or
+/// not: a binary file's, which the editor shows a byte at a time.
+pub fn parts(bytes: &[u8], bytewise: bool) -> Vec<Part<'_>> {
+    let mut out = Vec::new();
+    for chunk in bytes.utf8_chunks() {
+        let mut valid = chunk.valid();
+        while !valid.is_empty() {
+            let run = if bytewise {
+                valid
+                    .bytes()
+                    .position(|b| !b.is_ascii())
+                    .unwrap_or(valid.len())
+            } else {
+                valid.len()
+            };
+            if run > 0 {
+                out.push(Part::Str(valid[..run].into()));
+            }
+            // Past ASCII (bytewise): up to the next ASCII byte, which starts
+            // a character.
+            let high = valid.as_bytes()[run..].iter().take_while(|b| !b.is_ascii());
+            let n = high.clone().count();
+            out.extend(high.map(|&b| Part::Byte(b)));
+            valid = &valid[run + n..];
+        }
+        out.extend(chunk.invalid().iter().map(|&b| Part::Byte(b)));
+    }
+    out
+}
+
+/// The bytes `parts` stand for.
+pub fn bytes_of(parts: &[Part<'_>]) -> Vec<u8> {
+    let mut out = Vec::new();
+    for p in parts {
+        match p {
+            Part::Str(s) => out.extend_from_slice(s.as_bytes()),
+            Part::Byte(b) => out.push(*b),
+        }
+    }
+    out
 }
 
 impl Serialize for Text {
     fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
-        match std::str::from_utf8(&self.0) {
-            Ok(t) => s.serialize_str(t),
-            Err(_) => TextRepr::Raw {
-                raw: self.0.clone(),
-            }
-            .serialize(s),
-        }
+        parts(&self.0, false).serialize(s)
     }
 }
 
 impl<'de> Deserialize<'de> for Text {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        Ok(match TextRepr::deserialize(d)? {
-            TextRepr::Str(t) => Text(t.into_bytes()),
-            TextRepr::Raw { raw } => Text(raw),
-        })
+        Ok(Text(bytes_of(&Vec::<Part<'static>>::deserialize(d)?)))
     }
 }
 
-/// One primitive edit.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// What a transform needs of an insertion's text: its length in bytes.
+pub trait Inserted: Clone {
+    fn byte_len(&self) -> usize;
+}
+
+impl Inserted for Text {
+    fn byte_len(&self) -> usize {
+        self.0.len()
+    }
+}
+
+/// One primitive edit, its insertions' text a `T` (the transform reads
+/// only its length).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(tag = "t", rename_all = "lowercase")]
-pub enum Prim {
+pub enum Primitive<T> {
     /// Insert `text` at `pos`.
-    Ins { pos: usize, text: Text },
+    Ins { pos: usize, text: T },
     /// Delete `len` bytes at `pos`.
     Del { pos: usize, len: usize },
 }
 
-impl Prim {
+/// One primitive edit, with the text it inserts.
+pub type Prim = Primitive<Text>;
+
+impl<T: Inserted> Primitive<T> {
     fn is_noop(&self) -> bool {
         match self {
-            Prim::Ins { text, .. } => text.is_empty(),
-            Prim::Del { len, .. } => *len == 0,
+            Primitive::Ins { text, .. } => text.byte_len() == 0,
+            Primitive::Del { len, .. } => *len == 0,
         }
     }
 }
@@ -126,15 +219,19 @@ impl Prim {
 ///
 /// Returns a list because a delete that `b` inserted into the middle of is
 /// split in two.
-pub fn transform(a: &Prim, b: &Prim, a_first: bool) -> Vec<Prim> {
-    use Prim::*;
+pub fn transform<T: Inserted>(
+    a: &Primitive<T>,
+    b: &Primitive<T>,
+    a_first: bool,
+) -> Vec<Primitive<T>> {
+    use Primitive::*;
     let out = match (a, b) {
         (Ins { pos: pa, text: ta }, Ins { pos: pb, text: tb }) => {
             if *pa < *pb || (*pa == *pb && a_first) {
                 vec![a.clone()]
             } else {
                 vec![Ins {
-                    pos: pa + tb.len(),
+                    pos: pa + tb.byte_len(),
                     text: ta.clone(),
                 }]
             }
@@ -157,7 +254,7 @@ pub fn transform(a: &Prim, b: &Prim, a_first: bool) -> Vec<Prim> {
         (Del { pos: pa, len: la }, Ins { pos: pb, text: tb }) => {
             if *pb <= *pa {
                 vec![Del {
-                    pos: pa + tb.len(),
+                    pos: pa + tb.byte_len(),
                     len: *la,
                 }]
             } else if *pb >= pa + la {
@@ -171,7 +268,7 @@ pub fn transform(a: &Prim, b: &Prim, a_first: bool) -> Vec<Prim> {
                         len: before,
                     },
                     Del {
-                        pos: pa + tb.len(),
+                        pos: pa + tb.byte_len(),
                         len: la - before,
                     },
                 ]
@@ -201,7 +298,11 @@ pub fn transform(a: &Prim, b: &Prim, a_first: bool) -> Vec<Prim> {
 /// Transform the sequence `a` against the sequence `b` (both made against the
 /// same document). Returns `(a', b')`: `a'` applies after `b`, `b'` after `a`.
 /// `a_first` orders all of `a` before all of `b`.
-pub fn transform_seqs(a: &[Prim], b: &[Prim], a_first: bool) -> (Vec<Prim>, Vec<Prim>) {
+pub fn transform_seqs<T: Inserted>(
+    a: &[Primitive<T>],
+    b: &[Primitive<T>],
+    a_first: bool,
+) -> (Vec<Primitive<T>>, Vec<Primitive<T>>) {
     if a.is_empty() || b.is_empty() {
         return (a.to_vec(), b.to_vec());
     }
@@ -221,6 +322,23 @@ pub fn transform_seqs(a: &[Prim], b: &[Prim], a_first: bool) -> (Vec<Prim>, Vec<
     let (a1, b1) = transform_seqs(a, &b[..1], a_first);
     let (a2, rest) = transform_seqs(&a1, &b[1..], a_first);
     (a2, [b1, rest].concat())
+}
+
+/// Edits the server sequenced (`theirs`) reaching a client that has edits
+/// of its own not yet sequenced (`ours`: those sent, then those not sent,
+/// each a batch made after the one before): theirs come first, so each of
+/// ours moves past them (in place), and theirs move past all of ours, as
+/// they apply to the client's text (returned).
+pub fn rebase<'a, T: Inserted + 'a>(
+    ours: impl IntoIterator<Item = &'a mut Vec<Primitive<T>>>,
+    mut theirs: Vec<Primitive<T>>,
+) -> Vec<Primitive<T>> {
+    for batch in ours {
+        let (moved, past) = transform_seqs(batch, &theirs, false);
+        *batch = moved;
+        theirs = past;
+    }
+    theirs
 }
 
 /// Apply a primitive to a byte string.
@@ -274,19 +392,35 @@ mod tests {
     }
 
     #[test]
-    fn text_travels_as_a_string_or_its_bytes() {
+    fn text_travels_as_its_parts() {
         let t = serde_json::to_value(ins(0, "é")).unwrap();
-        assert_eq!(t, serde_json::json!({"t": "ins", "pos": 0, "text": "é"}));
+        assert_eq!(t, serde_json::json!({"t": "ins", "pos": 0, "text": ["é"]}));
         let raw = Prim::Ins {
             pos: 0,
-            text: vec![b'a', 0xff].into(),
+            text: vec![b'a', 0xff, 0xe2, 0x82, b'b', 0xc3, 0xa9].into(),
         };
         let v = serde_json::to_value(&raw).unwrap();
         assert_eq!(
             v,
-            serde_json::json!({"t": "ins", "pos": 0, "text": {"raw": [97, 255]}})
+            serde_json::json!({"t": "ins", "pos": 0, "text": ["a", 255, 226, 130, "bé"]})
         );
         assert_eq!(serde_json::from_value::<Prim>(v).unwrap(), raw);
+        assert_eq!(
+            serde_json::to_value(Text::default()).unwrap(),
+            serde_json::json!([])
+        );
+    }
+
+    #[test]
+    fn bytewise_parts_hold_each_byte_past_ascii_alone() {
+        let bytes = [b'P', 0x89, b'N', 0xc3, 0xa9, 0xff, b'G'];
+        let p = parts(&bytes, true);
+        assert_eq!(
+            serde_json::to_value(&p).unwrap(),
+            serde_json::json!(["P", 137, "N", 195, 169, 255, "G"])
+        );
+        assert_eq!(bytes_of(&p), bytes);
+        assert_eq!(bytes_of(&parts(&bytes, false)), bytes);
     }
 
     #[test]

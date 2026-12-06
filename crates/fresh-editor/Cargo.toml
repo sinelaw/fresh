@@ -34,6 +34,13 @@ name = "generate_schema"
 path = "src/bin/generate_schema.rs"
 required-features = ["dev-bins"]
 
+# The web client's wire types (`web-client/types/wire.d.js`), from
+# `workspace_server::protocol::msg`.
+[[bin]]
+name = "generate_wire_types"
+path = "src/bin/generate_wire_types.rs"
+required-features = ["ts"]
+
 [[bin]]
 name = "event_debug"
 path = "src/bin/event_debug.rs"
@@ -99,6 +106,9 @@ precompiled-plugins = ["embed-plugins", "dep:fresh-parser-js"]
 # Feature for optional development binaries (generate_schema, event_debug)
 # Includes ratatui for theme type definitions needed by schema generation
 dev-bins = ["dep:ratatui", "dep:vt100"]
+# ts-rs's derive on the workspace server's wire types, for generating the
+# web client's (`generate_wire_types`); the no-op stand-in otherwise.
+ts = ["dep:ts-rs", "fresh-core/ts", "fresh-editor-core/ts"]
 # Builds the test-only fakes (`fake-devcontainer`) the e2e tests run. No
 # dependencies of its own, so any test configuration can turn it on.
 test-fakes = []
@@ -159,8 +169,8 @@ http = ["dep:ureq", "fresh-update/net"]
 # default; dropped from min-size/no-default builds so they stay small and never
 # link the extraction/TLS stack.
 self-update = ["http", "fresh-update/engine"]
-# The web client: the workspace server over HTTP (`fresh --cmd serve`, and
-# `fresh --web`, the session daemon serving it), with the thick web client
+# The web client: the workspace server over HTTP (`fresh --web`, the
+# session daemon serving it), with the thick web client
 # (web-client/) and its highlighter (fresh-highlight-wasm, built for
 # wasm32-unknown-unknown) embedded, so the binary is self-contained. Opt-in
 # (not in `default`): it adds axum and the client's assets.
@@ -193,6 +203,9 @@ wasm = [
 [dependencies]
 # Local crates
 fresh-core.workspace = true
+# The no-op `#[derive(TS)]` of the wire types without the `ts` feature.
+fresh-plugin-api-macros.workspace = true
+ts-rs = { workspace = true, optional = true, features = ["serde-json-impl"] }
 # The data / presentation-primitives layer: config, the text model, the
 # render primitives, the widget tree and the theme data. Split out so an
 # edit anywhere in `app`/`view`/`services` does not recompile 85k lines that

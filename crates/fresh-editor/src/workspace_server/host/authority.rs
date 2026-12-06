@@ -193,15 +193,30 @@ impl Default for HostEnv {
 }
 
 impl HostEnv {
+    /// This environment with a trust of its own at the same level, for one
+    /// workspace (at `root`, when known): trusting or blocking it is not
+    /// another workspace's.
+    pub fn own_trust(&self, root: Option<&Path>) -> HostEnv {
+        HostEnv {
+            trust: Arc::new(WorkspaceTrust::new(
+                root.map(Path::to_path_buf),
+                self.trust.level(),
+            )),
+            ..self.clone()
+        }
+    }
+
     /// The host environment of the workspace at `root` on this machine: its
     /// own trust and environment, as an editor window there is born under
     /// ([`SessionScope::for_workspace`]), so trusting one project trusts
     /// that project alone.
     ///
     /// [`SessionScope::for_workspace`]: crate::services::authority::SessionScope::for_workspace
+    /// Without the editor's directories, each workspace still gets a trust
+    /// of its own ([`Self::own_trust`]).
     pub fn for_root(&self, root: &Path) -> HostEnv {
         let Some(dirs) = &self.dirs else {
-            return self.clone();
+            return self.own_trust(Some(root));
         };
         let real: Fs = Arc::new(crate::model::filesystem::StdFileSystem);
         let fs = self.filesystem.clone().unwrap_or(real);
@@ -220,7 +235,15 @@ impl HostEnv {
 /// the dock name it. The registry keeps a host the editor's way
 /// ([`SessionAuthoritySpec`], [`HostSpec::spec`]); this is how a person
 /// names one, and how the dock shows one ([`HostSpec::of`]).
-#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(
+    Clone,
+    Debug,
+    PartialEq,
+    Eq,
+    serde::Serialize,
+    serde::Deserialize,
+    crate::workspace_server::protocol::TS,
+)]
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub enum HostSpec {
     /// This machine.
@@ -364,18 +387,16 @@ fn container(id: &str, root: Option<String>) -> AuthorityPayload {
     }
 }
 
-/// Reach the host `spec` names; `slow` adds network-like delays to every
-/// filesystem call. `root` is the workspace's folder there, where a
+/// Reach the host `spec` names. `root` is the workspace's folder there, where a
 /// container runs its programs and terminals (`docker exec -w`); a container
 /// is not a connection, so it is reached again once the folder is known.
 pub fn connect(
     spec: &HostSpec,
     root: Option<&Path>,
-    slow: bool,
     with: &HostEnv,
 ) -> anyhow::Result<Arc<Authority>> {
     match spec.spec(root)? {
-        Some(kept) => connect_spec(&kept, slow, with),
+        Some(kept) => connect_spec(&kept, with),
         None => {
             // The remote agent's filesystem on a local authority: files
             // through the agent protocol, processes here.
@@ -386,21 +407,17 @@ pub fn connect(
             rt.block_on(rfs.prime_sys_info())?;
             let mut authority = EditorAuthority::local(with.trust.clone(), with.env.clone());
             authority.filesystem = Arc::new(rfs);
-            Ok(slowed(
-                Authority::new("agent".into(), authority, Some(Box::new(rt))),
-                slow,
-            ))
+            Ok(Arc::new(Authority::new(
+                "agent".into(),
+                authority,
+                Some(Box::new(rt)),
+            )))
         }
     }
 }
 
-/// Reach the host the registry keeps as `spec`; `slow` adds network-like
-/// delays to every filesystem call.
-pub fn connect_spec(
-    spec: &SessionAuthoritySpec,
-    slow: bool,
-    with: &HostEnv,
-) -> anyhow::Result<Arc<Authority>> {
+/// Reach the host the registry keeps as `spec`.
+pub fn connect_spec(spec: &SessionAuthoritySpec, with: &HostEnv) -> anyhow::Result<Arc<Authority>> {
     let trust = || with.trust.clone();
     let env = || with.env.clone();
     use anyhow::anyhow;
@@ -453,19 +470,7 @@ pub fn connect_spec(
             Authority::new(name, authority, None)
         }
     };
-    Ok(slowed(host, slow))
-}
-
-/// `host`, with network-like delays on every filesystem call when `slow`.
-fn slowed(mut host: Authority, slow: bool) -> Arc<Authority> {
-    if slow {
-        let fs = host.conn.authority.filesystem.clone();
-        host.conn.authority.filesystem = Arc::new(crate::services::fs::slow::SlowFileSystem::new(
-            fs,
-            crate::services::fs::slow::SlowFsConfig::slow_network(),
-        ));
-    }
-    Arc::new(host)
+    Ok(Arc::new(host))
 }
 
 #[cfg(test)]
@@ -484,7 +489,6 @@ mod tests {
         let a = connect(
             &HostSpec::Container { id: "dev-1".into() },
             Some(Path::new("/w")),
-            false,
             &HostEnv::default(),
         )
         .unwrap();

@@ -50,6 +50,9 @@ pub mod terminal_modes;
 pub mod terminal_title;
 pub mod time_source;
 pub mod tracing_setup;
+/// Moving to the trash: the file explorer's removal, in both clients.
+#[cfg(feature = "runtime")]
+pub mod trash;
 #[cfg(all(unix, feature = "runtime"))]
 pub mod tty_input;
 pub mod warning_log;

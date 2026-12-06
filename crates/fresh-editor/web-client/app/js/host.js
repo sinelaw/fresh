@@ -42,6 +42,7 @@ export function bufferHandle(app, buf) {
     path: () => filePath(buf.origin),
     name: () => buf.name,
     language: () => buf.language,
+    indentation: () => app.indentationOf(buf),
     length: () => buf.len,
     modified: () => buf.modified,
     whole: () => buf.full,

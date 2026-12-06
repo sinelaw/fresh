@@ -23,7 +23,7 @@
 //!
 //! The pattern matcher sees the unmatched `{` and increases indent by tab_size.
 
-use crate::model::buffer::Buffer;
+use crate::indent_text::IndentText;
 
 /// Pattern-based indent calculator (WASM-compatible)
 ///
@@ -35,7 +35,7 @@ impl PatternIndentCalculator {
     /// Calculate indent for a new line at the given position
     ///
     /// Returns the number of spaces to indent.
-    pub fn calculate_indent(buffer: &Buffer, position: usize, tab_size: usize) -> usize {
+    pub fn calculate_indent(buffer: &dyn IndentText, position: usize, tab_size: usize) -> usize {
         // Pattern-based indent (for incomplete syntax)
         if let Some(indent) = Self::calculate_indent_pattern(buffer, position, tab_size) {
             return indent;
@@ -50,7 +50,7 @@ impl PatternIndentCalculator {
     /// When typing `}`, `]`, or `)`, this finds the matching opening delimiter
     /// and returns its indentation level for proper alignment.
     pub fn calculate_dedent_for_delimiter(
-        buffer: &Buffer,
+        buffer: &dyn IndentText,
         position: usize,
         _delimiter: char,
         tab_size: usize,
@@ -71,7 +71,7 @@ impl PatternIndentCalculator {
     ///    - Opening delimiter with depth > 0: decrement depth (matched pair)
     ///    - Opening delimiter with depth = 0: **found!** Return its indent
     fn calculate_dedent_pattern(
-        buffer: &Buffer,
+        buffer: &dyn IndentText,
         position: usize,
         tab_size: usize,
     ) -> Option<usize> {
@@ -139,7 +139,7 @@ impl PatternIndentCalculator {
     /// Uses hybrid heuristic: finds previous non-empty line as reference,
     /// then applies pattern-based deltas for opening delimiters.
     fn calculate_indent_pattern(
-        buffer: &Buffer,
+        buffer: &dyn IndentText,
         position: usize,
         tab_size: usize,
     ) -> Option<usize> {
@@ -187,7 +187,11 @@ impl PatternIndentCalculator {
     }
 
     /// Find indent of previous non-empty line, checking for indent triggers
-    fn find_reference_line_indent(buffer: &Buffer, line_start: usize, tab_size: usize) -> usize {
+    fn find_reference_line_indent(
+        buffer: &dyn IndentText,
+        line_start: usize,
+        tab_size: usize,
+    ) -> usize {
         let mut search_pos = if line_start > 0 {
             line_start - 1
         } else {
@@ -236,7 +240,7 @@ impl PatternIndentCalculator {
     }
 
     /// Get a single byte at a position
-    pub fn byte_at(buffer: &Buffer, pos: usize) -> Option<u8> {
+    pub fn byte_at(buffer: &dyn IndentText, pos: usize) -> Option<u8> {
         if pos >= buffer.len() {
             return None;
         }
@@ -245,7 +249,7 @@ impl PatternIndentCalculator {
 
     /// Count leading whitespace indent
     pub fn count_leading_indent(
-        buffer: &Buffer,
+        buffer: &dyn IndentText,
         line_start: usize,
         line_end: usize,
         tab_size: usize,
@@ -266,7 +270,7 @@ impl PatternIndentCalculator {
     }
 
     /// Get the indent of the current line
-    fn get_current_line_indent(buffer: &Buffer, position: usize, tab_size: usize) -> usize {
+    fn get_current_line_indent(buffer: &dyn IndentText, position: usize, tab_size: usize) -> usize {
         // Find start of current line
         let mut line_start = position;
         while line_start > 0 {
@@ -283,14 +287,9 @@ impl PatternIndentCalculator {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::filesystem::NoopFileSystem;
-    use std::sync::Arc;
 
-    fn make_buffer(content: &str) -> Buffer {
-        let fs = Arc::new(NoopFileSystem);
-        let mut buf = Buffer::empty(fs);
-        buf.insert(0, content);
-        buf
+    fn make_buffer(content: &str) -> Vec<u8> {
+        content.as_bytes().to_vec()
     }
 
     #[test]

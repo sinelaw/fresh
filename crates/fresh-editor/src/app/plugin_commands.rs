@@ -10,7 +10,6 @@ use anyhow::Result as AnyhowResult;
 use fresh_core::api::{
     JsCallbackId, LayoutHints, MenuPosition, OverlayOptions, PluginResponse, ReplaceResult,
 };
-use fresh_editor_core::model::host_path::AsHostPath;
 use std::sync::Arc;
 
 use super::Editor;
@@ -3622,124 +3621,6 @@ impl Editor {
         );
     }
 
-    /// What a project search needs from the editor thread, with the search
-    /// of every open buffer it must see as it is queued (see
-    /// `OpenBufferSearch`): a modified one, and an unnamed source buffer
-    /// that no walk can reach. Clean open buffers cost only their id. The
-    /// open-buffer searches stop when `handle` is cancelled. An invalid
-    /// regex is an error.
-    fn prepare_project_search(
-        &mut self,
-        pattern: String,
-        opts: crate::model::filesystem::FileSearchOptions,
-        file_glob: String,
-        source_buffer_id: usize,
-        handle: &Arc<fresh_core::api::SearchHandleState>,
-    ) -> Result<crate::services::project_search::ProjectSearch, String> {
-        use crate::services::project_search::search_file_glob_matches;
-        let query = opts
-            .query(&pattern)
-            .map_err(|e| format!("Invalid regex: {}", e))?;
-        let max_results = opts.max_matches;
-        let root = self.working_dir().to_path_buf();
-        // The name a file is shown and glob-matched under: relative and
-        // `/`-separated when it is in the root, as the project walk gives it.
-        // The workspace filesystem's rules, bound before the closure so it
-        // does not need to borrow `self`.
-        let style = self.authority().filesystem.style();
-        let shown_path = |path: &std::path::Path| {
-            // Split under the *filesystem's* rules rather than the client's.
-            // `rel_to_slash_string` upstream keeps a backslash in a name on a
-            // POSIX *client*, which is right as far as it goes; asking the
-            // path itself extends that to a POSIX host seen from a Windows
-            // client, where `Path::components` would split `a\b.txt` in two
-            // and name a file that does not exist.
-            match path.as_host().under(style).rel_to(root.as_host()) {
-                Some(rel) => rel,
-                None => path.to_string_lossy().into_owned(),
-            }
-        };
-
-        let window = self.active_window;
-        let mut open_paths = std::collections::HashSet::new();
-        let mut clean_buffers = std::collections::HashMap::new();
-        let mut source_result = None;
-        let mut source_file = None;
-        let mut open_results = Vec::new();
-        let mut jobs = Vec::new();
-        for (bid, state) in self
-            .windows
-            .get(&self.active_window)
-            .map(|w| &w.buffers)
-            .expect("active window present")
-        {
-            let is_source = bid.0 == source_buffer_id;
-            let path = state.buffer.file_path().map(|p| p.to_path_buf());
-            let shown = path.as_deref().map_or("[No Name]".to_string(), &shown_path);
-            if !search_file_glob_matches(&file_glob, &shown) {
-                continue;
-            }
-            let file = match &path {
-                Some(path) if !state.buffer.is_modified() => {
-                    clean_buffers.insert(path.clone(), *bid);
-                    if is_source {
-                        // The listing can miss a file the user has open
-                        // (outside the root, hidden, gitignored): it goes
-                        // ahead of the walk instead.
-                        source_file = Some(path.clone());
-                    }
-                    continue;
-                }
-                Some(path) => path.to_string_lossy().into_owned(),
-                None if is_source => "[No Name]".to_string(),
-                None => continue,
-            };
-            let (reply, receiver) = tokio::sync::oneshot::channel();
-            let job = super::open_buffer_search::OpenBufferSearch::new(
-                window,
-                *bid,
-                file,
-                query.clone(),
-                max_results,
-                &state.buffer,
-                Arc::clone(handle),
-                // The search's task may have stopped waiting; nothing to do then.
-                Box::new(move |found| drop(reply.send(found))),
-            );
-            jobs.push(job);
-            if is_source {
-                source_result = Some(receiver);
-            } else {
-                open_results.push(receiver);
-            }
-            if let Some(path) = path {
-                open_paths.insert(path);
-            }
-        }
-        for job in jobs {
-            self.start_open_buffer_search(job);
-        }
-
-        let custom_ignore = crate::view::file_tree::ignore::CustomIgnore::new(
-            &root,
-            &self.config.file_explorer.custom_ignore_patterns,
-        );
-        Ok(crate::services::project_search::ProjectSearch {
-            pattern,
-            opts,
-            max_results,
-            file_glob,
-            root,
-            spawner: self.authority().process_spawner.clone(),
-            custom_ignore,
-            source_file,
-            open_paths,
-            source_result,
-            open_results,
-            clean_buffers,
-        })
-    }
-
     /// Search one buffer, of whichever window holds it, as it is — a slice per tick,
     /// like an open buffer in a project search — into `handle`: a
     /// `beginSearch` (or `searchBuffer`) of just that buffer.
@@ -3817,8 +3698,8 @@ impl Editor {
         Ok(())
     }
 
-    /// Handle GrepProject: a project search (see `prepare_project_search` and
-    /// [`crate::services::project_search::project_search`]) whose matches settle the callback
+    /// Handle GrepProject: the workspace server's project search
+    /// ([`Editor::begin_server_search`]), whose matches settle the callback
     /// when it is done.
     ///
     /// It searches the project's files by Quick Open's rules, hidden and
@@ -3837,13 +3718,6 @@ impl Editor {
         whole_words: bool,
         callback_id: JsCallbackId,
     ) {
-        let reject = |editor: &Self, message: String| {
-            editor
-                .plugin_manager
-                .read()
-                .unwrap()
-                .reject_callback(callback_id, message);
-        };
         if pattern.is_empty() {
             self.plugin_manager
                 .read()
@@ -3851,16 +3725,6 @@ impl Editor {
                 .resolve_callback(callback_id, "[]".to_string());
             return;
         }
-        // Held here, not inside the capability — see `OffLoop`: the capability
-        // rides into the spawned task, and an owning runtime in there would
-        // keep the work running after the editor has gone.
-        let Some(runtime) = self.tokio_runtime.clone() else {
-            return reject(self, "No tokio runtime available".to_string());
-        };
-        let Some(sender) = self.async_bridge.as_ref().map(|b| b.sender()) else {
-            return reject(self, "No async bridge available".to_string());
-        };
-
         // Coalesce per plugin: a plugin looping on `grepProject` collapses to
         // its latest request. Keyed by plugin so one plugin's grep never
         // cancels another's.
@@ -3872,31 +3736,28 @@ impl Editor {
             prev.cancel
                 .store(true, std::sync::atomic::Ordering::Relaxed);
         }
-
         let opts = make_search_opts(fixed_string, case_sensitive, whole_words, max_results);
-        let search = match self.prepare_project_search(pattern, opts, String::new(), 0, &handle) {
-            Ok(search) => search,
-            Err(e) => return reject(self, e),
-        };
-        super::plugin_offloop::grep_project(
-            &runtime,
-            super::plugin_offloop::OffLoop {
-                filesystem: self.authority().filesystem.clone(),
-                sender,
-                cancel: Arc::new(std::sync::atomic::AtomicBool::new(false)),
-            },
-            search,
+        if let Err(e) = self.begin_server_search(
+            pattern,
+            opts,
+            String::new(),
+            None,
             handle,
-            callback_id,
-        );
+            Some((callback_id, max_results)),
+        ) {
+            self.plugin_manager
+                .read()
+                .unwrap()
+                .reject_callback(callback_id, e);
+        }
     }
 
     // ==================== Pull-Based Streaming Search ====================
 
-    /// Handle BeginSearch: a project search (see `prepare_project_search` and
-    /// [`crate::services::project_search::project_search`]) streaming into the
-    /// `SearchHandleState` the plugin pre-registered in the shared
-    /// `SearchHandleRegistry`. The consumer drains it via `_searchHandleTake`
+    /// Handle BeginSearch: the workspace server's project search
+    /// ([`Editor::begin_server_search`]), or a search of one buffer as it
+    /// is, streaming into the `SearchHandleState` the plugin pre-registered
+    /// in the shared `SearchHandleRegistry`. The consumer drains it via `_searchHandleTake`
     /// at its own cadence — there are no per-chunk JS dispatches. Aborts
     /// when the handle's `cancel` flag flips (set by `_searchHandleCancel`
     /// or by the next `BeginSearch` superseding this one).
@@ -3956,26 +3817,12 @@ impl Editor {
             }
             return;
         }
-        let Some(runtime) = self.tokio_runtime.clone() else {
-            return finish_with(Some("No tokio runtime available".to_string()));
-        };
-
-        let search = match self.prepare_project_search(
-            pattern,
-            opts,
-            file_glob,
-            source_buffer_id,
-            &handle,
-        ) {
-            Ok(search) => search,
-            Err(e) => return finish_with(Some(e)),
-        };
-        crate::services::project_search::project_search(
-            &runtime,
-            self.authority().filesystem.clone(),
-            search,
-            Arc::clone(&handle),
-        );
+        let source = (source_buffer_id != 0).then_some(BufferId(source_buffer_id));
+        if let Err(e) =
+            self.begin_server_search(pattern, opts, file_glob, source, Arc::clone(&handle), None)
+        {
+            finish_with(Some(e));
+        }
     }
 
     // ==================== Replace In Buffer ====================

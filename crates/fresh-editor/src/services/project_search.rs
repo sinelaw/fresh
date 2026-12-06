@@ -1,9 +1,9 @@
 //! A project-wide search: the project's files (by Quick Open's rules, see
 //! [`crate::services::project_files`]) searched off any editor thread, the
 //! open buffers' own matches merged in, streamed into a
-//! [`SearchHandleState`] its consumer drains. The editor's plugin searches
-//! (`beginSearch`, `grepProject`) and the workspace server's (`search.begin`,
-//! for the web client's) run it.
+//! [`SearchHandleState`] its consumer drains. The workspace server runs it
+//! (`search.begin`) for every client's plugin searches (`beginSearch`,
+//! `grepProject`): the browser's and the terminal editor's.
 
 use fresh_editor_core::model::host_path::{AsHostPath, HostPathBuf};
 use std::collections::{HashMap, HashSet};
@@ -68,8 +68,9 @@ pub fn search_file_glob_matches(file_glob: &str, relative_path: &str) -> bool {
     !has_pattern
 }
 
-/// One project search: what the editor thread collected for it (see
-/// `Editor::prepare_project_search`), for [`project_search`] to finish here.
+/// One project search: what the workspace server collected of its open
+/// documents for it (`Workspace::begin_search`), for [`project_search`] to
+/// finish here.
 pub struct ProjectSearch {
     pub pattern: String,
     pub opts: FileSearchOptions,
@@ -383,4 +384,97 @@ pub fn project_search(
         }
         state.done = true;
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::filesystem::StdFileSystem;
+
+    /// A spawner with no `git`, so the search walks the root rather than
+    /// depending on whether the temp dir happens to sit in a repository.
+    struct NoGit;
+
+    #[async_trait::async_trait]
+    impl crate::services::remote::ProcessSpawner for NoGit {
+        async fn spawn_raw(
+            &self,
+            _command: String,
+            _args: Vec<String>,
+            _cwd: Option<String>,
+        ) -> Result<crate::services::remote::RawSpawnResult, crate::services::remote::SpawnError>
+        {
+            Err(crate::services::remote::SpawnError::Process(
+                "no git in test".to_string(),
+            ))
+        }
+    }
+
+    /// The matches of `NEEDLE` under `root`, `custom_ignore_patterns` left
+    /// out.
+    fn search(root: &Path, custom_ignore_patterns: &[&str]) -> Vec<GrepMatch> {
+        let patterns: Vec<String> = custom_ignore_patterns
+            .iter()
+            .map(|p| p.to_string())
+            .collect();
+        let custom_ignore = crate::view::file_tree::ignore::CustomIgnore::new(root, &patterns);
+        let runtime = LiveRuntime::multi_thread("project-search-test", 2).unwrap();
+        let handle = Arc::new(SearchHandleState::new());
+        let done = project_search(
+            &runtime,
+            Arc::new(StdFileSystem),
+            ProjectSearch {
+                pattern: "NEEDLE".to_string(),
+                opts: FileSearchOptions {
+                    fixed_string: true,
+                    case_sensitive: true,
+                    whole_word: false,
+                    max_matches: 100,
+                },
+                max_results: 100,
+                file_glob: String::new(),
+                root: root.to_path_buf(),
+                spawner: Arc::new(NoGit),
+                custom_ignore,
+                source_file: None,
+                open_paths: HashSet::new(),
+                source_result: None,
+                open_results: Vec::new(),
+                clean_buffers: HashMap::new(),
+            },
+            Arc::clone(&handle),
+        );
+        runtime.block_on(done).unwrap();
+        let mut state = handle.state.lock().unwrap();
+        assert!(state.done);
+        std::mem::take(&mut state.pending)
+    }
+
+    /// A search that runs to completion reports its matches.
+    #[test]
+    fn a_search_finds_the_matches() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("a.txt"), "NEEDLE here\n").unwrap();
+        let found = search(dir.path(), &[]);
+        assert_eq!(found.len(), 1);
+        assert!(found[0].file.ends_with("a.txt"), "{found:?}");
+    }
+
+    /// Files `custom_ignore_patterns` match, and directories a project walk
+    /// never enters, are not searched.
+    #[test]
+    fn a_search_leaves_out_ignored_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::write(root.join("kept.txt"), "NEEDLE\n").unwrap();
+        std::fs::write(root.join("skipped.log"), "NEEDLE\n").unwrap();
+        for sub in ["generated", "node_modules"] {
+            std::fs::create_dir(root.join(sub)).unwrap();
+            std::fs::write(root.join(sub).join("inner.txt"), "NEEDLE\n").unwrap();
+        }
+        let found = search(root, &["*.log", "generated/"]);
+        let files: Vec<&str> = found.iter().map(|m| m.file.as_str()).collect();
+        assert_eq!(files.len(), 1, "only kept.txt should match: {files:?}");
+        assert!(files[0].ends_with("kept.txt"), "got {files:?}");
+    }
 }

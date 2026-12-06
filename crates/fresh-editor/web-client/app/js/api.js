@@ -17,7 +17,7 @@
 // explorer changed on disk).
 
 import { rpc, failure } from "./rpc.js";
-import { wordAt as wordAtIn } from "./editing.js";
+import { selectedWordAt } from "./text_ops.js";
 import { whenSynced, filePath } from "./buffer.js";
 import { byteLen as byteLenOf } from "./utf8.js";
 import { proseEscaped as proseEscapedOf } from "./prose.js";
@@ -129,9 +129,14 @@ export const keymap = (app) => new Map(app.keyboard.keymap());
 // clipboard keys among them, unless the keymap takes them).
 export const keysByCommand = (app) => new Map(app.keyboard.keysByCommand());
 // The user's own bindings (saved in the browser), over the defaults.
-export const userKeys = (app) => new Map(Object.entries(app.keyboard.userKeys));
 // Bind a key for the user (null: unbind it).
-export const setUserKey = (app, key, command) => { app.keyboard.setUserKey(key, command); };
+// Bind `key` to `command` in the editor's configuration, as the editor's
+// keybinding editor writes a binding (`remove`: take the user's binding
+// out): false when the command is the page's own, with no editor action.
+export const bindInConfig = (app, key, command, remove) => app.keyboard.bindInConfig(key, command, remove);
+// Whether `command` runs one of the editor's actions (a key can be bound
+// to it in the editor's configuration).
+export const bindable = (app, command) => app.keyboard.actionOf(command).length > 0;
 // The next key pressed, as the keymap names it.
 export const captureKey = (app) => app.keyboard.captureKey();
 // A row at the end of a menu bar menu: addMenuItem(app, "Go",
@@ -180,9 +185,9 @@ export const load = async (app, path) => bufferHandle(app, await app.loadFile(pa
 export const createVirtual = (app, o) => bufferHandle(app, app.createVirtual(o));
 export const show = (app, buffer, place) => { const b = held(app, buffer); if (b !== undefined) app.showBuffer(b, place, { preview: null, focus: true }); };
 export const closeBuffer = async (app, buffer) => { const b = held(app, buffer); if (b !== undefined) await app.closeBuffer(b); };
-// The word (letters, digits, `_`, by grapheme) at byte `pos` of a held
-// buffer: its bytes (none: not in or next to a word, or not held).
-export const wordAt = (app, buffer, pos) => { const b = held(app, buffer); return b === undefined ? null : wordAtIn(b, pos, Infinity); };
+// The word at byte `pos` of a held buffer, as the editor's Select Word takes
+// it (text_ops.js): its bytes (none: no word there, or not held).
+export const wordAt = (app, buffer, pos) => { const b = held(app, buffer); return b === undefined ? null : selectedWordAt(b, pos); };
 export const activeView = (app) => { const v = app.view(); return v ? viewHandle(app, v) : null; };
 export const views = (app) => app.panes().flatMap((p) => p.views).map((v) => viewHandle(app, v));
 
@@ -257,6 +262,10 @@ export const list = async (_app, path) => (await rpc("fs.list", { path })).entri
 export const stat = (_app, path) => rpc("fs.stat", { path });
 export const create = (_app, path, dir) => rpc("fs.create", { path, dir });
 export const rename = (_app, from, to) => rpc("fs.rename", { from, to });
+// The file a language server's edit creates, and the file or folder it
+// moves (`ignore`: nothing when the target exists): `{made}`.
+export const createForEdit = (_app, path, ignore) => rpc("fs.create", { path, dir: false, ignore_existing: ignore });
+export const renameForEdit = (_app, from, to, ignore) => rpc("fs.rename", { from, to, ignore_existing: ignore });
 export const remove = (_app, path) => rpc("fs.delete", { path });
 export const copy = (_app, from, to) => rpc("fs.copy", { from, to });
 export const findFiles = async (_app, query) => (await rpc("fs.find", { query })).files;
@@ -264,11 +273,31 @@ export const findFiles = async (_app, query) => (await rpc("fs.find", { query })
 // (the editor plugins' decorations and overrides, file-type icons), with
 // the files that hold unsaved changes: one per row, in order.
 export const explorerRows = async (_app, theme, rows, unsaved) => (await rpc("explorer.rows", { theme, rows, unsaved })).rows;
-// `o`: {regex, case, whole, max}.
-export const searchWorkspace = (_app, query, o) => rpc("search.project", { query, regex: o.regex, case: o.case, whole: o.whole, max: o.max });
-// The next (or previous) occurrence of `query` in a document, found by the
-// server: how a huge file is searched.
-export const searchDocument = async (app, buffer, query, from, backward) => (await rpc("doc.search", { doc: docOfHeld(app, buffer), query, from, backward })).pos;
+// Every match of `query` in a buffer, found by the editor's buffer search
+// on its document (the server's, once this client's edits are in): byte
+// ranges ({pos, len}), the first `max`, whether there were more, and why
+// none were looked for (a bad regex). `o`: {regex, case, whole}. A buffer
+// with no document (a plugin's) is refused.
+export const findInBuffer = async (app, buffer, query, o, max) => {
+  for (const b of found(held(app, buffer))) {
+    const r = await app.editorPlugins.searchBuffer(b, query, { fixedString: !o.regex, caseSensitive: o.case, wholeWords: o.whole }, max);
+    return { matches: r.matches.map((m) => ({ pos: m.byteOffset, len: m.length })), truncated: r.truncated, error: r.error ?? "" };
+  }
+  throw new Error("the buffer is closed");
+};
+// The replacement template expanded (`$1`, `${name}`, `\n`) for each
+// match (`{pos, len}`) of regex `query` in a buffer's document, by the
+// editor's own expansion on the server (`doc.expand`). Refused when the
+// document moved on since the matches were found. `o`: {case, whole}.
+export const expandReplacements = async (app, buffer, query, o, matches, replacement) => {
+  for (const b of found(held(app, buffer))) {
+    for (const f of b.file) {
+      await whenSynced(f);
+      return (await rpc("doc.expand", { doc: f.doc, version: f.version, pattern: query, case: o.case, whole: o.whole, matches: matches.map((m) => [m.pos, m.len]), replacement })).texts;
+    }
+  }
+  throw new Error("the buffer has no document");
+};
 // The editor's themes: [{key, name}], and one fully resolved.
 export const themes = async (_app) => (await rpc("theme.list", {})).themes;
 export const theme = (_app, key) => rpc("theme.get", { key });

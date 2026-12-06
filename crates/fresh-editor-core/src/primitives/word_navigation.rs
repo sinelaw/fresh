@@ -1,32 +1,21 @@
-//! Word boundary detection and navigation helpers
+//! Word boundary detection and navigation over a `Buffer`: each motion
+//! reads a window of the buffer around the position and asks the editor's
+//! word motions (fresh-core `word_navigation`, which the web client's
+//! WebAssembly module runs too) where they go in it.
 
 use crate::model::buffer::Buffer;
-use crate::primitives::grapheme::{
-    next_grapheme_boundary, prev_grapheme_boundary, snap_to_grapheme_boundary,
+use crate::primitives::grapheme::next_grapheme_boundary;
+use fresh_core::word_navigation::{
+    completion_word_start_in, starts_with_word_char, vi_word_end_in, word_end_in,
+    word_end_right_in, word_start_in, word_start_left_in, word_start_right_in,
+};
+pub use fresh_core::word_navigation::{
+    find_next_word_start_str, find_prev_word_start_str, find_word_end_str, find_word_start_str,
+    is_unicode_word_char,
 };
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum CharClass {
-    Word,
-    Whitespace,
-    Punctuation,
-}
-
-fn get_grapheme_class(g: &str) -> CharClass {
-    if g.chars().any(|c| c.is_alphanumeric() || c == '_') {
-        CharClass::Word
-    } else if g.chars().all(|c| c.is_whitespace()) {
-        CharClass::Whitespace
-    } else {
-        CharClass::Punctuation
-    }
-}
-
-/// Whether `c` is a word character as the regex `\w` (and so `\b`) counts
-/// them: any Unicode letter, mark, digit or connector punctuation.
-pub fn is_unicode_word_char(c: char) -> bool {
-    regex_syntax::is_word_character(c)
-}
+/// How far either side of a position the motions read.
+const WINDOW: usize = 1000;
 
 /// The character starting at byte `pos` of `buffer`; `None` at the end, and
 /// U+FFFD for a byte that starts no valid character.
@@ -59,133 +48,17 @@ pub fn is_word_char(byte: u8) -> bool {
     byte.is_ascii_alphanumeric() || byte == b'_'
 }
 
-// ============================================================================
-// Core string word navigation (shared by prompts and text fields)
-// ============================================================================
-//
-// These functions contain the pure logic for finding word boundaries in a
-// `&str`. Words are made of whole grapheme clusters, classified with
-// [`is_unicode_word_char`], so accented, decomposed, Greek, CJK, ... text
-// behaves the same as ASCII and results always land on grapheme boundaries.
-
-/// Whether the grapheme cluster `g` belongs to a word.
-fn is_word_grapheme(g: &str) -> bool {
-    g.chars().any(is_unicode_word_char)
+/// The window of `buffer` ending at `pos` (at most [`WINDOW`] bytes), as
+/// text. A window start that splits a multi-byte character decodes to
+/// U+FFFD, which is not a word character, so a motion stops before it; the
+/// distance moved is measured from the end of the text.
+fn window_before(buffer: &Buffer, pos: usize) -> String {
+    String::from_utf8_lossy(&buffer.slice_bytes(pos.saturating_sub(WINDOW)..pos)).into_owned()
 }
 
-/// The grapheme ending at `pos`, if any, with its start offset.
-fn grapheme_before(text: &str, pos: usize) -> Option<(usize, &str)> {
-    (pos > 0).then(|| {
-        let start = prev_grapheme_boundary(text, pos);
-        (start, &text[start..pos])
-    })
-}
-
-/// The grapheme starting at `pos`, if any, with its end offset.
-fn grapheme_after(text: &str, pos: usize) -> Option<(usize, &str)> {
-    (pos < text.len()).then(|| {
-        let end = next_grapheme_boundary(text, pos);
-        (end, &text[pos..end])
-    })
-}
-
-/// Clamp `pos` to the text and snap it back to a grapheme boundary.
-fn snap_pos(text: &str, pos: usize) -> usize {
-    snap_to_grapheme_boundary(text, pos.min(text.len()))
-}
-
-/// Find the start of the word at or before `pos` in `text`.
-///
-/// # Returns
-/// Position of the word start (always <= pos)
-pub fn find_word_start_str(text: &str, pos: usize) -> usize {
-    let mut new_pos = snap_pos(text, pos);
-
-    // If we're at the end or on a non-word grapheme, step left once
-    let on_word = grapheme_after(text, new_pos).is_some_and(|(_, g)| is_word_grapheme(g));
-    if !on_word {
-        if let Some((start, _)) = grapheme_before(text, new_pos) {
-            new_pos = start;
-        }
-    }
-
-    // Scan left while the preceding grapheme is a word grapheme
-    while let Some((start, g)) = grapheme_before(text, new_pos) {
-        if !is_word_grapheme(g) {
-            break;
-        }
-        new_pos = start;
-    }
-
-    new_pos
-}
-
-/// Find the end of the word at or after `pos` in `text`.
-///
-/// # Returns
-/// Position of the word end (always >= pos)
-pub fn find_word_end_str(text: &str, pos: usize) -> usize {
-    let mut new_pos = snap_pos(text, pos);
-
-    // Skip to the start of the next word if we're on a non-word grapheme
-    while let Some((end, g)) = grapheme_after(text, new_pos) {
-        if is_word_grapheme(g) {
-            break;
-        }
-        new_pos = end;
-    }
-
-    // Find the end of the word
-    while let Some((end, g)) = grapheme_after(text, new_pos) {
-        if !is_word_grapheme(g) {
-            break;
-        }
-        new_pos = end;
-    }
-
-    new_pos
-}
-
-/// Start of the previous word: skip non-word graphemes before `pos`, then the
-/// word graphemes before those (the Ctrl+Left motion).
-pub fn find_prev_word_start_str(text: &str, pos: usize) -> usize {
-    let mut new_pos = snap_pos(text, pos);
-
-    while let Some((start, g)) = grapheme_before(text, new_pos) {
-        if is_word_grapheme(g) {
-            break;
-        }
-        new_pos = start;
-    }
-    while let Some((start, g)) = grapheme_before(text, new_pos) {
-        if !is_word_grapheme(g) {
-            break;
-        }
-        new_pos = start;
-    }
-
-    new_pos
-}
-
-/// Start of the next word: skip the word graphemes at `pos`, then the
-/// non-word graphemes after them (the Ctrl+Right motion).
-pub fn find_next_word_start_str(text: &str, pos: usize) -> usize {
-    let mut new_pos = snap_pos(text, pos);
-
-    while let Some((end, g)) = grapheme_after(text, new_pos) {
-        if !is_word_grapheme(g) {
-            break;
-        }
-        new_pos = end;
-    }
-    while let Some((end, g)) = grapheme_after(text, new_pos) {
-        if is_word_grapheme(g) {
-            break;
-        }
-        new_pos = end;
-    }
-
-    new_pos
+/// The window of `buffer` starting at `pos` (at most [`WINDOW`] bytes).
+fn window_after(buffer: &Buffer, pos: usize) -> String {
+    String::from_utf8_lossy(&buffer.slice_bytes(pos..(pos + WINDOW).min(buffer.len()))).into_owned()
 }
 
 /// Find the start of the completion word at the cursor position.
@@ -199,26 +72,8 @@ pub fn find_next_word_start_str(text: &str, pos: usize) -> usize {
 /// - "args.|" returns cursor position (no partial word to delete)
 pub fn find_completion_word_start(buffer: &Buffer, pos: usize) -> usize {
     let pos = pos.min(buffer.len());
-
-    // Only read a small window before the cursor for efficiency
-    let start = pos.saturating_sub(1000);
-    let bytes = buffer.slice_bytes(start..pos);
-    // A window start that splits a multi-byte character decodes to U+FFFD,
-    // which is not a word character, so the scan stops before it and the
-    // distance moved is measured from the end of the text.
-    let text = String::from_utf8_lossy(&bytes);
-
-    // Scan left over the word graphemes before the cursor, stopping at
-    // delimiters like '.' or ':' without including them
-    let mut idx = text.len();
-    while let Some((prev, g)) = grapheme_before(&text, idx) {
-        if !is_word_grapheme(g) {
-            break;
-        }
-        idx = prev;
-    }
-
-    pos - (text.len() - idx)
+    let text = window_before(buffer, pos);
+    pos - (text.len() - completion_word_start_in(&text))
 }
 
 /// Returns true if the grapheme at `pos` is a word character
@@ -237,12 +92,7 @@ pub fn is_cursor_on_word_char(buffer: &Buffer, pos: usize) -> bool {
     const MAX_UTF8_CHAR_LEN: usize = 4;
     let end = (pos + MAX_UTF8_CHAR_LEN).min(buf_len);
     let bytes = buffer.slice_bytes(pos..end);
-    let text = String::from_utf8_lossy(&bytes);
-    let next = next_grapheme_boundary(&text, 0);
-    if next == 0 {
-        return false;
-    }
-    get_grapheme_class(&text[..next]) == CharClass::Word
+    starts_with_word_char(&String::from_utf8_lossy(&bytes))
 }
 
 /// Find the start of the word at or before the given position
@@ -261,7 +111,7 @@ pub fn find_word_start(buffer: &Buffer, pos: usize) -> usize {
     // Extend `end` past `pos` so we never truncate a multi-byte UTF-8 character
     // at the cursor position.
     const MAX_UTF8_CHAR_LEN: usize = 4;
-    let start = pos.saturating_sub(1000);
+    let start = pos.saturating_sub(WINDOW);
     let end = (pos + MAX_UTF8_CHAR_LEN).min(buf_len);
     let bytes = buffer.slice_bytes(start..end);
     let text = String::from_utf8_lossy(&bytes);
@@ -278,30 +128,7 @@ pub fn find_word_start(buffer: &Buffer, pos: usize) -> usize {
             next_grapheme_boundary(&text, raw)
         }
     };
-    let mut current_idx = offset;
-
-    // If we're at the end or at a non-word character, step left once
-    let is_non_word = current_idx >= text.len() || {
-        let next = next_grapheme_boundary(&text, current_idx);
-        get_grapheme_class(&text[current_idx..next]) != CharClass::Word
-    };
-    if is_non_word && current_idx > 0 {
-        current_idx = prev_grapheme_boundary(&text, current_idx);
-    }
-
-    // Scan left while we're on word characters
-    while current_idx > 0 {
-        let prev = prev_grapheme_boundary(&text, current_idx);
-        if get_grapheme_class(&text[prev..current_idx]) == CharClass::Word {
-            current_idx = prev;
-        } else {
-            break;
-        }
-    }
-
-    // Convert back to absolute position
-    let delta = offset - current_idx;
-    pos - delta
+    pos - (offset - word_start_in(&text, offset))
 }
 
 /// Find the end of the word at or after the given position
@@ -313,36 +140,7 @@ pub fn find_word_end(buffer: &Buffer, pos: usize) -> usize {
     if pos >= buf_len {
         return buf_len;
     }
-
-    // Only read a small window around the position for efficiency
-    let start = pos;
-    let end = (pos + 1000).min(buf_len);
-    let bytes = buffer.slice_bytes(start..end);
-    let text = String::from_utf8_lossy(&bytes);
-
-    let mut current_idx = 0;
-
-    // Skip non-word characters to find start of next word
-    while current_idx < text.len() {
-        let next = next_grapheme_boundary(&text, current_idx);
-        if get_grapheme_class(&text[current_idx..next]) != CharClass::Word {
-            current_idx = next;
-        } else {
-            break;
-        }
-    }
-
-    // Consume word characters
-    while current_idx < text.len() {
-        let next = next_grapheme_boundary(&text, current_idx);
-        if get_grapheme_class(&text[current_idx..next]) == CharClass::Word {
-            current_idx = next;
-        } else {
-            break;
-        }
-    }
-
-    start + current_idx
+    pos + word_end_in(&window_after(buffer, pos))
 }
 
 /// Find the start of the word to the left of the given position
@@ -350,60 +148,9 @@ pub fn find_word_start_left(buffer: &Buffer, pos: usize) -> usize {
     if pos == 0 {
         return 0;
     }
-
-    let buf_len = buffer.len();
-    let actual_pos = pos.min(buf_len);
-
-    // Only read a small window around the position for efficiency
-    // We grab a bit more to ensure we have context
-    let start = actual_pos.saturating_sub(1000);
-    let end = actual_pos;
-    let bytes = buffer.slice_bytes(start..end);
-
-    // Convert to string safely (replacing invalid sequences which might happen at the start boundary)
-    let text = String::from_utf8_lossy(&bytes);
-
-    // The end of the string corresponds to `pos`
-    let mut current_idx = text.len();
-
-    // 1. Consume whitespace to the left
-    while current_idx > 0 {
-        let prev = prev_grapheme_boundary(&text, current_idx);
-        let g = &text[prev..current_idx];
-        if get_grapheme_class(g) == CharClass::Whitespace {
-            current_idx = prev;
-        } else {
-            break;
-        }
-    }
-
-    if current_idx == 0 {
-        // We consumed everything up to the start of our chunk
-        // Best we can do is return the start of the chunk
-        // (In reality, words > 1000 chars are rare)
-        // We calculate absolute position:
-        // logic: bytes.len() - current_idx is the delta we moved back
-        let delta = text.len() - current_idx;
-        return actual_pos.saturating_sub(delta);
-    }
-
-    // 2. Identify class of the token we hit
-    let prev = prev_grapheme_boundary(&text, current_idx);
-    let target_class = get_grapheme_class(&text[prev..current_idx]);
-
-    // 3. Consume all characters of the same class
-    while current_idx > 0 {
-        let prev = prev_grapheme_boundary(&text, current_idx);
-        let g = &text[prev..current_idx];
-        if get_grapheme_class(g) == target_class {
-            current_idx = prev;
-        } else {
-            break;
-        }
-    }
-
-    let delta = text.len() - current_idx;
-    actual_pos.saturating_sub(delta)
+    let actual_pos = pos.min(buffer.len());
+    let text = window_before(buffer, actual_pos);
+    actual_pos.saturating_sub(text.len() - word_start_left_in(&text))
 }
 
 /// Find the end of the word at or after the given position
@@ -417,76 +164,7 @@ pub fn find_word_end_right(buffer: &Buffer, pos: usize) -> usize {
     if pos >= buf_len {
         return buf_len;
     }
-
-    // Only read a small window around the position for efficiency
-    let start = pos;
-    let end = (pos + 1000).min(buf_len);
-    let bytes = buffer.slice_bytes(start..end);
-    let text = String::from_utf8_lossy(&bytes);
-
-    let mut current_idx = 0;
-    if current_idx >= text.len() {
-        return start;
-    }
-
-    // Look at the grapheme at current position
-    let next_bound = next_grapheme_boundary(&text, current_idx);
-    let start_class = get_grapheme_class(&text[current_idx..next_bound]);
-
-    match start_class {
-        CharClass::Word => {
-            // In a word: jump to end of current word
-            while current_idx < text.len() {
-                let next = next_grapheme_boundary(&text, current_idx);
-                let g = &text[current_idx..next];
-                if get_grapheme_class(g) == CharClass::Word {
-                    current_idx = next;
-                } else {
-                    break;
-                }
-            }
-        }
-        CharClass::Whitespace => {
-            // On whitespace: skip whitespace, then consume next token
-            while current_idx < text.len() {
-                let next = next_grapheme_boundary(&text, current_idx);
-                let g = &text[current_idx..next];
-                if get_grapheme_class(g) == CharClass::Whitespace {
-                    current_idx = next;
-                } else {
-                    break;
-                }
-            }
-            // Consume the token we landed on (word or punctuation)
-            if current_idx < text.len() {
-                let next = next_grapheme_boundary(&text, current_idx);
-                let landed_class = get_grapheme_class(&text[current_idx..next]);
-                while current_idx < text.len() {
-                    let next = next_grapheme_boundary(&text, current_idx);
-                    let g = &text[current_idx..next];
-                    if get_grapheme_class(g) == landed_class {
-                        current_idx = next;
-                    } else {
-                        break;
-                    }
-                }
-            }
-        }
-        CharClass::Punctuation => {
-            // On punctuation: consume all punctuation, then stop
-            while current_idx < text.len() {
-                let next = next_grapheme_boundary(&text, current_idx);
-                let g = &text[current_idx..next];
-                if get_grapheme_class(g) == CharClass::Punctuation {
-                    current_idx = next;
-                } else {
-                    break;
-                }
-            }
-        }
-    }
-
-    start + current_idx
+    pos + word_end_right_in(&window_after(buffer, pos))
 }
 
 /// Find the end of the word at or after the given position (vim 'e' behavior).
@@ -504,56 +182,7 @@ pub fn find_vi_word_end(buffer: &Buffer, pos: usize) -> usize {
     if pos >= buf_len {
         return buf_len;
     }
-
-    let start = pos;
-    let end = (pos + 1000).min(buf_len);
-    let bytes = buffer.slice_bytes(start..end);
-    let text = String::from_utf8_lossy(&bytes);
-
-    if text.is_empty() {
-        return start;
-    }
-
-    let mut idx = 0;
-
-    // Step 1: advance past the current character (so 'e' at word-end moves forward)
-    if text.len() > 1 {
-        idx = next_grapheme_boundary(&text, idx);
-    }
-
-    // Step 2: skip any whitespace
-    while idx < text.len() {
-        let next = next_grapheme_boundary(&text, idx);
-        let g = &text[idx..next];
-        if get_grapheme_class(g) == CharClass::Whitespace {
-            idx = next;
-        } else {
-            break;
-        }
-    }
-
-    // Step 3: consume word/punctuation characters of the same class
-    if idx < text.len() {
-        let next = next_grapheme_boundary(&text, idx);
-        let target_class = get_grapheme_class(&text[idx..next]);
-        while idx < text.len() {
-            let next = next_grapheme_boundary(&text, idx);
-            if next >= text.len() {
-                break;
-            }
-            let next_g = &text[next..next_grapheme_boundary(&text, next).min(text.len())];
-            if next_g.is_empty() {
-                break;
-            }
-            if get_grapheme_class(next_g) == target_class {
-                idx = next;
-            } else {
-                break;
-            }
-        }
-    }
-
-    start + idx
+    pos + vi_word_end_in(&window_after(buffer, pos))
 }
 
 /// Find the start of the word to the right of the given position
@@ -562,65 +191,14 @@ pub fn find_word_start_right(buffer: &Buffer, pos: usize) -> usize {
     if pos >= buf_len {
         return buf_len;
     }
-
-    // Only read a small window around the position for efficiency
-    let start = pos;
-    let end = (pos + 1000).min(buf_len);
-    let bytes = buffer.slice_bytes(start..end);
-    let text = String::from_utf8_lossy(&bytes);
-
-    let mut current_idx = 0;
-    if current_idx >= text.len() {
-        return start;
-    }
-
-    // Look at the grapheme at current position
-    let next_bound = next_grapheme_boundary(&text, current_idx);
-    let start_class = get_grapheme_class(&text[current_idx..next_bound]);
-
-    // 1. If starting on whitespace, just consume it and stop
-    if start_class == CharClass::Whitespace {
-        while current_idx < text.len() {
-            let next = next_grapheme_boundary(&text, current_idx);
-            let g = &text[current_idx..next];
-            if get_grapheme_class(g) == CharClass::Whitespace {
-                current_idx = next;
-            } else {
-                break;
-            }
-        }
-        return start + current_idx;
-    }
-
-    // 2. Otherwise (Word or Punctuation), consume all characters of same class
-    while current_idx < text.len() {
-        let next = next_grapheme_boundary(&text, current_idx);
-        let g = &text[current_idx..next];
-        if get_grapheme_class(g) == start_class {
-            current_idx = next;
-        } else {
-            break;
-        }
-    }
-
-    // 3. Then consume subsequent whitespace to land at start of next token
-    while current_idx < text.len() {
-        let next = next_grapheme_boundary(&text, current_idx);
-        let g = &text[current_idx..next];
-        if get_grapheme_class(g) == CharClass::Whitespace {
-            current_idx = next;
-        } else {
-            break;
-        }
-    }
-
-    start + current_idx
+    pos + word_start_right_in(&window_after(buffer, pos))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::model::buffer::Buffer;
+    use crate::primitives::grapheme::snap_to_grapheme_boundary;
 
     #[test]
     fn word_char_neighbours_decode_multibyte_characters() {

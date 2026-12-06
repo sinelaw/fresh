@@ -254,17 +254,21 @@ impl Editor {
             .collect()
     }
 
-    /// Restore into window `id` the unsaved work in the store no running
-    /// editor holds that is its to show (see [`AdoptScope`]): what a clean
-    /// exit kept, what a crash left, what a launch of any kind left.
+    /// Restore into window `id` the unsaved work no running editor holds
+    /// that is its to show (see [`AdoptScope`]): what a clean exit kept,
+    /// what a crash left, what a launch of any kind left.
     ///
-    /// An entry is its buffer's content and nothing about a layout. A file's
-    /// goes to whichever window has the file open — one at most, as a file
-    /// has one buffer — and an unnamed buffer's to the workspace whose layout
-    /// places it ([`Window::restore_unnamed_buffers`]). What neither claims
-    /// is offered in a window on the root it was last edited under.
+    /// A file's unsaved work is its document's, which the window's
+    /// workspace server restores: into a document when it is opened, into
+    /// one the window holds when the work is let go later (another editor
+    /// had the file open: [`Self::recover_open_files`]), and the rest last
+    /// edited on the window's root as documents the window then shows
+    /// ([`Self::show_unshown_docs`]). The editor restores only its unnamed
+    /// buffers' work, which is no document of a server: to the workspace
+    /// whose layout places it ([`Window::restore_unnamed_buffers`]), else in
+    /// a window on the root it was last edited under.
     ///
-    /// `only` limits it to entries for those files.
+    /// `only` limits it to the work for those files.
     ///
     /// A window in the background gets its content only into the file
     /// buffers it already has; the rest waits for it to be switched to,
@@ -290,7 +294,6 @@ impl Editor {
         scope: AdoptScope,
     ) -> usize {
         use crate::services::recovery::RecoveryService;
-        use std::collections::HashSet;
 
         if !self.recovery_service.lock().unwrap().is_enabled() {
             return 0;
@@ -298,37 +301,20 @@ impl Editor {
         let window = self.active_window();
         let root = window.root.clone();
         let canonical_root = root.canonicalize().unwrap_or_else(|_| root.clone());
-        // A file another editor has open is that editor's to restore into
-        let open_here: HashSet<PathBuf> = window
-            .tab_file_buffers()
-            .filter(|(buffer_id, _)| {
-                window
-                    .buffer_metadata
-                    .get(buffer_id)
-                    .is_none_or(|meta| meta.open_elsewhere.is_none())
-            })
-            .map(|(_, file)| file.to_path_buf())
-            .collect();
         let host = window.host_key();
-        let open_elsewhere: HashSet<PathBuf> = self
-            .windows
-            .iter()
-            .filter(|(wid, w)| **wid != self.active_window && w.host_key() == host)
-            .flat_map(|(_, w)| w.tab_file_buffers().map(|(_, file)| file.to_path_buf()))
-            .collect();
         // The unnamed buffers other saved workspaces on this root place:
         // theirs to come back with
         let placed_elsewhere = match scope {
             AdoptScope::Workspace => {
                 crate::workspace::unnamed_refs_for_root(&root, &window.stable_id)
             }
-            AdoptScope::Root | AdoptScope::OpenFiles => HashSet::new(),
+            AdoptScope::Root | AdoptScope::OpenFiles => std::collections::HashSet::new(),
         };
         // Only work on this window's host: the same path elsewhere is
         // another file. A remote window not connected yet matches none.
         let known =
             RecoveryService::known_workspace_ids(&root, self.open_workspace_ids_for_active());
-        let entries: Vec<_> = self
+        let unnamed: Vec<_> = self
             .recovery_service
             .lock()
             .unwrap()
@@ -336,33 +322,20 @@ impl Editor {
             .into_iter()
             .filter(|entry| {
                 let on_this_root = entry.metadata.root.as_deref() == Some(canonical_root.as_path());
-                match entry.metadata.original_path.as_deref() {
-                    Some(path) => {
-                        if !only.is_none_or(|paths| paths.iter().any(|p| p == path)) {
-                            false
-                        } else if open_here.contains(path) {
-                            true
-                        } else if open_elsewhere.contains(path) {
-                            // That window's to take: switching to it does
-                            false
-                        } else {
-                            scope != AdoptScope::OpenFiles && on_this_root
-                        }
-                    }
-                    None => match scope {
+                entry.metadata.original_path.is_none()
+                    && match scope {
                         AdoptScope::OpenFiles => false,
                         AdoptScope::Root => on_this_root,
                         AdoptScope::Workspace => {
                             on_this_root && !placed_elsewhere.contains(&entry.id)
                         }
-                    },
-                }
+                    }
             })
             .collect();
 
-        let mut adopted = 0;
         let nested = std::mem::replace(&mut self.adopting_recovery, true);
-        for entry in entries {
+        let mut adopted = self.recover_open_files(only, open_tabs);
+        for entry in unnamed {
             if self.adopt_recovery_entry(entry, open_tabs) {
                 adopted += 1;
             }
@@ -376,6 +349,68 @@ impl Editor {
             );
         }
         adopted
+    }
+
+    /// Have the active window's workspace server bring back into the
+    /// documents of the files the window has open (those of `only`) the
+    /// unsaved text kept for them that nobody held when they were opened —
+    /// another editor had the file open, and let it go (`doc.recover`). It
+    /// comes as an edit from the server, taken here at once; or, when the
+    /// document holds unsaved work of its own or its file changed on disk
+    /// since, as an untitled copy beside it, shown here in a window in
+    /// front (one behind shows it once switched to). A file another editor
+    /// has open is that editor's to restore into. Returns how many it
+    /// brought back.
+    fn recover_open_files(&mut self, only: Option<&[PathBuf]>, open_tabs: bool) -> usize {
+        let window = self.active_window();
+        let Some(docs) = window.authority().shared_docs.clone() else {
+            return 0;
+        };
+        let held: Vec<(BufferId, u64)> = window
+            .tab_file_buffers()
+            .filter(|(buffer_id, file)| {
+                only.is_none_or(|paths| paths.iter().any(|p| p.as_path() == *file))
+                    && window
+                        .buffer_metadata
+                        .get(buffer_id)
+                        .is_none_or(|meta| meta.open_elsewhere.is_none())
+            })
+            .filter_map(|(buffer_id, _)| {
+                let (_, doc) = window.shared_doc_of_buffer(buffer_id)?;
+                Some((buffer_id, doc))
+            })
+            .collect();
+        if held.is_empty() {
+            return 0;
+        }
+        let id = self.active_window;
+        // What the server has of them is what they show.
+        if !self.settle_shared_docs(id) {
+            tracing::warn!(
+                "Unsaved work not restored: the workspace server did not take the edits"
+            );
+            return 0;
+        }
+        let recovered = match docs.recover(held.iter().map(|(_, doc)| *doc).collect()) {
+            Ok(recovered) => recovered,
+            Err(e) => {
+                tracing::warn!("The workspace server did not restore unsaved work: {e:#}");
+                return 0;
+            }
+        };
+        let mut restored = 0;
+        for doc in recovered {
+            if let Some(&(buffer_id, _)) = held.iter().find(|(_, held)| *held == doc.doc) {
+                // Its edit, taken now.
+                self.sync_shared_doc(id, buffer_id);
+                restored += 1;
+            } else if let (Some(n), true) = (doc.untitled, open_tabs) {
+                if self.show_unshown_untitled(n, doc.copy_of.map(PathBuf::from)) {
+                    restored += 1;
+                }
+            }
+        }
+        restored
     }
 
     /// Show the documents of the active window's workspace server that hold
@@ -431,235 +466,70 @@ impl Editor {
                     }
                 }
             } else if let (Some(n), None) = (doc.untitled, only) {
-                let copy_of = doc.copy_of.map(PathBuf::from);
-                let buffer_id = match &copy_of {
-                    Some(_) => self.new_buffer(),
-                    None => self.buffer_for_recovered_unnamed(),
-                };
-                if let Err(e) = self.active_window_mut().join_shared_untitled(buffer_id, n) {
-                    tracing::warn!("Failed to show unsaved document Untitled-{n}: {e:#}");
-                    continue;
+                if self.show_unshown_untitled(n, doc.copy_of.map(PathBuf::from)) {
+                    shown += 1;
                 }
-                if let Some(original_path) = copy_of {
-                    if let Some(meta) = self.active_window_mut().buffer_metadata.get_mut(&buffer_id)
-                    {
-                        meta.display_name =
-                            format!("{} (unsaved copy)", display_name(&original_path));
-                    }
-                    self.set_status_message(format!(
-                        "{} changed on disk; its unsaved changes are in a copy beside it",
-                        original_path.display()
-                    ));
-                }
-                shown += 1;
             }
         }
         shown
     }
 
-    /// Restore one entry into the active window. Returns whether it did.
-    ///
-    /// A file's entry goes into the file's buffer when that holds nothing
-    /// of its own: one opened clean, or opened here for it. Otherwise — the
-    /// buffer already has unsaved work (a second version of the file, from
-    /// another editor or launch), or the file changed on disk since — it
-    /// comes back as an unsaved copy beside it rather than over anything.
+    /// Show untitled document `n` of the active window's workspace server,
+    /// which holds unsaved text no client shows, in a buffer of its own:
+    /// an unsaved copy of `copy_of`, when it is one. Whether it did.
+    fn show_unshown_untitled(&mut self, n: u64, copy_of: Option<PathBuf>) -> bool {
+        let buffer_id = match &copy_of {
+            Some(_) => self.new_buffer(),
+            None => self.buffer_for_recovered_unnamed(),
+        };
+        if let Err(e) = self.active_window_mut().join_shared_untitled(buffer_id, n) {
+            tracing::warn!("Failed to show unsaved document Untitled-{n}: {e:#}");
+            return false;
+        }
+        if let Some(original_path) = copy_of {
+            if let Some(meta) = self.active_window_mut().buffer_metadata.get_mut(&buffer_id) {
+                meta.display_name = format!("{} (unsaved copy)", display_name(&original_path));
+            }
+            self.set_status_message(format!(
+                "{} changed on disk; its unsaved changes are in a copy beside it",
+                original_path.display()
+            ));
+        }
+        true
+    }
+
+    /// Restore an unnamed buffer's entry into the active window, in front:
+    /// into the launch's empty scratch buffer, else a new one. Returns
+    /// whether it did.
     fn adopt_recovery_entry(
         &mut self,
         entry: crate::services::recovery::RecoveryEntry,
         open_tabs: bool,
     ) -> bool {
-        use crate::services::recovery::{Content, Restore};
+        use crate::services::recovery::{Taken, Taking};
 
-        let target = match entry.metadata.original_path.as_deref() {
-            Some(path) => match self.buffer_for_path(path) {
-                Some(buffer_id) if self.can_take_recovered_content(buffer_id) => {
-                    Target::File(Some(buffer_id))
-                }
-                Some(_) => Target::Copy,
-                None => Target::File(None),
-            },
-            None => Target::Unnamed,
-        };
-        if !open_tabs && !matches!(target, Target::File(Some(_))) {
+        if !open_tabs {
             return false;
         }
-        // Opening it here would go to the workspace that has it — never
-        // restore through that into a buffer this window doesn't own
-        if let (Target::File(None), Some(path)) = (&target, entry.metadata.original_path.as_deref())
-        {
-            if self.file_open_in_other_window(path).is_some() {
-                return false;
-            }
+        let taking = self.recovery_service.lock().unwrap().take(&entry, false);
+        let Taking::Taken(Taken {
+            entry,
+            content,
+            copy_of: _,
+            incomplete,
+        }) = taking
+        else {
+            return false;
+        };
+        if let Some((found, expected)) = incomplete {
+            self.set_status_message(format!(
+                "Recovered an unsaved buffer incompletely: {found} of {expected} \
+                 bytes. The end is missing — check before saving."
+            ));
         }
-
-        let claimed = self.recovery_service.lock().unwrap().claim(&entry);
-        let entry = match claimed {
-            Ok(Some(entry)) => entry,
-            Ok(None) => return false,
-            Err(e) => {
-                tracing::warn!("Failed to take over recovery entry {}: {}", entry.id, e);
-                return false;
-            }
-        };
-        let restore = self.recovery_service.lock().unwrap().restore(&entry);
-        let (content, target) = match (restore, target) {
-            (Restore::Whole(content), target) => (Content::Whole(content), target),
-            (Restore::Chunks(chunks), Target::File(buffer)) => {
-                (Content::Chunks(chunks), Target::File(buffer))
-            }
-            (
-                Restore::Partial {
-                    content,
-                    found,
-                    expected,
-                },
-                target,
-            ) => {
-                self.set_status_message(format!(
-                    "Recovered an unsaved buffer incompletely: {found} of {expected} \
-                     bytes. The end is missing — check before saving."
-                ));
-                (Content::Whole(content), target)
-            }
-            (
-                Restore::Copy {
-                    content,
-                    original_path,
-                },
-                _,
-            ) => {
-                tracing::info!(
-                    "{} changed on disk since its unsaved changes were kept; \
-                     restoring them as a copy",
-                    original_path.display()
-                );
-                self.set_status_message(format!(
-                    "{} changed on disk; its unsaved changes are in a copy beside it",
-                    original_path.display()
-                ));
-                (Content::Whole(content), Target::Copy)
-            }
-            (Restore::Chunks(_), _) => {
-                tracing::warn!(
-                    "Unsaved work in {} not restored: changes to a file with no buffer for it",
-                    entry.id
-                );
-                self.give_back_recovery_entry(&entry);
-                return false;
-            }
-            (
-                Restore::Kept {
-                    why,
-                    changed_on_disk,
-                },
-                _,
-            ) => {
-                tracing::warn!("Unsaved work in {} not restored: {why}", entry.id);
-                if let Some(original_path) = changed_on_disk {
-                    self.set_status_message(format!(
-                        "{} changed on disk; its unsaved changes were kept but not restored",
-                        original_path.display()
-                    ));
-                }
-                self.give_back_recovery_entry(&entry);
-                return false;
-            }
-        };
-
-        let buffer_id = match target {
-            Target::File(Some(buffer_id)) => buffer_id,
-            Target::File(None) => {
-                let path = entry.metadata.original_path.clone().unwrap_or_default();
-                match self.open_file(&path) {
-                    // Opened, but onto a buffer that isn't free to take it:
-                    // one this window already had under another spelling of
-                    // the path, or one another editor has (read-only here).
-                    // Never restored over; kept for a later look.
-                    Ok(buffer_id) if !self.can_take_recovered_content(buffer_id) => {
-                        self.give_back_recovery_entry(&entry);
-                        return false;
-                    }
-                    Ok(buffer_id) => buffer_id,
-                    Err(e) => {
-                        if let Some(confirmation) =
-                            e.downcast_ref::<crate::model::buffer::LargeFileEncodingConfirmation>()
-                        {
-                            self.start_large_file_encoding_confirmation(confirmation);
-                        } else {
-                            tracing::warn!(
-                                "Failed to open {} to restore it: {}",
-                                path.display(),
-                                e
-                            );
-                        }
-                        self.give_back_recovery_entry(&entry);
-                        return false;
-                    }
-                }
-            }
-            Target::Unnamed => self.buffer_for_recovered_unnamed(),
-            Target::Copy => {
-                let buffer_id = self.new_buffer();
-                let name = entry
-                    .metadata
-                    .original_path
-                    .as_deref()
-                    .and_then(|p| p.file_name())
-                    .map(|n| n.to_string_lossy().into_owned())
-                    .unwrap_or_default();
-                if let Some(meta) = self.active_window_mut().buffer_metadata.get_mut(&buffer_id) {
-                    meta.display_name = format!("{name} (unsaved copy)");
-                }
-                buffer_id
-            }
-        };
+        let buffer_id = self.buffer_for_recovered_unnamed();
         self.fill_from_recovery(buffer_id, content, &entry);
-        if matches!(target, Target::Copy) {
-            // Re-recorded as the unnamed buffer it now is, so it never comes
-            // back over the file it was copied from.
-            if let Some(state) = self.buffers_mut().get_mut(&buffer_id) {
-                state.buffer.set_recovery_pending(true);
-            }
-        }
         true
-    }
-
-    /// The active window's buffer for file `path`.
-    fn buffer_for_path(&self, path: &std::path::Path) -> Option<BufferId> {
-        self.buffers()
-            .iter()
-            .find(|(_, state)| state.buffer.file_path() == Some(path))
-            .map(|(id, _)| *id)
-    }
-
-    /// Whether `buffer_id` has nothing of its own a restore would overwrite:
-    /// no unsaved changes, no entry of its own, not another editor's file
-    /// (read-only here), and a tab to show the restored work in — a
-    /// plugin's hidden buffer has none, and the exit doesn't keep its work.
-    fn can_take_recovered_content(&self, buffer_id: BufferId) -> bool {
-        let clean = self
-            .buffers()
-            .get(&buffer_id)
-            .is_some_and(|state| !state.buffer.is_modified());
-        let free = self
-            .active_window()
-            .buffer_metadata
-            .get(&buffer_id)
-            .is_none_or(|meta| {
-                meta.recovery_id.is_none()
-                    && meta.open_elsewhere.is_none()
-                    && !meta.hidden_from_tabs
-            });
-        clean && free
-    }
-
-    /// Put an entry this editor took but did not restore back as unsaved
-    /// work no editor holds.
-    fn give_back_recovery_entry(&mut self, entry: &crate::services::recovery::RecoveryEntry) {
-        if let Err(e) = self.recovery_service.lock().unwrap().give_back(&entry.id) {
-            tracing::warn!("Failed to put back recovery entry {}: {}", entry.id, e);
-        }
     }
 
     /// Replace `buffer_id`'s content with what `entry` kept, and make the
@@ -1263,9 +1133,9 @@ impl Editor {
     }
 }
 
-/// Which unsaved work in the store a window takes. Whatever the scope, it
-/// takes the work for the files it has open, and never for a file another
-/// window here has open (that window's, on a switch to it).
+/// Which unsaved work a window takes. Whatever the scope, it takes the work
+/// for the files it has open, and never for a file another window here has
+/// open (that window's, on a switch to it).
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum AdoptScope {
     /// A workspace restored or switched to: also the work last edited on its
@@ -1278,16 +1148,6 @@ pub(crate) enum AdoptScope {
     /// Only the files it has open: a file launch (`fresh FILE`) is about the
     /// files it names, and a file opened during a session takes its own.
     OpenFiles,
-}
-
-/// Where an entry being restored goes.
-enum Target {
-    /// The file's buffer: this one, or one opened for it.
-    File(Option<BufferId>),
-    /// A new unnamed buffer, or the launch's empty scratch buffer.
-    Unnamed,
-    /// An unnamed buffer beside the file's, holding this unsaved version of it.
-    Copy,
 }
 
 /// A file's name, for messages about it.

@@ -10,9 +10,7 @@
 
 use crate::services::gitignore::GitIgnoreRules;
 use ignore::gitignore::{Gitignore, GitignoreBuilder};
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
 
 /// Status of a file/directory with respect to ignore patterns
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -33,10 +31,6 @@ pub struct IgnorePatterns {
     /// Each loaded folder's `.gitignore` and the repository's
     /// `.git/info/exclude`, matched as git matches them.
     gitignore: GitIgnoreRules,
-
-    /// Mtime of each loaded .gitignore at load time. Used to detect
-    /// external edits and deletions during the file-tree poll.
-    gitignore_mtimes: HashMap<PathBuf, SystemTime>,
 
     /// `file_explorer.custom_ignore_patterns`, matched with `.gitignore` syntax.
     custom: CustomIgnore,
@@ -61,7 +55,6 @@ impl IgnorePatterns {
     pub fn new() -> Self {
         Self {
             gitignore: GitIgnoreRules::new(),
-            gitignore_mtimes: HashMap::new(),
             custom: CustomIgnore::default(),
             show_hidden: false,
             show_gitignored: false,
@@ -74,20 +67,8 @@ impl IgnorePatterns {
     ///
     /// I/O lives in the caller (the editor's filesystem authority), keeping
     /// this module pure so it works uniformly over local and remote trees.
-    /// Pass `mtime` so the poll can later detect external changes.
-    pub fn load_gitignore_from_bytes(
-        &mut self,
-        dir: &Path,
-        contents: &[u8],
-        mtime: Option<SystemTime>,
-    ) {
-        if self.gitignore.set_folder(dir, contents) {
-            if let Some(mtime) = mtime {
-                self.gitignore_mtimes.insert(dir.to_path_buf(), mtime);
-            } else {
-                self.gitignore_mtimes.remove(dir);
-            }
-        }
+    pub fn load_gitignore_from_bytes(&mut self, dir: &Path, contents: &[u8]) {
+        self.gitignore.set_folder(dir, contents);
     }
 
     /// Install the repository at `root`'s `.git/info/exclude` from its
@@ -99,17 +80,11 @@ impl IgnorePatterns {
     /// Drop any loaded gitignore for `dir`.
     pub fn remove_gitignore(&mut self, dir: &Path) {
         self.gitignore.remove_folder(dir);
-        self.gitignore_mtimes.remove(dir);
     }
 
     /// Dirs for which a gitignore is currently loaded.
     pub fn loaded_gitignore_dirs(&self) -> Vec<PathBuf> {
         self.gitignore.folders().map(Path::to_path_buf).collect()
-    }
-
-    /// Mtime recorded when the gitignore for `dir` was last loaded.
-    pub fn stored_gitignore_mtime(&self, dir: &Path) -> Option<SystemTime> {
-        self.gitignore_mtimes.get(dir).copied()
     }
 
     /// Set the custom ignore patterns: `.gitignore` lines relative to `root`.
@@ -447,7 +422,6 @@ mod tests {
         patterns.load_gitignore_from_bytes(
             Path::new("/foo"),
             b"*.log\nbuild/\n# Comment\n!important.log\n",
-            None,
         );
         assert_eq!(patterns.gitignore_count(), 1);
     }
@@ -488,7 +462,7 @@ mod tests {
         // user's choice to hide gitignored files should take precedence.
         let root = Path::new("/repo");
         let mut patterns = IgnorePatterns::new();
-        patterns.load_gitignore_from_bytes(root, b".DS_Store\n", None);
+        patterns.load_gitignore_from_bytes(root, b".DS_Store\n");
         patterns.set_show_hidden(true);
         patterns.set_show_gitignored(false);
 
@@ -525,9 +499,9 @@ mod tests {
     fn gitignored_follows_git() {
         let root = Path::new("/repo");
         let mut patterns = IgnorePatterns::new();
-        patterns.load_gitignore_from_bytes(root, b"*.log\nbuild/\n", None);
-        patterns.load_gitignore_from_bytes(&root.join("keep"), b"!*.log\n", None);
-        patterns.load_gitignore_from_bytes(&root.join("build"), b"!*\n", None);
+        patterns.load_gitignore_from_bytes(root, b"*.log\nbuild/\n");
+        patterns.load_gitignore_from_bytes(&root.join("keep"), b"!*.log\n");
+        patterns.load_gitignore_from_bytes(&root.join("build"), b"!*\n");
         patterns.load_exclude_from_bytes(root, b"local.txt\n");
         // A deeper `!` re-includes.
         assert!(patterns.is_ignored(&root.join("a.log"), false));
@@ -547,8 +521,8 @@ mod tests {
         let sub = root.join("subdir");
 
         let mut patterns = IgnorePatterns::new();
-        patterns.load_gitignore_from_bytes(root, b"*.tmp\n", None);
-        patterns.load_gitignore_from_bytes(&sub, b"*.bak\n", None);
+        patterns.load_gitignore_from_bytes(root, b"*.tmp\n");
+        patterns.load_gitignore_from_bytes(&sub, b"*.bak\n");
 
         assert_eq!(patterns.gitignore_count(), 2);
     }

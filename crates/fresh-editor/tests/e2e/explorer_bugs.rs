@@ -1146,9 +1146,9 @@ fn test_paste_into_same_dir_cancels_cut() {
 }
 
 /// Cut from an expanded subfolder, paste into the workspace root, then let
-/// the background directory poller run. The poller used to call
-/// `refresh_node` on any directory whose mtime changed (here: the source
-/// parent); `refresh_node` collapses the directory and recycles every
+/// the workspace server's watches of the explorer's folders report it. The
+/// explorer used to call `refresh_node` on any directory whose mtime changed
+/// (here: the source parent); `refresh_node` collapses the directory and recycles every
 /// descendant NodeId. Observed fallout: the source directory silently
 /// collapses after ~poll_interval, and the explorer cursor — which refers
 /// to a node by id — points at a freed id, so Up/Down become no-ops
@@ -1157,8 +1157,8 @@ fn test_paste_into_same_dir_cancels_cut() {
 #[test]
 fn test_poll_after_cut_paste_preserves_expansion_and_cursor() {
     let mut config = Config::default();
-    // Short poll interval so the test drives polling through `wait_until`
-    // without waiting seconds of wall clock.
+    // Short poll interval: the explorer's folders are watched as soon as
+    // logical time moves past it.
     config.editor.file_tree_poll_interval_ms = 50;
 
     let mut harness = EditorTestHarness::with_temp_project_and_config(120, 30, config).unwrap();
@@ -1179,6 +1179,10 @@ fn test_poll_after_cut_paste_preserves_expansion_and_cursor() {
         .send_key(KeyCode::Right, KeyModifiers::NONE)
         .unwrap(); // expand sub/
     harness.wait_for_file_explorer_item("inner.txt").unwrap();
+
+    // The root and sub/ are watched by the workspace server from here on.
+    harness.advance_time(Duration::from_millis(200));
+    harness.editor_mut().poll_file_tree_changes();
 
     // Move cursor onto inner.txt and cut it.
     harness.send_key(KeyCode::Down, KeyModifiers::NONE).unwrap(); // inner.txt
@@ -1212,13 +1216,9 @@ fn test_poll_after_cut_paste_preserves_expansion_and_cursor() {
         right_after
     );
 
-    // Now let the background directory poll fire. Advance logical time past
-    // the poll interval and tick the harness until the poll has completed
-    // at least one full cycle (spawn bg thread → receive results → process).
-    harness.advance_time(Duration::from_millis(200));
-    // Give the bg poll-dir-changes thread a couple of ticks to run and
-    // deliver its results.
-    for _ in 0..20 {
+    // Now let the server's watches (which look every 500ms of real time)
+    // report both folders changed, and the explorer list them again.
+    for _ in 0..75 {
         harness.editor_mut().process_async_messages();
         std::thread::sleep(Duration::from_millis(20));
         harness.advance_time(Duration::from_millis(100));
@@ -1227,9 +1227,9 @@ fn test_poll_after_cut_paste_preserves_expansion_and_cursor() {
 
     let after_poll = harness.screen_to_string();
 
-    // sub/ must still be rendered expanded. The bug shows up here: a stale
-    // mtime triggers refresh_node, which collapses sub/ (so the line would
-    // render as "> sub" instead).
+    // sub/ must still be rendered expanded. The bug shows up here: a changed
+    // folder's refresh_node collapses sub/ (so the line would render as
+    // "> sub" instead).
     assert!(
         after_poll.lines().any(|l| l.contains("▼ sub")),
         "After the background poll, sub/ must remain expanded. Screen:\n{}",
@@ -1273,9 +1273,9 @@ fn test_poll_after_cut_paste_preserves_expansion_and_cursor() {
 /// (`/var` → `/private/var`) and are tied to implementation details the
 /// user doesn't see.
 ///
-/// We drive the refresh path directly (the same method the background
-/// poller uses) rather than relying on filesystem mtime detection to
-/// trigger it. The mtime-based detection is too environment-sensitive
+/// We drive the refresh path directly (the same method the workspace
+/// server's watches lead to) rather than relying on filesystem mtime
+/// detection to trigger it. The mtime-based detection is too environment-sensitive
 /// to rely on across CI filesystems; the contract we care about here
 /// is "if the cursor's path is gone after a refresh, the cursor is
 /// still usable", not "the poller notices a delete".
@@ -1307,7 +1307,7 @@ fn test_refresh_resets_cursor_to_root_when_path_disappears() {
     );
 
     // Delete the file outside the editor, then drive the refresh path
-    // (the same one the background poll uses, minus the mtime race).
+    // (the same one a watched folder's change leads to, minus the mtime race).
     // Passing the tree's own root path ensures this works on macOS where
     // tempdirs live under a `/var` symlink: the editor canonicalizes
     // `working_dir` at startup, so the tree stores `/private/var/...`

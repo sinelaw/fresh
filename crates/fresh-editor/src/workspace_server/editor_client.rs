@@ -1,7 +1,7 @@
 //! The editor as a client of a workspace server (`fresh --workspace-server
 //! ADDR`).
 //!
-//! A workspace server (`fresh --cmd serve`) holds the workspaces of one
+//! A workspace server (`fresh --web`) holds the workspaces of one
 //! machine: their files, the unsaved text of open documents, processes,
 //! terminals and language servers. Browsers attach to it as thick clients;
 //! so does the editor, keeping everything it does — buffers, undo, layout,
@@ -10,10 +10,11 @@
 //!
 //! The server is an [`Authority`], built from parts the editor already has:
 //!
-//! - **Files and one-shot processes**: the editor's own remote agent, which
-//!   the server starts on the workspace's host and pipes to us
-//!   (`agent.open`). The agent channel runs over that pipe, so
-//!   [`RemoteFileSystem`] and [`RemoteProcessSpawner`] work unchanged.
+//! - **Files**: [`ServerFileSystem`], each call of the editor's
+//!   `FileSystem` made by the workspace's own filesystem on the server
+//!   (`fs.call`).
+//! - **One-shot processes**: [`ServerProcessSpawner`], each run on the
+//!   workspace's host by the server (`proc.run`, `proc.pipe`).
 //! - **Language servers**: [`ServerLongRunningSpawner`], each server a
 //!   process the workspace server pipes to us (`proc.pipe`), so the
 //!   editor's own LSP client talks to it as to a local child.
@@ -26,11 +27,11 @@
 //!   workspace, and still running when the editor goes. The editor's own
 //!   emulator draws them.
 //!
-//! What the server refuses because its workspace is restricted is retried
-//! once the editor's own trust allows it: trusting here trusts the server's
-//! workspace too.
+//! The server's workspace runs nothing while it is restricted; what it
+//! refuses for that is made again once the editor trusts the folder
+//! ([`trusted`]): trusting here trusts the server's workspace too.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::ExitStatus;
 use std::sync::Arc;
 
@@ -40,27 +41,45 @@ use crate::workspace_server::host::workspace::Workspace;
 use crate::workspace_server::protocol::client::{error_code, Client, Killer, Pipe};
 use crate::workspace_server::protocol::msg::{self, Event, Route};
 use anyhow::{anyhow, Context};
-use tokio::io::AsyncBufReadExt;
 
 use crate::services::authority::{Authority, CommandWrap, Connection, PtyHost, TerminalWrapper};
 use crate::services::env_provider::EnvProvider;
 use crate::services::remote::{
-    shell_quote, AgentChannel, AgentResponse, ChildIn, ChildOut, ExternalChild, LongRunningSpawner,
-    ProcessSpawner, RemoteFileSystem, RemoteProcessSpawner, SpawnError, StdioChild,
-    DEFAULT_DATA_CHANNEL_CAPACITY,
+    shell_quote, ChildIn, ChildOut, ExternalChild, LongRunningSpawner, ProcessSpawner,
+    RawSpawnResult, SpawnError, SpawnResult, StdioChild,
 };
 use crate::services::runtime::LiveRuntime;
-use crate::services::workspace_trust::{gate, TrustLevel, WorkspaceTrust};
+use crate::services::workspace_trust::{TrustLevel, WorkspaceTrust};
 use crate::types::ProcessLimits;
+use crate::workspace_server::editor_fs::ServerFileSystem;
 
 /// What keeps a workspace-server session alive: the client (its event
-/// stream), the agent channel over its pipe (none in process), and the
-/// runtime their tasks run on. Dropping it ends the session; the server then
-/// closes what this client opened and stops its processes.
+/// stream) and the runtime its tasks run on. Dropping it ends the session;
+/// the server then closes what this client opened and stops its processes.
 pub struct Keepalive {
     _client: Client,
-    _channel: Arc<AgentChannel>,
     _runtime: LiveRuntime,
+}
+
+/// `req()`, made again once the server's workspace is trusted when the
+/// server refused it for being restricted and the editor trusts the
+/// folder: what the user trusts here, the server's workspace is trusted
+/// for. A restricted editor gets the refusal.
+pub(crate) async fn trusted<T, Fut>(
+    client: &Client,
+    trust: &WorkspaceTrust,
+    mut req: impl FnMut() -> Fut,
+) -> anyhow::Result<T>
+where
+    Fut: std::future::Future<Output = anyhow::Result<T>>,
+{
+    match req().await {
+        Err(e) if error_code(&e) == Some("untrusted") && trust.level() == TrustLevel::Trusted => {
+            client.call(&msg::WorkspaceTrust {}).await?;
+            req().await
+        }
+        other => other,
+    }
 }
 
 /// What a window served by this process's workspace server holds
@@ -101,7 +120,7 @@ pub fn process_server(data_dir: &Path) -> Arc<Orchestrator> {
                 Arc::new(crate::model::filesystem::StdFileSystem),
                 data_dir.to_path_buf(),
             );
-            let orch = Orchestrator::new(false, Some(registry));
+            let orch = Orchestrator::new(Some(registry));
             if let Err(e) = orch.open_registry() {
                 tracing::warn!("workspace server: the dock was not read: {e:#}");
             }
@@ -165,9 +184,14 @@ pub fn serve(
     };
     let client = Client::attach(orch, Some(session.id));
     let mut authority = session.ws.authority.editor().share();
-    authority.terminal_wrapper.pty =
-        Some(PtyHost(Arc::new(ServerPty::in_process(session.clone()))));
-    authority.shared_docs = Some(SharedDocs::in_process(client.clone(), session));
+    authority.terminal_wrapper.pty = Some(PtyHost(Arc::new(ServerPty::new(
+        client.clone(),
+        authority.workspace_trust.clone(),
+    ))));
+    authority.shared_docs = Some(SharedDocs::new(
+        client.clone(),
+        Some(Arc::downgrade(&session)),
+    ));
     Arc::new(Connection {
         authority,
         keepalive: std::sync::Mutex::new(Some(Box::new(Served {
@@ -279,12 +303,130 @@ fn stdio_child(pipe: Pipe, runtime: &LiveRuntime) -> StdioChild {
     )
 }
 
+/// One-shot processes, run on the workspace's host by the server: to
+/// their end (`proc.run`, the server's own spawner), or, for their output
+/// as bytes, piped (`proc.pipe`).
+pub struct ServerProcessSpawner {
+    client: Client,
+    trust: Arc<WorkspaceTrust>,
+}
+
+impl ServerProcessSpawner {
+    pub fn new(client: Client, trust: Arc<WorkspaceTrust>) -> Self {
+        ServerProcessSpawner { client, trust }
+    }
+}
+
+#[async_trait::async_trait]
+impl ProcessSpawner for ServerProcessSpawner {
+    async fn spawn_raw(
+        &self,
+        command: String,
+        args: Vec<String>,
+        cwd: Option<String>,
+    ) -> Result<RawSpawnResult, SpawnError> {
+        use tokio::io::AsyncReadExt;
+        let req = msg::ProcPipe {
+            program: command.clone(),
+            args,
+            cwd,
+            env: Vec::new(),
+        };
+        let pipe = trusted(&self.client, &self.trust, || self.client.open_pipe(&req))
+            .await
+            .map_err(|e| SpawnError::Process(format!("{command}: {e:#}")))?;
+        let Pipe {
+            stdin,
+            mut stdout,
+            mut stderr,
+            exit,
+            ..
+        } = pipe;
+        // Nothing is written to it: its input ends at once.
+        drop(stdin);
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let (o, e) = tokio::join!(stdout.read_to_end(&mut out), stderr.read_to_end(&mut err));
+        o.and(e)
+            .map_err(|e| SpawnError::Process(format!("{command}: {e}")))?;
+        let code = exit.await.unwrap_or(None);
+        Ok(RawSpawnResult {
+            stdout: out,
+            stderr: String::from_utf8_lossy(&err).into_owned(),
+            exit_code: code.unwrap_or(-1),
+        })
+    }
+
+    async fn spawn_to_file(
+        &self,
+        command: String,
+        args: Vec<String>,
+        cwd: Option<String>,
+        stdout_to: std::path::PathBuf,
+    ) -> Result<SpawnResult, SpawnError> {
+        let (_never, kill_rx) = tokio::sync::oneshot::channel();
+        self.spawn_cancellable(command, args, cwd, Some(stdout_to), kill_rx)
+            .await
+    }
+
+    /// `stdout_to` names a file on the workspace's host, written there.
+    async fn spawn_cancellable(
+        &self,
+        command: String,
+        args: Vec<String>,
+        cwd: Option<String>,
+        stdout_to: Option<std::path::PathBuf>,
+        mut kill_rx: tokio::sync::oneshot::Receiver<()>,
+    ) -> Result<SpawnResult, SpawnError> {
+        let req = msg::ProcRun {
+            program: command.clone(),
+            args,
+            cwd,
+            stdout_to: stdout_to.map(|p| p.to_string_lossy().into_owned()),
+            host: false,
+        };
+        let proc = trusted(&self.client, &self.trust, || self.client.call(&req))
+            .await
+            .map_err(|e| SpawnError::Process(format!("{command}: {e:#}")))?
+            .proc;
+        let mut events = self.client.follow(Route::Proc(proc));
+        let mut armed = true;
+        let exit = loop {
+            tokio::select! {
+                ev = events.recv() => match ev {
+                    Some(Event::ProcExit(exit)) => break Some(exit),
+                    Some(_) => {}
+                    None => break None,
+                },
+                asked = &mut kill_rx, if armed => {
+                    armed = false;
+                    if asked.is_ok() {
+                        if let Err(e) = self.client.call(&msg::ProcKill { proc }).await {
+                            tracing::warn!("workspace server: {command} was not stopped: {e}");
+                        }
+                    }
+                }
+            }
+        };
+        self.client.unfollow(Route::Proc(proc));
+        let exit = exit.ok_or_else(|| {
+            SpawnError::Process(format!(
+                "{command}: the workspace server's connection is gone"
+            ))
+        })?;
+        Ok(SpawnResult {
+            stdout: exit.stdout,
+            stderr: exit.stderr,
+            exit_code: exit.code.unwrap_or(-1),
+        })
+    }
+}
+
 /// Language servers (and any long-lived stdio process) as processes the
 /// workspace server pipes to us.
 pub struct ServerLongRunningSpawner {
     client: Client,
     trust: Arc<WorkspaceTrust>,
-    /// Asks whether a program is on the host: the agent's one-shot spawner.
+    /// Asks whether a program is on the host.
     probe: Arc<dyn ProcessSpawner>,
     runtime: LiveRuntime,
 }
@@ -299,27 +441,15 @@ impl LongRunningSpawner for ServerLongRunningSpawner {
         cwd: Option<&Path>,
         _limits: Option<&ProcessLimits>,
     ) -> Result<StdioChild, SpawnError> {
-        let cwd = cwd.map(|p| p.to_string_lossy().into_owned());
-        gate(&self.trust, command, cwd.as_deref())?;
         let req = msg::ProcPipe {
             program: command.to_string(),
             args: args.to_vec(),
-            cwd,
+            cwd: cwd.map(|p| p.to_string_lossy().into_owned()),
             env,
         };
-        let pipe = match self.client.open_pipe(&req).await {
-            // Our trust allowed it (`gate` above): the server's workspace
-            // is trusted now too.
-            Err(e) if error_code(&e) == Some("untrusted") => {
-                self.client
-                    .call(&msg::WorkspaceTrust {})
-                    .await
-                    .map_err(|e| SpawnError::Process(e.to_string()))?;
-                self.client.open_pipe(&req).await
-            }
-            other => other,
-        }
-        .map_err(|e| SpawnError::Process(format!("{command}: {e}")))?;
+        let pipe = trusted(&self.client, &self.trust, || self.client.open_pipe(&req))
+            .await
+            .map_err(|e| SpawnError::Process(format!("{command}: {e:#}")))?;
         Ok(stdio_child(pipe, &self.runtime))
     }
 
@@ -334,16 +464,6 @@ impl LongRunningSpawner for ServerLongRunningSpawner {
 
 // ---- documents -------------------------------------------------------------
 
-/// A request to the server, in the one ordered queue.
-struct Job {
-    op: &'static str,
-    args: serde_json::Value,
-    reply: Option<tokio::sync::oneshot::Sender<anyhow::Result<serde_json::Value>>>,
-    /// An edit of this document: a refusal is kept for its buffer
-    /// ([`SharedDocs::take_refusal`]).
-    edit_of: Option<u64>,
-}
-
 /// Why the server refused an edit, by document, until its buffer takes it.
 type Refusals = Arc<std::sync::Mutex<std::collections::HashMap<u64, String>>>;
 
@@ -357,29 +477,20 @@ pub enum Current {
     File(u64),
 }
 
-/// The documents the editor holds on the workspace server. Every request
-/// that changes one goes through one queue, in the order made, so an edit
-/// always reaches the server before the save that follows it.
+/// The documents the editor holds on the workspace server, reached through
+/// its client of the server: every request goes in the order made
+/// ([`Client::call_here`]), so an edit always reaches the server before the
+/// save that follows it, whether the server is in this process or not.
 pub struct SharedDocs {
-    /// This client: its id, and its events, routed per document.
+    /// This client: its id, its requests, and its events, routed per
+    /// document.
     client: Client,
-    link: Link,
+    /// The workspace's language servers, which an editor in the server's
+    /// process shares as objects ([`Self::language_servers`]).
+    servers: Option<std::sync::Weak<Workspace>>,
     /// A look at the files is under way ([`Self::check_disk`]).
     checking: Arc<std::sync::atomic::AtomicBool>,
     refused: Refusals,
-}
-
-/// How the editor's requests reach the server.
-enum Link {
-    /// A server elsewhere: JSON requests, one queue in the order made, on
-    /// the client's runtime.
-    Remote {
-        runtime: LiveRuntime,
-        queue: tokio::sync::mpsc::UnboundedSender<Job>,
-    },
-    /// The server in this process: its workspace's session, called
-    /// directly. The calls are made in order, on the editor's thread.
-    InProcess { session: Arc<Workspace> },
 }
 
 /// A document just opened: what it is, its text when the server holds
@@ -402,48 +513,18 @@ fn refuse(refused: &Refusals, doc: u64, e: &anyhow::Error) {
         .insert(doc, format!("{e:#}"));
 }
 
-/// How long the editor waits for the server to answer an open or a save.
-const DOC_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
-
 impl SharedDocs {
-    fn new(client: Client, runtime: LiveRuntime) -> Arc<Self> {
-        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Job>();
-        let c = client.clone();
-        let refused = Refusals::default();
-        let refusals = Arc::clone(&refused);
-        let _queue = runtime.spawn(async move {
-            while let Some(job) = rx.recv().await {
-                let r = c.request(job.op, job.args).await;
-                match job.reply {
-                    // Whoever asked may have given up waiting.
-                    Some(reply) => {
-                        #[allow(clippy::let_underscore_must_use)]
-                        let _ = reply.send(r);
-                    }
-                    None => match (r, job.edit_of) {
-                        (Err(e), Some(doc)) => refuse(&refusals, doc, &e),
-                        (Err(e), None) => tracing::warn!("workspace server: {}: {e}", job.op),
-                        (Ok(_), _) => {}
-                    },
-                }
-            }
-        });
+    /// The documents of `client`'s workspace (`servers`: its language
+    /// servers, when the server is in this process). The editor's file poll
+    /// paces the server's look at their files from now on
+    /// ([`Self::check_disk`]). Made from a thread that is no runtime's.
+    fn new(client: Client, servers: Option<std::sync::Weak<Workspace>>) -> Arc<Self> {
+        if let Err(e) = client.call_here(&msg::DiskPace {}) {
+            tracing::warn!("workspace server: it follows its files on its own clock: {e}");
+        }
         Arc::new(SharedDocs {
             client,
-            link: Link::Remote { runtime, queue: tx },
-            checking: Arc::default(),
-            refused,
-        })
-    }
-
-    /// The documents of `session`, the server's in this process, held as
-    /// `client` (its events come through it). The editor's file poll paces
-    /// the server's look at their files from now on.
-    fn in_process(client: Client, session: Arc<Workspace>) -> Arc<Self> {
-        session.pace_disk();
-        Arc::new(SharedDocs {
-            client,
-            link: Link::InProcess { session },
+            servers,
             checking: Arc::default(),
             refused: Refusals::default(),
         })
@@ -454,206 +535,175 @@ impl SharedDocs {
         self.client.id()
     }
 
-    fn enqueue<R: msg::Request>(
+    /// `req`, carried out by the server for this client after every
+    /// request made before it; its reply, waited for (on the calling
+    /// thread, which must not be one of a runtime's).
+    fn call<R: msg::Request>(&self, req: R) -> anyhow::Result<R::Reply> {
+        self.client.call_here(&req)
+    }
+
+    /// [`Self::call`] without waiting for the reply: a refusal is logged
+    /// (or, `edit_of`, kept for that document's buffer) when it comes.
+    fn send<R: msg::Request>(&self, req: R, edit_of: Option<u64>) {
+        let refused = Arc::clone(&self.refused);
+        self.client.send_here(&req, move |e| match edit_of {
+            Some(doc) => refuse(&refused, doc, &e),
+            None => tracing::warn!("workspace server: {}: {e}", R::OP),
+        });
+    }
+
+    /// A large document's unsaved changes to its file, and the version they
+    /// are of: the editor reads the file itself and replays them over it.
+    fn unsaved_changes(
         &self,
-        req: &R,
-        reply: Option<tokio::sync::oneshot::Sender<anyhow::Result<serde_json::Value>>>,
-    ) -> anyhow::Result<()> {
-        let Link::Remote { queue, .. } = &self.link else {
-            return Err(anyhow!("{}: not a remote server", R::OP));
-        };
-        queue
-            .send(Job {
-                op: R::OP,
-                args: serde_json::to_value(req)?,
-                reply,
-                edit_of: None,
+        doc: u64,
+    ) -> anyhow::Result<(u64, Vec<crate::services::recovery::RecoveryChunk>)> {
+        let changes = self.call(msg::DocChanges { doc })?;
+        let chunks = changes
+            .chunks
+            .into_iter()
+            .map(|c| {
+                crate::services::recovery::RecoveryChunk::new(
+                    c.offset,
+                    c.original_len,
+                    c.content.into_bytes(),
+                )
             })
-            .map_err(|_| anyhow!("the workspace server's connection is gone"))
+            .collect();
+        Ok((changes.version, chunks))
     }
 
-    /// Send `req` in order and wait for its reply (on the calling thread,
-    /// which must not be one of the runtime's).
-    fn call<R: msg::Request>(&self, req: &R) -> anyhow::Result<R::Reply> {
-        let Link::Remote { runtime, .. } = &self.link else {
-            return Err(anyhow!("{}: not a remote server", R::OP));
-        };
-        let (tx, rx) = tokio::sync::oneshot::channel();
-        self.enqueue(req, Some(tx))?;
-        let v = runtime
-            .block_on(async { tokio::time::timeout(DOC_TIMEOUT, rx).await })
-            .map_err(|_| anyhow!("{}: the workspace server did not answer", R::OP))?
-            .map_err(|_| anyhow!("the workspace server's connection is gone"))??;
-        Ok(serde_json::from_value(v)?)
-    }
-
-    /// Open (or join) the document of the file at `path`.
-    pub fn open(&self, path: &Path) -> anyhow::Result<OpenedDoc> {
-        if let Link::InProcess { session } = &self.link {
-            let info = session.doc_open(self.client.id(), &path.to_string_lossy())?;
-            let events = self.client.follow(Route::Doc(info.doc));
-            let (text, changes) = match (info.modified, info.large) {
-                (true, false) => (Some(session.doc_text(info.doc, 0, info.len)?), None),
-                (true, true) => (None, Some(session.doc_unsaved_changes(info.doc)?)),
+    /// Document `info` just opened or joined, followed from now on (any
+    /// events that came before were kept for whoever follows it), with its
+    /// unsaved text or, `with_text`, its text in any case.
+    fn opened(&self, info: msg::DocInfo, with_text: bool) -> anyhow::Result<OpenedDoc> {
+        let events = self.client.follow(Route::Doc(info.doc));
+        let read = || -> anyhow::Result<_> {
+            Ok(match (info.modified || with_text, info.large) {
                 (false, _) => (None, None),
-            };
-            return Ok(OpenedDoc {
+                (true, false) => (
+                    Some(self.call(msg::DocText {
+                        doc: info.doc,
+                        start: 0,
+                        end: info.len,
+                    })?),
+                    None,
+                ),
+                (true, true) => (None, Some(self.unsaved_changes(info.doc)?)),
+            })
+        };
+        match read() {
+            Ok((text, changes)) => Ok(OpenedDoc {
                 info,
                 text,
                 changes,
                 events,
-            });
+            }),
+            Err(e) => {
+                self.close(info.doc, false);
+                Err(e)
+            }
         }
-        let info = self.call(&msg::DocOpen {
+    }
+
+    /// Open (or join) the document of the file at `path`.
+    pub fn open(&self, path: &Path) -> anyhow::Result<OpenedDoc> {
+        let info = self.call(msg::DocOpen {
             path: Some(path.to_string_lossy().into_owned()),
             untitled: None,
         })?;
-        // Its events from the server's answer on: any that came before this
-        // were kept for whoever follows it.
-        let events = self.client.follow(Route::Doc(info.doc));
-        if info.modified && info.large {
-            self.close(info.doc, false);
-            return Err(anyhow!(
-                "{}: a large file's unsaved changes on a workspace server in another process \
-                 cannot be joined",
-                path.display()
-            ));
-        }
-        let text = if info.modified {
-            Some(self.call(&msg::DocText {
-                doc: info.doc,
-                start: 0,
-                end: info.len,
-            })?)
-        } else {
-            None
-        };
-        Ok(OpenedDoc {
-            info,
-            text,
-            changes: None,
-            events,
-        })
+        self.opened(info, false)
+            .with_context(|| path.display().to_string())
     }
 
     /// Join untitled document `n`, which holds unsaved text no client shows
     /// ([`Self::unshown`]), with its text.
     pub fn join_untitled(&self, n: u64) -> anyhow::Result<OpenedDoc> {
-        let info = match &self.link {
-            Link::InProcess { session } => session.doc_join_untitled(self.client.id(), n)?,
-            Link::Remote { .. } => self.call(&msg::DocOpen {
-                path: None,
-                untitled: Some(n),
-            })?,
-        };
-        let events = self.client.follow(Route::Doc(info.doc));
-        let text = match &self.link {
-            Link::InProcess { session } => session.doc_text(info.doc, 0, info.len)?,
-            Link::Remote { .. } => self.call(&msg::DocText {
-                doc: info.doc,
-                start: 0,
-                end: info.len,
-            })?,
-        };
-        Ok(OpenedDoc {
-            info,
-            text: Some(text),
-            changes: None,
-            events,
-        })
+        let info = self.call(msg::DocOpen {
+            path: None,
+            untitled: Some(n),
+        })?;
+        self.opened(info, true)
     }
 
     /// The documents holding unsaved text no client shows: what the
     /// server brought back from recovery, or kept when the last client let
     /// them go.
     pub fn unshown(&self) -> anyhow::Result<Vec<msg::UnshownDoc>> {
-        Ok(match &self.link {
-            Link::InProcess { session } => session.unshown_docs(),
-            Link::Remote { .. } => self.call(&msg::DocUnshown {})?.docs,
-        })
+        Ok(self.call(msg::DocUnshown {})?.docs)
     }
 
-    /// Whether the server is in this process, so its recovery is written on
-    /// the editor's clock ([`Self::write_recovery`]); one elsewhere keeps
-    /// its own.
-    pub fn is_in_process(&self) -> bool {
-        matches!(self.link, Link::InProcess { .. })
+    /// Follow `path` on disk (`fs.watch`): the watch, and its `fs.changed`
+    /// events.
+    pub fn watch(
+        &self,
+        path: &Path,
+    ) -> anyhow::Result<(u64, tokio::sync::mpsc::UnboundedReceiver<Event>)> {
+        let msg::Watching { watch } = self.call(msg::FsWatch {
+            path: path.to_string_lossy().into_owned(),
+        })?;
+        Ok((watch, self.client.follow(Route::Watch(watch))))
+    }
+
+    /// Stop following watch `watch`.
+    pub fn unwatch(&self, watch: u64) {
+        self.client.unfollow(Route::Watch(watch));
+        if let Err(e) = self.send(msg::FsUnwatch { watch }, None) {
+            tracing::debug!("workspace server: watch {watch} not stopped: {e:#}");
+        }
+    }
+
+    /// Bring back into documents `docs` (held here) the unsaved text kept
+    /// for their files that nobody holds now (`doc.recover`); the
+    /// documents it went to.
+    pub fn recover(&self, docs: Vec<u64>) -> anyhow::Result<Vec<msg::UnshownDoc>> {
+        Ok(self.call(msg::DocRecover { docs })?.docs)
     }
 
     /// The editor is about to write document `doc` to `path` itself (with
     /// sudo), `size` bytes: the document's recovery entry records the save
-    /// first. Returns whether it did — never for a server in another
-    /// process, whose store the editor's write can't be settled against.
+    /// first. Returns whether it did.
     pub fn begin_external_save(&self, doc: u64, path: &Path, size: u64) -> bool {
-        let Link::InProcess { session } = &self.link else {
-            return false;
-        };
-        session
-            .doc_begin_external_save(doc, path, size)
-            .unwrap_or_else(|e| {
-                tracing::warn!("workspace server: the save was not recorded: {e}");
-                false
-            })
+        self.call(msg::DocBeginExternalSave {
+            doc,
+            path: path.to_string_lossy().into_owned(),
+            size,
+        })
+        .map(|r| r.journaled)
+        .unwrap_or_else(|e| {
+            tracing::warn!("workspace server: the save was not recorded: {e}");
+            false
+        })
     }
 
     /// The write [`Self::begin_external_save`] recorded (`journaled`)
     /// failed: the document's recovery entry is its unsaved text again.
     pub fn abandon_external_save(&self, doc: u64, journaled: bool) {
-        if let Link::InProcess { session } = &self.link {
-            if let Err(e) = session.doc_abandon_external_save(doc, journaled) {
-                tracing::warn!("workspace server: the failed save was not cleared: {e}");
-            }
+        if let Err(e) = self.call(msg::DocAbandonExternalSave { doc, journaled }) {
+            tracing::warn!("workspace server: the failed save was not cleared: {e}");
         }
     }
 
     /// Write the documents' unsaved text to the recovery store now: the
-    /// editor's recovery clock paces the server in its process.
+    /// editor's recovery clock paces the server's from then on.
     pub fn write_recovery(&self) {
-        if let Link::InProcess { session } = &self.link {
-            session.write_recovery_now();
+        if let Err(e) = self.call(msg::RecoveryWrite {}) {
+            tracing::warn!("workspace server: recovery not written: {e}");
         }
     }
 
     /// A new untitled document, followed: the one a buffer with no file
     /// becomes to be saved as one.
     pub fn create(&self) -> anyhow::Result<OpenedDoc> {
-        let info = match &self.link {
-            Link::InProcess { session } => session.doc_new(self.client.id()),
-            Link::Remote { .. } => self.call(&msg::DocNew {})?,
-        };
-        let events = self.client.follow(Route::Doc(info.doc));
-        Ok(OpenedDoc {
-            info,
-            text: None,
-            changes: None,
-            events,
-        })
+        let info = self.call(msg::DocNew {})?;
+        self.opened(info, false)
     }
 
     /// Send an edit made against version `base`; the server's `doc.ops`
     /// for it is the acknowledgement, and a refusal is kept for the buffer
     /// ([`Self::take_refusal`]).
     pub fn edit(&self, doc: u64, base: u64, ops: Vec<crate::model::ot::Prim>) {
-        let sent = match &self.link {
-            Link::InProcess { session } => session
-                .doc_edit(self.client.id(), doc, base, ops)
-                .map(|_| ()),
-            Link::Remote { queue, .. } => serde_json::to_value(msg::DocEdit { doc, base, ops })
-                .map_err(anyhow::Error::from)
-                .and_then(|args| {
-                    queue
-                        .send(Job {
-                            op: <msg::DocEdit as msg::Request>::OP,
-                            args,
-                            reply: None,
-                            edit_of: Some(doc),
-                        })
-                        .map_err(|_| anyhow!("the workspace server's connection is gone"))
-                }),
-        };
-        if let Err(e) = sent {
-            refuse(&self.refused, doc, &e);
-        }
+        self.send(msg::DocEdit { doc, base, ops }, Some(doc));
     }
 
     /// Why the server refused an edit of `doc`, once: the buffer holds
@@ -668,144 +718,95 @@ impl SharedDocs {
 
     /// Document `doc` as the server has it now.
     pub fn current(&self, doc: u64) -> anyhow::Result<(msg::DocInfo, Current)> {
-        let info = match &self.link {
-            Link::InProcess { session } => session.doc_info(doc)?,
-            Link::Remote { .. } => self.call(&msg::DocInfoGet { doc })?,
-        };
-        let current = match (&self.link, info.large, info.modified) {
-            (Link::InProcess { session }, false, _) => {
-                Current::Text(session.doc_text(doc, 0, info.len)?)
-            }
-            (Link::Remote { .. }, false, _) => Current::Text(self.call(&msg::DocText {
+        let info = self.call(msg::DocInfoGet { doc })?;
+        let current = match (info.large, info.modified) {
+            (false, _) => Current::Text(self.call(msg::DocText {
                 doc,
                 start: 0,
                 end: info.len,
             })?),
-            (Link::InProcess { session }, true, true) => {
-                let (at, changes) = session.doc_unsaved_changes(doc)?;
+            (true, true) => {
+                let (at, changes) = self.unsaved_changes(doc)?;
                 Current::Changes(at, changes)
             }
-            (Link::Remote { .. }, true, true) => {
-                return Err(anyhow!(
-                    "a large file's unsaved changes on a workspace server in another process \
-                     cannot be read"
-                ))
-            }
-            (_, true, false) => Current::File(info.version),
+            (true, false) => Current::File(info.version),
         };
         Ok((info, current))
     }
 
     /// Have the server write the document to its file, after every edit
-    /// sent before.
+    /// sent before. The editor asked whether the file changed first
+    /// ([`Self::changed_on_disk`]), and the user decided. A save that lacks
+    /// permission comes back staged for the editor to write with sudo
+    /// (`sudo_required`).
     pub fn save(&self, doc: u64) -> anyhow::Result<msg::DocInfo> {
-        if let Link::InProcess { session } = &self.link {
-            // The editor asked whether the file changed first
-            // (`changed_on_disk`), and the user decided.
-            return session.doc_save(doc, true);
-        }
-        self.call(&msg::DocSave { doc, force: true })
+        self.call(msg::DocSave {
+            doc,
+            force: true,
+            sudo: true,
+        })
     }
 
     /// Have the server write the document to the file at `path`, which it
     /// is the document of from then on (every client's), after every edit
-    /// sent before. The user agreed to overwrite a file there.
+    /// sent before. The user agreed to overwrite a file there. Staged for
+    /// sudo as [`Self::save`] is.
     pub fn save_as(&self, doc: u64, path: &Path) -> anyhow::Result<msg::DocInfo> {
-        match &self.link {
-            Link::InProcess { session } => session.doc_save_as(doc, path, true),
-            Link::Remote { .. } => self.call(&msg::DocSaveAs {
-                doc,
-                path: path.to_string_lossy().into_owned(),
-                overwrite: true,
-            }),
-        }
+        self.call(msg::DocSaveAs {
+            doc,
+            path: path.to_string_lossy().into_owned(),
+            overwrite: true,
+            sudo: true,
+        })
     }
 
     /// Have the server read the document's file again in `encoding` (its
     /// display name): its text replaces every client's, as edits.
     pub fn reload_in(&self, doc: u64, encoding: &str) -> anyhow::Result<()> {
-        match &self.link {
-            Link::InProcess { session } => session.doc_reload(doc, Some(encoding)).map(|_| ()),
-            Link::Remote { .. } => self
-                .call(&msg::DocReload {
-                    doc,
-                    encoding: Some(encoding.to_string()),
-                })
-                .map(|_| ()),
-        }
+        self.call(msg::DocReload {
+            doc,
+            encoding: Some(encoding.to_string()),
+        })
+        .map(|_| ())
     }
 
     /// Have the server read the document's file again: its text replaces
     /// every client's, as edits.
     pub fn reload(&self, doc: u64) {
-        if let Link::InProcess { session } = &self.link {
-            if let Err(e) = session.doc_reload(doc, None) {
-                tracing::warn!("workspace server: a reload failed: {e}");
-            }
-            return;
-        }
-        if let Err(e) = self.enqueue(
-            &msg::DocReload {
+        self.send(
+            msg::DocReload {
                 doc,
                 encoding: None,
             },
             None,
-        ) {
-            tracing::warn!("workspace server: a reload was not sent: {e}");
-        }
+        );
     }
 
     /// Whether a change of its file on disk replaces the document's text
     /// while it has no unsaved edits (the buffer's auto-revert).
     pub fn set_auto_revert(&self, doc: u64, on: bool) {
-        let r = match &self.link {
-            Link::InProcess { session } => session.doc_set_auto_revert(doc, on),
-            Link::Remote { .. } => self.enqueue(&msg::DocSetAutoRevert { doc, on }, None),
-        };
-        if let Err(e) = r {
-            tracing::debug!("workspace server: auto-revert not set: {e}");
-        }
+        self.send(msg::DocSetAutoRevert { doc, on }, None);
     }
 
     /// The file's mtime when it changed on disk since the document was
     /// loaded or last saved.
     pub fn changed_on_disk(&self, doc: u64) -> Option<std::time::SystemTime> {
-        match &self.link {
-            Link::InProcess { session } => session.doc_changed_on_disk(doc).ok().flatten(),
-            Link::Remote { .. } => self
-                .call(&msg::DocChangedOnDisk { doc })
-                .ok()
-                .and_then(|c| c.mtime_ms)
-                .map(|ms| std::time::UNIX_EPOCH + std::time::Duration::from_millis(ms)),
-        }
+        self.call(msg::DocChangedOnDisk { doc })
+            .ok()
+            .and_then(|c| c.mtime_ms)
+            .map(|ms| std::time::UNIX_EPOCH + std::time::Duration::from_millis(ms))
     }
 
-    /// The buffer's format, which the next save writes the document in.
-    pub fn adopt_format(
-        &self,
-        doc: u64,
-        encoding: crate::model::buffer::Encoding,
-        line_ending: crate::model::buffer::LineEnding,
-    ) -> anyhow::Result<()> {
-        match &self.link {
-            Link::InProcess { session } => session.doc_adopt_format(doc, encoding, line_ending),
-            Link::Remote { .. } => self
-                .call(&msg::DocAdoptFormat {
-                    doc,
-                    encoding: encoding.display_name().to_string(),
-                    line_ending: line_ending.display_name().to_string(),
-                })
-                .map(|_| ()),
-        }
+    /// Change document `doc`'s line ending, encoding or language
+    /// (`doc.set`): every client holding it is told (`doc.info`), and the
+    /// next save writes it so.
+    pub fn set(&self, r: msg::DocSet) -> anyhow::Result<msg::DocInfo> {
+        self.call(r)
     }
 
     /// The editor wrote the document's file itself (with sudo).
     pub fn saved_externally(&self, doc: u64) {
-        let r = match &self.link {
-            Link::InProcess { session } => session.doc_saved_externally(doc).map(|_| ()),
-            Link::Remote { .. } => self.call(&msg::DocSavedExternally { doc }).map(|_| ()),
-        };
-        if let Err(e) = r {
+        if let Err(e) = self.call(msg::DocSavedExternally { doc }) {
             tracing::warn!("workspace server: a save was not recorded: {e}");
         }
     }
@@ -813,90 +814,149 @@ impl SharedDocs {
     /// Move the file or folder `from` to `to`, and the server's documents
     /// at or under it with it.
     pub fn rename(&self, from: &Path, to: &Path) -> std::io::Result<()> {
-        let io = |e: anyhow::Error| match e.downcast_ref::<std::io::Error>() {
-            Some(io) => std::io::Error::new(io.kind(), e.to_string()),
-            None => std::io::Error::other(e.to_string()),
-        };
-        match &self.link {
-            Link::InProcess { session } => session.fs_rename(from, to).map_err(io),
-            Link::Remote { .. } => {
-                let (tx, rx) = tokio::sync::oneshot::channel();
-                let Link::Remote { queue, runtime } = &self.link else {
-                    unreachable!()
-                };
-                queue
-                    .send(Job {
-                        op: "fs.rename",
-                        args: serde_json::json!({
-                            "from": from.to_string_lossy(),
-                            "to": to.to_string_lossy(),
-                        }),
-                        reply: Some(tx),
-                        edit_of: None,
-                    })
-                    .map_err(|_| {
-                        std::io::Error::other("the workspace server's connection is gone")
-                    })?;
-                runtime
-                    .block_on(async { tokio::time::timeout(DOC_TIMEOUT, rx).await })
-                    .map_err(|_| {
-                        std::io::Error::other("fs.rename: the workspace server did not answer")
-                    })?
-                    .map_err(|_| {
-                        std::io::Error::other("the workspace server's connection is gone")
-                    })?
-                    .map(|_| ())
-                    .map_err(io)
-            }
-        }
+        self.call(msg::FsRename {
+            from: from.to_string_lossy().into_owned(),
+            to: to.to_string_lossy().into_owned(),
+            ignore_existing: false,
+        })
+        .map(|_| ())
+        .map_err(io_error)
     }
 
-    /// Look at the documents' files: the editor's file poll paces the
-    /// server's (a server elsewhere follows them itself). Off the editor's
-    /// thread, as its own poll is, one look at a time; what it changes
-    /// arrives as events ([`Self::pump`]).
+    /// Move the file or folder `path` to the trash, closing the server's
+    /// documents at or under it.
+    pub fn delete(&self, path: &Path) -> std::io::Result<()> {
+        self.call(msg::FsDelete {
+            path: path.to_string_lossy().into_owned(),
+        })
+        .map(|_| ())
+        .map_err(io_error)
+    }
+
+    /// Create the empty file (or, `dir`, the folder) `path`.
+    pub fn create_path(&self, path: &Path, dir: bool) -> std::io::Result<()> {
+        self.call(msg::FsCreate {
+            path: path.to_string_lossy().into_owned(),
+            dir,
+            ignore_existing: false,
+        })
+        .map(|_| ())
+        .map_err(io_error)
+    }
+
+    /// Create the file a language server's edit creates (`fs.create`; with
+    /// `ignore_existing`, an existing one is left as it is): whether it was.
+    pub fn create_for_edit(&self, path: &Path, ignore_existing: bool) -> anyhow::Result<bool> {
+        self.call(msg::FsCreate {
+            path: path.to_string_lossy().into_owned(),
+            dir: false,
+            ignore_existing,
+        })
+        .map(|r| r.made)
+    }
+
+    /// Move the file or folder a language server's edit moves
+    /// (`fs.rename`; with `ignore_existing`, nothing when `to` exists):
+    /// whether it was.
+    pub fn rename_for_edit(
+        &self,
+        from: &Path,
+        to: &Path,
+        ignore_existing: bool,
+    ) -> anyhow::Result<bool> {
+        self.call(msg::FsRename {
+            from: from.to_string_lossy().into_owned(),
+            to: to.to_string_lossy().into_owned(),
+            ignore_existing,
+        })
+        .map(|r| r.made)
+    }
+
+    /// Copy the file or folder `from` to `to` (into it, when a folder),
+    /// never over an existing name; where the copy went.
+    pub fn copy(&self, from: &Path, to: &Path) -> std::io::Result<PathBuf> {
+        self.call(msg::FsCopy {
+            from: from.to_string_lossy().into_owned(),
+            to: to.to_string_lossy().into_owned(),
+        })
+        .map(|c| PathBuf::from(c.path))
+        .map_err(io_error)
+    }
+
+    /// Have the server look at the documents' files: the editor's file
+    /// poll paces it ([`msg::DiskPace`]). Off the editor's thread, as its
+    /// own poll is, one look at a time; what it changes arrives as events
+    /// ([`Self::pump`]).
     pub fn check_disk(&self) {
-        if let Link::InProcess { session } = &self.link {
-            if self
-                .checking
-                .swap(true, std::sync::atomic::Ordering::SeqCst)
-            {
-                return;
-            }
-            let session = session.clone();
-            let checking = self.checking.clone();
-            let started = std::thread::Builder::new()
-                .name("workspace-disk".into())
-                .spawn(move || {
-                    session.check_disk_now();
-                    checking.store(false, std::sync::atomic::Ordering::SeqCst);
-                });
-            if started.is_err() {
-                self.checking
-                    .store(false, std::sync::atomic::Ordering::SeqCst);
-            }
+        if self
+            .checking
+            .swap(true, std::sync::atomic::Ordering::SeqCst)
+        {
+            return;
+        }
+        let client = self.client.clone();
+        let checking = self.checking.clone();
+        let started = std::thread::Builder::new()
+            .name("workspace-disk".into())
+            .spawn(move || {
+                if let Err(e) = client.call_here(&msg::DiskCheck {}) {
+                    tracing::debug!("workspace server: its files were not looked at: {e}");
+                }
+                checking.store(false, std::sync::atomic::Ordering::SeqCst);
+            });
+        if started.is_err() {
+            self.checking
+                .store(false, std::sync::atomic::Ordering::SeqCst);
         }
     }
 
-    /// [`Self::check_disk`], on the calling thread (a server elsewhere
-    /// follows its files itself).
+    /// [`Self::check_disk`], on the calling thread.
     pub fn check_disk_blocking(&self) {
-        if let Link::InProcess { session } = &self.link {
-            session.check_disk_now();
+        if let Err(e) = self.call(msg::DiskCheck {}) {
+            tracing::debug!("workspace server: its files were not looked at: {e}");
         }
     }
 
     /// The workspace's language servers, for the editor's window whose
-    /// client messages go to `bridge` (a server in this process only: one
-    /// elsewhere runs them for its own clients).
+    /// client messages go to `bridge`: shared as objects with an editor in
+    /// the server's process. One elsewhere has none to share: the editor
+    /// runs its own (see the gaps doc, `docs/internal/web-client-plan.md`).
     pub fn language_servers(
         &self,
         bridge: &crate::services::async_bridge::AsyncBridge,
     ) -> Option<Arc<dyn crate::services::lsp::manager::SharedServers>> {
-        match &self.link {
-            Link::InProcess { session } => Some(session.language_servers(bridge.clone())),
-            Link::Remote { .. } => None,
+        let session = self.servers.as_ref()?.upgrade()?;
+        Some(session.language_servers(bridge.clone()))
+    }
+
+    /// Start project search `r.search` (`search.begin`, after every request
+    /// made before): its matches come as the `search.found` events returned,
+    /// the last with `done`.
+    pub fn begin_search(
+        &self,
+        r: msg::SearchBegin,
+    ) -> anyhow::Result<tokio::sync::mpsc::UnboundedReceiver<Event>> {
+        let route = Route::Search(r.search);
+        let events = self.client.follow(route);
+        match self.call(r) {
+            Ok(msg::Empty {}) => Ok(events),
+            Err(e) => {
+                self.client.unfollow(route);
+                Err(e)
+            }
         }
+    }
+
+    /// Stop search `search` (its last `search.found` says it is done).
+    pub fn cancel_search(&self, search: u64) {
+        if let Err(e) = self.send(msg::SearchCancel { search }, None) {
+            tracing::debug!("workspace server: a search was not cancelled: {e}");
+        }
+    }
+
+    /// Search `search` is done with: its events are no longer followed.
+    pub fn end_search(&self, search: u64) {
+        self.client.unfollow(Route::Search(search));
     }
 
     /// Deliver the server's events so far to the documents' followers, on
@@ -908,276 +968,123 @@ impl SharedDocs {
     /// The editor's own save of the document failed part-way through
     /// writing its file, leaving it at `mtime`.
     pub fn torn_write(&self, doc: u64, path: std::path::PathBuf, mtime: std::time::SystemTime) {
-        let r = match &self.link {
-            Link::InProcess { session } => session.doc_torn_write(doc, path, mtime),
-            Link::Remote { .. } => self.enqueue(
-                &msg::DocTornWrite {
-                    doc,
-                    path: path.to_string_lossy().into_owned(),
-                    mtime_ms: crate::workspace_server::host::workspace::epoch_ms(mtime),
-                },
-                None,
-            ),
+        let torn = msg::DocTornWrite {
+            doc,
+            path: path.to_string_lossy().into_owned(),
+            mtime_ns: mtime
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos() as u64)
+                .unwrap_or(0),
         };
-        if let Err(e) = r {
-            tracing::debug!("workspace server: torn write not recorded: {e}");
-        }
+        self.send(torn, None);
     }
 
     /// Stop holding the document; `discard` gives up its unsaved edits.
     pub fn close(&self, doc: u64, discard: bool) {
         self.client.unfollow(Route::Doc(doc));
-        if let Link::InProcess { session } = &self.link {
-            session.doc_close(self.client.id(), doc, discard);
-            return;
-        }
-        if let Err(e) = self.enqueue(&msg::DocClose { doc, discard }, None) {
-            tracing::debug!("workspace server: a close was not sent: {e}");
-        }
+        self.send(msg::DocClose { doc, discard }, None);
     }
 }
 
 // ---- terminals ---------------------------------------------------------------
 
 /// The program a terminal wrapper names for "the user's shell, as the
-/// server starts it": a terminal running anything else runs that command
-/// line in the shell instead.
+/// server starts it": a terminal running anything else runs that program
+/// as it is.
 pub const SERVER_SHELL: &str = "fresh-workspace-server-shell";
 
-/// Terminals on the workspace server's host: a PTY whose output, input and
-/// size are the server terminal's. The editor's own emulator draws it, as
-/// any terminal.
+/// Terminals on the workspace server's host (`term.*`): a PTY whose output,
+/// input and size are the server terminal's. The editor's own emulator
+/// draws it, as any terminal.
 pub struct ServerPty {
-    link: Arc<dyn TermLink>,
+    client: Client,
+    /// The editor's trust: what it allows, the server's workspace is
+    /// trusted for.
+    trust: Arc<WorkspaceTrust>,
 }
 
 impl ServerPty {
-    /// Terminals of a server elsewhere, through `client`.
-    fn remote(client: Client, trust: Arc<WorkspaceTrust>, runtime: LiveRuntime) -> Self {
-        ServerPty {
-            link: Arc::new(RemoteTerms {
-                client,
-                trust,
-                runtime,
-            }),
-        }
-    }
-
-    /// Terminals of `session`, the server's in this process.
-    fn in_process(session: Arc<Workspace>) -> Self {
-        ServerPty {
-            link: Arc::new(SessionTerms(session)),
-        }
-    }
-}
-
-/// How the editor reaches the server's terminals.
-trait TermLink: Send + Sync {
-    /// Start a terminal of `size` running `cmd`; its output goes to `to`,
-    /// which is ended when it ends.
-    fn open(
-        &self,
-        size: portable_pty::PtySize,
-        cmd: portable_pty::CommandBuilder,
-        to: Arc<TermShared>,
-    ) -> anyhow::Result<u64>;
-    fn input(&self, term: u64, data: &[u8]) -> anyhow::Result<()>;
-    fn resize(&self, term: u64, size: portable_pty::PtySize) -> anyhow::Result<()>;
-    fn close(&self, term: u64) -> anyhow::Result<()>;
-    /// What runs in it, as its PTY tells (a server elsewhere: unknown).
-    fn processes(&self, _term: u64) -> crate::workspace_server::host::terminal::TermProcesses {
-        Default::default()
-    }
-}
-
-/// A server elsewhere's terminals: `term.*` requests, `term.data` events.
-struct RemoteTerms {
-    client: Client,
-    trust: Arc<WorkspaceTrust>,
-    runtime: LiveRuntime,
-}
-
-impl TermLink for RemoteTerms {
-    /// The server starts the user's shell itself (`cmd` is
-    /// [`SERVER_SHELL`]), or a command line in it: the command's program
-    /// and arguments, in the server's folder and environment.
-    fn open(
-        &self,
-        size: portable_pty::PtySize,
-        cmd: portable_pty::CommandBuilder,
-        to: Arc<TermShared>,
-    ) -> anyhow::Result<u64> {
-        let argv: Vec<String> = cmd
-            .get_argv()
-            .iter()
-            .map(|a| a.to_string_lossy().into_owned())
-            .collect();
-        let command = match argv.split_first() {
-            None => None,
-            Some((p, _)) if p == SERVER_SHELL => None,
-            Some(_) => Some(
-                argv.iter()
-                    .map(|a| shell_quote(a))
-                    .collect::<Vec<_>>()
-                    .join(" "),
-            ),
-        };
-        let req = msg::TermOpen {
-            cols: size.cols,
-            rows: size.rows,
-            px_width: size.pixel_width,
-            px_height: size.pixel_height,
-            name: None,
-            command,
-            resume: None,
-            workspace: None,
-        };
-        let client = self.client.clone();
-        let trust = self.trust.clone();
-        let opened = self.runtime.block_on(async move {
-            match client.call(&req).await {
-                // The editor's trust allows a terminal: so does the
-                // server's workspace, now.
-                Err(e)
-                    if error_code(&e) == Some("untrusted")
-                        && trust.level() == TrustLevel::Trusted =>
-                {
-                    client.call(&msg::WorkspaceTrust {}).await?;
-                    client.call(&req).await
-                }
-                other => other,
-            }
-        })?;
-        let id = opened.term;
-        // Its output, until it ends.
-        let mut events = self.client.follow(Route::Term(id));
-        let client = self.client.clone();
-        let _forward = self.runtime.spawn(async move {
-            use base64::Engine;
-            while let Some(ev) = events.recv().await {
-                match ev {
-                    Event::TermData(d) => {
-                        if let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(&d.data)
-                        {
-                            to.deliver(bytes);
-                        }
-                    }
-                    Event::TermExit { .. } => break,
-                    _ => {}
-                }
-            }
-            client.unfollow(Route::Term(id));
-            to.end();
-        });
-        Ok(id)
-    }
-
-    fn input(&self, term: u64, data: &[u8]) -> anyhow::Result<()> {
-        use base64::Engine;
-        let req = msg::TermInput {
-            term,
-            data: String::new(),
-            data64: Some(base64::engine::general_purpose::STANDARD.encode(data)),
-        };
-        let client = self.client.clone();
-        self.runtime
-            .block_on(async move { client.call(&req).await })?;
-        Ok(())
-    }
-
-    fn resize(&self, term: u64, size: portable_pty::PtySize) -> anyhow::Result<()> {
-        let client = self.client.clone();
-        let req = msg::TermResize {
-            term,
-            cols: size.cols,
-            rows: size.rows,
-            px_width: size.pixel_width,
-            px_height: size.pixel_height,
-        };
-        self.runtime
-            .block_on(async move { client.call(&req).await })?;
-        Ok(())
-    }
-
-    fn close(&self, term: u64) -> anyhow::Result<()> {
-        let client = self.client.clone();
-        self.runtime
-            .block_on(async move { client.call(&msg::TermClose { term }).await })?;
-        Ok(())
-    }
-}
-
-/// The terminals of the server in this process: its session, called.
-struct SessionTerms(Arc<Workspace>);
-
-impl TermLink for SessionTerms {
-    fn open(
-        &self,
-        size: portable_pty::PtySize,
-        cmd: portable_pty::CommandBuilder,
-        to: Arc<TermShared>,
-    ) -> anyhow::Result<u64> {
-        let id = self.0.term_spawn(size, cmd)?;
-        let out = self.0.term_tap(id)?;
-        std::thread::Builder::new()
-            .name("workspace-term".into())
-            .spawn(move || {
-                use crate::workspace_server::host::terminal::TermOut;
-                while let Ok(TermOut::Data(bytes)) = out.recv() {
-                    to.deliver(bytes);
-                }
-                to.end();
-            })?;
-        Ok(id)
-    }
-
-    fn input(&self, term: u64, data: &[u8]) -> anyhow::Result<()> {
-        self.0.term_input(term, data)
-    }
-
-    fn resize(&self, term: u64, size: portable_pty::PtySize) -> anyhow::Result<()> {
-        self.0.term_resize(term, size)
-    }
-
-    fn close(&self, term: u64) -> anyhow::Result<()> {
-        self.0.term_close(term);
-        Ok(())
-    }
-
-    fn processes(&self, term: u64) -> crate::workspace_server::host::terminal::TermProcesses {
-        self.0.term_processes(term).unwrap_or_default()
+    fn new(client: Client, trust: Arc<WorkspaceTrust>) -> Self {
+        ServerPty { client, trust }
     }
 }
 
 /// One server terminal, shared by its master, slave and child ends.
 struct TermShared {
-    link: Arc<dyn TermLink>,
+    client: Client,
+    trust: Arc<WorkspaceTrust>,
     /// Its id on the server, once the slave started it.
     term: std::sync::Mutex<Option<u64>>,
     size: std::sync::Mutex<portable_pty::PtySize>,
-    output: std::sync::Mutex<Option<std::sync::mpsc::Sender<Vec<u8>>>>,
-    reader: std::sync::Mutex<Option<std::sync::mpsc::Receiver<Vec<u8>>>>,
-    /// Set when it ended.
+    /// Its events (`term.data`, `term.exit`), followed from its start
+    /// until its reader takes them.
+    events: std::sync::Mutex<Option<tokio::sync::mpsc::UnboundedReceiver<Event>>>,
+    /// Set when its output ended.
     ended: (std::sync::Mutex<bool>, std::sync::Condvar),
 }
 
 impl TermShared {
+    /// Start it running `cmd`: the server's shell ([`SERVER_SHELL`]), or
+    /// the program as it is, with its folder and the environment the
+    /// editor gave it; its output followed from then on.
+    fn start(&self, cmd: &portable_pty::CommandBuilder) -> anyhow::Result<()> {
+        let size = *self.size.lock().unwrap_or_else(|e| e.into_inner());
+        let argv: Vec<String> = cmd
+            .get_argv()
+            .iter()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        let mut req = msg::TermOpen {
+            cols: size.cols,
+            rows: size.rows,
+            px_width: size.pixel_width,
+            px_height: size.pixel_height,
+            ..Default::default()
+        };
+        if argv.first().is_some_and(|p| p != SERVER_SHELL) {
+            req.cwd = cmd.get_cwd().map(|c| c.to_string_lossy().into_owned());
+            req.env = cmd
+                .iter_extra_env_as_str()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect();
+            // What it took out of the environment it was given.
+            req.env_remove = std::env::vars_os()
+                .filter_map(|(k, _)| k.into_string().ok())
+                .filter(|k| cmd.get_env(k).is_none())
+                .collect();
+            req.argv = Some(argv);
+        }
+        let opened = match self.client.call_here(&req) {
+            // The editor's trust allows a terminal: so does the server's
+            // workspace, now.
+            Err(e)
+                if error_code(&e) == Some("untrusted")
+                    && self.trust.level() == TrustLevel::Trusted =>
+            {
+                self.client.call_here(&msg::WorkspaceTrust {})?;
+                self.client.call_here(&req)
+            }
+            other => other,
+        }?;
+        let id = opened.term;
+        // Its output from the start: what came before this was kept for
+        // whoever follows it.
+        *self.events.lock().unwrap_or_else(|e| e.into_inner()) =
+            Some(self.client.follow(Route::Term(id)));
+        *self.term.lock().unwrap_or_else(|e| e.into_inner()) = Some(id);
+        Ok(())
+    }
+
     fn term(&self) -> Option<u64> {
         *self.term.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Output read from the terminal, to its reader.
-    fn deliver(&self, bytes: Vec<u8>) {
-        let out = self.output.lock().unwrap_or_else(|e| e.into_inner());
-        // A reader that went away: the terminal is closing.
-        if let Some(tx) = out.as_ref() {
-            #[allow(clippy::let_underscore_must_use)]
-            let _ = tx.send(bytes);
-        }
-    }
-
+    /// Its output ended (it exited, or the connection went): no more is
+    /// followed.
     fn end(&self) {
-        self.output.lock().unwrap_or_else(|e| e.into_inner()).take();
+        if let Some(term) = self.term() {
+            self.client.unfollow(Route::Term(term));
+        }
         let (lock, cv) = &self.ended;
         *lock.lock().unwrap_or_else(|e| e.into_inner()) = true;
         cv.notify_all();
@@ -1186,17 +1093,32 @@ impl TermShared {
     fn has_ended(&self) -> bool {
         *self.ended.0.lock().unwrap_or_else(|e| e.into_inner())
     }
+
+    /// What runs in it, when the server is this process: a client
+    /// elsewhere reads none of the server's processes as its own.
+    fn processes(&self) -> msg::TermProcesses {
+        let Some(term) = self.term() else {
+            return Default::default();
+        };
+        match self.client.call_here(&msg::TermProcessesGet { term }) {
+            Ok(p) if p.process == std::process::id() => p,
+            Ok(_) => Default::default(),
+            Err(e) => {
+                tracing::debug!("workspace server: terminal {term}'s processes: {e}");
+                Default::default()
+            }
+        }
+    }
 }
 
 impl portable_pty::PtySystem for ServerPty {
     fn openpty(&self, size: portable_pty::PtySize) -> anyhow::Result<portable_pty::PtyPair> {
-        let (tx, rx) = std::sync::mpsc::channel();
         let shared = Arc::new(TermShared {
-            link: self.link.clone(),
+            client: self.client.clone(),
+            trust: self.trust.clone(),
             term: std::sync::Mutex::new(None),
             size: std::sync::Mutex::new(size),
-            output: std::sync::Mutex::new(Some(tx)),
-            reader: std::sync::Mutex::new(Some(rx)),
+            events: std::sync::Mutex::new(None),
             ended: (std::sync::Mutex::new(false), std::sync::Condvar::new()),
         });
         Ok(portable_pty::PtyPair {
@@ -1213,29 +1135,36 @@ impl portable_pty::SlavePty for ServerSlave {
         &self,
         cmd: portable_pty::CommandBuilder,
     ) -> anyhow::Result<Box<dyn portable_pty::Child + Send + Sync>> {
-        let sh = &self.0;
-        let size = *sh.size.lock().unwrap_or_else(|e| e.into_inner());
-        let id = sh.link.open(size, cmd, sh.clone())?;
-        *sh.term.lock().unwrap_or_else(|e| e.into_inner()) = Some(id);
-        Ok(Box::new(ServerChild(sh.clone())))
+        self.0.start(&cmd)?;
+        Ok(Box::new(ServerChild(self.0.clone())))
     }
 }
 
 struct ServerMaster(Arc<TermShared>);
 
-/// A terminal's output, read on the terminal manager's reader thread.
+/// A terminal's output, read on the terminal manager's reader thread (no
+/// runtime's) as the server sends it.
 struct ServerReader {
-    rx: std::sync::mpsc::Receiver<Vec<u8>>,
+    shared: Arc<TermShared>,
+    events: tokio::sync::mpsc::UnboundedReceiver<Event>,
     pending: Vec<u8>,
 }
 
 impl std::io::Read for ServerReader {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-        if self.pending.is_empty() {
-            match self.rx.recv() {
-                Ok(bytes) => self.pending = bytes,
-                // It ended.
-                Err(_) => return Ok(0),
+        use base64::Engine;
+        while self.pending.is_empty() {
+            match self.events.blocking_recv() {
+                Some(Event::TermData(d)) => {
+                    if let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(&d.data) {
+                        self.pending = bytes;
+                    }
+                }
+                Some(Event::TermExit { .. }) | None => {
+                    self.shared.end();
+                    return Ok(0);
+                }
+                Some(_) => {}
             }
         }
         let n = buf.len().min(self.pending.len());
@@ -1245,17 +1174,32 @@ impl std::io::Read for ServerReader {
     }
 }
 
+impl Drop for ServerReader {
+    /// Nobody reads it any more: its output is over for its child too.
+    fn drop(&mut self) {
+        if !self.shared.has_ended() {
+            self.shared.end();
+        }
+    }
+}
+
 /// A terminal's input, written on the terminal manager's writer thread.
 struct ServerWriter(Arc<TermShared>);
 
 impl std::io::Write for ServerWriter {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        use base64::Engine;
         let Some(term) = self.0.term() else {
             return Err(std::io::Error::other("the terminal has not started"));
         };
+        let req = msg::TermInput {
+            term,
+            data: String::new(),
+            data64: Some(base64::engine::general_purpose::STANDARD.encode(buf)),
+        };
         self.0
-            .link
-            .input(term, buf)
+            .client
+            .call_here(&req)
             .map_err(|e| std::io::Error::other(e.to_string()))?;
         Ok(buf.len())
     }
@@ -1269,7 +1213,13 @@ impl portable_pty::MasterPty for ServerMaster {
     fn resize(&self, size: portable_pty::PtySize) -> anyhow::Result<()> {
         *self.0.size.lock().unwrap_or_else(|e| e.into_inner()) = size;
         if let Some(term) = self.0.term() {
-            self.0.link.resize(term, size)?;
+            self.0.client.call_here(&msg::TermResize {
+                term,
+                cols: size.cols,
+                rows: size.rows,
+                px_width: size.pixel_width,
+                px_height: size.pixel_height,
+            })?;
         }
         Ok(())
     }
@@ -1279,15 +1229,16 @@ impl portable_pty::MasterPty for ServerMaster {
     }
 
     fn try_clone_reader(&self) -> anyhow::Result<Box<dyn std::io::Read + Send>> {
-        let rx = self
+        let events = self
             .0
-            .reader
+            .events
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .take()
-            .ok_or_else(|| anyhow!("a server terminal's output has one reader"))?;
+            .ok_or_else(|| anyhow!("a server terminal's output has one reader, once it started"))?;
         Ok(Box::new(ServerReader {
-            rx,
+            shared: self.0.clone(),
+            events,
             pending: Vec::new(),
         }))
     }
@@ -1298,23 +1249,19 @@ impl portable_pty::MasterPty for ServerMaster {
 
     #[cfg(unix)]
     fn process_group_leader(&self) -> Option<libc::pid_t> {
-        self.0
-            .term()
-            .and_then(|t| self.0.link.processes(t).foreground)
+        self.0.processes().foreground
     }
 
-    /// The server's PTY master, when the server is in this process (it
-    /// stays open while the terminal does).
+    /// The server's PTY master, when the server is this process (it stays
+    /// open while the terminal does).
     #[cfg(unix)]
     fn as_raw_fd(&self) -> Option<std::os::unix::io::RawFd> {
-        self.0
-            .term()
-            .and_then(|t| self.0.link.processes(t).master_fd)
+        self.0.processes().master_fd
     }
 
     #[cfg(unix)]
     fn tty_name(&self) -> Option<std::path::PathBuf> {
-        self.0.term().and_then(|t| self.0.link.processes(t).tty)
+        self.0.processes().tty.map(PathBuf::from)
     }
 }
 
@@ -1332,8 +1279,8 @@ impl portable_pty::ChildKiller for ServerChild {
     fn kill(&mut self) -> std::io::Result<()> {
         if let Some(term) = self.0.term() {
             self.0
-                .link
-                .close(term)
+                .client
+                .call_here(&msg::TermClose { term })
                 .map_err(|e| std::io::Error::other(e.to_string()))?;
         }
         Ok(())
@@ -1362,7 +1309,7 @@ impl portable_pty::Child for ServerChild {
     }
 
     fn process_id(&self) -> Option<u32> {
-        self.0.term().and_then(|t| self.0.link.processes(t).pid)
+        self.0.processes().pid
     }
 
     #[cfg(windows)]
@@ -1383,7 +1330,7 @@ pub fn connect(
     let runtime = LiveRuntime::multi_thread("workspace-server", 2)
         .context("cannot start the workspace server's runtime")?;
     let rt = runtime.clone();
-    let (authority, client, channel) = runtime.block_on(async move {
+    let (client, filesystem, label) = runtime.block_on(async {
         // Open the workspace, then say hello as a client viewing it.
         let (opener, _) = Client::connect(addr, None).await?;
         let opened = opener
@@ -1396,78 +1343,47 @@ pub fn connect(
             .with_context(|| format!("cannot open {} on the workspace server", root.display()))?;
         drop(opener);
         let (client, _) = Client::connect(addr, Some(opened.workspace.id)).await?;
-
-        // The agent, over a pipe: its first line says it is ready.
-        let pipe = client.open_pipe(&msg::AgentOpen {}).await?;
-        let Pipe {
-            stdin,
-            stdout,
-            mut stderr,
-            ..
-        } = pipe;
-        let _drain = tokio::spawn(async move {
-            // The agent's diagnostics are not read; this only keeps its
-            // stream from filling up.
-            #[allow(clippy::let_underscore_must_use)]
-            let _ = tokio::io::copy(&mut stderr, &mut tokio::io::sink()).await;
-        });
-        let mut reader = tokio::io::BufReader::new(stdout);
-        let mut ready = String::new();
-        reader.read_line(&mut ready).await?;
-        let ready: AgentResponse = serde_json::from_str(&ready)
-            .map_err(|e| anyhow!("the agent did not start on the server's host: {e}: {ready:?}"))?;
-        if !ready.is_ready() {
-            return Err(anyhow!("the agent did not say it is ready"));
-        }
-        let channel = Arc::new(AgentChannel::from_transport(
-            reader,
-            stdin,
-            DEFAULT_DATA_CHANNEL_CAPACITY,
-        ));
         let label = format!("server {addr}");
-        let filesystem = RemoteFileSystem::new(channel.clone(), label.clone());
-        filesystem.prime_sys_info().await?;
-        let process_spawner: Arc<dyn ProcessSpawner> = Arc::new(RemoteProcessSpawner::new(
-            channel.clone(),
-            env.clone(),
-            trust.clone(),
-        ));
-        let long_running = Arc::new(ServerLongRunningSpawner {
-            client: client.clone(),
-            trust: trust.clone(),
-            probe: process_spawner.clone(),
-            runtime: rt.clone(),
-        });
-        let authority = Authority {
-            filesystem: Arc::new(filesystem),
-            process_spawner,
-            long_running_spawner: long_running,
-            // The user's shell on the server's host, as the server starts
-            // it; an agent's command line runs in it (`terminal_command`).
-            terminal_wrapper: TerminalWrapper {
-                command: SERVER_SHELL.to_string(),
-                args: Vec::new(),
-                manages_cwd: true,
-                pty: Some(PtyHost(Arc::new(ServerPty::remote(
-                    client.clone(),
-                    trust.clone(),
-                    rt.clone(),
-                )))),
-            },
-            display_label: label,
-            path_translation: None,
-            workspace_trust: trust,
-            env_provider: env,
-            command_wrap: CommandWrap::Direct,
-            shared_docs: Some(SharedDocs::new(client.clone(), rt.clone())),
-        };
-        Ok::<_, anyhow::Error>((authority, client, channel))
+        let filesystem = ServerFileSystem::connect(client.clone(), trust.clone(), label.clone())
+            .await
+            .context("the workspace server's files cannot be reached")?;
+        Ok::<_, anyhow::Error>((client, filesystem, label))
     })?;
+    let process_spawner: Arc<dyn ProcessSpawner> =
+        Arc::new(ServerProcessSpawner::new(client.clone(), trust.clone()));
+    let long_running = Arc::new(ServerLongRunningSpawner {
+        client: client.clone(),
+        trust: trust.clone(),
+        probe: process_spawner.clone(),
+        runtime: rt,
+    });
+    let authority = Authority {
+        filesystem: Arc::new(filesystem),
+        process_spawner,
+        long_running_spawner: long_running,
+        // The user's shell on the server's host, as the server starts it;
+        // an agent's command runs as it is (`terminal_command`).
+        terminal_wrapper: TerminalWrapper {
+            command: SERVER_SHELL.to_string(),
+            args: Vec::new(),
+            manages_cwd: true,
+            pty: Some(PtyHost(Arc::new(ServerPty::new(
+                client.clone(),
+                trust.clone(),
+            )))),
+        },
+        display_label: label,
+        path_translation: None,
+        workspace_trust: trust,
+        env_provider: env,
+        command_wrap: CommandWrap::Direct,
+        // Its language servers are not shared: the editor runs its own.
+        shared_docs: Some(SharedDocs::new(client.clone(), None)),
+    };
     Ok((
         authority,
         Keepalive {
             _client: client,
-            _channel: channel,
             _runtime: runtime,
         },
     ))
@@ -1484,6 +1400,15 @@ pub fn host_env_of(authority: &Authority, dirs: &crate::config_io::DirectoryCont
         filesystem: Some(authority.filesystem.clone()),
         dirs: Some(dirs.clone()),
     }
+}
+
+/// A server failure as the `io::Error` the editor's file operations report:
+/// its kind kept when it was one.
+fn io_error(e: anyhow::Error) -> std::io::Error {
+    let kind = crate::workspace_server::protocol::client::io_kind(&e)
+        .or_else(|| e.downcast_ref::<std::io::Error>().map(|io| io.kind()))
+        .unwrap_or(std::io::ErrorKind::Other);
+    std::io::Error::new(kind, e.to_string())
 }
 
 #[cfg(test)]

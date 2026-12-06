@@ -391,3 +391,54 @@ fn sync_map_maps_as_the_editor_does() {
     }
     assert!(error().contains("anchors"), "{}", error());
 }
+
+/// Primitives as `ot_rebase` takes them: kind (0 insert, 1 delete), place,
+/// and length.
+fn ot_batch(input: &mut Vec<u8>, prims: &[[u32; 3]]) {
+    input.extend(encoded_word(word(prims.len())));
+    for p in prims {
+        for w in p {
+            input.extend(encoded_word(*w));
+        }
+    }
+}
+
+#[test]
+fn ot_rebase_moves_edits_as_the_editor_does() {
+    // Ours: one batch sent (delete bytes 1..5), one not (insert 2 bytes at
+    // 0, then delete byte 9). Theirs: insert 2 bytes at 3 (inside the range
+    // we delete). One undo step: insert 1 byte at 6.
+    let mut input = encoded_word(2);
+    ot_batch(&mut input, &[[1, 1, 4]]);
+    ot_batch(&mut input, &[[0, 0, 2], [1, 9, 1]]);
+    ot_batch(&mut input, &[[0, 3, 2]]);
+    input.extend(encoded_word(1));
+    ot_batch(&mut input, &[[0, 6, 1]]);
+    // SAFETY: the pointer and length are the vector's; the answer is read
+    // before the next call.
+    let got = unsafe {
+        let answer = ot_rebase(input.as_ptr(), word(input.len()));
+        assert!(!answer.is_null(), "{}", error());
+        answer_words(answer)
+    };
+    #[rustfmt::skip]
+    let want = vec![
+        2,
+        // Our deletion, split around their insertion.
+        2, 1, 1, 2, 1, 3, 2,
+        // Our insertion (the first of its batch) stays; the deletion moves
+        // past their two bytes.
+        2, 0, 0, 0, 1, 11, 1,
+        // Theirs, past our deletion and insertion: at 1 + 2.
+        1, 0, 3, 0,
+        // The undo step, past theirs (which now inserts at 3).
+        1, 0, 8, 0,
+    ];
+    assert_eq!(got, want);
+    // A malformed list fails, said why.
+    // SAFETY: as above.
+    unsafe {
+        assert!(ot_rebase(input.as_ptr(), 6).is_null());
+    }
+    assert!(error().contains("edits"), "{}", error());
+}

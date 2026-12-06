@@ -66,7 +66,7 @@ test.describe("image_viewer", () => {
   // The program: one that places a 2 × 2 red picture over 4 × 2 cells with
   // the kitty graphics protocol, whatever the file.
   const draw = "printf '\\033_Ga=T,f=24,s=2,v=2,c=4,r=2,q=2;/wAA/wAA/wAA/wAA\\033\\\\'";
-  const server = useServer({ "photo.png": PNG }, null, null, {
+  const server = useServer({ "photo.png": PNG }, null, {
     editor: { external_image_programs: true },
     plugins: { image_viewer: { settings: { command: "sh", args: ["-c", draw, "sh", "{file}"] } } },
   });
@@ -94,7 +94,7 @@ test.describe("image_viewer, a file changing", () => {
   // The program: one that places a 2 × 2 picture over 4 × 2 cells, its
   // pixels the file's text (base64 RGB).
   const draw = "printf '\\033_Ga=T,f=24,s=2,v=2,c=4,r=2,q=2;%s\\033\\\\' \"$(cat \"$1\")\"";
-  const server = useServer({ "pixels.png": "/wAA/wAA/wAA/wAA" }, null, null, {
+  const server = useServer({ "pixels.png": "/wAA/wAA/wAA/wAA" }, null, {
     editor: { external_image_programs: true },
     plugins: { image_viewer: { settings: { command: "sh", args: ["-c", draw, "sh", "{file}"] } } },
   });
@@ -122,7 +122,7 @@ test.describe("display math", () => {
   // The math program: one that prints the formula it is given, marked.
   const server = useServer({
     "math.md": "# Math\n\n$$ x^2 $$\n\nBetween.\n\n$$\ny^2\n$$\n\nAfter.\n",
-  }, null, null, {
+  }, null, {
     plugins: { markdown_compose: { settings: { renderers: { math: { command: "sh", args: ["-c", "printf 'DRAWN %s\\n' \"$1\"", "sh", "{source}"] } } } } },
   });
 

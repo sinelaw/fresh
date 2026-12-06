@@ -44,6 +44,9 @@ runtime = [
     "syntect/default-themes",
 ]
 tree-sitter = ["fresh-languages/bundled-languages"]
+# ts-rs's derive on the types the workspace server's wire types use, for
+# generating the web client's (`fresh-editor`'s `ts` feature).
+ts = ["dep:ts-rs"]
 wasm = [
     "dep:crossterm",
     "dep:syntect",
@@ -56,6 +59,7 @@ wasm = [
 ]
 
 [dependencies]
+ts-rs = { workspace = true, optional = true }
 fresh-core.workspace = true
 fresh-i18n.workspace = true
 fresh-markers.workspace = true

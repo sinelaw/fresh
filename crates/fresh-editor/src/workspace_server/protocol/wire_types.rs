@@ -1,0 +1,573 @@
+//! The web client's wire types (`web-client/types/wire.d.js`), generated
+//! from [`super::msg`]: every reply, and every type a reply holds, as
+//! ts-rs describes it, written as the declarations the client's checker
+//! (inty) reads. `generate_wire_types` prints them; CI checks the
+//! committed file is what it prints.
+//!
+//! ts-rs writes TypeScript; inty's annotations are close to it, so its
+//! declarations are read ([`Ty::parse`]) and written again ([`Ty::write`]):
+//! `number` is `Number`, `Array<T>` is `T[]`, a map is a `Dict`, an optional
+//! field may be `Undefined`, and `serde_json::Value` is the client's `Json`.
+
+use std::any::TypeId;
+use std::collections::{BTreeMap, HashSet};
+
+use ts_rs::{Config, TypeVisitor, TS};
+
+/// The declarations, as the committed `wire.d.js` holds them.
+pub fn declarations() -> String {
+    let cfg = Config::new().with_large_int("number");
+    let mut found = Found {
+        cfg: &cfg,
+        seen: HashSet::new(),
+        ids: BTreeMap::new(),
+        decls: BTreeMap::new(),
+    };
+    super::msg::visit_replies(&mut found);
+    // `serde_json::Value`, which ts-rs leaves undeclared.
+    found.decls.insert(
+        "Json".into(),
+        (
+            vec!["A JSON value (`serde_json::Value`).".into()],
+            "/** type Json = Null | Boolean | Number | String | Json[] | Dict<Json> */".into(),
+        ),
+    );
+    let mut out = String::from(
+        "// The workspace server's replies, as the web client reads them: generated\n\
+         // from `src/workspace_server/protocol/msg.rs` (ts-rs) by\n\
+         //   cargo run -p fresh-editor --features ts --bin generate_wire_types \\\n\
+         //     > crates/fresh-editor/web-client/types/wire.d.js\n\
+         // Do not edit: change the Rust types and generate it again (CI checks it\n\
+         // is current).\n",
+    );
+    for (_, (docs, decl)) in found.decls {
+        out.push('\n');
+        for line in docs {
+            out.push_str(format!("// {line}").trim_end());
+            out.push('\n');
+        }
+        out.push_str(&decl);
+        out.push('\n');
+    }
+    out
+}
+
+/// The types met from the replies on: each declared one's docs and its
+/// declaration, by name.
+struct Found<'a> {
+    cfg: &'a Config,
+    seen: HashSet<TypeId>,
+    ids: BTreeMap<String, &'static str>,
+    decls: BTreeMap<String, (Vec<String>, String)>,
+}
+
+/// The names TypeScript itself gives (a primitive, an array, a map), which
+/// have no declaration of their own.
+const BUILT_IN: &[&str] = &[
+    "number",
+    "bigint",
+    "string",
+    "boolean",
+    "null",
+    "undefined",
+    "unknown",
+    "any",
+    "never",
+    "Array",
+    "Record",
+];
+
+/// `serde_json::Value`: the client's `Json`.
+const JSON_VALUE: &str = "JsonValue";
+
+impl TypeVisitor for Found<'_> {
+    fn visit<T: TS + 'static + ?Sized>(&mut self) {
+        if !self.seen.insert(TypeId::of::<T>()) {
+            return;
+        }
+        // The name up to its type arguments (`ident` is not defined for
+        // every type).
+        let name = T::name(self.cfg);
+        let ident = name.split('<').next().unwrap_or_default().to_string();
+        let declared = !wraps_its_argument::<T>(self.cfg, &name)
+            && !BUILT_IN.contains(&ident.as_str())
+            && ident != JSON_VALUE
+            && ident.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+            && ident.starts_with(|c: char| c.is_ascii_uppercase());
+        if declared {
+            let id = std::any::type_name::<T::WithoutGenerics>();
+            if let Some(other) = self.ids.insert(ident.clone(), id) {
+                assert_eq!(
+                    other, id,
+                    "two types are named `{ident}`: give one a `#[ts(rename)]`"
+                );
+                return;
+            }
+            let decl = <T::WithoutGenerics as TS>::decl(self.cfg);
+            let docs = T::docs().map(|d| doc_lines(&d)).unwrap_or_default();
+            self.decls.insert(ident, (docs, declaration(&decl)));
+        }
+        T::visit_dependencies(self);
+        T::visit_generics(self);
+    }
+}
+
+/// Whether `T` is a wrapper (a `Box`, an `Arc`) that takes the name of its
+/// type argument: it has no declaration of its own.
+fn wraps_its_argument<T: TS + 'static + ?Sized>(cfg: &Config, name: &str) -> bool {
+    struct Names<'a>(&'a Config, Vec<String>);
+    impl TypeVisitor for Names<'_> {
+        fn visit<A: TS + 'static + ?Sized>(&mut self) {
+            self.1.push(A::name(self.0));
+        }
+    }
+    let mut args = Names(cfg, Vec::new());
+    T::visit_generics(&mut args);
+    args.1.iter().any(|a| a == name)
+}
+
+/// A JSDoc comment's lines.
+fn doc_lines(jsdoc: &str) -> Vec<String> {
+    let body = jsdoc
+        .trim()
+        .trim_start_matches("/**")
+        .trim_end_matches("*/");
+    let lines: Vec<String> = body
+        .lines()
+        .map(|l| l.trim().trim_start_matches('*').trim().to_string())
+        .collect();
+    let first = lines
+        .iter()
+        .position(|l| !l.is_empty())
+        .unwrap_or(lines.len());
+    let last = lines
+        .iter()
+        .rposition(|l| !l.is_empty())
+        .map_or(first, |i| i + 1);
+    lines[first..last].to_vec()
+}
+
+/// ts-rs's `type Name<P> = T;` as inty's `/** type Name<P> = T */`.
+fn declaration(ts: &str) -> String {
+    let mut p = Parser::new(ts);
+    p.expect_word("type");
+    let name = p.word();
+    let mut params = Vec::new();
+    if p.eat("<") {
+        loop {
+            params.push(p.word());
+            if !p.eat(",") {
+                break;
+            }
+        }
+        p.expect(">");
+    }
+    p.expect("=");
+    let ty = Ty::parse(&mut p);
+    p.eat(";");
+    p.end();
+    let head = if params.is_empty() {
+        format!("type {name} =")
+    } else {
+        format!("type {name}<{}> =", params.join(", "))
+    };
+    let one_line = format!("/** {head} {} */", ty.write());
+    if one_line.len() <= 100 {
+        return one_line;
+    }
+    match &ty {
+        Ty::Object(fields) => {
+            let mut out = format!("/** {head} {{\n");
+            for f in fields {
+                out.push_str(&format!(" *   {},\n", f.write()));
+            }
+            out.push_str(" * } */");
+            out
+        }
+        Ty::Union(members) => {
+            let mut out = format!("/** {head}\n");
+            for m in members {
+                out.push_str(&format!(" *   | {}\n", m.write()));
+            }
+            out.pop();
+            out.push_str(" */");
+            out
+        }
+        _ => one_line,
+    }
+}
+
+/// A type as ts-rs writes it.
+#[derive(Debug, Clone, PartialEq)]
+enum Ty {
+    /// `Number`, `String`, `Boolean`, `Null`, `Undefined`, `Json`.
+    Prim(&'static str),
+    /// A string literal (an enum's tag or unit variant).
+    Literal(String),
+    /// A declared type, with its arguments.
+    Named(String, Vec<Ty>),
+    Array(Box<Ty>),
+    Tuple(Vec<Ty>),
+    Object(Vec<Field>),
+    /// A map from strings.
+    Dict(Box<Ty>),
+    Union(Vec<Ty>),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct Field {
+    name: String,
+    ty: Ty,
+}
+
+impl Field {
+    fn write(&self) -> String {
+        let name = if is_ident(&self.name) {
+            self.name.clone()
+        } else {
+            format!("\"{}\"", self.name)
+        };
+        format!("{name}: {}", self.ty.write())
+    }
+}
+
+fn is_ident(s: &str) -> bool {
+    s.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+        && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+impl Ty {
+    /// `A | B`, flattened, `Null` last.
+    fn union(members: Vec<Ty>) -> Ty {
+        let mut flat = Vec::new();
+        for m in members {
+            match m {
+                Ty::Union(ms) => flat.extend(ms),
+                m if !flat.contains(&m) => flat.push(m),
+                _ => {}
+            }
+        }
+        let (nulls, mut rest): (Vec<Ty>, Vec<Ty>) = flat
+            .into_iter()
+            .partition(|t| matches!(t, Ty::Prim("Null" | "Undefined")));
+        rest.extend(nulls);
+        if rest.len() == 1 {
+            rest.pop().expect("one member")
+        } else {
+            Ty::Union(rest)
+        }
+    }
+
+    fn parse(p: &mut Parser) -> Ty {
+        p.eat("|");
+        let mut members = vec![Ty::parse_intersection(p)];
+        while p.eat("|") {
+            members.push(Ty::parse_intersection(p));
+        }
+        Ty::union(members)
+    }
+
+    /// `A & B`: objects merged (a flattened struct, an internally tagged
+    /// variant).
+    fn parse_intersection(p: &mut Parser) -> Ty {
+        let first = Ty::parse_postfix(p);
+        if !p.peek_is("&") {
+            return first;
+        }
+        let mut fields = match first {
+            Ty::Object(fields) => fields,
+            other => panic!("an intersection with {other:?}: only objects merge"),
+        };
+        while p.eat("&") {
+            match Ty::parse_postfix(p) {
+                Ty::Object(more) => fields.extend(more),
+                other => panic!("an intersection with {other:?}: only objects merge"),
+            }
+        }
+        Ty::Object(fields)
+    }
+
+    fn parse_postfix(p: &mut Parser) -> Ty {
+        let mut t = Ty::parse_primary(p);
+        while p.peek_is("[") && p.peek_at(1) == Some("]") {
+            p.expect("[");
+            p.expect("]");
+            t = Ty::Array(Box::new(t));
+        }
+        t
+    }
+
+    fn parse_primary(p: &mut Parser) -> Ty {
+        if p.eat("(") {
+            let t = Ty::parse(p);
+            p.expect(")");
+            return t;
+        }
+        if p.eat("[") {
+            let mut items = Vec::new();
+            while !p.eat("]") {
+                items.push(Ty::parse(p));
+                p.eat(",");
+            }
+            return Ty::Tuple(items);
+        }
+        if p.eat("{") {
+            return Ty::parse_object(p);
+        }
+        let tok = p.next();
+        if let Some(s) = tok.strip_prefix('"') {
+            return Ty::Literal(s.trim_end_matches('"').to_string());
+        }
+        match tok.as_str() {
+            "number" | "bigint" => Ty::Prim("Number"),
+            "string" => Ty::Prim("String"),
+            "boolean" => Ty::Prim("Boolean"),
+            "null" => Ty::Prim("Null"),
+            "undefined" => Ty::Prim("Undefined"),
+            JSON_VALUE | "unknown" | "any" => Ty::Prim("Json"),
+            "Array" => {
+                p.expect("<");
+                let t = Ty::parse(p);
+                p.expect(">");
+                Ty::Array(Box::new(t))
+            }
+            "Record" => {
+                p.expect("<");
+                let _key = Ty::parse(p);
+                p.expect(",");
+                // ts-rs's empty struct: `Record<symbol, never>`.
+                if p.eat("never") {
+                    p.expect(">");
+                    return Ty::Object(Vec::new());
+                }
+                let t = Ty::parse(p);
+                p.expect(">");
+                Ty::Dict(Box::new(t))
+            }
+            name if is_ident(name) => {
+                let mut args = Vec::new();
+                if p.eat("<") {
+                    loop {
+                        args.push(Ty::parse(p));
+                        if !p.eat(",") {
+                            break;
+                        }
+                    }
+                    p.expect(">");
+                }
+                Ty::Named(name.to_string(), args)
+            }
+            other => panic!("unexpected `{other}` in a type"),
+        }
+    }
+
+    /// After `{`: fields, or a map's `[key in K]?: V`.
+    fn parse_object(p: &mut Parser) -> Ty {
+        if p.eat("[") {
+            p.word();
+            p.expect_word("in");
+            let _key = Ty::parse(p);
+            p.expect("]");
+            p.eat("?");
+            p.expect(":");
+            let t = Ty::parse(p);
+            p.eat(",");
+            p.eat(";");
+            p.expect("}");
+            return Ty::Dict(Box::new(t));
+        }
+        let mut fields = Vec::new();
+        while !p.eat("}") {
+            let tok = p.next();
+            let name = tok.trim_matches('"').to_string();
+            let optional = p.eat("?");
+            p.expect(":");
+            let ty = Ty::parse(p);
+            let ty = if optional {
+                Ty::union(vec![ty, Ty::Prim("Undefined")])
+            } else {
+                ty
+            };
+            fields.push(Field { name, ty });
+            if !p.eat(",") {
+                p.eat(";");
+            }
+        }
+        Ty::Object(fields)
+    }
+
+    /// As inty reads it.
+    fn write(&self) -> String {
+        match self {
+            Ty::Prim(p) => p.to_string(),
+            Ty::Literal(s) => format!("\"{s}\""),
+            Ty::Named(n, args) if args.is_empty() => n.clone(),
+            Ty::Named(n, args) => format!(
+                "{n}<{}>",
+                args.iter().map(Ty::write).collect::<Vec<_>>().join(", ")
+            ),
+            Ty::Array(t) => match **t {
+                Ty::Union(_) => format!("({})[]", t.write()),
+                _ => format!("{}[]", t.write()),
+            },
+            Ty::Tuple(items) => format!(
+                "[{}]",
+                items.iter().map(Ty::write).collect::<Vec<_>>().join(", ")
+            ),
+            Ty::Object(fields) if fields.is_empty() => "{}".to_string(),
+            Ty::Object(fields) => format!(
+                "{{{}}}",
+                fields
+                    .iter()
+                    .map(Field::write)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+            Ty::Dict(t) => format!("Dict<{}>", t.write()),
+            Ty::Union(ms) => ms.iter().map(Ty::write).collect::<Vec<_>>().join(" | "),
+        }
+    }
+}
+
+/// ts-rs's TypeScript as tokens, its comments dropped.
+struct Parser {
+    tokens: Vec<String>,
+    at: usize,
+}
+
+impl Parser {
+    fn new(ts: &str) -> Self {
+        let mut tokens = Vec::new();
+        let chars: Vec<char> = ts.chars().collect();
+        let mut i = 0;
+        while i < chars.len() {
+            let c = chars[i];
+            if c.is_whitespace() {
+                i += 1;
+            } else if c == '/' && chars.get(i + 1) == Some(&'*') {
+                // A comment, to its end.
+                i += 2;
+                while i + 1 < chars.len() && !(chars[i] == '*' && chars[i + 1] == '/') {
+                    i += 1;
+                }
+                i += 2;
+            } else if c == '/' && chars.get(i + 1) == Some(&'/') {
+                while i < chars.len() && chars[i] != '\n' {
+                    i += 1;
+                }
+            } else if c == '"' {
+                let start = i;
+                i += 1;
+                while i < chars.len() && chars[i] != '"' {
+                    if chars[i] == '\\' {
+                        i += 1;
+                    }
+                    i += 1;
+                }
+                i += 1;
+                tokens.push(chars[start..i].iter().collect());
+            } else if c.is_ascii_alphanumeric() || c == '_' || c == '$' {
+                let start = i;
+                while i < chars.len()
+                    && (chars[i].is_ascii_alphanumeric() || chars[i] == '_' || chars[i] == '$')
+                {
+                    i += 1;
+                }
+                tokens.push(chars[start..i].iter().collect());
+            } else {
+                tokens.push(c.to_string());
+                i += 1;
+            }
+        }
+        Parser { tokens, at: 0 }
+    }
+
+    fn peek_at(&self, n: usize) -> Option<&str> {
+        self.tokens.get(self.at + n).map(String::as_str)
+    }
+
+    fn peek_is(&self, tok: &str) -> bool {
+        self.peek_at(0) == Some(tok)
+    }
+
+    fn next(&mut self) -> String {
+        let tok = self
+            .tokens
+            .get(self.at)
+            .cloned()
+            .unwrap_or_else(|| panic!("the type ends early: {:?}", self.tokens));
+        self.at += 1;
+        tok
+    }
+
+    fn eat(&mut self, tok: &str) -> bool {
+        let here = self.peek_is(tok);
+        if here {
+            self.at += 1;
+        }
+        here
+    }
+
+    fn expect(&mut self, tok: &str) {
+        let got = self.next();
+        assert_eq!(got, tok, "in {:?}", self.tokens);
+    }
+
+    fn expect_word(&mut self, word: &str) {
+        self.expect(word);
+    }
+
+    fn word(&mut self) -> String {
+        let w = self.next();
+        assert!(is_ident(&w), "a name, not `{w}`");
+        w
+    }
+
+    fn end(&self) {
+        assert_eq!(
+            self.at,
+            self.tokens.len(),
+            "left over: {:?}",
+            &self.tokens[self.at..]
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn typescript_reads_as_inty() {
+        assert_eq!(
+            declaration(
+                "type A = { /** Its id. */ id: number, path: string | null, \"t\": \"x\", \
+                 tags: Array<string>, m: { [key in string]?: Array<B | null> }, \
+                 p?: [number, number], };"
+            ),
+            // Past 100 columns, an object's fields go one to a line.
+            "/** type A = {\n \
+             *   id: Number,\n \
+             *   path: String | Null,\n \
+             *   t: \"x\",\n \
+             *   tags: String[],\n \
+             *   m: Dict<(B | Null)[]>,\n \
+             *   p: [Number, Number] | Undefined,\n \
+             * } */"
+        );
+        assert_eq!(
+            declaration(
+                "type P<T> = { \"t\": \"ins\", pos: number, text: T } | { \"t\": \"del\" };"
+            ),
+            "/** type P<T> = {t: \"ins\", pos: Number, text: T} | {t: \"del\"} */"
+        );
+        assert_eq!(
+            declaration("type K = { \"kind\": \"a\" } & { n: number } | \"b\";"),
+            "/** type K = {kind: \"a\", n: Number} | \"b\" */"
+        );
+        assert_eq!(
+            declaration("type E = Record<symbol, never>;"),
+            "/** type E = {} */"
+        );
+    }
+}

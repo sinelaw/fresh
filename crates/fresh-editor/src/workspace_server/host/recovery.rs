@@ -24,7 +24,10 @@
 //!   on either side of the write is settled at the next start, and an
 //!   interrupted write never leaves the file half-written without a copy.
 //! - **Restoring**: a document a client opens for a file takes the unsaved
-//!   text kept for that file that nobody holds, last edited under any root.
+//!   text kept for that file that nobody holds, last edited under any root;
+//!   so does one a client holds already when that text is let go later
+//!   (another editor that had the file open exits: `doc.recover`), the text
+//!   coming to every client holding it as an edit from the server.
 //!   When a client asks what is left to show (`doc.unshown`), the rest of
 //!   the unsaved text last edited on the workspace's root comes back, as
 //!   documents no client holds yet, modified ([`Doc::unshown`]): not when
@@ -42,11 +45,12 @@
 //!   once the document has an entry, read when the entry brings it back,
 //!   and deleted with the entry.
 
+use crate::model::ot::Prim;
 use crate::services::recovery::{
-    self, Content, RecoveryConfig, RecoveryEntry, RecoveryService, Restore,
+    self, Content, RecoveryConfig, RecoveryEntry, RecoveryService, Taken, Taking,
 };
 use crate::workspace::PersistedFileWorkspace;
-use crate::workspace_server::host::docs::{Doc, Docs, Origin};
+use crate::workspace_server::host::docs::{diff_bytes, Doc, Docs, Origin};
 use crate::workspace_server::host::root::Fs;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -56,6 +60,11 @@ use std::time::Duration;
 /// The prefix of an untitled document's name in its entry
 /// (`RecoveryMetadata::buffer_name`), before its number.
 const UNTITLED: &str = "Untitled-";
+
+/// How a restore edits a document a client holds: as an edit from the
+/// server that every client holding it applies (the workspace sequences and
+/// sends it, the document then unsaved), not under the clients' feet.
+pub type EditHeld<'a> = &'a mut dyn FnMut(&mut Doc, Vec<Prim>) -> anyhow::Result<()>;
 
 /// A workspace's hold on the recovery store.
 pub struct Recovery {
@@ -229,18 +238,32 @@ impl Recovery {
     /// workspace on the same root may open the file first, and it is that
     /// one's to show ([`Self::restore_file`]). Returns the documents that
     /// came back.
-    pub fn restore(&self, docs: &mut Docs, fs: &Fs, stable_id: &str) -> Vec<u64> {
-        self.restore_on_root(docs, fs, stable_id, true)
+    pub fn restore(
+        &self,
+        docs: &mut Docs,
+        fs: &Fs,
+        stable_id: &str,
+        held: EditHeld<'_>,
+    ) -> Vec<u64> {
+        self.restore_on_root(docs, fs, stable_id, true, held)
     }
 
     /// Bring back, when the workspace starts, the untitled documents last
     /// edited on its root that nobody holds, for a client to join by number
     /// (a browser reopening its tabs).
     pub fn restore_untitled(&self, docs: &mut Docs, fs: &Fs, stable_id: &str) -> Vec<u64> {
-        self.restore_on_root(docs, fs, stable_id, false)
+        // Untitled documents come back as new ones, which no client holds.
+        self.restore_on_root(docs, fs, stable_id, false, &mut |_, _| Ok(()))
     }
 
-    fn restore_on_root(&self, docs: &mut Docs, fs: &Fs, stable_id: &str, files: bool) -> Vec<u64> {
+    fn restore_on_root(
+        &self,
+        docs: &mut Docs,
+        fs: &Fs,
+        stable_id: &str,
+        files: bool,
+        held: EditHeld<'_>,
+    ) -> Vec<u64> {
         let canonical = self
             .root
             .canonicalize()
@@ -256,7 +279,7 @@ impl Recovery {
             .filter(|e| {
                 (files && e.metadata.original_path.is_some()) || untitled_number(e).is_some()
             })
-            .filter_map(|e| self.restore_entry(docs, fs, e))
+            .filter_map(|e| self.restore_entry(docs, fs, e, held))
             .collect();
         if !restored.is_empty() {
             tracing::info!(
@@ -268,18 +291,23 @@ impl Recovery {
         restored
     }
 
-    /// Document `id` was just opened for its file: the unsaved text kept
-    /// for that file that nobody holds, last edited under any root, comes
-    /// back into it.
-    pub fn restore_file(&self, docs: &mut Docs, fs: &Fs, id: u64) {
-        let Some(path) = docs
+    /// The unsaved text kept for document `id`'s file that nobody holds,
+    /// last edited under any root, comes back into it (just opened for its
+    /// file, or held by a client when that text was let go: `held` edits
+    /// it then), or beside it when it holds unsaved text of its own or the
+    /// file changed on disk since. Returns the document it went to.
+    pub fn restore_file(
+        &self,
+        docs: &mut Docs,
+        fs: &Fs,
+        id: u64,
+        held: EditHeld<'_>,
+    ) -> Option<u64> {
+        let path = docs
             .docs
             .get(&id)
             .and_then(|d| d.origin.path())
-            .map(Path::to_path_buf)
-        else {
-            return;
-        };
+            .map(Path::to_path_buf)?;
         let entry = self
             .service
             .lock()
@@ -287,63 +315,35 @@ impl Recovery {
             .list_recoverable(None, Some(self.host.as_deref()))
             .into_iter()
             .find(|e| e.metadata.original_path.as_deref() == Some(path.as_path()));
-        if let Some(entry) = entry {
-            self.restore_entry(docs, fs, &entry);
-        }
+        self.restore_entry(docs, fs, &entry?, held)
     }
 
     /// Take `entry` over and put its text in a document: its file's, or,
     /// when that file changed on disk since or its document already holds
     /// unsaved text of its own, an untitled copy beside it; an untitled
-    /// document for an untitled one. Returns the document; what it could
-    /// not restore stays in the store, said in the log.
-    fn restore_entry(&self, docs: &mut Docs, fs: &Fs, entry: &RecoveryEntry) -> Option<u64> {
+    /// document for an untitled one. A document a client holds is edited by
+    /// `held`. Returns the document; what it could not restore stays in the
+    /// store, said in the log.
+    fn restore_entry(
+        &self,
+        docs: &mut Docs,
+        fs: &Fs,
+        entry: &RecoveryEntry,
+        held: EditHeld<'_>,
+    ) -> Option<u64> {
         let mut service = self.service.lock().unwrap();
-        let entry = match service.claim(entry) {
-            Ok(Some(entry)) => entry,
-            Ok(None) => return None,
-            Err(e) => {
-                tracing::warn!("Failed to take over recovery entry {}: {e}", entry.id);
-                return None;
-            }
+        let Taking::Taken(Taken {
+            entry,
+            content,
+            mut copy_of,
+            incomplete: _,
+        }) = service.take(entry, entry.metadata.original_path.is_some())
+        else {
+            return None;
         };
         let give_back = |service: &mut RecoveryService, why: &str| {
-            tracing::warn!("Unsaved work in {} not restored: {why}", entry.id);
-            if let Err(e) = service.give_back(&entry.id) {
-                tracing::warn!("Failed to put back recovery entry {}: {e}", entry.id);
-            }
+            service.give_back_taken(&entry.id, why);
             None
-        };
-        let (content, mut copy_of) = match service.restore(&entry) {
-            Restore::Whole(content) => (Content::Whole(content), None),
-            Restore::Chunks(chunks) if entry.metadata.original_path.is_some() => {
-                (Content::Chunks(chunks), None)
-            }
-            Restore::Chunks(_) => {
-                return give_back(&mut service, "changes to a file it does not name")
-            }
-            Restore::Partial {
-                content,
-                found,
-                expected,
-            } => {
-                tracing::warn!(
-                    "Restored an unsaved document incompletely: {found} of {expected} bytes"
-                );
-                (Content::Whole(content), None)
-            }
-            Restore::Copy {
-                content,
-                original_path,
-            } => {
-                tracing::info!(
-                    "{} changed on disk since its unsaved changes were kept; restoring them as \
-                     a copy",
-                    original_path.display()
-                );
-                (Content::Whole(content), Some(original_path))
-            }
-            Restore::Kept { why, .. } => return give_back(&mut service, &why),
         };
         let id = match (&copy_of, entry.metadata.original_path.as_deref()) {
             (None, Some(path)) => match docs.load(path, fs.clone()) {
@@ -368,7 +368,38 @@ impl Recovery {
         let Some(d) = docs.docs.get_mut(&id) else {
             return give_back(&mut service, "its document went");
         };
-        recovery::fill(&mut d.buffer, content);
+        if d.clients.is_empty() {
+            recovery::fill(&mut d.buffer, content);
+        } else {
+            // A client holds it, clean: the text comes as an edit from the
+            // server, which every client holding it applies.
+            let prims = match content {
+                Content::Whole(bytes) => match d.full_bytes() {
+                    Ok(old) => diff_bytes(&old, &bytes),
+                    Err(e) => {
+                        return give_back(&mut service, &format!("cannot read its document: {e}"))
+                    }
+                },
+                Content::Chunks(chunks) => chunks
+                    .into_iter()
+                    .rev()
+                    .flat_map(|c| {
+                        let del = (c.original_len > 0).then_some(Prim::Del {
+                            pos: c.offset,
+                            len: c.original_len,
+                        });
+                        let ins = (!c.content.is_empty()).then(|| Prim::Ins {
+                            pos: c.offset,
+                            text: c.content.into(),
+                        });
+                        del.into_iter().chain(ins)
+                    })
+                    .collect(),
+            };
+            if let Err(e) = held(d, prims) {
+                return give_back(&mut service, &format!("its document took no edit: {e:#}"));
+            }
+        }
         d.buffer.set_backed_by(entry.handle());
         d.recovery = Some(entry.id.clone());
         d.unshown = d.clients.is_empty();
@@ -427,10 +458,10 @@ mod tests {
     /// A workspace server keeping its state in `data`, as a running one
     /// does (with a registry: its workspaces keep recovery).
     fn server(data: &Path) -> Orchestrator {
-        Orchestrator::new(
-            false,
-            Some(Registry::at(Arc::new(StdFileSystem), data.to_path_buf())),
-        )
+        Orchestrator::new(Some(Registry::at(
+            Arc::new(StdFileSystem),
+            data.to_path_buf(),
+        )))
     }
 
     /// A client of `orch` viewing the workspace at `root`.
@@ -450,15 +481,17 @@ mod tests {
 
     fn text(orch: &Orchestrator, c: u64, info: &Value) -> String {
         let end = info["len"].as_u64().unwrap();
-        call(
-            orch,
-            c,
-            "doc.text",
-            json!({"doc": info["doc"], "start": 0, "end": end}),
-        )["text"]
-            .as_str()
-            .unwrap()
-            .to_string()
+        let text: crate::model::ot::Text = serde_json::from_value(
+            call(
+                orch,
+                c,
+                "doc.text",
+                json!({"doc": info["doc"], "start": 0, "end": end}),
+            )["text"]
+                .clone(),
+        )
+        .unwrap();
+        String::from_utf8(text.into_bytes()).unwrap()
     }
 
     fn insert(doc: &mut Doc, at: usize, s: &str) {
@@ -499,14 +532,14 @@ mod tests {
                 &orch,
                 c,
                 "doc.edit",
-                json!({"doc": doc, "base": 0, "ops": [{"t": "ins", "pos": 0, "text": "UNSAVED "}]}),
+                json!({"doc": doc, "base": 0, "ops": [{"t": "ins", "pos": 0, "text": ["UNSAVED "]}]}),
             );
             let new = call(&orch, c, "doc.new", json!({}));
             call(
                 &orch,
                 c,
                 "doc.edit",
-                json!({"doc": new["doc"], "base": new["version"], "ops": [{"t": "ins", "pos": 0, "text": "scratch"}]}),
+                json!({"doc": new["doc"], "base": new["version"], "ops": [{"t": "ins", "pos": 0, "text": ["scratch"]}]}),
             );
             orch.shutdown();
             new["untitled"].as_u64().unwrap()
@@ -570,7 +603,7 @@ mod tests {
                 &orch,
                 c,
                 "doc.edit",
-                json!({"doc": new["doc"], "base": new["version"], "ops": [{"t": "ins", "pos": 0, "text": "one\ntwo\n"}]}),
+                json!({"doc": new["doc"], "base": new["version"], "ops": [{"t": "ins", "pos": 0, "text": ["one\ntwo\n"]}]}),
             );
             call(
                 &orch,
@@ -628,7 +661,7 @@ mod tests {
                 &orch,
                 c,
                 "doc.edit",
-                json!({"doc": doc, "base": 0, "ops": [{"t": "ins", "pos": 0, "text": "UNSAVED "}]}),
+                json!({"doc": doc, "base": 0, "ops": [{"t": "ins", "pos": 0, "text": ["UNSAVED "]}]}),
             );
             orch.shutdown();
         }
@@ -669,6 +702,57 @@ mod tests {
         orch.shutdown();
     }
 
+    /// Unsaved text let go after its file's document was opened (another
+    /// editor had the file open, and is gone) comes into that document when
+    /// a client asks (`doc.recover`), as an edit from the server; into an
+    /// untitled copy beside it once the document holds unsaved text of its
+    /// own.
+    #[test]
+    fn unsaved_text_let_go_later_comes_into_the_open_document() {
+        let (data, root) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let file = root.path().join("a.txt");
+        std::fs::write(&file, ORIGINAL).unwrap();
+        let config = crate::config::Config::default();
+        let orch = server(data.path());
+        let c = client(&orch, root.path());
+        let doc = call(&orch, c, "doc.open", json!({"path": "a.txt"}))["doc"].clone();
+        // Another editor's unsaved text of the file, left when it dies.
+        let left = |text: &str| {
+            let recovery = Recovery::open(data.path(), &config, root.path(), &local()).unwrap();
+            let mut docs = Docs::default();
+            let (id, _) = docs.open(1, &file, local()).unwrap();
+            insert(docs.get(id).unwrap(), 0, text);
+            recovery.write(&mut docs);
+        };
+        let info = |orch: &Orchestrator| call(orch, c, "doc.info", json!({ "doc": doc }));
+
+        left("UNSAVED ");
+        let r = call(&orch, c, "doc.recover", json!({ "docs": [doc] }));
+        assert_eq!(r["docs"][0]["doc"], doc);
+        assert_eq!(info(&orch)["modified"], json!(true));
+        assert_eq!(text(&orch, c, &info(&orch)), "UNSAVED original\n");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), ORIGINAL);
+
+        left("OTHER ");
+        let r = call(&orch, c, "doc.recover", json!({ "docs": [doc] }));
+        let copy = &r["docs"][0];
+        assert!(copy["untitled"].is_u64(), "{r}");
+        assert!(copy["copy_of"].as_str().unwrap().ends_with("a.txt"), "{r}");
+        assert_eq!(text(&orch, c, &info(&orch)), "UNSAVED original\n");
+        let shown = call(
+            &orch,
+            c,
+            "doc.open",
+            json!({ "untitled": copy["untitled"] }),
+        );
+        assert_eq!(text(&orch, c, &shown), "OTHER original\n");
+
+        // Nothing left: nothing comes.
+        let r = call(&orch, c, "doc.recover", json!({ "docs": [doc] }));
+        assert_eq!(r["docs"], json!([]));
+        orch.shutdown();
+    }
+
     /// A server that dies without stopping (its lease let go, its entries
     /// still held under it) leaves what it last wrote for the next one.
     #[test]
@@ -689,10 +773,15 @@ mod tests {
 
         let recovery = Recovery::open(data.path(), &config, root.path(), &local()).unwrap();
         let mut docs = Docs::default();
-        assert_eq!(recovery.restore(&mut docs, &local(), "ws").len(), 1);
+        assert_eq!(
+            recovery
+                .restore(&mut docs, &local(), "ws", &mut |_, _| Ok(()))
+                .len(),
+            1
+        );
         let d = docs.docs.values_mut().next().unwrap();
         assert!(d.unshown && d.buffer.is_modified());
-        assert_eq!(d.text(0, d.len()).unwrap(), "UNSAVED original\n");
+        assert_eq!(d.bytes(0, d.len()).unwrap(), b"UNSAVED original\n");
         assert_eq!(std::fs::read_to_string(&file).unwrap(), ORIGINAL);
 
         // Undone back to its file: no unsaved text, no entry.
@@ -734,9 +823,14 @@ mod tests {
 
         let recovery = Recovery::open(data.path(), &config, root.path(), &local()).unwrap();
         let mut docs = Docs::default();
-        assert_eq!(recovery.restore(&mut docs, &local(), "ws").len(), 1);
+        assert_eq!(
+            recovery
+                .restore(&mut docs, &local(), "ws", &mut |_, _| Ok(()))
+                .len(),
+            1
+        );
         let d = docs.docs.values_mut().next().unwrap();
-        assert_eq!(d.text(0, d.len()).unwrap(), "original\nNEW LINE\n");
+        assert_eq!(d.bytes(0, d.len()).unwrap(), b"original\nNEW LINE\n");
         assert_eq!(std::fs::read_to_string(&file).unwrap(), ORIGINAL);
     }
 

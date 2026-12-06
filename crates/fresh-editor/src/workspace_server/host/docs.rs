@@ -11,7 +11,7 @@
 //! newline count it removed, so a client can move line numbers past an edit
 //! in text it never fetched.
 
-use crate::model::ot::{transform_seqs, Prim};
+use crate::model::ot::{self, transform_seqs, Prim};
 use crate::workspace_server::host::error::{err, Code};
 use crate::workspace_server::host::languages::{self, Language};
 use crate::workspace_server::host::root::{host, mtime, Fs};
@@ -20,7 +20,6 @@ use fresh_core::file_uri::{file_uri_to_path, path_to_file_uri};
 use fresh_editor_core::config::LARGE_FILE_THRESHOLD_BYTES;
 pub use fresh_editor_core::model::buffer::Buffer;
 pub use fresh_editor_core::model::buffer::{BufferConfig, Encoding, LineEnding};
-use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 
@@ -161,7 +160,7 @@ pub fn encoding_named(name: &str) -> Option<Encoding> {
         .find(|e| e.display_name() == name)
 }
 
-pub use crate::workspace_server::protocol::msg::DocInfo;
+pub use crate::workspace_server::protocol::msg::{DocInfo, TextWindow};
 /// Primitives that turn `old` into `new`, for following a change made on
 /// disk through the edit log: the editor's own (a journaling buffer records
 /// a restored snapshot the same way).
@@ -248,7 +247,11 @@ impl Doc {
     /// line); none while untitled.
     fn detect_language(&self) -> Option<Language> {
         let path = self.origin.path()?;
-        languages::of_path(path, self.buffer.first_line_lossy().as_deref())
+        languages::of_file(
+            path,
+            self.buffer.first_line_lossy().as_deref(),
+            self.buffer.filesystem().as_ref(),
+        )
     }
 
     pub fn info(&self) -> DocInfo {
@@ -291,13 +294,18 @@ impl Doc {
     /// side that reaches its cap first ends inside a line, on a character
     /// boundary: `head_cut` when the window's first line starts before the
     /// window, `tail_cut` when its last line goes on past it.
+    ///
+    /// Its text is its bytes exactly (`ot::parts`, over the window alone):
+    /// a byte that is part of no character travels as itself, as the
+    /// editor draws it (`<XX>`, one byte), and a binary file's travel a
+    /// byte at a time past ASCII, as the editor shows them.
     pub fn window(
         &mut self,
         around: usize,
         before: usize,
         after: usize,
         cap: usize,
-    ) -> Result<Value> {
+    ) -> Result<TextWindow> {
         let len = self.len();
         let around = around.min(len);
         let cap = cap.clamp(1, READ_CAP);
@@ -306,18 +314,21 @@ impl Doc {
         let bytes = self.read(start, end - start)?;
         let head_cut = start > 0 && self.read(start - 1, 1)? != b"\n";
         let tail_cut = end < len && bytes.last() != Some(&b'\n');
-        Ok(json!({
-            "start": start,
-            "end": end,
-            "text": String::from_utf8_lossy(&bytes),
-            "first_line": self.first_line(start),
-            "bof": start == 0,
-            "eof": end >= len,
-            "head_cut": head_cut,
-            "tail_cut": tail_cut,
-            "len": len,
-            "version": self.version,
-        }))
+        Ok(TextWindow {
+            start,
+            end,
+            text: ot::parts(&bytes, self.buffer.is_binary())
+                .into_iter()
+                .map(ot::Part::into_owned)
+                .collect(),
+            first_line: self.first_line(start),
+            bof: start == 0,
+            eof: end >= len,
+            head_cut,
+            tail_cut,
+            len,
+            version: self.version,
+        })
     }
 
     /// The start of the line `count` lines before the one holding `pos`,
@@ -399,10 +410,6 @@ impl Doc {
         Ok(cut)
     }
 
-    pub fn text(&mut self, start: usize, end: usize) -> Result<String> {
-        Ok(String::from_utf8_lossy(&self.bytes(start, end)?).into_owned())
-    }
-
     /// The exact bytes from `start` to `end`.
     pub fn bytes(&mut self, start: usize, end: usize) -> Result<Vec<u8>> {
         let end = end.min(self.len());
@@ -411,61 +418,6 @@ impl Doc {
             fail!(TooLarge, "range too large");
         }
         self.read(start, end - start)
-    }
-
-    /// Next occurrence of `query` at or after `from` (wrapping), or before
-    /// `from` when `backward`. Scans the file in chunks, so it works on a
-    /// file of any size.
-    pub fn search(&mut self, query: &str, from: usize, backward: bool) -> Result<Option<usize>> {
-        let q = query.as_bytes();
-        if q.is_empty() {
-            return Ok(None);
-        }
-        let len = self.len();
-        let big = 1024 * 1024;
-        let find_in = |hay: &[u8], last: bool| -> Option<usize> {
-            if hay.len() < q.len() {
-                return None;
-            }
-            let mut it = (0..=hay.len() - q.len()).filter(|&i| &hay[i..i + q.len()] == q);
-            if last {
-                it.next_back()
-            } else {
-                it.next()
-            }
-        };
-        if !backward {
-            for (lo, hi) in [(from.min(len), len), (0, (from + q.len()).min(len))] {
-                let mut pos = lo;
-                while pos < hi {
-                    let end = (pos + big + q.len()).min(hi);
-                    let hay = self.read(pos, end - pos)?;
-                    if let Some(i) = find_in(&hay, false) {
-                        return Ok(Some(pos + i));
-                    }
-                    if end == hi {
-                        break;
-                    }
-                    pos += big;
-                }
-            }
-        } else {
-            for (lo, hi) in [(0, from.min(len)), (from.saturating_sub(q.len()), len)] {
-                let mut end = hi;
-                while end > lo {
-                    let start = end.saturating_sub(big + q.len()).max(lo);
-                    let hay = self.read(start, end - start)?;
-                    if let Some(i) = find_in(&hay, true) {
-                        return Ok(Some(start + i));
-                    }
-                    if start == lo {
-                        break;
-                    }
-                    end = start + q.len();
-                }
-            }
-        }
-        Ok(None)
     }
 
     /// Sequence an edit made by `client` against log version `base`.
@@ -755,7 +707,11 @@ impl Docs {
         };
         self.next_id += 1;
         let id = self.next_id;
-        let language = languages::of_path(&path, buffer.first_line_lossy().as_deref());
+        let language = languages::of_file(
+            &path,
+            buffer.first_line_lossy().as_deref(),
+            buffer.filesystem().as_ref(),
+        );
         self.docs.insert(
             id,
             Doc {
@@ -1060,7 +1016,7 @@ mod tests {
     use super::*;
     use std::io::Write;
 
-    fn doc_with(text: &str) -> (tempfile::TempDir, Docs, u64) {
+    fn doc_with(text: impl AsRef<[u8]>) -> (tempfile::TempDir, Docs, u64) {
         let dir = tempfile::tempdir().unwrap();
         let p = dir.path().join("a.txt");
         std::fs::write(&p, text).unwrap();
@@ -1164,10 +1120,10 @@ mod tests {
         let w = d
             .window(text.find("line 10\n").unwrap() + 3, 2, 3, 1 << 20)
             .unwrap();
-        assert_eq!(w["text"], "line 8\nline 9\nline 10\nline 11\nline 12\n");
-        assert_eq!(w["first_line"], 8);
-        assert_eq!(w["head_cut"], false);
-        assert_eq!(w["tail_cut"], false);
+        assert_eq!(w.bytes(), b"line 8\nline 9\nline 10\nline 11\nline 12\n");
+        assert_eq!(w.first_line, Some(8));
+        assert!(!w.head_cut);
+        assert!(!w.tail_cut);
     }
 
     #[test]
@@ -1178,23 +1134,93 @@ mod tests {
         let d = docs.get(id).unwrap();
         let around = 3 * 25_000;
         let w = d.window(around, 10, 10, 10_000).unwrap();
-        let (start, end) = (
-            w["start"].as_u64().unwrap() as usize,
-            w["end"].as_u64().unwrap() as usize,
-        );
+        let (start, end) = (w.start, w.end);
         assert!(start <= around && around - start <= 10_000);
         assert!(end >= around && end - around <= 10_000);
         assert!(text.is_char_boundary(start) && text.is_char_boundary(end));
-        assert_eq!(w["text"], text[start..end]);
-        assert_eq!(w["head_cut"], true);
-        assert_eq!(w["tail_cut"], true);
-        assert_eq!(w["bof"], false);
-        assert_eq!(w["eof"], false);
+        assert_eq!(w.bytes(), &text.as_bytes()[start..end]);
+        assert!(w.head_cut);
+        assert!(w.tail_cut);
+        assert!(!w.bof);
+        assert!(!w.eof);
         // Near the start, the window starts with the line.
         let w = d.window(30, 10, 10, 10_000).unwrap();
-        assert_eq!(w["start"], 0);
-        assert_eq!(w["head_cut"], false);
-        assert_eq!(w["tail_cut"], true);
+        assert_eq!(w.start, 0);
+        assert!(!w.head_cut);
+        assert!(w.tail_cut);
+    }
+
+    /// The bytes a window's parts stand for, counted as the page counts
+    /// them: a string's UTF-8, and one for each lone byte.
+    fn counted(w: &TextWindow) -> usize {
+        w.text
+            .iter()
+            .map(|p| match p {
+                ot::Part::Str(s) => s.len(),
+                ot::Part::Byte(_) => 1,
+            })
+            .sum()
+    }
+
+    /// Valid UTF-8 for longer than the 8 KB a file's encoding is told
+    /// from: the file stays UTF-8, its later stray bytes and all, as the
+    /// editor loads it.
+    fn utf8_head() -> Vec<u8> {
+        "valid line\n".repeat(1000).into_bytes()
+    }
+
+    #[test]
+    fn a_window_carries_bytes_that_are_no_character_exactly() {
+        let mut bytes = utf8_head();
+        let at = bytes.len();
+        bytes.extend_from_slice(b"caf\xc3\xa9 \xff and \xe2\x82 cut\n\x80tail\n");
+        let (_d, mut docs, id) = doc_with(&bytes);
+        let d = docs.get(id).unwrap();
+        assert!(!d.buffer.is_binary());
+        let w = d.window(at + 3, 0, 2, 1 << 20).unwrap();
+        assert_eq!(
+            (w.start, w.end, w.first_line),
+            (at, bytes.len(), Some(1000))
+        );
+        assert_eq!(w.bytes(), &bytes[at..]);
+        // Each stray byte alone, as the editor draws it (`<XX>`).
+        assert_eq!(
+            serde_json::to_value(&w.text).unwrap(),
+            serde_json::json!(["café ", 255, " and ", 226, 130, " cut\n", 128, "tail\n"])
+        );
+        assert_eq!(counted(&w), w.end - w.start);
+        // Through the wire and back.
+        let back: TextWindow = serde_json::from_value(serde_json::to_value(&w).unwrap()).unwrap();
+        assert_eq!(back.bytes(), &bytes[at..]);
+    }
+
+    #[test]
+    fn a_window_cut_inside_a_line_of_stray_bytes_is_exact() {
+        let mut bytes = utf8_head();
+        let line = bytes.len();
+        for _ in 0..20_000 {
+            bytes.extend_from_slice(b"ab\xffc\xe2\x82\xc3\xa9");
+        }
+        let (_d, mut docs, id) = doc_with(&bytes);
+        let d = docs.get(id).unwrap();
+        let w = d.window(line + 8 * 10_000 + 3, 10, 10, 10_000).unwrap();
+        assert!(w.head_cut && w.tail_cut);
+        assert!(w.start > line && w.end < bytes.len());
+        assert_eq!(w.bytes(), &bytes[w.start..w.end]);
+        assert_eq!(counted(&w), w.end - w.start);
+    }
+
+    #[test]
+    fn a_binary_files_window_holds_each_byte_past_ascii_alone() {
+        let (_d, mut docs, id) = doc_with(b"\x89PNG\r\n\x1a\n\x00\x00caf\xc3\xa9\n");
+        let d = docs.get(id).unwrap();
+        assert!(d.buffer.is_binary());
+        let w = d.window(0, 0, 10, 1 << 20).unwrap();
+        assert_eq!(
+            serde_json::to_value(&w.text).unwrap(),
+            serde_json::json!([137, "PNG\r\n\u{1a}\n\u{0}\u{0}caf", 195, 169, "\n"])
+        );
+        assert_eq!(w.bytes(), b"\x89PNG\r\n\x1a\n\x00\x00caf\xc3\xa9\n");
     }
 
     #[test]
@@ -1263,7 +1289,7 @@ mod tests {
         assert!(docs.drop_client(1).is_empty());
         let (back, new) = docs.open(3, &p, fs).unwrap();
         assert_eq!((back, new), (id, false));
-        assert_eq!(docs.get(id).unwrap().text(0, 100).unwrap(), "kept text\n");
+        assert_eq!(docs.get(id).unwrap().bytes(0, 100).unwrap(), b"kept text\n");
     }
 
     #[test]
@@ -1279,13 +1305,13 @@ mod tests {
         docs.get(id).unwrap().edit(0, ins.clone(), false).unwrap();
         // Another client holds it: its changes are theirs too, and stay.
         assert!(docs.close(1, id, true).is_none());
-        assert_eq!(docs.get(id).unwrap().text(0, 100).unwrap(), "edit disk\n");
+        assert_eq!(docs.get(id).unwrap().bytes(0, 100).unwrap(), b"edit disk\n");
         // The last holder discards: the document goes, and the file opens
         // again as it is on disk.
         assert!(docs.close(2, id, true).is_some());
         let (again, new) = docs.open(1, &p, fs).unwrap();
         assert!(new);
-        assert_eq!(docs.get(again).unwrap().text(0, 100).unwrap(), "disk\n");
+        assert_eq!(docs.get(again).unwrap().bytes(0, 100).unwrap(), b"disk\n");
         assert_eq!(std::fs::read_to_string(&p).unwrap(), "disk\n");
     }
 
@@ -1303,7 +1329,11 @@ mod tests {
             let d = docs.get(id).unwrap();
             let prims = diff_prims(old, new);
             d.edit(0, prims.clone(), false).unwrap();
-            assert_eq!(d.text(0, 1000).unwrap(), new, "{old:?} -> {new:?}");
+            assert_eq!(
+                d.bytes(0, 1000).unwrap(),
+                new.as_bytes(),
+                "{old:?} -> {new:?}"
+            );
             if old == new {
                 assert!(prims.is_empty());
             }
@@ -1338,7 +1368,7 @@ mod tests {
         .unwrap();
         d.edit(0, vec![Prim::Del { pos: 6, len: 5 }], false)
             .unwrap();
-        assert_eq!(d.text(0, 100).unwrap(), "hello, \n");
+        assert_eq!(d.bytes(0, 100).unwrap(), b"hello, \n");
         assert_eq!(d.version, 2);
     }
 
@@ -1382,12 +1412,12 @@ mod tests {
         assert_eq!(d.buffer.line_count(), None);
         let mid = d.len() / 2;
         let w = d.window(mid, 0, 5, usize::MAX).unwrap();
-        let t = w["text"].as_str().unwrap();
+        let t = String::from_utf8(w.bytes()).unwrap();
         assert_eq!(t.lines().count(), 5);
         assert!(t.starts_with(line));
-        assert!(w["first_line"].is_null());
+        assert!(w.first_line.is_none());
         // Edit in the middle and read it back.
-        let s = w["start"].as_u64().unwrap() as usize;
+        let s = w.start;
         d.edit(
             0,
             vec![Prim::Ins {
@@ -1398,10 +1428,6 @@ mod tests {
         )
         .unwrap();
         let w = d.window(s, 0, 1, usize::MAX).unwrap();
-        assert!(w["text"].as_str().unwrap().starts_with("EDITED a fairly"));
-        // Search finds the last line from the start.
-        let last = format!("{line}{}\n", n - 1);
-        let at = d.search(&last, 0, false).unwrap().unwrap();
-        assert_eq!(at + last.len(), d.len());
+        assert!(w.bytes().starts_with(b"EDITED a fairly"));
     }
 }

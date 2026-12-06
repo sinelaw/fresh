@@ -140,12 +140,40 @@ pub mod edit_rules;
 pub mod escapes;
 pub mod file_explorer;
 pub mod file_uri;
+/// The editor's fuzzy matcher (Quick Open's, the command palette's): here
+/// so the web client's WebAssembly module ranks with it too.
+pub mod fuzzy;
+/// Grapheme clusters: what a cursor steps over.
+pub mod grapheme;
+/// What the line commands (indent, dedent, Backspace in indentation, Toggle
+/// Comment, Sort Lines) do to a line's text.
+pub mod line_edit;
+// The editor's auto-indentation where no tree-sitter grammar decides (its
+// heuristics, per-language regex rules and Pascal's structural indenter),
+// over any text (`indent_text`): the editor's buffer, or the web client's.
+pub mod indent_heuristic;
+pub mod indent_pascal;
+pub mod indent_pattern;
+pub mod indent_rules;
+pub mod indent_text;
 pub mod menu;
+/// Operational transform over a document's bytes: the server's and both
+/// clients' (the web client's through its WebAssembly module).
+pub mod ot;
 pub mod overlay;
 pub mod plugin_schemas;
 pub mod scroll_sync;
 pub mod services;
+/// Where Home goes on a row: the line's indentation, then its start.
+pub mod smart_home;
+// The text of the status bar's elements, for the editor's and the web
+// client's.
+pub mod status_text;
 pub mod text_property;
+/// The editor's word motions over a window of text (Ctrl+Left/Right, word
+/// end, vi's `e`, the word at a position): here so the web client's
+/// WebAssembly module moves by words as the editor does.
+pub mod word_navigation;
 
 #[cfg(test)]
 mod tests {

@@ -85,6 +85,30 @@ pub enum Content {
     Chunks(Vec<RecoveryChunk>),
 }
 
+/// An entry taken over to restore ([`RecoveryService::take`]).
+pub struct Taken {
+    /// The entry as it is now, held by this store's session.
+    pub entry: RecoveryEntry,
+    pub content: Content,
+    /// The file it was written for changed on disk since: it comes back as
+    /// an unnamed copy beside that file, never over it.
+    pub copy_of: Option<PathBuf>,
+    /// Less than was written came back (bytes found, of expected): the only
+    /// copy, said to be incomplete.
+    pub incomplete: Option<(usize, usize)>,
+}
+
+/// What [`RecoveryService::take`] made of an entry.
+pub enum Taking {
+    /// Taken, to restore.
+    Taken(Taken),
+    /// Not restored: given back for a later look, with why (said in the
+    /// log), and the file whose change on disk is the reason, if that is it.
+    Kept { changed_on_disk: Option<PathBuf> },
+    /// Another editor or workspace took it first, or it could not be taken.
+    Gone,
+}
+
 /// Replace `buffer`'s content with `content`, and mark it modified: its
 /// content is unsaved work again.
 pub fn fill(buffer: &mut TextBuffer, content: Content) {
@@ -463,6 +487,75 @@ impl RecoveryService {
                 id: entry.id.clone(),
                 reason: "Invalid recovery format: expected single chunk for new buffer".to_string(),
             })
+        }
+    }
+
+    /// Take `entry` (from [`Self::list_recoverable`]) over and read how it
+    /// comes back ([`Self::restore`]): the one decision every restore
+    /// makes, the editor's and the workspace server's. `into_file`: it
+    /// goes into its file's buffer, which changes over the file (a large
+    /// file's) need; else they are kept. What is not restored is given
+    /// back.
+    pub fn take(&mut self, entry: &RecoveryEntry, into_file: bool) -> Taking {
+        let entry = match self.claim(entry) {
+            Ok(Some(entry)) => entry,
+            Ok(None) => return Taking::Gone,
+            Err(e) => {
+                tracing::warn!("Failed to take over recovery entry {}: {e}", entry.id);
+                return Taking::Gone;
+            }
+        };
+        let taken = |content, copy_of, incomplete| Taken {
+            entry: entry.clone(),
+            content,
+            copy_of,
+            incomplete,
+        };
+        let (why, changed_on_disk) = match self.restore(&entry) {
+            Restore::Whole(content) => {
+                return Taking::Taken(taken(Content::Whole(content), None, None))
+            }
+            Restore::Chunks(chunks) if into_file => {
+                return Taking::Taken(taken(Content::Chunks(chunks), None, None))
+            }
+            Restore::Chunks(_) => ("changes to a file with no buffer for it".to_string(), None),
+            Restore::Partial {
+                content,
+                found,
+                expected,
+            } => {
+                tracing::warn!("Restored unsaved work incompletely: {found} of {expected} bytes");
+                return Taking::Taken(taken(
+                    Content::Whole(content),
+                    None,
+                    Some((found, expected)),
+                ));
+            }
+            Restore::Copy {
+                content,
+                original_path,
+            } => {
+                tracing::info!(
+                    "{} changed on disk since its unsaved changes were kept; restoring them as \
+                     a copy",
+                    original_path.display()
+                );
+                return Taking::Taken(taken(Content::Whole(content), Some(original_path), None));
+            }
+            Restore::Kept {
+                why,
+                changed_on_disk,
+            } => (why, changed_on_disk),
+        };
+        self.give_back_taken(&entry.id, &why);
+        Taking::Kept { changed_on_disk }
+    }
+
+    /// Give back entry `id`, taken but not restored because of `why`.
+    pub fn give_back_taken(&mut self, id: &str, why: &str) {
+        tracing::warn!("Unsaved work in {id} not restored: {why}");
+        if let Err(e) = self.give_back(id) {
+            tracing::warn!("Failed to put back recovery entry {id}: {e}");
         }
     }
 

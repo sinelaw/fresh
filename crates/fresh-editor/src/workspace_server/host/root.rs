@@ -17,11 +17,9 @@ use crate::services::project_files;
 use crate::view::file_tree::ignore::CustomIgnore;
 use crate::workspace_server::host::authority::Authority;
 use anyhow::Result;
-use fresh_editor_core::model::buffer::SearchMatch;
-use fresh_editor_core::model::filesystem::{EntryType, FileSearchOptions, FileSystem};
+use fresh_editor_core::model::filesystem::{EntryType, FileSystem};
 use fresh_editor_core::model::host_path::HostPathBuf;
 use serde_json::{json, Value};
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
@@ -178,6 +176,8 @@ impl Root {
     }
 
     /// A new empty file, or a folder (with its parents).
+    /// Create a folder, or an empty file (never over an existing one), with
+    /// the folders above it that a nested name asks for.
     pub fn create(&self, p: &Path, dir: bool) -> Result<()> {
         let fs = self.fs();
         if dir {
@@ -186,31 +186,33 @@ impl Root {
             if self.exists(p) {
                 fail!(Exists, "{} exists", p.display());
             }
+            if let Some(parent) = p.parent() {
+                fs.create_dir_all(host(parent).as_host_path())?;
+            }
             self.write_file(p, "")?;
         }
         Ok(())
     }
 
+    /// Move a file or folder, never over an existing name, into the folders
+    /// a nested name asks for.
     pub fn rename(&self, from: &Path, to: &Path) -> Result<()> {
         if self.exists(to) {
             fail!(Exists, "{} exists", to.display());
         }
-        self.fs()
-            .rename(host(from).as_host_path(), host(to).as_host_path())?;
+        let fs = self.fs();
+        if let Some(parent) = to.parent() {
+            fs.create_dir_all(host(parent).as_host_path())?;
+        }
+        fs.rename(host(from).as_host_path(), host(to).as_host_path())?;
         Ok(())
     }
 
-    /// Delete a file, or a folder and everything in it.
-    pub fn remove(&self, p: &Path) -> Result<()> {
-        let fs = self.fs();
-        if self.is_dir(p) {
-            for e in fs.read_dir(host(p).as_host_path())? {
-                self.remove(&PathBuf::from(e.path))?;
-            }
-            fs.remove_dir(host(p).as_host_path())?;
-        } else {
-            fs.remove_file(host(p).as_host_path())?;
-        }
+    /// Move a file or folder to the trash, whole ([`crate::services::trash`],
+    /// as the editor's file explorer removes one): nothing is walked, so a
+    /// symlink cannot lead it out of the tree.
+    pub fn trash(&self, p: &Path) -> Result<()> {
+        crate::services::trash::trash(self.fs().as_ref(), p)?;
         Ok(())
     }
 
@@ -319,77 +321,6 @@ impl Root {
         hits.sort();
         Ok(hits.into_iter().take(limit).map(|(_, _, r)| r).collect())
     }
-
-    /// Matches of `pattern` across the workspace's files on disk, each
-    /// searched by the filesystem (on the host's side for a remote one),
-    /// but for the files in `open`, whose matches `open` holds (searched in
-    /// their documents, unsaved edits and all): the editor's project search.
-    #[allow(clippy::too_many_arguments)]
-    pub fn search(
-        &self,
-        custom: &CustomIgnore,
-        pattern: &str,
-        is_regex: bool,
-        case: bool,
-        whole: bool,
-        max: usize,
-        open: &HashMap<PathBuf, Vec<SearchMatch>>,
-    ) -> Result<Value> {
-        if is_regex {
-            if let Err(e) = regex::Regex::new(pattern) {
-                fail!(BadRequest, "{e}");
-            }
-        }
-        let fs = self.fs();
-        let mut paths = Vec::new();
-        self.files(custom, 200_000, |abs, rel| {
-            paths.push((abs.to_path_buf(), rel.to_string()));
-            true
-        })?;
-        let mut out = Vec::new();
-        let mut files = 0usize;
-        let mut truncated = false;
-        // Files that could not be searched (unreadable, gone meanwhile),
-        // with why: reported, not passed over.
-        let mut unsearched = Vec::new();
-        for (abs, rel) in paths {
-            let left = max.saturating_sub(out.len());
-            if left == 0 {
-                truncated = true;
-                break;
-            }
-            let found = match open.get(&abs) {
-                Some(found) => found.iter().take(left).cloned().collect(),
-                None => {
-                    let opts = FileSearchOptions {
-                        fixed_string: !is_regex,
-                        case_sensitive: case,
-                        whole_word: whole,
-                        max_matches: left,
-                    };
-                    match fs.search_file(host(&abs).as_host_path(), pattern, &opts) {
-                        Ok(found) => found,
-                        Err(e) => {
-                            unsearched.push(json!({"path": rel, "why": e.to_string()}));
-                            continue;
-                        }
-                    }
-                }
-            };
-            if !found.is_empty() {
-                files += 1;
-            }
-            for m in found {
-                out.push(json!({
-                    "path": rel, "line": m.line.saturating_sub(1), "col": m.column.saturating_sub(1), "len": m.length,
-                    "text": m.context,
-                }));
-            }
-        }
-        Ok(
-            json!({ "matches": out, "files": files, "truncated": truncated, "unsearched": unsearched }),
-        )
-    }
 }
 
 #[cfg(test)]
@@ -446,7 +377,7 @@ mod tests {
             "folders first, then by name"
         );
 
-        ws.remove(&r.join("a")).unwrap();
+        ws.trash(&r.join("a")).unwrap();
         assert!(!ws.exists(&r.join("a")));
         assert_eq!(ws.stat(&r.join("b"))["dir"], true);
         assert_eq!(ws.stat(&r.join("a"))["exists"], false);
@@ -505,25 +436,6 @@ mod tests {
                 "other/dist/kept.rs"
             ]
         );
-        let res = ws
-            .search(
-                &CustomIgnore::default(),
-                "needle",
-                false,
-                false,
-                false,
-                100,
-                &HashMap::new(),
-            )
-            .unwrap();
-        let mut hits: Vec<&str> = res["matches"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|m| m["path"].as_str().unwrap())
-            .collect();
-        hits.sort();
-        assert_eq!(hits, found);
 
         let listed: Vec<(String, bool)> = ws
             .list_dir(&r.join("app"))
@@ -551,7 +463,7 @@ mod tests {
     }
 
     #[test]
-    fn find_and_search_follow_ignore_rules() {
+    fn find_follows_ignore_rules() {
         let (_d, ws) = local_ws();
         let r = &ws.root;
         if !git_init(r) {
@@ -584,101 +496,5 @@ mod tests {
             ws.find_files(&CustomIgnore::default(), "smn", 10).unwrap(),
             ["src/main.rs"]
         );
-
-        let res = ws
-            .search(
-                &CustomIgnore::default(),
-                "needle",
-                false,
-                false,
-                false,
-                100,
-                &HashMap::new(),
-            )
-            .unwrap();
-        let mut hits: Vec<(String, u64)> = res["matches"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|m| {
-                (
-                    m["path"].as_str().unwrap().to_string(),
-                    m["line"].as_u64().unwrap(),
-                )
-            })
-            .collect();
-        hits.sort();
-        assert_eq!(
-            hits,
-            [
-                (".hidden/x.rs".to_string(), 0),
-                ("keep.log".to_string(), 0),
-                ("src/lib.rs".to_string(), 0),
-                ("src/lib.rs".to_string(), 1),
-                ("src/main.rs".to_string(), 0),
-                ("target/y.rs".to_string(), 0),
-            ]
-        );
-        assert_eq!(res["files"], 5);
-        let whole = ws
-            .search(
-                &CustomIgnore::default(),
-                "needle",
-                false,
-                false,
-                true,
-                100,
-                &HashMap::new(),
-            )
-            .unwrap();
-        assert_eq!(whole["matches"].as_array().unwrap().len(), 5);
-        let case = ws
-            .search(
-                &CustomIgnore::default(),
-                "NEEDLE",
-                false,
-                true,
-                false,
-                100,
-                &HashMap::new(),
-            )
-            .unwrap();
-        assert_eq!(case["matches"].as_array().unwrap().len(), 1);
-        let re = ws
-            .search(
-                &CustomIgnore::default(),
-                r"fn \w+\(",
-                true,
-                false,
-                false,
-                100,
-                &HashMap::new(),
-            )
-            .unwrap();
-        assert_eq!(re["matches"].as_array().unwrap().len(), 2);
-        assert!(ws
-            .search(
-                &CustomIgnore::default(),
-                "(",
-                true,
-                false,
-                false,
-                100,
-                &HashMap::new()
-            )
-            .is_err());
-        let capped = ws
-            .search(
-                &CustomIgnore::default(),
-                "needle",
-                false,
-                false,
-                false,
-                2,
-                &HashMap::new(),
-            )
-            .unwrap();
-        assert_eq!(capped["matches"].as_array().unwrap().len(), 2);
-        assert_eq!(capped["truncated"], true);
     }
 }

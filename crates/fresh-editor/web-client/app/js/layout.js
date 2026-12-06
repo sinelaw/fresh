@@ -34,7 +34,7 @@
 import { listOf, found } from "./maybe.js";
 import { Lines } from "./buffer.js";
 import { EMPTY, restyler, drawnOf, plainStyle } from "./paint.js";
-import { clustersIn, unitsOf, bytesOf, widthOf, widthFrom, textWidth, TAB } from "./clusters.js";
+import { clustersIn, unitsOf, bytesOf, widthOf, widthFrom, textWidth, drawnByteAt, byteCell } from "./clusters.js";
 import { byteToIdx, byteLen } from "./utf8.js";
 
 // A folded line's marker; a shown tab or space.
@@ -79,12 +79,19 @@ export function active(scope, ifCursorIn, cursors) {
  *   start: Number | Null,
  *   end: Number | Null,
  *   glyph: GutterGlyph[],
+ *   tab: Number,
  * } */
-/** function textRow(lineIdx: Number, cont: Boolean, start: Number, col0: Number) => Row */
-function textRow(lineIdx, cont, start, col0) { return { kind: "text", cells: [], col0, col: col0, lineIdx, cont, eol: null, fill: null, edge: [], start, end: start, glyph: [] }; }
+/** function textRow(
+ *   lineIdx: Number,
+ *   cont: Boolean,
+ *   start: Number,
+ *   col0: Number,
+ *   tab: Number,
+ * ) => Row */
+function textRow(lineIdx, cont, start, col0, tab) { return { kind: "text", cells: [], col0, col: col0, lineIdx, cont, eol: null, fill: null, edge: [], start, end: start, glyph: [], tab }; }
 // (`glyph`: its virtual line's mark in the gutter.)
-/** function virtualRow(glyph: GutterGlyph[]) => Row */
-function virtualRow(glyph) { return { kind: "virtual", cells: [], col0: 0, col: 0, lineIdx: null, cont: false, eol: null, fill: null, edge: [], start: null, end: null, glyph }; }
+/** function virtualRow(glyph: GutterGlyph[], tab: Number) => Row */
+function virtualRow(glyph, tab) { return { kind: "virtual", cells: [], col0: 0, col: 0, lineIdx: null, cont: false, eol: null, fill: null, edge: [], start: null, end: null, glyph, tab }; }
 
 // Decorations by position, typed.
 /** function noConceals() => Map<Number, Conceal> */
@@ -217,8 +224,8 @@ export function* blockRows(x, li, from, col0, stopCol, mark) {
   const { L, o } = x;
   const width = Math.max(8, o.width);
   const atStart = from === L.starts[li] && L.startsLine(li);
-  if (atStart) for (const v of decorOf(x, li).vlines) if (v.above) yield virtualOf(v);
-  let row = textRow(li, !atStart, from, col0);
+  if (atStart) for (const v of decorOf(x, li).vlines) if (v.above) yield virtualOf(v, o.tab);
+  let row = textRow(li, !atStart, from, col0, o.tab);
   // (Its start: a text row's is a byte, unlike a virtual row's.)
   let rowStart = from;
   let hasSrc = false;
@@ -266,7 +273,7 @@ export function* blockRows(x, li, from, col0, stopCol, mark) {
     done.col = done.cells.reduce((n, c) => n + c.w, done.col0);
     segCol += done.col;
     finishRow(done, width);
-    row = textRow(li, true, next, 0);
+    row = textRow(li, true, next, 0, o.tab);
     rowStart = next;
     hasSrc = false;
     for (const c of cells) put(c.ch, c.src, c.style, c.w);
@@ -396,7 +403,7 @@ export function* blockRows(x, li, from, col0, stopCol, mark) {
       put(o.whitespace ? "→" : " ", b, o.whitespace ? WHITESPACE(st) : st, 1);
       for (let n = 1; n < w; n++) put(" ", null, st, 1);
     } else if (code === 32 && o.whitespace) put("·", b, WHITESPACE(st), 1);
-    else put(text.slice(i, i + units), b, st, w);
+    else put(drawnText(text, i, units, crlf), b, st, w);
     putInlines(inlinesAt(cur, b, "after"), false);
     i += units;
     b += bytes;
@@ -416,20 +423,29 @@ export function* blockRows(x, li, from, col0, stopCol, mark) {
   if (cut) last = blockLast(x, li);
   // A fold hides the lines after its first.
   if (fold.length > 0) return;
-  for (let n = li; n <= last; n++) for (const v of decorOf(x, n).vlines) if (!v.above) yield virtualOf(v);
+  for (let n = li; n <= last; n++) for (const v of decorOf(x, n).vlines) if (!v.above) yield virtualOf(v, o.tab);
 }
 // Whether a line of text `text` ends in a CRLF's carriage return (it has
 // a newline, held after it).
 /** function crBefore(text: String, newline: Boolean) => Boolean */
 export function crBefore(text, newline) { return newline && text.endsWith("\r"); }
+// What the cell of the cluster of `units` UTF-16 units at index `i` of
+// `text` shows: the cluster, or a byte as the editor draws it, `<XX>`
+// (clusters.js `drawnByteAt`), but a CRLF's carriage return (`crlf`),
+// which is drawn as none.
+/** function drawnText(text: String, i: Number, units: Number, crlf: Boolean) => String */
+function drawnText(text, i, units, crlf) {
+  const b = crlf ? -1 : drawnByteAt(text, i);
+  return b >= 0 ? byteCell(b) : text.slice(i, i + units);
+}
 
 // How many clusters apart, without wrapping, columns are marked.
 const MARK_EVERY = 1024;
 
 // A virtual line's row.
-/** function virtualOf(v: VirtualLine) => Row */
-function virtualOf(v) {
-  const r = virtualRow(v.glyph);
+/** function virtualOf(v: VirtualLine, tab: Number) => Row */
+function virtualOf(v, tab) {
+  const r = virtualRow(v.glyph, tab);
   putParts(r, v.text, null, drawnOf(v.style), v.parts);
   return r;
 }
@@ -500,8 +516,8 @@ function putCells(r, text, src, style) {
   let i = 0;
   for (let k = 0; k < c.n; k++) {
     const u = unitsOf(c, k);
-    const ch = text.slice(i, i + u);
-    const w = ch === "\t" ? TAB - (r.col % TAB) : widthOf(c, k);
+    const ch = drawnText(text, i, u, false);
+    const w = ch === "\t" ? r.tab - (r.col % r.tab) : widthOf(c, k);
     r.cells.push({ ch, src, style, w });
     r.col += w;
     i += u;
@@ -511,7 +527,7 @@ function putCells(r, text, src, style) {
 /** function finishRow(r: Row, width: Number) => Undefined */
 function finishRow(r, width) {
   for (const { text: v } of r.edge) {
-    const pad = width - r.col - widthFrom(v.text, r.col, TAB);
+    const pad = width - r.col - widthFrom(v.text, r.col, r.tab);
     if (pad > 0) putCells(r, " ".repeat(pad), null, EMPTY);
     putCells(r, v.text, null, drawnOf(v.style));
   }

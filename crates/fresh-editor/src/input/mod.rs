@@ -26,7 +26,7 @@ pub mod command_registry;
 pub mod commands;
 pub mod composite_router;
 pub mod edit_rules;
-pub mod fuzzy;
+pub use fresh_core::fuzzy;
 pub mod handler;
 pub mod input_history;
 pub mod key_translator;

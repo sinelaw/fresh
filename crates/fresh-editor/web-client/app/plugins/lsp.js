@@ -199,27 +199,42 @@ export function activate(app) {
 
   // ---------------------------------------------------------------- edits
 
-  // Apply a WorkspaceEdit through the documents (open or not), so every
-  // client and every undo sees it.
-  /** const applyWorkspaceEdit: (LspFileEdit[]) => Promise<Number> */
-  const applyWorkspaceEdit = async (files) => {
+  // Apply a WorkspaceEdit, step by step as the server reads it for every
+  // client (`lsp_edit.rs`; the terminal editor makes the same steps): the
+  // files it creates and renames by the workspace's file operations, which
+  // never write over a file (`ignore`: skipped when the target exists), and
+  // each document's edits, in the order given, through the document (open
+  // or not), so every client and every undo sees them. A step that fails
+  // stops it there.
+  /** const applyWorkspaceEdit: (LspEditStep[]) => Promise<Number> */
+  const applyWorkspaceEdit = async (steps) => {
     let n = 0;
-    for (const f of files) {
-      const b = await fresh.load(app, f.path);
-      if (b) n += applyTextEdits(b, f.edits);
+    for (const s of steps) {
+      if (s.kind === "create") {
+        if ((await fresh.createForEdit(app, s.path, s.ignore)).made) n++;
+      } else if (s.kind === "rename") {
+        if ((await fresh.renameForEdit(app, s.path, s.to, s.ignore)).made) n++;
+      } else {
+        const b = await fresh.load(app, s.path);
+        if (b) n += applyOrderedEdits(b, s.edits);
+      }
     }
     return n;
   };
+  // Apply edits of one buffer (a formatting's, a completion's), last
+  // position first, as the server orders a WorkspaceEdit's.
   /** const applyTextEdits: (BufferHandle, LspTextEdit[]) => Number */
-  const applyTextEdits = (b, edits) => {
+  const applyTextEdits = (b, edits) => applyOrderedEdits(b, [...edits].sort((x, y) => y.range.start.line - x.range.start.line || y.range.start.character - x.range.start.character));
+  // Apply edits of one buffer in the order given: each to the text the
+  // protocol's positions were taken in.
+  /** const applyOrderedEdits: (BufferHandle, LspTextEdit[]) => Number */
+  const applyOrderedEdits = (b, edits) => {
     /** const ops: Op[] */
     const ops = [];
-    const resolved = edits
-      .flatMap((e) => {
-        const s = fresh.lspOffset(app, b, e.range.start.line, e.range.start.character), end = fresh.lspOffset(app, b, e.range.end.line, e.range.end.character);
-        return s !== null && end !== null ? [{ s, e: end, text: e.newText }] : [];
-      })
-      .sort((x, y) => y.s - x.s);
+    const resolved = edits.flatMap((e) => {
+      const s = fresh.lspOffset(app, b, e.range.start.line, e.range.start.character), end = fresh.lspOffset(app, b, e.range.end.line, e.range.end.character);
+      return s !== null && end !== null ? [{ s, e: end, text: e.newText }] : [];
+    });
     for (const e of resolved) {
       if (e.e > e.s) ops.push(delOp(e.s, e.e - e.s));
       if (e.text) ops.push(insOp(e.s, e.text));
@@ -269,7 +284,7 @@ export function activate(app) {
     }
     const name = await fresh.input(app, { title: "Rename to", value: from, hint: "", select: true });
     if (!name) return;
-    /** const r: LspFileEdit[] */
+    /** const r: LspEditStep[] */
     const r = await ask(v, "textDocument/rename", { newName: name });
     if (!r.length) return fresh.message(app, "Nothing to rename here");
     fresh.message(app, fresh.t(app, "lsp.renamed", { count: String(await applyWorkspaceEdit(r)) }));
@@ -311,8 +326,10 @@ export function activate(app) {
     if (cmd) await ask(v, "workspace/executeCommand", { command: cmd.command, arguments: JSON.parse(cmd.arguments) });
   };
 
-  /** const FORMAT: {tabSize: Number, insertSpaces: Boolean} */
-  const FORMAT = { tabSize: 4, insertSpaces: true };
+  // The formatting options of buffer `b`: its indentation, as the
+  // terminal editor sends it.
+  /** const formatOf: (BufferHandle) => {tabSize: Number, insertSpaces: Boolean} */
+  const formatOf = (b) => { const i = b.indentation(); return { tabSize: i.tab_size, insertSpaces: !i.use_tabs }; };
   // Format the document; with a selection, only it when the server
   // formats ranges (as the terminal editor's Format Buffer does).
   const format = async () => {
@@ -321,7 +338,7 @@ export function activate(app) {
     const sel = v.selection();
     if (sel !== null && fresh.lspOffers(app, v.buffer, "textDocument/rangeFormatting")) return formatRange(v, sel);
     /** const r: LspTextEdit[] */
-    const r = await ask(v, "textDocument/formatting", { options: FORMAT });
+    const r = await ask(v, "textDocument/formatting", { options: formatOf(v.buffer) });
     if (!r.length) return fresh.message(app, "Already formatted (or the server does not format)");
     fresh.message(app, `Formatted: ${applyTextEdits(v.buffer, r)} edit(s)`);
   };
@@ -338,7 +355,7 @@ export function activate(app) {
   const formatRange = async (v, sel) => {
     const toPos = (p) => fresh.lspPosition(app, v.buffer, p);
     /** const r: LspTextEdit[] */
-    const r = await ask(v, "textDocument/rangeFormatting", { range: { start: toPos(sel.start), end: toPos(sel.end) }, options: FORMAT });
+    const r = await ask(v, "textDocument/rangeFormatting", { range: { start: toPos(sel.start), end: toPos(sel.end) }, options: formatOf(v.buffer) });
     if (!r.length) return fresh.message(app, "The selection is already formatted");
     fresh.message(app, `Formatted the selection: ${applyTextEdits(v.buffer, r)} edit(s)`);
   };

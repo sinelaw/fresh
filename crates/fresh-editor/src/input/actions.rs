@@ -464,10 +464,9 @@ fn collect_line_starts(
         // that line has no selected content and should not be included (fixes #1304).
         // When start_pos == end_pos (no selection / single point), we still include the
         // line the cursor is on.
-        if line_start > end_pos || line_start > buffer_len {
-            break;
-        }
-        if line_start == end_pos && line_start > start_pos {
+        if line_start > buffer_len
+            || !fresh_core::line_edit::selection_covers_line(line_start, start_pos, end_pos)
+        {
             break;
         }
         line_starts.push(line_start);
@@ -487,17 +486,8 @@ fn calculate_leading_whitespace_removal(
 ) -> (usize, String) {
     let buffer_len = buffer.len();
     let line_bytes = buffer.slice_bytes(line_start..buffer_len.min(line_start + tab_size + 1));
-
-    if !line_bytes.is_empty() && line_bytes[0] == b'\t' {
-        (1, "\t".to_string())
-    } else {
-        let spaces_to_remove = line_bytes
-            .iter()
-            .take(tab_size)
-            .take_while(|&&b| b == b' ')
-            .count();
-        (spaces_to_remove, " ".repeat(spaces_to_remove))
-    }
+    let n = fresh_core::line_edit::dedent_len(&line_bytes, tab_size);
+    (n, String::from_utf8_lossy(&line_bytes[..n]).into_owned())
 }
 
 /// Add a MoveCursor event that clears the goal column, as indent/dedent and
@@ -913,21 +903,6 @@ pub fn get_auto_close_char(ch: char, auto_close: bool, language: &str) -> Option
 /// Sourced from the syntax highlighter's render cache — no extra parse — so the
 /// indentation rules can ignore braces/keywords inside comments and strings.
 /// Returns `true` (treat as code) when no scope info is cached for `pos`.
-/// Whether Enter at `position` splits a `(` or `[` list opened earlier on
-/// the line (`foo(a,│)`, #3798); `closer` is the byte at `position`.
-fn splits_list_pair(state: &EditorState, position: usize, closer: Option<u8>) -> bool {
-    // A line longer than this is not one anyone splits with Enter expecting
-    // its brackets matched; bounding the scan keeps Enter cheap on it.
-    const MAX_SCAN: usize = 4096;
-    let from = position.saturating_sub(MAX_SCAN);
-    let bytes = state.buffer.slice_bytes(from..position);
-    let line = match bytes.iter().rposition(|&b| b == b'\n') {
-        Some(nl) => &bytes[nl + 1..],
-        None => &bytes[..],
-    };
-    crate::primitives::indent::IndentCalculator::splits_list_pair(line, closer)
-}
-
 fn byte_is_code(state: &EditorState, pos: usize) -> bool {
     !matches!(
         state.highlighter.category_at_position(pos),
@@ -975,27 +950,18 @@ fn non_grammar_indent(
     language: Option<&str>,
     syntax: Option<&str>,
 ) -> usize {
-    if let Some(rules) = indent_rules_for(language, syntax) {
-        return rules.calculate_indent(&state.buffer, position, tab_size, |b| {
-            byte_is_code(state, b)
-        });
-    }
-    match language {
-        // `highlighter.language()` is not the signal for plain text, since a
-        // grammar can still be loading.
-        Some(language) if language != "text" => {
-            crate::primitives::indent::IndentCalculator::calculate_indent_no_grammar(
-                &state.buffer,
-                position,
-                tab_size,
-            )
-        }
-        _ => crate::primitives::indent::IndentCalculator::calculate_indent_no_language(
-            &state.buffer,
-            position,
-            tab_size,
-        ),
-    }
+    let rules = indent_rules_for(language, syntax);
+    // `highlighter.language()` is not the signal for plain text, since a
+    // grammar can still be loading.
+    let code = language.is_some_and(|language| language != "text");
+    fresh_core::indent_heuristic::indent_without_grammar(
+        &state.buffer,
+        position,
+        tab_size,
+        rules.as_deref(),
+        code,
+        |b| byte_is_code(state, b),
+    )
 }
 
 /// The regex indentation rules at a cursor: its embedded region's language's
@@ -1071,31 +1037,10 @@ fn calculate_closing_delimiter_indent(
 }
 
 /// One level of indentation, as Tab inserts it.
-pub(crate) fn indent_unit(use_tabs: bool, tab_size: usize) -> String {
-    if use_tabs {
-        "\t".to_string()
-    } else {
-        " ".repeat(tab_size)
-    }
-}
+pub(crate) use fresh_core::line_edit::indent_unit;
 
-/// Convert a visual indent width to actual indent characters.
-/// When `use_tabs` is true, uses tab characters; otherwise uses spaces.
-/// The `indent_width` is the visual width in columns, and `tab_size` is
-/// how many columns a tab character represents.
-fn indent_to_string(indent_width: usize, use_tabs: bool, tab_size: usize) -> String {
-    if use_tabs && tab_size > 0 {
-        let num_tabs = indent_width / tab_size;
-        let remaining_spaces = indent_width % tab_size;
-        let mut result = "\t".repeat(num_tabs);
-        if remaining_spaces > 0 {
-            result.push_str(&" ".repeat(remaining_spaces));
-        }
-        result
-    } else {
-        " ".repeat(indent_width)
-    }
-}
+// An indentation `indent_width` columns wide, in tabs when `use_tabs`.
+use fresh_core::line_edit::indent_to_string;
 
 /// Where a closing delimiter is being typed: the cursor typing it, the
 /// position it goes in at, and the start of that line.
@@ -1894,60 +1839,17 @@ fn handle_insert_newline(
     // Now process insertions
     let line_ending = state.buffer.line_ending().insertion_str();
     for (cursor_id, indent_position) in indent_positions {
-        // Calculate indent for new line
-        let mut text = line_ending.to_string();
-
-        // Check for bracket expansion: cursor between matching brackets like {|}
-        // Only applies to braces, brackets, and parentheses (not quotes)
-        let bracket_expansion = if auto_close && indent_position > 0 {
-            let char_before = state
-                .buffer
-                .slice_bytes(indent_position.saturating_sub(1)..indent_position)
-                .first()
-                .copied();
-            let char_after = if indent_position < state.buffer.len() {
-                state
-                    .buffer
-                    .slice_bytes(indent_position..indent_position + 1)
-                    .first()
-                    .copied()
-            } else {
-                None
-            };
-
-            // Check if we're between matching brackets (not quotes)
-            matches!(
-                (char_before, char_after),
-                (Some(b'('), Some(b')')) | (Some(b'['), Some(b']')) | (Some(b'{'), Some(b'}'))
-            )
-        } else {
-            false
-        };
-        // Further inside a list opened earlier on this line (`foo(a,│)`,
-        // #3798): expanded the same way, when the indenter agrees the line
-        // opened a group (it indents the new line past the opener's line).
-        let split_pair = auto_close
-            && !bracket_expansion
-            && splits_list_pair(
-                state,
-                indent_position,
-                state
-                    .buffer
-                    .slice_bytes(indent_position..(indent_position + 1).min(state.buffer.len()))
-                    .first()
-                    .copied(),
-            );
-
         // Track cursor line position for bracket expansion
         // After bracket expansion, cursor should be at end of cursor line, not at end of closing bracket line
         let mut cursor_line_end_position: Option<usize> = None;
+        // The new line's indent width (none: no auto-indent).
+        let mut indent = None;
 
         // In an embedded region (a fenced code block), its language decides.
         let region = languages.get(cursor_id);
         let auto_indent = region.map_or(auto_indent, |r| r.auto_indent);
 
         if auto_indent {
-            let use_tabs = state.buffer_settings.use_tabs;
             // Tiering: a language with a *bundled* tree-sitter grammar (Go,
             // JSON(C), TypeScript, JavaScript, Templ) uses the AST indenter,
             // which handles its block structure — and strings/comments —
@@ -1978,28 +1880,21 @@ fn handle_insert_newline(
                     state.highlighter.syntax_name(),
                 )),
             };
-            if let Some(indent_width) = indent_width_opt {
-                let indent_str = indent_to_string(indent_width, use_tabs, tab_size);
-                text.push_str(&indent_str);
-
-                let opening_bracket_indent =
-                    crate::primitives::indent::IndentCalculator::get_line_indent_at_position(
-                        &state.buffer,
-                        indent_position.saturating_sub(1),
-                        tab_size,
-                    );
-                if bracket_expansion || (split_pair && indent_width > opening_bracket_indent) {
-                    cursor_line_end_position =
-                        Some(indent_position + line_ending.len() + indent_str.len());
-                    text.push_str(line_ending);
-                    text.push_str(&indent_to_string(
-                        opening_bracket_indent,
-                        use_tabs,
-                        tab_size,
-                    ));
-                }
-            }
+            indent = indent_width_opt;
         }
+        let new_line = fresh_core::indent_heuristic::new_line(
+            &state.buffer,
+            indent_position,
+            line_ending,
+            indent,
+            state.buffer_settings.use_tabs,
+            tab_size,
+            auto_close,
+        );
+        if new_line.caret < new_line.text.len() {
+            cursor_line_end_position = Some(indent_position + new_line.caret);
+        }
+        let text = new_line.text;
 
         // Calculate where cursor will end up after insert
         let cursor_after_insert = indent_position + text.len();
@@ -2737,27 +2632,13 @@ fn handle_delete_backward(
 
                 if prefix_len > 0 {
                     let prefix_bytes = state.buffer.slice_bytes(line_start..cursor.position);
-                    let all_whitespace = prefix_bytes.iter().all(|&b| b == b' ' || b == b'\t');
-
-                    if all_whitespace && !prefix_bytes.is_empty() {
-                        let last_byte = *prefix_bytes.last().unwrap();
-                        let chars_to_remove = if last_byte == b'\t' {
-                            1
-                        } else {
-                            // Count trailing spaces and remove up to tab_size
-                            let trailing_spaces = prefix_bytes
-                                .iter()
-                                .rev()
-                                .take_while(|&&b| b == b' ')
-                                .count();
-                            trailing_spaces.min(tab_size)
-                        };
-                        if chars_to_remove > 0 {
-                            return Some((
-                                *cursor_id,
-                                cursor.position - chars_to_remove..cursor.position,
-                            ));
-                        }
+                    if let Some(chars_to_remove) =
+                        fresh_core::line_edit::backspace_dedent_len(&prefix_bytes, tab_size)
+                    {
+                        return Some((
+                            *cursor_id,
+                            cursor.position - chars_to_remove..cursor.position,
+                        ));
                     }
                 }
 
@@ -2783,15 +2664,8 @@ fn handle_delete_backward(
                         .copied();
 
                     // Check if we're between matching brackets/quotes
-                    let is_matching_pair = matches!(
-                        (char_before, char_after),
-                        (Some(b'('), Some(b')'))
-                            | (Some(b'['), Some(b']'))
-                            | (Some(b'{'), Some(b'}'))
-                            | (Some(b'"'), Some(b'"'))
-                            | (Some(b'\''), Some(b'\''))
-                            | (Some(b'`'), Some(b'`'))
-                    );
+                    let is_matching_pair =
+                        fresh_core::line_edit::is_auto_pair(char_before, char_after);
 
                     if is_matching_pair {
                         // Delete both opening and closing characters
@@ -3220,30 +3094,17 @@ fn handle_sort_lines(state: &mut EditorState, cursors: &Cursors, events: &mut Ve
 
     for (cursor_id, range) in selections {
         let text = state.get_text_range(range.start, range.end);
-        // Split into lines, preserving the original line ending style
-        let mut lines: Vec<&str> = text.lines().collect();
-        // Check if original text ends with a newline
-        let ends_with_newline = text.ends_with('\n') || text.ends_with("\r\n");
-
-        if lines.len() > 1 {
-            lines.sort();
-            let mut sorted_text = lines.join(line_ending);
-            if ends_with_newline {
-                sorted_text.push_str(line_ending);
-            }
-
-            if sorted_text != text {
-                events.push(Event::Delete {
-                    range: range.clone(),
-                    deleted_text: text.into(),
-                    cursor_id,
-                });
-                events.push(Event::Insert {
-                    position: range.start,
-                    text: sorted_text.into(),
-                    cursor_id,
-                });
-            }
+        if let Some(sorted_text) = fresh_core::line_edit::sort_lines(&text, line_ending) {
+            events.push(Event::Delete {
+                range: range.clone(),
+                deleted_text: text.into(),
+                cursor_id,
+            });
+            events.push(Event::Insert {
+                position: range.start,
+                text: sorted_text.into(),
+                cursor_id,
+            });
         }
     }
 }

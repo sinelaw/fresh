@@ -22,17 +22,16 @@ import { listOf, found } from "./maybe.js";
 // How long after a view's last change its state is written.
 const WRITE_AFTER_MS = 500;
 
-// A cursor, the scroll and a fold as the editor keeps them (bytes, and
-// document lines for a fold: its header line, which stays shown, and the
-// last line it hides).
-/** type KeptCursor = {position: Number, anchor: Number | Null, sticky_column: Number} */
-/** type KeptScroll = {top_byte: Number, top_view_line_offset: Number, left_column: Number} */
+// The state the page writes (`view_state.set`): of the editor's
+// `SerializedFileState` (wire.d.js), its cursors, scroll and folds (by
+// document lines: a fold's header line, which stays shown, and the last
+// line it hides); the server fills in the rest as the editor does.
 /** type KeptFold = {header_line: Number, end_line: Number} */
 /** type KeptView = {
- *   cursor: KeptCursor,
- *   additional_cursors: KeptCursor[],
- *   scroll: KeptScroll,
- *   folds: KeptFold[] | Undefined,
+ *   cursor: SerializedCursor,
+ *   additional_cursors: SerializedCursor[],
+ *   scroll: SerializedScroll,
+ *   folds: KeptFold[],
  * } */
 
 // Whether buffer `b` is a file's or an untitled document (the ones whose
@@ -45,7 +44,7 @@ function keptFor(b) { return b.doc !== null && (filePath(b.origin).length > 0 ||
 // being indexed).
 /** function keptOf(v: View) => KeptView */
 export function keptOf(v) {
-  /** const cursor: (Cursor) => KeptCursor */
+  /** const cursor: (Cursor) => SerializedCursor */
   const cursor = (c) => ({ position: c.pos, anchor: c.anchor, sticky_column: 0 });
   /** const folds: KeptFold[] */
   const folds = [];
@@ -62,10 +61,10 @@ export function keptOf(v) {
 
 // Put state `s` on view `v`: its cursors, its scroll and the folds of the
 // lines its buffer holds (none kept: the editor leaves `folds` out).
-/** function putOn(v: View, s: KeptView) => Undefined */
+/** function putOn(v: View, s: SerializedFileState) => Undefined */
 export function putOn(v, s) {
   const len = v.buf.len;
-  /** const cursor: (KeptCursor) => Cursor */
+  /** const cursor: (SerializedCursor) => Cursor */
   const cursor = (c) => {
     const pos = Math.min(c.position, len);
     const kept = c.anchor;
@@ -94,7 +93,7 @@ export class ViewStates {
     this.report = report;
     // Each document's kept state, read as it opened, until a view of it
     // is made: buffer id -> state.
-    /** this.kept: Map<Number, KeptView> */
+    /** this.kept: Map<Number, SerializedFileState> */
     this.kept = new Map();
     // What was last written for each buffer, as JSON, so an unchanged
     // view is not written again: buffer id -> its text.
@@ -112,7 +111,7 @@ export class ViewStates {
     if (!keptFor(b)) return;
     for (const doc of listOf(b.doc)) {
       try {
-        /** const r: {state: KeptView | Null} */
+        /** const r: ViewState */
         const r = await rpc("view_state.get", { doc });
         for (const s of listOf(r.state)) this.kept.set(b.id, s);
       } catch (e) {

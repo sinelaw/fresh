@@ -1178,51 +1178,31 @@ pub struct Window {
     /// don't pin the underlying map across mutations.
     pub stored_folding_ranges: Arc<HashMap<String, Vec<lsp_types::FoldingRange>>>,
 
-    /// Per-directory mtime cache for
-    /// detecting file-tree changes in this window. Per-window because
-    /// the file tree is per-window.
-    pub dir_mod_times: HashMap<PathBuf, std::time::SystemTime>,
+    /// What this window's file explorer follows on disk, through its
+    /// workspace server (`Editor::poll_file_tree_changes`). Per-window
+    /// because the file tree is per-window.
+    pub(crate) explorer_watches: crate::app::file_operations::ExplorerWatches,
 
     /// Last time this window paced the workspace server's look at its
     /// documents' files.
     pub last_auto_revert_poll: std::time::Instant,
 
-    /// Last time the file-tree change-detection poll fired for this window.
+    /// Last time this window's file explorer brought the paths it follows
+    /// up to date.
     pub last_file_tree_poll: std::time::Instant,
 
-    /// Whether this window has resolved and seeded the `.git/index`
-    /// path in `dir_mod_times`.
+    /// Whether this window has found the `.git/index` paths to watch.
     pub git_index_resolved: bool,
 
-    /// The explicit set of `.git/index` paths this window watches for
-    /// changes (one per repo; several in a monorepo). Stored directly
-    /// rather than re-derived from `dir_mod_times` by name so that
-    /// submodule/worktree gitdirs (`.git/modules/<x>/index`) are not
-    /// dropped by a `.git/index` suffix match.
+    /// The `.git/index` paths this window watches for changes (one per
+    /// repo; several in a monorepo), as found: submodule and worktree
+    /// gitdirs (`.git/modules/<x>/index`) included.
     pub watched_git_indexes: Vec<PathBuf>,
-
-    /// Receiver for background directory change poll results for this window.
-    /// The second element carries mtimes for all watched `.git/index` files
-    /// (one per repo in a monorepo, or a single entry for a normal repo).
-    #[allow(clippy::type_complexity)]
-    pub pending_dir_poll_rx: Option<
-        std::sync::mpsc::Receiver<(
-            Vec<(
-                crate::view::file_tree::NodeId,
-                PathBuf,
-                Option<std::time::SystemTime>,
-            )>,
-            Vec<(PathBuf, std::time::SystemTime)>,
-        )>,
-    >,
 
     /// Receiver for the one-shot background git-index resolution (discovering
     /// every repo's `.git/index` to watch, including monorepo sub-repos).
-    /// `Some` while that resolution thread is in flight. Each entry pairs an
-    /// index path with its mtime at resolution time.
-    #[allow(clippy::type_complexity)]
-    pub pending_git_index_rx:
-        Option<std::sync::mpsc::Receiver<Vec<(PathBuf, Option<std::time::SystemTime>)>>>,
+    /// `Some` while that resolution thread is in flight.
+    pub pending_git_index_rx: Option<std::sync::mpsc::Receiver<Vec<PathBuf>>>,
 
     /// Terminals in this window that should not persist to the
     /// workspace file. Plugin-created terminals default to ephemeral;
@@ -2723,14 +2703,13 @@ impl Window {
             stored_pull_diagnostics: HashMap::new(),
             stored_diagnostics: Arc::new(HashMap::new()),
             stored_folding_ranges: Arc::new(HashMap::new()),
-            dir_mod_times: HashMap::new(),
+            explorer_watches: Default::default(),
             last_auto_revert_poll: now,
             last_file_tree_poll: now,
             git_index_resolved: false,
             watched_git_indexes: Vec::new(),
             pending_git_index_rx: None,
             shared_docs: Default::default(),
-            pending_dir_poll_rx: None,
             ephemeral_terminals: std::collections::HashSet::new(),
             terminal_commands: std::collections::HashMap::new(),
             terminal_agent_resume: std::collections::HashMap::new(),

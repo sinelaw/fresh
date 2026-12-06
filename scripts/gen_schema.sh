@@ -1,5 +1,6 @@
 #!/bin/bash
-# Run all codegen: JSON schemas, then fresh.d.ts and the plugin API reference
+# Run all codegen: JSON schemas, then fresh.d.ts and the plugin API reference,
+# then the web client's wire types
 # (the d.ts reads config-schema.json, so schemas must come first)
 set -e
 cd "$(dirname "$0")/.."
@@ -16,3 +17,6 @@ echo "Generated plugins/schemas/package.schema.json"
 
 cargo test -p fresh-plugin-runtime --lib write_fresh_dts_file -- --ignored --quiet
 echo "Generated plugins/lib/fresh.d.ts and docs/plugins/api/"
+
+cargo run -q -p fresh-editor --features ts --bin generate_wire_types > crates/fresh-editor/web-client/types/wire.d.js
+echo "Generated web-client/types/wire.d.js"

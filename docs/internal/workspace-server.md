@@ -13,7 +13,7 @@ protocol crate.
 | Path | What |
 |---|---|
 | `src/workspace_server/host/` | The server: the orchestrator (workspaces, machines, the registry), a workspace's session (documents, terminals, processes, language servers, file watches), the hub that pushes events to clients |
-| `src/workspace_server/protocol/` | The protocol: typed messages (`msg.rs`), the OT primitives (`fresh_editor_core::model::ot`, re-exported), and an async Rust client (`client.rs`) that reaches a server over HTTP or in the same process |
+| `src/workspace_server/protocol/` | The protocol: typed messages (`msg.rs`), the OT primitives (`fresh_core::ot`, re-exported), and an async Rust client (`client.rs`) that reaches a server over HTTP or in the same process |
 | `src/workspace_server/editor_client.rs` | The terminal editor as a client: `serve` makes a window's connection a client of the process's server, in process; `connect` makes the editor a client of a server in another process, over HTTP |
 | `src/workspace_server/http.rs` | The server over HTTP (`web` feature): `POST /api`, `GET /events` (Server-Sent Events), the web client's files and highlighter |
 | `src/app/shared_docs.rs` | The editor's side of a shared document: the buffer's edit journal sent to the server one edit at a time, other clients' edits applied to the buffer |
@@ -23,7 +23,6 @@ protocol crate.
 
 | Command | What runs |
 |---|---|
-| `fresh --cmd serve [--port N] [DIR]` | The server alone, over HTTP, with the web client (`web` feature). `--ssh`, `--container` and `--agent` put the workspace on another host |
 | `fresh --web [ADDR]` | The session daemon on a server in the same process, serving it over HTTP (Fresh Desktop runs this). Browsers and `fresh -a` terminals share the session's documents. The server runs the language servers the browsers use |
 | `fresh --workspace-server URL` | The terminal editor (URL: the address the server printed, `http://host:port/?token=…`) as a client of a running server: files and processes through the server's agent pipe, terminals as server terminals, documents shared |
 | `fresh` | The editor on a server in its own process, as a library (no port): its documents, saves, disk following, terminals and language servers are the server's. The session daemon serves that server over HTTP too with `--web` |
@@ -70,11 +69,11 @@ The server reads the registry as it is asked for: the folders asked about
 workspace, so a plain launch reads no more than its folder's files. What
 it reads it lists asleep: nothing is started and no remote host is
 contacted. A workspace starts when a client asks for it (a hello naming
-it, `workspace.retry`, opening its folder on its host, a window adopting
+it, opening its folder on its host, a window adopting
 it by its stable id); a serving daemon (`restore`) starts at once the ones
 with agents to resume. A workspace on a host it cannot reach stays asleep
 with the reason. One whose local folder is gone is dropped from the
-registry. A workspace on the agent host (`--agent`) is not kept.
+registry. A workspace on the agent host (the remote agent run locally) is not kept.
 
 The editor reads its windows through its process's server
 (`Orchestrator::registered`): the launch folder's at start, the rest when

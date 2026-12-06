@@ -80,25 +80,12 @@ impl Editor {
             return;
         }
 
-        // Remove deleted custom bindings from config
-        for remove in editor.get_pending_removes() {
-            self.config_mut().keybindings.retain(|kb| {
-                !(kb.action == remove.action
-                    && kb.key == remove.key
-                    && kb.modifiers == remove.modifiers
-                    // Chords carry an empty key/modifiers pair, so without
-                    // this every custom chord for the same action+context
-                    // would match and be dropped together.
-                    && kb.keys == remove.keys
-                    && kb.when == remove.when)
-            });
-        }
-
-        // Add new custom bindings
-        let new_bindings = editor.get_custom_bindings();
-        for binding in new_bindings {
-            self.config_mut().keybindings.push(binding);
-        }
+        // Remove deleted custom bindings from config, then add new ones.
+        crate::app::keybinding_editor::helpers::apply_keybinding_changes(
+            &mut self.config_mut().keybindings,
+            editor.get_pending_removes(),
+            editor.get_custom_bindings(),
+        );
 
         // Rebuild the keybinding resolver, keeping plugin-contributed
         // bindings alive across the rebuild (#2307).

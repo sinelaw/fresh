@@ -54,8 +54,8 @@ fn main() {
     // The welcome screen's "What's new", from the changelog's latest release.
     generate_release_notes();
 
-    // The web client the workspace server serves (`fresh --cmd serve`,
-    // `fresh --web`), and its highlighter built for the browser.
+    // The web client the workspace server serves (`fresh --web`), and its
+    // highlighter built for the browser.
     if std::env::var_os("CARGO_FEATURE_WEB").is_some() {
         web_client::build();
     }
