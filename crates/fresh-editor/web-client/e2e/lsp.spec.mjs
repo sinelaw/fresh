@@ -19,7 +19,7 @@ const server = useServer({
   "joined.py": "x = bad\n",
   "tokens.py": "thing = 1\nother = thing\n",
   "lens.py": "def go():\n    pass\n",
-}, null, {});
+}, {});
 
 /** Open `name` and wait for its language server. */
 async function openPython(ed, name) {

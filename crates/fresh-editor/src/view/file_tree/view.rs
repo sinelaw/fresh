@@ -852,14 +852,9 @@ impl FileTreeView {
 
     /// Install a gitignore for `dir_path` from already-read bytes. Caller
     /// performs the I/O via the editor's filesystem authority.
-    pub fn load_gitignore_from_bytes(
-        &mut self,
-        dir_path: &std::path::Path,
-        contents: &[u8],
-        mtime: Option<std::time::SystemTime>,
-    ) {
+    pub fn load_gitignore_from_bytes(&mut self, dir_path: &std::path::Path, contents: &[u8]) {
         self.ignore_patterns
-            .load_gitignore_from_bytes(dir_path, contents, mtime);
+            .load_gitignore_from_bytes(dir_path, contents);
         self.changed();
     }
 
@@ -1389,7 +1384,7 @@ mod tests {
             .expect("build/ child not found");
 
         view.tree_mut().expand_node(build_id).await.unwrap();
-        view.load_gitignore_from_bytes(&build_dir, b"*\n", None);
+        view.load_gitignore_from_bytes(&build_dir, b"*\n");
 
         let visible: Vec<NodeId> = view
             .get_display_nodes()

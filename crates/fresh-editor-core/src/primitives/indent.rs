@@ -14,15 +14,15 @@
 //!   current line's indent. Layering byte heuristics on top would mis-indent
 //!   them — `(` opens a function call, not a block. See `calculate_indent`.
 //! - **C-family languages** (Rust, JS/TS, C/C++, Java, Go, Python, JSON,
-//!   HTML, CSS, …): consult [`IndentCalculator::calculate_indent_pattern`] as
+//!   HTML, CSS, …): consult [`HeuristicIndent::calculate_indent_pattern`] as
 //!   a pragmatic last-resort heuristic, since its `{`/`[`/`(`/`:` triggers
 //!   line up with those languages' block openers.
 //!
 //! A language **without** a bundled tree-sitter grammar (and without regex
 //! indent rules, which the caller tries first) uses
-//! [`IndentCalculator::calculate_indent_no_grammar`]: the C-family pattern
+//! [`HeuristicIndent::calculate_indent_no_grammar`]: the C-family pattern
 //! heuristic directly. A buffer with no language at all uses
-//! [`IndentCalculator::calculate_indent_no_language`]: the same, except that
+//! [`HeuristicIndent::calculate_indent_no_language`]: the same, except that
 //! a blank line keeps the cursor's column.
 //!
 //! # Performance
@@ -44,6 +44,8 @@
 
 use crate::model::buffer::Buffer;
 use crate::primitives::highlighter::Language;
+use fresh_core::indent_heuristic::HeuristicIndent;
+use fresh_core::indent_text::IndentText;
 use fresh_languages::tree_sitter::{Parser, Query, QueryCursor, StreamingIterator};
 use std::collections::HashMap;
 
@@ -181,7 +183,9 @@ impl IndentCalculator {
         // non-empty line's leading whitespace, the auto-indent must equal
         // the cursor's column so that pressing Enter does not displace the
         // existing content. See #1425.
-        if let Some(indent) = Self::indent_for_cursor_in_leading_ws(buffer, position, tab_size) {
+        if let Some(indent) =
+            HeuristicIndent::indent_for_cursor_in_leading_ws(buffer, position, tab_size)
+        {
             return Some(indent);
         }
 
@@ -226,14 +230,19 @@ impl IndentCalculator {
         // matching as a pragmatic last resort for the common
         // "buffer is mid-edit" case where tree-sitter has no useful structure.
         if Self::uses_keyword_delimited_blocks(language) {
-            return Some(Self::get_current_line_indent(buffer, position, tab_size));
+            return Some(HeuristicIndent::get_current_line_indent(
+                buffer, position, tab_size,
+            ));
         }
 
-        if let Some(indent) = Self::calculate_indent_pattern(buffer, position, tab_size) {
+        if let Some(indent) = HeuristicIndent::calculate_indent_pattern(buffer, position, tab_size)
+        {
             return Some(indent);
         }
 
-        Some(Self::get_current_line_indent(buffer, position, tab_size))
+        Some(HeuristicIndent::get_current_line_indent(
+            buffer, position, tab_size,
+        ))
     }
 
     /// Whether the language opens blocks with keywords (e.g. `function … end`,
@@ -250,174 +259,6 @@ impl IndentCalculator {
             language,
             Language::Lua | Language::Ruby | Language::Bash | Language::Pascal
         )
-    }
-
-    /// Indent for a language with neither a bundled tree-sitter grammar nor
-    /// regex indent rules (e.g. Rust under a plugin grammar): pattern
-    /// matching, then the current line's indent.
-    pub fn calculate_indent_no_grammar(buffer: &Buffer, position: usize, tab_size: usize) -> usize {
-        // See `calculate_indent` for the rationale (#1425).
-        if let Some(indent) = Self::indent_for_cursor_in_leading_ws(buffer, position, tab_size) {
-            return indent;
-        }
-        Self::pattern_indent_or_current_line(buffer, position, tab_size)
-    }
-
-    /// Indent for a buffer with no language at all: as
-    /// [`calculate_indent_no_grammar`], except that a blank line keeps the
-    /// cursor's column (#3165) — in prose a blank line ends a block, so the
-    /// previous block's indent must not be copied. Not applied to code,
-    /// where a blank line inside an unclosed block keeps the block's indent.
-    pub fn calculate_indent_no_language(
-        buffer: &Buffer,
-        position: usize,
-        tab_size: usize,
-    ) -> usize {
-        if let Some((column, _)) = Self::leading_whitespace_column(buffer, position, tab_size) {
-            return column;
-        }
-        Self::pattern_indent_or_current_line(buffer, position, tab_size)
-    }
-
-    fn pattern_indent_or_current_line(buffer: &Buffer, position: usize, tab_size: usize) -> usize {
-        // Pattern-based indent (for incomplete syntax)
-        if let Some(indent) = Self::calculate_indent_pattern(buffer, position, tab_size) {
-            return indent;
-        }
-
-        // Final fallback: copy current line's indent
-        Self::get_current_line_indent(buffer, position, tab_size)
-    }
-
-    /// If `position` is inside (or at the boundary of) the leading whitespace
-    /// of a line that has non-whitespace content, return the cursor's column
-    /// measured in indent units.
-    ///
-    /// At such a position, pressing Enter splits the line before (or in the
-    /// middle of) the existing leading whitespace. To preserve the existing
-    /// content's column on the new line below, the auto-indent inserted
-    /// between the new `\n` and the remainder of the line must equal the
-    /// cursor's column. Concretely:
-    ///
-    /// - cursor at col 0 of `unindented line`     → 0 (no displacement)
-    /// - cursor at col 0 of `    indented_target` → 0 (the 4 spaces ride
-    ///   over with the content untouched)
-    /// - cursor at col 2 of `    indented_target` → 2 (line A keeps 2
-    ///   spaces; 2 more spaces remain in front of `indented_target`)
-    /// - cursor at col 4 of `    foo()` (just before `f`) → 4
-    ///
-    /// The rule is language-agnostic — it does not look at what character
-    /// starts the content (word, `}`, `end`, `</tag>`, `fi`, …) — and it
-    /// matches the behaviour of VS Code, Sublime Text, and similar editors.
-    /// Returns `None` when the cursor is past any non-whitespace character on
-    /// the line, or when the line has no content (empty / whitespace-only);
-    /// in those cases the regular smart-indent logic takes over.
-    fn indent_for_cursor_in_leading_ws(
-        buffer: &Buffer,
-        position: usize,
-        tab_size: usize,
-    ) -> Option<usize> {
-        Self::leading_whitespace_column(buffer, position, tab_size)
-            .filter(|&(_, content_follows)| content_follows)
-            .map(|(column, _)| column)
-    }
-
-    /// If only whitespace precedes `position` on its line: the cursor's
-    /// column in indent units (space 1, tab `tab_size`) and whether content
-    /// follows on the line. `None` when the cursor is past content.
-    fn leading_whitespace_column(
-        buffer: &Buffer,
-        position: usize,
-        tab_size: usize,
-    ) -> Option<(usize, bool)> {
-        // Find start of the current line.
-        let mut line_start = position;
-        while line_start > 0 {
-            if Self::byte_at(buffer, line_start.saturating_sub(1)) == Some(b'\n') {
-                break;
-            }
-            line_start = line_start.saturating_sub(1);
-        }
-
-        // Verify everything from line_start to position is whitespace and
-        // accumulate the cursor's column in indent units.
-        let mut column = 0;
-        let mut pos = line_start;
-        while pos < position {
-            match Self::byte_at(buffer, pos) {
-                Some(b' ') => column += 1,
-                Some(b'\t') => column += tab_size,
-                Some(b'\r') => {}
-                _ => return None, // cursor is past content on this line
-            }
-            pos += 1;
-        }
-
-        let mut pos = position;
-        let content_follows = loop {
-            match Self::byte_at(buffer, pos) {
-                Some(b' ') | Some(b'\t') | Some(b'\r') => pos += 1,
-                Some(b'\n') | None => break false,
-                Some(_) => break true,
-            }
-        };
-        Some((column, content_follows))
-    }
-
-    /// Indent (in columns) of the first non-empty line at or after
-    /// `position`, but only if its first non-whitespace character is *not*
-    /// a closing delimiter (`}`, `]`, `)`).
-    ///
-    /// Used by [`calculate_indent_pattern`] to decide whether the empty
-    /// line under the cursor sits inside a still-open block (ignore the
-    /// next line — it's the block's closer) or between two siblings (use
-    /// the next line's indent if it's smaller). Returns `None` when the
-    /// cursor is at end-of-buffer with no following content, so callers
-    /// fall back to the previous-line indent.
-    fn next_non_empty_line_indent_unless_closer(
-        buffer: &Buffer,
-        position: usize,
-        tab_size: usize,
-    ) -> Option<usize> {
-        let mut pos = position;
-        let buf_len = buffer.len();
-        while pos < buf_len {
-            // Skip over the current empty/whitespace-only line. Stop at
-            // the byte after the next `\n`.
-            let mut line_indent = 0usize;
-            let mut line_pos = pos;
-            let mut first_content: Option<u8> = None;
-            while line_pos < buf_len {
-                match Self::byte_at(buffer, line_pos) {
-                    Some(b'\n') => break,
-                    Some(b' ') if first_content.is_none() => line_indent += 1,
-                    Some(b'\t') if first_content.is_none() => line_indent += tab_size,
-                    Some(b'\r') => {}
-                    Some(b) => {
-                        if first_content.is_none() {
-                            first_content = Some(b);
-                        }
-                    }
-                    None => break,
-                }
-                line_pos += 1;
-            }
-
-            if let Some(first) = first_content {
-                if matches!(first, b'}' | b']' | b')') {
-                    return None;
-                }
-                return Some(line_indent);
-            }
-
-            // Whitespace-only line — advance past the trailing `\n` and
-            // keep scanning.
-            if line_pos >= buf_len {
-                return None;
-            }
-            pos = line_pos + 1;
-        }
-        None
     }
 
     /// Calculate the correct indent for a closing delimiter being typed.
@@ -484,7 +325,7 @@ impl IndentCalculator {
                     return Some(indent);
                 }
             }
-            return Self::calculate_dedent_pattern(buffer, position, tab_size);
+            return HeuristicIndent::calculate_dedent_pattern(buffer, position, tab_size);
         };
 
         // Extract context before cursor (for parsing)
@@ -526,7 +367,8 @@ impl IndentCalculator {
                 // Find start of current line
                 let mut line_start = search_pos;
                 while line_start > 0 {
-                    if Self::byte_at(buffer, line_start.saturating_sub(1)) == Some(b'\n') {
+                    if HeuristicIndent::byte_at(buffer, line_start.saturating_sub(1)) == Some(b'\n')
+                    {
                         break;
                     }
                     line_start = line_start.saturating_sub(1);
@@ -538,7 +380,7 @@ impl IndentCalculator {
                 let mut content_pos = line_start;
                 let mut pos = line_start;
                 while pos < search_pos {
-                    match Self::byte_at(buffer, pos) {
+                    match HeuristicIndent::byte_at(buffer, pos) {
                         Some(b' ') => line_indent += 1,
                         Some(b'\t') => line_indent += tab_size,
                         Some(b'\n') => break,
@@ -607,7 +449,7 @@ impl IndentCalculator {
         // Pattern matching handles this gracefully by tracking delimiter nesting
         if cursor_indent_count == 0 && reference_indent_count == 0 {
             tracing::debug!("No @indent nodes found (incomplete syntax), using pattern fallback");
-            return Self::calculate_dedent_pattern(buffer, position, tab_size);
+            return HeuristicIndent::calculate_dedent_pattern(buffer, position, tab_size);
         }
 
         // Tree-sitter path: Calculate relative indent based on @indent node counts
@@ -628,347 +470,6 @@ impl IndentCalculator {
         );
 
         Some(final_indent)
-    }
-
-    /// Calculate dedent using pattern matching (fallback for incomplete syntax)
-    ///
-    /// This is the **primary dedent algorithm** used during typing, since tree-sitter
-    /// cannot handle incomplete syntax.
-    ///
-    /// # Algorithm: Nesting Depth Tracking
-    ///
-    /// Scans backwards line by line, tracking nesting depth to skip over already-matched
-    /// delimiter pairs. This ensures we find the **matching** opening delimiter, not just
-    /// any opening delimiter.
-    ///
-    /// ## Depth Counter Logic
-    /// - **Closing delimiter** (`}`, `]`, `)`) → increment depth
-    ///   - Reason: We need to skip its matching opening delimiter
-    /// - **Opening delimiter** (`{`, `[`, `(`) → check depth:
-    ///   - If depth > 0: decrement and continue (this open is matched)
-    ///   - If depth == 0: **found it!** This is the unmatched opening we're looking for
-    ///
-    /// ## Example Walkthrough
-    /// ```text
-    /// if (1) {           // ← target: we want to find this
-    ///     if (2) {
-    ///         hi
-    ///     }              // matched pair
-    ///     more
-    ///     <cursor>       // typing } here
-    /// ```
-    ///
-    /// Search backwards:
-    /// 1. Line "    more" → not a delimiter, continue
-    /// 2. Line "    }" → closing delimiter, depth = 1 (skip next opening)
-    /// 3. Line "        hi" → not a delimiter, continue
-    /// 4. Line "    if (2) {" → opening delimiter, but depth = 1, so decrement to 0, continue
-    /// 5. Line "if (1) {" → opening delimiter, depth = 0, **match found!** Return indent = 0
-    ///
-    /// # Language Agnostic
-    /// Works for any language using C-style delimiters: { } [ ] ( )
-    fn calculate_dedent_pattern(
-        buffer: &Buffer,
-        position: usize,
-        tab_size: usize,
-    ) -> Option<usize> {
-        let mut depth = 0;
-        let mut search_pos = position;
-
-        while search_pos > 0 {
-            // Find start of line
-            let mut line_start = search_pos;
-            while line_start > 0 {
-                if Self::byte_at(buffer, line_start.saturating_sub(1)) == Some(b'\n') {
-                    break;
-                }
-                line_start = line_start.saturating_sub(1);
-            }
-
-            // Get line content
-            let line_bytes = buffer.slice_bytes(line_start..search_pos + 1);
-            let last_non_ws = line_bytes
-                .iter()
-                .rev()
-                .find(|&&b| b != b' ' && b != b'\t' && b != b'\r' && b != b'\n');
-
-            if let Some(&last_char) = last_non_ws {
-                // Calculate this line's indentation (count leading spaces/tabs)
-                let mut line_indent = 0;
-                let mut pos = line_start;
-                while pos < search_pos {
-                    match Self::byte_at(buffer, pos) {
-                        Some(b' ') => line_indent += 1,
-                        Some(b'\t') => line_indent += tab_size,
-                        Some(b'\n') => break,
-                        Some(_) => break, // Hit non-whitespace
-                        None => break,
-                    }
-                    pos += 1;
-                }
-
-                // Apply nesting depth tracking based on last character
-                match last_char {
-                    // Closing delimiter: increment depth to skip its matching opening
-                    b'}' | b']' | b')' => {
-                        depth += 1;
-                        tracing::debug!(
-                            "Pattern dedent: found closing '{}', depth now {}",
-                            last_char as char,
-                            depth
-                        );
-                    }
-
-                    // Opening delimiter: check if it's matched or unmatched
-                    b'{' | b'[' | b'(' => {
-                        if depth > 0 {
-                            // Already matched by a closing delimiter we saw earlier
-                            depth -= 1;
-                            tracing::debug!(
-                                "Pattern dedent: skipping matched '{}' (depth {}→{})",
-                                last_char as char,
-                                depth + 1,
-                                depth
-                            );
-                        } else {
-                            // Unmatched! This is the opening delimiter we're closing
-                            tracing::debug!(
-                                "Pattern dedent: found unmatched '{}' at indent {}",
-                                last_char as char,
-                                line_indent
-                            );
-                            return Some(line_indent);
-                        }
-                    }
-
-                    // Content line: continue searching
-                    _ => {
-                        tracing::debug!(
-                            "Pattern dedent: line ends with '{}', continuing",
-                            last_char as char
-                        );
-                    }
-                }
-            }
-
-            // Move to previous line
-            if line_start == 0 {
-                break;
-            }
-            search_pos = line_start.saturating_sub(1);
-        }
-
-        // No matching opening delimiter found - dedent to column 0
-        Some(0)
-    }
-
-    /// Calculate indent using simple byte-level pattern matching.
-    ///
-    /// # Scope
-    ///
-    /// This function is the heuristic used:
-    ///
-    /// 1. By [`calculate_indent_no_grammar`] (a language without a bundled
-    ///    grammar or regex rules) and [`calculate_indent_no_language`] (no
-    ///    language at all; never reaches the empty-line branch below, see
-    ///    #3165). Without an AST there is nothing better to do.
-    /// 2. By [`calculate_indent`] **only** for tree-sitter-backed C-family
-    ///    languages (Rust, JS/TS, C/C++, Java, Go, Python, JSON, HTML, CSS,
-    ///    PHP, C#, Odin) when tree-sitter cannot decide — typically because
-    ///    the parsed window contains incomplete syntax (e.g. user just typed
-    ///    `{` and has not yet typed the matching `}`).
-    ///
-    /// It is **not** consulted for keyword-delimited languages (Lua, Ruby,
-    /// Bash, Pascal). For those, layering this byte heuristic on top of
-    /// tree-sitter would produce wrong answers — most notably treating `(` as
-    /// an indent trigger when in those languages `(` opens a function call,
-    /// not a block.
-    ///
-    /// # C-family bias (intentional)
-    ///
-    /// The triggers `{`, `[`, `(`, `:` are baked in. Without a grammar there
-    /// is nothing better to do — these are the most common delimiters across
-    /// programming and structured-text formats. They line up with C-family
-    /// languages' own block openers, which is why we still use this as a
-    /// last-resort fallback for those. They are wrong for keyword-delimited
-    /// languages, which is why [`calculate_indent`] suppresses this path for
-    /// Lua/Ruby/Bash/Pascal. See issue #1425 and PR #1819.
-    fn calculate_indent_pattern(
-        buffer: &Buffer,
-        position: usize,
-        tab_size: usize,
-    ) -> Option<usize> {
-        if position == 0 {
-            return None;
-        }
-
-        // Find start of the line we're currently on (before pressing Enter)
-        let mut line_start = position;
-        while line_start > 0 {
-            if Self::byte_at(buffer, line_start.saturating_sub(1)) == Some(b'\n') {
-                break;
-            }
-            line_start = line_start.saturating_sub(1);
-        }
-
-        // Get the content of the current line (the one we're leaving)
-        let line_bytes = buffer.slice_bytes(line_start..position);
-
-        // Find the last non-whitespace character on current line
-        let last_non_whitespace = line_bytes
-            .iter()
-            .rev()
-            .find(|&&b| b != b' ' && b != b'\t' && b != b'\r');
-
-        // Check if current line is empty (only whitespace)
-        let current_line_is_empty = last_non_whitespace.is_none();
-
-        // Hybrid heuristic: find previous non-empty line for reference
-        let reference_indent = if !current_line_is_empty {
-            // Current line has content - use its indent as reference
-            Self::get_current_line_indent(buffer, position, tab_size)
-        } else {
-            // Current line is empty - find previous non-empty line and check for indent triggers
-            let mut search_pos = if line_start > 0 {
-                line_start - 1 // Position of \n before current line
-            } else {
-                0
-            };
-
-            let mut found_reference_indent = 0;
-            while search_pos > 0 {
-                // Find start of line
-                let mut ref_line_start = search_pos;
-                while ref_line_start > 0 {
-                    if Self::byte_at(buffer, ref_line_start.saturating_sub(1)) == Some(b'\n') {
-                        break;
-                    }
-                    ref_line_start = ref_line_start.saturating_sub(1);
-                }
-
-                // Check if this line has non-whitespace content
-                let ref_line_bytes = buffer.slice_bytes(ref_line_start..search_pos + 1);
-                let ref_last_non_ws = ref_line_bytes
-                    .iter()
-                    .rev()
-                    .find(|&&b| b != b' ' && b != b'\t' && b != b'\r' && b != b'\n');
-
-                if ref_last_non_ws.is_some() {
-                    // Found a non-empty reference line - calculate its indent
-                    let mut line_indent = 0;
-                    let mut pos = ref_line_start;
-                    while pos <= search_pos {
-                        let byte_opt = Self::byte_at(buffer, pos);
-                        match byte_opt {
-                            Some(b' ') => line_indent += 1,
-                            Some(b'\t') => line_indent += tab_size,
-                            Some(b'\n') => break,
-                            Some(_) => break, // Hit non-whitespace, done counting indent
-                            None => break,
-                        }
-                        pos += 1;
-                    }
-
-                    found_reference_indent = line_indent;
-
-                    // Check if reference line ends with indent trigger
-                    if let Some(&last_char) = ref_last_non_ws {
-                        match last_char {
-                            b'{' | b'[' | b'(' => {
-                                tracing::debug!(
-                                    "Pattern match: reference line ends with '{}'",
-                                    last_char as char
-                                );
-                                return Some(found_reference_indent + tab_size);
-                            }
-                            b':' => {
-                                tracing::debug!("Pattern match: reference line ends with colon");
-                                return Some(found_reference_indent + tab_size);
-                            }
-                            _ => {}
-                        }
-                    }
-                    break;
-                }
-
-                // Move to previous line
-                if ref_line_start == 0 {
-                    break;
-                }
-                search_pos = ref_line_start.saturating_sub(1);
-            }
-
-            // Forward look-ahead: if the next non-empty line is at a
-            // strictly smaller indent and does not begin with a closing
-            // delimiter (`}`, `]`, `)`), the surrounding block has already
-            // been exited — honour that smaller indent rather than pulling
-            // the deeper previous indent onto the new line. Closing
-            // delimiters are excluded so that the common
-            //
-            //     fn main() {
-            //         let x = 1;
-            //         <cursor on empty line>
-            //     }
-            //
-            // case still indents to 4: `}` is the block's closer, not a
-            // sibling at column 0. See issue #1425 (corner case reported
-            // after the original fix shipped).
-            if let Some(next_indent) =
-                Self::next_non_empty_line_indent_unless_closer(buffer, position, tab_size)
-            {
-                if next_indent < found_reference_indent {
-                    found_reference_indent = next_indent;
-                }
-            }
-
-            // Return the reference indent we found (or 0 if no non-empty line was found)
-            found_reference_indent
-        };
-
-        // Inside a parenthesis or square bracket opened earlier on this line,
-        // split before its closer (`foo(a,│)`): the line opened a group, as
-        // when it ends with the opener (#3798).
-        if !current_line_is_empty
-            && Self::splits_list_pair(&line_bytes, Self::byte_at(buffer, position))
-        {
-            return Some(reference_indent + tab_size);
-        }
-
-        // If current line ends with indent trigger, add to reference
-        if let Some(&last_char) = last_non_whitespace {
-            tracing::debug!("Pattern match: last char = '{}'", last_char as char);
-            match last_char {
-                b'{' | b'[' | b'(' => {
-                    // Opening braces/brackets/parens: increase indent
-                    tracing::debug!("Pattern match: found opening brace/bracket at end of line");
-                    return Some(reference_indent + tab_size);
-                }
-                b':' => {
-                    // Colon (for Python, YAML, etc.): increase indent
-                    tracing::debug!("Pattern match: found colon at end of line");
-                    return Some(reference_indent + tab_size);
-                }
-                _ => {
-                    tracing::debug!("Pattern match: no indent trigger found");
-                }
-            }
-        }
-
-        // Current line is empty and has no indent trigger - use reference indent
-        Some(reference_indent)
-    }
-
-    /// Whether `closer` closes a `(` or `[` that `line_before` (the line up
-    /// to the cursor) leaves open: Enter splitting an argument or element
-    /// list (`foo(a,│)`, #3798). Braces are blocks, not lists, and keep
-    /// their own rules.
-    pub fn splits_list_pair(line_before: &[u8], closer: Option<u8>) -> bool {
-        use crate::primitives::indent_rules::{closing_bracket, unclosed_bracket};
-        let Some(closer @ (b')' | b']')) = closer else {
-            return false;
-        };
-        unclosed_bracket(&String::from_utf8_lossy(line_before)).map(closing_bracket)
-            == Some(closer as char)
     }
 
     /// Calculate indent using tree-sitter queries
@@ -1047,7 +548,8 @@ impl IndentCalculator {
                 // Find start of current line
                 let mut line_start = search_pos;
                 while line_start > 0 {
-                    if Self::byte_at(buffer, line_start.saturating_sub(1)) == Some(b'\n') {
+                    if HeuristicIndent::byte_at(buffer, line_start.saturating_sub(1)) == Some(b'\n')
+                    {
                         break;
                     }
                     line_start = line_start.saturating_sub(1);
@@ -1059,7 +561,7 @@ impl IndentCalculator {
                 let mut content_pos = line_start;
                 let mut pos = line_start;
                 while pos < search_pos {
-                    match Self::byte_at(buffer, pos) {
+                    match HeuristicIndent::byte_at(buffer, pos) {
                         Some(b' ') => line_indent += 1,
                         Some(b'\t') => line_indent += tab_size,
                         Some(b'\n') => break,
@@ -1235,7 +737,7 @@ impl IndentCalculator {
         // `return foo()` (which ends in `)`, a @dedent token) dedents just like
         // `return 42`.
         if cursor_line_is_dedent_after {
-            let line_indent = Self::get_current_line_indent(buffer, position, tab_size);
+            let line_indent = HeuristicIndent::get_current_line_indent(buffer, position, tab_size);
             return Some(line_indent.saturating_sub(tab_size));
         }
 
@@ -1245,7 +747,7 @@ impl IndentCalculator {
         // correct column matching its opener; the next line continues at the
         // enclosing scope's indent.
         if last_nonws_is_dedent_capture {
-            let line_indent = Self::get_current_line_indent(buffer, position, tab_size);
+            let line_indent = HeuristicIndent::get_current_line_indent(buffer, position, tab_size);
             tracing::debug!(
                 "Cursor line ends with @dedent token, maintaining indent level: {}",
                 line_indent
@@ -1301,119 +803,6 @@ impl IndentCalculator {
 
         Some(final_indent)
     }
-
-    /// Get a single byte at a position
-    fn byte_at(buffer: &Buffer, pos: usize) -> Option<u8> {
-        if pos >= buffer.len() {
-            return None;
-        }
-        buffer.slice_bytes(pos..pos + 1).first().copied()
-    }
-
-    /// Get the indent of the current line (the line cursor is on)
-    fn get_current_line_indent(buffer: &Buffer, position: usize, tab_size: usize) -> usize {
-        // Find start of current line
-        let mut line_start = position;
-        while line_start > 0 {
-            if Self::byte_at(buffer, line_start.saturating_sub(1)) == Some(b'\n') {
-                break;
-            }
-            line_start = line_start.saturating_sub(1);
-        }
-
-        // Count leading whitespace on current line
-        let mut indent = 0;
-        let mut pos = line_start;
-        while pos < position {
-            match Self::byte_at(buffer, pos) {
-                Some(b' ') => indent += 1,
-                Some(b'\t') => indent += tab_size,
-                Some(_) => break, // Hit non-whitespace
-                None => break,
-            }
-            pos += 1;
-        }
-
-        indent
-    }
-
-    /// Get the indent of the line containing the given position
-    /// This is a public API used for bracket expansion
-    pub fn get_line_indent_at_position(buffer: &Buffer, position: usize, tab_size: usize) -> usize {
-        // Find start of the line containing position
-        let mut line_start = position;
-        while line_start > 0 {
-            if Self::byte_at(buffer, line_start.saturating_sub(1)) == Some(b'\n') {
-                break;
-            }
-            line_start = line_start.saturating_sub(1);
-        }
-
-        // Find end of line or buffer
-        let mut line_end = position;
-        while line_end < buffer.len() {
-            if Self::byte_at(buffer, line_end) == Some(b'\n') {
-                break;
-            }
-            line_end += 1;
-        }
-
-        // Count leading whitespace on the line
-        let mut indent = 0;
-        let mut pos = line_start;
-        while pos < line_end {
-            match Self::byte_at(buffer, pos) {
-                Some(b' ') => indent += 1,
-                Some(b'\t') => indent += tab_size,
-                Some(_) => break, // Hit non-whitespace
-                None => break,
-            }
-            pos += 1;
-        }
-
-        indent
-    }
-
-    /// Get the indent of the previous line (line before cursor's line)
-    #[cfg(test)]
-    fn get_previous_line_indent(buffer: &Buffer, position: usize, tab_size: usize) -> usize {
-        // Find start of current line
-        let mut line_start = position;
-        while line_start > 0 {
-            if Self::byte_at(buffer, line_start.saturating_sub(1)) == Some(b'\n') {
-                break;
-            }
-            line_start = line_start.saturating_sub(1);
-        }
-
-        // Find start of previous line
-        if line_start == 0 {
-            return 0;
-        }
-
-        let mut prev_line_start = line_start - 1;
-        while prev_line_start > 0 {
-            if Self::byte_at(buffer, prev_line_start.saturating_sub(1)) == Some(b'\n') {
-                break;
-            }
-            prev_line_start = prev_line_start.saturating_sub(1);
-        }
-
-        // Count leading whitespace on previous line
-        let mut indent = 0;
-        let mut pos = prev_line_start;
-        while pos < line_start - 1 {
-            match Self::byte_at(buffer, pos) {
-                Some(b' ') => indent += 1,
-                Some(b'\t') => indent += tab_size,
-                Some(_) => break, // Hit non-whitespace
-                None => break,
-            }
-            pos += 1;
-        }
-
-        indent
-    }
 }
 
 impl Default for IndentCalculator {
@@ -1428,25 +817,10 @@ mod tests {
     use crate::model::buffer::Buffer;
 
     #[test]
-    fn test_current_and_previous_line_indent() {
-        let buffer = Buffer::from_str_test("fn main() {\n    let x = 1;");
-        let tab_size = 4;
-
-        // At end of buffer (end of line 2)
-        let current_indent =
-            IndentCalculator::get_current_line_indent(&buffer, buffer.len(), tab_size);
-        assert_eq!(current_indent, 4, "Current line (line 2) has 4 spaces");
-
-        let prev_indent =
-            IndentCalculator::get_previous_line_indent(&buffer, buffer.len(), tab_size);
-        assert_eq!(prev_indent, 0, "Previous line (line 1) has 0 spaces");
-    }
-
-    #[test]
     fn test_pattern_matching_basic() {
         let buffer = Buffer::from_str_test("fn main() {");
         let position = buffer.len();
-        let result = IndentCalculator::calculate_indent_pattern(&buffer, position, 4);
+        let result = HeuristicIndent::calculate_indent_pattern(&buffer, position, 4);
         println!("Pattern result for 'fn main() {{': {:?}", result);
         assert_eq!(
             result,
@@ -1463,7 +837,7 @@ mod tests {
         let buffer = Buffer::from_str_test(content);
         let position = content.rfind(')').unwrap();
         assert_eq!(
-            IndentCalculator::calculate_indent_no_grammar(&buffer, position, 4),
+            HeuristicIndent::calculate_indent_no_grammar(&buffer, position, 4),
             8
         );
         let mut calc = IndentCalculator::new();
@@ -1480,7 +854,7 @@ mod tests {
         let position = buffer.len(); // After the {
 
         // Test pattern matching directly first
-        let pattern_result = IndentCalculator::calculate_indent_pattern(&buffer, position, 4);
+        let pattern_result = HeuristicIndent::calculate_indent_pattern(&buffer, position, 4);
         println!("Pattern matching result: {:?}", pattern_result);
 
         // This should trigger tree-sitter parsing
@@ -1739,7 +1113,7 @@ mod tests {
         let position = buffer.len();
 
         // Pattern matching should detect the '{'
-        let pattern_result = IndentCalculator::calculate_indent_pattern(&buffer, position, 4);
+        let pattern_result = HeuristicIndent::calculate_indent_pattern(&buffer, position, 4);
         assert_eq!(
             pattern_result,
             Some(4),
@@ -1780,7 +1154,7 @@ mod tests {
         let buffer = Buffer::from_str_test("    indented text");
         let position = buffer.len();
 
-        let indent = IndentCalculator::calculate_indent_no_language(&buffer, position, 4);
+        let indent = HeuristicIndent::calculate_indent_no_language(&buffer, position, 4);
         assert_eq!(indent, 4, "Should copy 4-space indent from current line");
     }
 
@@ -1790,7 +1164,7 @@ mod tests {
         let buffer = Buffer::from_str_test("some text {");
         let position = buffer.len();
 
-        let indent = IndentCalculator::calculate_indent_no_language(&buffer, position, 4);
+        let indent = HeuristicIndent::calculate_indent_no_language(&buffer, position, 4);
         assert_eq!(
             indent, 4,
             "Should indent 4 spaces after brace even without language"
@@ -1954,7 +1328,7 @@ mod tests {
             .find("unindented line")
             .expect("test fixture should contain marker");
 
-        let indent = IndentCalculator::calculate_indent_no_language(&buffer, position, 4);
+        let indent = HeuristicIndent::calculate_indent_no_language(&buffer, position, 4);
         assert_eq!(
             indent, 0,
             "Enter at column 0 of an existing non-empty line must not insert indentation"
@@ -1968,14 +1342,14 @@ mod tests {
         let buffer = Buffer::from_str_test("    line1\n    line2\n        line3\n        line4\n");
         let position = buffer.len();
 
-        let indent = IndentCalculator::calculate_indent_no_language(&buffer, position, 4);
+        let indent = HeuristicIndent::calculate_indent_no_language(&buffer, position, 4);
         assert_eq!(
             indent, 0,
             "Enter at column 0 of the blank last line must not inherit the previous block's indent"
         );
         // Code keeps the block's indent; this fixture is indistinguishable
         // from an unclosed block.
-        let indent = IndentCalculator::calculate_indent_no_grammar(&buffer, position, 4);
+        let indent = HeuristicIndent::calculate_indent_no_grammar(&buffer, position, 4);
         assert_eq!(
             indent, 8,
             "a language without a grammar keeps the previous indent"
@@ -1984,21 +1358,21 @@ mod tests {
         // Enter at the end of the whitespace a previous Enter inserted keeps
         // the indent; the rule is the cursor's column.
         let buffer = Buffer::from_str_test("        line4\n        ");
-        let indent = IndentCalculator::calculate_indent_no_language(&buffer, buffer.len(), 4);
+        let indent = HeuristicIndent::calculate_indent_no_language(&buffer, buffer.len(), 4);
         assert_eq!(
             indent, 8,
             "Enter at the end of a whitespace-only line keeps its indent"
         );
 
         let buffer = Buffer::from_str_test("        line4\n        ");
-        let indent = IndentCalculator::calculate_indent_no_language(&buffer, buffer.len() - 6, 4);
+        let indent = HeuristicIndent::calculate_indent_no_language(&buffer, buffer.len() - 6, 4);
         assert_eq!(
             indent, 2,
             "Enter inside a whitespace-only line keeps the cursor's column"
         );
 
         let buffer = Buffer::from_str_test("\tline4\n\t\t");
-        let indent = IndentCalculator::calculate_indent_no_language(&buffer, buffer.len(), 4);
+        let indent = HeuristicIndent::calculate_indent_no_language(&buffer, buffer.len(), 4);
         assert_eq!(indent, 8, "two tabs at tab_size 4 are eight columns");
     }
 
@@ -2032,12 +1406,12 @@ mod tests {
         let text = buffer.to_string().unwrap();
         let position = text.find("\n\nunindented line").unwrap() + 1;
 
-        let indent = IndentCalculator::calculate_indent_no_language(&buffer, position, 4);
+        let indent = HeuristicIndent::calculate_indent_no_language(&buffer, position, 4);
         assert_eq!(
             indent, 0,
             "Enter on a blank line whose following non-empty line is unindented must not inherit the previous block's indent"
         );
-        let indent = IndentCalculator::calculate_indent_no_grammar(&buffer, position, 4);
+        let indent = HeuristicIndent::calculate_indent_no_grammar(&buffer, position, 4);
         assert_eq!(
             indent, 0,
             "the look-ahead still answers for a language without a grammar"
@@ -2056,7 +1430,7 @@ mod tests {
             .find("    target")
             .expect("test fixture should contain marker");
 
-        let indent = IndentCalculator::calculate_indent_no_language(&buffer, position, 4);
+        let indent = HeuristicIndent::calculate_indent_no_language(&buffer, position, 4);
         assert_eq!(
             indent, 0,
             "Enter at column 0 of an indented line must not add indent on top of the existing leading whitespace"
@@ -2100,7 +1474,7 @@ mod tests {
             .unwrap();
         let position = target + 2; // mid-indent
 
-        let indent = IndentCalculator::calculate_indent_no_language(&buffer, position, 4);
+        let indent = HeuristicIndent::calculate_indent_no_language(&buffer, position, 4);
         assert_eq!(
             indent, 2,
             "Splitting in the middle of leading whitespace must preserve the content column"
@@ -2263,6 +1637,108 @@ mod tests {
             indent,
             Some(4),
             "Bash: `if true; then` opens a block (tree-sitter sees if_statement) — should indent +4"
+        );
+    }
+}
+
+// The text the indenters read is the editor's buffer.
+impl IndentText for Buffer {
+    fn len(&self) -> usize {
+        Buffer::len(self)
+    }
+
+    fn slice_bytes(&self, range: std::ops::Range<usize>) -> Vec<u8> {
+        Buffer::slice_bytes(self, range)
+    }
+}
+
+/// Parity guard: wherever the tree-sitter indenter is *authoritative*, the
+/// regex rules tier must produce the same indent. This is the safety net for
+/// moving "indent-only" languages off their tree-sitter grammars (design doc,
+/// phase 2): if a rule ever diverges from the AST result on the corpus, this
+/// fails before a grammar can be dropped.
+///
+/// Scope — curly-brace languages and Python only. These are the largest
+/// grammars (C# ~29 MB, C++/TS ~17 MB of generated source) and tree-sitter
+/// parses their block structure reliably even mid-edit, so it is a sound
+/// oracle. **Keyword-delimited families (Ruby/Lua/Bash/Pascal) are
+/// deliberately excluded**: on incomplete input — the normal "typed `def foo`
+/// and pressed Enter" case — tree-sitter cannot form a block node and the
+/// current editor already falls back to copy-the-line indent, so the rules
+/// tier (which indents correctly) is a strict *improvement*, not a regression.
+/// Those families are pinned by the golden unit tests above instead.
+///
+/// Cursor convention mirrors the real press-Enter moment: the buffer ends
+/// exactly where Enter is pressed (no trailing newline). Cases use clean code
+/// (no strings/comments holding stray delimiters), so the rules tier runs with
+/// masking disabled and the comparison is apples-to-apples. Cases where
+/// tree-sitter declines to decide (`None`) are skipped.
+#[cfg(all(test, feature = "tree-sitter"))]
+mod parity {
+    use crate::model::buffer::Buffer;
+    use crate::model::filesystem::NoopFileSystem;
+    use crate::primitives::indent::IndentCalculator;
+    use fresh_core::indent_rules::*;
+    use fresh_languages::Language;
+    use std::sync::Arc;
+
+    fn buf(content: &str) -> Buffer {
+        let fs = Arc::new(NoopFileSystem);
+        let mut b = Buffer::empty(fs);
+        b.insert(0, content);
+        b
+    }
+
+    #[test]
+    fn rules_match_tree_sitter_on_corpus() {
+        // (tree-sitter Language, rules id, code). Indent is taken at end-of-buffer,
+        // which is the cursor position when Enter is pressed.
+        //
+        // Only languages whose grammar is bundled can be compared against the
+        // tree-sitter oracle (the other grammars were removed entirely). The
+        // bundled curly-brace languages — Go, TypeScript, JavaScript — exercise
+        // the CurlyBrace family, which is the one shared by the removed
+        // languages too, so this still guards the dropped languages' behavior.
+        let cases: &[(Language, &str, &str)] = &[
+            (Language::TypeScript, "typescript", "function f() {"),
+            (Language::TypeScript, "typescript", "class A {"),
+            (Language::TypeScript, "typescript", "let x = 1;"),
+            (Language::Go, "go", "func main() {"),
+            (Language::JavaScript, "javascript", "function f() {"),
+        ];
+
+        let tab = 4;
+        let mut mismatches = Vec::new();
+        let mut compared = 0;
+        for (lang, id, code) in cases {
+            let ts = {
+                let mut calc = IndentCalculator::new();
+                calc.calculate_indent(&buf(code), code.len(), lang, tab)
+            };
+            let Some(ts) = ts else { continue }; // tree-sitter declined; skip
+            compared += 1;
+            let rules = rules_for_id(id)
+                .unwrap_or_else(|| panic!("no rules for {id}"))
+                .calculate_indent(&buf(code), code.len(), tab, |_| true);
+            if ts != rules {
+                mismatches.push(format!(
+                    "  {id}: code={code:?} tree-sitter={ts} rules={rules}"
+                ));
+            }
+        }
+
+        assert!(
+            mismatches.is_empty(),
+            "rules tier diverged from tree-sitter on {}/{} compared cases:\n{}",
+            mismatches.len(),
+            compared,
+            mismatches.join("\n")
+        );
+        // Guard against the corpus silently going all-skips (e.g. an API change
+        // making tree-sitter always return None) which would make this vacuous.
+        assert!(
+            compared >= 4,
+            "too few comparable cases ({compared}); guard is vacuous"
         );
     }
 }

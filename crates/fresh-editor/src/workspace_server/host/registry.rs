@@ -248,15 +248,6 @@ impl Registry {
         Registry { fs, data_dir }
     }
 
-    /// This machine's, under the platform data dir.
-    pub fn system() -> anyhow::Result<Self> {
-        let dirs = crate::config_io::DirectoryContext::from_system()?;
-        Ok(Self::at(
-            std::sync::Arc::new(crate::model::filesystem::StdFileSystem),
-            dirs.data_dir,
-        ))
-    }
-
     /// Every workspace kept, or only those at `root` (the files named for
     /// it, so the cost does not grow with the registry), as
     /// [`read_persisted_windows`] finds them.

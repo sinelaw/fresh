@@ -34,6 +34,7 @@ use crate::services::lsp::async_handler::LspHandle;
 use crate::types::LspFeature;
 
 use super::{Editor, SemanticTokenRangeRequest};
+use crate::workspace_server::host::lsp_edit;
 
 /// Ensure every line in a docstring is separated by a blank line.
 ///
@@ -2696,31 +2697,42 @@ impl Editor {
         Ok(())
     }
 
-    /// Apply LSP text edits to a buffer and return the number of changes made.
-    /// Edits are sorted in reverse order and applied as a batch.
+    /// Apply a language server's edits of one buffer (a formatting's, a
+    /// completion's), ordered as every client orders them
+    /// ([`lsp_edit::ordered`]: overlapping ones are refused), as one undo
+    /// step; how many there were.
     pub(crate) fn apply_lsp_text_edits(
         &mut self,
         buffer_id: BufferId,
-        mut edits: Vec<lsp_types::TextEdit>,
+        edits: Vec<lsp_types::TextEdit>,
+    ) -> AnyhowResult<usize> {
+        let edits = edits
+            .into_iter()
+            .map(|e| lsp_edit::TextEdit {
+                start: (
+                    e.range.start.line as usize,
+                    e.range.start.character as usize,
+                ),
+                end: (e.range.end.line as usize, e.range.end.character as usize),
+                text: e.new_text,
+            })
+            .collect();
+        let edits = lsp_edit::ordered(edits).map_err(|why| anyhow::anyhow!("{why}"))?;
+        self.apply_ordered_lsp_edits(buffer_id, &edits)
+    }
+
+    /// Apply edits of one buffer in the order given ([`lsp_edit::ordered`]'s:
+    /// each applies to the text the protocol's positions were taken in), as
+    /// one undo step; how many there were.
+    fn apply_ordered_lsp_edits(
+        &mut self,
+        buffer_id: BufferId,
+        edits: &[lsp_edit::TextEdit],
     ) -> AnyhowResult<usize> {
         if edits.is_empty() {
             return Ok(0);
         }
-
-        // Sort edits by position (reverse order to avoid offset issues)
-        edits.sort_by(|a, b| {
-            b.range
-                .start
-                .line
-                .cmp(&a.range.start.line)
-                .then(b.range.start.character.cmp(&a.range.start.character))
-        });
-
-        // Collect all events for this buffer into a batch
-        let mut batch_events = Vec::new();
-        let mut changes = 0;
-
-        // Get cursor_id for this buffer from split view state
+        // The cursor of a split showing the buffer.
         let cursor_id = {
             let split_id = self
                 .active_window_mut()
@@ -2735,393 +2747,152 @@ impl Editor {
                 .map(|vs| vs.buffer_tab_state().cursors.primary_id())
                 .unwrap_or_else(|| self.active_cursors().primary_id())
         };
-
-        // Create events for all edits
-        for edit in edits {
-            let state = self
-                .buffers_mut()
-                .get_mut(&buffer_id)
-                .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "Buffer not found"))?;
-
-            // Convert LSP range to byte positions
-            let start_line = edit.range.start.line as usize;
-            let start_char = edit.range.start.character as usize;
-            let end_line = edit.range.end.line as usize;
-            let end_char = edit.range.end.character as usize;
-
-            let start_pos = state.buffer.lsp_position_to_byte(start_line, start_char);
-            let end_pos = state.buffer.lsp_position_to_byte(end_line, end_char);
-            let buffer_len = state.buffer.len();
-
-            // Log the conversion for debugging
-            let old_text = if start_pos < end_pos && end_pos <= buffer_len {
-                state.get_text_range(start_pos, end_pos)
-            } else {
-                format!(
-                    "<invalid range: start={}, end={}, buffer_len={}>",
-                    start_pos, end_pos, buffer_len
-                )
-            };
-            tracing::debug!(
-                "  Converting LSP range line {}:{}-{}:{} to bytes {}..{} (replacing {:?} with {:?})",
-                start_line, start_char, end_line, end_char,
-                start_pos, end_pos, old_text, edit.new_text
-            );
-
-            // Delete old text
-            if start_pos < end_pos {
-                let deleted_text = state.get_edit_text(start_pos, end_pos);
-                let delete_event = Event::Delete {
-                    range: start_pos..end_pos,
-                    deleted_text,
+        let state = self
+            .buffers_mut()
+            .get_mut(&buffer_id)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "Buffer not found"))?;
+        let prims = lsp_edit::prims(edits, |(line, character)| {
+            state.buffer.lsp_position_to_byte(line, character)
+        });
+        let events: Vec<Event> = prims
+            .into_iter()
+            .map(|p| match p {
+                crate::model::ot::Prim::Del { pos, len } => Event::Delete {
+                    range: pos..pos + len,
+                    deleted_text: state.get_edit_text(pos, pos + len),
                     cursor_id,
-                };
-                batch_events.push(delete_event);
-            }
-
-            // Insert new text
-            if !edit.new_text.is_empty() {
-                let insert_event = Event::Insert {
-                    position: start_pos,
-                    text: edit.new_text.clone().into(),
+                },
+                crate::model::ot::Prim::Ins { pos, text } => Event::Insert {
+                    position: pos,
+                    text: text.to_str_lossy().as_ref().into(),
                     cursor_id,
-                };
-                batch_events.push(insert_event);
-            }
-
-            changes += 1;
+                },
+            })
+            .collect();
+        if !events.is_empty() {
+            self.apply_events_to_buffer_as_bulk_edit(buffer_id, events, "LSP Rename".to_string())?;
         }
-
-        // Apply all rename changes using bulk edit for O(n) performance
-        if !batch_events.is_empty() {
-            self.apply_events_to_buffer_as_bulk_edit(
-                buffer_id,
-                batch_events,
-                "LSP Rename".to_string(),
-            )?;
-        }
-
-        Ok(changes)
+        Ok(edits.len())
     }
 
-    /// Apply a single TextDocumentEdit from a workspace edit.
-    ///
-    /// Per LSP spec: if `text_document.version` is non-null, it must match the
-    /// version we last sent via didOpen/didChange. On mismatch the edit is stale
-    /// and we skip it to avoid corrupting the buffer.
-    fn apply_text_document_edit(
-        &mut self,
-        text_doc_edit: lsp_types::TextDocumentEdit,
-    ) -> AnyhowResult<usize> {
-        // Wrap the incoming wire URI once; both the version-check
-        // lookup and the file-open below need the host-path form.
-        let uri = crate::app::types::LspUri::from_wire(text_doc_edit.text_document.uri);
-
-        // Version check: if the server specifies a version, verify it matches
-        // what we sent. A mismatch means the edit was computed against stale content.
-        if let Some(expected_version) = text_doc_edit.text_document.version {
-            if let Ok(path) =
-                super::lsp_uri_to_host_path(&uri, self.authority().path_translation.as_ref())
-            {
-                if let Some(lsp) = self.lsp() {
-                    let language = self
-                        .buffers()
-                        .get(&self.active_buffer())
-                        .map(|s| s.language.clone())
-                        .unwrap_or_default();
-                    for sh in lsp.get_handles(&language) {
-                        if let Some(current_version) = sh.handle.document_version(&path) {
-                            if (expected_version as i64) != current_version {
-                                tracing::warn!(
-                                    "Rejecting stale TextDocumentEdit for {:?}: \
-                                     server version {} != our version {}",
-                                    path,
-                                    expected_version,
-                                    current_version,
-                                );
-                                return Ok(0);
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        if let Ok(path) =
-            super::lsp_uri_to_host_path(&uri, self.authority().path_translation.as_ref())
-        {
-            let buffer_id = match self.open_file(&path) {
-                Ok(id) => id,
-                Err(e) => {
-                    if let Some(confirmation) =
-                        e.downcast_ref::<crate::model::buffer::LargeFileEncodingConfirmation>()
-                    {
-                        self.start_large_file_encoding_confirmation(confirmation);
-                    } else {
-                        self.set_status_message(
-                            t!("file.error_opening", error = e.to_string()).to_string(),
-                        );
-                    }
-                    return Ok(0);
-                }
-            };
-
-            let edits: Vec<lsp_types::TextEdit> = text_doc_edit
-                .edits
-                .into_iter()
-                .map(|one_of| match one_of {
-                    lsp_types::OneOf::Left(text_edit) => text_edit,
-                    lsp_types::OneOf::Right(annotated) => annotated.text_edit,
-                })
-                .collect();
-
-            tracing::info!("Applying {} edits for {:?}:", edits.len(), path);
-            for (i, edit) in edits.iter().enumerate() {
-                tracing::info!(
-                    "  Edit {}: line {}:{}-{}:{} -> {:?}",
-                    i,
-                    edit.range.start.line,
-                    edit.range.start.character,
-                    edit.range.end.line,
-                    edit.range.end.character,
-                    edit.new_text
-                );
-            }
-
-            self.apply_lsp_text_edits(buffer_id, edits)
-        } else {
-            Ok(0)
-        }
-    }
-
-    /// Apply a resource operation (CreateFile, RenameFile, DeleteFile) from a workspace edit.
-    /// Apply one resource operation, answering whether it changed the
-    /// filesystem. A refused operation answers `false`: it must not be
-    /// counted as a change, and the message it left on the status line must
-    /// not be replaced by a caller reporting success.
-    fn apply_resource_operation(&mut self, op: lsp_types::ResourceOp) -> AnyhowResult<bool> {
-        // Each URI in a resource operation is wire-side and must be
-        // translated back to the host before we touch the host
-        // filesystem. Wrapping in [`LspUri`] and calling
-        // `to_host_path` is the type-checked path.
-        let translation = self.authority().path_translation.clone();
-        let to_host = |uri: &lsp_types::Uri| -> std::path::PathBuf {
-            crate::app::types::LspUri::from_wire(uri.clone())
-                .to_host_path(translation.as_ref())
-                .unwrap_or_else(|| std::path::PathBuf::from(uri.path().as_str()))
+    /// Whether a language server of the active buffer's language holds
+    /// `path` at another version than `version`.
+    fn lsp_holds_another_version(&self, path: &std::path::Path, version: u64) -> bool {
+        let Some(lsp) = self.lsp() else {
+            return false;
         };
-        match op {
-            lsp_types::ResourceOp::Create(create) => {
-                let path = to_host(&create.uri);
-                let overwrite = create
-                    .options
-                    .as_ref()
-                    .and_then(|o| o.overwrite)
-                    .unwrap_or(false);
-                let ignore_if_exists = create
-                    .options
-                    .as_ref()
-                    .and_then(|o| o.ignore_if_exists)
-                    .unwrap_or(false);
-
-                if path.exists() {
-                    if ignore_if_exists {
-                        tracing::debug!("CreateFile: {:?} already exists, ignoring", path);
-                        return Ok(false);
-                    }
-                    // `overwrite` is the server asking us to truncate a file
-                    // that already exists — the write below is `""`, so
-                    // honouring it destroys the contents. Same objection as
-                    // the delete arm: server-initiated, unconfirmed, and no
-                    // trash to recover from. The request is reported and the
-                    // file left alone whatever the flag says.
-                    if overwrite {
-                        tracing::warn!(
-                            "CreateFile refused: {:?} exists and the server asked to overwrite it",
-                            path
-                        );
-                        let name = path
-                            .file_name()
-                            .map(|n| n.to_string_lossy().to_string())
-                            .unwrap_or_else(|| path.display().to_string());
-                        self.set_status_message(
-                            t!("lsp.overwrite_refused", name = &name).to_string(),
-                        );
-                    } else {
-                        tracing::warn!("CreateFile: {:?} already exists and overwrite=false", path);
-                    }
-                    return Ok(false);
-                }
-
-                // Create parent directories if needed
-                if let Some(parent) = path.parent() {
-                    std::fs::create_dir_all(parent)?;
-                }
-                std::fs::write(&path, "")?;
-                tracing::info!("CreateFile: created {:?}", path);
-
-                // Open the new file as a buffer
-                if let Err(e) = self.open_file(&path) {
-                    tracing::warn!("CreateFile: failed to open created file {:?}: {}", path, e);
-                }
-                Ok(true)
-            }
-            lsp_types::ResourceOp::Rename(rename) => {
-                let old_path = to_host(&rename.old_uri);
-                let new_path = to_host(&rename.new_uri);
-                let overwrite = rename
-                    .options
-                    .as_ref()
-                    .and_then(|o| o.overwrite)
-                    .unwrap_or(false);
-                let ignore_if_exists = rename
-                    .options
-                    .as_ref()
-                    .and_then(|o| o.ignore_if_exists)
-                    .unwrap_or(false);
-
-                if new_path.exists() {
-                    if ignore_if_exists {
-                        tracing::debug!("RenameFile: {:?} already exists, ignoring", new_path);
-                        return Ok(false);
-                    }
-                    // `overwrite` here means renaming *onto* an existing
-                    // file, which destroys it. Refused for the same reason
-                    // the delete and create arms are: nothing about a
-                    // server-initiated edit was confirmed by the user, and
-                    // `rename(2)` leaves nothing to recover.
-                    if overwrite {
-                        tracing::warn!(
-                            "RenameFile refused: {:?} exists and the server asked to overwrite it",
-                            new_path
-                        );
-                        let name = new_path
-                            .file_name()
-                            .map(|n| n.to_string_lossy().to_string())
-                            .unwrap_or_else(|| new_path.display().to_string());
-                        self.set_status_message(
-                            t!("lsp.overwrite_refused", name = &name).to_string(),
-                        );
-                    } else {
-                        tracing::warn!(
-                            "RenameFile: {:?} already exists and overwrite=false",
-                            new_path
-                        );
-                    }
-                    return Ok(false);
-                }
-
-                // Create parent directories if needed
-                if let Some(parent) = new_path.parent() {
-                    std::fs::create_dir_all(parent)?;
-                }
-                std::fs::rename(&old_path, &new_path)?;
-                tracing::info!("RenameFile: {:?} -> {:?}", old_path, new_path);
-                Ok(true)
-            }
-            lsp_types::ResourceOp::Delete(delete) => {
-                // Fresh does not delete files because a language server asked.
-                //
-                // A server-initiated `workspace/applyEdit` carries no user
-                // confirmation, is not bounded to the workspace, and — unlike
-                // the file explorer's delete, which moves to the system trash —
-                // unlinked whatever URI it named with no way back. One bad
-                // server (or one bad code action from a good one) was enough to
-                // lose a directory. The request is reported and ignored; a user
-                // who agrees with the server can delete the file themselves.
-                let path = to_host(&delete.uri);
-                tracing::warn!("DeleteFile refused (server-requested delete): {:?}", path);
-                let name = path
-                    .file_name()
-                    .map(|n| n.to_string_lossy().to_string())
-                    .unwrap_or_else(|| path.display().to_string());
-                self.set_status_message(t!("lsp.delete_refused", name = &name).to_string());
-                Ok(false)
-            }
-        }
-    }
-
-    /// Apply an LSP WorkspaceEdit (used by rename, code actions, etc.).
-    ///
-    /// Returns the total number of text changes applied.
-    /// Apply an LSP `WorkspaceEdit`.
-    ///
-    /// Returns what it did: how many changes landed, and how many resource
-    /// operations were refused because they would have deleted or overwritten
-    /// a file. A caller that reports success must check `refused` first — the
-    /// refusal has already put a message naming the file on the status line,
-    /// and overwriting it with "renamed 3 occurrences" would hide the fact
-    /// that the server asked for something Fresh declined to do.
-    /// Why `edit` must not be applied here, if it must not: it touches a
-    /// file another workspace has open. A file has one buffer, and it isn't
-    /// this workspace's.
-    fn workspace_edit_touches_another_workspace(
-        &self,
-        edit: &lsp_types::WorkspaceEdit,
-    ) -> Option<String> {
-        use lsp_types::{DocumentChangeOperation, DocumentChanges, ResourceOp};
-        let mut uris: Vec<&lsp_types::Uri> = Vec::new();
-        if let Some(changes) = &edit.changes {
-            uris.extend(changes.keys());
-        }
-        match &edit.document_changes {
-            Some(DocumentChanges::Edits(edits)) => {
-                uris.extend(edits.iter().map(|e| &e.text_document.uri));
-            }
-            Some(DocumentChanges::Operations(ops)) => {
-                for op in ops {
-                    match op {
-                        DocumentChangeOperation::Edit(e) => uris.push(&e.text_document.uri),
-                        DocumentChangeOperation::Op(ResourceOp::Create(c)) => uris.push(&c.uri),
-                        DocumentChangeOperation::Op(ResourceOp::Rename(r)) => {
-                            uris.push(&r.old_uri);
-                            uris.push(&r.new_uri);
-                        }
-                        DocumentChangeOperation::Op(ResourceOp::Delete(d)) => uris.push(&d.uri),
-                    }
-                }
-            }
-            None => {}
-        }
-        uris.into_iter().find_map(|uri| {
-            let uri = crate::app::types::LspUri::from_wire(uri.clone());
-            let path =
-                super::lsp_uri_to_host_path(&uri, self.authority().path_translation.as_ref())
-                    .ok()?;
-            let elsewhere = self.file_open_in_other_window(&path)?;
-            Some(format!(
-                "Not changed: {}: {elsewhere}; close it there first",
-                path.display()
-            ))
+        let language = self
+            .buffers()
+            .get(&self.active_buffer())
+            .map(|s| s.language.clone())
+            .unwrap_or_default();
+        lsp.get_handles(&language).iter().any(|sh| {
+            sh.handle
+                .document_version(path)
+                .is_some_and(|current| current != version as i64)
         })
     }
 
+    /// Refuse a language server's edit, saying why.
+    fn refuse_workspace_edit(&mut self, why: String) -> AppliedEdit {
+        tracing::warn!("Refused a language server's edit: {why}");
+        self.set_status_message(why);
+        AppliedEdit {
+            changes: 0,
+            refused: 1,
+        }
+    }
+
+    /// Apply a language server's `WorkspaceEdit` (a rename's, a code
+    /// action's, or one it asks for), read as every client reads one
+    /// ([`lsp_edit::steps`]: a delete refuses it whole; a document's edits
+    /// are ordered and may not overlap), step by step, as the browser and
+    /// the workspace's own `workspace/applyEdit` make it. The files it
+    /// creates and renames are the workspace server's file operations
+    /// (`fs.create`, `fs.rename`: never over a file; `ignoreIfExists`
+    /// skips them), and this window's buffers follow a rename. The edits of
+    /// the documents between them are this editor's, each buffer's one undo
+    /// step, made once every file of the run is open at the version the
+    /// language server computed them against. A step that fails stops the
+    /// edit there, saying why. An edit naming a file another workspace has
+    /// open is refused whole: a file has one buffer, and it isn't this
+    /// workspace's.
+    ///
+    /// Returns how many changes landed, and whether it was refused or
+    /// stopped: a caller that reports success checks `refused` first, as
+    /// the status line already says why.
     pub(crate) fn apply_workspace_edit(
         &mut self,
         workspace_edit: lsp_types::WorkspaceEdit,
     ) -> AnyhowResult<AppliedEdit> {
-        tracing::debug!(
-            "Applying WorkspaceEdit: changes={:?}, document_changes={:?}",
-            workspace_edit.changes.as_ref().map(|c| c.len()),
-            workspace_edit.document_changes.as_ref().map(|dc| match dc {
-                lsp_types::DocumentChanges::Edits(e) => format!("{} edits", e.len()),
-                lsp_types::DocumentChanges::Operations(o) => format!("{} operations", o.len()),
-            })
-        );
+        use lsp_edit::{Refused, Step};
+        let read = serde_json::to_value(&workspace_edit)
+            .map_err(|e| Refused::Malformed(e.to_string()))
+            .and_then(|e| lsp_edit::steps(&e));
+        let steps = match read {
+            Ok(steps) => steps,
+            Err(Refused::Delete(uri)) => {
+                let name = uri.rsplit('/').next().unwrap_or(&uri).to_string();
+                let why = t!("lsp.delete_refused", name = &name).to_string();
+                return Ok(self.refuse_workspace_edit(why));
+            }
+            Err(why) => return Ok(self.refuse_workspace_edit(format!("Not changed: {why}"))),
+        };
 
-        // All or nothing: an edit touching a file another workspace has open
-        // is refused whole, rather than applied in part or in a buffer whose
-        // text the server never saw
-        if let Some(refusal) = self.workspace_edit_touches_another_workspace(&workspace_edit) {
-            self.set_status_message(refusal);
-            return Ok(AppliedEdit {
-                changes: 0,
-                refused: 1,
-            });
+        // Every file it names, as a path of this host, before anything is
+        // made.
+        let translation = self.authority().path_translation.clone();
+        let host = |uri: &str| {
+            uri.parse::<lsp_types::Uri>()
+                .ok()
+                .and_then(|u| {
+                    let uri = super::types::LspUri::from_wire(u);
+                    super::lsp_uri_to_host_path(&uri, translation.as_ref()).ok()
+                })
+                .ok_or_else(|| format!("Not changed: {uri} is not a file"))
+        };
+        enum Planned {
+            Edit(std::path::PathBuf, lsp_edit::FileEdit),
+            Create(std::path::PathBuf, bool),
+            Rename(std::path::PathBuf, std::path::PathBuf, bool),
         }
-
-        let mut total_changes = 0;
-        let mut refused = 0;
+        let planned: Result<Vec<Planned>, String> = steps
+            .into_iter()
+            .map(|s| {
+                Ok(match s {
+                    Step::Edit(f) => Planned::Edit(host(&f.uri)?, f),
+                    Step::Create {
+                        uri,
+                        ignore_if_exists,
+                    } => Planned::Create(host(&uri)?, ignore_if_exists),
+                    Step::Rename {
+                        from,
+                        to,
+                        ignore_if_exists,
+                    } => Planned::Rename(host(&from)?, host(&to)?, ignore_if_exists),
+                })
+            })
+            .collect();
+        let planned = match planned {
+            Ok(planned) => planned,
+            Err(why) => return Ok(self.refuse_workspace_edit(why)),
+        };
+        let elsewhere = planned
+            .iter()
+            .flat_map(|p| match p {
+                Planned::Edit(path, _) | Planned::Create(path, _) => vec![path],
+                Planned::Rename(from, to, _) => vec![from, to],
+            })
+            .find_map(|path| {
+                let elsewhere = self.file_open_in_other_window(path)?;
+                Some(format!(
+                    "Not changed: {}: {elsewhere}; close it there first",
+                    path.display()
+                ))
+            });
+        if let Some(why) = elsewhere {
+            return Ok(self.refuse_workspace_edit(why));
+        }
 
         // Applying edits to a file opens it via `open_file`, which focuses
         // it in the active split. For a cross-file edit (e.g. a rename
@@ -3132,83 +2903,122 @@ impl Editor {
         // edits are applied — a refactoring should never relocate the user
         // (matches VS Code / Sublime / IntelliJ). Issue #2599.
         let original_active = self.active_buffer();
-
-        // Handle changes (map of URI -> Vec<TextEdit>)
-        if let Some(changes) = workspace_edit.changes {
-            for (uri, edits) in changes {
-                let uri = crate::app::types::LspUri::from_wire(uri);
-                if let Ok(path) =
-                    super::lsp_uri_to_host_path(&uri, self.authority().path_translation.as_ref())
-                {
-                    let buffer_id = match self.open_file(&path) {
-                        Ok(id) => id,
-                        Err(e) => {
-                            if let Some(confirmation) = e.downcast_ref::<
-                                crate::model::buffer::LargeFileEncodingConfirmation,
-                            >() {
-                                self.start_large_file_encoding_confirmation(confirmation);
-                            } else {
-                                self.set_status_message(
-                                    t!("file.error_opening", error = e.to_string())
-                                        .to_string(),
-                                );
-                            }
-                            return Ok(AppliedEdit {
-                                changes: 0,
-                                refused: 0,
-                            });
-                        }
-                    };
-                    total_changes += self.apply_lsp_text_edits(buffer_id, edits)?;
-                }
-            }
-        }
-
-        // Handle document_changes (TextDocumentEdit[] or DocumentChangeOperation[])
-        if let Some(document_changes) = workspace_edit.document_changes {
-            use lsp_types::DocumentChanges;
-
-            match document_changes {
-                DocumentChanges::Edits(edits) => {
-                    for text_doc_edit in edits {
-                        total_changes += self.apply_text_document_edit(text_doc_edit)?;
+        let docs = self.authority().shared_docs.clone();
+        let files = |what: &str| {
+            docs.clone()
+                .ok_or_else(|| anyhow::anyhow!("{what}: the workspace is not connected"))
+        };
+        let mut changes = 0;
+        let mut stopped = None;
+        let mut i = 0;
+        while i < planned.len() && stopped.is_none() {
+            match &planned[i] {
+                Planned::Create(path, ignore) => {
+                    i += 1;
+                    let made =
+                        files("create a file").and_then(|docs| docs.create_for_edit(path, *ignore));
+                    match made {
+                        Ok(made) => changes += usize::from(made),
+                        Err(e) => stopped = Some(Some(format!("{e:#}"))),
                     }
                 }
-                DocumentChanges::Operations(ops) => {
-                    // Process operations in order — resource ops (create/rename/delete)
-                    // must be applied before text edits on the created/renamed files.
-                    for op in ops {
-                        match op {
-                            lsp_types::DocumentChangeOperation::Edit(text_doc_edit) => {
-                                total_changes += self.apply_text_document_edit(text_doc_edit)?;
-                            }
-                            lsp_types::DocumentChangeOperation::Op(resource_op) => {
-                                if self.apply_resource_operation(resource_op)? {
-                                    total_changes += 1;
-                                } else {
-                                    refused += 1;
-                                }
-                            }
+                Planned::Rename(from, to, ignore) => {
+                    i += 1;
+                    let made = files("move a file")
+                        .and_then(|docs| docs.rename_for_edit(from, to, *ignore));
+                    match made {
+                        Ok(true) => {
+                            // The workspace's documents moved; this
+                            // window's buffers of them follow.
+                            self.relocate_buffers_for_rename(from, to);
+                            changes += 1;
                         }
+                        Ok(false) => {}
+                        Err(e) => stopped = Some(Some(format!("{e:#}"))),
+                    }
+                }
+                Planned::Edit(..) => {
+                    let run: Vec<(&std::path::PathBuf, &lsp_edit::FileEdit)> = planned[i..]
+                        .iter()
+                        .map_while(|p| match p {
+                            Planned::Edit(path, f) => Some((path, f)),
+                            _ => None,
+                        })
+                        .collect();
+                    i += run.len();
+                    match self.apply_edit_run(&run) {
+                        Ok(n) => changes += n,
+                        Err(why) => stopped = Some(why),
                     }
                 }
             }
         }
 
         // Restore focus to the buffer the user was editing when the edit
-        // was invoked. Only if it still exists (a resource operation could
-        // have closed it) and focus actually moved (single-file edits leave
-        // it untouched, so this is a no-op there). `set_active_buffer`
-        // short-circuits when the buffer is already active.
+        // was invoked. Only if it still exists and focus actually moved
+        // (single-file edits leave it untouched, so this is a no-op there).
+        // `set_active_buffer` short-circuits when the buffer is already
+        // active.
         if original_active != self.active_buffer() && self.buffers().get(&original_active).is_some()
         {
             self.set_active_buffer(original_active);
         }
 
-        Ok(AppliedEdit {
-            changes: total_changes,
-            refused,
-        })
+        let refused = match stopped {
+            None => 0,
+            Some(why) => {
+                if let Some(why) = why {
+                    let why = format!("The language server's edit stopped: {why}");
+                    tracing::warn!("{why}");
+                    self.set_status_message(why);
+                }
+                1
+            }
+        };
+        Ok(AppliedEdit { changes, refused })
+    }
+
+    /// Make the edits of a run of documents (see
+    /// [`Self::apply_workspace_edit`]): every file is opened, and checked to
+    /// be at the version its edits were computed against, before any is
+    /// made; how many were. Why not, if not (none: it already said, or
+    /// asked).
+    fn apply_edit_run(
+        &mut self,
+        run: &[(&std::path::PathBuf, &lsp_edit::FileEdit)],
+    ) -> Result<usize, Option<String>> {
+        let mut buffers = Vec::with_capacity(run.len());
+        for (path, f) in run {
+            if f.version
+                .is_some_and(|v| self.lsp_holds_another_version(path, v))
+            {
+                return Err(Some(format!(
+                    "{} changed since the language server computed its edit",
+                    path.display()
+                )));
+            }
+            match self.open_file(path) {
+                Ok(id) => buffers.push(id),
+                Err(e) => {
+                    if let Some(confirmation) =
+                        e.downcast_ref::<crate::model::buffer::LargeFileEncodingConfirmation>()
+                    {
+                        self.start_large_file_encoding_confirmation(confirmation);
+                        return Err(None);
+                    }
+                    return Err(Some(
+                        t!("file.error_opening", error = e.to_string()).to_string(),
+                    ));
+                }
+            }
+        }
+        let mut changes = 0;
+        for ((_, f), id) in run.iter().zip(buffers) {
+            changes += self
+                .apply_ordered_lsp_edits(id, &f.edits)
+                .map_err(|e| Some(format!("{e:#}")))?;
+        }
+        Ok(changes)
     }
 
     /// Handle rename response from LSP
@@ -4165,6 +3975,70 @@ mod tests {
         Arc::new(StdFileSystem)
     }
     use super::{lsp_range_contains, lsp_range_overlaps, Editor};
+
+    /// A language server's edit is made step by step as every client makes
+    /// it: the files it creates and renames by the workspace server (the
+    /// buffers of a renamed file follow), the documents between them edited
+    /// here; one that deletes a file is refused whole.
+    #[test]
+    fn a_workspace_edit_makes_its_files_through_the_workspace_server() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        std::fs::write(root.join("old.rs"), "old\n").unwrap();
+        let state_dir = tempfile::tempdir().unwrap();
+        let dirs = crate::config_io::DirectoryContext::for_testing(state_dir.path());
+        let mut ed = Editor::for_test(
+            fresh_editor_core::config::Config::default(),
+            80,
+            24,
+            Some(root.clone()),
+            dirs,
+            crate::view::color_support::ColorCapability::TrueColor,
+            test_fs(),
+            None,
+            None,
+            false,
+            false,
+            false,
+        )
+        .unwrap();
+        let old = ed.open_file(&root.join("old.rs")).unwrap();
+        let uri = |name: &str| fresh_core::file_uri::path_to_lsp_uri(&root.join(name)).unwrap();
+        let at_start = serde_json::json!({"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 0}});
+        let edit = |e: serde_json::Value| -> lsp_types::WorkspaceEdit {
+            serde_json::from_value(e).unwrap()
+        };
+
+        let applied = ed
+            .apply_workspace_edit(edit(serde_json::json!({"documentChanges": [
+                {"kind": "create", "uri": uri("new.rs")},
+                {"textDocument": {"uri": uri("new.rs"), "version": null}, "edits": [{"range": at_start, "newText": "made\n"}]},
+                {"kind": "rename", "oldUri": uri("old.rs"), "newUri": uri("sub/moved.rs")},
+            ]})))
+            .unwrap();
+        assert_eq!((applied.changes, applied.refused), (3, 0));
+        assert!(root.join("sub/moved.rs").exists() && !root.join("old.rs").exists());
+        assert_eq!(
+            ed.buffers().get(&old).and_then(|s| s.buffer.file_path()),
+            Some(root.join("sub/moved.rs").as_path()),
+            "the renamed file's buffer follows it"
+        );
+        let made = ed
+            .buffers()
+            .iter()
+            .find(|(_, s)| s.buffer.file_path() == Some(root.join("new.rs").as_path()))
+            .map(|(_, s)| s.buffer.to_string().unwrap_or_default());
+        assert_eq!(made.as_deref(), Some("made\n"));
+
+        let applied = ed
+            .apply_workspace_edit(edit(serde_json::json!({"documentChanges": [
+                {"kind": "create", "uri": uri("x.rs")},
+                {"kind": "delete", "uri": uri("new.rs")},
+            ]})))
+            .unwrap();
+        assert_eq!((applied.changes, applied.refused), (0, 1));
+        assert!(!root.join("x.rs").exists() && root.join("new.rs").exists());
+    }
 
     /// A rename (any workspace edit) that touches a file another workspace
     /// has open is refused whole: nothing is applied, in that workspace's

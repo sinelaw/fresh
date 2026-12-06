@@ -1,106 +1,16 @@
 //! The workspace server over HTTP: `POST /api` for requests, `GET /events`
 //! (Server-Sent Events) for each client's events, and the thick web client
-//! with its highlighter and grammars. `fresh --cmd serve` runs it.
+//! with its highlighter and grammars. `fresh --web` serves it, beside the
+//! session daemon's editor.
 
 use super::host::assets::{self, asset, content_type};
-use super::host::authority::HostSpec;
 use super::host::error;
-use super::host::orchestrator::{Open, Orchestrator};
+use super::host::orchestrator::Orchestrator;
 use super::host::skins;
 use anyhow::{anyhow, Result};
 use serde_json::{json, Value};
 use std::path::Path;
 use std::sync::Arc;
-
-/// `fresh --cmd serve [--port N] [--restricted] [--ssh [user@]host[:port] |
-/// --container NAME | --agent] [--slow-network] [DIR]`.
-pub fn serve_command(args: &[&str]) -> Result<()> {
-    let mut port = 8090u16;
-    let mut trusted = true;
-    let mut host = HostSpec::Local;
-    let mut hosts = 0;
-    let mut slow = false;
-    let mut root: Option<String> = None;
-    let mut args = args.iter().map(|a| a.to_string());
-    while let Some(a) = args.next() {
-        match a.as_str() {
-            "--port" => {
-                port = args
-                    .next()
-                    .and_then(|p| p.parse().ok())
-                    .ok_or_else(|| anyhow!("--port N"))?
-            }
-            "--restricted" => trusted = false,
-            "--ssh" => {
-                let target = args
-                    .next()
-                    .ok_or_else(|| anyhow!("--ssh [user@]host[:port]"))?;
-                host = HostSpec::Ssh {
-                    target,
-                    identity: None,
-                    options: Vec::new(),
-                };
-                hosts += 1;
-            }
-            "--container" => {
-                let id = args
-                    .next()
-                    .ok_or_else(|| anyhow!("--container NAME_OR_ID"))?;
-                host = HostSpec::Container { id };
-                hosts += 1;
-            }
-            "--agent" => {
-                host = HostSpec::Agent;
-                hosts += 1;
-            }
-            "--slow-network" => slow = true,
-            "-h" | "--help" => {
-                println!(
-                    "usage: fresh --cmd serve [--port N] [--restricted] [--ssh [user@]host[:port] | --container NAME | --agent] [--slow-network] [DIR]\n\n\
-                     DIR is the first workspace; the web client opens more.\n\n\
-                     --ssh            the workspace is on another machine (files through the editor's remote agent)\n\
-                     --container      processes, terminals and language servers run in a running container\n\
-                     \x20                (docker exec); DIR must be bind-mounted at the same path in it\n\
-                     --agent          the remote agent on this machine, without ssh (the remote code path, locally)\n\
-                     --slow-network   add network-like delays to every filesystem call\n\
-                     --restricted     start untrusted: no processes, terminals or language servers until trusted"
-                );
-                return Ok(());
-            }
-            _ => root = Some(a),
-        }
-    }
-    if hosts > 1 {
-        return Err(anyhow!("--ssh, --container and --agent exclude each other"));
-    }
-    // The port first: taken, the server stops here, before it opens or
-    // keeps anything, and announces nothing.
-    let listener = std::net::TcpListener::bind(("127.0.0.1", port))
-        .map_err(|e| anyhow!("cannot serve on 127.0.0.1:{port}: {e}"))?;
-    listener.set_nonblocking(true)?;
-    // The first workspace opens as every other does.
-    let given = root.unwrap_or_else(|| ".".into());
-    // The user's registry first (its workspaces asleep), then the command
-    // line's folder (which starts the one kept for it, if there is one).
-    let registry = crate::workspace_server::host::registry::Registry::system()?;
-    keep_token(
-        &registry.data_dir.join("workspace-server"),
-        &format!("127.0.0.1:{port}"),
-    )?;
-    let orch = Arc::new(Orchestrator::new(slow, Some(registry)));
-    orch.restore()?;
-    let (first, _) = orch
-        .open(&Open::new(host, &given, trusted))
-        .map_err(|e| anyhow!("{given}: {e}"))?;
-    println!(
-        "fresh serving {} ({}) on {}",
-        first.ws.root.display(),
-        first.ws.authority.name(),
-        address(&format!("127.0.0.1:{port}"))
-    );
-    drop(first);
-    tokio::runtime::Runtime::new()?.block_on(serve(orch, listener))
-}
 
 /// Serve `orch` on `addr` (`host:port`) from a thread of its own, for as
 /// long as the process runs: what `fresh --web` does beside its editor. The
@@ -131,20 +41,19 @@ pub fn serve_in_background(orch: Arc<Orchestrator>, addr: &str, data_dir: &Path)
     Ok(())
 }
 
-/// Requests from clients: `POST /api` (one JSON operation, run on the
-/// blocking pool, since it may wait on a lock, a host or a language server),
-/// `GET /events` (the client's Server-Sent Events stream), skins' files,
-/// the client's syntax highlighter and its grammars (`/hl/`), and the
-/// client's own files.
-async fn serve(orch: Arc<Orchestrator>, listener: std::net::TcpListener) -> Result<()> {
-    let router = router(orch.clone());
-    let listener = tokio::net::TcpListener::from_std(listener)?;
-    tokio::select! {
-        r = axum::serve(listener, router) => r?,
-        r = stop_signal() => r?,
-    }
-    // Everything started on the hosts ends with the server.
-    tokio::task::spawn_blocking(move || orch.shutdown()).await?;
+/// Set `stop` on an interrupt or a termination (Ctrl+C, `kill`): `fresh
+/// --web` in the foreground then quits as the daemon quits when told to,
+/// saving and stopping its workspaces, instead of dying where it stands.
+pub fn stop_on_signal(stop: Arc<std::sync::atomic::AtomicBool>) -> Result<()> {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    std::thread::Builder::new()
+        .name("stop-signal".into())
+        .spawn(move || match runtime.block_on(stop_signal()) {
+            Ok(()) => stop.store(true, std::sync::atomic::Ordering::SeqCst),
+            Err(e) => tracing::error!("cannot wait for a stop signal: {e:#}"),
+        })?;
     Ok(())
 }
 
@@ -401,7 +310,7 @@ async fn api(
     let (reply, greeted) = tokio::task::spawn_blocking(move || {
         let mut greeted = None;
         let reply = match request(&body).and_then(|(op, client, msg)| match client {
-            None if op == "hello" => {
+            None if op == <super::protocol::msg::Hello as super::protocol::msg::Request>::OP => {
                 let v = orch.hello(&msg)?;
                 greeted = v.get("client").and_then(Value::as_u64);
                 Ok(v)

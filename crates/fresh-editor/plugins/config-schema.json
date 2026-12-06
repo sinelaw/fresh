@@ -1077,7 +1077,7 @@
           "x-section": "Performance"
         },
         "file_tree_poll_interval_ms": {
-          "description": "How often (ms) the file explorer checks open folders for added or removed\nfiles. Lower is faster but uses more CPU. Default: 3000",
+          "description": "How often (ms) the file explorer updates which open folders the workspace\nserver watches for added or removed files. Default: 3000",
           "type": "integer",
           "format": "uint64",
           "minimum": 0,

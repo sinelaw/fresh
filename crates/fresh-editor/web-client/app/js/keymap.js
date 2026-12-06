@@ -29,16 +29,16 @@ export const ACTIONS = new Map([
   ["remove_secondary_cursors", "edit.escape"], ["insert_line_below", "edit.insertLineBelow"],
   // Moving.
   ["move_left", "cursor.left"], ["move_left_in_line", "cursor.leftInLine"], ["move_right", "cursor.right"], ["move_up", "cursor.up"], ["move_down", "cursor.down"],
-  ["move_word_left", "cursor.wordLeft"], ["move_word_right", "cursor.wordRight"], ["move_word_end", "cursor.wordRight"],
-  ["move_line_start", "cursor.home"], ["smart_home", "cursor.home"], ["move_line_end", "cursor.end"],
+  ["move_word_left", "cursor.wordLeft"], ["move_word_right", "cursor.wordRight"], ["move_word_end", "cursor.wordEnd"],
+  ["move_line_start", "cursor.lineStart"], ["smart_home", "cursor.home"], ["move_line_end", "cursor.end"],
   ["move_page_up", "cursor.pageUp"], ["move_page_down", "cursor.pageDown"],
   ["move_document_start", "cursor.docStart"], ["move_document_end", "cursor.docEnd"],
   ["move_to_paragraph_up", "cursor.paragraphUp"], ["move_to_paragraph_down", "cursor.paragraphDown"],
   ["goto_matching_bracket", "cursor.matchingBracket"], ["add_cursor_above", "cursor.addAbove"], ["add_cursor_below", "cursor.addBelow"],
   // Selecting.
   ["select_left", "select.left"], ["select_right", "select.right"], ["select_up", "select.up"], ["select_down", "select.down"],
-  ["select_word_left", "select.wordLeft"], ["select_word_right", "select.wordRight"], ["select_word_end", "select.wordRight"],
-  ["select_line_start", "select.home"], ["select_smart_home", "select.home"], ["select_line_end", "select.end"],
+  ["select_word_left", "select.wordLeft"], ["select_word_right", "select.wordRight"], ["select_word_end", "select.wordEnd"],
+  ["select_line_start", "select.lineStart"], ["select_smart_home", "select.home"], ["select_line_end", "select.end"],
   ["select_document_start", "select.docStart"], ["select_document_end", "select.docEnd"],
   ["select_page_up", "select.pageUp"], ["select_page_down", "select.pageDown"],
   ["select_to_paragraph_up", "select.paragraphUp"], ["select_to_paragraph_down", "select.paragraphDown"],
@@ -65,7 +65,7 @@ export const ACTIONS = new Map([
   ["quick_open_buffers", "palette.buffers"], ["goto_line", "palette.line"],
   ["search", "search.find"], ["find_in_selection", "search.findInSelection"], ["find_next", "search.findNext"], ["find_previous", "search.findPrevious"],
   ["find_selection_next", "search.findSelectionNext"], ["find_selection_previous", "search.findSelectionPrevious"],
-  ["clear_search", "search.clear"], ["replace", "search.replace"], ["query_replace", "search.queryReplace"], ["open_live_grep", "search.project"],
+  ["clear_search", "search.clear"], ["replace", "search.replace"], ["query_replace", "search.queryReplace"],
   // Language servers.
   ["jump_to_next_error", "lsp.nextDiagnostic"], ["jump_to_previous_error", "lsp.prevDiagnostic"],
   ["lsp_completion", "lsp.completion"], ["lsp_goto_definition", "lsp.definition"], ["lsp_references", "lsp.references"],
@@ -162,6 +162,16 @@ export function commandOf(b, pluginActions) {
   const own = found(ACTIONS.get(b.action));
   return own.length > 0 ? own : found(pluginActions.get(b.action));
 }
+// The editor's action command `id` runs, as a binding in its keymap names
+// it (`commandOf` the other way): one of its own, or a plugin's handler (a
+// list of at most one: none for a command of this page's own, or a menu's
+// or a bookmark's, whose action takes args).
+/** function actionOf(id: String, pluginActions: Map<String, String>) => String[] */
+export function actionOf(id, pluginActions) {
+  const own = [...ACTIONS].filter(([, c]) => c === id).map(([a]) => a);
+  const plugin = [...pluginActions].filter(([, c]) => c === id).map(([a]) => a);
+  return [...own, ...plugin].slice(0, 1);
+}
 // Whether command `id` is an editor action's here (its keys are the
 // editor's, then): one of its own, or a plugin's action.
 /** function isEditorCommand(id: String, pluginActions: Map<String, String>) => Boolean */
@@ -181,9 +191,8 @@ export function isEditorCommand(id, pluginActions) {
  *   editor: EditorKeymap,
  *   pluginActions: Map<String, String>,
  *   plugins: Map<String, String>,
- *   user: Dict<String>,
  * ) => Bindings */
-export function bindingsOf(editor, pluginActions, plugins, user) {
+export function bindingsOf(editor, pluginActions, plugins) {
   /** const all: Map<String, String> */
   const all = new Map();
   // The keys the editor binds, to something here or not, and the keys its
@@ -204,8 +213,6 @@ export function bindingsOf(editor, pluginActions, plugins, user) {
   for (const [k, c] of [...Object.entries(WEB_KEYS), ...plugins]) {
     if (!isEditorCommand(c, pluginActions) && !taken.has(k) && !prefixes.has(k) && !all.has(k)) all.set(k, c);
   }
-  for (const [k, c] of Object.entries(user)) all.set(k, c);
-  for (const k of Object.keys(user)) prefixes.delete(k);
   /** const byKey: Map<String, String> */
   const byKey = new Map();
   /** const byCommand: Map<String, String[]> */

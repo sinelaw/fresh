@@ -87,17 +87,6 @@ function copiedClip(paths) { return { kind: "copy", paths }; }
 /** function cutClip(paths: String[]) => Clip */
 function cutClip(paths) { return { kind: "cut", paths }; }
 
-// What the tree shows besides the rest: dotfiles, and files the ignore
-// rules leave out (dimmed when shown).
-/** type Show = {hidden: Boolean, ignored: Boolean} */
-const SHOW = "fresh-web:explorer";
-/** function savedShow() => Show */
-function savedShow() {
-  /** const saved: Show | Null */
-  const saved = fresh.recall(SHOW);
-  return saved ?? { hidden: false, ignored: false };
-}
-
 export function activate(app) {
   const root = fresh.root(app);
   const open = new Set();
@@ -108,8 +97,10 @@ export function activate(app) {
   let sel = NO_SEL;
   /** let clip: Clip */
   let clip = NO_CLIP;
-  /** let show: Show */
-  let show = savedShow();
+  // What the tree shows besides the rest: dotfiles, and files the ignore
+  // rules leave out (dimmed when shown); the editor's settings
+  // (`file_explorer.show_hidden`, `show_gitignored`).
+  const flags = () => fresh.settings(app).flags;
   // Each row's slots as the server resolved them last (by the editor's
   // slot resolver, with the editor plugins' decorations and overrides):
   // path -> its leading slot, badge, badge tooltip and name colour.
@@ -141,7 +132,7 @@ export function activate(app) {
       if (askAgain) { askAgain = false; resolveSlots(); }
     }
   };
-  const visible = (e) => (show.hidden || !e.name.startsWith(".")) && (show.ignored || !e.ignored);
+  const visible = (e) => (flags().explorer_hidden === true || !e.name.startsWith(".")) && (flags().explorer_ignored === true || !e.ignored);
   // The explorer's panel, made again when it is reopened after a close.
   const makePanel = () => {
     const p = fresh.panel(app, { id: "explorer", title: "Explorer", place: "sidebar", onClose: null });
@@ -465,16 +456,19 @@ export function activate(app) {
     if (b) for (const p of b.path()) await reveal(p);
     panel.focus("tree");
   } });
-  const setShow = (next) => {
-    show = next;
-    fresh.remember(SHOW, show);
+  /** const toggle: (String) => Undefined */
+  const toggle = (name) => {
+    /** const f: Dict<Boolean> */
+    const f = flags();
+    f[name] = f[name] !== true;
+    fresh.saveSettings(app);
     render();
   };
-  fresh.register(app, "explorer.toggleHidden", { title: "Explorer: Toggle Hidden Files", hidden: false, run: () => setShow({ hidden: !show.hidden, ignored: show.ignored }) });
-  fresh.register(app, "explorer.toggleIgnored", { title: "Explorer: Toggle Gitignored Files", hidden: false, run: () => setShow({ hidden: show.hidden, ignored: !show.ignored }) });
+  fresh.register(app, "explorer.toggleHidden", { title: "Explorer: Toggle Hidden Files", hidden: false, run: () => toggle("explorer_hidden") });
+  fresh.register(app, "explorer.toggleIgnored", { title: "Explorer: Toggle Gitignored Files", hidden: false, run: () => toggle("explorer_ignored") });
   fresh.addMenuItem(app, "Explorer", fresh.MENU_BAR_SEPARATOR);
-  fresh.addMenuToggle(app, "Explorer", "explorer.toggleHidden", "Show Hidden Files", () => show.hidden);
-  fresh.addMenuToggle(app, "Explorer", "explorer.toggleIgnored", "Show Gitignored Files", () => show.ignored);
+  fresh.addMenuToggle(app, "Explorer", "explorer.toggleHidden", "Show Hidden Files", () => flags().explorer_hidden === true);
+  fresh.addMenuToggle(app, "Explorer", "explorer.toggleIgnored", "Show Gitignored Files", () => flags().explorer_ignored === true);
   fresh.register(app, "explorer.collapseAll", { title: "Explorer: Collapse All", hidden: false, run: () => { for (const d of [...open]) if (d !== root) collapse(d); render(); } });
   // `explorer.focus` and `explorer.toggle` have the editor's keys
   // (`focus_file_explorer`, `toggle_file_explorer`: keymap.js).

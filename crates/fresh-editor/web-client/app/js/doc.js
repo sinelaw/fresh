@@ -45,7 +45,7 @@
 // its lines after the first shown. A joined block holding a fold's first
 // line is drawn whole (its lines read as one).
 
-import { byteLen, byteToIdx, isLow } from "./utf8.js";
+import { byteLen, byteToIdx, pairAt } from "./utf8.js";
 import { applies, active } from "./layout.js";
 import { synAt, cssFor, styleKey, drawnOf, restyler, asMarkup, cssOf, linkAttrs, EMPTY } from "./paint.js";
 import { within, escapeHtml } from "./dom.js";
@@ -1017,7 +1017,7 @@ export class DocView {
             if (before.kind !== "p" || q <= before.start || q > before.end) return some(q);
             const t = before.el.textContent;
             const i = byteToIdx(t, q - before.start);
-            return some(before.start + byteLen(t.slice(0, i - (i > 1 && isLow(t.charCodeAt(i - 1)) ? 2 : 1))));
+            return some(before.start + byteLen(t.slice(0, i - (i > 1 && pairAt(t, i - 2) ? 2 : 1))));
           }
           return some(q);
         }

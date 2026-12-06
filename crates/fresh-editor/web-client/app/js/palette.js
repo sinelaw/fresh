@@ -95,15 +95,25 @@ function previewed(it) {
   return true;
 }
 
-// Items holding every word of `q`; those whose label starts with the
-// first word come first, each group in the given order.
-/** function matching(items: PaletteItem[], q: String) => PaletteItem[] */
-function matching(items, q) {
-  const t = q.toLowerCase().split(/\s+/).filter(Boolean);
-  const hits = items.filter((it) => t.every((x) => `${it.label} ${it.detail ?? ""}`.toLowerCase().includes(x)));
-  if (!t.length) return hits;
-  const lead = (it) => (it.label.toLowerCase().startsWith(t[0]) ? 0 : 1);
-  return hits.map((it, i) => ({ lead: lead(it), i, it })).sort((a, b) => a.lead - b.lead || a.i - b.i).map((x) => x.it);
+// `list` narrowed to what matches `q` by the editor's fuzzy matcher
+// (`fuzzy`), ranked as the editor's palette ranks: by the first of `keys`
+// that matches (a name before a description), then by score, then in the
+// given order; all of it, in order, for no query.
+/** function rankedBy<T>(list: T[], keys: ((T) => String)[], q: String, fuzzy: Fuzzy) => T[] */
+function rankedBy(list, keys, q, fuzzy) {
+  if (q.trim() === "") return list;
+  const scores = keys.map((key) => fuzzy(q, list.map(key)));
+  /** const hit: (Number) => {kind: Number, score: Number}[] */
+  const hit = (i) => {
+    for (let k = 0; k < scores.length; k++) {
+      const score = scores[k][i];
+      if (score !== null) return [{ kind: k, score }];
+    }
+    return [];
+  };
+  return list.flatMap((x, i) => hit(i).map((h) => ({ kind: h.kind, score: h.score, i, x })))
+    .sort((a, b) => a.kind - b.kind || b.score - a.score || a.i - b.i)
+    .map((r) => r.x);
 }
 
 // The longest string every one of `list` starts with.
@@ -119,11 +129,11 @@ const ROWS_SHOWN = 300;
 
 // The prompt that picks from `o`'s list. Enter with nothing left to pick
 // is a cancel.
-/** function pickSpec<T>(o: PickOptions<T>) => PromptSpec */
-function pickSpec(o) {
+/** function pickSpec<T>(o: PickOptions<T>, fuzzy: Fuzzy) => PromptSpec */
+function pickSpec(o, fuzzy) {
   const rows = o.items.map((it) => previewingItem(it.label, it.detail, () => { o.onAccept(it); }, () => { o.onChange(it); }));
   return {
-    ...promptSpec(o.title, o.value, "", async (q) => matching(rows, q), (_q) => {},
+    ...promptSpec(o.title, o.value, "", async (q) => rankedBy(rows, [(it) => it.label, (it) => it.detail ?? ""], q, fuzzy), (_q) => {},
       (it) => { previewed(it); },
       (it, _q) => { if (!ran(it)) o.onCancel(); },
       () => { o.onCancel(); }),
@@ -144,7 +154,7 @@ export function pickAmong(palette, title, choices, current) {
   const items = choices.map((c) => (c.value === current ? { label: c.label, detail: c.detail ? `${c.detail} · current` : "current", value: c.value } : c));
   const start = Math.max(0, items.findIndex((c) => c.value === current));
   return new Promise((resolve) => {
-    palette.show(pickSpec({ title, value: "", items, start, onAccept: (it) => { resolve([it.value]); }, onChange: (_it) => {}, onCancel: () => { resolve([]); } }));
+    palette.show(pickSpec({ title, value: "", items, start, onAccept: (it) => { resolve([it.value]); }, onChange: (_it) => {}, onCancel: () => { resolve([]); } }, palette.editor.fuzzy));
   });
 }
 
@@ -287,18 +297,14 @@ export class Palette {
   async paletteItems(q) {
     const ed /*: PaletteEditor */ = this.editor;
     if (q.startsWith(">")) {
-      const terms = q.slice(1).toLowerCase().split(/\s+/).filter((t) => t !== "");
       const commands /*: PaletteCommand[] */ = ed.commands();
-      return commands
-        .filter((c) => terms.every((t) => c.title.toLowerCase().includes(t)))
-        .map((c) => paletteItem(c.title, [...(c.keys.length > 0 ? [c.keys.join(", ")] : []), ...(c.source !== "core" ? [c.source] : [])].join(" · "), c.run))
-        .sort((a, b) => a.label.localeCompare(b.label));
+      const sorted = [...commands].sort((a, b) => a.title.localeCompare(b.title));
+      return rankedBy(sorted, [(c) => c.title], q.slice(1), ed.fuzzy)
+        .map((c) => paletteItem(c.title, [...(c.keys.length > 0 ? [c.keys.join(", ")] : []), ...(c.source !== "core" ? [c.source] : [])].join(" · "), c.run));
     }
     if (q.startsWith("#")) {
-      const t = q.slice(1).toLowerCase();
       const buffers /*: PaletteBuffer[] */ = ed.buffers();
-      return buffers
-        .filter((b) => (b.path.at(0) ?? b.name).toLowerCase().includes(t))
+      return rankedBy(buffers, [(b) => b.name], q.slice(1), ed.fuzzy)
         .map((b) => paletteItem(`${b.modified ? "● " : ""}${b.name}`, b.path.map((p) => shownFrom(ed.root(), p)).at(0) ?? (b.stored ? "unsaved" : "virtual"), b.show));
     }
     const pr = this.providers.get(q[0]);
@@ -331,7 +337,7 @@ export class Palette {
 
   // Pick a value from a list (`o`: a PickOptions, types/fresh.d.js).
   /** method open(o: PickOptions<String>) => Undefined */
-  open(o) { this.show(pickSpec(o)); }
+  open(o) { this.show(pickSpec(o, this.editor.fuzzy)); }
   // Ask a question with a few answers [{label, value}]: resolves with the
   // value of the one picked, or null when cancelled.
   /** method choose(

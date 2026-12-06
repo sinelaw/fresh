@@ -3,12 +3,9 @@
 //! terminal editor working through its workspace-server authority, down to
 //! an `Editor` editing a shared document next to another client.
 //!
-//! The agent (files and one-shot processes for the editor) needs `python3`
-//! on this machine, as it does on any host the editor reaches.
-
 use crate::model::ot::Prim;
 use crate::services::env_provider::EnvProvider;
-use crate::services::workspace_trust::WorkspaceTrust;
+use crate::services::workspace_trust::{TrustLevel, WorkspaceTrust};
 use crate::workspace_server::host::authority::HostSpec;
 use crate::workspace_server::host::orchestrator::{Open, Orchestrator};
 use crate::workspace_server::protocol::client::Client;
@@ -30,13 +27,18 @@ struct Server {
 
 impl Server {
     fn start(files: &[(&str, &str)]) -> Server {
+        Self::start_as(files, true)
+    }
+
+    /// [`Server::start`], its workspace opened `trusted` or restricted.
+    fn start_as(files: &[(&str, &str)], trusted: bool) -> Server {
         let dir = tempfile::tempdir().unwrap();
         for (name, text) in files {
             std::fs::write(dir.path().join(name), text).unwrap();
         }
         let root = dir.path().canonicalize().unwrap();
-        let orch = Arc::new(Orchestrator::new(false, None));
-        orch.open(&Open::new(HostSpec::Local, root.to_str().unwrap(), true))
+        let orch = Arc::new(Orchestrator::new(None));
+        orch.open(&Open::new(HostSpec::Local, root.to_str().unwrap(), trusted))
             .unwrap();
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         listener.set_nonblocking(true).unwrap();
@@ -76,10 +78,21 @@ impl Server {
         crate::services::authority::Authority,
         crate::workspace_server::editor_client::Keepalive,
     ) {
+        self.editor_authority_trusting(WorkspaceTrust::permissive())
+    }
+
+    /// [`Server::editor_authority`], of an editor whose trust is `trust`.
+    fn editor_authority_trusting(
+        &self,
+        trust: WorkspaceTrust,
+    ) -> (
+        crate::services::authority::Authority,
+        crate::workspace_server::editor_client::Keepalive,
+    ) {
         crate::workspace_server::editor_client::connect(
             &self.addr,
             &self.root,
-            Arc::new(WorkspaceTrust::permissive()),
+            Arc::new(trust),
             Arc::new(EnvProvider::inactive()),
         )
         .expect("the editor reaches the workspace through the server")
@@ -219,14 +232,69 @@ fn a_piped_process_echoes_and_ends() {
 fn the_editors_authority_reaches_files_processes_and_servers_through_the_server() {
     let s = Server::start(&[("a.txt", "hello\n")]);
     let (auth, _keep) = s.editor_authority();
-    // Files, through the editor's agent the server runs.
+    // Files: each call made by the workspace's filesystem (`fs.call`).
+    let fs = &auth.filesystem;
     let path = s.path("a.txt");
+    assert_eq!(fs.read_file(path.as_host()).unwrap(), b"hello\n");
+    assert_eq!(fs.read_range(path.as_host(), 1, 3).unwrap(), b"ell");
+    assert_eq!(fs.metadata(path.as_host()).unwrap().size, 6);
     assert_eq!(
-        auth.filesystem.read_file(path.as_host()).unwrap(),
-        b"hello\n"
+        fs.metadata(s.path("none").as_host()).unwrap_err().kind(),
+        std::io::ErrorKind::NotFound
     );
+    assert!(fs.remote_connection_info().is_some());
+    // A file written through a writer the server keeps open; a name
+    // already taken refuses an exclusive create, as the filesystem does.
+    {
+        use std::io::Write;
+        let mut w = fs.create_new_file(s.path("b.txt").as_host()).unwrap();
+        w.write_all(b"written").unwrap();
+        w.sync_all().unwrap();
+    }
+    assert_eq!(std::fs::read(s.path("b.txt")).unwrap(), b"written");
+    assert_eq!(
+        fs.create_new_file(s.path("b.txt").as_host())
+            .err()
+            .unwrap()
+            .kind(),
+        std::io::ErrorKind::AlreadyExists
+    );
+    {
+        use std::io::{Read, Seek};
+        let mut r = fs.open_file(s.path("b.txt").as_host()).unwrap();
+        r.seek(std::io::SeekFrom::Start(4)).unwrap();
+        let mut rest = String::new();
+        r.read_to_string(&mut rest).unwrap();
+        assert_eq!(rest, "ten");
+    }
+    let names: Vec<String> = fs
+        .read_dir(s.root.as_host())
+        .unwrap()
+        .into_iter()
+        .map(|e| e.name)
+        .collect();
+    let never = std::sync::atomic::AtomicBool::new(false);
+    let mut walked = Vec::new();
+    fs.walk_files(s.root.as_host(), &[], &never, &mut |_, rel| {
+        walked.push(rel.to_string());
+        true
+    })
+    .unwrap();
+    for name in ["a.txt", "b.txt"] {
+        assert!(names.iter().any(|n| n == name), "{names:?}");
+        assert!(walked.iter().any(|n| n == name), "{walked:?}");
+    }
+    // A walk stopped by its caller ends there.
+    let mut seen = 0;
+    fs.walk_files(s.root.as_host(), &[], &never, &mut |_, _| {
+        seen += 1;
+        false
+    })
+    .unwrap();
+    assert_eq!(seen, 1);
     let rt = runtime();
-    // One-shot processes, through the agent.
+    // One-shot processes, run by the server: piped (bytes) and to their
+    // end.
     let out = rt
         .block_on(auth.process_spawner.spawn(
             "sh".into(),
@@ -235,6 +303,20 @@ fn the_editors_authority_reaches_files_processes_and_servers_through_the_server(
         ))
         .unwrap();
     assert_eq!(out.stdout, format!("hi\n{}\n", s.root.display()));
+    let (_keep_running, never_killed) = tokio::sync::oneshot::channel();
+    let out = rt
+        .block_on(auth.process_spawner.spawn_cancellable(
+            "sh".into(),
+            vec!["-c".into(), "echo out; echo err >&2; exit 3".into()],
+            None,
+            None,
+            never_killed,
+        ))
+        .unwrap();
+    assert_eq!(
+        (out.stdout.as_str(), out.stderr.as_str(), out.exit_code),
+        ("out\n", "err\n", 3)
+    );
     // A language server's pipe: what is written comes back.
     rt.block_on(async {
         use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
@@ -256,6 +338,33 @@ fn the_editors_authority_reaches_files_processes_and_servers_through_the_server(
         assert!(!child.spawned_locally());
         child.kill().await.unwrap();
     });
+}
+
+/// A restricted workspace gives an editor that does not trust it its
+/// files, and runs nothing for it: no process, no `sudo`.
+#[test]
+fn a_restricted_workspace_gives_the_editor_files_and_runs_nothing() {
+    let s = Server::start_as(&[("a.txt", "hello\n")], false);
+    let (auth, _keep) = s.editor_authority_trusting(WorkspaceTrust::new(
+        Some(s.root.clone()),
+        TrustLevel::Restricted,
+    ));
+    let fs = &auth.filesystem;
+    assert_eq!(fs.read_file(s.path("a.txt").as_host()).unwrap(), b"hello\n");
+    fs.write_file(s.path("b.txt").as_host(), b"b").unwrap();
+    assert_eq!(std::fs::read(s.path("b.txt")).unwrap(), b"b");
+    let refused = fs
+        .sudo_write(s.path("c.txt").as_host(), b"c", None, None)
+        .unwrap_err();
+    assert!(refused.to_string().contains("restricted"), "{refused}");
+    assert!(!s.path("c.txt").exists());
+    let refused = runtime()
+        .block_on(
+            auth.process_spawner
+                .spawn("sh".into(), vec!["-c".into(), "true".into()], None),
+        )
+        .unwrap_err();
+    assert!(refused.to_string().contains("restricted"), "{refused}");
 }
 
 #[test]

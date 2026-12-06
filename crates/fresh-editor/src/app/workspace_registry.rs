@@ -4,10 +4,10 @@
 //! opens.
 
 use crate::workspace_server::editor_client::process_server;
-use crate::workspace_server::host::orchestrator::Orchestrator;
 use crate::workspace_server::host::registry::{canonical_key, WorkspaceScope};
+use crate::workspace_server::protocol::client::Client;
+use crate::workspace_server::protocol::msg::Event;
 use std::path::PathBuf;
-use std::sync::Arc;
 
 use super::Editor;
 
@@ -15,12 +15,8 @@ use super::Editor;
 /// they make the requests a browser makes, and are told what it is told
 /// (the `workspace_server_event` hook).
 pub(super) struct ServerClient {
-    // What the plugins' requests go to (none without plugins).
-    #[cfg_attr(not(feature = "plugins"), allow(dead_code))]
-    orch: Arc<Orchestrator>,
-    #[cfg_attr(not(feature = "plugins"), allow(dead_code))]
-    id: u64,
-    events: tokio::sync::mpsc::UnboundedReceiver<crate::workspace_server::host::hub::Message>,
+    client: Client,
+    events: tokio::sync::mpsc::UnboundedReceiver<Event>,
 }
 
 impl Editor {
@@ -189,13 +185,9 @@ impl Editor {
     /// The editor as a client of the process's workspace server.
     fn server_client(&mut self) -> &mut ServerClient {
         self.workspace_server_client.get_or_insert_with(|| {
-            let orch = process_server(&self.dir_context.data_dir);
-            let id = orch.hub.register(None);
-            let events = orch
-                .hub
-                .take_stream(id)
-                .expect("a client just registered has its stream");
-            ServerClient { orch, id, events }
+            let client = Client::attach(process_server(&self.dir_context.data_dir), None);
+            let events = client.events();
+            ServerClient { client, events }
         })
     }
 
@@ -207,13 +199,12 @@ impl Editor {
         op: &str,
         args: &serde_json::Value,
     ) -> anyhow::Result<serde_json::Value> {
-        let client = self.server_client();
-        client.orch.dispatch(client.id, op, args)
+        self.server_client().client.request_here(op, args)
     }
 
     /// The server's id of the open workspace `stable_id`.
     pub(crate) fn server_workspace_of(&mut self, stable_id: &str) -> Option<u64> {
-        self.server_client().orch.workspace_id_of(stable_id)
+        process_server(&self.dir_context.data_dir).workspace_id_of(stable_id)
     }
 
     /// Take what the workspace server told its clients since: a workspace
@@ -221,20 +212,23 @@ impl Editor {
     /// (`workspace_server_event`). True when there was something.
     pub(crate) fn pump_workspace_server_events(&mut self) -> bool {
         let client = self.server_client();
+        client.client.pump();
         let mut events = Vec::new();
         while let Ok(ev) = client.events.try_recv() {
-            events.push(ev);
+            // A client of no workspace hears of none of its pipes,
+            // terminals or documents: what comes is the server's own.
+            if let Event::Other(v) = ev {
+                events.push(v);
+            }
         }
         for ev in &events {
             self.window_for_opened_workspace(ev);
         }
         #[cfg(feature = "plugins")]
-        for ev in &events {
+        for ev in events.iter().cloned() {
             self.plugin_manager.read().unwrap().run_hook(
                 "workspace_server_event",
-                fresh_core::hooks::HookArgs::WorkspaceServerEvent {
-                    event: (**ev).clone(),
-                },
+                fresh_core::hooks::HookArgs::WorkspaceServerEvent { event: ev },
             );
         }
         !events.is_empty()

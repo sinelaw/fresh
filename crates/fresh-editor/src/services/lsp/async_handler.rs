@@ -5307,7 +5307,7 @@ impl LspHandle {
                 // it, so burning a number here does not create a gap the
                 // server's publishes fall behind — it only pushes
                 // `document_version` ahead of what the server has actually
-                // seen, which `apply_text_document_edit` compares for equality
+                // seen, which `apply_edit_run` compares for equality
                 // when deciding whether a versioned workspace edit is stale.
                 self.desynced.lock().unwrap().insert(path);
                 Err("Failed to send did_change command".to_string())
@@ -7231,7 +7231,7 @@ mod tests {
             version_before,
             "the version counter allocates numbers for changes the task \
              actually sends; burning one here would push `document_version` \
-             ahead of what the server has seen, which `apply_text_document_edit` \
+             ahead of what the server has seen, which `apply_edit_run` \
              compares for equality when rejecting stale workspace edits"
         );
     }

@@ -896,6 +896,10 @@ impl Editor {
             grep_project_cancel: std::collections::HashMap::new(),
             open_buffer_searches: Vec::new(),
             #[cfg(feature = "plugins")]
+            server_searches: Vec::new(),
+            #[cfg(feature = "plugins")]
+            next_server_search: 0,
+            #[cfg(feature = "plugins")]
             plugin_timers: Vec::new(),
             macro_replay: None,
             #[cfg(feature = "plugins")]

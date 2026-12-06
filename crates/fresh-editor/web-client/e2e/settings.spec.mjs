@@ -144,7 +144,8 @@ test("a setting changed in the config file is the page's after a reload", async 
   menu = await ed.openMenu("View");
   await expect(ed.menuItem(menu, "Current Line")).toHaveAttribute("aria-checked", "false");
   await page.keyboard.press("Escape");
-  // Back as it was (the default leaves the file).
+  // Back as it was: written as the editor's own toggle writes it, the value
+  // kept in the file.
   await ed.command("View: Toggle Current Line Highlight");
-  await expect.poll(() => kept().editor?.highlight_current_line).toBe(undefined);
+  await expect.poll(() => kept().editor?.highlight_current_line).toBe(true);
 });

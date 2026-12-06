@@ -74,6 +74,8 @@ test("its Help entry opens the editor's manual, which q closes", async ({ page }
   const menu = await ed.openMenu("Help");
   await ed.menuItem(menu, "Show Fresh Manual").click();
   await expect(manual).toHaveCount(1);
+  // The menu gives the keyboard back to the buffer once it has closed.
+  await expect(page.locator("#input")).toBeFocused();
   await ed.press("q");
   await expect(manual).toHaveCount(0);
   expect(ed.consoleErrors).toEqual([]);

@@ -8,7 +8,6 @@
 // crate's rule against dropping a `#[must_use]` value does not hold here.
 #![allow(clippy::let_underscore_must_use)]
 
-pub mod agents;
 pub mod assets;
 pub mod authority;
 pub mod baselines;
@@ -20,6 +19,7 @@ pub mod docs;
 #[cfg(all(test, feature = "web"))]
 mod e2e;
 pub mod explorer;
+pub mod fs_calls;
 pub mod help;
 pub mod hub;
 pub mod images;

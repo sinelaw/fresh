@@ -10,30 +10,43 @@ abstraction, its authorities and the remote agent.
 ## Running
 
 ```
-cargo run -p fresh-editor --features web -- --cmd serve [--port N] [--restricted] \
-    [--ssh [user@]host[:port] | --container NAME_OR_ID | --agent] [--slow-network] [DIR]
+cargo run -p fresh-editor --features web -- --web [ADDR] [FILES…]
 ```
 
-Then open the printed URL (`http://127.0.0.1:8090/?token=…` by default; the
-server listens on loopback only). The token is kept, for this user only,
-in the data folder (`workspace-server/token-ADDR`), so a page left open
-across a restart of the server on the same address is still let in (Fresh
-Desktop chooses its own, `FRESH_WEB_TOKEN`). The page keeps it as a cookie
-and drops it from the address; a page without it is refused (`Fresh cannot
-start: the server refused it`). A page whose event stream the server
-dropped (it restarted, or forgot the page) says so over the page, with a
-Reload. `DIR` (default: the current directory) on the
-host the flags name is the first workspace; the web client opens more, on
-any of these hosts, and moves between them (see Orchestrator).
+`fresh --web` runs the session daemon for the current folder in the
+foreground, with the workspace server in the same process, and serves the
+web client from it. Open the printed URL (`http://127.0.0.1:8137/?token=…`
+by default; `ADDR` is another `host:port`, and the server answers on
+loopback or that host only). `fresh -a` in the same folder attaches a
+terminal to the same session: browsers and terminals edit the same
+documents. Ctrl+C (or `kill`) quits it as the daemon quits, keeping unsaved
+text. A folder with a session already running is refused; `--session-name
+NAME` serves a separate one.
 
-| Flag | Meaning |
+The token is kept, for this user only, in the data folder
+(`workspace-server/token-ADDR`), so a page left open across a restart on
+the same address is still let in (Fresh Desktop chooses its own,
+`FRESH_WEB_TOKEN`). The page keeps it as a cookie and drops it from the
+address; a page without it is refused (`Fresh cannot start: the server
+refused it`). A page whose event stream the server dropped (it restarted,
+or forgot the page) says so over the page, with a Reload.
+
+The folder is trusted, or not, as the editor decides it for that folder
+(Workspace: Trust): an untrusted workspace has no processes, terminals or
+language servers (and no probing for them) until it is trusted. Files and
+documents work.
+
+The first workspace is on the editor's host for the folder:
+
+| Host | How |
 |---|---|
-| *(none)* | Local: files, processes and terminals on this machine. |
-| `--ssh [user@]host[:port]` | The workspace is on another machine. Files go through the editor's remote agent (a Python script bootstrapped over one `ssh` connection: ranged reads, line counting, walking and searching on the remote side). The connection is the editor's (`connect_ssh_authority`: the agent must answer before the workspace opens, and it reconnects). Processes run through the agent; terminals and language servers through `ssh` with the same port, identity and options. The connection runs with `BatchMode`, so key-based login is required. Needs `python3` on the remote. |
-| `--container NAME_OR_ID` | A devcontainer-style workspace: files are read on this machine; processes, terminals and language servers run in the running container through `docker exec`. `DIR` must be bind-mounted at the same path in the container; this is checked at start. |
-| `--agent` | The remote agent run locally without `ssh`: the whole remote file path minus the transport, for testing it. Processes are local. |
-| `--slow-network` | Adds network-like delays to every filesystem call (any authority). |
-| `--restricted` | The first workspace starts untrusted: no processes, terminals or language servers (and no probing for them) until the client trusts it. Files and documents work. |
+| This machine | `fresh --web`: files, processes and terminals here. |
+| SSH | `fresh --web user@host:path`, as `fresh -a user@host:path`. Files go through the editor's remote agent (a Python script bootstrapped over one `ssh` connection: ranged reads, line counting, walking and searching on the remote side), and it reconnects. Processes run through the agent; terminals and language servers through `ssh` with the same port, identity and options. Key-based login is required. Needs `python3` on the remote. |
+
+The web client opens more workspaces, on this machine, an SSH machine, or a
+running container (files on this machine; processes, terminals and language
+servers through `docker exec`, with the folder bind-mounted at the same
+path, checked at start), and moves between them (see Orchestrator).
 
 `FRESH_WEB_CLIENT=crates/fresh-editor/web-client/app` serves the client from that folder
 instead of the copy embedded at build time, so client changes need only a
@@ -73,7 +86,7 @@ window costs. A file over 10 MB opens without a line index; the index is
 built in the background, counting newlines through the filesystem (on the
 remote side over SSH). Each document has one ordered edit log: clients edit
 optimistically against a log version, the server transforms late edits past
-what was sequenced since (`src/workspace_server/host/ot.rs`, mirrored by `app/js/ot.js`) and
+what was sequenced since (fresh-core `ot`, which the page runs through its WebAssembly module: `app/js/wasm.js` `rebase`) and
 broadcasts each batch with the newlines it changed. A document is shared by
 every client that opens it; it is dropped when the last one closes it,
 unless it has unsaved edits, which wait for the next client. Closing with
@@ -195,8 +208,9 @@ implementations are listed by it, as in the editor; `git_blame`;
 `git_grep`, whose prompt toolbar is a widget panel;
 `diagnostics_panel`, in the utility dock, which replaced `lsp.js`'s own
 diagnostics panel; `git_log`, a buffer group — its toolbar, log and the
-selected commit's diff as panels of one tab — which replaced `git.js`'s
-log; `compare_files`, two files side by side in a buffer group whose
+selected commit's diff as panels of one tab — which replaced the
+client's own git log (its own "Diff Current File" and Myers diff went
+too: `audit_mode`'s Compare with Last Commit is the editor's); `compare_files`, two files side by side in a buffer group whose
 panels show the files' own buffers, diffed by the server with the
 editor's own diff (`doc.compare`) and scrolled together by the editor's
 own line mapping (the WebAssembly module's `sync_map`), which replaced
@@ -323,20 +337,25 @@ plugin that registered a handler of that name with `registerCommand`; a
 key whose action the client has no
 command for does nothing, and the client's own commands keep their keys
 only where the editor binds none), and the settings in the editor's config
-(`settings.get` / `settings.set`, `app/js/settings.js`), the browser keeping
+(`settings.get`, written by `config.save`, `app/js/settings.js`), the browser keeping
 only what the editor has no equivalent of. See `docs/internal/web-client-plan.md` for how each editor feature is ported.
 
 ## The terminal editor as a client
 
-`fresh --workspace-server 'http://127.0.0.1:8090/?token=…' [DIR]` (the address the server printed) runs the terminal editor
+`fresh --workspace-server 'http://127.0.0.1:8137/?token=…' [DIR]` (the address the server printed) runs the terminal editor
 as another thick client of this server, next to any browsers: it opens DIR
 (default: the current directory, a path on the server's machine) as a
 workspace and keeps everything of its own — buffers, undo, layout, keymaps,
 plugins, its language-server client — while the workspace is the server's
 (`crates/fresh-editor/src/workspace_server/editor_client.rs`):
 
-- files and one-shot processes through the editor's remote agent, which
-  the server runs on the workspace's host (`agent.open`);
+- files through the workspace's own filesystem on the server: each call
+  of the editor's `FileSystem` is an `fs.call`
+  (`workspace_server/editor_fs.rs`), so a restricted workspace still gives
+  it its files;
+- one-shot processes run by the server on the workspace's host
+  (`proc.run`; `proc.pipe` for output as bytes), refused while the
+  workspace is restricted;
 - language servers as processes the server pipes to it (`proc.pipe`);
 - terminals as the server's (`term.*`), drawn by the editor's emulator;
 - every file buffer a replica of the server's document
@@ -344,6 +363,16 @@ plugins, its language-server client — while the workspace is the server's
   changes, sends them as `doc.edit`, applies other clients' `doc.ops` as
   edits (cursors, markers and undo follow them), and saves, reverts and
   closes through the server. Huge files are not shared.
+
+`fresh` itself is the same client of the server it runs in its own
+process: its documents, terminals, disk checks and recovery writes are
+the same requests, sent through the same `protocol::Client` (in process,
+not over HTTP), so a window of `fresh` and an editor attached from
+elsewhere behave alike. The two differ only where a process boundary
+does not let one thing be shared: the editor in `fresh`'s process uses
+the server's language servers, and one attached over HTTP gets its files
+from the agent and runs its own (see `docs/internal/web-client-plan.md`,
+"Review: open findings").
 
 The message types and the client are `crates/fresh-editor/src/workspace_server/protocol`.
 
@@ -358,7 +387,7 @@ the page's own origin did not send. `POST /api` with a JSON object `{op, client,
 documents, files or the configuration one at a time, each after the
 previous one is answered, so the server applies them in the order they were
 made; reads, searches and language-server requests are not held back. Which
-they are is the server's list (`msg::ORDERED`), which `hello` gives
+they are is declared with each operation (`ordered` in `msg.rs`'s `requests!` table), and `hello` gives the list
 (`ordered`). `hello` registers a client and returns its id; the
 client then opens `GET /events?client=ID`, a Server-Sent Events stream of
 JSON events. When that stream ends the client is forgotten: its documents
@@ -408,43 +437,47 @@ Operations:
   `TERM`, … to every terminal's process group in it, as the editor's
   `signalWindow`; answers `{signalled}`), `workspace.forget` (`{root}`:
   the registry's entry for a folder, as the editor's `deleteWorkspace`),
-  `workspace.retry` (open again one that could not be), `workspace.set`
+  `workspace.set`
   (`{workspace, name, folder, pinned}`), `folder.create` / `folder.rename`
   / `folder.delete` (the dock's folders, `A/B` nested; a renamed folder's
-  subfolders and workspaces follow, a deleted one's move up),
-  `agents.scan` (`{host}`: Claude Code and Codex sessions on the host, each
-  `{agent, id, cwd, branch, title, mtime, resume}`)
-- Machines (this machine is always there and never declared): the ones
-  the user declared, kept with the registry, then each `Host` alias in
-  `~/.ssh/config` on the server's machine (not a pattern; `Include`s
-  followed), which needs no declaring and is reached by its alias.
-  `hello` answers them, and so does `machine.list` (`{machines}`, each
-  `{name, host, ssh_config}`; New Workspace asks again as it opens, since
-  another client may have changed them), `machine.add` (`{name, host}`:
-  the host is reached first, so one that cannot be is refused; without a
-  name it is called by its host; a name already declared is redeclared;
-  answers `{machines}`), `machine.remove` (`{name}`: a declared machine
-  is forgotten; workspaces open on it stay open; answers `{machines}`), and
-  `machine.browse` (`{host, path}`: the folders in `path` on that host,
-  through its authority, for choosing a workspace's folder; `""`, `~` and
-  `~/…` start at the home folder there; answers `{path, parent, home,
-  dirs: [{name, path}]}`; a host is connected once and kept), and
-  `machine.git` (`{host, path}`: whether git, run there, says the folder
-  is in a work tree: `{repo, folder, toplevel}`)
+  subfolders and workspaces follow, a deleted one's move up). Machines
+  are the orchestrator plugin's own (`orchestrator/machines.ts`), as in
+  the terminal editor
 - `fs.list`, `fs.stat`, `fs.read`, `fs.read_bytes` (`{path}`: the
   file's bytes as they are, base64, `{data64}`; up to 16 MiB), `fs.write`, `fs.find` (`{query}`:
   the editor's project listing, matched by its fuzzy matcher), `fs.sub_repos`
   (`{root, max_depth}`: the git repositories under `root`, found as the
   editor finds them), `fs.create`,
-  `fs.rename`, `fs.delete`, `fs.copy`, `fs.watch`, `fs.unwatch`,
-  `search.project`
+  `fs.rename` (never over an existing name; with `ignore_existing`, as a
+  language server's edit may ask, nothing is done then: both answer
+  `{made}`), `fs.delete`, `fs.copy`, `fs.watch` (a path's size and
+  mtime, looked at every half second: `fs.changed` when they move; the
+  terminal editor's file explorer follows its open folders, their
+  `.gitignore`s and the repositories' `.git/index` this way), `fs.unwatch`
+- `fs.call` (`{call: {method, …}}`): a call of the editor's `FileSystem`
+  (`protocol/fs.rs`: `read_file`, `read_range`, `write_patched`,
+  `metadata`, `read_dir`, `walk`, `search_file`, `sudo_write`, …, each
+  with its arguments), made by the workspace's own filesystem; answers
+  `{"Ok": {kind, value}}` or `{"Err": {io: {kind, message}}}` (the
+  `io::ErrorKind` kept). Files opened for reading or writing and walks
+  stay open on the server as a handle (`write`, `sync_all`, `read`,
+  `seek`, `walk_next`, `close`), let go when the client goes. Every call
+  is served in a restricted workspace but `sudo_write`, which runs `sudo`
+  (`untrusted`, as `proc.*`)
 - `doc.new` (an untitled document), `doc.open` (`{path}`, or `{untitled:
   N}` to join an untitled document the server keeps), `doc.close`
   (`discard` to give up unsaved edits; answers `{dropped, others}`), `doc.info`,
   `doc.window` (`{around, before, after, bytes}`: lines around a byte, at
   most `bytes` on either side; a window of a huge line starts or ends inside
   it, on a character boundary, and says so with `head_cut` / `tail_cut`),
-  `doc.text`, `doc.search`, `doc.line_start`, `doc.edit`, `doc.unsaved`
+  `doc.text`, `doc.line_start`, `doc.edit`, `doc.unsaved`. A document's
+  text travels as its bytes exactly (`Text`, in a window, in `doc.text`
+  and in an insertion, sent or logged): an array of its UTF-8 runs
+  (strings) and of the bytes that are part of no character (numbers),
+  which the page holds as the lone surrogates U+DC80..U+DCFF, counts as
+  one byte each and draws `<XX>`, as the terminal editor does (a binary
+  file's window is a byte at a time past ASCII). Then
+  `doc.unsaved`
   (`{version, ranges}`: where the document differs from its saved text,
   the editor's own diff, at that log version),
   `doc.save` (`force` to overwrite an external change; an untitled
@@ -460,9 +493,26 @@ Operations:
   shell, or `command` in it — an agent session — and `resume`, the command
   that takes it up again when the server restarts; in the viewed
   workspace, or in `workspace`, another the client does not view, as the
-  orchestrator starts one in a window not in front), `term.input` (`{term, data}` as text, or `data64` as base64 bytes), `term.resize`,
+  orchestrator starts one in a window not in front; or `argv`, run as it
+  is rather than in the shell, in `cwd` (default: the workspace's root)
+  with `env` (`[[name, value]]`) set after `env_remove` is unset, as the
+  terminal editor opens one), `term.input` (`{term, data}` as text, or `data64` as base64 bytes), `term.resize`,
   `term.attach` (the replay, and `{name, command, agent, title, state}`),
-  `term.close`
+  `term.close`, `term.processes` (`{term}`: `{process, pid, foreground,
+  tty, master_fd}`, the server's own process id and the terminal's child,
+  foreground process group, tty and PTY descriptor, which only a client
+  in the server's process can use)
+- what the terminal editor asks of its documents beyond the above:
+  `doc.changes` (`{doc}`: `{version, chunks}`, a large document's unsaved
+  changes as `{offset, original_len, content}` over its file, for a client
+  that reads the file itself), `doc.begin_external_save` (`{doc, path,
+  size}`: a save the client writes itself, with sudo, is about to start;
+  answers `{journaled}`), `doc.abandon_external_save` (`{doc, journaled}`:
+  it failed), `doc.torn_write`; `disk.pace` (from now on, while the
+  client is connected, the server looks at the documents' files for
+  changes only when asked) and `disk.check` (look now); `recovery.write`
+  (write the documents' unsaved text to recovery now; the server's own
+  clock stops while the client is connected)
 - `proc.run` (`{program, args, cwd, stdout_to, host}`: answers `{proc}`;
   `proc.exit` says how it ended; with `host`, it runs on the server's own
   computer whatever host the workspace is on, as the editor's
@@ -480,12 +530,6 @@ Operations:
   `terminal.graphics` and the host's Workspace Trust; what it drew with
   the kitty graphics protocol answers `{cols, rows, width, height,
   png64}`, one PNG of the cells it took at `cell` pixels each)
-- `agent.open`: the editor's remote agent on the workspace's host as a
-  piped process (answers `{proc}`; its first output line says it is
-  ready), for a client that reaches the workspace's files and runs its
-  one-shot processes through the agent protocol, as the terminal editor
-  does. The server's own program, so it runs in a restricted workspace too
-  (`proc.run` and `proc.pipe` do not)
 - `lsp.call` (any request about a document: `{doc, method, params,
   pos}`; or about the workspace, such as `workspace/symbol`: `{language,
   method, params}`, to that language's running server), `lsp.status` (`{language:
@@ -505,10 +549,9 @@ Operations:
   first and fewer modifiers first (`src/workspace_server/host/settings.rs`)
 - `settings.get`: the editor settings a client has an equivalent of, by
   name (`keymap`, `theme`, `auto_save`, `rulers`, …), and the keymaps
-  (`{settings, keymaps}`); `settings.set` (`{name, value}`): one of them
-  written to the user's config file through the editor's own writer (the
-  file the terminal editor reads; `bad_request` for another name or a value
-  of the wrong type); every client then hears `settings.changed`
+  with each one's dot path in the configuration (`{settings, paths,
+  keymaps}`); a client writes one with `config.save` (`{path, value}`, the
+  editor's `saveSetting`); every client then hears `settings.changed`
 - `settings.pages` (`{layer}`: `"user"`, the default, or `"project"`): the
   editor's Settings as its settings screen builds them
   (`src/view/settings`, driven by `host/settings_ui.rs`): pages of items,
@@ -722,7 +765,13 @@ number for an untitled document, and `copy_of` names the file an untitled
 document is an unsaved copy of (restored after that file changed on disk).
 `doc.unshown` lists the documents holding unsaved text no client shows
 (`{docs: [{doc, path, untitled, copy_of}]}`); the client opens them in tabs
-when it starts.
+when it starts. `doc.recover` (`{docs}`, documents clients hold) brings
+back the unsaved text kept for their files that nobody held when they were
+opened (another editor had the file open, and let it go): into each as an
+edit from the server (`doc.ops`, client 0), or beside it as an untitled
+copy when it holds unsaved text of its own or its file changed on disk
+since; it answers the documents the text went to, as `doc.unshown` lists
+them.
 
 Events: `doc.ops`, `doc.saved`, `doc.renamed` (`{doc, from, info}`; `from`
 is null for an untitled document saved as a file),
@@ -1049,12 +1098,16 @@ crates/fresh-editor/web-client/typecheck.sh        # INTY=path/to/inty to pick t
 ```
 
 It checks every module under `web/js` and `web/plugins` (not the vendored
-xterm.js) in one run, with two declaration files: `types/browser.d.js`
-(browser APIs inty's DOM library leaves out) and `types/fresh.d.js` (the
-shapes modules share: edit primitives, the server's events, documents,
-diagnostics, colours, syntax spans, and the plugin API's records).
+xterm.js) in one run, with three declaration files: `types/browser.d.js`
+(browser APIs inty's DOM library leaves out), `types/wire.d.js` (the
+workspace server's replies and every type they hold, generated from
+`src/workspace_server/protocol/msg.rs` with ts-rs by `generate_wire_types`
+— `scripts/gen_schema.sh` runs it, and CI's "web client wire types" job
+checks the committed file is current) and `types/fresh.d.js` (the
+shapes modules share: edit primitives, the server's events, diagnostics,
+colours, syntax spans, and the plugin API's records).
 
-`ot.js`, `rpc.js`'s functions, `diff.js` and `highlight.js`
+`ot.js`, `rpc.js`'s functions and `highlight.js`
 are typed. The client keeps to what inty takes by design: no class
 inheritance (a `Buffer` holds its kind's source), no rest parameters
 (`ui.row` and `ui.col` take their children as one array), no setters or
