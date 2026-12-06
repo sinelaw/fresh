@@ -11,7 +11,7 @@ import { agentEntryForCmd, agentPresets } from "./agents.ts";
 import { type NewSessionForm, type WorkspaceForm } from "./form_state.ts";
 import { FORM_LABEL_W, NOTE_STYLE, WARN_STYLE, actionButton, field, fieldColumnRow, fieldNote, footerRule, formLabel, formRoomy, gap, noteText, sectionHeader, splitPlaceholder, withAccel } from "./form_widgets.ts";
 import { loadMachines, machineById, machineKindTag, machineSummary } from "./machines.ts";
-import { sessionNameBaseFor } from "./names.ts";
+import { autoSessionCounter, sessionNameBaseFor } from "./names.ts";
 import { type PlaceAsk, placeAskRows, placeGoLabel, placeReady } from "./projects_dialog.ts";
 import { type MachineOption, loadRepositories, machineKeyLabel, machineOptionKey, repoById, sameRemote } from "./repositories.ts";
 import { allSessions, getSession } from "./sessions.ts";
@@ -236,8 +236,8 @@ export function plannedWorkspaceName(wf: WorkspaceForm, f: NewSessionForm): stri
 export function formDefaultSessionName(wf: WorkspaceForm, f: NewSessionForm): string {
   const r = formRepo(wf, f);
   if (r && (f.backend !== "local" || formNeedsPlace(wf, f))) {
-    const n = ((editor.getGlobalState("orchestrator.session_counter") as number | undefined) ?? 0) + 1;
-    return `${sessionNameBaseFor(r.name)}-${n}`;
+    const base = sessionNameBaseFor(r.name);
+    return `${base}-${autoSessionCounter(base) + 1}`;
   }
   return f.defaultSessionName;
 }

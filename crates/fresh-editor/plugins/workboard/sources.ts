@@ -102,3 +102,14 @@ export function detectedItems(
   return items.sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0));
 }
 
+
+/** The folder Claude Code filed a found session's transcript under
+ *  (`~/.claude/projects/<folder>/<id>.jsonl`), for a session that recorded
+ *  no directory: that folder is its directory, encoded, so it still tells
+ *  whether a workspace already stands for the session (`withoutCovered`).
+ *  Null for one with a directory, or not in that layout. */
+export function claudeTranscriptFolder(d: DetectedSession): string | null {
+  if (d.session.cwd || !d.session.path) return null;
+  const m = /[\\/]\.claude[\\/]projects[\\/]([^\\/]+)[\\/][^\\/]+\.jsonl$/i.exec(d.session.path);
+  return m ? m[1] : null;
+}
