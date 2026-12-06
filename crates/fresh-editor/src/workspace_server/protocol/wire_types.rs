@@ -545,8 +545,15 @@ mod tests {
                  tags: Array<string>, m: { [key in string]?: Array<B | null> }, \
                  p?: [number, number], };"
             ),
-            "/** type A = {id: Number, path: String | Null, t: \"x\", tags: String[], \
-             m: Dict<(B | Null)[]>, p: [Number, Number] | Undefined} */"
+            // Past 100 columns, an object's fields go one to a line.
+            "/** type A = {\n \
+             *   id: Number,\n \
+             *   path: String | Null,\n \
+             *   t: \"x\",\n \
+             *   tags: String[],\n \
+             *   m: Dict<(B | Null)[]>,\n \
+             *   p: [Number, Number] | Undefined,\n \
+             * } */"
         );
         assert_eq!(
             declaration(

@@ -29,6 +29,30 @@ pub trait Request: Serialize {
 pub struct ErrorReply {
     pub code: String,
     pub message: String,
+    /// The kind of the filesystem's error, when one is why it failed
+    /// (its name, as `fs.call`'s failures carry it): finer than `code`, for
+    /// a client that acts on it (a move across devices is copied instead).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub io: Option<String>,
+    /// `sudo_required`: the save the server staged for writing with sudo,
+    /// whose temp file the client now owns.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub sudo: Option<SudoStaged>,
+}
+
+/// A save the server could not write for lack of permission
+/// (`sudo_required`): the new content is in the temp file at `temp`, to be
+/// written to `dest` with sudo, restoring `owner` (uid, gid) and `mode`
+/// when known. The client that asked owns the temp file from then on: it
+/// deletes it (`fs.call`) whether or not it writes it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct SudoStaged {
+    pub temp: fresh_editor_core::model::host_path::HostPathBuf,
+    pub dest: fresh_editor_core::model::host_path::HostPathBuf,
+    pub owner: Option<(u32, u32)>,
+    pub mode: Option<u32>,
 }
 
 /// A reply with nothing in it.
@@ -1175,11 +1199,16 @@ pub struct Edited {
 }
 
 /// Write the document to its file; `force` over a change made on disk.
+/// `sudo`: a client that writes with sudo itself takes a save that lacks
+/// permission over (`sudo_required`, [`SudoStaged`]); for any other the
+/// save just fails (`permission_denied`).
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct DocSave {
     pub doc: u64,
     #[serde(default, deserialize_with = "null_default")]
     pub force: bool,
+    #[serde(default, deserialize_with = "null_default")]
+    pub sudo: bool,
 }
 
 /// Whether a change of the file on disk replaces the document's text while
@@ -1480,13 +1509,15 @@ pub struct DocCompare {
 }
 
 /// Write the document to the file `path`, which it is then of;
-/// `overwrite` a file there.
+/// `overwrite` a file there. `sudo` as for [`DocSave`].
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct DocSaveAs {
     pub doc: u64,
     pub path: String,
     #[serde(default, deserialize_with = "null_default")]
     pub overwrite: bool,
+    #[serde(default, deserialize_with = "null_default")]
+    pub sudo: bool,
 }
 
 // ---- files ------------------------------------------------------------------------

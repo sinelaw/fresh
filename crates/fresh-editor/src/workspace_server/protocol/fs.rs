@@ -364,11 +364,25 @@ const KINDS: &[std::io::ErrorKind] = {
     ]
 };
 
+/// The name an `io::Error`'s kind travels as (its `Debug` name).
+pub fn io_kind_name(kind: std::io::ErrorKind) -> String {
+    format!("{kind:?}")
+}
+
+/// The kind named `name` ([`io_kind_name`]); one not known here is `Other`.
+pub fn io_kind_named(name: &str) -> std::io::ErrorKind {
+    KINDS
+        .iter()
+        .copied()
+        .find(|k| io_kind_name(*k) == name)
+        .unwrap_or(std::io::ErrorKind::Other)
+}
+
 impl Failure {
     /// `e` as it travels.
     pub fn io(e: &std::io::Error) -> Failure {
         Failure::Io {
-            kind: format!("{:?}", e.kind()),
+            kind: io_kind_name(e.kind()),
             message: e.to_string(),
         }
     }
@@ -387,14 +401,7 @@ impl Failure {
     /// The error the editor's file operations report.
     pub fn into_io(self) -> std::io::Error {
         match self {
-            Failure::Io { kind, message } => {
-                let kind = KINDS
-                    .iter()
-                    .copied()
-                    .find(|k| format!("{k:?}") == kind)
-                    .unwrap_or(std::io::ErrorKind::Other);
-                std::io::Error::new(kind, message)
-            }
+            Failure::Io { kind, message } => std::io::Error::new(io_kind_named(&kind), message),
             Failure::IdentityNotPreserved { message, .. } => std::io::Error::other(message),
         }
     }

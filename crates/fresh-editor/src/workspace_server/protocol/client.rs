@@ -178,6 +178,8 @@ fn dispatch_here(orch: &Orchestrator, body: &Value) -> Result<Value> {
             serde_json::from_value(error::to_json(&e)).unwrap_or_else(|_| msg::ErrorReply {
                 code: "failed".into(),
                 message: e.to_string(),
+                io: None,
+                sudo: None,
             });
         ServerError(reply).into()
     })
@@ -736,6 +738,8 @@ async fn post(server: &Server, body: &Value) -> Result<Value> {
             serde_json::from_value(e.clone()).unwrap_or_else(|_| msg::ErrorReply {
                 code: "failed".into(),
                 message: e.to_string(),
+                io: None,
+                sudo: None,
             });
         return Err(ServerError(e).into());
     }
@@ -757,6 +761,21 @@ impl std::error::Error for ServerError {}
 /// The code of the server's error, when `e` is one.
 pub fn error_code(e: &anyhow::Error) -> Option<&str> {
     e.downcast_ref::<ServerError>().map(|s| s.0.code.as_str())
+}
+
+/// The kind of the filesystem error the server failed with, when `e` is
+/// its answer and a filesystem error was why.
+pub fn io_kind(e: &anyhow::Error) -> Option<std::io::ErrorKind> {
+    e.downcast_ref::<ServerError>()
+        .and_then(|s| s.0.io.as_deref())
+        .map(super::fs::io_kind_named)
+}
+
+/// The save the server staged for writing with sudo, when `e` is its
+/// `sudo_required` answer: its temp file is the caller's from then on.
+pub fn sudo_staged(e: &anyhow::Error) -> Option<&msg::SudoStaged> {
+    e.downcast_ref::<ServerError>()
+        .and_then(|s| s.0.sudo.as_ref())
 }
 
 struct EventStream {

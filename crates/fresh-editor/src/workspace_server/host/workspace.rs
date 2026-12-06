@@ -19,7 +19,7 @@
 use super::{lsp, lsp_edit, lsp_shapes, process, terminal};
 use crate::model::ot;
 use crate::workspace_server::host::docs::{self, Docs};
-use crate::workspace_server::host::error::{err, Code};
+use crate::workspace_server::host::error::{self, err, Code};
 use crate::workspace_server::host::hub::{Hub, Room};
 use crate::workspace_server::host::languages;
 use crate::workspace_server::host::orchestrator::{now_ms, Meta, Record};
@@ -2892,12 +2892,14 @@ impl Op for msg::DocEdit {
 impl Op for msg::DocSave {
     fn run(self, w: &Workspace, _: u64) -> Result<docs::DocInfo> {
         w.doc_save(self.doc, self.force)
+            .map_err(|e| error::sudo_save(e, self.sudo))
     }
 }
 
 impl Op for msg::DocSaveAs {
     fn run(self, w: &Workspace, _: u64) -> Result<docs::DocInfo> {
-        w.save_as(self)
+        let sudo = self.sudo;
+        w.save_as(self).map_err(|e| error::sudo_save(e, sudo))
     }
 }
 

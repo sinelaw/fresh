@@ -56,6 +56,37 @@ impl SudoSaveRequired {
     pub fn read_content(&self) -> io::Result<Vec<u8>> {
         self.temp_file.fs.read_file(&self.temp_file.path)
     }
+
+    /// Give the temp file up to another owner, which deletes it when done
+    /// (a client of the server that staged it: see [`Self::adopt`]): it is
+    /// left on disk, and its path, the destination, owner and mode returned.
+    pub fn hand_over(mut self) -> (HostPathBuf, PathBuf, Option<(u32, u32)>, Option<u32>) {
+        self.temp_file.handed_over = true;
+        (
+            self.temp_file.path.clone(),
+            std::mem::take(&mut self.dest_path),
+            self.owner,
+            self.mode,
+        )
+    }
+
+    /// Take over the temp file at `temp_path` that another owner staged
+    /// and handed over ([`Self::hand_over`]): it is read and deleted
+    /// through `fs`, which reaches the same host.
+    pub fn adopt(
+        fs: &Arc<dyn FileSystem + Send + Sync>,
+        temp_path: HostPathBuf,
+        dest_path: PathBuf,
+        owner: Option<(u32, u32)>,
+        mode: Option<u32>,
+    ) -> Self {
+        Self {
+            temp_file: SudoSaveTempFile::new(fs, temp_path),
+            dest_path,
+            owner,
+            mode,
+        }
+    }
 }
 
 impl std::fmt::Display for SudoSaveRequired {
@@ -75,6 +106,9 @@ impl std::error::Error for SudoSaveRequired {}
 pub(super) struct SudoSaveTempFile {
     fs: Arc<dyn FileSystem + Send + Sync>,
     path: HostPathBuf,
+    /// Handed to another owner ([`SudoSaveRequired::hand_over`]): left on
+    /// disk when this drops.
+    handed_over: bool,
 }
 
 impl SudoSaveTempFile {
@@ -83,12 +117,16 @@ impl SudoSaveTempFile {
         Self {
             fs: Arc::clone(fs),
             path,
+            handed_over: false,
         }
     }
 }
 
 impl Drop for SudoSaveTempFile {
     fn drop(&mut self) {
+        if self.handed_over {
+            return;
+        }
         if let Err(err) = self.fs.remove_file(&self.path) {
             tracing::debug!(
                 "Failed to remove sudo-save temp file {}: {}",

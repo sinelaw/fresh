@@ -734,19 +734,27 @@ impl SharedDocs {
 
     /// Have the server write the document to its file, after every edit
     /// sent before. The editor asked whether the file changed first
-    /// ([`Self::changed_on_disk`]), and the user decided.
+    /// ([`Self::changed_on_disk`]), and the user decided. A save that lacks
+    /// permission comes back staged for the editor to write with sudo
+    /// (`sudo_required`).
     pub fn save(&self, doc: u64) -> anyhow::Result<msg::DocInfo> {
-        self.call(msg::DocSave { doc, force: true })
+        self.call(msg::DocSave {
+            doc,
+            force: true,
+            sudo: true,
+        })
     }
 
     /// Have the server write the document to the file at `path`, which it
     /// is the document of from then on (every client's), after every edit
-    /// sent before. The user agreed to overwrite a file there.
+    /// sent before. The user agreed to overwrite a file there. Staged for
+    /// sudo as [`Self::save`] is.
     pub fn save_as(&self, doc: u64, path: &Path) -> anyhow::Result<msg::DocInfo> {
         self.call(msg::DocSaveAs {
             doc,
             path: path.to_string_lossy().into_owned(),
             overwrite: true,
+            sudo: true,
         })
     }
 
@@ -1393,10 +1401,10 @@ pub fn host_env_of(authority: &Authority, dirs: &crate::config_io::DirectoryCont
 /// A server failure as the `io::Error` the editor's file operations report:
 /// its kind kept when it was one.
 fn io_error(e: anyhow::Error) -> std::io::Error {
-    match e.downcast_ref::<std::io::Error>() {
-        Some(io) => std::io::Error::new(io.kind(), e.to_string()),
-        None => std::io::Error::other(e.to_string()),
-    }
+    let kind = crate::workspace_server::protocol::client::io_kind(&e)
+        .or_else(|| e.downcast_ref::<std::io::Error>().map(|io| io.kind()))
+        .unwrap_or(std::io::ErrorKind::Other);
+    std::io::Error::new(kind, e.to_string())
 }
 
 #[cfg(test)]

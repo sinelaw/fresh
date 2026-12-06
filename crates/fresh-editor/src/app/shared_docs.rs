@@ -923,6 +923,26 @@ impl Editor {
             if let Ok(s) = state(self, window, buffer) {
                 s.buffer.abandon_external_save(journaled);
             }
+            // A save the server staged for sudo: its temp file is the
+            // editor's now, read and deleted through the editor's own
+            // filesystem (the workspace's host, here or over the server).
+            if let Some(staged) = crate::workspace_server::protocol::client::sudo_staged(&e) {
+                let fs = self
+                    .windows
+                    .get(&window)
+                    .map(|w| Arc::clone(&w.authority().filesystem))
+                    .ok_or_else(|| anyhow::anyhow!("Cannot save: the window is gone"))?;
+                let staged = staged.clone();
+                return Err(anyhow::anyhow!(
+                    crate::model::buffer::SudoSaveRequired::adopt(
+                        &fs,
+                        staged.temp,
+                        staged.dest.into_path_buf(),
+                        staged.owner,
+                        staged.mode,
+                    )
+                ));
+            }
             return Err(e);
         }
         state(self, window, buffer)?
