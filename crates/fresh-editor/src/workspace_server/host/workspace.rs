@@ -1948,6 +1948,7 @@ impl Workspace {
                 // every client's copy is what the next save writes (a CR
                 // file's line breaks are `\n` in the text). A huge file's
                 // text is converted as it is saved.
+                let mut converted = false;
                 if !d.buffer.is_large_file() {
                     let old = d.full_bytes()?;
                     let lf = replace_bytes(&old, b"\r\n", b"\n");
@@ -1960,9 +1961,17 @@ impl Workspace {
                     if !prims.is_empty() {
                         let ops = self.sequence(d, d.version, prims)?;
                         self.broadcast_ops(d, 0, ops);
+                        converted = true;
                     }
                 }
-                d.buffer.set_line_ending(le);
+                if converted {
+                    // The text holds the new line breaks already: the save
+                    // writes it as it is (a CR document's `\n` still saved
+                    // as `\r`), not converted a second time.
+                    d.buffer.set_default_line_ending(le);
+                } else {
+                    d.buffer.set_line_ending(le);
+                }
             }
         }
         if let Some(name) = r.encoding.as_deref() {
