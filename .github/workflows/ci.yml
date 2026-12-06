@@ -140,6 +140,27 @@ jobs:
             exit 1
           fi
 
+  # The web client's wire types, generated from the workspace server's
+  # (`protocol/msg.rs`), which hold types from across the crates: here,
+  # not in the web client's workflow, so a change anywhere is checked.
+  wire-types:
+    name: web client wire types
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+      - name: Regenerate wire.d.js
+        run: cargo run -p fresh-editor --features ts --bin generate_wire_types > crates/fresh-editor/web-client/types/wire.d.js
+      - name: Check it is up-to-date
+        run: |
+          if ! git diff --exit-code -- crates/fresh-editor/web-client/types/wire.d.js; then
+            echo "::error::web-client/types/wire.d.js is out of date. Run: ./scripts/gen_schema.sh"
+            exit 1
+          fi
+
   check-no-plugins:
     name: check (no plugins)
     runs-on: ubuntu-latest
@@ -461,6 +482,7 @@ jobs:
       - doc
       - schema
       - plugin-api
+      - wire-types
       - check-no-plugins
       - newer-toolchain
       - installer

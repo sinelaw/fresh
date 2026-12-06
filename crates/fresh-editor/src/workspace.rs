@@ -346,7 +346,7 @@ pub struct SerializedSplitViewState {
 // the fields are simply ignored.
 
 /// Per-file state within a split
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, crate::workspace_server::protocol::TS)]
 pub struct SerializedFileState {
     /// Primary cursor position (byte offset)
     pub cursor: SerializedCursor,
@@ -435,7 +435,7 @@ pub struct SerializedFileState {
 }
 
 /// Line-based folded range for persistence
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, crate::workspace_server::protocol::TS)]
 pub struct SerializedFoldRange {
     /// Header line number (visible line that owns the fold)
     pub header_line: usize,
@@ -456,7 +456,7 @@ pub struct SerializedFoldRange {
     pub header_text: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, crate::workspace_server::protocol::TS)]
 pub struct SerializedCursor {
     /// Cursor position as byte offset from start of file
     pub position: usize,
@@ -468,7 +468,7 @@ pub struct SerializedCursor {
     pub sticky_column: usize,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, crate::workspace_server::protocol::TS)]
 pub struct SerializedScroll {
     /// Top visible position as byte offset
     pub top_byte: usize,
@@ -480,7 +480,9 @@ pub struct SerializedScroll {
     pub left_column: usize,
 }
 
-#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
+#[derive(
+    Debug, Clone, Copy, Default, Serialize, Deserialize, crate::workspace_server::protocol::TS,
+)]
 pub enum SerializedViewMode {
     #[default]
     Source,

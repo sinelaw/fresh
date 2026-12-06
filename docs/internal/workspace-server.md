@@ -13,7 +13,7 @@ protocol crate.
 | Path | What |
 |---|---|
 | `src/workspace_server/host/` | The server: the orchestrator (workspaces, machines, the registry), a workspace's session (documents, terminals, processes, language servers, file watches), the hub that pushes events to clients |
-| `src/workspace_server/protocol/` | The protocol: typed messages (`msg.rs`), the OT primitives (`fresh_editor_core::model::ot`, re-exported), and an async Rust client (`client.rs`) that reaches a server over HTTP or in the same process |
+| `src/workspace_server/protocol/` | The protocol: typed messages (`msg.rs`), the OT primitives (`fresh_core::ot`, re-exported), and an async Rust client (`client.rs`) that reaches a server over HTTP or in the same process |
 | `src/workspace_server/editor_client.rs` | The terminal editor as a client: `serve` makes a window's connection a client of the process's server, in process; `connect` makes the editor a client of a server in another process, over HTTP |
 | `src/workspace_server/http.rs` | The server over HTTP (`web` feature): `POST /api`, `GET /events` (Server-Sent Events), the web client's files and highlighter |
 | `src/app/shared_docs.rs` | The editor's side of a shared document: the buffer's edit journal sent to the server one edit at a time, other clients' edits applied to the buffer |

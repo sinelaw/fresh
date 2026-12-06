@@ -633,6 +633,31 @@ impl SharedDocs {
         Ok(self.call(msg::DocUnshown {})?.docs)
     }
 
+    /// Follow `path` on disk (`fs.watch`): the watch, and its `fs.changed`
+    /// events.
+    pub fn watch(
+        &self,
+        path: &Path,
+    ) -> anyhow::Result<(u64, tokio::sync::mpsc::UnboundedReceiver<Event>)> {
+        let msg::Watching { watch } = self.call(msg::FsWatch {
+            path: path.to_string_lossy().into_owned(),
+        })?;
+        Ok((watch, self.client.follow(Route::Watch(watch))))
+    }
+
+    /// Stop following watch `watch`.
+    pub fn unwatch(&self, watch: u64) {
+        self.client.unfollow(Route::Watch(watch));
+        self.send(msg::FsUnwatch { watch }, None);
+    }
+
+    /// Bring back into documents `docs` (held here) the unsaved text kept
+    /// for their files that nobody holds now (`doc.recover`); the
+    /// documents it went to.
+    pub fn recover(&self, docs: Vec<u64>) -> anyhow::Result<Vec<msg::UnshownDoc>> {
+        Ok(self.call(msg::DocRecover { docs })?.docs)
+    }
+
     /// The editor is about to write document `doc` to `path` itself (with
     /// sudo), `size` bytes: the document's recovery entry records the save
     /// first. Returns whether it did.
@@ -782,6 +807,7 @@ impl SharedDocs {
         self.call(msg::FsRename {
             from: from.to_string_lossy().into_owned(),
             to: to.to_string_lossy().into_owned(),
+            ignore_existing: false,
         })
         .map(|_| ())
         .map_err(io_error)
@@ -802,9 +828,38 @@ impl SharedDocs {
         self.call(msg::FsCreate {
             path: path.to_string_lossy().into_owned(),
             dir,
+            ignore_existing: false,
         })
         .map(|_| ())
         .map_err(io_error)
+    }
+
+    /// Create the file a language server's edit creates (`fs.create`; with
+    /// `ignore_existing`, an existing one is left as it is): whether it was.
+    pub fn create_for_edit(&self, path: &Path, ignore_existing: bool) -> anyhow::Result<bool> {
+        self.call(msg::FsCreate {
+            path: path.to_string_lossy().into_owned(),
+            dir: false,
+            ignore_existing,
+        })
+        .map(|r| r.made)
+    }
+
+    /// Move the file or folder a language server's edit moves
+    /// (`fs.rename`; with `ignore_existing`, nothing when `to` exists):
+    /// whether it was.
+    pub fn rename_for_edit(
+        &self,
+        from: &Path,
+        to: &Path,
+        ignore_existing: bool,
+    ) -> anyhow::Result<bool> {
+        self.call(msg::FsRename {
+            from: from.to_string_lossy().into_owned(),
+            to: to.to_string_lossy().into_owned(),
+            ignore_existing,
+        })
+        .map(|r| r.made)
     }
 
     /// Copy the file or folder `from` to `to` (into it, when a folder),
@@ -862,6 +917,34 @@ impl SharedDocs {
     ) -> Option<Arc<dyn crate::services::lsp::manager::SharedServers>> {
         let session = self.servers.as_ref()?.upgrade()?;
         Some(session.language_servers(bridge.clone()))
+    }
+
+    /// Start project search `r.search` (`search.begin`, after every request
+    /// made before): its matches come as the `search.found` events returned,
+    /// the last with `done`.
+    pub fn begin_search(
+        &self,
+        r: msg::SearchBegin,
+    ) -> anyhow::Result<tokio::sync::mpsc::UnboundedReceiver<Event>> {
+        let route = Route::Search(r.search);
+        let events = self.client.follow(route);
+        match self.call(r) {
+            Ok(msg::Empty {}) => Ok(events),
+            Err(e) => {
+                self.client.unfollow(route);
+                Err(e)
+            }
+        }
+    }
+
+    /// Stop search `search` (its last `search.found` says it is done).
+    pub fn cancel_search(&self, search: u64) {
+        self.send(msg::SearchCancel { search }, None);
+    }
+
+    /// Search `search` is done with: its events are no longer followed.
+    pub fn end_search(&self, search: u64) {
+        self.client.unfollow(Route::Search(search));
     }
 
     /// Deliver the server's events so far to the documents' followers, on

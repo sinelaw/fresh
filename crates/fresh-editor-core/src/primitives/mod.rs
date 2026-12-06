@@ -16,7 +16,9 @@
 // Pure modules - available for both runtime and WASM
 pub mod display_width;
 pub mod glob_match;
-pub mod grapheme;
+// The editor's grapheme clusters: in fresh-core, so the web client's
+// WebAssembly module steps through text with them too.
+pub use fresh_core::grapheme;
 pub mod line_wrapping;
 pub mod path_utils;
 pub mod snippet;
@@ -58,16 +60,16 @@ pub mod highlight_types;
 // WASM-compatible highlighting, indentation, and reference highlighting
 // These provide pure-Rust implementations without tree-sitter
 #[cfg(any(feature = "runtime", feature = "wasm"))]
-pub mod indent_pattern;
+pub use fresh_core::indent_pattern;
 // Structural (stack-based) indentation for Pascal, whose nesting a
 // one-reference-line rule set cannot express. Reached through `indent_rules`,
 // which hands the `PascalLike` family over to it.
 #[cfg(any(feature = "runtime", feature = "wasm"))]
-pub mod indent_pascal;
+pub use fresh_core::indent_pascal;
 // Per-language regex indentation rules (VS Code style). Pure Rust; works with
 // or without tree-sitter. See docs/internal/indentation-rules-design.md.
 #[cfg(any(feature = "runtime", feature = "wasm"))]
-pub mod indent_rules;
+pub use fresh_core::indent_rules;
 #[cfg(any(feature = "runtime", feature = "wasm"))]
 pub mod reference_highlight_text;
 

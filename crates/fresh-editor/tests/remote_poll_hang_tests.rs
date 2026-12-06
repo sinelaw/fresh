@@ -277,7 +277,7 @@ fn test_poll_file_changes_does_not_hang_with_slow_metadata() {
 
 /// Test: poll_file_tree_changes must not block the event loop when metadata() hangs.
 ///
-/// Same issue as poll_file_changes but for directory mtime polling.
+/// Same issue as poll_file_changes but for the file explorer's watches.
 #[test]
 fn test_poll_file_tree_changes_does_not_hang_with_slow_metadata() {
     let temp_dir = tempfile::tempdir().unwrap();

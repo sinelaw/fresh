@@ -25,6 +25,7 @@ use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 
 /// Which platform's rules a path follows.
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum PathStyle {
     /// `/` separates; every other byte, `\` included, is part of a name.
@@ -696,6 +697,7 @@ impl ToOwned for HostPath {
 }
 
 /// An owned path belonging to some filesystem. The borrowed form is [`HostPath`].
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(type = "string"))]
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 pub struct HostPathBuf(OsString);
 

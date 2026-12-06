@@ -97,6 +97,8 @@ mod scrollbar_input;
 mod scrollbar_math;
 mod search_ops;
 mod search_scan;
+#[cfg(feature = "plugins")]
+mod server_search;
 mod settings_actions;
 mod settings_prompts;
 pub(crate) mod shared_docs;
@@ -104,7 +106,7 @@ mod shell_command;
 pub(crate) mod shell_host;
 pub(crate) mod shell_style;
 pub(crate) mod sidebar;
-mod smart_home;
+use fresh_core::smart_home;
 mod split_actions;
 mod stdin_stream;
 mod tab_drag;
@@ -206,6 +208,10 @@ pub fn editor_tick(
         needs_render = true;
     }
     if editor.process_open_buffer_searches() {
+        needs_render = true;
+    }
+    #[cfg(feature = "plugins")]
+    if editor.process_server_searches() {
         needs_render = true;
     }
     let search_overlay_refresh = {
@@ -1363,8 +1369,15 @@ pub struct Editor {
     #[cfg(feature = "plugins")]
     grep_project_cancel: std::collections::HashMap<String, Arc<fresh_core::api::SearchHandleState>>,
 
-    /// Open buffers being searched for project searches, a slice per tick.
+    /// Buffers being searched alone (`searchBuffer`), a slice per tick.
     open_buffer_searches: Vec<open_buffer_search::OpenBufferSearch>,
+
+    /// Project searches the workspace server is making for plugins.
+    #[cfg(feature = "plugins")]
+    server_searches: Vec<server_search::ServerSearch>,
+    /// The last id given a project search on a workspace server.
+    #[cfg(feature = "plugins")]
+    next_server_search: u64,
 
     /// Live `editor.setInterval` / `setTimeout` timers, checked once per
     /// tick by `check_plugin_timers`. Held on the editor rather than in the
@@ -1439,9 +1452,8 @@ pub struct Editor {
     /// Pending Save-As queue for the "save and quit" flow.
     ///
     // `last_auto_revert_poll`, `last_file_tree_poll`, `git_index_resolved`,
-    // `dir_mod_times`, `pending_dir_poll_rx` all moved onto `Window` —
-    // the disk poll's pacing and file-tree change detection are
-    // per-window.
+    // `explorer_watches` are on `Window`: the disk poll's pacing and the
+    // file tree's watches are per-window.
     /// File open dialog state (when PromptType::OpenFile is active)
     // `file_open_state` moved onto `Window`.
 

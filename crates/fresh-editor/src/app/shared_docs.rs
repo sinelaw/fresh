@@ -27,7 +27,7 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use crate::model::ot::{transform_seqs, Prim};
+use crate::model::ot::{rebase, Prim};
 use crate::workspace_server::protocol::msg::{self, Event};
 
 use crate::app::window::Window;
@@ -195,6 +195,13 @@ impl Window {
         self.lsp.is_attached() && self.shared_docs.contains_key(&buffer)
     }
 
+    /// This window's buffer of the server's document `doc`, if it has one.
+    pub(crate) fn buffer_of_shared_doc(&self, doc: u64) -> Option<BufferId> {
+        self.shared_docs
+            .iter()
+            .find_map(|(b, sync)| (sync.doc == doc).then_some(*b))
+    }
+
     /// The server's document buffer `buffer` is, if it is one.
     pub(crate) fn shared_doc_of_buffer(&self, buffer: BufferId) -> Option<(Arc<SharedDocs>, u64)> {
         self.shared_docs
@@ -250,6 +257,20 @@ impl Editor {
         else {
             return false;
         };
+        if !self.settle_shared_docs(window) {
+            tracing::warn!(
+                "Recovery not written: the workspace server did not acknowledge the edits"
+            );
+            return false;
+        }
+        docs.write_recovery();
+        true
+    }
+
+    /// Send every edit window `window`'s shared buffers hold and wait until
+    /// the server acknowledged them, so what it has is what this window
+    /// shows. False when it did not in time.
+    pub(crate) fn settle_shared_docs(&mut self, window: fresh_core::WindowId) -> bool {
         let buffers: Vec<BufferId> = self
             .windows
             .get(&window)
@@ -265,21 +286,20 @@ impl Editor {
                 .get(&window)
                 .is_none_or(|w| w.shared_docs.values().all(DocSync::settled));
             if settled {
-                break;
+                return true;
             }
             if std::time::Instant::now() > deadline {
-                tracing::warn!(
-                    "Recovery not written: the workspace server did not acknowledge the edits"
-                );
                 return false;
             }
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
-        docs.write_recovery();
-        true
     }
 
-    fn sync_shared_doc(&mut self, window: fresh_core::WindowId, buffer: BufferId) -> bool {
+    pub(crate) fn sync_shared_doc(
+        &mut self,
+        window: fresh_core::WindowId,
+        buffer: BufferId,
+    ) -> bool {
         let Some(win) = self.windows.get_mut(&window) else {
             return false;
         };
@@ -325,18 +345,8 @@ impl Editor {
                 Event::DocOps(o) => {
                     // Ordered before what this client has not had
                     // acknowledged: it goes first, and ours moves past it.
-                    let mut incoming = o.ops;
-                    if let Some(inflight) = sync.inflight.take() {
-                        let (ours, theirs) = transform_seqs(&inflight, &incoming, false);
-                        sync.inflight = Some(ours);
-                        incoming = theirs;
-                    }
-                    if !sync.pending.is_empty() {
-                        let (ours, theirs) = transform_seqs(&sync.pending, &incoming, false);
-                        sync.pending = ours;
-                        incoming = theirs;
-                    }
-                    remote.extend(incoming);
+                    let ours = sync.inflight.iter_mut().chain([&mut sync.pending]);
+                    remote.extend(rebase(ours, o.ops));
                     sync.version = o.version;
                     reread |= o.client == 0;
                 }

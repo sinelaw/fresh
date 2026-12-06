@@ -86,7 +86,7 @@ window costs. A file over 10 MB opens without a line index; the index is
 built in the background, counting newlines through the filesystem (on the
 remote side over SSH). Each document has one ordered edit log: clients edit
 optimistically against a log version, the server transforms late edits past
-what was sequenced since (`src/workspace_server/host/ot.rs`, mirrored by `app/js/ot.js`) and
+what was sequenced since (fresh-core `ot`, which the page runs through its WebAssembly module: `app/js/wasm.js` `rebase`) and
 broadcasts each batch with the newlines it changed. A document is shared by
 every client that opens it; it is dropped when the last one closes it,
 unless it has unsaved edits, which wait for the next client. Closing with
@@ -387,7 +387,7 @@ the page's own origin did not send. `POST /api` with a JSON object `{op, client,
 documents, files or the configuration one at a time, each after the
 previous one is answered, so the server applies them in the order they were
 made; reads, searches and language-server requests are not held back. Which
-they are is the server's list (`msg::ORDERED`), which `hello` gives
+they are is declared with each operation (`ordered` in `msg.rs`'s `requests!` table), and `hello` gives the list
 (`ordered`). `hello` registers a client and returns its id; the
 client then opens `GET /events?client=ID`, a Server-Sent Events stream of
 JSON events. When that stream ends the client is forgotten: its documents
@@ -448,7 +448,12 @@ Operations:
   the editor's project listing, matched by its fuzzy matcher), `fs.sub_repos`
   (`{root, max_depth}`: the git repositories under `root`, found as the
   editor finds them), `fs.create`,
-  `fs.rename`, `fs.delete`, `fs.copy`, `fs.watch`, `fs.unwatch`
+  `fs.rename` (never over an existing name; with `ignore_existing`, as a
+  language server's edit may ask, nothing is done then: both answer
+  `{made}`), `fs.delete`, `fs.copy`, `fs.watch` (a path's size and
+  mtime, looked at every half second: `fs.changed` when they move; the
+  terminal editor's file explorer follows its open folders, their
+  `.gitignore`s and the repositories' `.git/index` this way), `fs.unwatch`
 - `fs.call` (`{call: {method, …}}`): a call of the editor's `FileSystem`
   (`protocol/fs.rs`: `read_file`, `read_range`, `write_patched`,
   `metadata`, `read_dir`, `walk`, `search_file`, `sudo_write`, …, each
@@ -753,7 +758,13 @@ number for an untitled document, and `copy_of` names the file an untitled
 document is an unsaved copy of (restored after that file changed on disk).
 `doc.unshown` lists the documents holding unsaved text no client shows
 (`{docs: [{doc, path, untitled, copy_of}]}`); the client opens them in tabs
-when it starts.
+when it starts. `doc.recover` (`{docs}`, documents clients hold) brings
+back the unsaved text kept for their files that nobody held when they were
+opened (another editor had the file open, and let it go): into each as an
+edit from the server (`doc.ops`, client 0), or beside it as an untitled
+copy when it holds unsaved text of its own or its file changed on disk
+since; it answers the documents the text went to, as `doc.unshown` lists
+them.
 
 Events: `doc.ops`, `doc.saved`, `doc.renamed` (`{doc, from, info}`; `from`
 is null for an untitled document saved as a file),
@@ -1080,10 +1091,14 @@ crates/fresh-editor/web-client/typecheck.sh        # INTY=path/to/inty to pick t
 ```
 
 It checks every module under `web/js` and `web/plugins` (not the vendored
-xterm.js) in one run, with two declaration files: `types/browser.d.js`
-(browser APIs inty's DOM library leaves out) and `types/fresh.d.js` (the
-shapes modules share: edit primitives, the server's events, documents,
-diagnostics, colours, syntax spans, and the plugin API's records).
+xterm.js) in one run, with three declaration files: `types/browser.d.js`
+(browser APIs inty's DOM library leaves out), `types/wire.d.js` (the
+workspace server's replies and every type they hold, generated from
+`src/workspace_server/protocol/msg.rs` with ts-rs by `generate_wire_types`
+— `scripts/gen_schema.sh` runs it, and CI's "web client wire types" job
+checks the committed file is current) and `types/fresh.d.js` (the
+shapes modules share: edit primitives, the server's events, diagnostics,
+colours, syntax spans, and the plugin API's records).
 
 `ot.js`, `rpc.js`'s functions and `highlight.js`
 are typed. The client keeps to what inty takes by design: no class

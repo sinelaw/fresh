@@ -310,7 +310,7 @@ async fn api(
     let (reply, greeted) = tokio::task::spawn_blocking(move || {
         let mut greeted = None;
         let reply = match request(&body).and_then(|(op, client, msg)| match client {
-            None if op == "hello" => {
+            None if op == <super::protocol::msg::Hello as super::protocol::msg::Request>::OP => {
                 let v = orch.hello(&msg)?;
                 greeted = v.get("client").and_then(Value::as_u64);
                 Ok(v)

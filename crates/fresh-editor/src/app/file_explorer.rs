@@ -623,8 +623,8 @@ impl Editor {
     ///
     /// The whole tree, not the selected node: a reader reaching for refresh
     /// wants what changed outside the editor, and the explorer only notices
-    /// that on a three-second directory-mtime poll of the directories it has
-    /// open (`poll_file_tree_changes`), which sees nothing in a collapsed
+    /// that through the workspace server's watches of the directories it has
+    /// open (`poll_file_tree_changes`), which see nothing in a collapsed
     /// subtree and nothing on a filesystem with coarse directory mtimes.
     ///
     /// It also used to need a selection — it returned in silence without one,

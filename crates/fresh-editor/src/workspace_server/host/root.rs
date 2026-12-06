@@ -194,12 +194,17 @@ impl Root {
         Ok(())
     }
 
+    /// Move a file or folder, never over an existing name, into the folders
+    /// a nested name asks for.
     pub fn rename(&self, from: &Path, to: &Path) -> Result<()> {
         if self.exists(to) {
             fail!(Exists, "{} exists", to.display());
         }
-        self.fs()
-            .rename(host(from).as_host_path(), host(to).as_host_path())?;
+        let fs = self.fs();
+        if let Some(parent) = to.parent() {
+            fs.create_dir_all(host(parent).as_host_path())?;
+        }
+        fs.rename(host(from).as_host_path(), host(to).as_host_path())?;
         Ok(())
     }
 

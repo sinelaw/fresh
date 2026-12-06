@@ -204,7 +204,7 @@ Provide returns either ready candidates or a pending request id. LSP is the cano
 | Semantic tokens (full / delta / range) | Exclusive; range-debounced |
 | Folding ranges | Exclusive |
 | Document formatting / range formatting | Exclusive; applies edits |
-| `workspace/applyEdit` with version checking + resource ops | Handles create/rename/delete file and rejects stale-version document edits |
+| `workspace/applyEdit` with version checking + resource ops | Read one way for every client (`host/lsp_edit.rs` `steps`); creates and renames files through the workspace server's `fs.create` / `fs.rename` (never over a file), refuses deletes, and rejects stale-version document edits |
 | Progress (`$/progress`) | Relayed to status bar (see gap below) |
 | Plugin-buffer LSP | A setup path writes a temp `.ts` + `tsconfig.json` + type-declaration file so unnamed plugin buffers get TS intelligence |
 

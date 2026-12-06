@@ -43,6 +43,13 @@ function assertOffsets(L, seed) {
     }
     for (let b = 0; b <= L.lens[i]; b += 7) if (!bytes.has(b)) assert.throws(() => L.idxAt(i, b), `seed ${seed}: byte ${b} is inside a character`);
     for (let idx = 0; idx <= s.length; idx += 5) if (!idxs.has(idx)) assert.throws(() => L.byteAt(i, idx), `seed ${seed}: index ${idx} is inside a character`);
+    // A byte inside a character goes back to where that character starts.
+    let k = 0;
+    for (let b = 0; b <= L.lens[i]; b += 3) {
+      while (k + 1 < bs.length && bs[k + 1].b <= b) k++;
+      const start = bs[k].b;
+      assert.equal(L.charStart(L.starts[i] + b), L.starts[i] + start, `seed ${seed} line ${i}: character start of byte ${b}`);
+    }
   });
 }
 

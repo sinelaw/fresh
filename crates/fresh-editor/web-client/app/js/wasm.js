@@ -1,13 +1,15 @@
 // The client's one WebAssembly module (crates/fresh-highlight-wasm): the
 // syntax engine (hl.js), the buffers' marker lists (markers.js), the
-// grapheme clusters text is laid out by (clusters.js) and the editor's
-// `file://` URI conversions (below). main.js loads it
+// grapheme clusters text is laid out by (clusters.js), the editor's
+// `file://` URI conversions and its operational transform (below). main.js loads it
 // once, before anything else; the app starts with it. The grammar worker
 // (grammar-worker.js) runs a second instance of the same compiled module.
 //
 // Its ABI is raw: every argument is a u32; a call that can fail returns a
 // code (0: ok) or a pointer to its answer (0: failed), and `hl_error` then
 // says why. Answers live in the module's memory until its next call.
+
+import { insOp, delOp, len } from "./ot.js";
 
 const dec = new TextDecoder();
 const enc = new TextEncoder();
@@ -46,6 +48,12 @@ const enc = new TextEncoder();
  *   entries_normalize: (Number, Number) => Number,
  *   config_field: (Number, Number) => Number,
  *   fuzzy_scores: (Number, Number) => Number,
+ *   ot_rebase: (Number, Number) => Number,
+ *   word_motion: (Number, Number) => Number,
+ *   word_at: (Number, Number) => Number,
+ *   new_line: (Number, Number) => Number,
+ *   status_text: (Number, Number) => Number,
+ *   line_edit: (Number, Number) => Number,
  * } */
 export class Wasm {
   // `module`: the compiled module `exports` are an instance's of.
@@ -211,6 +219,71 @@ export function configField(w, call) {
 export function fuzzyScores(w, query, targets) {
   return JSON.parse(withText(w, JSON.stringify({ query, targets }), (p, n) => w.str(w.x.fuzzy_scores(p, n))));
 }
+
+// Edits the server sequenced (`theirs`) reaching a replica with edits of
+// its own not yet sequenced (`ours`: the batches sent, then those not
+// sent), moved as the editor moves them (fresh-core `ot::rebase`): ours
+// past theirs, theirs past ours (as they apply to the replica's text), and
+// each of `steps` (its undo and redo steps) past those. One call an event;
+// only each primitive's kind, place and length cross (`ot_rebase`): an
+// insertion keeps the text it was given.
+/** type Rebased = {ours: Op[][], theirs: Op[], steps: Op[][]} */
+/** function rebase(w: Wasm, ours: Op[][], theirs: Op[], steps: Op[][]) => Rebased */
+export function rebase(w, ours, theirs, steps) {
+  const batches = [...ours, theirs, ...steps];
+  // Two list lengths, then each batch's: its length and three words a primitive.
+  const words = 2 + batches.reduce((n, b) => n + 1 + 3 * b.length, 0);
+  const bytes = new Uint8Array(4 * words);
+  let at = 0;
+  // Little-endian, as the module reads a word.
+  const put = (n) => {
+    for (let k = 0; k < 4; k++) bytes[at + k] = (n >>> (8 * k)) & 255;
+    at += 4;
+  };
+  /** const putBatch: (Op[]) => Undefined */
+  const putBatch = (b) => {
+    put(b.length);
+    for (const o of b) { put(o.t === "ins" ? OT_INS : OT_DEL); put(o.pos); put(len(o)); }
+  };
+  put(ours.length);
+  ours.forEach(putBatch);
+  putBatch(theirs);
+  put(steps.length);
+  steps.forEach(putBatch);
+  const a = withBytes(w, bytes, (p, n) => w.words(w.x.ot_rebase(p, n)));
+  let next = 0;
+  const word = () => a[next++];
+  // A batch answered for batch `given`: an insertion names the one of
+  // `given` whose text it inserts.
+  /** const readBatch: (Op[]) => Op[] */
+  const readBatch = (given) => {
+    /** const out: Op[] */
+    const out = [];
+    for (let n = word(); n > 0; n--) {
+      const kind = word(), pos = word(), x = word();
+      if (kind === OT_DEL) { out.push(delOp(pos, x)); continue; }
+      const o = given[x];
+      if (o.t !== "ins") throw new Error("ot_rebase: an insertion that was none");
+      out.push(insOp(pos, o.text));
+    }
+    return out;
+  };
+  /** const readList: (Op[][]) => Op[][] */
+  const readList = (given) => {
+    /** const out: Op[][] */
+    const out = [];
+    for (let n = word(), i = 0; i < n; i++) out.push(readBatch(given[i]));
+    return out;
+  };
+  const movedOurs = readList(ours);
+  const movedTheirs = readBatch(theirs);
+  return { ours: movedOurs, theirs: movedTheirs, steps: readList(steps) };
+}
+// A primitive's kind, as `ot_rebase` has it.
+/** const OT_INS: Number */
+const OT_INS = 0;
+/** const OT_DEL: Number */
+const OT_DEL = 1;
 
 // A list argument's parts (`hl_regions`, `hl_build`): a u32 word, or a
 // text (behind its byte length).

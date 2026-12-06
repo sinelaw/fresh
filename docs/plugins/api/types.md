@@ -2565,8 +2565,8 @@ interface EditorConfig {
     */
     read_concurrency?: number;
     /**
-    * How often (ms) the file explorer checks open folders for added or removed
-    * files. Lower is faster but uses more CPU. Default: 3000
+    * How often (ms) the file explorer updates which open folders the workspace
+    * server watches for added or removed files. Default: 3000
     *
     * Default: `3000`
     */

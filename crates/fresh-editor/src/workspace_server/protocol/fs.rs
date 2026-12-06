@@ -13,6 +13,8 @@
 use base64::Engine;
 use serde::{Deserialize, Serialize};
 
+use super::TS;
+
 use crate::model::filesystem::{
     ContentDigest, DirEntry, EntryType, FileMetadata, FilePermissions, FileSearchOptions,
     IdentityLoss, ReplaceError, SearchMatch,
@@ -20,7 +22,8 @@ use crate::model::filesystem::{
 use crate::model::host_path::{HostPathBuf, PathStyle};
 
 /// Bytes, base64 on the wire.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, TS)]
+#[ts(type = "string")]
 pub struct Bytes(pub Vec<u8>);
 
 impl Serialize for Bytes {
@@ -40,7 +43,7 @@ impl<'de> Deserialize<'de> for Bytes {
 }
 
 /// One step of [`Call::WritePatched`]: `WriteOp`, owning its bytes.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[serde(rename_all = "snake_case")]
 pub enum Patch {
     Copy { offset: u64, len: u64 },
@@ -48,7 +51,7 @@ pub enum Patch {
 }
 
 /// `WalkOptions`, owning its names.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct WalkOpts {
     pub skip_dirs: Vec<String>,
     pub include_hidden: bool,
@@ -58,7 +61,7 @@ pub struct WalkOpts {
 }
 
 /// One entry a walk reported: `WalkEntry`, owning its path.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct Walked {
     pub path: HostPathBuf,
     pub rel: String,
@@ -67,7 +70,7 @@ pub struct Walked {
 }
 
 /// Where [`Call::Seek`] moves a reader: `std::io::SeekFrom`.
-#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, TS)]
 #[serde(rename_all = "snake_case")]
 pub enum SeekTo {
     Start(u64),
@@ -100,7 +103,7 @@ impl From<std::io::SeekFrom> for SeekTo {
 /// top of these (`at`, `metadata_if_exists`, `temp_path_for`,
 /// `expand_tilde`, `resolve_typed_path`, `walk_files`) are the client's,
 /// made of these calls; the connection's own (`remote_*`) are the client's.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[serde(tag = "method", rename_all = "snake_case")]
 pub enum Call {
     Style,
@@ -287,7 +290,7 @@ impl Call {
 }
 
 /// What a [`Call`] answers when it succeeds.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[serde(tag = "kind", content = "value", rename_all = "snake_case")]
 pub enum Answer {
     Done,
@@ -309,7 +312,7 @@ pub enum Answer {
 
 /// Why a [`Call`] failed: the filesystem's error, as the editor reads it
 /// (its kind kept), or that a replacement would not be the same file.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[serde(rename_all = "snake_case")]
 pub enum Failure {
     Io { kind: String, message: String },

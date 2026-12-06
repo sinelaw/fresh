@@ -11,17 +11,15 @@
 //! in `plugin_dispatch` names it as the offender.
 //!
 //! The editor-thread half of each command is limited to bounded state
-//! snapshotting (see `prepare_project_search`): collect what only the editor
-//! thread can see, hand it to a handler here, return immediately.
+//! snapshotting: collect what only the editor thread can see, hand it to a
+//! handler here, return immediately.
 
 use fresh_editor_core::model::host_path::AsHostPath;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
-use fresh_core::api::{JsCallbackId, PluginAsyncMessage, SearchHandleState};
-
-use crate::services::project_search::{project_search, ProjectSearch};
+use fresh_core::api::{JsCallbackId, PluginAsyncMessage};
 
 use crate::model::filesystem::FileSystem;
 use crate::services::async_bridge::AsyncMessage;
@@ -36,11 +34,10 @@ use crate::services::runtime::LiveRuntime;
 /// The capability is moved *into* the spawned task, and an owning
 /// [`LiveRuntime`] in here would therefore keep the runtime up for as long as
 /// the task runs. Nothing cancels off-loop work at teardown (there is no
-/// `Drop for Editor`, and nobody trips `grep_project_cancel`), so the editor's
-/// runtime being dropped is the only thing that stops an in-flight
-/// `grepProject`: keep it here and a project-wide grep would carry on against
-/// a filesystem and an `async_bridge` nobody is reading, one request timeout
-/// per file, holding a dropped runtime's threads alive.
+/// `Drop for Editor`), so the editor's runtime being dropped is the only
+/// thing that stops it: keep it here and a long piece of work would carry on
+/// against a filesystem and an `async_bridge` nobody is reading, holding a
+/// dropped runtime's threads alive.
 /// The runtime is passed to the entry points below instead, which is all that
 /// is needed to prove it is alive at the moment of spawning.
 pub(crate) struct OffLoop {
@@ -353,45 +350,6 @@ fn parse_printenv(stdout: &str, names: &[String]) -> serde_json::Map<String, ser
     found
 }
 
-/// A [`project_search`] whose matches settle one JS callback when it is
-/// done: `grepProject`. A search superseded before it finished (its cancel
-/// flag set by a newer one from the same plugin) settles as an error rather
-/// than with the arbitrary prefix of matches it had reached; one stopped by
-/// `max_results` is complete.
-pub(crate) fn grep_project(
-    runtime: &LiveRuntime,
-    cap: OffLoop,
-    search: ProjectSearch,
-    handle: Arc<SearchHandleState>,
-    callback_id: JsCallbackId,
-) {
-    let max_results = search.max_results;
-    let done = project_search(
-        runtime,
-        Arc::clone(&cap.filesystem),
-        search,
-        Arc::clone(&handle),
-    );
-    runtime.spawn(async move {
-        // A panicked search still settles, with what it had.
-        done.await.ok();
-        if handle.cancel.load(Ordering::Relaxed) {
-            cap.settle(
-                callback_id,
-                Err("grepProject superseded by a newer call from this plugin".to_string()),
-            );
-            return;
-        }
-        let mut results = match handle.state.lock() {
-            Ok(mut s) => std::mem::take(&mut s.pending),
-            Err(poisoned) => std::mem::take(&mut poisoned.into_inner().pending),
-        };
-        results.truncate(max_results);
-        let json = serde_json::to_string(&results).unwrap_or_else(|_| "[]".to_string());
-        cap.settle(callback_id, Ok(json));
-    });
-}
-
 // ============================================================================
 // Diff-baseline loading
 // ============================================================================
@@ -473,140 +431,16 @@ pub(crate) fn load_diff_baseline(runtime: &LiveRuntime, cap: OffLoop, req: Basel
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::filesystem::FileSearchOptions;
     use crate::model::filesystem::StdFileSystem;
-    use fresh_core::api::GrepMatch;
     use fresh_core::BufferId;
-    use std::collections::{HashMap, HashSet};
-
-    fn opts() -> FileSearchOptions {
-        FileSearchOptions {
-            fixed_string: true,
-            case_sensitive: true,
-            whole_word: false,
-            max_matches: 100,
-        }
-    }
-
-    fn run_grep(root: PathBuf, cancel: Arc<AtomicBool>) -> Result<String, String> {
-        run_grep_ignoring(root, cancel, &[])
-    }
-
-    /// A spawner with no `git`, so the grep walks the root rather than
-    /// depending on whether the temp dir happens to sit in a repository.
-    struct NoGit;
-
-    #[async_trait::async_trait]
-    impl crate::services::remote::ProcessSpawner for NoGit {
-        async fn spawn_raw(
-            &self,
-            _command: String,
-            _args: Vec<String>,
-            _cwd: Option<String>,
-        ) -> Result<crate::services::remote::RawSpawnResult, crate::services::remote::SpawnError>
-        {
-            Err(crate::services::remote::SpawnError::Process(
-                "no git in test".to_string(),
-            ))
-        }
-    }
-
-    /// `run_grep` with `custom_ignore_patterns`.
-    fn run_grep_ignoring(
-        root: PathBuf,
-        cancel: Arc<AtomicBool>,
-        custom_ignore_patterns: &[&str],
-    ) -> Result<String, String> {
-        use crate::view::file_tree::ignore::CustomIgnore;
-
-        let patterns: Vec<String> = custom_ignore_patterns
-            .iter()
-            .map(|p| p.to_string())
-            .collect();
-        let custom_ignore = CustomIgnore::new(&root, &patterns);
-        let runtime = LiveRuntime::multi_thread("offloop-test", 2).unwrap();
-        let (tx, rx) = std::sync::mpsc::channel();
-        let handle = Arc::new(SearchHandleState::new());
-        if cancel.load(Ordering::Relaxed) {
-            handle.cancel.store(true, Ordering::Relaxed);
-        }
-        grep_project(
-            &runtime,
-            OffLoop {
-                filesystem: Arc::new(StdFileSystem),
-                sender: tx,
-                cancel,
-            },
-            ProjectSearch {
-                pattern: "NEEDLE".to_string(),
-                opts: opts(),
-                max_results: 100,
-                file_glob: String::new(),
-                root,
-                spawner: Arc::new(NoGit),
-                custom_ignore,
-                source_file: None,
-                open_paths: HashSet::new(),
-                source_result: None,
-                open_results: Vec::new(),
-                clean_buffers: HashMap::new(),
-            },
-            handle,
-            JsCallbackId::new(1),
-        );
-        match rx.recv().expect("the request must settle exactly once") {
-            AsyncMessage::Plugin(PluginAsyncMessage::OffLoopSettled { result, .. }) => result,
-            other => panic!("unexpected message: {other:?}"),
-        }
-    }
-
-    /// A grep that runs to completion reports its matches.
-    #[test]
-    fn completed_grep_returns_matches() {
-        let dir = tempfile::tempdir().unwrap();
-        std::fs::write(dir.path().join("a.txt"), "NEEDLE here\n").unwrap();
-
-        let result = run_grep(dir.path().to_path_buf(), Arc::new(AtomicBool::new(false)))
-            .expect("an uncancelled grep should resolve");
-        assert!(
-            result.contains("a.txt"),
-            "the match should be reported: {result}"
-        );
-    }
-
-    /// Files `custom_ignore_patterns` match, and directories a project walk
-    /// never enters, are not searched.
-    #[test]
-    fn grep_leaves_out_ignored_files() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path();
-        std::fs::write(root.join("kept.txt"), "NEEDLE\n").unwrap();
-        std::fs::write(root.join("skipped.log"), "NEEDLE\n").unwrap();
-        for sub in ["generated", "node_modules"] {
-            std::fs::create_dir(root.join(sub)).unwrap();
-            std::fs::write(root.join(sub).join("inner.txt"), "NEEDLE\n").unwrap();
-        }
-
-        let result = run_grep_ignoring(
-            root.to_path_buf(),
-            Arc::new(AtomicBool::new(false)),
-            &["*.log", "generated/"],
-        )
-        .expect("an uncancelled grep should resolve");
-        let matches: Vec<GrepMatch> = serde_json::from_str(&result).unwrap();
-        let files: Vec<&str> = matches.iter().map(|m| m.file.as_str()).collect();
-        assert_eq!(files.len(), 1, "only kept.txt should match: {files:?}");
-        assert!(files[0].ends_with("kept.txt"), "got {files:?}");
-    }
 
     /// A baseline load settles, and the work it spawned holds no owning
     /// reference to the runtime it spawned onto.
     ///
     /// That second half is the load-bearing one: off-loop work is never
-    /// cancelled explicitly — there is no `Drop for Editor` and nothing trips
-    /// `grep_project_cancel` at teardown — so the editor's runtime being
-    /// dropped is the only thing that stops an in-flight `grepProject`. A
-    /// capability that owned its runtime would keep that grep running against
+    /// cancelled explicitly — there is no `Drop for Editor` — so the
+    /// editor's runtime being dropped is the only thing that stops it. A
+    /// capability that owned its runtime would keep that work running against
     /// an `async_bridge` nobody is reading, and keep the old runtime's threads
     /// alive across an editor rebuild.
     #[test]
@@ -745,23 +579,6 @@ mod tests {
         assert_eq!(
             inner.entries[&3].content.as_ref().map(|c| c.text.as_str()),
             Some(text)
-        );
-    }
-
-    /// A superseded grep stopped partway, so the matches it happened to collect
-    /// are a prefix of the answer, not the answer. Reporting them as success
-    /// would be indistinguishable from "this is all there is" — the caller has
-    /// to be able to tell, so it settles as an error instead.
-    #[test]
-    fn superseded_grep_reports_an_error_rather_than_partial_matches() {
-        let dir = tempfile::tempdir().unwrap();
-        std::fs::write(dir.path().join("a.txt"), "NEEDLE here\n").unwrap();
-
-        let err = run_grep(dir.path().to_path_buf(), Arc::new(AtomicBool::new(true)))
-            .expect_err("a superseded grep must not resolve with partial results");
-        assert!(
-            err.contains("superseded"),
-            "the error should say why: {err}"
         );
     }
 

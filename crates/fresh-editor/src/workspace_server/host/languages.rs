@@ -6,7 +6,6 @@ use fresh_editor_core::config::{Config, LanguageConfig};
 use fresh_editor_core::model::filesystem::FileSystem;
 use fresh_editor_core::primitives::detected_language::DetectedLanguage;
 use fresh_editor_core::primitives::grammar::{GrammarEntry, GrammarRegistry};
-use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{Arc, OnceLock};
@@ -162,17 +161,17 @@ pub fn by_id(id: &str, path: Option<&Path>) -> Option<Language> {
 
 /// Every language a document can be set to (`doc.formats`), by display
 /// name: `{language, syntax, name}`.
-pub fn catalog() -> Vec<Value> {
+pub fn catalog() -> Vec<crate::workspace_server::protocol::msg::LanguageName> {
     let mut entries: Vec<&GrammarEntry> = table().registry.catalog().iter().collect();
     entries.sort_by_key(|entry| entry.display_name.to_lowercase());
     entries
         .into_iter()
-        .map(|entry| {
-            json!({
-                "language": entry.language_id,
-                "syntax": Language::of_entry(entry, None).syntax,
-                "name": entry.display_name,
-            })
-        })
+        .map(
+            |entry| crate::workspace_server::protocol::msg::LanguageName {
+                language: entry.language_id.clone(),
+                syntax: Language::of_entry(entry, None).syntax,
+                name: entry.display_name.clone(),
+            },
+        )
         .collect()
 }
