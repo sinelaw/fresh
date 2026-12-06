@@ -856,29 +856,36 @@ impl InputParser {
             b'F' => out.push(csi_key(KeyCode::End, &params)),
             // Keypad Begin (the center "5" key), `CSI E` / `CSI 1;<mod> E`.
             b'E' => out.push(csi_key(KeyCode::KeypadBegin, &params)),
-            // Modified F1–F4: xterm's SS3-derived form `CSI 1 ; <mod> {P,Q,R,S}`
-            // (e.g. Shift+F3 = `ESC [ 1 ; 2 R`). *Unmodified* F1–F4 arrive as
-            // SS3 (`ESC O P/Q/R/S`) and are decoded in `feed_ss3`; adding a
-            // modifier is what promotes the SS3 prefix to a CSI with a `1;<mod>`
-            // parameter, so only the modified variants land here. Without these
-            // arms every Shift/Ctrl/Alt + F1–F4 was silently dropped (#699:
-            // Shift+F3 "Find Previous" did nothing).
+            // F1–F4 in CSI form. Two encodings land here:
             //
-            // The `1;<mod>` guard also separates these from a Cursor Position
-            // Report (`CSI <row> ; <col> R`). fresh never requests a host CPR on
-            // this input path — CPR only exists inside the integrated-terminal
-            // emulator — so a CPR can't legitimately arrive here; the guard is
-            // belt-and-suspenders that keeps a bare/foreign `CSI …R` from being
-            // misread as F3.
-            b'P' | b'Q' | b'R' | b'S' if is_modified_f1_f4(&params) => {
+            // * xterm's SS3-derived modified form `CSI 1 ; <mod> {P,Q,R,S}`
+            //   (e.g. Shift+F3 = `ESC [ 1 ; 2 R`). Unmodified F1–F4 in legacy
+            //   mode arrive as SS3 (`ESC O P/Q/R/S`, decoded in `feed_ss3`);
+            //   adding a modifier promotes the SS3 prefix to a CSI with a
+            //   `1;<mod>` parameter. Without these arms every Shift/Ctrl/Alt +
+            //   F1–F4 was silently dropped (#699).
+            // * The kitty keyboard protocol's form for F1, F2 and F4:
+            //   `CSI P`, `CSI Q`, `CSI S` with no parameters when unmodified,
+            //   and `CSI 1 ; <mods>[:<event>] {P,Q,S}` otherwise (the modifier
+            //   field may be `1` when only an event type is reported). foot and
+            //   Ghostty send these once the protocol is pushed; dropping the
+            //   bare form made unmodified F1/F2/F4 dead keys (#3915).
+            //
+            // F3 is the exception: the kitty spec encodes it as `CSI 13 ~`
+            // precisely because `CSI … R` is also the Cursor Position Report
+            // (`CSI <row> ; <col> R`). So `R` keeps the strict `1;<mod≥2>`
+            // guard and a bare `CSI R` / `CSI 1;1R` is never read as F3. fresh
+            // never requests a host CPR on this input path, so that guard is
+            // belt-and-suspenders.
+            b'P' | b'Q' | b'S' if is_csi_f1_f2_f4(&params) => {
                 let code = match final_byte {
                     b'P' => KeyCode::F(1),
                     b'Q' => KeyCode::F(2),
-                    b'R' => KeyCode::F(3),
                     _ => KeyCode::F(4), // b'S'
                 };
                 out.push(csi_key(code, &params));
             }
+            b'R' if is_modified_f1_f4(&params) => out.push(csi_key(KeyCode::F(3), &params)),
             b'~' => self.dispatch_tilde(&params, out),
             b'M' | b'm' => {
                 if params.first() == Some(&b'<') {
@@ -1407,6 +1414,30 @@ fn is_modified_f1_f4(params: &[u8]) -> bool {
             .next()
             .and_then(|f| first_subparam(f).parse::<u16>().ok()),
         Some(2..=64)
+    )
+}
+
+/// True when a CSI parameter list is a valid F1/F2/F4 shape: either empty
+/// (the kitty keyboard protocol's unmodified `CSI P/Q/S`) or `1 ; <mods>` with
+/// any modifier value, including `1` (no modifiers) carrying an event-type
+/// sub-parameter such as `1;1:3` for a release.
+///
+/// Unlike `R` (F3), the `P`/`Q`/`S` finals do not collide with any terminal
+/// reply fresh can receive, so the bare and `1;1` forms are safe to accept.
+fn is_csi_f1_f2_f4(params: &[u8]) -> bool {
+    if params.is_empty() {
+        return true;
+    }
+    let s = std::str::from_utf8(params).unwrap_or("");
+    let mut fields = s.split(';');
+    if fields.next() != Some("1") {
+        return false;
+    }
+    matches!(
+        fields
+            .next()
+            .and_then(|f| first_subparam(f).parse::<u16>().ok()),
+        Some(1..=64)
     )
 }
 

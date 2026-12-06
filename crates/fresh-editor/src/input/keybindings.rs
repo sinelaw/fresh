@@ -2545,6 +2545,56 @@ impl KeybindingResolver {
             .is_some_and(|action| *action != Action::None)
     }
 
+    /// The first binding the shared probe order (see [`Self::probe_order`])
+    /// finds for a normalised key, with the context it was bound in.
+    /// Bindings suppressed by configuration are skipped as if unbound.
+    fn probe_single_key(
+        &self,
+        norm: &(KeyCode, KeyModifiers),
+        context: &KeyContext,
+    ) -> Option<(KeyContext, &Action)> {
+        for (source, bind_context) in self.probe_order(context) {
+            if let Some(context_bindings) = self.single_key_map(source).get(&bind_context) {
+                if let Some(action) = context_bindings.get(norm) {
+                    if self.is_suppressed(norm, action) {
+                        tracing::trace!(
+                            "  -> Skipping suppressed binding in {} {}: {:?}",
+                            source.label(),
+                            bind_context.to_when_clause(),
+                            action
+                        );
+                        continue;
+                    }
+                    tracing::trace!(
+                        "  -> Found in {} {} bindings: {:?}",
+                        source.label(),
+                        bind_context.to_when_clause(),
+                        action
+                    );
+                    return Some((bind_context, action));
+                }
+            }
+        }
+        None
+    }
+
+    /// `true` when resolving `event` in `context` would be answered by a
+    /// `global` entry — no binding in `context` or its ancestors claims the
+    /// key first.
+    ///
+    /// The editor-mode stage uses this to tell a mode's own binding from
+    /// the `Global` root fallback that every chain ends in (issue #3858):
+    /// a global entry reached through a *mode's* chain must not pre-empt the
+    /// buffer's own `Normal` binding for the same key, which the next stage
+    /// resolves with `Global` still at the end of its chain.
+    pub fn resolves_via_global(&self, event: &KeyEvent, context: &KeyContext) -> bool {
+        let norm = normalize_key(event.code, event.modifiers);
+        matches!(
+            self.probe_single_key(&norm, context),
+            Some((KeyContext::Global, _))
+        ) && *context != KeyContext::Global
+    }
+
     /// Resolve a key event to an action in the given context
     pub fn resolve(&self, event: &KeyEvent, context: KeyContext) -> Action {
         // Normalize key for lookups (e.g., BackTab+SHIFT → BackTab, Char('T')+SHIFT → Char('t')+SHIFT)
@@ -2566,27 +2616,8 @@ impl KeybindingResolver {
         // chord (issue #2941). Bindings suppressed by configuration
         // (menu mnemonics while disabled) are skipped as if unbound, so
         // they release the chord instead of consuming it.
-        for (source, bind_context) in self.probe_order(&context) {
-            if let Some(context_bindings) = self.single_key_map(source).get(&bind_context) {
-                if let Some(action) = context_bindings.get(norm) {
-                    if self.is_suppressed(norm, action) {
-                        tracing::trace!(
-                            "  -> Skipping suppressed binding in {} {}: {:?}",
-                            source.label(),
-                            bind_context.to_when_clause(),
-                            action
-                        );
-                        continue;
-                    }
-                    tracing::trace!(
-                        "  -> Found in {} {} bindings: {:?}",
-                        source.label(),
-                        bind_context.to_when_clause(),
-                        action
-                    );
-                    return action.clone();
-                }
-            }
+        if let Some((_, action)) = self.probe_single_key(norm, &context) {
+            return action.clone();
         }
 
         // Fall back to Normal context bindings.
@@ -2902,6 +2933,51 @@ impl KeybindingResolver {
             }
         }
 
+        None
+    }
+
+    /// The key to *show* for the first of `actions` that has one in
+    /// `context`, formatted for display — or `None` when no key reaches any
+    /// of them.
+    ///
+    /// Unlike [`Self::find_keybinding_for_action`], a key is only offered if
+    /// pressing it in `context` actually runs the action: a binding that a
+    /// user rebind or `unbind` shadows (or that a more specific context
+    /// claims first) is skipped, so a hint never advertises a key that does
+    /// something else or nothing (issue #3931). Bindings are searched in the
+    /// resolver's own precedence order (see [`Self::probe_order`]), so a
+    /// user's binding is preferred over a built-in one; `actions` lists
+    /// interchangeable actions, most preferred first, tried within each
+    /// source before moving on to the next.
+    pub fn effective_keybinding_for_actions(
+        &self,
+        actions: &[Action],
+        context: KeyContext,
+    ) -> Option<String> {
+        for (source, bind_context) in self.probe_order(&context) {
+            let Some(map) = self.single_key_map(source).get(&bind_context) else {
+                continue;
+            };
+            for action in actions {
+                let mut keys: Vec<(KeyCode, KeyModifiers)> = map
+                    .iter()
+                    .filter(|(_, a)| *a == action)
+                    .map(|(k, _)| *k)
+                    .filter(|(code, mods)| {
+                        self.resolve(&KeyEvent::new(*code, *mods), context.clone()) == *action
+                    })
+                    .collect();
+                keys.sort_by(|(k1, m1), (k2, m2)| {
+                    keybinding_priority_score(k1)
+                        .cmp(&keybinding_priority_score(k2))
+                        .then_with(|| m1.bits().count_ones().cmp(&m2.bits().count_ones()))
+                        .then_with(|| format_keybinding(k1, m1).cmp(&format_keybinding(k2, m2)))
+                });
+                if let Some((code, mods)) = keys.first() {
+                    return Some(format_keybinding(code, mods));
+                }
+            }
+        }
         None
     }
 
