@@ -151,9 +151,9 @@ pub struct Client {
     inner: Arc<Inner>,
 }
 
-/// The operations sent in order ([`msg::ORDERED`]).
+/// The operations sent in order ([`msg::Operation::ordered`]).
 fn is_ordered(op: &str) -> bool {
-    msg::ORDERED.contains(&op)
+    msg::operation(op).is_some_and(|o| o.ordered)
 }
 
 impl Client {

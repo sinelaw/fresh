@@ -26,7 +26,7 @@ use crate::workspace_server::host::orchestrator::{now_ms, Meta, Record};
 use crate::workspace_server::host::recovery::Recovery;
 use crate::workspace_server::host::root::{self, Root};
 use crate::workspace_server::host::view_state;
-use crate::workspace_server::protocol::msg;
+use crate::workspace_server::protocol::msg::{self, Request as _};
 use anyhow::Result;
 use base64::Engine;
 use fresh_core::file_uri::{file_uri_to_path, path_to_file_uri};
@@ -984,20 +984,16 @@ impl Workspace {
         // (`proc.run` with `host`) is the host's Workspace Trust's to decide,
         // as the editor's `spawnHostProcess` is (a Restricted level runs
         // what is on `PATH`), once the workspace was trusted here.
-        let on_host = op == "proc.run" && m.get("host") == Some(&Value::Bool(true));
+        let on_host = op == msg::ProcRun::OP && m.get("host") == Some(&Value::Bool(true));
         let allowed = trusted || (on_host && self.runs_host_programs());
-        // `agent.open` too: the agent it starts runs any program it is asked
-        // to (its `exec`).
-        if !allowed
-            && (matches!(op, "proc.run" | "proc.pipe" | "agent.open") || op.starts_with("lsp."))
-        {
+        if !allowed && msg::operation(op).is_some_and(|o| o.runs) {
             fail!(
                 Untrusted,
                 "workspace is restricted: trust it to run processes, terminals and language servers"
             );
         }
         Ok(match op {
-            "workspace.trust" => {
+            msg::WorkspaceTrust::OP => {
                 // The project's trust, kept where the editor keeps it.
                 if !self.trusted() {
                     self.trust()
@@ -1018,36 +1014,36 @@ impl Workspace {
                 self.publish_status();
                 json!(msg::Empty {})
             }
-            "workspace.seen" => {
+            msg::WorkspaceSeen::OP => {
                 self.seen();
                 json!(msg::Empty {})
             }
-            "host.stats" => crate::workspace_server::host::skins::host_stats(ws, &self.cpu),
-            "fs.list" => {
+            msg::HostStats::OP => crate::workspace_server::host::skins::host_stats(ws, &self.cpu),
+            msg::FsList::OP => {
                 let r: msg::FsList = args(op, m)?;
                 let p = r.path.map(|p| ws.resolve(&p)).unwrap_or(ws.root.clone());
                 json!(msg::Entries {
                     entries: ws.list_dir(&p)?
                 })
             }
-            "fs.stat" => {
+            msg::FsStat::OP => {
                 let r: msg::FsStat = args(op, m)?;
                 ws.stat(&ws.resolve(&r.path))
             }
-            "fs.read" => {
+            msg::FsRead::OP => {
                 let r: msg::FsRead = args(op, m)?;
                 json!(msg::FileText {
                     text: ws.read_file(&ws.resolve(&r.path), 16 << 20)?
                 })
             }
-            "fs.read_bytes" => {
+            msg::FsReadBytes::OP => {
                 let r: msg::FsReadBytes = args(op, m)?;
                 json!(msg::FileBytes {
                     data64: base64::engine::general_purpose::STANDARD
                         .encode(ws.read_bytes(&ws.resolve(&r.path), 16 << 20)?)
                 })
             }
-            "fs.write" => {
+            msg::FsWrite::OP => {
                 let r: msg::FsWrite = args(op, m)?;
                 let p = ws.resolve(&r.path);
                 let change = self.change_to(&p);
@@ -1055,7 +1051,7 @@ impl Workspace {
                 self.files_changed(&[(p, change)]);
                 json!(msg::Empty {})
             }
-            "plugin.read_dir" => {
+            msg::PluginReadDir::OP => {
                 use fresh_core::services::PluginFilesystem;
                 let r: msg::PluginReadDir = args(op, m)?;
                 let fs = crate::services::plugins::bridge::RoutedFilesystem::fixed(ws.fs());
@@ -1063,7 +1059,7 @@ impl Workspace {
                     entries: fs.read_dir(&ws.resolve(&r.path))
                 })
             }
-            "plugin.create_dir" => {
+            msg::PluginCreateDir::OP => {
                 use fresh_core::services::PluginFilesystem;
                 let r: msg::PluginCreateDir = args(op, m)?;
                 let fs = crate::services::plugins::bridge::RoutedFilesystem::fixed(ws.fs());
@@ -1071,7 +1067,7 @@ impl Workspace {
                     ok: fs.create_dir_all(&ws.resolve(&r.path))
                 })
             }
-            "plugin.replace_file" => {
+            msg::PluginReplaceFile::OP => {
                 use fresh_core::services::PluginFilesystem;
                 let r: msg::PluginReplaceFile = args(op, m)?;
                 let p = ws.resolve(&r.path);
@@ -1083,13 +1079,13 @@ impl Workspace {
                 }
                 json!(msg::PluginDone { ok })
             }
-            "fs.find" => {
+            msg::FsFind::OP => {
                 let r: msg::FsFind = args(op, m)?;
                 json!(msg::Files {
                     files: ws.find_files(&self.custom_ignore, &r.query, 100)?
                 })
             }
-            "fs.sub_repos" => {
+            msg::FsSubRepos::OP => {
                 use crate::app::git_index::{find_sub_repos, MONOREPO_MAX_DEPTH};
                 let r: msg::FsSubRepos = args(op, m)?;
                 let never = std::sync::atomic::AtomicBool::new(false);
@@ -1103,36 +1099,36 @@ impl Workspace {
                         .collect()
                 })
             }
-            "fs.create" => self.serve::<msg::FsCreate>(client, m)?,
-            "fs.rename" => self.serve::<msg::FsRename>(client, m)?,
-            "fs.delete" => self.serve::<msg::FsDelete>(client, m)?,
-            "fs.copy" => self.serve::<msg::FsCopy>(client, m)?,
-            "search.begin" => {
+            msg::FsCreate::OP => self.serve::<msg::FsCreate>(client, m)?,
+            msg::FsRename::OP => self.serve::<msg::FsRename>(client, m)?,
+            msg::FsDelete::OP => self.serve::<msg::FsDelete>(client, m)?,
+            msg::FsCopy::OP => self.serve::<msg::FsCopy>(client, m)?,
+            msg::SearchBegin::OP => {
                 let r: msg::SearchBegin = args(op, m)?;
                 self.begin_search(client, r);
                 json!(msg::Empty {})
             }
-            "search.cancel" => {
+            msg::SearchCancel::OP => {
                 let r: msg::SearchCancel = args(op, m)?;
                 self.searches.cancel(client, r.search);
                 json!(msg::Empty {})
             }
-            "doc.expand" => {
+            msg::DocExpand::OP => {
                 let r: msg::DocExpand = args(op, m)?;
                 json!(self.expand(r)?)
             }
-            "fs.watch" => {
+            msg::FsWatch::OP => {
                 let r: msg::FsWatch = args(op, m)?;
                 json!(msg::Watching {
                     watch: self.watches.add(ws, client, ws.resolve(&r.path))
                 })
             }
-            "fs.unwatch" => {
+            msg::FsUnwatch::OP => {
                 let r: msg::FsUnwatch = args(op, m)?;
                 self.watches.remove(r.watch);
                 json!(msg::Empty {})
             }
-            "baseline.register" => {
+            msg::BaselineRegister::OP => {
                 let r: msg::BaselineRegister = args(op, m)?;
                 let path = ws.resolve(&r.path);
                 // Decoded as its document is, when it is open.
@@ -1149,21 +1145,21 @@ impl Workspace {
                         .register(ws, trusted, client, path, &r.kind, r.git_ref, encoding)?
                 })
             }
-            "baseline.refresh" => {
+            msg::BaselineRefresh::OP => {
                 let r: msg::BaselineRefresh = args(op, m)?;
                 self.baselines.refresh(ws, trusted, client, r.baseline)?;
                 json!(msg::Empty {})
             }
-            "baseline.release" => {
+            msg::BaselineRelease::OP => {
                 let r: msg::BaselineRelease = args(op, m)?;
                 self.baselines.release(client, r.baseline);
                 json!(msg::Empty {})
             }
-            "baseline.pair" => {
+            msg::BaselinePair::OP => {
                 let r: msg::BaselinePair = args(op, m)?;
                 serde_json::to_value(self.baselines.pair(client, r.old, r.new)?)?
             }
-            "baseline.diff" => {
+            msg::BaselineDiff::OP => {
                 let r: msg::BaselineDiff = args(op, m)?;
                 // The text is copied under the lock; the diff runs after it
                 // is let go.
@@ -1178,19 +1174,19 @@ impl Workspace {
                 };
                 serde_json::to_value(self.baselines.diff(client, r.baseline, &text, version)?)?
             }
-            "baseline.lines" => {
+            msg::BaselineLines::OP => {
                 let r: msg::BaselineLines = args(op, m)?;
                 json!(msg::Lines {
                     lines: self.baselines.lines(client, r.baseline, &r.ranges)?
                 })
             }
 
-            "doc.new" => self.serve::<msg::DocNew>(client, m)?,
-            "doc.open" => self.serve::<msg::DocOpen>(client, m)?,
-            "doc.close" => self.serve::<msg::DocClose>(client, m)?,
-            "doc.reload" => self.serve::<msg::DocReload>(client, m)?,
-            "doc.info" => self.serve::<msg::DocInfoGet>(client, m)?,
-            "doc.formats" => {
+            msg::DocNew::OP => self.serve::<msg::DocNew>(client, m)?,
+            msg::DocOpen::OP => self.serve::<msg::DocOpen>(client, m)?,
+            msg::DocClose::OP => self.serve::<msg::DocClose>(client, m)?,
+            msg::DocReload::OP => self.serve::<msg::DocReload>(client, m)?,
+            msg::DocInfoGet::OP => self.serve::<msg::DocInfoGet>(client, m)?,
+            msg::DocFormats::OP => {
                 let _: msg::DocFormats = args(op, m)?;
                 json!(msg::Formats {
                     languages: languages::catalog(),
@@ -1207,8 +1203,8 @@ impl Workspace {
                         .collect(),
                 })
             }
-            "doc.set" => self.serve::<msg::DocSet>(client, m)?,
-            "doc.window" => {
+            msg::DocSet::OP => self.serve::<msg::DocSet>(client, m)?,
+            msg::DocWindow::OP => {
                 // Lines before and after `around` in one read, so both halves
                 // are of one version, at most `bytes` on either side.
                 let r: msg::DocWindow = args(op, m)?;
@@ -1231,8 +1227,8 @@ impl Workspace {
                     usize::try_from(bytes).unwrap_or(usize::MAX),
                 )?
             }
-            "doc.text" => self.serve::<msg::DocText>(client, m)?,
-            "doc.line_start" => {
+            msg::DocText::OP => self.serve::<msg::DocText>(client, m)?,
+            msg::DocLineStart::OP => {
                 let r: msg::DocLineStart = args(op, m)?;
                 let mut docs = self.docs.lock().unwrap();
                 let d = docs.get(r.doc)?;
@@ -1241,8 +1237,8 @@ impl Workspace {
                     pos: d.buffer.resolve_line_byte_offset(r.line)
                 })
             }
-            "doc.unshown" => self.serve::<msg::DocUnshown>(client, m)?,
-            "doc.unsaved" => {
+            msg::DocUnshown::OP => self.serve::<msg::DocUnshown>(client, m)?,
+            msg::DocUnsaved::OP => {
                 let r: msg::DocUnsaved = args(op, m)?;
                 let mut docs = self.docs.lock().unwrap();
                 let d = docs.get(r.doc)?;
@@ -1252,7 +1248,7 @@ impl Workspace {
                     ranges: diff.byte_ranges.iter().map(|x| [x.start, x.end]).collect(),
                 })
             }
-            "doc.compare" => {
+            msg::DocCompare::OP => {
                 let r: msg::DocCompare = args(op, m)?;
                 // The texts are copied under the lock; the diff runs after it
                 // is let go, so other requests don't wait on it.
@@ -1272,15 +1268,15 @@ impl Workspace {
                     &left.0, &right.0, left.1, right.1
                 ))
             }
-            "doc.edit" => self.serve::<msg::DocEdit>(client, m)?,
-            "doc.save" => self.serve::<msg::DocSave>(client, m)?,
-            "doc.save_as" => self.serve::<msg::DocSaveAs>(client, m)?,
-            "doc.set_auto_revert" => self.serve::<msg::DocSetAutoRevert>(client, m)?,
-            "doc.changed_on_disk" => self.serve::<msg::DocChangedOnDisk>(client, m)?,
-            "doc.saved_externally" => self.serve::<msg::DocSavedExternally>(client, m)?,
-            "doc.torn_write" => self.serve::<msg::DocTornWrite>(client, m)?,
+            msg::DocEdit::OP => self.serve::<msg::DocEdit>(client, m)?,
+            msg::DocSave::OP => self.serve::<msg::DocSave>(client, m)?,
+            msg::DocSaveAs::OP => self.serve::<msg::DocSaveAs>(client, m)?,
+            msg::DocSetAutoRevert::OP => self.serve::<msg::DocSetAutoRevert>(client, m)?,
+            msg::DocChangedOnDisk::OP => self.serve::<msg::DocChangedOnDisk>(client, m)?,
+            msg::DocSavedExternally::OP => self.serve::<msg::DocSavedExternally>(client, m)?,
+            msg::DocTornWrite::OP => self.serve::<msg::DocTornWrite>(client, m)?,
 
-            "term.open" => {
+            msg::TermOpen::OP => {
                 let r: msg::TermOpen = args(op, m)?;
                 let nonblank = |c: Option<String>| c.filter(|c| !c.trim().is_empty());
                 let (command, resume) = (nonblank(r.command), nonblank(r.resume));
@@ -1293,7 +1289,7 @@ impl Workspace {
                     )?
                 })
             }
-            "term.input" => {
+            msg::TermInput::OP => {
                 self.worked();
                 let r: msg::TermInput = args(op, m)?;
                 // `data64`: bytes that need not be text.
@@ -1306,7 +1302,7 @@ impl Workspace {
                 self.terms.input(r.term, &bytes)?;
                 json!(msg::Empty {})
             }
-            "term.resize" => {
+            msg::TermResize::OP => {
                 let r: msg::TermResize = args(op, m)?;
                 self.term_resize(
                     r.term,
@@ -1314,17 +1310,17 @@ impl Workspace {
                 )?;
                 json!(msg::Empty {})
             }
-            "term.attach" => {
+            msg::TermAttach::OP => {
                 let r: msg::TermAttach = args(op, m)?;
                 self.terms.attach(r.term)?
             }
-            "term.close" => {
+            msg::TermClose::OP => {
                 let r: msg::TermClose = args(op, m)?;
                 self.terms.close(r.term);
                 json!(msg::Empty {})
             }
 
-            "proc.run" => {
+            msg::ProcRun::OP => {
                 let r: msg::ProcRun = args(op, m)?;
                 let proc = if r.host {
                     if r.stdout_to.is_some() {
@@ -1351,13 +1347,13 @@ impl Workspace {
                 };
                 json!(msg::PipeOpened { proc })
             }
-            "proc.kill" => {
+            msg::ProcKill::OP => {
                 let r: msg::ProcKill = args(op, m)?;
                 json!(msg::Killed {
                     killed: self.procs.kill(r.proc)
                 })
             }
-            "proc.pipe" => {
+            msg::ProcPipe::OP => {
                 let r: msg::ProcPipe = args(op, m)?;
                 json!(msg::PipeOpened {
                     proc: self.procs.pipe(
@@ -1375,7 +1371,7 @@ impl Workspace {
             // The editor's own remote agent, for a client that reads the
             // workspace's files through it: the server's program, not the
             // workspace's, so a restricted workspace runs it too.
-            "agent.open" => {
+            msg::AgentOpen::OP => {
                 let _: msg::AgentOpen = args(op, m)?;
                 let source = crate::services::remote::AGENT_SOURCE;
                 let bootstrap = format!(
@@ -1396,7 +1392,7 @@ impl Workspace {
                     )?
                 })
             }
-            "proc.write" => {
+            msg::ProcWrite::OP => {
                 let r: msg::ProcWrite = args(op, m)?;
                 let data = base64::engine::general_purpose::STANDARD
                     .decode(&r.data)
@@ -1404,22 +1400,22 @@ impl Workspace {
                 self.procs.write(r.proc, &data)?;
                 json!(msg::Empty {})
             }
-            "proc.close_stdin" => {
+            msg::ProcCloseStdin::OP => {
                 let r: msg::ProcCloseStdin = args(op, m)?;
                 self.procs.close_stdin(r.proc)?;
                 json!(msg::Empty {})
             }
 
-            "lsp.call" => self.lsp_call(args(op, m)?)?,
-            "lsp.status" => {
+            msg::LspCall::OP => self.lsp_call(args(op, m)?)?,
+            msg::LspStatus::OP => {
                 let _: msg::LspStatus = args(op, m)?;
                 self.lsp.status()
             }
-            "lsp.restart" => {
+            msg::LspRestart::OP => {
                 let r: msg::LspRestart = args(op, m)?;
                 self.lsp_restart(&r.language, None)?
             }
-            "lsp.stop" => {
+            msg::LspStop::OP => {
                 let r: msg::LspStop = args(op, m)?;
                 self.lsp_stop(&r.language)
             }

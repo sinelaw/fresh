@@ -68,13 +68,60 @@ where
     Option::<T>::deserialize(d).map(Some)
 }
 
-macro_rules! request {
-    ($t:ident, $op:literal, $reply:ty) => {
-        impl Request for $t {
-            const OP: &'static str = $op;
-            type Reply = $reply;
-        }
+/// Every request type's operation: its name, its reply, and the flags that
+/// apply (`ordered`, `runs`: see [`Operation`]), declared once, in the
+/// table at the end of this file.
+macro_rules! requests {
+    ($($(#[$doc:meta])* $t:ident = $op:literal -> $reply:ty $(, $flag:ident)*;)*) => {
+        $(
+            $(#[$doc])*
+            impl Request for $t {
+                const OP: &'static str = $op;
+                type Reply = $reply;
+            }
+        )*
+        /// Every operation, as [`requests!`] declares it.
+        pub const OPERATIONS: &[Operation] = &[
+            $(Operation { name: $op, $($flag: true,)* ..Operation::PLAIN },)*
+        ];
     };
+}
+
+/// An operation, and how it is carried.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Operation {
+    pub name: &'static str,
+    /// It changes documents, files or the configuration: a client sends
+    /// its own one at a time, each once the one before it is answered, so
+    /// the server applies them in the order made (an edit and the save
+    /// after it, a close and the reopen after it). `hello` gives every
+    /// client the list ([`ordered`]).
+    pub ordered: bool,
+    /// It runs a program (a process, a terminal's, a language server): a
+    /// restricted workspace refuses it until the user trusts it.
+    pub runs: bool,
+}
+
+impl Operation {
+    const PLAIN: Operation = Operation {
+        name: "",
+        ordered: false,
+        runs: false,
+    };
+}
+
+/// Operation `name`; none when there is no such operation.
+pub fn operation(name: &str) -> Option<&'static Operation> {
+    OPERATIONS.iter().find(|o| o.name == name)
+}
+
+/// The operations sent in order ([`Operation::ordered`]).
+pub fn ordered() -> Vec<&'static str> {
+    OPERATIONS
+        .iter()
+        .filter(|o| o.ordered)
+        .map(|o| o.name)
+        .collect()
 }
 
 // ---- session ---------------------------------------------------------------
@@ -85,39 +132,11 @@ pub struct Hello {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub workspace: Option<u64>,
 }
-request!(Hello, "hello", HelloReply);
-
-/// The operations that change documents, files or the configuration. A
-/// client sends its own one at a time, each once the one before it is
-/// answered, so the server applies them in the order made (an edit and the
-/// save after it, a close and the reopen after it). Every client keeps this
-/// list: `hello` gives it (`ordered`).
-pub const ORDERED: &[&str] = &[
-    "doc.new",
-    "doc.open",
-    "doc.close",
-    "doc.edit",
-    "doc.save",
-    "doc.save_as",
-    "doc.reload",
-    "doc.set",
-    "fs.write",
-    "fs.create",
-    "fs.rename",
-    "fs.delete",
-    "fs.copy",
-    "workspace.trust",
-    "view_state.set",
-    "config.set",
-    "config.declare",
-    "config.save",
-    "settings.save",
-];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct HelloReply {
     pub client: u64,
-    /// The operations sent in order ([`ORDERED`]).
+    /// The operations sent in order ([`ordered`]).
     #[serde(default)]
     pub ordered: Vec<String>,
     /// The workspace the client views; none when it views none.
@@ -169,7 +188,6 @@ pub struct Worktree {
     #[serde(default, deserialize_with = "null_default")]
     pub base: Option<String>,
 }
-request!(WorkspaceOpen, "workspace.open", WorkspaceOpened);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WorkspaceOpened {
@@ -186,7 +204,6 @@ pub struct WorkspaceEntry {
 /// may run.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct WorkspaceTrust {}
-request!(WorkspaceTrust, "workspace.trust", Empty);
 
 // ---- the editor's keymap and settings --------------------------------------
 
@@ -195,7 +212,6 @@ request!(WorkspaceTrust, "workspace.trust", Empty);
 /// workspace the client views, whose project config may choose the keymap).
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct KeymapGet {}
-request!(KeymapGet, "keymap.get", Keymap);
 
 /// The editor's whole configuration as it resolves it for the workspace the
 /// client views (defaults, the user's file, the project's), with the
@@ -205,7 +221,6 @@ request!(KeymapGet, "keymap.get", Keymap);
 /// gives it, `plugins.<name>.settings` its `getPluginConfig()`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ConfigGet {}
-request!(ConfigGet, "config.get", ResolvedConfig);
 
 /// A plugin's `setSetting(path, value)`: `value` at dot path `path` for the
 /// client's session, over the configuration it reads, never written to a
@@ -216,7 +231,6 @@ pub struct ConfigSet {
     pub path: String,
     pub value: Value,
 }
-request!(ConfigSet, "config.set", ResolvedConfig);
 
 /// A plugin `plugin` declared its settings field `field`: the call
 /// (`method`, `defineConfigBoolean` and the like, with its `options`;
@@ -234,7 +248,6 @@ pub struct ConfigDeclare {
     #[serde(default)]
     pub order: Vec<String>,
 }
-request!(ConfigDeclare, "config.declare", ResolvedConfig);
 
 /// A plugin `plugin` registered status-bar token `token`, titled `title`
 /// (`registerStatusBarElement`), as the editor registers one (refused when
@@ -246,7 +259,6 @@ pub struct StatusRegister {
     pub token: String,
     pub title: String,
 }
-request!(StatusRegister, "status.register", Empty);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ResolvedConfig {
@@ -264,7 +276,6 @@ pub struct ConfigIndentation {
     #[serde(default)]
     pub language: Option<String>,
 }
-request!(ConfigIndentation, "config.indentation", Indentation);
 
 /// The editor's own words under `prefix` (`"lsp."`), in its locale (each
 /// one it lacks in English), as `t!` finds them: what a client shows where
@@ -273,7 +284,6 @@ request!(ConfigIndentation, "config.indentation", Indentation);
 pub struct I18nStrings {
     pub prefix: String,
 }
-request!(I18nStrings, "i18n.strings", Strings);
 
 /// The language of a virtual buffer named `name`, as the editor detects it
 /// when a plugin makes one: the language of the file the name stands for
@@ -282,7 +292,6 @@ request!(I18nStrings, "i18n.strings", Strings);
 pub struct LanguageOfName {
     pub name: String,
 }
-request!(LanguageOfName, "language.of_name", NamedLanguage);
 
 /// None when the name stands for no file of a known language. `syntax`:
 /// the grammar its text is highlighted with (none for a language only
@@ -338,7 +347,6 @@ pub struct KeyBinding {
 pub struct KeysParse {
     pub keys: Vec<String>,
 }
-request!(KeysParse, "keys.parse", ParsedKeys);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ParsedKeys {
@@ -362,7 +370,6 @@ pub struct PluginsList {
     #[serde(default, deserialize_with = "null_default")]
     pub file_launch: bool,
 }
-request!(PluginsList, "plugins.list", Plugins);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Plugins {
@@ -389,7 +396,6 @@ pub struct Plugins {
 pub struct ChromeDockOpen {
     pub open: bool,
 }
-request!(ChromeDockOpen, "chrome.dock_open", Empty);
 
 /// Read the rules that tell a terminal waits on the user again (the data
 /// folder's `orchestrator/detection-rules.json`), and, with `url`, download
@@ -402,7 +408,6 @@ pub struct DetectionLoad {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub url: Option<String>,
 }
-request!(DetectionLoad, "detection.load", Value);
 
 /// An environment variable of the server's (the editor's `getEnv`: the
 /// environment its plugins' programs run in); none when unset.
@@ -410,7 +415,6 @@ request!(DetectionLoad, "detection.load", Value);
 pub struct EnvGet {
     pub name: String,
 }
-request!(EnvGet, "env.get", EnvValue);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EnvValue {
@@ -435,7 +439,6 @@ pub struct PluginSource {
 pub struct PluginReadDir {
     pub path: String,
 }
-request!(PluginReadDir, "plugin.read_dir", DirEntries);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DirEntries {
@@ -448,7 +451,6 @@ pub struct DirEntries {
 pub struct PluginCreateDir {
     pub path: String,
 }
-request!(PluginCreateDir, "plugin.create_dir", PluginDone);
 
 /// Write `text` to the file `path`, replacing it (atomically), as the
 /// editor's plugin API does (`editor.replaceFile`): whether it was written.
@@ -457,7 +459,6 @@ pub struct PluginReplaceFile {
     pub path: String,
     pub text: String,
 }
-request!(PluginReplaceFile, "plugin.replace_file", PluginDone);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PluginDone {
@@ -469,7 +470,6 @@ pub struct PluginDone {
 /// for every editor window on it.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct WindowStateGet {}
-request!(WindowStateGet, "window_state.get", WindowState);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WindowState {
@@ -488,7 +488,6 @@ pub struct WindowStateSet {
     #[serde(default)]
     pub workspace: Option<u64>,
 }
-request!(WindowStateSet, "window_state.set", Empty);
 
 /// The view state kept for document `doc`'s file (its cursors, scroll and
 /// folds), as the editor keeps it per file and restores it when the file
@@ -498,7 +497,6 @@ request!(WindowStateSet, "window_state.set", Empty);
 pub struct ViewStateGet {
     pub doc: u64,
 }
-request!(ViewStateGet, "view_state.get", ViewState);
 
 /// None: nothing is kept for the file (or it is one the editor keeps none
 /// for: `ephemeral_file_patterns`).
@@ -514,14 +512,12 @@ pub struct ViewStateSet {
     pub doc: u64,
     pub state: crate::workspace::SerializedFileState,
 }
-request!(ViewStateSet, "view_state.set", Empty);
 
 /// The plugins' global state (the editor's `getGlobalState`): by plugin,
 /// then key, as the editor keeps it in its data folder (one file a plugin,
 /// shared by every editor and server on the machine), read as it is now.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct GlobalStateGet {}
-request!(GlobalStateGet, "global_state.get", GlobalState);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GlobalState {
@@ -537,14 +533,12 @@ pub struct GlobalStateSet {
     #[serde(default)]
     pub value: Option<Value>,
 }
-request!(GlobalStateSet, "global_state.set", Empty);
 
 /// The plugins' namespaced state (the editor's `stateGet`, `stateKeys`):
 /// namespace, then key, then value, as the editor keeps it in its data
 /// folder (a file an entry), read as it is now.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct PluginStateGet {}
-request!(PluginStateGet, "plugin_state.get", PluginState);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PluginState {
@@ -562,7 +556,6 @@ pub struct PluginStateSet {
     #[serde(default)]
     pub value: Option<String>,
 }
-request!(PluginStateSet, "plugin_state.set", PluginStateSetDone);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PluginStateSetDone {
@@ -573,7 +566,6 @@ pub struct PluginStateSetDone {
 /// editor's configuration holds them for the workspace the client views.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct SettingsGet {}
-request!(SettingsGet, "settings.get", Settings);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Settings {
@@ -598,7 +590,6 @@ pub struct ConfigSave {
     pub path: String,
     pub value: Value,
 }
-request!(ConfigSave, "config.save", Empty);
 
 /// The editor's Settings, as its settings screen builds them
 /// (`view::settings`): pages of items, each item's control as the screen
@@ -609,7 +600,6 @@ pub struct SettingsPagesGet {
     #[serde(default)]
     pub layer: Option<String>,
 }
-request!(SettingsPagesGet, "settings.pages", SettingsPages);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SettingsPages {
@@ -768,7 +758,6 @@ pub struct SettingsEntryGet {
     pub control: SettingControl,
     pub levels: Vec<EntryLevel>,
 }
-request!(SettingsEntryGet, "settings.entry", SettingsEntry);
 
 /// An entry's fields as items (a map entry's first is its key, `__key__`).
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -801,7 +790,6 @@ pub struct SettingsEntrySave {
     #[serde(default)]
     pub delete: bool,
 }
-request!(SettingsEntrySave, "settings.entry_save", SettingsEntrySaved);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SettingsEntrySaved {
@@ -825,13 +813,11 @@ pub struct SettingsSave {
     #[serde(default)]
     pub deletions: Vec<String>,
 }
-request!(SettingsSave, "settings.save", SettingsPages);
 
 /// The editor's release notes for its version, compiled in from its
 /// changelog (`editor.releaseNotes()`).
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ReleaseNotesGet {}
-request!(ReleaseNotesGet, "release.notes", ReleaseNotes);
 
 /// The latest release's notes as written (none: a build without the
 /// changelog).
@@ -844,7 +830,6 @@ pub struct ReleaseNotes {
 /// (`Action::ShowHelp`) shows.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct HelpManualGet {}
-request!(HelpManualGet, "help.manual", HelpManual);
 
 /// The manual as the editor shows it, in the read-only buffer named `name`
 /// (`*Fresh Manual*`): its text as drawn (the escape codes in it hidden, as
@@ -880,7 +865,6 @@ pub struct StyledRange {
 /// the agent protocol, whose first line says it is ready.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct AgentOpen {}
-request!(AgentOpen, "agent.open", PipeOpened);
 
 /// `program` with `args` in `cwd` on the host, its standard streams piped
 /// to the client (`proc.data`, `proc.write`).
@@ -894,7 +878,6 @@ pub struct ProcPipe {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub env: Vec<(String, String)>,
 }
-request!(ProcPipe, "proc.pipe", PipeOpened);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PipeOpened {
@@ -907,21 +890,18 @@ pub struct ProcWrite {
     pub proc: u64,
     pub data: String,
 }
-request!(ProcWrite, "proc.write", Empty);
 
 /// End a pipe's standard input.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProcCloseStdin {
     pub proc: u64,
 }
-request!(ProcCloseStdin, "proc.close_stdin", Empty);
 
 /// Stop a process (a pipe or a `proc.run`) with its process group.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProcKill {
     pub proc: u64,
 }
-request!(ProcKill, "proc.kill", Killed);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Killed {
@@ -963,7 +943,6 @@ fn default_cols() -> u16 {
 fn default_rows() -> u16 {
     24
 }
-request!(TermOpen, "term.open", TermOpened);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TermOpened {
@@ -979,7 +958,6 @@ pub struct TermInput {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub data64: Option<String>,
 }
-request!(TermInput, "term.input", Empty);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TermResize {
@@ -1006,13 +984,11 @@ pub fn pty_size(cols: u16, rows: u16, px_width: u16, px_height: u16) -> portable
         pixel_height: px_height,
     }
 }
-request!(TermResize, "term.resize", Empty);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TermClose {
     pub term: u64,
 }
-request!(TermClose, "term.close", Empty);
 
 // ---- documents -------------------------------------------------------------
 
@@ -1026,7 +1002,6 @@ pub struct DocOpen {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub untitled: Option<u64>,
 }
-request!(DocOpen, "doc.open", DocInfo);
 
 /// What a document is, at a version.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1076,7 +1051,6 @@ pub struct DocText {
     pub start: usize,
     pub end: usize,
 }
-request!(DocText, "doc.text", Text);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Text {
@@ -1092,7 +1066,6 @@ pub struct DocEdit {
     pub base: u64,
     pub ops: Vec<Prim>,
 }
-request!(DocEdit, "doc.edit", Edited);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Edited {
@@ -1106,7 +1079,6 @@ pub struct DocSave {
     #[serde(default, deserialize_with = "null_default")]
     pub force: bool,
 }
-request!(DocSave, "doc.save", DocInfo);
 
 /// Whether a change of the file on disk replaces the document's text while
 /// it has no unsaved edits (else the change is reported).
@@ -1120,7 +1092,6 @@ pub struct DocSetAutoRevert {
 fn yes() -> bool {
     true
 }
-request!(DocSetAutoRevert, "doc.set_auto_revert", Empty);
 
 /// Whether the document's file changed on disk since it was loaded or last
 /// saved, by the editor's rule.
@@ -1128,7 +1099,6 @@ request!(DocSetAutoRevert, "doc.set_auto_revert", Empty);
 pub struct DocChangedOnDisk {
     pub doc: u64,
 }
-request!(DocChangedOnDisk, "doc.changed_on_disk", ChangedOnDisk);
 
 /// The file's mtime (ms since the epoch) when it changed; none when not.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1142,7 +1112,6 @@ pub struct ChangedOnDisk {
 pub struct DocSavedExternally {
     pub doc: u64,
 }
-request!(DocSavedExternally, "doc.saved_externally", DocInfo);
 
 /// A client's own save of the document failed part-way through writing
 /// `path`, leaving it at `mtime_ns`: no one else's change. In nanoseconds
@@ -1154,7 +1123,6 @@ pub struct DocTornWrite {
     pub path: String,
     pub mtime_ns: u64,
 }
-request!(DocTornWrite, "doc.torn_write", Empty);
 
 /// Replace the document's text, every client's unsaved edits included,
 /// with its file's (sent to every client as edits).
@@ -1165,7 +1133,6 @@ pub struct DocReload {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub encoding: Option<String>,
 }
-request!(DocReload, "doc.reload", DocInfo);
 
 /// Stop holding the document; `discard` gives up unsaved edits when no
 /// other client holds it.
@@ -1175,7 +1142,6 @@ pub struct DocClose {
     #[serde(default, deserialize_with = "null_default")]
     pub discard: bool,
 }
-request!(DocClose, "doc.close", Closed);
 
 /// A document let go: whether it was dropped, and else how many other
 /// clients still hold it.
@@ -1190,19 +1156,16 @@ pub struct Closed {
 /// A new untitled document.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct DocNew {}
-request!(DocNew, "doc.new", DocInfo);
 
 /// What a document is now.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DocInfoGet {
     pub doc: u64,
 }
-request!(DocInfoGet, "doc.info", DocInfo);
 
 /// The languages, encodings and line endings a document can be set to.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct DocFormats {}
-request!(DocFormats, "doc.formats", Formats);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Formats {
@@ -1235,7 +1198,6 @@ pub struct DocSet {
     )]
     pub language: Option<Option<String>>,
 }
-request!(DocSet, "doc.set", DocInfo);
 
 /// Lines before and after the byte offset `around`, read at once: at most
 /// `bytes` on either side (none: as much as one read returns).
@@ -1250,9 +1212,6 @@ pub struct DocWindow {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bytes: Option<u64>,
 }
-// Its lines with where each starts, whether it was cut at either end, and
-// the version it is of (see `Doc::window`).
-request!(DocWindow, "doc.window", Value);
 
 fn default_before() -> usize {
     100
@@ -1273,8 +1232,6 @@ pub struct DocLineStart {
     pub doc: u64,
     pub line: usize,
 }
-// None: the document has no such line.
-request!(DocLineStart, "doc.line_start", Found);
 
 /// The documents holding unsaved text no client shows: brought back from
 /// recovery when the workspace started, or left by the last client to let
@@ -1282,7 +1239,6 @@ request!(DocLineStart, "doc.line_start", Found);
 /// its untitled number).
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct DocUnshown {}
-request!(DocUnshown, "doc.unshown", Unshown);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Unshown {
@@ -1307,7 +1263,6 @@ pub struct UnshownDoc {
 pub struct DocUnsaved {
     pub doc: u64,
 }
-request!(DocUnsaved, "doc.unsaved", Unsaved);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Unsaved {
@@ -1326,7 +1281,6 @@ pub struct DocCompare {
     pub left: u64,
     pub right: u64,
 }
-request!(DocCompare, "doc.compare", fresh_core::api::CompareResult);
 
 /// Write the document to the file `path`, which it is then of;
 /// `overwrite` a file there.
@@ -1337,7 +1291,6 @@ pub struct DocSaveAs {
     #[serde(default, deserialize_with = "null_default")]
     pub overwrite: bool,
 }
-request!(DocSaveAs, "doc.save_as", DocInfo);
 
 // ---- files ------------------------------------------------------------------------
 
@@ -1347,7 +1300,6 @@ pub struct FsList {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
 }
-request!(FsList, "fs.list", Entries);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Entries {
@@ -1360,14 +1312,12 @@ pub struct Entries {
 pub struct FsStat {
     pub path: String,
 }
-request!(FsStat, "fs.stat", Value);
 
 /// A file's text.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FsRead {
     pub path: String,
 }
-request!(FsRead, "fs.read", FileText);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FileText {
@@ -1379,7 +1329,6 @@ pub struct FileText {
 pub struct FsReadBytes {
     pub path: String,
 }
-request!(FsReadBytes, "fs.read_bytes", FileBytes);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FileBytes {
@@ -1393,14 +1342,12 @@ pub struct FsWrite {
     pub path: String,
     pub text: String,
 }
-request!(FsWrite, "fs.write", Empty);
 
 /// The project's files matching `query`, best first (Quick Open's).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FsFind {
     pub query: String,
 }
-request!(FsFind, "fs.find", Files);
 
 /// The git repositories nested below `root`, at most `max_depth` levels
 /// down (none: the editor's monorepo depth): `discoverSubRepos`, the scan
@@ -1411,7 +1358,6 @@ pub struct FsSubRepos {
     #[serde(default)]
     pub max_depth: Option<u32>,
 }
-request!(FsSubRepos, "fs.sub_repos", Files);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Files {
@@ -1425,7 +1371,6 @@ pub struct FsCreate {
     #[serde(default, deserialize_with = "null_default")]
     pub dir: bool,
 }
-request!(FsCreate, "fs.create", Empty);
 
 /// Move `from` to `to`, and its open documents with it.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1433,14 +1378,12 @@ pub struct FsRename {
     pub from: String,
     pub to: String,
 }
-request!(FsRename, "fs.rename", Empty);
 
 /// Delete the file or folder `path`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FsDelete {
     pub path: String,
 }
-request!(FsDelete, "fs.delete", Empty);
 
 /// Copy `from` to `to` (a free name near it when `to` is taken).
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1448,7 +1391,6 @@ pub struct FsCopy {
     pub from: String,
     pub to: String,
 }
-request!(FsCopy, "fs.copy", Copied);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Copied {
@@ -1468,7 +1410,6 @@ pub struct BaselineRegister {
     #[serde(default, deserialize_with = "null_default")]
     pub git_ref: Option<String>,
 }
-request!(BaselineRegister, "baseline.register", BaselineId);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BaselineId {
@@ -1480,14 +1421,12 @@ pub struct BaselineId {
 pub struct BaselineRefresh {
     pub baseline: u64,
 }
-request!(BaselineRefresh, "baseline.refresh", Empty);
 
 /// A baseline no longer kept.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BaselineRelease {
     pub baseline: u64,
 }
-request!(BaselineRelease, "baseline.release", Empty);
 
 /// Two baselines diffed, `old` against `new`: the line hunks
 /// (`fresh_core::api::DiffBaselineResult`, as the plugin API gives them).
@@ -1496,11 +1435,6 @@ pub struct BaselinePair {
     pub old: u64,
     pub new: u64,
 }
-request!(
-    BaselinePair,
-    "baseline.pair",
-    fresh_core::api::DiffBaselineResult
-);
 
 /// Baseline `baseline` diffed against document `doc` as it is now: the
 /// line hunks, `revision` the document's version (the plugin API's
@@ -1510,11 +1444,6 @@ pub struct BaselineDiff {
     pub baseline: u64,
     pub doc: u64,
 }
-request!(
-    BaselineDiff,
-    "baseline.diff",
-    fresh_core::api::DiffBaselineResult
-);
 
 /// Lines of baseline `baseline`: each `[start, count]` range of 0-indexed
 /// lines, without their line breaks (the plugin API's `getBaselineLines`).
@@ -1523,7 +1452,6 @@ pub struct BaselineLines {
     pub baseline: u64,
     pub ranges: Vec<(u32, u32)>,
 }
-request!(BaselineLines, "baseline.lines", Lines);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Lines {
@@ -1542,7 +1470,6 @@ pub struct ExplorerDecorations {
     pub namespace: String,
     pub decorations: Option<Vec<crate::view::file_tree::FileExplorerDecoration>>,
 }
-request!(ExplorerDecorations, "explorer.decorations", Empty);
 
 /// A namespace of a plugin's file-explorer slot overrides
 /// (`setFileExplorerSlots`), replacing the ones it had; none: cleared
@@ -1552,7 +1479,6 @@ pub struct ExplorerSlots {
     pub namespace: String,
     pub slots: Option<Vec<fresh_core::file_explorer::FileExplorerSlotEntry>>,
 }
-request!(ExplorerSlots, "explorer.slots", Empty);
 
 /// The client's explorer rows to resolve, in theme `theme`, with the files
 /// that hold unsaved changes (a folder holding one is marked too).
@@ -1562,7 +1488,6 @@ pub struct ExplorerRows {
     pub rows: Vec<ExplorerRow>,
     pub unsaved: Vec<String>,
 }
-request!(ExplorerRows, "explorer.rows", ExplorerRowSlots);
 
 /// A row of the explorer: its path and what it is.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1615,7 +1540,6 @@ pub struct ExplorerTooltip {
 pub struct ScratchCreate {
     pub label: String,
 }
-request!(ScratchCreate, "scratch.create", ScratchToken);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ScratchToken {
@@ -1630,7 +1554,6 @@ pub struct ScratchToken {
 pub struct ScratchDiscard {
     pub token: String,
 }
-request!(ScratchDiscard, "scratch.discard", Discarded);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Discarded {
@@ -1646,7 +1569,6 @@ pub struct Discarded {
 pub struct DiffGutter {
     pub text: String,
 }
-request!(DiffGutter, "diff.gutter", DiffGutterRows);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DiffGutterRows {
@@ -1670,7 +1592,6 @@ pub struct CompositeCreate {
     pub options: fresh_core::api::CreateCompositeBufferOptions,
     pub sources: Vec<CompositeSource>,
 }
-request!(CompositeCreate, "composite.create", CompositeId);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CompositeId {
@@ -1699,7 +1620,6 @@ pub struct CompositeSourceText {
     pub pane: usize,
     pub text: String,
 }
-request!(CompositeSourceText, "composite.source", Empty);
 
 /// Composite `composite` aligned again by `hunks` over its sources' lines
 /// as they are now (`updateCompositeAlignment`).
@@ -1708,7 +1628,6 @@ pub struct CompositeAlign {
     pub composite: u64,
     pub hunks: Vec<fresh_core::api::CompositeHunk>,
 }
-request!(CompositeAlign, "composite.align", Empty);
 
 /// Composite `composite` shown in the client's split `split` (each split
 /// showing it has a view of its own, as the editor keeps one per split),
@@ -1725,7 +1644,6 @@ pub struct CompositeView {
     #[serde(default, deserialize_with = "null_default")]
     pub act: Option<CompositeAct>,
 }
-request!(CompositeView, "composite.view", CompositeFrame);
 
 /// What is done to a composite view before its frame is made.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1836,14 +1754,12 @@ pub struct CompositeCell {
 pub struct CompositeClose {
     pub composite: u64,
 }
-request!(CompositeClose, "composite.close", Empty);
 
 /// Follow `path` on disk (`fs.changed` events) until unwatched.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FsWatch {
     pub path: String,
 }
-request!(FsWatch, "fs.watch", Watching);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Watching {
@@ -1854,7 +1770,6 @@ pub struct Watching {
 pub struct FsUnwatch {
     pub watch: u64,
 }
-request!(FsUnwatch, "fs.unwatch", Empty);
 
 /// Start the editor's project search (a plugin's `beginSearch`) as the
 /// client's search `search`: its matches come as `search.found` events
@@ -1884,14 +1799,12 @@ pub struct SearchBegin {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_doc: Option<u64>,
 }
-request!(SearchBegin, "search.begin", Empty);
 
 /// Stop the client's search `search`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SearchCancel {
     pub search: u64,
 }
-request!(SearchCancel, "search.cancel", Empty);
 
 /// Each match of `pattern` (a regex, as a search found it) at `matches`
 /// (`[offset, length]`) in document `doc` at log version `version`, its
@@ -1910,7 +1823,6 @@ pub struct DocExpand {
     pub matches: Vec<(usize, usize)>,
     pub replacement: String,
 }
-request!(DocExpand, "doc.expand", Expanded);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Expanded {
@@ -1939,7 +1851,6 @@ pub struct ProcRun {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub host: bool,
 }
-request!(ProcRun, "proc.run", PipeOpened);
 
 /// A picture a program draws (a plugin's `captureProgramImage`): `program`
 /// run on the server's own computer, as `proc.run` with `host` runs it, in
@@ -1956,7 +1867,6 @@ pub struct ImageCapture {
     pub rows: u16,
     pub cell: [u16; 2],
 }
-request!(ImageCapture, "image.capture", CapturedPicture);
 
 /// What a program drew: the cells it takes, and the picture of them, a PNG
 /// of `width` × `height` pixels (the cells at the cell size asked).
@@ -1975,7 +1885,6 @@ pub struct CapturedPicture {
 pub struct TermAttach {
     pub term: u64,
 }
-request!(TermAttach, "term.attach", Value);
 
 // ---- language servers ------------------------------------------------------------
 
@@ -1995,26 +1904,22 @@ pub struct LspCall {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub language: Option<String>,
 }
-request!(LspCall, "lsp.call", Value);
 
 /// Each language's server state.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct LspStatus {}
-request!(LspStatus, "lsp.status", Value);
 
 /// Start `language`'s server again.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LspRestart {
     pub language: String,
 }
-request!(LspRestart, "lsp.restart", Value);
 
 /// Stop `language`'s server until restarted.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LspStop {
     pub language: String,
 }
-request!(LspStop, "lsp.stop", Value);
 
 // ---- workspaces, machines, folders, looks ------------------------------------
 
@@ -2026,7 +1931,6 @@ pub struct WorkspaceSeen {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workspace: Option<u64>,
 }
-request!(WorkspaceSeen, "workspace.seen", Empty);
 
 /// Forget every workspace kept at `root` on the server's machine that is
 /// not started: it is no longer listed, and the registry's files for the
@@ -2035,7 +1939,6 @@ request!(WorkspaceSeen, "workspace.seen", Empty);
 pub struct WorkspaceForget {
     pub root: String,
 }
-request!(WorkspaceForget, "workspace.forget", Empty);
 
 /// Send `signal` (`SIGTERM`, `SIGKILL`, `SIGINT`, `SIGHUP`) to what
 /// workspace `workspace`'s terminals run; the terminals stay.
@@ -2044,7 +1947,6 @@ pub struct WorkspaceSignal {
     pub workspace: u64,
     pub signal: String,
 }
-request!(WorkspaceSignal, "workspace.signal", Signalled);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Signalled {
@@ -2062,14 +1964,12 @@ pub struct WorkspaceClose {
     #[serde(default, deserialize_with = "null_default")]
     pub remove_worktree: bool,
 }
-request!(WorkspaceClose, "workspace.close", Empty);
 
 /// Every workspace (started or asleep) and the dock's folders: what
 /// `hello` gives a client, for one that says no hello (the editor's
 /// plugins).
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct WorkspaceList {}
-request!(WorkspaceList, "workspace.list", Value);
 
 /// Change what the user gave a workspace: its name (null: none), dock
 /// folder, pin.
@@ -2088,19 +1988,16 @@ pub struct WorkspaceSet {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pinned: Option<bool>,
 }
-request!(WorkspaceSet, "workspace.set", Value);
 
 /// The host's load (CPU, memory), for a skin's readouts.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct HostStats {}
-request!(HostStats, "host.stats", Value);
 
 /// A dock folder: created at `path` (its parents too).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FolderCreate {
     pub path: String,
 }
-request!(FolderCreate, "folder.create", Value);
 
 /// A dock folder renamed (or moved) from `from` to `to`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -2108,31 +2005,183 @@ pub struct FolderRename {
     pub from: String,
     pub to: String,
 }
-request!(FolderRename, "folder.rename", Value);
 
 /// A dock folder deleted; its workspaces move to its parent.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FolderDelete {
     pub path: String,
 }
-request!(FolderDelete, "folder.delete", Value);
 
 /// Every skin's header.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct SkinList {}
-request!(SkinList, "skin.list", Value);
 
 /// Every theme's key and name.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ThemeList {}
-request!(ThemeList, "theme.list", Value);
 
 /// One theme, resolved, in the theme file format.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ThemeGet {
     pub key: String,
 }
-request!(ThemeGet, "theme.get", Value);
+
+// ---- every operation ---------------------------------------------------------
+
+requests! {
+    // session
+    Hello = "hello" -> HelloReply;
+    WorkspaceOpen = "workspace.open" -> WorkspaceOpened;
+    WorkspaceTrust = "workspace.trust" -> Empty, ordered;
+
+    // the editor's keymap and settings
+    KeymapGet = "keymap.get" -> Keymap;
+    ConfigGet = "config.get" -> ResolvedConfig;
+    ConfigSet = "config.set" -> ResolvedConfig, ordered;
+    ConfigDeclare = "config.declare" -> ResolvedConfig, ordered;
+    StatusRegister = "status.register" -> Empty;
+    ConfigIndentation = "config.indentation" -> Indentation;
+    I18nStrings = "i18n.strings" -> Strings;
+    LanguageOfName = "language.of_name" -> NamedLanguage;
+    KeysParse = "keys.parse" -> ParsedKeys;
+
+    // the editor's plugins
+    PluginsList = "plugins.list" -> Plugins;
+    ChromeDockOpen = "chrome.dock_open" -> Empty;
+    DetectionLoad = "detection.load" -> Value;
+    EnvGet = "env.get" -> EnvValue;
+    PluginReadDir = "plugin.read_dir" -> DirEntries;
+    PluginCreateDir = "plugin.create_dir" -> PluginDone;
+    PluginReplaceFile = "plugin.replace_file" -> PluginDone;
+    WindowStateGet = "window_state.get" -> WindowState;
+    WindowStateSet = "window_state.set" -> Empty;
+    ViewStateGet = "view_state.get" -> ViewState;
+    ViewStateSet = "view_state.set" -> Empty, ordered;
+    GlobalStateGet = "global_state.get" -> GlobalState;
+    GlobalStateSet = "global_state.set" -> Empty;
+    PluginStateGet = "plugin_state.get" -> PluginState;
+    PluginStateSet = "plugin_state.set" -> PluginStateSetDone;
+    SettingsGet = "settings.get" -> Settings;
+    ConfigSave = "config.save" -> Empty, ordered;
+    SettingsPagesGet = "settings.pages" -> SettingsPages;
+    SettingsEntryGet = "settings.entry" -> SettingsEntry;
+    SettingsEntrySave = "settings.entry_save" -> SettingsEntrySaved;
+    SettingsSave = "settings.save" -> SettingsPages, ordered;
+    ReleaseNotesGet = "release.notes" -> ReleaseNotes;
+    HelpManualGet = "help.manual" -> HelpManual;
+
+    // pipes: processes with their standard streams
+    /// The agent runs any program it is asked to (its `exec`).
+    AgentOpen = "agent.open" -> PipeOpened, runs;
+    ProcPipe = "proc.pipe" -> PipeOpened, runs;
+    ProcWrite = "proc.write" -> Empty;
+    ProcCloseStdin = "proc.close_stdin" -> Empty;
+    ProcKill = "proc.kill" -> Killed;
+
+    // terminals
+    TermOpen = "term.open" -> TermOpened;
+    TermInput = "term.input" -> Empty;
+    TermResize = "term.resize" -> Empty;
+    TermClose = "term.close" -> Empty;
+
+    // documents
+    DocOpen = "doc.open" -> DocInfo, ordered;
+    DocText = "doc.text" -> Text;
+    DocEdit = "doc.edit" -> Edited, ordered;
+    DocSave = "doc.save" -> DocInfo, ordered;
+    DocSetAutoRevert = "doc.set_auto_revert" -> Empty;
+    DocChangedOnDisk = "doc.changed_on_disk" -> ChangedOnDisk;
+    DocSavedExternally = "doc.saved_externally" -> DocInfo;
+    DocTornWrite = "doc.torn_write" -> Empty;
+    DocReload = "doc.reload" -> DocInfo, ordered;
+    DocClose = "doc.close" -> Closed, ordered;
+
+    // the rest of a workspace's documents
+    DocNew = "doc.new" -> DocInfo, ordered;
+    DocInfoGet = "doc.info" -> DocInfo;
+    DocFormats = "doc.formats" -> Formats;
+    DocSet = "doc.set" -> DocInfo, ordered;
+    /// Its lines with where each starts, whether it was cut at either end, and
+    /// the version it is of (see `Doc::window`).
+    DocWindow = "doc.window" -> Value;
+    /// None: the document has no such line.
+    DocLineStart = "doc.line_start" -> Found;
+    DocUnshown = "doc.unshown" -> Unshown;
+    DocUnsaved = "doc.unsaved" -> Unsaved;
+    DocCompare = "doc.compare" -> fresh_core::api::CompareResult;
+    DocSaveAs = "doc.save_as" -> DocInfo, ordered;
+
+    // files
+    FsList = "fs.list" -> Entries;
+    FsStat = "fs.stat" -> Value;
+    FsRead = "fs.read" -> FileText;
+    FsReadBytes = "fs.read_bytes" -> FileBytes;
+    FsWrite = "fs.write" -> Empty, ordered;
+    FsFind = "fs.find" -> Files;
+    FsSubRepos = "fs.sub_repos" -> Files;
+    FsCreate = "fs.create" -> Empty, ordered;
+    FsRename = "fs.rename" -> Empty, ordered;
+    FsDelete = "fs.delete" -> Empty, ordered;
+    FsCopy = "fs.copy" -> Copied, ordered;
+
+    // diff baselines
+    BaselineRegister = "baseline.register" -> BaselineId;
+    BaselineRefresh = "baseline.refresh" -> Empty;
+    BaselineRelease = "baseline.release" -> Empty;
+    BaselinePair = "baseline.pair" -> fresh_core::api::DiffBaselineResult;
+    BaselineDiff = "baseline.diff" -> fresh_core::api::DiffBaselineResult;
+    BaselineLines = "baseline.lines" -> Lines;
+
+    // the file explorer's plugin slots
+    ExplorerDecorations = "explorer.decorations" -> Empty;
+    ExplorerSlots = "explorer.slots" -> Empty;
+    ExplorerRows = "explorer.rows" -> ExplorerRowSlots;
+
+    // plugin staging directories
+    ScratchCreate = "scratch.create" -> ScratchToken;
+    ScratchDiscard = "scratch.discard" -> Discarded;
+
+    // diff streams
+    DiffGutter = "diff.gutter" -> DiffGutterRows;
+
+    // composite buffers
+    CompositeCreate = "composite.create" -> CompositeId;
+    CompositeSourceText = "composite.source" -> Empty;
+    CompositeAlign = "composite.align" -> Empty;
+    CompositeView = "composite.view" -> CompositeFrame;
+    CompositeClose = "composite.close" -> Empty;
+    FsWatch = "fs.watch" -> Watching;
+    FsUnwatch = "fs.unwatch" -> Empty;
+    SearchBegin = "search.begin" -> Empty;
+    SearchCancel = "search.cancel" -> Empty;
+    DocExpand = "doc.expand" -> Expanded;
+
+    // processes and terminals
+    ProcRun = "proc.run" -> PipeOpened, runs;
+    ImageCapture = "image.capture" -> CapturedPicture;
+    TermAttach = "term.attach" -> Value;
+
+    // language servers
+    LspCall = "lsp.call" -> Value, runs;
+    LspStatus = "lsp.status" -> Value, runs;
+    LspRestart = "lsp.restart" -> Value, runs;
+    LspStop = "lsp.stop" -> Value, runs;
+
+    // workspaces, machines, folders, looks
+    WorkspaceSeen = "workspace.seen" -> Empty;
+    WorkspaceForget = "workspace.forget" -> Empty;
+    WorkspaceSignal = "workspace.signal" -> Signalled;
+    WorkspaceClose = "workspace.close" -> Empty;
+    WorkspaceList = "workspace.list" -> Value;
+    WorkspaceSet = "workspace.set" -> Value;
+    HostStats = "host.stats" -> Value;
+    FolderCreate = "folder.create" -> Value;
+    FolderRename = "folder.rename" -> Value;
+    FolderDelete = "folder.delete" -> Value;
+    SkinList = "skin.list" -> Value;
+    ThemeList = "theme.list" -> Value;
+    ThemeGet = "theme.get" -> Value;
+}
 
 // ---- events ----------------------------------------------------------------
 
@@ -2290,6 +2339,21 @@ mod tests {
         assert_eq!(saved.route(), Some(Route::Doc(7)));
         let other = Event::parse(json!({"ev": "workspace.status", "workspace": 1}));
         assert_eq!(other.route(), None);
+    }
+
+    #[test]
+    fn every_operation_is_declared_once_with_how_it_is_carried() {
+        let mut names: Vec<_> = OPERATIONS.iter().map(|o| o.name).collect();
+        names.sort_unstable();
+        let n = names.len();
+        names.dedup();
+        assert_eq!(names.len(), n, "an operation declared twice");
+        assert_eq!(operation(DocEdit::OP).map(|o| o.ordered), Some(true));
+        assert_eq!(operation(DocText::OP).map(|o| o.ordered), Some(false));
+        assert!(ordered().contains(&SettingsSave::OP));
+        assert_eq!(operation(ProcRun::OP).map(|o| o.runs), Some(true));
+        assert_eq!(operation(ProcKill::OP).map(|o| o.runs), Some(false));
+        assert!(operation("no.such").is_none());
     }
 
     #[test]

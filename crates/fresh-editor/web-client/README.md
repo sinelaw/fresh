@@ -372,7 +372,7 @@ the page's own origin did not send. `POST /api` with a JSON object `{op, client,
 documents, files or the configuration one at a time, each after the
 previous one is answered, so the server applies them in the order they were
 made; reads, searches and language-server requests are not held back. Which
-they are is the server's list (`msg::ORDERED`), which `hello` gives
+they are is declared with each operation (`ordered` in `msg.rs`'s `requests!` table), and `hello` gives the list
 (`ordered`). `hello` registers a client and returns its id; the
 client then opens `GET /events?client=ID`, a Server-Sent Events stream of
 JSON events. When that stream ends the client is forgotten: its documents
