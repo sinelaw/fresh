@@ -103,6 +103,11 @@ export class ViewStates {
     // view and its timer.
     /** this.pending: Map<Number, {view: View, timer: Number}> */
     this.pending = new Map();
+    // The windows whose workspaces are closing or closed: their views'
+    // states were written last before the close (`settle`), and nothing
+    // more of them is (the server holds none of their documents).
+    /** this.closed: Set<WindowId> */
+    this.closed = new Set();
   }
 
   // Read the state kept for buffer `b`'s document, for its first view.
@@ -132,7 +137,7 @@ export class ViewStates {
   // View `v` was drawn: its state is written a moment later if it changed.
   /** method note(v: View) => Undefined */
   note(v) {
-    if (!keptFor(v.buf) || this.kept.has(v.buf.id)) return;
+    if (!keptFor(v.buf) || this.kept.has(v.buf.id) || this.closed.has(v.buf.window)) return;
     const id = v.buf.id;
     for (const p of found(this.pending.get(id))) {
       if (p.view === v) return;
@@ -142,20 +147,40 @@ export class ViewStates {
     this.pending.set(id, { view: v, timer });
   }
 
-  // Write buffer `id`'s waiting state now.
-  /** method write(id: Number) => Undefined */
+  // Write buffer `id`'s waiting state now; settles once the server has it
+  // (or refused it, said).
+  /** method write(id: Number) => Promise<Undefined> */
   write(id) {
+    /** let sent: Promise<Undefined>[] */
+    let sent = [];
     for (const p of found(this.pending.get(id))) {
       clearTimeout(p.timer);
       this.pending.delete(id);
       const b = p.view.buf;
+      if (this.closed.has(b.window)) break;
       const state = keptOf(p.view);
       const text = JSON.stringify(state);
-      if (this.written.get(id) === text) return;
+      if (this.written.get(id) === text) break;
       this.written.set(id, text);
-      for (const f of b.file) rpcIn(f.workspace, "view_state.set", { doc: f.doc, state }).catch((e) => { this.report(`${b.name}: its view state was not kept: ${failure(e)}`); });
+      sent = b.file.map((f) => rpcIn(f.workspace, "view_state.set", { doc: f.doc, state }).then((_x) => undefined).catch((e) => { this.report(`${b.name}: its view state was not kept: ${failure(e)}`); }));
     }
+    return Promise.all(sent).then((_x) => undefined);
   }
+
+  // Window `id`'s workspace is about to close: the waiting states of its
+  // buffers `bs` are written, the last of them; settles once the server
+  // has them.
+  /** method settle(id: WindowId, bs: Buffer[]) => Promise<Undefined> */
+  settle(id, bs) {
+    const sent = Promise.all(bs.map((b) => this.write(b.id))).then((_x) => undefined);
+    this.closed.add(id);
+    return sent;
+  }
+
+  // Window `id`'s workspace did not close after all (refused): its views'
+  // states are written again.
+  /** method reopened(id: WindowId) => Undefined */
+  reopened(id) { this.closed.delete(id); }
 
   // Write every waiting state now: the page is hidden, or going.
   /** method flush() => Undefined */
@@ -166,6 +191,16 @@ export class ViewStates {
   /** method forget(b: Buffer) => Undefined */
   forget(b) {
     this.write(b.id);
+    this.drop(b);
+  }
+
+  // Buffer `b` went with its workspace (closed: the server holds none of
+  // its documents now): its waiting state goes unwritten, and nothing of
+  // it is kept here.
+  /** method drop(b: Buffer) => Undefined */
+  drop(b) {
+    for (const p of found(this.pending.get(b.id))) clearTimeout(p.timer);
+    this.pending.delete(b.id);
     this.kept.delete(b.id);
     this.written.delete(b.id);
   }

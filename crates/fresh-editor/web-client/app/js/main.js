@@ -367,6 +367,8 @@ async function main() {
     // Show another window in place of the one shown (the plugins'
     // `setActiveWindow`).
     showWindow: (id) => app.show(id),
+    // Close a workspace, its window's views written first.
+    closeWorkspace: (id) => app.closeWorkspace(id),
     // The window to show when the one shown was closed.
     chooseWindow: () => app.workspaces.choose(null),
     // The buffer active in the window shown, announced (after a switch).

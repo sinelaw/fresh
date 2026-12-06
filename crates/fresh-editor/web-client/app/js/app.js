@@ -508,9 +508,23 @@ export class App {
       w.terminals.dispose();
       forgetPictures(w.id);
       buffers = [...w.buffers.values()];
-      for (const b of buffers) { this.unsaved.forget(b.id); this.viewStates.forget(b); for (const hl of this.hl) hl.detach(b); }
+      for (const b of buffers) { this.unsaved.forget(b.id); this.viewStates.drop(b); for (const hl of this.hl) hl.detach(b); }
     }
     this.editorPlugins.windowDropped(id, buffers);
+  }
+
+  // Close workspace `id` on the server: what its window's views were left
+  // at is written first (the workspace's documents go with it), and its
+  // unsaved text stays in the recovery store (`workspace.close`).
+  /** method closeWorkspace(id: WindowId) => Promise<Undefined> */
+  async closeWorkspace(id) {
+    for (const w of found(this.windows.get(id))) await this.viewStates.settle(id, [...w.buffers.values()]);
+    try {
+      await rpc("workspace.close", { workspace: id });
+    } catch (e) {
+      this.viewStates.reopened(id);
+      throw e;
+    }
   }
 
   // The window shown's sidebar shown, or hidden: its own (`sidebar`), drawn

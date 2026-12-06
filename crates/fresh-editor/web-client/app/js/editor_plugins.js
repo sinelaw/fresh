@@ -579,6 +579,7 @@ function logged(plugin, what, e) { console.error(`plugin ${plugin}: ${what}: ${f
 /** type PluginsEditor = {
  *   windowId: () => WindowId,
  *   showWindow: (WindowId) => Promise<Undefined>,
+ *   closeWorkspace: (WindowId) => Promise<Undefined>,
  *   chooseWindow: () => Promise<WindowId>,
  *   announceActive: () => Undefined,
  *   authorityLabel: () => String,
@@ -872,7 +873,7 @@ export class EditorPlugins {
     this.editor.announceActive();
     const closing = this.closeOnLeave;
     this.closeOnLeave = [];
-    for (const id of closing) await rpc("workspace.close", { workspace: id }).catch((e) => { this.editor.report(`closing workspace ${id}: ${failure(e)}`); });
+    for (const id of closing) await this.editor.closeWorkspace(id).catch((e) => { this.editor.report(`closing workspace ${id}: ${failure(e)}`); });
     // Put in front meanwhile: shown next.
     this.scheduleMove();
   }
@@ -939,7 +940,7 @@ export class EditorPlugins {
     }
     if (id === this.activeWindow()) { logged(plugin, "closeWindow", new Error(`window ${id} is in front: switch away first`)); return false; }
     if (windowOf(this.editor) === id) { this.closeOnLeave = [id]; return true; }
-    tracked(this, rpc("workspace.close", { workspace: id })).catch((e) => { logged(plugin, "closeWindow", e); });
+    tracked(this, this.editor.closeWorkspace(id)).catch((e) => { logged(plugin, "closeWindow", e); });
     return true;
   }
 
@@ -2647,7 +2648,7 @@ export class EditorPlugins {
         });
         if (attempt !== this.attaching) {
           this.front = [];
-          await rpc("workspace.close", { workspace: workspace.id });
+          await this.editor.closeWorkspace(workspace.id);
           throw new Error("cancelled");
         }
         this.attaching = 0;
