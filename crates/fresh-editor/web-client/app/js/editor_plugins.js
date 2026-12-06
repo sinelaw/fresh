@@ -559,6 +559,29 @@ export function menuItemOf(opts, pluginActions, context) {
 
 function logged(plugin, what, e) { console.error(`plugin ${plugin}: ${what}: ${failure(e)}`); }
 
+// A plugin's handle on a command started (`started`), as the editor gives
+// it (`runOnTarget`, `spawnHostProcess`): its result, in the shape `as`
+// makes of it, is never rejected — a command that could not be started
+// (refused: a restricted workspace, say) has code -1 and the reason in
+// `stderr`, as one killed before it exited has -1.
+function commandHandle(started, as) {
+  const result = (async () => {
+    try {
+      const r = await (await started).result;
+      return as({ code: r.code ?? -1, stdout: r.stdout, stderr: r.stderr });
+    } catch (e) {
+      return as({ code: -1, stdout: "", stderr: failure(e) });
+    }
+  })();
+  return {
+    result,
+    // No id here: the handle is how a process is reached.
+    get processId() { throw new Error("processId: this client gives no process id (use the handle's kill)"); },
+    kill: async () => (await started).kill(),
+    then: (ok) => result.then(ok),
+  };
+}
+
 // What the plugins ask of the editor they run in (main.js): its buffers,
 // splits, groups and tabs; opening, showing and closing them; its status
 // bar, commands and modes; processes and watches; and the parts they draw
@@ -2669,15 +2692,7 @@ export class EditorPlugins {
       spawnHostProcess: (command, args, cwd) => {
         const win = windowOf(ed);
         const started = this.tail.then(() => ed.startHostProcess(win, command, args ?? [], cwd === undefined || cwd === null ? [] : [cwd]));
-        const result = started.then((h) => h.result).then((r) => ({ stdout: r.stdout, stderr: r.stderr, exit_code: r.code ?? -1 })).catch((e) => ({ stdout: "", stderr: failure(e), exit_code: -1 }));
-        return {
-          result,
-          // No id here: the handle is how a process is reached.
-          get processId() { throw new Error("processId: this client gives no process id (use the handle's kill)"); },
-          kill: async () => (await started).kill(),
-          // (`result` is never rejected: a failure is its result.)
-          then: (ok) => result.then(ok),
-        };
+        return commandHandle(started, (r) => ({ stdout: r.stdout, stderr: r.stderr, exit_code: r.code }));
       },
       // Pictures programs draw with the kitty graphics protocol, run on
       // this computer (the server's) in a terminal no pane shows, as the
@@ -3781,15 +3796,7 @@ export class EditorPlugins {
       // (`stdoutTo`: its output goes to that file, as it comes.)
       runOnTarget: (program, args, cwd, stdoutTo) => {
         const started = ed.startProcess(windowOf(ed), program, args ?? [], { cwd: cwd ?? ed.root() }, stdoutTo === undefined || stdoutTo === null ? [] : [stdoutTo]);
-        const result = started.then((h) => h.result);
-        return {
-          result,
-          // No id here: the handle is how a process is reached.
-          get processId() { throw new Error("processId: this client gives no process id (use the handle's kill)"); },
-          kill: async () => (await started).kill(),
-          // (`result` is never rejected: a failure is its result.)
-          then: (ok) => result.then(ok),
-        };
+        return commandHandle(started, (r) => ({ code: r.code, stdout: r.stdout, stderr: r.stderr }));
       },
       watchPath: async (path, _recursive) => {
         const handle = this.nextWatch++;
