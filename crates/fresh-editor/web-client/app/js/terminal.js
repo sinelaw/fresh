@@ -7,7 +7,7 @@
 // replays the server's buffer, which ends at a known offset, and then takes
 // only the bytes after it, so nothing is lost or written twice.
 
-import { rpc } from "./rpc.js";
+import { rpcIn } from "./rpc.js";
 import { found } from "./maybe.js";
 
 // The terminal's colours, from the theme's variables (xterm draws on a
@@ -109,7 +109,7 @@ class Term {
     this.xt.onData((data) => { typed(); this.input(data, ""); });
     // Bytes, one per character (xterm's binary input): sent as bytes.
     this.xt.onBinary((data) => { this.input("", btoa(data)); });
-    this.xt.onResize(({ cols, rows }) => { rpc("term.resize", { workspace: this.workspace, term: this.id, cols, rows }).catch(() => {}); });
+    this.xt.onResize(({ cols, rows }) => { rpcIn(this.workspace, "term.resize", { term: this.id, cols, rows }).catch(() => {}); });
     // The keys the editor keeps while a terminal has the keyboard.
     this.xt.attachCustomKeyEventHandler((e) => !editorKey(e));
     this.xt.onTitleChange((t) => { this.title = t; this.changed(); });
@@ -121,7 +121,7 @@ class Term {
   // terminal is gone) is said in the console.
   input(data, data64) {
     const p = this.typing
-      .then(() => rpc("term.input", { workspace: this.workspace, term: this.id, data, data64: data64 === "" ? null : data64 }))
+      .then(() => rpcIn(this.workspace, "term.input", { term: this.id, data, data64: data64 === "" ? null : data64 }))
       .then((_x) => undefined)
       .catch((e) => { console.warn(`terminal ${this.id}: input not sent: ${String(e)}`); });
     this.typing = p;
@@ -129,7 +129,7 @@ class Term {
   }
 
   async attach() {
-    const r = await rpc("term.attach", { workspace: this.workspace, term: this.id });
+    const r = await rpcIn(this.workspace, "term.attach", { term: this.id });
     // What it is: its name, and whether it runs an agent's command.
     this.name = r.name;
     this.agent = r.agent;
@@ -236,7 +236,7 @@ export class Terminals {
    *   resume: String | Null,
    * ) => Promise<Number> */
   async create(name, command, resume) {
-    const id = (await rpc("term.open", { workspace: this.workspace, cols: 100, rows: 24, name, command, resume })).term;
+    const id = (await rpcIn(this.workspace, "term.open", { cols: 100, rows: 24, name, command, resume })).term;
     await this.add(id);
     return id;
   }
@@ -272,7 +272,7 @@ export class Terminals {
   close(id) {
     for (const t of found(this.terms.get(id))) {
       this.closed.add(id);
-      rpc("term.close", { workspace: this.workspace, term: id }).catch((_e) => {});
+      rpcIn(this.workspace, "term.close", { term: id }).catch((_e) => {});
       t.xt.dispose();
       t.el.remove();
       this.terms.delete(id);

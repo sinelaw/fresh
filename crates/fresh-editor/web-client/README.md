@@ -404,8 +404,30 @@ not have with `not_found`, and an asleep one is started. A client works in
 every workspace its requests name: it hears their events, each tagged with
 its workspace's id (`workspace`). `workspace.hello` is what a client
 working in the named workspace starts from (`{id, name, root, host,
-trusted, terminals, lsp, servers, published}`). The page names its own
-workspace in each request (`app/js/rpc.js`).
+trusted, terminals, lsp, servers, published}`).
+
+The page names the workspace in each request about one (`rpcIn`,
+`attemptIn` in `app/js/rpc.js`), from what the request is about, taken as
+the operation starts: a document's, a terminal's or a split's own window,
+the explorer tree's, the window a plugin's call or a command was made in
+(a plugin's file, process and language-server calls, its baselines and
+composites, its explorer decorations). It never takes the window shown
+once an answer came: that may be another by then, and the request is
+still the first's (its edit, its save, its terminal), and a step of the
+page's own that comes after (a prompt, a status message, a tab opened,
+focus) is skipped once its window is no longer shown. A request about no
+workspace names none (`rpc`, `attempt`: `hello`, `workspace.list`,
+`workspace.open`, `window.mint`, the global and plugin state, …; the
+operations whose `workspace` is their target, `workspace.close` and
+`workspace.signal`, name it as an argument). Nothing stamps the
+workspace shown on a request: one that should have named a workspace and
+did not is refused (`bad_request`), not done in whichever is shown. The
+configuration's operations (`settings.*`, `keymap.*`, `config.*`,
+`theme.*`, `skin.list`, `plugins.list`) name the window they are for, as
+the editor's configuration is its active window's: its folder's project
+layer, and the user's own on its host; without one they read the
+server's own folder's, which only the page's first `plugins.list` (for
+the home folder, before any workspace is open) asks for.
 
 Operations:
 

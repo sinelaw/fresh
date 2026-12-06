@@ -1184,6 +1184,7 @@
 // indentation where none are given).
 /** type BufferHandle = {
  *   id: Number,
+ *   window: WindowId,
  *   isVirtual: Boolean,
  *   path: () => String[],
  *   name: () => String,
@@ -1606,10 +1607,11 @@
  *   goto: (Number) => Undefined,
  *   commands: () => PaletteCommand[],
  *   buffers: () => PaletteBuffer[],
+ *   window: () => WindowId,
  *   root: () => String,
  *   recent: () => String[],
- *   open: (String) => Undefined,
- *   openAt: (String, Number, Number) => Undefined,
+ *   open: (WindowId, String) => Undefined,
+ *   openAt: (WindowId, String, Number, Number) => Undefined,
  *   focus: () => Undefined,
  *   activeFile: () => String[],
  *   showHidden: () => Boolean,
@@ -1698,6 +1700,9 @@
  *   truncated: Boolean,
  *   error: String | Null,
  * } */
+// A diff baseline the server holds for the plugins: its id in workspace
+// `workspace` (each numbers its own), and the buffer it is of.
+/** type HeldBaseline = {id: Number, workspace: WindowId, buffer: Number} */
 // A search's matches not yet taken, and how it ended.
 /** type SearchFound = {
  *   matches: GrepMatch[],

@@ -157,17 +157,26 @@ export function themeVars(theme) {
 }
 
 export function activate(app) {
+  // Each theme as window `win`'s host has it (a user's theme is in its
+  // configuration), asked once.
+  /** const cache: Map<String, Promise<Dict<String>>> */
   const cache = new Map();
-  const load = (key) => {
-    if (!cache.has(key)) cache.set(key, fresh.theme(app, key).then(themeVars));
-    return cache.get(key);
+  /** const load: (WindowId, String) => Promise<Dict<String>> */
+  const load = (win, key) => {
+    const at = `${win}\0${key}`;
+    const known = cache.get(at);
+    if (known !== undefined) return known;
+    const asked = fresh.theme(app, win, key).then(themeVars);
+    cache.set(at, asked);
+    return asked;
   };
   // The theme shown: the settings' (chosen last, kept with them).
   let current = fresh.settings(app).theme;
   // Applying in order: a slow fetch for an earlier preview never lands
   // after a later one.
   let shown = Promise.resolve(undefined);
-  const show = (key) => (shown = shown.then(() => load(key)).then((vars) => fresh.setTheme(app, key, vars)).catch((e) => fresh.message(app, `Theme ${key}: ${fresh.errorText(e)}`)));
+  // (Of the window shown as it is asked.)
+  const show = (key) => { const win = fresh.windowId(app); return (shown = shown.then(() => load(win, key)).then((vars) => fresh.setTheme(app, key, vars)).catch((e) => fresh.message(app, `Theme ${key}: ${fresh.errorText(e)}`))); };
   const choose = (key) => {
     current = key;
     fresh.settings(app).theme = key;
@@ -182,7 +191,10 @@ export function activate(app) {
     title: "Select Theme…",
     hidden: false,
     run: async () => {
-      const themes = await fresh.themes(app);
+      const win = fresh.windowId(app);
+      const themes = await fresh.themes(app, win);
+      // (Listed once another window is shown: nothing is offered there.)
+      if (fresh.windowId(app) !== win) return;
       const before = current;
       fresh.pick(app, {
         title: "Theme",

@@ -37,7 +37,7 @@ const exit = (proc, code, stdout) => ({ ev: "proc.exit", proc, code, stdout, std
 test("a started process is killed through its handle, and its result comes", async () => {
   const app = processesOnly();
   const requests = serve((r) => (r.op === "proc.run" ? { proc: 7 } : { killed: r.proc === 7 }));
-  const p = await fresh.startProcess(app, "sleep", ["30"], { cwd: "." });
+  const p = await fresh.startProcess(app, "ws-1", "sleep", ["30"], { cwd: "." });
   assert.equal(p.id, 7);
   // (In the window's workspace, named: its exit comes to it, shown or not.)
   assert.deepEqual(requests[0], { workspace: "ws-1", op: "proc.run", program: "sleep", args: ["30"], cwd: ".", stdout_to: null, client: null });
@@ -56,6 +56,6 @@ test("an exit told before the start was answered is the result", async () => {
   const app = processesOnly();
   // A process so quick its exit comes first.
   serve((_r) => { app.onEvent(exit(3, 0, "done\n"), "ws-1"); return { proc: 3 }; });
-  assert.deepEqual(await fresh.runProcess(app, "true", [], { cwd: "." }), { code: 0, stdout: "done\n", stderr: "" });
+  assert.deepEqual(await fresh.runProcess(app, "ws-1", "true", [], { cwd: "." }), { code: 0, stdout: "done\n", stderr: "" });
   assert.equal(app.win.exited.size, 0, "taken");
 });

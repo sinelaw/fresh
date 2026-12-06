@@ -6,7 +6,7 @@ import { FilePicker, startFolder, joined } from "../js/file_browser.js";
 
 const entry = (name, dir, hidden = false) => ({ name, path: `/w/${name}`, dir, size: 0, hidden, ignored: false, symlink: false });
 const picker = (hidden) => {
-  const p = new FilePicker(hidden);
+  const p = new FilePicker("ws-1", hidden);
   p.at = "/w";
   p.entries = [entry("src", true), entry(".git", true, true), entry("README.md", false), entry("main.rs", false), entry(".env", false, true)];
   return p;

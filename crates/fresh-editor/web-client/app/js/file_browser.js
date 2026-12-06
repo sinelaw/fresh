@@ -3,7 +3,7 @@
 // whether a path is a file (`fs.stat`); what is shown, typed and chosen is
 // the page's.
 
-import { rpc } from "./rpc.js";
+import { rpcIn } from "./rpc.js";
 import { parentOf } from "./paths.js";
 
 // A folder's entry as the server lists it (folders first, by name).
@@ -36,9 +36,12 @@ export function joined(at, typed) {
 }
 
 export class FilePicker {
-  // Hidden files shown as `hidden` says.
-  /** constructor(hidden: Boolean) */
-  constructor(hidden) {
+  // Of workspace `workspace` (the window it was opened in: its folders are
+  // listed); hidden files shown as `hidden` says.
+  /** constructor(workspace: WindowId, hidden: Boolean) */
+  constructor(workspace, hidden) {
+    /** this.workspace: WindowId */
+    this.workspace = workspace;
     this.hidden = hidden;
     // The folder shown, and its entries as last listed.
     this.at = "";
@@ -52,7 +55,7 @@ export class FilePicker {
   async go(path) {
     try {
       /** const r: {entries: Listed[]} */
-      const r = await rpc("fs.list", { path });
+      const r = await rpcIn(this.workspace, "fs.list", { path });
       this.at = path;
       this.entries = r.entries;
       return true;
@@ -66,7 +69,7 @@ export class FilePicker {
   async isFile(path) {
     try {
       /** const st: {exists: Boolean, dir: Boolean} */
-      const st = await rpc("fs.stat", { path });
+      const st = await rpcIn(this.workspace, "fs.stat", { path });
       return st.exists && !st.dir;
     } catch (_e) {
       return false;

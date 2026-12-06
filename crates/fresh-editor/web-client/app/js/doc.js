@@ -52,7 +52,7 @@ import { within, escapeHtml } from "./dom.js";
 import { poolOf, take, sameDrawn } from "./pool.js";
 import { some, listOf, found } from "./maybe.js";
 import { refresh } from "./docindex.js";
-import { pictures } from "./pictures.js";
+import { picturesOf } from "./pictures.js";
 
 // Block kinds that keep their lines (the others are joined into one run).
 const LINES = new Set(["code", "table"]);
@@ -279,7 +279,7 @@ function imageHTML(ctx, n, ls, le, tog, joined) {
   const v = ctx.v, d = ctx.d;
   // Once it is read, the block is laid out again and drawn.
   const ready = () => { d.touched(ls, ls); v.pane.scheduleRender(); };
-  const pic = n.src === "" || cursorIn(ctx, ls, le) ? [] : pictures.of(n.src, ready);
+  const pic = n.src === "" || cursorIn(ctx, ls, le) ? [] : picturesOf(v.buf.window).of(n.src, ready);
   for (const p of pic) {
     return `<div class="doc-img l">${tog}<div class="cc" data-at="${ls}" data-e="${le}"><img src="${p.url}" alt="${escapeHtml(n.alt)}" width="${p.width}" height="${p.height}" draggable="false"></div></div>`;
   }
