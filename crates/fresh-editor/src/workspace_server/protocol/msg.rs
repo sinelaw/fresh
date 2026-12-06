@@ -582,19 +582,12 @@ pub struct Settings {
     /// `host/settings.rs` names them all, with where each is in the
     /// configuration).
     pub settings: std::collections::BTreeMap<String, Value>,
+    /// Each one's dot path in the configuration, which `config.save`
+    /// writes it by.
+    pub paths: std::collections::BTreeMap<String, String>,
     /// The keymaps `keymap` can be set to.
     pub keymaps: Vec<String>,
 }
-
-/// Write one of those settings to the user's config file, the one the
-/// terminal editor reads; answers the settings as they now are, and every
-/// client hears `settings.changed`.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct SettingsSet {
-    pub name: String,
-    pub value: Value,
-}
-request!(SettingsSet, "settings.set", Settings);
 
 /// A plugin's `saveSetting(path, value)`: the setting at dot path `path`
 /// written to the layer of the configuration that defines it (the user's,

@@ -17,7 +17,7 @@
 //!   (`registerStatusBarElement`: `status.register`), which its Settings
 //!   offers for the status bar.
 //!
-//! A setting written to a config file (`config.save`, `settings.set`)
+//! A setting written to a config file (`config.save`, `settings.save`)
 //! supersedes every client's session value on, under or above it, as a
 //! save supersedes the editor's. A client's layers go with it.
 

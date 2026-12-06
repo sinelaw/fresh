@@ -7,27 +7,18 @@
 //!   the editor's [`KeybindingResolver`] resolves them in a buffer.
 //! - `settings.get`: the settings a client has an equivalent of, by name
 //!   ([`SETTINGS`]), as the editor's configuration holds them.
-//! - `settings.set`: one of those written to the user's config file through
-//!   the editor's own writer ([`ConfigResolver::save_setting_to_layer`]), so
-//!   the terminal editor reads the same choice.
-//!
-//! Only the settings in [`SETTINGS`] can be written: the configuration also
-//! names programs to run (language servers, formatters), which a client
-//! must not be able to change.
+//!   Each comes with its dot path, which a client writes it by
+//!   (`config.save`, the editor's `saveSetting`).
 
 use crate::config::Config;
-use crate::config_io::{ConfigLayer, ConfigResolver, DirectoryContext};
 use crate::input::keybindings::{Key, KeyContext, KeybindingResolver};
-use crate::workspace_server::host::error::{err, Code};
 use crate::workspace_server::protocol::msg;
 use anyhow::Result;
 use crossterm::event::{KeyCode, KeyModifiers};
 use serde_json::Value;
-use std::path::Path;
 
 /// The settings a client has an equivalent of: each one's name and where
-/// it is in the editor's configuration (a JSON pointer), as its value is
-/// written there.
+/// it is in the editor's configuration (a JSON pointer).
 pub const SETTINGS: &[(&str, &str)] = &[
     ("keymap", "/active_keybinding_map"),
     ("theme", "/theme"),
@@ -159,45 +150,15 @@ pub fn settings(config: &Config) -> Result<msg::Settings> {
             (name.to_string(), value)
         })
         .collect();
+    let paths = SETTINGS
+        .iter()
+        .map(|(name, pointer)| (name.to_string(), pointer[1..].replace('/', ".")))
+        .collect();
     Ok(msg::Settings {
         settings,
+        paths,
         keymaps: keymaps(config),
     })
-}
-
-/// `settings.set`: setting `name` to `value` in the user's config file (as
-/// the editor's settings do: a value equal to the default is removed from
-/// the file), `config` being what the editor resolves for the workspace at
-/// `root` now.
-pub fn set(
-    dirs: DirectoryContext,
-    root: &Path,
-    config: &Config,
-    name: &str,
-    value: Value,
-) -> Result<()> {
-    let Some((_, pointer)) = SETTINGS.iter().find(|(n, _)| *n == name) else {
-        return Err(err(Code::BadRequest, format!("no setting {name}")));
-    };
-    if name == "keymap" {
-        let known = value
-            .as_str()
-            .is_some_and(|k| keymaps(config).iter().any(|n| n == k));
-        if !known {
-            return Err(err(Code::BadRequest, format!("no keymap {value}")));
-        }
-    }
-    let mut tree = serde_json::to_value(config)?;
-    match tree.pointer_mut(pointer) {
-        Some(slot) => *slot = value,
-        None => return Err(err(Code::BadRequest, format!("no setting {name}"))),
-    }
-    let changed: Config =
-        serde_json::from_value(tree).map_err(|e| err(Code::BadRequest, format!("{name}: {e}")))?;
-    ConfigResolver::new(dirs, root.to_path_buf())
-        .save_setting_to_layer(&changed, pointer, ConfigLayer::User)
-        .map_err(|e| err(Code::Failed, format!("cannot save {name}: {e}")))?;
-    Ok(())
 }
 
 #[cfg(test)]
@@ -283,50 +244,18 @@ mod tests {
     }
 
     #[test]
-    fn a_setting_is_written_to_the_users_file() {
-        let tmp = tempfile::tempdir().unwrap();
-        let dirs = DirectoryContext::for_testing(tmp.path());
-        let root = tmp.path().join("project");
-        std::fs::create_dir_all(&root).unwrap();
-        let load = || Config::load_with_layers(&dirs, &root);
-
-        let s = settings(&load()).unwrap();
+    fn each_setting_comes_with_the_path_it_is_saved_by() {
+        let config = Config::default();
+        let s = settings(&config).unwrap();
         assert_eq!(s.settings["keymap"], "default");
         assert_eq!(s.settings["auto_save"], false);
         assert!(s.keymaps.iter().any(|k| k == "emacs"));
-
-        set(dirs.clone(), &root, &load(), "keymap", "emacs".into()).unwrap();
-        set(
-            dirs.clone(),
-            &root,
-            &load(),
-            "rulers",
-            serde_json::json!([80, 100]),
-        )
-        .unwrap();
-        let s = settings(&load()).unwrap();
-        assert_eq!(s.settings["keymap"], "emacs");
-        assert_eq!(s.settings["rulers"], serde_json::json!([80, 100]));
-        let file = std::fs::read_to_string(dirs.config_path()).unwrap();
-        assert!(file.contains("emacs"), "{file}");
-        assert_eq!(keymap(&load()).keymap, "emacs");
-
-        // Back to the default: the key leaves the file.
-        set(dirs.clone(), &root, &load(), "keymap", "default".into()).unwrap();
-        let file = std::fs::read_to_string(dirs.config_path()).unwrap();
-        assert!(!file.contains("active_keybinding_map"), "{file}");
-
-        // Only the client's settings, with values of their type, and only
-        // known keymaps.
-        let refused = |name: &str, value: Value| {
-            let e = set(dirs.clone(), &root, &load(), name, value).unwrap_err();
-            assert_eq!(
-                crate::workspace_server::host::error::code_of(&e),
-                Code::BadRequest
-            );
-        };
-        refused("lsp", serde_json::json!({}));
-        refused("auto_save", "yes".into());
-        refused("keymap", "nonesuch".into());
+        assert_eq!(s.paths["auto_save"], "editor.auto_save_enabled");
+        // Each path names the setting's place in the configuration.
+        let tree = serde_json::to_value(&config).unwrap();
+        for (name, path) in &s.paths {
+            let pointer = format!("/{}", path.replace('.', "/"));
+            assert_eq!(tree.pointer(&pointer), Some(&s.settings[name]), "{name}");
+        }
     }
 }

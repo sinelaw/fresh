@@ -288,6 +288,10 @@ export class App {
     this.editorSettings = c.editorSettings;
     /** this.keymaps: String[] */
     this.keymaps = c.keymaps;
+    // Where each is in the editor's configuration: the dot path it is
+    // saved by (`config.save`, as the editor's `saveSetting` writes one).
+    /** this.settingPaths: Dict<String> */
+    this.settingPaths = c.settingPaths;
     // The keymap and the keys pressed (keyboard.js).
     /** this.keyboard: Keyboard */
     this.keyboard = c.keyboard;
@@ -2355,7 +2359,7 @@ export class App {
     this.editorSettings = now;
     for (const c of changes(was, now)) {
       this.settingWrites = this.settingWrites
-        .then(() => rpc("settings.set", { name: c.name, value: JSON.parse(c.json) }))
+        .then(() => rpc("config.save", { path: this.settingPaths[c.name], value: JSON.parse(c.json) }))
         .then((_r) => undefined)
         .catch((e) => { this.report(`settings: ${failure(e)}`); });
     }
@@ -2371,6 +2375,7 @@ export class App {
     const s = await asked.s, k = await asked.k, c = await asked.c, i = await asked.i;
     const theme = this.settings.theme;
     this.editorSettings = s.settings;
+    this.settingPaths = s.paths;
     this.keymaps = s.keymaps;
     this.keyboard.editorKeymap = k;
     this.editorConfig = c.config;

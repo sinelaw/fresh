@@ -958,7 +958,8 @@
  * } */
 // The editor's settings this client has an equivalent of, as its
 // configuration holds them (`settings.get`; src/workspace_server/host/settings.rs
-// names where each is in it), and the keymaps it has.
+// names where each is in it, the dot path `config.save` writes it by), and
+// the keymaps it has.
 /** type EditorSettings = {
  *   keymap: String,
  *   theme: String,
@@ -975,7 +976,7 @@
  *   page_width: Number | Null,
  *   preview_tabs: Boolean,
  * } */
-/** type EditorSettingsReply = {settings: EditorSettings, keymaps: String[]} */
+/** type EditorSettingsReply = {settings: EditorSettings, paths: Dict<String>, keymaps: String[]} */
 // What this browser keeps of the settings (settings.js says why each).
 /** type LocalSettings = {
  *   show_whitespace: Boolean,

@@ -1,5 +1,5 @@
 // The settings: the editor's (its configuration, read and written through
-// the server — `settings.get`, `settings.set` — so the terminal editor and
+// the server — `settings.get`, written by `config.save` — so the terminal editor and
 // every browser share one settings file), and the few this browser keeps
 // for itself because the editor has no equivalent of them.
 

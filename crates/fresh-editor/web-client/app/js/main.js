@@ -551,6 +551,7 @@ async function main() {
   const app = new App({
     settings: settingsOf(editorSettings.settings, loadLocal()),
     editorSettings: editorSettings.settings,
+    settingPaths: editorSettings.paths,
     keymaps: editorSettings.keymaps,
     editorConfig: editorConfig.config,
     plainIndentation,

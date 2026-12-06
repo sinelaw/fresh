@@ -337,7 +337,7 @@ plugin that registered a handler of that name with `registerCommand`; a
 key whose action the client has no
 command for does nothing, and the client's own commands keep their keys
 only where the editor binds none), and the settings in the editor's config
-(`settings.get` / `settings.set`, `app/js/settings.js`), the browser keeping
+(`settings.get`, written by `config.save`, `app/js/settings.js`), the browser keeping
 only what the editor has no equivalent of. See `docs/internal/web-client-plan.md` for how each editor feature is ported.
 
 ## The terminal editor as a client
@@ -502,10 +502,9 @@ Operations:
   first and fewer modifiers first (`src/workspace_server/host/settings.rs`)
 - `settings.get`: the editor settings a client has an equivalent of, by
   name (`keymap`, `theme`, `auto_save`, `rulers`, …), and the keymaps
-  (`{settings, keymaps}`); `settings.set` (`{name, value}`): one of them
-  written to the user's config file through the editor's own writer (the
-  file the terminal editor reads; `bad_request` for another name or a value
-  of the wrong type); every client then hears `settings.changed`
+  with each one's dot path in the configuration (`{settings, paths,
+  keymaps}`); a client writes one with `config.save` (`{path, value}`, the
+  editor's `saveSetting`); every client then hears `settings.changed`
 - `settings.pages` (`{layer}`: `"user"`, the default, or `"project"`): the
   editor's Settings as its settings screen builds them
   (`src/view/settings`, driven by `host/settings_ui.rs`): pages of items,

@@ -492,7 +492,7 @@ impl Orchestrator {
         self.session_config.resolve(client, &self.config_for(root))
     }
 
-    /// `keymap.get`, `settings.get` and `settings.set` (see
+    /// `keymap.get` and `settings.get` (see
     /// [`crate::workspace_server::host::settings`]): the editor's keymap and
     /// settings as its configuration for the client's workspace has them;
     /// `config.*`, that configuration.
@@ -621,18 +621,7 @@ impl Orchestrator {
                 self.hub.broadcast(&json!({ "ev": "settings.changed" }));
                 json!({})
             }
-            _ => {
-                let r: msg::SettingsSet = args(op, m)?;
-                let Some(dirs) = self.directories() else {
-                    fail!(Failed, "the editor's config folder cannot be found");
-                };
-                settings::set(dirs, &root, &self.config_for(&root), &r.name, r.value)?;
-                if let Some((_, pointer)) = settings::SETTINGS.iter().find(|(n, _)| *n == r.name) {
-                    self.session_config.saved(pointer);
-                }
-                self.hub.broadcast(&json!({ "ev": "settings.changed" }));
-                serde_json::to_value(settings::settings(&self.client_config(client, &root))?)?
-            }
+            _ => fail!(BadRequest, "no operation {op}"),
         })
     }
 
@@ -1628,7 +1617,6 @@ impl Orchestrator {
             // (or the server's folder, viewing none).
             "keymap.get"
             | "settings.get"
-            | "settings.set"
             | "config.get"
             | "config.set"
             | "config.declare"
@@ -2843,8 +2831,10 @@ mod tests {
         let s = orch.dispatch(a, "settings.get", &json!({})).unwrap();
         assert_eq!(s["settings"]["keymap"], "default");
 
-        let set = json!({"name": "keymap", "value": "emacs"});
-        let s = orch.dispatch(a, "settings.set", &set).unwrap();
+        assert_eq!(s["paths"]["keymap"], "active_keybinding_map");
+        let set = json!({"path": "active_keybinding_map", "value": "emacs"});
+        orch.dispatch(a, "config.save", &set).unwrap();
+        let s = orch.dispatch(a, "settings.get", &json!({})).unwrap();
         assert_eq!(s["settings"]["keymap"], "emacs");
         assert!(events(&mut rx)
             .iter()
@@ -2860,10 +2850,6 @@ mod tests {
             .bindings
             .iter()
             .any(|b| b.keys == "C-x C-s" && b.action == "save"));
-
-        let other = json!({"name": "lsp", "value": {}});
-        let refused = orch.dispatch(a, "settings.set", &other).unwrap_err();
-        assert_eq!(code_of(&refused), Code::BadRequest);
         orch.shutdown();
     }
 
