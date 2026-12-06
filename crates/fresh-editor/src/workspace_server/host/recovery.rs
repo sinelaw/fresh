@@ -337,15 +337,16 @@ impl Recovery {
         held: EditHeld<'_>,
     ) -> Option<u64> {
         let mut service = self.service.lock().unwrap();
-        let Taking::Taken(Taken {
+        let Taking::Taken(taken) = service.take(entry, entry.metadata.original_path.is_some())
+        else {
+            return None;
+        };
+        let Taken {
             entry,
             content,
             mut copy_of,
             incomplete: _,
-        }) = service.take(entry, entry.metadata.original_path.is_some())
-        else {
-            return None;
-        };
+        } = *taken;
         let give_back = |service: &mut RecoveryService, why: &str| {
             service.give_back_taken(&entry.id, why);
             None

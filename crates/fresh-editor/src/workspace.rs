@@ -1262,8 +1262,9 @@ pub fn get_workspace_path(working_dir: &Path) -> io::Result<PathBuf> {
 /// already is; this is a defensive net so a hand-edited file can never
 /// smuggle path separators or dots into a workspace filename (dots are the
 /// root/id delimiter — see [`workspace_path_for`]).
-fn sanitize_stable_id(stable_id: &str) -> String {
+fn sanitize_stable_id(stable_id: &fresh_core::WindowId) -> String {
     stable_id
+        .as_str()
         .chars()
         .map(|c| {
             if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
@@ -1304,7 +1305,7 @@ pub fn workspace_path_in(
         .canonicalize()
         .unwrap_or_else(|_| working_dir.to_path_buf());
     let encoded = encode_path_for_filename(&canonical);
-    let suffix = format!(".{}.json", sanitize_stable_id(stable_id.as_str()));
+    let suffix = format!(".{}.json", sanitize_stable_id(stable_id));
     let filename = format!("{}{suffix}", workspace_root_key(&encoded, &suffix));
     dir.join(filename)
 }
@@ -1409,7 +1410,7 @@ pub fn all_workspace_ids() -> std::collections::HashSet<fresh_core::WindowId> {
 struct WorkspaceFileIdentity {
     path: PathBuf,
     saved_at: u64,
-    stable_id: Option<String>,
+    stable_id: Option<fresh_core::WindowId>,
 }
 
 /// All workspace files claiming `working_dir`: the legacy root-keyed name
@@ -1504,7 +1505,7 @@ fn candidate_files_in(dir: &Path, working_dir: &Path) -> io::Result<Vec<Workspac
             stable_id: val
                 .get("stable_id")
                 .and_then(|v| v.as_str())
-                .map(str::to_owned),
+                .map(fresh_core::WindowId::from_string),
         });
     }
     Ok(found)

@@ -118,7 +118,7 @@ pub(crate) struct LegacyWindow {
     /// file. Threaded into the window shell at boot so identity survives
     /// even before the shell materializes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) stable_id: Option<String>,
+    pub(crate) stable_id: Option<fresh_core::WindowId>,
     /// When this workspace was last the foreground one, from the workspace
     /// file's `last_focused_at` (Unix epoch milliseconds). `None` for files
     /// written before the field existed.
@@ -636,7 +636,7 @@ fn discover_sessions(
         label: String,
         plugin_state: SessionState,
         authority_spec: crate::services::authority::SessionAuthoritySpec,
-        stable_id: Option<String>,
+        stable_id: Option<fresh_core::WindowId>,
         saved_at: u64,
         last_focused_at: Option<u64>,
         kept: Kept,
@@ -728,7 +728,7 @@ fn discover_sessions(
             stable_id: val
                 .get("stable_id")
                 .and_then(|v| v.as_str())
-                .map(str::to_owned),
+                .map(fresh_core::WindowId::from_string),
             saved_at: val.get("saved_at").and_then(|v| v.as_u64()).unwrap_or(0),
             last_focused_at: val.get("last_focused_at").and_then(|v| v.as_u64()),
             kept: val
@@ -745,7 +745,7 @@ fn discover_sessions(
     // to their root instead; a legacy file is the pre-migration copy a window
     // adopts and re-keys, so it is suppressed once ANY id-keyed file claims the
     // same root, while an un-migrated root keeps its single legacy session.
-    let mut by_id: std::collections::BTreeMap<String, Candidate> =
+    let mut by_id: std::collections::BTreeMap<fresh_core::WindowId, Candidate> =
         std::collections::BTreeMap::new();
     let mut legacy_by_root: std::collections::BTreeMap<PathBuf, Candidate> =
         std::collections::BTreeMap::new();
@@ -800,10 +800,7 @@ fn discover_sessions(
             let (project_path, shared_worktree) = read_orch_session_meta(&c.plugin_state);
             PersistedWindow {
                 durable: c.stable_id.is_some(),
-                id: c
-                    .stable_id
-                    .map(fresh_core::WindowId::from_string)
-                    .unwrap_or_else(fresh_core::WindowId::generate),
+                id: c.stable_id.unwrap_or_else(fresh_core::WindowId::generate),
                 label: c.label,
                 root: c.root,
                 project_path,

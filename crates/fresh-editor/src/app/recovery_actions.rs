@@ -511,15 +511,15 @@ impl Editor {
             return false;
         }
         let taking = self.recovery_service.lock().unwrap().take(&entry, false);
-        let Taking::Taken(Taken {
+        let Taking::Taken(taken) = taking else {
+            return false;
+        };
+        let Taken {
             entry,
             content,
             copy_of: _,
             incomplete,
-        }) = taking
-        else {
-            return false;
-        };
+        } = *taken;
         if let Some((found, expected)) = incomplete {
             self.set_status_message(format!(
                 "Recovered an unsaved buffer incompletely: {found} of {expected} \

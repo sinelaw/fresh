@@ -364,7 +364,7 @@ fn a_new_window_leaves_a_saved_co_tenants_work_to_it() {
         h.open_file(&root.join("d.txt")).unwrap();
         let d = h.editor().active_buffer();
         h.editor_mut().extract_tab_to_new_workspace(d);
-        let b = co_tenant(&h, &[a.clone()]);
+        let b = co_tenant(&h, std::slice::from_ref(&a));
         h.editor_mut().set_active_window(b.clone());
         h.render().unwrap();
         h.new_buffer().unwrap();
