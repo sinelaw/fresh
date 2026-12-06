@@ -490,10 +490,15 @@ export class App {
     if (!this.workspaces.list.some((x) => x.id === was.id)) this.forgetWindow(was.id);
   }
 
-  // The window workspace `id` was closed in: forgotten. (A shown one was
-  // switched away from first: Workspaces.removed.)
+  // The window workspace `id` was closed in: forgotten, and its buffers
+  // with it, which the plugins hear of as the editor tells of a closed
+  // window's (`EditorPlugins.windowDropped`: each buffer closed, then the
+  // window); a workspace this page never showed has none. (A shown one
+  // was switched away from first: Workspaces.removed.)
   /** method forgetWindow(id: WindowId) => Undefined */
   forgetWindow(id) {
+    /** let buffers: Buffer[] */
+    let buffers = [];
     for (const w of found(this.windows.get(id))) {
       if (w === this.win) return;
       this.windows.delete(id);
@@ -501,8 +506,10 @@ export class App {
       w.session.flush();
       w.terminals.dispose();
       forgetPictures(w.id);
-      for (const b of w.buffers.values()) { this.unsaved.forget(b.id); this.viewStates.forget(b); for (const hl of this.hl) hl.detach(b); }
+      buffers = [...w.buffers.values()];
+      for (const b of buffers) { this.unsaved.forget(b.id); this.viewStates.forget(b); for (const hl of this.hl) hl.detach(b); }
     }
+    this.editorPlugins.windowDropped(id, buffers);
   }
 
   // The buffer active in the window shown, announced to the plugins, as

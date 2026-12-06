@@ -122,16 +122,18 @@ function fileOpened(args) { return { hook: "after_file_open", args }; }
 function fileSaved(args) { return { hook: "after_file_save", args }; }
 /** function fileReverted(args: BufferPathArgs) => HookEvent */
 function fileReverted(args) { return { hook: "after_file_revert", args }; }
-/** function bufferClosed(args: BufferPathArgs) => HookEvent */
-function bufferClosed(args) { return { hook: "buffer_closed", args }; }
 /** const BUFFER_HOOKS: Map<String, (BufferPathArgs) => HookEvent> */
 const BUFFER_HOOKS = new Map([
   ["buffer.activated", bufferActivated],
   ["buffer.opened", fileOpened],
   ["buffer.saved", fileSaved],
   ["buffer.synced", fileReverted],
-  ["buffer.closed", bufferClosed],
 ]);
+// A buffer of window `window` closed (`buffer_closed`, with its file's
+// path: none for one with no file), as the editor tells of it: closed in
+// its window, or gone with its window.
+/** function bufferClosed(buffer: Number, path: String, window: WindowId) => HookEvent */
+function bufferClosed(buffer, path, window) { return { hook: "buffer_closed", args: { buffer_id: buffer, path, window_id: window } }; }
 
 // Paths as the editor's plugin API treats them (`pathJoin`, `pathDirname`
 // …): `/`-separated; a part that is absolute starts the path again.
@@ -897,13 +899,32 @@ export class EditorPlugins {
     this.fire({ hook: "window_interaction", args: { window_id: windowOf(this.editor) } });
   }
 
-  // A server event the plugins hear: as the editor's windows come and go
-  // (`window_created`, `window_closed`), then the event itself.
+  // A server event the plugins hear: as the editor's windows come
+  // (`window_created`), then the event itself. (One goes with its
+  // buffers, `windowDropped`, once the page lets it go.)
   /** method serverEvent(ev: ServerEvent) => Undefined */
   serverEvent(ev) {
     if (ev.ev === "workspace.added") this.fire({ hook: "window_created", args: { id: ev.workspace.id, label: ev.workspace.name, root: ev.workspace.root } });
-    if (ev.ev === "workspace.removed") this.fire({ hook: "window_closed", args: { id: ev.workspace } });
     this.fire({ hook: "workspace_server_event", args: { event: ev } });
+  }
+
+  // Window `id` let go of, its workspace closed (the one shown once the
+  // page has switched away from it), with `buffers`, its buffers (none for
+  // a workspace this page never showed): each is told to the plugins as
+  // closed (`buffer_closed`) and what they kept of it goes, then the
+  // window is (`window_closed`), as the editor tells of a window it
+  // closes. Its baselines went with the workspace on the server: forgotten
+  // here, not released.
+  /** method windowDropped(id: WindowId, buffers: Buffer[]) => Undefined */
+  windowDropped(id, buffers) {
+    for (const [key, held] of [...this.baselines]) if (held.workspace === id) this.baselines.delete(key);
+    for (const b of buffers) {
+      this.fire(bufferClosed(b.id, filePath(b.origin).at(0) ?? "", id));
+      this.forgetBuffer(b.id);
+      this.editor.sections.bufferClosed(b.id);
+    }
+    this.windowState.delete(id);
+    this.fire({ hook: "window_closed", args: { id } });
   }
 
   // `closeWindow`: the server closes the workspace; the one this page
@@ -958,7 +979,7 @@ export class EditorPlugins {
   // turn; one that fails is reported and the rest still run.
   async load() {
     const ed = this.editor;
-    ed.host.onBuffer("buffer.closed", (b, _change) => { this.closed(b.id); this.seen.delete(b.id); this.offering.delete(b.id); });
+    ed.host.onBuffer("buffer.closed", (b, _change) => { this.closed(b.id); });
     // A buffer's roles known: an offer that waited for them is made.
     ed.host.onBuffer("buffer.colours", (b, _change) => {
       if (this.awaitingRoles.delete(b.id)) ed.renderBuffer(b.id);
@@ -978,6 +999,10 @@ export class EditorPlugins {
         if (e.hook === "buffer_activated") this.showStatusValues();
       });
     }
+    ed.host.onBuffer("buffer.closed", (b, _change) => {
+      const path = found(ed.buffer(b.id)).flatMap((x) => filePath(x.origin)).at(0) ?? "";
+      this.fire(bufferClosed(b.id, path, b.window));
+    });
     // The sidebar's sections follow the active buffer (one about another
     // buffer is parked), and one about a buffer closed closes with it
     // (after its plugin heard `buffer_closed`, which may have taken it
@@ -1719,20 +1744,30 @@ export class EditorPlugins {
     return held;
   }
 
-  // Buffer `id` closed: its baselines are released, its view state goes,
-  // and a widget panel mounted into it with it (as the editor drops it).
+  // Buffer `id` closed: its baselines are released, and what the plugins
+  // kept of it goes (`forgetBuffer`).
+  /** method closed(id: Number) => Undefined */
   closed(id) {
-    for (const p of this.editor.runtime.ofBuffer(id)) this.editor.runtime.unmount(p);
-    for (const c of this.editor.composites.ofBuffer(id)) this.coloursAsked.delete(c.id);
-    this.editor.composites.remove(id);
-    this.cursorLines.delete(id);
-    this.diffGutters.delete(id);
     for (const [key, held] of [...this.baselines]) {
       if (held.buffer !== id) continue;
       this.baselines.delete(key);
       rpcIn(held.workspace, "baseline.release", { baseline: held.id }).catch((e) => { console.error(`baseline ${key}: ${failure(e)}`); });
     }
+    this.forgetBuffer(id);
+  }
+  // What the plugins kept of buffer `id`, which is gone: its view state,
+  // its composite, and a widget panel mounted into it (as the editor drops
+  // it).
+  /** method forgetBuffer(id: Number) => Undefined */
+  forgetBuffer(id) {
+    for (const p of this.editor.runtime.ofBuffer(id)) this.editor.runtime.unmount(p);
+    for (const c of this.editor.composites.ofBuffer(id)) this.coloursAsked.delete(c.id);
+    this.editor.composites.remove(id);
+    this.cursorLines.delete(id);
+    this.diffGutters.delete(id);
     this.viewState.delete(id);
+    this.seen.delete(id);
+    this.offering.delete(id);
   }
 
   // Open a plugin's prompt: `label`, of type `type` (what its hooks name),

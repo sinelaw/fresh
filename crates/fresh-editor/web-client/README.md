@@ -870,7 +870,12 @@ A window not shown still hears its workspace's events (a terminal another
 client opens there, a file a language server edits) and keeps them; only
 the one shown draws, and the plugins hear only its buffers' events. A
 switch saves nothing: an unsaved edit stays unsaved in its window. Two
-tabs can show two workspaces side by side.
+tabs can show two workspaces side by side. A window goes when its
+workspace closes (the one shown once the page has switched away from it):
+the plugins hear each of its buffers closed (`buffer_closed`, with the
+window's id), then the window (`window_closed`), as the editor tells of
+a window it closes; what the server held for it (its documents, diff
+baselines) went with the workspace.
 
 The dock, New Workspace, Run Agent, Import Sessions, the machines and
 repositories, attention and Jump to Attention are the editor's own
@@ -881,8 +886,8 @@ editor's windows are the server's workspaces:
 
 - `listWindows` lists them (a workspace's agent state is the server's,
   `workspace.status`; the plugin reads it from `workspace_server_event`),
-  and `window_created` / `window_closed` fire as the server adds and
-  removes them.
+  and `window_created` fires as the server adds one, `window_closed`
+  once the page lets one go (after its buffers' `buffer_closed`).
 - `setActiveWindow` puts one in front: the page shows it once the
   plugins' work in flight is done (awaited calls and `delay`; a timer is
   not work), and the plugins hear `active_window_changed`

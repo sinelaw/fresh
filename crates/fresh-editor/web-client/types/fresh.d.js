@@ -333,7 +333,7 @@
  *   | {hook: "after_file_open", args: BufferPathArgs}
  *   | {hook: "after_file_save", args: BufferPathArgs}
  *   | {hook: "after_file_revert", args: BufferPathArgs}
- *   | {hook: "buffer_closed", args: BufferPathArgs}
+ *   | {hook: "buffer_closed", args: {buffer_id: Number, path: String, window_id: WindowId}}
  *   | {hook: "buffer_modified", args: {buffer_id: Number, window_id: WindowId}}
  *   | {hook: "after_insert", args: AfterInsertArgs}
  *   | {hook: "after_delete", args: AfterDeleteArgs}
