@@ -433,15 +433,14 @@ Operations:
   the editor's project listing, matched by its fuzzy matcher), `fs.sub_repos`
   (`{root, max_depth}`: the git repositories under `root`, found as the
   editor finds them), `fs.create`,
-  `fs.rename`, `fs.delete`, `fs.copy`, `fs.watch`, `fs.unwatch`,
-  `search.project`
+  `fs.rename`, `fs.delete`, `fs.copy`, `fs.watch`, `fs.unwatch`
 - `doc.new` (an untitled document), `doc.open` (`{path}`, or `{untitled:
   N}` to join an untitled document the server keeps), `doc.close`
   (`discard` to give up unsaved edits; answers `{dropped, others}`), `doc.info`,
   `doc.window` (`{around, before, after, bytes}`: lines around a byte, at
   most `bytes` on either side; a window of a huge line starts or ends inside
   it, on a character boundary, and says so with `head_cut` / `tail_cut`),
-  `doc.text`, `doc.search`, `doc.line_start`, `doc.edit`, `doc.unsaved`
+  `doc.text`, `doc.line_start`, `doc.edit`, `doc.unsaved`
   (`{version, ranges}`: where the document differs from its saved text,
   the editor's own diff, at that log version),
   `doc.save` (`force` to overwrite an external change; an untitled

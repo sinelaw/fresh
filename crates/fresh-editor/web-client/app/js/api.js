@@ -264,11 +264,31 @@ export const findFiles = async (_app, query) => (await rpc("fs.find", { query })
 // (the editor plugins' decorations and overrides, file-type icons), with
 // the files that hold unsaved changes: one per row, in order.
 export const explorerRows = async (_app, theme, rows, unsaved) => (await rpc("explorer.rows", { theme, rows, unsaved })).rows;
-// `o`: {regex, case, whole, max}.
-export const searchWorkspace = (_app, query, o) => rpc("search.project", { query, regex: o.regex, case: o.case, whole: o.whole, max: o.max });
-// The next (or previous) occurrence of `query` in a document, found by the
-// server: how a huge file is searched.
-export const searchDocument = async (app, buffer, query, from, backward) => (await rpc("doc.search", { doc: docOfHeld(app, buffer), query, from, backward })).pos;
+// Every match of `query` in a buffer, found by the editor's buffer search
+// on its document (the server's, once this client's edits are in): byte
+// ranges ({pos, len}), the first `max`, whether there were more, and why
+// none were looked for (a bad regex). `o`: {regex, case, whole}. A buffer
+// with no document (a plugin's) is refused.
+export const findInBuffer = async (app, buffer, query, o, max) => {
+  for (const b of found(held(app, buffer))) {
+    const r = await app.editorPlugins.searchBuffer(b, query, { fixedString: !o.regex, caseSensitive: o.case, wholeWords: o.whole }, max);
+    return { matches: r.matches.map((m) => ({ pos: m.byteOffset, len: m.length })), truncated: r.truncated, error: r.error ?? "" };
+  }
+  throw new Error("the buffer is closed");
+};
+// The replacement template expanded (`$1`, `${name}`, `\n`) for each
+// match (`{pos, len}`) of regex `query` in a buffer's document, by the
+// editor's own expansion on the server (`doc.expand`). Refused when the
+// document moved on since the matches were found. `o`: {case, whole}.
+export const expandReplacements = async (app, buffer, query, o, matches, replacement) => {
+  for (const b of found(held(app, buffer))) {
+    for (const f of b.file) {
+      await whenSynced(f);
+      return (await rpc("doc.expand", { doc: f.doc, version: f.version, pattern: query, case: o.case, whole: o.whole, matches: matches.map((m) => [m.pos, m.len]), replacement })).texts;
+    }
+  }
+  throw new Error("the buffer has no document");
+};
 // The editor's themes: [{key, name}], and one fully resolved.
 export const themes = async (_app) => (await rpc("theme.list", {})).themes;
 export const theme = (_app, key) => rpc("theme.get", { key });

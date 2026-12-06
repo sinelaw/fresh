@@ -1828,6 +1828,7 @@
  *   done: Boolean,
  *   truncated: Boolean,
  *   error: String | Null,
+ *   ended: () => Undefined,
  * } */
 // `beginSearch`'s options, as a plugin gives them.
 /** type SearchOptions = {

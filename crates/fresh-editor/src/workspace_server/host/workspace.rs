@@ -716,9 +716,6 @@ impl Workspace {
         Ok(info)
     }
 
-    /// Matches of a project search in the documents with unsaved edits,
-    /// searched as they are (the editor's open-buffer search,
-    /// [`docs::BufferSearch`]), by their files' paths.
     /// `search.begin`: the editor's project search (`beginSearch`), its
     /// matches sent to `client` as they come. As the editor's: an open
     /// document with unsaved edits is searched as it is (the source one's
@@ -897,35 +894,6 @@ impl Workspace {
             })
             .collect::<anyhow::Result<Vec<String>>>()?;
         Ok(msg::Expanded { texts })
-    }
-
-    fn search_open_docs(
-        &self,
-        query: &str,
-        regex: bool,
-        case: bool,
-        whole: bool,
-        max: usize,
-    ) -> Result<HashMap<PathBuf, Vec<crate::model::buffer::SearchMatch>>> {
-        let q = crate::model::buffer::SearchQuery::new(query, regex, whole, case)
-            .map_err(|e| err(Code::BadRequest, e.to_string()))?;
-        let mut docs = self.docs.lock().unwrap();
-        let ids: Vec<u64> = docs.docs.keys().copied().collect();
-        let mut out = HashMap::new();
-        for id in ids {
-            let Ok(d) = docs.get(id) else { continue };
-            if !d.buffer.is_modified() || d.buffer.is_large_file() {
-                continue;
-            }
-            let Some(path) = d.origin.path().map(Path::to_path_buf) else {
-                continue;
-            };
-            let mut search =
-                crate::model::buffer::BufferSearch::new(q.clone(), None, true, max, &d.buffer);
-            search.run(&mut d.buffer, None)?;
-            out.insert(path, search.into_found());
-        }
-        Ok(out)
     }
 
     // ---- language servers: for an editor in this process ---------------
@@ -1146,19 +1114,6 @@ impl Workspace {
                     path: to.to_string_lossy().into_owned()
                 })
             }
-            "search.project" => {
-                let r: msg::SearchProject = args(op, m)?;
-                let open = self.search_open_docs(&r.query, r.regex, r.case, r.whole, r.max)?;
-                ws.search(
-                    &self.custom_ignore,
-                    &r.query,
-                    r.regex,
-                    r.case,
-                    r.whole,
-                    r.max,
-                    &open,
-                )?
-            }
             "search.begin" => {
                 let r: msg::SearchBegin = args(op, m)?;
                 self.begin_search(client, r);
@@ -1308,16 +1263,6 @@ impl Workspace {
             "doc.text" => {
                 let r: msg::DocText = args(op, m)?;
                 json!(self.doc_text(r.doc, r.start, r.end)?)
-            }
-            "doc.search" => {
-                let r: msg::DocSearch = args(op, m)?;
-                let at = self
-                    .docs
-                    .lock()
-                    .unwrap()
-                    .get(r.doc)?
-                    .search(&r.query, r.from, r.backward)?;
-                json!(msg::Found { pos: at })
             }
             "doc.line_start" => {
                 let r: msg::DocLineStart = args(op, m)?;

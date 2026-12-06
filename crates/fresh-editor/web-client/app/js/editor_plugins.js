@@ -1073,17 +1073,18 @@ export class EditorPlugins {
   // A project search's handle (`beginSearch`): its matches as the server
   // sends them (`searchFound`), each attributed to this client's buffer of
   // the document the server names (0: none here). `defaultMax` when the
-  // options give none.
+  // options give none; `ended` runs once the search is done.
   /** method beginSearch(
    *   pattern: String,
    *   o: SearchOptions | Undefined,
    *   defaultMax: Number,
+   *   ended: () => Undefined,
    * ) => SearchHandle */
-  beginSearch(pattern, o, defaultMax) {
+  beginSearch(pattern, o, defaultMax, ended) {
     const ed = this.editor;
     const id = ++this.lastSearch;
     /** const s: SearchFound */
-    const s = { matches: [], done: false, truncated: false, error: null };
+    const s = { matches: [], done: false, truncated: false, error: null, ended };
     this.searches.set(id, s);
     /** const replica: (Number) => Replica */
     const replica = (bufferId) => {
@@ -1103,7 +1104,7 @@ export class EditorPlugins {
         max: o?.maxResults || defaultMax, glob: o?.fileGlob ?? "", doc: one.at(0)?.doc ?? null, source_doc: source.at(0)?.doc ?? null,
       });
     };
-    start().catch((e) => { s.error = failure(e); s.done = true; });
+    start().catch((e) => { s.error = failure(e); s.done = true; s.ended(); });
     /** const take: () => SearchTake */
     const take = () => {
       const matches = s.matches.splice(0).map((m) => ({ ...m, bufferId: m.bufferId === 0 ? 0 : ed.bufferOfDoc(m.bufferId).at(0)?.id ?? 0 }));
@@ -1123,8 +1124,27 @@ export class EditorPlugins {
   searchFound(ev) {
     for (const s of found(this.searches.get(ev.search))) {
       s.matches.push(...ev.matches);
-      if (ev.done) { s.done = true; s.truncated = ev.truncated; s.error = ev.error; }
+      if (ev.done) { s.done = true; s.truncated = ev.truncated; s.error = ev.error; s.ended(); }
     }
+  }
+  // Every match of `pattern` in buffer `b`'s document, as the server has
+  // it once this client's edits are in: the editor's buffer search
+  // (`search.begin` on that document), the first `max`.
+  /** method searchBuffer(
+   *   b: Buffer,
+   *   pattern: String,
+   *   o: SearchOptions,
+   *   max: Number,
+   * ) => Promise<SearchTake> */
+  searchBuffer(b, pattern, o, max) {
+    return new Promise((resolve) => {
+      /** let take: () => SearchTake */
+      let take = () => ({ matches: [], done: true, truncated: false, error: undefined });
+      let ended = false;
+      const h = this.beginSearch(pattern, { ...o, bufferId: b.id, maxResults: max }, max, () => { ended = true; resolve(take()); });
+      take = h.take;
+      if (ended) resolve(take());
+    });
   }
   // `replaceInFile`: the replace made in the file's buffer and saved; how
   // many matches it replaced, and in which buffer.
@@ -2710,7 +2730,7 @@ export class EditorPlugins {
       // With `bufferId`, that buffer's document as the server has it once
       // this client's edits are sequenced (a plugin's buffer, which has no
       // document there, is refused).
-      beginSearch: (pattern, opts) => this.beginSearch(pattern, opts, 10000),
+      beginSearch: (pattern, opts) => this.beginSearch(pattern, opts, 10000, () => undefined),
       // The plugin's marker `key` as it is now (none: no such marker).
       getMarker: (bufferId, key) => found(ed.buffer(bufferId)).flatMap((b) => b.decor.pluginMarker(`${plugin}:${key}`))
         .map((m) => ({ id: key, start: m.start, end: m.end, payload: m.payload })).at(0) ?? null,

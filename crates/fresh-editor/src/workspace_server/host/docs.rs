@@ -417,61 +417,6 @@ impl Doc {
         self.read(start, end - start)
     }
 
-    /// Next occurrence of `query` at or after `from` (wrapping), or before
-    /// `from` when `backward`. Scans the file in chunks, so it works on a
-    /// file of any size.
-    pub fn search(&mut self, query: &str, from: usize, backward: bool) -> Result<Option<usize>> {
-        let q = query.as_bytes();
-        if q.is_empty() {
-            return Ok(None);
-        }
-        let len = self.len();
-        let big = 1024 * 1024;
-        let find_in = |hay: &[u8], last: bool| -> Option<usize> {
-            if hay.len() < q.len() {
-                return None;
-            }
-            let mut it = (0..=hay.len() - q.len()).filter(|&i| &hay[i..i + q.len()] == q);
-            if last {
-                it.next_back()
-            } else {
-                it.next()
-            }
-        };
-        if !backward {
-            for (lo, hi) in [(from.min(len), len), (0, (from + q.len()).min(len))] {
-                let mut pos = lo;
-                while pos < hi {
-                    let end = (pos + big + q.len()).min(hi);
-                    let hay = self.read(pos, end - pos)?;
-                    if let Some(i) = find_in(&hay, false) {
-                        return Ok(Some(pos + i));
-                    }
-                    if end == hi {
-                        break;
-                    }
-                    pos += big;
-                }
-            }
-        } else {
-            for (lo, hi) in [(0, from.min(len)), (from.saturating_sub(q.len()), len)] {
-                let mut end = hi;
-                while end > lo {
-                    let start = end.saturating_sub(big + q.len()).max(lo);
-                    let hay = self.read(start, end - start)?;
-                    if let Some(i) = find_in(&hay, true) {
-                        return Ok(Some(start + i));
-                    }
-                    if start == lo {
-                        break;
-                    }
-                    end = start + q.len();
-                }
-            }
-        }
-        Ok(None)
-    }
-
     /// Sequence an edit made by `client` against log version `base`.
     /// Returns what was applied, at the version it produced.
     pub fn edit(
@@ -1407,9 +1352,5 @@ mod tests {
         .unwrap();
         let w = d.window(s, 0, 1, usize::MAX).unwrap();
         assert!(w["text"].as_str().unwrap().starts_with("EDITED a fairly"));
-        // Search finds the last line from the start.
-        let last = format!("{line}{}\n", n - 1);
-        let at = d.search(&last, 0, false).unwrap().unwrap();
-        assert_eq!(at + last.len(), d.len());
     }
 }

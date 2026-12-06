@@ -65,7 +65,7 @@ export const ACTIONS = new Map([
   ["quick_open_buffers", "palette.buffers"], ["goto_line", "palette.line"],
   ["search", "search.find"], ["find_in_selection", "search.findInSelection"], ["find_next", "search.findNext"], ["find_previous", "search.findPrevious"],
   ["find_selection_next", "search.findSelectionNext"], ["find_selection_previous", "search.findSelectionPrevious"],
-  ["clear_search", "search.clear"], ["replace", "search.replace"], ["query_replace", "search.queryReplace"], ["open_live_grep", "search.project"],
+  ["clear_search", "search.clear"], ["replace", "search.replace"], ["query_replace", "search.queryReplace"],
   // Language servers.
   ["jump_to_next_error", "lsp.nextDiagnostic"], ["jump_to_previous_error", "lsp.prevDiagnostic"],
   ["lsp_completion", "lsp.completion"], ["lsp_goto_definition", "lsp.definition"], ["lsp_references", "lsp.references"],

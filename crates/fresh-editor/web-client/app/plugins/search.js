@@ -1,23 +1,23 @@
-// Search and replace.
+// Find and replace in a buffer, as the editor's: the matches are the
+// editor's buffer search's (run by the server on the buffer's document, so
+// a regex is the editor's and a huge file is searched whole), a regex
+// replacement the editor's expansion (`$1`, `${name}`).
 //
-// In the buffer: a bar above the editor with match case, whole word,
-// regex and in-selection toggles, a match count, previous/next, replace
-// and replace all. Every match on screen is marked; the current one more
-// strongly. A buffer held whole is searched here; a huge one is searched by
-// the server. As in the editor: Find in Selection (and Find or Replace
-// opened over a selection of several lines) searches only that range,
-// shaded while it is searched; Find Selection Next / Previous (Ctrl+F3,
-// Alt+N / Ctrl+Shift+F3, Alt+P) search for the selection or the word at
-// the cursor without the bar; Query Replace (Ctrl+Alt+R) asks at each
-// match: y replace, n skip, a or ! replace the rest, q or c stop.
+// A bar above the editor with match case, whole word, regex and
+// in-selection toggles, a match count, previous/next, replace and replace
+// all. Every match on screen is marked; the current one more strongly. As
+// in the editor: Find in Selection (and Find or Replace opened over a
+// selection of several lines) searches only that range, shaded while it is
+// searched; Find Selection Next / Previous (Ctrl+F3, Alt+N /
+// Ctrl+Shift+F3, Alt+P) search for the selection or the word at the cursor
+// without the bar; Query Replace (Ctrl+Alt+R) asks at each match: y
+// replace, n skip, a or ! replace the rest, q or c stop.
 //
-// In the workspace: a panel in the bottom dock listing every match by file
-// (the server walks the workspace, gitignore-aware); Enter opens a match,
-// Replace All rewrites them through the documents, so open editors, other
-// clients and undo all see the change.
+// The workspace is searched by the editor's own Search and Replace
+// (search_replace, run here as the editor runs it).
 
 import * as fresh from "../js/api.js";
-import { listOf, insOp, delOp } from "../js/api.js";
+import { insOp, delOp } from "../js/api.js";
 import * as ui from "../js/ui.js";
 
 // The searched range, the matches and the current match.
@@ -28,26 +28,14 @@ const MATCH = { fg: "search.match_fg", bg: "search.match_bg", bold: false, itali
 /** const CURRENT: Style */
 const CURRENT = { fg: "search.current_fg", bg: "search.current_bg", bold: true, italic: false, underline: false, strike: false, mono: false, extendToLineEnd: false, reverse: false, url: null };
 
-// A match: its bytes, and its text (null until held, for a match the
-// server found in a huge file).
-/** type Match = {pos: Number, len: Number, text: String | Null} */
+// A match: its bytes.
+/** type Match = {pos: Number, len: Number} */
 // A query replace's question in a buffer: where it started, whether it
 // went round the end, how many were replaced, of how many asked.
 /** type Question = {start: Number, wrapped: Boolean, done: Number, of: Number} */
-/** const match: (Number, Number, String | Null) => Match */
-const match = (pos, len, text) => ({ pos, len, text });
 
 // The most matches looked for in a buffer.
 const MATCH_LIMIT = 20000;
-
-// A match the project search found, and the results list's rows: a
-// file's header, or one of its matches.
-/** type ProjectMatch = {path: String, line: Number, col: Number, len: Number, text: String} */
-/** type ResultRow = {kind: "file", path: String} | {kind: "match", m: ProjectMatch} */
-/** function fileRow(path: String) => ResultRow */
-function fileRow(path) { return { kind: "file", path }; }
-/** function matchRow(m: ProjectMatch) => ResultRow */
-function matchRow(m) { return { kind: "match", m }; }
 
 export function activate(app) {
   const opts = { case: false, word: false, regex: false };
@@ -56,27 +44,24 @@ export function activate(app) {
   /** let matches: Match[] */
   let matches = []; // in the active buffer
   let current = -1;
-  let showReplace = false;
+  // More matches than MATCH_LIMIT, and why none were looked for.
+  let truncated = false;
   let error = "";
-  // Query replace: whether a replacement asks at each match, and the
-  // question being asked in a buffer ({start, wrapped, done, of}), by
-  // buffer id.
+  // The searches asked, the latest last: an answer to an older one is
+  // dropped.
+  let asked = 0;
+  let showReplace = false;
+  // Query replace: whether a replacement asks at each match, the question
+  // being asked in a buffer ({start, wrapped, done, of}) by buffer id, and
+  // the replacement it shows.
   let confirmEach = false;
   /** const asking: Map<Number, Question> */
   const asking = new Map();
+  let shown = "";
   /** const questionIn: (BufferHandle | Null) => Question | Undefined */
   const questionIn = (b) => (b === null ? undefined : asking.get(b.id));
   // The find bar, if it is on screen.
   const findBar = () => fresh.shown(app, "find");
-
-  // Whether the toggles ask for plain text, case and all (what a huge
-  // file's search on the server finds).
-  const plainOnly = () => opts.case && !opts.word && !opts.regex;
-  const toRegex = (q, global = true) => {
-    let src = opts.regex ? q : q.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    if (opts.word) src = `\\b(?:${src})\\b`;
-    return new RegExp(src, (global ? "g" : "") + (opts.case ? "" : "i") + "u");
-  };
 
   const buffer = () => fresh.activeBuffer(app);
   const deco = (b) => b.decorations("search");
@@ -95,37 +80,6 @@ export function activate(app) {
   const clearScope = (b) => {
     scopeDeco(b).clear();
     b.render();
-  };
-
-  // All matches in a buffer held whole, as byte ranges: the first
-  // MATCH_LIMIT (more are not looked for; the bar says so).
-  /** const findAll: (BufferHandle) => Match[] */
-  const findAll = (b) => {
-    const L = b.lines();
-    if (L === null || !b.whole() || !query) return [];
-    let re;
-    try { re = toRegex(query, true); error = ""; } catch (e) { error = "invalid regex"; return []; }
-    /** const out: Match[] */
-    const out = [];
-    const scope = scopeOf(b);
-    L.lines.forEach((line, i) => {
-      if (scope != null && (L.starts[i] + fresh.byteLen(line) < scope.start || L.starts[i] > scope.end)) return;
-      re.lastIndex = 0;
-      for (;;) {
-        const m = re.exec(line);
-        if (!m) break;
-        const found = m[0];
-        if (found === "") { re.lastIndex++; continue; }
-        // A global regex's lastIndex is the end of the match it found.
-        const index = re.lastIndex - found.length;
-        const pos = L.starts[i] + fresh.byteLen(line.slice(0, index));
-        const len = fresh.byteLen(found);
-        if (scope != null && (pos < scope.start || pos + len > scope.end)) continue;
-        out.push(match(pos, len, found));
-        if (out.length >= MATCH_LIMIT) return;
-      }
-    });
-    return out;
   };
 
   // The status bar's `{search_nav}`: next and previous arrows while a
@@ -147,10 +101,30 @@ export function activate(app) {
     b.render();
   };
 
-  const update = () => {
+  // The active buffer's matches (within the range searched, if any) asked
+  // again, the current one the first at or after the cursor.
+  /** const update: () => Promise<Undefined> */
+  const update = async () => {
     const b = buffer();
     if (!b) return;
-    matches = findAll(b);
+    const n = ++asked;
+    /** let found: Match[] */
+    let found = [];
+    let more = false;
+    let why = "";
+    if (query) {
+      try {
+        const r = await fresh.findInBuffer(app, b, query, { regex: opts.regex, case: opts.case, whole: opts.word }, MATCH_LIMIT);
+        found = r.matches;
+        more = r.truncated;
+        why = r.error;
+      } catch (e) { why = fresh.errorText(e); }
+    }
+    if (n !== asked) return;
+    const scope = scopeOf(b);
+    matches = scope == null ? found : found.filter((m) => m.pos >= scope.start && m.pos + m.len <= scope.end);
+    truncated = more;
+    error = why;
     const v = fresh.activeView(app);
     current = matches.findIndex((m) => m.pos >= (v ? v.cursor() : 0));
     if (current < 0 && matches.length) current = 0;
@@ -159,47 +133,48 @@ export function activate(app) {
   };
 
   const go = async (dir) => {
-    const b = buffer();
     const v = fresh.activeView(app);
-    if (!b || !v || !query) return;
-    if (!b.whole()) {
-      // A huge file: the server finds the next match, as plain text with
-      // case: the toggles would be ignored, so it isn't asked.
-      if (!plainOnly()) { fresh.message(app, "In a huge file, find looks for plain text, case and all: turn off Aa, ab and .*"); return; }
-      const sel = v.selection();
-      const start = dir > 0 ? (sel ? sel.end : v.cursor()) : (sel ? sel.start : v.cursor());
-      const res = await fresh.searchDocument(app, b, query, start, dir < 0);
-      if (res == null) { fresh.message(app, `Not found: ${query}`); return; }
-      matches = [match(res, fresh.byteLen(query), null)];
-      current = 0;
+    if (!v || !query) return;
+    if (!matches.length) { fresh.message(app, error || `Not found: ${query}`); renderBar(); return; }
+    const sel = v.selection();
+    if (dir > 0) {
+      const cur = matches[current];
+      const start = sel != null && cur != null && sel.start === cur.pos ? sel.end : v.cursor();
+      current = matches.findIndex((m) => m.pos >= start && !(sel != null && m.pos === sel.start && sel.end === m.pos + m.len));
+      if (current < 0) current = 0;
     } else {
-      if (!matches.length) { fresh.message(app, `Not found: ${query}`); renderBar(); return; }
-      const at = v.cursor();
-      if (dir > 0) {
-        const sel = v.selection();
-        const cur = matches[current];
-        const start = sel != null && cur != null && sel.start === cur.pos ? sel.end : at;
-        current = matches.findIndex((m) => m.pos >= start && !(sel != null && m.pos === sel.start && sel.end === m.pos + m.len));
-        if (current < 0) current = 0;
-      } else {
-        const sel = v.selection();
-        const start = sel ? sel.start : at;
-        let k = -1;
-        for (let i = 0; i < matches.length; i++) if (matches[i].pos < start) k = i;
-        current = k < 0 ? matches.length - 1 : k;
-      }
+      const start = sel ? sel.start : v.cursor();
+      let k = -1;
+      for (let i = 0; i < matches.length; i++) if (matches[i].pos < start) k = i;
+      current = k < 0 ? matches.length - 1 : k;
     }
     const m = matches[current];
     await v.select(m.pos, m.pos + m.len, { center: true });
-    if (m.text == null) m.text = b.text(m.pos, m.pos + m.len); // found by the server
     mark();
     renderBar();
   };
 
-  // The replacement for match `m`.
-  const replacementFor = (m) => {
-    const text = m.text;
-    return opts.regex && text != null ? text.replace(toRegex(query, false), replacement) : replacement;
+  // The replacements for matches `ms` of buffer `b`: the replacement, or
+  // with a regex its template expanded per match by the editor's
+  // expansion.
+  /** const replacements: (BufferHandle, Match[]) => Promise<String[]> */
+  const replacements = (b, ms) => (opts.regex
+    ? fresh.expandReplacements(app, b, query, { case: opts.case, whole: opts.word }, ms, replacement)
+    : Promise.resolve(ms.map((_m) => replacement)));
+  // Matches `ms` of buffer `b` replaced, as one edit (the last first, so
+  // the earlier offsets stay as they were); the replacements made.
+  /** const replaceIn: (BufferHandle, Match[]) => Promise<String[]> */
+  const replaceIn = async (b, ms) => {
+    const sorted = [...ms].sort((p, q) => q.pos - p.pos);
+    const texts = await replacements(b, sorted);
+    /** const ops: Op[] */
+    const ops = [];
+    sorted.forEach((m, i) => {
+      ops.push(delOp(m.pos, m.len));
+      if (texts[i]) ops.push(insOp(m.pos, texts[i]));
+    });
+    if (ops.length) b.edit(ops);
+    return texts;
   };
 
   // Query replace: ask about the match at or after the cursor (wrapping
@@ -208,14 +183,15 @@ export function activate(app) {
     const b = buffer();
     const v = fresh.activeView(app);
     const q = questionIn(b);
-    if (!q) return;
-    update();
+    if (!q || !b) return;
+    await update();
     let i = matches.findIndex((m) => m.pos >= from);
     if (i >= 0 && q.wrapped && matches[i].pos >= q.start) i = -1;
     if (i < 0 && !q.wrapped) { q.wrapped = true; i = matches.length && matches[0].pos < q.start ? 0 : -1; }
     if (i < 0 || !v) { finishAsking(); return; }
     current = i;
     const m = matches[i];
+    try { shown = (await replacements(b, [m]))[0]; } catch (e) { fresh.message(app, fresh.errorText(e)); finishAsking(); return; }
     await v.select(m.pos, m.pos + m.len, { center: true });
     mark();
     renderBar();
@@ -224,7 +200,6 @@ export function activate(app) {
     const b = buffer();
     const v = fresh.activeView(app);
     if (!b || !v || !query) return;
-    if (!b.whole()) { fresh.message(app, "A huge file is searched by the server: Query Replace needs a file held whole"); return; }
     const sel = v.selection();
     const q = { start: sel ? sel.start : v.cursor(), wrapped: false, done: 0, of: 0 };
     asking.set(b.id, q);
@@ -247,29 +222,23 @@ export function activate(app) {
     const q = questionIn(b);
     const m = matches[current];
     if (!b || !q || !m) { finishAsking(); return; }
-    if (k === "y") {
-      const text = replacementFor(m);
-      b.replace(m.pos, m.pos + m.len, text);
-      q.done++; q.of++;
-      await ask(m.pos + fresh.byteLen(text));
-    } else if (k === "n") {
-      q.of++;
-      await ask(m.pos + Math.max(1, m.len));
-    } else if (k === "a" || k === "!") {
-      // This match and every one after it, back round to where it started.
-      const rest = matches.filter((x) => (q.wrapped ? x.pos >= m.pos && x.pos < q.start : x.pos >= m.pos || x.pos < q.start));
-      /** const ops: Op[] */
-      const ops = [];
-      for (const x of [...rest].sort((p, q) => q.pos - p.pos)) {
-        ops.push(delOp(x.pos, x.len));
-        const text = replacementFor(x);
-        if (text) ops.push(insOp(x.pos, text));
-      }
-      if (ops.length) b.edit(ops);
-      q.done += rest.length; q.of += rest.length;
-      finishAsking();
-      update();
-    } else finishAsking();
+    try {
+      if (k === "y") {
+        const [text] = await replaceIn(b, [m]);
+        q.done++; q.of++;
+        await ask(m.pos + fresh.byteLen(text));
+      } else if (k === "n") {
+        q.of++;
+        await ask(m.pos + Math.max(1, m.len));
+      } else if (k === "a" || k === "!") {
+        // This match and every one after it, back round to where it started.
+        const rest = matches.filter((x) => (q.wrapped ? x.pos >= m.pos && x.pos < q.start : x.pos >= m.pos || x.pos < q.start));
+        await replaceIn(b, rest);
+        q.done += rest.length; q.of += rest.length;
+        finishAsking();
+        await update();
+      } else finishAsking();
+    } catch (e) { fresh.message(app, `Not replaced: ${fresh.errorText(e)}`); finishAsking(); }
   };
 
   // Replace the current match (marked in the buffer) and go to the next.
@@ -278,30 +247,21 @@ export function activate(app) {
     const v = fresh.activeView(app);
     const m = matches[current];
     if (!b || !v || !m) { await go(1); return; }
-    const text = replacementFor(m);
-    b.replace(m.pos, m.pos + m.len, text);
-    await v.setCursor(m.pos + fresh.byteLen(text), { center: false });
-    update();
-    go(1);
+    try {
+      const [text] = await replaceIn(b, [m]);
+      await v.setCursor(m.pos + fresh.byteLen(text), { center: false });
+    } catch (e) { fresh.message(app, `Not replaced: ${fresh.errorText(e)}`); return; }
+    await update();
+    await go(1);
   };
 
-  const replaceAll = () => {
+  const replaceAll = async () => {
     const b = buffer();
     if (!b || !matches.length) return;
-    const re = toRegex(query, false);
-    // One edit, last match first so earlier offsets stay valid.
-    /** const ops: Op[] */
-    const ops = [];
-    for (const m of [...matches].reverse()) {
-      ops.push(delOp(m.pos, m.len));
-      const found = m.text;
-      const text = opts.regex && found != null ? found.replace(re, replacement) : replacement;
-      if (text) ops.push(insOp(m.pos, text));
-    }
     const n = matches.length;
-    b.edit(ops);
-    update();
-    const more = n >= MATCH_LIMIT ? " (the first ones found: Replace All again for more)" : "";
+    const more = truncated ? " (the first ones found: Replace All again for more)" : "";
+    try { await replaceIn(b, matches); } catch (e) { fresh.message(app, `Not replaced: ${fresh.errorText(e)}`); return; }
+    await update();
     fresh.message(app, `Replaced ${fresh.plural(n, "occurrence")}${more}`);
   };
 
@@ -326,7 +286,7 @@ export function activate(app) {
         if (on && !sel) { fresh.message(app, "Select the text to search in first"); return; }
         if (on && sel != null) setScope(b, sel);
         else clearScope(b);
-        update();
+        void update();
       },
     }, "⊂");
   };
@@ -342,12 +302,8 @@ export function activate(app) {
   const renderBar = () => {
     const bar = findBar();
     if (!bar) return;
-    const b = buffer();
-    const q = questionIn(b);
-    const huge = b != null && !b.whole();
-    const count = !query ? "" : error || (huge ? (plainOnly() ? "huge file: Enter searches" : "huge file: plain text only (turn off Aa, ab, .*)") : matches.length ? `${current + 1} of ${matches.length}${matches.length >= MATCH_LIMIT ? "+" : ""}` : "no results");
-    const cur = matches[current];
-    const shown = q != null && cur != null ? replacementFor(cur) : "";
+    const q = questionIn(buffer());
+    const count = !query ? "" : error || (matches.length ? `${current + 1} of ${matches.length}${truncated ? "+" : ""}` : "no results");
     bar.render(ui.col(ui.BOX, [
       ui.row(ui.BOX, [
         ui.input({
@@ -356,11 +312,11 @@ export function activate(app) {
           value: query,
           placeholder: "Find",
           grow: true,
-          onInput: (q) => { query = q; update(); },
+          onInput: (q) => { query = q; void update(); },
           onEnter: (_q, e) => { go(e.shiftKey ? -1 : 1); },
           onKey: (e) => { if (e.key !== "Escape") return false; close(); return true; },
         }),
-        ...toggles(update),
+        ...toggles(() => { void update(); }),
         scopeToggle(),
         ui.text({ ...ui.TEXT, dim: true }, count),
         ui.button({ ...ui.BUTTON, title: "Previous (Shift+Enter)", onClick: () => { go(-1); } }, "↑"),
@@ -411,7 +367,7 @@ export function activate(app) {
     confirmEach = ask;
     asking.clear();
     const bar = fresh.panel(app, { id: "find", title: "Find", place: "bar", onClose: () => { asking.clear(); const ab = buffer(); if (ab) { deco(ab).clear(); clearScope(ab); } } });
-    update();
+    void update();
     bar.focus(replace && query ? "replace" : "find");
   };
   const close = () => { const bar = findBar(); if (bar) bar.close(); };
@@ -425,7 +381,7 @@ export function activate(app) {
     if (!v || !b) return;
     const sel = v.selection();
     const at = matches[current];
-    const onMatch = sel != null && at != null && sel.start === at.pos && sel.end === at.pos + at.len && b.text(sel.start, sel.end) === at.text;
+    const onMatch = sel != null && at != null && sel.start === at.pos && sel.end === at.pos + at.len;
     if (!onMatch) {
       const word = sel ?? fresh.wordAt(app, b, v.cursor());
       const t = word === null ? null : b.text(word.start, word.end);
@@ -433,7 +389,7 @@ export function activate(app) {
       query = opts.regex ? t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") : t;
       if (findBar()) clearScope(b);
       if (sel == null) await v.select(word.start, word.end, { center: false });
-      update();
+      await update();
     }
     await go(dir);
   };
@@ -450,130 +406,7 @@ export function activate(app) {
   // `find_next`, … : keymap.js).
   // The marks of a search made without the bar go with Escape.
   const clearMarks = () => { const b = buffer(); matches = []; current = -1; nav(); if (b) { deco(b).clear(); b.render(); } };
-  fresh.onBuffer(app, "buffer.changed", (b) => { const a = buffer(); if (findBar() != null && a != null && b.id === a.id) update(); });
-  fresh.onBuffer(app, "buffer.activated", (_b) => { if (findBar()) update(); });
+  fresh.onBuffer(app, "buffer.changed", (b) => { const a = buffer(); if (findBar() != null && a != null && b.id === a.id) void update(); });
+  fresh.onBuffer(app, "buffer.activated", (_b) => { if (findBar()) void update(); });
   fresh.on(app, "escape", () => { if (findBar()) close(); else clearMarks(); });
-
-  // ---------------------------------------------------------------- the workspace
-
-  // (`unsearched`: files that could not be searched, with why.)
-  const pq = { query: "", replace: "", results: [], files: 0, truncated: false, unsearched: [], busy: false, error: "" };
-  // The project search runs a moment after typing stops.
-  const later = fresh.debouncer();
-  const runSearch = async () => {
-    if (!pq.query) { pq.results = []; renderPanel(); return; }
-    pq.busy = true;
-    renderPanel();
-    try {
-      const r = await fresh.searchWorkspace(app, pq.query, { regex: opts.regex, case: opts.case, whole: opts.word, max: 5000 });
-      pq.results = r.matches;
-      pq.files = r.files;
-      pq.truncated = r.truncated;
-      pq.unsearched = r.unsearched;
-      pq.error = "";
-    } catch (e) {
-      pq.results = [];
-      pq.error = fresh.errorText(e);
-    }
-    pq.busy = false;
-    renderPanel();
-  };
-  // The results by file: each file's header row, then its matches.
-  /** const rows: () => ResultRow[] */
-  const rows = () => pq.results.flatMap((m, i) => (i === 0 || pq.results[i - 1].path !== m.path ? [fileRow(m.path), matchRow(m)] : [matchRow(m)]));
-  // A match selected (a click, the arrows) shows in the preview tab, the
-  // keyboard staying in the list; Enter or a double-click opens it in a
-  // tab of its own.
-  /** const openMatch: (ProjectMatch, Boolean) => Promise<Undefined> */
-  const openMatch = async (m, preview) => {
-    for (const b of listOf(await fresh.open(app, m.path, { line: m.line + 1, column: 1, place: "tab", preview, focus: !preview }))) {
-      for (const v of listOf(fresh.activeView(app))) {
-        for (const L of listOf(b.lines())) {
-          for (const i of fresh.heldIndex(L, m.line)) {
-            const start = L.starts[i] + m.col;
-            await v.select(start, start + m.len, { center: true });
-          }
-        }
-      }
-    }
-  };
-  const replaceEverywhere = async () => {
-    const byFile = new Map();
-    for (const m of pq.results) {
-      const list = byFile.get(m.path);
-      if (list) list.push(m);
-      else byFile.set(m.path, [m]);
-    }
-    let n = 0, unheld = 0;
-    const re = toRegex(pq.query, false);
-    for (const [path, list] of byFile) {
-      const b = await fresh.load(app, path);
-      const L = b.lines();
-      if (L === null) continue;
-      /** const ops: Op[] */
-      const ops = [];
-      for (const m of [...list].reverse()) {
-        // A match in a part of a huge file not held here is left alone.
-        const found = fresh.heldIndex(L, m.line).map((i) => L.starts[i] + m.col)
-          .flatMap((start) => listOf(b.text(start, start + m.len)).map((old) => ({ start, old })));
-        if (found.length === 0) unheld++;
-        for (const { start, old } of found) {
-          ops.push(delOp(start, m.len));
-          const text = opts.regex ? old.replace(re, pq.replace) : pq.replace;
-          if (text) ops.push(insOp(start, text));
-          n++;
-        }
-      }
-      b.edit(ops);
-    }
-    const left = unheld > 0 ? `; ${unheld} in parts of huge files not loaded were left` : "";
-    fresh.message(app, `Replaced ${n} match${n === 1 ? "" : "es"} in ${byFile.size} file(s)${left}; not saved yet (Save All)`);
-    runSearch();
-  };
-  const renderPanel = () => {
-    const panel = fresh.shown(app, "project-search");
-    if (!panel) return;
-    const unsearched = pq.unsearched.length === 0 ? "" : ` · ${pq.unsearched.length} file(s) not searched (${pq.unsearched[0].path}: ${pq.unsearched[0].why})`;
-    const status = pq.busy ? "searching…" : pq.error ? pq.error : pq.query ? `${pq.results.length}${pq.truncated ? "+" : ""} matches in ${pq.files} files${unsearched}` : "";
-    panel.render(ui.col(ui.BOX, [
-      ui.row(ui.BOX, [
-        ui.input({
-          ...ui.INPUT,
-          key: "q",
-          value: pq.query,
-          placeholder: "Search the workspace",
-          grow: true,
-          list: ["results"],
-          onInput: (q) => { pq.query = q; later("search", 250, () => { runSearch(); }); },
-          onEnter: () => { runSearch(); },
-        }),
-        ...toggles(() => { update(); runSearch(); }),
-        ui.input({ ...ui.INPUT, key: "r", value: pq.replace, placeholder: "Replace with", grow: true, onInput: (r) => { pq.replace = r; } }),
-        ui.button({ ...ui.BUTTON, onClick: () => { replaceEverywhere(); }, disabled: !pq.results.length }, "Replace All"),
-        ui.text({ ...ui.TEXT, dim: true }, status),
-      ]),
-      ui.list({
-        ...ui.listProps("results", rows(), (r) => r.kind === "file"
-          ? ui.text({ ...ui.TEXT, bold: true }, r.path)
-          : ui.row(ui.BOX, [ui.text({ ...ui.TEXT, dim: true }, `  ${r.m.line + 1}:${r.m.col + 1}`), ui.text({ ...ui.TEXT, mono: true }, r.m.text.trim())])),
-        header: (r) => r.kind === "file",
-        onSelect: (r) => { if (r.kind === "match") openMatch(r.m, true); },
-        onActivate: (r) => { if (r.kind === "match") openMatch(r.m, false); },
-      }),
-    ]));
-  };
-  const openPanel = () => {
-    const v = fresh.activeView(app);
-    const sel = v === null ? null : v.selection();
-    if (v !== null && sel !== null && v.buffer.whole()) {
-      const t = v.buffer.text(sel.start, sel.end);
-      if (t != null && !t.includes("\n")) pq.query = t;
-    }
-    const panel = fresh.panel(app, { id: "project-search", title: "Search", place: "bottom", onClose: null });
-    renderPanel();
-    panel.focus("q");
-    if (pq.query) runSearch();
-  };
-  // Its key is the editor's `open_live_grep` (keymap.js).
-  fresh.register(app, "search.project", { title: "Search in Workspace…", hidden: false, run: openPanel });
 }

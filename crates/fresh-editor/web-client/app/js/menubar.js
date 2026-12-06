@@ -127,7 +127,6 @@ const MENUS = [
     cmd("search.queryReplace", "Query Replace…"),
     cmd("search.findNext", "Find Next"),
     cmd("search.findPrevious", "Find Previous"),
-    cmd("search.project", "Search in Workspace…"),
     SEP,
     cmd("edit.deleteLine", "Delete Line"),
     cmd("edit.duplicateLine", "Duplicate Line"),

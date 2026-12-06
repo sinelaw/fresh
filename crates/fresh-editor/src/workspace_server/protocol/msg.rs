@@ -57,7 +57,6 @@ null_or!(null_or_rows, default_rows, u16);
 null_or!(null_or_yes, yes, bool);
 null_or!(null_or_before, default_before, usize);
 null_or!(null_or_after, default_after, usize);
-null_or!(null_or_max, default_max, usize);
 
 /// A field that is absent (unchanged: `None`), `null` (cleared:
 /// `Some(None)`) or a value (`Some(Some(v))`).
@@ -1261,17 +1260,6 @@ fn default_after() -> usize {
     400
 }
 
-/// The next match of `query` from byte offset `from` (or before it).
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct DocSearch {
-    pub doc: u64,
-    pub query: String,
-    pub from: usize,
-    #[serde(default, deserialize_with = "null_default")]
-    pub backward: bool,
-}
-request!(DocSearch, "doc.search", Found);
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Found {
     pub pos: Option<usize>,
@@ -1866,28 +1854,6 @@ pub struct FsUnwatch {
 }
 request!(FsUnwatch, "fs.unwatch", Empty);
 
-/// Matches of `query` across the project's files, unsaved documents as
-/// they are.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct SearchProject {
-    pub query: String,
-    #[serde(default, deserialize_with = "null_default")]
-    pub regex: bool,
-    #[serde(default, deserialize_with = "null_default")]
-    pub case: bool,
-    #[serde(default, deserialize_with = "null_default")]
-    pub whole: bool,
-    #[serde(default = "default_max", deserialize_with = "null_or_max")]
-    pub max: usize,
-}
-// `{matches: [{path, line, col, len, text}], files, truncated,
-// unsearched: [{path, why}]}`.
-request!(SearchProject, "search.project", Value);
-
-fn default_max() -> usize {
-    5000
-}
-
 /// Start the editor's project search (a plugin's `beginSearch`) as the
 /// client's search `search`: its matches come as `search.found` events
 /// (`{search, matches, done, truncated, error}`, each match as the
@@ -2286,12 +2252,6 @@ mod tests {
         assert_eq!(set.name, None, "absent leaves it");
 
         // A null option reads as its default, as an absent one.
-        let search: SearchProject = serde_json::from_value(json!({
-            "query": "x", "regex": null, "case": true, "max": null
-        }))
-        .unwrap();
-        assert!(!search.regex && search.case && !search.whole);
-        assert_eq!(search.max, 5000);
         let term: TermOpen = serde_json::from_value(json!({"rows": null})).unwrap();
         assert_eq!((term.cols, term.rows), (80, 24));
 
