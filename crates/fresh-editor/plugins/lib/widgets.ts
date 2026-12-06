@@ -128,12 +128,17 @@ export function hintBar(entries: HintEntry[]): WidgetSpec {
  * `note`, a `count`, a `key`, a `warning`, an `error` — so each client
  * draws it its own way: the terminal in the theme's colours, the browser
  * as a class a skin styles. Prefer it to a `style` that spells out the
- * same inks; keep `style` for an ink that is the row's own. */
+ * same inks; keep `style` for an ink that is the row's own.
+ *
+ * With a `labelWidth`, the label sits in a form's field column; a
+ * `caption` then fills the label column beside it, as a control's label
+ * does (`Remote: origin`): a value shown on the form's grid, not edited. */
 export function label(
   content: string | StyledSegment[],
   options?: {
     style?: Partial<OverlayOptions>;
     labelWidth?: number;
+    caption?: string;
     wrap?: boolean;
     elide?: Elide;
     role?: LabelRole;
@@ -149,6 +154,7 @@ export function label(
   };
   if (typeof content !== "string") spec.segments = content;
   if (options?.style !== undefined) spec.style = options.style;
+  if (options?.caption !== undefined) spec.caption = options.caption;
   return spec;
 }
 
@@ -523,9 +529,11 @@ export function flexSpacer(key?: string): WidgetSpec {
  * without the plugin computing the width itself. This is the
  * declarative analogue of `flexSpacer()`: express "a rule here",
  * let the host (which owns the width) size it. Optional `style`
- * picks the colour (e.g. a dim `fg` for a quiet separator). */
+ * picks the colour (e.g. a dim `fg` for a quiet separator). With a
+ * `title` it heads a section: the title at its start, as a heading
+ * (`NAME ───` in a terminal; a browser draws its own heading and line). */
 export function divider(
-  options?: { ch?: string; style?: Partial<OverlayOptions>; key?: string },
+  options?: { ch?: string; style?: Partial<OverlayOptions>; key?: string; title?: string },
 ): WidgetSpec {
   // Omit unset keys rather than passing `undefined`: the plugin bridge
   // turns a present `undefined` into JSON `null`, which fails to
@@ -533,6 +541,7 @@ export function divider(
   const spec: WidgetSpec = { kind: "divider", ch: options?.ch ?? "─" };
   if (options?.style !== undefined) spec.style = options.style;
   if (options?.key !== undefined) spec.key = options.key;
+  if (options?.title !== undefined) spec.title = options.title;
   return spec;
 }
 

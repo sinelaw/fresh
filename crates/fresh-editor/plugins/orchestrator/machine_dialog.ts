@@ -5,7 +5,7 @@
 
 import { PathPicker } from "../lib/pickers.ts";
 import { FloatingWidgetPanel, type WidgetEvt, type WidgetSpec, button, col, endRow, flexSpacer, label, radio, row, spacer } from "../lib/widgets.ts";
-import { FORM_LABEL_W, NOTE_STYLE, WARN_STYLE, applyTextChange, field, fieldColumnRow, fieldOf, footerRule, formLabel, splitLabel, withAccel } from "./form_widgets.ts";
+import { FORM_LABEL_W, NOTE_STYLE, WARN_STYLE, applyTextChange, field, fieldColumnRow, fieldOf, footerRule, formLabel, readout, splitLabel, withAccel } from "./form_widgets.ts";
 import { type Machines, machineById, newMachineId, refreshSshHosts, removeMachine, sshTargetParts, testMachine, unaddedSshHosts, upsertMachine } from "./machines.ts";
 import { type Projects, browseSource } from "./repositories.ts";
 import { parseSshTarget, sshResolvedTarget } from "./ssh.ts";
@@ -301,10 +301,9 @@ function buildMachineDialogSpec(md: MachineDialog): WidgetSpec {
   return col(...children);
 }
 
-// A read-only row in the form's label column: `Label: value`, no brackets.
-// The value is one column in, where a field's text starts after its `[`.
+// A read-only row on the form's grid: `Label: value`, no brackets.
 function machineFact(key: string, value: StyledSegment[]): WidgetSpec {
-  return label([{ text: `${formLabel(key).padStart(FORM_LABEL_W)}:  ` }, ...value]);
+  return readout(formLabel(key), value);
 }
 
 // The last test: one running now, the answer it gave, or the one before.

@@ -35,14 +35,14 @@
  *   | {kind: "row", key: String, children: WSpec[], wrap: Boolean, justifyEnd: Boolean}
  *   | {kind: "col", key: String, children: WSpec[]}
  *   | {kind: "hintBar", key: String, entries: WHint[]}
- *   | {kind: "label", key: String, text: String, segments: WSegment[], style: Style | Null, labelWidth: Number, wrap: Boolean, elide: String, role: String}
+ *   | {kind: "label", key: String, text: String, segments: WSegment[], style: Style | Null, labelWidth: Number, caption: String, wrap: Boolean, elide: String, role: String}
  *   | {kind: "raw", key: String, entries: Entry[]}
  *   | {kind: "toggle", key: String, checked: Boolean, label: String, labelFirst: Boolean, labelWidth: Number, disabled: Boolean, indeterminate: Boolean}
  *   | {kind: "dropdown", key: String, options: String[], selectedIndex: Number, label: String, labelWidth: Number, placeholder: String}
  *   | {kind: "radio", key: String, options: String[], selectedIndex: Number, label: String, labelWidth: Number}
  *   | {kind: "button", key: String, label: String, intent: String, disabled: Boolean, focusable: Boolean, bare: Boolean, fullWidth: Boolean, style: Style | Null, hoverStyle: Style | Null}
  *   | {kind: "spacer", key: String, cols: Number, flex: Boolean}
- *   | {kind: "divider", key: String, ch: String, style: Style | Null}
+ *   | {kind: "divider", key: String, ch: String, style: Style | Null, title: String}
  *   | {kind: "list", key: String, items: Entry[], itemSpecs: WSpec[], itemKeys: String[], selectedIndex: Number, visibleRows: Number, focusable: Boolean, typeAhead: Boolean}
  *   | {kind: "tree", key: String, nodes: WNode[], itemKeys: String[], selectedIndex: Number, visibleRows: Number, expandedKeys: String[], checkable: Boolean, itemHeight: Number, cardBorders: Boolean, indentCols: Number, toggleOnClick: Boolean}
  *   | {kind: "text", key: String, value: String, cursorByte: Number, label: String, placeholder: String, rows: Number, minRows: Number, maxRows: Number, fieldWidth: Number, fullWidth: Boolean, completions: String[], labelWidth: Number, readOnly: Boolean, combo: Boolean, markdown: Boolean}

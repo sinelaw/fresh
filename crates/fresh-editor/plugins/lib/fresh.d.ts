@@ -2803,6 +2803,12 @@ type WidgetSpec = {
 	*/
 	ch: string;
 	/**
+	* What the rule heads: a section's name, at its start
+	* (`NAME ───` in a terminal; a browser draws its own heading and
+	* line). Unset or empty: a plain rule.
+	*/
+	title?: string | null;
+	/**
 	* Optional whole-rule styling (e.g. a dim `fg`). Same shape as a
 	* styled segment's `style`.
 	*/
@@ -3185,6 +3191,12 @@ type WidgetSpec = {
 	* this label width. `0` = flush left.
 	*/
 	labelWidth: number;
+	/**
+	* With a `label_width`: what the label column holds beside the
+	* text, as a control's label (`Remote: origin`). The text is then
+	* a value shown on the form's grid, not edited.
+	*/
+	caption?: string | null;
 	/**
 	* Two or more styled runs on the one row — a state glyph in the
 	* state's colour, then the name it belongs to. When non-empty

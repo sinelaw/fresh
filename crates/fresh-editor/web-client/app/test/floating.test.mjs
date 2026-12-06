@@ -28,6 +28,7 @@ function floats() {
     typed: (e) => (e.key.length === 1 ? e.key : ""),
     editorKey: (k) => { asked.editorKeys.push(k); },
     metrics: () => ({ cw: 10, lh: 20 }),
+    textWidth: (t) => t.length * 0.6,
   });
   const mem = memoryBackend();
   const chrome = new Chrome();

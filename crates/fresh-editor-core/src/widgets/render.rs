@@ -1740,6 +1740,33 @@ pub fn render_label(
     segments: &[StyledSegment],
     role: LabelRole,
 ) -> TextPropertyEntry {
+    render_label_captioned(
+        text,
+        style,
+        label_width,
+        None,
+        marker_gutter,
+        panel_width,
+        segments,
+        role,
+    )
+}
+
+/// [`render_label`] with a `caption` in the label column, laid out as a
+/// form control's label is (`{gutter}{caption}: {text}`): a value shown,
+/// not edited, on the form's grid. Without a label column (`label_width`
+/// 0, or none left on a narrow panel) the caption is dropped with it.
+#[allow(clippy::too_many_arguments)]
+pub fn render_label_captioned(
+    text: &str,
+    style: Option<&OverlayOptions>,
+    label_width: u32,
+    caption: Option<(&str, LabelAlign)>,
+    marker_gutter: bool,
+    panel_width: u32,
+    segments: &[StyledSegment],
+    role: LabelRole,
+) -> TextPropertyEntry {
     let style = role_under(role, style);
     let style = style.as_ref();
     let marker = focus_gutter_prefix(false, marker_gutter);
@@ -1750,7 +1777,13 @@ pub fn render_label(
     );
     let mut prefix = String::with_capacity(marker.len() + indent);
     prefix.push_str(marker);
-    prefix.extend(std::iter::repeat_n(' ', indent));
+    match caption {
+        Some((c, align)) if indent >= 2 => {
+            prefix.push_str(&fit_label(c, indent - 2, align));
+            prefix.push_str(": ");
+        }
+        _ => prefix.extend(std::iter::repeat_n(' ', indent)),
+    }
 
     // Styled runs carry their own inks, so the row is handed on as segments
     // for `normalize_widths` to concatenate — the same path a plugin's own

@@ -2277,7 +2277,9 @@ fn node_body(spec: &WidgetSpec, width: u16, cx: &Ctx<'_>, site: Site) -> Node<Ui
         // whatever that width settled on. The dock's one-column divergence
         // goes with it — there is no parameter left to disagree with the
         // laid width.
-        WidgetSpec::Divider { ch, style, .. } => {
+        WidgetSpec::Divider {
+            ch, style, title, ..
+        } => {
             let glyph = match ch.is_empty() {
                 true => "─",
                 false => ch.as_str(),
@@ -2286,11 +2288,28 @@ fn node_body(spec: &WidgetSpec, width: u16, cx: &Ctx<'_>, site: Site) -> Node<Ui
                 Some(o) => ink_of(o, &cx.surface),
                 None => cx.surface.clone(),
             };
-            row()
+            let rule = row()
                 .rule(glyph)
                 .theme(ink.to_string())
                 .w(Sizing::Auto)
-                .h(Sizing::Cells(1))
+                .h(Sizing::Cells(1));
+            // A titled rule: its title, a heading, painted over the start of
+            // the rule it heads (`NAME ───`).
+            match title.as_deref().filter(|t| !t.is_empty()) {
+                Some(t) => rule.child(entry_row(
+                    &crate::widgets::render_label(
+                        &format!("{t} "),
+                        None,
+                        0,
+                        cx.marker_gutter,
+                        width as u32,
+                        &[],
+                        fresh_core::api::LabelRole::Heading,
+                    ),
+                    &cx.surface,
+                )),
+                None => rule,
+            }
         }
         // The formatter is the runtime's own: what a hint row *says* is domain
         // knowledge and does not move.
@@ -2303,16 +2322,18 @@ fn node_body(spec: &WidgetSpec, width: u16, cx: &Ctx<'_>, site: Site) -> Node<Ui
             text,
             style,
             label_width,
+            caption,
             segments,
             wrap,
             elide,
             role,
             ..
         } => {
-            let entry = crate::widgets::render_label(
+            let entry = crate::widgets::render_label_captioned(
                 text,
                 style.as_ref(),
                 *label_width,
+                caption.as_deref().map(|c| (c, cx.label_align)),
                 cx.marker_gutter,
                 width as u32,
                 segments,
@@ -6874,6 +6895,7 @@ pub(crate) mod tests {
             text: text.into(),
             style: None,
             label_width,
+            caption: None,
             segments: Vec::new(),
             wrap,
             elide,
@@ -7027,6 +7049,7 @@ pub(crate) mod tests {
             child: Box::new(WidgetSpec::Divider {
                 ch: "─".into(),
                 style: None,
+                title: None,
                 key: None,
             }),
             width_pct: None,
@@ -8468,6 +8491,7 @@ pub(crate) mod tests {
         let rule = WidgetSpec::Divider {
             ch: String::new(),
             style: None,
+            title: None,
             key: None,
         };
         let mut ui: Ui<UiMsg> = Ui::new();

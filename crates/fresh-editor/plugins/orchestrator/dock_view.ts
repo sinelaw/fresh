@@ -10,7 +10,7 @@ import { STATE_SYMBOL, sessionState } from "./agent_state.ts";
 import { type DockMenuState, type DockNode, type DockUi } from "./dock_state.ts";
 import { DATE_BUCKETS, type DateBucket, FOLDER_NODE_PREFIX, childFoldersOf, dateBucketOf, dockGroupBy, folderById, folderNodeKey, folderOfSession, isPinned, lastInteractionMs, sessionLastActiveDay, sessionNodeKey } from "./dock_store.ts";
 import { EXTERNAL_GROUPS, type ExternalGroup, LIVE_NODE_PREFIX, PINNED_VIEW_ID, dateViewId, desktopLink, dockExpandedKeys, externalFeed, externalFolderId, externalFolderOf, externalGroupKey, externalGroupName, externalGroupOf, externalGroupProblems, externalPlan, externalUnrepresented, isExternalFolder, isViewFolder, liveByKey, liveInfoLines, liveNodeKey, liveTail, teleportedWorkspace } from "./external.ts";
-import { SECTION_STYLE, footerRule, withAccel } from "./form_widgets.ts";
+import { footerRule, withAccel } from "./form_widgets.ts";
 import { actionEligible, buildConfirmBody, busyAction } from "./lifecycle.ts";
 import { pendingActionable, pendingMsgFg } from "./placeholder.ts";
 import { allSessions, getSession, sessionEntries, sessionIds, stableOrderKey, ownsWindow } from "./sessions.ts";
@@ -1340,41 +1340,29 @@ export function dockTreeExpandedKeys(dk: DockUi, t: DockTree): string[] {
   return dockExpandedKeys(dk.external);
 }
 
-// The header's Menu offers its options as `MenuOption`s, grouped below. The
-// `●` / `[✓]` marks the applied choice.
-
-export interface MenuOption {
-  key: string; // action key, e.g. "main:folder"
-  label: string;
-  marked?: boolean;
-}
-
 // The header's Menu, as groups: actions on the left (they open something),
-// the dock's settings on the right (they flip in place, marked as the
-// controls they are: `(•)` for the one view, `[✓]` for each switch), and
-// hiding the dock on its own below.
-export interface DockMenuGroup {
-  heading: string;
-  side: "left" | "right";
-  opts: MenuOption[];
-}
+// the dock's settings on the right (they flip in place: the one view and the
+// one grouping are choices, each show switch a toggle), and the project
+// scope below them.
+export type DockMenuGroup =
+  | { heading: string; side: "left"; kind: "actions"; opts: { key: string; label: string }[] }
+  | { heading: string; side: "right"; kind: "choice"; key: string; opts: { key: string; label: string }[]; selected: number }
+  | { heading: string; side: "right"; kind: "switches"; opts: { key: string; label: string; on: boolean }[] };
 
 export function dockMainGroups(dk: DockUi): DockMenuGroup[] {
   if (!dk.openDialog) return [];
-  const projWord = dk.openDialog.projectFilter === null
-    ? editor.t("dock.all_projects")
-    : editor.pathBasename(dk.openDialog.projectFilter);
-  const radio = (on: boolean): string => (on ? "(•) " : "( ) ");
-  const check = (on: boolean): string => (on ? "[✓] " : "[ ] ");
+  const feed = externalFeed();
   return [
     {
       heading: editor.t("dock.menu_h_create"),
       side: "left",
+      kind: "actions",
       opts: [{ key: "main:folder", label: editor.t("dock.new_menu_folder") }],
     },
     {
       heading: editor.t("dock.menu_h_manage"),
       side: "left",
+      kind: "actions",
       opts: [
         { key: "main:machines", label: editor.t("dock.menu_machines") },
         { key: "main:discover", label: editor.t("dock.menu_discover") },
@@ -1383,44 +1371,52 @@ export function dockMainGroups(dk: DockUi): DockMenuGroup[] {
     {
       heading: editor.t("dock.menu_h_view"),
       side: "right",
+      kind: "choice",
+      key: "main:view",
       opts: [
-        { key: "main:view:compact", label: radio(dk.dockView === "compact") + editor.t("dock.menu_view_compact") },
-        { key: "main:view:card", label: radio(dk.dockView === "card") + editor.t("dock.menu_view_card") },
+        { key: "main:view:compact", label: editor.t("dock.menu_view_compact") },
+        { key: "main:view:card", label: editor.t("dock.menu_view_card") },
       ],
+      selected: dk.dockView === "card" ? 1 : 0,
     },
     {
       heading: editor.t("dock.menu_h_group"),
       side: "right",
+      kind: "choice",
+      key: "main:group",
       opts: [
-        { key: "main:group:folders", label: radio(dockGroupBy() === "folders") + editor.t("dock.menu_group_folders") },
-        { key: "main:group:date", label: radio(dockGroupBy() === "date") + editor.t("dock.menu_group_date") },
+        { key: "main:group:folders", label: editor.t("dock.menu_group_folders") },
+        { key: "main:group:date", label: editor.t("dock.menu_group_date") },
       ],
+      selected: dockGroupBy() === "date" ? 1 : 0,
     },
     {
       heading: editor.t("dock.menu_h_show"),
       side: "right",
+      kind: "switches",
       opts: [
-        { key: "main:empty", label: check(!dk.openDialog.hideTrivial) + editor.t("dock.show_empty") },
-        { key: "main:worktrees", label: check(dk.openDialog.showWorktrees) + editor.t("dock.all_worktrees") },
-        // The external sessions source that reads the Claude CLI's sign-in and a
-        // private API, switchable here rather than only in Settings.
+        { key: "main:empty", label: editor.t("dock.show_empty"), on: !dk.openDialog.hideTrivial },
+        { key: "main:worktrees", label: editor.t("dock.all_worktrees"), on: dk.openDialog.showWorktrees },
         // The Claude sources, off until asked for: each runs the user's Claude
-        // CLI, and the cloud one reads its sign-in and a private API.
-        ...(externalFeed()
+        // CLI, and the cloud one reads its sign-in and a private API —
+        // switchable here rather than only in Settings.
+        ...(feed
           ? [
-            {
-              key: "main:claude-local",
-              label: check(externalFeed()!.claudeLocalEnabled()) + editor.t("dock.claude_local"),
-            },
-            {
-              key: "main:claude-cloud",
-              label: check(externalFeed()!.claudeCloudEnabled()) + editor.t("dock.claude_cloud"),
-            },
+            { key: "main:claude-local", label: editor.t("dock.claude_local"), on: feed.claudeLocalEnabled() },
+            { key: "main:claude-cloud", label: editor.t("dock.claude_cloud"), on: feed.claudeCloudEnabled() },
           ]
           : []),
       ],
     },
   ];
+}
+
+// The option a Menu choice's `index` names (none: no such option).
+export function mainMenuChoice(dk: DockUi, choiceKey: string, index: number): string | null {
+  for (const g of dockMainGroups(dk)) {
+    if (g.kind === "choice" && g.key === choiceKey) return g.opts[index]?.key ?? null;
+  }
+  return null;
 }
 
 // A dropdown/context-menu row. Menu entries are *rows in a list*, not
@@ -1478,45 +1474,35 @@ export const MAIN_MENU_PROJECT_KEY = "mm-project";
 
 export function buildMainMenuSpec(dk: DockUi): WidgetSpec {
   const groups = dockMainGroups(dk);
-  const colW = (which: DockMenuGroup["side"]): number => Math.max(
-    ...groups.filter((g) => g.side === which)
-      .flatMap((g) => [editor.stringWidth(g.heading), ...g.opts.map((o) => editor.stringWidth(o.label))]),
-  ) + 3;
-  const leftW = colW("left");
-  const rightW = colW("right");
-  const text = (t: string, w: number, style?: Partial<OverlayOptions>): WidgetSpec =>
-    ({ kind: "raw", entries: [styledRow([style ? { text: t.padEnd(w), style } : { text: t.padEnd(w) }])] });
-  const column = (which: DockMenuGroup["side"], w: number): WidgetSpec[] => {
-    const out: WidgetSpec[] = [];
-    groups.filter((g) => g.side === which).forEach((g, i) => {
-      if (i > 0) out.push(text("", w));
-      out.push(text(` ${g.heading.toUpperCase()}`, w, SECTION_STYLE));
-      out.push(...g.opts.map((o) =>
-        button(` ${o.label}`.padEnd(w), { key: MAIN_MENU_PREFIX + o.key, bare: true })));
-    });
-    return out;
+  // A group: its heading, then its controls — an action a menu row, a
+  // choice one radio group, a switch a toggle.
+  const group = (g: DockMenuGroup): WidgetSpec[] => {
+    const head = label(g.heading.toUpperCase(), { role: "heading" });
+    if (g.kind === "actions") return [head, ...g.opts.map((o) => menuItemButton(o.label, MAIN_MENU_PREFIX + o.key))];
+    if (g.kind === "choice") {
+      return [head, radio(g.opts.map((o) => o.label), { selectedIndex: g.selected, key: MAIN_MENU_PREFIX + g.key })];
+    }
+    return [head, ...g.opts.map((o) => toggle(o.on, o.label, { key: MAIN_MENU_PREFIX + o.key }))];
   };
-  const left = column("left", leftW);
-  const right = column("right", rightW);
+  // The groups of a side down a column, a blank between two.
+  const column = (which: DockMenuGroup["side"]): WidgetSpec[] =>
+    groups.filter((g) => g.side === which).flatMap((g, i) => [...(i > 0 ? [spacer(0)] : []), ...group(g)]);
   // The project filter is a real dropdown: it drops its list where it
   // sits, over the panel, and scrolls when there are many projects.
   const projects = dockProjectOptions(dk);
   const cur = dk.openDialog?.projectFilter ?? null;
   const at = cur === null ? 0 : projects.indexOf(cur) + 1;
-  right.push(text("", rightW));
-  right.push(text(` ${editor.t("dock.menu_h_project").toUpperCase()}`, rightW, SECTION_STYLE));
-  right.push(row(spacer(1), dropdown([editor.t("dock.all_projects"), ...projects.map(projectLabel)], {
-    selectedIndex: Math.max(0, at),
-    key: MAIN_MENU_PROJECT_KEY,
-  })));
-  // Two columns side by side, one rule between them: each line is a row of
-  // single-line cells, so the panel stays as wide as its content.
-  const rule = text(" │ ", 3, { fg: "ui.popup_border_fg" });
-  const lines: WidgetSpec[] = [];
-  for (let i = 0; i < Math.max(left.length, right.length); i++) {
-    lines.push(row(left[i] ?? text("", leftW), rule, right[i] ?? text("", rightW)));
-  }
-  return col(...lines);
+  const right = [
+    ...column("right"),
+    spacer(0),
+    label(editor.t("dock.menu_h_project").toUpperCase(), { role: "heading" }),
+    dropdown([editor.t("dock.all_projects"), ...projects.map(projectLabel)], {
+      selectedIndex: Math.max(0, at),
+      key: MAIN_MENU_PROJECT_KEY,
+    }),
+  ];
+  // Two columns side by side, the actions and the settings.
+  return row(col(...column("left")), spacer(3), col(...right));
 }
 
 // The dialog spec: a titled section with a "Folder name:" field, an

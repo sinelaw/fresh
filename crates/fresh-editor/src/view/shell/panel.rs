@@ -1797,6 +1797,7 @@ mod tests {
                 WidgetSpec::Divider {
                     ch: String::new(),
                     style: None,
+                    title: None,
                     key: None,
                 },
                 raw(" Esc closes"),

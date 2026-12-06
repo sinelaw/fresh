@@ -662,6 +662,7 @@ pub fn settings_items_to_widget(items: &[super::items::SettingItem]) -> WidgetSp
                     children.push(WidgetSpec::Divider {
                         ch: "─".to_string(),
                         style: None,
+                        title: None,
                         key: None,
                     });
                 }

@@ -43,6 +43,7 @@ import { viewOf } from "#plugin-scope";
  *   typed: (Ev) => String,
  *   editorKey: (String) => Undefined,
  *   metrics: () => {cw: Number, lh: Number},
+ *   textWidth: (String) => Number,
  * } */
 
 // What holds a panel: the buffer it is mounted into (none: a floating
@@ -156,6 +157,18 @@ function entryView(b, key, cls, e) {
 // A width in character cells (none: 0) as CSS.
 /** function cells(b: Builder, prop: String, n: Number) => Undefined */
 function cells(b, prop, n) { if (n > 0) b.style(prop, `${n}ch`); }
+
+// The captions in `s` that are in its form's caption column (a control's
+// label with a `labelWidth`; a toggle's, when its label comes first).
+/** function captions(s: WSpec) => String[] */
+function captions(s) {
+  if (s.kind === "row" || s.kind === "col") return s.children.flatMap(captions);
+  if (s.kind === "labeledSection" || s.kind === "overlay") return captions(s.child);
+  if (s.kind === "text" || s.kind === "dropdown" || s.kind === "radio") return s.labelWidth > 0 ? [s.label] : [];
+  if (s.kind === "toggle") return s.labelFirst && s.labelWidth > 0 ? [s.label] : [];
+  if (s.kind === "label") return s.labelWidth > 0 && s.caption !== "" ? [s.caption] : [];
+  return [];
+}
 
 // The keys a focused text field takes itself, as the editor's field does
 // (typing, moving its caret, editing): the browser's field does them.
@@ -537,6 +550,11 @@ export class PluginPanel {
     b.open("div", "wpanel", "wpanel" + (this.active ? " active" : "") + (this.holder.page ? " page" : ""));
     b.attr("tabindex", "-1");
     for (const cols of this.compose === null ? [] : [this.compose]) b.style("max-width", `${cols}ch`);
+    // The page lays the panel's form out itself: its controls' captions
+    // in a column as wide as the widest of them (`labelWidth` says a
+    // caption is in it, not how wide it is), the controls after it.
+    const { textWidth } = this.runtime.host;
+    b.style("--wlabel", `${Math.max(0, ...captions(this.spec).map((t) => textWidth(t)))}em`);
     if (this.holder.page) {
       b.on("scroll", (e) => { this.scrolled = e.scrollTop; });
       for (const y of this.scrollTo) { b.prop("scrollTop", String(y)); c.once(); }
@@ -620,13 +638,22 @@ export class PluginPanel {
       b.close();
       return;
     }
+    // A spacer parts what is either side of it (a flex one pushes them
+    // apart): by the page's own gap, not by its cells.
     if (s.kind === "spacer") {
       b.leaf("span", id, s.flex ? "wspacer flex" : "wspacer", "");
-      cells(b, "width", s.cols);
       return;
     }
+    // A rule (its glyph is the terminal's); titled, it heads a section:
+    // the page's heading, the line after it.
     if (s.kind === "divider") {
-      b.leaf("div", id, "wdivider", "");
+      if (s.title === "") b.leaf("div", id, "wdivider", "");
+      else {
+        b.open("div", id, "wdivider titled");
+        b.attr("role", "heading");
+        b.leaf("span", "title", "wdivider-title", s.title);
+        b.close();
+      }
       { const st = s.style; if (st !== null) b.attr("style", cssOf(drawnOf(st))); }
       return;
     }
@@ -649,7 +676,9 @@ export class PluginPanel {
       return;
     }
     if (s.kind === "labeledSection") {
-      b.open("fieldset", id, "wsection");
+      // Unnamed, it frames nothing the page's controls do not frame
+      // themselves (a field's box): it is only what it holds.
+      b.open("fieldset", id, s.label !== "" ? "wsection" : "wsection bare");
       if (s.widthPct > 0) b.style("flex", `0 0 ${s.widthPct}%`);
       cells(b, "width", s.widthCols);
       if (s.label !== "") b.leaf("legend", "legend", "", s.label);
@@ -675,20 +704,26 @@ export class PluginPanel {
     this.tree(b, c, s, id);
   }
 
-  // A control's label before it, `width` cells wide (none: as wide as it
-  // is).
+  // A control's label before it: in the panel's caption column when it
+  // has a `width` (none: as wide as it is).
   /** method caption(b: Builder, text: String, width: Number) => Undefined */
   caption(b, text, width) {
     if (text === "" && width <= 0) return;
-    b.leaf("span", "caption", "wcaption", text);
-    cells(b, "min-width", width);
+    b.leaf("span", "caption", width > 0 ? "wcaption column" : "wcaption", text);
   }
 
   /** method label(b: Builder, s: WSpec, id: String) => Undefined */
   label(b, s, id) {
     if (s.kind !== "label") return;
-    b.open("span", id, "wlabel" + (s.role !== "plain" ? ` ${s.role}` : "") + (s.wrap ? " wrap" : "") + (s.elide !== "none" ? ` elide ${s.elide}` : ""));
-    cells(b, "min-width", s.labelWidth);
+    // With a `labelWidth`, it is in the form's field column: after the
+    // caption column (an empty one is that column, left blank), or beside
+    // its caption, a value shown on the form's grid.
+    const captioned = s.labelWidth > 0 && s.caption !== "";
+    if (captioned) {
+      b.open("div", id, "wreadout");
+      this.caption(b, s.caption, s.labelWidth);
+    }
+    b.open("span", captioned ? "value" : id, "wlabel" + (s.role !== "plain" ? ` ${s.role}` : "") + (s.wrap ? " wrap" : "") + (s.elide !== "none" ? ` elide ${s.elide}` : "") + (s.labelWidth > 0 && !captioned ? " infield" : ""));
     { const st = s.style; if (st !== null) b.attr("style", cssOf(drawnOf(st))); }
     if (s.segments.length === 0) b.text(s.text);
     s.segments.forEach((g, i) => {
@@ -697,6 +732,7 @@ export class PluginPanel {
       if (st !== null) b.attr("style", cssOf(drawnOf(st)));
     });
     b.close();
+    if (captioned) b.close();
   }
 
   /** method button(b: Builder, c: Chrome, s: WSpec, id: String) => Undefined */
@@ -719,8 +755,10 @@ export class PluginPanel {
     if (s.kind !== "toggle") return;
     // Whether it is checked is the plugin's: it shows what the spec says.
     const flip = () => { if (!s.disabled) this.emit(s.key, "toggle", { checked: !s.checked, via: "click" }); };
-    b.open("span", id, "wtoggle" + (s.labelFirst ? " first" : "") + (s.disabled ? " disabled" : "") + (this.focus === s.key ? " focused" : ""));
-    if (s.labelFirst) this.toggleLabel(b, s.label, s.labelWidth, () => {});
+    // Its label first and a `labelWidth`: the label is a caption, in the
+    // caption column; its box first: the box is in the field column.
+    b.open("span", id, "wtoggle" + (s.labelFirst ? " first" : "") + (!s.labelFirst && s.labelWidth > 0 ? " infield" : "") + (s.disabled ? " disabled" : "") + (this.focus === s.key ? " focused" : ""));
+    if (s.labelFirst) this.toggleLabel(b, s.label, s.labelWidth > 0, () => {});
     b.leaf("input", "box", "", "");
     b.attr("type", "checkbox");
     b.prop("checked", String(s.checked));
@@ -728,20 +766,20 @@ export class PluginPanel {
     b.prop("disabled", String(s.disabled));
     if (s.key !== "") this.focusable(b, c, s.key);
     b.on("click", (e) => { e.preventDefault(); flip(); });
-    if (!s.labelFirst) this.toggleLabel(b, s.label, s.labelWidth, flip);
+    if (!s.labelFirst) this.toggleLabel(b, s.label, false, flip);
     b.close();
   }
 
-  // A toggle's label, `press` run when it is pressed.
+  // A toggle's label (in the caption column when `column`), `press` run
+  // when it is pressed.
   /** method toggleLabel(
    *   b: Builder,
    *   label: String,
-   *   width: Number,
+   *   column: Boolean,
    *   press: () => Undefined,
    * ) => Undefined */
-  toggleLabel(b, label, width, press) {
-    b.leaf("span", "label", "wcaption", label);
-    cells(b, "min-width", width);
+  toggleLabel(b, label, column, press) {
+    b.leaf("span", "label", column ? "wcaption column" : "wcaption", label);
     b.on("click", (_e) => { press(); });
   }
 

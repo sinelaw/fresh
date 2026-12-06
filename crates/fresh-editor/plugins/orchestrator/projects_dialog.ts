@@ -7,7 +7,7 @@
 
 import { PathPicker, machinePicker } from "../lib/pickers.ts";
 import { FloatingWidgetPanel, type WidgetEvt, type WidgetSpec, button, col, endRow, label, labeledSection, list, radio, row, spacer } from "../lib/widgets.ts";
-import { FORM_HEIGHT_PCT, FORM_LABEL_W, FORM_WIDTH_PCT, NOTE_STYLE, SECTION_STYLE, WARN_STYLE, actionButton, applyTextChange, field, fieldColumnRow, fieldOf, footerRule, formLabel, formToggle, gap, isListEvent, sectionHeader } from "./form_widgets.ts";
+import { FORM_HEIGHT_PCT, FORM_LABEL_W, FORM_WIDTH_PCT, NOTE_STYLE, WARN_STYLE, actionButton, applyTextChange, field, fieldColumnRow, fieldOf, footerRule, formLabel, formToggle, gap, isListEvent, readout, sectionHeader, sectionRule } from "./form_widgets.ts";
 import { pathIsInsideGitWorkTree } from "./git.ts";
 import { type MachineDialog, openMachineDialog } from "./machine_dialog.ts";
 import { type Machines, invalidateMachines } from "./machines.ts";
@@ -634,11 +634,11 @@ function buildRepoDialogSpec(pd: ProjectsDialog): WidgetSpec {
     const r = repoById(pd.projects, d.repoId);
     if (r) {
       kids.push(
-        label(`  ${r.name.toUpperCase()} ${"─".repeat(400)}`, { style: SECTION_STYLE }),
+        sectionRule(r.name.toUpperCase()),
         ...gap(),
         ...repoActionRows(d, r),
         ...gap(),
-        label(`${formLabel("repo.remote").padStart(FORM_LABEL_W)}: ${r.remote || (r.kind === "folder" ? editor.t("repo.remote_none_folder") : editor.t("repo.remote_none_local"))}`),
+        readout(formLabel("repo.remote"), r.remote || (r.kind === "folder" ? editor.t("repo.remote_none_folder") : editor.t("repo.remote_none_local"))),
         ...repoWhereSummaryRows(pd, d, r),
       );
     }
@@ -843,10 +843,7 @@ function repoActionRows(d: RepoDialogState, r: Repository): WidgetSpec[] {
 function repoWhereSummaryRows(pd: ProjectsDialog, d: RepoDialogState, r: Repository): WidgetSpec[] {
   const on = cloneMachineKeys(pd.projects).filter((k) => r.clones[k]).map((k) => machineKeyLabel(pd.projects, k));
   const out: WidgetSpec[] = [
-    label(
-      `${formLabel("repo.on").padStart(FORM_LABEL_W)}: ${on.length ? on.join(" · ") : editor.t("repo.on_none")}`,
-      { wrap: true },
-    ),
+    readout(formLabel("repo.on"), on.length ? on.join(" · ") : editor.t("repo.on_none"), { wrap: true }),
     ...gap(),
     fieldColumnRow(actionButton(editor.t(d.machinesOpen ? "repo.machines_hide" : "repo.machines_show"), "repo_machines_toggle")),
   ];
@@ -860,7 +857,7 @@ function repoWhereSummaryRows(pd: ProjectsDialog, d: RepoDialogState, r: Reposit
     const path = r.clones[k];
     if (d.place && d.place.machineKey === k) {
       out.push(
-        label(`${name.padStart(FORM_LABEL_W)}:`, { style: { bold: true } }),
+        readout(name, ""),
         ...placeAskRows(pd, d.place),
         fieldColumnRow(
           actionButton(editor.t("form.btn_cancel_short"), "place_cancel"),
@@ -871,7 +868,7 @@ function repoWhereSummaryRows(pd: ProjectsDialog, d: RepoDialogState, r: Reposit
       );
       continue;
     }
-    const kids: WidgetSpec[] = [label(`${name.padStart(FORM_LABEL_W)}: ${shown(k).padEnd(pathW)}`), spacer(3)];
+    const kids: WidgetSpec[] = [readout(name, shown(k).padEnd(pathW)), spacer(3)];
     if (path) {
       kids.push(actionButton(editor.t("repo.m_change"), `repo_m_change:${k}`), spacer(2), actionButton(editor.t("repo.m_forget"), `repo_m_forget:${k}`));
     } else {

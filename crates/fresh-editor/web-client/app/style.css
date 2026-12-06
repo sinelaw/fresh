@@ -215,26 +215,54 @@ body {
 .float-close:hover { background: var(--hover-bg); color: var(--fg); }
 .float-body { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: auto; }
 .float-dock { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: hidden; outline: none; }
+/* A dialog is the page's own: a width a form reads well at (what the
+   plugin asks for, up to it), room around its form, rows parted by more
+   than a pane's, a blank between sections half a row, and its controls
+   one height. */
+.float-box.modal { max-width: 60em; }
+.float-head { padding: 6px 6px 6px 16px; }
+.float-body > .wpanel { padding: 12px 16px; gap: 6px; }
+.float-body .wcol { gap: 6px; }
+.float-body .wcol > .wspacer { min-height: calc(var(--lh) / 2); }
+.float-body .wbutton, .float-body .wdropdown-value { padding: 2px 1.2ch; line-height: var(--lh); }
+.float-body input.wfield { padding: 2px 1ch; }
+.float-body textarea.wfield { padding: 4px 1ch; }
+.float-body .wdivider { margin: 6px 0; }
+.float-body .wdivider.titled { margin-top: 10px; }
+/* A heading is its section's start: no blank row under it. */
+.float-body .wdivider.titled + .wspacer { display: none; }
 /* A plugin's panel's controls (widget_runtime.js). Its type is the panel
    kit's own: controls, labels, headings and cards in --w-font (the chrome's
    face), and what a plugin lays out in cells or what is typed (raw rows,
    lists, trees, fields) in --w-mono (the editor's). A skin sets these, or
    any part's colours, on .wpanel. */
-.wpanel { --w-font: var(--ui-font); --w-font-size: var(--ui-font-size); --w-mono: var(--mono); --w-mono-size: var(--editor-font-size);
+/* The page lays a panel's form out itself: --wgap parts its controls, and
+   its captions are in a column --wlabel wide (the widest of them, set on
+   the panel), the controls in the field column after it. */
+.wpanel { --w-font: var(--ui-font); --w-font-size: var(--ui-font-size); --w-mono: var(--mono); --w-mono-size: var(--editor-font-size); --wgap: .75em;
   flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 2px; padding: 4px 6px; overflow: auto; outline: none; font: var(--w-font-size) var(--w-font); line-height: var(--lh); position: relative; }
 .wraw, .wlist, .wtree, .wfield, .wcompletions, .wcombo { font-family: var(--w-mono); font-size: var(--w-mono-size); }
 .wpanel.page { margin: 0 auto; width: 100%; }
 /* In a pane a panel has the pane's rows, as in the terminal: no room
    above or below them. */
 .surface.panel .wpanel { padding-top: 0; padding-bottom: 0; }
-.wrow { display: flex; align-items: center; gap: 1ch; min-width: 0; }
+.wrow { display: flex; align-items: center; gap: var(--wgap); min-width: 0; }
 .wrow.wrap { flex-wrap: wrap; }
 .wrow.end { justify-content: flex-end; }
+/* Columns side by side start at the top. */
+.wrow > .wcol { align-self: flex-start; }
 .wcol { display: flex; flex-direction: column; gap: 2px; min-width: 0; min-height: 0; }
 .wcol > .wspacer { min-height: var(--lh); }
 .wspacer { flex: 0 0 auto; }
 .wspacer.flex { flex: 1 1 0; }
+/* At a row's edge a spacer parts nothing: the panel's padding is the
+   margin there. */
+.wrow > .wspacer:not(.flex):first-child { margin-right: calc(-1 * var(--wgap)); }
+.wrow > .wspacer:not(.flex):last-child { margin-left: calc(-1 * var(--wgap)); }
 .wdivider { border-top: 1px solid var(--border); margin: calc(var(--lh) / 2 - 1px) 0; align-self: stretch; }
+.wdivider.titled { display: flex; align-items: center; gap: var(--wgap); border-top: 0; color: var(--muted); }
+.wdivider.titled::after { content: ""; flex: 1; border-top: 1px solid var(--border); }
+.wdivider-title { font-weight: 600; font-size: .85em; letter-spacing: .04em; text-transform: uppercase; white-space: pre; }
 .whints { display: flex; flex-wrap: wrap; gap: 0 2ch; color: var(--muted); }
 /* A key, as a key cap. */
 .whint kbd { font: .92em var(--w-mono); color: var(--fg); margin-right: .6ch; padding: 0 .5ch; border: 1px solid var(--border); border-bottom-width: 2px; border-radius: 4px; background: var(--control-bg); line-height: 1.3; }
@@ -254,10 +282,19 @@ body {
 .wline { display: block; white-space: pre; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .wraw { display: flex; flex-direction: column; min-width: 0; }
 .wsection { border: 1px solid var(--border); border-radius: 3px; margin: 0; padding: 2px 1ch; min-width: 0; display: flex; flex-direction: column; }
+.wsection.bare { border: 0; padding: 0; }
+.wrow > .wsection { flex: 1 1 auto; }
 .wsection legend { padding: 0 1ch; color: var(--muted); }
 .woverlay { position: absolute; z-index: 2; left: 6px; right: 6px; background: var(--popup-bg); border: 1px solid var(--popup-border); box-shadow: 0 4px 12px var(--shadow); }
 .wcaption { white-space: pre; color: var(--fg); flex: 0 0 auto; }
-.labels-right .wcaption { text-align: right; padding-right: 1ch; }
+.wcaption.column { width: var(--wlabel); overflow: hidden; text-overflow: ellipsis; }
+.labels-right .wcaption.column { text-align: right; }
+/* In the field column: a note under a field, a toggle's box. An empty
+   label there is the caption column, left blank. */
+.wlabel.infield, .wtoggle.infield { margin-left: calc(var(--wlabel) + var(--wgap)); }
+.wlabel.infield:empty { margin-left: 0; width: var(--wlabel); flex: none; }
+.wreadout { display: flex; align-items: baseline; gap: var(--wgap); min-width: 0; }
+.wreadout > .wlabel { flex: 1; }
 /* A button is a row high, its border included. */
 .wbutton { background: var(--control-bg); color: var(--control-fg); border: 1px solid var(--border); border-radius: 4px; padding: 0 1ch; font: inherit; line-height: calc(var(--lh) - 2px); cursor: pointer; white-space: pre; outline: none; }
 .wbutton.primary { background: var(--accent); color: var(--on-accent); border-color: var(--accent); }
@@ -268,23 +305,23 @@ body {
 .wbutton.primary:hover { background: color-mix(in srgb, var(--accent) 80%, var(--fg)); }
 .wbutton:disabled { opacity: .5; cursor: default; }
 .wbutton:focus-visible, .wbutton.focused:focus { outline: 1px solid var(--accent); outline-offset: 1px; }
-.wtoggle { display: inline-flex; align-items: center; gap: 1ch; cursor: pointer; white-space: pre; }
+.wtoggle { display: inline-flex; align-items: center; gap: var(--wgap); cursor: pointer; white-space: pre; }
 .wtoggle.disabled { color: var(--muted); cursor: default; }
 .wtoggle input { margin: 0; accent-color: var(--accent); }
 .wtoggle input:focus-visible { outline: 1px solid var(--accent); outline-offset: 2px; }
-.wradio { display: inline-flex; align-items: center; gap: 1ch; outline: none; }
+.wradio { display: inline-flex; align-items: center; gap: var(--wgap); outline: none; }
 .wradio-option { cursor: pointer; padding: 0 1ch; border: 1px solid transparent; }
 .wradio-option::before { content: "○ "; }
 .wradio-option.on::before { content: "● "; }
 .wradio:focus .wradio-option.on { border-color: var(--accent); }
-.wdropdown { position: relative; display: inline-flex; align-items: center; gap: 1ch; }
+.wdropdown { position: relative; display: inline-flex; align-items: center; gap: var(--wgap); }
 .wdropdown-value { background: var(--control-bg); color: var(--control-fg); border: 1px solid var(--border); border-radius: 4px; padding: 0 1ch; font: inherit; cursor: pointer; text-align: left; outline: none; }
 .wdropdown-value:focus { border-color: var(--accent); }
 .wdropdown-options { position: absolute; top: 100%; right: 0; z-index: 3; min-width: 100%; max-height: calc(8 * var(--lh)); overflow: auto; background: var(--popup-bg); border: 1px solid var(--popup-border); box-shadow: 0 4px 12px var(--shadow); }
 .wdropdown-option { padding: 0 1ch; white-space: pre; cursor: pointer; }
 .wdropdown-option:hover { background: var(--hover-bg); }
 .wdropdown-option.sel { background: var(--sel-bg); color: var(--sel-fg); }
-.wtext { position: relative; display: flex; align-items: center; gap: 1ch; min-width: 0; }
+.wtext { position: relative; display: flex; align-items: center; gap: var(--wgap); min-width: 0; }
 .wtext.full { flex: 1; }
 .wfield { flex: 1; min-width: 0; background: var(--control-bg); color: var(--control-fg); border: 1px solid var(--border); border-radius: 3px; padding: 0 1ch; font: inherit; line-height: var(--lh); outline: none; resize: none; }
 .wfield:focus { border-color: var(--accent); }

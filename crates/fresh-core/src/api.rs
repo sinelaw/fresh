@@ -3254,6 +3254,11 @@ pub enum WidgetSpec {
         /// Glyph repeated across the full width. Defaults to `─`.
         #[serde(default = "default_divider_char")]
         ch: String,
+        /// What the rule heads: a section's name, at its start
+        /// (`NAME ───` in a terminal; a browser draws its own heading and
+        /// line). Unset or empty: a plain rule.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        title: Option<String>,
         /// Optional whole-rule styling (e.g. a dim `fg`). Same shape as a
         /// styled segment's `style`.
         #[ts(type = "Partial<OverlayOptions>")]
@@ -3771,6 +3776,11 @@ pub enum WidgetSpec {
         /// this label width. `0` = flush left.
         #[serde(default)]
         label_width: u32,
+        /// With a `label_width`: what the label column holds beside the
+        /// text, as a control's label (`Remote: origin`). The text is then
+        /// a value shown on the form's grid, not edited.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        caption: Option<String>,
         /// Two or more styled runs on the one row — a state glyph in the
         /// state's colour, then the name it belongs to. When non-empty
         /// these replace `text`, exactly as they do on a

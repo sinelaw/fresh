@@ -119,7 +119,7 @@ export function specOf(host, v) {
   }
   if (kind === "label") {
     const segments = items(o, "segments").map((s) => { const g = fieldsOf(s, "a segment"); return { text: text(g, "text", ""), style: styleIn(g, "style") }; });
-    return { kind: "label", key, text: text(o, "text", ""), segments, style: styleIn(o, "style"), labelWidth: num(o, "labelWidth", 0), wrap: flag(o, "wrap", false), elide: text(o, "elide", "none"), role: text(o, "role", "plain") };
+    return { kind: "label", key, text: text(o, "text", ""), segments, style: styleIn(o, "style"), labelWidth: num(o, "labelWidth", 0), caption: text(o, "caption", ""), wrap: flag(o, "wrap", false), elide: text(o, "elide", "none"), role: text(o, "role", "plain") };
   }
   if (kind === "raw") return { kind: "raw", key, entries: host.entries(items(o, "entries")) };
   if (kind === "toggle") {
@@ -137,7 +137,7 @@ export function specOf(host, v) {
     };
   }
   if (kind === "spacer") return { kind: "spacer", key, cols: num(o, "cols", 0), flex: flag(o, "flex", false) };
-  if (kind === "divider") return { kind: "divider", key, ch: text(o, "ch", "─"), style: styleIn(o, "style") };
+  if (kind === "divider") return { kind: "divider", key, ch: text(o, "ch", "─"), style: styleIn(o, "style"), title: text(o, "title", "") };
   if (kind === "list") {
     return {
       kind: "list", key, items: host.entries(items(o, "items")), itemSpecs: items(o, "itemSpecs").map((c) => specOf(host, c)),

@@ -9,7 +9,7 @@ import { machinePicker } from "../lib/pickers.ts";
 import { type WidgetSpec, button, col, dropdown, endRow, label, labeledSection, radio, row, spacer, text, toggle } from "../lib/widgets.ts";
 import { agentEntryForCmd, agentPresets } from "./agents.ts";
 import { type NewSessionForm, type WorkspaceForm } from "./form_state.ts";
-import { FORM_LABEL_W, NOTE_STYLE, WARN_STYLE, actionButton, field, fieldColumnRow, fieldNote, footerRule, formLabel, formRoomy, gap, noteText, sectionHeader, splitPlaceholder, withAccel } from "./form_widgets.ts";
+import { FORM_LABEL_W, NOTE_STYLE, WARN_STYLE, actionButton, field, fieldColumnRow, fieldNote, footerRule, formLabel, formRoomy, gap, noteText, readout, sectionHeader, splitPlaceholder, withAccel } from "./form_widgets.ts";
 import { loadMachines, machineById, machineKindTag, machineSummary } from "./machines.ts";
 import { sessionNameBaseFor } from "./names.ts";
 import { type PlaceAsk, placeAskRows, placeGoLabel, placeReady } from "./projects_dialog.ts";
@@ -686,7 +686,7 @@ export function repoWhereRows(wf: WorkspaceForm, f: NewSessionForm, r: Repositor
     return [label(editor.t(line, { path: tildePath(clone) }), { labelWidth: FORM_LABEL_W, style: NOTE_STYLE, wrap: true })];
   }
   return [
-    label(`${formLabel(r.kind === "folder" ? "repo.folder" : "form.main_clone").padStart(FORM_LABEL_W)}: ${tildePath(clone)}`),
+    readout(formLabel(r.kind === "folder" ? "repo.folder" : "form.main_clone"), tildePath(clone)),
     fieldColumnRow(actionButton(editor.t("form.change_clone"), "change_clone")),
   ];
 }

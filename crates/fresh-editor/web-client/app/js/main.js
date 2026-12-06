@@ -304,6 +304,24 @@ async function main() {
   // events to its plugin; its rows laid out as the editor lays out a
   // plugin's entries; its mode's keys; a key it and its place leave to
   // the editor.
+  // A caption's width in the panels' face (the skin's --ui-font, the
+  // page's own), in its em: the runtime lays a form's captions in a column
+  // as wide as the widest. Measured once for each face and text.
+  /** const measured: Map<String, Number> */
+  const measured = new Map();
+  const pen = document.createElement("canvas").getContext("2d");
+  /** const textWidth: (String) => Number */
+  const textWidth = (text) => {
+    const face = window.getComputedStyle(document.body).fontFamily;
+    const k = `${face}\0${text}`;
+    const had = measured.get(k);
+    if (had !== undefined) return had;
+    if (pen === null) throw new Error("the page has no canvas to measure text with");
+    pen.font = `100px ${face}`;
+    const em = pen.measureText(text).width / 100;
+    measured.set(k, em);
+    return em;
+  };
   const runtime = new WidgetRuntime({
     window: () => app.win.id,
     hear: (plugin, args) => {
@@ -317,6 +335,7 @@ async function main() {
     typed: (e) => typedBy(e.key, e.ctrlKey || e.metaKey, e.altKey),
     editorKey: (k) => { keyboard.editorKey(k); },
     metrics: () => app.metrics,
+    textWidth,
   });
   // The sidebar's sections the editor's plugins mount (sections.js): drawn
   // after the sidebar's own panels, each a panel of the widget runtime.
