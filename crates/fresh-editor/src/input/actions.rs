@@ -881,21 +881,6 @@ pub fn get_auto_close_char(ch: char, auto_close: bool, language: &str) -> Option
 /// Sourced from the syntax highlighter's render cache — no extra parse — so the
 /// indentation rules can ignore braces/keywords inside comments and strings.
 /// Returns `true` (treat as code) when no scope info is cached for `pos`.
-/// Whether Enter at `position` splits a `(` or `[` list opened earlier on
-/// the line (`foo(a,│)`, #3798); `closer` is the byte at `position`.
-fn splits_list_pair(state: &EditorState, position: usize, closer: Option<u8>) -> bool {
-    // A line longer than this is not one anyone splits with Enter expecting
-    // its brackets matched; bounding the scan keeps Enter cheap on it.
-    const MAX_SCAN: usize = 4096;
-    let from = position.saturating_sub(MAX_SCAN);
-    let bytes = state.buffer.slice_bytes(from..position);
-    let line = match bytes.iter().rposition(|&b| b == b'\n') {
-        Some(nl) => &bytes[nl + 1..],
-        None => &bytes[..],
-    };
-    crate::primitives::indent::IndentCalculator::splits_list_pair(line, closer)
-}
-
 fn byte_is_code(state: &EditorState, pos: usize) -> bool {
     !matches!(
         state.highlighter.category_at_position(pos),
@@ -943,27 +928,18 @@ fn non_grammar_indent(
     language: Option<&str>,
     syntax: Option<&str>,
 ) -> usize {
-    if let Some(rules) = indent_rules_for(language, syntax) {
-        return rules.calculate_indent(&state.buffer, position, tab_size, |b| {
-            byte_is_code(state, b)
-        });
-    }
-    match language {
-        // `highlighter.language()` is not the signal for plain text, since a
-        // grammar can still be loading.
-        Some(language) if language != "text" => {
-            crate::primitives::indent::IndentCalculator::calculate_indent_no_grammar(
-                &state.buffer,
-                position,
-                tab_size,
-            )
-        }
-        _ => crate::primitives::indent::IndentCalculator::calculate_indent_no_language(
-            &state.buffer,
-            position,
-            tab_size,
-        ),
-    }
+    let rules = indent_rules_for(language, syntax);
+    // `highlighter.language()` is not the signal for plain text, since a
+    // grammar can still be loading.
+    let code = language.is_some_and(|language| language != "text");
+    fresh_core::indent_heuristic::indent_without_grammar(
+        &state.buffer,
+        position,
+        tab_size,
+        rules.as_deref(),
+        code,
+        |b| byte_is_code(state, b),
+    )
 }
 
 /// The regex indentation rules at a cursor: its embedded region's language's
@@ -1841,57 +1817,17 @@ fn handle_insert_newline(
     // Now process insertions
     let line_ending = state.buffer.line_ending().insertion_str();
     for (cursor_id, indent_position) in indent_positions {
-        // Calculate indent for new line
-        let mut text = line_ending.to_string();
-
-        // Check for bracket expansion: cursor between matching brackets like {|}
-        // Only applies to braces, brackets, and parentheses (not quotes)
-        let bracket_expansion = if auto_close && indent_position > 0 {
-            let char_before = state
-                .buffer
-                .slice_bytes(indent_position.saturating_sub(1)..indent_position)
-                .first()
-                .copied();
-            let char_after = if indent_position < state.buffer.len() {
-                state
-                    .buffer
-                    .slice_bytes(indent_position..indent_position + 1)
-                    .first()
-                    .copied()
-            } else {
-                None
-            };
-
-            // Check if we're between matching brackets (not quotes)
-            fresh_core::line_edit::is_bracket_pair(char_before, char_after)
-        } else {
-            false
-        };
-        // Further inside a list opened earlier on this line (`foo(a,│)`,
-        // #3798): expanded the same way, when the indenter agrees the line
-        // opened a group (it indents the new line past the opener's line).
-        let split_pair = auto_close
-            && !bracket_expansion
-            && splits_list_pair(
-                state,
-                indent_position,
-                state
-                    .buffer
-                    .slice_bytes(indent_position..(indent_position + 1).min(state.buffer.len()))
-                    .first()
-                    .copied(),
-            );
-
         // Track cursor line position for bracket expansion
         // After bracket expansion, cursor should be at end of cursor line, not at end of closing bracket line
         let mut cursor_line_end_position: Option<usize> = None;
+        // The new line's indent width (none: no auto-indent).
+        let mut indent = None;
 
         // In an embedded region (a fenced code block), its language decides.
         let region = languages.get(cursor_id);
         let auto_indent = region.map_or(auto_indent, |r| r.auto_indent);
 
         if auto_indent {
-            let use_tabs = state.buffer_settings.use_tabs;
             // Tiering: a language with a *bundled* tree-sitter grammar (Go,
             // JSON(C), TypeScript, JavaScript, Templ) uses the AST indenter,
             // which handles its block structure — and strings/comments —
@@ -1922,28 +1858,21 @@ fn handle_insert_newline(
                     state.highlighter.syntax_name(),
                 )),
             };
-            if let Some(indent_width) = indent_width_opt {
-                let indent_str = indent_to_string(indent_width, use_tabs, tab_size);
-                text.push_str(&indent_str);
-
-                let opening_bracket_indent =
-                    crate::primitives::indent::IndentCalculator::get_line_indent_at_position(
-                        &state.buffer,
-                        indent_position.saturating_sub(1),
-                        tab_size,
-                    );
-                if bracket_expansion || (split_pair && indent_width > opening_bracket_indent) {
-                    cursor_line_end_position =
-                        Some(indent_position + line_ending.len() + indent_str.len());
-                    text.push_str(line_ending);
-                    text.push_str(&indent_to_string(
-                        opening_bracket_indent,
-                        use_tabs,
-                        tab_size,
-                    ));
-                }
-            }
+            indent = indent_width_opt;
         }
+        let new_line = fresh_core::indent_heuristic::new_line(
+            &state.buffer,
+            indent_position,
+            line_ending,
+            indent,
+            state.buffer_settings.use_tabs,
+            tab_size,
+            auto_close,
+        );
+        if new_line.caret < new_line.text.len() {
+            cursor_line_end_position = Some(indent_position + new_line.caret);
+        }
+        let text = new_line.text;
 
         // Calculate where cursor will end up after insert
         let cursor_after_insert = indent_position + text.len();

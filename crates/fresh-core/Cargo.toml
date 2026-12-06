@@ -30,6 +30,9 @@ unicode-segmentation = "1.12"
 regex-syntax = "0.8"
 # Patterns of plugin-registered edit rules (`edit_rules`).
 regex = { version = "1.12" }
+# The indent rules' compiled-pattern tables (`indent_rules`) and their trace.
+once_cell.workspace = true
+tracing.workspace = true
 # The JS engine, behind Fresh's engine boundary (only with `plugins`).
 fresh-js = { workspace = true, optional = true }
 

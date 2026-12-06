@@ -561,6 +561,20 @@ impl Orchestrator {
                     use_tabs: buffer.use_tabs,
                 })?
             }
+            "config.new_line" => {
+                let r: msg::ConfigNewLine = args(op, m)?;
+                let config = self.client_config(client, &root);
+                let language = r.language.as_deref();
+                let own = language.and_then(|l| config.languages.get(l));
+                serde_json::to_value(msg::NewLineConfig {
+                    auto_indent: crate::config::BufferConfig::resolve(&config, language)
+                        .auto_indent,
+                    indent: own.and_then(|l| l.indent.clone()).filter(|i| !i.is_empty()),
+                    edit_rules: own
+                        .map(|l| l.edit_rules.iter().map(|r| r.rule().clone()).collect())
+                        .unwrap_or_default(),
+                })?
+            }
             // As the editor's `handle_save_setting` checks the path and
             // writes it (`persist_config_pointer`).
             "settings.pages" | "settings.entry" | "settings.entry_save" | "settings.save" => {
@@ -1622,6 +1636,7 @@ impl Orchestrator {
             | "config.declare"
             | "status.register"
             | "config.indentation"
+            | "config.new_line"
             | "config.save"
             | "settings.pages"
             | "settings.entry"
@@ -2974,6 +2989,25 @@ mod tests {
             .unwrap();
         let gone = orch.dispatch(a, "baseline.pair", &json!({"old": head, "new": disk}));
         assert_eq!(code_of(&gone.unwrap_err()), Code::NotFound);
+        orch.shutdown();
+    }
+
+    #[test]
+    fn enter_reads_a_languages_edit_rules_from_the_configuration() {
+        let tmp = tempfile::tempdir().unwrap();
+        let orch = Orchestrator::new(None);
+        let w = open(&orch, tmp.path(), true);
+        let (a, _rx) = client(&orch, w.id);
+        // Markdown's list continuation is its configured edit rules.
+        let r = orch
+            .dispatch(a, "config.new_line", &json!({"language": "markdown"}))
+            .unwrap();
+        assert!(r["auto_indent"].is_boolean(), "{r}");
+        assert!(!r["edit_rules"].as_array().unwrap().is_empty(), "{r}");
+        // No language: none, and no indent patterns of its own.
+        let r = orch.dispatch(a, "config.new_line", &json!({})).unwrap();
+        assert_eq!(r["edit_rules"], json!([]));
+        assert_eq!(r["indent"], Value::Null);
         orch.shutdown();
     }
 

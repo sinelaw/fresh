@@ -7,7 +7,7 @@
 import { test, before } from "node:test";
 import assert from "node:assert/strict";
 import { wasmModule } from "./support.mjs";
-import { wordMotion, smartHome, dedentLen, backspaceOf, toggleComment, sortLines } from "../js/text_ops.js";
+import { wordMotion, smartHome, dedentLen, backspaceOf, toggleComment, sortLines, newLine, statusText } from "../js/text_ops.js";
 import { byteLen } from "../js/utf8.js";
 
 before(async () => { await wasmModule(); });
@@ -76,4 +76,27 @@ test("Toggle Comment comments every line unless all are, and uncomments them the
 test("Sort Lines sorts a selection's lines and keeps its final break", () => {
   assert.equal(sortLines("pear\napple\n", "\n"), "apple\npear\n");
   assert.equal(sortLines("apple\npear", "\n"), null);
+});
+
+// Enter at the `|` in `marked`, with the configuration given.
+function entered(marked, more) {
+  const at = marked.indexOf("|");
+  const text = marked.slice(0, at) + marked.slice(at + 1);
+  const call = { text, at: byteLen(marked.slice(0, at)), language: null, syntax: null, alone: true, edit_rules: [], auto_indent: true, indent: null, literal: [], auto_close: true, use_tabs: false, tab_size: 4, line_ending: "\n", ...more };
+  return newLine(JSON.stringify(call));
+}
+
+test("Enter indents as the editor's tiers without a grammar do", () => {
+  assert.deepEqual(entered("    if x {|", { language: "rust", syntax: "Rust" }), { from: 10, to: 10, text: "\n        ", caret: 19 });
+  // A brace in a comment opens nothing.
+  assert.equal(entered("x // {|", { language: "rust", syntax: "Rust", literal: [[2, 6]] }).text, "\n");
+  // Without auto-indent, a bare break, in the file's own line ending.
+  assert.equal(entered("  a|", { auto_indent: false, line_ending: "\r\n" }).text, "\r\n");
+});
+
+test("the status bar's elements read as the editor words them", () => {
+  assert.equal(statusText(JSON.stringify({ element: "cursor", line: 2, before: "ab\u0301c", line_count: 9 })), "Ln 3, Col 4  ");
+  assert.equal(statusText(JSON.stringify({ element: "cursor:compact", byte: 12 })), "12");
+  assert.equal(statusText(JSON.stringify({ element: "diagnostics", errors: 1, warnings: 2, infos: 0 })), "E:1 W:2");
+  assert.equal(statusText(JSON.stringify({ element: "clock", hour: 9, minute: 5 })), "09:05");
 });

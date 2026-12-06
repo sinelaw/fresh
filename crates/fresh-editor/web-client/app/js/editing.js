@@ -15,7 +15,7 @@ import { crBefore } from "./layout.js";
 import { drawsDocument, foldRange as docFoldRange } from "./doc.js";
 import { CLOSE, partnerOf, openerBefore } from "./brackets.js";
 import { LineSyntax } from "./hl.js";
-import { wordMotionIn, selectedWordAt, smartHome, indentation, dedentLen, backspaceOf, toggleComment, sortLines, COMMENT_HEAD } from "./text_ops.js";
+import { wordMotionIn, selectedWordAt, smartHome, indentation, dedentLen, backspaceOf, toggleComment, sortLines, COMMENT_HEAD, newLineIn } from "./text_ops.js";
 
 const PAIRS = new Map([["(", ")"], ["[", "]"], ["{", "}"], ['"', '"'], ["'", "'"], ["`", "`"]]);
 
@@ -506,6 +506,7 @@ function occurrences(L, needle) {
  *   lspAvailable: (Buffer) => Boolean,
  *   syntaxOf: (Buffer) => LineSyntax,
  *   indentationOf: (Buffer) => Indentation,
+ *   newLineOf: (Buffer) => {auto_indent: Boolean, indent: Json, edit_rules: Json[]},
  *   lspPosition: (Buffer, Number) => LspPos | Null,
  *   lspOffset: (Buffer, Number, Number) => Number | Null,
  * } */
@@ -827,32 +828,26 @@ export class Editing {
     this.move(pane, (c) => { const ln = lineAt(b, c.pos); return crBefore(ln.text, ln.next !== null) ? ln.end - 1 : ln.end; }, false);
     this.newline(pane);
   }
+  // Enter, as the editor's (`insert_newline`): for a cursor alone on its
+  // line, the language's edit rules (Markdown's list continuation, ...);
+  // else a line break indented as the editor indents one where no
+  // tree-sitter grammar decides, both through text_ops.js `newLineIn`.
+  /** method newline(pane: Pane) => Undefined */
   newline(pane) {
-    const b = pane.view.buf;
-    const lang = b.language;
+    const v = pane.view;
+    const b = v.buf;
+    const i = this.editor.indentationOf(b);
+    const config = this.editor.newLineOf(b);
+    const syn = this.editor.syntaxOf(b);
+    const spans = v.cursors.map((c) => lineSpan(b, c));
+    const lineEnding = insertionBreak(b);
     this.replace(pane, (c) => {
-      const s = sel(c) ?? { start: c.pos, end: c.pos };
-      const ln = lineAt(b, s.start);
-      const before = ln.text.slice(0, b.held.idxOf(ln.i, s.start));
-      const indent = ln.text.slice(0, ln.text.length - ln.text.replace(/^[ \t]+/, "").length);
-      const unit = this.indentUnit(b);
-      if (lang === "markdown") {
-        // Continue a list item.
-        for (const m of listOf(/^(\s*)([-*+]|\d+[.)])\s+(\[[ x]\]\s+)?/.exec(before))) {
-          if (before.trim() === m[0].trim()) return put(ln.start, s.end, "");
-          const bullet = /\d/.test(m[2]) ? `${parseInt(m[2], 10) + 1}${m[2].slice(-1)}` : m[2];
-          return put(s.start, s.end, `\n${m[1]}${bullet} ${m[3] !== undefined ? "[ ] " : ""}`);
-        }
-        return put(s.start, s.end, "\n" + indent);
-      }
-      const t = before.trimEnd();
-      const opens = /[{([]$/.test(t) || (lang === "python" && t.endsWith(":"));
-      const next = charAtPos(b, s.end);
-      if (opens && next != null && CLOSE.has(next) && PAIRS.get(t.slice(-1)) === next) {
-        const inner = "\n" + indent + unit;
-        return putWith(s.start, s.end, inner + "\n" + indent, byteLen(inner), null);
-      }
-      return put(s.start, s.end, "\n" + indent + (opens ? unit : ""));
+      const s = sel(c);
+      const at = s?.start ?? c.pos;
+      const li = b.held.indexOf(at);
+      const alone = s === null && spans.filter((x) => x[0] <= li && li <= x[1]).length === 1;
+      const nl = newLineIn(b, at, { alone, config, syn, tabSize: i.tab_size, useTabs: i.use_tabs, autoClose: this.editor.autoClose(), lineEnding });
+      return putWith(nl.from, Math.max(nl.to, s?.end ?? c.pos), nl.text, nl.caret - nl.from, null);
     });
   }
 

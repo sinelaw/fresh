@@ -123,6 +123,7 @@ async function main() {
     keymap: rpc("keymap.get", {}),
     config: rpc("config.get", {}),
     indentation: rpc("config.indentation", {}),
+    newLine: rpc("config.new_line", {}),
     // The editor's own words for its language servers and its status
     // bar, in its locale.
     lspStrings: rpc("i18n.strings", { prefix: "lsp." }),
@@ -133,6 +134,7 @@ async function main() {
   const editorKeymap = await editorAsks.keymap;
   const editorConfig = await editorAsks.config;
   const plainIndentation = await editorAsks.indentation;
+  const plainNewLine = await editorAsks.newLine;
   const lspStrings = await editorAsks.lspStrings;
   const statusStrings = await editorAsks.statusStrings;
   const linesStrings = await editorAsks.linesStrings;
@@ -280,6 +282,7 @@ async function main() {
     lspAvailable: (b) => app.lspAvailable(b),
     syntaxOf: (b) => app.syntaxOf(b),
     indentationOf: (b) => app.indentationOf(b),
+    newLineOf: (b) => app.newLineOf(b),
     lspPosition: (b, pos) => lspPosition(b, pos),
     lspOffset: (b, line, character) => lspOffset(b, line, character),
   };
@@ -556,6 +559,7 @@ async function main() {
     keymaps: editorSettings.keymaps,
     editorConfig: editorConfig.config,
     plainIndentation,
+    plainNewLine,
     editorStrings,
     keyboard,
     clipboard,

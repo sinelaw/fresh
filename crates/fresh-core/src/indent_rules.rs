@@ -2,8 +2,8 @@
 //!
 //! This is the per-language indentation tier described in
 //! `docs/internal/indentation-rules-design.md`. It sits between the
-//! tree-sitter AST tier ([`crate::primitives::indent`]) and the universal
-//! bracket heuristic ([`crate::primitives::indent_pattern`]).
+//! tree-sitter AST tier (`fresh_editor_core::primitives::indent`) and the universal
+//! bracket heuristic ([`crate::indent_pattern`]).
 //!
 //! # What it does
 //!
@@ -34,7 +34,7 @@
 //! into a **code view**: bytes that the caller reports as comment/string are
 //! replaced with spaces. The caller sources that judgement from the syntax
 //! highlighter's *already-computed* render spans
-//! ([`crate::primitives::highlight_engine::HighlightEngine::category_at_position`]),
+//! (`fresh_editor_core::primitives::highlight_engine::HighlightEngine::category_at_position`),
 //! so there is no second parse — we reuse the work rendering already did. When
 //! no scope information is available (line outside the render cache, or a plain
 //! buffer) the code view is the raw line, which degrades to plain regex
@@ -46,9 +46,11 @@
 //! regex matches on short masked strings. No parsing, no tree. Rule sets are
 //! compiled once (lazily) and shared across all languages in a family.
 
-use crate::model::buffer::Buffer;
+use crate::indent_text::IndentText;
 use once_cell::sync::Lazy;
 use regex::Regex;
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::{Arc, RwLock};
 
@@ -82,7 +84,7 @@ pub enum Family {
 /// The regex fields still apply — they are what decides *which* keystroke
 /// completes an electric dedent, and they remain the fallback for anything the
 /// structural pass does not place — but the indent itself comes from the
-/// construct stack. See [`crate::primitives::indent_pascal`] for why Pascal
+/// construct stack. See [`crate::indent_pascal`] for why Pascal
 /// needs one and a C-family language does not.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Structural {
@@ -171,7 +173,7 @@ impl IndentRules {
     /// see the module docs. Pass `|_| true` to disable masking.
     pub fn calculate_indent<F: Fn(usize) -> bool>(
         &self,
-        buffer: &Buffer,
+        buffer: &dyn IndentText,
         position: usize,
         tab_size: usize,
         is_code: F,
@@ -180,9 +182,7 @@ impl IndentRules {
         // constructs, not from one reference line. Everything below this point
         // is the one-reference-line rule, which Pascal's nesting does not fit.
         if let Some(Structural::Pascal) = self.structural {
-            return crate::primitives::indent_pascal::indent_for_new_line(
-                buffer, position, tab_size, is_code,
-            );
+            return crate::indent_pascal::indent_for_new_line(buffer, position, tab_size, is_code);
         }
 
         let unit = tab_size.max(1);
@@ -257,7 +257,7 @@ impl IndentRules {
     /// rule (so the caller can fall back).
     pub fn calculate_dedent_for_delimiter<F: Fn(usize) -> bool>(
         &self,
-        buffer: &Buffer,
+        buffer: &dyn IndentText,
         position: usize,
         ch: char,
         tab_size: usize,
@@ -296,7 +296,7 @@ impl IndentRules {
     fn splits_bracket_pair<F: Fn(usize) -> bool>(
         &self,
         before: &str,
-        buffer: &Buffer,
+        buffer: &dyn IndentText,
         position: usize,
         line_end: usize,
         is_code: &F,
@@ -320,7 +320,7 @@ impl IndentRules {
     /// and therefore reports "keep level" for exactly these heads.
     pub fn braceless_head_body_indent(
         &self,
-        buffer: &Buffer,
+        buffer: &dyn IndentText,
         position: usize,
         tab_size: usize,
     ) -> Option<usize> {
@@ -365,7 +365,7 @@ impl IndentRules {
     /// would pull it out of the block it belongs to.
     pub fn on_type_dedent_target<F: Fn(usize) -> bool>(
         &self,
-        buffer: &Buffer,
+        buffer: &dyn IndentText,
         line_start: usize,
         line: &str,
         tab_size: usize,
@@ -386,12 +386,10 @@ impl IndentRules {
                 .next()
                 .unwrap_or("")
                 .to_ascii_lowercase();
-            if let Some(kw) = crate::primitives::indent_pascal::LeadingKeyword::from_word(&word) {
-                return Some(
-                    crate::primitives::indent_pascal::indent_for_leading_keyword(
-                        buffer, line_start, kw, tab_size, is_code,
-                    ),
-                );
+            if let Some(kw) = crate::indent_pascal::LeadingKeyword::from_word(&word) {
+                return Some(crate::indent_pascal::indent_for_leading_keyword(
+                    buffer, line_start, kw, tab_size, is_code,
+                ));
             }
         }
 
@@ -544,6 +542,30 @@ pub fn set_user_rule(
     dedent_next_line: Option<&str>,
     self_close: Option<&str>,
 ) {
+    let rules = user_rules(
+        id,
+        increase,
+        decrease,
+        indent_next_line,
+        dedent_next_line,
+        self_close,
+    );
+    USER_RULES
+        .write()
+        .unwrap()
+        .insert(id.to_string(), Arc::new(rules));
+}
+
+/// The rules a user override for `id` makes (see [`set_user_rule`]), unregistered:
+/// what the web client indents by, given the language's `indent` patterns.
+pub fn user_rules(
+    id: &str,
+    increase: Option<&str>,
+    decrease: Option<&str>,
+    indent_next_line: Option<&str>,
+    dedent_next_line: Option<&str>,
+    self_close: Option<&str>,
+) -> IndentRules {
     // Inherit each unset pattern (and the indentation-significant flag) from the
     // built-in family, if any.
     let base = family_for_id(id).map(def_for_family);
@@ -562,10 +584,62 @@ pub fn set_user_rule(
     // Fed to the one-reference-line rule instead, they would dedent a nested
     // `begin` out of the block it opens.
     rules.structural = base.and_then(|d| d.structural);
-    USER_RULES
-        .write()
-        .unwrap()
-        .insert(id.to_string(), Arc::new(rules));
+    rules
+}
+
+/// [`user_rules`] from a language's configured patterns.
+pub fn user_rules_of(id: &str, config: &IndentRulesConfig) -> IndentRules {
+    user_rules(
+        id,
+        config.increase_indent_pattern.as_deref(),
+        config.decrease_indent_pattern.as_deref(),
+        config.indent_next_line_pattern.as_deref(),
+        config.dedent_next_line_pattern.as_deref(),
+        config.self_close_pattern.as_deref(),
+    )
+}
+
+/// Auto-indent rules used when you press Enter. Each is an optional regex (no
+/// look-around or back-references), matched with strings and comments ignored.
+/// Unset patterns keep the language's built-in rules.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct IndentRulesConfig {
+    /// If the current line matches, the new line is indented one level deeper.
+    /// E.g. `[\{\[\(]\s*$` (ends with an open bracket) or `:\s*$` (Python).
+    #[serde(default)]
+    pub increase_indent_pattern: Option<String>,
+
+    /// If a line matches, it is dedented one level, also while typing.
+    /// E.g. `^\s*[\}\]\)]` (starts with a closing bracket). Include terminators
+    /// like Python's `:` so words starting with a keyword don't dedent.
+    #[serde(default)]
+    pub decrease_indent_pattern: Option<String>,
+
+    /// Like `increase_indent_pattern`, but only for the next line.
+    /// E.g. `^\s*(if|for|while)\b.*\)\s*$` (an `if` without braces).
+    #[serde(default)]
+    pub indent_next_line_pattern: Option<String>,
+
+    /// If the current line matches, the next line is dedented one level.
+    /// E.g. `^\s*(return|pass|raise|break|continue)\b` (Python).
+    #[serde(default)]
+    pub dedent_next_line_pattern: Option<String>,
+
+    /// Cancels `increase_indent_pattern` when the line also closes its block,
+    /// e.g. Ruby `\bend\b` for `def f; end`.
+    #[serde(default)]
+    pub self_close_pattern: Option<String>,
+}
+
+impl IndentRulesConfig {
+    /// True when no pattern is set (so there is nothing to register).
+    pub fn is_empty(&self) -> bool {
+        self.increase_indent_pattern.is_none()
+            && self.decrease_indent_pattern.is_none()
+            && self.indent_next_line_pattern.is_none()
+            && self.dedent_next_line_pattern.is_none()
+            && self.self_close_pattern.is_none()
+    }
 }
 
 const CURLY_BRACE: IndentRulesDef = IndentRulesDef {
@@ -684,7 +758,7 @@ const FISH_LIKE: IndentRulesDef = IndentRulesDef {
 };
 
 // Pascal's *indent* comes from `Structural::Pascal` — see
-// `crate::primitives::indent_pascal`. The patterns below still earn their
+// `crate::indent_pascal`. The patterns below still earn their
 // keep: `decrease` is what decides which keystroke completes an electric
 // dedent, and it now lists every keyword that lands on its construct's own
 // column rather than where the line above sits. `begin` and `else` are in
@@ -711,7 +785,7 @@ struct LineSpan {
     end: usize,
 }
 
-fn byte_at(buffer: &Buffer, pos: usize) -> Option<u8> {
+fn byte_at(buffer: &dyn IndentText, pos: usize) -> Option<u8> {
     if pos >= buffer.len() {
         return None;
     }
@@ -720,7 +794,7 @@ fn byte_at(buffer: &Buffer, pos: usize) -> Option<u8> {
 
 /// Bounds of the line containing `position`: `start` is just after the
 /// preceding `\n` (or 0); `end` is the next `\n` or buffer end.
-fn line_bounds(buffer: &Buffer, position: usize) -> LineSpan {
+fn line_bounds(buffer: &dyn IndentText, position: usize) -> LineSpan {
     let mut start = position;
     while start > 0 && byte_at(buffer, start - 1) != Some(b'\n') {
         start -= 1;
@@ -733,7 +807,7 @@ fn line_bounds(buffer: &Buffer, position: usize) -> LineSpan {
 }
 
 /// First non-whitespace byte position in `[start, end)`, if any.
-fn first_nonws(buffer: &Buffer, start: usize, end: usize) -> Option<usize> {
+fn first_nonws(buffer: &dyn IndentText, start: usize, end: usize) -> Option<usize> {
     let mut p = start;
     while p < end {
         match byte_at(buffer, p) {
@@ -746,7 +820,7 @@ fn first_nonws(buffer: &Buffer, start: usize, end: usize) -> Option<usize> {
 }
 
 /// Nearest non-blank line strictly above the line starting at `line_start`.
-fn prev_nonblank_line(buffer: &Buffer, line_start: usize) -> Option<LineSpan> {
+fn prev_nonblank_line(buffer: &dyn IndentText, line_start: usize) -> Option<LineSpan> {
     if line_start == 0 {
         return None;
     }
@@ -764,7 +838,7 @@ fn prev_nonblank_line(buffer: &Buffer, line_start: usize) -> Option<LineSpan> {
 }
 
 /// Visual indent width of `[start, end)` (tabs expand to `tab_size`).
-fn visual_indent(buffer: &Buffer, start: usize, end: usize, tab_size: usize) -> usize {
+fn visual_indent(buffer: &dyn IndentText, start: usize, end: usize, tab_size: usize) -> usize {
     let mut indent = 0;
     let mut p = start;
     while p < end {
@@ -807,7 +881,7 @@ pub fn closing_bracket(opener: char) -> char {
 }
 
 fn code_view<F: Fn(usize) -> bool>(
-    buffer: &Buffer,
+    buffer: &dyn IndentText,
     start: usize,
     end: usize,
     is_code: &F,
@@ -831,14 +905,9 @@ fn code_view<F: Fn(usize) -> bool>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::filesystem::NoopFileSystem;
-    use std::sync::Arc;
 
-    fn buf(content: &str) -> Buffer {
-        let fs = Arc::new(NoopFileSystem);
-        let mut b = Buffer::empty(fs);
-        b.insert(0, content);
-        b
+    fn buf(content: &str) -> Vec<u8> {
+        content.as_bytes().to_vec()
     }
 
     /// Indent at end of buffer, no scope masking.
@@ -1352,95 +1421,5 @@ mod tests {
         assert!(rules_for_id("zz_newlang").is_none(), "override cleared");
         // kotlin falls back to its built-in CurlyBrace family rule.
         assert!(rules_for_id("kotlin").is_some());
-    }
-}
-
-/// Parity guard: wherever the tree-sitter indenter is *authoritative*, the
-/// regex rules tier must produce the same indent. This is the safety net for
-/// moving "indent-only" languages off their tree-sitter grammars (design doc,
-/// phase 2): if a rule ever diverges from the AST result on the corpus, this
-/// fails before a grammar can be dropped.
-///
-/// Scope — curly-brace languages and Python only. These are the largest
-/// grammars (C# ~29 MB, C++/TS ~17 MB of generated source) and tree-sitter
-/// parses their block structure reliably even mid-edit, so it is a sound
-/// oracle. **Keyword-delimited families (Ruby/Lua/Bash/Pascal) are
-/// deliberately excluded**: on incomplete input — the normal "typed `def foo`
-/// and pressed Enter" case — tree-sitter cannot form a block node and the
-/// current editor already falls back to copy-the-line indent, so the rules
-/// tier (which indents correctly) is a strict *improvement*, not a regression.
-/// Those families are pinned by the golden unit tests above instead.
-///
-/// Cursor convention mirrors the real press-Enter moment: the buffer ends
-/// exactly where Enter is pressed (no trailing newline). Cases use clean code
-/// (no strings/comments holding stray delimiters), so the rules tier runs with
-/// masking disabled and the comparison is apples-to-apples. Cases where
-/// tree-sitter declines to decide (`None`) are skipped.
-#[cfg(all(test, feature = "tree-sitter"))]
-mod parity {
-    use super::*;
-    use crate::model::filesystem::NoopFileSystem;
-    use crate::primitives::indent::IndentCalculator;
-    use fresh_languages::Language;
-    use std::sync::Arc;
-
-    fn buf(content: &str) -> Buffer {
-        let fs = Arc::new(NoopFileSystem);
-        let mut b = Buffer::empty(fs);
-        b.insert(0, content);
-        b
-    }
-
-    #[test]
-    fn rules_match_tree_sitter_on_corpus() {
-        // (tree-sitter Language, rules id, code). Indent is taken at end-of-buffer,
-        // which is the cursor position when Enter is pressed.
-        //
-        // Only languages whose grammar is bundled can be compared against the
-        // tree-sitter oracle (the other grammars were removed entirely). The
-        // bundled curly-brace languages — Go, TypeScript, JavaScript — exercise
-        // the CurlyBrace family, which is the one shared by the removed
-        // languages too, so this still guards the dropped languages' behavior.
-        let cases: &[(Language, &str, &str)] = &[
-            (Language::TypeScript, "typescript", "function f() {"),
-            (Language::TypeScript, "typescript", "class A {"),
-            (Language::TypeScript, "typescript", "let x = 1;"),
-            (Language::Go, "go", "func main() {"),
-            (Language::JavaScript, "javascript", "function f() {"),
-        ];
-
-        let tab = 4;
-        let mut mismatches = Vec::new();
-        let mut compared = 0;
-        for (lang, id, code) in cases {
-            let ts = {
-                let mut calc = IndentCalculator::new();
-                calc.calculate_indent(&buf(code), code.len(), lang, tab)
-            };
-            let Some(ts) = ts else { continue }; // tree-sitter declined; skip
-            compared += 1;
-            let rules = rules_for_id(id)
-                .unwrap_or_else(|| panic!("no rules for {id}"))
-                .calculate_indent(&buf(code), code.len(), tab, |_| true);
-            if ts != rules {
-                mismatches.push(format!(
-                    "  {id}: code={code:?} tree-sitter={ts} rules={rules}"
-                ));
-            }
-        }
-
-        assert!(
-            mismatches.is_empty(),
-            "rules tier diverged from tree-sitter on {}/{} compared cases:\n{}",
-            mismatches.len(),
-            compared,
-            mismatches.join("\n")
-        );
-        // Guard against the corpus silently going all-skips (e.g. an API change
-        // making tree-sitter always return None) which would make this vacuous.
-        assert!(
-            compared >= 4,
-            "too few comparable cases ({compared}); guard is vacuous"
-        );
     }
 }

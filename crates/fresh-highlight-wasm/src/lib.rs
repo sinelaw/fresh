@@ -1087,6 +1087,207 @@ pub unsafe extern "C" fn word_motion(ptr: *const u8, len: u32) -> *const u8 {
     })
 }
 
+/// A status-bar element's text as the editor words it (fresh-core
+/// `status_text`) from the facts it shows: the JSON `{element, ...}` in,
+/// the JSON text out:
+/// - `cursor` / `cursor:compact {line, before, line_count}`: the 0-based
+///   line, the line's text before the cursor; or `{byte}` where lines are
+///   not counted.
+/// - `filename {name, modified, read_only}`.
+/// - `diagnostics {errors, warnings, infos}`.
+/// - `chord {keys}`.
+/// - `clock {hour, minute}`.
+///
+/// # Safety
+/// `ptr` points to `len` readable bytes.
+#[no_mangle]
+pub unsafe extern "C" fn status_text(ptr: *const u8, len: u32) -> *const u8 {
+    use fresh_core::status_text as st;
+    with(|m| {
+        // SAFETY: the caller's contract.
+        let out = unsafe { text(ptr, len) }.and_then(|json| {
+            let call: serde_json::Value = serde_json::from_str(json).map_err(|e| e.to_string())?;
+            let s = |k: &str| call.get(k).and_then(|v| v.as_str()).unwrap_or("");
+            let n = |k: &str| call.get(k).and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+            let b = |k: &str| call.get(k).and_then(|v| v.as_bool()).unwrap_or(false);
+            let element = s("element");
+            let text = match element {
+                "cursor" | "cursor:compact" => {
+                    let compact = element == "cursor:compact";
+                    match call.get("before").and_then(|v| v.as_str()) {
+                        Some(before) => {
+                            let (line, col) = (n("line") + 1, st::cursor_column(before) + 1);
+                            if compact {
+                                st::cursor_position_compact(line, col, n("line_count"))
+                            } else {
+                                st::cursor_position(line, col, n("line_count"))
+                            }
+                        }
+                        None => st::cursor_byte(n("byte"), compact),
+                    }
+                }
+                "filename" => st::filename(s("name"), b("modified"), b("read_only")),
+                "diagnostics" => st::diagnostic_counts(n("errors"), n("warnings"), n("infos")),
+                "chord" => {
+                    let keys: Vec<String> = call
+                        .get("keys")
+                        .and_then(|k| k.as_array())
+                        .map(|a| {
+                            a.iter()
+                                .filter_map(|x| x.as_str().map(str::to_string))
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    st::chord(&keys)
+                }
+                "clock" => st::clock(n("hour") as u32, n("minute") as u32),
+                other => return Err(format!("no status element {other:?}")),
+            };
+            serde_json::to_string(&text).map_err(|e| e.to_string())
+        });
+        converted(m, out)
+    })
+}
+
+/// What the editor's Enter does at byte `at` of `text`, a window of the
+/// buffer from a line's start to past the cursor's line: the JSON `{text,
+/// at, language, syntax, alone, edit_rules, auto_indent, indent, literal,
+/// auto_close, use_tabs, tab_size, line_ending}` in. First, for a cursor
+/// `alone` on its line with no selection, the language's `edit_rules`
+/// (fresh-core `edit_rules`: Markdown's list continuation, ...); else a line
+/// break, indented with `auto_indent` as the editor indents where no
+/// tree-sitter grammar decides (fresh-core `indent_heuristic`): by the
+/// language's regex rules (its configured `indent` patterns over the
+/// built-in ones for its `syntax`) reading no byte in the `literal` ranges
+/// (its strings and comments), else by the heuristics for code, or for
+/// prose when `language` is none or `text`. The JSON `{from, to, text,
+/// caret}` out: the bytes of `text` it replaces, what it puts there, and
+/// where the caret goes, all offsets into `text`.
+///
+/// # Safety
+/// `ptr` points to `len` readable bytes.
+#[no_mangle]
+pub unsafe extern "C" fn new_line(ptr: *const u8, len: u32) -> *const u8 {
+    use fresh_core::api::{EditRule, EditRuleTrigger};
+    use fresh_core::edit_rules::{
+        common_prefix_len, BufferEditRules, CompiledEditRule, ConfiguredEditRule, LineContext,
+        RuleReach,
+    };
+    use fresh_core::indent_heuristic::{indent_without_grammar, new_line};
+    use fresh_core::indent_rules::{rules_for_syntax_name, user_rules_of, IndentRulesConfig};
+    use serde_json::json;
+    with(|m| {
+        // SAFETY: the caller's contract.
+        let out = unsafe { text(ptr, len) }.and_then(|json| {
+            let call: serde_json::Value = serde_json::from_str(json).map_err(|e| e.to_string())?;
+            let s = |k: &str| call.get(k).and_then(|v| v.as_str());
+            let n = |k: &str| call.get(k).and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+            let b = |k: &str| call.get(k).and_then(|v| v.as_bool()).unwrap_or(false);
+            let list = |k: &str| call.get(k).cloned().unwrap_or(json!([]));
+            let text = s("text").unwrap_or("");
+            let at = offset_in(&call, "at", text)?;
+            let (tab_size, use_tabs) = (n("tab_size"), b("use_tabs"));
+            let line_ending = s("line_ending").unwrap_or("\n");
+            let language = s("language");
+            // The cursor's line: from its start to its break.
+            let line_start = text[..at].rfind('\n').map_or(0, |i| i + 1);
+            let mut line_end = text[at..].find('\n').map_or(text.len(), |i| at + i);
+            if text[..line_end].ends_with('\r') {
+                line_end -= 1;
+            }
+            // A cursor between a CRLF's `\r` and `\n` is not on the line's text.
+            if b("alone") && line_end >= at {
+                let rules: Vec<EditRule> =
+                    serde_json::from_value(list("edit_rules")).map_err(|e| e.to_string())?;
+                // A rule that doesn't compile is skipped, as the editor skips it.
+                let compiled: Vec<CompiledEditRule> = rules
+                    .into_iter()
+                    .filter_map(|r| ConfiguredEditRule::new(r).ok())
+                    .map(|r| r.compiled().clone())
+                    .collect();
+                let unit = fresh_core::line_edit::indent_unit(use_tabs, tab_size);
+                let (before, after) = (&text[line_start..at], &text[at..line_end]);
+                let ctx = LineContext {
+                    before,
+                    after,
+                    indent_unit: &unit,
+                    tab_width: tab_size,
+                    line_ending,
+                };
+                let set = BufferEditRules {
+                    language: language.unwrap_or(""),
+                    configured: &compiled,
+                    registry: None,
+                };
+                if let Some(edit) =
+                    set.apply_within(EditRuleTrigger::Newline, &ctx, RuleReach::Line)
+                {
+                    let keep = common_prefix_len(before, &edit.before);
+                    let put = &edit.before[keep..];
+                    let (to, tail) = if edit.after != after {
+                        (line_end, edit.after.as_str())
+                    } else {
+                        (at, "")
+                    };
+                    let from = line_start + keep;
+                    return serde_json::to_string(&json!({
+                        "from": from,
+                        "to": to,
+                        "text": format!("{put}{tail}"),
+                        "caret": from + put.len(),
+                    }))
+                    .map_err(|e| e.to_string());
+                }
+            }
+            let bytes = text.as_bytes().to_vec();
+            let indent = if b("auto_indent") {
+                let own: Option<IndentRulesConfig> = call
+                    .get("indent")
+                    .filter(|v| !v.is_null())
+                    .map(|v| serde_json::from_value(v.clone()))
+                    .transpose()
+                    .map_err(|e| e.to_string())?;
+                let rules = match (language, own) {
+                    (Some(id), Some(own)) if !own.is_empty() => {
+                        Some(std::sync::Arc::new(user_rules_of(id, &own)))
+                    }
+                    _ => s("syntax").and_then(rules_for_syntax_name),
+                };
+                let literal: Vec<[usize; 2]> =
+                    serde_json::from_value(list("literal")).map_err(|e| e.to_string())?;
+                let code = language.is_some_and(|l| l != "text");
+                Some(indent_without_grammar(
+                    &bytes,
+                    at,
+                    tab_size,
+                    rules.as_deref(),
+                    code,
+                    |p| !literal.iter().any(|r| r[0] <= p && p < r[1]),
+                ))
+            } else {
+                None
+            };
+            let nl = new_line(
+                &bytes,
+                at,
+                line_ending,
+                indent,
+                use_tabs,
+                tab_size,
+                b("auto_close"),
+            );
+            serde_json::to_string(&json!({
+                "from": at,
+                "to": at,
+                "text": nl.text,
+                "caret": at + nl.caret,
+            }))
+            .map_err(|e| e.to_string())
+        });
+        converted(m, out)
+    })
+}
+
 /// One of the editor's line commands' decisions (fresh-core `line_edit`,
 /// `smart_home`), the JSON `{op, ...}` in, its JSON answer out:
 /// - `smart_home {row, row_len, first, cursor}`: Home on a row whose text
