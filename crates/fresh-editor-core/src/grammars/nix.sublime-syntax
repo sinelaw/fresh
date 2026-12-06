@@ -22,9 +22,10 @@ contexts:
         - match: '\$\{[^}]+\}'
           scope: variable.interpolation.nix
         # The only escapes in an indented string are `'''` (a literal `''`),
-        # `''$` (a literal `$`) and `''\` plus any character. A lone `'` is
-        # ordinary text. These must come before the closing `''` rule.
-        - match: "'''|''\\$|''\\\\."
+        # `''$` (a literal `$`) and `''\` plus any character, a newline
+        # included. A lone `'` is ordinary text. These must come before the
+        # closing `''` rule.
+        - match: "'''|''\\$|''\\\\(?:.|\\n)"
           scope: constant.character.escape.nix
         - match: "''"
           pop: true

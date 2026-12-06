@@ -3678,6 +3678,20 @@ mod tests {
         let after = scopes_at_by_extension("nix", src, "}");
         assert_eq!(after.len(), 1);
         assert!(!after[0].contains("string"), "{:?}", after[0]);
+
+        // `''\` escapes the newline after it too, so the `''` that starts
+        // the next line is the closing quote, not the end of an escape.
+        let src = "{\n  x = ''\n    a ''\\\n  '';\n  y = 1;\n}\n";
+        let at = scopes_at_by_extension("nix", src, "''\\");
+        assert_eq!(at.len(), 1);
+        assert!(
+            at[0].contains("constant.character.escape.nix"),
+            "{:?}",
+            at[0]
+        );
+        let after = scopes_at_by_extension("nix", src, "y = 1");
+        assert_eq!(after.len(), 1);
+        assert!(!after[0].contains("string"), "{:?}", after[0]);
     }
 
     /// Racket identifiers may contain `-`, `/`, `?`, `!`, `>` and more, so a

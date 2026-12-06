@@ -584,6 +584,25 @@ const CHECKPOINT_INTERVAL: usize = 256;
 /// pathological edits whose effect doesn't converge.
 const CONVERGENCE_BUDGET: usize = 64 * 1024;
 
+/// The longest valid UTF-8 prefix of `bytes`, the parse text for a window
+/// starting at buffer offset `start`. A window is snapped to character
+/// boundaries, so anything past the prefix is genuinely invalid text: the
+/// parse stops there instead of dropping the whole window, keeping offsets
+/// exact (a lossy decode would shift them).
+fn valid_utf8_prefix(bytes: &[u8], start: usize) -> &str {
+    match std::str::from_utf8(bytes) {
+        Ok(text) => text,
+        Err(err) => {
+            let valid = err.valid_up_to();
+            tracing::debug!(
+                "highlight: invalid UTF-8 at byte {}, parsing only the {valid} bytes before it",
+                start + valid
+            );
+            std::str::from_utf8(&bytes[..valid]).unwrap_or_default()
+        }
+    }
+}
+
 fn is_utf8_continuation(byte: u8) -> bool {
     byte & 0b1100_0000 == 0b1000_0000
 }
@@ -1998,7 +2017,14 @@ impl TextMateEngine {
         let content = buffer.slice_bytes(actual_start..content_end);
         let content_str = match std::str::from_utf8(&content) {
             Ok(s) => s,
-            Err(_) => return None,
+            Err(err) => {
+                // Fall back to `full_parse`, which parses up to the invalid text.
+                tracing::debug!(
+                    "highlight: invalid UTF-8 at byte {}, falling back to a full parse",
+                    actual_start + err.valid_up_to()
+                );
+                return None;
+            }
         };
 
         let mut new_spans = Vec::new();
@@ -2262,7 +2288,14 @@ impl TextMateEngine {
         let content = buffer.slice_bytes(extension_start..parse_end);
         let content_str = match std::str::from_utf8(&content) {
             Ok(s) => s,
-            Err(_) => return self.cached_spans_in(viewport_start, viewport_end),
+            Err(err) => {
+                // Keep what is cached; the parse stops at invalid text.
+                tracing::debug!(
+                    "highlight: invalid UTF-8 at byte {}, not extending the cache",
+                    extension_start + err.valid_up_to()
+                );
+                return self.cached_spans_in(viewport_start, viewport_end);
+            }
         };
 
         let mut new_spans = Vec::new();
@@ -2405,10 +2438,10 @@ impl TextMateEngine {
             self.find_parse_resume_point(desired_parse_start, parse_end, syntax);
 
         let content = buffer.slice_bytes(actual_start..parse_end);
-        let content_str = match std::str::from_utf8(&content) {
-            Ok(s) => s,
-            Err(_) => return Vec::new(),
-        };
+        let content_str = valid_utf8_prefix(&content, actual_start);
+        // Invalid text cut the parse short of `parse_end`: its end is not
+        // the buffer's end, so the EOF commit rule below must not apply.
+        let parse_truncated = actual_start + content_str.len() < parse_end;
 
         // A fresh start inside a line — a large file with no anchor near the
         // viewport — does not know how far into the line it is. With a line
@@ -2536,7 +2569,7 @@ impl TextMateEngine {
         // Same EOF rule as `extend_cache_forward`: a trailing partial
         // line that ends at the buffer end is committable, because the
         // cache-consuming paths require an unchanged buffer length.
-        if parse_end >= buffer.len() {
+        if parse_end >= buffer.len() && !parse_truncated {
             safe_offset = current_offset;
             safe_snapshot = snapshot.clone();
             safe_resumable = true;
@@ -3478,6 +3511,17 @@ mod tests {
     /// whole viewport plain — and since the same window comes back on every
     /// redraw, it stayed plain until a scroll moved it (#3871: Racket files
     /// whose header comments are CJK text, at some terminal sizes).
+    /// Invalid UTF-8 inside the parse window stops the parse there rather
+    /// than discarding the whole window, and keeps byte offsets exact.
+    #[test]
+    fn test_valid_utf8_prefix_stops_at_invalid_text() {
+        assert_eq!(valid_utf8_prefix(";渐\n".as_bytes(), 0), ";渐\n");
+        let mut bytes = ";渐\n(x)".as_bytes().to_vec();
+        bytes.insert(5, 0xFF);
+        assert_eq!(valid_utf8_prefix(&bytes, 100), ";渐\n");
+        assert_eq!(valid_utf8_prefix(&"渐".as_bytes()[1..], 0), "");
+    }
+
     #[test]
     fn test_parse_window_ending_inside_a_character_still_highlights() {
         let registry =
