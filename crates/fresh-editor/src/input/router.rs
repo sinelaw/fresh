@@ -588,6 +588,26 @@ pub fn mode_key_disposition(
             }
         }
         // Mode single-key resolution (custom > keymap > plugin defaults)
+        //
+        // **A `global` entry is not the mode's to claim** when the mode lets
+        // unbound keys through to the buffer (issue #3858). The mode's chain
+        // ends in `Global` like every chain, so without this a global menu
+        // mnemonic (`Alt+F` → File menu) was claimed here and the buffer's
+        // own `Normal` binding for the same key (`Alt+F` → word right on the
+        // macOS keymap) never got a say — inverting the "global is the root
+        // fallback, never a trump" rule (#2941) across the two stages. The
+        // next stage resolves the buffer's context with `Global` still at the
+        // end of its chain, so the global entry runs there when nothing more
+        // specific claims the key. Modes that own the keyboard (text input,
+        // read-only) block unbound keys below, so for them the global entry
+        // still runs here, as before. In a composite buffer the deferred key
+        // reaches the composite router (plain j/k/Tab/BackTab) before the
+        // `CompositeBuffer` resolution — intended: the buffer's own surface
+        // outranks a global entry there too.
+        let mode_owns_keyboard = view.allows_text_input || view.global_mode_read_only == Some(true);
+        if !mode_owns_keyboard && kb.resolves_via_global(event, &mode_ctx) {
+            return ModeKeyDisposition::FallThrough;
+        }
         let resolved = kb.resolve(event, mode_ctx);
         if resolved != Action::None {
             return ModeKeyDisposition::Run(resolved);
@@ -1041,6 +1061,68 @@ mod tests {
             widget_panel_key(&view, &kb, KeyCode::F(2), KeyModifiers::NONE),
             WidgetKeyOutcome::FallThrough
         );
+    }
+
+    /// Issue #3858: a window editor mode must not claim a *global* binding
+    /// (a menu mnemonic) ahead of the buffer's own `Normal` binding for the
+    /// same key. On the macOS keymap `Alt+F` is `move_word_right` in
+    /// `normal` and `menu_open File` in `global`; with a mode such as the
+    /// old `markdown-source` active the mode stage used to return the menu.
+    #[test]
+    fn window_mode_does_not_claim_a_global_mnemonic_over_normal() {
+        let kb = KeybindingResolver::new(&Config {
+            active_keybinding_map: "macos".into(),
+            ..Config::default()
+        });
+        let alt_f = event(KeyCode::Char('f'), KeyModifiers::ALT);
+        // The buffer's own resolution is the word motion.
+        assert_eq!(
+            kb.resolve(&alt_f, KeyContext::Normal),
+            Action::MoveWordRight
+        );
+        let view = ModeKeyView {
+            effective_mode: Some("some-window-mode".to_string()),
+            allows_text_input: false,
+            global_mode_read_only: Some(false),
+        };
+        assert_eq!(
+            mode_key_disposition(&view, &[], &kb, &alt_f),
+            ModeKeyDisposition::FallThrough,
+            "the global menu mnemonic must defer to the Normal stage"
+        );
+        // A mnemonic with no Normal binding still reaches its global entry:
+        // the mode stage defers, and the Normal stage's chain ends in Global.
+        let alt_v = event(KeyCode::Char('v'), KeyModifiers::ALT);
+        assert_eq!(
+            mode_key_disposition(&view, &[], &kb, &alt_v),
+            ModeKeyDisposition::FallThrough
+        );
+        assert!(matches!(
+            kb.resolve(&alt_v, KeyContext::Normal),
+            Action::MenuOpen(_)
+        ));
+    }
+
+    /// The other side of #3858: a mode that owns the keyboard (text input)
+    /// blocks keys it does not handle, so a global binding must still run
+    /// from the mode stage or it would become unreachable.
+    #[test]
+    fn text_input_mode_still_runs_global_bindings() {
+        let kb = resolver();
+        let view = ModeKeyView {
+            effective_mode: Some("search-replace-list".to_string()),
+            allows_text_input: true,
+            global_mode_read_only: None,
+        };
+        assert!(matches!(
+            mode_key_disposition(
+                &view,
+                &[],
+                &kb,
+                &event(KeyCode::Char('f'), KeyModifiers::ALT)
+            ),
+            ModeKeyDisposition::Run(Action::MenuOpen(_))
+        ));
     }
 
     #[test]
