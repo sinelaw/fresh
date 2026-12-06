@@ -299,7 +299,11 @@ impl Editor {
         }
     }
 
-    fn sync_shared_doc(&mut self, window: fresh_core::WindowId, buffer: BufferId) -> bool {
+    pub(crate) fn sync_shared_doc(
+        &mut self,
+        window: fresh_core::WindowId,
+        buffer: BufferId,
+    ) -> bool {
         let Some(win) = self.windows.get_mut(&window) else {
             return false;
         };

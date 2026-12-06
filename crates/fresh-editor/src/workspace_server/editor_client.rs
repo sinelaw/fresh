@@ -577,6 +577,13 @@ impl SharedDocs {
         Ok(self.call(msg::DocUnshown {})?.docs)
     }
 
+    /// Bring back into documents `docs` (held here) the unsaved text kept
+    /// for their files that nobody holds now (`doc.recover`); the
+    /// documents it went to.
+    pub fn recover(&self, docs: Vec<u64>) -> anyhow::Result<Vec<msg::UnshownDoc>> {
+        Ok(self.call(msg::DocRecover { docs })?.docs)
+    }
+
     /// Whether the server is in this process, so its recovery is written on
     /// the editor's clock ([`Self::write_recovery`]); one elsewhere keeps
     /// its own.

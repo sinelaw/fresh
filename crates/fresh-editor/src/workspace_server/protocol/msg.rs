@@ -1289,6 +1289,24 @@ pub struct Unshown {
     pub docs: Vec<UnshownDoc>,
 }
 
+/// Bring back into documents `docs`, which clients hold, the unsaved text
+/// kept for their files that nobody holds now (another editor that had a
+/// file open let it go): into each as an edit from the server
+/// (`doc.ops`, client 0), or beside it as an untitled copy nobody holds yet
+/// when it holds unsaved text of its own or its file changed on disk since.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DocRecover {
+    pub docs: Vec<u64>,
+}
+request!(DocRecover, "doc.recover", Recovered);
+
+/// The documents `doc.recover` brought text back into: those asked about,
+/// and the untitled copies made beside them.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Recovered {
+    pub docs: Vec<UnshownDoc>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UnshownDoc {
     pub doc: u64,

@@ -719,7 +719,13 @@ number for an untitled document, and `copy_of` names the file an untitled
 document is an unsaved copy of (restored after that file changed on disk).
 `doc.unshown` lists the documents holding unsaved text no client shows
 (`{docs: [{doc, path, untitled, copy_of}]}`); the client opens them in tabs
-when it starts.
+when it starts. `doc.recover` (`{docs}`, documents clients hold) brings
+back the unsaved text kept for their files that nobody held when they were
+opened (another editor had the file open, and let it go): into each as an
+edit from the server (`doc.ops`, client 0), or beside it as an untitled
+copy when it holds unsaved text of its own or its file changed on disk
+since; it answers the documents the text went to, as `doc.unshown` lists
+them.
 
 Events: `doc.ops`, `doc.saved`, `doc.renamed` (`{doc, from, info}`; `from`
 is null for an untitled document saved as a file),

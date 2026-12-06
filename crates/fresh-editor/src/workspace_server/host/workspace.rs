@@ -519,12 +519,15 @@ impl Workspace {
     fn doc_open(&self, client: u64, path: &str) -> Result<docs::DocInfo> {
         let mut docs = self.docs.lock().unwrap();
         let path = self.ws.resolve(path);
-        let (id, new) = docs.open(client, &path, self.ws.fs())?;
+        let (id, new) = docs.load(&path, self.ws.fs())?;
         if new {
+            // Its unsaved text kept, before the client holds it: it reads
+            // it with the rest.
             if let Some(recovery) = self.recovery.get() {
-                recovery.restore_file(&mut docs, &self.ws.fs(), id);
+                recovery.restore_file(&mut docs, &self.ws.fs(), id, &mut |_, _| Ok(()));
             }
         }
+        docs.open(client, &path, self.ws.fs())?;
         let d = docs.get(id)?;
         if new && self.trusted() {
             self.lsp_open(d)?;
@@ -1234,6 +1237,7 @@ impl Workspace {
                 })
             }
             "doc.unshown" => self.serve::<msg::DocUnshown>(client, m)?,
+            "doc.recover" => self.serve::<msg::DocRecover>(client, m)?,
             "doc.unsaved" => {
                 let r: msg::DocUnsaved = args(op, m)?;
                 let mut docs = self.docs.lock().unwrap();
@@ -1503,6 +1507,52 @@ impl Workspace {
             .collect())
     }
 
+    /// Edit `d`, which a client holds, for the server (unsaved text a
+    /// restore brings back): sequenced, then sent to every client holding
+    /// it as an edit from the server. The document is then unsaved.
+    fn edit_held(&self, d: &mut docs::Doc, prims: Vec<ot::Prim>) -> Result<()> {
+        let ops = if prims.is_empty() {
+            Vec::new()
+        } else {
+            self.sequence(d, d.version, prims)?
+        };
+        d.buffer.set_modified(true);
+        if !ops.is_empty() {
+            self.broadcast_ops(d, 0, ops);
+        }
+        Ok(())
+    }
+
+    /// `doc.recover`: the unsaved text kept for the files of `docs`, which
+    /// clients hold, that nobody holds now (another editor that had a file
+    /// open let it go) comes back into each, as an edit from the server, or
+    /// beside it as an untitled copy, which nobody holds yet, when it holds
+    /// unsaved text of its own or its file changed on disk since. Returns
+    /// the documents it went to.
+    fn doc_recover(&self, r: msg::DocRecover) -> Result<msg::Recovered> {
+        let Some(recovery) = self.recovery.get() else {
+            return Ok(msg::Recovered { docs: vec![] });
+        };
+        let mut docs = self.docs.lock().unwrap();
+        let mut out = vec![];
+        for id in r.docs {
+            docs.get(id)?;
+            let Some(to) = recovery.restore_file(&mut docs, &self.ws.fs(), id, &mut |d, prims| {
+                self.edit_held(d, prims)
+            }) else {
+                continue;
+            };
+            let d = docs.get(to)?;
+            out.push(msg::UnshownDoc {
+                doc: d.id,
+                path: d.origin.path().map(|p| p.to_string_lossy().into_owned()),
+                untitled: d.origin.untitled(),
+                copy_of: d.copy_of.as_ref().map(|p| p.to_string_lossy().into_owned()),
+            });
+        }
+        Ok(msg::Recovered { docs: out })
+    }
+
     /// The latest log entry to the document's clients, as made by `client`
     /// (0: the server itself, following the file on disk). Sent under the
     /// documents lock, so every client sees every document's log in order.
@@ -1677,7 +1727,12 @@ impl Workspace {
     fn unshown_docs(&self) -> Vec<msg::UnshownDoc> {
         let mut docs = self.docs.lock().unwrap();
         if let Some(recovery) = self.recovery.get() {
-            let restored = recovery.restore(&mut docs, &self.ws.fs(), &self.meta().stable_id);
+            let restored = recovery.restore(
+                &mut docs,
+                &self.ws.fs(),
+                &self.meta().stable_id,
+                &mut |d, prims| self.edit_held(d, prims),
+            );
             if self.trusted() {
                 // Edited for the user, as a language server's edit of an
                 // unopened file is: its language server hears of it now.
@@ -2926,6 +2981,12 @@ impl Op for msg::FsDelete {
     fn run(self, w: &Workspace, _: u64) -> Result<msg::Empty> {
         w.delete(&w.ws.resolve(&self.path))?;
         Ok(msg::Empty {})
+    }
+}
+
+impl Op for msg::DocRecover {
+    fn run(self, w: &Workspace, _: u64) -> Result<msg::Recovered> {
+        w.doc_recover(self)
     }
 }
 
