@@ -15,9 +15,11 @@ fn bind(key: &str, mods: &[&str], action: &str, when: &str) -> Keybinding {
 /// One buffer, closed, with the auto-created replacement and the explorer
 /// both suppressed so the placeholder pane survives.
 fn empty_workspace(keymap: &str, keybindings: Vec<Keybinding>) -> EditorTestHarness {
-    let mut config = Config::default();
-    config.active_keybinding_map = keymap.into();
-    config.keybindings = keybindings;
+    let mut config = Config {
+        active_keybinding_map: keymap.into(),
+        keybindings,
+        ..Config::default()
+    };
     config.editor.auto_create_empty_buffer_on_last_buffer_close = false;
     config.file_explorer.auto_open_on_last_buffer_close = false;
     config.auto_attach = false;
