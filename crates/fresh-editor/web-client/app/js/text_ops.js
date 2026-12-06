@@ -62,6 +62,19 @@ export function around(b, p) {
   return { before: before ?? "", after: after ?? "" };
 }
 
+// The held text of buffer `b` either side of byte `p` on its line only (up
+// to the editor's window), for a word that cannot cross a line.
+/** function aroundInLine(b: Buffer, p: Number) => {before: String, after: String} */
+function aroundInLine(b, p) {
+  const L = b.held;
+  const i = L.indexOf(p);
+  if (i < 0) return { before: "", after: "" };
+  const start = L.starts[i], end = L.lineEnd(i);
+  const before = b.textRange(p - WINDOW > start ? L.charStart(p - WINDOW) : start, p);
+  const after = b.textRange(p, p + WINDOW < end ? L.charStart(p + WINDOW) : end);
+  return { before: before ?? "", after: after ?? "" };
+}
+
 // Word motion `motion` from byte `p` of buffer `b`, over the text it holds.
 /** function wordMotionIn(b: Buffer, motion: WordMotion, p: Number) => Number */
 export function wordMotionIn(b, motion, p) {
@@ -84,7 +97,7 @@ export function selectedWordAt(b, p) {
 // cursor is on no word character.
 /** function occurrenceWordAt(b: Buffer, p: Number) => Range | Null */
 export function occurrenceWordAt(b, p) {
-  const t = around(b, p);
+  const t = aroundInLine(b, p);
   const w = moduleOf();
   const at = byteLen(t.before);
   /** const word: Number[] | Null */
