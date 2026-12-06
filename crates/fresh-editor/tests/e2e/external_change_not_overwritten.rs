@@ -283,16 +283,19 @@ fn save_on_close_keeps_the_buffer_when_its_file_changed_on_disk() {
     harness.assert_screen_contains("Not saved");
 }
 
+/// The auto-save after the change was seen says why it left the file alone.
 #[test]
 fn auto_save_skips_a_file_changed_on_disk() {
     let mut config = Config::default();
     config.editor.auto_save_enabled = true;
-    config.editor.auto_save_interval_secs = 2;
+    // Due only after the file-change poll (every 2s) has told of the
+    // change: due together, either could be the last to speak.
+    config.editor.auto_save_interval_secs = 30;
     let (mut harness, files) = dirty_buffers(config, &["notes.txt"]);
     change_externally(&files[0], "external\n");
     see_disk_change(&mut harness, &files[0]);
 
-    harness.advance_time(Duration::from_secs(3));
+    harness.advance_time(Duration::from_secs(31));
     harness.tick_and_render().unwrap();
 
     assert_eq!(std::fs::read_to_string(&files[0]).unwrap(), "external\n");
