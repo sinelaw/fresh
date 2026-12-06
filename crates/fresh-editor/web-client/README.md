@@ -435,7 +435,10 @@ Operations:
   editor finds them), `fs.create`,
   `fs.rename` (never over an existing name; with `ignore_existing`, as a
   language server's edit may ask, nothing is done then: both answer
-  `{made}`), `fs.delete`, `fs.copy`, `fs.watch`, `fs.unwatch`
+  `{made}`), `fs.delete`, `fs.copy`, `fs.watch` (a path's size and
+  mtime, looked at every half second: `fs.changed` when they move; the
+  terminal editor's file explorer follows its open folders, their
+  `.gitignore`s and the repositories' `.git/index` this way), `fs.unwatch`
 - `doc.new` (an untitled document), `doc.open` (`{path}`, or `{untitled:
   N}` to join an untitled document the server keeps), `doc.close`
   (`discard` to give up unsaved edits; answers `{dropped, others}`), `doc.info`,

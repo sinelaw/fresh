@@ -2229,6 +2229,8 @@ pub enum Route {
     Doc(u64),
     /// A project search this client started (`search.begin`).
     Search(u64),
+    /// A path this client watches (`fs.watch`): its `fs.changed` events.
+    Watch(u64),
 }
 
 /// An event, as far as a Rust client reads it.
@@ -2282,6 +2284,7 @@ impl Event {
                 match v.get("ev").and_then(Value::as_str)? {
                     e if e.starts_with("doc.") => id("doc").map(Route::Doc),
                     e if e.starts_with("term.") => id("term").map(Route::Term),
+                    "fs.changed" => id("watch").map(Route::Watch),
                     _ => None,
                 }
             }
@@ -2340,6 +2343,8 @@ mod tests {
         assert_eq!(e.route(), Some(Route::Doc(7)));
         let saved = Event::parse(json!({"ev": "doc.saved", "doc": 7, "info": {}}));
         assert_eq!(saved.route(), Some(Route::Doc(7)));
+        let changed = Event::parse(json!({"ev": "fs.changed", "watch": 4, "path": "/a"}));
+        assert_eq!(changed.route(), Some(Route::Watch(4)));
         let other = Event::parse(json!({"ev": "workspace.status", "workspace": 1}));
         assert_eq!(other.route(), None);
     }

@@ -1692,8 +1692,8 @@ pub struct EditorConfig {
     #[schemars(extend("x-section" = "Performance"))]
     pub read_concurrency: usize,
 
-    /// How often (ms) the file explorer checks open folders for added or removed
-    /// files. Lower is faster but uses more CPU. Default: 3000
+    /// How often (ms) the file explorer updates which open folders the workspace
+    /// server watches for added or removed files. Default: 3000
     #[serde(default = "default_file_tree_poll_interval")]
     #[schemars(extend("x-section" = "Performance"))]
     pub file_tree_poll_interval_ms: u64,

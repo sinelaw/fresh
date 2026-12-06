@@ -577,6 +577,26 @@ impl SharedDocs {
         Ok(self.call(msg::DocUnshown {})?.docs)
     }
 
+    /// Follow `path` on disk (`fs.watch`): the watch, and its `fs.changed`
+    /// events.
+    pub fn watch(
+        &self,
+        path: &Path,
+    ) -> anyhow::Result<(u64, tokio::sync::mpsc::UnboundedReceiver<Event>)> {
+        let msg::Watching { watch } = self.call(msg::FsWatch {
+            path: path.to_string_lossy().into_owned(),
+        })?;
+        Ok((watch, self.client.follow(Route::Watch(watch))))
+    }
+
+    /// Stop following watch `watch`.
+    pub fn unwatch(&self, watch: u64) {
+        self.client.unfollow(Route::Watch(watch));
+        if let Err(e) = self.send(msg::FsUnwatch { watch }, None) {
+            tracing::debug!("workspace server: watch {watch} not stopped: {e:#}");
+        }
+    }
+
     /// Bring back into documents `docs` (held here) the unsaved text kept
     /// for their files that nobody holds now (`doc.recover`); the
     /// documents it went to.

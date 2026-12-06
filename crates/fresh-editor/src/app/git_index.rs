@@ -29,28 +29,26 @@ pub(crate) const MONOREPO_MAX_DEPTH: u32 = 3;
 
 impl Editor {
     /// Fold in the result of a background git-index resolution if the thread
-    /// has finished. Seeds the explicit watch set (`watched_git_indexes`) and
-    /// records each index's mtime. Called at the top of the file-tree poll.
-    pub(super) fn collect_git_index_resolution(&mut self) {
-        if let Some(ref rx) = self.active_window_mut().pending_git_index_rx {
-            match rx.try_recv() {
-                Ok(seeded) => {
-                    self.active_window_mut().pending_git_index_rx = None;
-                    self.active_window_mut().git_index_resolved = true;
-                    for (path, mtime) in seeded {
-                        self.active_window_mut()
-                            .watched_git_indexes
-                            .push(path.clone());
-                        if let Some(mtime) = mtime {
-                            self.active_window_mut().dir_mod_times.insert(path, mtime);
-                        }
-                    }
-                }
-                Err(std::sync::mpsc::TryRecvError::Empty) => {}
-                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                    self.active_window_mut().pending_git_index_rx = None;
-                    self.active_window_mut().git_index_resolved = true;
-                }
+    /// has finished: the indexes the file explorer watches
+    /// (`watched_git_indexes`). Called at the top of the file-tree poll.
+    /// Whether any were found just now.
+    pub(super) fn collect_git_index_resolution(&mut self) -> bool {
+        let Some(ref rx) = self.active_window_mut().pending_git_index_rx else {
+            return false;
+        };
+        match rx.try_recv() {
+            Ok(indexes) => {
+                self.active_window_mut().pending_git_index_rx = None;
+                self.active_window_mut().git_index_resolved = true;
+                let found = !indexes.is_empty();
+                self.active_window_mut().watched_git_indexes.extend(indexes);
+                found
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => false,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                self.active_window_mut().pending_git_index_rx = None;
+                self.active_window_mut().git_index_resolved = true;
+                false
             }
         }
     }
@@ -79,18 +77,9 @@ impl Editor {
         std::thread::Builder::new()
             .name("resolve-git-indexes".to_string())
             .spawn(move || {
-                let indexes = resolve_git_indexes_blocking(spawner, fs.clone(), working_dir, rt);
-                // Pair each index with its current mtime so the main thread
-                // just inserts without extra stat calls.
-                let seeded: Vec<(PathBuf, Option<std::time::SystemTime>)> = indexes
-                    .into_iter()
-                    .map(|path| {
-                        let mtime = fs.metadata(path.as_host()).ok().and_then(|m| m.modified);
-                        (path, mtime)
-                    })
-                    .collect();
+                let indexes = resolve_git_indexes_blocking(spawner, fs, working_dir, rt);
                 // Receiver may have been dropped during shutdown.
-                if tx.send(seeded).is_err() {}
+                if tx.send(indexes).is_err() {}
             })
             .ok();
         self.active_window_mut().pending_git_index_rx = Some(rx);

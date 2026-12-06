@@ -717,190 +717,125 @@ impl Editor {
         changed
     }
 
-    /// Poll for file tree changes (called from main loop)
+    /// Follow the file explorer's folders on disk (called from the main
+    /// loop) through the active window's workspace server, which watches
+    /// them for it (`fs.watch`):
+    /// every expanded folder, every `.gitignore` the explorer has read, and
+    /// the repositories' `.git/index`. What the server says changed is
+    /// applied as it comes: a folder is listed again (and its `.gitignore`
+    /// read), a `.gitignore` read again or its rules dropped, a changed
+    /// index tells the git explorer (`notify_file_explorer_change`). The set
+    /// of watched paths follows the explorer each poll interval
+    /// (`file_tree_poll_interval_ms`), and as soon as the indexes are found.
+    /// A window not on a server yet (a remote session's placeholder) follows
+    /// nothing.
     ///
-    /// Checks modification times of expanded directories to detect new/deleted files.
-    /// Returns true if any directory was refreshed (requires re-render).
-    ///
-    /// Like poll_file_changes, metadata checks run on a background thread to
-    /// avoid blocking the event loop.
+    /// Returns whether anything changed (a redraw).
     pub fn poll_file_tree_changes(&mut self) -> bool {
-        use crate::view::file_tree::NodeId;
-
-        // Check for results from a previous background poll
-        let mut any_refreshed = false;
-        let mut dir_poll_pending = false;
-        if let Some(ref rx) = self.active_window_mut().pending_dir_poll_rx {
-            match rx.try_recv() {
-                Ok((dir_results, git_index_mtimes)) => {
-                    self.active_window_mut().pending_dir_poll_rx = None;
-                    any_refreshed = self.process_dir_poll_results(dir_results, git_index_mtimes);
-                }
-                Err(std::sync::mpsc::TryRecvError::Empty) => {
-                    dir_poll_pending = true;
-                }
-                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                    self.active_window_mut().pending_dir_poll_rx = None;
-                }
-            }
+        // The indexes to watch, once found (`git_index.rs`).
+        if self.collect_git_index_resolution() {
+            self.follow_file_tree_paths();
         }
+        let changed = self.take_file_tree_changes();
 
-        // Fold in any completed background git-index resolution (see
-        // `git_index.rs`), seeding the explicit `.git/index` watch set.
-        self.collect_git_index_resolution();
-
-        // Check poll interval
         let poll_interval =
             std::time::Duration::from_millis(self.config.editor.file_tree_poll_interval_ms);
         let last_tree_poll = self.active_window().last_file_tree_poll;
         if self.time_source.elapsed_since(last_tree_poll) < poll_interval {
-            return any_refreshed;
+            return changed;
         }
         self.active_window_mut().last_file_tree_poll = self.time_source.now();
-
-        // Re-stat every loaded .gitignore and reload/drop as needed, so
-        // external edits (git pull, sed, another editor) and deletions take
-        // effect without a restart. In-editor saves already reload eagerly
-        // via finalize_save_buffer. Sync I/O here — a handful of small files
-        // and all access goes through the filesystem authority.
-        if self.sync_gitignores_from_disk() {
-            any_refreshed = true;
-        }
-
-        // If a previous dir-poll is still in flight, don't stack another.
-        if dir_poll_pending {
-            return any_refreshed;
-        }
-
-        // Kick off the one-shot git-index discovery on a background thread
-        // (see `git_index.rs`) so the first poll never blocks on `git`.
+        // Finding the indexes runs `git`: in the background, once.
         self.spawn_git_index_resolution();
-
-        // Get file explorer reference
-        let Some(explorer) = self.file_explorer() else {
-            return any_refreshed;
-        };
-
-        // Collect expanded directories (node_id, path)
-        let expanded_dirs: Vec<(NodeId, PathBuf)> = explorer
-            .tree()
-            .all_nodes()
-            .filter(|node| node.is_dir() && node.is_expanded())
-            .map(|node| (node.id, node.entry.path.clone().into_path_buf()))
-            .collect();
-
-        // The watch set is stored explicitly (populated once above), not
-        // re-derived from `dir_mod_times` by pattern-matching `.git/index`.
-        // In a monorepo there may be several; in a single-repo just one.
-        let git_index_paths: Vec<PathBuf> = self.active_window().watched_git_indexes.clone();
-
-        if expanded_dirs.is_empty() && git_index_paths.is_empty() {
-            return any_refreshed;
-        }
-
-        // Spawn background metadata checks (directories + git indexes)
-        let (tx, rx) = std::sync::mpsc::channel();
-        let fs = self.authority().filesystem.clone();
-        std::thread::Builder::new()
-            .name("poll-dir-changes".to_string())
-            .spawn(move || {
-                let results: Vec<(NodeId, PathBuf, Option<std::time::SystemTime>)> = expanded_dirs
-                    .into_iter()
-                    .map(|(node_id, path)| {
-                        let mtime = fs.metadata(path.as_host()).ok().and_then(|m| m.modified);
-                        (node_id, path, mtime)
-                    })
-                    .collect();
-
-                let git_index_mtimes: Vec<(PathBuf, std::time::SystemTime)> = git_index_paths
-                    .into_iter()
-                    .filter_map(|path| {
-                        let mtime = fs.metadata(path.as_host()).ok().and_then(|m| m.modified)?;
-                        Some((path, mtime))
-                    })
-                    .collect();
-
-                // Receiver may have been dropped during shutdown — that's fine.
-                if tx.send((results, git_index_mtimes)).is_err() {}
-            })
-            .ok();
-        self.active_window_mut().pending_dir_poll_rx = Some(rx);
-
-        any_refreshed
+        self.follow_file_tree_paths();
+        changed
     }
 
-    /// Process results from a background directory poll
-    fn process_dir_poll_results(
-        &mut self,
-        results: Vec<(
-            crate::view::file_tree::NodeId,
-            PathBuf,
-            Option<std::time::SystemTime>,
-        )>,
-        git_index_mtimes: Vec<(PathBuf, std::time::SystemTime)>,
-    ) -> bool {
-        let mut dirs_to_refresh: Vec<(crate::view::file_tree::NodeId, PathBuf)> = Vec::new();
-
-        for (node_id, path, mtime_opt) in results {
-            let Some(current_mtime) = mtime_opt else {
-                continue;
-            };
-
-            if let Some(&stored_mtime) = self.active_window_mut().dir_mod_times.get(&path) {
-                if current_mtime != stored_mtime {
-                    self.active_window_mut()
-                        .dir_mod_times
-                        .insert(path.clone(), current_mtime);
-                    dirs_to_refresh.push((node_id, path.clone()));
-                    tracing::debug!("Directory changed: {:?}", path);
-                }
-            } else {
-                self.active_window_mut()
-                    .dir_mod_times
-                    .insert(path, current_mtime);
-            }
+    /// Watch, through the active window's workspace server, what the file
+    /// explorer shows (see [`Self::poll_file_tree_changes`]), and nothing
+    /// else: no explorer, nothing.
+    fn follow_file_tree_paths(&mut self) {
+        let Some(docs) = self.authority().shared_docs.clone() else {
+            return;
+        };
+        let fs = self.authority().filesystem.clone();
+        let mut paths = std::collections::HashSet::new();
+        if let Some(explorer) = self.file_explorer() {
+            paths.extend(
+                explorer
+                    .tree()
+                    .all_nodes()
+                    .filter(|node| node.is_dir() && node.is_expanded())
+                    .map(|node| node.entry.path.clone().into_path_buf()),
+            );
+            paths.extend(
+                explorer
+                    .ignore_patterns()
+                    .loaded_gitignore_dirs()
+                    .iter()
+                    .map(|dir| gitignore_of(fs.as_ref(), dir)),
+            );
+            paths.extend(self.active_window().watched_git_indexes.iter().cloned());
         }
+        self.active_window_mut()
+            .explorer_watches
+            .follow(&docs, paths);
+    }
 
-        // Check if any .git/index mtime changed (detected in background thread).
-        // In a monorepo multiple indexes are watched; fire the hook if any changed.
-        let mut git_index_changed = false;
-        for (path, current_mtime) in git_index_mtimes {
-            if let Some(&stored_mtime) = self.active_window_mut().dir_mod_times.get(&path) {
-                if current_mtime != stored_mtime {
-                    self.active_window_mut()
-                        .dir_mod_times
-                        .insert(path, current_mtime);
-                    git_index_changed = true;
-                }
-            }
-        }
-
-        if dirs_to_refresh.is_empty() && !git_index_changed {
+    /// Apply what the workspace server said changed of the paths the file
+    /// explorer follows (see [`Self::poll_file_tree_changes`]). Whether
+    /// anything did.
+    fn take_file_tree_changes(&mut self) -> bool {
+        let Some(docs) = self.authority().shared_docs.clone() else {
+            return false;
+        };
+        // What the server sent so far, delivered.
+        docs.pump();
+        let changed = self.active_window_mut().explorer_watches.changed();
+        if changed.is_empty() {
             return false;
         }
-
-        // Refresh each changed directory and (re)load its .gitignore. A new
-        // .gitignore file inside an expanded dir bumps the dir's mtime so we
-        // land here; reload_expanded_node re-lists entries but doesn't parse
-        // rules — load_gitignore_via_fs handles the rules side.
-        let refreshed_dirs: Vec<PathBuf> = dirs_to_refresh.iter().map(|(_, p)| p.clone()).collect();
-        self.refresh_file_tree_dirs(&refreshed_dirs);
+        let indexes = self.active_window().watched_git_indexes.clone();
+        let (index_changed, paths): (Vec<PathBuf>, Vec<PathBuf>) =
+            changed.into_iter().partition(|p| indexes.contains(p));
         let fs = self.authority().filesystem.clone();
+        let mut dirs = Vec::new();
         if let Some(explorer) = self.file_explorer_mut().as_mut() {
-            for dir in refreshed_dirs {
-                load_gitignore_via_fs(fs.as_ref(), explorer, &dir);
+            let read = explorer.ignore_patterns().loaded_gitignore_dirs();
+            for path in paths {
+                let Some(dir) = read
+                    .iter()
+                    .find(|dir| gitignore_of(fs.as_ref(), dir) == path)
+                else {
+                    dirs.push(path);
+                    continue;
+                };
+                // Edited outside the editor, or gone (its rules with it).
+                if fs.metadata(path.as_host()).is_ok() {
+                    load_gitignore_via_fs(fs.as_ref(), explorer, dir);
+                } else {
+                    explorer.ignore_patterns_mut().remove_gitignore(dir);
+                }
             }
         }
-
+        if !dirs.is_empty() {
+            tracing::debug!("Folders changed: {dirs:?}");
+            // Listed again; a `.gitignore` made in one is read for the first
+            // time (listing reads no rules).
+            self.refresh_file_tree_dirs(&dirs);
+            if let Some(explorer) = self.file_explorer_mut().as_mut() {
+                for dir in &dirs {
+                    load_gitignore_via_fs(fs.as_ref(), explorer, dir);
+                }
+            }
+        }
         // External git operations (commit, pull, checkout, …) update
-        // `.git/index` without touching expanded directories. Fire the
-        // explorer-change hook so git_explorer rescans and clears stale
-        // status badges (#1431).
-        if git_index_changed {
+        // `.git/index` without touching expanded directories: the git
+        // explorer looks again and clears stale status badges (#1431).
+        if !index_changed.is_empty() {
             let cwd = self.working_dir().to_path_buf();
             self.notify_file_explorer_change(&cwd);
         }
-
         true
     }
 
@@ -974,40 +909,6 @@ impl Editor {
             }
         }
         failure
-    }
-
-    /// Re-stat every loaded .gitignore via the filesystem authority and
-    /// reload or drop as needed. Returns true if anything changed.
-    fn sync_gitignores_from_disk(&mut self) -> bool {
-        let fs = self.authority().filesystem.clone();
-        // The workspace filesystem's rules, taken before the mutable borrow
-        // of the explorer below.
-        let style = self.authority().filesystem.style();
-        let Some(explorer) = self.file_explorer_mut() else {
-            return false;
-        };
-        let dirs = explorer.ignore_patterns().loaded_gitignore_dirs();
-        let mut changed = false;
-        for dir in dirs {
-            let gitignore_path = dir
-                .as_host()
-                .under(style)
-                .join_name(std::ffi::OsStr::new(".gitignore"));
-            match fs.metadata(gitignore_path.as_host_path()) {
-                Err(_) => {
-                    explorer.ignore_patterns_mut().remove_gitignore(&dir);
-                    changed = true;
-                }
-                Ok(meta) => {
-                    let stored = explorer.ignore_patterns().stored_gitignore_mtime(&dir);
-                    if stored != meta.modified {
-                        load_gitignore_via_fs(fs.as_ref(), explorer, &dir);
-                        changed = true;
-                    }
-                }
-            }
-        }
-        changed
     }
 
     /// Notify LSP server about a newly opened file
@@ -1137,23 +1038,96 @@ fn file_names(paths: &[PathBuf]) -> String {
 /// Stat and read `dir/.gitignore` via the filesystem authority and install
 /// the result on `explorer`. No-op (with a warn-level log on unexpected
 /// errors) when the file doesn't exist. Shared by the init, expand, save,
-/// and poll paths so everything routes through the same authority.
+/// and watch paths so everything routes through the same authority.
 pub(crate) fn load_gitignore_via_fs(fs: &dyn FileSystem, explorer: &mut FileTreeView, dir: &Path) {
-    let gitignore_path = fs
-        .at(dir.as_host())
-        .join_name(std::ffi::OsStr::new(".gitignore"));
-    let meta = match fs.metadata(gitignore_path.as_host_path()) {
-        Ok(m) => m,
-        Err(_) => return,
-    };
-    let bytes = match fs.read_file(gitignore_path.as_host_path()) {
+    let gitignore_path = gitignore_of(fs, dir);
+    if fs.metadata(gitignore_path.as_host()).is_err() {
+        return;
+    }
+    let bytes = match fs.read_file(gitignore_path.as_host()) {
         Ok(b) => b,
         Err(e) => {
             tracing::warn!("Failed to read {:?}: {}", gitignore_path, e);
             return;
         }
     };
-    explorer.load_gitignore_from_bytes(dir, &bytes, meta.modified);
+    explorer.load_gitignore_from_bytes(dir, &bytes);
+}
+
+/// The `.gitignore` of folder `dir`.
+fn gitignore_of(fs: &dyn FileSystem, dir: &Path) -> PathBuf {
+    fs.at(dir.as_host())
+        .join_name(std::ffi::OsStr::new(".gitignore"))
+        .into_path_buf()
+}
+
+/// What the file explorer follows on disk through its window's workspace
+/// server (`fs.watch`): each path's watch, and the server's news of it.
+#[derive(Default)]
+pub(crate) struct ExplorerWatches {
+    /// The server the watches are on.
+    docs: Option<std::sync::Arc<crate::workspace_server::editor_client::SharedDocs>>,
+    watches: std::collections::HashMap<
+        PathBuf,
+        (
+            u64,
+            tokio::sync::mpsc::UnboundedReceiver<crate::workspace_server::protocol::msg::Event>,
+        ),
+    >,
+}
+
+impl ExplorerWatches {
+    /// Follow exactly `paths` through `docs`: the watches of other paths
+    /// stop, and new paths are watched (one the server refuses is asked
+    /// for again next time).
+    fn follow(
+        &mut self,
+        docs: &std::sync::Arc<crate::workspace_server::editor_client::SharedDocs>,
+        paths: std::collections::HashSet<PathBuf>,
+    ) {
+        if !self
+            .docs
+            .as_ref()
+            .is_some_and(|d| std::sync::Arc::ptr_eq(d, docs))
+        {
+            // Another server (the window connected again): none of the old
+            // watches are its.
+            self.watches.clear();
+            self.docs = Some(std::sync::Arc::clone(docs));
+        }
+        self.watches.retain(|path, (watch, _)| {
+            let keep = paths.contains(path);
+            if !keep {
+                docs.unwatch(*watch);
+            }
+            keep
+        });
+        for path in paths {
+            if self.watches.contains_key(&path) {
+                continue;
+            }
+            match docs.watch(&path) {
+                Ok(watch) => {
+                    self.watches.insert(path, watch);
+                }
+                Err(e) => tracing::debug!("{} is not watched: {e:#}", path.display()),
+            }
+        }
+    }
+
+    /// The paths the server said changed since this was last asked.
+    fn changed(&mut self) -> Vec<PathBuf> {
+        self.watches
+            .iter_mut()
+            .filter_map(|(path, (_, events))| {
+                let mut changed = false;
+                while events.try_recv().is_ok() {
+                    changed = true;
+                }
+                changed.then(|| path.clone())
+            })
+            .collect()
+    }
 }
 
 /// Install the repository at `root`'s `.git/info/exclude` (when it has one)

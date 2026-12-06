@@ -1116,17 +1116,8 @@ impl Workspace {
                 let r: msg::DocExpand = args(op, m)?;
                 json!(self.expand(r)?)
             }
-            "fs.watch" => {
-                let r: msg::FsWatch = args(op, m)?;
-                json!(msg::Watching {
-                    watch: self.watches.add(ws, client, ws.resolve(&r.path))
-                })
-            }
-            "fs.unwatch" => {
-                let r: msg::FsUnwatch = args(op, m)?;
-                self.watches.remove(r.watch);
-                json!(msg::Empty {})
-            }
+            "fs.watch" => self.serve::<msg::FsWatch>(client, m)?,
+            "fs.unwatch" => self.serve::<msg::FsUnwatch>(client, m)?,
             "baseline.register" => {
                 let r: msg::BaselineRegister = args(op, m)?;
                 let path = ws.resolve(&r.path);
@@ -2980,6 +2971,22 @@ impl Op for msg::FsRename {
 impl Op for msg::FsDelete {
     fn run(self, w: &Workspace, _: u64) -> Result<msg::Empty> {
         w.delete(&w.ws.resolve(&self.path))?;
+        Ok(msg::Empty {})
+    }
+}
+
+impl Op for msg::FsWatch {
+    fn run(self, w: &Workspace, client: u64) -> Result<msg::Watching> {
+        let path = w.ws.resolve(&self.path);
+        Ok(msg::Watching {
+            watch: w.watches.add(&w.ws, client, path),
+        })
+    }
+}
+
+impl Op for msg::FsUnwatch {
+    fn run(self, w: &Workspace, _: u64) -> Result<msg::Empty> {
+        w.watches.remove(self.watch);
         Ok(msg::Empty {})
     }
 }
