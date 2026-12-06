@@ -443,7 +443,8 @@ mod tests {
     use super::*;
     use crate::model::ot::Prim;
     use crate::workspace_server::host::authority::HostSpec;
-    use crate::workspace_server::host::orchestrator::{Open, Orchestrator};
+    use crate::workspace_server::host::orchestrator::tests::C;
+    use crate::workspace_server::host::orchestrator::{self, Open, Orchestrator};
     use crate::workspace_server::host::registry::Registry;
     use fresh_editor_core::model::filesystem::{
         default_search_file, DirEntry, FileMetadata, FilePermissions, FileReader,
@@ -470,22 +471,20 @@ mod tests {
         )))
     }
 
-    /// A client of `orch` viewing the workspace at `root`.
-    fn client(orch: &Orchestrator, root: &Path) -> u64 {
+    /// A client of `orch` working in the workspace at `root`.
+    fn client(orch: &Orchestrator, root: &Path) -> C {
         let ws = orch
             .open(&Open::new(HostSpec::Local, root.to_str().unwrap(), true))
             .unwrap()
             .0;
-        orch.hello(&json!({ "workspace": ws.id })).unwrap()["client"]
-            .as_u64()
-            .unwrap()
+        orchestrator::tests::client(orch, &ws.id).0
     }
 
-    fn call(orch: &Orchestrator, c: u64, op: &str, m: Value) -> Value {
-        orch.dispatch(c, op, &m).unwrap()
+    fn call(orch: &Orchestrator, c: &C, op: &str, m: Value) -> Value {
+        orch.ask(c, op, &m).unwrap()
     }
 
-    fn text(orch: &Orchestrator, c: u64, info: &Value) -> String {
+    fn text(orch: &Orchestrator, c: &C, info: &Value) -> String {
         let end = info["len"].as_u64().unwrap();
         let text: crate::model::ot::Text = serde_json::from_value(
             call(
@@ -533,17 +532,17 @@ mod tests {
         let untitled = {
             let orch = server(data.path());
             let c = client(&orch, root.path());
-            let doc = call(&orch, c, "doc.open", json!({"path": "a.txt"}))["doc"].clone();
+            let doc = call(&orch, &c, "doc.open", json!({"path": "a.txt"}))["doc"].clone();
             call(
                 &orch,
-                c,
+                &c,
                 "doc.edit",
                 json!({"doc": doc, "base": 0, "ops": [{"t": "ins", "pos": 0, "text": ["UNSAVED "]}]}),
             );
-            let new = call(&orch, c, "doc.new", json!({}));
+            let new = call(&orch, &c, "doc.new", json!({}));
             call(
                 &orch,
-                c,
+                &c,
                 "doc.edit",
                 json!({"doc": new["doc"], "base": new["version"], "ops": [{"t": "ins", "pos": 0, "text": ["scratch"]}]}),
             );
@@ -554,7 +553,7 @@ mod tests {
 
         let orch = server(data.path());
         let c = client(&orch, root.path());
-        let unshown = call(&orch, c, "doc.unshown", json!({}))["docs"]
+        let unshown = call(&orch, &c, "doc.unshown", json!({}))["docs"]
             .as_array()
             .unwrap()
             .len();
@@ -562,21 +561,21 @@ mod tests {
             unshown, 2,
             "both documents are back, shown by no client yet"
         );
-        let info = call(&orch, c, "doc.open", json!({"path": "a.txt"}));
+        let info = call(&orch, &c, "doc.open", json!({"path": "a.txt"}));
         assert_eq!(info["modified"], json!(true));
-        assert_eq!(text(&orch, c, &info), "UNSAVED original\n");
-        let scratch = call(&orch, c, "doc.open", json!({"untitled": untitled}));
+        assert_eq!(text(&orch, &c, &info), "UNSAVED original\n");
+        let scratch = call(&orch, &c, "doc.open", json!({"untitled": untitled}));
         assert_eq!(scratch["modified"], json!(true));
-        assert_eq!(text(&orch, c, &scratch), "scratch");
+        assert_eq!(text(&orch, &c, &scratch), "scratch");
 
-        call(&orch, c, "doc.save", json!({"doc": info["doc"]}));
+        call(&orch, &c, "doc.save", json!({"doc": info["doc"]}));
         assert_eq!(
             std::fs::read_to_string(&file).unwrap(),
             "UNSAVED original\n"
         );
         call(
             &orch,
-            c,
+            &c,
             "doc.close",
             json!({"doc": scratch["doc"], "discard": true}),
         );
@@ -604,16 +603,16 @@ mod tests {
         let untitled = {
             let orch = serve();
             let c = client(&orch, root.path());
-            let new = call(&orch, c, "doc.new", json!({}));
+            let new = call(&orch, &c, "doc.new", json!({}));
             call(
                 &orch,
-                c,
+                &c,
                 "doc.edit",
                 json!({"doc": new["doc"], "base": new["version"], "ops": [{"t": "ins", "pos": 0, "text": ["one\ntwo\n"]}]}),
             );
             call(
                 &orch,
-                c,
+                &c,
                 "view_state.set",
                 json!({"doc": new["doc"], "state": {"cursor": {"position": 6, "anchor": 4}, "scroll": {"top_byte": 4, "left_column": 1}}}),
             );
@@ -633,8 +632,9 @@ mod tests {
 
         let orch = serve();
         let c = client(&orch, root.path());
-        let scratch = call(&orch, c, "doc.open", json!({"untitled": untitled}));
-        let got = call(&orch, c, "view_state.get", json!({"doc": scratch["doc"]}))["state"].clone();
+        let scratch = call(&orch, &c, "doc.open", json!({"untitled": untitled}));
+        let got =
+            call(&orch, &c, "view_state.get", json!({"doc": scratch["doc"]}))["state"].clone();
         assert_eq!(got["cursor"]["position"], 6);
         assert_eq!(got["cursor"]["anchor"], 4);
         assert_eq!(got["scroll"]["top_byte"], 4);
@@ -643,7 +643,7 @@ mod tests {
         // Given up: its view state goes with its entry.
         call(
             &orch,
-            c,
+            &c,
             "doc.close",
             json!({"doc": scratch["doc"], "discard": true}),
         );
@@ -662,10 +662,10 @@ mod tests {
         {
             let orch = server(data.path());
             let c = client(&orch, root.path());
-            let doc = call(&orch, c, "doc.open", json!({"path": "a.txt"}))["doc"].clone();
+            let doc = call(&orch, &c, "doc.open", json!({"path": "a.txt"}))["doc"].clone();
             call(
                 &orch,
-                c,
+                &c,
                 "doc.edit",
                 json!({"doc": doc, "base": 0, "ops": [{"t": "ins", "pos": 0, "text": ["UNSAVED "]}]}),
             );
@@ -683,20 +683,20 @@ mod tests {
 
         let orch = server(data.path());
         let c = client(&orch, root.path());
-        let unshown = call(&orch, c, "doc.unshown", json!({}))["docs"].clone();
+        let unshown = call(&orch, &c, "doc.unshown", json!({}))["docs"].clone();
         let file_name = file.to_string_lossy().into_owned();
         assert_eq!(unshown.as_array().unwrap().len(), 1);
         assert_eq!(unshown[0]["path"], Value::Null);
         assert_eq!(unshown[0]["copy_of"], json!(file_name));
         let n = unshown[0]["untitled"].clone();
-        let copy = call(&orch, c, "doc.open", json!({"untitled": n}));
+        let copy = call(&orch, &c, "doc.open", json!({"untitled": n}));
         assert_eq!(copy["copy_of"], json!(file_name));
         assert_eq!(copy["modified"], json!(true));
-        assert_eq!(text(&orch, c, &copy), "UNSAVED original\n");
+        assert_eq!(text(&orch, &c, &copy), "UNSAVED original\n");
 
         let saved = call(
             &orch,
-            c,
+            &c,
             "doc.save_as",
             json!({"doc": copy["doc"], "path": root.path().join("b.txt").to_string_lossy()}),
         );
@@ -721,7 +721,7 @@ mod tests {
         let config = crate::config::Config::default();
         let orch = server(data.path());
         let c = client(&orch, root.path());
-        let doc = call(&orch, c, "doc.open", json!({"path": "a.txt"}))["doc"].clone();
+        let doc = call(&orch, &c, "doc.open", json!({"path": "a.txt"}))["doc"].clone();
         // Another editor's unsaved text of the file, left when it dies.
         let left = |text: &str| {
             let recovery = Recovery::open(data.path(), &config, root.path(), &local()).unwrap();
@@ -730,31 +730,31 @@ mod tests {
             insert(docs.get(id).unwrap(), 0, text);
             recovery.write(&mut docs);
         };
-        let info = |orch: &Orchestrator| call(orch, c, "doc.info", json!({ "doc": doc }));
+        let info = |orch: &Orchestrator| call(orch, &c, "doc.info", json!({ "doc": doc }));
 
         left("UNSAVED ");
-        let r = call(&orch, c, "doc.recover", json!({ "docs": [doc] }));
+        let r = call(&orch, &c, "doc.recover", json!({ "docs": [doc] }));
         assert_eq!(r["docs"][0]["doc"], doc);
         assert_eq!(info(&orch)["modified"], json!(true));
-        assert_eq!(text(&orch, c, &info(&orch)), "UNSAVED original\n");
+        assert_eq!(text(&orch, &c, &info(&orch)), "UNSAVED original\n");
         assert_eq!(std::fs::read_to_string(&file).unwrap(), ORIGINAL);
 
         left("OTHER ");
-        let r = call(&orch, c, "doc.recover", json!({ "docs": [doc] }));
+        let r = call(&orch, &c, "doc.recover", json!({ "docs": [doc] }));
         let copy = &r["docs"][0];
         assert!(copy["untitled"].is_u64(), "{r}");
         assert!(copy["copy_of"].as_str().unwrap().ends_with("a.txt"), "{r}");
-        assert_eq!(text(&orch, c, &info(&orch)), "UNSAVED original\n");
+        assert_eq!(text(&orch, &c, &info(&orch)), "UNSAVED original\n");
         let shown = call(
             &orch,
-            c,
+            &c,
             "doc.open",
             json!({ "untitled": copy["untitled"] }),
         );
-        assert_eq!(text(&orch, c, &shown), "OTHER original\n");
+        assert_eq!(text(&orch, &c, &shown), "OTHER original\n");
 
         // Nothing left: nothing comes.
-        let r = call(&orch, c, "doc.recover", json!({ "docs": [doc] }));
+        let r = call(&orch, &c, "doc.recover", json!({ "docs": [doc] }));
         assert_eq!(r["docs"], json!([]));
         orch.shutdown();
     }

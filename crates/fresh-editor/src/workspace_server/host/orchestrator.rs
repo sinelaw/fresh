@@ -2260,7 +2260,7 @@ fn check_mounted(authority: &Authority, root: &Path) -> Result<()> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::workspace_server::host::error::code_of;
     use std::time::{Duration, Instant};
@@ -2299,13 +2299,13 @@ mod tests {
 
     /// A client with its event stream open, and the workspace its
     /// requests name.
-    struct C {
-        id: u64,
-        ws: WindowId,
+    pub(crate) struct C {
+        pub(crate) id: u64,
+        pub(crate) ws: WindowId,
     }
 
     /// A client of workspace `ws`, with its event stream open.
-    fn client(
+    pub(crate) fn client(
         orch: &Orchestrator,
         ws: &WindowId,
     ) -> (
@@ -2320,7 +2320,7 @@ mod tests {
 
     impl Orchestrator {
         /// `op` of client `c`, naming its workspace unless `args` names one.
-        fn ask(&self, c: &C, op: &str, args: &Value) -> Result<Value> {
+        pub(crate) fn ask(&self, c: &C, op: &str, args: &Value) -> Result<Value> {
             let mut args = args.clone();
             if let Some(o) = args.as_object_mut() {
                 o.entry("workspace").or_insert_with(|| json!(c.ws));
@@ -2781,6 +2781,7 @@ mod tests {
         assert_eq!((w1.clone(), w2.clone()), kept);
         // Named, one starts as it was.
         let (c, _rx) = client(&orch, &w1);
+        orch.ask(&c, "workspace.hello", &json!({})).unwrap();
         assert_eq!(orch.workspace(&w1).unwrap().status()["trusted"], true);
         // One that cannot be started stays asleep, with why, to retry.
         let d2_path = d2.path().to_path_buf();
