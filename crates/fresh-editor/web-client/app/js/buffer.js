@@ -13,8 +13,8 @@
 
 import { rpc, attempt, failure } from "./rpc.js";
 import { some, none, listOf } from "./maybe.js";
-import { insOp, delOp } from "./ot.js";
-import { byteLen, charBytes, charUnits, pairAt } from "./utf8.js";
+import { insOp, delOp, wireOp, loggedOp } from "./ot.js";
+import { byteLen, charBytes, charUnits, pairAt, fromWire } from "./utf8.js";
 import { baseName } from "./paths.js";
 import { Decor } from "./decor.js";
 import { Wasm, rebase } from "./wasm.js";
@@ -646,7 +646,7 @@ export class Buffer {
   async textAsync(s, e) {
     const t = this.textRange(s, e);
     if (t != null) return t;
-    for (const f of fileOf(this.source)) return (await rpc("doc.text", { doc: f.doc, start: s, end: e })).text;
+    for (const f of fileOf(this.source)) return fromWire((await rpc("doc.text", { doc: f.doc, start: s, end: e })).text);
     return "";
   }
 
@@ -781,12 +781,13 @@ export class Buffer {
     const fetching = (async () => {
       for (;;) {
         await until(f, () => synced(f));
+        /** const w: DocWindowReply */
         const w = await rpc("doc.window", args);
         // The log entries after the window's version arrive (they may come
         // after the answer); edits made here meanwhile: ask again.
         await until(f, () => f.version >= w.version);
         if (!synced(f)) continue;
-        const L2 = new Lines({ start: w.start, text: w.text, bof: w.bof, eof: w.eof, firstLine: w.first_line, headCut: w.head_cut, tailCut: w.tail_cut });
+        const L2 = new Lines({ start: w.start, text: fromWire(w.text), bof: w.bof, eof: w.eof, firstLine: w.first_line, headCut: w.head_cut, tailCut: w.tail_cut });
         // Bring it to this replica's version: the entries sequenced since
         // it was read (none known that far back, or one crossing its edge:
         // ask again).
@@ -807,7 +808,7 @@ export class Buffer {
     const batch = f.pending;
     f.inflight = [batch];
     f.pending = [];
-    rpc("doc.edit", { doc: f.doc, base: f.version, ops: batch.map(copyOp) }).catch(async (e) => {
+    rpc("doc.edit", { doc: f.doc, base: f.version, ops: batch.map(wireOp) }).catch(async (e) => {
       // Refused: this replica has edits the document never will. It starts
       // again from the document as the server has it.
       const message = `${this.name}: the server refused an edit (${failure(e)}); reloaded`;
@@ -824,14 +825,15 @@ export class Buffer {
       // An entry from before this replica's version (it started again
       // from a later one) is in it already.
       if (ev.version <= f.version) continue;
+      // Its insertions' text as held here (utf8.js `fromWire`).
+      const logged = ev.ops.map(loggedOp);
       if (ev.client === me) {
         f.version = ev.version;
-        f.recent.push({ version: ev.version, ops: ev.ops });
+        f.recent.push({ version: ev.version, ops: logged });
         f.inflight = [];
         this.modified = ev.modified;
         this.flush(f);
       } else {
-        const logged = ev.ops;
         // Ours (sent, then not sent) and the undo history moved past theirs,
         // and theirs past ours, in one call to the editor's transform.
         const sent = f.inflight.length, undone = this.undo.length;
@@ -850,7 +852,7 @@ export class Buffer {
           this.emit(editNews(op, gone, false));
         });
         f.version = ev.version;
-        f.recent.push({ version: ev.version, ops: ev.ops });
+        f.recent.push({ version: ev.version, ops: logged });
         this.modified = ev.modified;
       }
       // With nothing of ours unsequenced, the text is the log's at this
