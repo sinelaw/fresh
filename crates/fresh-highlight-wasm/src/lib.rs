@@ -1087,6 +1087,78 @@ pub unsafe extern "C" fn word_motion(ptr: *const u8, len: u32) -> *const u8 {
     })
 }
 
+/// One of the editor's line commands' decisions (fresh-core `line_edit`,
+/// `smart_home`), the JSON `{op, ...}` in, its JSON answer out:
+/// - `smart_home {row, row_len, first, cursor}`: Home on a row whose text
+///   (from its start) is `row`: `{at}` (an offset into it) or
+///   `{previous_row: true}`.
+/// - `indentation {use_tabs, tab_size, width}`: `{unit, text}`: one level,
+///   and an indentation `width` columns wide.
+/// - `dedent {head, tab_size}`: the bytes a dedent takes from a line that
+///   starts with `head`.
+/// - `backspace {prefix, tab_size, before, after}`: the bytes Backspace
+///   takes back from a cursor with `prefix` before it on its line (one
+///   indentation level), or null; `pair`: whether the characters either
+///   side (`before`, `after`, null at an edge) are an auto-closed pair.
+/// - `toggle_comment {prefix, heads}`: `{uncomment, patches, prefix}`.
+/// - `sort_lines {text, line_ending}`: the sorted text, or null.
+///
+/// # Safety
+/// `ptr` points to `len` readable bytes.
+#[no_mangle]
+pub unsafe extern "C" fn line_edit(ptr: *const u8, len: u32) -> *const u8 {
+    use fresh_core::line_edit as l;
+    use serde_json::json;
+    with(|m| {
+        // SAFETY: the caller's contract.
+        let out = unsafe { text(ptr, len) }.and_then(|json| {
+            let call: serde_json::Value = serde_json::from_str(json).map_err(|e| e.to_string())?;
+            let s = |k: &str| call.get(k).and_then(|v| v.as_str()).unwrap_or("");
+            let n = |k: &str| call.get(k).and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+            let b = |k: &str| call.get(k).and_then(|v| v.as_bool()).unwrap_or(false);
+            // A single character's byte, as the pair checks read it.
+            let byte = |k: &str| {
+                call.get(k)
+                    .and_then(|v| v.as_str())
+                    .and_then(|t| t.bytes().next())
+            };
+            let answer = match s("op") {
+                "smart_home" => {
+                    use fresh_core::smart_home::{smart_home_on_row, SmartHomeTarget};
+                    match smart_home_on_row(s("row"), n("row_len"), b("first"), n("cursor")) {
+                        SmartHomeTarget::At(at) => json!({ "at": at }),
+                        SmartHomeTarget::PreviousVisualRowStart => json!({ "previous_row": true }),
+                    }
+                }
+                "indentation" => json!({
+                    "unit": l::indent_unit(b("use_tabs"), n("tab_size")),
+                    "text": l::indent_to_string(n("width"), b("use_tabs"), n("tab_size")),
+                }),
+                "dedent" => json!(l::dedent_len(s("head").as_bytes(), n("tab_size"))),
+                "backspace" => json!({
+                    "dedent": l::backspace_dedent_len(s("prefix").as_bytes(), n("tab_size")),
+                    "pair": l::is_auto_pair(byte("before"), byte("after")),
+                }),
+                "toggle_comment" => {
+                    let prefix = l::comment_prefix(s("prefix"));
+                    let heads: Vec<&str> = call
+                        .get("heads")
+                        .and_then(|h| h.as_array())
+                        .map(|a| a.iter().map(|h| h.as_str().unwrap_or("")).collect())
+                        .unwrap_or_default();
+                    let heads: Vec<&[u8]> = heads.iter().map(|h| h.as_bytes()).collect();
+                    let toggle = l::toggle_comment(&prefix, &heads);
+                    json!({ "uncomment": toggle.uncomment, "patches": toggle.patches, "prefix": prefix })
+                }
+                "sort_lines" => json!(l::sort_lines(s("text"), s("line_ending"))),
+                other => return Err(format!("no line edit {other:?}")),
+            };
+            serde_json::to_string(&answer).map_err(|e| e.to_string())
+        });
+        converted(m, out)
+    })
+}
+
 /// The word under a cursor at byte `at` of `text` as the editor's
 /// occurrence highlight takes it (fresh-core `word_navigation::word_around`):
 /// the JSON `{text, at}` in, the JSON `[start, end]` of it in `text` out,

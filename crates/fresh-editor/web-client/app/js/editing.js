@@ -15,7 +15,7 @@ import { crBefore } from "./layout.js";
 import { drawsDocument, foldRange as docFoldRange } from "./doc.js";
 import { CLOSE, partnerOf, openerBefore } from "./brackets.js";
 import { LineSyntax } from "./hl.js";
-import { wordMotionIn, selectedWordAt } from "./text_ops.js";
+import { wordMotionIn, selectedWordAt, smartHome, indentation, dedentLen, backspaceOf, toggleComment, sortLines, COMMENT_HEAD } from "./text_ops.js";
 
 const PAIRS = new Map([["(", ")"], ["[", "]"], ["{", "}"], ['"', '"'], ["'", "'"], ["`", "`"]]);
 
@@ -263,6 +263,11 @@ function foldRangeAt(v, li) {
 
 export function unfoldAll(pane) { pane.view.folds = []; pane.scheduleRender(); }
 
+// The text a line break is in buffer `b`, as the editor inserts one
+// (`LineEnding::insertion_str`: CR files hold theirs as `\n`).
+/** function insertionBreak(b: Buffer) => String */
+function insertionBreak(b) { return listOf(b.lineEnding).includes("CRLF") ? "\r\n" : "\n"; }
+
 // Lines touched by a cursor, its selection included: [first, last] indices.
 function lineSpan(b, c) {
   const s = sel(c) ?? { start: c.pos, end: c.pos };
@@ -488,12 +493,13 @@ function occurrences(L, needle) {
 }
 
 // What editing asks of the editor (main.js): say something in the status
-// bar, apply an edit (one undo step), tell it a
+// bar (`t`: in the editor's words), apply an edit (one undo step), tell it a
 // cursor moved (from `old`), the auto-close setting, whether a language
 // server serves a buffer, a buffer's syntax, and positions as a language
 // server counts them.
 /** type EditingEditor = {
  *   say: (String) => Undefined,
+ *   t: (String, Dict<String>) => String,
  *   edit: (Buffer, Op[]) => Undefined,
  *   moved: (View, Number) => Undefined,
  *   autoClose: () => Boolean,
@@ -707,19 +713,28 @@ export class Editing {
       return c.pos + lenOf(charAtPos(b, c.pos));
     }, extend);
   }
-  // Home: on a wrapped line's later rows, the start of the caret's row
-  // (from there, the row before's); on a line's first row, its text's
-  // start, then the line's. In a document, its visual line's start as drawn.
+  // Home (the editor's smart home): on a wrapped line's later rows, the
+  // start of the caret's row (from there, the row before's); on a line's
+  // first row, its text's start, then the line's. In a document, its
+  // visual line's start as drawn.
   home(pane, extend) {
     const v = pane.view;
     const b = v.buf;
     this.move(pane, (c) => {
       if (drawsDocument(v)) return pane.docRowEdge(v, c.pos, -1).at(0) ?? c.pos;
-      for (const p of v.opts.wrap && v.mode === "source" ? pane.rowHome(v, c.pos) : []) return p;
       const ln = lineAt(b, c.pos);
-      const indent = b.held.posAt(ln.i, ln.text.length - ln.text.trimStart().length);
-      return c.pos === indent ? ln.start : indent;
+      // The row holding the caret (a wrapped line's, as drawn), else its
+      // line; the editor's smart home (fresh-core `smart_home`) decides.
+      const row = (v.opts.wrap && v.mode === "source" ? pane.rowSpan(v, c.pos) : []).at(0) ?? { start: ln.start, end: ln.end, prev: ln.start };
+      const at = smartHome(b.textRange(row.start, ln.end) ?? "", row.end - row.start, row.start === ln.start, c.pos - row.start);
+      return at === null ? row.prev : row.start + at;
     }, extend);
+  }
+  // The start of the caret's line (the editor's `move_line_start`).
+  /** method lineStart(pane: Pane, extend: Boolean) => Undefined */
+  lineStart(pane, extend) {
+    const b = pane.view.buf;
+    this.move(pane, (c) => lineAt(b, c.pos).start, extend);
   }
   // End: the end of the caret's row of a wrapped line (from there, the next
   // row's), else of its line. In a document, its visual line's end as drawn.
@@ -852,14 +867,13 @@ export class Editing {
       // The editor's Delete Word Backward: back to where Ctrl+Left goes.
       if (word) return put(wordMotionIn(b, "start_left", c.pos), c.pos, "");
       const ln = lineAt(b, c.pos);
-      const before = ln.text.slice(0, b.held.idxOf(ln.i, c.pos));
-      // In leading whitespace, remove one indent level.
-      if (before.length > 0 && /^ +$/.test(before)) {
-        const n = before.length % size === 0 ? size : before.length % size;
-        return put(c.pos - n, c.pos, "");
-      }
       const prev = charBefore(b, c.pos), next = charAtPos(b, c.pos);
-      if (listOf(prev).some((p) => PAIRS.get(p) === next) && this.editor.autoClose()) return put(c.pos - 1, c.pos + 1, "");
+      // The editor's Backspace (fresh-core `line_edit`): one indentation
+      // level back in leading whitespace, both halves of an auto-closed
+      // pair, else the character before.
+      const bs = backspaceOf(ln.text.slice(0, b.held.idxOf(ln.i, c.pos)), size, prev, next);
+      for (const n of listOf(bs.dedent)) return put(c.pos - n, c.pos, "");
+      if (bs.pair && this.editor.autoClose()) return put(c.pos - 1, c.pos + 1, "");
       return put(c.pos - lenOf(prev), c.pos, "");
     });
   }
@@ -877,14 +891,18 @@ export class Editing {
     });
   }
 
-  // The text one level of indentation is in buffer `b`: a tab, or a tab's
-  // width of spaces (`config.indentation`).
+  // The text one level of indentation is in buffer `b` (its
+  // `config.indentation`), as the editor writes it.
   /** method indentUnit(b: Buffer) => String */
   indentUnit(b) {
     const i = this.editor.indentationOf(b);
-    return i.use_tabs ? "\t" : " ".repeat(i.tab_size);
+    return indentation(i.use_tabs, i.tab_size, 0).unit;
   }
 
+  // Tab and Shift+Tab, as the editor's: with no selection Tab types one
+  // indentation level; with one, it indents the lines selections cover;
+  // Shift+Tab dedents the lines every cursor covers, each by what the
+  // editor's dedent takes (fresh-core `line_edit::dedent_len`).
   indent(pane, dir) {
     const v = pane.view;
     const b = v.buf;
@@ -892,17 +910,14 @@ export class Editing {
     const unit = this.indentUnit(b);
     const size = this.editor.indentationOf(b).tab_size;
     if (dir > 0 && v.cursors.every((c) => !sel(c))) return this.type(pane, unit);
-    const sels = v.cursors.map((c) => ({ c, s: sel(c), span: lineSpan(b, c) }));
+    const spans = v.cursors.filter((c) => dir < 0 || sel(c) !== null).map((c) => lineSpan(b, c));
     const lines = new Set();
-    for (const x of sels) for (let i = x.span[0]; i <= x.span[1]; i++) lines.add(i);
+    for (const span of spans) for (let i = span[0]; i <= span[1]; i++) lines.add(i);
     const ops = [];
     for (const i of [...lines].sort((a, z) => z - a)) {
       if (dir > 0) ops.push(insOp(L.starts[i], unit));
       else {
-        // An indent's spaces (up to a tab's width), else a tab.
-        const line = L.lines[i];
-        const spaces = Math.min(size, line.length - line.replace(/^ +/, "").length);
-        const n = spaces > 0 ? spaces : line.startsWith("\t") ? 1 : 0;
+        const n = dedentLen(L.lines[i].slice(0, size + 1), size);
         if (n > 0) ops.push(delOp(L.starts[i], n));
       }
     }
@@ -952,17 +967,17 @@ export class Editing {
     }
   }
 
-  // The lines each selection covers, sorted (case-sensitively, as the
-  // editor's Sort Lines) and selected.
+  // Each selection's lines sorted, as the editor's Sort Lines sorts them
+  // (fresh-core `line_edit::sort_lines`), and selected.
   sortLines(pane) {
     const b = pane.view.buf;
-    const L = b.held;
-    this.replace(pane, (c) => {
-      const [a, z] = lineSpan(b, c);
-      if (z <= a) return KEEP;
-      const text = L.lines.slice(a, z + 1).sort((x, y) => (x < y ? -1 : x > y ? 1 : 0)).join("\n");
-      return putWith(L.starts[a], L.lineEnd(z), text, byteLen(text), 0);
-    });
+    const le = insertionBreak(b);
+    for (const held of this.held(b, pane.view.cursors, sel)) {
+      this.replace(pane, (c) => {
+        for (const h of found(held.get(c))) for (const text of listOf(sortLines(h.text, le))) return putWith(h.start, h.end, text, byteLen(text), 0);
+        return KEEP;
+      });
+    }
   }
 
   // Remove the spaces and tabs at the end of every line (a file held whole).
@@ -1017,27 +1032,32 @@ export class Editing {
     for (const prefix of listOf(b0.comment)) { this.toggleLineComment(pane, prefix); return; }
     this.editor.say(`No comments in ${b0.language ?? "plain text"}`);
   }
+  // The editor's Toggle Comment: over the primary cursor's selection's
+  // lines (the line it is on, without one), each line's patch from the
+  // editor's own decision (fresh-core `line_edit::toggle_comment`).
+  /** method toggleLineComment(pane: Pane, prefix: String) => Undefined */
   toggleLineComment(pane, prefix) {
     const v = pane.view;
     const b = v.buf;
     const L = b.held;
-    const lines = new Set();
-    for (const c of v.cursors) { const [a, z] = lineSpan(b, c); for (let i = a; i <= z; i++) lines.add(i); }
-    const idx = [...lines].filter((i) => L.lines[i].trim() !== "");
-    if (idx.length === 0) return;
-    const commented = idx.every((i) => L.lines[i].trimStart().startsWith(prefix));
-    const minIndent = idx.map((i) => L.lines[i].length - L.lines[i].trimStart().length).reduce((m, n) => Math.min(m, n), Infinity);
+    const c = v.primary;
+    const s = sel(c) ?? { start: lineAt(b, c.pos).start, end: c.pos };
+    // Its first line, then each line that starts before its end.
+    const lines = [L.indexOf(s.start)];
+    for (let i = lines[0] + 1; i < L.count && L.starts[i] < s.end && L.starts[i] < b.len; i++) lines.push(i);
+    const heads = lines.map((i) => b.textRange(L.starts[i], Math.min(L.heldEnd(), L.starts[i] + COMMENT_HEAD)) ?? "");
+    const t = toggleComment(prefix, heads);
+    if (t.patches.length === 0) return;
+    /** const ops: Op[] */
     const ops = [];
-    for (const i of idx.sort((a, z) => z - a)) {
-      const t = L.lines[i];
-      if (commented) {
-        const at = t.indexOf(prefix);
-        const n = byteLen(prefix) + (t.charAt(at + prefix.length) === " " ? 1 : 0);
-        ops.push(delOp(L.starts[i] + byteLen(t.slice(0, at)), n));
-      } else ops.push(insOp(L.starts[i] + byteLen(t.slice(0, minIndent)), prefix + " "));
+    // The last line's first, so each stays where it was asked.
+    for (const p of [...t.patches].reverse()) {
+      const at = L.starts[lines[p.line]] + p.at;
+      if (p.delete > 0) ops.push(delOp(at, p.delete));
+      if (p.insert !== "") ops.push(insOp(at, p.insert));
     }
-    // Ops above are per line, last line first, so each stays valid.
     this.editor.edit(b, ops);
+    this.editor.say(this.editor.t("lines.action", { action: t.uncomment ? "Uncomment" : "Comment", count: String(lines.length) }));
     pane.scheduleRender();
   }
 

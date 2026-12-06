@@ -7,7 +7,7 @@
 import { test, before } from "node:test";
 import assert from "node:assert/strict";
 import { wasmModule } from "./support.mjs";
-import { wordMotion } from "../js/text_ops.js";
+import { wordMotion, smartHome, dedentLen, backspaceOf, toggleComment, sortLines } from "../js/text_ops.js";
 import { byteLen } from "../js/utf8.js";
 
 before(async () => { await wasmModule(); });
@@ -47,4 +47,33 @@ test("word motions step over whole clusters", () => {
 test("the word Select Word takes runs from its start to its end", () => {
   assert.equal(moved("word_start", "hello wo|rld"), "hello |world");
   assert.equal(moved("word_end", "hello |world"), "hello world|");
+});
+
+test("Home goes to the indentation, then the line's start, as the editor's smart home", () => {
+  assert.equal(smartHome("    x = 1", 9, true, 7), 4);
+  assert.equal(smartHome("    x = 1", 9, true, 4), 0);
+  // A later row of a wrapped line: its start, then the row before's.
+  assert.equal(smartHome("rest of it", 10, false, 3), 0);
+  assert.equal(smartHome("rest of it", 10, false, 0), null);
+});
+
+test("dedent and Backspace in indentation take what the editor's take", () => {
+  assert.equal(dedentLen("\t  x", 4), 1);
+  assert.equal(dedentLen("      x", 4), 4);
+  assert.deepEqual(backspaceOf("      ", 4, " ", "x"), { dedent: 4, pair: false });
+  assert.deepEqual(backspaceOf("f(", 4, "(", ")"), { dedent: null, pair: true });
+});
+
+test("Toggle Comment comments every line unless all are, and uncomments them then", () => {
+  const on = toggleComment("//", ["a\n", "  b\n"]);
+  assert.equal(on.uncomment, false);
+  assert.deepEqual(on.patches.map((p) => [p.line, p.at, p.delete, p.insert]), [[0, 0, 0, "// "], [1, 0, 0, "// "]]);
+  const off = toggleComment("//", ["// a\n", "  //b\n"]);
+  assert.equal(off.uncomment, true);
+  assert.deepEqual(off.patches.map((p) => [p.line, p.at, p.delete]), [[0, 0, 3], [1, 2, 2]]);
+});
+
+test("Sort Lines sorts a selection's lines and keeps its final break", () => {
+  assert.equal(sortLines("pear\napple\n", "\n"), "apple\npear\n");
+  assert.equal(sortLines("apple\npear", "\n"), null);
 });

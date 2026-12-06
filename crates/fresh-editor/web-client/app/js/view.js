@@ -99,8 +99,11 @@ function noByte() { return null; }
 function noCorner() { return []; }
 /** function noFrame() => Number[] */
 function noFrame() { return []; }
-/** function noBytes() => Number[] */
-function noBytes() { return []; }
+// A row of a wrapped line, for Home (`rowSpan`): where it starts, where
+// End leaves the caret on it, and where the row before it starts.
+/** type RowSpan = {start: Number, end: Number, prev: Number} */
+/** function noRow() => RowSpan[] */
+function noRow() { return []; }
 
 // Presses in a row (a double or triple click): the last one's time and
 // place, and how many came each close after the one before.
@@ -1411,16 +1414,17 @@ export class Pane {
     return listOf(this.doc.rowEdge(v, p, dir));
   }
 
-  // Where Home goes from byte `p` in a wrapped line, by rows: the start of
-  // the row holding it, or from there the row before's (a list of at most
-  // one: none on a line's first row, where Home is the line's).
-  rowHome(v, p) {
-    if (v.buf.held.indexOf(p) < 0) return noBytes();
+  // The row of a wrapped line holding byte `p`, for Home (the editor's
+  // smart home decides between them): its start, where End leaves the
+  // caret on it, and the start of the row before it (a list of at most
+  // one: none where `p` is not held).
+  /** method rowSpan(v: View, p: Number) => RowSpan[] */
+  rowSpan(v, p) {
+    if (v.buf.held.indexOf(p) < 0) return noRow();
     const x = measuring(this.layoutFor(v));
     const row = this.textRowAt(v, x, this.rowOf(v, x, p), 0);
     const start = row.start ?? p;
-    if (!row.cont) return noBytes();
-    return [p === start ? rowsUp(x, v.index, start, 0, 1, true).top : start];
+    return [{ start, end: rowEndOf(row), prev: rowsUp(x, v.index, start, 0, 1, true).top }];
   }
   // Where End goes from byte `p` in a wrapped line, by rows: the end of the
   // row holding it (its line's end, or before the row's last cluster), or

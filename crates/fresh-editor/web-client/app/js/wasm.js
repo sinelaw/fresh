@@ -48,6 +48,7 @@ const enc = new TextEncoder();
  *   fuzzy_scores: (Number, Number) => Number,
  *   word_motion: (Number, Number) => Number,
  *   word_at: (Number, Number) => Number,
+ *   line_edit: (Number, Number) => Number,
  * } */
 export class Wasm {
   // `module`: the compiled module `exports` are an instance's of.

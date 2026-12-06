@@ -464,10 +464,9 @@ fn collect_line_starts(
         // that line has no selected content and should not be included (fixes #1304).
         // When start_pos == end_pos (no selection / single point), we still include the
         // line the cursor is on.
-        if line_start > end_pos || line_start > buffer_len {
-            break;
-        }
-        if line_start == end_pos && line_start > start_pos {
+        if line_start > buffer_len
+            || !fresh_core::line_edit::selection_covers_line(line_start, start_pos, end_pos)
+        {
             break;
         }
         line_starts.push(line_start);
@@ -487,17 +486,8 @@ fn calculate_leading_whitespace_removal(
 ) -> (usize, String) {
     let buffer_len = buffer.len();
     let line_bytes = buffer.slice_bytes(line_start..buffer_len.min(line_start + tab_size + 1));
-
-    if !line_bytes.is_empty() && line_bytes[0] == b'\t' {
-        (1, "\t".to_string())
-    } else {
-        let spaces_to_remove = line_bytes
-            .iter()
-            .take(tab_size)
-            .take_while(|&&b| b == b' ')
-            .count();
-        (spaces_to_remove, " ".repeat(spaces_to_remove))
-    }
+    let n = fresh_core::line_edit::dedent_len(&line_bytes, tab_size);
+    (n, String::from_utf8_lossy(&line_bytes[..n]).into_owned())
 }
 
 /// Add a MoveCursor event that clears the goal column, as indent/dedent and
@@ -1049,31 +1039,10 @@ fn calculate_closing_delimiter_indent(
 }
 
 /// One level of indentation, as Tab inserts it.
-pub(crate) fn indent_unit(use_tabs: bool, tab_size: usize) -> String {
-    if use_tabs {
-        "\t".to_string()
-    } else {
-        " ".repeat(tab_size)
-    }
-}
+pub(crate) use fresh_core::line_edit::indent_unit;
 
-/// Convert a visual indent width to actual indent characters.
-/// When `use_tabs` is true, uses tab characters; otherwise uses spaces.
-/// The `indent_width` is the visual width in columns, and `tab_size` is
-/// how many columns a tab character represents.
-fn indent_to_string(indent_width: usize, use_tabs: bool, tab_size: usize) -> String {
-    if use_tabs && tab_size > 0 {
-        let num_tabs = indent_width / tab_size;
-        let remaining_spaces = indent_width % tab_size;
-        let mut result = "\t".repeat(num_tabs);
-        if remaining_spaces > 0 {
-            result.push_str(&" ".repeat(remaining_spaces));
-        }
-        result
-    } else {
-        " ".repeat(indent_width)
-    }
-}
+// An indentation `indent_width` columns wide, in tabs when `use_tabs`.
+use fresh_core::line_edit::indent_to_string;
 
 /// Where a closing delimiter is being typed: the cursor typing it, the
 /// position it goes in at, and the start of that line.
@@ -1894,10 +1863,7 @@ fn handle_insert_newline(
             };
 
             // Check if we're between matching brackets (not quotes)
-            matches!(
-                (char_before, char_after),
-                (Some(b'('), Some(b')')) | (Some(b'['), Some(b']')) | (Some(b'{'), Some(b'}'))
-            )
+            fresh_core::line_edit::is_bracket_pair(char_before, char_after)
         } else {
             false
         };
@@ -2715,27 +2681,13 @@ fn handle_delete_backward(
 
                 if prefix_len > 0 {
                     let prefix_bytes = state.buffer.slice_bytes(line_start..cursor.position);
-                    let all_whitespace = prefix_bytes.iter().all(|&b| b == b' ' || b == b'\t');
-
-                    if all_whitespace && !prefix_bytes.is_empty() {
-                        let last_byte = *prefix_bytes.last().unwrap();
-                        let chars_to_remove = if last_byte == b'\t' {
-                            1
-                        } else {
-                            // Count trailing spaces and remove up to tab_size
-                            let trailing_spaces = prefix_bytes
-                                .iter()
-                                .rev()
-                                .take_while(|&&b| b == b' ')
-                                .count();
-                            trailing_spaces.min(tab_size)
-                        };
-                        if chars_to_remove > 0 {
-                            return Some((
-                                *cursor_id,
-                                cursor.position - chars_to_remove..cursor.position,
-                            ));
-                        }
+                    if let Some(chars_to_remove) =
+                        fresh_core::line_edit::backspace_dedent_len(&prefix_bytes, tab_size)
+                    {
+                        return Some((
+                            *cursor_id,
+                            cursor.position - chars_to_remove..cursor.position,
+                        ));
                     }
                 }
 
@@ -2761,15 +2713,8 @@ fn handle_delete_backward(
                         .copied();
 
                     // Check if we're between matching brackets/quotes
-                    let is_matching_pair = matches!(
-                        (char_before, char_after),
-                        (Some(b'('), Some(b')'))
-                            | (Some(b'['), Some(b']'))
-                            | (Some(b'{'), Some(b'}'))
-                            | (Some(b'"'), Some(b'"'))
-                            | (Some(b'\''), Some(b'\''))
-                            | (Some(b'`'), Some(b'`'))
-                    );
+                    let is_matching_pair =
+                        fresh_core::line_edit::is_auto_pair(char_before, char_after);
 
                     if is_matching_pair {
                         // Delete both opening and closing characters
@@ -3210,30 +3155,17 @@ fn handle_sort_lines(state: &mut EditorState, cursors: &Cursors, events: &mut Ve
 
     for (cursor_id, range) in selections {
         let text = state.get_text_range(range.start, range.end);
-        // Split into lines, preserving the original line ending style
-        let mut lines: Vec<&str> = text.lines().collect();
-        // Check if original text ends with a newline
-        let ends_with_newline = text.ends_with('\n') || text.ends_with("\r\n");
-
-        if lines.len() > 1 {
-            lines.sort();
-            let mut sorted_text = lines.join(line_ending);
-            if ends_with_newline {
-                sorted_text.push_str(line_ending);
-            }
-
-            if sorted_text != text {
-                events.push(Event::Delete {
-                    range: range.clone(),
-                    deleted_text: text.into(),
-                    cursor_id,
-                });
-                events.push(Event::Insert {
-                    position: range.start,
-                    text: sorted_text.into(),
-                    cursor_id,
-                });
-            }
+        if let Some(sorted_text) = fresh_core::line_edit::sort_lines(&text, line_ending) {
+            events.push(Event::Delete {
+                range: range.clone(),
+                deleted_text: text.into(),
+                cursor_id,
+            });
+            events.push(Event::Insert {
+                position: range.start,
+                text: sorted_text.into(),
+                cursor_id,
+            });
         }
     }
 }

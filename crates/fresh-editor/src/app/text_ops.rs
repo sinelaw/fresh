@@ -87,13 +87,22 @@ impl Editor {
                     .get_text_range_mut(line_start, head_len)
                     .unwrap_or_default();
                 let head = String::from_utf8_lossy(&head);
-                let first_non_ws =
-                    super::smart_home::first_non_whitespace_offset(&head, usize::MAX)
-                        .map_or(line_start, |offset| line_start + offset);
-                if toggle && cursor.position == first_non_ws {
-                    line_start
+                if toggle {
+                    // The line is its own one row: the browser's Home asks
+                    // the same question of its rows.
+                    match super::smart_home::smart_home_on_row(
+                        &head,
+                        usize::MAX,
+                        true,
+                        cursor.position - line_start,
+                    ) {
+                        super::smart_home::SmartHomeTarget::At(offset) => line_start + offset,
+                        // Only a later row of a wrapped line answers this.
+                        super::smart_home::SmartHomeTarget::PreviousVisualRowStart => line_start,
+                    }
                 } else {
-                    first_non_ws
+                    super::smart_home::first_non_whitespace_offset(&head, usize::MAX)
+                        .map_or(line_start, |offset| line_start + offset)
                 }
             };
 
@@ -139,8 +148,8 @@ impl Editor {
 
     /// Compute the smart-home target for a visual (soft-wrapped) line.
     ///
-    /// Adapter around [`super::smart_home::smart_home_target`]: fetches the
-    /// visual-row boundaries and the first non-whitespace offset, then
+    /// Adapter around [`super::smart_home::smart_home_on_row`]: fetches the
+    /// visual row's start, length and text, then
     /// delegates the decision. When the pure helper returns
     /// [`SmartHomeTarget::PreviousVisualRowStart`] the caller issues the
     /// extra layout lookup here.
@@ -150,7 +159,7 @@ impl Editor {
         cursor_pos: usize,
         estimated_line_length: usize,
     ) -> Option<usize> {
-        use super::smart_home::{first_non_whitespace_offset, smart_home_target, SmartHomeTarget};
+        use super::smart_home::{smart_home_on_row, SmartHomeTarget};
 
         let visual_start = self
             .active_window()
@@ -174,22 +183,25 @@ impl Editor {
 
         let is_first_visual_row = visual_start == phys_line_start;
 
-        // The first_non_ws offset is only meaningful on the first visual row;
-        // compute it eagerly anyway so the pure helper stays unconditional.
-        let first_non_ws = if is_first_visual_row {
+        // The row's length only matters on the first visual row (its
+        // indentation is looked for on it).
+        let visual_len = if is_first_visual_row {
             let visual_end = self
                 .active_window()
                 .visual_line_end(split_id, cursor_pos, false)
                 .unwrap_or(visual_start);
-            let visual_len = visual_end.saturating_sub(visual_start);
-            first_non_whitespace_offset(&content, visual_len)
-                .map_or(visual_start, |offset| visual_start + offset)
+            visual_end.saturating_sub(visual_start)
         } else {
-            visual_start
+            0
         };
 
-        match smart_home_target(cursor_pos, visual_start, is_first_visual_row, first_non_ws) {
-            SmartHomeTarget::At(pos) => Some(pos),
+        match smart_home_on_row(
+            &content,
+            visual_len,
+            is_first_visual_row,
+            cursor_pos.saturating_sub(visual_start),
+        ) {
+            SmartHomeTarget::At(offset) => Some(visual_start + offset),
             SmartHomeTarget::PreviousVisualRowStart => self
                 .active_window()
                 .visual_line_start(split_id, cursor_pos, true),
@@ -208,14 +220,8 @@ impl Editor {
             .and_then(|lang_config| lang_config.comment_prefix.clone());
 
         let comment_prefix: String = match comment_prefix {
-            Some(prefix) => {
-                // Ensure there's a trailing space for consistent formatting
-                if prefix.ends_with(' ') {
-                    prefix
-                } else {
-                    format!("{} ", prefix)
-                }
-            }
+            // With a trailing space, for consistent formatting.
+            Some(prefix) => fresh_core::line_edit::comment_prefix(&prefix),
             None => return, // No comment prefix for this language, do nothing
         };
 
@@ -264,66 +270,48 @@ impl Editor {
                 .line_iterator(current_pos, estimated_line_length);
         }
 
-        // Determine if we should comment or uncomment
-        // If all lines are commented, uncomment; otherwise comment
-        let all_commented = line_starts.iter().all(|&line_start| {
-            let line_bytes = state
-                .buffer
-                .slice_bytes(line_start..buffer_len.min(line_start + comment_prefix.len() + 10));
-            let line_str = String::from_utf8_lossy(&line_bytes);
-            let trimmed = line_str.trim_start();
-            trimmed.starts_with(comment_prefix.trim())
-        });
+        // Comment them, or uncomment them when all are (fresh-core
+        // `line_edit::toggle_comment`, which the browser's Toggle Comment
+        // runs too), from the start of each line.
+        let heads: Vec<Vec<u8>> = line_starts
+            .iter()
+            .map(|&line_start| {
+                state.buffer.slice_bytes(
+                    line_start..buffer_len.min(line_start + fresh_core::line_edit::COMMENT_HEAD),
+                )
+            })
+            .collect();
+        let head_refs: Vec<&[u8]> = heads.iter().map(Vec::as_slice).collect();
+        let toggle = fresh_core::line_edit::toggle_comment(&comment_prefix, &head_refs);
+        let all_commented = toggle.uncomment;
 
         let mut events = Vec::new();
         // Track (edit_position, byte_delta) for calculating new cursor positions
         // delta is positive for insertions, negative for deletions
         let mut position_deltas: Vec<(usize, isize)> = Vec::new();
 
-        if all_commented {
-            // Uncomment: remove comment prefix from each line
-            for &line_start in line_starts.iter().rev() {
-                let line_bytes = state
-                    .buffer
-                    .slice_bytes(line_start..buffer_len.min(line_start + 100));
-                let line_str = String::from_utf8_lossy(&line_bytes);
-
-                // Find where the comment prefix starts (after leading whitespace)
-                let leading_ws: usize = line_str
-                    .chars()
-                    .take_while(|c| c.is_whitespace() && *c != '\n')
-                    .map(|c| c.len_utf8())
-                    .sum();
-                let rest = &line_str[leading_ws..];
-
-                if rest.starts_with(comment_prefix.trim()) {
-                    let remove_len = if rest.starts_with(&comment_prefix) {
-                        comment_prefix.len()
-                    } else {
-                        comment_prefix.trim().len()
-                    };
-                    let deleted_text = String::from_utf8_lossy(&state.buffer.slice_bytes(
-                        line_start + leading_ws..line_start + leading_ws + remove_len,
-                    ))
-                    .to_string();
-                    events.push(Event::Delete {
-                        range: (line_start + leading_ws)..(line_start + leading_ws + remove_len),
-                        deleted_text: deleted_text.into(),
-                        cursor_id,
-                    });
-                    position_deltas.push((line_start, -(remove_len as isize)));
-                }
-            }
-        } else {
-            // Comment: add comment prefix to each line
-            let prefix_len = comment_prefix.len();
-            for &line_start in line_starts.iter().rev() {
-                events.push(Event::Insert {
-                    position: line_start,
-                    text: comment_prefix.to_string().into(),
+        // Each line's patch, the last line's first.
+        for patch in toggle.patches.iter().rev() {
+            let line_start = line_starts[patch.line];
+            let at = line_start + patch.at;
+            if patch.delete > 0 {
+                let deleted_text =
+                    String::from_utf8_lossy(&state.buffer.slice_bytes(at..at + patch.delete))
+                        .to_string();
+                events.push(Event::Delete {
+                    range: at..at + patch.delete,
+                    deleted_text: deleted_text.into(),
                     cursor_id,
                 });
-                position_deltas.push((line_start, prefix_len as isize));
+                position_deltas.push((line_start, -(patch.delete as isize)));
+            }
+            if !patch.insert.is_empty() {
+                events.push(Event::Insert {
+                    position: at,
+                    text: patch.insert.clone().into(),
+                    cursor_id,
+                });
+                position_deltas.push((line_start, patch.insert.len() as isize));
             }
         }
 

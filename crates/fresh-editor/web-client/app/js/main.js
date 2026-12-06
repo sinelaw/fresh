@@ -127,6 +127,7 @@ async function main() {
     // bar, in its locale.
     lspStrings: rpc("i18n.strings", { prefix: "lsp." }),
     statusStrings: rpc("i18n.strings", { prefix: "status." }),
+    linesStrings: rpc("i18n.strings", { prefix: "lines." }),
   };
   const editorSettings = await editorAsks.settings;
   const editorKeymap = await editorAsks.keymap;
@@ -134,8 +135,9 @@ async function main() {
   const plainIndentation = await editorAsks.indentation;
   const lspStrings = await editorAsks.lspStrings;
   const statusStrings = await editorAsks.statusStrings;
+  const linesStrings = await editorAsks.linesStrings;
   /** const editorStrings: Dict<String> */
-  const editorStrings = Object.fromEntries([...Object.entries(lspStrings.strings), ...Object.entries(statusStrings.strings)]);
+  const editorStrings = Object.fromEntries([...Object.entries(lspStrings.strings), ...Object.entries(statusStrings.strings), ...Object.entries(linesStrings.strings)]);
   // The page (chrome.js), drawn from the parts once they are made.
   const chrome = new Chrome();
   // What each part asks of the editor: the few functions it needs, not the
@@ -271,6 +273,7 @@ async function main() {
   // cursor moved, the auto-close setting, and language server positions.
   const editingEditor = {
     say: (text) => { app.setStatus(text); },
+    t: (key, args) => app.t(key, args),
     edit: (b, ops) => { app.applyEdit(b, ops); editorPlugins.interacted(); },
     moved: (v, old) => { app.cursorMoved(v, old); },
     autoClose: () => app.settings.flags.auto_close === true,

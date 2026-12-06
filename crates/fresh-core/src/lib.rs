@@ -145,11 +145,16 @@ pub mod file_uri;
 pub mod fuzzy;
 /// Grapheme clusters: what a cursor steps over.
 pub mod grapheme;
+/// What the line commands (indent, dedent, Backspace in indentation, Toggle
+/// Comment, Sort Lines) do to a line's text.
+pub mod line_edit;
 pub mod menu;
 pub mod overlay;
 pub mod plugin_schemas;
 pub mod scroll_sync;
 pub mod services;
+/// Where Home goes on a row: the line's indentation, then its start.
+pub mod smart_home;
 pub mod text_property;
 /// The editor's word motions over a window of text (Ctrl+Left/Right, word
 /// end, vi's `e`, the word at a position): here so the web client's

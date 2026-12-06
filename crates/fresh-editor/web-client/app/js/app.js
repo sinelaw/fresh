@@ -2239,8 +2239,9 @@ export class App {
     mv("select.wordEnd", "Select to Word End", () => ed().word(P(), "end_right", true));
     mv("cursor.up", "Up", () => ed().vertical(P(), -1, false)); mv("cursor.down", "Down", () => ed().vertical(P(), 1, false));
     mv("select.up", "Select Up", () => ed().vertical(P(), -1, true)); mv("select.down", "Select Down", () => ed().vertical(P(), 1, true));
-    mv("cursor.home", "Line Start", () => ed().home(P(), false)); mv("cursor.end", "Line End", () => ed().end(P(), false));
-    mv("select.home", "Select to Line Start", () => ed().home(P(), true)); mv("select.end", "Select to Line End", () => ed().end(P(), true));
+    mv("cursor.home", "Smart Home", () => ed().home(P(), false)); mv("cursor.end", "Line End", () => ed().end(P(), false));
+    mv("select.home", "Select Smart Home", () => ed().home(P(), true)); mv("select.end", "Select to Line End", () => ed().end(P(), true));
+    mv("cursor.lineStart", "Line Start", () => ed().lineStart(P(), false)); mv("select.lineStart", "Select to Line Start", () => ed().lineStart(P(), true));
     mv("cursor.docStart", "Document Start", () => { for (const v of listOf(this.view())) this.pushHistory(v, v.primary.pos); return this.gotoByte(0, false); });
     mv("cursor.docEnd", "Document End", () => { for (const v of listOf(this.view())) this.pushHistory(v, v.primary.pos); return this.gotoByte(V().buf.len, false); });
     mv("select.docStart", "Select to Document Start", () => this.gotoByte(0, true));
