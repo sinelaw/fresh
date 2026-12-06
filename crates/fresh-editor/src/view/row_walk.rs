@@ -445,6 +445,7 @@ mod tests {
             content_width: width,
             gutter_width: 0,
             hanging_indent: false,
+            tab_size: 4,
         }
     }
 
