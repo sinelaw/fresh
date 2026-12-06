@@ -234,7 +234,7 @@ does not run are named in the console. Open, most important first:
 
 | Finding | Where | What |
 |---|---|---|
-| Remote trust per connection | `host/orchestrator.rs` | Workspaces on one SSH or container connection share its trust; local ones have their own |
+| Remote trust kept per session | `host/orchestrator.rs`, `host/registry.rs` | A workspace's trust is its authority's Workspace Trust (one state: opened untrusted, it is Blocked until trusted). A local one's is the project's, kept in the editor's `trust.json`; a remote one's is its own for the session, and the registry's `trusted` is what brings it back |
 | Remote editor needs `agent.open` | `editor_client.rs` `open_pipe(AgentOpen)` | Its files go through the agent pipe, so it cannot open a restricted workspace (now refused). It should use `fs.*` / `proc.*` ops, which the gate already sorts into trusted and not (and drop the duplicate language servers it starts on the agent; `SharedDocs`'s `Link` branches go with it) |
 | Remote signals | `host/terminal.rs` `Terms::signal` | `killpg` reaches the local `ssh`/`docker` process, not the program on the remote host (with `docker exec`, it keeps running) |
 | Duplicates of the server in JS | `lsp.js`, `search.js`, `editing.js` | Workspace edits are applied in JS (`host/lsp_edit.rs` exists); search re-implemented with `RegExp`; editor actions re-implemented (`move_word_end` mismapped) |

@@ -149,7 +149,6 @@ pub struct Workspace {
     /// Project searches clients started (`search.begin`).
     searches: crate::workspace_server::host::search::Searches,
     lsp: lsp::Lsp,
-    trusted: AtomicBool,
     diags: DiagCounts,
     /// Why the workspace needs the user, until a viewer has seen it.
     attention: Mutex<Option<String>>,
@@ -245,7 +244,6 @@ impl Workspace {
                 watches: process::Watches::default(),
                 baselines: Default::default(),
                 searches: Default::default(),
-                trusted: AtomicBool::new(trusted),
                 diags,
                 attention: Mutex::new(None),
                 seen: Mutex::default(),
@@ -260,36 +258,43 @@ impl Workspace {
                 ),
             }
         });
+        // Opened untrusted (`workspace.open`, the registry): nothing of its
+        // own runs until it is trusted.
+        if !trusted {
+            session
+                .trust()
+                .set_level_transient(crate::services::workspace_trust::TrustLevel::Blocked);
+        }
         session.watches.start(room, ws);
         Workspace::follow_disk(&session);
         Workspace::follow_status(&session);
         session
     }
 
-    /// Whether the workspace may run things: trusted here, and by its
-    /// host's trust (an editor hosting the server in its process brings
-    /// its own, which then decides; a server's own hosts trust everything).
+    /// The workspace's trust: its authority's Workspace Trust, the one the
+    /// editor keeps for the project (a window's own, when an editor brings
+    /// the workspace), which every program it runs is gated by. A
+    /// workspace opened untrusted is Blocked until it is trusted.
+    fn trust(&self) -> &crate::services::workspace_trust::WorkspaceTrust {
+        &self.ws.authority.editor().workspace_trust
+    }
+
+    /// Whether the workspace may run things of its own: it is trusted.
     pub fn trusted(&self) -> bool {
-        self.trusted.load(Ordering::SeqCst)
-            && self.ws.authority.editor().workspace_trust.level()
-                == crate::services::workspace_trust::TrustLevel::Trusted
+        self.trust().level() == crate::services::workspace_trust::TrustLevel::Trusted
     }
 
     /// Whether a program may run on the server's own computer for this
-    /// workspace (`proc.run` with `host`, `image.capture`): once it was
-    /// trusted here, the host's Workspace Trust decides for each command,
-    /// as it does for the editor's `spawnHostProcess`.
+    /// workspace (`proc.run` with `host`, `image.capture`), and a terminal
+    /// start: unless it is Blocked; under Restricted the trust decides for
+    /// each command, as for the editor's `spawnHostProcess`, and the user's
+    /// own shell runs (see `services::workspace_trust`).
     pub fn runs_host_programs(&self) -> bool {
-        self.trusted.load(Ordering::SeqCst)
+        self.trust().level() != crate::services::workspace_trust::TrustLevel::Blocked
     }
 
-    /// Whether a terminal may start: the user's own shell runs unless the
-    /// workspace was not trusted here or its host's trust is Blocked (under
-    /// Restricted too, as in the editor: see `services::workspace_trust`).
     fn runs_terminals(&self) -> bool {
-        self.trusted.load(Ordering::SeqCst)
-            && self.ws.authority.editor().workspace_trust.level()
-                != crate::services::workspace_trust::TrustLevel::Blocked
+        self.runs_host_programs()
     }
 
     /// The workspace's name: its root folder's.
@@ -323,7 +328,7 @@ impl Workspace {
         Record {
             id: self.id,
             root: self.ws.root.to_string_lossy().into_owned(),
-            trusted: self.trusted(),
+            trusted: self.runs_host_programs(),
             meta,
         }
     }
@@ -1014,14 +1019,10 @@ impl Workspace {
         }
         Ok(match op {
             "workspace.trust" => {
-                // The host's trust too: an editor hosting the server keeps
-                // the project's decision there (a server's own hosts trust
-                // everything already).
-                let host = &self.ws.authority.editor().workspace_trust;
-                if host.level() != crate::services::workspace_trust::TrustLevel::Trusted {
-                    host.set_level(crate::services::workspace_trust::TrustLevel::Trusted);
-                }
-                if !self.trusted.swap(true, Ordering::SeqCst) {
+                // The project's trust, kept where the editor keeps it.
+                if !self.trusted() {
+                    self.trust()
+                        .set_level(crate::services::workspace_trust::TrustLevel::Trusted);
                     // Documents opened while restricted get their language
                     // servers now.
                     let mut docs = self.docs.lock().unwrap();

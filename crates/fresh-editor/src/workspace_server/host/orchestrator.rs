@@ -951,7 +951,7 @@ impl Orchestrator {
             );
         }
         self.check_folder(o.folder)?;
-        let mut authority = authority::connect(&o.host, None, &self.host_env)
+        let mut authority = authority::connect(&o.host, None, &self.host_env.own_trust(None))
             .map_err(|e| err(Code::Failed, format!("cannot reach the host: {e}")))?;
         let fs = authority.fs();
         if o.root.trim().is_empty() {
@@ -982,8 +982,9 @@ impl Orchestrator {
         }
         if matches!(o.host, HostSpec::Container { .. }) {
             // Its programs and terminals run at the folder, now known.
-            authority = authority::connect(&o.host, Some(&root), &self.host_env)
-                .map_err(|e| err(Code::Failed, format!("cannot reach the host: {e}")))?;
+            authority =
+                authority::connect(&o.host, Some(&root), &self.host_env.own_trust(Some(&root)))
+                    .map_err(|e| err(Code::Failed, format!("cannot reach the host: {e}")))?;
             check_mounted(&authority, &root)?;
         }
         // How the registry keeps the host: none for the agent here.

@@ -193,15 +193,30 @@ impl Default for HostEnv {
 }
 
 impl HostEnv {
+    /// This environment with a trust of its own at the same level, for one
+    /// workspace (at `root`, when known): trusting or blocking it is not
+    /// another workspace's.
+    pub fn own_trust(&self, root: Option<&Path>) -> HostEnv {
+        HostEnv {
+            trust: Arc::new(WorkspaceTrust::new(
+                root.map(Path::to_path_buf),
+                self.trust.level(),
+            )),
+            ..self.clone()
+        }
+    }
+
     /// The host environment of the workspace at `root` on this machine: its
     /// own trust and environment, as an editor window there is born under
     /// ([`SessionScope::for_workspace`]), so trusting one project trusts
     /// that project alone.
     ///
     /// [`SessionScope::for_workspace`]: crate::services::authority::SessionScope::for_workspace
+    /// Without the editor's directories, each workspace still gets a trust
+    /// of its own ([`Self::own_trust`]).
     pub fn for_root(&self, root: &Path) -> HostEnv {
         let Some(dirs) = &self.dirs else {
-            return self.clone();
+            return self.own_trust(Some(root));
         };
         let real: Fs = Arc::new(crate::model::filesystem::StdFileSystem);
         let fs = self.filesystem.clone().unwrap_or(real);
