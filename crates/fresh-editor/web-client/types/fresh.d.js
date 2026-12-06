@@ -333,7 +333,7 @@
  *   | {hook: "after_file_open", args: BufferPathArgs}
  *   | {hook: "after_file_save", args: BufferPathArgs}
  *   | {hook: "after_file_revert", args: BufferPathArgs}
- *   | {hook: "buffer_closed", args: BufferPathArgs}
+ *   | {hook: "buffer_closed", args: {buffer_id: Number, path: String, window_id: WindowId}}
  *   | {hook: "buffer_modified", args: {buffer_id: Number, window_id: WindowId}}
  *   | {hook: "after_insert", args: AfterInsertArgs}
  *   | {hook: "after_delete", args: AfterDeleteArgs}
@@ -1184,6 +1184,7 @@
 // indentation where none are given).
 /** type BufferHandle = {
  *   id: Number,
+ *   window: WindowId,
  *   isVirtual: Boolean,
  *   path: () => String[],
  *   name: () => String,
@@ -1606,10 +1607,11 @@
  *   goto: (Number) => Undefined,
  *   commands: () => PaletteCommand[],
  *   buffers: () => PaletteBuffer[],
+ *   window: () => WindowId,
  *   root: () => String,
  *   recent: () => String[],
- *   open: (String) => Undefined,
- *   openAt: (String, Number, Number) => Undefined,
+ *   open: (WindowId, String) => Undefined,
+ *   openAt: (WindowId, String, Number, Number) => Undefined,
  *   focus: () => Undefined,
  *   activeFile: () => String[],
  *   showHidden: () => Boolean,
@@ -1698,6 +1700,9 @@
  *   truncated: Boolean,
  *   error: String | Null,
  * } */
+// A diff baseline the server holds for the plugins: its id in workspace
+// `workspace` (each numbers its own), and the buffer it is of.
+/** type HeldBaseline = {id: Number, workspace: WindowId, buffer: Number} */
 // A search's matches not yet taken, and how it ended.
 /** type SearchFound = {
  *   matches: GrepMatch[],

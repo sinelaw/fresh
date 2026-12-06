@@ -11,7 +11,7 @@
 // A virtual buffer is local to this client (a plugin's panel): its text and
 // per-entry properties live here and nowhere else.
 
-import { rpc, attempt, failure } from "./rpc.js";
+import { rpcIn, attemptIn, failure } from "./rpc.js";
 import { some, none, listOf } from "./maybe.js";
 import { insOp, delOp, wireOp, loggedOp } from "./ot.js";
 import { byteLen, charBytes, charUnits, pairAt, fromWire } from "./utf8.js";
@@ -470,9 +470,14 @@ function noFollowers() { return new Set(); }
 
 export class Buffer {
   // `source`: where its text comes from (a Source); `wasm`: the module its
-  // decorations' marker list lives in (wasm.js).
-  constructor(source, wasm) {
+  // decorations' marker list lives in (wasm.js); `window`: the window it
+  // is of (its workspace's id), for good: what is asked about it names
+  // that workspace, whichever window is shown.
+  /** method constructor(source: Source, wasm: Wasm, window: WindowId) => Undefined */
+  constructor(source, wasm, window) {
     this.source = source;
+    /** this.window: WindowId */
+    this.window = window;
     this.id = nextBufferId++;
     this.name = "";
     this.origin = OTHER; // a file's, an untitled document's, or neither
@@ -646,7 +651,7 @@ export class Buffer {
   async textAsync(s, e) {
     const t = this.textRange(s, e);
     if (t != null) return t;
-    for (const f of fileOf(this.source)) return fromWire((await rpc("doc.text", { workspace: f.workspace, doc: f.doc, start: s, end: e })).text);
+    for (const f of fileOf(this.source)) return fromWire((await rpcIn(f.workspace, "doc.text", { doc: f.doc, start: s, end: e })).text);
     return "";
   }
 
@@ -777,12 +782,12 @@ export class Buffer {
     for (const p of f.fetching) return p.then(() => this.fetchWindow(f, pos, after));
     // A file read whole arrives whole (but for a line longer than the
     // server reads at once); a huge one a window at a time.
-    const args = { workspace: f.workspace, doc: f.doc, around: pos, before: WINDOW_BEFORE, after: Math.max(WINDOW_AFTER, after * 2), bytes: this.large ? WINDOW_BYTES : null };
+    const args = { doc: f.doc, around: pos, before: WINDOW_BEFORE, after: Math.max(WINDOW_AFTER, after * 2), bytes: this.large ? WINDOW_BYTES : null };
     const fetching = (async () => {
       for (;;) {
         await until(f, () => synced(f));
         /** const w: DocWindowReply */
-        const w = await rpc("doc.window", args);
+        const w = await rpcIn(f.workspace, "doc.window", args);
         // The log entries after the window's version arrive (they may come
         // after the answer); edits made here meanwhile: ask again.
         await until(f, () => f.version >= w.version);
@@ -808,11 +813,11 @@ export class Buffer {
     const batch = f.pending;
     f.inflight = [batch];
     f.pending = [];
-    rpc("doc.edit", { workspace: f.workspace, doc: f.doc, base: f.version, ops: batch.map(wireOp) }).catch(async (e) => {
+    rpcIn(f.workspace, "doc.edit", { doc: f.doc, base: f.version, ops: batch.map(wireOp) }).catch(async (e) => {
       // Refused: this replica has edits the document never will. It starts
       // again from the document as the server has it.
       const message = `${this.name}: the server refused an edit (${failure(e)}); reloaded`;
-      try { this.emit(refusedNews(message, await rpc("doc.info", { workspace: f.workspace, doc: f.doc }))); }
+      try { this.emit(refusedNews(message, await rpcIn(f.workspace, "doc.info", { doc: f.doc }))); }
       catch (e2) { this.emit(errorNews(`${message}; and could not reload it: ${failure(e2)}`)); }
     });
   }
@@ -870,7 +875,7 @@ export class Buffer {
   async save(force) {
     for (const f of fileOf(this.source)) {
       await whenSynced(f);
-      const o = await attempt("doc.save", { workspace: f.workspace, doc: f.doc, force });
+      const o = await attemptIn(f.workspace, "doc.save", { doc: f.doc, force });
       if (o.kind === "refused") return [o];
       this.modified = o.value.modified;
     }
@@ -899,7 +904,7 @@ export class Buffer {
 // answer), its markers in module `wasm`.
 /** function fileBuffer(info: DocInfo, wasm: Wasm, workspace: WindowId) => Buffer */
 export function fileBuffer(info, wasm, workspace) {
-  const b = new Buffer(fileSource(replicaAt(workspace, info.doc, info.version)), wasm);
+  const b = new Buffer(fileSource(replicaAt(workspace, info.doc, info.version)), wasm, workspace);
   b.setInfo(info);
   b.len = info.len;
   b.large = info.large;
@@ -994,10 +999,11 @@ function entryRange(start, end, props, style) { return { start, end, props, styl
 
 // ---------------------------------------------------------------- terminal
 
-// The tab of terminal `term`, named `name`: it has no text, and its views
-// draw the terminal instead.
-export function terminalBuffer(term, name, wasm) {
-  const b = new Buffer(terminalSource(term), wasm);
+// The tab of terminal `term` of window `window`, named `name`: it has no
+// text, and its views draw the terminal instead.
+/** function terminalBuffer(term: Number, name: String, wasm: Wasm, window: WindowId) => Buffer */
+export function terminalBuffer(term, name, wasm, window) {
+  const b = new Buffer(terminalSource(term), wasm, window);
   b.name = name;
   b.readOnly = true;
   const L = new Lines(wholeText(""));
@@ -1009,17 +1015,18 @@ export function terminalBuffer(term, name, wasm) {
 // ---------------------------------------------------------------- virtual
 
 // A buffer local to this client, of a plugin's `entries` (Entry[]), held
-// whole and nowhere else: `mode` is the plugin mode whose keys apply in it
-// (or null).
+// whole and nowhere else, of window `window`: `mode` is the plugin mode
+// whose keys apply in it (or null).
 /** function virtualBuffer(
  *   name: String,
  *   entries: Entry[],
  *   mode: String | Null,
  *   readOnly: Boolean,
  *   wasm: Wasm,
+ *   window: WindowId,
  * ) => Buffer */
-export function virtualBuffer(name, entries, mode, readOnly, wasm) {
-  const b = new Buffer(virtualSource([]), wasm);
+export function virtualBuffer(name, entries, mode, readOnly, wasm, window) {
+  const b = new Buffer(virtualSource([]), wasm, window);
   b.name = name;
   b.mode = mode;
   b.readOnly = readOnly;

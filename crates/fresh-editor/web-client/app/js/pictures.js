@@ -1,12 +1,14 @@
 // The pictures a document shows: an image line's file (`addDocumentLine`'s
-// `src`), read through the server (`fs.read_bytes`, on the workspace's
-// filesystem, wherever that is) and decoded by the browser once. Each is
+// `src`), read through the server (`fs.read_bytes`, on the filesystem of
+// the workspace of the buffer showing it, wherever that is: each window
+// has its own) and decoded by the browser once. Each is
 // kept as an object URL with its natural size, so a block drawing it is
 // laid out at its size before the picture is painted. A file that cannot
 // be read or decoded has no picture: its line names it, as the terminal
 // editor's does without one.
 
-import { rpc, failure } from "./rpc.js";
+import { rpcIn, failure } from "./rpc.js";
+import { found } from "./maybe.js";
 
 // Image types by extension, for the bytes' blob (the ones markdown_compose
 // shows; a type the browser does not decode has no picture).
@@ -55,7 +57,11 @@ export async function decoded(bytes, type) {
 }
 
 export class Pictures {
-  constructor() {
+  // Workspace `workspace`'s pictures (its files are read there).
+  /** method constructor(workspace: WindowId) => Undefined */
+  constructor(workspace) {
+    /** this.workspace: WindowId */
+    this.workspace = workspace;
     /** this.files: Map<String, PictureState> */
     this.files = new Map();
   }
@@ -109,7 +115,7 @@ export class Pictures {
   // File `path`'s picture: its bytes read through the server, decoded.
   /** method read(path: String) => Promise<Picture> */
   read(path) {
-    return rpc("fs.read_bytes", { path }).then((r) => decoded(bytesOf(r.data64), typeOf(path)));
+    return rpcIn(this.workspace, "fs.read_bytes", { path }).then((r) => decoded(bytesOf(r.data64), typeOf(path)));
   }
 
   /** method load(path: String) => Undefined */
@@ -141,5 +147,22 @@ export class Pictures {
   }
 }
 
-// This page's pictures.
-export const pictures = new Pictures();
+// Each window's pictures, by its workspace's id (made the first time).
+/** const held: Map<WindowId, Pictures> */
+const held = new Map();
+// Workspace `workspace`'s pictures.
+/** function picturesOf(workspace: WindowId) => Pictures */
+export function picturesOf(workspace) {
+  for (const p of found(held.get(workspace))) return p;
+  const p = new Pictures(workspace);
+  held.set(workspace, p);
+  return p;
+}
+// Workspace `workspace`'s window was let go of: its pictures go.
+/** function forgetPictures(workspace: WindowId) => Undefined */
+export function forgetPictures(workspace) {
+  for (const p of found(held.get(workspace))) for (const st of p.files.values()) {
+    if (st.kind === "ready" || st.kind === "stale") URL.revokeObjectURL(st.picture.url);
+  }
+  held.delete(workspace);
+}

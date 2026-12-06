@@ -37,7 +37,7 @@ test("a virtual buffer's inline parts style their bytes and add their props ther
   const b = virtualBuffer("*t*", [
     { text: "abc\n", props: { line: 1 }, style: null, inline: [{ start: 1, end: 2, style, props: { part: true } }, { start: 3, end: 9, style, props: {} }] },
     { text: "de\n", props: {}, style, inline: [] },
-  ], null, true, w);
+  ], null, true, w, "ws-1");
   assert.equal(b.textRange(0, b.len), "abc\nde\n");
   const ranges = b.decor.overlaysIn(0, b.len).map((o) => [o.start, o.end]);
   // The second part is clamped to its entry; the second entry's own style.

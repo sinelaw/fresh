@@ -8,7 +8,7 @@
 //                    selected item previewed, Escape puts the view back
 // — and the general pick-from-a-list / ask-for-text prompts plugins use.
 
-import { rpc } from "./rpc.js";
+import { rpcIn } from "./rpc.js";
 import { shownFrom, parentOf } from "./paths.js";
 import { FilePicker, startFolder, joined } from "./file_browser.js";
 
@@ -294,8 +294,11 @@ export class Palette {
       }));
   }
 
+  // (Of the window shown as `q` was typed: its files are found and opened
+  // there.)
   async paletteItems(q) {
     const ed /*: PaletteEditor */ = this.editor;
+    const win = ed.window();
     if (q.startsWith(">")) {
       const commands /*: PaletteCommand[] */ = ed.commands();
       const sorted = [...commands].sort((a, b) => a.title.localeCompare(b.title));
@@ -317,22 +320,22 @@ export class Palette {
     // Nothing typed: the files opened lately.
     if (!q.trim()) {
       const recent /*: String[] */ = ed.recent();
-      return recent.map((p) => paletteItem(shownFrom(ed.root(), p), "recent", () => { ed.open(p); }));
+      return recent.map((p) => paletteItem(shownFrom(ed.root(), p), "recent", () => { ed.open(win, p); }));
     }
     if (!m) return [];
-    const files = (await rpc("fs.find", { query: m[1] })).files;
-    return files.map((f) => paletteItem(f, null, () => { this.openAt(f, m[2], m[3]); }));
+    const files = (await rpcIn(win, "fs.find", { query: m[1] })).files;
+    return files.map((f) => paletteItem(f, null, () => { this.openAt(win, f, m[2], m[3]); }));
   }
 
   openTyped(q) {
     const m = /^(.+?)(?::(\d+)(?::(\d+))?)?$/.exec(q.trim());
-    if (m && !/^[>#:]/.test(q) && !this.providers.has(q[0])) this.openAt(m[1], m[2], m[3]);
+    if (m && !/^[>#:]/.test(q) && !this.providers.has(q[0])) this.openAt(this.editor.window(), m[1], m[2], m[3]);
   }
-  // Open `path` at `line` and `column` as typed after it (`path:line:col`;
-  // either may be missing).
-  openAt(path, line, column) {
-    if (line) this.editor.openAt(path, Number(line), column ? Number(column) : 1);
-    else this.editor.open(path);
+  // Open `path` in window `win` at `line` and `column` as typed after it
+  // (`path:line:col`; either may be missing).
+  openAt(win, path, line, column) {
+    if (line) this.editor.openAt(win, path, Number(line), column ? Number(column) : 1);
+    else this.editor.open(win, path);
   }
 
   // Pick a value from a list (`o`: a PickOptions, types/fresh.d.js).
@@ -377,7 +380,7 @@ export class Palette {
    * ) => Promise<String[]> */
   pickFile(title, dir, hidden) {
     const ed = this.editor;
-    const picker = new FilePicker(hidden ?? ed.showHidden());
+    const picker = new FilePicker(ed.window(), hidden ?? ed.showHidden());
     // Each row shown, by its palette row.
     /** const shown: Map<PaletteItem, Pickable> */
     const shown = new Map();

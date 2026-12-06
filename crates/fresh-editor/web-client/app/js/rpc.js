@@ -1,14 +1,15 @@
 // Transport to the data server: requests as JSON POSTs, pushed events over
 // one Server-Sent Events stream.
 
-// This page's client id (none until `hello` gives it one), and the
-// workspace shown (its window: `App.show` switches it): the workspace its
-// requests are about. The server keeps no record of which workspace a
-// client looks at, so each request names it (`workspace`, its id), unless
-// the request names another itself, as a window not shown does (none until
-// the page has chosen its first workspace).
-/** const session: {client: Number | Null, workspace: WindowId | Null} */
-export const session = { client: null, workspace: null };
+// This page's client id (none until `hello` gives it one). The server
+// keeps no record of which workspace a client looks at: a request about a
+// workspace names it itself (`rpcIn`, `attemptIn`), from what it is about
+// (a document's, a terminal's, a split's own window), and one about none
+// names none (`rpc`, `attempt`). Nothing names the workspace shown for a
+// request that did not: one that should have is refused by the server
+// (`bad_request`), not sent to whichever workspace the page shows.
+/** const session: {client: Number | Null} */
+export const session = { client: null };
 // The client id, once `hello` gave it (every request but `hello` is made
 // after).
 /** function clientId() => Number */
@@ -52,7 +53,8 @@ export function orderedBy(ops) { for (const op of ops) ORDERED.add(op); }
 // Settles once the last ordered operation is answered (or refused).
 let ordered = Promise.resolve(undefined);
 
-// Operation `op`: its answer, or (thrown) an RpcError.
+// Operation `op`, about no workspace: its answer, or (thrown) an
+// RpcError.
 export function rpc(op, args) {
   return attempt(op, args).then((o) => {
     if (o.kind === "refused") throw new RpcError(op, { code: o.code, message: o.detail });
@@ -60,15 +62,23 @@ export function rpc(op, args) {
   });
 }
 
-// Operation `op`, a refusal being an answer too: `{kind: "ok", value}`,
-// or `{kind: "refused", code, detail}` with the server's reason (for the
-// callers that act on it).
+// Operation `op`, about no workspace, a refusal being an answer too:
+// `{kind: "ok", value}`, or `{kind: "refused", code, detail}` with the
+// server's reason (for the callers that act on it).
 export function attempt(op, args) {
   if (!ORDERED.has(op)) return send(op, args);
   const p = ordered.then(() => send(op, args));
   ordered = p.then(() => undefined).catch(() => undefined);
   return p;
 }
+
+// Operation `op` about workspace `workspace` (a window's: what the request
+// is about is in it), as `rpc` and `attempt`: the request names it. The
+// caller takes it from what it acts on, as the operation starts — a
+// document's, a terminal's, a split's own window — never from the window
+// shown once an answer came: that may be another by then.
+export function rpcIn(workspace, op, args) { return rpc(op, { ...args, workspace }); }
+export function attemptIn(workspace, op, args) { return attempt(op, { ...args, workspace }); }
 /** function answered<T>(value: T) => Outcome<T> */
 function answered(value) { return { kind: "ok", value }; }
 /** function refused<T>(code: String, detail: String) => Outcome<T> */
@@ -82,8 +92,8 @@ const page = { leaving: false };
 /** function leave() => Undefined */
 export function leave() { page.leaving = true; }
 
-// The answer is `{ok: result}` or `{error: {code, message}}`. Each request
-// names the workspace shown, unless `args` name another. A request the
+// The answer is `{ok: result}` or `{error: {code, message}}`. A request
+// names the workspace `args` name (`rpcIn`), else none. A request the
 // browser cuts off as the page goes is not answered at all: nothing on a
 // page that is going acts on it, or reports it as a failure.
 async function send(op, args) {
@@ -92,7 +102,7 @@ async function send(op, args) {
     // JSON, which a page elsewhere cannot send here unasked (the server
     // takes nothing else).
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ workspace: session.workspace, ...args, op, client: session.client }),
+    body: JSON.stringify({ ...args, op, client: session.client }),
   }).catch((e) => {
     if (page.leaving) return new Promise(() => {});
     throw e;

@@ -19,7 +19,7 @@
 // The choice is per browser (store.js); `?skin=<id>` overrides it, to
 // recover from a skin that hides the way back.
 
-import { rpc, attempt, failure } from "./rpc.js";
+import { rpcIn, attemptIn, failure } from "./rpc.js";
 import { $ } from "./dom.js";
 import { listOf, found } from "./maybe.js";
 import { read, write } from "./store.js";
@@ -119,7 +119,8 @@ export class Skins {
   // The skins as the server lists them now (on failure, as they were, and
   // why is reported).
   async reread() {
-    try { this.all = (await rpc("skin.list", {})).skins; } catch (e) { this.editor.report(`Skins: ${failure(e)}`); }
+    // (The user's own from the window shown's host.)
+    try { this.all = (await rpcIn(this.editor.workspace(), "skin.list", {})).skins; } catch (e) { this.editor.report(`Skins: ${failure(e)}`); }
   }
 
   byId(id) { return skinIn(this.all, id); }
@@ -225,7 +226,8 @@ export class Skins {
     const names = bound.flatMap((e) => [...found(e.dataset.bind), ...found(e.dataset.bindVar).map((b) => b.split(":")[1])]);
     const v = this.localValues();
     if (names.some((n) => HOST_VALUES.has(n))) {
-      const o = await attempt("host.stats", {});
+      // (The window shown's host's, as the refresh starts.)
+      const o = await attemptIn(this.editor.workspace(), "host.stats", {});
       if (o.kind === "ok") for (const [k, x] of Object.entries(o.value)) v.set(k, String(x));
     }
     for (const e of bound) {

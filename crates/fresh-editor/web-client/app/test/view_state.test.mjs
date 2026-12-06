@@ -20,7 +20,7 @@ before(async () => { w = await wasmModule(); });
 // A buffer of `text`, whose held window starts at document line
 // `firstLine` (byte `start`).
 function bufferOf(text, firstLine = 0, start = 0) {
-  const b = virtualBuffer("t", [], null, false, w);
+  const b = virtualBuffer("t", [], null, false, w, "ws-1");
   b.setHeld(new Lines({ start, text, bof: start === 0, eof: true, firstLine, headCut: false, tailCut: false }));
   b.len = start + Buffer.byteLength(text);
   return b;

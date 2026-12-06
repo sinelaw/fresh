@@ -408,8 +408,30 @@ editor window took up goes back to sleep when its last window goes, unless
 a client works in it or it was opened (`workspace.open`) or started for its
 agents. `workspace.hello` is what a client
 working in the named workspace starts from (`{id, name, root, host,
-trusted, terminals, lsp, servers, published}`). The page names its own
-workspace in each request (`app/js/rpc.js`).
+trusted, terminals, lsp, servers, published}`).
+
+The page names the workspace in each request about one (`rpcIn`,
+`attemptIn` in `app/js/rpc.js`), from what the request is about, taken as
+the operation starts: a document's, a terminal's or a split's own window,
+the explorer tree's, the window a plugin's call or a command was made in
+(a plugin's file, process and language-server calls, its baselines and
+composites, its explorer decorations). It never takes the window shown
+once an answer came: that may be another by then, and the request is
+still the first's (its edit, its save, its terminal), and a step of the
+page's own that comes after (a prompt, a status message, a tab opened,
+focus) is skipped once its window is no longer shown. A request about no
+workspace names none (`rpc`, `attempt`: `hello`, `workspace.list`,
+`workspace.open`, `window.mint`, the global and plugin state, …; the
+operations whose `workspace` is their target, `workspace.close` and
+`workspace.signal`, name it as an argument). Nothing stamps the
+workspace shown on a request: one that should have named a workspace and
+did not is refused (`bad_request`), not done in whichever is shown. The
+configuration's operations (`settings.*`, `keymap.*`, `config.*`,
+`theme.*`, `skin.list`, `plugins.list`) name the window they are for, as
+the editor's configuration is its active window's: its folder's project
+layer, and the user's own on its host; without one they read the
+server's own folder's, which only the page's first `plugins.list` (for
+the home folder, before any workspace is open) asks for.
 
 Operations:
 
@@ -843,16 +865,23 @@ A browser tab shows one at a time, named by its id in the address
 (`?ws=<id>`, kept on the one shown with `history.replaceState`; the
 server's first when it names none the server has). Switching is in place:
 the page is not loaded again. Each workspace the page has shown is a
-window of its own (`app/js/editor_window.js`, held by its id): its
-buffers, documents, splits, terminals, Go Back history, layout memory and
-explorer tree, made the first time it is shown and kept until its
-workspace closes or the page goes. The editor's settings, keymap,
+window of its own (`app/js/editor_window.js`, held by its id), made the
+first time it is shown and kept until its workspace closes or the page
+goes: its buffers, documents, splits, terminals, Go Back history, layout
+memory, its sidebar shown or hidden (remembered with its layout) and its
+explorer tree, open or closed in it, as each of the editor's windows has
+its own file explorer. The editor's settings, keymap,
 configuration, module and plugins are the page's, shared by every window.
 A window not shown still hears its workspace's events (a terminal another
 client opens there, a file a language server edits) and keeps them; only
 the one shown draws, and the plugins hear only its buffers' events. A
 switch saves nothing: an unsaved edit stays unsaved in its window. Two
-tabs can show two workspaces side by side.
+tabs can show two workspaces side by side. A window goes when its
+workspace closes (the one shown once the page has switched away from it):
+the plugins hear each of its buffers closed (`buffer_closed`, with the
+window's id), then the window (`window_closed`), as the editor tells of
+a window it closes; what the server held for it (its documents, diff
+baselines) went with the workspace.
 
 The dock, New Workspace, Run Agent, Import Sessions, the machines and
 repositories, attention and Jump to Attention are the editor's own
@@ -863,8 +892,8 @@ editor's windows are the server's workspaces:
 
 - `listWindows` lists them (a workspace's agent state is the server's,
   `workspace.status`; the plugin reads it from `workspace_server_event`),
-  and `window_created` / `window_closed` fire as the server adds and
-  removes them.
+  and `window_created` fires as the server adds one, `window_closed`
+  once the page lets one go (after its buffers' `buffer_closed`).
 - `setActiveWindow` puts one in front: the page shows it once the
   plugins' work in flight is done (awaited calls and `delay`; a timer is
   not work), and the plugins hear `active_window_changed`

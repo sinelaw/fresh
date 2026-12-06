@@ -61,8 +61,8 @@ export class Workspaces {
   async choose(asked) {
     for (const w of [...this.list.filter((x) => x.id === asked), ...this.list].slice(0, 1)) return w.id;
     // (Of no workspace: the one shown, if any, is gone.)
-    const { home_dir } = await rpc("plugins.list", { file_launch: false, workspace: null });
-    const { workspace } = await rpc("workspace.open", { root: home_dir, trusted: false, workspace: null });
+    const { home_dir } = await rpc("plugins.list", { file_launch: false });
+    const { workspace } = await rpc("workspace.open", { root: home_dir, trusted: false });
     this.added(workspace);
     return workspace.id;
   }

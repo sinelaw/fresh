@@ -8,7 +8,7 @@
 import { PluginPanel } from "./widget_runtime.js";
 import { CompositeIn } from "./composite.js";
 import { bindingsOf, keyText, actionOf } from "./keymap.js";
-import { rpc } from "./rpc.js";
+import { rpcIn } from "./rpc.js";
 import { listOf, found, some, none } from "./maybe.js";
 
 // The plugins' key bindings, typed.
@@ -253,11 +253,17 @@ export class Keyboard {
   // take the user's binding of it out), as the editor's keybinding editor
   // writes one (`keymap.bind`): terminal and browser then both have it, and
   // the keymap comes back with the settings. False when `id` has no editor
-  // action to bind.
-  /** method bindInConfig(key: String, id: String, remove: Boolean) => Promise<Boolean> */
-  async bindInConfig(key, id, remove) {
+  // action to bind. (The configuration of workspace `workspace`'s folder,
+  // as the editor's is its active window's.)
+  /** method bindInConfig(
+   *   workspace: WindowId,
+   *   key: String,
+   *   id: String,
+   *   remove: Boolean,
+   * ) => Promise<Boolean> */
+  async bindInConfig(workspace, key, id, remove) {
     for (const action of this.actionOf(id)) {
-      await rpc("keymap.bind", { keys: key, action, remove });
+      await rpcIn(workspace, "keymap.bind", { keys: key, action, remove });
       return true;
     }
     return false;

@@ -121,6 +121,10 @@ export class EditorWindow {
     // Whether it was started (App `startWindow`: the first time it is
     // shown).
     this.started = false;
+    // Whether its sidebar shows: its own, as each of the editor's windows
+    // has its own file explorer shown or not (the page shows the shown
+    // window's; its layout memory keeps it, `LayoutMemory`).
+    this.sidebar = true;
     /** this.terminals: Terminals */
     this.terminals = parts.terminals;
     /** this.terminalTabs: TerminalTabs */

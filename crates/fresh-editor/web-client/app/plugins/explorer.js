@@ -103,9 +103,10 @@ function cutClip(paths) { return { kind: "cut", paths }; }
 // resolved them last (by the editor's slot resolver, with the editor
 // plugins' decorations and overrides: path -> its leading slot, badge,
 // badge tooltip and name colour), the folders watched (dir -> the watch's
-// stop, once it is set up), and whether a folder of it changed while it
-// was not shown.
-/** function treeOf(window: WindowId, root: String) => {
+// stop, once it is set up), whether a folder of it changed while it was
+// not shown, and whether its explorer is open (each of the editor's
+// windows has its own file explorer shown or not; open at first).
+/** type ExplorerTree = {
  *   window: WindowId,
  *   root: String,
  *   open: Set<String>,
@@ -116,9 +117,11 @@ function cutClip(paths) { return { kind: "cut", paths }; }
  *   slots: Map<String, ExplorerRowSlot>,
  *   watching: Map<String, Promise<() => Undefined>>,
  *   stale: Boolean,
+ *   panelOpen: Boolean,
  * } */
+/** function treeOf(window: WindowId, root: String) => ExplorerTree */
 function treeOf(window, root) {
-  return { window, root, open: new Set(), children: new Map(), rows: [], sel: NO_SEL, clip: NO_CLIP, slots: new Map(), watching: new Map(), stale: false };
+  return { window, root, open: new Set(), children: new Map(), rows: [], sel: NO_SEL, clip: NO_CLIP, slots: new Map(), watching: new Map(), stale: false, panelOpen: true };
 }
 
 export function activate(app) {
@@ -143,7 +146,7 @@ export function activate(app) {
       const shown = tree.rows;
       const unsaved = fresh.buffers(app).filter((b) => b.modified()).flatMap((b) => b.path());
       const theme = fresh.themeKey(app);
-      const answer = await fresh.explorerRows(app, theme, shown.map((r) => ({ path: r.path, dir: r.dir, expanded: tree.open.has(r.path), symlink: r.symlink, hidden: r.hidden })), unsaved);
+      const answer = await fresh.explorerRows(app, tree.window, theme, shown.map((r) => ({ path: r.path, dir: r.dir, expanded: tree.open.has(r.path), symlink: r.symlink, hidden: r.hidden })), unsaved);
       /** const next: Map<String, ExplorerRowSlot> */
       const next = new Map();
       shown.forEach((r, i) => { next.set(r.path, answer[i]); });
@@ -164,38 +167,42 @@ export function activate(app) {
     p.actions([
       { icon: "+", title: "New File…", run: () => ops.newFile(dirOf(t.root, current())) },
       { icon: "⊞", title: "New Folder…", run: () => ops.newFolder(dirOf(t.root, current())) },
-      { icon: "⟳", title: "Refresh", run: () => refresh() },
+      { icon: "⟳", title: "Refresh", run: () => refresh(t) },
       { icon: "⊟", title: "Collapse All", run: () => fresh.run(app, "explorer.collapseAll") },
     ]);
     return p;
   };
   let panel = makePanel();
 
-  const load = async (dir) => {
-    const tree = t;
+  // (Each of these is of the tree it is given, which the work began in,
+  // in its window's workspace: it is drawn only while it is the one shown;
+  // another is drawn from what it holds when it is shown.)
+  /** const load: (ExplorerTree, String) => Promise<Undefined> */
+  const load = async (tree, dir) => {
     // A folder that can't be listed shows nothing in it, and says why.
-    try { tree.children.set(dir, await fresh.list(app, dir)); }
+    try { tree.children.set(dir, await fresh.list(app, tree.window, dir)); }
     catch (e) { tree.children.set(dir, []); fresh.message(app, `Explorer: ${dir} can't be listed: ${fresh.errorText(e)}`); }
   };
   // Every shown folder is watched, so files made or removed outside the
   // editor (a terminal, git, another client) appear. A change to a tree
   // not shown marks it stale: it is listed again when it is shown.
-  const expand = async (dir) => {
-    const tree = t;
+  /** const expand: (ExplorerTree, String) => Promise<Undefined> */
+  const expand = async (tree, dir) => {
     tree.open.add(dir);
-    await load(dir);
+    await load(tree, dir);
     if (!tree.watching.has(dir)) {
-      tree.watching.set(dir, fresh.watch(app, dir, async () => {
+      tree.watching.set(dir, fresh.watch(app, tree.window, dir, async () => {
         if (tree !== t) { tree.stale = true; return; }
-        await load(dir);
-        render();
+        await load(tree, dir);
+        if (tree === t) render();
       }));
     }
   };
-  const collapse = (dir) => {
-    t.open.delete(dir);
-    const stop = t.watching.get(dir);
-    t.watching.delete(dir);
+  /** const collapse: (ExplorerTree, String) => Undefined */
+  const collapse = (tree, dir) => {
+    tree.open.delete(dir);
+    const stop = tree.watching.get(dir);
+    tree.watching.delete(dir);
     if (stop) stop.then((f) => { f(); });
   };
   // The rows: the open folders' entries, as a tree.
@@ -298,30 +305,34 @@ export function activate(app) {
       }],
     }));
   };
-  const refresh = async () => {
-    await load(t.root);
-    for (const d of t.open) if (d !== t.root) await load(d);
-    render();
+  /** const refresh: (ExplorerTree) => Promise<Undefined> */
+  const refresh = async (tree) => {
+    await load(tree, tree.root);
+    for (const d of tree.open) if (d !== tree.root) await load(tree, d);
+    if (tree === t) render();
   };
   // A folder opens or closes (on its first click); a file opens in the
   // preview tab on a click, and in a tab of its own, with the keyboard,
   // on a double-click or Enter.
   const activate = async (r, how) => {
-    t.sel = cursorOn(t.sel, r.path);
+    const tree = t;
+    tree.sel = cursorOn(tree.sel, r.path);
     if (r.dir) {
       if (how === "double") return;
-      if (t.open.has(r.path)) collapse(r.path);
-      else await expand(r.path);
-      render();
+      if (tree.open.has(r.path)) collapse(tree, r.path);
+      else await expand(tree, r.path);
+      if (tree === t) render();
     } else showFile(r, how === "click");
   };
-  const showFile = (r, preview) => fresh.open(app, r.path, { line: null, column: 1, place: "tab", preview, focus: !preview });
+  const showFile = (r, preview) => fresh.open(app, t.window, r.path, { line: null, column: 1, place: "tab", preview, focus: !preview });
   const parentOf = fresh.parentOf;
-  const rel = (p) => (p === t.root ? "the workspace's root" : fresh.shownFrom(t.root, p));
+  /** const rel: (ExplorerTree, String) => String */
+  const rel = (tree, p) => (p === tree.root ? "the workspace's root" : fresh.shownFrom(tree.root, p));
   // A file or folder the explorer changed on disk: the editor's
   // `after_file_explorer_change` (once per operation, with one path).
   const changed = (path) => { fresh.emitPath(app, "explorer.changed", path); };
-  const forget = (path) => { for (const d of [...t.open]) if (d === path || d.startsWith(path + "/")) collapse(d); };
+  /** const forget: (ExplorerTree, String) => Undefined */
+  const forget = (tree, path) => { for (const d of [...tree.open]) if (d === path || d.startsWith(path + "/")) collapse(tree, d); };
   // Run `f` on each of `list`, one after the other; says what failed.
   /** const each: (Named[], (Named) => Promise<Undefined>) => Promise<Number> */
   const each = async (list, f) => {
@@ -332,43 +343,50 @@ export function activate(app) {
     if (failed.length) fresh.message(app, `Not done: ${failed.join("; ")}`);
     return list.length - failed.length;
   };
+  // (Each of the tree shown as it starts: done in its window's workspace,
+  // whichever is shown once it is asked; the file made is opened only
+  // while that window is shown.)
   const ops = {
     newFile: async (dir) => {
+      const tree = t;
       const name = await fresh.input(app, { title: "New file", value: "", hint: "", select: true });
       if (!name) return;
       const p = `${dir}/${name}`;
-      await fresh.create(app, p, false);
+      await fresh.create(app, tree.window, p, false);
       changed(p);
-      await expand(dir);
-      t.sel = selectOnly(p);
-      await refresh();
-      fresh.open(app, p, { line: null, column: 1, place: "tab", preview: null, focus: true });
+      await expand(tree, dir);
+      tree.sel = selectOnly(p);
+      await refresh(tree);
+      if (tree === t) fresh.open(app, tree.window, p, { line: null, column: 1, place: "tab", preview: null, focus: true });
     },
     newFolder: async (dir) => {
+      const tree = t;
       const name = await fresh.input(app, { title: "New folder", value: "", hint: "", select: true });
       if (!name) return;
-      await fresh.create(app, `${dir}/${name}`, true);
+      await fresh.create(app, tree.window, `${dir}/${name}`, true);
       changed(`${dir}/${name}`);
-      await expand(dir);
-      await refresh();
+      await expand(tree, dir);
+      await refresh(tree);
     },
     rename: async (r) => {
+      const tree = t;
       const name = await fresh.input(app, { title: "Rename to", value: r.name, hint: "", select: true });
       if (!name || name === r.name) return;
       const to = r.path.replace(/[^/]*$/, name);
-      await fresh.rename(app, r.path, to);
+      await fresh.rename(app, tree.window, r.path, to);
       changed(to);
-      t.sel = selectOnly(to);
-      await refresh();
+      tree.sel = selectOnly(to);
+      await refresh(tree);
     },
     remove: async (list) => {
       if (!list.length) return;
+      const tree = t;
       const folders = list.some((x) => x.dir);
       if (!(await fresh.confirm(app, `Delete ${named(list)}${folders ? " and everything in them" : ""}?`, "Delete"))) return;
-      const n = await each(list.map(namedOf), async (x) => { await fresh.remove(app, x.path); forget(x.path); });
+      const n = await each(list.map(namedOf), async (x) => { await fresh.remove(app, tree.window, x.path); forget(tree, x.path); });
       if (n) changed(list[0].path);
-      t.sel = NO_SEL;
-      await refresh();
+      tree.sel = NO_SEL;
+      await refresh(tree);
       if (n) fresh.message(app, `Deleted ${n === list.length ? named(list) : `${n} of ${list.length} items`}`);
     },
     copy: (list) => { if (list.length) { t.clip = copiedClip(list.map((x) => x.path)); render(); fresh.message(app, `Copied ${named(list)}`); } },
@@ -376,27 +394,29 @@ export function activate(app) {
     // Paste into folder `dest`: copies get a free name there; a cut moves
     // (back into its own folder: the cut is given up).
     paste: async (dest) => {
-      const c = t.clip;
+      const tree = t;
+      const c = tree.clip;
       if (c.kind === "none") return;
       const list = c.paths.map((p) => ({ path: p, name: fresh.baseName(p) }));
       if (c.kind === "cut") {
-        await each(list.filter((x) => parentOf(x.path) !== dest), async (x) => { await fresh.rename(app, x.path, `${dest}/${x.name}`); forget(x.path); });
-        t.clip = NO_CLIP;
-      } else await each(list, async (x) => { await fresh.copy(app, x.path, dest); });
+        await each(list.filter((x) => parentOf(x.path) !== dest), async (x) => { await fresh.rename(app, tree.window, x.path, `${dest}/${x.name}`); forget(tree, x.path); });
+        tree.clip = NO_CLIP;
+      } else await each(list, async (x) => { await fresh.copy(app, tree.window, x.path, dest); });
       changed(dest);
-      await expand(dest);
-      await refresh();
+      await expand(tree, dest);
+      await refresh(tree);
     },
     copyPath: (list) => { if (list.length) navigator.clipboard.writeText(list.map((x) => x.path).join("\n")); },
     // Move into folder `to`, once confirmed (open files follow, as a rename).
     move: async (list, to) => {
-      if (!(await fresh.confirm(app, `Move ${named(list)} into ${rel(to)}?`, "Move"))) return;
-      const n = await each(list.map(namedOf), async (x) => { await fresh.rename(app, x.path, `${to}/${x.name}`); forget(x.path); });
+      const tree = t;
+      if (!(await fresh.confirm(app, `Move ${named(list)} into ${rel(tree, to)}?`, "Move"))) return;
+      const n = await each(list.map(namedOf), async (x) => { await fresh.rename(app, tree.window, x.path, `${to}/${x.name}`); forget(tree, x.path); });
       if (n) changed(to);
-      await expand(to);
-      t.sel = selectPaths(list.map((x) => `${to}/${x.name}`));
-      await refresh();
-      if (n) fresh.message(app, `Moved ${n === list.length ? named(list) : `${n} of ${list.length} items`} into ${rel(to)}`);
+      await expand(tree, to);
+      tree.sel = selectPaths(list.map((x) => `${to}/${x.name}`));
+      await refresh(tree);
+      if (n) fresh.message(app, `Moved ${n === list.length ? named(list) : `${n} of ${list.length} items`} into ${rel(tree, to)}`);
     },
   };
   // A row's menu acts on the selection when the row is in it.
@@ -416,7 +436,7 @@ export function activate(app) {
       fresh.menuAction(`Copy Path${many}`, null, () => ops.copyPath(list)),
       fresh.MENU_SEPARATOR,
       fresh.menuAction("Select All", "Ctrl+A", selectAll),
-      fresh.menuAction("Refresh", null, refresh),
+      fresh.menuAction("Refresh", null, () => refresh(t)),
     ], at);
   };
   const selectAll = () => { t.sel = selectPaths(t.rows.map((r) => r.path)); render(); };
@@ -447,17 +467,18 @@ export function activate(app) {
   // Follow the active file: open its folders and select it.
   /** const reveal: (String) => Promise<Undefined> */
   const reveal = async (path) => {
-    if (!path.startsWith(t.root + "/")) return;
+    const tree = t;
+    if (!path.startsWith(tree.root + "/")) return;
     let d = fresh.parentOf(path);
     const chain = [];
-    while (d.length > t.root.length) { chain.unshift(d); d = fresh.parentOf(d); }
-    for (const dir of chain) if (!t.open.has(dir)) await expand(dir);
-    t.sel = cursorOn(t.sel, path);
-    render();
+    while (d.length > tree.root.length) { chain.unshift(d); d = fresh.parentOf(d); }
+    for (const dir of chain) if (!tree.open.has(dir)) await expand(tree, dir);
+    tree.sel = cursorOn(tree.sel, path);
+    if (tree === t) render();
   };
 
   fresh.onBuffer(app, "buffer.activated", (buffer) => { for (const p of buffer.path()) reveal(p); });
-  fresh.onBuffer(app, "buffer.saved", (_b) => { refresh(); });
+  fresh.onBuffer(app, "buffer.saved", (_b) => { refresh(t); });
   // The rows' slots asked again when the editor plugins' entries, the
   // theme or the unsaved files change.
   const later = fresh.debouncer();
@@ -475,7 +496,7 @@ export function activate(app) {
   } });
   fresh.setMenuCheck(app, "explorer.toggle", () => panel.visible);
   fresh.register(app, "explorer.newFile", { title: "Explorer: New File…", hidden: false, run: () => ops.newFile(t.root) });
-  fresh.register(app, "explorer.refresh", { title: "Explorer: Refresh", hidden: false, run: refresh });
+  fresh.register(app, "explorer.refresh", { title: "Explorer: Refresh", hidden: false, run: () => refresh(t) });
   // The same on the explorer's selected row (the menu bar's Explorer menu).
   const current = () => t.rows.find((r) => r.path === t.sel.cursor);
   fresh.register(app, "explorer.newFolder", { title: "Explorer: New Folder…", hidden: false, run: () => ops.newFolder(dirOf(t.root, current())) });
@@ -501,25 +522,39 @@ export function activate(app) {
   fresh.addMenuItem(app, "Explorer", fresh.MENU_BAR_SEPARATOR);
   fresh.addMenuToggle(app, "Explorer", "explorer.toggleHidden", "Show Hidden Files", () => flags().explorer_hidden === true);
   fresh.addMenuToggle(app, "Explorer", "explorer.toggleIgnored", "Show Gitignored Files", () => flags().explorer_ignored === true);
-  fresh.register(app, "explorer.collapseAll", { title: "Explorer: Collapse All", hidden: false, run: () => { for (const d of [...t.open]) if (d !== t.root) collapse(d); render(); } });
+  fresh.register(app, "explorer.collapseAll", { title: "Explorer: Collapse All", hidden: false, run: () => { for (const d of [...t.open]) if (d !== t.root) collapse(t, d); render(); } });
   // `explorer.focus` and `explorer.toggle` have the editor's keys
   // (`focus_file_explorer`, `toggle_file_explorer`: keymap.js).
-  expand(t.root).then(() => { render(); });
+  /** const first: ExplorerTree */
+  const first = t;
+  expand(first, first.root).then(() => { if (first === t) render(); });
+  // The explorer opened or closed as a tree has it.
+  /** const showPanel: (Boolean) => Undefined */
+  const showPanel = (open) => {
+    if (open && !panel.open) panel = makePanel();
+    if (!open && panel.open) panel.close();
+  };
   // Another window shown: its tree is, as it was left (listed again if
-  // something changed in it meanwhile); listed the first time.
+  // something changed in it meanwhile), its explorer open or closed as it
+  // was left there; listed the first time. The tree left keeps whether
+  // its explorer was open.
   fresh.on(app, "window.shown", () => {
     const id = fresh.windowId(app);
+    t.panelOpen = panel.open;
     const kept = trees.find((x) => x.window === id);
     if (kept !== undefined) {
       t = kept;
+      showPanel(kept.panelOpen);
       if (!kept.stale) { render(); return; }
       kept.stale = false;
-      refresh();
+      refresh(kept);
       return;
     }
-    t = treeOf(id, fresh.root(app));
-    trees.push(t);
+    const made = treeOf(id, fresh.root(app));
+    t = made;
+    trees.push(made);
+    showPanel(made.panelOpen);
     render();
-    expand(t.root).then(() => { render(); });
+    expand(made, made.root).then(() => { if (made === t) render(); });
   });
 }

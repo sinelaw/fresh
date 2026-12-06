@@ -14,7 +14,7 @@
 // put on the first view made of it (`restore`), before anything moves it
 // (a file opened at a line goes there after).
 
-import { rpc, failure } from "./rpc.js";
+import { rpcIn, failure } from "./rpc.js";
 import { View } from "./view.js";
 import { Buffer, filePath, untitledNumber } from "./buffer.js";
 import { listOf, found } from "./maybe.js";
@@ -112,7 +112,7 @@ export class ViewStates {
     for (const f of b.file) {
       try {
         /** const r: ViewState */
-        const r = await rpc("view_state.get", { workspace: f.workspace, doc: f.doc });
+        const r = await rpcIn(f.workspace, "view_state.get", { doc: f.doc });
         for (const s of listOf(r.state)) this.kept.set(b.id, s);
       } catch (e) {
         this.report(`${b.name}: its view state was not read: ${failure(e)}`);
@@ -153,7 +153,7 @@ export class ViewStates {
       const text = JSON.stringify(state);
       if (this.written.get(id) === text) return;
       this.written.set(id, text);
-      for (const f of b.file) rpc("view_state.set", { workspace: f.workspace, doc: f.doc, state }).catch((e) => { this.report(`${b.name}: its view state was not kept: ${failure(e)}`); });
+      for (const f of b.file) rpcIn(f.workspace, "view_state.set", { doc: f.doc, state }).catch((e) => { this.report(`${b.name}: its view state was not kept: ${failure(e)}`); });
     }
   }
 

@@ -5,7 +5,7 @@
 // keybindings, themes) are plugins in `web/plugins/`; the editor's own
 // plugins run here too (`editor_plugins.js`).
 
-import { rpc, attempt, clientId, connectEvents, failure, onFailure, session } from "./rpc.js";
+import { rpc, rpcIn, clientId, connectEvents, failure, onFailure } from "./rpc.js";
 import { shiftRange } from "./decor.js";
 import { plainStyle } from "./paint.js";
 import { byteLen, forModule } from "./utf8.js";
@@ -15,7 +15,7 @@ import { plural, interpolate } from "./words.js";
 import { fileBuffer, virtualBuffer, terminalOf, ENSURE_AFTER, synced, whenSynced, opsSince, filePath, untitledNumber } from "./buffer.js";
 import { Pane, View, copyTab, selecting, sel, showsLineNumbers } from "./view.js";
 import { drawsDocument } from "./doc.js";
-import { pictures } from "./pictures.js";
+import { picturesOf, forgetPictures } from "./pictures.js";
 import { Editing, put, KEEP, heldTexts, lineAt, addCursorVertical, shrinkSelection, unfoldAll, selectLine, foldAll, blockSelect, toggleFold } from "./editing.js";
 import { THEME } from "./highlight.js";
 import { sashView, clamp } from "./sash.js";
@@ -169,8 +169,10 @@ export async function scrollToFraction(pane, f) {
     await b.ensure(p, ENSURE_AFTER);
     if (b.text !== null && b.held.indexOf(p) >= 0) v.setTop(pane.topNear(v, p));
   } else if (lines.length > 0) {
-    const r = await rpc("doc.line_start", { doc: b.doc, line: Math.floor(f * lines[0]) });
-    if (r.pos !== null) { await b.ensure(r.pos, ENSURE_AFTER); v.setTop(r.pos); }
+    for (const file of b.file) {
+      const r = await rpcIn(file.workspace, "doc.line_start", { doc: file.doc, line: Math.floor(f * lines[0]) });
+      if (r.pos !== null) { await b.ensure(r.pos, ENSURE_AFTER); v.setTop(r.pos); }
+    }
   } else {
     const p = Math.floor(f * b.len);
     await b.ensure(p, ENSURE_AFTER);
@@ -397,14 +399,16 @@ export class App {
     // Then the editor's own plugins (editor_plugins.js).
     try { await this.editorPlugins.load(); } catch (e) { this.report(`plugins: ${failure(e)}`); }
     // What was open in this workspace last time, unless a file is named.
+    // (The first window's: the plugins may show another meanwhile.)
+    const first = this.win;
     const open = this.params.get("open");
-    await this.startWindow(this.win, open === null);
+    await this.startWindow(first, open === null);
     // What every window holds is remembered as the page goes or hides.
     window.addEventListener("pagehide", () => { this.keepWindows(); });
     document.addEventListener("visibilitychange", () => { if (document.hidden) this.keepWindows(); });
     this.host.emit("app.ready");
-    if (open !== null) await this.win.files.open(open, { line: null, column: 1, place: "tab", preview: null, focus: true });
-    this.activate(this.win.activePane);
+    if (open !== null) await first.files.open(open, { line: null, column: 1, place: "tab", preview: null, focus: true });
+    if (first === this.win) this.activate(first.activePane);
     // The window restored: the editor's plugins' `ready`.
     this.editorPlugins.ready();
   }
@@ -442,7 +446,7 @@ export class App {
   async windowFor(id) {
     for (const w of found(this.windows.get(id))) return w;
     /** const hello: WorkspaceHello */
-    const hello = await rpc("workspace.hello", { workspace: id });
+    const hello = await rpcIn(id, "workspace.hello", {});
     // Made meanwhile (an event can't make one: only `show` does).
     for (const w of found(this.windows.get(id))) return w;
     const w = this.makeWindow(hello);
@@ -467,13 +471,15 @@ export class App {
     this.hidePopup();
     this.tabDrag = [];
     this.win = w;
-    session.workspace = id;
     this.workspaces.show(id);
     const params = new URLSearchParams(location.search);
     params.set("ws", id);
     params.delete("open");
     history.replaceState(null, "", `?${params}`);
     if (!w.started) await this.startWindow(w, true);
+    // Another shown meanwhile: that one is drawn, not this one.
+    if (this.win !== w) return;
+    this.ui.showSidebar(w.sidebar);
     this.relayout();
     this.workspaces.renderTitle();
     this.host.emitStatus(w.lspStatus);
@@ -485,18 +491,35 @@ export class App {
     if (!this.workspaces.list.some((x) => x.id === was.id)) this.forgetWindow(was.id);
   }
 
-  // The window workspace `id` was closed in: forgotten. (A shown one was
-  // switched away from first: Workspaces.removed.)
+  // The window workspace `id` was closed in: forgotten, and its buffers
+  // with it, which the plugins hear of as the editor tells of a closed
+  // window's (`EditorPlugins.windowDropped`: each buffer closed, then the
+  // window); a workspace this page never showed has none. (A shown one
+  // was switched away from first: Workspaces.removed.)
   /** method forgetWindow(id: WindowId) => Undefined */
   forgetWindow(id) {
+    /** let buffers: Buffer[] */
+    let buffers = [];
     for (const w of found(this.windows.get(id))) {
       if (w === this.win) return;
       this.windows.delete(id);
       w.memory.remember();
       w.session.flush();
       w.terminals.dispose();
-      for (const b of w.buffers.values()) { this.unsaved.forget(b.id); this.viewStates.forget(b); for (const hl of this.hl) hl.detach(b); }
+      forgetPictures(w.id);
+      buffers = [...w.buffers.values()];
+      for (const b of buffers) { this.unsaved.forget(b.id); this.viewStates.forget(b); for (const hl of this.hl) hl.detach(b); }
     }
+    this.editorPlugins.windowDropped(id, buffers);
+  }
+
+  // The window shown's sidebar shown, or hidden: its own (`sidebar`), drawn
+  // and remembered with its layout.
+  /** method showSidebar(on: Boolean) => Undefined */
+  showSidebar(on) {
+    this.win.sidebar = on;
+    this.ui.showSidebar(on);
+    this.win.memory.remember();
   }
 
   // The buffer active in the window shown, announced to the plugins, as
@@ -506,7 +529,18 @@ export class App {
 
   // The window holding buffer `b` (none: it was let go of).
   /** method windowOf(b: Buffer) => EditorWindow[] */
-  windowOf(b) { return [...this.windows.values()].filter((w) => w.buffers.get(b.id) === b); }
+  windowOf(b) { return found(this.windows.get(b.window)).filter((w) => w.buffers.get(b.id) === b); }
+  // The window split `p` is one of (none: it was closed).
+  /** method windowOfPane(p: Pane) => EditorWindow[] */
+  windowOfPane(p) { return [...this.windows.values()].filter((w) => w.hasPane(p)); }
+  // Workspace `id`'s window: one asked for by its id must be held (a
+  // plugin's work for a window let go of fails, and is not done in
+  // another).
+  /** method windowById(id: WindowId) => EditorWindow */
+  windowById(id) {
+    for (const w of found(this.windows.get(id))) return w;
+    throw new Error(`window ${id} is not open here`);
+  }
   // Whether buffer `b` is a window's not shown: the plugins hear of the
   // window shown alone.
   /** method inBackground(b: Buffer) => Boolean */
@@ -833,7 +867,7 @@ export class App {
       const named = bufferId !== null || path !== null;
       const shown = found(given.get(id));
       if (named && shown.length === 0) throw new Error(`createBufferGroup: panel ${id}'s buffer was not given`);
-      const b = shown.at(0) ?? this.createVirtual({ name: `*${id}*`, entries: [], mode, readOnly: true, language: null, keep: false, place: null, lineNumbers: false });
+      const b = shown.at(0) ?? this.createVirtual(this.win, { name: `*${id}*`, entries: [], mode, readOnly: true, language: null, keep: false, place: null, lineNumbers: false });
       const p = new Pane(this.paneEditor);
       p.listen();
       p.panelOf = [g];
@@ -868,10 +902,12 @@ export class App {
   closeGroup(g) {
     const host = g.host;
     if (!host.groups.includes(g)) return false;
+    // (Its split's window: shown or not.)
+    const ws = this.windowOfPane(host);
     const panels = panesOf(g.tree);
+    const focused = ws.map((w) => (panels.includes(w.activePane) ? host : w.activePane));
     host.groups = host.groups.filter((x) => x !== g);
     host.groupShown = host.groupShown.filter((x) => x !== g);
-    const focused = panels.includes(this.win.activePane) ? host : this.win.activePane;
     const shown = [...new Set(panels.flatMap((p) => p.views.map((v) => v.buf)))];
     for (const p of panels) {
       for (const v of p.views) p.untrack(v);
@@ -879,19 +915,22 @@ export class App {
       p.shown = [];
     }
     for (const b of shown) this.dropIfUnshown(b);
-    // Its panels' scrolling together goes with them.
-    this.win.scrollLinks = this.win.scrollLinks.filter((k) => !panels.includes(k.a) && !panels.includes(k.b));
-    this.relayout();
-    this.focusPane(focused);
+    ws.forEach((w, i) => {
+      // Its panels' scrolling together goes with them.
+      w.scrollLinks = w.scrollLinks.filter((k) => !panels.includes(k.a) && !panels.includes(k.b));
+      if (w !== this.win) { w.activePane = focused[i]; w.memory.remember(); return; }
+      this.relayout();
+      this.focusPane(focused[i]);
+    });
     this.editorPlugins.groupClosed(g);
     return true;
   }
   // Close the groups shown in a buffer's tab that no tab of their split
   // shows any more: a tab leaves its split by closing, by a drag or by its
   // buffer going, and the group goes with it.
-  /** method closeGroupsOutOfTabs() => Undefined */
-  closeGroupsOutOfTabs() {
-    for (const p of everyPaneOf(this.win.layoutTree)) {
+  /** method closeGroupsOutOfTabs(w: EditorWindow) => Undefined */
+  closeGroupsOutOfTabs(w) {
+    for (const p of w.everyPane()) {
       for (const g of p.groups.filter((x) => x.tabOf.length > 0 && !p.views.some((v) => x.tabOf.includes(v.buf)))) this.closeGroup(g);
     }
   }
@@ -972,43 +1011,57 @@ export class App {
     this.chrome.mark();
   }
   // A group's panel closes the group; a split closes its groups with it.
+  // (The split's own window, shown or not: the user's answer about
+  // unsaved changes may come once another is shown.)
   async closePane(p) {
     for (const g of p.panelOf) { this.closeGroup(g); return; }
-    if (leavesOf(this.win.layoutTree).length === 1) return;
-    for (const b of new Set(p.views.map((v) => v.buf))) if (!(await this.mayClose(b, p.views))) return;
-    for (const g of [...p.groups]) this.closeGroup(g);
-    this.win.layoutTree = without(this.win.layoutTree, p);
-    for (const v of [...p.views]) { p.untrack(v); this.dropIfUnshown(v.buf); }
-    // The keys stay where they are, unless they were in the split closed.
-    if (!panesOf(this.win.layoutTree).includes(this.win.activePane)) this.win.activePane = panesOf(this.win.layoutTree)[0];
-    this.relayout();
-    this.focusPane(this.win.activePane);
+    for (const w of this.windowOfPane(p)) {
+      if (leavesOf(w.layoutTree).length === 1) return;
+      for (const b of new Set(p.views.map((v) => v.buf))) if (!(await this.mayClose(b, p.views))) return;
+      if (!w.hasPane(p)) return; // closed meanwhile
+      for (const g of [...p.groups]) this.closeGroup(g);
+      w.layoutTree = without(w.layoutTree, p);
+      for (const v of [...p.views]) { p.untrack(v); this.dropIfUnshown(v.buf); }
+      // The keys stay where they are, unless they were in the split closed.
+      if (!panesOf(w.layoutTree).includes(w.activePane)) w.activePane = panesOf(w.layoutTree)[0];
+      if (w !== this.win) { w.memory.remember(); return; }
+      this.relayout();
+      this.focusPane(w.activePane);
+    }
   }
   // Close a tab; resolves false when the user cancelled.
+  // (In the split's own window, shown or not.)
   async closeTab(p, v) {
-    // (The views of a group shown in the tab close with it.)
-    const inTab = this.groupInTab(p, v.buf).flatMap((g) => panesOf(g.tree).flatMap((x) => x.views));
-    if (!(await this.mayClose(v.buf, [v, ...inTab]))) return false;
-    if (!p.views.includes(v)) return true; // closed meanwhile
-    p.closeView(v);
-    this.closeGroupsOutOfTabs();
-    // A terminal's last tab closed closes the terminal.
-    terminalOf(v.buf.source).forEach((id) => { if (this.win.terminalTabs.views(id).length === 0) { this.win.buffers.delete(v.buf.id); this.win.terminals.close(id); } });
-    this.dropIfUnshown(v.buf);
-    // (A group's panel left with no tab stays: the group is what closes.)
-    if (!p.views.length && p.panelOf.length === 0 && leavesOf(this.win.layoutTree).length > 1) await this.closePane(p);
-    this.renderAll();
-    this.updateStatus();
-    this.win.memory.remember();
+    for (const w of this.windowOfPane(p)) {
+      // (The views of a group shown in the tab close with it.)
+      const inTab = this.groupInTab(p, v.buf).flatMap((g) => panesOf(g.tree).flatMap((x) => x.views));
+      if (!(await this.mayClose(v.buf, [v, ...inTab]))) return false;
+      if (!p.views.includes(v)) return true; // closed meanwhile
+      p.closeView(v);
+      this.closeGroupsOutOfTabs(w);
+      // A terminal's last tab closed closes the terminal.
+      terminalOf(v.buf.source).forEach((id) => { if (w.terminalTabs.views(id).length === 0) { w.buffers.delete(v.buf.id); w.terminals.close(id); } });
+      this.dropIfUnshown(v.buf);
+      // (A group's panel left with no tab stays: the group is what closes.)
+      if (!p.views.length && p.panelOf.length === 0 && leavesOf(w.layoutTree).length > 1) await this.closePane(p);
+      this.drawn(w);
+      w.memory.remember();
+      return true;
+    }
+    // (Its split was closed meanwhile.)
     return true;
   }
   // Whether closing `views` may let go of buffer `b`. When they are the
   // last views of a file with unsaved changes, the user picks: Save (and
   // close once saved), Discard (the document is closed with `discard`, see
   // `dropIfUnshown`), or Cancel.
+  // The user is asked only while the buffer's window is shown: one not
+  // shown keeps it.
   async mayClose(b, views) {
     if (!b.doc || !b.modified) return true;
-    if (everyPaneOf(this.win.layoutTree).some((p) => p.views.some((v) => v.buf === b && !views.includes(v)))) return true;
+    const ws = this.windowOf(b);
+    if (ws.some((w) => w.everyPane().some((p) => p.views.some((v) => v.buf === b && !views.includes(v))))) return true;
+    if (!ws.includes(this.win)) return false;
     const pick = await this.prompt.choose(`${b.name} has unsaved changes`, [
       { label: "Save", value: "save" },
       { label: "Discard", value: "discard" },
@@ -1038,7 +1091,7 @@ export class App {
       w.docs.delete(doc);
       w.earlyDiagnostics.delete(doc);
       const discard = b.discard;
-      rpc("doc.close", { workspace: w.id, doc, discard }).then((r) => {
+      rpcIn(w.id, "doc.close", { doc, discard }).then((r) => {
         if (!discard) return;
         if (r.dropped) this.setStatus(`Discarded the changes to ${b.name}`);
         else if (r.others) this.setStatus(`${b.name} is open in ${plural(r.others, "other window")}; its unsaved changes stay there`);
@@ -1046,7 +1099,7 @@ export class App {
     }
   }
   async closeBuffer(b) {
-    for (const p of everyPaneOf(this.win.layoutTree)) for (const v of [...p.views]) if (v.buf === b && !(await this.closeTab(p, v))) return false;
+    for (const p of this.windowOf(b).flatMap((w) => w.everyPane())) for (const v of [...p.views]) if (v.buf === b && !(await this.closeTab(p, v))) return false;
     if (!(await this.mayClose(b, []))) return false;
     this.dropIfUnshown(b);
     return true;
@@ -1114,10 +1167,14 @@ export class App {
     // is a tab of.
     pane = this.tabHost(pane);
     if (place === "split" || place === "right") {
-      // A split beside this one that shows it already, else a new one.
-      const existing = panesOf(this.win.layoutTree).filter((p) => p !== this.win.activePane && p.shown.some((v) => v.buf === b));
-      for (const p of existing.slice(0, 1)) { this.focusPane(p); return p.shown; }
-      return this.split(place === "split" ? "v" : "h", 0.6, [b]).shown;
+      // A split beside this one that shows it already, else a new one (in
+      // the split's window).
+      for (const w of this.windowOfPane(pane)) {
+        const existing = panesOf(w.layoutTree).filter((p) => p !== w.activePane && p.shown.some((v) => v.buf === b));
+        for (const p of existing.slice(0, 1)) { this.focusPane(p); return p.shown; }
+        return this.splitIn(w, [w.activePane], place === "split" ? "v" : "h", 0.6, false, [b]).shown;
+      }
+      return [];
     }
     const v = pane.show(b, preview === true && this.settings.flags.preview_tabs === true);
     // Opened to stay (not as a preview): a preview tab of it is kept.
@@ -1130,7 +1187,7 @@ export class App {
   keep(v) {
     if (!v.keepOpen()) return;
     v.pane.renderTabs();
-    this.win.memory.remember();
+    for (const w of this.windowOfPane(v.pane)) w.memory.remember();
   }
 
   // ------------------------------------------------------------- scrolling together
@@ -1306,7 +1363,7 @@ export class App {
     if (!to.views.some((x) => x.buf === v.buf)) copyTab(v, to, index);
     to.show(v.buf, false);
     from.closeView(v);
-    this.closeGroupsOutOfTabs();
+    this.closeGroupsOutOfTabs(this.win);
     if (from.views.length === 0 && from.panelOf.length === 0 && leavesOf(this.win.layoutTree).length > 1) this.closePane(from);
     this.focusPane(to);
     this.renderAll();
@@ -1386,7 +1443,7 @@ export class App {
     const abs = /^(\/|[A-Za-z]:[\\/]|\\\\)/.test(path) ? path : `${w.root}/${path}`;
     const open = [...w.buffers.values()].find((x) => filePath(x.origin).includes(abs));
     if (open) return open;
-    return this.adoptDoc(w, await rpc("doc.open", { workspace: w.id, path: abs }));
+    return this.adoptDoc(w, await rpcIn(w.id, "doc.open", { path: abs }));
   }
   // Window `w`'s buffer for an untitled document the server keeps (the
   // page was reloaded with its unsaved text).
@@ -1394,7 +1451,7 @@ export class App {
   async loadUntitled(w, n) {
     const open = [...w.buffers.values()].find((x) => untitledNumber(x.origin).includes(n));
     if (open !== undefined) return open;
-    return this.adoptDoc(w, await rpc("doc.open", { workspace: w.id, untitled: n }));
+    return this.adoptDoc(w, await rpcIn(w.id, "doc.open", { untitled: n }));
   }
   // The documents holding unsaved text no client shows (`doc.unshown`:
   // what the server brought back from recovery when the workspace
@@ -1407,7 +1464,7 @@ export class App {
   /** method showUnshown(w: EditorWindow) => Promise<Undefined> */
   async showUnshown(w) {
     /** const docs: UnshownDoc[] */
-    const docs = (await rpc("doc.unshown", { workspace: w.id })).docs;
+    const docs = (await rpcIn(w.id, "doc.unshown", {})).docs;
     /** const place: (Buffer) => Undefined */
     const place = (b) => {
       const pane = this.tabHost(w.activePane);
@@ -1424,10 +1481,11 @@ export class App {
   }
   // A new untitled document, shown: an empty buffer bound to no file,
   // named Untitled-N, until it is saved as one.
+  // (In the window it was asked in, shown or not by then.)
   async newUntitled() {
     const w = this.win;
-    const b = await this.adoptDoc(w, await rpc("doc.new", { workspace: w.id }));
-    this.showInTab(b);
+    const b = await this.adoptDoc(w, await rpcIn(w.id, "doc.new", {}));
+    this.showBufferIn(w.activePane, b, "tab", { preview: null, focus: true });
     return b;
   }
   // A document's diagnostics (`lsp.diagnostics`), anchored at the version
@@ -1468,25 +1526,25 @@ export class App {
     return b;
   }
 
-  // A virtual buffer (`o`: VirtualOptions, types/fresh.d.js).
-  /** method createVirtual(o: VirtualOptions) => Buffer */
-  createVirtual(o) {
-    const b = virtualBuffer(o.name, o.entries, o.mode, o.readOnly, this.wasm);
+  // A virtual buffer of window `w` (`o`: VirtualOptions, types/fresh.d.js).
+  /** method createVirtual(w: EditorWindow, o: VirtualOptions) => Buffer */
+  createVirtual(w, o) {
+    const b = virtualBuffer(o.name, o.entries, o.mode, o.readOnly, this.wasm, w.id);
     b.language = o.language;
     // Its colours: the grammar the catalog has for its language. One made
     // with none is of the language its name stands for, as the editor
     // detects it (`*abc1234:src/a.rs*`, a file at a commit: Rust).
     for (const lang of listOf(o.language)) {
-      this.docFormat.formats()
+      this.docFormat.formats(w.id)
         .then((f) => { b.setSyntax(f.languages.filter((l) => l.language === lang).map((l) => l.syntax).at(0) ?? null); })
         .catch((e) => { this.report(`${b.name}: ${failure(e)}`); });
     }
     if (o.language === null) this.languageOfName(b, o.name);
     b.keep = o.keep;
-    this.win.buffers.set(b.id, b);
+    w.buffers.set(b.id, b);
     this.watchBuffer(b);
     for (const place of listOf(o.place)) {
-      for (const v of this.showBuffer(b, place, { preview: null, focus: true })) if (!o.lineNumbers) v.opts.lineNumbers = false;
+      for (const v of this.showBufferIn(w.activePane, b, place, { preview: null, focus: true })) if (!o.lineNumbers) v.opts.lineNumbers = false;
     }
     return b;
   }
@@ -1530,14 +1588,13 @@ export class App {
   learnIndentation(b) {
     const key = indentationKey(b);
     const path = filePath(b.origin).at(0) ?? null, language = b.language;
-    // A document's workspace's configuration (its window may not be
-    // shown), else the window shown's.
-    const workspace = b.file.map((f) => f.workspace).at(0) ?? this.win.id;
-    rpc("config.new_line", { workspace, language })
+    // Its workspace's configuration (its window may not be shown).
+    const workspace = b.window;
+    rpcIn(workspace, "config.new_line", { language })
       .then((r) => { if (indentationKey(b) === key) b.newLine = [r]; })
       .catch((e) => { this.report(`${b.name}: ${failure(e)}`); });
     if (path === null && language === null) { b.indentation = [this.plainIndentation]; return; }
-    rpc("config.indentation", { workspace, path, language })
+    rpcIn(workspace, "config.indentation", { path, language })
       .then((r) => { if (indentationKey(b) === key) b.indentation = [r]; })
       .catch((e) => { this.report(`${b.name}: ${failure(e)}`); });
   }
@@ -1627,23 +1684,26 @@ export class App {
   // was opened or last saved; an explicit save (`ask`) then offers to
   // overwrite it, auto-save leaves it and says so.
   // `ask`: a file changed on disk asks whether to overwrite it.
+  // (Said while its window is shown; asked about only then: a buffer of
+  // a window not shown is left unsaved where it would be asked.)
   async saveBuffer(b, ask) {
     if (b.file.length === 0) return;
     // An untitled document is saved as a file, asked for.
     if (filePath(b.origin).length === 0) { await this.saveBufferAs(b); return; }
+    const say = (text) => { if (this.windowOf(b).includes(this.win)) this.setStatus(text); };
     try {
       // Keeping one's changes over the file's (`askChangedOnDisk`) was the
       // choice to overwrite it.
       const refused = await b.save(b.keepMine);
       b.keepMine = false;
       for (const r of refused) {
-        if (!ask || r.code !== "changed_on_disk") { this.setStatus(`Not saved: ${r.detail}`); return; }
-        if (!(await this.prompt.confirm(`${b.name} changed on disk since it was opened. Overwrite it?`, "Overwrite"))) { this.setStatus(`Not saved: ${b.name}`); return; }
-        for (const again of await b.save(true)) { this.setStatus(`Not saved: ${again.detail}`); return; }
+        if (!ask || r.code !== "changed_on_disk" || !this.windowOf(b).includes(this.win)) { say(`Not saved: ${r.detail}`); return; }
+        if (!(await this.prompt.confirm(`${b.name} changed on disk since it was opened. Overwrite it?`, "Overwrite"))) { say(`Not saved: ${b.name}`); return; }
+        for (const again of await b.save(true)) { say(`Not saved: ${again.detail}`); return; }
       }
-    } catch (e) { this.setStatus(`Not saved: ${failure(e)}`); return; }
-    this.setStatus(`Saved ${b.name}`);
-    this.renderAll();
+    } catch (e) { say(`Not saved: ${failure(e)}`); return; }
+    say(`Saved ${b.name}`);
+    for (const w of this.windowOf(b)) this.drawn(w);
     this.unsaved.schedule(b);
     this.bufferEvent("buffer.saved", b, [], false);
   }
@@ -1653,33 +1713,38 @@ export class App {
   // new one and the old file stays as last saved); a file there is
   // overwritten once confirmed. A buffer with no document (a plugin's
   // panel) has its text written to the file, which then opens.
+  // (In the buffer's own window, asked while it is shown: a buffer of a
+  // window not shown is not saved as anything.)
   async saveBufferAs(b) {
-    const rel = (p) => shownFrom(this.win.root, p);
-    const name = (await this.prompt.ask({ title: "Save as", value: filePath(b.origin).map(rel).at(0) ?? b.name, hint: "", select: true })) ?? "";
-    if (name === "") return;
-    const path = name.startsWith("/") ? name : `${this.win.root}/${name}`;
-    if (filePath(b.origin).includes(path)) { await this.saveBuffer(b, true); return; }
-    const st = await rpc("fs.stat", { path });
-    if (st.dir) { this.setStatus(`${name} is a folder`); return; }
-    if (st.exists && !(await this.prompt.confirm(`${name} exists. Overwrite it?`, "Overwrite"))) return;
-    try {
-      if (b.file.length > 0) {
-        const f = b.file[0];
-        await whenSynced(f);
-        const info = await rpc("doc.save_as", { doc: b.doc, path, overwrite: st.exists });
-        this.setInfo(b, info);
-        b.modified = info.modified;
-        for (const p of filePath(b.origin)) this.win.memory.noteRecent(p);
-        this.renderAll();
-        this.updateStatus();
-        this.unsaved.schedule(b);
-        this.bufferEvent("buffer.saved", b, [], false);
-      } else {
-        await rpc("fs.write", { path, text: await b.textAsync(0, b.len) });
-        await this.win.files.open(path, { line: null, column: 1, place: "tab", preview: null, focus: true });
-      }
-    } catch (e) { this.setStatus(`Not saved: ${failure(e)}`); return; }
-    this.setStatus(`Saved as ${name}`);
+    for (const w of this.windowOf(b)) {
+      if (w !== this.win) return;
+      const rel = (p) => shownFrom(w.root, p);
+      const name = (await this.prompt.ask({ title: "Save as", value: filePath(b.origin).map(rel).at(0) ?? b.name, hint: "", select: true })) ?? "";
+      if (name === "") return;
+      const path = name.startsWith("/") ? name : `${w.root}/${name}`;
+      if (filePath(b.origin).includes(path)) { await this.saveBuffer(b, true); return; }
+      const st = await rpcIn(w.id, "fs.stat", { path });
+      const say = (text) => { if (w === this.win) this.setStatus(text); };
+      if (st.dir) { say(`${name} is a folder`); return; }
+      if (st.exists && (w !== this.win || !(await this.prompt.confirm(`${name} exists. Overwrite it?`, "Overwrite")))) return;
+      try {
+        if (b.file.length > 0) {
+          const f = b.file[0];
+          await whenSynced(f);
+          const info = await rpcIn(f.workspace, "doc.save_as", { doc: f.doc, path, overwrite: st.exists });
+          this.setInfo(b, info);
+          b.modified = info.modified;
+          for (const p of filePath(b.origin)) w.memory.noteRecent(p);
+          this.drawn(w);
+          this.unsaved.schedule(b);
+          this.bufferEvent("buffer.saved", b, [], false);
+        } else {
+          await rpcIn(w.id, "fs.write", { path, text: await b.textAsync(0, b.len) });
+          await w.files.open(path, { line: null, column: 1, place: "tab", preview: null, focus: true });
+        }
+      } catch (e) { say(`Not saved: ${failure(e)}`); return; }
+      say(`Saved as ${name}`);
+    }
   }
 
   async askChangedOnDisk(b) {
@@ -1689,7 +1754,7 @@ export class App {
     ]);
     if (pick === "reload") {
       try {
-        for (const f of b.file) await rpc("doc.reload", { workspace: f.workspace, doc: f.doc });
+        for (const f of b.file) await rpcIn(f.workspace, "doc.reload", { doc: f.doc });
         this.setStatus(`Reloaded ${b.name}`);
       } catch (e) { this.setStatus(`Not reloaded: ${failure(e)}`); }
     } else if (pick === "keep") {
@@ -1762,8 +1827,8 @@ export class App {
     let start = noBytes();
     const held = b.text;
     if (held !== null && b.full) start = [held.starts[Math.max(0, Math.min(line, held.count - 1))]];
-    else for (const doc of listOf(b.doc)) {
-      const r = await rpc("doc.line_start", { doc, line });
+    else for (const f of b.file) {
+      const r = await rpcIn(f.workspace, "doc.line_start", { doc: f.doc, line });
       if (seq !== this.navSeq) return;
       if (r.pos === null) { this.setStatus("The line index is still being built"); return; }
       start = [r.pos];
@@ -1782,8 +1847,13 @@ export class App {
 
   // ------------------------------------------------------------- position history
 
+  // (In the window of the view's split.)
   pushHistory(v, pos) {
-    const h = this.win.history;
+    for (const w of this.windowOfPane(v.pane)) this.pushHistoryIn(w, v, pos);
+  }
+  /** method pushHistoryIn(w: EditorWindow, v: View, pos: Number) => Undefined */
+  pushHistoryIn(w, v, pos) {
+    const h = w.history;
     const top = h.back.at(-1);
     if (top !== undefined && top.buf === v.buf && top.pos === pos) return;
     h.back.push({ buf: v.buf, pos });
@@ -1975,7 +2045,7 @@ export class App {
     if (ev.ev === "fs.changed") {
       // A picture of the file read before is read again when it is next
       // drawn (its watcher, a plugin following the file, draws it again).
-      pictures.changed(ev.path);
+      picturesOf(w.id).changed(ev.path);
       w.watches.get(ev.watch)?.(ev.path);
       return;
     }
@@ -1993,30 +2063,32 @@ export class App {
   // result or kill it (types/fresh.d.js ProcessHandle).
   // With `stdoutTo` (a list of at most one path), its output goes to that
   // file instead, written as it comes.
+  // (Window `w`'s: its exit comes to it, shown or not.)
   /** method startProcess(
+   *   w: EditorWindow,
    *   program: String,
    *   args: String[],
    *   opts: {cwd: String},
    *   stdoutTo: String[],
    * ) => Promise<ProcessHandle> */
-  async startProcess(program, args, opts, stdoutTo) {
-    // The window shown's: its exit comes to it, shown or not.
-    const w = this.win, workspace = w.id;
-    const { proc } = await rpc("proc.run", { workspace, program, args, cwd: opts.cwd, stdout_to: stdoutTo.at(0) ?? null });
-    return { id: proc, result: this.exitOf(w, proc), kill: async () => (await rpc("proc.kill", { workspace, proc })).killed };
+  async startProcess(w, program, args, opts, stdoutTo) {
+    const workspace = w.id;
+    const { proc } = await rpcIn(workspace, "proc.run", { program, args, cwd: opts.cwd, stdout_to: stdoutTo.at(0) ?? null });
+    return { id: proc, result: this.exitOf(w, proc), kill: async () => (await rpcIn(workspace, "proc.kill", { proc })).killed };
   }
   // A process started on the server's own computer, whatever host the
   // workspace is on (a plugin's `spawnHostProcess`), in `cwd` there (none:
   // the server's default): its handle, as `startProcess`'s.
   /** method startHostProcess(
+   *   w: EditorWindow,
    *   program: String,
    *   args: String[],
    *   cwd: String[],
    * ) => Promise<ProcessHandle> */
-  async startHostProcess(program, args, cwd) {
-    const w = this.win, workspace = w.id;
-    const { proc } = await rpc("proc.run", { workspace, program, args, cwd: cwd.at(0) ?? null, host: true });
-    return { id: proc, result: this.exitOf(w, proc), kill: async () => (await rpc("proc.kill", { workspace, proc })).killed };
+  async startHostProcess(w, program, args, cwd) {
+    const workspace = w.id;
+    const { proc } = await rpcIn(workspace, "proc.run", { program, args, cwd: cwd.at(0) ?? null, host: true });
+    return { id: proc, result: this.exitOf(w, proc), kill: async () => (await rpcIn(workspace, "proc.kill", { proc })).killed };
   }
   // Window `w`'s process `proc`'s result: the one that came before its
   // start was answered, else the one to come.
@@ -2026,21 +2098,27 @@ export class App {
     if (early !== undefined) { w.exited.delete(proc); return Promise.resolve(early); }
     return new Promise((resolve) => { w.waiting.set(proc, resolve); });
   }
-  // A process on the workspace's host, run to its end: its result.
+  // A process on window `w`'s host, run to its end: its result.
   /** method runProcess(
+   *   w: EditorWindow,
    *   program: String,
    *   args: String[],
    *   opts: {cwd: String},
    * ) => Promise<ProcResult> */
-  async runProcess(program, args, opts) { return (await this.startProcess(program, args, opts, [])).result; }
+  async runProcess(w, program, args, opts) { return (await this.startProcess(w, program, args, opts, [])).result; }
 
-  // Watch `path` in the window shown's workspace: `f` hears of each
-  // change, the window shown or not.
-  async watch(path, f) {
-    const w = this.win, workspace = w.id;
-    const { watch } = await rpc("fs.watch", { workspace, path });
+  // Watch `path` in window `w`'s workspace: `f` hears of each change, the
+  // window shown or not.
+  /** method watch(
+   *   w: EditorWindow,
+   *   path: String,
+   *   f: (String) => Undefined,
+   * ) => Promise<() => Undefined> */
+  async watch(w, path, f) {
+    const workspace = w.id;
+    const { watch } = await rpcIn(workspace, "fs.watch", { path });
     w.watches.set(watch, f);
-    return () => { w.watches.delete(watch); rpc("fs.unwatch", { workspace, watch }); };
+    return () => { w.watches.delete(watch); rpcIn(workspace, "fs.unwatch", { watch }); };
   }
 
   // A language server answers for `b`: one is installed for its language
@@ -2084,7 +2162,7 @@ export class App {
 
   // A virtual buffer of `text`, shown in a tab.
   showText(name, text) {
-    this.createVirtual({ name, entries: [{ text, props: {}, style: null, inline: [] }], mode: null, readOnly: true, language: null, keep: false, place: "tab", lineNumbers: true });
+    this.createVirtual(this.win, { name, entries: [{ text, props: {}, style: null, inline: [] }], mode: null, readOnly: true, language: null, keep: false, place: "tab", lineNumbers: true });
   }
 
   // Theme `key`: every colour variable ({"--bg": "#1e1e1e", ...}). Everything
@@ -2180,7 +2258,10 @@ export class App {
       const b = V()?.buf;
       if (!b?.doc) return;
       if (b.modified && !(await this.prompt.confirm(`Revert ${b.name}? Its unsaved changes are lost`, "Revert"))) return;
-      try { await rpc("doc.reload", { doc: b.doc }); this.setStatus(`Reverted ${b.name}`); } catch (e) { this.setStatus(`Not reverted: ${failure(e)}`); }
+      try {
+        for (const f of b.file) await rpcIn(f.workspace, "doc.reload", { doc: f.doc });
+        this.setStatus(`Reverted ${b.name}`);
+      } catch (e) { this.setStatus(`Not reverted: ${failure(e)}`); }
     });
     // The clipboard, from a menu: written and read where the browser allows
     // it (the keys go through the browser's own copy and paste).
@@ -2197,12 +2278,18 @@ export class App {
     cmd("palette.line", "Go to Line…", () => this.prompt.palette(":"));
     commands.set("palette.open", { title: "Palette with a Prefix", run: asArgCommand((prefix) => this.prompt.palette(prefix ?? "")), source: "core", hidden: () => true });
     cmd("terminal.toggle", "Terminal: Toggle", () => this.win.terminalTabs.toggle());
-    cmd("terminal.new", "Terminal: New", async () => { this.win.terminalTabs.show(await this.win.terminals.create(null, null, null), this.win.terminalTabs.pane()); });
+    // (Each in the window shown as it starts: its terminal and tab are
+    // that window's, shown or not once the server answers.)
+    cmd("terminal.new", "Terminal: New", async () => {
+      const w = this.win;
+      w.terminalTabs.show(await w.terminals.create(null, null, null), w.terminalTabs.pane());
+    });
     // The current terminal closed and a new one started in its tab's place.
     cmd("terminal.restart", "Terminal: Restart", async () => {
-      const p = this.win.terminalTabs.pane();
+      const w = this.win;
+      const p = w.terminalTabs.pane();
       for (const v of p.shown) if (terminalOf(v.buf.source).length > 0) await this.closeTab(p, v);
-      this.win.terminalTabs.show(await this.win.terminals.create(null, null, null), p);
+      w.terminalTabs.show(await w.terminals.create(null, null, null), p);
     });
     // The selection (or the cursor's line) typed into the terminal shown
     // last, as if pasted there; the terminal shows (and has the keys).
@@ -2212,10 +2299,11 @@ export class App {
       const texts = copyText(v);
       if (texts.length === 0) { this.setStatus(UNHELD_COPY); return; }
       const text = texts[0];
-      const p = this.win.terminalTabs.pane();
-      const id = p.shown.flatMap((v) => terminalOf(v.buf.source)).at(0) ?? await this.win.terminals.create(null, null, null);
-      this.win.terminalTabs.show(id, p);
-      await this.win.terminals.send(id, text);
+      const w = this.win;
+      const p = w.terminalTabs.pane();
+      const id = p.shown.flatMap((v) => terminalOf(v.buf.source)).at(0) ?? await w.terminals.create(null, null, null);
+      w.terminalTabs.show(id, p);
+      await w.terminals.send(id, text);
     });
     cmd("skin.select", "Select Skin…", () => this.skins.pick());
     cmd("skin.next", "Next Skin", () => this.skins.cycle(1));
@@ -2238,8 +2326,8 @@ export class App {
     cmd("view.zoomIn", "View: Zoom In", () => zoom(this.settings.zoom + 0.1));
     cmd("view.zoomOut", "View: Zoom Out", () => zoom(this.settings.zoom - 0.1));
     cmd("view.zoomReset", "View: Reset Zoom", () => zoom(1));
-    cmd("view.toggleSidebar", "View: Toggle Sidebar", () => { this.ui.showSidebar(!this.ui.sidebarShown); this.win.memory.remember(); });
-    hiddenCmd("view.showSidebar", "View: Show Sidebar", () => { this.ui.showSidebar(true); this.win.memory.remember(); });
+    cmd("view.toggleSidebar", "View: Toggle Sidebar", () => { this.showSidebar(!this.win.sidebar); });
+    hiddenCmd("view.showSidebar", "View: Show Sidebar", () => { this.showSidebar(true); });
     cmd("file.recent", "File: Open Recent…", () => {
       const rel = (p) => shownFrom(this.win.root, p);
       const list = this.win.memory.recent();
@@ -2298,8 +2386,9 @@ export class App {
     cmd("go.forward", "Go Forward", () => this.historyStep(1));
     hiddenCmd("view.focusEditor", "View: Focus Editor", () => this.focusPane(P()));
     cmd("workspace.trust", "Workspace: Trust (allow processes, terminals and language servers)", async () => {
-      if (this.win.trusted) { this.setStatus("The workspace is trusted"); return; }
-      await rpc("workspace.trust", {});
+      const w = this.win;
+      if (w.trusted) { this.setStatus("The workspace is trusted"); return; }
+      await rpcIn(w.id, "workspace.trust", {});
     });
     // The editor's manual (its Help, `show_help`), as the server lays it
     // out (its escape codes read as the editor reads them, as styles), in
@@ -2308,15 +2397,18 @@ export class App {
     // open already is shown again.
     this.modes.set(HELP_MODE, [{ key: "q", run: () => { this.run("view.closeTab", undefined); }, shortcut: false, on: [] }]);
     cmd("help.manual", "Help: Show Manual", async () => {
+      // (Shown in the window it was asked in, while it is shown.)
+      const w = this.win;
       /** const manual: HelpManual */
       const manual = await rpc("help.manual", {});
-      for (const b of [...this.win.buffers.values()].filter((x) => x.isVirtual && x.name === manual.name).slice(0, 1)) { this.showInTab(b); return; }
-      this.createVirtual({
+      if (w !== this.win) return;
+      for (const b of [...w.buffers.values()].filter((x) => x.isVirtual && x.name === manual.name).slice(0, 1)) { this.showInTab(b); return; }
+      this.createVirtual(w, {
         name: manual.name, entries: [{ text: manual.text, props: {}, style: null, inline: manual.styles.map(styledPart) }],
         mode: HELP_MODE, readOnly: true, language: null, keep: false, place: "tab", lineNumbers: false,
       });
     });
-    cmd("help.log", "Show Log", () => this.createVirtual({
+    cmd("help.log", "Show Log", () => this.createVirtual(this.win, {
       name: "*Log*", entries: this.log.map(logEntry),
       mode: null, readOnly: true, language: null, keep: false, place: "tab", lineNumbers: true,
     }));
@@ -2461,9 +2553,12 @@ export class App {
     const was = this.editorSettings;
     const now = editorOf(this.settings, was);
     this.editorSettings = now;
+    // (The configuration of the window shown's folder, as the editor's is
+    // its active window's.)
+    const workspace = this.win.id;
     for (const c of changes(was, now)) {
       this.settingWrites = this.settingWrites
-        .then(() => rpc("config.save", { path: this.settingPaths[c.name], value: JSON.parse(c.json) }))
+        .then(() => rpcIn(workspace, "config.save", { path: this.settingPaths[c.name], value: JSON.parse(c.json) }))
         .then((_r) => undefined)
         .catch((e) => { this.report(`settings: ${failure(e)}`); });
     }
@@ -2474,8 +2569,11 @@ export class App {
   // page made are done: what another client or this one changed.
   async reloadSettings() {
     await this.settingWrites;
-    // (All asked at once, then each awaited: they are of different types.)
-    const asked = { s: rpc("settings.get", {}), k: rpc("keymap.get", {}), c: rpc("config.get", {}), i: rpc("config.indentation", {}), n: rpc("config.new_line", {}) };
+    // (Of the window shown's folder, as the editor's configuration is its
+    // active window's. All asked at once, then each awaited: they are of
+    // different types.)
+    const workspace = this.win.id;
+    const asked = { s: rpcIn(workspace, "settings.get", {}), k: rpcIn(workspace, "keymap.get", {}), c: rpcIn(workspace, "config.get", {}), i: rpcIn(workspace, "config.indentation", {}), n: rpcIn(workspace, "config.new_line", {}) };
     const s = await asked.s, k = await asked.k, c = await asked.c, i = await asked.i, n = await asked.n;
     const theme = this.settings.theme;
     this.editorSettings = s.settings;
@@ -2486,7 +2584,7 @@ export class App {
     this.updateStatus();
     this.plainIndentation = i;
     this.plainNewLine = n;
-    for (const b of this.win.buffers.values()) this.learnIndentation(b);
+    for (const w of this.windows.values()) for (const b of w.buffers.values()) this.learnIndentation(b);
     this.settings = settingsOf(s.settings, localOf(this.settings));
     this.keyboard.rebind();
     this.renderAll();
@@ -2513,7 +2611,8 @@ export class App {
       for (const f of this.hoverProviders) {
         try { const t = await f(b, p); if (t) parts.push(t); } catch {}
       }
-      if (parts.length) this.popup(parts.join("\n\n"), { x, y: y + this.metrics.lh });
+      // (Not once another window is shown: the split is not on screen.)
+      if (parts.length && this.win.hasPane(pane)) this.popup(parts.join("\n\n"), { x, y: y + this.metrics.lh });
     }, 600);
   }
 

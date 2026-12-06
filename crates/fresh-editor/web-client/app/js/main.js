@@ -8,7 +8,7 @@
 import { filePath } from "./buffer.js";
 import { Pane } from "./view.js";
 import { Composites, CompositeIn } from "./composite.js";
-import { rpc, attempt, session, failure, leave, orderedBy } from "./rpc.js";
+import { rpc, rpcIn, attempt, session, failure, leave, orderedBy } from "./rpc.js";
 import { App, scrollToFraction, lspPosition, lspOffset } from "./app.js";
 import { Keyboard, keyNamed, typedBy } from "./keyboard.js";
 import { CopyPaste } from "./clipboard.js";
@@ -115,26 +115,26 @@ async function main() {
   // it, else its first, else the user's home folder, opened as the editor
   // opens the folder it starts in.
   const first = await workspaces.choose(params.get("ws"));
-  session.workspace = first;
   workspaces.show(first);
   /** const ws: WorkspaceHello */
-  const ws = await rpc("workspace.hello", {});
+  const ws = await rpcIn(first, "workspace.hello", {});
   // The address names the workspace shown, to come back to it.
   if (params.get("ws") !== ws.id) {
     params.set("ws", ws.id);
     history.replaceState(null, "", `?${params}`);
   }
   // The editor's settings and keymap (its configuration's, for the
-  // workspace viewed), and its whole configuration, which its plugins read
+  // workspace shown first's folder, as the editor's are its active
+  // window's), and its whole configuration, which its plugins read
   // (`getConfig`). Without any of them the page does not start (it says
   // why): it would be another editor than the user's.
   // (All asked at once, then each awaited: they are of different types.)
   const editorAsks = {
-    settings: rpc("settings.get", {}),
-    keymap: rpc("keymap.get", {}),
-    config: rpc("config.get", {}),
-    indentation: rpc("config.indentation", {}),
-    newLine: rpc("config.new_line", {}),
+    settings: rpcIn(first, "settings.get", {}),
+    keymap: rpcIn(first, "keymap.get", {}),
+    config: rpcIn(first, "config.get", {}),
+    indentation: rpcIn(first, "config.indentation", {}),
+    newLine: rpcIn(first, "config.new_line", {}),
     // The editor's own words for its language servers and its status
     // bar, in its locale.
     lspStrings: rpc("i18n.strings", { prefix: "lsp." }),
@@ -200,22 +200,24 @@ async function main() {
   };
   // The palette: where the active view is (to put it back after a
   // preview), go to a line, and the commands, buffers and files it lists.
-  // Open `path` in a tab at `line` (null: where its view is) and `column`.
-  /** const openInTab: (String, Number | Null, Number) => Undefined */
-  const openInTab = (path, line, column) => {
+  // Open `path` in a tab of window `win` at `line` (null: where its view
+  // is) and `column`.
+  /** const openInTab: (WindowId, String, Number | Null, Number) => Undefined */
+  const openInTab = (win, path, line, column) => {
     /** const at: OpenOptions */
     const at = { line, column, place: "tab", preview: null, focus: true };
-    app.win.files.open(path, at);
+    app.windowById(win).files.open(path, at).then((_v) => undefined).catch((e) => { app.report(failure(e)); });
   };
   const paletteEditor /*: PaletteEditor */ = {
     here: () => app.here(),
     goto: (line) => { app.gotoLine(line, 0, false); },
     commands: () => [...app.commands].filter(([, c]) => !c.hidden()).map(([id, c]) => ({ title: c.title, keys: keyboard.keyFor(id), source: c.source, run: () => { app.run(id, undefined); } })),
     buffers: () => [...app.win.buffers.values()].map((b) => ({ name: b.name, path: filePath(b.origin), modified: b.modified, stored: b.doc !== null, show: () => { app.showInTab(b); } })),
+    window: () => app.win.id,
     root: () => app.win.root,
     recent: () => app.win.memory.recent(),
-    open: (path) => { openInTab(path, null, 1); },
-    openAt: (path, line, column) => { openInTab(path, line, column); },
+    open: (win, path) => { openInTab(win, path, null, 1); },
+    openAt: (win, path, line, column) => { openInTab(win, path, line, column); },
     focus: () => { app.focusPane(app.win.activePane); },
     activeFile: () => app.win.activePane.shown.slice(0, 1).flatMap((v) => filePath(v.buf.origin)),
     showHidden: () => app.editorConfig.file_browser.show_hidden,
@@ -329,7 +331,7 @@ async function main() {
     },
     activeBufferId: () => editorPlugins.activeBufferId(),
     windowId: () => app.win.id,
-    revealSidebar: () => { if (!app.ui.sidebarShown) app.ui.showSidebar(true); },
+    revealSidebar: () => { if (!app.win.sidebar) app.showSidebar(true); },
     focusEditor: () => { app.focusPane(app.win.activePane); },
   });
   // The plugins' floating panels (floating.js): over the page, or in the
@@ -430,10 +432,10 @@ async function main() {
     syntaxOf: (b) => app.syntaxOf(b),
     wantColours: (b, from, to) => { for (const hl of app.hl) hl.want(b, from, to); },
     setSyntaxRegions: (b, regions) => app.setSyntaxRegions(b, regions),
-    loadFile: (path) => app.loadFile(app.win, path),
+    loadFile: (win, path) => app.loadFile(app.windowById(win), path),
     openFile: (path, at) => app.win.files.open(path, at),
     openFileIn: (pane, path, at) => app.win.files.openIn(pane, path, at),
-    createVirtual: (o) => app.createVirtual(o),
+    createVirtual: (win, o) => app.createVirtual(app.windowById(win), o),
     showBufferIn: (pane, b, place, o) => app.showBufferIn(pane, b, place, o),
     splitAt: (target, dir, ratio, before, shown) => app.splitAt(target, dir, ratio, before, shown),
     linkScroll: (a, b, anchors) => app.linkScroll(a, b, anchors),
@@ -448,13 +450,13 @@ async function main() {
     run: (id, arg) => app.run(id, arg),
     addCommand: (id, c) => { app.commands.set(id, c); },
     removeCommand: (id) => { app.commands.delete(id); },
-    bufferOfDoc: (doc) => found(app.win.docs.get(doc)),
+    bufferOfDoc: (win, doc) => found(app.windows.get(win)).flatMap((w) => found(w.docs.get(doc))),
     distributeSplitsEvenly: () => { distributeEvenly(app.win.layoutTree); app.relayout(); },
     setModeKeys: (mode, keys) => { app.modes.set(mode, keys); },
     setReadOnly: (mode, on) => { if (on) app.readOnlyModes.add(mode); else app.readOnlyModes.delete(mode); },
-    startProcess: (program, args, opts, stdoutTo) => app.startProcess(program, args, opts, stdoutTo),
-    startHostProcess: (program, args, cwd) => app.startHostProcess(program, args, cwd),
-    watch: (path, f) => app.watch(path, f),
+    startProcess: (win, program, args, opts, stdoutTo) => app.startProcess(app.windowById(win), program, args, opts, stdoutTo),
+    startHostProcess: (win, program, args, cwd) => app.startHostProcess(app.windowById(win), program, args, cwd),
+    watch: (win, path, f) => app.watch(app.windowById(win), path, f),
   };
   const editorPlugins = new EditorPlugins(pluginsEditor);
   // The keyboard: running a command, saying something, the active view's
@@ -534,8 +536,9 @@ async function main() {
       tabHost: (p) => app.tabHost(p),
       newPane: () => { const pane = new Pane(app.paneEditor); pane.listen(); return pane; },
       relayout: () => { if (shown()) app.relayout(); },
-      sidebarShown: () => app.ui.sidebarShown,
-      showSidebar: (on) => { if (shown()) app.ui.showSidebar(on); },
+      // (Its own: what it remembers is its state, not the page's.)
+      sidebarShown: () => self().sidebar,
+      showSidebar: (on) => { self().sidebar = on; if (shown()) app.ui.showSidebar(on); },
       loadFile: (path) => app.loadFile(self(), path),
       loadUntitled: (n) => app.loadUntitled(self(), n),
       terminalBuffer: (id) => (terminals.has(id) ? [terminalTabs.buffer(id)] : []),
@@ -672,9 +675,9 @@ async function main() {
   // (those asked for while it started open now), and how many buffers hold
   // unsaved edits (in every window).
   const early = embedder.opened;
-  embedder.open = (path) => { openInTab(path, null, 1); };
+  embedder.open = (path) => { openInTab(app.win.id, path, null, 1); };
   embedder.modified = () => [...app.windows.values()].flatMap((w) => [...w.buffers.values()]).filter((b) => b.modified).length;
-  for (const path of early) openInTab(path, null, 1);
+  for (const path of early) openInTab(app.win.id, path, null, 1);
 }
 
 // What stops it starting is said on the page, not only in the console.

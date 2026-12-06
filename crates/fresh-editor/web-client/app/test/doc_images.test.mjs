@@ -94,7 +94,7 @@ test("a picture is shown at its line's place, and goes when its line is cleared"
 // the server's.
 class HeldPictures extends Pictures {
   constructor() {
-    super();
+    super("ws-1");
     /** The reads asked for: the file, and its answer. */
     this.reads = [];
   }
