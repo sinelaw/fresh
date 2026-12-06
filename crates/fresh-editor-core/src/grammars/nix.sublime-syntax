@@ -21,7 +21,11 @@ contexts:
         - meta_scope: string.quoted.indented.nix
         - match: '\$\{[^}]+\}'
           scope: variable.interpolation.nix
-        - match: "'[^']"
+        # The only escapes in an indented string are `'''` (a literal `''`),
+        # `''$` (a literal `$`) and `''\` plus any character, a newline
+        # included. A lone `'` is ordinary text. These must come before the
+        # closing `''` rule.
+        - match: "'''|''\\$|''\\\\(?:.|\\n)"
           scope: constant.character.escape.nix
         - match: "''"
           pop: true

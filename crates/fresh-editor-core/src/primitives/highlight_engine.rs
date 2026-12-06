@@ -584,6 +584,65 @@ const CHECKPOINT_INTERVAL: usize = 256;
 /// pathological edits whose effect doesn't converge.
 const CONVERGENCE_BUDGET: usize = 64 * 1024;
 
+/// The longest valid UTF-8 prefix of `bytes`, the parse text for a window
+/// starting at buffer offset `start`. A window is snapped to character
+/// boundaries, so anything past the prefix is genuinely invalid text: the
+/// parse stops there instead of dropping the whole window, keeping offsets
+/// exact (a lossy decode would shift them).
+fn valid_utf8_prefix(bytes: &[u8], start: usize) -> &str {
+    match std::str::from_utf8(bytes) {
+        Ok(text) => text,
+        Err(err) => {
+            let valid = err.valid_up_to();
+            tracing::debug!(
+                "highlight: invalid UTF-8 at byte {}, parsing only the {valid} bytes before it",
+                start + valid
+            );
+            std::str::from_utf8(&bytes[..valid]).unwrap_or_default()
+        }
+    }
+}
+
+fn is_utf8_continuation(byte: u8) -> bool {
+    byte & 0b1100_0000 == 0b1000_0000
+}
+
+/// `pos`, or the start of the character it falls inside. Reads at most four
+/// bytes; data that cannot be read leaves `pos` as it is.
+fn char_boundary_at_or_before(buffer: &Buffer, pos: usize) -> usize {
+    let len = buffer.len();
+    if pos == 0 || pos >= len {
+        return pos.min(len);
+    }
+    let window = buffer.slice_bytes(pos.saturating_sub(3)..pos + 1);
+    let Some((&at, before)) = window.split_last() else {
+        return pos;
+    };
+    if !is_utf8_continuation(at) {
+        return pos;
+    }
+    let continuation_before = before
+        .iter()
+        .rev()
+        .take_while(|&&b| is_utf8_continuation(b))
+        .count();
+    pos.saturating_sub(continuation_before + 1)
+}
+
+/// `pos`, or the end of the character it falls inside. Reads at most three
+/// bytes; data that cannot be read leaves `pos` as it is.
+fn char_boundary_at_or_after(buffer: &Buffer, pos: usize) -> usize {
+    let len = buffer.len();
+    if pos >= len {
+        return len;
+    }
+    let window = buffer.slice_bytes(pos..(pos + 3).min(len));
+    pos + window
+        .iter()
+        .take_while(|&&b| is_utf8_continuation(b))
+        .count()
+}
+
 /// Whether `pos` starts a line under `find_line_end`'s rules: after `\n`,
 /// or after a `\r` that no `\n` follows.
 fn is_line_start(buffer: &Buffer, pos: usize) -> bool {
@@ -1798,8 +1857,15 @@ impl TextMateEngine {
         context_bytes: usize,
     ) -> Vec<CachedSpan> {
         let buf_len = buffer.len();
-        let desired_parse_start = Self::desired_parse_start(buf_len, viewport_start, context_bytes);
-        let parse_end = (viewport_end + context_bytes).min(buf_len);
+        // The window is measured in bytes, so either end can land inside a
+        // multi-byte character; its text would then fail UTF-8 validation
+        // and the parse produce nothing for the whole viewport (#3871).
+        let desired_parse_start = char_boundary_at_or_before(
+            buffer,
+            Self::desired_parse_start(buf_len, viewport_start, context_bytes),
+        );
+        let parse_end =
+            char_boundary_at_or_after(buffer, (viewport_end + context_bytes).min(buf_len));
 
         let dirty = self.dirty_from.take();
         let cache_covers_viewport = self.cache_reaches(desired_parse_start, desired_parse_start);
@@ -1951,7 +2017,14 @@ impl TextMateEngine {
         let content = buffer.slice_bytes(actual_start..content_end);
         let content_str = match std::str::from_utf8(&content) {
             Ok(s) => s,
-            Err(_) => return None,
+            Err(err) => {
+                // Fall back to `full_parse`, which parses up to the invalid text.
+                tracing::debug!(
+                    "highlight: invalid UTF-8 at byte {}, falling back to a full parse",
+                    actual_start + err.valid_up_to()
+                );
+                return None;
+            }
         };
 
         let mut new_spans = Vec::new();
@@ -2215,7 +2288,14 @@ impl TextMateEngine {
         let content = buffer.slice_bytes(extension_start..parse_end);
         let content_str = match std::str::from_utf8(&content) {
             Ok(s) => s,
-            Err(_) => return self.cached_spans_in(viewport_start, viewport_end),
+            Err(err) => {
+                // Keep what is cached; the parse stops at invalid text.
+                tracing::debug!(
+                    "highlight: invalid UTF-8 at byte {}, not extending the cache",
+                    extension_start + err.valid_up_to()
+                );
+                return self.cached_spans_in(viewport_start, viewport_end);
+            }
         };
 
         let mut new_spans = Vec::new();
@@ -2358,10 +2438,10 @@ impl TextMateEngine {
             self.find_parse_resume_point(desired_parse_start, parse_end, syntax);
 
         let content = buffer.slice_bytes(actual_start..parse_end);
-        let content_str = match std::str::from_utf8(&content) {
-            Ok(s) => s,
-            Err(_) => return Vec::new(),
-        };
+        let content_str = valid_utf8_prefix(&content, actual_start);
+        // Invalid text cut the parse short of `parse_end`: its end is not
+        // the buffer's end, so the EOF commit rule below must not apply.
+        let parse_truncated = actual_start + content_str.len() < parse_end;
 
         // A fresh start inside a line — a large file with no anchor near the
         // viewport — does not know how far into the line it is. With a line
@@ -2489,7 +2569,7 @@ impl TextMateEngine {
         // Same EOF rule as `extend_cache_forward`: a trailing partial
         // line that ends at the buffer end is committable, because the
         // cache-consuming paths require an unchanged buffer length.
-        if parse_end >= buffer.len() {
+        if parse_end >= buffer.len() && !parse_truncated {
             safe_offset = current_offset;
             safe_snapshot = snapshot.clone();
             safe_resumable = true;
@@ -3423,6 +3503,71 @@ mod tests {
             assert_eq!(engine.syntax_name(), Some(syntax), "{file}");
             assert!(engine.language().is_some(), "{file}");
         }
+    }
+
+    /// The parse window around the viewport is measured in bytes, so its
+    /// ends can fall inside a multi-byte character. The window's text then
+    /// failed UTF-8 validation and the parse produced nothing, leaving the
+    /// whole viewport plain — and since the same window comes back on every
+    /// redraw, it stayed plain until a scroll moved it (#3871: Racket files
+    /// whose header comments are CJK text, at some terminal sizes).
+    /// Invalid UTF-8 inside the parse window stops the parse there rather
+    /// than discarding the whole window, and keeps byte offsets exact.
+    #[test]
+    fn test_valid_utf8_prefix_stops_at_invalid_text() {
+        assert_eq!(valid_utf8_prefix(";渐\n".as_bytes(), 0), ";渐\n");
+        let mut bytes = ";渐\n(x)".as_bytes().to_vec();
+        bytes.insert(5, 0xFF);
+        assert_eq!(valid_utf8_prefix(&bytes, 100), ";渐\n");
+        assert_eq!(valid_utf8_prefix(&"渐".as_bytes()[1..], 0), "");
+    }
+
+    #[test]
+    fn test_parse_window_ending_inside_a_character_still_highlights() {
+        let registry =
+            GrammarRegistry::load(&crate::primitives::grammar::LocalGrammarLoader::embedded_only());
+        let theme = Theme::load_builtin(theme::THEME_LIGHT).unwrap();
+
+        let content = "#lang racket\n;渐进的插件管理器, 第9层\n(provide x)\n";
+        let buffer = Buffer::from_str(content, 0, test_fs());
+        let comment = content.find(';').unwrap();
+        let mid_char = content.find('渐').unwrap() + 1;
+        assert!(!content.is_char_boundary(mid_char));
+        for (viewport_end, context_bytes) in [(mid_char, 0), (comment + 1, mid_char - comment - 1)]
+        {
+            let mut engine = HighlightEngine::for_file(Path::new("m.rkt"), None, &registry);
+            let spans = engine.highlight_viewport(&buffer, 0, viewport_end, &theme, context_bytes);
+            assert!(
+                spans.iter().any(|s| s.range.contains(&comment)
+                    && s.category == Some(HighlightCategory::Comment)),
+                "no comment span for viewport_end {viewport_end}, context {context_bytes}"
+            );
+        }
+
+        // A file past `MAX_PARSE_BYTES` starts its window `context_bytes`
+        // before the viewport, so the start can split a character too.
+        let line = ";渐进的插件管理器\n";
+        let mut content = String::new();
+        while content.len() <= MAX_PARSE_BYTES + 64 * 1024 {
+            content.push_str(line);
+        }
+        let buffer = Buffer::from_str(&content, 0, test_fs());
+        let viewport_start = line.len() * (MAX_PARSE_BYTES / line.len());
+        let context_bytes = 2; // lands inside the previous line's last char
+        assert!(!content.is_char_boundary(viewport_start - context_bytes));
+        let mut engine = HighlightEngine::for_file(Path::new("m.rkt"), None, &registry);
+        let spans = engine.highlight_viewport(
+            &buffer,
+            viewport_start,
+            viewport_start + line.len(),
+            &theme,
+            context_bytes,
+        );
+        assert!(
+            spans.iter().any(|s| s.range.contains(&viewport_start)
+                && s.category == Some(HighlightCategory::Comment)),
+            "no comment span for a window starting inside a character"
+        );
     }
 
     #[test]
