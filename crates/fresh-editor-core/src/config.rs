@@ -1719,9 +1719,24 @@ fn default_large_file_threshold() -> u64 {
     LARGE_FILE_THRESHOLD_BYTES
 }
 
-/// Maximum lines to scan forward when computing indent-based fold end
-/// for the fold toggle action (user-triggered, infrequent).
+/// Maximum lines to scan forward when computing an indent-based block end
+/// on every frame (the active indentation guide). Converted to bytes with
+/// the buffer's estimated line length. The Toggle Fold action is not bound
+/// by this; see [`INDENT_FOLD_MAX_SCAN_BYTES`].
 pub const INDENT_FOLD_MAX_SCAN_LINES: usize = 10_000;
+
+/// Largest indent-based block, in bytes, that the Toggle Fold action folds.
+/// The scan for the block's end stops here; a block that runs past it is not
+/// folded, and the user is told why, rather than folded at the wrong line.
+///
+/// The limit is set by rendering, not by the scan: each frame's layout still
+/// walks the folded span (it lies inside the viewport's byte range), so the
+/// per-keypress cost grows with the fold. Measured on a release build: about
+/// 0.14 s per key for a 0.8 MB fold, 0.36 s for 1.6 MB, 0.6 s for 2 MB and
+/// 1.8 s for 4 MB. 2 MiB keeps the editor usable while still folding blocks
+/// well past the old 800 KB window. Applies to fully loaded and lazily loaded
+/// buffers alike.
+pub const INDENT_FOLD_MAX_SCAN_BYTES: usize = 2 * 1024 * 1024;
 
 /// Maximum lines to scan forward when checking foldability for gutter
 /// indicators or click detection (called per-viewport-line during render).

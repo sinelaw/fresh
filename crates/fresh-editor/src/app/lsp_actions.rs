@@ -728,7 +728,8 @@ impl crate::app::window::Window {
             vs.ensure_buffer_state(buffer_id);
         }
 
-        self.buffers
+        let status = self
+            .buffers
             .with_buffer_and_split(buffer_id, split_id, |state, buf_state| {
                 // Try to unfold first — check if this byte's line is a fold header.
                 let header_byte = {
@@ -741,7 +742,7 @@ impl crate::app::window::Window {
                     &mut state.marker_list,
                     header_byte,
                 ) {
-                    return;
+                    return None;
                 }
 
                 // Also unfold if the byte position is inside an existing fold.
@@ -749,7 +750,7 @@ impl crate::app::window::Window {
                     .folds
                     .remove_if_contains_byte(&mut state.marker_list, byte_pos)
                 {
-                    return;
+                    return None;
                 }
 
                 // Determine the fold byte range: prefer LSP ranges, fall back to indent-based.
@@ -783,9 +784,7 @@ impl crate::app::window::Window {
                     }
 
                     let chosen = exact_range.or(containing_range);
-                    let Some(range) = chosen else {
-                        return;
-                    };
+                    let range = chosen?;
                     let placeholder = range
                         .collapsed_text
                         .as_ref()
@@ -795,29 +794,36 @@ impl crate::app::window::Window {
                     let end_line = range.end_line as usize;
                     let first_hidden = header_line.saturating_add(1);
                     if first_hidden > end_line {
-                        return;
+                        return None;
                     }
-                    let Some(sb) = state.buffer.line_start_offset(first_hidden) else {
-                        return;
-                    };
+                    let sb = state.buffer.line_start_offset(first_hidden)?;
                     let eb = state
                         .buffer
                         .line_start_offset(end_line.saturating_add(1))
                         .unwrap_or_else(|| state.buffer.len());
                     let hb = state.buffer.line_start_offset(header_line).unwrap_or(0);
                     create_fold(state, buf_state, sb, eb, hb, placeholder);
+                    None
                 } else {
                     // --- Indent-based folding on bytes ---
-                    use crate::view::folding::indent_folding;
+                    use crate::view::folding::indent_folding::{self, FoldRangeSearch};
                     let tab_size = state.buffer_settings.tab_size;
                     let max_upward = crate::config::INDENT_FOLD_MAX_UPWARD_SCAN;
                     let est_ll = state.buffer.estimated_line_length();
-                    let max_scan_bytes = crate::config::INDENT_FOLD_MAX_SCAN_LINES * est_ll;
 
-                    let upward_bytes = max_upward * est_ll;
-                    let load_start = byte_pos.saturating_sub(upward_bytes);
+                    // The scan streams over the buffer and stops where the
+                    // block ends, loading lazily loaded chunks as it goes. It
+                    // gives up past the budget: a fold that large makes every
+                    // frame's layout slow.
+                    let max_scan_bytes = crate::config::INDENT_FOLD_MAX_SCAN_BYTES;
+
+                    // The upward header search and the line-boundary helpers
+                    // read only loaded data, so load the lines around the
+                    // cursor. The forward scan loads what it needs itself.
+                    let window_bytes = max_upward * est_ll;
+                    let load_start = byte_pos.saturating_sub(window_bytes);
                     let load_end = byte_pos
-                        .saturating_add(max_scan_bytes)
+                        .saturating_add(window_bytes)
                         .min(state.buffer.len());
                     drop(
                         state
@@ -825,17 +831,30 @@ impl crate::app::window::Window {
                             .get_text_range_mut(load_start, load_end - load_start),
                     );
 
-                    if let Some((hb, sb, eb)) = indent_folding::find_fold_range_at_byte(
-                        &state.buffer,
+                    match indent_folding::find_fold_range(
+                        &mut &mut state.buffer,
                         byte_pos,
                         tab_size,
                         max_scan_bytes,
                         max_upward,
+                        false,
                     ) {
-                        create_fold(state, buf_state, sb, eb, hb, None);
+                        FoldRangeSearch::Found(hb, sb, eb) => {
+                            create_fold(state, buf_state, sb, eb, hb, None);
+                            None
+                        }
+                        FoldRangeSearch::NotFound => None,
+                        FoldRangeSearch::TooLarge => Some(format!(
+                            "Block not folded: it is larger than the {} MB fold limit",
+                            max_scan_bytes / (1024 * 1024)
+                        )),
                     }
                 }
-            });
+            })
+            .flatten();
+        if let Some(message) = status {
+            self.set_status_message(message);
+        }
     }
 }
 
