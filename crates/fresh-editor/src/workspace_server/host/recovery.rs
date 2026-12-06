@@ -43,7 +43,7 @@
 //!   and deleted with the entry.
 
 use crate::services::recovery::{
-    self, Content, RecoveryConfig, RecoveryEntry, RecoveryService, Restore,
+    self, Content, RecoveryConfig, RecoveryEntry, RecoveryService, Taken, Taking,
 };
 use crate::workspace::PersistedFileWorkspace;
 use crate::workspace_server::host::docs::{Doc, Docs, Origin};
@@ -299,51 +299,18 @@ impl Recovery {
     /// not restore stays in the store, said in the log.
     fn restore_entry(&self, docs: &mut Docs, fs: &Fs, entry: &RecoveryEntry) -> Option<u64> {
         let mut service = self.service.lock().unwrap();
-        let entry = match service.claim(entry) {
-            Ok(Some(entry)) => entry,
-            Ok(None) => return None,
-            Err(e) => {
-                tracing::warn!("Failed to take over recovery entry {}: {e}", entry.id);
-                return None;
-            }
+        let Taking::Taken(Taken {
+            entry,
+            content,
+            mut copy_of,
+            incomplete: _,
+        }) = service.take(entry, entry.metadata.original_path.is_some())
+        else {
+            return None;
         };
         let give_back = |service: &mut RecoveryService, why: &str| {
-            tracing::warn!("Unsaved work in {} not restored: {why}", entry.id);
-            if let Err(e) = service.give_back(&entry.id) {
-                tracing::warn!("Failed to put back recovery entry {}: {e}", entry.id);
-            }
+            service.give_back_taken(&entry.id, why);
             None
-        };
-        let (content, mut copy_of) = match service.restore(&entry) {
-            Restore::Whole(content) => (Content::Whole(content), None),
-            Restore::Chunks(chunks) if entry.metadata.original_path.is_some() => {
-                (Content::Chunks(chunks), None)
-            }
-            Restore::Chunks(_) => {
-                return give_back(&mut service, "changes to a file it does not name")
-            }
-            Restore::Partial {
-                content,
-                found,
-                expected,
-            } => {
-                tracing::warn!(
-                    "Restored an unsaved document incompletely: {found} of {expected} bytes"
-                );
-                (Content::Whole(content), None)
-            }
-            Restore::Copy {
-                content,
-                original_path,
-            } => {
-                tracing::info!(
-                    "{} changed on disk since its unsaved changes were kept; restoring them as \
-                     a copy",
-                    original_path.display()
-                );
-                (Content::Whole(content), Some(original_path))
-            }
-            Restore::Kept { why, .. } => return give_back(&mut service, &why),
         };
         let id = match (&copy_of, entry.metadata.original_path.as_deref()) {
             (None, Some(path)) => match docs.load(path, fs.clone()) {

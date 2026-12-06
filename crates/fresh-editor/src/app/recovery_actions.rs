@@ -469,7 +469,7 @@ impl Editor {
         entry: crate::services::recovery::RecoveryEntry,
         open_tabs: bool,
     ) -> bool {
-        use crate::services::recovery::{Content, Restore};
+        use crate::services::recovery::{Taken, Taking};
 
         let target = match entry.metadata.original_path.as_deref() {
             Some(path) => match self.buffer_for_path(path) {
@@ -493,78 +493,45 @@ impl Editor {
             }
         }
 
-        let claimed = self.recovery_service.lock().unwrap().claim(&entry);
-        let entry = match claimed {
-            Ok(Some(entry)) => entry,
-            Ok(None) => return false,
-            Err(e) => {
-                tracing::warn!("Failed to take over recovery entry {}: {}", entry.id, e);
+        let taking = self
+            .recovery_service
+            .lock()
+            .unwrap()
+            .take(&entry, matches!(target, Target::File(_)));
+        let taken = match taking {
+            Taking::Taken(taken) => taken,
+            Taking::Kept {
+                changed_on_disk: Some(original_path),
+            } => {
+                self.set_status_message(format!(
+                    "{} changed on disk; its unsaved changes were kept but not restored",
+                    original_path.display()
+                ));
                 return false;
             }
+            Taking::Kept { .. } | Taking::Gone => return false,
         };
-        let restore = self.recovery_service.lock().unwrap().restore(&entry);
-        let (content, target) = match (restore, target) {
-            (Restore::Whole(content), target) => (Content::Whole(content), target),
-            (Restore::Chunks(chunks), Target::File(buffer)) => {
-                (Content::Chunks(chunks), Target::File(buffer))
-            }
-            (
-                Restore::Partial {
-                    content,
-                    found,
-                    expected,
-                },
-                target,
-            ) => {
-                self.set_status_message(format!(
-                    "Recovered an unsaved buffer incompletely: {found} of {expected} \
-                     bytes. The end is missing — check before saving."
-                ));
-                (Content::Whole(content), target)
-            }
-            (
-                Restore::Copy {
-                    content,
-                    original_path,
-                },
-                _,
-            ) => {
-                tracing::info!(
-                    "{} changed on disk since its unsaved changes were kept; \
-                     restoring them as a copy",
-                    original_path.display()
-                );
+        let Taken {
+            entry,
+            content,
+            copy_of,
+            incomplete,
+        } = taken;
+        if let Some((found, expected)) = incomplete {
+            self.set_status_message(format!(
+                "Recovered an unsaved buffer incompletely: {found} of {expected} \
+                 bytes. The end is missing — check before saving."
+            ));
+        }
+        let target = match copy_of {
+            Some(original_path) => {
                 self.set_status_message(format!(
                     "{} changed on disk; its unsaved changes are in a copy beside it",
                     original_path.display()
                 ));
-                (Content::Whole(content), Target::Copy)
+                Target::Copy
             }
-            (Restore::Chunks(_), _) => {
-                tracing::warn!(
-                    "Unsaved work in {} not restored: changes to a file with no buffer for it",
-                    entry.id
-                );
-                self.give_back_recovery_entry(&entry);
-                return false;
-            }
-            (
-                Restore::Kept {
-                    why,
-                    changed_on_disk,
-                },
-                _,
-            ) => {
-                tracing::warn!("Unsaved work in {} not restored: {why}", entry.id);
-                if let Some(original_path) = changed_on_disk {
-                    self.set_status_message(format!(
-                        "{} changed on disk; its unsaved changes were kept but not restored",
-                        original_path.display()
-                    ));
-                }
-                self.give_back_recovery_entry(&entry);
-                return false;
-            }
+            None => target,
         };
 
         let buffer_id = match target {
@@ -577,7 +544,7 @@ impl Editor {
                     // the path, or one another editor has (read-only here).
                     // Never restored over; kept for a later look.
                     Ok(buffer_id) if !self.can_take_recovered_content(buffer_id) => {
-                        self.give_back_recovery_entry(&entry);
+                        self.give_back_recovery_entry(&entry.id, "its file's buffer is not free");
                         return false;
                     }
                     Ok(buffer_id) => buffer_id,
@@ -586,14 +553,11 @@ impl Editor {
                             e.downcast_ref::<crate::model::buffer::LargeFileEncodingConfirmation>()
                         {
                             self.start_large_file_encoding_confirmation(confirmation);
-                        } else {
-                            tracing::warn!(
-                                "Failed to open {} to restore it: {}",
-                                path.display(),
-                                e
-                            );
                         }
-                        self.give_back_recovery_entry(&entry);
+                        self.give_back_recovery_entry(
+                            &entry.id,
+                            &format!("cannot open {}: {e}", path.display()),
+                        );
                         return false;
                     }
                 }
@@ -654,12 +618,13 @@ impl Editor {
         clean && free
     }
 
-    /// Put an entry this editor took but did not restore back as unsaved
-    /// work no editor holds.
-    fn give_back_recovery_entry(&mut self, entry: &crate::services::recovery::RecoveryEntry) {
-        if let Err(e) = self.recovery_service.lock().unwrap().give_back(&entry.id) {
-            tracing::warn!("Failed to put back recovery entry {}: {}", entry.id, e);
-        }
+    /// Put entry `id`, which this editor took but did not restore because
+    /// of `why`, back as unsaved work no editor holds.
+    fn give_back_recovery_entry(&mut self, id: &str, why: &str) {
+        self.recovery_service
+            .lock()
+            .unwrap()
+            .give_back_taken(id, why);
     }
 
     /// Replace `buffer_id`'s content with what `entry` kept, and make the
