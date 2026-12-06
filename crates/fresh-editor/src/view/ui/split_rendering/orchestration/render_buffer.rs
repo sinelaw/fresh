@@ -923,7 +923,8 @@ pub(crate) fn wrap_index_geometry_for(
             gutter_width,
             true,
             viewport.wrap_indent,
-        );
+        )
+        .with_tab_size(state.buffer_settings.display_tab_size());
         WrapRule::Word {
             content_width: wrap_config
                 .first_line_width
@@ -931,6 +932,7 @@ pub(crate) fn wrap_index_geometry_for(
                 .max(2),
             gutter_width,
             hanging_indent: wrap_config.hanging_indent,
+            tab_size: wrap_config.tab_size,
         }
     } else {
         WrapRule::Chop {

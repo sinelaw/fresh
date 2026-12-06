@@ -42,6 +42,11 @@ pub enum WrapRule {
         content_width: usize,
         gutter_width: usize,
         hanging_indent: bool,
+        /// Columns per tab stop — the buffer's `tab_size`, which is what the
+        /// view pipeline expands tabs to after wrapping. Measuring with any
+        /// other width makes the wrap and the drawn row disagree about where
+        /// a row ends and how wide a tab-indented hanging indent is (#3841).
+        tab_size: usize,
     },
     /// Terminal scroll-back (fresh#2649): exact column boundaries, no gutter, no
     /// indent, ANSI-aware, parser reset per logical line.
@@ -70,6 +75,15 @@ impl WrapRule {
     /// would otherwise produce one `Break` per character.
     pub fn is_degenerate(&self) -> bool {
         matches!(self, WrapRule::Word { .. }) && self.available_width() < 2
+    }
+
+    /// Columns per tab stop under this rule. Only `Word` is configurable;
+    /// terminal scroll-back keeps the terminal's fixed 8-column stops.
+    fn tab_size(&self) -> usize {
+        match *self {
+            WrapRule::Word { tab_size, .. } => tab_size,
+            _ => visual_layout::TAB_WIDTH,
+        }
     }
 
     fn hanging_indent(&self) -> bool {
@@ -345,7 +359,8 @@ impl WrapMachine {
         // It is measured from `self.col` because a tab's width depends on
         // where the run starts, so it is re-measured below only when the
         // break actually moves the column — not unconditionally.
-        let mut text_w = visual_layout::visual_width(text, self.col);
+        let mut text_w =
+            visual_layout::visual_width_with_tab_size(text, self.col, self.rule.tab_size());
 
         // Break before a token that overflows, when either it fits on a fresh
         // row (classic word wrap) or the row already carries enough content that
@@ -361,7 +376,8 @@ impl WrapMachine {
             && (text_w <= fresh_capacity || self.col >= row_floor)
         {
             self.emit_break(true);
-            text_w = visual_layout::visual_width(text, self.col);
+            text_w =
+                visual_layout::visual_width_with_tab_size(text, self.col, self.rule.tab_size());
         }
 
         if self.col + text_w > eff && !ansi::contains_ansi_codes(text) {
@@ -383,7 +399,7 @@ impl WrapMachine {
                 ws_chars += 1;
             } else if c == '\t' {
                 let col = self.line_indent + ws_width;
-                ws_width += visual_layout::tab_expansion_width(col);
+                ws_width += visual_layout::tab_expansion_width_with(col, self.rule.tab_size());
                 ws_chars += 1;
             } else {
                 break;
@@ -422,7 +438,7 @@ impl WrapMachine {
             let mut chunk_n = 0usize;
             let mut col = self.col;
             for &(_, g) in &graphemes[idx..] {
-                let gw = grapheme_width(g, col);
+                let gw = grapheme_width(g, col, self.rule.tab_size());
                 // `chunk_n > 0 || row_has_content`: the pre-existing guard was
                 // `chunk_n > 0` alone, which let a chunk's first cluster through
                 // even when it did not fit — a double-width glyph with one
@@ -444,7 +460,7 @@ impl WrapMachine {
                     continue;
                 }
                 chunk_n = 1;
-                chunk_w = grapheme_width(graphemes[idx].1, self.col);
+                chunk_w = grapheme_width(graphemes[idx].1, self.col, self.rule.tab_size());
             }
 
             let mut force_break = false;
@@ -462,7 +478,7 @@ impl WrapMachine {
                     let mut col = self.col;
                     chunk_w = 0;
                     for &(_, g) in &graphemes[idx..idx + chunk_n] {
-                        let w = grapheme_width(g, col);
+                        let w = grapheme_width(g, col, self.rule.tab_size());
                         chunk_w += w;
                         col += w;
                     }
@@ -595,7 +611,9 @@ impl WrapMachine {
         let mut col = self.line_indent;
         for t in &toks[tail_start..] {
             match &t.kind {
-                ViewTokenWireKind::Text(s) => col += visual_layout::visual_width(s, col),
+                ViewTokenWireKind::Text(s) => {
+                    col += visual_layout::visual_width_with_tab_size(s, col, self.rule.tab_size())
+                }
                 ViewTokenWireKind::Space => col += 1,
                 ViewTokenWireKind::BinaryByte(_) => col += 4,
                 _ => return None,
@@ -660,7 +678,7 @@ impl WrapMachine {
                 }
                 continue;
             }
-            let mut width = grapheme_width(grapheme, self.col);
+            let mut width = grapheme_width(grapheme, self.col, self.rule.tab_size());
             if self.col > 0 && self.col + width > cols {
                 if byte_offset > seg_start {
                     self.row.push(ViewTokenWire {
@@ -676,7 +694,7 @@ impl WrapMachine {
                 // before the break and applying after it — as the pre-existing
                 // grid path did — has the wrap and the renderer disagreeing
                 // about that tab's width.
-                width = grapheme_width(grapheme, self.col);
+                width = grapheme_width(grapheme, self.col, self.rule.tab_size());
             }
             self.col += width;
         }
@@ -768,9 +786,9 @@ fn indent_token(width: usize) -> ViewTokenWire {
     }
 }
 
-fn grapheme_width(grapheme: &str, col: usize) -> usize {
+fn grapheme_width(grapheme: &str, col: usize, tab_size: usize) -> usize {
     if grapheme == "\t" {
-        visual_layout::tab_expansion_width(col)
+        visual_layout::tab_expansion_width_with(col, tab_size)
     } else {
         display_width::str_width(grapheme)
     }
@@ -852,6 +870,7 @@ mod tests {
             content_width: width,
             gutter_width: 0,
             hanging_indent: false,
+            tab_size: visual_layout::TAB_WIDTH,
         }
     }
 
@@ -1041,6 +1060,7 @@ mod tests {
                 content_width: 40,
                 gutter_width: 0,
                 hanging_indent: false,
+                tab_size: visual_layout::TAB_WIDTH,
             },
         );
         let measured = crate::counters::work::text_bytes_measured();
@@ -1068,11 +1088,59 @@ mod tests {
                 content_width: 10,
                 gutter_width: 0,
                 hanging_indent: false,
+                tab_size: visual_layout::TAB_WIDTH,
             },
         );
 
         // The tab token moved to a fresh row, where it is measured from
         // column 0 rather than column 8.
         assert_eq!(out.rows.len(), 2, "the tab token should start a new row");
+    }
+
+    /// A tab-indented line's hanging indent is measured with the rule's tab
+    /// size — the buffer's — not a fixed 8 (issue #3841). With `tab_size` 4
+    /// two leading tabs render as 8 columns, so continuation rows must be
+    /// indented by 8, not 16.
+    #[test]
+    fn hanging_indent_measures_tabs_with_the_rules_tab_size() {
+        let line = format!("\t\treturn {}", "word ".repeat(20));
+        for (tab_size, expected) in [(4usize, 8usize), (2, 4), (8, 16)] {
+            let out = WrapMachine::run(
+                tokenize(&line),
+                WrapRule::Word {
+                    content_width: 40,
+                    gutter_width: 0,
+                    hanging_indent: true,
+                    tab_size,
+                },
+            );
+            assert!(out.rows.len() > 1, "the line should wrap");
+            let second = &out.rows[1];
+            assert_eq!(
+                second.carry.line_indent, expected,
+                "hanging indent at tab_size {tab_size}"
+            );
+            match &out.tokens[second.token_start].kind {
+                ViewTokenWireKind::Text(s) => assert_eq!(s, &" ".repeat(expected)),
+                other => panic!("continuation row should open with its indent, got {other:?}"),
+            }
+        }
+    }
+
+    /// Mid-line tabs are measured with the rule's tab size too, so a row the
+    /// renderer draws at `tab_size` 4 is not broken early as if each tab took
+    /// 8 columns.
+    #[test]
+    fn mid_line_tabs_use_the_rules_tab_size() {
+        // `x` and 9 tabs: 36 columns at tab_size 4, 72 at tab_size 8.
+        let line = format!("x{}", "\t".repeat(9));
+        let rule = |tab_size| WrapRule::Word {
+            content_width: 41,
+            gutter_width: 0,
+            hanging_indent: false,
+            tab_size,
+        };
+        assert_eq!(WrapMachine::run(tokenize(&line), rule(4)).rows.len(), 1);
+        assert!(WrapMachine::run(tokenize(&line), rule(8)).rows.len() > 1);
     }
 }

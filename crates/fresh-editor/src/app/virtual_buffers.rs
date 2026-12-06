@@ -340,6 +340,13 @@ impl crate::app::window::Window {
             Arc::clone(&self.authority().filesystem),
         );
         state.set_language_from_name(&name, &self.resources.grammar_registry);
+        // Resolve the global + per-language buffer settings (whitespace
+        // visibility, tab size, guides, …) as every other buffer does.
+        // `EditorState::new` leaves `BufferSettings::default()`, so a new
+        // virtual buffer drew tab arrows with Show Whitespace off until a
+        // config change re-resolved it (issue #3926). Per-buffer options a
+        // plugin passes are applied by the caller after this returns.
+        state.apply_buffer_config(self.config());
         state
             .margins
             .configure_for_line_numbers(self.config().editor.line_numbers);
@@ -370,6 +377,13 @@ impl crate::app::window::Window {
             Arc::clone(&self.authority().filesystem),
         );
         state.set_language_from_name(&name, &self.resources.grammar_registry);
+        // Resolve the global + per-language buffer settings (whitespace
+        // visibility, tab size, guides, …) as every other buffer does.
+        // `EditorState::new` leaves `BufferSettings::default()`, so a new
+        // virtual buffer drew tab arrows with Show Whitespace off until a
+        // config change re-resolved it (issue #3926). Per-buffer options a
+        // plugin passes are applied by the caller after this returns.
+        state.apply_buffer_config(self.config());
         state
             .margins
             .configure_for_line_numbers(self.config().editor.line_numbers);

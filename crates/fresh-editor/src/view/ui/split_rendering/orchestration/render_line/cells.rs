@@ -828,7 +828,13 @@ impl CellPass<'_, '_, '_> {
         // marker per whitespace *character*, which is what makes a tab
         // followed by four real spaces read as `→   ····` rather than as eight
         // indistinguishable dots.
+        //
+        // Only source spaces qualify, as with line-ending indicators: a space
+        // that maps to no byte is injected layout — the hanging indent a
+        // soft-wrap continuation row opens with — not a character in the file
+        // (issue #3841).
         let ws_show_space = ch == ' '
+            && byte_pos.is_some()
             && !is_tab_start
             && !is_tab_padding
             && (ws_in_selection
