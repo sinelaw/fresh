@@ -91,26 +91,29 @@ impl Transport {
                 let orch = orch.clone();
                 // Requests block (on the disk, on processes): off the
                 // runtime's threads, as the HTTP server runs them.
-                tokio::task::spawn_blocking(move || {
-                    let op = body.get("op").and_then(Value::as_str).unwrap_or_default();
-                    match body.get("client").and_then(Value::as_u64) {
-                        None => orch.hello(&body),
-                        Some(client) => orch.dispatch(client, op, &body),
-                    }
-                })
-                .await?
-                .map_err(|e| {
-                    let reply = serde_json::from_value(error::to_json(&e)).unwrap_or_else(|_| {
-                        msg::ErrorReply {
-                            code: "failed".into(),
-                            message: e.to_string(),
-                        }
-                    });
-                    ServerError(reply).into()
-                })
+                tokio::task::spawn_blocking(move || dispatch_here(&orch, &body)).await?
             }
         }
     }
+}
+
+/// `body` (a request with its `op`) carried out by the server in this
+/// process on the calling thread: the reply's `ok`, or its error as the
+/// server sends it.
+fn dispatch_here(orch: &Orchestrator, body: &Value) -> Result<Value> {
+    let op = body.get("op").and_then(Value::as_str).unwrap_or_default();
+    match body.get("client").and_then(Value::as_u64) {
+        None => orch.hello(body),
+        Some(client) => orch.dispatch(client, op, body),
+    }
+    .map_err(|e| {
+        let reply =
+            serde_json::from_value(error::to_json(&e)).unwrap_or_else(|_| msg::ErrorReply {
+                code: "failed".into(),
+                message: e.to_string(),
+            });
+        ServerError(reply).into()
+    })
 }
 
 struct Inner {
@@ -257,6 +260,17 @@ impl Client {
         }
     }
 
+    /// In process: `op` with `args` (an object), carried out on the calling
+    /// thread, which waits for its reply (no runtime is needed). A client
+    /// over HTTP is refused: its requests go over the network
+    /// ([`Self::request`]).
+    pub fn request_here(&self, op: &str, args: &Value) -> Result<Value> {
+        let Transport::InProcess(orch) = &self.inner.transport else {
+            anyhow::bail!("{op}: a client over HTTP is answered over the network");
+        };
+        dispatch_here(orch, &with_op(op, Some(self.inner.client), args)?)
+    }
+
     /// The events about `route`, from now on (and any that came before
     /// anyone followed it). One follower per route: a second replaces the
     /// first.
@@ -277,8 +291,8 @@ impl Client {
         r.early.remove(&route);
     }
 
-    /// Every event no route follower takes. One receiver: a second replaces
-    /// the first.
+    /// Every event about no pipe, terminal or document (each comes as
+    /// [`Event::Other`]). One receiver: a second replaces the first.
     pub fn events(&self) -> UnboundedReceiver<Event> {
         let (tx, rx) = unbounded_channel();
         self.inner

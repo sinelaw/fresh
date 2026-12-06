@@ -36,7 +36,7 @@ use std::sync::Arc;
 
 use crate::workspace_server::host::authority::HostEnv;
 use crate::workspace_server::host::orchestrator::Orchestrator;
-use crate::workspace_server::host::workspace::Workspace;
+use crate::workspace_server::host::workspace::{Op, Workspace};
 use crate::workspace_server::protocol::client::{error_code, Client, Killer, Pipe};
 use crate::workspace_server::protocol::msg::{self, Event, Route};
 use anyhow::{anyhow, Context};
@@ -454,32 +454,37 @@ impl SharedDocs {
         self.client.id()
     }
 
+    /// Put `req` on the queue to a server elsewhere; its reply goes to
+    /// `reply`, else a refusal is logged (or, `edit_of`, kept for that
+    /// document's buffer).
     fn enqueue<R: msg::Request>(
         &self,
+        queue: &tokio::sync::mpsc::UnboundedSender<Job>,
         req: &R,
         reply: Option<tokio::sync::oneshot::Sender<anyhow::Result<serde_json::Value>>>,
+        edit_of: Option<u64>,
     ) -> anyhow::Result<()> {
-        let Link::Remote { queue, .. } = &self.link else {
-            return Err(anyhow!("{}: not a remote server", R::OP));
-        };
         queue
             .send(Job {
                 op: R::OP,
                 args: serde_json::to_value(req)?,
                 reply,
-                edit_of: None,
+                edit_of,
             })
             .map_err(|_| anyhow!("the workspace server's connection is gone"))
     }
 
-    /// Send `req` in order and wait for its reply (on the calling thread,
-    /// which must not be one of the runtime's).
-    fn call<R: msg::Request>(&self, req: &R) -> anyhow::Result<R::Reply> {
-        let Link::Remote { runtime, .. } = &self.link else {
-            return Err(anyhow!("{}: not a remote server", R::OP));
+    /// `req`, carried out by the server for this client, after every
+    /// request made before: by the server in this process at once, else
+    /// sent and waited for (on the calling thread, which must not be one of
+    /// the runtime's).
+    fn call<R: Op>(&self, req: R) -> anyhow::Result<R::Reply> {
+        let (runtime, queue) = match &self.link {
+            Link::InProcess { session } => return req.run(session, self.client.id()),
+            Link::Remote { runtime, queue } => (runtime, queue),
         };
         let (tx, rx) = tokio::sync::oneshot::channel();
-        self.enqueue(req, Some(tx))?;
+        self.enqueue(queue, &req, Some(tx), None)?;
         let v = runtime
             .block_on(async { tokio::time::timeout(DOC_TIMEOUT, rx).await })
             .map_err(|_| anyhow!("{}: the workspace server did not answer", R::OP))?
@@ -487,90 +492,89 @@ impl SharedDocs {
         Ok(serde_json::from_value(v)?)
     }
 
-    /// Open (or join) the document of the file at `path`.
-    pub fn open(&self, path: &Path) -> anyhow::Result<OpenedDoc> {
-        if let Link::InProcess { session } = &self.link {
-            let info = session.doc_open(self.client.id(), &path.to_string_lossy())?;
-            let events = self.client.follow(Route::Doc(info.doc));
-            let (text, changes) = match (info.modified, info.large) {
-                (true, false) => (Some(session.doc_text(info.doc, 0, info.len)?), None),
-                (true, true) => (None, Some(session.doc_unsaved_changes(info.doc)?)),
+    /// [`Self::call`] without waiting for the reply: a server elsewhere's
+    /// refusal is logged (or, `edit_of`, kept for that document's buffer)
+    /// when it comes.
+    fn send<R: Op>(&self, req: R, edit_of: Option<u64>) -> anyhow::Result<()> {
+        match &self.link {
+            Link::InProcess { session } => req.run(session, self.client.id()).map(|_| ()),
+            Link::Remote { queue, .. } => self.enqueue(queue, &req, None, edit_of),
+        }
+    }
+
+    /// A large document's unsaved changes to its file, and the version they
+    /// are of: the editor reads the file itself and replays them over it.
+    fn unsaved_changes(
+        &self,
+        doc: u64,
+    ) -> anyhow::Result<(u64, Vec<crate::services::recovery::RecoveryChunk>)> {
+        match &self.link {
+            Link::InProcess { session } => session.doc_unsaved_changes(doc),
+            Link::Remote { .. } => Err(anyhow!(
+                "a large file's unsaved changes on a workspace server in another process \
+                 cannot be read"
+            )),
+        }
+    }
+
+    /// Document `info` just opened or joined, followed from now on (any
+    /// events that came before were kept for whoever follows it), with its
+    /// unsaved text or, `with_text`, its text in any case.
+    fn opened(&self, info: msg::DocInfo, with_text: bool) -> anyhow::Result<OpenedDoc> {
+        let events = self.client.follow(Route::Doc(info.doc));
+        let read = || -> anyhow::Result<_> {
+            Ok(match (info.modified || with_text, info.large) {
                 (false, _) => (None, None),
-            };
-            return Ok(OpenedDoc {
+                (true, false) => (
+                    Some(self.call(msg::DocText {
+                        doc: info.doc,
+                        start: 0,
+                        end: info.len,
+                    })?),
+                    None,
+                ),
+                (true, true) => (None, Some(self.unsaved_changes(info.doc)?)),
+            })
+        };
+        match read() {
+            Ok((text, changes)) => Ok(OpenedDoc {
                 info,
                 text,
                 changes,
                 events,
-            });
+            }),
+            Err(e) => {
+                self.close(info.doc, false);
+                Err(e)
+            }
         }
-        let info = self.call(&msg::DocOpen {
+    }
+
+    /// Open (or join) the document of the file at `path`.
+    pub fn open(&self, path: &Path) -> anyhow::Result<OpenedDoc> {
+        let info = self.call(msg::DocOpen {
             path: Some(path.to_string_lossy().into_owned()),
             untitled: None,
         })?;
-        // Its events from the server's answer on: any that came before this
-        // were kept for whoever follows it.
-        let events = self.client.follow(Route::Doc(info.doc));
-        if info.modified && info.large {
-            self.close(info.doc, false);
-            return Err(anyhow!(
-                "{}: a large file's unsaved changes on a workspace server in another process \
-                 cannot be joined",
-                path.display()
-            ));
-        }
-        let text = if info.modified {
-            Some(self.call(&msg::DocText {
-                doc: info.doc,
-                start: 0,
-                end: info.len,
-            })?)
-        } else {
-            None
-        };
-        Ok(OpenedDoc {
-            info,
-            text,
-            changes: None,
-            events,
-        })
+        self.opened(info, false)
+            .with_context(|| path.display().to_string())
     }
 
     /// Join untitled document `n`, which holds unsaved text no client shows
     /// ([`Self::unshown`]), with its text.
     pub fn join_untitled(&self, n: u64) -> anyhow::Result<OpenedDoc> {
-        let info = match &self.link {
-            Link::InProcess { session } => session.doc_join_untitled(self.client.id(), n)?,
-            Link::Remote { .. } => self.call(&msg::DocOpen {
-                path: None,
-                untitled: Some(n),
-            })?,
-        };
-        let events = self.client.follow(Route::Doc(info.doc));
-        let text = match &self.link {
-            Link::InProcess { session } => session.doc_text(info.doc, 0, info.len)?,
-            Link::Remote { .. } => self.call(&msg::DocText {
-                doc: info.doc,
-                start: 0,
-                end: info.len,
-            })?,
-        };
-        Ok(OpenedDoc {
-            info,
-            text: Some(text),
-            changes: None,
-            events,
-        })
+        let info = self.call(msg::DocOpen {
+            path: None,
+            untitled: Some(n),
+        })?;
+        self.opened(info, true)
     }
 
     /// The documents holding unsaved text no client shows: what the
     /// server brought back from recovery, or kept when the last client let
     /// them go.
     pub fn unshown(&self) -> anyhow::Result<Vec<msg::UnshownDoc>> {
-        Ok(match &self.link {
-            Link::InProcess { session } => session.unshown_docs(),
-            Link::Remote { .. } => self.call(&msg::DocUnshown {})?.docs,
-        })
+        Ok(self.call(msg::DocUnshown {})?.docs)
     }
 
     /// Whether the server is in this process, so its recovery is written on
@@ -617,41 +621,15 @@ impl SharedDocs {
     /// A new untitled document, followed: the one a buffer with no file
     /// becomes to be saved as one.
     pub fn create(&self) -> anyhow::Result<OpenedDoc> {
-        let info = match &self.link {
-            Link::InProcess { session } => session.doc_new(self.client.id()),
-            Link::Remote { .. } => self.call(&msg::DocNew {})?,
-        };
-        let events = self.client.follow(Route::Doc(info.doc));
-        Ok(OpenedDoc {
-            info,
-            text: None,
-            changes: None,
-            events,
-        })
+        let info = self.call(msg::DocNew {})?;
+        self.opened(info, false)
     }
 
     /// Send an edit made against version `base`; the server's `doc.ops`
     /// for it is the acknowledgement, and a refusal is kept for the buffer
     /// ([`Self::take_refusal`]).
     pub fn edit(&self, doc: u64, base: u64, ops: Vec<crate::model::ot::Prim>) {
-        let sent = match &self.link {
-            Link::InProcess { session } => session
-                .doc_edit(self.client.id(), doc, base, ops)
-                .map(|_| ()),
-            Link::Remote { queue, .. } => serde_json::to_value(msg::DocEdit { doc, base, ops })
-                .map_err(anyhow::Error::from)
-                .and_then(|args| {
-                    queue
-                        .send(Job {
-                            op: <msg::DocEdit as msg::Request>::OP,
-                            args,
-                            reply: None,
-                            edit_of: Some(doc),
-                        })
-                        .map_err(|_| anyhow!("the workspace server's connection is gone"))
-                }),
-        };
-        if let Err(e) = sent {
+        if let Err(e) = self.send(msg::DocEdit { doc, base, ops }, Some(doc)) {
             refuse(&self.refused, doc, &e);
         }
     }
@@ -668,101 +646,66 @@ impl SharedDocs {
 
     /// Document `doc` as the server has it now.
     pub fn current(&self, doc: u64) -> anyhow::Result<(msg::DocInfo, Current)> {
-        let info = match &self.link {
-            Link::InProcess { session } => session.doc_info(doc)?,
-            Link::Remote { .. } => self.call(&msg::DocInfoGet { doc })?,
-        };
-        let current = match (&self.link, info.large, info.modified) {
-            (Link::InProcess { session }, false, _) => {
-                Current::Text(session.doc_text(doc, 0, info.len)?)
-            }
-            (Link::Remote { .. }, false, _) => Current::Text(self.call(&msg::DocText {
+        let info = self.call(msg::DocInfoGet { doc })?;
+        let current = match (info.large, info.modified) {
+            (false, _) => Current::Text(self.call(msg::DocText {
                 doc,
                 start: 0,
                 end: info.len,
             })?),
-            (Link::InProcess { session }, true, true) => {
-                let (at, changes) = session.doc_unsaved_changes(doc)?;
+            (true, true) => {
+                let (at, changes) = self.unsaved_changes(doc)?;
                 Current::Changes(at, changes)
             }
-            (Link::Remote { .. }, true, true) => {
-                return Err(anyhow!(
-                    "a large file's unsaved changes on a workspace server in another process \
-                     cannot be read"
-                ))
-            }
-            (_, true, false) => Current::File(info.version),
+            (true, false) => Current::File(info.version),
         };
         Ok((info, current))
     }
 
     /// Have the server write the document to its file, after every edit
-    /// sent before.
+    /// sent before. The editor asked whether the file changed first
+    /// ([`Self::changed_on_disk`]), and the user decided.
     pub fn save(&self, doc: u64) -> anyhow::Result<msg::DocInfo> {
-        if let Link::InProcess { session } = &self.link {
-            // The editor asked whether the file changed first
-            // (`changed_on_disk`), and the user decided.
-            return session.doc_save(doc, true);
-        }
-        self.call(&msg::DocSave { doc, force: true })
+        self.call(msg::DocSave { doc, force: true })
     }
 
     /// Have the server write the document to the file at `path`, which it
     /// is the document of from then on (every client's), after every edit
     /// sent before. The user agreed to overwrite a file there.
     pub fn save_as(&self, doc: u64, path: &Path) -> anyhow::Result<msg::DocInfo> {
-        match &self.link {
-            Link::InProcess { session } => session.doc_save_as(doc, path, true),
-            Link::Remote { .. } => self.call(&msg::DocSaveAs {
-                doc,
-                path: path.to_string_lossy().into_owned(),
-                overwrite: true,
-            }),
-        }
+        self.call(msg::DocSaveAs {
+            doc,
+            path: path.to_string_lossy().into_owned(),
+            overwrite: true,
+        })
     }
 
     /// Have the server read the document's file again in `encoding` (its
     /// display name): its text replaces every client's, as edits.
     pub fn reload_in(&self, doc: u64, encoding: &str) -> anyhow::Result<()> {
-        match &self.link {
-            Link::InProcess { session } => session.doc_reload(doc, Some(encoding)).map(|_| ()),
-            Link::Remote { .. } => self
-                .call(&msg::DocReload {
-                    doc,
-                    encoding: Some(encoding.to_string()),
-                })
-                .map(|_| ()),
-        }
+        self.call(msg::DocReload {
+            doc,
+            encoding: Some(encoding.to_string()),
+        })
+        .map(|_| ())
     }
 
     /// Have the server read the document's file again: its text replaces
     /// every client's, as edits.
     pub fn reload(&self, doc: u64) {
-        if let Link::InProcess { session } = &self.link {
-            if let Err(e) = session.doc_reload(doc, None) {
-                tracing::warn!("workspace server: a reload failed: {e}");
-            }
-            return;
-        }
-        if let Err(e) = self.enqueue(
-            &msg::DocReload {
-                doc,
-                encoding: None,
-            },
-            None,
-        ) {
-            tracing::warn!("workspace server: a reload was not sent: {e}");
+        let reload = msg::DocReload {
+            doc,
+            encoding: None,
+        };
+        if let Err(e) = self.send(reload, None) {
+            tracing::warn!("workspace server: a reload failed: {e}");
         }
     }
 
     /// Whether a change of its file on disk replaces the document's text
     /// while it has no unsaved edits (the buffer's auto-revert).
     pub fn set_auto_revert(&self, doc: u64, on: bool) {
-        let r = match &self.link {
-            Link::InProcess { session } => session.doc_set_auto_revert(doc, on),
-            Link::Remote { .. } => self.enqueue(&msg::DocSetAutoRevert { doc, on }, None),
-        };
-        if let Err(e) = r {
+        if let Err(e) = self.send(msg::DocSetAutoRevert { doc, on }, None) {
             tracing::debug!("workspace server: auto-revert not set: {e}");
         }
     }
@@ -770,33 +713,22 @@ impl SharedDocs {
     /// The file's mtime when it changed on disk since the document was
     /// loaded or last saved.
     pub fn changed_on_disk(&self, doc: u64) -> Option<std::time::SystemTime> {
-        match &self.link {
-            Link::InProcess { session } => session.doc_changed_on_disk(doc).ok().flatten(),
-            Link::Remote { .. } => self
-                .call(&msg::DocChangedOnDisk { doc })
-                .ok()
-                .and_then(|c| c.mtime_ms)
-                .map(|ms| std::time::UNIX_EPOCH + std::time::Duration::from_millis(ms)),
-        }
+        self.call(msg::DocChangedOnDisk { doc })
+            .ok()
+            .and_then(|c| c.mtime_ms)
+            .map(|ms| std::time::UNIX_EPOCH + std::time::Duration::from_millis(ms))
     }
 
     /// Change document `doc`'s line ending, encoding or language
     /// (`doc.set`): every client holding it is told (`doc.info`), and the
     /// next save writes it so.
     pub fn set(&self, r: msg::DocSet) -> anyhow::Result<msg::DocInfo> {
-        match &self.link {
-            Link::InProcess { session } => session.doc_set(r),
-            Link::Remote { .. } => self.call(&r),
-        }
+        self.call(r)
     }
 
     /// The editor wrote the document's file itself (with sudo).
     pub fn saved_externally(&self, doc: u64) {
-        let r = match &self.link {
-            Link::InProcess { session } => session.doc_saved_externally(doc).map(|_| ()),
-            Link::Remote { .. } => self.call(&msg::DocSavedExternally { doc }).map(|_| ()),
-        };
-        if let Err(e) = r {
+        if let Err(e) = self.call(msg::DocSavedExternally { doc }) {
             tracing::warn!("workspace server: a save was not recorded: {e}");
         }
     }
@@ -804,58 +736,42 @@ impl SharedDocs {
     /// Move the file or folder `from` to `to`, and the server's documents
     /// at or under it with it.
     pub fn rename(&self, from: &Path, to: &Path) -> std::io::Result<()> {
-        match &self.link {
-            Link::InProcess { session } => session.fs_rename(from, to),
-            Link::Remote { .. } => self
-                .call(&msg::FsRename {
-                    from: from.to_string_lossy().into_owned(),
-                    to: to.to_string_lossy().into_owned(),
-                })
-                .map(|_| ()),
-        }
+        self.call(msg::FsRename {
+            from: from.to_string_lossy().into_owned(),
+            to: to.to_string_lossy().into_owned(),
+        })
+        .map(|_| ())
         .map_err(io_error)
     }
 
     /// Move the file or folder `path` to the trash, closing the server's
     /// documents at or under it.
     pub fn delete(&self, path: &Path) -> std::io::Result<()> {
-        match &self.link {
-            Link::InProcess { session } => session.fs_delete(path),
-            Link::Remote { .. } => self
-                .call(&msg::FsDelete {
-                    path: path.to_string_lossy().into_owned(),
-                })
-                .map(|_| ()),
-        }
+        self.call(msg::FsDelete {
+            path: path.to_string_lossy().into_owned(),
+        })
+        .map(|_| ())
         .map_err(io_error)
     }
 
     /// Create the empty file (or, `dir`, the folder) `path`.
     pub fn create_path(&self, path: &Path, dir: bool) -> std::io::Result<()> {
-        match &self.link {
-            Link::InProcess { session } => session.fs_create(path, dir),
-            Link::Remote { .. } => self
-                .call(&msg::FsCreate {
-                    path: path.to_string_lossy().into_owned(),
-                    dir,
-                })
-                .map(|_| ()),
-        }
+        self.call(msg::FsCreate {
+            path: path.to_string_lossy().into_owned(),
+            dir,
+        })
+        .map(|_| ())
         .map_err(io_error)
     }
 
     /// Copy the file or folder `from` to `to` (into it, when a folder),
     /// never over an existing name; where the copy went.
     pub fn copy(&self, from: &Path, to: &Path) -> std::io::Result<PathBuf> {
-        match &self.link {
-            Link::InProcess { session } => session.fs_copy(from, to),
-            Link::Remote { .. } => self
-                .call(&msg::FsCopy {
-                    from: from.to_string_lossy().into_owned(),
-                    to: to.to_string_lossy().into_owned(),
-                })
-                .map(|c| PathBuf::from(c.path)),
-        }
+        self.call(msg::FsCopy {
+            from: from.to_string_lossy().into_owned(),
+            to: to.to_string_lossy().into_owned(),
+        })
+        .map(|c| PathBuf::from(c.path))
         .map_err(io_error)
     }
 
@@ -916,18 +832,12 @@ impl SharedDocs {
     /// The editor's own save of the document failed part-way through
     /// writing its file, leaving it at `mtime`.
     pub fn torn_write(&self, doc: u64, path: std::path::PathBuf, mtime: std::time::SystemTime) {
-        let r = match &self.link {
-            Link::InProcess { session } => session.doc_torn_write(doc, path, mtime),
-            Link::Remote { .. } => self.enqueue(
-                &msg::DocTornWrite {
-                    doc,
-                    path: path.to_string_lossy().into_owned(),
-                    mtime_ms: crate::workspace_server::host::workspace::epoch_ms(mtime),
-                },
-                None,
-            ),
+        let torn = msg::DocTornWrite {
+            doc,
+            path: path.to_string_lossy().into_owned(),
+            mtime_ms: crate::workspace_server::host::workspace::epoch_ms(mtime),
         };
-        if let Err(e) = r {
+        if let Err(e) = self.send(torn, None) {
             tracing::debug!("workspace server: torn write not recorded: {e}");
         }
     }
@@ -935,11 +845,7 @@ impl SharedDocs {
     /// Stop holding the document; `discard` gives up its unsaved edits.
     pub fn close(&self, doc: u64, discard: bool) {
         self.client.unfollow(Route::Doc(doc));
-        if let Link::InProcess { session } = &self.link {
-            session.doc_close(self.client.id(), doc, discard);
-            return;
-        }
-        if let Err(e) = self.enqueue(&msg::DocClose { doc, discard }, None) {
+        if let Err(e) = self.send(msg::DocClose { doc, discard }, None) {
             tracing::debug!("workspace server: a close was not sent: {e}");
         }
     }

@@ -491,13 +491,13 @@ impl Workspace {
         });
     }
 
-    // ---- documents: the typed API -------------------------------------
+    // ---- documents ------------------------------------------------------
     //
-    // What `dispatch` parses a JSON request into, and what a client in the
-    // same process (the editor) calls directly.
+    // What each document request does ([`Op`]): one request is carried out
+    // by these whether it came as JSON or from an editor in this process.
 
     /// A new untitled document, held by `client`.
-    pub fn doc_new(&self, client: u64) -> docs::DocInfo {
+    fn doc_new(&self, client: u64) -> docs::DocInfo {
         let mut docs = self.docs.lock().unwrap();
         let id = docs.create(client, self.ws.fs());
         docs.get(id)
@@ -506,7 +506,7 @@ impl Workspace {
     }
 
     /// Join the untitled document number `n`, kept for its unsaved text.
-    pub fn doc_join_untitled(&self, client: u64, n: u64) -> Result<docs::DocInfo> {
+    fn doc_join_untitled(&self, client: u64, n: u64) -> Result<docs::DocInfo> {
         let mut docs = self.docs.lock().unwrap();
         let id = docs.join_untitled(client, n)?;
         let d = docs.get(id)?;
@@ -516,7 +516,7 @@ impl Workspace {
 
     /// Open (or join) the document of the file at `path` (relative: to the
     /// workspace's root) for `client`.
-    pub fn doc_open(&self, client: u64, path: &str) -> Result<docs::DocInfo> {
+    fn doc_open(&self, client: u64, path: &str) -> Result<docs::DocInfo> {
         let mut docs = self.docs.lock().unwrap();
         let path = self.ws.resolve(path);
         let (id, new) = docs.open(client, &path, self.ws.fs())?;
@@ -536,7 +536,7 @@ impl Workspace {
 
     /// `client` lets document `doc` go; `discard` gives up its unsaved
     /// edits, unless other clients still hold it.
-    pub fn doc_close(&self, client: u64, doc: u64, discard: bool) -> msg::Closed {
+    fn doc_close(&self, client: u64, doc: u64, discard: bool) -> msg::Closed {
         let mut docs = self.docs.lock().unwrap();
         match docs.close(client, doc, discard) {
             Some(mut d) => {
@@ -557,7 +557,7 @@ impl Workspace {
     /// Give up every client's unsaved edits for the file as it is on disk
     /// now; with `encoding`, read in that encoding instead of the detected
     /// one.
-    pub fn doc_reload(&self, doc: u64, encoding: Option<&str>) -> Result<docs::DocInfo> {
+    fn doc_reload(&self, doc: u64, encoding: Option<&str>) -> Result<docs::DocInfo> {
         let mut docs = self.docs.lock().unwrap();
         let d = docs.get(doc)?;
         let fs = self.ws.fs();
@@ -593,7 +593,7 @@ impl Workspace {
     }
 
     /// What document `doc` is now.
-    pub fn doc_info(&self, doc: u64) -> Result<docs::DocInfo> {
+    fn doc_info(&self, doc: u64) -> Result<docs::DocInfo> {
         Ok(self.docs.lock().unwrap().get(doc)?.info())
     }
 
@@ -618,7 +618,7 @@ impl Workspace {
     }
 
     /// The text between byte offsets `start` and `end`, and its version.
-    pub fn doc_text(&self, doc: u64, start: usize, end: usize) -> Result<msg::Text> {
+    fn doc_text(&self, doc: u64, start: usize, end: usize) -> Result<msg::Text> {
         let mut docs = self.docs.lock().unwrap();
         let d = docs.get(doc)?;
         Ok(msg::Text {
@@ -630,7 +630,7 @@ impl Workspace {
     /// `client`'s edit against version `base`: sequenced, told to the
     /// language server and broadcast (`doc.ops`, the sender's
     /// acknowledgement). The version it made.
-    pub fn doc_edit(&self, client: u64, doc: u64, base: u64, prims: Vec<ot::Prim>) -> Result<u64> {
+    fn doc_edit(&self, client: u64, doc: u64, base: u64, prims: Vec<ot::Prim>) -> Result<u64> {
         self.worked();
         let mut docs = self.docs.lock().unwrap();
         let d = docs.get(doc)?;
@@ -641,7 +641,7 @@ impl Workspace {
 
     /// Write document `doc` to its file. Refused when the file changed on
     /// disk since it was read or last saved, unless `force`.
-    pub fn doc_save(&self, doc: u64, force: bool) -> Result<docs::DocInfo> {
+    fn doc_save(&self, doc: u64, force: bool) -> Result<docs::DocInfo> {
         let mut docs = self.docs.lock().unwrap();
         let d = docs.get(doc)?;
         let change = if d.disk.is_some() {
@@ -677,7 +677,7 @@ impl Workspace {
 
     /// Whether a change of its file on disk replaces document `doc`'s text
     /// while it has no unsaved edits (else the change is reported).
-    pub fn doc_set_auto_revert(&self, doc: u64, on: bool) -> Result<()> {
+    fn doc_set_auto_revert(&self, doc: u64, on: bool) -> Result<()> {
         self.docs.lock().unwrap().get(doc)?.auto_revert = on;
         Ok(())
     }
@@ -686,7 +686,7 @@ impl Workspace {
     /// loaded or last saved, by the editor's rule
     /// ([`crate::services::disk_change::changed_since`]); none when it has
     /// not (or is gone, or has no file).
-    pub fn doc_changed_on_disk(&self, doc: u64) -> Result<Option<std::time::SystemTime>> {
+    fn doc_changed_on_disk(&self, doc: u64) -> Result<Option<std::time::SystemTime>> {
         let mut docs = self.docs.lock().unwrap();
         let d = docs.get(doc)?;
         let now = d.disk_now(&self.ws.fs());
@@ -699,7 +699,7 @@ impl Workspace {
     /// Document `doc`'s file was written by a client itself (an editor
     /// saving with sudo) with the document's text: it is saved, as of the
     /// file now.
-    pub fn doc_saved_externally(&self, doc: u64) -> Result<docs::DocInfo> {
+    fn doc_saved_externally(&self, doc: u64) -> Result<docs::DocInfo> {
         let mut docs = self.docs.lock().unwrap();
         let d = docs.get(doc)?;
         if let Some(p) = d.origin.path() {
@@ -963,6 +963,17 @@ impl Workspace {
         self.terms.close(id);
     }
 
+    /// Request `R`, its arguments read from `m`, carried out for `client`
+    /// ([`Op`]); its reply as JSON.
+    fn serve<R: Op>(&self, client: u64, m: &Value) -> Result<Value>
+    where
+        R::Reply: serde::Serialize,
+    {
+        Ok(serde_json::to_value(
+            args::<R>(R::OP, m)?.run(self, client)?,
+        )?)
+    }
+
     pub fn dispatch(&self, client: u64, op: &str, m: &Value) -> Result<Value> {
         let ws = &self.ws;
         // An untrusted workspace runs nothing of its own: no processes, no
@@ -1092,28 +1103,10 @@ impl Workspace {
                         .collect()
                 })
             }
-            "fs.create" => {
-                let r: msg::FsCreate = args(op, m)?;
-                self.fs_create(&ws.resolve(&r.path), r.dir)?;
-                json!(msg::Empty {})
-            }
-            "fs.rename" => {
-                let r: msg::FsRename = args(op, m)?;
-                self.rename(&ws.resolve(&r.from), &ws.resolve(&r.to))?;
-                json!(msg::Empty {})
-            }
-            "fs.delete" => {
-                let r: msg::FsDelete = args(op, m)?;
-                self.fs_delete(&ws.resolve(&r.path))?;
-                json!(msg::Empty {})
-            }
-            "fs.copy" => {
-                let r: msg::FsCopy = args(op, m)?;
-                let to = self.fs_copy(&ws.resolve(&r.from), &ws.resolve(&r.to))?;
-                json!(msg::Copied {
-                    path: to.to_string_lossy().into_owned()
-                })
-            }
+            "fs.create" => self.serve::<msg::FsCreate>(client, m)?,
+            "fs.rename" => self.serve::<msg::FsRename>(client, m)?,
+            "fs.delete" => self.serve::<msg::FsDelete>(client, m)?,
+            "fs.copy" => self.serve::<msg::FsCopy>(client, m)?,
             "search.begin" => {
                 let r: msg::SearchBegin = args(op, m)?;
                 self.begin_search(client, r);
@@ -1192,33 +1185,11 @@ impl Workspace {
                 })
             }
 
-            "doc.new" => {
-                let _: msg::DocNew = args(op, m)?;
-                json!(self.doc_new(client))
-            }
-            "doc.open" => {
-                let r: msg::DocOpen = args(op, m)?;
-                json!(match (r.untitled, r.path) {
-                    // An untitled document kept for its unsaved text.
-                    (Some(n), _) => self.doc_join_untitled(client, n)?,
-                    (None, Some(path)) => self.doc_open(client, &path)?,
-                    (None, None) => fail!(BadRequest, "doc.open: a path or an untitled number"),
-                })
-            }
-            "doc.close" => {
-                // `discard`: give up unsaved changes, unless other clients
-                // still hold the document (`others` says how many).
-                let r: msg::DocClose = args(op, m)?;
-                json!(self.doc_close(client, r.doc, r.discard))
-            }
-            "doc.reload" => {
-                let r: msg::DocReload = args(op, m)?;
-                json!(self.doc_reload(r.doc, r.encoding.as_deref())?)
-            }
-            "doc.info" => {
-                let r: msg::DocInfoGet = args(op, m)?;
-                json!(self.doc_info(r.doc)?)
-            }
+            "doc.new" => self.serve::<msg::DocNew>(client, m)?,
+            "doc.open" => self.serve::<msg::DocOpen>(client, m)?,
+            "doc.close" => self.serve::<msg::DocClose>(client, m)?,
+            "doc.reload" => self.serve::<msg::DocReload>(client, m)?,
+            "doc.info" => self.serve::<msg::DocInfoGet>(client, m)?,
             "doc.formats" => {
                 let _: msg::DocFormats = args(op, m)?;
                 json!(msg::Formats {
@@ -1236,7 +1207,7 @@ impl Workspace {
                         .collect(),
                 })
             }
-            "doc.set" => json!(self.doc_set(args(op, m)?)?),
+            "doc.set" => self.serve::<msg::DocSet>(client, m)?,
             "doc.window" => {
                 // Lines before and after `around` in one read, so both halves
                 // are of one version, at most `bytes` on either side.
@@ -1260,10 +1231,7 @@ impl Workspace {
                     usize::try_from(bytes).unwrap_or(usize::MAX),
                 )?
             }
-            "doc.text" => {
-                let r: msg::DocText = args(op, m)?;
-                json!(self.doc_text(r.doc, r.start, r.end)?)
-            }
+            "doc.text" => self.serve::<msg::DocText>(client, m)?,
             "doc.line_start" => {
                 let r: msg::DocLineStart = args(op, m)?;
                 let mut docs = self.docs.lock().unwrap();
@@ -1273,12 +1241,7 @@ impl Workspace {
                     pos: d.buffer.resolve_line_byte_offset(r.line)
                 })
             }
-            "doc.unshown" => {
-                let _: msg::DocUnshown = args(op, m)?;
-                json!(msg::Unshown {
-                    docs: self.unshown_docs()
-                })
-            }
+            "doc.unshown" => self.serve::<msg::DocUnshown>(client, m)?,
             "doc.unsaved" => {
                 let r: msg::DocUnsaved = args(op, m)?;
                 let mut docs = self.docs.lock().unwrap();
@@ -1309,38 +1272,13 @@ impl Workspace {
                     &left.0, &right.0, left.1, right.1
                 ))
             }
-            "doc.edit" => {
-                let r: msg::DocEdit = args(op, m)?;
-                json!(msg::Edited {
-                    version: self.doc_edit(client, r.doc, r.base, r.ops)?
-                })
-            }
-            "doc.save" => {
-                let r: msg::DocSave = args(op, m)?;
-                json!(self.doc_save(r.doc, r.force)?)
-            }
-            "doc.save_as" => json!(self.save_as(args(op, m)?)?),
-            "doc.set_auto_revert" => {
-                let r: msg::DocSetAutoRevert = args(op, m)?;
-                self.doc_set_auto_revert(r.doc, r.on)?;
-                json!(msg::Empty {})
-            }
-            "doc.changed_on_disk" => {
-                let r: msg::DocChangedOnDisk = args(op, m)?;
-                json!(msg::ChangedOnDisk {
-                    mtime_ms: self.doc_changed_on_disk(r.doc)?.map(epoch_ms),
-                })
-            }
-            "doc.saved_externally" => {
-                let r: msg::DocSavedExternally = args(op, m)?;
-                json!(self.doc_saved_externally(r.doc)?)
-            }
-            "doc.torn_write" => {
-                let r: msg::DocTornWrite = args(op, m)?;
-                let mtime = std::time::UNIX_EPOCH + Duration::from_millis(r.mtime_ms);
-                self.doc_torn_write(r.doc, ws.resolve(&r.path), mtime)?;
-                json!(msg::Empty {})
-            }
+            "doc.edit" => self.serve::<msg::DocEdit>(client, m)?,
+            "doc.save" => self.serve::<msg::DocSave>(client, m)?,
+            "doc.save_as" => self.serve::<msg::DocSaveAs>(client, m)?,
+            "doc.set_auto_revert" => self.serve::<msg::DocSetAutoRevert>(client, m)?,
+            "doc.changed_on_disk" => self.serve::<msg::DocChangedOnDisk>(client, m)?,
+            "doc.saved_externally" => self.serve::<msg::DocSavedExternally>(client, m)?,
+            "doc.torn_write" => self.serve::<msg::DocTornWrite>(client, m)?,
 
             "term.open" => {
                 let r: msg::TermOpen = args(op, m)?;
@@ -1744,7 +1682,7 @@ impl Workspace {
     /// recovery, or left by the last client to let them go), for a client
     /// to show them. The unsaved text the workspace's root left in the
     /// recovery store that nobody holds comes back first.
-    pub fn unshown_docs(&self) -> Vec<msg::UnshownDoc> {
+    fn unshown_docs(&self) -> Vec<msg::UnshownDoc> {
         let mut docs = self.docs.lock().unwrap();
         if let Some(recovery) = self.recovery.get() {
             let restored = recovery.restore(&mut docs, &self.ws.fs(), &self.meta().stable_id);
@@ -1812,12 +1750,7 @@ impl Workspace {
     /// The editor's own save of document `doc` (with sudo) failed part-way
     /// through writing its file, leaving it at `mtime`: that is no one
     /// else's change.
-    pub fn doc_torn_write(
-        &self,
-        doc: u64,
-        path: PathBuf,
-        mtime: std::time::SystemTime,
-    ) -> Result<()> {
+    fn doc_torn_write(&self, doc: u64, path: PathBuf, mtime: std::time::SystemTime) -> Result<()> {
         self.docs
             .lock()
             .unwrap()
@@ -2003,7 +1936,7 @@ impl Workspace {
     /// `didOpen`), and the `line_ending` and `encoding` the next save
     /// writes (the document is then modified). Every client holding it gets
     /// `doc.info`.
-    pub fn doc_set(&self, r: msg::DocSet) -> Result<docs::DocInfo> {
+    fn doc_set(&self, r: msg::DocSet) -> Result<docs::DocInfo> {
         let mut docs = self.docs.lock().unwrap();
         let d = docs.get(r.doc)?;
         if let Some(name) = r.line_ending.as_deref() {
@@ -2067,16 +2000,6 @@ impl Workspace {
     /// The language server sees the old URI closed and the new one opened;
     /// the document's clients get `doc.renamed` (`from`: the old path, or
     /// null) and `doc.saved`.
-    /// Write document `doc` to the file at `path`, which it is the
-    /// document of from then on; `overwrite` a file there.
-    pub fn doc_save_as(&self, doc: u64, path: &Path, overwrite: bool) -> Result<docs::DocInfo> {
-        self.save_as(msg::DocSaveAs {
-            doc,
-            path: path.to_string_lossy().into_owned(),
-            overwrite,
-        })
-    }
-
     fn save_as(&self, r: msg::DocSaveAs) -> Result<docs::DocInfo> {
         let path = self.ws.resolve(&r.path);
         let overwrite = r.overwrite;
@@ -2130,38 +2053,26 @@ impl Workspace {
         }
     }
 
-    /// Rename or move a file or folder. Documents open on it (or in it)
-    /// follow: their path and language change, their language servers are
-    /// told (`didClose` of the old name, `didOpen` of the new), and their
-    /// clients get `doc.renamed`. Held under the documents lock, so no
-    /// document opens or saves meanwhile.
-    /// Move the file or folder `from` to `to` on the host, and every
-    /// document at or under it with it (their clients and language servers
-    /// told): the editor's file explorer moves through this too.
-    pub fn fs_rename(&self, from: &Path, to: &Path) -> Result<()> {
-        self.rename(from, to)
-    }
-
     /// `fs.create`: a folder, or an empty file; the language servers told.
-    pub fn fs_create(&self, path: &Path, dir: bool) -> Result<()> {
+    fn fs_create(&self, path: &Path, dir: bool) -> Result<()> {
         self.ws.create(path, dir)?;
         self.files_changed(&[(path.to_path_buf(), lsp::FileChange::Created)]);
         Ok(())
     }
 
-    /// `fs.delete`: the file or folder to the trash, its documents closed.
-    pub fn fs_delete(&self, path: &Path) -> Result<()> {
-        self.delete(path)
-    }
-
     /// `fs.copy`: `from` copied to `to` (into it, when a folder), never over
     /// an existing name; where it went.
-    pub fn fs_copy(&self, from: &Path, to: &Path) -> Result<PathBuf> {
+    fn fs_copy(&self, from: &Path, to: &Path) -> Result<PathBuf> {
         let to = self.ws.copy(from, to)?;
         self.files_changed(&[(to.clone(), lsp::FileChange::Created)]);
         Ok(to)
     }
 
+    /// `fs.rename`: move a file or folder. Documents open on it (or in it)
+    /// follow: their path and language change, their language servers are
+    /// told (`didClose` of the old name, `didOpen` of the new), and their
+    /// clients get `doc.renamed`. Held under the documents lock, so no
+    /// document opens or saves meanwhile.
     fn rename(&self, from: &Path, to: &Path) -> Result<()> {
         let mut docs = self.docs.lock().unwrap();
         Self::refuse_lazy(&mut docs, from, "moved")?;
@@ -2806,6 +2717,150 @@ fn replace_bytes(text: &[u8], from: &[u8], to: &[u8]) -> Vec<u8> {
         }
     }
     out
+}
+
+/// A request a client makes of its workspace, carried out by one handler
+/// whether it came as JSON ([`Workspace::dispatch`]) or from an editor in
+/// this process (its documents: `SharedDocs`).
+pub trait Op: msg::Request + serde::de::DeserializeOwned {
+    /// Carry it out for `client`.
+    fn run(self, w: &Workspace, client: u64) -> Result<Self::Reply>;
+}
+
+impl Op for msg::DocNew {
+    fn run(self, w: &Workspace, client: u64) -> Result<docs::DocInfo> {
+        Ok(w.doc_new(client))
+    }
+}
+
+impl Op for msg::DocOpen {
+    fn run(self, w: &Workspace, client: u64) -> Result<docs::DocInfo> {
+        match (self.untitled, self.path) {
+            // An untitled document kept for its unsaved text.
+            (Some(n), _) => w.doc_join_untitled(client, n),
+            (None, Some(path)) => w.doc_open(client, &path),
+            (None, None) => fail!(BadRequest, "doc.open: a path or an untitled number"),
+        }
+    }
+}
+
+impl Op for msg::DocClose {
+    /// `discard`: give up unsaved changes, unless other clients still hold
+    /// the document (`others` says how many).
+    fn run(self, w: &Workspace, client: u64) -> Result<msg::Closed> {
+        Ok(w.doc_close(client, self.doc, self.discard))
+    }
+}
+
+impl Op for msg::DocReload {
+    fn run(self, w: &Workspace, _: u64) -> Result<docs::DocInfo> {
+        w.doc_reload(self.doc, self.encoding.as_deref())
+    }
+}
+
+impl Op for msg::DocInfoGet {
+    fn run(self, w: &Workspace, _: u64) -> Result<docs::DocInfo> {
+        w.doc_info(self.doc)
+    }
+}
+
+impl Op for msg::DocSet {
+    fn run(self, w: &Workspace, _: u64) -> Result<docs::DocInfo> {
+        w.doc_set(self)
+    }
+}
+
+impl Op for msg::DocText {
+    fn run(self, w: &Workspace, _: u64) -> Result<msg::Text> {
+        w.doc_text(self.doc, self.start, self.end)
+    }
+}
+
+impl Op for msg::DocUnshown {
+    fn run(self, w: &Workspace, _: u64) -> Result<msg::Unshown> {
+        Ok(msg::Unshown {
+            docs: w.unshown_docs(),
+        })
+    }
+}
+
+impl Op for msg::DocEdit {
+    fn run(self, w: &Workspace, client: u64) -> Result<msg::Edited> {
+        Ok(msg::Edited {
+            version: w.doc_edit(client, self.doc, self.base, self.ops)?,
+        })
+    }
+}
+
+impl Op for msg::DocSave {
+    fn run(self, w: &Workspace, _: u64) -> Result<docs::DocInfo> {
+        w.doc_save(self.doc, self.force)
+    }
+}
+
+impl Op for msg::DocSaveAs {
+    fn run(self, w: &Workspace, _: u64) -> Result<docs::DocInfo> {
+        w.save_as(self)
+    }
+}
+
+impl Op for msg::DocSetAutoRevert {
+    fn run(self, w: &Workspace, _: u64) -> Result<msg::Empty> {
+        w.doc_set_auto_revert(self.doc, self.on)?;
+        Ok(msg::Empty {})
+    }
+}
+
+impl Op for msg::DocChangedOnDisk {
+    fn run(self, w: &Workspace, _: u64) -> Result<msg::ChangedOnDisk> {
+        Ok(msg::ChangedOnDisk {
+            mtime_ms: w.doc_changed_on_disk(self.doc)?.map(epoch_ms),
+        })
+    }
+}
+
+impl Op for msg::DocSavedExternally {
+    fn run(self, w: &Workspace, _: u64) -> Result<docs::DocInfo> {
+        w.doc_saved_externally(self.doc)
+    }
+}
+
+impl Op for msg::DocTornWrite {
+    fn run(self, w: &Workspace, _: u64) -> Result<msg::Empty> {
+        let mtime = std::time::UNIX_EPOCH + Duration::from_millis(self.mtime_ms);
+        w.doc_torn_write(self.doc, w.ws.resolve(&self.path), mtime)?;
+        Ok(msg::Empty {})
+    }
+}
+
+impl Op for msg::FsCreate {
+    fn run(self, w: &Workspace, _: u64) -> Result<msg::Empty> {
+        w.fs_create(&w.ws.resolve(&self.path), self.dir)?;
+        Ok(msg::Empty {})
+    }
+}
+
+impl Op for msg::FsRename {
+    fn run(self, w: &Workspace, _: u64) -> Result<msg::Empty> {
+        w.rename(&w.ws.resolve(&self.from), &w.ws.resolve(&self.to))?;
+        Ok(msg::Empty {})
+    }
+}
+
+impl Op for msg::FsDelete {
+    fn run(self, w: &Workspace, _: u64) -> Result<msg::Empty> {
+        w.delete(&w.ws.resolve(&self.path))?;
+        Ok(msg::Empty {})
+    }
+}
+
+impl Op for msg::FsCopy {
+    fn run(self, w: &Workspace, _: u64) -> Result<msg::Copied> {
+        let to = w.fs_copy(&w.ws.resolve(&self.from), &w.ws.resolve(&self.to))?;
+        Ok(msg::Copied {
+            path: to.to_string_lossy().into_owned(),
+        })
+    }
 }
 
 #[cfg(test)]
