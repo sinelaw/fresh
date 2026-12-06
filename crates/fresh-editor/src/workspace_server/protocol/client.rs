@@ -455,7 +455,7 @@ impl Client {
         rx
     }
 
-    /// Open a pipe: `agent.open` or `proc.pipe`.
+    /// Open a pipe (`proc.pipe`).
     pub async fn open_pipe<R>(&self, req: &R) -> Result<Pipe>
     where
         R: Request<Reply = msg::PipeOpened>,

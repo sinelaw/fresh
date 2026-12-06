@@ -518,12 +518,6 @@ Operations:
   `terminal.graphics` and the host's Workspace Trust; what it drew with
   the kitty graphics protocol answers `{cols, rows, width, height,
   png64}`, one PNG of the cells it took at `cell` pixels each)
-- `agent.open`: the editor's remote agent on the workspace's host as a
-  piped process (answers `{proc}`; its first output line says it is
-  ready), for a client that reaches the workspace's files and runs its
-  one-shot processes through the agent protocol, as the terminal editor
-  does. The server's own program, so it runs in a restricted workspace too
-  (`proc.run` and `proc.pipe` do not)
 - `lsp.call` (any request about a document: `{doc, method, params,
   pos}`; or about the workspace, such as `workspace/symbol`: `{language,
   method, params}`, to that language's running server), `lsp.status` (`{language:
