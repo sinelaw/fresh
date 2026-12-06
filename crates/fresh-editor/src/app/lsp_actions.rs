@@ -811,15 +811,11 @@ impl crate::app::window::Window {
                     let max_upward = crate::config::INDENT_FOLD_MAX_UPWARD_SCAN;
                     let est_ll = state.buffer.estimated_line_length();
 
-                    // A fully loaded buffer is scanned to the end of the
-                    // block, however large: the scan streams over memory and
-                    // stops where the block ends. A lazily loaded file loads
-                    // chunks as the scan reaches them, so it gets a budget.
-                    let max_scan_bytes = if state.buffer.is_large_file() {
-                        crate::config::INDENT_FOLD_MAX_SCAN_BYTES_LARGE_FILE
-                    } else {
-                        usize::MAX
-                    };
+                    // The scan streams over the buffer and stops where the
+                    // block ends, loading lazily loaded chunks as it goes. It
+                    // gives up past the budget: a fold that large makes every
+                    // frame's layout slow.
+                    let max_scan_bytes = crate::config::INDENT_FOLD_MAX_SCAN_BYTES;
 
                     // The upward header search and the line-boundary helpers
                     // read only loaded data, so load the lines around the
@@ -849,7 +845,7 @@ impl crate::app::window::Window {
                         }
                         FoldRangeSearch::NotFound => None,
                         FoldRangeSearch::TooLarge => Some(format!(
-                            "Block not folded: it runs past the {} MB fold scan limit for large files",
+                            "Block not folded: it is larger than the {} MB fold limit",
                             max_scan_bytes / (1024 * 1024)
                         )),
                     }

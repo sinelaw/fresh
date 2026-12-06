@@ -1796,3 +1796,44 @@ fn test_issue_3842_fold_block_larger_than_800k_large_file_mode() {
     config.editor.large_file_threshold_bytes = 3;
     assert_issue_3842_whole_block_folds(config, true);
 }
+
+/// A block larger than `INDENT_FOLD_MAX_SCAN_BYTES` is not folded, and the
+/// status bar says why, in a normal (fully loaded) buffer too. Folding it
+/// would make every frame's layout, and so every keypress, slow.
+#[test]
+fn test_fold_block_over_limit_is_reported_not_folded() {
+    let limit = fresh::config::INDENT_FOLD_MAX_SCAN_BYTES;
+    let mut content = String::from("{\n  \"block\": [\n");
+    let mut i = 0;
+    while content.len() <= limit + 64 * 1024 {
+        content.push_str(&format!("    {{\"id\": {i:07}, \"v\": \"xxxxxxxxxx\"}},\n"));
+        i += 1;
+    }
+    content.push_str("    {\"id\": 9999999, \"v\": \"last\"}\n  ],\n  \"after\": 1\n}\n");
+
+    let fixture = TestFixture::new("over_limit.json", &content).unwrap();
+    let mut harness =
+        EditorTestHarness::with_config(140, 30, fresh::config::Config::default()).unwrap();
+    harness.open_file(&fixture.path).unwrap();
+    assert!(
+        !harness.editor().active_state().buffer.is_large_file(),
+        "the buffer must be fully loaded: the limit applies in normal mode too"
+    );
+    harness.render().unwrap();
+
+    let header = content.find("  \"block\": [").unwrap();
+    let cursors = harness.editor_mut().active_cursors_mut();
+    cursors.primary_mut().position = header;
+    cursors.primary_mut().anchor = None;
+    harness.render().unwrap();
+
+    harness
+        .editor_mut()
+        .active_window_mut()
+        .toggle_fold_at_cursor();
+    harness.render().unwrap();
+
+    harness.assert_screen_not_contains("\"block\": [ ...");
+    harness.assert_screen_contains("\"id\": 0000000");
+    harness.assert_screen_contains("Block not folded");
+}
