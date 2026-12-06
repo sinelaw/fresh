@@ -243,7 +243,11 @@ export function urgency(state: AgentState | null): number {
  *  whose records carry no `cwd`, as a session moved to the background
  *  writes) is matched by `claudeFolderOf`: the folder Claude filed its
  *  transcript under, which is its directory encoded
- *  (`lib/claude_code_format.ts`). */
+ *  (`lib/claude_code_format.ts`). Only then: a session that recorded its
+ *  directory is compared by path. The encoding is lossy (`/a-b` and `/a/b`
+ *  both become `-a-b`), so a directory-less session from a directory whose
+ *  name collides with a covered one's is dropped too; rare, and the
+ *  alternative is a duplicate card for every such session. */
 export function withoutCovered(
   cards: readonly Card[],
   claudeFolderOf: (card: Card) => string | null = () => null,

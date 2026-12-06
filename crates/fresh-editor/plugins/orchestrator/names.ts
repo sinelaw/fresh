@@ -4,6 +4,12 @@
 // workspace.
 
 import { raw } from "../lib/widgets.ts";
+import {
+  autoSessionCounter as autoCounter,
+  claimAutoSessionName as claimName,
+  type CounterStore,
+  setAutoSessionCounter,
+} from "./name_counters.ts";
 import { spawnCollect } from "./shell.ts";
 
 const editor = getEditor();
@@ -22,24 +28,15 @@ export function sessionNameBaseFor(repoRoot: string): string {
   return slug.length > 0 ? slug : "session";
 }
 
-// The last number each project's auto-names reached, by name stem
-// (`sessionNameBaseFor`): one counter per project, so the first worktree of
-// one project is `<project>-1` whatever the others reached.
-const COUNTERS_KEY = "orchestrator.session_counters";
-
-function counters(): Record<string, number> {
-  const v = editor.getGlobalState(COUNTERS_KEY);
-  return v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, number>) : {};
-}
+// The editor's global state, as the counters' store.
+const store: CounterStore = {
+  get: (key) => editor.getGlobalState(key),
+  set: (key, value) => editor.setGlobalState(key, value),
+};
 
 // The last auto-name number issued for the project named `base`.
 export function autoSessionCounter(base: string): number {
-  const n = counters()[base];
-  return typeof n === "number" && Number.isFinite(n) ? n : 0;
-}
-
-function setAutoSessionCounter(base: string, n: number): void {
-  editor.setGlobalState(COUNTERS_KEY, { ...counters(), [base]: n });
+  return autoCounter(store, base);
 }
 
 // Advance the persisted counter past `name` when it is one of this project's
@@ -53,10 +50,7 @@ export function claimAutoSessionName(name: string): void {
   // provenance by passing the name only when it is the one the form
   // generated; all this does is advance that project's counter past its
   // number, monotonically, so a re-submit cannot walk it backwards.
-  const m = /^(.*)-(\d+)$/.exec(name);
-  if (!m) return;
-  const n = parseInt(m[2], 10);
-  if (n > autoSessionCounter(m[1])) setAutoSessionCounter(m[1], n);
+  claimName(store, name);
 }
 
 export async function nextAutoSessionName(
@@ -84,7 +78,7 @@ export async function nextAutoSessionName(
   // increment normally.
   const persist = options?.persist === true;
   const base = sessionNameBaseFor(repoRoot);
-  let next = autoSessionCounter(base) + 1;
+  let next = autoCounter(store, base) + 1;
 
   // Collect existing branch names that look like `<project>-N` so we
   // can skip past them. `git for-each-ref` is faster and tighter
@@ -109,7 +103,7 @@ export async function nextAutoSessionName(
     next += 1;
   }
   if (persist) {
-    setAutoSessionCounter(base, next);
+    setAutoSessionCounter(store, base, next);
   }
   return `${base}-${next}`;
 }
