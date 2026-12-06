@@ -126,6 +126,21 @@ pub struct Viewport {
     /// Whether wrapped continuation lines should be indented to match leading whitespace
     pub wrap_indent: bool,
 
+    /// The displayed buffer's tab size, which tabs are measured with when
+    /// deciding where wrapped rows end and how wide a hanging indent is.
+    /// Mirrors `BufferSettings::display_tab_size`, synced each frame when the
+    /// pane is placed (`place_pane`), so the scroll math agrees with the rows
+    /// the renderer draws.
+    ///
+    /// Until that first sync it holds the default of 4: a viewport that has
+    /// not been drawn yet does its wrap and scroll math with 4 even if the
+    /// buffer's tab size differs. Seeding it at creation would not remove the
+    /// need for the sync — the viewport is built without seeing the buffer
+    /// (`BufferViewState::new`), and Set Tab Size, a language change or an
+    /// `.editorconfig` re-resolve change the size under it later — so the
+    /// per-frame sync is the source of truth.
+    pub tab_size: usize,
+
     /// Column at which to wrap lines (None = viewport width)
     pub wrap_column: Option<usize>,
 
@@ -324,6 +339,7 @@ impl Viewport {
             horizontal_scroll_enabled: true,
             grid_wrap: false,
             wrap_indent: true,
+            tab_size: 4,
             wrap_column: None,
             compose_width: None,
             show_line_numbers: true,
@@ -725,6 +741,7 @@ impl Viewport {
                 effective_width,
                 wrap_config.gutter_width,
                 wrap_config.hanging_indent,
+                wrap_config.tab_size,
             ) as usize
                 + extra_virtual_rows;
         }
@@ -763,6 +780,7 @@ impl Viewport {
                     effective_width,
                     wrap_config.gutter_width,
                     wrap_config.hanging_indent,
+                    wrap_config.tab_size,
                 )
             };
             // The cache is keyed by `line_start`, so an entry is only
@@ -785,6 +803,7 @@ impl Viewport {
                     gutter_width: wrap_config.gutter_width as u16,
                     wrap_column: None,
                     hanging_indent: wrap_config.hanging_indent,
+                    tab_size: wrap_config.tab_size.min(u16::MAX as usize) as u16,
                     line_wrap_enabled: true,
                     // Grid mode returns before this cache path.
                     grid_wrap: false,
@@ -2445,6 +2464,7 @@ impl Viewport {
             true,
             self.wrap_indent,
         )
+        .with_tab_size(self.tab_size)
     }
 
     /// Grid-wrap column count: the capture-time terminal width stored in
@@ -2480,7 +2500,7 @@ impl Viewport {
             effective_width,
             wrap_config.gutter_width,
             wrap_config.hanging_indent,
-            4,
+            wrap_config.tab_size,
         )
     }
 
@@ -2502,6 +2522,7 @@ impl Viewport {
                 .max(2),
             gutter_width: config.gutter_width,
             hanging_indent: config.hanging_indent,
+            tab_size: config.tab_size,
         }
     }
 

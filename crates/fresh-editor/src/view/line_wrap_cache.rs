@@ -59,6 +59,9 @@ pub struct LineWrapKey {
     pub gutter_width: u16,
     pub wrap_column: Option<u32>,
     pub hanging_indent: bool,
+    /// The buffer's tab size: tabs are measured with it when wrapping, so a
+    /// line's row count depends on it.
+    pub tab_size: u16,
     pub line_wrap_enabled: bool,
     /// Terminal-grid wrap mode (fresh#2649): rows break at exact column
     /// boundaries (`effective_width` columns) with no word-boundary
@@ -139,6 +142,7 @@ pub fn layout_for_plain_text(
             content_width: effective_width,
             gutter_width,
             hanging_indent,
+            tab_size,
         },
         tab_size,
     )
@@ -305,6 +309,7 @@ pub fn count_visual_rows_for_text_with_soft_breaks(
     effective_width: usize,
     gutter_width: usize,
     hanging_indent: bool,
+    tab_size: usize,
 ) -> u32 {
     if soft_breaks_in_line.is_empty() {
         return count_visual_rows_for_text(
@@ -312,6 +317,7 @@ pub fn count_visual_rows_for_text_with_soft_breaks(
             effective_width,
             gutter_width,
             hanging_indent,
+            tab_size,
         );
     }
 
@@ -348,6 +354,7 @@ pub fn count_visual_rows_for_text_with_soft_breaks(
             effective_width,
             gutter_width,
             hanging_indent,
+            tab_size,
         ));
         // The renderer's `apply_soft_breaks` consumes the Space token
         // *at* the break position when one is present (see
@@ -368,6 +375,7 @@ pub fn count_visual_rows_for_text_with_soft_breaks(
         effective_width,
         gutter_width,
         hanging_indent,
+        tab_size,
     ));
     total.max(1)
 }
@@ -383,12 +391,19 @@ fn count_segment_rows_with_indent(
     effective_width: usize,
     gutter_width: usize,
     hanging_indent: bool,
+    tab_size: usize,
 ) -> u32 {
     if segment.is_empty() && leading_indent == 0 {
         return 1;
     }
     if leading_indent == 0 {
-        return count_visual_rows_for_text(segment, effective_width, gutter_width, hanging_indent);
+        return count_visual_rows_for_text(
+            segment,
+            effective_width,
+            gutter_width,
+            hanging_indent,
+            tab_size,
+        );
     }
     // Prepend the indent columns; this lets the renderer's word-wrap
     // see the same `current_line_width` it would after
@@ -398,7 +413,13 @@ fn count_segment_rows_with_indent(
         prefixed.push(' ');
     }
     prefixed.push_str(segment);
-    count_visual_rows_for_text(&prefixed, effective_width, gutter_width, hanging_indent)
+    count_visual_rows_for_text(
+        &prefixed,
+        effective_width,
+        gutter_width,
+        hanging_indent,
+        tab_size,
+    )
 }
 
 /// Count visual rows for a single line's text under the renderer's
@@ -414,6 +435,7 @@ pub fn count_visual_rows_for_text(
     effective_width: usize,
     gutter_width: usize,
     hanging_indent: bool,
+    tab_size: usize,
 ) -> u32 {
     use crate::view::wrap_machine::{WrapMachine, WrapRule};
     use fresh_core::api::ViewTokenWire;
@@ -429,6 +451,7 @@ pub fn count_visual_rows_for_text(
             content_width: effective_width,
             gutter_width,
             hanging_indent,
+            tab_size,
         },
     );
     (out.rows.len() as u32).max(1)
@@ -510,6 +533,7 @@ mod tests {
             gutter_width: 6,
             wrap_column: None,
             hanging_indent: false,
+            tab_size: 4,
             line_wrap_enabled: true,
             grid_wrap: false,
             cursor_sig: 0,
@@ -598,8 +622,8 @@ mod tests {
     #[test]
     fn empty_line_is_one_row() {
         for width in [5usize, 10, 42, 80, 120] {
-            assert_eq!(count_visual_rows_for_text("", width, 0, false), 1);
-            assert_eq!(count_visual_rows_for_text("", width, 6, false), 1);
+            assert_eq!(count_visual_rows_for_text("", width, 0, false, 4), 1);
+            assert_eq!(count_visual_rows_for_text("", width, 6, false, 4), 1);
         }
     }
 
@@ -610,7 +634,7 @@ mod tests {
         // "hello world" = 11 chars; at effective_width=80, gutter=6 →
         // available width = 74 > 11, must be 1 row.
         for text in ["hello", "hello world", "a b c d"] {
-            assert_eq!(count_visual_rows_for_text(text, 80, 6, false), 1);
+            assert_eq!(count_visual_rows_for_text(text, 80, 6, false, 4), 1);
         }
     }
 
@@ -634,7 +658,7 @@ mod tests {
             // effective_width must be > gutter to leave any available
             // width; start well above.
             for w in [10usize, 15, 20, 30, 50, 80, 120, 200] {
-                let rows = count_visual_rows_for_text(text, w, gutter, false);
+                let rows = count_visual_rows_for_text(text, w, gutter, false, 4);
                 if let Some(prev) = prev_rows {
                     assert!(
                         rows <= prev,
@@ -668,7 +692,7 @@ mod tests {
         ];
         for (text, w) in cases {
             assert!(
-                count_visual_rows_for_text(text, w, 0, false) >= 1,
+                count_visual_rows_for_text(text, w, 0, false, 4) >= 1,
                 "row count < 1 for text={:?}, width={}",
                 text,
                 w,
@@ -689,7 +713,7 @@ mod tests {
         let mut prev_rows: u32 = 0;
         for len in (0..=base.len()).step_by(5) {
             let prefix = &base[..len];
-            let rows = count_visual_rows_for_text(prefix, width, gutter, false);
+            let rows = count_visual_rows_for_text(prefix, width, gutter, false, 4);
             assert!(
                 rows >= prev_rows,
                 "prefix property violated: len={}, rows={}, prev_rows={}",
@@ -707,9 +731,9 @@ mod tests {
         let text = "word00 word01 word02 word03 word04 word05 word06 word07 word08 word09";
         let w = 30usize;
         let g = 4usize;
-        let r1 = count_visual_rows_for_text(text, w, g, false);
+        let r1 = count_visual_rows_for_text(text, w, g, false, 4);
         for _ in 0..16 {
-            let r = count_visual_rows_for_text(text, w, g, false);
+            let r = count_visual_rows_for_text(text, w, g, false, 4);
             assert_eq!(r, r1, "non-deterministic row count");
         }
     }
@@ -826,7 +850,7 @@ mod tests {
         let line_start = 1043usize;
         let breaks = [(line_start + 17, 0u16)];
         let rows =
-            count_visual_rows_for_text_with_soft_breaks(text, line_start, &breaks, 80, 6, false);
+            count_visual_rows_for_text_with_soft_breaks(text, line_start, &breaks, 80, 6, false, 4);
         assert!(rows >= 1);
     }
 
@@ -906,10 +930,10 @@ mod tests {
                 .collect();
 
             let rows = count_visual_rows_for_text_with_soft_breaks(
-                &text, line_start, &breaks, width, gutter, hanging,
+                &text, line_start, &breaks, width, gutter, hanging, 4,
             );
             let again = count_visual_rows_for_text_with_soft_breaks(
-                &text, line_start, &breaks, width, gutter, hanging,
+                &text, line_start, &breaks, width, gutter, hanging, 4,
             );
             assert_eq!(
                 rows, again,
@@ -934,7 +958,7 @@ mod tests {
             }
             good.sort_unstable();
             let rows = count_visual_rows_for_text_with_soft_breaks(
-                &text, line_start, &good, width, gutter, hanging,
+                &text, line_start, &good, width, gutter, hanging, 4,
             );
             assert!(
                 rows as usize > good.len(),

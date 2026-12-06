@@ -24,7 +24,17 @@ pub const TAB_WIDTH: usize = 8;
 /// Calculate tab expansion width at a given column
 #[inline]
 pub fn tab_expansion_width(col: usize) -> usize {
-    TAB_WIDTH - (col % TAB_WIDTH)
+    tab_expansion_width_with(col, TAB_WIDTH)
+}
+
+/// Calculate tab expansion width at a given column for a given tab size.
+///
+/// A `tab_size` of 0 is treated as [`TAB_WIDTH`], so a misconfigured size
+/// can never divide by zero.
+#[inline]
+pub fn tab_expansion_width_with(col: usize, tab_size: usize) -> usize {
+    let tab_size = if tab_size == 0 { TAB_WIDTH } else { tab_size };
+    tab_size - (col % tab_size)
 }
 
 /// Per-line mappings that support all visual layout operations with O(1) lookups
@@ -166,6 +176,12 @@ impl LineMappingsBuilder {
 /// This is the canonical function for visual width calculation.
 /// Use this instead of `str_width()` when the text may contain ANSI codes or tabs.
 pub fn visual_width(s: &str, start_col: usize) -> usize {
+    visual_width_with_tab_size(s, start_col, TAB_WIDTH)
+}
+
+/// [`visual_width`] with tabs expanded to `tab_size`-column stops, as the
+/// editor's view pipeline expands them for a buffer.
+pub fn visual_width_with_tab_size(s: &str, start_col: usize, tab_size: usize) -> usize {
     crate::counters::work::add_text_bytes_measured(s.len() as u64);
     if !s.contains('\x1b') && !s.contains('\t') {
         // Fast path: no special handling needed
@@ -180,7 +196,7 @@ pub fn visual_width(s: &str, start_col: usize) -> usize {
             continue; // ANSI escape char, skip
         }
         if ch == '\t' {
-            col += tab_expansion_width(col);
+            col += tab_expansion_width_with(col, tab_size);
         } else {
             col += char_width(ch);
         }
@@ -238,6 +254,7 @@ pub fn wrap_str_to_width(text: &str, wrap_width: usize) -> Vec<Range<usize>> {
             content_width: wrap_width,
             gutter_width: 0,
             hanging_indent: false,
+            tab_size: TAB_WIDTH,
         },
     );
 

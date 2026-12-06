@@ -433,6 +433,7 @@ pub(super) fn build_view_data(
             effective_width,
             gutter_width,
             hanging_indent,
+            state.buffer_settings.display_tab_size(),
             // Resuming at the anchor's carry is what makes a mid-line start
             // produce the same rows the line-start build would have.
             resume_carry,

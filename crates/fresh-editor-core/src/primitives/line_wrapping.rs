@@ -43,6 +43,11 @@ pub struct WrapConfig {
     /// preference, no gutter, no hanging indent — matching the live PTY
     /// grid. The other width fields are ignored by grid-aware consumers.
     pub grid_cols: Option<usize>,
+    /// Columns per tab stop for word wrap — the buffer's `tab_size`, which
+    /// the view pipeline expands tabs to. Defaults to
+    /// [`TAB_WIDTH`](crate::primitives::visual_layout::TAB_WIDTH); set it with
+    /// [`with_tab_size`](Self::with_tab_size).
+    pub tab_size: usize,
 }
 
 impl WrapConfig {
@@ -74,7 +79,14 @@ impl WrapConfig {
             gutter_width,
             hanging_indent,
             grid_cols: None,
+            tab_size: crate::primitives::visual_layout::TAB_WIDTH,
         }
+    }
+
+    /// Measure tabs with `tab_size`-column stops when wrapping.
+    pub fn with_tab_size(mut self, tab_size: usize) -> Self {
+        self.tab_size = tab_size;
+        self
     }
 
     /// Terminal-grid wrap configuration: exact-column breaks every `cols`
@@ -88,6 +100,7 @@ impl WrapConfig {
             gutter_width: 0,
             hanging_indent: false,
             grid_cols: Some(cols),
+            tab_size: crate::primitives::visual_layout::TAB_WIDTH,
         }
     }
 }
