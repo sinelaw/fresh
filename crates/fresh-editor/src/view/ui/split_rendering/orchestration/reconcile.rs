@@ -157,6 +157,10 @@ pub(crate) fn place_pane(
     let _span = tracing::trace_span!("place_pane").entered();
     super::super::instrument::count_pane_placement();
     let line_wrap = viewport.line_wrap_enabled;
+    // The viewport's scroll math wraps with the buffer's tab size; keep it in
+    // step with the setting, which can change under it (Set Tab Size, a
+    // language or `.editorconfig` re-resolve).
+    viewport.tab_size = state.buffer_settings.display_tab_size();
 
     // The buffer's shared margin state is what the readers between frames
     // (mouse mapping, `left_total_width`) consult. It holds the last

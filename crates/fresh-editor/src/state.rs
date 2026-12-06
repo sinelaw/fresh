@@ -243,6 +243,16 @@ impl Default for BufferSettings {
 }
 
 impl BufferSettings {
+    /// Columns per tab stop as the view pipeline expands tabs: `tab_size`,
+    /// with a degenerate 0 read as 4. Wrapping measures tabs with this, so the
+    /// rows it decides and the rows drawn agree (issue #3841).
+    pub fn display_tab_size(&self) -> usize {
+        match self.tab_size {
+            0 => 4,
+            n => n,
+        }
+    }
+
     /// Stamp a resolved global + per-language configuration onto this
     /// buffer's settings. Together with [`EditorState::apply_buffer_config`]
     /// this is THE single place language-dependent settings land on a buffer

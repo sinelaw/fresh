@@ -2118,6 +2118,7 @@ mod tests {
                 content_width: width - 1,
                 gutter_width: 0,
                 hanging_indent: false,
+                tab_size: 4,
             },
             view_mode: crate::view::line_wrap_cache::CacheViewMode::Source,
         };

@@ -2235,6 +2235,7 @@ mod tests {
                 content_width: width,
                 gutter_width: 0,
                 hanging_indent: false,
+                tab_size: 4,
             },
             view_mode: CacheViewMode::Source,
         }
@@ -3633,6 +3634,7 @@ mod tests {
                 content_width: 40,
                 gutter_width: 0,
                 hanging_indent: false,
+                tab_size: 4,
             },
             0,
             &decorations,

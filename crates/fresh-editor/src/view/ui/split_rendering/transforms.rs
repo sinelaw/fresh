@@ -33,7 +33,14 @@ pub(crate) fn apply_wrapping_transform(
     gutter_width: usize,
     hanging_indent: bool,
 ) -> Vec<ViewTokenWire> {
-    apply_wrapping_transform_from(tokens, content_width, gutter_width, hanging_indent, None)
+    apply_wrapping_transform_from(
+        tokens,
+        content_width,
+        gutter_width,
+        hanging_indent,
+        crate::primitives::visual_layout::TAB_WIDTH,
+        None,
+    )
 }
 
 /// As [`apply_wrapping_transform`], resuming from a previous row's carry.
@@ -47,12 +54,14 @@ pub(crate) fn apply_wrapping_transform_from(
     content_width: usize,
     gutter_width: usize,
     hanging_indent: bool,
+    tab_size: usize,
     carry: Option<crate::view::wrap_machine::RowCarry>,
 ) -> Vec<ViewTokenWire> {
     let rule = WrapRule::Word {
         content_width,
         gutter_width,
         hanging_indent,
+        tab_size,
     };
     // Guard against a pane too narrow to wrap in, which would otherwise produce
     // one `Break` per character.
