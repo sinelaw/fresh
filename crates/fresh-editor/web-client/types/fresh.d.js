@@ -2,11 +2,6 @@
 // (`../typecheck.sh`). Declarations only: nothing here runs. The workspace
 // server's replies are in `wire.d.js`, generated from the server's types.
 
-// A window's id: its workspace's durable identity (`ws-…`), as the server
-// names the workspace (`WorkspaceEntry.id`) and every request about it
-// names it (`workspace`). The editor's `WindowId`.
-/** type WindowId = String */
-
 // An edit primitive over byte offsets (ot.js); an edit is a sequence of them.
 /** type Op = {t: "ins", pos: Number, text: String} | {t: "del", pos: Number, len: Number} */
 // An op as a document's log has it: with the newlines it inserted or

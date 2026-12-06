@@ -208,6 +208,24 @@ pub struct WorkspaceOpen {
     /// The dock folder it goes in (`""`: the top level).
     #[serde(default, deserialize_with = "null_default")]
     pub folder: String,
+    /// The id it takes when it is a new workspace: one the server minted
+    /// beforehand (`window.mint`) for the window being prepared for it,
+    /// which grows into it, as the editor's preparing window does (default:
+    /// a new one). A folder open already, or asleep, is that workspace,
+    /// with its own id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<WindowId>,
+}
+
+/// A window's id, minted for one being prepared before its workspace is
+/// open (`WindowId::generate`, the editor's own minting): the id the
+/// workspace takes when it opens (`workspace.open`'s `id`).
+#[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
+pub struct WindowMint {}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct MintedWindow {
+    pub id: WindowId,
 }
 
 /// A new worktree's branch (default: `<repo>-N`) and the branch it is cut
@@ -2308,6 +2326,7 @@ requests! {
     Hello = "hello" -> HelloReply;
     WorkspaceHello = "workspace.hello" -> Value;
     WorkspaceOpen = "workspace.open" -> WorkspaceOpened;
+    WindowMint = "window.mint" -> MintedWindow;
     WorkspaceTrust = "workspace.trust" -> Empty, ordered;
 
     // the editor's keymap and settings

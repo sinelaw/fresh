@@ -421,7 +421,11 @@ Operations:
   text}]}`; a download's answer comes later, to every client, as the
   `detection.rules` event. One set for the process: every client shows the
   server's reading.
-- `workspace.open` (`{root, host, trusted, agent, worktree, name, folder}`; `host`
+- `window.mint` (`{}`): a new window's id (`{id}`), minted as the editor
+  mints one (`WindowId::generate`), for a window prepared before its
+  workspace is opened; `workspace.open` naming it (`id`) opens the
+  workspace under it.
+- `workspace.open` (`{root, host, trusted, agent, worktree, name, folder, id}`; `host`
   is `{kind: "local"}`, `{kind: "ssh", target, identity, options}` (an
   identity file and more `ssh` arguments, both optional), `{kind: "container", id}`
   or `{kind: "agent"}`; `~` is the home folder on that host; a folder
@@ -430,7 +434,9 @@ Operations:
   `agent_resume` takes it up again after a restart;
   `worktree: {branch, base}` makes a new git worktree of the folder's
   repository and opens that, also `trusted` only; `name` and `folder` place
-  it in the dock; answers `{workspace, agent}`), `workspace.close`
+  it in the dock; `id`, from `window.mint`, is the id a newly opened
+  workspace takes (refused when another workspace has it); answers
+  `{workspace, agent}`), `workspace.close`
   (`{workspace, discard, remove_worktree}`: stops its terminals, processes
   and language servers; refused with `unsaved` while it holds unsaved
   documents, unless `discard`; `remove_worktree` deletes its worktree, the
