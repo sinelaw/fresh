@@ -128,8 +128,17 @@ pub struct Viewport {
 
     /// The displayed buffer's tab size, which tabs are measured with when
     /// deciding where wrapped rows end and how wide a hanging indent is.
-    /// Mirrors `BufferSettings::tab_size`; synced each frame when the pane is
-    /// placed, so the scroll math agrees with the rows the renderer draws.
+    /// Mirrors `BufferSettings::display_tab_size`, synced each frame when the
+    /// pane is placed (`place_pane`), so the scroll math agrees with the rows
+    /// the renderer draws.
+    ///
+    /// Until that first sync it holds the default of 4: a viewport that has
+    /// not been drawn yet does its wrap and scroll math with 4 even if the
+    /// buffer's tab size differs. Seeding it at creation would not remove the
+    /// need for the sync — the viewport is built without seeing the buffer
+    /// (`BufferViewState::new`), and Set Tab Size, a language change or an
+    /// `.editorconfig` re-resolve change the size under it later — so the
+    /// per-frame sync is the source of truth.
     pub tab_size: usize,
 
     /// Column at which to wrap lines (None = viewport width)

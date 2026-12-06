@@ -851,7 +851,8 @@ impl crate::app::window::Window {
             gutter,
             true,
             vs.buffer_tab_state().viewport.wrap_indent,
-        );
+        )
+        .with_tab_size(state.buffer_settings.display_tab_size());
         Some(wrap.first_line_width)
     }
 }
