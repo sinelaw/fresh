@@ -157,6 +157,24 @@
 
 /** type DocTextReply = {text: Text, version: Number} */
 
+// A window of a document's text: bytes `start` to `end`, of a document
+// `len` bytes long at log version `version`, starting at line
+// `first_line` (none: the document has no line index yet). A window of a
+// huge line starts or ends inside it: `head_cut`, its first line starts
+// before `start`; `tail_cut`, its last line goes on past `end`.
+/** type DocWindowReply = {
+ *   start: Number,
+ *   end: Number,
+ *   text: Text,
+ *   first_line: Number | Null,
+ *   bof: Boolean,
+ *   eof: Boolean,
+ *   head_cut: Boolean,
+ *   tail_cut: Boolean,
+ *   len: Number,
+ *   version: Number,
+ * } */
+
 /** type Edited = {version: Number} */
 
 // A key or chord and the editor action it runs.
@@ -425,8 +443,9 @@
  *   master_fd: Number | Null,
  * } */
 
-// Inserted text: a string when its bytes are UTF-8, else the bytes.
-/** type Text = String | {raw: Number[]} */
+// Bytes of a document, in order: its UTF-8 runs (strings) and the bytes
+// that are part of no character (numbers).
+/** type Text = (String | Number)[] */
 
 // Color carried by a `ViewTokenStyle`. Untagged so JSON plugins can
 // keep passing `[r, g, b]` arrays, while richer themes can use named

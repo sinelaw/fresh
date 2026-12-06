@@ -2346,7 +2346,7 @@ mod tests {
                 .unwrap()["text"]
                 .clone()
         };
-        assert_eq!((text(c1), text(c2)), (json!("one\n"), json!("two\n")));
+        assert_eq!((text(c1), text(c2)), (json!(["one\n"]), json!(["two\n"])));
 
         // A terminal's output goes to its workspace's clients only.
         let t = orch
@@ -2469,7 +2469,7 @@ mod tests {
         orch.dispatch(
             c1,
             "doc.edit",
-            &json!({"doc": doc, "base": 0, "ops": [{"t": "ins", "pos": 0, "text": "x"}]}),
+            &json!({"doc": doc, "base": 0, "ops": [{"t": "ins", "pos": 0, "text": ["x"]}]}),
         )
         .unwrap();
         orch.dispatch(c1, "term.open", &json!({"command": "sleep 7303"}))
@@ -3215,7 +3215,7 @@ mod tests {
         orch.dispatch(
             a,
             "doc.edit",
-            &json!({"doc": right, "base": 0, "ops": [{"t": "ins", "pos": 0, "text": "zero\n"}]}),
+            &json!({"doc": right, "base": 0, "ops": [{"t": "ins", "pos": 0, "text": ["zero\n"]}]}),
         )
         .unwrap();
         let got = orch
@@ -3258,7 +3258,7 @@ mod tests {
         orch.dispatch(
             a,
             "doc.edit",
-            &json!({"doc": doc, "base": 0, "ops": [{"t": "ins", "pos": 4, "text": "TWO "}]}),
+            &json!({"doc": doc, "base": 0, "ops": [{"t": "ins", "pos": 4, "text": ["TWO "]}]}),
         )
         .unwrap();
         let after: crate::workspace_server::protocol::msg::Unsaved =
@@ -3359,7 +3359,7 @@ mod tests {
         orch.dispatch(
             a,
             "doc.edit",
-            &json!({"doc": doc, "base": 0, "ops": [{"t": "ins", "pos": 0, "text": "// a\n// b\n"}]}),
+            &json!({"doc": doc, "base": 0, "ops": [{"t": "ins", "pos": 0, "text": ["// a\n// b\n"]}]}),
         )
         .unwrap();
         let got = get();
@@ -3370,7 +3370,7 @@ mod tests {
         orch.dispatch(
             a,
             "doc.edit",
-            &json!({"doc": doc, "base": 1, "ops": [{"t": "del", "pos": at, "len": "fn b() {".len()}, {"t": "ins", "pos": at, "text": "struct S {"}]}),
+            &json!({"doc": doc, "base": 1, "ops": [{"t": "del", "pos": at, "len": "fn b() {".len()}, {"t": "ins", "pos": at, "text": ["struct S {"]}]}),
         )
         .unwrap();
         // No folds kept: the editor leaves the field out.
@@ -3394,7 +3394,7 @@ mod tests {
         orch.dispatch(
             a,
             "doc.edit",
-            &json!({"doc": untitled, "base": 0, "ops": [{"t": "ins", "pos": 0, "text": "one\ntwo\n"}]}),
+            &json!({"doc": untitled, "base": 0, "ops": [{"t": "ins", "pos": 0, "text": ["one\ntwo\n"]}]}),
         )
         .unwrap();
         orch.dispatch(

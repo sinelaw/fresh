@@ -455,7 +455,14 @@ Operations:
   `doc.window` (`{around, before, after, bytes}`: lines around a byte, at
   most `bytes` on either side; a window of a huge line starts or ends inside
   it, on a character boundary, and says so with `head_cut` / `tail_cut`),
-  `doc.text`, `doc.line_start`, `doc.edit`, `doc.unsaved`
+  `doc.text`, `doc.line_start`, `doc.edit`, `doc.unsaved`. A document's
+  text travels as its bytes exactly (`Text`, in a window, in `doc.text`
+  and in an insertion, sent or logged): an array of its UTF-8 runs
+  (strings) and of the bytes that are part of no character (numbers),
+  which the page holds as the lone surrogates U+DC80..U+DCFF, counts as
+  one byte each and draws `<XX>`, as the terminal editor does (a binary
+  file's window is a byte at a time past ASCII). Then
+  `doc.unsaved`
   (`{version, ranges}`: where the document differs from its saved text,
   the editor's own diff, at that log version),
   `doc.save` (`force` to overwrite an external change; an untitled
