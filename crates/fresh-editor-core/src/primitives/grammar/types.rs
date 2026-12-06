@@ -3559,13 +3559,19 @@ mod tests {
     /// The scope stack at the first byte of `needle` on each line of `src`
     /// that contains it, parsed with the grammar `.sh` resolves to.
     fn bash_scopes_at(src: &str, needle: &str) -> Vec<String> {
+        scopes_at_by_extension("sh", src, needle)
+    }
+
+    /// The scope stack at the first byte of `needle` on each line of `src`
+    /// that contains it, parsed with the grammar `.{ext}` resolves to.
+    fn scopes_at_by_extension(ext: &str, src: &str, needle: &str) -> Vec<String> {
         use syntect::parsing::{ParseState, ScopeStack};
 
         let registry = GrammarRegistry::default();
         let syntax_set = registry.syntax_set();
         let syntax = syntax_set
-            .find_syntax_by_extension("sh")
-            .expect("`.sh` should resolve to the Bash grammar");
+            .find_syntax_by_extension(ext)
+            .unwrap_or_else(|| panic!("`.{ext}` should resolve to a grammar"));
         let mut state = ParseState::new(syntax);
         let mut scopes = ScopeStack::new();
         let mut found = Vec::new();
@@ -3639,6 +3645,111 @@ mod tests {
                 "`echo CANARY` should be a top-level builtin in {src:?}, scopes were {:?}",
                 at_echo[0]
             );
+        }
+    }
+
+    /// Nix indented strings (`''…''`) only have three escapes: `'''`, `''$`
+    /// and `''\` followed by a character. A lone `'` is literal text, but the
+    /// grammar scoped any `'x` as an escape, so `echo 'ABC'` inside a
+    /// `postPatch = '' … ''` block was drawn in the escape colour (#3852).
+    #[test]
+    fn test_nix_indented_string_single_quote_is_literal() {
+        let src = "{\n  postPatch = ''\n    echo 'ABC'\n    x '''y ''$z ''\\n\n  '';\n}\n";
+        for needle in ["'ABC", "C'"] {
+            let at = scopes_at_by_extension("nix", src, needle);
+            assert_eq!(at.len(), 1, "{needle:?}");
+            assert!(
+                at[0].contains("string.quoted.indented.nix")
+                    && !at[0].contains("constant.character.escape"),
+                "{needle:?} should be plain string text, scopes were {:?}",
+                at[0]
+            );
+        }
+        for needle in ["'''", "''$", "''\\"] {
+            let at = scopes_at_by_extension("nix", src, needle);
+            assert_eq!(at.len(), 1, "{needle:?}");
+            assert!(
+                at[0].contains("constant.character.escape.nix"),
+                "{needle:?} should be an escape, scopes were {:?}",
+                at[0]
+            );
+        }
+        // The string still closes at `''`, so the code after it is not string.
+        let after = scopes_at_by_extension("nix", src, "}");
+        assert_eq!(after.len(), 1);
+        assert!(!after[0].contains("string"), "{:?}", after[0]);
+    }
+
+    /// Racket identifiers may contain `-`, `/`, `?`, `!`, `>` and more, so a
+    /// keyword must end at a Racket delimiter, not at a regex `\b`. With `\b`,
+    /// `for-syntax` lit up `for`, `module-begin` lit up `module`, and so on,
+    /// while operator-like names such as `->` and `+` never matched (#3872).
+    #[test]
+    fn test_racket_keywords_respect_identifier_boundaries() {
+        let scope_of = |src: &str, needle: &str| -> String {
+            let at = scopes_at_by_extension("rkt", src, needle);
+            assert_eq!(at.len(), 1, "{src:?} / {needle:?}");
+            at.into_iter().next().unwrap()
+        };
+        // Names that merely start with a keyword are not that keyword.
+        for (src, needle) in [
+            ("(for-syntax x)\n", "for-syntax"),
+            ("(define-syntax-parameter x 1)\n", "define-syntax-parameter"),
+            ("(module-begin x)\n", "module-begin"),
+            ("(syntax-parameter-value x)\n", "syntax-parameter-value"),
+            ("(list-tail x 1)\n", "list-tail"),
+            ("(if-let x)\n", "if-let"),
+        ] {
+            let scopes = scope_of(src, needle);
+            assert!(
+                !scopes.contains("keyword") && !scopes.contains("support.function"),
+                "{needle:?} is not a keyword, scopes were {scopes:?}"
+            );
+            assert!(scopes.contains("variable.function.racket"), "{scopes:?}");
+        }
+        // Real keywords, including ones made of non-word characters.
+        for (src, needle, scope) in [
+            (
+                "(for ([i 3]) i)\n",
+                "for",
+                "keyword.control.iteration.racket",
+            ),
+            (
+                "(define-syntax x 1)\n",
+                "define-syntax",
+                "keyword.declaration.racket",
+            ),
+            (
+                "(module m racket)\n",
+                "module",
+                "keyword.control.import.racket",
+            ),
+            ("(set! x 1)\n", "set!", "keyword.control.racket"),
+            ("(-> any/c any)\n", "->", "keyword.control.contract.racket"),
+            ("(+ 1 2)\n", "+", "support.function.builtin.racket"),
+            ("(null? x)\n", "null?", "support.function.builtin.racket"),
+        ] {
+            let scopes = scope_of(src, needle);
+            assert!(scopes.contains(scope), "{needle:?}: {scopes:?}");
+        }
+        // Digits and `null` inside an identifier are not literals.
+        for (src, needle) in [("(f vec-2)\n", "2"), ("(f my-null)\n", "null")] {
+            let scopes = scope_of(src, needle);
+            assert!(
+                !scopes.contains("constant"),
+                "{needle:?} in {src:?} is part of an identifier, scopes were {scopes:?}"
+            );
+        }
+        for (src, needle, scope) in [
+            ("(f 42)\n", "42", "constant.numeric.racket"),
+            ("(f -1)\n", "-1", "constant.numeric.racket"),
+            ("(f 1/2)\n", "1/2", "constant.numeric.rational.racket"),
+            ("(f #x1F)\n", "#x1F", "constant.numeric.hex.racket"),
+            ("(f null)\n", "null", "constant.language.null.racket"),
+            ("(f #t)\n", "#t", "constant.language.boolean.true.racket"),
+        ] {
+            let scopes = scope_of(src, needle);
+            assert!(scopes.contains(scope), "{needle:?}: {scopes:?}");
         }
     }
 

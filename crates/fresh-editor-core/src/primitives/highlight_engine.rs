@@ -584,6 +584,46 @@ const CHECKPOINT_INTERVAL: usize = 256;
 /// pathological edits whose effect doesn't converge.
 const CONVERGENCE_BUDGET: usize = 64 * 1024;
 
+fn is_utf8_continuation(byte: u8) -> bool {
+    byte & 0b1100_0000 == 0b1000_0000
+}
+
+/// `pos`, or the start of the character it falls inside. Reads at most four
+/// bytes; data that cannot be read leaves `pos` as it is.
+fn char_boundary_at_or_before(buffer: &Buffer, pos: usize) -> usize {
+    let len = buffer.len();
+    if pos == 0 || pos >= len {
+        return pos.min(len);
+    }
+    let window = buffer.slice_bytes(pos.saturating_sub(3)..pos + 1);
+    let Some((&at, before)) = window.split_last() else {
+        return pos;
+    };
+    if !is_utf8_continuation(at) {
+        return pos;
+    }
+    let continuation_before = before
+        .iter()
+        .rev()
+        .take_while(|&&b| is_utf8_continuation(b))
+        .count();
+    pos.saturating_sub(continuation_before + 1)
+}
+
+/// `pos`, or the end of the character it falls inside. Reads at most three
+/// bytes; data that cannot be read leaves `pos` as it is.
+fn char_boundary_at_or_after(buffer: &Buffer, pos: usize) -> usize {
+    let len = buffer.len();
+    if pos >= len {
+        return len;
+    }
+    let window = buffer.slice_bytes(pos..(pos + 3).min(len));
+    pos + window
+        .iter()
+        .take_while(|&&b| is_utf8_continuation(b))
+        .count()
+}
+
 /// Whether `pos` starts a line under `find_line_end`'s rules: after `\n`,
 /// or after a `\r` that no `\n` follows.
 fn is_line_start(buffer: &Buffer, pos: usize) -> bool {
@@ -1798,8 +1838,15 @@ impl TextMateEngine {
         context_bytes: usize,
     ) -> Vec<CachedSpan> {
         let buf_len = buffer.len();
-        let desired_parse_start = Self::desired_parse_start(buf_len, viewport_start, context_bytes);
-        let parse_end = (viewport_end + context_bytes).min(buf_len);
+        // The window is measured in bytes, so either end can land inside a
+        // multi-byte character; its text would then fail UTF-8 validation
+        // and the parse produce nothing for the whole viewport (#3871).
+        let desired_parse_start = char_boundary_at_or_before(
+            buffer,
+            Self::desired_parse_start(buf_len, viewport_start, context_bytes),
+        );
+        let parse_end =
+            char_boundary_at_or_after(buffer, (viewport_end + context_bytes).min(buf_len));
 
         let dirty = self.dirty_from.take();
         let cache_covers_viewport = self.cache_reaches(desired_parse_start, desired_parse_start);
@@ -3423,6 +3470,60 @@ mod tests {
             assert_eq!(engine.syntax_name(), Some(syntax), "{file}");
             assert!(engine.language().is_some(), "{file}");
         }
+    }
+
+    /// The parse window around the viewport is measured in bytes, so its
+    /// ends can fall inside a multi-byte character. The window's text then
+    /// failed UTF-8 validation and the parse produced nothing, leaving the
+    /// whole viewport plain — and since the same window comes back on every
+    /// redraw, it stayed plain until a scroll moved it (#3871: Racket files
+    /// whose header comments are CJK text, at some terminal sizes).
+    #[test]
+    fn test_parse_window_ending_inside_a_character_still_highlights() {
+        let registry =
+            GrammarRegistry::load(&crate::primitives::grammar::LocalGrammarLoader::embedded_only());
+        let theme = Theme::load_builtin(theme::THEME_LIGHT).unwrap();
+
+        let content = "#lang racket\n;渐进的插件管理器, 第9层\n(provide x)\n";
+        let buffer = Buffer::from_str(content, 0, test_fs());
+        let comment = content.find(';').unwrap();
+        let mid_char = content.find('渐').unwrap() + 1;
+        assert!(!content.is_char_boundary(mid_char));
+        for (viewport_end, context_bytes) in [(mid_char, 0), (comment + 1, mid_char - comment - 1)]
+        {
+            let mut engine = HighlightEngine::for_file(Path::new("m.rkt"), None, &registry);
+            let spans = engine.highlight_viewport(&buffer, 0, viewport_end, &theme, context_bytes);
+            assert!(
+                spans.iter().any(|s| s.range.contains(&comment)
+                    && s.category == Some(HighlightCategory::Comment)),
+                "no comment span for viewport_end {viewport_end}, context {context_bytes}"
+            );
+        }
+
+        // A file past `MAX_PARSE_BYTES` starts its window `context_bytes`
+        // before the viewport, so the start can split a character too.
+        let line = ";渐进的插件管理器\n";
+        let mut content = String::new();
+        while content.len() <= MAX_PARSE_BYTES + 64 * 1024 {
+            content.push_str(line);
+        }
+        let buffer = Buffer::from_str(&content, 0, test_fs());
+        let viewport_start = line.len() * (MAX_PARSE_BYTES / line.len());
+        let context_bytes = 2; // lands inside the previous line's last char
+        assert!(!content.is_char_boundary(viewport_start - context_bytes));
+        let mut engine = HighlightEngine::for_file(Path::new("m.rkt"), None, &registry);
+        let spans = engine.highlight_viewport(
+            &buffer,
+            viewport_start,
+            viewport_start + line.len(),
+            &theme,
+            context_bytes,
+        );
+        assert!(
+            spans.iter().any(|s| s.range.contains(&viewport_start)
+                && s.category == Some(HighlightCategory::Comment)),
+            "no comment span for a window starting inside a character"
+        );
     }
 
     #[test]
