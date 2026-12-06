@@ -8,7 +8,7 @@
 import { rpc, attempt, clientId, connectEvents, failure, onFailure } from "./rpc.js";
 import { shiftRange } from "./decor.js";
 import { plainStyle } from "./paint.js";
-import { byteLen } from "./utf8.js";
+import { byteLen, forModule } from "./utf8.js";
 import { statusText } from "./text_ops.js";
 import { shownFrom, baseName } from "./paths.js";
 import { plural, interpolate } from "./words.js";
@@ -2525,7 +2525,9 @@ export class App {
         // own code (`statusText`); a line whose start is not held (a window
         // inside a huge line), or a buffer whose lines are not counted:
         // its byte.
-        const before = L.lines[i].slice(0, L.idxOf(i, c.pos));
+        // A stray byte as the module reads one (`forModule`): JSON would
+        // write its lone surrogate as an escape the module refuses.
+        const before = forModule(L.lines[i].slice(0, L.idxOf(i, c.pos)));
         const known = L.startsLine(i) ? listOf(L.firstLine).flatMap((f) => listOf(b.totalLines).map((n) => JSON.stringify({ element: name, line: f + i, before, line_count: n }))) : [];
         const text = statusText(known.at(0) ?? JSON.stringify({ element: name, byte: c.pos }));
         return fact(text, titled("Go to Line", "palette.line"), cmd("palette.line"));
