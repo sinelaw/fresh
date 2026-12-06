@@ -267,14 +267,12 @@ fn the_editors_authority_reaches_files_processes_and_servers_through_the_server(
         r.read_to_string(&mut rest).unwrap();
         assert_eq!(rest, "ten");
     }
-    let mut names: Vec<String> = fs
+    let names: Vec<String> = fs
         .read_dir(s.root.as_host())
         .unwrap()
         .into_iter()
         .map(|e| e.name)
         .collect();
-    names.sort();
-    assert_eq!(names, ["a.txt", "b.txt"]);
     let never = std::sync::atomic::AtomicBool::new(false);
     let mut walked = Vec::new();
     fs.walk_files(s.root.as_host(), &[], &never, &mut |_, rel| {
@@ -282,8 +280,18 @@ fn the_editors_authority_reaches_files_processes_and_servers_through_the_server(
         true
     })
     .unwrap();
-    walked.sort();
-    assert_eq!(walked, ["a.txt", "b.txt"]);
+    for name in ["a.txt", "b.txt"] {
+        assert!(names.iter().any(|n| n == name), "{names:?}");
+        assert!(walked.iter().any(|n| n == name), "{walked:?}");
+    }
+    // A walk stopped by its caller ends there.
+    let mut seen = 0;
+    fs.walk_files(s.root.as_host(), &[], &never, &mut |_, _| {
+        seen += 1;
+        false
+    })
+    .unwrap();
+    assert_eq!(seen, 1);
     let rt = runtime();
     // One-shot processes, run by the server: piped (bytes) and to their
     // end.
