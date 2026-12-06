@@ -559,7 +559,8 @@ renders a dim fallback.
 ### 5.3 Discovered worktrees
 
 Rows can be on-disk worktrees found via `git worktree list` that have **no live
-window yet**. They carry a synthetic **negative id** and no terminal id; diving
+window yet**. Their row id is `discovered:<path>` (it names no window) and they
+have no terminal id; diving
 *attaches* a new session to that `root`, and the row is dropped from the
 in-memory session map the moment a real window opens there.
 

@@ -516,11 +516,11 @@ listWindows(): WindowInfo[];
 
 ### `activeWindow`
 
-The currently active session id. Always present in
-`listWindows()`; null only before the editor has a window.
+The currently active window's id. Always present in
+`listWindows()`.
 
 ```typescript
-activeWindow(): WindowId | null;
+activeWindow(): WindowId;
 ```
 
 ## Terminals

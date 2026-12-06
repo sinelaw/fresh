@@ -28,7 +28,7 @@ export interface Activity {
   // A registry read (`refreshAgentReports`) is running: the next tick skips.
   reportInFlight: boolean;
   // The window in front when last told (`frontChanged`).
-  front: number | null;
+  front: WindowId | null;
 }
 
 export function createActivity(dock: DockView, sessions: Sessions, agentState: AgentStateRules, attention: Attention, dockStore: DockStore, placeholders: PlaceholderPages): Activity {
@@ -74,14 +74,14 @@ export function scheduleOutputRefresh(ac: Activity, now: boolean): void {
   editor.setTimeout(wait, "orchestrator_output_refresh");
 }
 
-// The workspace with stable id `stableId` has a new status from the server
-// (null: it stopped): keep its reading, and bring its row up to date.
-export function onServerStatus(ac: Activity, stableId: string, status: unknown): void {
-  const s = [...allSessions(ac.sessions)].find((x) => x.stableId === stableId && !x.discovered);
+// Workspace `id` has a new status from the server (null: it stopped): keep
+// its reading, and bring its row up to date.
+export function onServerStatus(ac: Activity, id: WindowId, status: unknown): void {
+  const s = getSession(ac.sessions, id);
   const before = s ? sessionState(ac.agentState, s) : null;
   const reading = readingOf(status);
-  if (reading) ac.agentState.readings.set(stableId, reading);
-  else ac.agentState.readings.delete(stableId);
+  if (reading) ac.agentState.readings.set(id, reading);
+  else ac.agentState.readings.delete(id);
   if (!s) return;
   const renamed = applyReading(ac, s);
   scheduleOutputRefresh(ac, before !== s.state || renamed);

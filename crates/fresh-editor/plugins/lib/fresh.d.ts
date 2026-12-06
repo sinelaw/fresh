@@ -8422,10 +8422,10 @@ interface EditorAPI {
 	*/
 	listWindows(): WindowInfo[];
 	/**
-	* The currently active session id. Always present in
-	* `listWindows()`; null only before the editor has a window.
+	* The currently active window's id. Always present in
+	* `listWindows()`.
 	*/
-	activeWindow(): WindowId | null;
+	activeWindow(): WindowId;
 	/**
 	* Scroll a widget-panel buffer so the widget with `key` sits at the
 	* top of its split, with the cursor on it.

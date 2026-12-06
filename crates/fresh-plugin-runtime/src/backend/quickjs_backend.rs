@@ -6676,11 +6676,16 @@ impl JsEditorApi {
         })
     }
 
-    /// The currently active session id. Always present in
-    /// `listWindows()`; null only before the editor has a window.
-    #[plugin_api(ts_return = "WindowId | null")]
-    pub fn active_window(&self) -> Option<String> {
-        self.active_window_id().map(|id| id.to_string())
+    /// The currently active window's id. Always present in
+    /// `listWindows()`.
+    #[plugin_api(ts_return = "WindowId")]
+    pub fn active_window<'js>(&self, ctx: fresh_js::Ctx<'js>) -> fresh_js::Result<String> {
+        // The editor names its window before any plugin loads; only a
+        // runtime with no editor behind it has none.
+        match self.active_window_id() {
+            Some(id) => Ok(id.to_string()),
+            None => Err(throw_js(&ctx, "activeWindow: the editor has no window")),
+        }
     }
 
     /// The active window's id, once the editor has one.

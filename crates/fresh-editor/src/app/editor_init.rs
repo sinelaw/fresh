@@ -1480,6 +1480,9 @@ impl Editor {
         if let Some(snapshot_handle) = plugin_manager.read().unwrap().state_snapshot_handle() {
             let mut snapshot = snapshot_handle.write().unwrap();
             snapshot.working_dir = working_dir.clone();
+            // The window plugins load into: `editor.activeWindow()` names
+            // it from their first line on.
+            snapshot.active_window_id = Some(active_window_id.clone());
             // Pre-populate keybinding labels for the static built-in
             // keymap so `editor.getKeybindingLabel(action, context)`
             // works for actions that aren't behind a plugin-defined
@@ -1637,9 +1640,9 @@ impl Editor {
         // reopen (the last-used one for this cwd). When there was none
         // we boot a clean base: empty label, cwd root, no inherited
         // state. We deliberately key off the *picked* window, not a
-        // lookup by `active_window_id` — a clean base reuses id 1, and
-        // a stale persisted id-1 window (a different project's old
-        // base) must not lend its label/root/state to it.
+        // lookup by `active_window_id`: a persisted window that merely
+        // shares an id (a different project's old base) must not lend
+        // its label/root/state to a clean base.
         let (active_label, active_root, active_plugin_state, active_authority_spec) = picked_active
             .map(|w| {
                 (

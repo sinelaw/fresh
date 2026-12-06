@@ -72,7 +72,7 @@ function externalImageProgramsOn(): boolean {
 }
 
 /** Whether `windowId`'s files are on this computer. */
-function isLocal(windowId: number): boolean {
+function isLocal(windowId: WindowId): boolean {
   const window = editor.listWindows().find((w) => w.id === windowId);
   return window === undefined || !window.remote;
 }
@@ -98,7 +98,7 @@ const SETTLE_MS = 200;
 /** The buffers whose files changed, not yet drawn again. */
 const changed = new Set<number>();
 
-async function showPicture(path: string, fileBuffer: number, windowId: number): Promise<void> {
+async function showPicture(path: string, fileBuffer: number, windowId: WindowId): Promise<void> {
   const s = settings();
   if (!s.command || !externalImageProgramsOn()) return;
   const ext = editor.pathExtname(path).toLowerCase().replace(/^\./, "");

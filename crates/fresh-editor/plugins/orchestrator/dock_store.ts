@@ -25,7 +25,7 @@
 // orchestrator-sessions.md).
 
 import { raw } from "../lib/widgets.ts";
-import { type Sessions, allSessions, getSession } from "./sessions.ts";
+import { type Sessions, allSessions, getSession, workspaceIdOf } from "./sessions.ts";
 import { type AgentSession, type DockFolder } from "./types.ts";
 import { normRoot } from "./util.ts";
 
@@ -44,7 +44,7 @@ export interface DockStore {
   onServerChange: (() => void) | null;
   // Given each workspace's status as the server tells it (null: the
   // workspace stopped), by stable id: the activity module's.
-  onStatus: ((stableId: string, status: unknown) => void) | null;
+  onStatus: ((id: WindowId, status: unknown) => void) | null;
   // Lazily-hydrated in-memory caches, written through to global state on
   // every mutation so a later read (or the next launch) sees the change.
   folders: DockFolder[] | null;
@@ -58,7 +58,7 @@ export interface DockStore {
 
 interface ServerDock {
   folders: string[];
-  byStable: Map<string, { id: number; root: string; folder: string }>;
+  byStable: Map<string, { id: WindowId; root: string; folder: string }>;
 }
 
 export function createDockStore(sessions: Sessions): DockStore {
@@ -149,7 +149,8 @@ function ask(ds: DockStore, op: string, args: Record<string, unknown>): void {
 
 // The server's workspace `s` is, when it is one.
 export function serverWorkspace(ds: DockStore, s: AgentSession) {
-  return s.stableId ? ds.server.byStable.get(s.stableId) : undefined;
+  const id = workspaceIdOf(s);
+  return id ? ds.server.byStable.get(id) : undefined;
 }
 
 // The server's dock as it is now; the folders the plugin kept before are
@@ -157,15 +158,14 @@ export function serverWorkspace(ds: DockStore, s: AgentSession) {
 // while the server did not list them yet go to the server.
 export async function syncDockServer(ds: DockStore): Promise<void> {
   const r = (await editor.workspaceServer("workspace.list", {})) as {
-    workspaces: { id: number; stable_id?: string; root: string; folder: string; status?: unknown }[];
+    workspaces: { id: WindowId; root: string; folder: string; status?: unknown }[];
     folders: string[];
   };
   ds.server.folders = [...r.folders];
   ds.server.byStable.clear();
   for (const w of r.workspaces) {
-    if (!w.stable_id) continue;
-    ds.server.byStable.set(w.stable_id, { id: w.id, root: w.root, folder: w.folder ?? "" });
-    ds.onStatus?.(w.stable_id, w.status ?? null);
+    ds.server.byStable.set(w.id, { id: w.id, root: w.root, folder: w.folder ?? "" });
+    ds.onStatus?.(w.id, w.status ?? null);
   }
   ds.folders = null;
   bringOverLegacyFolders(ds);
@@ -198,7 +198,7 @@ function bringOverLegacyFolders(ds: DockStore): void {
   }
   ds.folders = null;
   const assign = loadAssign(ds);
-  const atRoot = new Map<string, number[]>();
+  const atRoot = new Map<string, WindowId[]>();
   for (const w of ds.server.byStable.values()) {
     const k = normRoot(w.root);
     atRoot.set(k, [...(atRoot.get(k) ?? []), w.id]);
@@ -252,11 +252,10 @@ export function onWorkspaceServerEvent(ds: DockStore, ev: { ev: string; [key: st
     return;
   }
   if (ev.ev === "workspace.added" || ev.ev === "workspace.changed") {
-    const w = ev.workspace as { id: number; stable_id?: string; root: string; folder?: string; status?: unknown };
-    if (!w.stable_id) return;
-    ds.server.byStable.set(w.stable_id, { id: w.id, root: w.root, folder: w.folder ?? "" });
-    ds.onStatus?.(w.stable_id, w.status ?? null);
-    fileWithServer(ds, w.stable_id);
+    const w = ev.workspace as { id: WindowId; root: string; folder?: string; status?: unknown };
+    ds.server.byStable.set(w.id, { id: w.id, root: w.root, folder: w.folder ?? "" });
+    ds.onStatus?.(w.id, w.status ?? null);
+    fileWithServer(ds, w.id);
   } else if (ev.ev === "workspace.removed") {
     for (const [sid, w] of ds.server.byStable) {
       if (w.id !== ev.workspace) continue;
@@ -311,7 +310,7 @@ export function folderNodeKey(id: string): string {
   return FOLDER_NODE_PREFIX + id;
 }
 
-export function sessionNodeKey(id: number): string {
+export function sessionNodeKey(id: WindowId): string {
   return SESSION_NODE_PREFIX + id;
 }
 
@@ -336,7 +335,7 @@ export function stableIdKey(stableId: string): string {
 export function hasLiveCoTenant(ds: DockStore, s: AgentSession): boolean {
   const rootKey = normRoot(s.root);
   return [...allSessions(ds.sessions)].some(
-    (o) => o.id !== s.id && !o.discovered && !o.pending && o.id > 0 && normRoot(o.root) === rootKey,
+    (o) => o.id !== s.id && !o.discovered && !o.pending && normRoot(o.root) === rootKey,
   );
 }
 
@@ -349,7 +348,7 @@ export function hasLiveCoTenant(ds: DockStore, s: AgentSession): boolean {
 // may be that one's). The per-workspace stores read and write the folder key
 // through this, so a pin, a date or an activity day can't cross over.
 export function ownRootKey(ds: DockStore, s: AgentSession): string | null {
-  if (!s.stableId) return normRoot(s.root);
+  if (!workspaceIdOf(s)) return normRoot(s.root);
   return s.pending || hasLiveCoTenant(ds, s) ? null : normRoot(s.root);
 }
 
@@ -377,21 +376,22 @@ export function childFoldersOf(ds: DockStore, parent: string | null): DockFolder
 // the legacy per-root entry can't pull the row back into a folder).
 // Only a session with no entry of its own falls back to the legacy /
 // windowless per-root entry.
-export function folderOfSession(ds: DockStore, id: number): string | null {
+export function folderOfSession(ds: DockStore, id: WindowId): string | null {
   const s = getSession(ds.sessions, id);
   if (!s) return null;
   // A workspace of the server is where the server files it.
   const w = serverWorkspace(ds, s);
   if (w) return w.folder && folderById(ds, w.folder) ? w.folder : null;
   const assign = loadAssign(ds);
-  const own = s.stableId ? assign[stableIdKey(s.stableId)] : undefined;
+  const wid = workspaceIdOf(s);
+  const own = wid ? assign[stableIdKey(wid)] : undefined;
   // A workspace still being created borrows its project's directory as a
   // root (its own doesn't exist yet), so the root-keyed fallback would file
   // it wherever the *project's* workspace lives. Its stable id is its own
   // from birth — that alone speaks for it.
   const a = own !== undefined
     ? own
-    : (s.pending && s.stableId ? undefined : assign[normRoot(s.root)]);
+    : (s.pending && wid ? undefined : assign[normRoot(s.root)]);
   return a && folderById(ds, a) ? a : null;
 }
 
@@ -502,7 +502,8 @@ export function markSessionActiveToday(ds: DockStore, s: AgentSession): void {
   // Under its stable id, so workspaces sharing a folder keep their own day,
   // and under the folder when that is its own (a discovered row at the same
   // folder, or a workspace re-made with a new id, finds it there).
-  const keys = [s.stableId ? stableIdKey(s.stableId) : null, ownRootKey(ds, s)].filter((k): k is string => !!k);
+  const id = workspaceIdOf(s);
+  const keys = [id ? stableIdKey(id) : null, ownRootKey(ds, s)].filter((k): k is string => !!k);
   const day = todayDayNumber();
   const store = loadLastActive(ds);
   if (keys.every((k) => store[k] === day)) return;
@@ -522,7 +523,8 @@ export function markSessionActiveToday(ds: DockStore, s: AgentSession): void {
 export function sessionLastActiveDay(ds: DockStore, s: AgentSession): number {
   const store = loadLastActive(ds);
   const key = ownRootKey(ds, s);
-  const stored = (s.stableId ? store[stableIdKey(s.stableId)] : undefined) ?? (key ? store[key] : undefined);
+  const id = workspaceIdOf(s);
+  const stored = (id ? store[stableIdKey(id)] : undefined) ?? (key ? store[key] : undefined);
   if (stored !== undefined) return stored;
   const liveMs = Math.max(s.lastOutputAt ?? 0, s.activatedAt ?? 0, s.createdAt ?? 0);
   return liveMs > 0 ? Math.floor(liveMs / MS_PER_DAY) : todayDayNumber();
@@ -581,8 +583,9 @@ export function customNameFor(ds: DockStore, stableId: string | undefined, root:
 // occupy — so the root-keyed fallback would hand it that workspace's name.
 // It has a stable id of its own from birth, so key it by that alone.
 export function workspaceCustomName(ds: DockStore, s: AgentSession): string | undefined {
-  if (s.pending && s.stableId) return loadNames(ds)[stableIdKey(s.stableId)];
-  return customNameFor(ds, s.stableId, s.root);
+  const id = workspaceIdOf(s);
+  if (s.pending && id) return loadNames(ds)[stableIdKey(id)];
+  return customNameFor(ds, id, s.root);
 }
 
 // The workspace's own name, without the terminal-title suffix a dock row
@@ -625,7 +628,7 @@ export function deleteFolder(ds: DockStore, id: string): void {
   ask(ds, "folder.delete", { path: id });
 }
 
-export function assignSessionToFolder(ds: DockStore, id: number, folderId: string | null): void {
+export function assignSessionToFolder(ds: DockStore, id: WindowId, folderId: string | null): void {
   const s = getSession(ds.sessions, id);
   if (!s) return;
   const assign = loadAssign(ds);
@@ -643,8 +646,9 @@ export function assignSessionToFolder(ds: DockStore, id: number, folderId: strin
     }
     return;
   }
-  if (s.stableId) {
-    const idKey = stableIdKey(s.stableId);
+  const wid = workspaceIdOf(s);
+  if (wid) {
+    const idKey = stableIdKey(wid);
     const coTenant = hasLiveCoTenant(ds, s);
     if (folderId) assign[idKey] = folderId;
     // Unfiling next to a co-tenant records an explicit "top level" ("")
@@ -684,16 +688,18 @@ function loadPinned(ds: DockStore): Set<string> {
 export function isPinned(ds: DockStore, s: AgentSession): boolean {
   const set = loadPinned(ds);
   const rootKey = ownRootKey(ds, s);
-  return (!!s.stableId && set.has(stableIdKey(s.stableId))) || (!!rootKey && set.has(rootKey));
+  const id = workspaceIdOf(s);
+  return (!!id && set.has(stableIdKey(id))) || (!!rootKey && set.has(rootKey));
 }
 
 export function setPinned(ds: DockStore, s: AgentSession, on: boolean): void {
   const set = loadPinned(ds);
   const rootKey = ownRootKey(ds, s);
+  const id = workspaceIdOf(s);
   if (on) {
-    set.add(s.stableId ? stableIdKey(s.stableId) : normRoot(s.root));
+    set.add(id ? stableIdKey(id) : normRoot(s.root));
   } else {
-    if (s.stableId) set.delete(stableIdKey(s.stableId));
+    if (id) set.delete(stableIdKey(id));
     if (rootKey) set.delete(rootKey);
   }
   editor.setGlobalState(PINNED_KEY, [...set] as unknown as object);
@@ -744,7 +750,8 @@ export function recordInteraction(ds: DockStore, stableId: string | undefined, r
 
 export function lastInteractionMs(ds: DockStore, s: AgentSession): number | null {
   const store = loadInteracted(ds);
-  const own = s.stableId ? store[stableIdKey(s.stableId)] : undefined;
+  const id = workspaceIdOf(s);
+  const own = id ? store[stableIdKey(id)] : undefined;
   const rootKey = ownRootKey(ds, s);
   return own ?? (rootKey ? store[rootKey] : undefined) ?? null;
 }

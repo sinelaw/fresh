@@ -53,7 +53,7 @@ own splits, scrollback search, selection and links stop at that pane's edge.
 ## 3. Level 1 — tmux sessions as dock rows (PLANNED, recommended next)
 
 The dock already has rows for things that exist outside Fresh and have no
-window yet: **discovered worktrees**. They carry synthetic negative ids, no
+window yet: **discovered worktrees**. Their row ids name no window, they have no
 terminal id, render a `· on-disk` tag rather than an activity pill, are
 reconciled against the filesystem on a cadence, and "dive" by creating a window
 rather than switching to one. A tmux session is the same shape of thing, and

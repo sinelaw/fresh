@@ -12,13 +12,13 @@
  *     editor.on("window_closed", ({ id }) => machines.close(id));
  */
 export class WindowMachines {
-  private readonly machines = new Map<number, Promise<FreshMachine>>();
+  private readonly machines = new Map<WindowId, Promise<FreshMachine>>();
 
   constructor(private readonly editor: EditorAPI) {}
 
   /** Window `windowId`'s machine. Rejects for a window that is gone; a failed
    *  open is not kept, so the next call asks again. */
-  get(windowId: number): Promise<FreshMachine> {
+  get(windowId: WindowId): Promise<FreshMachine> {
     let machine = this.machines.get(windowId);
     if (!machine) {
       machine = this.editor.openMachine({ kind: "window", window: windowId });
@@ -29,7 +29,7 @@ export class WindowMachines {
   }
 
   /** Close window `windowId`'s machine, if one was opened. */
-  close(windowId: number): void {
+  close(windowId: WindowId): void {
     const machine = this.machines.get(windowId);
     this.machines.delete(windowId);
     void machine?.then((m) => m.close(), () => {});

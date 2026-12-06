@@ -17,7 +17,7 @@ const editor = getEditor();
 export interface AgentStateRules {
   // Null until the server has said (`loadDetectionRules`).
   rules: DetectionReport | null;
-  readings: Map<string, ServerReading>;
+  readings: Map<WindowId, ServerReading>;
 }
 
 export function createAgentStateRules(): AgentStateRules {
@@ -41,7 +41,7 @@ export function readingOf(status: unknown): ServerReading | null {
 
 // The server's reading of `s`'s terminals, once it has given one.
 export function readingFor(rs: AgentStateRules, s: AgentSession): ServerReading | undefined {
-  return s.stableId ? rs.readings.get(s.stableId) : undefined;
+  return rs.readings.get(s.id);
 }
 
 // The terminal a workspace is named after: its agent's, else its first.

@@ -8175,7 +8175,7 @@ function on_review_buffer_closed(data: any) {
 registerHandler("on_review_buffer_closed", on_review_buffer_closed);
 
 /** The window the review's group lives in: group ids are per window. */
-let reviewWindowId: number | null = null;
+let reviewWindowId: WindowId | null = null;
 
 /** The review's group was closed from outside the plugin — its tab closed
  *  (Alt+W, Close Tab, the tab's ×). In the unified layout that also closes
@@ -8184,7 +8184,7 @@ let reviewWindowId: number | null = null;
  *  else tells the plugin, and `state.groupId` kept pointing at a group
  *  that no longer exists — `Review Diff` then "focused" it and opened
  *  nothing (#3869). */
-function on_review_group_closed(data: { group_id: number; window_id: number }): void {
+function on_review_group_closed(data: { group_id: number; window_id: WindowId }): void {
     if (state.groupId === null || data.group_id !== state.groupId) return;
     if (reviewWindowId !== null && data.window_id !== reviewWindowId) return;
     // The group (and its panel buffers) is already gone; don't close it again.

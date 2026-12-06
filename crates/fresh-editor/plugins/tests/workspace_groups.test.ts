@@ -15,60 +15,60 @@ function eq(actual: unknown, expected: unknown, name: string): void {
 }
 
 const windows = [
-  { id: 1, label: "main", root: "/w/main" },
-  { id: 2, label: "web", root: "/w/web" },
-  { id: 3, label: "api", root: "/w/api" },
-  { id: 4, label: "box", root: "/w/box", remote: { kind: "ssh", detail: "me@box", connected: true } },
-  { id: 5, label: "docs", root: "/w/docs" },
-  { id: 6, label: "pod", root: "/w/pod", remote: { kind: "kubernetes", detail: "ns/pod", connected: false } },
+  { id: "w1", label: "main", root: "/w/main" },
+  { id: "w2", label: "web", root: "/w/web" },
+  { id: "w3", label: "api", root: "/w/api" },
+  { id: "w4", label: "box", root: "/w/box", remote: { kind: "ssh", detail: "me@box", connected: true } },
+  { id: "w5", label: "docs", root: "/w/docs" },
+  { id: "w6", label: "pod", root: "/w/pod", remote: { kind: "kubernetes", detail: "ns/pod", connected: false } },
 ];
 
-const ids = (ws: { id: number }[]) => ws.map((w) => w.id);
+const ids = (ws: { id: WindowId }[]) => ws.map((w) => w.id);
 
 eq(
-  ids(orderWorkspaces({ id: 3, root: "/w/api" }, windows, [])),
-  [3, 1, 2, 4, 5],
+  ids(orderWorkspaces({ id: "w3", root: "/w/api" }, windows, [])),
+  ["w3", "w1", "w2", "w4", "w5"],
   "no dock: current first, then by window id; a disconnected remote left out",
 );
 eq(
-  ids(orderWorkspaces({ id: 3, root: "/w/api" }, windows, [
-    { windowId: 5, name: "docs" },
-    { windowId: 3, name: "api" },
-    { windowId: 2, name: "web" },
+  ids(orderWorkspaces({ id: "w3", root: "/w/api" }, windows, [
+    { windowId: "w5", name: "docs" },
+    { windowId: "w3", name: "api" },
+    { windowId: "w2", name: "web" },
   ])),
-  [3, 5, 2, 1, 4],
+  ["w3", "w5", "w2", "w1", "w4"],
   "dock order for the others; ones the dock does not list after them",
 );
 eq(
-  orderWorkspaces({ id: 1, root: "/cwd" }, windows, [{ windowId: 1, name: "my-app" }, { windowId: 2, name: "" }])
+  orderWorkspaces({ id: "w1", root: "/cwd" }, windows, [{ windowId: "w1", name: "my-app" }, { windowId: "w2", name: "" }])
     .slice(0, 2)
     .map((w) => [w.name, w.root, w.current]),
   [["my-app", "/cwd", true], ["web", "/w/web", false]],
   "dock names win over labels unless empty; the current root is the cwd given",
 );
 eq(
-  orderWorkspaces({ id: 4, root: "/w/box" }, windows, []).map((w) => [w.id, w.remote]),
-  [[4, true], [1, false], [2, false], [3, false], [5, false]],
+  orderWorkspaces({ id: "w4", root: "/w/box" }, windows, []).map((w) => [w.id, w.remote]),
+  [["w4", true], ["w1", false], ["w2", false], ["w3", false], ["w5", false]],
   "which are on a remote host, the current one included",
 );
 eq(
-  ids(orderWorkspaces({ id: 4, root: "/w/box" }, windows, [])),
-  [4, 1, 2, 3, 5],
+  ids(orderWorkspaces({ id: "w4", root: "/w/box" }, windows, [])),
+  ["w4", "w1", "w2", "w3", "w5"],
   "from a remote workspace, every other connected one: each runs on its own machine",
 );
 eq(
-  ids(orderWorkspaces({ id: 6, root: "/w/pod" }, windows, [])),
-  [6, 1, 2, 3, 4, 5],
+  ids(orderWorkspaces({ id: "w6", root: "/w/pod" }, windows, [])),
+  ["w6", "w1", "w2", "w3", "w4", "w5"],
   "the current workspace leads even when not connected",
 );
 eq(
-  orderWorkspaces({ id: 9, root: "/gone" }, windows, []).map((w) => [w.id, w.name]),
-  [[9, ""], [1, "main"], [2, "web"], [3, "api"], [4, "box"], [5, "docs"]],
+  orderWorkspaces({ id: "w9", root: "/gone" }, windows, []).map((w) => [w.id, w.name]),
+  [["w9", ""], ["w1", "main"], ["w2", "web"], ["w3", "api"], ["w4", "box"], ["w5", "docs"]],
   "a current window missing from the list still leads",
 );
 
-type Row = { text: string; ws?: number };
-const ws = orderWorkspaces({ id: 3, root: "/w/api" }, windows, []);
+type Row = { text: string; ws?: WindowId };
+const ws = orderWorkspaces({ id: "w3", root: "/w/api" }, windows, []);
 eq(
   groupByWorkspace<Row>(
     [
@@ -81,10 +81,10 @@ eq(
   ),
   [
     { text: "api · 2" },
-    { text: "a", ws: 3 },
-    { text: "b", ws: 3 },
+    { text: "a", ws: "w3" },
+    { text: "b", ws: "w3" },
     { text: "web · 1" },
-    { text: "c", ws: 2 },
+    { text: "c", ws: "w2" },
   ],
   "one header per workspace with matches, matches tagged, empty groups dropped",
 );

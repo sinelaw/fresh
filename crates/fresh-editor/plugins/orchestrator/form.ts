@@ -1248,10 +1248,10 @@ export async function submitFormNow(wf: WorkspaceForm, visit: boolean): Promise<
   }
   const id = await startPendingWorkspace(wf.creator, captured.spec, { visit });
   const bornWs = teleportOf ? getSession(wf.sessions, id) : undefined;
-  if (teleportOf && bornWs?.stableId) rememberTeleport(wf.external, teleportOf, bornWs.stableId);
+  if (teleportOf && bornWs) rememberTeleport(wf.external, teleportOf, bornWs.id);
   // Named from birth: a local workspace has its durable id already.
   const born = displayName ? getSession(wf.sessions, id) : undefined;
-  if (born?.stableId && displayName) {
+  if (born && displayName) {
     renameWorkspace(wf.placeholders, born, displayName);
     wf.dock.rebuild();
   }

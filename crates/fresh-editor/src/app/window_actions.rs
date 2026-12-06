@@ -1422,10 +1422,9 @@ impl crate::app::Editor {
     /// to a different session first. Refuses to close the *last*
     /// remaining window — the editor must always host at least one.
     ///
-    /// There is no special "base" window any more: id 1 is just the
-    /// window the editor launched into, closable like any other once
-    /// another window exists. The real invariant is "≥1 window", not
-    /// "id 1 lives forever".
+    /// There is no special "base" window: the one the editor launched
+    /// into is closable like any other once another window exists. The
+    /// real invariant is "≥1 window".
     ///
     /// Returns `true` on success, `false` on rejection.
     pub fn close_window(&mut self, id: WindowId) -> bool {

@@ -64,13 +64,10 @@ function eq(actual: unknown, expected: unknown, name: string): void {
   }
 }
 
-let nextWindow = 1;
 function ws(name: string, state: WorkspaceLike["agentState"], extra: Partial<WorkspaceLike> = {}): WorkspaceLike {
-  const id = nextWindow++;
   return {
     kind: "live",
     workspaceId: `ws-${name}`,
-    windowId: id,
     active: false,
     folderId: null,
     name,

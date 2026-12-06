@@ -894,11 +894,7 @@ impl Editor {
         &self.dir_context
     }
 
-    /// The currently active `Session`. Always `WindowId(1)` until
-    /// the multi-session migration step lands; until then this is
-    /// effectively a typed wrapper around `working_dir`. New code
-    /// should prefer this accessor so the eventual migration is a
-    /// no-op for the call site.
+    /// The currently active `Session`.
     ///
     /// Panics if the active session id is not present in the
     /// `sessions` map. That invariant is upheld by the constructor

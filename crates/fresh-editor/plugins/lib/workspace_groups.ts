@@ -9,7 +9,7 @@
 /** A workspace (an editor window) whose matches are listed as one group. */
 export interface Workspace {
   /** Its window id (`listWindows()`). */
-  id: number;
+  id: WindowId;
   /** Its name as the dock shows it. */
   name: string;
   /** Its root: the cwd its files are searched in. */
@@ -22,7 +22,7 @@ export interface Workspace {
 
 /** The part of a `WindowInfo` this needs. */
 export interface WindowLike {
-  id: number;
+  id: WindowId;
   label: string;
   root: string;
   /** Set for a workspace on a remote host: whether it is connected. */
@@ -31,7 +31,7 @@ export interface WindowLike {
 
 /** One dock row: a workspace's window and its dock name. */
 export interface DockEntry {
-  windowId: number;
+  windowId: WindowId;
   name: string;
 }
 
@@ -44,20 +44,22 @@ export interface DockEntry {
  * out. Each is named as the dock names it, else by its window label.
  */
 export function orderWorkspaces(
-  current: { id: number; root: string },
+  current: { id: WindowId; root: string },
   windows: readonly WindowLike[],
   dock: readonly DockEntry[],
 ): Workspace[] {
-  const rank = (id: number): number => {
+  const rank = (id: WindowId): number => {
     const i = dock.findIndex((d) => d.windowId === id);
-    return i >= 0 ? i : dock.length + id;
+    return i >= 0 ? i : dock.length;
   };
-  const name = (w: { id: number; label: string }): string =>
+  const byRank = (a: WindowId, b: WindowId): number =>
+    rank(a) - rank(b) || (a < b ? -1 : a > b ? 1 : 0);
+  const name = (w: { id: WindowId; label: string }): string =>
     dock.find((d) => d.windowId === w.id)?.name || w.label;
   const here = windows.find((w) => w.id === current.id);
   const others = windows
     .filter((w) => w.id !== current.id && !(w.remote && !w.remote.connected))
-    .sort((a, b) => rank(a.id) - rank(b.id))
+    .sort((a, b) => byRank(a.id, b.id))
     .map((w) => ({ id: w.id, name: name(w), root: w.root, current: false, remote: !!w.remote }));
   return [
     {

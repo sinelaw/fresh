@@ -1056,8 +1056,8 @@ pub struct Editor {
     /// the editor's working directory — see `working_dir()`, which
     /// derives it. There is deliberately no separate `working_dir`
     /// field: it cannot drift out of sync with the active window
-    /// (issue #2056). Holds exactly one session (`WindowId(1)`, the
-    /// "base") until the orchestrator adds more.
+    /// (issue #2056). Holds exactly one session (the "base") until the
+    /// orchestrator adds more.
     pub(crate) windows: HashMap<fresh_core::WindowId, crate::app::window::Window>,
 
     /// Request ids of `attachRemoteAgent` connects currently in flight (added
@@ -1078,8 +1078,7 @@ pub struct Editor {
     pub(crate) remote_attach_cancels:
         std::collections::HashMap<u64, tokio::sync::oneshot::Sender<()>>,
 
-    /// Id of the currently active session. Always `WindowId(1)` for
-    /// now; multi-session support arrives in a follow-up commit.
+    /// Id of the currently active session.
     pub(crate) active_window: fresh_core::WindowId,
 
     /// Windows whose persisted workspace (files/splits) has not yet

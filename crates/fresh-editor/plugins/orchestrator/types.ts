@@ -23,15 +23,12 @@ export type AgentState = "working" | "blocked" | "done" | "idle" | "unknown";
 export type CompletionItem = { value: string; kind?: "history" };
 
 export interface AgentSession {
-  // Editor's stable session id.
-  id: number;
-  // Durable workspace identity (`ws-…`) reported by the host window.
-  // Unlike `root` it distinguishes co-tenant workspaces sharing one
-  // project root (e.g. a tab extracted to a new workspace), so manual
-  // renames are keyed by it. Undefined for rows without a live window
-  // (discovered worktrees, pending placeholders) and for legacy
-  // workspace files that predate stable ids.
-  stableId?: string;
+  // Its window's id: the workspace's durable identity (`ws-…`), the same
+  // after a restart. Unlike `root` it distinguishes co-tenant workspaces
+  // sharing one project root (e.g. a tab extracted to a new workspace), so
+  // manual renames are keyed by it. A discovered worktree has no window:
+  // its row's id is minted by `discoveredIdFor` (see `ownsWindow`).
+  id: WindowId;
   // Resolved display name shown in the dock. Computed by
   // `workspaceDisplayName` from three sources, most-specific first: a
   // manual rename (`renameWorkspace`, persisted per workspace), else an
@@ -96,7 +93,7 @@ export interface AgentSession {
   createdAt: number;
   // `true` when this row is a worktree discovered on disk (via
   // `git worktree list`) that has no live editor window yet.
-  // Discovered rows carry a synthetic negative `id`, no
+  // Discovered rows carry a row id (`discoveredIdFor`), no
   // `terminalId`, and dive by *attaching* a new session to
   // `root` rather than switching to an existing window. They are
   // dropped from `orchestratorSessions` the moment a real window
@@ -567,12 +564,12 @@ export interface CloneJob {
 // dock is closed, except `showUnfocused`, which opens it.
 export interface DockView {
   // The rows it lists, in order; null while it is closed.
-  rows(): readonly number[] | null;
+  rows(): readonly WindowId[] | null;
   // Its width in columns; 0 while it is closed.
   cols(): number;
   redraw(): void;
   // Highlight a workspace's row.
-  select(id: number): void;
+  select(id: WindowId): void;
   // Redraw it with the active window's row highlighted.
   followActive(): void;
   // Open it if it is closed, without taking the keyboard from the editor.
