@@ -896,6 +896,7 @@ pub(crate) fn build_base_tokens_for_hook(
 /// `Color::Reset` cannot be darkened by a modal's scrim: `dim_color` returns
 /// `None` for `Reset`, and its `Modifier::DIM` fallback needs a foreground
 /// (#3452).
+#[allow(clippy::too_many_arguments)]
 fn render_placeholder_hint(
     buf: &mut ratatui::buffer::Buffer,
     area: Rect,
