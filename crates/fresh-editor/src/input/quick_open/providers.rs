@@ -1257,15 +1257,9 @@ impl QuickOpenProvider for FileProvider {
                 "Scanning for more files…"
             };
             suggestions.push(Suggestion::disabled("status:scanning", msg.to_string()));
-        } else if probe_truncated
-            || files.as_ref().is_some_and(|f| {
-                f.len() >= MAX_FILES || (search_query.is_empty() && f.len() > max_results)
-            })
-        {
+        } else if probe_truncated || files.as_ref().is_some_and(|f| f.len() >= MAX_FILES) {
             // The walk stops at `MAX_FILES` and reports itself complete, so
-            // a full cache is the only sign it gave up early. With no query
-            // only the first `max_results` files are listed, and the rest
-            // are reached by typing (issue #3854).
+            // a full cache is the only sign it gave up early.
             suggestions.push(Suggestion::disabled(
                 "status:truncated",
                 "More files than shown…".to_string(),
@@ -1891,10 +1885,11 @@ mod tests {
         assert!(paths.contains(&"src/foo.rs"));
     }
 
-    /// Issue #3854: with no query only the first `MAX_RESULTS` files are
-    /// listed. The list says so, rather than looking like the whole project.
+    /// An unfiltered list cut at `MAX_RESULTS` is the normal state of any
+    /// project past a hundred files, not a scan that gave up: it carries no
+    /// "more files" row, which would show in nearly every project.
     #[test]
-    fn test_file_provider_empty_query_reports_truncation() {
+    fn test_file_provider_empty_query_cut_at_max_results_has_no_status_row() {
         let dir = tempfile::tempdir().unwrap();
         let base = dir.path();
         for i in 0..FileProvider::MAX_RESULTS + 1 {
@@ -1905,18 +1900,7 @@ mod tests {
         let context = make_test_context(&base.display().to_string());
         let suggestions = provider.suggestions("", &context);
 
-        let files = suggestions.iter().filter(|s| !s.disabled).count();
-        assert_eq!(files, FileProvider::MAX_RESULTS);
-        assert_eq!(
-            suggestions.last().map(|s| s.id.as_str()),
-            Some("status:truncated"),
-            "a cut unfiltered list must say there are more files"
-        );
-
-        // At or under the cap nothing is cut, and nothing is said.
-        std::fs::remove_file(base.join("f000.txt")).unwrap();
-        provider.clear_cache();
-        let suggestions = provider.suggestions("", &context);
+        assert_eq!(suggestions.len(), FileProvider::MAX_RESULTS);
         assert!(suggestions.iter().all(|s| !s.disabled), "{suggestions:?}");
     }
 
