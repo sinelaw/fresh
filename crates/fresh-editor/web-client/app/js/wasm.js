@@ -45,6 +45,7 @@ const enc = new TextEncoder();
  *   sync_flat_rows: (Number, Number) => Number,
  *   entries_normalize: (Number, Number) => Number,
  *   config_field: (Number, Number) => Number,
+ *   fuzzy_scores: (Number, Number) => Number,
  * } */
 export class Wasm {
   // `module`: the compiled module `exports` are an instance's of.
@@ -201,6 +202,14 @@ export function normalizeEntries(w, entries) {
  * ) => Json */
 export function configField(w, call) {
   return JSON.parse(withText(w, JSON.stringify(call), (p, n) => w.str(w.x.config_field(p, n))));
+}
+
+// Each of `targets` matched against `query` by the editor's fuzzy matcher
+// (fresh-core `fuzzy`): its score, higher is better; null when it does not
+// match.
+/** function fuzzyScores(w: Wasm, query: String, targets: String[]) => (Number | Null)[] */
+export function fuzzyScores(w, query, targets) {
+  return JSON.parse(withText(w, JSON.stringify({ query, targets }), (p, n) => w.str(w.x.fuzzy_scores(p, n))));
 }
 
 // A list argument's parts (`hl_regions`, `hl_build`): a u32 word, or a

@@ -1003,5 +1003,38 @@ pub unsafe extern "C" fn config_field(ptr: *const u8, len: u32) -> *const u8 {
     })
 }
 
+/// Each of `targets` matched against `query` by the editor's fuzzy matcher
+/// (fresh-core `fuzzy`, Quick Open's and the command palette's): the JSON
+/// `{query, targets: [text]}` in, the JSON list of each target's score out
+/// (null: no match; higher: better).
+///
+/// # Safety
+/// `ptr` points to `len` readable bytes.
+#[no_mangle]
+pub unsafe extern "C" fn fuzzy_scores(ptr: *const u8, len: u32) -> *const u8 {
+    with(|m| {
+        // SAFETY: the caller's contract.
+        let out = unsafe { text(ptr, len) }.and_then(|json| {
+            let call: serde_json::Value = serde_json::from_str(json).map_err(|e| e.to_string())?;
+            let query = call.get("query").and_then(|q| q.as_str()).unwrap_or("");
+            let mut matcher = fresh_core::fuzzy::FuzzyMatcher::new(query);
+            let scores: Vec<Option<i32>> = call
+                .get("targets")
+                .and_then(|t| t.as_array())
+                .map(|a| {
+                    a.iter()
+                        .map(|t| {
+                            let found = matcher.match_target(t.as_str().unwrap_or(""));
+                            found.matched.then_some(found.score)
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            serde_json::to_string(&scores).map_err(|e| e.to_string())
+        });
+        converted(m, out)
+    })
+}
+
 #[cfg(test)]
 mod tests;

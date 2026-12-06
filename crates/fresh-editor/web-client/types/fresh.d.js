@@ -1742,7 +1742,11 @@
  *   activeFile: () => String[],
  *   showHidden: () => Boolean,
  *   report: (String) => Undefined,
+ *   fuzzy: Fuzzy,
  * } */
+// The editor's fuzzy matcher (wasm.js `fuzzyScores`): each target's score
+// against a query, higher is better; null when it does not match.
+/** type Fuzzy = (String, String[]) => (Number | Null)[] */
 
 // An operation's outcome (rpc.js `attempt`): its answer, or the server's
 // refusal (`code`: its stable reason, `detail`: its words).

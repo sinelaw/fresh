@@ -140,6 +140,9 @@ pub mod edit_rules;
 pub mod escapes;
 pub mod file_explorer;
 pub mod file_uri;
+/// The editor's fuzzy matcher (Quick Open's, the command palette's): here
+/// so the web client's WebAssembly module ranks with it too.
+pub mod fuzzy;
 pub mod menu;
 pub mod overlay;
 pub mod plugin_schemas;

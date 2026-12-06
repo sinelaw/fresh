@@ -37,7 +37,7 @@ import { Sections } from "./sections.js";
 import { Floats } from "./floating.js";
 import { WidgetRuntime } from "./widget_runtime.js";
 import { PLUGINS } from "../plugins/index.js";
-import { loadWasm } from "./wasm.js";
+import { loadWasm, fuzzyScores } from "./wasm.js";
 import { useClusters } from "./clusters.js";
 
 import { $ } from "./dom.js";
@@ -218,6 +218,7 @@ async function main() {
     activeFile: () => app.activePane.shown.slice(0, 1).flatMap((v) => filePath(v.buf.origin)),
     showHidden: () => app.editorConfig.file_browser.show_hidden,
     report: (text) => { app.report(text); },
+    fuzzy: (query, targets) => fuzzyScores(wasm, query, targets),
   };
   // The panel kit: give the keyboard back, and redraw the panes when the
   // dock takes or gives room.
