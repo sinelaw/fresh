@@ -627,86 +627,293 @@ pub mod indent_folding {
         next_indent > header_indent
     }
 
+    /// Bytes read per step by the streaming fold-end scan.
+    const FOLD_SCAN_CHUNK: usize = 64 * 1024;
+
+    /// Result of scanning forward from a fold header for the end of its
+    /// indent block.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum FoldEndScan {
+        /// The header line is blank, or the next non-blank line is not more
+        /// indented than it.
+        NotFoldable,
+        /// The block ends; the value is the start byte of its last non-blank
+        /// line.
+        End(usize),
+        /// The scan stopped (byte limit reached, or data unavailable) while
+        /// still inside the block; the value is the start byte of the last
+        /// non-blank block line seen. The block continues past it.
+        Truncated(usize),
+    }
+
+    /// Incremental indent-block scanner. Bytes are fed in order, in chunks of
+    /// any size, so the scan holds one chunk in memory at a time and stops as
+    /// soon as the block ends instead of reading a fixed window.
+    struct FoldEndScanner {
+        tab_size: usize,
+        /// Absolute start byte of the line being scanned.
+        line_start: usize,
+        /// Still inside the current line's leading whitespace.
+        measuring: bool,
+        indent: usize,
+        header_indent: Option<usize>,
+        last_body_line: Option<usize>,
+    }
+
+    impl FoldEndScanner {
+        fn new(header_byte: usize, tab_size: usize) -> Self {
+            Self {
+                tab_size,
+                line_start: header_byte,
+                measuring: true,
+                indent: 0,
+                header_indent: None,
+                last_body_line: None,
+            }
+        }
+
+        /// A line whose first non-whitespace byte sits at `self.indent`.
+        fn content_line(&mut self) -> Option<FoldEndScan> {
+            let Some(header_indent) = self.header_indent else {
+                self.header_indent = Some(self.indent);
+                return None;
+            };
+            if self.indent <= header_indent {
+                return Some(match self.last_body_line {
+                    Some(last) => FoldEndScan::End(last),
+                    None => FoldEndScan::NotFoldable,
+                });
+            }
+            self.last_body_line = Some(self.line_start);
+            None
+        }
+
+        /// Feed `bytes`, which start at absolute offset `at` and continue
+        /// directly from the previously fed bytes. Returns the outcome once
+        /// it is decided.
+        fn feed(&mut self, at: usize, bytes: &[u8]) -> Option<FoldEndScan> {
+            let mut i = 0;
+            while i < bytes.len() {
+                if !self.measuring {
+                    // Skip the rest of the line.
+                    match bytes[i..].iter().position(|&b| b == b'\n') {
+                        Some(p) => {
+                            i += p + 1;
+                            self.line_start = at + i;
+                            self.measuring = true;
+                            self.indent = 0;
+                        }
+                        None => return None,
+                    }
+                    continue;
+                }
+                // Same rules as `slice_indent`.
+                match bytes[i] {
+                    b' ' => self.indent += 1,
+                    b'\t' => {
+                        if self.tab_size > 0 {
+                            self.indent += self.tab_size - (self.indent % self.tab_size);
+                        } else {
+                            self.indent += 1;
+                        }
+                    }
+                    b'\r' => {}
+                    b'\n' => {
+                        // Blank line: a blank header is not foldable; blank
+                        // body lines never end the block.
+                        if self.header_indent.is_none() {
+                            return Some(FoldEndScan::NotFoldable);
+                        }
+                        self.line_start = at + i + 1;
+                        self.indent = 0;
+                    }
+                    _ => {
+                        if let Some(outcome) = self.content_line() {
+                            return Some(outcome);
+                        }
+                        self.measuring = false;
+                    }
+                }
+                i += 1;
+            }
+            None
+        }
+
+        /// The outcome when no more bytes follow. `at_eof` says whether the
+        /// scan reached the end of the buffer (the block ends there) or
+        /// stopped early (the block may continue).
+        fn finish(&self, at_eof: bool) -> FoldEndScan {
+            match self.last_body_line {
+                Some(last) if at_eof => FoldEndScan::End(last),
+                Some(last) => FoldEndScan::Truncated(last),
+                None => FoldEndScan::NotFoldable,
+            }
+        }
+    }
+
+    /// Where the fold-end scan reads its bytes from.
+    pub trait FoldScanSource {
+        fn buffer(&self) -> &Buffer;
+        /// Bytes of `range`, or `None` when they are not available.
+        fn read(&mut self, range: std::ops::Range<usize>) -> Option<Vec<u8>>;
+    }
+
+    /// Reads only what is already in memory: a lazily loaded region that
+    /// isn't loaded ends the scan. For per-frame callers that must not do
+    /// I/O.
+    impl FoldScanSource for &Buffer {
+        fn buffer(&self) -> &Buffer {
+            self
+        }
+        fn read(&mut self, range: std::ops::Range<usize>) -> Option<Vec<u8>> {
+            let bytes = self.slice_bytes(range);
+            (!bytes.is_empty()).then_some(bytes)
+        }
+    }
+
+    /// Loads lazily loaded chunks as the scan reaches them. For user-triggered
+    /// actions such as Toggle Fold.
+    impl FoldScanSource for &mut Buffer {
+        fn buffer(&self) -> &Buffer {
+            self
+        }
+        fn read(&mut self, range: std::ops::Range<usize>) -> Option<Vec<u8>> {
+            let bytes = self
+                .get_text_range_mut(range.start, range.end - range.start)
+                .ok()?;
+            (!bytes.is_empty()).then_some(bytes)
+        }
+    }
+
+    /// Scan forward from `header_byte` (a line start) for the end of its
+    /// indent block, reading at most `max_scan_bytes`. Reads in chunks and
+    /// stops where the block ends, so the cost is the size of the block, not
+    /// of the limit.
+    pub fn scan_fold_end<S: FoldScanSource>(
+        src: &mut S,
+        header_byte: usize,
+        tab_size: usize,
+        max_scan_bytes: usize,
+    ) -> FoldEndScan {
+        let buf_len = src.buffer().len();
+        let limit = buf_len.min(header_byte.saturating_add(max_scan_bytes));
+        let mut scanner = FoldEndScanner::new(header_byte, tab_size);
+        let mut pos = header_byte;
+        while pos < limit {
+            let end = limit.min(pos + FOLD_SCAN_CHUNK);
+            let Some(bytes) = src.read(pos..end) else {
+                return scanner.finish(false);
+            };
+            if let Some(outcome) = scanner.feed(pos, &bytes) {
+                return outcome;
+            }
+            pos += bytes.len();
+        }
+        scanner.finish(limit == buf_len)
+    }
+
     /// Byte-based fold-end search for a single header line.
     ///
     /// Reads up to `max_scan_bytes` forward from `header_byte` and determines
     /// whether the line at that offset is foldable (next non-blank line is more
     /// indented).  Returns `Some(end_byte)` where `end_byte` is the start of
     /// the last non-blank line still inside the fold, or `None`.
+    ///
+    /// A block that runs past `max_scan_bytes` is cut at the last non-blank
+    /// line within reach; use [`scan_fold_end`] to tell the two apart.
     pub fn indent_fold_end_byte(
         buffer: &Buffer,
         header_byte: usize,
         tab_size: usize,
         max_scan_bytes: usize,
     ) -> Option<usize> {
-        let buf_len = buffer.len();
-        let end = buf_len.min(header_byte.saturating_add(max_scan_bytes));
-        let bytes = buffer.slice_bytes(header_byte..end);
-        if bytes.is_empty() {
-            return None;
+        match scan_fold_end(&mut &*buffer, header_byte, tab_size, max_scan_bytes) {
+            FoldEndScan::NotFoldable => None,
+            FoldEndScan::End(end) | FoldEndScan::Truncated(end) => Some(end),
         }
-
-        let lines: Vec<&[u8]> = bytes.split(|&b| b == b'\n').collect();
-        if lines.is_empty() {
-            return None;
-        }
-
-        let (header_indent, header_blank) = slice_indent(lines[0], tab_size);
-        if header_blank {
-            return None;
-        }
-
-        // Find next non-blank line.
-        let mut next = 1;
-        while next < lines.len() {
-            let (_, blank) = slice_indent(lines[next], tab_size);
-            if !blank {
-                break;
-            }
-            next += 1;
-        }
-        if next >= lines.len() {
-            return None;
-        }
-
-        let (next_indent, _) = slice_indent(lines[next], tab_size);
-        if next_indent <= header_indent {
-            return None;
-        }
-
-        // Scan forward for fold boundary.
-        let mut last_non_blank_line = next;
-        let mut current = next + 1;
-        while current < lines.len() {
-            let (indent, blank) = slice_indent(lines[current], tab_size);
-            if blank {
-                current += 1;
-                continue;
-            }
-            if indent <= header_indent {
-                break;
-            }
-            last_non_blank_line = current;
-            current += 1;
-        }
-
-        if last_non_blank_line < 1 {
-            return None;
-        }
-
-        // Convert line index back to byte offset: sum lengths of lines 0..last_non_blank_line
-        // (each line was separated by a `\n`).
-        let mut byte_offset = 0;
-        for line in &lines[..last_non_blank_line] {
-            byte_offset += line.len() + 1; // +1 for the \n
-        }
-        Some(header_byte + byte_offset)
     }
 
     /// Byte offset of the start of the *next* line after `pos`, or `None` when
     /// the line containing `pos` runs past the scan limit.
     pub fn find_next_line_start_byte(buffer: &Buffer, pos: usize) -> Option<usize> {
         find_line_end_byte(buffer, pos)
+    }
+
+    /// Outcome of [`find_fold_range`].
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum FoldRangeSearch {
+        /// `(header_byte, start_byte, end_byte)`; see [`find_fold_range_at_byte`].
+        Found(usize, usize, usize),
+        /// No enclosing fold within the search limits.
+        NotFound,
+        /// The enclosing block runs past `max_scan_bytes`. Only returned when
+        /// `truncated_is_end` is false.
+        TooLarge,
+    }
+
+    /// Byte-range of a fold that contains `target_byte`.
+    ///
+    /// Walks backward (up to `max_upward_lines` lines) from the line
+    /// containing `target_byte`, trying each candidate as a fold header via
+    /// [`scan_fold_end`]. When a fold is found whose hidden range reaches at
+    /// least `target_byte`, returns its range (see
+    /// [`find_fold_range_at_byte`]).
+    ///
+    /// A block that runs past `max_scan_bytes` is cut at the limit when
+    /// `truncated_is_end` is true, and reported as
+    /// [`FoldRangeSearch::TooLarge`] otherwise.
+    pub fn find_fold_range<S: FoldScanSource>(
+        src: &mut S,
+        target_byte: usize,
+        tab_size: usize,
+        max_scan_bytes: usize,
+        max_upward_lines: usize,
+        truncated_is_end: bool,
+    ) -> FoldRangeSearch {
+        use FoldRangeSearch::{Found, NotFound, TooLarge};
+
+        // No line start within reach means no indentation structure to fold:
+        // the position sits inside a line longer than the scan limit.
+        let Some(mut header_byte) = find_line_start_byte(src.buffer(), target_byte) else {
+            return NotFound;
+        };
+
+        for _ in 0..=max_upward_lines {
+            let fold_end_byte = match scan_fold_end(src, header_byte, tab_size, max_scan_bytes) {
+                FoldEndScan::NotFoldable => None,
+                FoldEndScan::End(end) => Some(end),
+                FoldEndScan::Truncated(end) if truncated_is_end => Some(end),
+                // A block cut off by the limit runs past `target_byte`
+                // as long as the cut is past it, which it nearly always
+                // is: it is `max_scan_bytes` away from a header above.
+                FoldEndScan::Truncated(end) if end >= target_byte => return TooLarge,
+                FoldEndScan::Truncated(_) => None,
+            };
+            if let Some(fold_end_byte) = fold_end_byte {
+                if fold_end_byte >= target_byte {
+                    let buffer = src.buffer();
+                    let (Some(eb), Some(sb)) = (
+                        find_next_line_start_byte(buffer, fold_end_byte),
+                        find_next_line_start_byte(buffer, header_byte),
+                    ) else {
+                        return NotFound;
+                    };
+                    if sb < eb {
+                        return Found(header_byte, sb, eb);
+                    }
+                }
+            }
+            if header_byte == 0 {
+                break;
+            }
+            let Some(prev) = find_line_start_byte(src.buffer(), header_byte.saturating_sub(1))
+            else {
+                return NotFound;
+            };
+            header_byte = prev;
+        }
+
+        NotFound
     }
 
     /// Byte-range of a fold that contains `target_byte`.
@@ -723,6 +930,8 @@ pub mod indent_folding {
     ///   *after* the last hidden line, or `buffer.len()`)
     ///
     /// Returns `None` if no enclosing fold is found within the search limit.
+    /// Reads only loaded data, and cuts a block that runs past
+    /// `max_scan_bytes` at the limit — fine for drawing, not for folding.
     pub fn find_fold_range_at_byte(
         buffer: &Buffer,
         target_byte: usize,
@@ -730,34 +939,94 @@ pub mod indent_folding {
         max_scan_bytes: usize,
         max_upward_lines: usize,
     ) -> Option<(usize, usize, usize)> {
-        // No line start within reach means no indentation structure to fold:
-        // the position sits inside a line longer than the scan limit.
-        let mut header_byte = find_line_start_byte(buffer, target_byte)?;
-
-        for _ in 0..=max_upward_lines {
-            if let Some(fold_end_byte) =
-                indent_fold_end_byte(buffer, header_byte, tab_size, max_scan_bytes)
-            {
-                if fold_end_byte >= target_byte {
-                    let eb = find_next_line_start_byte(buffer, fold_end_byte)?;
-                    let sb = find_next_line_start_byte(buffer, header_byte)?;
-                    if sb < eb {
-                        return Some((header_byte, sb, eb));
-                    }
-                }
-            }
-            if header_byte == 0 {
-                break;
-            }
-            header_byte = find_line_start_byte(buffer, header_byte.saturating_sub(1))?;
+        match find_fold_range(
+            &mut &*buffer,
+            target_byte,
+            tab_size,
+            max_scan_bytes,
+            max_upward_lines,
+            true,
+        ) {
+            FoldRangeSearch::Found(h, s, e) => Some((h, s, e)),
+            FoldRangeSearch::NotFound | FoldRangeSearch::TooLarge => None,
         }
-
-        None
     }
 
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        /// Run the scanner over `text` (header at byte 0) fed `piece` bytes
+        /// at a time.
+        fn feed_in_pieces(text: &[u8], piece: usize, tab_size: usize) -> FoldEndScan {
+            let mut scanner = FoldEndScanner::new(0, tab_size);
+            for (i, chunk) in text.chunks(piece).enumerate() {
+                if let Some(outcome) = scanner.feed(i * piece, chunk) {
+                    return outcome;
+                }
+            }
+            scanner.finish(true)
+        }
+
+        #[test]
+        fn test_fold_end_scanner_is_independent_of_chunking() {
+            let text = b"fn a() {\n    one\n\n  \t two\n    three\n}\nnext\n";
+            let last = text.windows(9).position(|w| w == b"    three").unwrap();
+            for piece in 1..=text.len() {
+                assert_eq!(
+                    feed_in_pieces(text, piece, 4),
+                    FoldEndScan::End(last),
+                    "piece size {piece}"
+                );
+            }
+        }
+
+        #[test]
+        fn test_fold_end_scanner_not_foldable() {
+            assert_eq!(feed_in_pieces(b"a\nb\n", 1, 4), FoldEndScan::NotFoldable);
+            assert_eq!(
+                feed_in_pieces(b"   \n  b\n", 3, 4),
+                FoldEndScan::NotFoldable
+            );
+            assert_eq!(feed_in_pieces(b"a\n\n\n", 2, 4), FoldEndScan::NotFoldable);
+        }
+
+        #[test]
+        fn test_fold_end_scanner_block_runs_to_eof() {
+            // No closing line: the block ends at the last non-blank line.
+            assert_eq!(feed_in_pieces(b"a\n  b\n  c", 2, 4), FoldEndScan::End(6));
+        }
+
+        #[test]
+        fn test_scan_fold_end_reports_truncation_at_limit() {
+            let mut text = String::from("[\n");
+            for i in 0..1000 {
+                text.push_str(&format!("  {i},\n"));
+            }
+            text.push_str("]\n");
+            let buffer = Buffer::from_str_test(&text);
+            let end_of_block = text.rfind("  999,").unwrap();
+
+            assert_eq!(
+                scan_fold_end(&mut &buffer, 0, 4, usize::MAX),
+                FoldEndScan::End(end_of_block)
+            );
+            assert!(matches!(
+                scan_fold_end(&mut &buffer, 0, 4, 100),
+                FoldEndScan::Truncated(end) if end < 100
+            ));
+            // The drawing helper keeps cutting at the limit ...
+            assert!(indent_fold_end_byte(&buffer, 0, 4, 100).is_some_and(|e| e < 100));
+            // ... while the fold search can report the block as too large.
+            assert_eq!(
+                find_fold_range(&mut &buffer, 0, 4, 100, 10, false),
+                FoldRangeSearch::TooLarge
+            );
+            assert_eq!(
+                find_fold_range(&mut &buffer, 0, 4, usize::MAX, 10, false),
+                FoldRangeSearch::Found(0, 2, text.rfind(']').unwrap())
+            );
+        }
 
         #[test]
         fn test_slice_indent_spaces() {

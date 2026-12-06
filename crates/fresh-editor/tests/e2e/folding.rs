@@ -1718,3 +1718,81 @@ fn test_page_down_advances_a_full_page_across_collapsed_folds() {
         );
     }
 }
+
+/// Issue #3842: the JSON file from the issue, with one top-level array of
+/// 40,000 entries (~1.56 MB). Toggle Fold on the array's opening line.
+fn issue_3842_big_json() -> String {
+    let mut content = String::from("{\n  \"block\": [\n");
+    for i in 0..40_000 {
+        content.push_str(&format!("    {{\"id\": {i:06}, \"v\": \"xxxxxxxxxx\"}},\n"));
+    }
+    content.push_str("    {\"id\": 999999, \"v\": \"last\"}\n  ],\n  \"after\": 1\n}\n");
+    content
+}
+
+/// Fold the `"block": [` line of [`issue_3842_big_json`] and check the fold
+/// covers the whole array: the closing `],` and the key after it are the next
+/// visible lines, and nothing from inside the array is on screen.
+fn assert_issue_3842_whole_block_folds(config: fresh::config::Config, expect_large_file: bool) {
+    let content = issue_3842_big_json();
+    assert!(
+        content.len() > 1_500_000,
+        "the block must be well past the old 800 KB scan window"
+    );
+
+    let fixture = TestFixture::new("big.json", &content).unwrap();
+    let mut harness = EditorTestHarness::with_config(80, 30, config).unwrap();
+    harness.open_file(&fixture.path).unwrap();
+    assert_eq!(
+        harness.editor().active_state().buffer.is_large_file(),
+        expect_large_file
+    );
+    assert!(
+        harness.editor().active_state().folding_ranges.is_empty(),
+        "No LSP folding ranges: this exercises indent-based folding"
+    );
+    harness.render().unwrap();
+
+    let header = content.find("  \"block\": [").unwrap();
+    let cursors = harness.editor_mut().active_cursors_mut();
+    cursors.primary_mut().position = header;
+    cursors.primary_mut().anchor = None;
+    harness.render().unwrap();
+
+    harness
+        .editor_mut()
+        .active_window_mut()
+        .toggle_fold_at_cursor();
+    harness.render().unwrap();
+
+    harness.assert_screen_contains("\"block\": [ ...");
+    harness.assert_screen_contains("  ],");
+    harness.assert_screen_contains("\"after\": 1");
+    // The old cap ended the fold around entry 20514, leaving the rest of the
+    // array on screen below the placeholder.
+    harness.assert_screen_not_contains("\"id\": ");
+
+    // Toggling again unfolds.
+    harness
+        .editor_mut()
+        .active_window_mut()
+        .toggle_fold_at_cursor();
+    harness.render().unwrap();
+    harness.assert_screen_contains("\"id\": 000000");
+}
+
+/// Issue #3842: a block larger than 800 KB used to fold only its first
+/// ~800 KB, drawing the `...` placeholder in the middle of the block.
+#[test]
+fn test_issue_3842_fold_block_larger_than_800k() {
+    assert_issue_3842_whole_block_folds(fresh::config::Config::default(), false);
+}
+
+/// Same as [`test_issue_3842_fold_block_larger_than_800k`] with the file
+/// loaded in large-file mode (lazy chunks, no line index).
+#[test]
+fn test_issue_3842_fold_block_larger_than_800k_large_file_mode() {
+    let mut config = fresh::config::Config::default();
+    config.editor.large_file_threshold_bytes = 3;
+    assert_issue_3842_whole_block_folds(config, true);
+}
