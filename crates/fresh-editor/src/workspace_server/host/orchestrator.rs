@@ -22,7 +22,10 @@
 //! beside it. When the server starts, every workspace kept is listed
 //! asleep: nothing runs for it, and its host is not reached, until a client
 //! views it, a window takes it up, or it is opened again; one whose agents
-//! were running starts at once, to take them up. A workspace that cannot
+//! were running starts at once, to take them up. One an editor window took
+//! up goes back to sleep when its last window goes, unless a connected
+//! client works in it (a request of the client named it) or it was opened
+//! (`workspace.open`) or started for its agents. A workspace that cannot
 //! be started (its host unreachable, its folder gone) stays listed with
 //! why, to retry or dismiss.
 
@@ -328,10 +331,12 @@ pub struct Orchestrator {
     /// The whole registry has been read ([`Self::load`]): until something
     /// lists every workspace, only the folders asked for are read.
     loaded: std::sync::atomic::AtomicBool,
-    /// The workspaces a client of the server asked for (opened from the
-    /// dock, worked in, started again, taken up with their agents): they
-    /// stay started when the last editor window on them goes. Others a
-    /// window started go back to sleep with it.
+    /// The workspaces kept started whoever works in them: opened from the
+    /// dock (`workspace.open`), or started to take their agents up. They,
+    /// and those a connected client works in (its requests named them,
+    /// [`Hub::join`]), stay started when the last editor window on them
+    /// goes ([`Self::is_held`]); others a window started go back to sleep
+    /// with it.
     held: Mutex<HashSet<WindowId>>,
     /// The composite buffers laid out for clients that run the editor's
     /// plugins (`composite.*`).
@@ -1255,9 +1260,16 @@ impl Orchestrator {
         session
     }
 
+    /// Whether workspace `id` stays started without an editor window on
+    /// it: it was opened from the dock or taken up with its agents
+    /// ([`Self::held`]), or a connected client works in it.
+    fn is_held(&self, id: &WindowId) -> bool {
+        self.held.lock().unwrap().contains(id) || self.hub.viewers(id) > 0
+    }
+
     /// A window that was a client of workspace `id` ([`Self::adopt`]) is
-    /// gone. When it was the last, and no client of the server asked for
-    /// the workspace, what it ran there stops and its documents are
+    /// gone. When it was the last, and nothing else holds the workspace
+    /// ([`Self::is_held`]), what it ran there stops and its documents are
     /// forgotten: one the registry keeps goes back to sleep, listed still.
     pub fn release(&self, id: &WindowId) {
         let _joining = self.joining.lock().unwrap();
@@ -1273,8 +1285,9 @@ impl Orchestrator {
             windows.remove(id);
         }
         // Its clients now are the server's own (the window's client, which
-        // paced its recovery and its look at the files, went before it).
-        if self.held.lock().unwrap().contains(id) {
+        // paced its recovery and its look at the files, left it before,
+        // [`Self::leave`]).
+        if self.is_held(id) {
             return;
         }
         let Some(session) = self.workspaces.lock().unwrap().remove(id) else {
@@ -1591,8 +1604,9 @@ impl Orchestrator {
     }
 
     /// The workspace request `m` of client `client` names (`workspace`):
-    /// started when it is asleep, kept started (a client asked for it), and
-    /// the client works in it from now on (it gets its events). A request
+    /// started when it is asleep, and the client works in it from now on:
+    /// it gets its events, and holds it started until it goes
+    /// ([`Self::drop_client`]) or leaves it ([`Self::leave`]). A request
     /// that names none, or one the server does not have, is refused.
     fn named(&self, client: u64, m: &Value) -> Result<Arc<Workspace>> {
         let Some(id) = named_in(m)? else {
@@ -1603,7 +1617,6 @@ impl Orchestrator {
             None if self.asleep.lock().unwrap().contains_key(&id) => self.wake(&id, None)?,
             None => fail!(NotFound, "no workspace {id}"),
         };
-        self.held.lock().unwrap().insert(id.clone());
         self.hub.join(client, &id)?;
         Ok(s)
     }
@@ -2113,17 +2126,25 @@ impl Orchestrator {
         self.hub.known(client)
     }
 
-    /// A client's event stream ended: what it opened in each workspace it
-    /// worked in is released, and it is forgotten.
+    /// Client `client` no longer works in workspace `id`: what it opened
+    /// there is released, and it no longer holds the workspace started
+    /// (an editor window's client, when its window goes).
+    pub fn leave(&self, client: u64, id: &WindowId) {
+        if let Some(s) = self.workspace(id) {
+            s.drop_client(client);
+        }
+        self.hub.leave(client, id);
+    }
+
+    /// A client's event stream ended: it leaves each workspace it worked
+    /// in ([`Self::leave`]), and it is forgotten.
     pub fn drop_client(&self, client: u64) {
         self.composites.drop_client(client);
         self.scratch.drop_client(client);
         self.explorers.drop_client(client);
         self.session_config.drop_client(client);
         for id in self.hub.joined(client) {
-            if let Some(s) = self.workspace(&id) {
-                s.drop_client(client);
-            }
+            self.leave(client, &id);
         }
         self.hub.forget(client);
     }
@@ -2627,6 +2648,69 @@ pub(crate) mod tests {
             orch.workspace(&alone.id).is_none(),
             "a window's own workspace goes with its last window"
         );
+    }
+
+    /// A workspace is held started while a connected client works in it,
+    /// not for good: a window's workspace two clients named stays started
+    /// when its window goes while one of them is still connected, and goes
+    /// with its last window once neither is. A window's own client leaves
+    /// it with its window, though a clone of that client lives on.
+    #[test]
+    fn a_workspace_is_held_while_a_client_works_in_it() {
+        let (d, reg) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let orch = Orchestrator::new(store(reg.path()));
+        let window = |orch: &Orchestrator| {
+            orch.adopt(
+                Arc::new(Authority::local()),
+                d.path().join("."),
+                &WindowId::generate(),
+                Some(&Config::default()),
+            )
+        };
+        let w = window(&orch);
+        assert!(!orch.is_held(&w.id), "only its window has it");
+        let (c1, _rx1) = client(&orch, &w.id);
+        let (c2, _rx2) = client(&orch, &w.id);
+        orch.ask(&c1, "workspace.hello", &json!({})).unwrap();
+        orch.ask(&c2, "workspace.hello", &json!({})).unwrap();
+
+        orch.drop_client(c1.id);
+        assert!(orch.is_held(&w.id), "the other client still works in it");
+        orch.release(&w.id);
+        assert!(
+            orch.workspace(&w.id).is_some(),
+            "kept started for the client working in it"
+        );
+
+        let again = window(&orch);
+        assert_eq!(again.id, w.id, "a window takes it up again");
+        let (own, _rx_own) = client(&orch, &w.id);
+        orch.ask(&own, "workspace.hello", &json!({})).unwrap();
+        orch.drop_client(c2.id);
+        assert!(orch.is_held(&w.id), "the window's client works in it");
+        orch.leave(own.id, &w.id);
+        assert!(!orch.is_held(&w.id), "no client works in it");
+        orch.release(&w.id);
+        assert!(
+            orch.workspace(&w.id).is_none(),
+            "it goes with its last window"
+        );
+    }
+
+    /// Closing a workspace ends every client's hold on it.
+    #[test]
+    fn closing_a_workspace_releases_its_clients_hold() {
+        let d = tempfile::tempdir().unwrap();
+        let orch = Orchestrator::new(None);
+        let w = open(&orch, d.path(), true);
+        let (c, _rx) = client(&orch, &w.id);
+        orch.ask(&c, "workspace.hello", &json!({})).unwrap();
+        assert!(orch.is_held(&w.id));
+        assert_eq!(orch.hub.joined(c.id), std::slice::from_ref(&w.id));
+        orch.ask(&c, "workspace.close", &json!({"workspace": w.id}))
+            .unwrap();
+        assert!(!orch.is_held(&w.id), "nothing holds it");
+        assert!(orch.hub.joined(c.id).is_empty(), "the client works in none");
     }
 
     #[test]

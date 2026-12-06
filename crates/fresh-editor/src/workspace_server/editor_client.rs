@@ -84,22 +84,28 @@ where
 
 /// What a window served by this process's workspace server holds
 /// ([`serve`]): its client of the server, and its workspace there, let go
-/// (after the client) with the window's connection.
+/// (after the client) with the window's connection. The client lives as
+/// long as the window's connection (this holds it), so the workspace its
+/// requests name stays held for the window while the window is open.
 struct Served {
     _client: Client,
     _workspace: Adopted,
 }
 
 /// A window's workspace on the process's server, released when the window
-/// lets its connection go.
+/// lets its connection go: the window's client leaves it first (a clone of
+/// the client a task still holds does not keep the workspace started for a
+/// window that is gone), then the window lets it go.
 struct Adopted {
     orch: std::sync::Weak<Orchestrator>,
     id: fresh_core::WindowId,
+    client: u64,
 }
 
 impl Drop for Adopted {
     fn drop(&mut self) {
         if let Some(orch) = self.orch.upgrade() {
+            orch.leave(self.client, &self.id);
             orch.release(&self.id);
         }
     }
@@ -180,11 +186,12 @@ pub fn serve(
         Some(Box::new(connection)),
     );
     let session = orch.adopt(host, root.to_path_buf(), window, config);
+    let client = Client::attach(orch.clone()).in_workspace(session.id.clone());
     let workspace = Adopted {
         orch: Arc::downgrade(&orch),
         id: session.id.clone(),
+        client: client.id(),
     };
-    let client = Client::attach(orch).in_workspace(session.id.clone());
     let mut authority = session.ws.authority.editor().share();
     authority.terminal_wrapper.pty = Some(PtyHost(Arc::new(ServerPty::new(
         client.clone(),

@@ -402,7 +402,11 @@ operation about a workspace names it (`workspace`, its id); one naming
 none is refused with `bad_request`, one naming a workspace the server does
 not have with `not_found`, and an asleep one is started. A client works in
 every workspace its requests name: it hears their events, each tagged with
-its workspace's id (`workspace`). `workspace.hello` is what a client
+its workspace's id (`workspace`), and holds the workspace started until
+the client goes (its event stream ends) or the workspace is closed. One an
+editor window took up goes back to sleep when its last window goes, unless
+a client works in it or it was opened (`workspace.open`) or started for its
+agents. `workspace.hello` is what a client
 working in the named workspace starts from (`{id, name, root, host,
 trusted, terminals, lsp, servers, published}`). The page names its own
 workspace in each request (`app/js/rpc.js`).

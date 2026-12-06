@@ -10,7 +10,9 @@
 //! ([`Hub::join`]). A workspace's events go, through its [`Room`], to the
 //! clients working in it, each tagged with the workspace's `stable_id`
 //! (`workspace`) for the client to route; the orchestrator's (workspaces
-//! opened, closed, their status) go to every client.
+//! opened, closed, their status) go to every client. That a client works
+//! in a workspace is also what holds the workspace started for it
+//! (`Orchestrator::release`); a client gone works in none.
 
 use fresh_core::WindowId;
 use serde_json::Value;
@@ -131,6 +133,13 @@ impl Hub {
             }
         }
         Ok(())
+    }
+
+    /// `client` no longer works in `workspace`: it gets none of its events.
+    pub fn leave(&self, client: u64, workspace: &WindowId) {
+        if let Some(s) = self.clients.lock().unwrap().get_mut(&client) {
+            s.workspaces.remove(workspace);
+        }
     }
 
     /// The workspaces `client` works in.
