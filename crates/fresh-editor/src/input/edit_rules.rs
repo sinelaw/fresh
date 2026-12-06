@@ -210,15 +210,6 @@ fn utf8_range(state: &mut EditorState, start: usize, end: usize) -> Option<Strin
     String::from_utf8(bytes).ok()
 }
 
-/// Byte length of the longest common prefix of `a` and `b`, on a character
-/// boundary of both.
-fn common_prefix_len(a: &str, b: &str) -> usize {
-    a.char_indices()
-        .zip(b.chars())
-        .find(|((_, ca), cb)| ca != cb)
-        .map_or(a.len().min(b.len()), |((i, _), _)| i)
-}
-
 /// Apply the edit rules for `trigger` at each cursor they can handle,
 /// pushing their events onto `events`. `reach` says which rewrites the key
 /// takes (all of them, for the user's own key).
@@ -365,7 +356,7 @@ pub(crate) fn apply_edit_rules(
                 after_inserted = true;
             }
         }
-        let keep = common_prefix_len(&before, &edit.before);
+        let keep = fresh_core::edit_rules::common_prefix_len(&before, &edit.before);
         let from = line_start + keep;
         let inserted = &edit.before[keep..];
         if from < pos {

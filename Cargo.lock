@@ -1442,12 +1442,16 @@ dependencies = [
  "fresh-js",
  "fresh-plugin-api-macros",
  "lsp-types",
+ "once_cell",
  "proptest",
  "regex",
+ "regex-syntax",
  "schemars",
  "serde",
  "serde_json",
+ "tracing",
  "ts-rs",
+ "unicode-segmentation",
  "unicode-width",
 ]
 

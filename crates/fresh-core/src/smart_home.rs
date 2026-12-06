@@ -10,7 +10,7 @@
 
 /// Where the Home key should move the cursor on the current visual row.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum SmartHomeTarget {
+pub enum SmartHomeTarget {
     /// Move to this exact byte offset.
     At(usize),
     /// The cursor was already at the visual-row start of a wrapped
@@ -32,7 +32,7 @@ pub(crate) enum SmartHomeTarget {
 /// `first_non_ws_in_visual` should equal `visual_start` when the line is
 /// all-whitespace within this visual row (the caller's scan will have
 /// found no non-whitespace character).
-pub(crate) fn smart_home_target(
+pub fn smart_home_target(
     cursor_pos: usize,
     visual_start: usize,
     is_first_visual_row: bool,
@@ -64,11 +64,30 @@ pub(crate) fn smart_home_target(
 /// `limit` is the length of the region the caller is scanning (a visual
 /// row). A character is counted if it *starts* inside it; visual rows break
 /// on character boundaries, so such a character also ends inside it.
-pub(crate) fn first_non_whitespace_offset(text: &str, limit: usize) -> Option<usize> {
+pub fn first_non_whitespace_offset(text: &str, limit: usize) -> Option<usize> {
     text.char_indices()
         .take_while(|(offset, c)| *offset < limit && *c != '\n')
         .find(|(_, c)| !c.is_whitespace())
         .map(|(offset, _)| offset)
+}
+
+/// What Home does on a row whose text `row` starts at offset 0 (its first
+/// `row_len` bytes are on the row; the first row of its line when
+/// `is_first_row`), the cursor at offset `cursor`: an offset into `row`,
+/// or the previous row's start. A row with only whitespace on it has its
+/// start as its first non-whitespace character.
+pub fn smart_home_on_row(
+    row: &str,
+    row_len: usize,
+    is_first_row: bool,
+    cursor: usize,
+) -> SmartHomeTarget {
+    let first_non_ws = if is_first_row {
+        first_non_whitespace_offset(row, row_len).unwrap_or(0)
+    } else {
+        0
+    };
+    smart_home_target(cursor, 0, is_first_row, first_non_ws)
 }
 
 #[cfg(test)]

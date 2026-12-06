@@ -266,6 +266,15 @@ pub struct ConfigIndentation {
 }
 request!(ConfigIndentation, "config.indentation", Indentation);
 
+/// What the editor's Enter reads of a buffer's `language` (none: no
+/// language): see [`NewLineConfig`].
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ConfigNewLine {
+    #[serde(default)]
+    pub language: Option<String>,
+}
+request!(ConfigNewLine, "config.new_line", NewLineConfig);
+
 /// The editor's own words under `prefix` (`"lsp."`), in its locale (each
 /// one it lacks in English), as `t!` finds them: what a client shows where
 /// the editor shows those words.
@@ -297,6 +306,16 @@ pub struct NamedLanguage {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Strings {
     pub strings: std::collections::BTreeMap<String, String>,
+}
+
+/// What the editor's Enter reads of a language's configuration: whether it
+/// auto-indents, the language's own indentation patterns
+/// (`languages.<id>.indent`), and its edit rules (`languages.<id>.edit_rules`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NewLineConfig {
+    pub auto_indent: bool,
+    pub indent: Option<fresh_core::indent_rules::IndentRulesConfig>,
+    pub edit_rules: Vec<fresh_core::api::EditRule>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -339,6 +358,21 @@ pub struct KeysParse {
     pub keys: Vec<String>,
 }
 request!(KeysParse, "keys.parse", ParsedKeys);
+
+/// A binding of `keys` (in any spelling the editor reads: `C-S-p`,
+/// `C-x C-s`) to the editor's `action` (`menu_open:File` with its args)
+/// added to the configuration's `keybindings` (with `remove`: the user's
+/// binding of them to it taken out), written to the user's configuration as
+/// the editor's keybinding editor writes one. Every client hears
+/// `settings.changed`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct KeymapBind {
+    pub keys: String,
+    pub action: String,
+    #[serde(default)]
+    pub remove: bool,
+}
+request!(KeymapBind, "keymap.bind", Empty);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ParsedKeys {
