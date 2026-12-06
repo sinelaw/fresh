@@ -235,7 +235,15 @@ impl HostEnv {
 /// the dock name it. The registry keeps a host the editor's way
 /// ([`SessionAuthoritySpec`], [`HostSpec::spec`]); this is how a person
 /// names one, and how the dock shows one ([`HostSpec::of`]).
-#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(
+    Clone,
+    Debug,
+    PartialEq,
+    Eq,
+    serde::Serialize,
+    serde::Deserialize,
+    crate::workspace_server::protocol::TS,
+)]
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub enum HostSpec {
     /// This machine.

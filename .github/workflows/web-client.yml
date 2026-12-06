@@ -14,6 +14,7 @@ on:
       - 'crates/fresh-highlight*/**'
       - 'crates/fresh-markers/**'
       - 'crates/fresh-editor-core/src/model/**'
+      - 'crates/fresh-core/src/ot.rs'
       - '.github/workflows/web-client.yml'
   push:
     branches:

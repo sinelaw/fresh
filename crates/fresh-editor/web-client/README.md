@@ -86,7 +86,7 @@ window costs. A file over 10 MB opens without a line index; the index is
 built in the background, counting newlines through the filesystem (on the
 remote side over SSH). Each document has one ordered edit log: clients edit
 optimistically against a log version, the server transforms late edits past
-what was sequenced since (`src/workspace_server/host/ot.rs`, mirrored by `app/js/ot.js`) and
+what was sequenced since (fresh-core `ot`, which the page runs through its WebAssembly module: `app/js/wasm.js` `rebase`) and
 broadcasts each batch with the newlines it changed. A document is shared by
 every client that opens it; it is dropped when the last one closes it,
 unless it has unsaved edits, which wait for the next client. Closing with
@@ -382,7 +382,7 @@ the page's own origin did not send. `POST /api` with a JSON object `{op, client,
 documents, files or the configuration one at a time, each after the
 previous one is answered, so the server applies them in the order they were
 made; reads, searches and language-server requests are not held back. Which
-they are is the server's list (`msg::ORDERED`), which `hello` gives
+they are is declared with each operation (`ordered` in `msg.rs`'s `requests!` table), and `hello` gives the list
 (`ordered`). `hello` registers a client and returns its id; the
 client then opens `GET /events?client=ID`, a Server-Sent Events stream of
 JSON events. When that stream ends the client is forgotten: its documents
@@ -1071,10 +1071,14 @@ crates/fresh-editor/web-client/typecheck.sh        # INTY=path/to/inty to pick t
 ```
 
 It checks every module under `web/js` and `web/plugins` (not the vendored
-xterm.js) in one run, with two declaration files: `types/browser.d.js`
-(browser APIs inty's DOM library leaves out) and `types/fresh.d.js` (the
-shapes modules share: edit primitives, the server's events, documents,
-diagnostics, colours, syntax spans, and the plugin API's records).
+xterm.js) in one run, with three declaration files: `types/browser.d.js`
+(browser APIs inty's DOM library leaves out), `types/wire.d.js` (the
+workspace server's replies and every type they hold, generated from
+`src/workspace_server/protocol/msg.rs` with ts-rs by `generate_wire_types`
+— `scripts/gen_schema.sh` runs it, and CI's "web client wire types" job
+checks the committed file is current) and `types/fresh.d.js` (the
+shapes modules share: edit primitives, the server's events, diagnostics,
+colours, syntax spans, and the plugin API's records).
 
 `ot.js`, `rpc.js`'s functions and `highlight.js`
 are typed. The client keeps to what inty takes by design: no class

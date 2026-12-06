@@ -157,6 +157,9 @@ pub mod indent_pattern;
 pub mod indent_rules;
 pub mod indent_text;
 pub mod menu;
+/// Operational transform over a document's bytes: the server's and both
+/// clients' (the web client's through its WebAssembly module).
+pub mod ot;
 pub mod overlay;
 pub mod plugin_schemas;
 pub mod scroll_sync;

@@ -185,11 +185,6 @@ export function sortLines(text, lineEnding) { return lineEdit(JSON.stringify({ o
 
 // ---------------------------------------------------------------- Enter
 
-// What the editor's Enter reads of a buffer's language (`config.new_line`):
-// whether it auto-indents, the language's own indentation patterns and its
-// edit rules.
-/** type NewLineConfig = {auto_indent: Boolean, indent: Json, edit_rules: Json[]} */
-
 // How far back of the cursor the page hands Enter the text it holds (the
 // editor's Enter reads the cursor's line up to this far, and the indenters
 // the lines before it), and how far on.
