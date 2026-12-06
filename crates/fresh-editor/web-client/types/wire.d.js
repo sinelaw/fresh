@@ -22,6 +22,11 @@
 // The file's mtime (ms since the epoch) when it changed; none when not.
 /** type ChangedOnDisk = {mtime_ms: Number | Null} */
 
+/** type Changes = {version: Number, chunks: Chunk[]} */
+
+// `original_len` bytes of the file at `offset` replaced by `content`.
+/** type Chunk = {offset: Number, original_len: Number, content: Text} */
+
 // A document let go: whether it was dropped, and else how many other
 // clients still hold it.
 /** type Closed = {dropped: Boolean, others: Number} */
@@ -190,6 +195,10 @@
 
 /** type ExplorerTooltip = {title: String, lines: String[]} */
 
+// Whether the save was recorded (never for a file the server reaches on
+// another host, whose state the next start cannot take).
+/** type ExternalSave = {journaled: Boolean} */
+
 /** type FileBytes = {data64: String} */
 
 /** type FileText = {text: String} */
@@ -234,6 +243,11 @@
 // the grammar its text is highlighted with (none for a language only
 // tree-sitter knows).
 /** type NamedLanguage = {language: String | Null, syntax: String | Null} */
+
+// What the editor's Enter reads of a language's configuration: whether it
+// auto-indents, the language's own indentation patterns
+// (`languages.<id>.indent`), and its edit rules (`languages.<id>.edit_rules`).
+/** type NewLineConfig = {auto_indent: Boolean, indent: Json, edit_rules: Json[]} */
 
 /** type ParsedKeys = {keys: (String | Null)[], labels: (String | Null)[]} */
 
@@ -393,6 +407,16 @@
  * } */
 
 /** type TermOpened = {term: Number} */
+
+// The facts of the server's process and its host: a client in another
+// process reads none of them as its own.
+/** type TermProcesses = {
+ *   process: Number,
+ *   pid: Number | Null,
+ *   foreground: Number | Null,
+ *   tty: String | Null,
+ *   master_fd: Number | Null,
+ * } */
 
 // Inserted text: a string when its bytes are UTF-8, else the bytes.
 /** type Text = String | {raw: Number[]} */

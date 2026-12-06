@@ -1220,29 +1220,13 @@ impl KeybindingEditor {
         let is_chord = !chord_keys.is_empty();
         let key_code = dialog.key_code.unwrap_or(KeyCode::Null);
         let modifiers = dialog.modifiers;
-        let (key_name, modifier_names) = if is_chord {
-            (String::new(), Vec::new())
-        } else {
-            (
-                key_code_to_config_name(key_code),
-                modifiers_to_config_names(modifiers),
-            )
-        };
-
-        // Split the qualified form (e.g. `menu_open:File`) into bare action +
-        // args so the written Keybinding actually parses back to the right
-        // variant at runtime.
-        let (bare_action, args) = Action::unqualify_action(&dialog.action_text);
-
-        let new_binding = Keybinding {
-            key: key_name,
-            modifiers: modifier_names,
-            keys: chord_keys.clone(),
-            chord: String::new(),
-            action: bare_action.clone(),
-            args: args.clone(),
-            when: Some(dialog.context.clone()),
-        };
+        let new_binding = super::helpers::custom_binding(
+            (!is_chord).then_some((key_code, modifiers)),
+            chord_keys.clone(),
+            &dialog.action_text,
+            &dialog.context,
+        );
+        let (bare_action, args) = (new_binding.action.clone(), new_binding.args.clone());
 
         // Add as custom binding
         self.pending_adds.push(new_binding.clone());

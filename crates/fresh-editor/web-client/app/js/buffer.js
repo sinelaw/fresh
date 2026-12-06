@@ -513,6 +513,10 @@ export class Buffer {
     this.version = 0;
     /** this.indentation: Indentation[] */
     this.indentation = []; // as the editor resolves it (app.js learnIndentation); none yet
+    // What the editor's Enter reads of its language (`config.new_line`,
+    // app.js learnIndentation); none yet.
+    /** this.newLine: {auto_indent: Boolean, indent: Json, edit_rules: Json[]}[] */
+    this.newLine = [];
     this.discard = false; // closing gives up its unsaved changes
     this.keepMine = false; // the next save overwrites a change on disk
     this.foldRanges = noFoldRanges(); // a language server's, as line ranges (none known: empty)

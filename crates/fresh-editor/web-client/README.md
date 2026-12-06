@@ -359,6 +359,16 @@ plugins, its language-server client — while the workspace is the server's
   edits (cursors, markers and undo follow them), and saves, reverts and
   closes through the server. Huge files are not shared.
 
+`fresh` itself is the same client of the server it runs in its own
+process: its documents, terminals, disk checks and recovery writes are
+the same requests, sent through the same `protocol::Client` (in process,
+not over HTTP), so a window of `fresh` and an editor attached from
+elsewhere behave alike. The two differ only where a process boundary
+does not let one thing be shared: the editor in `fresh`'s process uses
+the server's language servers, and one attached over HTTP gets its files
+from the agent and runs its own (see `docs/internal/web-client-plan.md`,
+"Review: open findings").
+
 The message types and the client are `crates/fresh-editor/src/workspace_server/protocol`.
 
 ## Protocol
@@ -456,9 +466,26 @@ Operations:
   shell, or `command` in it — an agent session — and `resume`, the command
   that takes it up again when the server restarts; in the viewed
   workspace, or in `workspace`, another the client does not view, as the
-  orchestrator starts one in a window not in front), `term.input` (`{term, data}` as text, or `data64` as base64 bytes), `term.resize`,
+  orchestrator starts one in a window not in front; or `argv`, run as it
+  is rather than in the shell, in `cwd` (default: the workspace's root)
+  with `env` (`[[name, value]]`) set after `env_remove` is unset, as the
+  terminal editor opens one), `term.input` (`{term, data}` as text, or `data64` as base64 bytes), `term.resize`,
   `term.attach` (the replay, and `{name, command, agent, title, state}`),
-  `term.close`
+  `term.close`, `term.processes` (`{term}`: `{process, pid, foreground,
+  tty, master_fd}`, the server's own process id and the terminal's child,
+  foreground process group, tty and PTY descriptor, which only a client
+  in the server's process can use)
+- what the terminal editor asks of its documents beyond the above:
+  `doc.changes` (`{doc}`: `{version, chunks}`, a large document's unsaved
+  changes as `{offset, original_len, content}` over its file, for a client
+  that reads the file itself), `doc.begin_external_save` (`{doc, path,
+  size}`: a save the client writes itself, with sudo, is about to start;
+  answers `{journaled}`), `doc.abandon_external_save` (`{doc, journaled}`:
+  it failed), `doc.torn_write`; `disk.pace` (from now on, while the
+  client is connected, the server looks at the documents' files for
+  changes only when asked) and `disk.check` (look now); `recovery.write`
+  (write the documents' unsaved text to recovery now; the server's own
+  clock stops while the client is connected)
 - `proc.run` (`{program, args, cwd, stdout_to, host}`: answers `{proc}`;
   `proc.exit` says how it ended; with `host`, it runs on the server's own
   computer whatever host the workspace is on, as the editor's

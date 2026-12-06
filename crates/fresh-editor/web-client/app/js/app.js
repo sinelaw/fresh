@@ -8,7 +8,8 @@
 import { rpc, attempt, clientId, connectEvents, failure, onFailure } from "./rpc.js";
 import { shiftRange } from "./decor.js";
 import { plainStyle } from "./paint.js";
-import { byteLen, codePoints } from "./utf8.js";
+import { byteLen } from "./utf8.js";
+import { statusText } from "./text_ops.js";
 import { shownFrom, baseName } from "./paths.js";
 import { plural, interpolate } from "./words.js";
 import { hostText } from "./hosts.js";
@@ -320,6 +321,11 @@ export class App {
     // (`learnIndentation`).
     /** this.plainIndentation: Indentation */
     this.plainIndentation = c.plainIndentation;
+    // What the editor's Enter reads for a buffer of no language
+    // (`config.new_line`); a buffer's own is asked for with its
+    // indentation.
+    /** this.plainNewLine: {auto_indent: Boolean, indent: Json, edit_rules: Json[]} */
+    this.plainNewLine = c.plainNewLine;
     // The editor's own words this client shows where the editor does, in
     // its locale (`i18n.strings`), by their keys (`t`).
     /** this.editorStrings: Map<String, String> */
@@ -1456,6 +1462,10 @@ export class App {
   // language. Its tab stops, its indent unit and what plugins are told.
   /** method indentationOf(b: Buffer) => Indentation */
   indentationOf(b) { return b.indentation.at(0) ?? this.plainIndentation; }
+  // What the editor's Enter reads of buffer `b`'s language: the editor's
+  // answer for it, or, while that is asked for, for no language.
+  /** method newLineOf(b: Buffer) => {auto_indent: Boolean, indent: Json, edit_rules: Json[]} */
+  newLineOf(b) { return b.newLine.at(0) ?? this.plainNewLine; }
   // Buffer `b`'s indentation, as the editor resolves it for a buffer it
   // opens (`config.indentation`: its file's .editorconfig, else its
   // language's settings, else the editor's).
@@ -1463,6 +1473,9 @@ export class App {
   learnIndentation(b) {
     const key = indentationKey(b);
     const path = filePath(b.origin).at(0) ?? null, language = b.language;
+    rpc("config.new_line", { language })
+      .then((r) => { if (indentationKey(b) === key) b.newLine = [r]; })
+      .catch((e) => { this.report(`${b.name}: ${failure(e)}`); });
     if (path === null && language === null) { b.indentation = [this.plainIndentation]; return; }
     rpc("config.indentation", { path, language })
       .then((r) => { if (indentationKey(b) === key) b.indentation = [r]; })
@@ -2228,15 +2241,20 @@ export class App {
     // Commands on the active view (nothing without one); a motion's is hidden.
     function vcmd(id, title, f) { commands.set(id, { title, run: asCommand(() => (hasView() ? f() : undefined)), source: "core", hidden: () => false }); }
     function mv(id, title, f) { commands.set(id, { title, run: asCommand(() => (hasView() ? f() : undefined)), source: "core", hidden: () => true }); }
-    mv("cursor.left", "Left", () => ed().left(P(), false, false)); mv("cursor.right", "Right", () => ed().right(P(), false, false));
+    mv("cursor.left", "Left", () => ed().left(P(), false)); mv("cursor.right", "Right", () => ed().right(P(), false));
     mv("cursor.leftInLine", "Left in Line", () => ed().leftInLine(P()));
-    mv("select.left", "Select Left", () => ed().left(P(), true, false)); mv("select.right", "Select Right", () => ed().right(P(), true, false));
-    mv("cursor.wordLeft", "Word Left", () => ed().left(P(), false, true)); mv("cursor.wordRight", "Word Right", () => ed().right(P(), false, true));
-    mv("select.wordLeft", "Select Word Left", () => ed().left(P(), true, true)); mv("select.wordRight", "Select Word Right", () => ed().right(P(), true, true));
+    mv("select.left", "Select Left", () => ed().left(P(), true)); mv("select.right", "Select Right", () => ed().right(P(), true));
+    // The editor's word motions (`move_word_left`, `move_word_right`,
+    // `move_word_end` and their selecting kin), run by its own code.
+    mv("cursor.wordLeft", "Word Left", () => ed().word(P(), "start_left", false)); mv("cursor.wordRight", "Word Right", () => ed().word(P(), "start_right", false));
+    mv("cursor.wordEnd", "Word End", () => ed().word(P(), "end_right", false));
+    mv("select.wordLeft", "Select Word Left", () => ed().word(P(), "start_left", true)); mv("select.wordRight", "Select Word Right", () => ed().word(P(), "start_right", true));
+    mv("select.wordEnd", "Select to Word End", () => ed().word(P(), "end_right", true));
     mv("cursor.up", "Up", () => ed().vertical(P(), -1, false)); mv("cursor.down", "Down", () => ed().vertical(P(), 1, false));
     mv("select.up", "Select Up", () => ed().vertical(P(), -1, true)); mv("select.down", "Select Down", () => ed().vertical(P(), 1, true));
-    mv("cursor.home", "Line Start", () => ed().home(P(), false)); mv("cursor.end", "Line End", () => ed().end(P(), false));
-    mv("select.home", "Select to Line Start", () => ed().home(P(), true)); mv("select.end", "Select to Line End", () => ed().end(P(), true));
+    mv("cursor.home", "Smart Home", () => ed().home(P(), false)); mv("cursor.end", "Line End", () => ed().end(P(), false));
+    mv("select.home", "Select Smart Home", () => ed().home(P(), true)); mv("select.end", "Select to Line End", () => ed().end(P(), true));
+    mv("cursor.lineStart", "Line Start", () => ed().lineStart(P(), false)); mv("select.lineStart", "Select to Line Start", () => ed().lineStart(P(), true));
     mv("cursor.docStart", "Document Start", () => { for (const v of listOf(this.view())) this.pushHistory(v, v.primary.pos); return this.gotoByte(0, false); });
     mv("cursor.docEnd", "Document End", () => { for (const v of listOf(this.view())) this.pushHistory(v, v.primary.pos); return this.gotoByte(V().buf.len, false); });
     mv("select.docStart", "Select to Document Start", () => this.gotoByte(0, true));
@@ -2371,8 +2389,8 @@ export class App {
   async reloadSettings() {
     await this.settingWrites;
     // (All asked at once, then each awaited: they are of different types.)
-    const asked = { s: rpc("settings.get", {}), k: rpc("keymap.get", {}), c: rpc("config.get", {}), i: rpc("config.indentation", {}) };
-    const s = await asked.s, k = await asked.k, c = await asked.c, i = await asked.i;
+    const asked = { s: rpc("settings.get", {}), k: rpc("keymap.get", {}), c: rpc("config.get", {}), i: rpc("config.indentation", {}), n: rpc("config.new_line", {}) };
+    const s = await asked.s, k = await asked.k, c = await asked.c, i = await asked.i, n = await asked.n;
     const theme = this.settings.theme;
     this.editorSettings = s.settings;
     this.settingPaths = s.paths;
@@ -2381,6 +2399,7 @@ export class App {
     this.editorConfig = c.config;
     this.updateStatus();
     this.plainIndentation = i;
+    this.plainNewLine = n;
     for (const b of this.buffers.values()) this.learnIndentation(b);
     this.settings = settingsOf(s.settings, localOf(this.settings));
     this.keyboard.rebind();
@@ -2504,15 +2523,18 @@ export class App {
     /** const cursor: (Boolean) => StatusFact[] */
     const cursor = (compact) => views.flatMap((view) => {
       const b = view.buf, c = view.primary;
+      const name = compact ? "cursor:compact" : "cursor";
       for (const L of listOf(b.text)) {
         const i = L.indexOf(c.pos);
         if (i < 0) continue;
-        const idx = L.idxOf(i, c.pos);
-        const col = (L.lens[i] === L.lines[i].length ? idx : codePoints(L.lines[i], idx)) + 1;
-        // A line whose start is not held (a window inside a huge line): no
-        // column to count.
-        const at = L.startsLine(i) ? listOf(L.firstLine).map((f) => (compact ? `${f + i + 1}:${col}` : `Ln ${f + i + 1}, Col ${col}`)) : [];
-        return fact(at.at(0) ?? `Byte ${c.pos}`, titled("Go to Line", "palette.line"), cmd("palette.line"));
+        // Its line and the line's text before it, worded by the editor's
+        // own code (`statusText`); a line whose start is not held (a window
+        // inside a huge line), or a buffer whose lines are not counted:
+        // its byte.
+        const before = L.lines[i].slice(0, L.idxOf(i, c.pos));
+        const known = L.startsLine(i) ? listOf(L.firstLine).flatMap((f) => listOf(b.totalLines).map((n) => JSON.stringify({ element: name, line: f + i, before, line_count: n }))) : [];
+        const text = statusText(known.at(0) ?? JSON.stringify({ element: name, byte: c.pos }));
+        return fact(text, titled("Go to Line", "palette.line"), cmd("palette.line"));
       }
       return [];
     });
@@ -2523,16 +2545,15 @@ export class App {
       const name = token.replace(/^\{/, "").replace(/\}$/, "");
       if (name === "cursor") return cursor(false);
       if (name === "cursor:compact") return cursor(true);
-      if (name === "filename") return doc((b) => fact(`${b.name}${b.modified ? " [+]" : ""}${b.readOnly ? " [RO]" : ""}`, filePath(b.origin).at(0) ?? "", null));
+      if (name === "filename") return doc((b) => fact(statusText(JSON.stringify({ element: name, name: b.name, modified: b.modified, read_only: b.readOnly })), filePath(b.origin).at(0) ?? "", null));
       if (name === "read_only") return doc((b) => (b.readOnly && !b.isVirtual ? fact("[RO]", "Read-only: click to allow editing", cmd("file.toggleReadOnly")) : []));
       if (name === "cursor_count") return views.flatMap((v) => (v.cursors.length > 1 ? fact(this.t("status.cursors", { count: String(v.cursors.length) }), titled("Remove the other cursors", "edit.escape"), cmd("edit.escape")) : []));
       if (name === "diagnostics") {
         return doc((b) => {
           const ss = b.decor.severities();
           // Errors, warnings, and the rest (information, hints).
-          const counts = [{ k: "E", n: ss.filter((x) => x === 1).length }, { k: "W", n: ss.filter((x) => x === 2).length }, { k: "I", n: ss.filter((x) => x >= 3).length }];
-          const parts = counts.filter((c) => c.n > 0).map((c) => `${c.k}:${c.n}`);
-          return parts.length === 0 ? [] : fact(parts.join(" "), titled("Show Diagnostics Panel", "diagnostics_panel.show_diagnostics_panel"), cmd("diagnostics_panel.show_diagnostics_panel"));
+          const text = statusText(JSON.stringify({ element: name, errors: ss.filter((x) => x === 1).length, warnings: ss.filter((x) => x === 2).length, infos: ss.filter((x) => x >= 3).length }));
+          return text === "" ? [] : fact(text, titled("Show Diagnostics Panel", "diagnostics_panel.show_diagnostics_panel"), cmd("diagnostics_panel.show_diagnostics_panel"));
         });
       }
       if (name === "line_ending") return doc((b) => listOf(b.doc === null ? null : b.lineEnding).flatMap((e) => fact(e, titled("Line ending: Set Line Ending", "file.lineEnding"), cmd("file.lineEnding"))));
@@ -2548,11 +2569,11 @@ export class App {
           ...items("messages"),
         ];
       }
-      if (name === "chord") return this.keyboard.chordText().flatMap((c) => fact(`[${c}]`, "", null));
+      if (name === "chord") return this.keyboard.chordText().flatMap((c) => fact(statusText(JSON.stringify({ element: name, keys: [c] })), "", null));
       if (name === "palette") return fact(this.t("status.palette", { shortcut: this.keyboard.keyLabel("palette.commands").at(0) ?? "?" }), titled("Command Palette", "palette.commands"), cmd("palette.commands"));
       if (name === "clock") {
         const d = new Date();
-        return fact(`${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`, "", null);
+        return fact(statusText(JSON.stringify({ element: name, hour: d.getHours(), minute: d.getMinutes() })), "", null);
       }
       if (name === "remote") return this.hostName === "" ? [] : fact(this.hostName, "Workspace host", null);
       return items(name);

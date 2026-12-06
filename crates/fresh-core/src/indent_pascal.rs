@@ -2,7 +2,7 @@
 //!
 //! # Why Pascal needs its own tier
 //!
-//! The regex rules tier ([`crate::primitives::indent_rules`]) derives an
+//! The regex rules tier ([`crate::indent_rules`]) derives an
 //! indent from **one** reference line: the previous non-blank line's indent,
 //! plus or minus a unit if that line matches an `increase` or `decrease`
 //! pattern. That is enough for a language whose nesting is visible one line at
@@ -69,7 +69,7 @@
 //! invisible and the indent is relative instead of absolute. This is the same
 //! bargain `indent.rs` makes with its 2000-byte parse window.
 
-use crate::model::buffer::Buffer;
+use crate::indent_text::IndentText;
 
 /// How far back the replay may look for its anchor. Matches the tree-sitter
 /// tier's parse window, for the same reason: a bound that keeps a keystroke's
@@ -134,7 +134,7 @@ impl LeadingKeyword {
 /// `|_| true` to disable masking — the module then degrades to plain keyword
 /// matching rather than misbehaving, exactly as the regex tier does.
 pub fn indent_for_new_line<F: Fn(usize) -> bool>(
-    buffer: &Buffer,
+    buffer: &dyn IndentText,
     position: usize,
     tab_size: usize,
     is_code: F,
@@ -171,7 +171,7 @@ pub fn indent_for_new_line<F: Fn(usize) -> bool>(
 /// that lets `end` land on its `begin` after any number of one-statement
 /// bodies have been opened and satisfied in between.
 pub fn indent_for_leading_keyword<F: Fn(usize) -> bool>(
-    buffer: &Buffer,
+    buffer: &dyn IndentText,
     line_start: usize,
     kw: LeadingKeyword,
     tab_size: usize,
@@ -188,7 +188,7 @@ pub fn indent_for_leading_keyword<F: Fn(usize) -> bool>(
 /// Returns the base column the stack is measured from — the anchor line's own
 /// indent, which is zero whenever a real top-level anchor was found.
 fn replay<F: Fn(usize) -> bool>(
-    buffer: &Buffer,
+    buffer: &dyn IndentText,
     line_start: usize,
     tab_size: usize,
     is_code: &F,
@@ -212,7 +212,7 @@ fn replay<F: Fn(usize) -> bool>(
 /// The lines the replay covers: back to the nearest top-level anchor, or to
 /// [`MAX_SCAN_BYTES`], whichever comes first. Oldest first.
 fn window<F: Fn(usize) -> bool>(
-    buffer: &Buffer,
+    buffer: &dyn IndentText,
     line_start: usize,
     tab_size: usize,
     is_code: &F,
@@ -420,14 +420,14 @@ struct LineSpan {
     end: usize,
 }
 
-fn byte_at(buffer: &Buffer, pos: usize) -> Option<u8> {
+fn byte_at(buffer: &dyn IndentText, pos: usize) -> Option<u8> {
     if pos >= buffer.len() {
         return None;
     }
     buffer.slice_bytes(pos..pos + 1).first().copied()
 }
 
-fn line_bounds(buffer: &Buffer, position: usize) -> LineSpan {
+fn line_bounds(buffer: &dyn IndentText, position: usize) -> LineSpan {
     let mut start = position;
     while start > 0 && byte_at(buffer, start - 1) != Some(b'\n') {
         start -= 1;
@@ -439,7 +439,7 @@ fn line_bounds(buffer: &Buffer, position: usize) -> LineSpan {
     LineSpan { start, end }
 }
 
-fn visual_indent(buffer: &Buffer, start: usize, end: usize, tab_size: usize) -> usize {
+fn visual_indent(buffer: &dyn IndentText, start: usize, end: usize, tab_size: usize) -> usize {
     let mut indent = 0;
     let mut p = start;
     while p < end {
@@ -456,7 +456,7 @@ fn visual_indent(buffer: &Buffer, start: usize, end: usize, tab_size: usize) -> 
 /// `[start, end)` with comment/string bytes blanked to spaces and `\r`/`\n`
 /// dropped — the "code view" the whole indent tier matches against.
 fn code_view<F: Fn(usize) -> bool>(
-    buffer: &Buffer,
+    buffer: &dyn IndentText,
     start: usize,
     end: usize,
     is_code: &F,
@@ -480,8 +480,8 @@ fn code_view<F: Fn(usize) -> bool>(
 mod tests {
     use super::*;
 
-    fn buf(s: &str) -> Buffer {
-        Buffer::from_str_test(s)
+    fn buf(s: &str) -> Vec<u8> {
+        s.as_bytes().to_vec()
     }
 
     /// Indent for a new line at the end of `content`.

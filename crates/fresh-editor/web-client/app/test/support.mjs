@@ -11,6 +11,7 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { Wasm } from "../js/wasm.js";
 import { useClusters } from "../js/clusters.js";
+import { useTextOps } from "../js/text_ops.js";
 import { Lines, wholeText } from "../js/buffer.js";
 import { Decor } from "../js/decor.js";
 import { layoutOf } from "../js/layout.js";
@@ -27,6 +28,7 @@ export async function wasmModule() {
   const { instance, module } = await WebAssembly.instantiate(readFileSync(path), {});
   const w = new Wasm(instance.exports, module);
   useClusters(w);
+  useTextOps(w);
   loaded = [w];
   return w;
 }
