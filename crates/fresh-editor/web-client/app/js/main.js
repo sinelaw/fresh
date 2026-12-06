@@ -331,7 +331,7 @@ async function main() {
     },
     activeBufferId: () => editorPlugins.activeBufferId(),
     windowId: () => app.win.id,
-    revealSidebar: () => { if (!app.ui.sidebarShown) app.ui.showSidebar(true); },
+    revealSidebar: () => { if (!app.win.sidebar) app.showSidebar(true); },
     focusEditor: () => { app.focusPane(app.win.activePane); },
   });
   // The plugins' floating panels (floating.js): over the page, or in the
@@ -536,8 +536,9 @@ async function main() {
       tabHost: (p) => app.tabHost(p),
       newPane: () => { const pane = new Pane(app.paneEditor); pane.listen(); return pane; },
       relayout: () => { if (shown()) app.relayout(); },
-      sidebarShown: () => app.ui.sidebarShown,
-      showSidebar: (on) => { if (shown()) app.ui.showSidebar(on); },
+      // (Its own: what it remembers is its state, not the page's.)
+      sidebarShown: () => self().sidebar,
+      showSidebar: (on) => { self().sidebar = on; if (shown()) app.ui.showSidebar(on); },
       loadFile: (path) => app.loadFile(self(), path),
       loadUntitled: (n) => app.loadUntitled(self(), n),
       terminalBuffer: (id) => (terminals.has(id) ? [terminalTabs.buffer(id)] : []),

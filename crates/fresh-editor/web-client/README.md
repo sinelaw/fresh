@@ -861,10 +861,12 @@ A browser tab shows one at a time, named by its id in the address
 (`?ws=<id>`, kept on the one shown with `history.replaceState`; the
 server's first when it names none the server has). Switching is in place:
 the page is not loaded again. Each workspace the page has shown is a
-window of its own (`app/js/editor_window.js`, held by its id): its
-buffers, documents, splits, terminals, Go Back history, layout memory and
-explorer tree, made the first time it is shown and kept until its
-workspace closes or the page goes. The editor's settings, keymap,
+window of its own (`app/js/editor_window.js`, held by its id), made the
+first time it is shown and kept until its workspace closes or the page
+goes: its buffers, documents, splits, terminals, Go Back history, layout
+memory, its sidebar shown or hidden (remembered with its layout) and its
+explorer tree, open or closed in it, as each of the editor's windows has
+its own file explorer. The editor's settings, keymap,
 configuration, module and plugins are the page's, shared by every window.
 A window not shown still hears its workspace's events (a terminal another
 client opens there, a file a language server edits) and keeps them; only

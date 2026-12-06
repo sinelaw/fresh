@@ -160,3 +160,58 @@ test("a request of one workspace's, sent once another is shown, names its own: t
     rmSync(outside, { recursive: true, force: true });
   }
 });
+
+test("each window's sidebar and explorer are its own, as it was left there, and remembered so", async ({ page }) => {
+  const outside = mkdtempSync(join(tmpdir(), "fresh-web-e2e-ws-"));
+  const folder = join(outside, "third");
+  mkdirSync(folder);
+  writeFileSync(join(folder, "d.txt"), "dee\n");
+  try {
+    const ed = new Editor(page, server());
+    await ed.open("slow.txt");
+    const third = (await api(server(), "workspace.open", { root: folder, trusted: true, name: "third", workspace: null })).workspace.id;
+    await ed.command("Orchestrator: Open");
+    const row = (name) => page.locator(".wtree-row", { hasText: new RegExp(`^\\s*${name}\\b`) }).first();
+    const sidebar = page.locator("#sidebar");
+    const explorer = page.locator("#sidebar .panel", { has: page.locator(".panel-head .t", { hasText: /^Explorer$/ }) });
+    const show = async (name) => {
+      await row(name).click();
+      await expect(page.locator("#ws-name")).toContainText(name);
+    };
+
+    // The project's sidebar hidden.
+    await expect(sidebar).toBeVisible();
+    await ed.command("View: Toggle Sidebar");
+    await expect(sidebar).toBeHidden();
+    // The third's is its own: shown, its explorer listing its file; then
+    // its explorer closed there.
+    await show("third");
+    await expect(sidebar).toBeVisible();
+    await expect(page.locator("#sidebar .ui-list-row")).toHaveText([/d\.txt/]);
+    await ed.command("View: Toggle File Explorer");
+    await expect(explorer).toHaveCount(0);
+
+    // Back: the project's sidebar hidden as it was left, its explorer
+    // open in it.
+    await show("project");
+    await expect(sidebar).toBeHidden();
+    await ed.command("View: Toggle Sidebar");
+    await expect(explorer).toBeVisible();
+    await ed.command("View: Toggle Sidebar");
+    await expect(sidebar).toBeHidden();
+    // The third's explorer closed as it was left.
+    await show("third");
+    await expect(explorer).toHaveCount(0);
+
+    // What the project's window remembers is its own sidebar: hidden when
+    // the page shows it again after a reload.
+    await show("project");
+    await ed.reload();
+    await expect(page.locator("#ws-name")).toContainText("project");
+    await expect(sidebar).toBeHidden();
+    expect(ed.consoleErrors).toEqual([]);
+    await api(server(), "workspace.close", { workspace: third });
+  } finally {
+    rmSync(outside, { recursive: true, force: true });
+  }
+});

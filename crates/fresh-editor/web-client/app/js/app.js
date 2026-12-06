@@ -479,6 +479,7 @@ export class App {
     if (!w.started) await this.startWindow(w, true);
     // Another shown meanwhile: that one is drawn, not this one.
     if (this.win !== w) return;
+    this.ui.showSidebar(w.sidebar);
     this.relayout();
     this.workspaces.renderTitle();
     this.host.emitStatus(w.lspStatus);
@@ -510,6 +511,15 @@ export class App {
       for (const b of buffers) { this.unsaved.forget(b.id); this.viewStates.forget(b); for (const hl of this.hl) hl.detach(b); }
     }
     this.editorPlugins.windowDropped(id, buffers);
+  }
+
+  // The window shown's sidebar shown, or hidden: its own (`sidebar`), drawn
+  // and remembered with its layout.
+  /** method showSidebar(on: Boolean) => Undefined */
+  showSidebar(on) {
+    this.win.sidebar = on;
+    this.ui.showSidebar(on);
+    this.win.memory.remember();
   }
 
   // The buffer active in the window shown, announced to the plugins, as
@@ -2316,8 +2326,8 @@ export class App {
     cmd("view.zoomIn", "View: Zoom In", () => zoom(this.settings.zoom + 0.1));
     cmd("view.zoomOut", "View: Zoom Out", () => zoom(this.settings.zoom - 0.1));
     cmd("view.zoomReset", "View: Reset Zoom", () => zoom(1));
-    cmd("view.toggleSidebar", "View: Toggle Sidebar", () => { this.ui.showSidebar(!this.ui.sidebarShown); this.win.memory.remember(); });
-    hiddenCmd("view.showSidebar", "View: Show Sidebar", () => { this.ui.showSidebar(true); this.win.memory.remember(); });
+    cmd("view.toggleSidebar", "View: Toggle Sidebar", () => { this.showSidebar(!this.win.sidebar); });
+    hiddenCmd("view.showSidebar", "View: Show Sidebar", () => { this.showSidebar(true); });
     cmd("file.recent", "File: Open Recent…", () => {
       const rel = (p) => shownFrom(this.win.root, p);
       const list = this.win.memory.recent();

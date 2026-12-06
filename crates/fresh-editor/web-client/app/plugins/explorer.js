@@ -103,8 +103,9 @@ function cutClip(paths) { return { kind: "cut", paths }; }
 // resolved them last (by the editor's slot resolver, with the editor
 // plugins' decorations and overrides: path -> its leading slot, badge,
 // badge tooltip and name colour), the folders watched (dir -> the watch's
-// stop, once it is set up), and whether a folder of it changed while it
-// was not shown.
+// stop, once it is set up), whether a folder of it changed while it was
+// not shown, and whether its explorer is open (each of the editor's
+// windows has its own file explorer shown or not; open at first).
 /** type ExplorerTree = {
  *   window: WindowId,
  *   root: String,
@@ -116,10 +117,11 @@ function cutClip(paths) { return { kind: "cut", paths }; }
  *   slots: Map<String, ExplorerRowSlot>,
  *   watching: Map<String, Promise<() => Undefined>>,
  *   stale: Boolean,
+ *   panelOpen: Boolean,
  * } */
 /** function treeOf(window: WindowId, root: String) => ExplorerTree */
 function treeOf(window, root) {
-  return { window, root, open: new Set(), children: new Map(), rows: [], sel: NO_SEL, clip: NO_CLIP, slots: new Map(), watching: new Map(), stale: false };
+  return { window, root, open: new Set(), children: new Map(), rows: [], sel: NO_SEL, clip: NO_CLIP, slots: new Map(), watching: new Map(), stale: false, panelOpen: true };
 }
 
 export function activate(app) {
@@ -526,13 +528,23 @@ export function activate(app) {
   /** const first: ExplorerTree */
   const first = t;
   expand(first, first.root).then(() => { if (first === t) render(); });
+  // The explorer opened or closed as a tree has it.
+  /** const showPanel: (Boolean) => Undefined */
+  const showPanel = (open) => {
+    if (open && !panel.open) panel = makePanel();
+    if (!open && panel.open) panel.close();
+  };
   // Another window shown: its tree is, as it was left (listed again if
-  // something changed in it meanwhile); listed the first time.
+  // something changed in it meanwhile), its explorer open or closed as it
+  // was left there; listed the first time. The tree left keeps whether
+  // its explorer was open.
   fresh.on(app, "window.shown", () => {
     const id = fresh.windowId(app);
+    t.panelOpen = panel.open;
     const kept = trees.find((x) => x.window === id);
     if (kept !== undefined) {
       t = kept;
+      showPanel(kept.panelOpen);
       if (!kept.stale) { render(); return; }
       kept.stale = false;
       refresh(kept);
@@ -541,6 +553,7 @@ export function activate(app) {
     const made = treeOf(id, fresh.root(app));
     t = made;
     trees.push(made);
+    showPanel(made.panelOpen);
     render();
     expand(made, made.root).then(() => { if (made === t) render(); });
   });
