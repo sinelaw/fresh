@@ -97,6 +97,7 @@ const MENUS = [
     cmd("file.new", "New File"),
     cmd("palette.files", "Open File…"),
     cmd("file.recent", "Open Recent…"),
+    cmd("workspace.switchProject", "Switch Project…"),
     SEP,
     cmd("file.save", "Save"),
     cmd("file.saveAs", "Save As…"),

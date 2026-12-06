@@ -5,8 +5,8 @@ import assert from "node:assert/strict";
 import { FilePicker, startFolder, joined } from "../js/file_browser.js";
 
 const entry = (name, dir, hidden = false) => ({ name, path: `/w/${name}`, dir, size: 0, hidden, ignored: false, symlink: false });
-const picker = (hidden) => {
-  const p = new FilePicker("ws-1", hidden);
+const picker = (hidden, folders = false) => {
+  const p = new FilePicker("ws-1", hidden, folders);
   p.at = "/w";
   p.entries = [entry("src", true), entry(".git", true, true), entry("README.md", false), entry("main.rs", false), entry(".env", false, true)];
   return p;
@@ -42,4 +42,12 @@ test("the text keeps the entries holding it, those starting with it first; at th
   const top = picker(false);
   top.at = "/";
   assert.deepEqual(labels(top.rows("")), ["src/", "README.md", "main.rs"]);
+});
+
+test("picking a folder, the folder shown comes first, so Enter chooses it; not while typing", () => {
+  const rows = picker(false, true).rows("");
+  assert.deepEqual(labels(rows), ["./", "../", "src/", "README.md", "main.rs"]);
+  assert.equal(rows[0].path, "/w");
+  assert.equal(rows[0].up, false);
+  assert.deepEqual(labels(picker(false, true).rows("s")), ["src/", "main.rs"]);
 });

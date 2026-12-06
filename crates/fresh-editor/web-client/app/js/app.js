@@ -2399,6 +2399,20 @@ export class App {
     cmd("go.back", "Go Back", () => this.historyStep(-1));
     cmd("go.forward", "Go Forward", () => this.historyStep(1));
     hiddenCmd("view.focusEditor", "View: Focus Editor", () => this.focusPane(P()));
+    // The editor's Switch Project: a folder picked on the server's machine
+    // becomes the workspace shown (the one open there already, else opened
+    // as the editor opens a folder: its trust its own). The one shown
+    // before stays open, in the dock: the server keeps its workspaces for
+    // every client (another page, an editor window), so one goes when it
+    // is archived there, not when a page looks elsewhere.
+    cmd("workspace.switchProject", "File: Switch Project…", async () => {
+      for (const root of await this.prompt.pickFolder("Switch project", this.win.root)) {
+        /** const opened: {workspace: WorkspaceEntry} */
+        const opened = await rpc("workspace.open", { root, trusted: false });
+        this.workspaces.added(opened.workspace);
+        await this.show(opened.workspace.id);
+      }
+    });
     cmd("workspace.trust", "Workspace: Trust (allow processes, terminals and language servers)", async () => {
       const w = this.win;
       if (w.trusted) { this.setStatus("The workspace is trusted"); return; }
