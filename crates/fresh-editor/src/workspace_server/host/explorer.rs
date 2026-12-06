@@ -21,9 +21,12 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
+use fresh_core::WindowId;
+
 #[derive(Default)]
 pub struct Explorers {
-    clients: Mutex<HashMap<u64, Kept>>,
+    /// By client and the workspace its entries are for.
+    clients: Mutex<HashMap<(u64, WindowId), Kept>>,
 }
 
 /// One client's entries, by namespace, their paths admitted under its
@@ -50,7 +53,7 @@ impl Explorers {
     /// decorations replaced (`None`: cleared).
     pub fn decorations(
         &self,
-        client: u64,
+        client: (u64, WindowId),
         fs: &Fs,
         root: &Path,
         namespace: String,
@@ -73,7 +76,7 @@ impl Explorers {
     /// overrides replaced (`None`: cleared).
     pub fn slots(
         &self,
-        client: u64,
+        client: (u64, WindowId),
         fs: &Fs,
         root: &Path,
         namespace: String,
@@ -98,7 +101,7 @@ impl Explorers {
     /// editor's tree maps its visible links.
     pub fn rows(
         &self,
-        client: u64,
+        client: (u64, WindowId),
         fs: &Fs,
         root: &Path,
         theme: &Theme,
@@ -188,7 +191,10 @@ impl Explorers {
 
     /// A client's event stream ended: its entries go.
     pub fn drop_client(&self, client: u64) {
-        self.clients.lock().unwrap().remove(&client);
+        self.clients
+            .lock()
+            .unwrap()
+            .retain(|(c, _), _| *c != client);
     }
 }
 

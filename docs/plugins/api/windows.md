@@ -382,18 +382,14 @@ Each session keeps its own splits, buffers and language servers, so
 switching back to one does not recreate buffers or restart its
 language servers.
 
-**Not every id you can read is a window id.** The orchestrator's
-`listWorkspaces()` reports a *negative* `windowId` for a workspace it
-discovered on disk but has never activated — there is no window yet,
-so the negative value is a placeholder, not a handle. Passing one here
-returns `false`; to open such a workspace use
+A workspace the orchestrator lists that has no window yet (one
+discovered on disk, never activated) has an id but no window: this
+does nothing for it; open it with
 `getPluginApi("orchestrator").focusWorkspace(workspaceId)`, which
 attaches a session at the worktree first.
 
-Returns `false` for any non-positive id rather than throwing.
-
 ```typescript
-setActiveWindow(id: number): boolean;
+setActiveWindow(id: WindowId): boolean;
 ```
 
 ### `setActiveWindowAnimated`
@@ -402,21 +398,21 @@ Switch the active window with a directional wipe on the
 incoming content. `fromEdge`: "top" | "bottom" | "left" |
 "right".
 
-Same id rules as `setActiveWindow`: a non-positive id returns `false`.
+Same id rules as `setActiveWindow`.
 
 ```typescript
-setActiveWindowAnimated(id: number, fromEdge: string): boolean;
+setActiveWindowAnimated(id: WindowId, fromEdge: string): boolean;
 ```
 
 ### `setWindowCycleOrder`
 
 Restrict (and order) the windows that Next/Prev Window cycle
 through to `ids`, in this order. An empty array clears the
-override (back to every window, by id). Non-open ids are skipped
-at cycle time.
+override (back to every window, in creation order). Non-open ids
+are skipped at cycle time.
 
 ```typescript
-setWindowCycleOrder(ids: number[]): boolean;
+setWindowCycleOrder(ids: WindowId[]): boolean;
 ```
 
 ### `loadWorkspaces`
@@ -449,12 +445,12 @@ workspaceServer(op: string, args: Record<string, unknown>): Promise<unknown>;
 ### `closeWindow`
 
 Close session `id`. Refuses to close the active session or
-the base session (id 1). Logs and no-ops on failure.
+the base session (`WindowInfo.base`). Logs and no-ops on failure.
 
 The session's buffers close with it.
 
 ```typescript
-closeWindow(id: number): boolean;
+closeWindow(id: WindowId): boolean;
 ```
 
 ### `deleteWorkspace`
@@ -478,17 +474,16 @@ Eagerly initialise an inactive session's per-session state
 No-op for the active session or unknown id.
 
 ```typescript
-prewarmWindow(id: number): boolean;
+prewarmWindow(id: WindowId): boolean;
 ```
 
 ### `previewWindowInRect`
 
 Tell the editor that the floating-overlay prompt's
 preview pane should render the entire split tree of
-session `id` natively. `0` (or any unknown id) clears the
-override and the preview falls back to the existing
-path-based phantom-leaf renderer. `clearWindowPreview` clears it
-too.
+session `id` natively. An unknown id draws nothing there;
+`clearWindowPreview` clears the override, and the preview falls back
+to the existing path-based phantom-leaf renderer.
 
 Orchestrator calls this on each prompt-selection-change so
 the right pane shows the highlighted session's full
@@ -496,13 +491,12 @@ editor UI live — splits, terminals, syntax highlighting,
 decorations — at native rendering cost.
 
 ```typescript
-previewWindowInRect(id: number): boolean;
+previewWindowInRect(id: WindowId): boolean;
 ```
 
 ### `clearWindowPreview`
 
-Clear the session-preview override. Equivalent to
-`previewWindowInRect(0)` but reads better at call sites.
+Clear the session-preview override.
 
 ```typescript
 clearWindowPreview(): boolean;
@@ -510,8 +504,8 @@ clearWindowPreview(): boolean;
 
 ### `listWindows`
 
-All editor sessions, sorted by id (creation order). Always
-non-empty (the base session is always present).
+All editor sessions, in creation order. Always non-empty (the base
+session is always present).
 
 Each entry gives the session's id, label and root, among other
 fields.
@@ -523,10 +517,10 @@ listWindows(): WindowInfo[];
 ### `activeWindow`
 
 The currently active session id. Always present in
-`listWindows()`.
+`listWindows()`; null only before the editor has a window.
 
 ```typescript
-activeWindow(): number;
+activeWindow(): WindowId | null;
 ```
 
 ## Terminals
@@ -586,7 +580,7 @@ Returns `false` only when the editor can no longer take commands (for
 example while it shuts down).
 
 ```typescript
-setWindowPreparing(id: number, message: string, label: string | null, failed: boolean, done: boolean): boolean;
+setWindowPreparing(id: WindowId, message: string, label: string | null, failed: boolean, done: boolean): boolean;
 ```
 
 ### `getTerminalScreens`
@@ -596,7 +590,7 @@ memory: a terminal's backing file (in `getTerminalDir()`) holds only
 the lines that have scrolled off it.
 
 ```typescript
-getTerminalScreens(windowId?: number): Promise<TerminalScreen[]>;
+getTerminalScreens(windowId?: WindowId): Promise<TerminalScreen[]>;
 ```
 
 | Parameter | Description |
@@ -635,7 +629,7 @@ owns" rather than reaching at the terminal level. Returns
 example while it shuts down).
 
 ```typescript
-signalWindow(id: number, signal: string): boolean;
+signalWindow(id: WindowId, signal: string): boolean;
 ```
 
 :::

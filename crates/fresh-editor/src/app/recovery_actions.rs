@@ -105,8 +105,9 @@ impl Editor {
                 state.buffer.set_recovery_pending(true);
             }
         }
-        let flushed = self
-            .with_window_retargeted(window_id, |editor| editor.save_pending_recovery_buffers())?;
+        let flushed = self.with_window_retargeted(window_id.clone(), |editor| {
+            editor.save_pending_recovery_buffers()
+        })?;
         let Some(window) = self.windows.get(&window_id) else {
             return Ok(flushed);
         };
@@ -184,7 +185,7 @@ impl Editor {
                         .buffers
                         .get(&buffer_id)
                         .is_some_and(|state| state.buffer.is_modified());
-                    (*id, buffer_id, file.to_path_buf(), modified)
+                    (id.clone(), buffer_id, file.to_path_buf(), modified)
                 })
             })
             .collect();
@@ -244,13 +245,13 @@ impl Editor {
     }
 
     /// The ids of this editor's windows on the active window's root.
-    fn open_workspace_ids_for_active(&self) -> std::collections::HashSet<String> {
+    fn open_workspace_ids_for_active(&self) -> std::collections::HashSet<WindowId> {
         use crate::workspace_server::host::registry::canonical_key;
         let key = canonical_key(&self.active_window().root);
         self.windows
             .values()
             .filter(|w| canonical_key(&w.root) == key)
-            .map(|w| w.stable_id.clone())
+            .map(|w| w.id.clone())
             .collect()
     }
 
@@ -305,9 +306,7 @@ impl Editor {
         // The unnamed buffers other saved workspaces on this root place:
         // theirs to come back with
         let placed_elsewhere = match scope {
-            AdoptScope::Workspace => {
-                crate::workspace::unnamed_refs_for_root(&root, &window.stable_id)
-            }
+            AdoptScope::Workspace => crate::workspace::unnamed_refs_for_root(&root, &window.id),
             AdoptScope::Root | AdoptScope::OpenFiles => std::collections::HashSet::new(),
         };
         // Only work on this window's host: the same path elsewhere is
@@ -383,9 +382,9 @@ impl Editor {
         if held.is_empty() {
             return 0;
         }
-        let id = self.active_window;
+        let id = self.active_window.clone();
         // What the server has of them is what they show.
-        if !self.settle_shared_docs(id) {
+        if !self.settle_shared_docs(id.clone()) {
             tracing::warn!(
                 "Unsaved work not restored: the workspace server did not take the edits"
             );
@@ -402,7 +401,7 @@ impl Editor {
         for doc in recovered {
             if let Some(&(buffer_id, _)) = held.iter().find(|(_, held)| *held == doc.doc) {
                 // Its edit, taken now.
-                self.sync_shared_doc(id, buffer_id);
+                self.sync_shared_doc(id.clone(), buffer_id);
                 restored += 1;
             } else if let (Some(n), true) = (doc.untitled, open_tabs) {
                 if self.show_unshown_untitled(n, doc.copy_of.map(PathBuf::from)) {
@@ -577,7 +576,7 @@ impl Editor {
     /// in-progress work just because they asked to skip restoring the
     /// workspace layout. Returns the number of buffers restored.
     pub fn try_restore_hot_exit_buffers(&mut self) -> AnyhowResult<usize> {
-        Ok(self.adopt_recovery_for_window(self.active_window, None, AdoptScope::Root))
+        Ok(self.adopt_recovery_for_window(self.active_window.clone(), None, AdoptScope::Root))
     }
 
     /// Perform auto-recovery-save for all modified buffers if needed.
@@ -690,7 +689,7 @@ impl Editor {
         // Every tick, edits here or not: the server's documents are edited
         // by its other clients too (browsers), and this clock paces it.
         if self.active_window().authority().shared_docs.is_some() {
-            let window = self.active_window;
+            let window = self.active_window.clone();
             if self.write_shared_recovery(window) {
                 for buffer_id in &shared_pending {
                     if let Some(state) = self.buffers_mut().get_mut(buffer_id) {
@@ -1012,9 +1011,9 @@ impl Editor {
                 .unwrap_or_else(|_| HostPathBuf::from_path_buf(p.to_path_buf()))
         };
         let target = resolve(path);
-        let active_window = self.active_window;
+        let active_window = self.active_window.clone();
         for window_id in self.window_ids_sorted() {
-            self.with_window_retargeted(window_id, |editor| {
+            self.with_window_retargeted(window_id.clone(), |editor| {
                 // Restored through the local filesystem: a remote buffer
                 // with the same path is another file
                 let unmodified: Vec<(BufferId, std::path::PathBuf)> = editor

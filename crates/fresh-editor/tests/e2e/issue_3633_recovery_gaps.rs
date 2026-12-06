@@ -340,7 +340,7 @@ fn a_restore_during_a_switch_keeps_the_tab_the_user_left() {
     let b = daemon
         .editor_mut()
         .create_window_at(setup.ws_b.clone(), "wsB".to_string());
-    daemon.editor_mut().set_active_window(b);
+    daemon.editor_mut().set_active_window(b.clone());
     daemon.open_file(&b_file).unwrap();
     daemon.render().unwrap();
     daemon.assert_screen_contains("B FILE CONTENT");
@@ -397,7 +397,7 @@ fn a_file_restored_during_a_switch_leaves_a_dock_terminal_where_it_was() {
     let b = daemon
         .editor_mut()
         .create_window_at(setup.ws_b.clone(), "wsB".to_string());
-    daemon.editor_mut().set_active_window(b);
+    daemon.editor_mut().set_active_window(b.clone());
     daemon.open_file(&b_file).unwrap();
     daemon
         .editor_mut()

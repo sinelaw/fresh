@@ -329,7 +329,7 @@ type BufferInfo = {
   * ids — so a plugin that keeps a buffer id keeps this with it, and
   * checks it against the window it is acting in.
   */
-  window_id: number;
+  window_id: WindowId;
   /**
   * File path (if any)
   */
@@ -1129,7 +1129,7 @@ type CreateWindowWithTerminalOptions = {
   /**
   * Seed the terminal into this **existing** window — one created by
   * `createPreparingWindow` — instead of opening a new one. The window
-  * keeps its id, its durable `stableId`, and everything keyed off them
+  * keeps its id (its durable workspace identity) and everything keyed off it
   * (a manual rename, its folder, its dock position), so a workspace the
   * user has been looking at (and organising) since they asked for it
   * becomes the live session rather than being replaced by one.
@@ -1139,7 +1139,7 @@ type CreateWindowWithTerminalOptions = {
   * that was finally created. Ignored — and the call falls back to
   * creating a fresh window — when the id names no preparing window.
   */
-  adoptWindow?: number;
+  adoptWindow?: WindowId;
 };
 ```
 
@@ -4328,14 +4328,10 @@ which are already final: adopting it later keeps both.
 ```typescript
 type PreparingWindowResult = {
   /**
-  * The new window's id — a per-process handle, valid until this editor
-  * exits.
+  * The new window's id: its workspace's durable identity (`ws-…`),
+  * stable across restarts.
   */
-  windowId: number;
-  /**
-  * The new workspace's durable identity (`ws-…`), stable across restarts.
-  */
-  stableId: string;
+  windowId: WindowId;
   /**
   * The placeholder's seed buffer. Mount a widget panel here
   * (`mountWidgetPanel`) to describe the page yourself: the plugin
@@ -4480,7 +4476,7 @@ type RemoteAgentSpec = {
   * only in the dock. Ignored if the window is gone by the time the connect
   * lands.
   */
-  adopt_window?: number;
+  adopt_window?: WindowId;
 };
 ```
 
@@ -4697,14 +4693,10 @@ window plus the terminal seeded into its split layout.
 ```typescript
 type SessionWithTerminalResult = {
   /**
-  * The new window's id — a per-process handle, valid until this editor
-  * exits. Use `stableId` for anything that has to outlive the process.
+  * The new window's id: its workspace's durable identity (`ws-…`),
+  * stable across restarts.
   */
-  windowId: number;
-  /**
-  * The new workspace's durable identity (`ws-…`), stable across restarts.
-  */
-  stableId: string;
+  windowId: WindowId;
   /**
   * The seeded terminal's id (for `sendTerminalInput`, etc.).
   */
@@ -4986,7 +4978,7 @@ type TabMenuTarget = {
   * The window the tab is in. Act there: read its buffers with
   * `listBuffers(windowId)`.
   */
-  windowId: number;
+  windowId: WindowId;
   /**
   * The split (pane) whose tab bar the tab is in.
   */
@@ -6653,11 +6645,10 @@ type WidgetSpec = {
 } | {
   "kind": "windowEmbed";
   /**
-  * Numeric editor-window id, matching `WindowId(N).0`.
-  * `0` (or any unknown id) renders empty placeholder
-  * rows without dispatching the per-window render.
+  * The editor window's id. An unknown id renders empty
+  * placeholder rows without dispatching the per-window render.
   */
-  windowId: number;
+  windowId: WindowId;
   /**
   * Number of visible rows the embed should occupy.
   */
@@ -6735,6 +6726,18 @@ type WidgetSpec = {
 };
 ```
 
+### `WindowId`
+
+A window's id: the durable identity (`ws-…`) of its workspace — a
+project-rooted unit of editor state (file tree, language servers,
+splits, buffers) the user switches between as a whole. It is unique
+across processes and machines and kept across restarts, so it still
+names the same workspace after the editor comes back.
+
+```typescript
+type WindowId = string;
+```
+
 ### `WindowInfo`
 
 Information about an editor session (plugin-visible). Returned
@@ -6743,18 +6746,17 @@ by `editor.listWindows()` and carried in the snapshot.
 ```typescript
 type WindowInfo = {
   /**
-  * Stable session id. The base session is always `1`.
+  * The window's id: its workspace's durable identity (`ws-…`), minted
+  * once when the workspace is created and carried in its on-disk
+  * snapshot. It survives restarts, relabels and moves, and is the id the
+  * workspace server knows the workspace by.
   */
-  id: number;
+  id: WindowId;
   /**
-  * Durable workspace identity (`ws-…`), minted once when the workspace is
-  * created and carried in its on-disk snapshot. Unlike `id` — a per-process
-  * handle re-derived at every boot — this survives restarts, relabels and
-  * moves, so it is the id to hand out to anything that must still mean the
-  * same workspace later (an agent recording where it put its work, say).
-  * Empty only for a legacy workspace file written before stable ids.
+  * Whether this is the base window: the one the editor started with at
+  * its launch directory.
   */
-  stable_id: string;
+  base: boolean;
   /**
   * User-visible label (defaults to root basename).
   */
@@ -6797,7 +6799,7 @@ type WindowInfo = {
 ```typescript
 type WindowPath = {
   kind: "authority";
-  window: number;
+  window: WindowId;
   value: string;
 };
 ```
@@ -6814,13 +6816,9 @@ type WorkspaceDescription = {
   */
   cwd: string;
   /**
-  * The window this script is pointed at.
+  * The window this script is pointed at (valid after a restart too).
   */
-  windowId: bigint;
-  /**
-  * Durable id of that window — the one still valid after a restart.
-  */
-  stableId: string;
+  windowId: WindowId;
   /**
   * Every open workspace, so a script can tell whether the thing it
   * wants is in another window.

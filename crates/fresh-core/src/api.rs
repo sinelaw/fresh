@@ -443,13 +443,6 @@ fn default_action_count() -> u32 {
     1
 }
 
-/// `serde(default)` fallback for `EditorStateSnapshot.active_window_id`
-/// — old serialized snapshots predate the field. Falls back to the
-/// always-present base session (id 1).
-fn default_window_id() -> WindowId {
-    WindowId(1)
-}
-
 // Mirrors the editor-side `Session` struct — see
 // `crates/fresh-editor/src/app/session.rs` and
 // `docs/internal/orchestrator-sessions-design.md`.
@@ -458,17 +451,15 @@ fn default_window_id() -> WindowId {
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[ts(export)]
 pub struct WindowInfo {
-    /// Stable session id. The base session is always `1`.
-    #[ts(type = "number")]
+    /// The window's id: its workspace's durable identity (`ws-…`), minted
+    /// once when the workspace is created and carried in its on-disk
+    /// snapshot. It survives restarts, relabels and moves, and is the id the
+    /// workspace server knows the workspace by.
     pub id: WindowId,
-    /// Durable workspace identity (`ws-…`), minted once when the workspace is
-    /// created and carried in its on-disk snapshot. Unlike `id` — a per-process
-    /// handle re-derived at every boot — this survives restarts, relabels and
-    /// moves, so it is the id to hand out to anything that must still mean the
-    /// same workspace later (an agent recording where it put its work, say).
-    /// Empty only for a legacy workspace file written before stable ids.
+    /// Whether this is the base window: the one the editor started with at
+    /// its launch directory.
     #[serde(default)]
-    pub stable_id: String,
+    pub base: bool,
     /// User-visible label (defaults to root basename).
     pub label: String,
     /// Absolute project root.
@@ -530,7 +521,7 @@ pub struct RemoteBackendInfo {
 /// A sidebar section's scope as a plugin asks for it. None set is the
 /// default: the window the mount came from. If more than one is set,
 /// `editor` wins over `buffer`, and `buffer` over `window`.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export)]
 pub struct SectionScopeSpec {
     /// Editor-wide: every window, always.
@@ -538,7 +529,7 @@ pub struct SectionScopeSpec {
     pub editor: bool,
     /// Scoped to this window.
     #[serde(default)]
-    pub window: Option<u64>,
+    pub window: Option<WindowId>,
     /// Scoped to this buffer, in whichever window owns it.
     #[serde(default)]
     pub buffer: Option<u64>,
@@ -555,9 +546,7 @@ pub struct BufferInfo {
     /// window — the same file open in two windows is two buffers with two
     /// ids — so a plugin that keeps a buffer id keeps this with it, and
     /// checks it against the window it is acting in.
-    #[ts(type = "number")]
-    #[serde(default)]
-    pub window_id: u64,
+    pub window_id: crate::WindowId,
     /// File path (if any)
     #[serde(serialize_with = "serialize_path")]
     #[ts(type = "string")]
@@ -882,10 +871,8 @@ pub struct PaneDescription {
 pub struct WorkspaceDescription {
     /// Working directory of the active window.
     pub cwd: PathBuf,
-    /// The window this script is pointed at.
-    pub window_id: u64,
-    /// Durable id of that window — the one still valid after a restart.
-    pub stable_id: String,
+    /// The window this script is pointed at (valid after a restart too).
+    pub window_id: crate::WindowId,
     /// Every open workspace, so a script can tell whether the thing it
     /// wants is in another window.
     pub windows: Vec<WindowInfo>,
@@ -1923,15 +1910,15 @@ pub struct EditorStateSnapshot {
     /// Plugins that just need "where am I" can read this directly; plugins
     /// orchestrating multiple sessions (Orchestrator) iterate `sessions`.
     pub working_dir: PathBuf,
-    /// All editor sessions, in id order. Always non-empty (the base
-    /// session is `id == 1`). Updated when sessions are
-    /// created/closed or relabelled.
+    /// All editor sessions, in creation order. Non-empty once the editor
+    /// has filled the snapshot. Updated when sessions are created/closed or
+    /// relabelled.
     #[serde(default)]
     pub windows: Vec<WindowInfo>,
-    /// Id of the currently active session. Always present in
-    /// `sessions`. Read by plugins via `editor.activeWindow()`.
-    #[serde(default = "default_window_id")]
-    pub active_window_id: WindowId,
+    /// Id of the currently active session; none until the editor has
+    /// filled the snapshot. Read by plugins via `editor.activeWindow()`.
+    #[serde(default)]
+    pub active_window_id: Option<WindowId>,
     /// Status-bar / explorer label for the active authority.
     ///
     /// Empty = the local (default) authority with nothing to render.
@@ -2187,7 +2174,7 @@ impl EditorStateSnapshot {
             clipboard: String::new(),
             working_dir: std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
             windows: Vec::new(),
-            active_window_id: WindowId(1),
+            active_window_id: None,
             authority_label: String::new(),
             workspace_trust_level: String::new(),
             env_active: false,
@@ -3761,13 +3748,9 @@ pub enum WidgetSpec {
     /// dialog so the preview pane shows a live render of the
     /// highlighted session.
     WindowEmbed {
-        /// Numeric editor-window id, matching `WindowId(N).0`.
-        /// `0` (or any unknown id) renders empty placeholder
-        /// rows without dispatching the per-window render.
-        // `u32` rather than `u64` to keep the TS binding a
-        // plain `number`; window ids never exceed 4B in
-        // practice.
-        window_id: u32,
+        /// The editor window's id. An unknown id renders empty
+        /// placeholder rows without dispatching the per-window render.
+        window_id: crate::WindowId,
         /// Number of visible rows the embed should occupy.
         rows: u32,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -7678,7 +7661,6 @@ pub struct TabMenuItemOptions {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(tag = "kind", rename = "authority")]
 pub struct WindowPath {
-    #[ts(type = "number")]
     pub window: crate::WindowId,
     pub value: String,
 }
@@ -7716,7 +7698,6 @@ pub struct FileExplorerMenuTarget {
 pub struct TabMenuTarget {
     /// The window the tab is in. Act there: read its buffers with
     /// `listBuffers(windowId)`.
-    #[ts(type = "number")]
     pub window_id: crate::WindowId,
     /// The split (pane) whose tab bar the tab is in.
     #[ts(type = "number")]
@@ -8552,7 +8533,7 @@ pub struct CreateWindowWithTerminalOptions {
     pub allow_script: Option<bool>,
     /// Seed the terminal into this **existing** window — one created by
     /// `createPreparingWindow` — instead of opening a new one. The window
-    /// keeps its id, its durable `stableId`, and everything keyed off them
+    /// keeps its id (its durable workspace identity) and everything keyed off it
     /// (a manual rename, its folder, its dock position), so a workspace the
     /// user has been looking at (and organising) since they asked for it
     /// becomes the live session rather than being replaced by one.
@@ -8562,8 +8543,8 @@ pub struct CreateWindowWithTerminalOptions {
     /// that was finally created. Ignored — and the call falls back to
     /// creating a fresh window — when the id names no preparing window.
     #[serde(default, rename = "adoptWindow")]
-    #[ts(optional, rename = "adoptWindow", type = "number")]
-    pub adopt_window: Option<u64>,
+    #[ts(optional, rename = "adoptWindow")]
+    pub adopt_window: Option<WindowId>,
 }
 
 /// Options for `createPreparingWindow` — a workspace opened before its
@@ -8597,13 +8578,9 @@ pub struct CreatePreparingWindowOptions {
 #[serde(rename_all = "camelCase")]
 #[ts(export, rename_all = "camelCase")]
 pub struct PreparingWindowResult {
-    /// The new window's id — a per-process handle, valid until this editor
-    /// exits.
-    #[ts(type = "number")]
-    pub window_id: u64,
-    /// The new workspace's durable identity (`ws-…`), stable across restarts.
-    #[serde(default)]
-    pub stable_id: String,
+    /// The new window's id: its workspace's durable identity (`ws-…`),
+    /// stable across restarts.
+    pub window_id: crate::WindowId,
     /// The placeholder's seed buffer. Mount a widget panel here
     /// (`mountWidgetPanel`) to describe the page yourself: the plugin
     /// building the workspace knows what it is waiting on, what failed and
@@ -8621,13 +8598,9 @@ pub struct PreparingWindowResult {
 #[serde(rename_all = "camelCase")]
 #[ts(export, rename_all = "camelCase")]
 pub struct SessionWithTerminalResult {
-    /// The new window's id — a per-process handle, valid until this editor
-    /// exits. Use `stableId` for anything that has to outlive the process.
-    #[ts(type = "number")]
-    pub window_id: u64,
-    /// The new workspace's durable identity (`ws-…`), stable across restarts.
-    #[serde(default)]
-    pub stable_id: String,
+    /// The new window's id: its workspace's durable identity (`ws-…`),
+    /// stable across restarts.
+    pub window_id: crate::WindowId,
     /// The seeded terminal's id (for `sendTerminalInput`, etc.).
     #[ts(type = "number")]
     pub terminal_id: u64,
@@ -8671,7 +8644,7 @@ pub enum PluginPath {
     /// window; `None` means the active window.
     Authority {
         /// The owning window's id, or `None` for the active window.
-        window: Option<u64>,
+        window: Option<WindowId>,
         /// The path string.
         path: String,
     },
@@ -8768,7 +8741,10 @@ mod fromjs_impls {
                     "local" => Ok(PluginPath::Local(path)),
                     "authority" | "" => Ok(PluginPath::Authority {
                         // Absent/undefined `window` ⇒ active window.
-                        window: obj.get::<_, u64>("window").ok(),
+                        window: obj
+                            .get::<_, String>("window")
+                            .ok()
+                            .map(WindowId::from_string),
                         path,
                     }),
                     other => Err(fresh_js::Error::new_from_js_message(
@@ -9843,7 +9819,7 @@ mod tests {
             let mut snapshot = state_snapshot.write().unwrap();
             let buffer_info = BufferInfo {
                 id: BufferId(1),
-                window_id: 1,
+                window_id: crate::WindowId::from_string("ws-1"),
                 path: Some(std::path::PathBuf::from("/test/file.txt")),
                 name: "file.txt".to_string(),
                 modified: true,
@@ -9896,7 +9872,7 @@ mod tests {
                 BufferId(1),
                 BufferInfo {
                     id: BufferId(1),
-                    window_id: 1,
+                    window_id: crate::WindowId::from_string("ws-1"),
                     path: Some(std::path::PathBuf::from("/file1.txt")),
                     name: "file1.txt".to_string(),
                     modified: false,
@@ -9919,7 +9895,7 @@ mod tests {
                 BufferId(2),
                 BufferInfo {
                     id: BufferId(2),
-                    window_id: 1,
+                    window_id: crate::WindowId::from_string("ws-1"),
                     path: Some(std::path::PathBuf::from("/file2.txt")),
                     name: "file2.txt".to_string(),
                     modified: true,
@@ -9942,7 +9918,7 @@ mod tests {
                 BufferId(3),
                 BufferInfo {
                     id: BufferId(3),
-                    window_id: 1,
+                    window_id: crate::WindowId::from_string("ws-1"),
                     path: None,
                     // A virtual buffer: no path, but it still has the name it
                     // was created with — which is the whole point of the field.

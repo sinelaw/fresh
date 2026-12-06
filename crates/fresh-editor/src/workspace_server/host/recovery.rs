@@ -242,7 +242,7 @@ impl Recovery {
         &self,
         docs: &mut Docs,
         fs: &Fs,
-        stable_id: &str,
+        stable_id: &fresh_core::WindowId,
         held: EditHeld<'_>,
     ) -> Vec<u64> {
         self.restore_on_root(docs, fs, stable_id, true, held)
@@ -251,7 +251,12 @@ impl Recovery {
     /// Bring back, when the workspace starts, the untitled documents last
     /// edited on its root that nobody holds, for a client to join by number
     /// (a browser reopening its tabs).
-    pub fn restore_untitled(&self, docs: &mut Docs, fs: &Fs, stable_id: &str) -> Vec<u64> {
+    pub fn restore_untitled(
+        &self,
+        docs: &mut Docs,
+        fs: &Fs,
+        stable_id: &fresh_core::WindowId,
+    ) -> Vec<u64> {
         // Untitled documents come back as new ones, which no client holds.
         self.restore_on_root(docs, fs, stable_id, false, &mut |_, _| Ok(()))
     }
@@ -260,7 +265,7 @@ impl Recovery {
         &self,
         docs: &mut Docs,
         fs: &Fs,
-        stable_id: &str,
+        stable_id: &fresh_core::WindowId,
         files: bool,
         held: EditHeld<'_>,
     ) -> Vec<u64> {
@@ -270,7 +275,7 @@ impl Recovery {
             .unwrap_or_else(|_| self.root.clone());
         let entries = {
             let service = self.service.lock().unwrap();
-            let known = RecoveryService::known_workspace_ids(&self.root, [stable_id.to_string()]);
+            let known = RecoveryService::known_workspace_ids(&self.root, [stable_id.clone()]);
             service.list_recoverable(Some((&self.root, &known)), Some(self.host.as_deref()))
         };
         let restored: Vec<u64> = entries
@@ -775,7 +780,12 @@ mod tests {
         let mut docs = Docs::default();
         assert_eq!(
             recovery
-                .restore(&mut docs, &local(), "ws", &mut |_, _| Ok(()))
+                .restore(
+                    &mut docs,
+                    &local(),
+                    &fresh_core::WindowId::from_string("ws"),
+                    &mut |_, _| Ok(()),
+                )
                 .len(),
             1
         );
@@ -825,7 +835,12 @@ mod tests {
         let mut docs = Docs::default();
         assert_eq!(
             recovery
-                .restore(&mut docs, &local(), "ws", &mut |_, _| Ok(()))
+                .restore(
+                    &mut docs,
+                    &local(),
+                    &fresh_core::WindowId::from_string("ws"),
+                    &mut |_, _| Ok(()),
+                )
                 .len(),
             1
         );

@@ -1,8 +1,12 @@
 //! Requests, replies and events, typed.
 //!
 //! A request travels as `POST /api` with a JSON object: its operation name
-//! (`op`), the client making it (`client`, absent for [`Hello`]) and its
-//! fields. The reply is `{"ok": <reply>}` or `{"error": {"code", "message"}}`
+//! (`op`), the client making it (`client`, absent for [`Hello`]), the
+//! workspace it is about (`workspace`: the workspace's `stable_id`, a
+//! [`WindowId`]; a client's per-window handle stamps it, see
+//! [`super::client::Client::in_workspace`]) and its fields. The server
+//! keeps no record of which workspace a client looks at: it routes each
+//! request by the workspace it names. The reply is `{"ok": <reply>}` or `{"error": {"code", "message"}}`
 //! ([`ErrorReply`]). Events arrive on the client's Server-Sent Events stream,
 //! each a JSON object naming itself in `ev`.
 //!
@@ -16,6 +20,7 @@ use serde_json::Value;
 
 use super::TS;
 use crate::model::ot::Prim;
+pub use fresh_core::WindowId;
 
 /// A request: its operation name and the type of its reply.
 pub trait Request: Serialize {
@@ -158,12 +163,10 @@ pub fn ordered() -> Vec<&'static str> {
 
 // ---- session ---------------------------------------------------------------
 
-/// Register a client, viewing `workspace` (by default the first open one).
+/// Register a client. It works in no workspace until a request of its
+/// names one (`workspace`).
 #[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
-pub struct Hello {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub workspace: Option<u64>,
-}
+pub struct Hello {}
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct HelloReply {
@@ -171,21 +174,14 @@ pub struct HelloReply {
     /// The operations sent in order ([`ordered`]).
     #[serde(default)]
     pub ordered: Vec<String>,
-    /// The workspace the client views; none when it views none.
-    // The server builds all it sends as JSON (`Workspace::hello`): the
-    // web client's own `WorkspaceHello` declares it.
-    #[ts(type = "Json")]
-    pub workspace: Option<WorkspaceHello>,
 }
 
-/// A workspace as a client viewing it starts from.
-#[derive(Debug, Clone, Serialize, Deserialize, TS)]
-pub struct WorkspaceHello {
-    pub id: u64,
-    pub name: String,
-    pub root: String,
-    pub trusted: bool,
-}
+/// What a client working in the named workspace starts from: its name,
+/// root, host, trust, terminals, language servers and diagnostics so far
+/// (the server builds it as JSON, `Workspace::hello`: the web client's own
+/// `WorkspaceHello` declares it). An asleep workspace is started.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
+pub struct WorkspaceHello {}
 
 /// Open the folder `root` on the server's machine as a workspace (or give
 /// the one already open there).
@@ -234,7 +230,7 @@ pub struct WorkspaceOpened {
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct WorkspaceEntry {
-    pub id: u64,
+    pub id: WindowId,
     pub root: String,
 }
 
@@ -554,17 +550,14 @@ pub struct WindowState {
     pub state: crate::workspace_server::host::registry::PluginState,
 }
 
-/// Set `key` of `plugin`'s window state for the client's workspace, or
-/// for workspace `workspace` (the editor's `setWindowState`, with its
-/// `windowId`): null deletes it.
+/// Set `key` of `plugin`'s window state for the named workspace (the
+/// editor's `setWindowState`): null deletes it.
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct WindowStateSet {
     pub plugin: String,
     pub key: String,
     #[serde(default)]
     pub value: Option<Value>,
-    #[serde(default)]
-    pub workspace: Option<u64>,
 }
 
 /// The view state kept for document `doc`'s file (its cursors, scroll and
@@ -1018,9 +1011,6 @@ pub struct TermOpen {
     /// The command that takes `command` up again later.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resume: Option<String>,
-    /// Another workspace than the one the client views, to open it in.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub workspace: Option<u64>,
     /// A program and its arguments, run as they are (not in the shell):
     /// what the terminal editor's own terminals run, its backend's shell
     /// or an agent's command.
@@ -2212,14 +2202,10 @@ pub struct LspStop {
 
 // ---- workspaces, machines, folders, looks ------------------------------------
 
-/// The workspace was looked at: what it asked of the user is seen, and the
-/// work it did. The one the client views, or `workspace` (a client that
-/// views none, as the editor's plugins).
+/// The named workspace was looked at: what it asked of the user is seen,
+/// and the work it did.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
-pub struct WorkspaceSeen {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub workspace: Option<u64>,
-}
+pub struct WorkspaceSeen {}
 
 /// Forget every workspace kept at `root` on the server's machine that is
 /// not started: it is no longer listed, and the registry's files for the
@@ -2233,7 +2219,7 @@ pub struct WorkspaceForget {
 /// workspace `workspace`'s terminals run; the terminals stay.
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct WorkspaceSignal {
-    pub workspace: u64,
+    pub workspace: WindowId,
     pub signal: String,
 }
 
@@ -2247,7 +2233,7 @@ pub struct Signalled {
 /// its unsaved documents; `remove_worktree` the worktree made for it.
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct WorkspaceClose {
-    pub workspace: u64,
+    pub workspace: WindowId,
     #[serde(default, deserialize_with = "null_default")]
     pub discard: bool,
     #[serde(default, deserialize_with = "null_default")]
@@ -2264,7 +2250,7 @@ pub struct WorkspaceList {}
 /// folder, pin.
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct WorkspaceSet {
-    pub workspace: u64,
+    pub workspace: WindowId,
     /// Absent: unchanged; null: none.
     #[serde(
         default,
@@ -2320,6 +2306,7 @@ pub struct ThemeGet {
 requests! {
     // session
     Hello = "hello" -> HelloReply;
+    WorkspaceHello = "workspace.hello" -> Value;
     WorkspaceOpen = "workspace.open" -> WorkspaceOpened;
     WorkspaceTrust = "workspace.trust" -> Empty, ordered;
 
@@ -2604,15 +2591,15 @@ mod tests {
     #[test]
     fn requests_read_what_a_client_sends_absent_null_or_set() {
         let set: WorkspaceSet = serde_json::from_value(json!({
-            "op": "workspace.set", "client": 3, "workspace": 1, "name": null
+            "op": "workspace.set", "client": 3, "workspace": "ws-1", "name": null
         }))
         .unwrap();
         assert_eq!(set.name, Some(None), "null clears the name");
         assert_eq!(set.folder, None);
         let set: WorkspaceSet =
-            serde_json::from_value(json!({"workspace": 1, "name": "w"})).unwrap();
+            serde_json::from_value(json!({"workspace": "ws-1", "name": "w"})).unwrap();
         assert_eq!(set.name, Some(Some("w".to_string())));
-        let set: WorkspaceSet = serde_json::from_value(json!({"workspace": 1})).unwrap();
+        let set: WorkspaceSet = serde_json::from_value(json!({"workspace": "ws-1"})).unwrap();
         assert_eq!(set.name, None, "absent leaves it");
 
         // A null option reads as its default, as an absent one.
@@ -2652,7 +2639,7 @@ mod tests {
         assert_eq!(saved.route(), Some(Route::Doc(7)));
         let changed = Event::parse(json!({"ev": "fs.changed", "watch": 4, "path": "/a"}));
         assert_eq!(changed.route(), Some(Route::Watch(4)));
-        let other = Event::parse(json!({"ev": "workspace.status", "workspace": 1}));
+        let other = Event::parse(json!({"ev": "workspace.status", "workspace": "ws-1"}));
         assert_eq!(other.route(), None);
     }
 

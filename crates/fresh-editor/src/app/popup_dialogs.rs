@@ -1410,7 +1410,7 @@ impl Editor {
             // are created through the orchestrator plugin), so this is a no-op
             // in a plugins-less build.
             #[cfg(feature = "plugins")]
-            self.force_reconnect_remote_session(self.active_window);
+            self.force_reconnect_remote_session(self.active_window.clone());
             return;
         }
         if action_key == "cancel_popup" {

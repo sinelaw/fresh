@@ -5,17 +5,20 @@
 //! wait in its channel. A client whose stream drops is forgotten, and what it
 //! had open is released.
 //!
-//! Each client views one workspace (or none, when there is none to view):
-//! its workspace's events go to it through that workspace's [`Room`], and
-//! the orchestrator's (workspaces opened, closed, their status) go to every
-//! client.
+//! The hub keeps no record of what a client looks at: each request names
+//! its workspace, and a client works in every workspace it named
+//! ([`Hub::join`]). A workspace's events go, through its [`Room`], to the
+//! clients working in it, each tagged with the workspace's `stable_id`
+//! (`workspace`) for the client to route; the orchestrator's (workspaces
+//! opened, closed, their status) go to every client.
 
+use fresh_core::WindowId;
 use serde_json::Value;
 
 /// An event as a client receives it: a value in memory, shared by every
 /// client it goes to (HTTP writes it out as JSON at its own edge).
 pub type Message = Arc<Value>;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use tokio::sync::mpsc::{
@@ -25,8 +28,9 @@ use tokio::sync::mpsc::{
 struct Slot {
     tx: Sender<Message>,
     rx: Option<Receiver<Message>>,
-    /// The workspace the client views.
-    workspace: Option<u64>,
+    /// The workspaces the client works in: those its requests named
+    /// (by `stable_id`), whose events it gets.
+    workspaces: HashSet<WindowId>,
     /// Told each time an event is queued: a client in this process, which
     /// delivers its events as they come ([`Hub::set_wake`]).
     wake: Option<Wake>,
@@ -65,8 +69,8 @@ impl Hub {
         self.served.load(Ordering::SeqCst)
     }
 
-    /// A new client viewing `workspace`.
-    pub fn register(&self, workspace: Option<u64>) -> u64 {
+    /// A new client, working in no workspace yet.
+    pub fn register(&self) -> u64 {
         let id = self.next.fetch_add(1, Ordering::SeqCst) + 1;
         let (tx, rx) = channel();
         self.clients.lock().unwrap().insert(
@@ -74,7 +78,7 @@ impl Hub {
             Slot {
                 tx,
                 rx: Some(rx),
-                workspace,
+                workspaces: HashSet::new(),
                 wake: None,
             },
         );
@@ -106,29 +110,62 @@ impl Hub {
             .is_some_and(|s| s.rx.take().is_some())
     }
 
-    /// The workspace `client` views (none: it views none); an unknown
-    /// client is an error.
-    pub fn workspace_of(&self, client: u64) -> anyhow::Result<Option<u64>> {
+    /// Whether `client` is registered: an unknown one is an error.
+    pub fn known(&self, client: u64) -> anyhow::Result<()> {
+        if self.clients.lock().unwrap().contains_key(&client) {
+            return Ok(());
+        }
+        Err(crate::workspace_server::host::error::err(
+            crate::workspace_server::host::error::Code::UnknownClient,
+            format!("unknown client {client}: say hello first"),
+        ))
+    }
+
+    /// `client` works in `workspace` from now on (a request of its named
+    /// it): it gets the workspace's events.
+    pub fn join(&self, client: u64, workspace: &WindowId) -> anyhow::Result<()> {
+        self.known(client)?;
+        if let Some(s) = self.clients.lock().unwrap().get_mut(&client) {
+            if !s.workspaces.contains(workspace) {
+                s.workspaces.insert(workspace.clone());
+            }
+        }
+        Ok(())
+    }
+
+    /// The workspaces `client` works in.
+    pub fn joined(&self, client: u64) -> Vec<WindowId> {
         self.clients
             .lock()
             .unwrap()
             .get(&client)
-            .map(|s| s.workspace)
-            .ok_or_else(|| {
-                crate::workspace_server::host::error::err(
-                    crate::workspace_server::host::error::Code::UnknownClient,
-                    format!("unknown client {client}: say hello first"),
-                )
-            })
+            .map(|s| s.workspaces.iter().cloned().collect())
+            .unwrap_or_default()
     }
 
-    /// How many clients view `workspace`.
-    pub fn viewers(&self, workspace: u64) -> usize {
+    /// Workspace `workspace` is gone: no client works in it any more.
+    pub fn closed(&self, workspace: &WindowId) {
+        for s in self.clients.lock().unwrap().values_mut() {
+            s.workspaces.remove(workspace);
+        }
+    }
+
+    /// Whether `client` is registered and works in `workspace`.
+    fn works_in(&self, client: u64, workspace: &WindowId) -> bool {
+        self.clients
+            .lock()
+            .unwrap()
+            .get(&client)
+            .is_some_and(|s| s.workspaces.contains(workspace))
+    }
+
+    /// How many clients work in `workspace`.
+    pub fn viewers(&self, workspace: &WindowId) -> usize {
         self.clients
             .lock()
             .unwrap()
             .values()
-            .filter(|s| s.workspace == Some(workspace))
+            .filter(|s| s.workspaces.contains(workspace))
             .count()
     }
 
@@ -142,53 +179,69 @@ impl Hub {
         }
     }
 
-    /// To every client (`workspace` `None`), or every one viewing
+    /// To every client (`workspace` `None`), or every one working in
     /// `workspace`.
-    fn broadcast_to(&self, workspace: Option<u64>, ev: &Value) {
-        let msg: Message = Arc::new(ev.clone());
+    fn broadcast_to(&self, workspace: Option<&WindowId>, msg: Message) {
         for s in self.clients.lock().unwrap().values() {
-            if workspace.is_none() || s.workspace == workspace {
+            if workspace.is_none_or(|w| s.workspaces.contains(w)) {
                 s.push(msg.clone());
             }
         }
     }
 
-    /// To every client, whatever it views.
+    /// To every client, whatever it works in.
     pub fn broadcast(&self, ev: &Value) {
-        self.broadcast_to(None, ev);
+        self.broadcast_to(None, Arc::new(ev.clone()));
     }
 }
 
-/// One workspace's clients: the hub, narrowed to the clients viewing it.
+/// One workspace's clients: the hub, narrowed to the clients working in
+/// it. What it sends is tagged with the workspace (`workspace`: its
+/// `stable_id`), for a client working in several to route.
 #[derive(Clone)]
 pub struct Room {
     hub: Arc<Hub>,
-    workspace: u64,
+    workspace: WindowId,
 }
 
 impl Room {
-    pub fn new(hub: Arc<Hub>, workspace: u64) -> Self {
-        Room { hub, workspace }
-    }
-
-    /// Whether `client` is registered and views this workspace.
-    pub fn has(&self, client: u64) -> bool {
-        matches!(self.hub.workspace_of(client), Ok(Some(w)) if w == self.workspace)
-    }
-
-    pub fn send(&self, client: u64, ev: &Value) {
-        if self.has(client) {
-            self.hub.send(client, ev);
+    pub fn new(hub: Arc<Hub>, workspace: &WindowId) -> Self {
+        Room {
+            hub,
+            workspace: workspace.clone(),
         }
     }
 
-    /// To every client viewing the workspace.
+    /// `ev`, tagged with the workspace.
+    fn tagged(&self, ev: &Value) -> Message {
+        let mut ev = ev.clone();
+        if let Some(o) = ev.as_object_mut() {
+            o.insert("workspace".into(), Value::from(self.workspace.as_str()));
+        }
+        Arc::new(ev)
+    }
+
+    /// Whether `client` is registered and works in this workspace.
+    pub fn has(&self, client: u64) -> bool {
+        self.hub.works_in(client, &self.workspace)
+    }
+
+    pub fn send(&self, client: u64, ev: &Value) {
+        if let Some(s) = self.hub.clients.lock().unwrap().get(&client) {
+            if s.workspaces.contains(&self.workspace) {
+                s.push(self.tagged(ev));
+            }
+        }
+    }
+
+    /// To every client working in the workspace.
     pub fn broadcast(&self, ev: &Value) {
-        self.hub.broadcast_to(Some(self.workspace), ev);
+        self.hub
+            .broadcast_to(Some(&self.workspace), self.tagged(ev));
     }
 
     pub fn viewers(&self) -> usize {
-        self.hub.viewers(self.workspace)
+        self.hub.viewers(&self.workspace)
     }
 }
 
@@ -201,12 +254,54 @@ mod tests {
     #[test]
     fn only_a_client_that_never_opened_its_stream_is_closed() {
         let hub = Hub::default();
-        let opened = hub.register(None);
-        let idle = hub.register(None);
+        let opened = hub.register();
+        let idle = hub.register();
         let _stream = hub.take_stream(opened).expect("its stream");
         assert!(!hub.close_unopened(opened));
         assert!(hub.close_unopened(idle));
         // Too late to open it now.
         assert!(hub.take_stream(idle).is_none());
+    }
+}
+
+#[cfg(test)]
+mod room_tests {
+    use super::*;
+
+    /// A workspace's events go to the clients working in it, tagged with
+    /// it; a client working in two gets both workspaces', each tagged with
+    /// its own.
+    #[test]
+    fn a_rooms_events_go_to_the_clients_working_in_it_tagged() {
+        let hub = Arc::new(Hub::default());
+        let both = hub.register();
+        let one = hub.register();
+        let none = hub.register();
+        let mut rx_both = hub.take_stream(both).unwrap();
+        let mut rx_one = hub.take_stream(one).unwrap();
+        let mut rx_none = hub.take_stream(none).unwrap();
+        let (ws_a, ws_b) = (WindowId::from_string("ws-a"), WindowId::from_string("ws-b"));
+        hub.join(both, &ws_a).unwrap();
+        hub.join(both, &ws_b).unwrap();
+        hub.join(one, &ws_a).unwrap();
+        let (a, b) = (Room::new(hub.clone(), &ws_a), Room::new(hub.clone(), &ws_b));
+        a.broadcast(&serde_json::json!({"ev": "x", "n": 1}));
+        b.broadcast(&serde_json::json!({"ev": "x", "n": 2}));
+        b.send(one, &serde_json::json!({"ev": "y"}));
+        let got = |rx: &mut Receiver<Message>| {
+            std::iter::from_fn(|| rx.try_recv().ok())
+                .map(|m| (m["n"].clone(), m["workspace"].clone()))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            got(&mut rx_both),
+            [(1.into(), "ws-a".into()), (2.into(), "ws-b".into())]
+        );
+        assert_eq!(got(&mut rx_one), [(1.into(), "ws-a".into())]);
+        assert!(got(&mut rx_none).is_empty());
+        assert_eq!((a.viewers(), b.viewers()), (2, 1));
+        hub.closed(&ws_a);
+        assert_eq!(a.viewers(), 0);
+        assert_eq!(hub.joined(both), [ws_b]);
     }
 }

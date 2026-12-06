@@ -135,7 +135,7 @@ fn active_authority_follows_the_active_window_on_switch() -> anyhow::Result<()> 
         .create_window_at(remote_root, "remote".to_string());
     harness
         .editor_mut()
-        .set_session_authority(remote, container_authority("Container:remote"));
+        .set_session_authority(remote.clone(), container_authority("Container:remote"));
     assert_eq!(
         harness.editor_mut().authority().display_label,
         "",
@@ -173,7 +173,7 @@ fn set_session_authority_on_other_window_leaves_active_untouched() -> anyhow::Re
     let active = harness.editor_mut().active_window_id();
     harness
         .editor_mut()
-        .set_session_authority(active, container_authority("Container:active"));
+        .set_session_authority(active.clone(), container_authority("Container:active"));
     assert_eq!(
         harness.editor_mut().authority().display_label,
         "Container:active"
@@ -183,7 +183,7 @@ fn set_session_authority_on_other_window_leaves_active_untouched() -> anyhow::Re
     // editor-wide active authority must be left alone. This is the guard
     // that lets a background session's authority be swapped without
     // disturbing the foreground one once multi-session is live.
-    let bogus = fresh_core::WindowId(9999);
+    let bogus = fresh_core::WindowId::from_string("ws-9999");
     assert_ne!(bogus, active);
     harness
         .editor_mut()
@@ -345,7 +345,7 @@ fn attach_does_not_leak_authority_onto_background_windows() -> anyhow::Result<()
     assert_eq!(
         harness
             .editor()
-            .session(background)
+            .session(background.clone())
             .unwrap()
             .authority()
             .display_label,
@@ -388,7 +388,7 @@ fn switching_to_a_dormant_remote_session_starts_reconnect() -> anyhow::Result<()
         .editor_mut()
         .create_window_at(bg_root, "remoteproj".into());
     harness.editor_mut().set_session_authority_spec(
-        dormant,
+        dormant.clone(),
         SessionAuthoritySpec::RemoteAgent(RemoteAgentSpec {
             transport: RemoteTransportSpec::Ssh {
                 user: None,
@@ -473,14 +473,14 @@ fn trusting_one_session_does_not_change_another() -> anyhow::Result<()> {
     // Record distinct decisions in the two sessions.
     harness
         .editor()
-        .session(session_a)
+        .session(session_a.clone())
         .unwrap()
         .authority()
         .workspace_trust
         .set_level(TrustLevel::Trusted);
     harness
         .editor()
-        .session(session_b)
+        .session(session_b.clone())
         .unwrap()
         .authority()
         .workspace_trust
@@ -535,7 +535,7 @@ fn activating_env_in_one_session_does_not_affect_another() -> anyhow::Result<()>
     // Activate an env in session A.
     harness
         .editor()
-        .session(session_a)
+        .session(session_a.clone())
         .unwrap()
         .authority()
         .env_provider
@@ -592,7 +592,7 @@ fn activating_env_does_not_restart_the_editor() -> anyhow::Result<()> {
     // Env activation only applies in a Trusted workspace (`handle_set_env`).
     harness
         .editor()
-        .session(active)
+        .session(active.clone())
         .unwrap()
         .authority()
         .workspace_trust
@@ -654,7 +654,7 @@ fn every_window_connection_is_registered_and_closing_one_closes_it() -> anyhow::
     // The old connection has no references left, so the next prune closes it.
     harness
         .editor_mut()
-        .set_session_authority(second, container_authority("Container:second"));
+        .set_session_authority(second.clone(), container_authority("Container:second"));
     assert_eq!(
         harness.editor_mut().open_connection_labels(),
         vec!["Container:second", "local"],

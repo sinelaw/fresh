@@ -716,7 +716,7 @@ impl super::Editor {
                 "buffer_group_closed",
                 fresh_core::hooks::HookArgs::BufferGroupClosed {
                     group_id: group_id as u64,
-                    window_id: self.active_window.0,
+                    window_id: self.active_window.clone(),
                 },
             );
 

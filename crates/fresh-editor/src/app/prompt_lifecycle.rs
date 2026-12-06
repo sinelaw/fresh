@@ -675,7 +675,7 @@ impl Editor {
     pub fn change_working_dir(&mut self, new_path: PathBuf) {
         // Canonicalize the path to resolve symlinks and normalize
         let new_path = new_path.canonicalize().unwrap_or(new_path);
-        let old_id = self.active_window;
+        let old_id = self.active_window.clone();
 
         // Already showing this root in the active window — nothing to do.
         if self
@@ -688,7 +688,7 @@ impl Editor {
         // Persist the outgoing project's layout first so a later switch back
         // restores its buffers/splits.
         #[allow(clippy::let_underscore_must_use)]
-        let _ = self.save_workspace_for(old_id);
+        let _ = self.save_workspace_for(old_id.clone());
 
         let new_id = if let Some(existing) = self.find_window_by_root(&new_path) {
             // The new project is already open in another window — re-home onto

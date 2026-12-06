@@ -29,6 +29,7 @@ use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 
 use crate::app::Editor;
+use fresh_core::WindowId;
 
 /// What a capability token is permitted to do.
 #[derive(Debug, Clone, Default)]
@@ -37,7 +38,7 @@ pub struct Grant {
     /// window made active (derived from the token, never supplied by the
     /// client), so a token starts out pointed at its own workspace. `None` =
     /// not pinned to a window (falls back to the active one).
-    pub window_id: Option<u64>,
+    pub window_id: Option<WindowId>,
     /// Whether this token may evaluate scripts. `false` — the default — refuses
     /// `RunScript` outright, which is what a token minted for a workspace whose
     /// agent wasn't granted editor control gets.
@@ -45,7 +46,7 @@ pub struct Grant {
 }
 
 impl Grant {
-    pub fn new(window_id: Option<u64>, may_script: bool) -> Self {
+    pub fn new(window_id: Option<WindowId>, may_script: bool) -> Self {
         Self {
             window_id,
             may_script,
@@ -240,7 +241,8 @@ pub fn may_script(token: &str) -> bool {
 /// user keeps working while it runs), so anything window-scoped should be
 /// addressed through this id — `editor.windowPath(FRESH_WINDOW_ID, path)` and
 /// friends — rather than through whatever happens to be focused.
-fn wrap_script(source: &str, request_id: u64, window_id: u64) -> String {
+fn wrap_script(source: &str, request_id: u64, window_id: &WindowId) -> String {
+    let window_id = serde_json::Value::String(window_id.to_string());
     format!(
         r#"
 const FRESH_WINDOW_ID = {window_id};
@@ -302,15 +304,13 @@ pub fn run_script(
     // Point the editor at the token's own window before the script's first
     // statement. `set_active_window` is a no-op for an unknown id, so an
     // already-torn-down window falls back to the currently active one.
-    if let Some(wid) = grant.window_id {
-        editor.set_active_window(fresh_core::WindowId(wid));
+    if let Some(wid) = &grant.window_id {
+        editor.set_active_window(wid.clone());
     }
-    let window_id = grant
-        .window_id
-        .unwrap_or_else(|| editor.active_window_id().0);
+    let window_id = grant.window_id.unwrap_or_else(|| editor.active_window_id());
 
     let request_id = next_request_id();
-    let wrapped = wrap_script(source, request_id, window_id);
+    let wrapped = wrap_script(source, request_id, &window_id);
     match editor.eval_agent_script(&wrapped, request_id) {
         Ok(()) => CommandDispatch::Pending { request_id },
         Err(e) => CommandDispatch::refused(e),
@@ -328,14 +328,14 @@ mod tests {
     /// full timeout.
     #[test]
     fn wrapper_makes_the_script_answerable() {
-        let js = wrap_script("return 41 + 1;", 99, 7);
+        let js = wrap_script("return 41 + 1;", 99, &WindowId::from_string("ws-7"));
         assert!(js.contains("return 41 + 1;"), "the body must be embedded");
         assert!(
             js.contains("var __rid = 99;"),
             "the wrapper must carry the request id: {js}"
         );
         assert!(
-            js.contains("const FRESH_WINDOW_ID = 7;"),
+            js.contains("const FRESH_WINDOW_ID = \"ws-7\";"),
             "a script must be able to address its own window: {js}"
         );
         // Both arms answer: a throw has to reach the caller as a failure
@@ -354,15 +354,15 @@ mod tests {
     #[test]
     fn wrapper_does_not_mangle_the_source() {
         let source = "const s = \"a\\nb\";\nreturn { s, t: `x${s}y` };";
-        let js = wrap_script(source, 1, 1);
+        let js = wrap_script(source, 1, &WindowId::from_string("ws-1"));
         assert!(js.contains(source), "source must survive intact: {js}");
     }
 
     #[test]
     fn mint_register_lookup_revoke() {
-        let token = mint(Grant::new(Some(7), true));
+        let token = mint(Grant::new(Some(WindowId::from_string("ws-7")), true));
         let grant = lookup(&token).expect("registered token resolves");
-        assert_eq!(grant.window_id, Some(7));
+        assert_eq!(grant.window_id, Some(WindowId::from_string("ws-7")));
         assert!(grant.may_script);
         assert!(may_script(&token));
 
@@ -375,7 +375,7 @@ mod tests {
     /// cannot run anything — the workspace gets addressing without authority.
     #[test]
     fn a_token_without_the_grant_denies() {
-        let token = mint(Grant::new(Some(3), false));
+        let token = mint(Grant::new(Some(WindowId::from_string("ws-3")), false));
         assert!(lookup(&token).is_some(), "the token itself is valid");
         assert!(!may_script(&token));
         revoke(&token);
@@ -422,7 +422,7 @@ mod tests {
     /// opt-in: minting is unconditional, authority is not.
     #[test]
     fn run_script_without_the_grant_is_refused() {
-        let token = mint(Grant::new(Some(1), false));
+        let token = mint(Grant::new(Some(WindowId::from_string("ws-1")), false));
         let reason = refusal_reason(run_script(None, Some(&token), "return 1;"));
         assert!(reason.contains("not granted editor control"), "{}", reason);
         revoke(&token);

@@ -1132,13 +1132,6 @@ pub struct Editor {
     /// point the window renders as the ordinary session it has become.
     pub(crate) preparing_windows: std::collections::HashMap<fresh_core::WindowId, PreparingWindow>,
 
-    /// Monotonic counter for the next session id. The base session
-    /// uses 1; new sessions take 2, 3, …. Closing a session does
-    /// not free its id (per design, ids are stable within a process).
-    /// Unused until `createWindow` lands in the next migration step.
-    #[allow(dead_code)]
-    pub(crate) next_window_id: u64,
-
     /// Optional plugin-provided order/subset for the Next/Prev Window
     /// commands. When `Some`, those commands cycle through exactly these
     /// window ids in this order (ids no longer open are skipped); when

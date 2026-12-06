@@ -102,6 +102,14 @@ interface MouseClickHookArgs {
 */
 interface FreshPluginRegistry {}
 /**
+* A window's id: the durable identity (`ws-…`) of its workspace — a
+* project-rooted unit of editor state (file tree, language servers,
+* splits, buffers) the user switches between as a whole. It is unique
+* across processes and machines and kept across restarts, so it still
+* names the same workspace after the editor comes back.
+*/
+type WindowId = string;
+/**
 * Entry for virtual buffer content with optional text properties
 */
 type TextPropertyEntry = {
@@ -681,13 +689,9 @@ type WorkspaceDescription = {
 	*/
 	cwd: string;
 	/**
-	* The window this script is pointed at.
+	* The window this script is pointed at (valid after a restart too).
 	*/
-	windowId: bigint;
-	/**
-	* Durable id of that window — the one still valid after a restart.
-	*/
-	stableId: string;
+	windowId: WindowId;
 	/**
 	* Every open workspace, so a script can tell whether the thing it
 	* wants is in another window.
@@ -860,7 +864,7 @@ type BufferInfo = {
 	* ids — so a plugin that keeps a buffer id keeps this with it, and
 	* checks it against the window it is acting in.
 	*/
-	window_id: number;
+	window_id: WindowId;
 	/**
 	* File path (if any)
 	*/
@@ -966,18 +970,17 @@ type BufferInfo = {
 */
 type WindowInfo = {
 	/**
-	* Stable session id. The base session is always `1`.
+	* The window's id: its workspace's durable identity (`ws-…`), minted
+	* once when the workspace is created and carried in its on-disk
+	* snapshot. It survives restarts, relabels and moves, and is the id the
+	* workspace server knows the workspace by.
 	*/
-	id: number;
+	id: WindowId;
 	/**
-	* Durable workspace identity (`ws-…`), minted once when the workspace is
-	* created and carried in its on-disk snapshot. Unlike `id` — a per-process
-	* handle re-derived at every boot — this survives restarts, relabels and
-	* moves, so it is the id to hand out to anything that must still mean the
-	* same workspace later (an agent recording where it put its work, say).
-	* Empty only for a legacy workspace file written before stable ids.
+	* Whether this is the base window: the one the editor started with at
+	* its launch directory.
 	*/
-	stable_id: string;
+	base: boolean;
 	/**
 	* User-visible label (defaults to root basename).
 	*/
@@ -1338,7 +1341,7 @@ type TabMenuTarget = {
 	* The window the tab is in. Act there: read its buffers with
 	* `listBuffers(windowId)`.
 	*/
-	windowId: number;
+	windowId: WindowId;
 	/**
 	* The split (pane) whose tab bar the tab is in.
 	*/
@@ -1744,7 +1747,7 @@ type CreateWindowWithTerminalOptions = {
 	/**
 	* Seed the terminal into this **existing** window — one created by
 	* `createPreparingWindow` — instead of opening a new one. The window
-	* keeps its id, its durable `stableId`, and everything keyed off them
+	* keeps its id (its durable workspace identity) and everything keyed off it
 	* (a manual rename, its folder, its dock position), so a workspace the
 	* user has been looking at (and organising) since they asked for it
 	* becomes the live session rather than being replaced by one.
@@ -1754,7 +1757,7 @@ type CreateWindowWithTerminalOptions = {
 	* that was finally created. Ignored — and the call falls back to
 	* creating a fresh window — when the id names no preparing window.
 	*/
-	adoptWindow?: number;
+	adoptWindow?: WindowId;
 };
 /**
 * Result of `createWindowWithTerminal` — the ids of the new
@@ -1762,14 +1765,10 @@ type CreateWindowWithTerminalOptions = {
 */
 type SessionWithTerminalResult = {
 	/**
-	* The new window's id — a per-process handle, valid until this editor
-	* exits. Use `stableId` for anything that has to outlive the process.
+	* The new window's id: its workspace's durable identity (`ws-…`),
+	* stable across restarts.
 	*/
-	windowId: number;
-	/**
-	* The new workspace's durable identity (`ws-…`), stable across restarts.
-	*/
-	stableId: string;
+	windowId: WindowId;
 	/**
 	* The seeded terminal's id (for `sendTerminalInput`, etc.).
 	*/
@@ -1812,14 +1811,10 @@ type CreatePreparingWindowOptions = {
 */
 type PreparingWindowResult = {
 	/**
-	* The new window's id — a per-process handle, valid until this editor
-	* exits.
+	* The new window's id: its workspace's durable identity (`ws-…`),
+	* stable across restarts.
 	*/
-	windowId: number;
-	/**
-	* The new workspace's durable identity (`ws-…`), stable across restarts.
-	*/
-	stableId: string;
+	windowId: WindowId;
 	/**
 	* The placeholder's seed buffer. Mount a widget panel here
 	* (`mountWidgetPanel`) to describe the page yourself: the plugin
@@ -3172,11 +3167,10 @@ type WidgetSpec = {
 } | {
 	"kind": "windowEmbed";
 	/**
-	* Numeric editor-window id, matching `WindowId(N).0`.
-	* `0` (or any unknown id) renders empty placeholder
-	* rows without dispatching the per-window render.
+	* The editor window's id. An unknown id renders empty
+	* placeholder rows without dispatching the per-window render.
 	*/
-	windowId: number;
+	windowId: WindowId;
 	/**
 	* Number of visible rows the embed should occupy.
 	*/
@@ -4169,7 +4163,7 @@ type RemoteAgentSpec = {
 	* only in the dock. Ignored if the window is gone by the time the connect
 	* lands.
 	*/
-	adopt_window?: number;
+	adopt_window?: WindowId;
 };
 type RemoteIndicatorStatePayload = {
 	kind: "local";
@@ -4328,7 +4322,7 @@ type VirtualLineTextOverlay = {
 };
 type WindowPath = {
 	kind: "authority";
-	window: number;
+	window: WindowId;
 	value: string;
 };
 /**
@@ -6102,7 +6096,7 @@ interface EditorAPI {
 	* `getBufferInfo` and the other buffer reads answer for the active
 	* window's buffers only.
 	*/
-	listBuffers(windowId?: number): BufferInfo[];
+	listBuffers(windowId?: WindowId): BufferInfo[];
 	/**
 	* List all available grammars with source info - returns array of GrammarInfo objects
 	* Grammars come from all sources: built-in, user-installed, language packs,
@@ -6499,7 +6493,7 @@ interface EditorAPI {
 	* Pairs with `createTerminal`'s `windowId` for setting up an inactive
 	* session's contents without diving.
 	*/
-	openFileInBackground(path: string, windowId?: number): boolean;
+	openFileInBackground(path: string, windowId?: WindowId): boolean;
 	/**
 	* Open a file in a specific split
 	* 
@@ -7046,7 +7040,7 @@ interface EditorAPI {
 	* Construct a `WindowPath` — a path that resolves on a specific window's
 	* authority filesystem, regardless of which window is focused.
 	*/
-	windowPath(windowId: number, path: string): WindowPath;
+	windowPath(windowId: WindowId, path: string): WindowPath;
 	/**
 	* Construct an `AuthorityPath` — the active window's authority filesystem,
 	* stated explicitly. Routes identically to passing a bare string, but is
@@ -7273,7 +7267,7 @@ interface EditorAPI {
 	* @param windowId - The directory of this window's root instead (from
 	* `listWindows()`); `""` for an unknown window.
 	*/
-	getTerminalDir(windowId?: number): string;
+	getTerminalDir(windowId?: WindowId): string;
 	/**
 	* Per-working-directory data root for plugin state scoped to the current
 	* project root / worktree (`<data_dir>/workdirs/<encoded-cwd>/`). Use
@@ -8318,32 +8312,28 @@ interface EditorAPI {
 	* switching back to one does not recreate buffers or restart its
 	* language servers.
 	* 
-	* **Not every id you can read is a window id.** The orchestrator's
-	* `listWorkspaces()` reports a *negative* `windowId` for a workspace it
-	* discovered on disk but has never activated — there is no window yet,
-	* so the negative value is a placeholder, not a handle. Passing one here
-	* returns `false`; to open such a workspace use
+	* A workspace the orchestrator lists that has no window yet (one
+	* discovered on disk, never activated) has an id but no window: this
+	* does nothing for it; open it with
 	* `getPluginApi("orchestrator").focusWorkspace(workspaceId)`, which
 	* attaches a session at the worktree first.
-	* 
-	* Returns `false` for any non-positive id rather than throwing.
 	*/
-	setActiveWindow(id: number): boolean;
+	setActiveWindow(id: WindowId): boolean;
 	/**
 	* Switch the active window with a directional wipe on the
 	* incoming content. `fromEdge`: "top" | "bottom" | "left" |
 	* "right".
 	* 
-	* Same id rules as `setActiveWindow`: a non-positive id returns `false`.
+	* Same id rules as `setActiveWindow`.
 	*/
-	setActiveWindowAnimated(id: number, fromEdge: string): boolean;
+	setActiveWindowAnimated(id: WindowId, fromEdge: string): boolean;
 	/**
 	* Restrict (and order) the windows that Next/Prev Window cycle
 	* through to `ids`, in this order. An empty array clears the
-	* override (back to every window, by id). Non-open ids are skipped
-	* at cycle time.
+	* override (back to every window, in creation order). Non-open ids
+	* are skipped at cycle time.
 	*/
-	setWindowCycleOrder(ids: number[]): boolean;
+	setWindowCycleOrder(ids: WindowId[]): boolean;
 	/**
 	* Load every saved workspace into `listWindows()`, once.
 	* 
@@ -8365,11 +8355,11 @@ interface EditorAPI {
 	workspaceServer(op: string, args: Record<string, unknown>): Promise<unknown>;
 	/**
 	* Close session `id`. Refuses to close the active session or
-	* the base session (id 1). Logs and no-ops on failure.
+	* the base session (`WindowInfo.base`). Logs and no-ops on failure.
 	* 
 	* The session's buffers close with it.
 	*/
-	closeWindow(id: number): boolean;
+	closeWindow(id: WindowId): boolean;
 	/**
 	* Forget a directory's persisted workspace so a permanently deleted
 	* or archived in-place session does not reappear on the next launch.
@@ -8385,7 +8375,7 @@ interface EditorAPI {
 	* (file tree walk, ignore matcher, etc.) without diving.
 	* No-op for the active session or unknown id.
 	*/
-	prewarmWindow(id: number): boolean;
+	prewarmWindow(id: WindowId): boolean;
 	/**
 	* Register a watch on `path`. Returns a
 	* promise that resolves to a numeric `handle` (also passed
@@ -8409,25 +8399,23 @@ interface EditorAPI {
 	/**
 	* Tell the editor that the floating-overlay prompt's
 	* preview pane should render the entire split tree of
-	* session `id` natively. `0` (or any unknown id) clears the
-	* override and the preview falls back to the existing
-	* path-based phantom-leaf renderer. `clearWindowPreview` clears it
-	* too.
+	* session `id` natively. An unknown id draws nothing there;
+	* `clearWindowPreview` clears the override, and the preview falls back
+	* to the existing path-based phantom-leaf renderer.
 	* 
 	* Orchestrator calls this on each prompt-selection-change so
 	* the right pane shows the highlighted session's full
 	* editor UI live — splits, terminals, syntax highlighting,
 	* decorations — at native rendering cost.
 	*/
-	previewWindowInRect(id: number): boolean;
+	previewWindowInRect(id: WindowId): boolean;
 	/**
-	* Clear the session-preview override. Equivalent to
-	* `previewWindowInRect(0)` but reads better at call sites.
+	* Clear the session-preview override.
 	*/
 	clearWindowPreview(): boolean;
 	/**
-	* All editor sessions, sorted by id (creation order). Always
-	* non-empty (the base session is always present).
+	* All editor sessions, in creation order. Always non-empty (the base
+	* session is always present).
 	* 
 	* Each entry gives the session's id, label and root, among other
 	* fields.
@@ -8435,9 +8423,9 @@ interface EditorAPI {
 	listWindows(): WindowInfo[];
 	/**
 	* The currently active session id. Always present in
-	* `listWindows()`.
+	* `listWindows()`; null only before the editor has a window.
 	*/
-	activeWindow(): number;
+	activeWindow(): WindowId | null;
 	/**
 	* Scroll a widget-panel buffer so the widget with `key` sits at the
 	* top of its split, with the cursor on it.
@@ -8764,7 +8752,7 @@ interface EditorAPI {
 	* `createWindowWithTerminal`) instead of the active one. A window just
 	* created in the background is not the active one, so tag it by id.
 	*/
-	setWindowState(key: string, value: unknown, windowId?: number | null): boolean;
+	setWindowState(key: string, value: unknown, windowId?: WindowId | null): boolean;
 	/**
 	* Get per-session state from the **active** session.
 	* `undefined` if missing.
@@ -9231,7 +9219,7 @@ interface EditorAPI {
 		scope?: {
 			buffer: number;
 		} | {
-			window: number;
+			window: WindowId;
 		} | "editor";
 	}): boolean;
 	/**
@@ -9726,7 +9714,7 @@ interface EditorAPI {
 	* Returns `false` only when the editor can no longer take commands (for
 	* example while it shuts down).
 	*/
-	setWindowPreparing(id: number, message: string, label: string | null, failed: boolean, done: boolean): boolean;
+	setWindowPreparing(id: WindowId, message: string, label: string | null, failed: boolean, done: boolean): boolean;
 	/**
 	* The visible screen of each terminal open in a window, read from
 	* memory: a terminal's backing file (in `getTerminalDir()`) holds only
@@ -9735,7 +9723,7 @@ interface EditorAPI {
 	* @param windowId - The window (from `listWindows()`); defaults to the
 	* active one. An unknown window has no terminals.
 	*/
-	getTerminalScreens(windowId?: number): Promise<TerminalScreen[]>;
+	getTerminalScreens(windowId?: WindowId): Promise<TerminalScreen[]>;
 	/**
 	* Send input data to a terminal
 	* 
@@ -9756,7 +9744,7 @@ interface EditorAPI {
 	* `false` only when the editor can no longer take commands (for
 	* example while it shuts down).
 	*/
-	signalWindow(id: number, signal: string): boolean;
+	signalWindow(id: WindowId, signal: string): boolean;
 	/**
 	* Force refresh of line display
 	*/
@@ -9899,7 +9887,7 @@ interface CommandResult {
 /** Bare shapes bound to machine 0, the active window's own authority. */
 interface EditorAPI {
 	/** Open a machine to read without attaching it to a window.
-	*  `{ kind: "window", window?: number }` borrows a window's own authority
+	*  `{ kind: "window", window?: WindowId }` borrows a window's own authority
 	*  (the active window's when `window` is omitted): `run` on it runs where
 	*  that window's files are, whichever window is active.
 	*  `{ kind: "ssh" | "kubectl-exec", ... }` connects to a machine nothing is
@@ -9907,7 +9895,7 @@ interface EditorAPI {
 	*  `AuthorityPayload`, as `setAuthority` takes. */
 	openMachine(spec: {
 		kind: "window";
-		window?: number;
+		window?: WindowId;
 	} | RemoteAgentTransport | AuthorityPayload): Promise<FreshMachine>;
 	walkTree(root: string, options?: WalkTreeOptions): Promise<WalkTreeResult>;
 	readFilePrefixes(requests: {
@@ -10011,15 +9999,15 @@ interface HookEventMap {
 	// ── buffer lifecycle ─────────────────────────────────────────────────────
 	buffer_activated: {
 		buffer_id: number;
-		window_id: number;
+		window_id: WindowId;
 	};
 	buffer_deactivated: {
 		buffer_id: number;
-		window_id: number;
+		window_id: WindowId;
 	};
 	buffer_closed: {
 		buffer_id: number;
-		window_id: number;
+		window_id: WindowId;
 	};
 	/**
 	* A buffer group closed: its plugin closed it, the user closed its tab,
@@ -10028,7 +10016,7 @@ interface HookEventMap {
 	*/
 	buffer_group_closed: {
 		group_id: number;
-		window_id: number;
+		window_id: WindowId;
 	};
 	// ── file I/O ─────────────────────────────────────────────────────────────
 	before_file_open: {
@@ -10037,17 +10025,17 @@ interface HookEventMap {
 	after_file_open: {
 		path: string;
 		buffer_id: number;
-		window_id: number;
+		window_id: WindowId;
 	};
 	before_file_save: {
 		path: string;
 		buffer_id: number;
-		window_id: number;
+		window_id: WindowId;
 	};
 	after_file_save: {
 		path: string;
 		buffer_id: number;
-		window_id: number;
+		window_id: WindowId;
 	};
 	/**
 	* Fired after a buffer is reloaded from disk: auto-revert picked up an
@@ -10074,13 +10062,13 @@ interface HookEventMap {
 	// ── text edits ───────────────────────────────────────────────────────────
 	before_insert: {
 		buffer_id: number;
-		window_id: number;
+		window_id: WindowId;
 		position: number;
 		text: string;
 	};
 	after_insert: {
 		buffer_id: number;
-		window_id: number;
+		window_id: WindowId;
 		position: number;
 		text: string;
 		affected_start: number;
@@ -10091,13 +10079,13 @@ interface HookEventMap {
 	};
 	before_delete: {
 		buffer_id: number;
-		window_id: number;
+		window_id: WindowId;
 		start: number;
 		end: number;
 	};
 	after_delete: {
 		buffer_id: number;
-		window_id: number;
+		window_id: WindowId;
 		start: number;
 		end: number;
 		deleted_text: string;
@@ -10124,12 +10112,12 @@ interface HookEventMap {
 	*/
 	buffer_modified: {
 		buffer_id: number;
-		window_id: number;
+		window_id: WindowId;
 	};
 	// ── cursor & viewport ────────────────────────────────────────────────────
 	cursor_moved: {
 		buffer_id: number;
-		window_id: number;
+		window_id: WindowId;
 		cursor_id: number;
 		old_position: number;
 		new_position: number;
@@ -10139,7 +10127,7 @@ interface HookEventMap {
 	viewport_changed: {
 		split_id: number;
 		buffer_id: number;
-		window_id: number;
+		window_id: WindowId;
 		top_byte: number;
 		top_line: number | null;
 		width: number;
@@ -10406,7 +10394,7 @@ interface HookEventMap {
 	*/
 	terminal_output: {
 		terminal_id: number;
-		window_id: number;
+		window_id: WindowId;
 		last_line: string;
 		/** The terminal's tab title; empty until it has a meaningful one. */
 		terminal_title: string;
@@ -10418,7 +10406,7 @@ interface HookEventMap {
 	/** A terminal's process exited. `exit_code` is `null` when a signal ended it. */
 	terminal_exit: {
 		terminal_id: number;
-		window_id: number;
+		window_id: WindowId;
 		exit_code: number | null;
 	};
 	// ── file watching ────────────────────────────────────────────────────────
@@ -10437,13 +10425,13 @@ interface HookEventMap {
 	* or when sessions are restored at startup.
 	*/
 	window_created: {
-		id: number;
+		id: WindowId;
 		label: string;
 		root: string;
 	};
 	/** A window was closed. */
 	window_closed: {
-		id: number;
+		id: WindowId;
 	};
 	/**
 	* What the workspace server told its clients (see `workspaceServer`):
@@ -10462,12 +10450,12 @@ interface HookEventMap {
 	* window does not fire it. At most once per window per half-minute.
 	*/
 	window_interaction: {
-		window_id: number;
+		window_id: WindowId;
 	};
 	/** The active window changed, once the switch has finished. */
 	active_window_changed: {
-		previous_id: number | null;
-		active_id: number;
+		previous_id: WindowId | null;
+		active_id: WindowId;
 	};
 	/**
 	* What the user is looking at changed: the active buffer of the active
@@ -10480,10 +10468,10 @@ interface HookEventMap {
 	* another file in place).
 	*/
 	active_buffer_changed: {
-		window_id: number;
+		window_id: WindowId;
 		buffer_id: number;
 		previous: {
-			window_id: number;
+			window_id: WindowId;
 			buffer_id: number;
 		} | null;
 		reason: string;
@@ -10496,7 +10484,7 @@ interface HookEventMap {
 	* inferring it from its own focus events.
 	*/
 	chrome_focus_changed: {
-		window_id: number;
+		window_id: WindowId;
 		region: string;
 		plugin: string | null;
 		panel_id: number | null;
@@ -10523,7 +10511,7 @@ interface HookEventMap {
 	*     `event_type = "cancel"`. The host has already unmounted the panel.
 	*/
 	widget_event: {
-		window_id: number;
+		window_id: WindowId;
 		panel_id: number;
 		widget_key: string;
 		event_type: string;

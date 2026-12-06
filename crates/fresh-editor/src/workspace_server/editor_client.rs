@@ -94,13 +94,13 @@ struct Served {
 /// lets its connection go.
 struct Adopted {
     orch: std::sync::Weak<Orchestrator>,
-    id: u64,
+    id: fresh_core::WindowId,
 }
 
 impl Drop for Adopted {
     fn drop(&mut self) {
         if let Some(orch) = self.orch.upgrade() {
-            orch.release(self.id);
+            orch.release(&self.id);
         }
     }
 }
@@ -147,17 +147,19 @@ static PROCESS_SERVERS: std::sync::Mutex<
 /// a client of this process's workspace server, in process: no port, no
 /// requests, direct calls. The backend becomes the host of a workspace at
 /// `root` ([`Orchestrator::adopt`]) — the one open there already, or the
-/// window's in the registry (`stable_id`), else a new one configured as
-/// `config` (none: as the editor loads it for the folder) — and the
-/// window's files, processes, terminals, documents and language servers are
-/// that workspace's, the same objects the server's other clients (browsers)
-/// see. The window lets it go when the returned connection goes. A
-/// connection that is already a client of the server is that client.
+/// window's in the registry (`window`, its id), else a new one under the
+/// window's id, configured as `config` (none: as the editor loads it for
+/// the folder) — and the window's files, processes, terminals, documents
+/// and language servers are that workspace's, the same objects the
+/// server's other clients (browsers) see. The window's client is the
+/// workspace's handle: each request it sends names the workspace. The
+/// window lets it go when the returned connection goes. A connection that
+/// is already a client of the server is that client.
 pub fn serve(
     connection: Arc<Connection>,
     data_dir: &Path,
     root: &Path,
-    stable_id: Option<&str>,
+    window: &fresh_core::WindowId,
     config: Option<&crate::config::Config>,
 ) -> Arc<Connection> {
     if connection.authority.shared_docs.is_some() {
@@ -177,12 +179,12 @@ pub fn serve(
         backend,
         Some(Box::new(connection)),
     );
-    let session = orch.adopt(host, root.to_path_buf(), stable_id, config);
+    let session = orch.adopt(host, root.to_path_buf(), window, config);
     let workspace = Adopted {
         orch: Arc::downgrade(&orch),
-        id: session.id,
+        id: session.id.clone(),
     };
-    let client = Client::attach(orch, Some(session.id));
+    let client = Client::attach(orch).in_workspace(session.id.clone());
     let mut authority = session.ws.authority.editor().share();
     authority.terminal_wrapper.pty = Some(PtyHost(Arc::new(ServerPty::new(
         client.clone(),
@@ -533,6 +535,12 @@ impl SharedDocs {
     /// This client's id: the one the server names for its own edits.
     pub fn client_id(&self) -> u64 {
         self.client.id()
+    }
+
+    /// The server's workspace these documents are in: the one every
+    /// request of this handle names.
+    pub fn workspace(&self) -> Option<&msg::WindowId> {
+        self.client.workspace()
     }
 
     /// `req`, carried out by the server for this client after every
@@ -1327,9 +1335,9 @@ pub fn connect(
         .context("cannot start the workspace server's runtime")?;
     let rt = runtime.clone();
     let (client, filesystem, label) = runtime.block_on(async {
-        // Open the workspace, then say hello as a client viewing it.
-        let (opener, _) = Client::connect(addr, None).await?;
-        let opened = opener
+        // Open the workspace; the client's requests name it from then on.
+        let (connection, _) = Client::connect(addr).await?;
+        let opened = connection
             .call(&msg::WorkspaceOpen {
                 root: root.to_string_lossy().into_owned(),
                 trusted: trust.level() == TrustLevel::Trusted,
@@ -1337,8 +1345,7 @@ pub fn connect(
             })
             .await
             .with_context(|| format!("cannot open {} on the workspace server", root.display()))?;
-        drop(opener);
-        let (client, _) = Client::connect(addr, Some(opened.workspace.id)).await?;
+        let client = connection.in_workspace(opened.workspace.id);
         let label = format!("server {addr}");
         let filesystem = ServerFileSystem::connect(client.clone(), trust.clone(), label.clone())
             .await
@@ -1477,7 +1484,7 @@ mod tests {
             .list()
             .iter()
             .find(|w| w["root"] == root.to_string_lossy().as_ref())
-            .and_then(|w| w["id"].as_u64())
+            .and_then(|w| w["id"].as_str().map(msg::WindowId::from_string))
             .expect("the window is a workspace of the process's server");
         let path = root.join("a.txt");
         ed.open_file(&path).unwrap();
@@ -1490,7 +1497,7 @@ mod tests {
             .enable_all()
             .build()
             .unwrap();
-        let other = Client::attach(orch, Some(workspace));
+        let other = Client::attach(orch).in_workspace(workspace);
         let doc = rt
             .block_on(other.call(&msg::DocOpen {
                 path: Some(path.to_string_lossy().into_owned()),

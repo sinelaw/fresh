@@ -87,17 +87,11 @@ pub(super) const GLOBAL_PROMPT_HISTORIES: [&str; 3] = ["search", "replace", "got
 /// One store, whatever launched this editor — see `save_workspace_for`.
 fn load_window_workspace(
     root: &Path,
-    stable_id: &str,
+    id: &fresh_core::WindowId,
 ) -> Result<Option<Workspace>, WorkspaceError> {
-    if stable_id.is_empty() {
-        // No durable id yet (a brand-new window): fall back to the
-        // freshest file for the root.
-        Workspace::load(root)
-    } else {
-        // THIS window's own identity, not merely the freshest file for the
-        // root — several co-tenant workspaces may share the root.
-        Workspace::load_by_id(root, stable_id)
-    }
+    // THIS window's own identity, not merely the freshest file for the
+    // root — several co-tenant workspaces may share the root.
+    Workspace::load_by_id(root, id)
 }
 
 /// Where a dead terminal's last screen is in its restored transcript: the
@@ -299,7 +293,7 @@ impl Editor {
     /// Save the current (active) window's workspace to disk. Thin
     /// active-window wrapper over [`Editor::save_workspace_for`].
     pub fn save_workspace(&mut self) -> Result<(), WorkspaceError> {
-        self.save_workspace_for(self.active_window)
+        self.save_workspace_for(self.active_window.clone())
     }
 
     /// Set to `false` for a `--no-restore` run: the flag means "this session
@@ -336,7 +330,7 @@ impl Editor {
     }
 
     pub fn try_restore_workspace(&mut self) -> Result<bool, WorkspaceError> {
-        self.restore_workspace_for(self.active_window)
+        self.restore_workspace_for(self.active_window.clone())
     }
 
     /// The single window-restore flow: load and apply window `id`'s
@@ -355,7 +349,7 @@ impl Editor {
         id: fresh_core::WindowId,
         entry: ExplorerOnEntry,
     ) -> Result<bool, WorkspaceError> {
-        let restored = self.restore_workspace_for(id)?;
+        let restored = self.restore_workspace_for(id.clone())?;
         if let Some(win) = self.windows.get_mut(&id) {
             win.apply_fresh_session_explorer_default(entry, restored);
         }
@@ -370,7 +364,7 @@ impl Editor {
         &mut self,
         entry: ExplorerOnEntry,
     ) -> Result<bool, WorkspaceError> {
-        self.restore_window(self.active_window, entry)
+        self.restore_window(self.active_window.clone(), entry)
     }
 
     /// Apply the fresh-session explorer default to the active window for
@@ -395,7 +389,7 @@ impl Editor {
     /// recovered.
     pub fn apply_hot_exit_recovery(&mut self) -> anyhow::Result<usize> {
         Ok(self.adopt_recovery_for_window(
-            self.active_window,
+            self.active_window.clone(),
             None,
             super::recovery_actions::AdoptScope::OpenFiles,
         ))
@@ -488,7 +482,7 @@ impl Editor {
         // history — writing its rings as they are would erase what earlier
         // sessions saved. Keep the stored entries beneath this session's.
         if !win.workspace_restored {
-            if let Ok(Some(stored)) = load_window_workspace(&win.root, &win.stable_id) {
+            if let Ok(Some(stored)) = load_window_workspace(&win.root, &win.id) {
                 workspace.histories = stored.histories.merged_with(&workspace.histories);
             }
         }
@@ -554,14 +548,10 @@ impl Editor {
         &mut self,
         id: fresh_core::WindowId,
     ) -> Result<bool, WorkspaceError> {
-        let Some((root, stable_id)) = self
-            .windows
-            .get(&id)
-            .map(|w| (w.root.clone(), w.stable_id.clone()))
-        else {
+        let Some(root) = self.windows.get(&id).map(|w| w.root.clone()) else {
             return Ok(false);
         };
-        let Some(workspace) = load_window_workspace(&root, &stable_id)? else {
+        let Some(workspace) = load_window_workspace(&root, &id)? else {
             tracing::debug!("No workspace found for {:?}", root);
             // No workspace record for this directory: either none was ever
             // saved, or its file could not be parsed and was moved aside.
@@ -623,18 +613,23 @@ impl Editor {
                 old.plugin_state,
             );
             let mut built = crate::app::window::Window::from_workspace(
-                id, label, root2, authority, resources, &workspace,
+                id.clone(),
+                label,
+                root2,
+                authority,
+                resources,
+                &workspace,
             );
             built.terminal_width = tw;
             built.terminal_height = th;
             built.plugin_state = pstate;
             built.authority_spec = workspace.authority_spec.clone();
-            self.windows.insert(id, built);
+            self.windows.insert(id.clone(), built);
         }
 
         // The window's own sections come back scoped to it; the editor-wide
         // ones to everyone (see `app::sidebar::SectionScope`).
-        self.restore_sidebar_sections(id, &workspace.file_explorer.sections);
+        self.restore_sidebar_sections(id.clone(), &workspace.file_explorer.sections);
 
         // Active-window only: the restored active buffer never went through a
         // focus path, so nothing has derived the terminal live/scrollback
@@ -658,7 +653,7 @@ impl Editor {
 
         // A file has one buffer across workspaces: one another workspace has
         // open stays there, and this one comes back without its tab.
-        self.close_files_open_elsewhere(id);
+        self.close_files_open_elsewhere(id.clone());
         // ... and one another editor has open is read-only here
         self.sync_file_locks();
 
@@ -666,7 +661,11 @@ impl Editor {
         // whatever else is this workspace's in the store — left by a crash,
         // or by an editor launched another way. Before the focus
         // announcement, so a buffer this opens is the one announced.
-        self.adopt_recovery_for_window(id, None, super::recovery_actions::AdoptScope::Workspace);
+        self.adopt_recovery_for_window(
+            id.clone(),
+            None,
+            super::recovery_actions::AdoptScope::Workspace,
+        );
 
         // Active-window only: refresh the plugin snapshot and fire
         // buffer_activated for the restored active buffer. Background
@@ -694,7 +693,7 @@ impl Editor {
     pub fn save_all_windows_workspaces(&mut self) -> Result<(), WorkspaceError> {
         let mut first_err = None;
         for id in self.windows_to_persist() {
-            if let Err(e) = self.save_workspace_for(id) {
+            if let Err(e) = self.save_workspace_for(id.clone()) {
                 tracing::warn!("Failed to save workspace for window {id}: {e}");
                 if first_err.is_none() {
                     first_err = Some(e);
@@ -718,9 +717,9 @@ impl Editor {
             // workspace is the authoritative copy. Saving the seed would
             // clobber the real file (issue: lazy restore + per-dir save).
             .filter(|(id, w)| {
-                w.buffers.splits().is_some() && !self.materialize_pending.contains(id)
+                w.buffers.splits().is_some() && !self.materialize_pending.contains(*id)
             })
-            .map(|(id, _)| *id)
+            .map(|(id, _)| id.clone())
             .collect()
     }
 
@@ -890,7 +889,7 @@ impl Editor {
         if !savable {
             return;
         }
-        if let Err(e) = self.save_workspace_for(id) {
+        if let Err(e) = self.save_workspace_for(id.clone()) {
             tracing::warn!("checkpoint_window_workspace: failed to save window {id}: {e}");
         }
     }
@@ -914,7 +913,7 @@ impl Editor {
         // `restore_window` flow, so a dock-switched directory applies its
         // persisted explorer visibility (or the fresh-session default)
         // exactly as a cold launch would. No CLI files on this path.
-        match self.restore_window(id, ExplorerOnEntry::Enter) {
+        match self.restore_window(id.clone(), ExplorerOnEntry::Enter) {
             Ok(true) => tracing::debug!("Materialized window {id} from workspace"),
             Ok(false) => {
                 tracing::trace!("No persisted workspace for window {id}; empty seed kept")
@@ -931,7 +930,7 @@ impl Editor {
     /// orchestrator bring-up render tests, which assert every restored
     /// workspace paints. Not called from production code.
     pub fn materialize_all_windows(&mut self) {
-        let pending: Vec<fresh_core::WindowId> = self.materialize_pending.iter().copied().collect();
+        let pending: Vec<fresh_core::WindowId> = self.materialize_pending.iter().cloned().collect();
         for id in pending {
             self.materialize_window(id);
         }
@@ -2641,7 +2640,7 @@ impl crate::app::window::Window {
         let root = self.root.clone();
         let service = std::sync::Arc::clone(&self.resources.recovery_service);
         // Which of an earlier version's shared store's entries are this root's
-        let known = RecoveryService::known_workspace_ids(&root, [self.stable_id.clone()]);
+        let known = RecoveryService::known_workspace_ids(&root, [self.id.clone()]);
         // Local or remote alike: a reference names its entry, and a remote
         // workspace restored before its connection is back still has the
         // local placeholder authority.
@@ -2762,14 +2761,10 @@ impl crate::app::window::Window {
         // licenses a later all-virtual save to overwrite it.
         self.workspace_restored = true;
 
-        // Adopt the snapshot's durable identity: the window continues the
-        // persisted workspace rather than starting a new one, so saves keep
-        // landing in the same id-keyed file instead of minting a sibling on
-        // every boot. A legacy snapshot without an id keeps the freshly
-        // minted one — the next save re-keys the file under it.
-        if let Some(id) = &workspace.stable_id {
-            self.stable_id = id.clone();
-        }
+        // The window's id is fixed: it was built for this snapshot's
+        // workspace (the registry names the window by it), and a legacy
+        // snapshot without an id is re-keyed under the window's on its next
+        // save.
 
         // Same reasoning for when it was last focused: the window continues
         // the persisted workspace, so it inherits that workspace's place in
@@ -3255,7 +3250,7 @@ impl crate::app::window::Window {
             session_plugin_state: self.plugin_state.clone(),
             // How to rebuild/reconnect this workspace's backend on restore.
             authority_spec: self.authority_spec.clone(),
-            stable_id: Some(self.stable_id.clone()),
+            stable_id: Some(self.id.clone()),
         }
     }
 }

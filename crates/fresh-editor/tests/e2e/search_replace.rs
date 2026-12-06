@@ -4228,7 +4228,7 @@ fn test_search_replace_panel_is_per_window() {
         .editor_mut()
         .create_window_at(other_root.clone(), "other".to_string());
     assert_ne!(window_a, window_b);
-    harness.editor_mut().set_active_window(window_b);
+    harness.editor_mut().set_active_window(window_b.clone());
     harness.open_file(&other_root.join("other.txt")).unwrap();
     harness.render().unwrap();
     assert!(
@@ -4250,7 +4250,7 @@ fn test_search_replace_panel_is_per_window() {
         .unwrap();
 
     // Back in A: A's panel is as it was left, with its own query and results.
-    harness.editor_mut().set_active_window(window_a);
+    harness.editor_mut().set_active_window(window_a.clone());
     harness
         .wait_until(|h| {
             let s = h.screen_to_string();

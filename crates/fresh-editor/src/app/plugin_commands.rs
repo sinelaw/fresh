@@ -1724,7 +1724,7 @@ impl Editor {
             .unwrap_or_else(|| self.effective_active_split());
         let term_w = self.terminal_width;
         let term_h = self.terminal_height;
-        let active_id = self.active_window;
+        let active_id = self.active_window.clone();
         let view_state = self
             .windows
             .get_mut(&active_id)
@@ -1813,7 +1813,7 @@ impl Editor {
     ) {
         // A window created in the background is not the active one; the
         // caller names it so its tag does not land on the active window.
-        let id = window_id.unwrap_or(self.active_window);
+        let id = window_id.unwrap_or_else(|| self.active_window.clone());
         let Some(session) = self.windows.get_mut(&id) else {
             return;
         };
@@ -2426,7 +2426,7 @@ impl Editor {
             language,
             method
         );
-        let __active_id = self.active_window;
+        let __active_id = self.active_window.clone();
         let error = if let Some(lsp) = self.windows.get_mut(&__active_id).map(|w| &mut w.lsp) {
             // Respect auto_start setting for plugin requests
             use crate::services::lsp::manager::LspSpawnResult;
@@ -2579,7 +2579,7 @@ impl Editor {
             ..Default::default()
         };
         // Update LSP manager if available
-        let __active_id = self.active_window;
+        let __active_id = self.active_window.clone();
         if let Some(lsp) = self.windows.get_mut(&__active_id).map(|w| &mut w.lsp) {
             lsp.set_language_config(language.clone(), lsp_config.clone());
         }
@@ -2624,7 +2624,7 @@ impl Editor {
         let buffer_id = self.resolve_buffer_id(buffer_id);
         // Like every buffer command, registration names one of the active
         // window's buffers; that window owns the baseline from here on.
-        let window_id = self.active_window;
+        let window_id = self.active_window.clone();
         let path = {
             let Some(state) = self
                 .windows
@@ -2743,7 +2743,7 @@ impl Editor {
         let (window_id, buffer_id) = {
             let inner = self.diff_baselines.inner.lock().ok()?;
             let entry = inner.entries.get(&baseline_id)?;
-            (entry.window_id, entry.buffer_id)
+            (entry.window_id.clone(), entry.buffer_id)
         };
         let window = self.windows.get(&window_id)?;
         let authority = window.authority();
@@ -3232,9 +3232,9 @@ impl Editor {
         if payload.get("kind").and_then(serde_json::Value::as_str) == Some("window") {
             let window = payload
                 .get("window")
-                .and_then(serde_json::Value::as_u64)
-                .map(fresh_core::WindowId)
-                .unwrap_or(self.active_window);
+                .and_then(serde_json::Value::as_str)
+                .map(fresh_core::WindowId::from_string)
+                .unwrap_or_else(|| self.active_window.clone());
             let window_id = window;
             let Some(window) = self.windows.get(&window_id) else {
                 self.plugin_manager
@@ -3637,12 +3637,12 @@ impl Editor {
         // Buffer ids are unique across windows: the buffer may be another
         // workspace's (Universal Search's "All workspaces").
         let window_id = if self.active_window().buffers.contains_key(&buffer_id) {
-            self.active_window
+            self.active_window.clone()
         } else {
             self.windows
                 .iter()
                 .find(|(_, w)| w.buffers.contains_key(&buffer_id))
-                .map(|(id, _)| *id)
+                .map(|(id, _)| id.clone())
                 .ok_or_else(|| format!("Buffer {} not found", buffer_id.0))?
         };
         let window = self
@@ -4085,7 +4085,7 @@ impl Editor {
         };
 
         if saved_path.is_some() {
-            if let Err(e) = self.save_shared_doc(self.active_window, buffer_id) {
+            if let Err(e) = self.save_shared_doc(self.active_window.clone(), buffer_id) {
                 self.plugin_manager.read().unwrap().reject_callback(
                     callback_id,
                     format!("Failed to save file {:?}: {}", file_path, e),
@@ -4388,9 +4388,9 @@ mod tests {
         let other_root = temp.path().join("other");
         std::fs::create_dir(&other_root).unwrap();
         let other = editor.create_window_at(other_root, "other".to_string());
-        editor.set_active_window(other);
+        editor.set_active_window(other.clone());
         let buffer = editor.open_file(&file).unwrap();
-        editor.set_active_window(home);
+        editor.set_active_window(home.clone());
 
         editor.handle_replace_in_buffer(
             file.clone(),
@@ -4439,7 +4439,7 @@ mod tests {
             1,
             BaselineEntry {
                 buffer_id,
-                window_id: owner,
+                window_id: owner.clone(),
                 spec: BaselineSpec::Disk { path },
                 generation: 0,
                 content: None,
@@ -4449,7 +4449,7 @@ mod tests {
         let other_root = temp.path().join("other");
         std::fs::create_dir(&other_root).unwrap();
         let other = editor.create_window_at(other_root, "other".to_string());
-        editor.set_active_window(other);
+        editor.set_active_window(other.clone());
         assert_eq!(editor.active_window_id(), other);
 
         let source = editor.baseline_source(1).expect("the owner is open");

@@ -118,7 +118,7 @@ impl Scenario {
         let canonical = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
         let mut ws = fresh::workspace::Workspace::new(canonical.clone());
         ws.label = Some(label.to_string());
-        ws.stable_id = Some(stable_id.to_string());
+        ws.stable_id = Some(fresh_core::WindowId::from_string(stable_id));
         let filename = format!(
             "{}.{}.json",
             fresh::workspace::encode_path_for_filename(&canonical),
@@ -224,13 +224,12 @@ impl Scenario {
 /// Enumerate the roots of every window the editor built, sorted, for
 /// stable assertions.
 fn window_roots(editor: &fresh::app::Editor) -> Vec<PathBuf> {
-    let mut roots = Vec::new();
-    // Window ids are small monotonic integers; scan a generous range.
-    for id in 1..=64u64 {
-        if let Some(w) = editor.session(fresh_core::WindowId(id)) {
-            roots.push(w.root.clone());
-        }
-    }
+    let mut roots: Vec<PathBuf> = editor
+        .window_ids_sorted()
+        .into_iter()
+        .filter_map(|id| editor.session(id))
+        .map(|w| w.root.clone())
+        .collect();
     roots.sort();
     roots
 }
@@ -482,10 +481,12 @@ fn discovery_surfaces_co_tenant_workspaces_sharing_a_root() {
     );
 
     // Each carries its own durable identity.
-    let ids: std::collections::BTreeSet<String> = (1..=64u64)
-        .filter_map(|id| editor.session(fresh_core::WindowId(id)))
+    let ids: std::collections::BTreeSet<String> = editor
+        .window_ids_sorted()
+        .into_iter()
+        .filter_map(|id| editor.session(id))
         .filter(|w| w.root == s.other_canon)
-        .map(|w| w.stable_id.clone())
+        .map(|w| w.id.to_string())
         .collect();
     assert_eq!(
         ids,
@@ -551,7 +552,7 @@ fn orchestrator_boot_opens_the_launch_dir_workspace() {
     );
     let active = editor.active_window_id();
     assert_eq!(
-        editor.session(active).map(|w| w.root.clone()),
+        editor.session(active.clone()).map(|w| w.root.clone()),
         Some(s.project_canon.clone()),
         "a bare `fresh` opens the directory it was typed in"
     );

@@ -168,7 +168,7 @@ impl Editor {
             .reload_from_config(&self.config);
 
         // Update LSP configs
-        let __active_id = self.active_window;
+        let __active_id = self.active_window.clone();
         if let Some(lsp) = self.windows.get_mut(&__active_id).map(|w| &mut w.lsp) {
             lsp.set_globally_enabled(self.config.lsp_enabled);
             for (language, lsp_configs) in &self.config.lsp {
@@ -213,7 +213,7 @@ impl Editor {
         self.active_window_mut().file_explorer_side = self.config.file_explorer.side;
         self.quick_open_registry
             .set_file_ignore_patterns(&self.config.file_explorer.custom_ignore_patterns);
-        let active_id = self.active_window;
+        let active_id = self.active_window.clone();
         if let Some(explorer) = self
             .windows
             .get_mut(&active_id)

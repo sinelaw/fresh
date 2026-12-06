@@ -83,10 +83,11 @@ fn tick(harness: &mut EditorTestHarness) {
 /// The windows of `h` with a buffer for `file`, materializing every one.
 fn windows_with(h: &mut EditorTestHarness, file: &Path) -> Vec<fresh_core::WindowId> {
     h.editor_mut().materialize_all_windows();
-    (1..=64)
-        .map(fresh_core::WindowId)
+    h.editor()
+        .window_ids_sorted()
+        .into_iter()
         .filter(|id| {
-            h.editor().session(*id).is_some_and(|w| {
+            h.editor().session(id.clone()).is_some_and(|w| {
                 w.buffers
                     .iter()
                     .any(|(_, s)| s.buffer.file_path() == Some(file))
@@ -120,12 +121,19 @@ fn co_tenant_workspaces_on_one_root_share_one_buffer_for_a_file() {
         h.open_file(&root.join("d.txt")).unwrap();
         let d = h.editor().active_buffer();
         h.editor_mut().extract_tab_to_new_workspace(d);
-        let b = (1..=64)
-            .map(fresh_core::WindowId)
-            .find(|id| *id != a && h.editor().session(*id).is_some_and(|w| w.root == root))
+        let b = h
+            .editor()
+            .window_ids_sorted()
+            .into_iter()
+            .find(|id| {
+                *id != a
+                    && h.editor()
+                        .session(id.clone())
+                        .is_some_and(|w| w.root == root)
+            })
             .expect("the co-tenant");
 
-        h.editor_mut().set_active_window(a);
+        h.editor_mut().set_active_window(a.clone());
         h.open_file(&file).unwrap();
         h.type_text("A-EDIT ").unwrap();
         tick(&mut h);
@@ -151,7 +159,7 @@ fn co_tenant_workspaces_on_one_root_share_one_buffer_for_a_file() {
     h.startup(true, &[]).unwrap();
     let holding = windows_with(&mut h, &file);
     assert_eq!(holding.len(), 1, "F has one buffer: {holding:?}");
-    let window = h.editor().session(holding[0]).unwrap();
+    let window = h.editor().session(holding[0].clone()).unwrap();
     let text = window
         .buffers
         .iter()
@@ -221,7 +229,7 @@ fn a_workspace_restored_after_another_took_a_file_leaves_it_there() {
     daemon.render().unwrap();
     assert_eq!(
         windows_with(&mut daemon, &file),
-        vec![a],
+        vec![a.clone()],
         "F stays in A, once"
     );
     let text = daemon
@@ -322,7 +330,7 @@ fn a_new_window_leaves_a_saved_co_tenants_work_to_it() {
     for name in ["d.txt", "e.txt"] {
         std::fs::write(root.join(name), "x\n").unwrap();
     }
-    let free_entry_of_b = |_b: &str| {
+    let free_entry_of_b = |_b: &fresh_core::WindowId| {
         let entries = entries_holding(&dir_context, &root, "B-UNSAVED");
         assert_eq!(entries.len(), 1, "B's work is in the store, once");
         assert!(
@@ -340,10 +348,14 @@ fn a_new_window_leaves_a_saved_co_tenants_work_to_it() {
         h.startup(true, &[]).unwrap();
         let a = h.editor().active_window_id();
         let co_tenant = |h: &EditorTestHarness, but: &[fresh_core::WindowId]| {
-            (1..=64)
-                .map(fresh_core::WindowId)
+            h.editor()
+                .window_ids_sorted()
+                .into_iter()
                 .find(|id| {
-                    !but.contains(id) && h.editor().session(*id).is_some_and(|w| w.root == root)
+                    !but.contains(id)
+                        && h.editor()
+                            .session(id.clone())
+                            .is_some_and(|w| w.root == root)
                 })
                 .expect("the co-tenant")
         };
@@ -352,28 +364,28 @@ fn a_new_window_leaves_a_saved_co_tenants_work_to_it() {
         h.open_file(&root.join("d.txt")).unwrap();
         let d = h.editor().active_buffer();
         h.editor_mut().extract_tab_to_new_workspace(d);
-        let b = co_tenant(&h, &[a]);
-        h.editor_mut().set_active_window(b);
+        let b = co_tenant(&h, &[a.clone()]);
+        h.editor_mut().set_active_window(b.clone());
         h.render().unwrap();
         h.new_buffer().unwrap();
         h.type_text("B-UNSAVED").unwrap();
         tick(&mut h);
         h.editor_mut().save_all_windows_workspaces().unwrap();
-        let b_id = h.editor().session(b).unwrap().stable_id.clone();
-        h.editor_mut().set_active_window(a);
+        let b_id = b.clone();
+        h.editor_mut().set_active_window(a.clone());
         h.render().unwrap();
-        assert!(h.editor_mut().close_window(b));
+        assert!(h.editor_mut().close_window(b.clone()));
         free_entry_of_b(&b_id);
 
         // A new co-tenant D, switched to, and A switched back to
         h.open_file(&root.join("e.txt")).unwrap();
         let e = h.editor().active_buffer();
         h.editor_mut().extract_tab_to_new_workspace(e);
-        let new = co_tenant(&h, &[a, b]);
+        let new = co_tenant(&h, &[a.clone(), b]);
         h.editor_mut().set_active_window(new);
         h.render().unwrap();
         h.assert_screen_not_contains("B-UNSAVED");
-        h.editor_mut().set_active_window(a);
+        h.editor_mut().set_active_window(a.clone());
         h.render().unwrap();
         h.assert_screen_not_contains("B-UNSAVED");
         free_entry_of_b(&b_id);
@@ -390,9 +402,11 @@ fn a_new_window_leaves_a_saved_co_tenants_work_to_it() {
     h.startup(true, &[]).unwrap();
     h.render().unwrap();
     if !h.screen_to_string().contains("B-UNSAVED") {
-        let b = (1..=64)
-            .map(fresh_core::WindowId)
-            .find(|id| h.editor().session(*id).is_some_and(|w| w.stable_id == b_id))
+        let b = h
+            .editor()
+            .window_ids_sorted()
+            .into_iter()
+            .find(|id| *id == b_id)
             .expect("B's work is on screen, or B's window is open to take it");
         h.editor_mut().set_active_window(b);
         h.render().unwrap();

@@ -706,7 +706,7 @@ fn jump_to_attention_goes_to_a_failed_create() {
     h.assert_screen_contains("PROBE_CREATE_FAILED");
     // The failed row's window is not the one the user is in.
     if h.editor().active_window_id() != home {
-        h.editor_mut().set_active_window(home);
+        h.editor_mut().set_active_window(home.clone());
         h.render().unwrap();
     }
 

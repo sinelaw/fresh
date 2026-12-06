@@ -150,7 +150,7 @@ pub fn persist_previous_session(
     let a = h
         .editor_mut()
         .create_window_at(remote_root.to_path_buf(), "ssh-dead".to_string());
-    h.editor_mut().set_active_window(a);
+    h.editor_mut().set_active_window(a.clone());
     h.open_file(&remote_root.join("remote_notes.txt")).unwrap();
     h.editor_mut()
         .set_session_authority_spec(a, dead_ssh_spec(remote_root));

@@ -532,7 +532,6 @@ pub(super) struct EditorParts {
     pub(super) dormant_remote:
         HashMap<fresh_core::WindowId, crate::workspace_server::host::registry::PersistedWindow>,
     pub(super) active_window: fresh_core::WindowId,
-    pub(super) next_window_id: u64,
 
     // Registries / managers
     pub(super) command_registry: Arc<RwLock<CommandRegistry>>,
@@ -626,20 +625,13 @@ pub(super) fn build_persisted_window_shells(
         return (windows, dormant_remote);
     };
 
-    // The active window came from a real pick when `active_came_from_pick` is
-    // set — its persisted entry must NOT also become a shell. When the pick
-    // found nothing we synthesized a clean base at `WindowId(1)` (the base is
-    // always id 1); a global `windows.json` may already hold a *different*
-    // project's id-1 base, which would collide. Re-id that collider onto a
-    // fresh id so it survives as an inactive shell instead of being
-    // shadowed/dropped (issue #2056 cross-project case).
-    let mut next_fresh_id = env
-        .next_id
-        .max(env.windows.iter().map(|w| w.id).max().unwrap_or(0) + 1)
-        .max(active_window_id.0 + 1);
-
+    // The active window is the persisted entry of the same id when it came
+    // from a real pick: that entry must NOT also become a shell. A base
+    // synthesized because the pick found nothing has an id of its own, so
+    // every entry here survives as an inactive shell (issue #2056
+    // cross-project case).
     for ps in &env.windows {
-        if active_came_from_pick && ps.id == active_window_id.0 {
+        if active_came_from_pick && ps.id == active_window_id {
             continue;
         }
         // NOTE: co-tenants — several sessions may share one root (a tab
@@ -649,13 +641,7 @@ pub(super) fn build_persisted_window_shells(
         // old "one session per directory" guard that dropped same-root
         // entries here is gone: it silently discarded a co-tenant on reboot
         // whenever the launch cwd hosted more than one window.
-        let id = if ps.id == active_window_id.0 {
-            let fresh = fresh_core::WindowId(next_fresh_id);
-            next_fresh_id += 1;
-            fresh
-        } else {
-            fresh_core::WindowId(ps.id)
-        };
+        let id = ps.id.clone();
         // Remote (SSH / kube) sessions are NOT built as windows here. A
         // `Window` must own its session's real authority, and a remote backend
         // doesn't exist until it connects — building one now would require a
@@ -669,9 +655,7 @@ pub(super) fn build_persisted_window_shells(
             ps.authority_spec,
             crate::services::authority::SessionAuthoritySpec::RemoteAgent(_)
         ) {
-            let mut descriptor = ps.clone();
-            descriptor.id = id.0;
-            dormant_remote.insert(id, descriptor);
+            dormant_remote.insert(id, ps.clone());
             continue;
         }
         // This shell's own local authority, gated by its own per-session trust
@@ -694,10 +678,6 @@ pub(super) fn build_persisted_window_shells(
         let connection = std::sync::Arc::new(crate::services::authority::Connection::plain(
             shell_authority,
         ));
-        let stable_id = ps
-            .stable_id
-            .clone()
-            .unwrap_or_else(crate::workspace::generate_stable_id);
         // A local session is a client of the process's workspace server; a
         // container session holds this placeholder until its plugin
         // attaches it again.
@@ -709,12 +689,12 @@ pub(super) fn build_persisted_window_shells(
                 connection,
                 &dir_context.data_dir,
                 &ps.root,
-                Some(&stable_id),
+                &id,
                 Some(&shell_resources.config),
             )
         };
         let mut shell = crate::app::window::Window::new(
-            id,
+            id.clone(),
             ps.label.clone(),
             ps.root.clone(),
             connection,
@@ -728,9 +708,6 @@ pub(super) fn build_persisted_window_shells(
         // it back to local). Its live authority stays the local placeholder
         // until reconnect — i.e. dormant.
         shell.authority_spec = ps.authority_spec.clone();
-        // Continue the persisted workspace's durable identity rather than
-        // minting a sibling; a legacy entry without one gets a new one.
-        shell.stable_id = stable_id;
         windows.insert(id, shell);
     }
 
@@ -818,7 +795,6 @@ impl Editor {
             remote_attach_cancelled: std::collections::HashSet::new(),
             remote_attach_cancels: std::collections::HashMap::new(),
             active_window: parts.active_window,
-            next_window_id: parts.next_window_id,
             window_cycle_order: None,
             command_registry: parts.command_registry,
             edit_rules: parts.edit_rules,
@@ -1381,7 +1357,7 @@ impl Editor {
         // ever returns a window rooted at `working_dir`, so launching
         // elsewhere can't pull this project's sessions in (and vice
         // versa). When the cwd has no sessions, fall back to a clean
-        // base window (id 1) at the launch cwd. This also keeps the LSP
+        // base window (a new id, `base` set) at the launch cwd. This also keeps the LSP
         // / Open-Terminal default pointed at the launch cwd (issue
         // #2026).
         //
@@ -1394,8 +1370,8 @@ impl Editor {
             &working_dir,
         );
         let (active_window_id, _active_window_root) = picked_active
-            .map(|w| (fresh_core::WindowId(w.id), w.root.clone()))
-            .unwrap_or((fresh_core::WindowId(1), working_dir.clone()));
+            .map(|w| (w.id.clone(), w.root.clone()))
+            .unwrap_or_else(|| (fresh_core::WindowId::generate(), working_dir.clone()));
 
         t.phase("buffer_state");
         // Create Tokio runtime for async I/O (LSP, file watching, git, etc.)
@@ -1695,10 +1671,6 @@ impl Editor {
             spec => spec,
         };
 
-        // The picked session's durable identity, else a new one.
-        let active_stable_id = picked_active
-            .and_then(|w| w.stable_id.clone())
-            .unwrap_or_else(crate::workspace::generate_stable_id);
         // The active window references the editor's boot connection, as a
         // client of the process's workspace server; a remote session
         // restored onto the local boot backend holds it as a placeholder
@@ -1713,12 +1685,12 @@ impl Editor {
                 connection,
                 &dir_context.data_dir,
                 &active_root,
-                Some(&active_stable_id),
+                &active_window_id,
                 Some(&config_arc),
             )
         };
         let mut active_win = crate::app::window::Window::new(
-            active_window_id,
+            active_window_id.clone(),
             active_label,
             active_root,
             connection,
@@ -1743,14 +1715,8 @@ impl Editor {
         active_win.event_logs = event_logs;
         active_win.plugin_state = active_plugin_state;
         active_win.authority_spec = active_authority_spec;
-        // Continue the picked session's durable identity so ITS own on-disk
-        // workspace (keyed by `stable_id`) restores into this window. Several
-        // co-tenants may share the root, so a window that kept the fresh id
-        // `Window::new` mints would miss its own file in `load_by_id` and fall
-        // back to the freshest sibling's snapshot — loading the wrong file.
-        // A clean-base launch (no pick) keeps that fresh id. Mirrors the
-        // background-shell adoption in `build_persisted_window_shells`.
-        active_win.stable_id = active_stable_id;
+        // A clean-base launch (no pick) is the base window.
+        active_win.base = picked_active.is_none();
         // Load prompt histories from disk for the active window.
         // Each window has its own prompt-history rings.
         active_win
@@ -1773,29 +1739,13 @@ impl Editor {
         let (mut windows, dormant_remote) = build_persisted_window_shells(
             persisted_env.as_ref(),
             picked_active.is_some(),
-            active_window_id,
+            active_window_id.clone(),
             width,
             height,
             &dir_context,
             &background_shell_resources,
         );
-        windows.insert(active_window_id, active_win);
-
-        // Allocate next window ids past every persisted entry and
-        // past our active id, so `createWindow` after restart never
-        // collides with an id the user might still see in plugin
-        // state. Falls back to 2 (the post-base-window default)
-        // when there's no persistence.
-        let max_existing = windows
-            .keys()
-            .chain(dormant_remote.keys())
-            .map(|k| k.0)
-            .max()
-            .unwrap_or(0);
-        let next_window_id = persisted_env
-            .as_ref()
-            .map(|env| env.next_id.max(max_existing + 1))
-            .unwrap_or(2);
+        windows.insert(active_window_id.clone(), active_win);
 
         let key_translator = crate::input::key_translator::KeyTranslator::load_from_config_dir(
             &dir_context.config_dir,
@@ -1839,7 +1789,6 @@ impl Editor {
             windows,
             dormant_remote,
             active_window: active_window_id,
-            next_window_id,
             command_registry,
             edit_rules,
             quick_open_registry,
@@ -1879,11 +1828,11 @@ impl Editor {
             .windows
             .iter()
             .filter(|(_, s)| s.buffers.splits().is_none() || s.buffers.is_empty())
-            .map(|(id, _)| *id)
+            .map(|(id, _)| (*id).clone())
             .collect();
         for id in needs_seed {
             if let Some((buf, state, metadata, event_log, mgr, vs)) =
-                editor.build_fresh_layout_if_needed(id)
+                editor.build_fresh_layout_if_needed(id.clone())
             {
                 if let Some(s) = editor.windows.get_mut(&id) {
                     s.buffers.set_splits((mgr, vs));
@@ -1902,8 +1851,8 @@ impl Editor {
         editor.materialize_pending = editor
             .windows
             .keys()
-            .copied()
-            .filter(|id| *id != editor.active_window)
+            .filter(|id| **id != editor.active_window)
+            .cloned()
             .collect();
 
         // Windows built before the registry existed hold connections it has not seen.

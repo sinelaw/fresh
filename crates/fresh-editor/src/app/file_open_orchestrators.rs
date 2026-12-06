@@ -87,7 +87,7 @@ impl Editor {
     pub(crate) fn file_open_in_other_window(&self, path: &Path) -> Option<OpenInAnotherWorkspace> {
         let active = self.windows.get(&self.active_window)?;
         let canonical = active.resolve_open_path(path).canonical_path;
-        self.window_with_file(&canonical, self.active_window)
+        self.window_with_file(&canonical, self.active_window.clone())
     }
 
     /// Why the active window's buffer `own` must not be saved as `path`, if
@@ -136,12 +136,12 @@ impl Editor {
             .filter(|(id, w)| **id != except && Some(w.host_key()) == host)
             .collect();
         // The same answer every time a file is open in more than one
-        others.sort_by_key(|(id, _)| id.0);
+        others.sort_by_key(|(id, _)| *id);
         others.into_iter().find_map(|(id, w)| {
             w.tab_file_buffers()
                 .find(|(_, file)| *file == path)
                 .map(|(buffer_id, _)| OpenInAnotherWorkspace {
-                    window: *id,
+                    window: (*id).clone(),
                     buffer: buffer_id,
                     label: w.label.clone(),
                 })
@@ -172,7 +172,7 @@ impl Editor {
                                 .get(buffer_id)
                                 .is_some_and(|state| !state.buffer.is_modified())
                     })
-                    .map(|(buffer_id, _)| (*id, buffer_id))
+                    .map(|(buffer_id, _)| (id.clone(), buffer_id))
                     .collect::<Vec<_>>()
             })
             .collect();
@@ -202,11 +202,11 @@ impl Editor {
                     .get(buffer_id)
                     .is_some_and(|state| !state.buffer.is_modified())
             })
-            .filter(|(_, file)| self.window_with_file(file, id).is_some())
+            .filter(|(_, file)| self.window_with_file(file, id.clone()).is_some())
             .map(|(buffer_id, _)| buffer_id)
             .collect();
         for buffer_id in duplicates {
-            let closed = self.with_window_retargeted(id, |editor| {
+            let closed = self.with_window_retargeted(id.clone(), |editor| {
                 editor.force_close_buffer_by(buffer_id, CloseCause::Editor)
             });
             if let Err(e) = closed {
@@ -373,7 +373,7 @@ impl Editor {
                 .map(Path::to_path_buf)
             {
                 self.adopt_recovery_for_window(
-                    self.active_window,
+                    self.active_window.clone(),
                     Some(std::slice::from_ref(&file)),
                     super::recovery_actions::AdoptScope::OpenFiles,
                 );
@@ -1654,7 +1654,7 @@ impl crate::app::window::Window {
             "after_file_open",
             crate::services::plugins::hooks::HookArgs::AfterFileOpen {
                 buffer_id,
-                window_id: self.id.0,
+                window_id: self.id.clone(),
                 path,
             },
         );

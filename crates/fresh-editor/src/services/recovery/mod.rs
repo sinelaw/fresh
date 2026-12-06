@@ -41,6 +41,7 @@ pub use types::{
 };
 
 use crate::model::buffer::TextBuffer;
+use fresh_core::WindowId;
 use std::collections::HashSet;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -329,8 +330,8 @@ impl RecoveryService {
     /// earlier version's shared store's entries are that project's.
     pub fn known_workspace_ids(
         root: &Path,
-        open: impl IntoIterator<Item = String>,
-    ) -> HashSet<String> {
+        open: impl IntoIterator<Item = WindowId>,
+    ) -> HashSet<WindowId> {
         let mut ids = crate::workspace::workspace_ids_for_root(root);
         ids.extend(open);
         ids
@@ -342,7 +343,7 @@ impl RecoveryService {
     /// [`Self::known_workspace_ids`] — also earlier versions' entries for it.
     pub fn list_recoverable(
         &self,
-        legacy: Option<(&Path, &HashSet<String>)>,
+        legacy: Option<(&Path, &HashSet<WindowId>)>,
         host: Option<Option<&str>>,
     ) -> Vec<RecoveryEntry> {
         let Some(store) = &self.store else {

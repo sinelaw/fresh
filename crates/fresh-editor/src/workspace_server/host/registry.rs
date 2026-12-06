@@ -38,9 +38,48 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-/// One session as it appears on disk.
-#[derive(Serialize, Deserialize, Debug, Clone)]
+/// One workspace the registry keeps, as its workspace file holds it.
+#[derive(Debug, Clone)]
 pub(crate) struct PersistedWindow {
+    /// Its identity: the file's `stable_id`, or, for a legacy file written
+    /// before stable ids, one minted as it is read (`durable` false), which
+    /// the window's next save writes into it.
+    pub(crate) id: fresh_core::WindowId,
+    /// Whether the file carries `id` (not a legacy file).
+    pub(crate) durable: bool,
+    pub(crate) label: String,
+    pub(crate) root: PathBuf,
+    /// Project this session belongs to — the canonical repo root (or
+    /// arbitrary directory for non-git sessions) the user pointed the
+    /// new-session form at, as the orchestrator keeps it in the plugin
+    /// state. The Open dialog filters by this field so sessions for the
+    /// current project surface first without an explicit toggle.
+    pub(crate) project_path: Option<PathBuf>,
+    /// `true` when the session shares its working tree with other sessions
+    /// (or runs in-place inside a non-git directory).
+    pub(crate) shared_worktree: bool,
+    /// Per-session plugin state (the same map kept in
+    /// `Window.plugin_state`).
+    pub(crate) plugin_state: HashMap<String, HashMap<String, serde_json::Value>>,
+    /// How to rebuild/reconnect this session's backend on restore (read
+    /// from the workspace file's `authority_spec`). `Local` for an ordinary
+    /// host session. Threaded into the window at construction so an
+    /// unmaterialized background session still knows its backend (and a
+    /// later save doesn't clobber it back to local).
+    pub(crate) authority_spec: crate::services::authority::SessionAuthoritySpec,
+    /// When this workspace was last the foreground one, from the workspace
+    /// file's `last_focused_at` (Unix epoch milliseconds). `None` for files
+    /// written before the field existed.
+    pub(crate) last_focused_at: Option<u64>,
+    /// What the workspace server keeps of it beyond the identity its
+    /// window gives it (the file's `registry`).
+    pub(crate) kept: Kept,
+}
+
+/// One session as the legacy `windows.json` files kept it, numbered per
+/// process: read only to fold those files into the workspace files.
+#[derive(Serialize, Deserialize, Debug, Clone)]
+pub(crate) struct LegacyWindow {
     pub(crate) id: u64,
     pub(crate) label: String,
     pub(crate) root: PathBuf,
@@ -235,7 +274,7 @@ pub(crate) fn update_file(
 
 /// A workspace as the server writes it into its file.
 pub struct Record<'a> {
-    pub stable_id: &'a str,
+    pub stable_id: &'a fresh_core::WindowId,
     pub root: &'a Path,
     pub name: Option<&'a str>,
     pub host: &'a crate::services::authority::SessionAuthoritySpec,
@@ -263,7 +302,7 @@ impl Registry {
     }
 
     /// The file of the workspace `stable_id` at `root`.
-    pub fn file(&self, root: &Path, stable_id: &str) -> PathBuf {
+    pub fn file(&self, root: &Path, stable_id: &fresh_core::WindowId) -> PathBuf {
         crate::workspace::workspace_path_in(&workspaces_dir(&self.data_dir), root, stable_id)
     }
 
@@ -277,7 +316,7 @@ impl Registry {
                 "working_dir".into(),
                 Value::String(r.root.to_string_lossy().into()),
             );
-            o.insert("stable_id".into(), Value::String(r.stable_id.into()));
+            o.insert("stable_id".into(), Value::String(r.stable_id.to_string()));
             match r.name {
                 Some(n) => o.insert("label".into(), Value::String(n.into())),
                 None => o.remove("label"),
@@ -306,7 +345,12 @@ impl Registry {
     /// it has one, leaving the rest (its name, its window's layout) as it
     /// is: what the server learns as it runs, written without writing over
     /// what a client of it changed.
-    pub fn write_kept(&self, root: &Path, stable_id: &str, kept: &Kept) -> anyhow::Result<()> {
+    pub fn write_kept(
+        &self,
+        root: &Path,
+        stable_id: &fresh_core::WindowId,
+        kept: &Kept,
+    ) -> anyhow::Result<()> {
         let path = self.file(root, stable_id);
         if !self.fs.exists(path.as_host()) {
             return Ok(());
@@ -323,7 +367,11 @@ impl Registry {
     /// The window plugin state kept for the workspace `stable_id` at
     /// `root` (what an editor window on it reads when it starts and writes
     /// as it saves): none kept yet is none.
-    pub fn plugin_state(&self, root: &Path, stable_id: &str) -> anyhow::Result<PluginState> {
+    pub fn plugin_state(
+        &self,
+        root: &Path,
+        stable_id: &fresh_core::WindowId,
+    ) -> anyhow::Result<PluginState> {
         let path = self.file(root, stable_id);
         let _one = FILES.lock().unwrap_or_else(|e| e.into_inner());
         let object = match self.fs.read_file(path.as_host()) {
@@ -344,7 +392,7 @@ impl Registry {
     pub fn set_plugin_state(
         &self,
         root: &Path,
-        stable_id: &str,
+        stable_id: &fresh_core::WindowId,
         plugin: String,
         key: String,
         value: Option<serde_json::Value>,
@@ -390,7 +438,7 @@ impl Registry {
     }
 
     /// Forget the workspace `stable_id` at `root`: its file goes.
-    pub fn remove(&self, root: &Path, stable_id: &str) {
+    pub fn remove(&self, root: &Path, stable_id: &fresh_core::WindowId) {
         let path = self.file(root, stable_id);
         let _one = FILES.lock().unwrap_or_else(|e| e.into_inner());
         match self.fs.remove_file(path.as_host()) {
@@ -442,9 +490,15 @@ fn is_false(b: &bool) -> bool {
     !b
 }
 
-/// Top-level shape of `windows.json`.
-#[derive(Serialize, Deserialize, Debug, Clone)]
+/// The workspaces the registry keeps, as a read found them.
+#[derive(Debug, Clone)]
 pub(crate) struct PersistedWindows {
+    pub(crate) windows: Vec<PersistedWindow>,
+}
+
+/// Top-level shape of the legacy `windows.json`.
+#[derive(Serialize, Deserialize, Debug, Clone)]
+pub(crate) struct LegacyWindows {
     /// Schema version. `1` (or missing) = legacy per-cwd file
     /// without `project_path` / `shared_worktree`. `2` = global
     /// store with both fields populated. The loader handles
@@ -459,7 +513,7 @@ pub(crate) struct PersistedWindows {
     /// created sessions after restart don't collide with ids
     /// the user might still see in plugin state.
     pub(crate) next_id: u64,
-    pub(crate) windows: Vec<PersistedWindow>,
+    pub(crate) windows: Vec<LegacyWindow>,
 }
 
 fn default_version() -> u32 {
@@ -524,17 +578,9 @@ pub(crate) fn read_persisted_windows(
     if windows.is_empty() {
         return None;
     }
-    let next_id = windows.iter().map(|w| w.id).max().unwrap_or(0) + 1;
-    // `active` is decided downstream by the launch cwd
-    // (`pick_active_window_for_cwd`); 0 means "no stored hint", so the
-    // cwd-match branch governs which session is foregrounded (the first
-    // co-tenant at the cwd root when several share it).
-    Some(PersistedWindows {
-        version: CURRENT_VERSION,
-        active: 0,
-        next_id,
-        windows,
-    })
+    // Which one is foregrounded is decided downstream by the launch cwd
+    // (`pick_active_window_for_cwd`).
+    Some(PersistedWindows { windows })
 }
 
 fn workspaces_dir(data_dir: &Path) -> PathBuf {
@@ -732,7 +778,7 @@ fn discover_sessions(
         }
     }
     // Emit id-bearing sessions plus legacy sessions whose root has not been
-    // migrated. Sort by (canonical root, stable id) so window ids are stable
+    // migrated. Sort by (canonical root, stable id) so the order is stable
     // across boots and co-tenants stay grouped by their shared root.
     let mut sessions: Vec<Candidate> = by_id
         .into_values()
@@ -750,18 +796,20 @@ fn discover_sessions(
     });
     sessions
         .into_iter()
-        .enumerate()
-        .map(|(i, c)| {
+        .map(|c| {
             let (project_path, shared_worktree) = read_orch_session_meta(&c.plugin_state);
             PersistedWindow {
-                id: (i as u64) + 1,
+                durable: c.stable_id.is_some(),
+                id: c
+                    .stable_id
+                    .map(fresh_core::WindowId::from_string)
+                    .unwrap_or_else(fresh_core::WindowId::generate),
                 label: c.label,
                 root: c.root,
                 project_path,
                 shared_worktree,
                 authority_spec: c.authority_spec,
                 plugin_state: c.plugin_state,
-                stable_id: c.stable_id,
                 last_focused_at: c.last_focused_at,
                 kept: c.kept,
             }
@@ -786,7 +834,7 @@ fn migrate_windows_json_into_workspaces(
     let Ok(bytes) = filesystem.read_file(global_p.as_host()) else {
         return;
     };
-    let Ok(env) = serde_json::from_slice::<PersistedWindows>(&bytes) else {
+    let Ok(env) = serde_json::from_slice::<LegacyWindows>(&bytes) else {
         return; // leave an unparseable file in place rather than lose it
     };
     for w in &env.windows {
@@ -876,11 +924,14 @@ fn migrate_session_workspaces_into_store(
         // Mint an identity for snapshots written before durable ids, so the
         // file lands under the id-keyed name the per-window store uses.
         let stable_id = match val.get("stable_id").and_then(|v| v.as_str()) {
-            Some(id) if !id.is_empty() => id.to_string(),
+            Some(id) if !id.is_empty() => fresh_core::WindowId::from_string(id),
             _ => {
                 let id = crate::workspace::generate_stable_id();
                 if let Some(obj) = val.as_object_mut() {
-                    obj.insert("stable_id".into(), serde_json::Value::String(id.clone()));
+                    obj.insert(
+                        "stable_id".into(),
+                        serde_json::Value::String(id.to_string()),
+                    );
                 }
                 id
             }
@@ -931,14 +982,11 @@ fn migrate_session_workspaces_into_store(
 /// bleed is what made one day's work leak into the next). So we only
 /// ever consider windows that belong to `cwd`:
 ///
-///   1. If `env.active` (the globally last-used session at quit)
-///      belongs to `cwd`, that's the last-used session for this
-///      project — bring it up.
-///   2. Else pick the most-recently-*created* window belonging to
-///      `cwd` (highest id — orchestrator ids are monotonic). This is
-///      the fallback for "your last-used session was in another
-///      project, but this one has sessions of its own."
-///   3. Else `None` — the caller boots a clean base window at `cwd`.
+///   1. Pick the most-recently-*created* window belonging to `cwd`
+///      (the greatest id: an id names the time it was minted), one whose
+///      file has its id before one the registry minted an id for as it
+///      read it.
+///   2. Else `None` — the caller boots a clean base window at `cwd`.
 ///
 /// A window "belongs to" `cwd` when its **`root`** — the directory the
 /// window actually opens in — equals `cwd` after canonicalization. We
@@ -947,24 +995,16 @@ fn migrate_session_workspaces_into_store(
 /// so matching on `project_path` would resurrect a worktree-rooted window
 /// when the user launched in the project dir (issue #2056). `project_path`
 /// stays purely as orchestrator-dialog grouping metadata. The previous
-/// base (id 1) is eligible too — if it was the user's last-used window in
+/// base window is eligible too — if it was the user's last-used window in
 /// this cwd, reopening it is just a clean editor at the cwd.
 pub(crate) fn pick_active_window_for_cwd<'a>(
     env: Option<&'a PersistedWindows>,
     cwd: &Path,
 ) -> Option<&'a PersistedWindow> {
-    let env = env?;
-    if let Some(w) = env
-        .windows
-        .iter()
-        .find(|w| w.id == env.active && window_matches_cwd(w, cwd))
-    {
-        return Some(w);
-    }
-    env.windows
+    env?.windows
         .iter()
         .filter(|w| window_matches_cwd(w, cwd))
-        .max_by_key(|w| w.id)
+        .max_by_key(|w| (w.durable, &w.id))
 }
 
 /// The directory of the workspace focused most recently, anywhere in the
@@ -1026,7 +1066,7 @@ fn migrate_legacy_windows(
         Ok(es) => es,
         Err(_) => return,
     };
-    let mut merged_windows: Vec<PersistedWindow> = Vec::new();
+    let mut merged_windows: Vec<LegacyWindow> = Vec::new();
     let mut merged_active: u64 = 1;
     let mut merged_next_id: u64 = 2;
     let mut used_ids: std::collections::HashSet<u64> = std::collections::HashSet::new();
@@ -1057,7 +1097,7 @@ fn migrate_legacy_windows(
             Ok(b) => b,
             Err(_) => continue,
         };
-        let env = match serde_json::from_slice::<PersistedWindows>(&bytes) {
+        let env = match serde_json::from_slice::<LegacyWindows>(&bytes) {
             Ok(e) => e,
             Err(_) => continue,
         };
@@ -1108,7 +1148,7 @@ fn migrate_legacy_windows(
         return;
     }
     merged_windows.sort_by_key(|w| w.id);
-    let envelope = PersistedWindows {
+    let envelope = LegacyWindows {
         version: CURRENT_VERSION,
         active: merged_active,
         next_id: merged_next_id,
@@ -1180,114 +1220,95 @@ fn read_orch_session_meta(
 mod tests {
     use super::*;
 
-    fn make_window(id: u64, root: &str, project_path: Option<&str>) -> PersistedWindow {
+    fn make_window(id: &str, root: &str, project_path: Option<&str>) -> PersistedWindow {
         PersistedWindow {
-            id,
+            id: fresh_core::WindowId::from_string(id),
+            durable: true,
             label: String::new(),
             root: PathBuf::from(root),
             project_path: project_path.map(PathBuf::from),
             shared_worktree: false,
             authority_spec: Default::default(),
             plugin_state: HashMap::new(),
-            stable_id: None,
             last_focused_at: None,
             kept: Kept::default(),
         }
     }
 
-    fn env_with(active: u64, windows: Vec<PersistedWindow>) -> PersistedWindows {
-        PersistedWindows {
-            version: CURRENT_VERSION,
-            active,
-            next_id: windows.iter().map(|w| w.id).max().unwrap_or(0) + 1,
-            windows,
-        }
+    fn env_with(windows: Vec<PersistedWindow>) -> PersistedWindows {
+        PersistedWindows { windows }
+    }
+
+    fn id(s: &str) -> fresh_core::WindowId {
+        fresh_core::WindowId::from_string(s)
     }
 
     #[test]
     fn pick_active_never_crosses_projects() {
         // Regression for the orchestration bug: launching in /repoB
         // must never bring up a session rooted in /repoA, even when
-        // /repoA holds the globally last-used session (env.active).
-        let env = env_with(
-            2,
-            vec![
-                make_window(1, "/repoA", Some("/repoA")),
-                make_window(2, "/repoA", Some("/repoA")),
-                make_window(3, "/repoB", Some("/repoB")),
-            ],
-        );
+        // /repoA holds newer sessions.
+        let env = env_with(vec![
+            make_window("ws-1", "/repoB", Some("/repoB")),
+            make_window("ws-2", "/repoA", Some("/repoA")),
+            make_window("ws-3", "/repoA", Some("/repoA")),
+        ]);
         let picked = pick_active_window_for_cwd(Some(&env), Path::new("/repoB"))
             .expect("a /repoB session exists");
-        assert_eq!(
-            picked.id, 3,
-            "must pick the /repoB session, not env.active=2"
-        );
+        assert_eq!(picked.id, id("ws-1"), "must pick the /repoB session");
     }
 
     #[test]
-    fn pick_active_reopens_last_used_for_cwd() {
-        // env.active points at this project's last-used session — it
-        // wins even though it isn't the highest id.
-        let env = env_with(
-            2,
-            vec![
-                make_window(2, "/repoA", Some("/repoA")),
-                make_window(5, "/repoA", Some("/repoA")),
-            ],
-        );
+    fn pick_active_prefers_a_file_with_its_own_id() {
+        // A legacy file the registry minted an id for as it read it is
+        // newer by id than any, but a workspace that has its id wins.
+        let mut legacy = make_window("ws-9", "/repoA", Some("/repoA"));
+        legacy.durable = false;
+        let env = env_with(vec![make_window("ws-2", "/repoA", Some("/repoA")), legacy]);
         let picked =
             pick_active_window_for_cwd(Some(&env), Path::new("/repoA")).expect("matching window");
-        assert_eq!(
-            picked.id, 2,
-            "env.active is the last-used session for the cwd"
-        );
+        assert_eq!(picked.id, id("ws-2"));
     }
 
     #[test]
     fn pick_active_falls_back_to_most_recent_session_for_cwd() {
-        // The globally last-used session (env.active=9) is in another
-        // project, so for /repoA we fall back to the most-recently-
-        // created /repoA session (highest id), not the first.
-        let env = env_with(
-            9,
-            vec![
-                make_window(2, "/repoA", Some("/repoA")),
-                make_window(7, "/repoA", Some("/repoA")),
-                make_window(9, "/repoB", Some("/repoB")),
-            ],
-        );
+        // The newest session is in another project, so for /repoA we pick
+        // the most-recently-created /repoA session (greatest id), not the
+        // first.
+        let env = env_with(vec![
+            make_window("ws-2", "/repoA", Some("/repoA")),
+            make_window("ws-7", "/repoA", Some("/repoA")),
+            make_window("ws-9", "/repoB", Some("/repoB")),
+        ]);
         let picked =
             pick_active_window_for_cwd(Some(&env), Path::new("/repoA")).expect("matching window");
-        assert_eq!(picked.id, 7, "fall back to the most recent /repoA session");
+        assert_eq!(
+            picked.id,
+            id("ws-7"),
+            "fall back to the most recent /repoA session"
+        );
     }
 
     #[test]
     fn pick_active_returns_none_when_no_window_matches_cwd() {
         // No session for this cwd → caller boots a clean base window.
-        let env = env_with(
-            1,
-            vec![
-                make_window(1, "/repoA", Some("/repoA")),
-                make_window(2, "/repoB", Some("/repoB")),
-            ],
-        );
+        let env = env_with(vec![
+            make_window("ws-1", "/repoA", Some("/repoA")),
+            make_window("ws-2", "/repoB", Some("/repoB")),
+        ]);
         assert!(pick_active_window_for_cwd(Some(&env), Path::new("/repoC")).is_none());
     }
 
     #[test]
     fn pick_active_falls_back_to_root_when_project_path_missing() {
         // Legacy v1-migrated entries may lack project_path; match on root.
-        let env = env_with(
-            2,
-            vec![
-                make_window(1, "/repoA", None),
-                make_window(2, "/repoB", None),
-            ],
-        );
+        let env = env_with(vec![
+            make_window("ws-1", "/repoA", None),
+            make_window("ws-2", "/repoB", None),
+        ]);
         let picked =
             pick_active_window_for_cwd(Some(&env), Path::new("/repoA")).expect("matching window");
-        assert_eq!(picked.id, 1);
+        assert_eq!(picked.id, id("ws-1"));
     }
 
     #[test]
@@ -1537,26 +1558,24 @@ mod tests {
     fn plugin_state_is_kept_in_the_workspace_file_beside_the_rest() {
         let data = tempfile::tempdir().unwrap();
         let proj = tempfile::tempdir().unwrap();
+        let ws = fresh_core::WindowId::from_string("ws-1");
         let registry = Registry::at(
             std::sync::Arc::new(crate::model::filesystem::StdFileSystem),
             data.path().to_path_buf(),
         );
         let state = |k: &str| {
             registry
-                .plugin_state(proj.path(), "ws-1")
+                .plugin_state(proj.path(), &ws)
                 .unwrap()
                 .get("p")
                 .and_then(|m| m.get(k).cloned())
         };
         // Not kept yet: nothing to read, nowhere to write.
-        assert!(registry
-            .plugin_state(proj.path(), "ws-1")
-            .unwrap()
-            .is_empty());
+        assert!(registry.plugin_state(proj.path(), &ws).unwrap().is_empty());
         assert!(registry
             .set_plugin_state(
                 proj.path(),
-                "ws-1",
+                &ws,
                 "p".into(),
                 "k".into(),
                 Some(serde_json::json!(1))
@@ -1564,7 +1583,7 @@ mod tests {
             .is_err());
         registry
             .write(&Record {
-                stable_id: "ws-1",
+                stable_id: &ws,
                 root: proj.path(),
                 name: Some("mine"),
                 host: &Default::default(),
@@ -1574,7 +1593,7 @@ mod tests {
         registry
             .set_plugin_state(
                 proj.path(),
-                "ws-1",
+                &ws,
                 "p".into(),
                 "k".into(),
                 Some(serde_json::json!([1, 2])),
@@ -1583,16 +1602,16 @@ mod tests {
         assert_eq!(state("k"), Some(serde_json::json!([1, 2])));
         // The rest of the file is as it was.
         let file: serde_json::Value =
-            serde_json::from_slice(&std::fs::read(registry.file(proj.path(), "ws-1")).unwrap())
+            serde_json::from_slice(&std::fs::read(registry.file(proj.path(), &ws)).unwrap())
                 .unwrap();
         assert_eq!(file["label"], "mine");
         // Deleting the plugin's last key drops it, and the field with it.
         registry
-            .set_plugin_state(proj.path(), "ws-1", "p".into(), "k".into(), None)
+            .set_plugin_state(proj.path(), &ws, "p".into(), "k".into(), None)
             .unwrap();
         assert_eq!(state("k"), None);
         let file: serde_json::Value =
-            serde_json::from_slice(&std::fs::read(registry.file(proj.path(), "ws-1")).unwrap())
+            serde_json::from_slice(&std::fs::read(registry.file(proj.path(), &ws)).unwrap())
                 .unwrap();
         assert!(file.get("session_plugin_state").is_none());
     }

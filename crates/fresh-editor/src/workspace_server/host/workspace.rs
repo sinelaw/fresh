@@ -133,7 +133,12 @@ struct Seen {
 }
 
 pub struct Workspace {
-    pub id: u64,
+    /// Its identity: its `stable_id`, the editor window's and the
+    /// registry's, which every request about it names (`workspace`).
+    pub id: fresh_core::WindowId,
+    /// Where it is listed among the server's workspaces (the order they
+    /// were listed in): not an identity.
+    pub seq: u64,
     /// Itself, for the work it hands to other threads.
     me: std::sync::Weak<Workspace>,
     pub ws: Arc<Root>,
@@ -179,7 +184,7 @@ pub struct Workspace {
 
 impl Workspace {
     pub fn new(
-        id: u64,
+        seq: u64,
         ws: Arc<Root>,
         trusted: bool,
         meta: Meta,
@@ -187,7 +192,8 @@ impl Workspace {
         config: &crate::config::Config,
         detection: Arc<crate::workspace_server::host::detection::Detection>,
     ) -> Arc<Workspace> {
-        let room = Room::new(hub.clone(), id);
+        let id = meta.stable_id.clone();
+        let room = Room::new(hub.clone(), &id);
         let docs = Arc::new(Mutex::new(Docs::with_threshold(
             config.editor.large_file_threshold_bytes as usize,
         )));
@@ -233,9 +239,10 @@ impl Workspace {
                 })
             };
             Workspace {
-                id,
+                id: id.clone(),
+                seq,
                 me: weak.clone(),
-                lsp: lsp::Lsp::new(ws.clone(), config, on_notify, on_request),
+                lsp: lsp::Lsp::new(&id, ws.clone(), config, on_notify, on_request),
                 ws: ws.clone(),
                 hub,
                 room: room.clone(),
@@ -328,7 +335,7 @@ impl Workspace {
             .filter_map(|t| t["resume"].as_str().map(str::to_string))
             .collect();
         Record {
-            id: self.id,
+            seq: self.seq,
             root: self.ws.root.to_string_lossy().into_owned(),
             trusted: self.runs_host_programs(),
             meta,
@@ -340,7 +347,7 @@ impl Workspace {
     pub fn entry(&self) -> Value {
         let m = self.meta();
         json!({
-            "id": self.id, "stable_id": m.stable_id, "name": self.name(), "label": m.name,
+            "id": m.stable_id, "name": self.name(), "label": m.name,
             "root": self.ws.root.to_string_lossy(),
             "host": crate::workspace_server::host::authority::HostSpec::of(&m.host),
             // On another machine: how the editor's `listWindows` names it
@@ -351,7 +358,8 @@ impl Workspace {
         })
     }
 
-    /// What a client viewing the workspace starts from.
+    /// What a client working in the workspace starts from
+    /// (`workspace.hello`).
     pub fn hello(&self) -> Value {
         let trusted = self.trusted();
         json!({
@@ -449,7 +457,7 @@ impl Workspace {
         let status = self.status();
         if seen.sent.as_ref() != Some(&status) {
             self.hub.broadcast(
-                &json!({"ev": "workspace.status", "workspace": self.id, "status": status}),
+                &json!({"ev": "workspace.status", "workspace": &self.id, "status": status}),
             );
             seen.sent = Some(status);
         }
@@ -4265,7 +4273,11 @@ mod tests {
             )
             .unwrap();
         }
-        build_line_index(&docs, &Room::new(Arc::default(), 1), id);
+        build_line_index(
+            &docs,
+            &Room::new(Arc::default(), &fresh_core::WindowId::from_string("ws-1")),
+            id,
+        );
         let mut g = docs.lock().unwrap();
         let d = g.get(id).unwrap();
         assert_eq!(d.buffer.line_count(), Some(n + 3));

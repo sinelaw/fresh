@@ -286,7 +286,7 @@
 
 /** type GlobalState = {state: Dict<Dict<Json>>} */
 
-/** type HelloReply = {client: Number, ordered: String[], workspace: Json} */
+/** type HelloReply = {client: Number, ordered: String[]} */
 
 // The manual as the editor shows it, in the read-only buffer named `name`
 // (`*Fresh Manual*`): its text as drawn (the escape codes in it hidden, as

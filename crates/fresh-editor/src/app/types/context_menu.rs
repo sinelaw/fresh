@@ -727,7 +727,7 @@ mod tests {
         let target = fresh_core::api::FileExplorerMenuTarget {
             kind: fresh_core::api::FileExplorerEntryKind::File,
             path: fresh_core::api::WindowPath {
-                window: fresh_core::WindowId(1),
+                window: fresh_core::WindowId::from_string("ws-1"),
                 value: "/p/a.png".to_string(),
             },
         };

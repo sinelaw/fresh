@@ -250,7 +250,7 @@ fn extract_inherits_source_workspace_authority_spec() {
     let source_id = harness.editor().active_window_id();
     harness
         .editor_mut()
-        .set_session_authority_spec(source_id, source_spec.clone());
+        .set_session_authority_spec(source_id.clone(), source_spec.clone());
 
     // Extract the focused tab into a co-tenant over the same project root.
     let bid = harness.editor().active_buffer();

@@ -17,6 +17,16 @@ use fresh_core::WindowId;
 use std::collections::HashMap;
 use std::path::PathBuf;
 
+/// The request id a window's own remote connect (a dive, a retry) is
+/// tracked under: derived from the window, well clear of the low-numbered
+/// JS callback ids, so a repeated switch finds the connect in flight.
+pub(crate) fn reconnect_request_id(window: &WindowId) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    window.hash(&mut h);
+    u64::MAX - (h.finish() >> 32)
+}
+
 /// Seed state for a freshly-built window layout: the base buffer plus the
 /// editor/metadata/event-log/split scaffolding returned by
 /// [`Editor::build_fresh_layout_if_needed`].
@@ -90,7 +100,7 @@ impl crate::app::Editor {
         self.windows
             .iter()
             .find(|(_, w)| crate::workspace_server::host::registry::canonical_key(&w.root) == key)
-            .map(|(id, _)| *id)
+            .map(|(id, _)| id.clone())
     }
 
     /// Attach `connection` to the project at `root` and make it the active
@@ -105,14 +115,14 @@ impl crate::app::Editor {
         let root = root.canonicalize().unwrap_or(root);
         // Prefer the active window: several windows can share a root, and
         // `find_window_by_root` would pick whichever comes first.
-        let here = self.active_window;
+        let here = self.active_window.clone();
         let at_root = |editor: &Self, id: fresh_core::WindowId| {
             editor.windows.get(&id).is_some_and(|w| {
                 crate::workspace_server::host::registry::canonical_key(&w.root)
                     == crate::workspace_server::host::registry::canonical_key(&root)
             })
         };
-        let target = if at_root(self, here) {
+        let target = if at_root(self, here.clone()) {
             Some(here)
         } else {
             self.find_window_by_root(&root)
@@ -123,14 +133,14 @@ impl crate::app::Editor {
                 .map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or_else(|| root.to_string_lossy().into_owned());
             let id = self.create_window_with_authority(root, label, connection);
-            self.set_active_window(id);
+            self.set_active_window(id.clone());
             return id;
         };
-        self.set_session_connection(existing, connection);
+        self.set_session_connection(existing.clone(), connection);
         // Its terminals are still on the machine it just left; move them.
-        self.move_window_terminals_to_its_authority(existing);
+        self.move_window_terminals_to_its_authority(existing.clone());
         if self.active_window != existing {
-            self.set_active_window(existing);
+            self.set_active_window(existing.clone());
         }
         existing
     }
@@ -277,26 +287,23 @@ impl crate::app::Editor {
         label: String,
         connection: std::sync::Arc<crate::services::authority::Connection>,
     ) -> WindowId {
-        // Window ids are allocated past every workspace, and a new window's
-        // root may already have one on disk: read the registry first.
+        // A new window's root may already have workspaces on disk, listed
+        // beside it: read the registry first.
         self.ensure_all_workspaces_loaded();
-        // The window's durable identity is its workspace's on the server
-        // when the window is the one that brings it there.
-        let stable_id = crate::workspace::generate_stable_id();
-        let connection = self.adopt_connection(connection, &root, Some(&stable_id));
-        let id = WindowId(self.next_window_id);
-        self.next_window_id += 1;
+        // The window's id is its workspace's on the server when the window
+        // is the one that brings it there.
+        let id = WindowId::generate();
+        let connection = self.adopt_connection(connection, &root, &id);
 
         let mut resources = self.window_resources();
         resources.fs_manager = std::sync::Arc::new(crate::services::fs::FsManager::new(
             std::sync::Arc::clone(&connection.authority.filesystem),
         ));
-        let mut session = Window::new(id, label, root.clone(), connection, resources);
-        session.stable_id = stable_id;
+        let mut session = Window::new(id.clone(), label, root.clone(), connection, resources);
         session.terminal_width = self.terminal_width;
         session.terminal_height = self.terminal_height;
         let resolved_label = session.label.clone();
-        self.windows.insert(id, session);
+        self.windows.insert(id.clone(), session);
 
         // Same seed shape that `set_active_window` builds on
         // first dive — installed eagerly so the window is
@@ -304,7 +311,7 @@ impl crate::app::Editor {
         // the windows map (preview rendering, embedded session
         // panes, etc.).
         if let Some((buf, state, metadata, event_log, mgr, vs)) =
-            self.build_fresh_layout_if_needed(id)
+            self.build_fresh_layout_if_needed(id.clone())
         {
             if let Some(s) = self.windows.get_mut(&id) {
                 s.buffers.set_splits((mgr, vs));
@@ -317,7 +324,7 @@ impl crate::app::Editor {
         self.plugin_manager.read().unwrap().run_hook(
             "window_created",
             HookArgs::WindowCreated {
-                id: id.0,
+                id: id.clone(),
                 label: resolved_label,
                 root: root.to_string_lossy().into_owned(),
             },
@@ -426,28 +433,17 @@ impl crate::app::Editor {
         // (below, once nothing needs it any more — it may well be the
         // *active* window, and half this function reads through that).
         let adopt_id = adopt.filter(|id| self.windows.contains_key(id));
-        let id = match adopt_id {
-            Some(id) => id,
-            None => {
-                let id = WindowId(self.next_window_id);
-                self.next_window_id += 1;
-                id
-            }
-        };
+        let id = adopt_id.clone().unwrap_or_else(WindowId::generate);
 
         // The backend the editor was acting through before this new
         // session — captured so `adopt_active_window_authority` can tell
         // whether the active authority actually changed and skip the
         // hook/snapshot churn when it didn't.
         let previous_authority_label = self.authority().display_label.clone();
-        // The window's durable identity (the placeholder's it takes over,
-        // else a new one) is its workspace's on the server when the window
-        // is the one that brings it there.
-        let stable_id = adopt_id
-            .and_then(|id| self.windows.get(&id))
-            .map(|w| w.stable_id.clone())
-            .unwrap_or_else(crate::workspace::generate_stable_id);
-        let connection = self.adopt_connection(connection, &root, Some(&stable_id));
+        // The window's id (the placeholder's it takes over, else a new one)
+        // is its workspace's on the server when the window is the one that
+        // brings it there.
+        let connection = self.adopt_connection(connection, &root, &id);
 
         let mut resources = self.window_resources();
         // Re-derive the window's `fs_manager` from *its* backend's filesystem
@@ -456,8 +452,7 @@ impl crate::app::Editor {
         resources.fs_manager = std::sync::Arc::new(crate::services::fs::FsManager::new(
             std::sync::Arc::clone(&connection.authority.filesystem),
         ));
-        let mut session = Window::new(id, label, root.clone(), connection, resources);
-        session.stable_id = stable_id;
+        let mut session = Window::new(id.clone(), label, root.clone(), connection, resources);
         session.terminal_width = self.terminal_width;
         session.terminal_height = self.terminal_height;
         // Drop the placeholder now — everything above that reads through the
@@ -465,21 +460,17 @@ impl crate::app::Editor {
         // breath, so `active_window` is never left pointing at nothing.
         let adopted = adopt_id.and_then(|id| {
             self.preparing_windows.remove(&id);
-            // The placeholder's id stops existing here — the real window takes
-            // a new one — so the placeholder's scope is dead, not dormant.
-            self.forget_window_ui_state(id);
+            // The placeholder's shell stops existing here — the real window
+            // takes its id — so the placeholder's scope is dead, not dormant.
+            self.forget_window_ui_state(id.clone());
             self.windows.remove(&id).map(|w| (id, w))
         });
         if let Some((_, placeholder)) = &adopted {
-            // Carry the placeholder's durable identity and any plugin state
-            // filed against it. A fresh `stable_id` here would orphan the
-            // workspace's rename/folder records and hand the plugin a second
-            // id for the workspace it already knows.
-            session.stable_id = placeholder.stable_id.clone();
+            // Carry any plugin state filed against the placeholder.
             session.plugin_state = placeholder.plugin_state.clone();
         }
         let resolved_label = session.label.clone();
-        self.windows.insert(id, session);
+        self.windows.insert(id.clone(), session);
 
         // Dive into the new window before spawning the terminal
         // so `Window::create_plugin_terminal` operates on a window
@@ -489,8 +480,8 @@ impl crate::app::Editor {
         // `build_fresh_layout_if_needed` call (which would install
         // a `[No Name]` seed) by writing the active-window pointer
         // directly.
-        let previous_id = self.active_window;
-        self.active_window = id;
+        let previous_id = self.active_window.clone();
+        self.active_window = id.clone();
 
         // Run the workspace-trust decision for the project this session opens,
         // exactly as the CLI / session-server startup paths do — the
@@ -529,7 +520,7 @@ impl crate::app::Editor {
         // window and no other. Minting happens here — after the window id is
         // known, before the PTY spawns — so the token is live by the time the
         // child reads its env. See `terminal::agent_command_env`.
-        let terminal_env = crate::app::terminal::agent_command_env(id, env, allow_script);
+        let terminal_env = crate::app::terminal::agent_command_env(id.clone(), env, allow_script);
 
         let spawn_result = {
             let target = self
@@ -564,7 +555,7 @@ impl crate::app::Editor {
                 // be described under it again.
                 self.forget_window_ui_state(id);
                 if let Some((placeholder_id, placeholder)) = adopted {
-                    self.windows.insert(placeholder_id, placeholder);
+                    self.windows.insert(placeholder_id.clone(), placeholder);
                     self.preparing_windows.insert(
                         placeholder_id,
                         crate::app::PreparingWindow {
@@ -624,7 +615,7 @@ impl crate::app::Editor {
         self.plugin_manager.read().unwrap().run_hook(
             "window_created",
             HookArgs::WindowCreated {
-                id: id.0,
+                id: id.clone(),
                 label: resolved_label,
                 root: root.to_string_lossy().into_owned(),
             },
@@ -670,7 +661,7 @@ impl crate::app::Editor {
             return;
         }
 
-        let previous_id = self.active_window;
+        let previous_id = self.active_window.clone();
 
         // Checkpoint the outgoing window's workspace before we leave it, so a
         // later kill can't lose its layout. Switching away is the natural
@@ -696,19 +687,19 @@ impl crate::app::Editor {
         // Lazy materialization: if this window's saved workspace hasn't
         // been restored yet, restore it now (before seeding) so the
         // dive lands on real content rather than an empty buffer.
-        self.materialize_window(id);
+        self.materialize_window(id.clone());
 
         // For a never-activated incoming window, allocate a fresh
         // seed buffer + SplitManager rooted at it. The state is
         // installed into the incoming window's `buffers` map after
         // the active pointer moves. After a successful materialize the
         // window already has splits, so this is a no-op.
-        let fresh_layout = self.build_fresh_layout_if_needed(id);
+        let fresh_layout = self.build_fresh_layout_if_needed(id.clone());
 
         // Pointer write — that's the whole switch. `working_dir()`
         // derives from the active window's root, so moving the pointer
         // is all it takes (no separate working_dir to sync).
-        self.active_window = id;
+        self.active_window = id.clone();
         // ...and the one thing about the switch worth remembering past
         // this process: which workspace you were last in. With
         // `open_last_workspace` the next bare `fresh` reopens it, whatever
@@ -757,7 +748,11 @@ impl crate::app::Editor {
         // editor pane, so the tab goes back into the pane it was in.
         let focused_split = self.effective_active_split();
         let focused = self.active_buffer();
-        self.adopt_recovery_for_window(id, None, super::recovery_actions::AdoptScope::Workspace);
+        self.adopt_recovery_for_window(
+            id.clone(),
+            None,
+            super::recovery_actions::AdoptScope::Workspace,
+        );
         if (self.effective_active_split() != focused_split || self.active_buffer() != focused)
             && self.buffers().contains_key(&focused)
         {
@@ -911,16 +906,16 @@ impl crate::app::Editor {
             .map(|order| {
                 order
                     .iter()
-                    .copied()
-                    .filter(|id| self.windows.contains_key(id))
+                    .filter(|id| self.windows.contains_key(*id))
+                    .cloned()
                     .collect::<Vec<_>>()
             })
             .filter(|kept| !kept.is_empty());
         let ids: Vec<WindowId> = match override_ids {
             Some(kept) => kept,
             None => {
-                let mut all: Vec<WindowId> = self.windows.keys().copied().collect();
-                all.sort_by_key(|id| id.0);
+                let mut all: Vec<WindowId> = self.windows.keys().cloned().collect();
+                all.sort();
                 all
             }
         };
@@ -933,7 +928,7 @@ impl crate::app::Editor {
         };
         let len = ids.len() as isize;
         let next_pos = (((current_pos + delta) % len) + len) % len;
-        let next_id = ids[next_pos as usize];
+        let next_id = ids[next_pos as usize].clone();
         self.set_active_window(next_id);
     }
 
@@ -1066,11 +1061,11 @@ impl crate::app::Editor {
         // never dangles on a buffer it no longer owns.
         self.retarget_leaves_off_buffer(buffer_id);
 
-        let target = self.create_co_tenant_window(root, self.active_window);
+        let target = self.create_co_tenant_window(root, self.active_window.clone());
         // Drop the co-tenant's birth `[No Name]` seed so the extracted tab is
         // its only tab, not a sibling of a stray empty buffer.
-        self.discard_fresh_window_seed(target);
-        self.move_buffer_membership_to_window(buffer_id, target);
+        self.discard_fresh_window_seed(target.clone());
+        self.move_buffer_membership_to_window(buffer_id, target.clone());
 
         let target_label = self
             .windows
@@ -1121,13 +1116,13 @@ impl crate::app::Editor {
 
         self.retarget_leaves_off_buffer(buffer_id);
 
-        let target = self.create_co_tenant_window(root, self.active_window);
+        let target = self.create_co_tenant_window(root, self.active_window.clone());
         // Drop the co-tenant's birth `[No Name]` seed so the moved terminal is
         // its only tab, not a sibling of a stray empty buffer.
-        self.discard_fresh_window_seed(target);
+        self.discard_fresh_window_seed(target.clone());
 
-        self.move_terminal_machinery_to_window(buffer_id, terminal_id, target);
-        self.move_buffer_membership_to_window(buffer_id, target);
+        self.move_terminal_machinery_to_window(buffer_id, terminal_id, target.clone());
+        self.move_buffer_membership_to_window(buffer_id, target.clone());
 
         let target_label = self
             .windows
@@ -1159,7 +1154,7 @@ impl crate::app::Editor {
         terminal_id: crate::services::terminal::TerminalId,
         target: WindowId,
     ) {
-        let source = self.active_window;
+        let source = self.active_window.clone();
         if source == target {
             return;
         }
@@ -1419,7 +1414,7 @@ impl crate::app::Editor {
     /// is pinned by `a_closed_windows_scope_is_forgotten`.
     pub(crate) fn forget_window_ui_state(&self, id: WindowId) {
         self.shell_store
-            .forget_scope(&crate::view::shell::frame::window_scope(id.0));
+            .forget_scope(&crate::view::shell::frame::window_scope(&id));
     }
 
     /// Close a session and drop its `Session` entry. Refuses to
@@ -1446,7 +1441,7 @@ impl crate::app::Editor {
             self.plugin_manager
                 .read()
                 .unwrap()
-                .run_hook("window_closed", HookArgs::WindowClosed { id: id.0 });
+                .run_hook("window_closed", HookArgs::WindowClosed { id: id.clone() });
             return true;
         }
         if self.windows.len() <= 1 {
@@ -1462,7 +1457,7 @@ impl crate::app::Editor {
         }
         // Last chance to keep this workspace's unsaved work: its buffers go
         // with the window below, and nothing here asks the user (issue #3189).
-        match self.flush_window_recovery(id) {
+        match self.flush_window_recovery(id.clone()) {
             Ok(n) if n > 0 => {
                 tracing::info!(
                     "close_window: flushed {n} unsaved buffer(s) of window {id} to recovery"
@@ -1486,7 +1481,7 @@ impl crate::app::Editor {
                     "buffer_closed",
                     HookArgs::BufferClosed {
                         buffer_id,
-                        window_id: id.0,
+                        window_id: id.clone(),
                     },
                 );
             }
@@ -1499,9 +1494,9 @@ impl crate::app::Editor {
             self.diff_baselines.drop_for_buffer(buffer_id);
         }
         drop(closed);
-        self.drop_sidebar_sections_for_window(id);
+        self.drop_sidebar_sections_for_window(id.clone());
         // The window is gone, so its half of the shell tree is gone with it.
-        self.forget_window_ui_state(id);
+        self.forget_window_ui_state(id.clone());
         // Closing a dormant session's disconnected shell drops the whole
         // session: the descriptor must leave the dock with the window.
         self.dormant_remote.remove(&id);
@@ -1512,7 +1507,7 @@ impl crate::app::Editor {
         self.plugin_manager
             .read()
             .unwrap()
-            .run_hook("window_closed", HookArgs::WindowClosed { id: id.0 });
+            .run_hook("window_closed", HookArgs::WindowClosed { id: id.clone() });
 
         // The window's reference is gone; close its connection if nothing else shares it.
         self.prune_connections();
@@ -1604,7 +1599,7 @@ impl crate::app::Editor {
             crate::services::authority::SessionAuthoritySpec::RemoteAgent(s) => s.clone(),
             _ => return,
         };
-        let request_id = u64::MAX - id.0;
+        let request_id = reconnect_request_id(&id);
         if self.remote_attach_inflight.contains(&request_id) {
             return; // a connect for this session is already in flight
         }
@@ -1644,7 +1639,7 @@ impl crate::app::Editor {
             return;
         };
         let root = descriptor.root.clone();
-        let connection = self.adopt_connection(connection, &root, descriptor.stable_id.as_deref());
+        let connection = self.adopt_connection(connection, &root, &id);
 
         // Resources rooted at this window's *own* backend filesystem (remote),
         // so its file explorer / quick-open ride the session's backend.
@@ -1660,7 +1655,7 @@ impl crate::app::Editor {
         let workspace = crate::workspace::Workspace::load(&root).ok().flatten();
         let mut window = match workspace {
             Some(ws) => crate::app::window::Window::from_workspace(
-                id,
+                id.clone(),
                 descriptor.label.clone(),
                 root.clone(),
                 connection,
@@ -1669,7 +1664,7 @@ impl crate::app::Editor {
             ),
             None => {
                 let mut w = crate::app::window::Window::new(
-                    id,
+                    id.clone(),
                     descriptor.label.clone(),
                     root.clone(),
                     connection,
@@ -1689,7 +1684,7 @@ impl crate::app::Editor {
         // placeholder label.
         let previous_authority_label = self.authority().display_label.clone();
         let already_active = self.active_window == id;
-        self.windows.insert(id, window);
+        self.windows.insert(id.clone(), window);
 
         if already_active {
             // The restored window replaced this session's disconnected shell
@@ -1714,8 +1709,8 @@ impl crate::app::Editor {
         self.set_status_message(format!("Connected: {}", descriptor.label));
     }
 
-    /// Open a **preparing** window: a real `Window` (own id, durable
-    /// `stable_id`, label, local authority rooted at `root`) whose contents
+    /// Open a **preparing** window: a real `Window` (its own durable id,
+    /// label, local authority rooted at `root`) whose contents
     /// are still being built, so it paints the progress page (see
     /// `render_preparing_shell_page`) instead of the empty scratch buffer it
     /// technically holds.
@@ -1734,13 +1729,14 @@ impl crate::app::Editor {
         label: String,
         message: String,
     ) -> WindowId {
-        let id = WindowId(self.next_window_id);
-        self.next_window_id += 1;
+        // Its id is the workspace's from the start: the server adopts the
+        // workspace under it once it exists.
+        let id = WindowId::generate();
         let authority = self.local_session_authority(&root);
         let connection =
             self.open_connection(crate::services::authority::Connection::plain(authority));
         let resources = self.window_resources();
-        let mut window = Window::new(id, label, root, connection, resources);
+        let mut window = Window::new(id.clone(), label, root, connection, resources);
         window.terminal_width = self.terminal_width;
         window.terminal_height = self.terminal_height;
         // Seed a layout so the renderer has a populated `splits` to paint
@@ -1756,9 +1752,9 @@ impl crate::app::Editor {
         if let Some(meta) = window.buffer_metadata.get_mut(&seed_buffer) {
             meta.hidden_from_tabs = true;
         }
-        self.windows.insert(id, window);
+        self.windows.insert(id.clone(), window);
         self.preparing_windows.insert(
-            id,
+            id.clone(),
             crate::app::PreparingWindow {
                 message,
                 label: String::new(),
@@ -1808,7 +1804,7 @@ impl crate::app::Editor {
         let connection =
             self.open_connection(crate::services::authority::Connection::plain(authority));
         let resources = self.window_resources();
-        let mut window = Window::new(id, label, root, connection, resources);
+        let mut window = Window::new(id.clone(), label, root, connection, resources);
         window.terminal_width = self.terminal_width;
         window.terminal_height = self.terminal_height;
         window.plugin_state = plugin_state;
@@ -1837,7 +1833,7 @@ impl crate::app::Editor {
         if !self.dormant_remote.contains_key(&id) {
             return;
         }
-        self.ensure_dormant_shell(id);
+        self.ensure_dormant_shell(id.clone());
         if let Some(w) = self.windows.get_mut(&id) {
             w.remote_reconnect_error = Some(reason);
         }

@@ -238,7 +238,7 @@ impl<'a> BodyPainter<'a> {
         rects: PaneRects,
         prepared: Option<PreparedGrid>,
     ) -> Self {
-        let (scrollback, described_panes) = frame_pane_sets(editor, window);
+        let (scrollback, described_panes) = frame_pane_sets(editor, window.clone());
         Self {
             editor,
             window,
@@ -269,7 +269,7 @@ impl<'a> BodyPainter<'a> {
     /// reconciling), and then what they settled is settled on the leaves too.
     fn prepare(&mut self, screen_width: u16) {
         let state = self.state;
-        let window = self.window;
+        let window = self.window.clone();
         self.screen_width = screen_width;
         // The pass keeps its own copy: a `ContentPass` owns its rects.
         let rects = self.rects.clone();
@@ -277,7 +277,7 @@ impl<'a> BodyPainter<'a> {
         let fresh = prepared.is_none();
         let prepared = with_grid(
             self.editor,
-            window,
+            window.clone(),
             state,
             screen_width,
             &self.pane_chrome,
@@ -345,11 +345,11 @@ impl<'a> BodyPainter<'a> {
             return;
         }
         let state = self.state;
-        let window = self.window;
+        let window = self.window.clone();
         let contents = &mut self.contents;
         with_grid(
             self.editor,
-            window,
+            window.clone(),
             state,
             buf.area.width,
             &self.pane_chrome,
@@ -537,7 +537,7 @@ fn settle_views(editor: &mut Editor, window: fresh_core::WindowId, prepared: &mu
             .map(|(x, y)| (x.saturating_sub(rect.x), y.saturating_sub(rect.y)));
         settle_pane_view(
             editor,
-            window,
+            window.clone(),
             *leaf,
             rect,
             rows,
@@ -583,11 +583,11 @@ pub fn content_body(
     pane_chrome: &std::collections::HashMap<LeafId, PaneChrome>,
     prepared: &mut PreparedGrid,
 ) {
-    let (_, described_panes) = frame_pane_sets(editor, window);
+    let (_, described_panes) = frame_pane_sets(editor, window.clone());
     let pass = &prepared.pass;
     let contents = with_grid(
         editor,
-        window,
+        window.clone(),
         state,
         screen_width,
         pane_chrome,
@@ -709,7 +709,7 @@ pub fn reconcile_body(
     screen_width: u16,
     pane_chrome: &std::collections::HashMap<LeafId, PaneChrome>,
 ) -> Option<PreparedGrid> {
-    let (_, described_panes) = frame_pane_sets(editor, window);
+    let (_, described_panes) = frame_pane_sets(editor, window.clone());
     let rects = rects.clone();
     let prepared = with_grid(
         editor,
@@ -843,12 +843,17 @@ impl crate::view::shell::fold::HostPainter for BodyPainter<'_> {
     fn paint_host(&mut self, target: HostTarget, rect: Rect, buf: &mut Buffer) {
         match target {
             HostTarget::Pane(leaf) => self.pane(leaf, rect, buf),
-            HostTarget::Embed(window_id) => paint_embed(
-                self.editor,
-                fresh_core::WindowId(window_id as u64),
-                rect,
-                buf,
-            ),
+            HostTarget::Embed(key) => {
+                let window = self
+                    .editor
+                    .windows
+                    .keys()
+                    .find(|w| crate::view::shell::frame::embed_key(w) == key)
+                    .cloned();
+                if let Some(window) = window {
+                    paint_embed(self.editor, window, rect, buf)
+                }
+            }
             // The overlay prompt card's preview: a buffer the text pipeline
             // renders into the band layout gave it, or another window's
             // grid as an embed paints it — the card's one host band.
@@ -886,7 +891,7 @@ impl EmbedPaint {
             match s.contains(&window) {
                 true => None,
                 false => {
-                    s.push(window);
+                    s.push(window.clone());
                     Some(EmbedPaint(window))
                 }
             }
@@ -947,13 +952,13 @@ pub(crate) fn paint_embed(
     if !editor.windows.contains_key(&window) {
         return;
     }
-    let Some(_painting) = EmbedPaint::enter(window) else {
+    let Some(_painting) = EmbedPaint::enter(window.clone()) else {
         return;
     };
     // A previewed window whose workspace has not been restored yet is
     // restored on its first paint, so the embed shows real content.
-    editor.materialize_window(window);
-    let Some(splits) = editor.embed_grid(window) else {
+    editor.materialize_window(window.clone());
+    let Some(splits) = editor.embed_grid(window.clone()) else {
         return;
     };
     let pane_chrome = splits.chrome.clone();
@@ -983,9 +988,9 @@ pub(crate) fn paint_embed(
     // that belong to whatever is really there. The theme inspector reports
     // nothing inside an embed, which is the honest answer until the copy
     // carries provenance with it.
-    let mut prepared = reconcile_body(editor, window, state, &rects, 0, &pane_chrome);
+    let mut prepared = reconcile_body(editor, window.clone(), state, &rects, 0, &pane_chrome);
     if let Some(p) = prepared.as_mut() {
-        content_body(editor, window, state, 0, &pane_chrome, p);
+        content_body(editor, window.clone(), state, 0, &pane_chrome, p);
     }
     // The window's PTYs are sized to the panes the embed gives them before
     // the panes paint their grids — a PTY left at the size it had when last

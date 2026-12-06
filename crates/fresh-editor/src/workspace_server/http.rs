@@ -513,7 +513,11 @@ async fn builtin_skin_file(
 async fn skin_file(
     axum::extract::State(orch): State,
     headers: axum::http::HeaderMap,
-    axum::extract::Path((ws, id, path)): axum::extract::Path<(u64, String, String)>,
+    axum::extract::Path((ws, id, path)): axum::extract::Path<(
+        fresh_core::WindowId,
+        String,
+        String,
+    )>,
 ) -> axum::response::Response {
     // Read from the workspace's host: for this server's pages only.
     if !allowed(&headers, false) {
@@ -521,7 +525,7 @@ async fn skin_file(
     }
     let p = path.clone();
     let found = tokio::task::spawn_blocking(move || {
-        let s = orch.workspace(ws)?;
+        let s = orch.workspace(&ws)?;
         skins::file(Some(&s.ws), &id, &p)
     })
     .await
