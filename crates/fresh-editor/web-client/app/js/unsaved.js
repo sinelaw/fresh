@@ -54,10 +54,11 @@ export class UnsavedMarks {
   }
 
   async mark(b) {
-    const doc = b.doc;
-    if (doc === null || !this.editor.has(b.id)) return;
-    const r = await rpc("doc.unsaved", { doc });
-    for (const f of b.file) await whenAt(f, r.version);
+    // (Of the document's own workspace: its window may not be shown.)
+    const replica = b.file;
+    if (replica.length === 0 || !this.editor.has(b.id)) return;
+    const r = await rpc("doc.unsaved", { workspace: replica[0].workspace, doc: replica[0].doc });
+    for (const f of replica) await whenAt(f, r.version);
     if (!this.editor.has(b.id)) return;
     // Carried to the text held now (none: older than the log kept here;
     // the next edit asks again).

@@ -29,7 +29,6 @@ import { Sections } from "./sections.js";
 import { Floats } from "./floating.js";
 import { textWidth } from "./clusters.js";
 import { PluginPanel, WidgetRuntime } from "./widget_runtime.js";
-import { windowLeft, leaveWindow, leaveDockFocused, dockFocusedLeft } from "./store.js";
 import { CompositeView, CompositeIn, Composites } from "./composite.js";
 import { plainStyle } from "./paint.js";
 import { bytesOf } from "./pictures.js";
@@ -45,13 +44,11 @@ const PICTURE_ORDER = -2147483648;
 /** const RUNS: Set<String> */
 export const RUNS = new Set(["welcome_screen", "git_explorer", "merge_conflict", "search_replace", "git_statusbar", "goto_with_selection", "git_gutter", "diff_nav", "git_find_file", "find_references", "git_blame", "git_grep", "diagnostics_panel", "git_log", "compare_files", "markdown_compose", "markdown_toc", "image_viewer", "audit_mode", "live_diff", "workboard", "orchestrator"]);
 
-// The window a plugin runs in: the workspace this page shows (the
-// editor's windows are the server's workspaces). Plugins run only in one.
+// The window the plugins run in: the one this page shows (the editor's
+// windows are the server's workspaces), as the editor's plugins run in
+// its active window.
 /** function windowOf(ed: PluginsEditor) => WindowId */
-function windowOf(ed) {
-  for (const id of ed.workspaceId()) return id;
-  throw new Error("this client views no workspace");
-}
+function windowOf(ed) { return ed.windowId(); }
 // The editor's windows (`listWindows`): the server's workspaces, each as
 // the editor's `WindowInfo` (its project: the repository it is a worktree
 // of, else its root; `remote` for one on another machine), then the
@@ -75,7 +72,9 @@ function windowsOf(ed, preparing) {
 // A window being prepared: a placeholder the orchestrator shows while it
 // makes the workspace (its worktree, its connect), until
 // `createWindowWithTerminal` or `attachRemoteAgent` adopts it. Its id is
-// the page's own (`preparing:<n>`): it names no workspace of the server's.
+// minted by the server (`window.mint`), and the workspace opened for it
+// takes it (`workspace.open`'s `id`), as the editor's preparing window
+// grows into its workspace.
 /** type Preparing = {
  *   id: WindowId,
  *   label: String,
@@ -563,7 +562,10 @@ function logged(plugin, what, e) { console.error(`plugin ${plugin}: ${what}: ${f
  * } */
 
 /** type PluginsEditor = {
- *   workspaceId: () => WindowId[],
+ *   windowId: () => WindowId,
+ *   showWindow: (WindowId) => Promise<Undefined>,
+ *   chooseWindow: () => Promise<WindowId>,
+ *   announceActive: () => Undefined,
  *   authorityLabel: () => String,
  *   workspaces: () => WorkspaceEntry[],
  *   workspaceOpened: (WorkspaceEntry) => Undefined,
@@ -708,10 +710,11 @@ export class EditorPlugins {
     // The APIs the plugins export (`exportPluginApi`): name -> the object.
     /** this.pluginApis: Map<String, PluginValue> */
     this.pluginApis = new Map();
-    // The plugins' window state (`getWindowState`): plugin -> key ->
-    // value, read from the server as the plugins load and written back as
-    // it is set; why the server keeps none, when it refuses to.
-    /** this.windowState: Map<String, Map<String, PluginValue>> */
+    // The plugins' window state (`getWindowState`): window -> plugin ->
+    // key -> value, read from the server as the plugins load in a window
+    // (the first time it is shown) and written back as it is set; why the
+    // server keeps none, when it refuses to.
+    /** this.windowState: Map<WindowId, Map<String, Map<String, PluginValue>>> */
     this.windowState = new Map();
     /** this.windowStateRefused: String | Null */
     this.windowStateRefused = null;
@@ -765,9 +768,8 @@ export class EditorPlugins {
     // The windows being prepared (`createPreparingWindow`), by id.
     /** this.preparing: Map<WindowId, Preparing> */
     this.preparing = new Map();
-    this.nextPreparing = 1;
     // The window the plugins put in front when it is not the one this page
-    // views (a list of at most one): the page goes to it once the plugins'
+    // shows (a list of at most one): the page shows it once the plugins'
     // work in flight is done (`move`), as the editor's switch takes effect
     // between its plugins' commands.
     /** this.front: WindowId[] */
@@ -779,17 +781,14 @@ export class EditorPlugins {
     /** this.moveTimer: Number[] */
     this.moveTimer = [];
     this.moving = false;
-    // The workspace this page views, closed by its plugins while the page
-    // goes elsewhere: closed as it goes (its plugins' work runs there until
-    // then). A list of at most one.
+    // The window this page shows, closed by its plugins while the page
+    // switches to another: closed once it is not shown (its plugins' work
+    // runs there until then). A list of at most one.
     /** this.closeOnLeave: WindowId[] */
     this.closeOnLeave = [];
     // Whether the dock opens at this launch (`plugins.list`), until a
     // panel is mounted there or the plugins are ready without one.
     this.dockReserved = false;
-    // The dock had the keyboard on the page this one was switched from
-    // (`ready`).
-    this.dockFocusCarried = false;
     // A remote workspace being opened (`attachRemoteAgent`), until it is,
     // or is cancelled: its count, so a late answer to a cancelled one is
     // closed.
@@ -803,16 +802,16 @@ export class EditorPlugins {
   // ---------------------------------------------------------- windows
 
   // The window in front for the plugins: the one they put there, else the
-  // one this page views.
+  // one this page shows.
   /** method activeWindow() => WindowId */
   activeWindow() { return this.front.at(0) ?? windowOf(this.editor); }
 
-  // Put window `id` in front (`setActiveWindow`): the page goes to it once
-  // the plugins' work in flight is done; back to the viewed one, it stays.
+  // Put window `id` in front (`setActiveWindow`): the page shows it once
+  // the plugins' work in flight is done; back to the one shown, it stays.
   /** method setFront(id: WindowId) => Boolean */
   setFront(id) {
     if (!windowsOf(this.editor, this.preparing).some((w) => w.id === id)) return false;
-    this.front = this.editor.workspaceId().includes(id) ? [] : [id];
+    this.front = windowOf(this.editor) === id ? [] : [id];
     this.scheduleMove();
     return true;
   }
@@ -830,34 +829,44 @@ export class EditorPlugins {
     this.moveTimer = [setTimeout(() => { this.moveTimer = []; this.move().catch((e) => { this.editor.report(`switching workspaces: ${failure(e)}`); }); }, 0)];
   }
 
-  // Go to the window in front, when there is one and nothing is in flight:
-  // how the dock is left (open, with the keyboard) goes with the page, and
-  // the workspace closed meanwhile closes now.
+  // Show the window in front, when there is one and nothing is in flight,
+  // in place of the one shown (the page stays: App `show`), as the
+  // editor's window switch: its plugins' state of the window read the
+  // first time, then they hear the switch (`active_window_changed`) and
+  // the buffer now active. The workspace closed meanwhile closes now.
   /** method move() => Promise<Undefined> */
   async move() {
     const to = this.front.at(0) ?? null;
     if (to === null || this.moving || this.preparing.has(to) || this.inFlight > 0 || this.busy > 0) return;
     this.moving = true;
-    const floats = this.editor.floats;
-    await rpc("chrome.dock_open", { open: floats.docked() }).catch((e) => { this.editor.report(`the dock: ${failure(e)}`); });
-    leaveDockFocused(floats.list.some((f) => f.place === "dock" && f.panel.active));
-    for (const id of this.closeOnLeave) {
-      await rpc("workspace.close", { workspace: id }).catch((e) => { this.editor.report(`closing workspace ${id}: ${failure(e)}`); });
+    const from = windowOf(this.editor);
+    try {
+      await this.loadWindowState(to);
+      await this.editor.showWindow(to);
+    } finally {
+      this.moving = false;
     }
-    for (const here of this.editor.workspaceId()) leaveWindow(here);
-    const url = new URL(location.href);
-    url.searchParams.set("ws", to);
-    url.searchParams.delete("open");
-    location.assign(url.href);
+    if (this.front.at(0) === to) this.front = [];
+    this.fire({ hook: "active_window_changed", args: { previous_id: from, active_id: to } });
+    // A section about the window left goes from the screen.
+    this.editor.sections.activated();
+    this.editor.announceActive();
+    const closing = this.closeOnLeave;
+    this.closeOnLeave = [];
+    for (const id of closing) await rpc("workspace.close", { workspace: id }).catch((e) => { this.editor.report(`closing workspace ${id}: ${failure(e)}`); });
+    // Put in front meanwhile: shown next.
+    this.scheduleMove();
   }
 
-  // The workspace this page views was closed (not by its plugins, which
-  // move first): the page goes to another.
-  /** method viewedClosed() => Undefined */
-  viewedClosed() {
+  // The workspace this page shows was closed (not by its plugins, which
+  // switch away first): another is shown in its place — the first left,
+  // else the home folder, opened (as the page starts: Workspaces
+  // `choose`).
+  /** method viewedClosed() => Promise<Undefined> */
+  async viewedClosed() {
     if (this.front.length > 0) return;
-    for (const w of windowsOf(this.editor, new Map()).slice(0, 1)) { this.front = [w.id]; this.scheduleMove(); return; }
-    location.assign(location.pathname);
+    this.front = [await this.editor.chooseWindow()];
+    this.scheduleMove();
   }
 
   // The user changed a buffer or typed into a terminal: the plugins hear
@@ -867,10 +876,8 @@ export class EditorPlugins {
   interacted() {
     const now = Date.now();
     if (now - this.interactedAt < INTERACTION_EVERY) return;
-    for (const id of this.editor.workspaceId()) {
-      this.interactedAt = now;
-      this.fire({ hook: "window_interaction", args: { window_id: id } });
-    }
+    this.interactedAt = now;
+    this.fire({ hook: "window_interaction", args: { window_id: windowOf(this.editor) } });
   }
 
   // A server event the plugins hear: as the editor's windows come and go
@@ -883,7 +890,8 @@ export class EditorPlugins {
   }
 
   // `closeWindow`: the server closes the workspace; the one this page
-  // views, as the page leaves it (the editor refuses the one in front).
+  // shows, once the page has switched away from it (the editor refuses
+  // the one in front).
   /** method closeWindow(plugin: String, id: WindowId) => Boolean */
   closeWindow(plugin, id) {
     if (this.preparing.delete(id)) {
@@ -892,14 +900,15 @@ export class EditorPlugins {
       return true;
     }
     if (id === this.activeWindow()) { logged(plugin, "closeWindow", new Error(`window ${id} is in front: switch away first`)); return false; }
-    if (this.editor.workspaceId().includes(id)) { this.closeOnLeave = [id]; return true; }
+    if (windowOf(this.editor) === id) { this.closeOnLeave = [id]; return true; }
     tracked(this, rpc("workspace.close", { workspace: id })).catch((e) => { logged(plugin, "closeWindow", e); });
     return true;
   }
 
   // A workspace opened with what a new window starts with: the agent
   // `command` runs in it (resumed later by `resume`), else the user's
-  // shell; adopting preparing window `adopt`, and in front, as the
+  // shell; adopting preparing window `adopt` (a new workspace takes its
+  // id: a folder open already is that workspace), and in front, as the
   // editor's new window is.
   /** method openWindow(
    *   spec: {
@@ -916,11 +925,12 @@ export class EditorPlugins {
       root: spec.root, name: spec.label === "" ? null : spec.label, trusted: true, host: spec.host,
       agent: spec.command.length > 0 ? shLine(spec.command) : null,
       agent_resume: spec.resume.length > 0 ? shLine(spec.resume) : null,
+      id: spec.adopt.at(0) ?? null,
     });
     const w = opened.workspace;
+    for (const id of spec.adopt) this.preparing.delete(id);
     this.editor.workspaceOpened(w);
     const terminal = opened.agent ?? (await rpc("term.open", { workspace: w.id })).term;
-    for (const id of spec.adopt) this.preparing.delete(id);
     this.front = [w.id];
     this.scheduleMove();
     return { workspace: w, terminal };
@@ -993,16 +1003,8 @@ export class EditorPlugins {
     this.dataDir = data_dir;
     this.homeDir = home_dir;
     this.dockReserved = dock_open;
-    this.dockFocusCarried = dockFocusedLeft();
     for (const e of errors) ed.report(`plugins: ${e}`);
-    // The window's plugin state, as the editor's window has it when it
-    // starts (a server that keeps no workspaces refuses it).
-    try {
-      const { state } = await rpc("window_state.get", {});
-      for (const [name, keys] of Object.entries(state)) this.windowState.set(name, new Map(Object.entries(keys)));
-    } catch (e) {
-      this.windowStateRefused = failure(e);
-    }
+    await this.loadWindowState(windowOf(ed));
     // The plugins' global state, as the editor reads it from its data
     // folder when it starts.
     const { state: global } = await rpc("global_state.get", {});
@@ -1022,12 +1024,22 @@ export class EditorPlugins {
     // The editor's `editor_initialized`, which it fires once its plugins
     // are loaded and it is made.
     this.fire({ hook: "editor_initialized", args: {} });
-    // This window entered from another (the page switched workspaces):
-    // the editor's `active_window_changed`, as its window switch fires it,
-    // before the buffer the user is on is announced.
-    for (const left of listOf(windowLeft())) {
-      const here = windowOf(ed);
-      if (left !== here) this.fire({ hook: "active_window_changed", args: { previous_id: left, active_id: here } });
+  }
+
+  // Window `id`'s plugin state, read the first time (as the editor's
+  // window has it when it starts; a server that keeps no workspaces
+  // refuses it).
+  /** method loadWindowState(id: WindowId) => Promise<Undefined> */
+  async loadWindowState(id) {
+    if (this.windowState.has(id) || this.windowStateRefused !== null) return;
+    try {
+      const { state } = await rpc("window_state.get", { workspace: id });
+      /** const held: Map<String, Map<String, PluginValue>> */
+      const held = new Map();
+      for (const [name, keys] of Object.entries(state)) held.set(name, new Map(Object.entries(keys)));
+      this.windowState.set(id, held);
+    } catch (e) {
+      this.windowStateRefused = failure(e);
     }
   }
 
@@ -1039,16 +1051,6 @@ export class EditorPlugins {
     // A dock held open that nothing was mounted in is let go, as the
     // editor lets its column go once its plugins are ready.
     this.dockReserved = false;
-    // The dock had the keyboard on the page switched from: after what the
-    // plugins asked as they were ready (the dock put up, without it), it
-    // takes it back, as the editor's dock keeps it across a switch; its
-    // plugin hears it (a re-focus).
-    if (!this.dockFocusCarried) return;
-    this.dockFocusCarried = false;
-    this.apply("(page)", "the dock's keyboard", async () => {
-      const floats = this.editor.floats;
-      for (const f of floats.list.filter((x) => x.place === "dock").slice(0, 1)) floats.control(f, "focus", 0);
-    });
   }
 
   // Run `f`, a command of `plugin`'s (`what`), in order with the commands
@@ -1228,15 +1230,16 @@ export class EditorPlugins {
     return true;
   }
 
-  // Plugin `plugin`'s window state `key` (none: undefined).
+  // Plugin `plugin`'s state `key` of the window shown (none: undefined).
   /** method readWindowState(plugin: String, key: String) => PluginValue | Undefined */
   readWindowState(plugin, key) {
     for (const why of listOf(this.windowStateRefused)) throw new Error(`getWindowState: ${why}`);
-    return found(this.windowState.get(plugin)).flatMap((m) => found(m.get(key))).at(0);
+    return found(this.windowState.get(windowOf(this.editor))).flatMap((w) => found(w.get(plugin))).flatMap((m) => found(m.get(key))).at(0);
   }
   // Set plugin `plugin`'s window state `key` (null or undefined: delete
-  // it): this window's here at once and on the server after; another
-  // window's (`windowId`: a workspace the server holds) on the server.
+  // it), of the window shown or another (`windowId`: a workspace the
+  // server holds): here at once for one whose state was read, and on the
+  // server after.
   /** method writeWindowState(
    *   plugin: String,
    *   key: String,
@@ -1247,11 +1250,10 @@ export class EditorPlugins {
     for (const why of listOf(this.windowStateRefused)) throw new Error(`setWindowState: ${why}`);
     const kept = value === null || value === undefined ? null : structuredClone(value);
     const window = windowId ?? windowOf(this.editor);
-    const own = window === windowOf(this.editor);
-    if (own) {
-      const state = this.windowState.get(plugin) ?? new Map();
+    for (const held of found(this.windowState.get(window))) {
+      const state = held.get(plugin) ?? new Map();
       if (kept === null) state.delete(key); else state.set(key, kept);
-      if (state.size === 0) this.windowState.delete(plugin); else this.windowState.set(plugin, state);
+      if (state.size === 0) held.delete(plugin); else held.set(plugin, state);
     }
     rpc("window_state.set", { plugin, key, value: kept, workspace: window }).catch((e) => { logged(plugin, "setWindowState", e); });
     return true;
@@ -1804,14 +1806,16 @@ export class EditorPlugins {
     const scope = fieldOf(o, "scope"), closable = fieldOf(o, "closable"), blurred = fieldOf(o, "startBlurred");
     /** let buffer: Number | Null */
     let buffer = null;
+    /** let window: WindowId | Null */
+    let window = null;
     if (scope.kind === "object") {
       const b = fieldOf(scope.fields, "buffer"), w = fieldOf(scope.fields, "window");
       if (b.kind === "number") buffer = b.value;
-      else if (w.kind === "number" && w.value !== windowOf(ed)) throw new Error(`mountSidebarSection: scope {window: ${w.value}} names a window this client does not show`);
+      else if (w.kind === "string") window = w.value;
     } else if (scope.kind !== "none" && !(scope.kind === "string" && scope.value === "editor")) {
       throw new Error("mountSidebarSection: its scope is not one the editor knows (`{buffer}`, `{window}` or \"editor\")");
     }
-    const s = ed.sections.mount(plugin, id, spec, title, Math.max(0, Math.floor(rows)), !(closable.kind === "boolean" && !closable.value), { buffer });
+    const s = ed.sections.mount(plugin, id, spec, title, Math.max(0, Math.floor(rows)), !(closable.kind === "boolean" && !closable.value), { buffer, window });
     if (!(blurred.kind === "boolean" && blurred.value)) ed.sections.focus(s);
     return true;
   }
@@ -2379,15 +2383,16 @@ export class EditorPlugins {
       // editor's own scan, on the workspace's host).
       discoverSubRepos: (root, maxDepth) => inOrder(this, plugin, "discoverSubRepos", async () => (await rpc("fs.sub_repos", { root, max_depth: typeof maxDepth === "number" ? maxDepth : null })).files),
       utf8ByteLength: (text) => byteLen(text),
-      // Each buffer open here (this client is one window).
+      // Each buffer open in the window shown (the plugins see that one).
       listBuffers: (windowId) => {
-        if (windowId !== undefined && windowId !== null && windowId !== windowOf(this.editor)) throw new Error(`listBuffers: this client has no window ${windowId}`);
+        if (windowId !== undefined && windowId !== null && windowId !== windowOf(this.editor)) throw new Error(`listBuffers: window ${windowId} is not the one shown`);
         return [...ed.buffers()].map((b) => this.bufferInfo(b));
       },
-      // The plugin's state of this window, kept with the workspace by the
-      // server (`window_state.*`: in its file, where the editor's windows
-      // keep theirs). Read as the plugins load, as the editor reads it
-      // when its window starts; a value set is read back at once.
+      // The plugin's state of the window shown, kept with the workspace by
+      // the server (`window_state.*`: in its file, where the editor's
+      // windows keep theirs). Read the first time the window is shown, as
+      // the editor reads it when its window starts; a value set is read
+      // back at once.
       getWindowState: (key) => this.readWindowState(plugin, key),
       setWindowState: (key, value, windowId) => this.writeWindowState(plugin, key, value, windowId ?? null),
       // A new file (its folders made): false when the path is there.
@@ -2473,14 +2478,14 @@ export class EditorPlugins {
       defineConfigStringArray: (name, options) => defineConfig("defineConfigStringArray", name, options),
       defineConfigMap: (name, options) => defineConfig("defineConfigMap", name, options),
       getPluginConfig,
-      // The editor's windows: the server's workspaces (this client's the
-      // one it views).
+      // The editor's windows: the server's workspaces (the one this page
+      // shows is the active one).
       listWindows: () => windowsOf(ed, this.preparing),
       // Every workspace is listed from the start.
       loadWorkspaces: async () => undefined,
       // The window in front, as the dock moves it (the page goes there).
       setActiveWindow: (id) => this.setFront(id),
-      // (No wipe: the page loads the other workspace.)
+      // (No wipe: the page shows the other window in place.)
       setActiveWindowAnimated: (id, _fromEdge) => this.setFront(id),
       // This client has no Next / Previous Window to order.
       setWindowCycleOrder: (ids) => { this.cycleOrder = [...ids]; return true; },
@@ -2501,13 +2506,17 @@ export class EditorPlugins {
       // its width in cells as the page lays it out (0: not open).
       dockOpen: () => ed.floats.docked() || this.dockReserved,
       dockCols: () => (ed.floats.docked() ? Math.floor(ed.floats.host.dockWidth() / ed.metrics().cw) : 0),
-      createPreparingWindow: async (o) => {
-        const id = `preparing:${this.nextPreparing++}`;
+      // A placeholder window, its id the server's (`window.mint`): the
+      // workspace opened for it takes it.
+      createPreparingWindow: (o) => tracked(this, (async () => {
+        /** const minted: MintedWindow */
+        const minted = await rpc("window.mint", {});
+        const id = minted.id;
         const made = { id, label: o.label, root: o.root, message: o.message ?? "", failed: false };
         this.preparing.set(id, made);
         if (o.activate === true) this.front = [id];
         return { windowId: id, bufferId: 0 };
-      },
+      })()),
       setWindowPreparing: (id, message, label, failed, done) => {
         const p = this.preparing.get(id);
         if (p === undefined) return true;
@@ -2538,7 +2547,7 @@ export class EditorPlugins {
         const resume = opts.resume ?? [];
         // Its name: the title asked for, else the terminal's own.
         const name = opts.title ?? null;
-        if (ed.workspaceId().includes(target)) {
+        if (windowOf(ed) === target) {
           const id = await ed.runInTerminal(name, command.length > 0 ? shLine(command) : null, resume.length > 0 ? shLine(resume) : null);
           return { terminalId: id, bufferId: 0, splitId: null };
         }

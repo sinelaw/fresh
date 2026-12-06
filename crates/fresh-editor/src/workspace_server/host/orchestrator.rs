@@ -368,6 +368,9 @@ pub struct Open<'a> {
     pub worktree: Option<WorktreePlan<'a>>,
     pub name: Option<&'a str>,
     pub folder: &'a str,
+    /// The id a new workspace takes (`window.mint`'s, for the window
+    /// prepared for it); none: a new one.
+    pub id: Option<&'a WindowId>,
 }
 
 impl<'a> Open<'a> {
@@ -383,6 +386,7 @@ impl<'a> Open<'a> {
             worktree: None,
             name: None,
             folder: "",
+            id: None,
         }
     }
 }
@@ -1098,8 +1102,17 @@ impl Orchestrator {
             }
             (None, Some(id)) => (self.wake(&id, Some(authority))?, false),
             (None, None) => {
+                if let Some(id) = o.id {
+                    if self.workspace(id).is_some() || self.asleep.lock().unwrap().contains_key(id)
+                    {
+                        fail!(BadRequest, "{id} is a workspace's id already");
+                    }
+                }
                 let seq = self.next.fetch_add(1, Ordering::SeqCst) + 1;
                 let mut meta = Meta::new(kept.clone().unwrap_or_default());
+                if let Some(id) = o.id {
+                    meta.stable_id = id.clone();
+                }
                 meta.name = o.name.filter(|n| !n.trim().is_empty()).map(str::to_string);
                 meta.folder = o.folder.to_string();
                 meta.worktree = worktree;
@@ -1637,9 +1650,19 @@ impl Orchestrator {
                     worktree,
                     name: name.as_deref(),
                     folder: &r.folder,
+                    id: r.id.as_ref(),
                 })?;
                 // The entry is the dock's whole record of it.
                 json!({ "workspace": session.entry(), "agent": agent })
+            }
+            // An id for a window being prepared, which its workspace takes
+            // when it opens: minted here, as the editor mints one.
+            msg::WindowMint::OP => {
+                self.known(client)?;
+                let _: msg::WindowMint = args(op, m)?;
+                json!(msg::MintedWindow {
+                    id: WindowId::generate()
+                })
             }
             msg::WorkspaceClose::OP => {
                 self.known(client)?;
@@ -2511,6 +2534,58 @@ pub(crate) mod tests {
             )
             .unwrap_err();
         assert_eq!(code_of(&agent), Code::Untrusted, "an agent needs trust");
+    }
+
+    /// A window prepared before its workspace opens has an id the server
+    /// minted (`window.mint`), and the workspace opened for it takes that
+    /// id (`workspace.open`'s `id`), as the editor's preparing window grows
+    /// into its workspace. An id that is a workspace's already is refused;
+    /// a folder open already is that workspace, with its own id.
+    #[test]
+    fn a_workspace_opened_for_a_prepared_window_takes_its_minted_id() {
+        let (d, other) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let orch = Orchestrator::new(None);
+        let w = open(&orch, other.path(), true);
+        let (c, mut rx) = client(&orch, &w.id);
+        let minted = wid(&orch.ask(&c, "window.mint", &json!({})).unwrap()["id"]);
+        let again = wid(&orch.ask(&c, "window.mint", &json!({})).unwrap()["id"]);
+        assert_ne!(minted, again, "each mint is a new id");
+        assert!(orch.workspace(&minted).is_none(), "no workspace yet");
+
+        let opened = orch
+            .ask(
+                &c,
+                "workspace.open",
+                &json!({"root": d.path(), "trusted": true, "id": minted}),
+            )
+            .unwrap();
+        assert_eq!(opened["workspace"]["id"], minted.as_str());
+        assert_eq!(
+            orch.workspace(&minted).unwrap().ws.root,
+            d.path().canonicalize().unwrap()
+        );
+        assert!(events(&mut rx)
+            .iter()
+            .any(|e| e["ev"] == "workspace.added" && e["workspace"]["id"] == minted.as_str()));
+
+        let taken = orch
+            .ask(
+                &c,
+                "workspace.open",
+                &json!({"root": d.path().join("."), "id": again}),
+            )
+            .unwrap();
+        assert_eq!(
+            taken["workspace"]["id"],
+            minted.as_str(),
+            "the folder's own"
+        );
+        let sub = d.path().join("sub");
+        std::fs::create_dir(&sub).unwrap();
+        let reused = orch
+            .ask(&c, "workspace.open", &json!({"root": sub, "id": w.id}))
+            .unwrap_err();
+        assert_eq!(code_of(&reused), Code::BadRequest);
     }
 
     #[test]

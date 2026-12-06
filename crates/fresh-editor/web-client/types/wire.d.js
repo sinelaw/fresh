@@ -322,6 +322,8 @@
 // Whether an operation that may be skipped (`ignore_existing`) was made.
 /** type Made = {made: Boolean} */
 
+/** type MintedWindow = {id: WindowId} */
+
 // None when the name stands for no file of a known language. `syntax`:
 // the grammar its text is highlighted with (none for a language only
 // tree-sitter knows).
@@ -555,6 +557,13 @@
 /** type Walked = {path: HostPathBuf, rel: String, entry_type: EntryType, metadata: FileMetadata} */
 
 /** type Watching = {watch: Number} */
+
+// A window's id: the durable identity (`ws-…`) of its workspace — a
+// project-rooted unit of editor state (file tree, language servers,
+// splits, buffers) the user switches between as a whole. It is unique
+// across processes and machines and kept across restarts, so it still
+// names the same workspace after the editor comes back.
+/** type WindowId = String */
 
 /** type WindowState = {state: Dict<Dict<Json>>} */
 

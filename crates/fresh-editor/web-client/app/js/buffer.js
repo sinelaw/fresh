@@ -646,7 +646,7 @@ export class Buffer {
   async textAsync(s, e) {
     const t = this.textRange(s, e);
     if (t != null) return t;
-    for (const f of fileOf(this.source)) return fromWire((await rpc("doc.text", { doc: f.doc, start: s, end: e })).text);
+    for (const f of fileOf(this.source)) return fromWire((await rpc("doc.text", { workspace: f.workspace, doc: f.doc, start: s, end: e })).text);
     return "";
   }
 
@@ -777,7 +777,7 @@ export class Buffer {
     for (const p of f.fetching) return p.then(() => this.fetchWindow(f, pos, after));
     // A file read whole arrives whole (but for a line longer than the
     // server reads at once); a huge one a window at a time.
-    const args = { doc: f.doc, around: pos, before: WINDOW_BEFORE, after: Math.max(WINDOW_AFTER, after * 2), bytes: this.large ? WINDOW_BYTES : null };
+    const args = { workspace: f.workspace, doc: f.doc, around: pos, before: WINDOW_BEFORE, after: Math.max(WINDOW_AFTER, after * 2), bytes: this.large ? WINDOW_BYTES : null };
     const fetching = (async () => {
       for (;;) {
         await until(f, () => synced(f));
@@ -808,11 +808,11 @@ export class Buffer {
     const batch = f.pending;
     f.inflight = [batch];
     f.pending = [];
-    rpc("doc.edit", { doc: f.doc, base: f.version, ops: batch.map(wireOp) }).catch(async (e) => {
+    rpc("doc.edit", { workspace: f.workspace, doc: f.doc, base: f.version, ops: batch.map(wireOp) }).catch(async (e) => {
       // Refused: this replica has edits the document never will. It starts
       // again from the document as the server has it.
       const message = `${this.name}: the server refused an edit (${failure(e)}); reloaded`;
-      try { this.emit(refusedNews(message, await rpc("doc.info", { doc: f.doc }))); }
+      try { this.emit(refusedNews(message, await rpc("doc.info", { workspace: f.workspace, doc: f.doc }))); }
       catch (e2) { this.emit(errorNews(`${message}; and could not reload it: ${failure(e2)}`)); }
     });
   }
@@ -870,7 +870,7 @@ export class Buffer {
   async save(force) {
     for (const f of fileOf(this.source)) {
       await whenSynced(f);
-      const o = await attempt("doc.save", { doc: f.doc, force });
+      const o = await attempt("doc.save", { workspace: f.workspace, doc: f.doc, force });
       if (o.kind === "refused") return [o];
       this.modified = o.value.modified;
     }
@@ -895,10 +895,11 @@ export class Buffer {
 
 // ---------------------------------------------------------------- file
 
-// A buffer for a server document (`doc.open`'s answer), its markers in
-// module `wasm`.
-export function fileBuffer(info, wasm) {
-  const b = new Buffer(fileSource(replicaAt(info.doc, info.version)), wasm);
+// A buffer for a server document of workspace `workspace` (`doc.open`'s
+// answer), its markers in module `wasm`.
+/** function fileBuffer(info: DocInfo, wasm: Wasm, workspace: WindowId) => Buffer */
+export function fileBuffer(info, wasm, workspace) {
+  const b = new Buffer(fileSource(replicaAt(workspace, info.doc, info.version)), wasm);
   b.setInfo(info);
   b.len = info.len;
   b.large = info.large;
@@ -907,9 +908,10 @@ export function fileBuffer(info, wasm) {
   return b;
 }
 
-// A new replica of document `doc` at log version `version`.
-/** function replicaAt(doc: Number, version: Number) => Replica */
-function replicaAt(doc, version) { return { doc, version, inflight: [], pending: [], from: version, recent: noLog(), fetching: [], waiting: noWaiting() }; }
+// A new replica of workspace `workspace`'s document `doc` at log version
+// `version`.
+/** function replicaAt(workspace: WindowId, doc: Number, version: Number) => Replica */
+function replicaAt(workspace, doc, version) { return { workspace, doc, version, inflight: [], pending: [], from: version, recent: noLog(), fetching: [], waiting: noWaiting() }; }
 /** function noWaiting() => (() => Boolean)[] */
 function noWaiting() { return []; }
 // Every local edit has been sequenced by the server.

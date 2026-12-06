@@ -421,7 +421,11 @@ Operations:
   text}]}`; a download's answer comes later, to every client, as the
   `detection.rules` event. One set for the process: every client shows the
   server's reading.
-- `workspace.open` (`{root, host, trusted, agent, worktree, name, folder}`; `host`
+- `window.mint` (`{}`): a new window's id (`{id}`), minted as the editor
+  mints one (`WindowId::generate`), for a window prepared before its
+  workspace is opened; `workspace.open` naming it (`id`) opens the
+  workspace under it.
+- `workspace.open` (`{root, host, trusted, agent, worktree, name, folder, id}`; `host`
   is `{kind: "local"}`, `{kind: "ssh", target, identity, options}` (an
   identity file and more `ssh` arguments, both optional), `{kind: "container", id}`
   or `{kind: "agent"}`; `~` is the home folder on that host; a folder
@@ -430,7 +434,9 @@ Operations:
   `agent_resume` takes it up again after a restart;
   `worktree: {branch, base}` makes a new git worktree of the folder's
   repository and opens that, also `trusted` only; `name` and `folder` place
-  it in the dock; answers `{workspace, agent}`), `workspace.close`
+  it in the dock; `id`, from `window.mint`, is the id a newly opened
+  workspace takes (refused when another workspace has it); answers
+  `{workspace, agent}`), `workspace.close`
   (`{workspace, discard, remove_worktree}`: stops its terminals, processes
   and language servers; refused with `unsaved` while it holds unsaved
   documents, unless `discard`; `remove_worktree` deletes its worktree, the
@@ -640,7 +646,7 @@ Operations:
   editor's `false`: a name it refuses, or a failed write). The page reads
   it as its plugins load and answers them at once, writing through
 - `chrome.dock_open` (`{open}`): the dock's state the editor remembers
-  for its next launch (open or closed), as the page leaves it.
+  for its next launch (open or closed), sent as the dock opens or closes.
 - `env.get` (`{name}`): an environment variable of the server's, where
   its programs run (`editor.getEnv`), `{value}` (null: unset).
   `plugins.list` also gives the home folder (`home_dir`,
@@ -830,10 +836,19 @@ One server, many workspaces — the editor's Orchestrator. Each workspace is
 a folder on a host (this machine, an SSH host, a container, the local
 agent) with its own trust, files, terminals, agents and language servers.
 A browser tab shows one at a time, named by its id in the address
-(`?ws=<id>`; the server's first when it names none the server has);
-switching loads the page for the other one, so its tabs, splits,
-terminals and plugins come back as this browser left them and never mix
-with another's. Two tabs can show two workspaces side by side.
+(`?ws=<id>`, kept on the one shown with `history.replaceState`; the
+server's first when it names none the server has). Switching is in place:
+the page is not loaded again. Each workspace the page has shown is a
+window of its own (`app/js/editor_window.js`, held by its id): its
+buffers, documents, splits, terminals, Go Back history, layout memory and
+explorer tree, made the first time it is shown and kept until its
+workspace closes or the page goes. The editor's settings, keymap,
+configuration, module and plugins are the page's, shared by every window.
+A window not shown still hears its workspace's events (a terminal another
+client opens there, a file a language server edits) and keeps them; only
+the one shown draws, and the plugins hear only its buffers' events. A
+switch saves nothing: an unsaved edit stays unsaved in its window. Two
+tabs can show two workspaces side by side.
 
 The dock, New Workspace, Run Agent, Import Sessions, the machines and
 repositories, attention and Jump to Attention are the editor's own
@@ -846,29 +861,34 @@ editor's windows are the server's workspaces:
   `workspace.status`; the plugin reads it from `workspace_server_event`),
   and `window_created` / `window_closed` fire as the server adds and
   removes them.
-- `setActiveWindow` puts one in front: the page goes to it once the
+- `setActiveWindow` puts one in front: the page shows it once the
   plugins' work in flight is done (awaited calls and `delay`; a timer is
-  not work), taking the dock's open state and keyboard with it.
+  not work), and the plugins hear `active_window_changed`
+  (`{previous_id, active_id}`); `activeWindow` and `listWindows` say so
+  from then.
 - `createWindowWithTerminal` and `attachRemoteAgent` (SSH) open a
   workspace with its agent (`workspace.open`), in front;
   `createPreparingWindow` is a placeholder the page keeps until one of
-  them adopts it (its id, `preparing:<n>`, is the page's own: the
-  workspace opened for it has the server's). `createTerminal` opens a
-  terminal in the page's workspace (in a tab) or another (`term.open`
-  naming it).
-- `closeWindow` closes one (the page's own as the page leaves it),
+  them adopts it: its id is minted by the server (`window.mint`, the
+  editor's `WindowId::generate`), and the workspace opened for it takes
+  that id (`workspace.open`'s `id`). `createTerminal` opens a terminal in
+  the workspace shown (in a tab) or another (`term.open` naming it).
+- `closeWindow` closes one (the one shown as any other),
   `signalWindow` signals its terminals (`workspace.signal`),
   `deleteWorkspace` forgets a folder (`workspace.forget`).
 - The dock opens at launch as the editor's does (`plugins.list`'s
-  `dock_open`), and its state is remembered for the next
-  (`chrome.dock_open`). Alt+O (`toggle_dock_focus`) moves the keyboard to
+  `dock_open`), and its state is remembered for the next whenever it
+  opens or closes (`chrome.dock_open`). It is the page's, not a
+  window's: it stays as it is across a switch. Alt+O (`toggle_dock_focus`) moves the keyboard to
   it and back, or opens it; the workspace's name in the top bar opens it.
 
 The page's own part (`app/js/workspaces.js`): the list `hello` gave, kept
-up to date from the server's news, the page's title and its workspace's
-terminals' states for its tabs. (A workspace's work is seen,
-`workspace.seen`, as the plugin sees it: when it comes in front.) A page whose workspace was
-closed goes to another; with none open, the user's home folder is opened.
+up to date from the server's news, the page's title and each workspace's
+terminals' states for its window's tabs. (A workspace's work is seen,
+`workspace.seen`, as the plugin sees it: when it comes in front.) When the
+workspace shown is closed, the page switches in place to the first one
+left; with none open, the user's home folder is opened, as at start
+(`Workspaces.choose`). Another closed workspace's window goes.
 
 The registry — workspaces with their names, folders, pins, trust,
 worktrees, and the dock's folders — is the editor's

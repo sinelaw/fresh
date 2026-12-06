@@ -7,7 +7,10 @@
 //
 // Events come on these channels: `on` (no payload: "app.ready", "escape",
 // "workspace.trusted", "theme.changed", "explorer.slots": the editor
-// plugins' file-explorer decorations or slots changed), `onBuffer`
+// plugins' file-explorer decorations or slots changed, "window.shown":
+// another workspace's window is shown, in place of the one shown before;
+// what this API says of the workspace and its buffers is now that one's),
+// `onBuffer`
 // ("buffer.changed" with its ops — `onBufferChanged` —, "buffer.saved", "buffer.activated", "buffer.info",
 // "buffer.opened" (a file's buffer, made), "buffer.synced" (its text is
 // its file's again: saved by another client, or reloaded),
@@ -78,16 +81,19 @@ export { textWidth } from "./clusters.js";
 export function textLines(L) { return L.lines[L.lines.length - 1] === "" ? L.lines.slice(0, -1) : L.lines; }
 
 // The application's buffer a handle is of (none once it is closed).
-const held = (app, buffer) => app.buffers.get(buffer.id);
+const held = (app, buffer) => app.win.buffers.get(buffer.id);
 // The server document of the buffer a handle names (none: it is gone, or
 // virtual).
 const docOfHeld = (app, buffer) => found(held(app, buffer)).flatMap((b) => listOf(b.doc)).at(0) ?? null;
 
 // ---------------------------------------------------------------- the workspace
 
-export const root = (app) => app.root;
-export const hostName = (app) => app.hostName;
-export const trusted = (app) => app.trusted;
+// The window shown: its workspace's id, which a plugin keeps its state
+// of each workspace by.
+export const windowId = (app) => app.win.id;
+export const root = (app) => app.win.root;
+export const hostName = (app) => app.win.hostName;
+export const trusted = (app) => app.win.trusted;
 // The settings (a plugin may change them, then saveSettings).
 export const settings = (app) => app.settings;
 // Keep a change a plugin made to the settings (the editor's in its config,
@@ -174,13 +180,13 @@ export const onLspRefresh = (app, f) => app.host.onRefresh((language, what) => {
 // ---------------------------------------------------------------- buffers and views
 
 export const activeBuffer = (app) => { const v = app.view(); return v ? bufferHandle(app, v.buf) : null; };
-export const buffers = (app) => [...app.buffers.values()].map((b) => bufferHandle(app, b));
-export const bufferById = (app, id) => { const b = app.buffers.get(id); return b === undefined ? null : bufferHandle(app, b); };
-export const bufferByPath = (app, path) => { const b = [...app.buffers.values()].find((x) => filePath(x.origin).includes(path)); return b === undefined ? null : bufferHandle(app, b); };
+export const buffers = (app) => [...app.win.buffers.values()].map((b) => bufferHandle(app, b));
+export const bufferById = (app, id) => { const b = app.win.buffers.get(id); return b === undefined ? null : bufferHandle(app, b); };
+export const bufferByPath = (app, path) => { const b = [...app.win.buffers.values()].find((x) => filePath(x.origin).includes(path)); return b === undefined ? null : bufferHandle(app, b); };
 // `at`: OpenOptions (types/fresh.d.js).
-export const open = async (app, path, at) => (await app.files.open(path, at)).map((v) => bufferHandle(app, v.buf)).at(0) ?? null;
+export const open = async (app, path, at) => (await app.win.files.open(path, at)).map((v) => bufferHandle(app, v.buf)).at(0) ?? null;
 // The buffer for a file, without showing it.
-export const load = async (app, path) => bufferHandle(app, await app.loadFile(path));
+export const load = async (app, path) => bufferHandle(app, await app.loadFile(app.win, path));
 // A VirtualOptions (types/fresh.d.js).
 export const createVirtual = (app, o) => bufferHandle(app, app.createVirtual(o));
 export const show = (app, buffer, place) => { const b = held(app, buffer); if (b !== undefined) app.showBuffer(b, place, { preview: null, focus: true }); };
@@ -357,7 +363,7 @@ export const lspPosition = (app, buffer, pos) => { const b = held(app, buffer); 
 // covers the byte at its position), by start.
 export const diagnostics = (app, buffer, start, end) => found(held(app, buffer)).flatMap((b) => b.decor.diagsIn(start, end)).map((d) => ({ start: d.start, end: d.end, severity: d.severity, message: d.message, source: d.source }));
 // The languages with a server on the host.
-export const lspLanguages = (app) => [...app.lspLanguages];
+export const lspLanguages = (app) => [...app.win.lspLanguages];
 // Which servers run: {language: running}.
 export const lspStatus = (_app) => rpc("lsp.status", {});
 // Stop a language's server (until restarted), or start it again; both

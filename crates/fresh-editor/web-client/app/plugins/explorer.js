@@ -87,25 +87,49 @@ function copiedClip(paths) { return { kind: "copy", paths }; }
 /** function cutClip(paths: String[]) => Clip */
 function cutClip(paths) { return { kind: "cut", paths }; }
 
+// A folder's entry, as the server lists it (`fs.list`).
+/** type Entry = {
+ *   name: String,
+ *   path: String,
+ *   dir: Boolean,
+ *   ignored: Boolean,
+ *   symlink: Boolean,
+ *   hidden: Boolean,
+ * } */
+// A workspace's tree as the explorer holds it (one per window: the window
+// shown's is drawn): its window and root, the folders open and their
+// entries as the server lists them (dir -> entries), the rows, the
+// selection, what is copied or cut, each row's slots as the server
+// resolved them last (by the editor's slot resolver, with the editor
+// plugins' decorations and overrides: path -> its leading slot, badge,
+// badge tooltip and name colour), the folders watched (dir -> the watch's
+// stop, once it is set up), and whether a folder of it changed while it
+// was not shown.
+/** function treeOf(window: WindowId, root: String) => {
+ *   window: WindowId,
+ *   root: String,
+ *   open: Set<String>,
+ *   children: Map<String, Entry[]>,
+ *   rows: Row[],
+ *   sel: Sel,
+ *   clip: Clip,
+ *   slots: Map<String, ExplorerRowSlot>,
+ *   watching: Map<String, Promise<() => Undefined>>,
+ *   stale: Boolean,
+ * } */
+function treeOf(window, root) {
+  return { window, root, open: new Set(), children: new Map(), rows: [], sel: NO_SEL, clip: NO_CLIP, slots: new Map(), watching: new Map(), stale: false };
+}
+
 export function activate(app) {
-  const root = fresh.root(app);
-  const open = new Set();
-  const children = new Map(); // dir -> entries, as the server lists them
-  /** let rows: Row[] */
-  let rows = [];
-  /** let sel: Sel */
-  let sel = NO_SEL;
-  /** let clip: Clip */
-  let clip = NO_CLIP;
+  // The tree shown: the window shown's (`window.shown` brings another's).
+  let t = treeOf(fresh.windowId(app), fresh.root(app));
+  // Every window's tree, made the first time it is shown.
+  const trees = [t];
   // What the tree shows besides the rest: dotfiles, and files the ignore
   // rules leave out (dimmed when shown); the editor's settings
   // (`file_explorer.show_hidden`, `show_gitignored`).
   const flags = () => fresh.settings(app).flags;
-  // Each row's slots as the server resolved them last (by the editor's
-  // slot resolver, with the editor plugins' decorations and overrides):
-  // path -> its leading slot, badge, badge tooltip and name colour.
-  /** let slots: Map<String, ExplorerRowSlot> */
-  let slots = new Map();
   // The rows' slots asked again (the rows, the plugins' entries, the
   // theme or the unsaved files changed), and the tree drawn with them when
   // they differ. One question at a time; one more asked after it when
@@ -114,17 +138,18 @@ export function activate(app) {
   const resolveSlots = async () => {
     if (asking) { askAgain = true; return; }
     asking = true;
+    const tree = t;
     try {
-      const shown = rows;
+      const shown = tree.rows;
       const unsaved = fresh.buffers(app).filter((b) => b.modified()).flatMap((b) => b.path());
       const theme = fresh.themeKey(app);
-      const answer = await fresh.explorerRows(app, theme, shown.map((r) => ({ path: r.path, dir: r.dir, expanded: open.has(r.path), symlink: r.symlink, hidden: r.hidden })), unsaved);
+      const answer = await fresh.explorerRows(app, theme, shown.map((r) => ({ path: r.path, dir: r.dir, expanded: tree.open.has(r.path), symlink: r.symlink, hidden: r.hidden })), unsaved);
       /** const next: Map<String, ExplorerRowSlot> */
       const next = new Map();
       shown.forEach((r, i) => { next.set(r.path, answer[i]); });
-      const same = next.size === slots.size && [...next].every(([p, x]) => JSON.stringify(slots.get(p)) === JSON.stringify(x));
-      slots = next;
-      if (!same) draw();
+      const same = next.size === tree.slots.size && [...next].every(([p, x]) => JSON.stringify(tree.slots.get(p)) === JSON.stringify(x));
+      tree.slots = next;
+      if (!same && tree === t) draw();
     } catch (e) {
       fresh.message(app, `Explorer: ${fresh.errorText(e)}`);
     } finally {
@@ -137,8 +162,8 @@ export function activate(app) {
   const makePanel = () => {
     const p = fresh.panel(app, { id: "explorer", title: "Explorer", place: "sidebar", onClose: null });
     p.actions([
-      { icon: "+", title: "New File…", run: () => ops.newFile(dirOf(root, current())) },
-      { icon: "⊞", title: "New Folder…", run: () => ops.newFolder(dirOf(root, current())) },
+      { icon: "+", title: "New File…", run: () => ops.newFile(dirOf(t.root, current())) },
+      { icon: "⊞", title: "New Folder…", run: () => ops.newFolder(dirOf(t.root, current())) },
       { icon: "⟳", title: "Refresh", run: () => refresh() },
       { icon: "⊟", title: "Collapse All", run: () => fresh.run(app, "explorer.collapseAll") },
     ]);
@@ -147,23 +172,30 @@ export function activate(app) {
   let panel = makePanel();
 
   const load = async (dir) => {
+    const tree = t;
     // A folder that can't be listed shows nothing in it, and says why.
-    try { children.set(dir, await fresh.list(app, dir)); }
-    catch (e) { children.set(dir, []); fresh.message(app, `Explorer: ${dir} can't be listed: ${fresh.errorText(e)}`); }
+    try { tree.children.set(dir, await fresh.list(app, dir)); }
+    catch (e) { tree.children.set(dir, []); fresh.message(app, `Explorer: ${dir} can't be listed: ${fresh.errorText(e)}`); }
   };
   // Every shown folder is watched, so files made or removed outside the
-  // editor (a terminal, git, another client) appear: dir -> the watch's
-  // stop, once it is set up.
-  const watching = new Map();
+  // editor (a terminal, git, another client) appear. A change to a tree
+  // not shown marks it stale: it is listed again when it is shown.
   const expand = async (dir) => {
-    open.add(dir);
+    const tree = t;
+    tree.open.add(dir);
     await load(dir);
-    if (!watching.has(dir)) watching.set(dir, fresh.watch(app, dir, async () => { await load(dir); render(); }));
+    if (!tree.watching.has(dir)) {
+      tree.watching.set(dir, fresh.watch(app, dir, async () => {
+        if (tree !== t) { tree.stale = true; return; }
+        await load(dir);
+        render();
+      }));
+    }
   };
   const collapse = (dir) => {
-    open.delete(dir);
-    const stop = watching.get(dir);
-    watching.delete(dir);
+    t.open.delete(dir);
+    const stop = t.watching.get(dir);
+    t.watching.delete(dir);
     if (stop) stop.then((f) => { f(); });
   };
   // The rows: the open folders' entries, as a tree.
@@ -171,41 +203,41 @@ export function activate(app) {
   const tree = () => {
     const out = [];
     const walk = (dir, depth) => {
-      const list = children.get(dir);
+      const list = t.children.get(dir);
       if (!list) return;
       for (const e of list) {
         if (!visible(e)) continue;
         out.push({ name: e.name, path: e.path, dir: e.dir, ignored: e.ignored, symlink: e.symlink, hidden: e.hidden, depth });
-        if (e.dir && open.has(e.path)) walk(e.path, depth + 1);
+        if (e.dir && t.open.has(e.path)) walk(e.path, depth + 1);
       }
     };
-    walk(root, 0);
+    walk(t.root, 0);
     return out;
   };
-  const marked = (p) => sel.marks.length > 1 && sel.marks.includes(p);
+  const marked = (p) => t.sel.marks.length > 1 && t.sel.marks.includes(p);
   // Select row `r` as a press or a key asks: alone, toggled (`ctrl`), or
   // the range from the anchor (`shift`). The list is drawn again only when
   // the marked rows change (a redraw replaces the row under the pointer,
   // and its click never arrives): returns whether it was.
   const pick = (r, shift, ctrl) => {
-    const before = sel.marks.length > 1 ? sel.marks.join("\n") : "";
-    sel = shift ? selectRange(sel, rows, r.path) : ctrl ? selectToggled(sel, r.path) : selectOnly(r.path);
-    const after = sel.marks.length > 1 ? sel.marks.join("\n") : "";
+    const before = t.sel.marks.length > 1 ? t.sel.marks.join("\n") : "";
+    t.sel = shift ? selectRange(t.sel, t.rows, r.path) : ctrl ? selectToggled(t.sel, r.path) : selectOnly(r.path);
+    const after = t.sel.marks.length > 1 ? t.sel.marks.join("\n") : "";
     if (after !== before) render();
   };
   // Whether a press or a key `e` (if any) holds Shift, or Ctrl (Cmd).
   const shiftOf = (e) => e !== undefined && e.shiftKey;
   const ctrlOf = (e) => e !== undefined && (e.ctrlKey || e.metaKey);
-  const targets = (r) => targetsOf(sel, rows, r);
+  const targets = (r) => targetsOf(t.sel, t.rows, r);
   const named = (list) => (list.length === 1 ? list[0].name : `${list.length} items`);
-  const cutPending = (r) => { const c = clip; return c.kind === "cut" && c.paths.includes(r.path); };
+  const cutPending = (r) => { const c = t.clip; return c.kind === "cut" && c.paths.includes(r.path); };
   // A row as drawn: its indent and folder arrow, its leading slot (a
   // file-type icon, or a plugin's), its name (in the colour a decoration
   // gives it) and its badge.
   const rowNode = (r) => {
-    const x = slots.get(r.path);
+    const x = t.slots.get(r.path);
     const dim = r.ignored || cutPending(r);
-    const lead = " ".repeat(r.depth * 2) + (r.dir ? (open.has(r.path) ? "▾ " : "▸ ") : "  ");
+    const lead = " ".repeat(r.depth * 2) + (r.dir ? (t.open.has(r.path) ? "▾ " : "▸ ") : "  ");
     const out = [ui.text({ ...ui.TEXT, mono: true, dim }, lead)];
     if (x !== undefined) {
       for (const l of listOf(x.leading)) out.push(ui.text({ ...ui.TEXT, mono: true, dim, color: listOf(l.fg) }, l.text + " ".repeat(Math.max(0, l.width - textWidth(l.text)))));
@@ -222,16 +254,16 @@ export function activate(app) {
     return ui.row(ui.BOX, out);
   };
   const render = () => {
-    rows = tree();
+    t.rows = tree();
     draw();
     resolveSlots();
   };
   const draw = () => {
-    const idx = Math.max(0, rows.findIndex((r) => r.path === sel.cursor));
+    const idx = Math.max(0, t.rows.findIndex((r) => r.path === t.sel.cursor));
     panel.render(ui.list({
       // Files the ignore rules leave out, and what is cut and not yet
       // pasted, are shown dimmed.
-      ...ui.listProps("tree", rows, rowNode),
+      ...ui.listProps("tree", t.rows, rowNode),
       selected: [idx],
       // Folders of the top row stay pinned (the UI kit's tree rows).
       depth: [(r) => r.depth],
@@ -243,13 +275,13 @@ export function activate(app) {
       // may be dragged); its click selects the row alone.
       onSelect: (r, _i, how, e) => {
         const shift = shiftOf(e), ctrl = ctrlOf(e);
-        if (how === "mouse" && !shift && !ctrl && marked(r.path)) { sel = cursorOn(sel, r.path); return; }
+        if (how === "mouse" && !shift && !ctrl && marked(r.path)) { t.sel = cursorOn(t.sel, r.path); return; }
         pick(r, shift, ctrl);
         if (how === "key" && !r.dir && !shift && !ctrl) showFile(r, true);
       },
       onActivate: (r, _i, how, e) => {
         if (shiftOf(e) || ctrlOf(e)) return;
-        if (how === "click" && sel.marks.length > 1) pick(r, false, false);
+        if (how === "click" && t.sel.marks.length > 1) pick(r, false, false);
         activate(r, how);
       },
       activateOnClick: true,
@@ -259,37 +291,37 @@ export function activate(app) {
       // a file in it, or the space below: the root) to move it there.
       drop: [{
         canDrop: (r, onto) => {
-          const to = dirOf(root, onto.at(0));
+          const to = dirOf(t.root, onto.at(0));
           return targets(r).every((x) => to !== parentOf(x.path) && to !== x.path && !to.startsWith(x.path + "/"));
         },
-        onDrop: (r, onto) => { ops.move(targets(r), dirOf(root, onto.at(0))); },
+        onDrop: (r, onto) => { ops.move(targets(r), dirOf(t.root, onto.at(0))); },
       }],
     }));
   };
   const refresh = async () => {
-    await load(root);
-    for (const d of open) if (d !== root) await load(d);
+    await load(t.root);
+    for (const d of t.open) if (d !== t.root) await load(d);
     render();
   };
   // A folder opens or closes (on its first click); a file opens in the
   // preview tab on a click, and in a tab of its own, with the keyboard,
   // on a double-click or Enter.
   const activate = async (r, how) => {
-    sel = cursorOn(sel, r.path);
+    t.sel = cursorOn(t.sel, r.path);
     if (r.dir) {
       if (how === "double") return;
-      if (open.has(r.path)) collapse(r.path);
+      if (t.open.has(r.path)) collapse(r.path);
       else await expand(r.path);
       render();
     } else showFile(r, how === "click");
   };
   const showFile = (r, preview) => fresh.open(app, r.path, { line: null, column: 1, place: "tab", preview, focus: !preview });
   const parentOf = fresh.parentOf;
-  const rel = (p) => (p === root ? "the workspace's root" : fresh.shownFrom(root, p));
+  const rel = (p) => (p === t.root ? "the workspace's root" : fresh.shownFrom(t.root, p));
   // A file or folder the explorer changed on disk: the editor's
   // `after_file_explorer_change` (once per operation, with one path).
   const changed = (path) => { fresh.emitPath(app, "explorer.changed", path); };
-  const forget = (path) => { for (const d of [...open]) if (d === path || d.startsWith(path + "/")) collapse(d); };
+  const forget = (path) => { for (const d of [...t.open]) if (d === path || d.startsWith(path + "/")) collapse(d); };
   // Run `f` on each of `list`, one after the other; says what failed.
   /** const each: (Named[], (Named) => Promise<Undefined>) => Promise<Number> */
   const each = async (list, f) => {
@@ -308,7 +340,7 @@ export function activate(app) {
       await fresh.create(app, p, false);
       changed(p);
       await expand(dir);
-      sel = selectOnly(p);
+      t.sel = selectOnly(p);
       await refresh();
       fresh.open(app, p, { line: null, column: 1, place: "tab", preview: null, focus: true });
     },
@@ -326,7 +358,7 @@ export function activate(app) {
       const to = r.path.replace(/[^/]*$/, name);
       await fresh.rename(app, r.path, to);
       changed(to);
-      sel = selectOnly(to);
+      t.sel = selectOnly(to);
       await refresh();
     },
     remove: async (list) => {
@@ -335,21 +367,21 @@ export function activate(app) {
       if (!(await fresh.confirm(app, `Delete ${named(list)}${folders ? " and everything in them" : ""}?`, "Delete"))) return;
       const n = await each(list.map(namedOf), async (x) => { await fresh.remove(app, x.path); forget(x.path); });
       if (n) changed(list[0].path);
-      sel = NO_SEL;
+      t.sel = NO_SEL;
       await refresh();
       if (n) fresh.message(app, `Deleted ${n === list.length ? named(list) : `${n} of ${list.length} items`}`);
     },
-    copy: (list) => { if (list.length) { clip = copiedClip(list.map((x) => x.path)); render(); fresh.message(app, `Copied ${named(list)}`); } },
-    cut: (list) => { if (list.length) { clip = cutClip(list.map((x) => x.path)); render(); fresh.message(app, `Cut ${named(list)}`); } },
+    copy: (list) => { if (list.length) { t.clip = copiedClip(list.map((x) => x.path)); render(); fresh.message(app, `Copied ${named(list)}`); } },
+    cut: (list) => { if (list.length) { t.clip = cutClip(list.map((x) => x.path)); render(); fresh.message(app, `Cut ${named(list)}`); } },
     // Paste into folder `dest`: copies get a free name there; a cut moves
     // (back into its own folder: the cut is given up).
     paste: async (dest) => {
-      const c = clip;
+      const c = t.clip;
       if (c.kind === "none") return;
       const list = c.paths.map((p) => ({ path: p, name: fresh.baseName(p) }));
       if (c.kind === "cut") {
         await each(list.filter((x) => parentOf(x.path) !== dest), async (x) => { await fresh.rename(app, x.path, `${dest}/${x.name}`); forget(x.path); });
-        clip = NO_CLIP;
+        t.clip = NO_CLIP;
       } else await each(list, async (x) => { await fresh.copy(app, x.path, dest); });
       changed(dest);
       await expand(dest);
@@ -362,7 +394,7 @@ export function activate(app) {
       const n = await each(list.map(namedOf), async (x) => { await fresh.rename(app, x.path, `${to}/${x.name}`); forget(x.path); });
       if (n) changed(to);
       await expand(to);
-      sel = selectPaths(list.map((x) => `${to}/${x.name}`));
+      t.sel = selectPaths(list.map((x) => `${to}/${x.name}`));
       await refresh();
       if (n) fresh.message(app, `Moved ${n === list.length ? named(list) : `${n} of ${list.length} items`} into ${rel(to)}`);
     },
@@ -372,27 +404,27 @@ export function activate(app) {
     const list = targets(r);
     const many = list.length > 1 ? ` (${list.length})` : "";
     fresh.menu(app, [
-      fresh.menuAction("New File…", null, () => ops.newFile(dirOf(root, r))),
-      fresh.menuAction("New Folder…", null, () => ops.newFolder(dirOf(root, r))),
+      fresh.menuAction("New File…", null, () => ops.newFile(dirOf(t.root, r))),
+      fresh.menuAction("New Folder…", null, () => ops.newFolder(dirOf(t.root, r))),
       fresh.MENU_SEPARATOR,
       fresh.menuActionOf("Rename…", null, null, list.length !== 1, () => ops.rename(list[0])),
       fresh.menuAction(`Delete${many}`, "Delete", () => ops.remove(list)),
       fresh.MENU_SEPARATOR,
       fresh.menuAction(`Copy${many}`, "Ctrl+C", () => ops.copy(list)),
       fresh.menuAction(`Cut${many}`, "Ctrl+X", () => ops.cut(list)),
-      fresh.menuActionOf("Paste", "Ctrl+V", null, clip.kind === "none", () => ops.paste(dirOf(root, r))),
+      fresh.menuActionOf("Paste", "Ctrl+V", null, t.clip.kind === "none", () => ops.paste(dirOf(t.root, r))),
       fresh.menuAction(`Copy Path${many}`, null, () => ops.copyPath(list)),
       fresh.MENU_SEPARATOR,
       fresh.menuAction("Select All", "Ctrl+A", selectAll),
       fresh.menuAction("Refresh", null, refresh),
     ], at);
   };
-  const selectAll = () => { sel = selectPaths(rows.map((r) => r.path)); render(); };
+  const selectAll = () => { t.sel = selectPaths(t.rows.map((r) => r.path)); render(); };
   // Escape gives up the selection (the cursor row stays) and a pending cut.
   const clear = () => {
-    const c = sel.cursor;
-    sel = c === null ? NO_SEL : selectOnly(c);
-    if (clip.kind === "cut") clip = NO_CLIP;
+    const c = t.sel.cursor;
+    t.sel = c === null ? NO_SEL : selectOnly(c);
+    if (t.clip.kind === "cut") t.clip = NO_CLIP;
     render();
   };
   // A key pressed in the tree, with the selected row (none in an empty
@@ -401,12 +433,12 @@ export function activate(app) {
   const key = (e, r) => {
     const k = (e.ctrlKey ? "C-" : "") + e.key;
     const keys = new Map([
-      ["a", () => { ops.newFile(dirOf(root, r)); }], ["A", () => { ops.newFolder(dirOf(root, r)); }], ["C-n", () => { ops.newFile(dirOf(root, r)); }],
+      ["a", () => { ops.newFile(dirOf(t.root, r)); }], ["A", () => { ops.newFolder(dirOf(t.root, r)); }], ["C-n", () => { ops.newFile(dirOf(t.root, r)); }],
       ["F2", () => { if (r !== undefined) ops.rename(r); }], ["r", () => { if (r !== undefined) ops.rename(r); }],
       ["Delete", () => { ops.remove(targets(r)); }], ["C-c", () => { ops.copy(targets(r)); }], ["C-x", () => { ops.cut(targets(r)); }],
-      ["C-v", () => { ops.paste(dirOf(root, r)); }], ["C-a", selectAll], ["Escape", clear],
-      ["ArrowRight", () => { if (r !== undefined && r.dir && !open.has(r.path)) activate(r, "key"); }],
-      ["ArrowLeft", () => { if (r !== undefined && r.dir && open.has(r.path)) activate(r, "key"); }],
+      ["C-v", () => { ops.paste(dirOf(t.root, r)); }], ["C-a", selectAll], ["Escape", clear],
+      ["ArrowRight", () => { if (r !== undefined && r.dir && !t.open.has(r.path)) activate(r, "key"); }],
+      ["ArrowLeft", () => { if (r !== undefined && r.dir && t.open.has(r.path)) activate(r, "key"); }],
     ]);
     const f = keys.get(k);
     if (f) { e.preventDefault(); f(); }
@@ -415,12 +447,12 @@ export function activate(app) {
   // Follow the active file: open its folders and select it.
   /** const reveal: (String) => Promise<Undefined> */
   const reveal = async (path) => {
-    if (!path.startsWith(root + "/")) return;
+    if (!path.startsWith(t.root + "/")) return;
     let d = fresh.parentOf(path);
     const chain = [];
-    while (d.length > root.length) { chain.unshift(d); d = fresh.parentOf(d); }
-    for (const dir of chain) if (!open.has(dir)) await expand(dir);
-    sel = cursorOn(sel, path);
+    while (d.length > t.root.length) { chain.unshift(d); d = fresh.parentOf(d); }
+    for (const dir of chain) if (!t.open.has(dir)) await expand(dir);
+    t.sel = cursorOn(t.sel, path);
     render();
   };
 
@@ -442,11 +474,11 @@ export function activate(app) {
     render();
   } });
   fresh.setMenuCheck(app, "explorer.toggle", () => panel.visible);
-  fresh.register(app, "explorer.newFile", { title: "Explorer: New File…", hidden: false, run: () => ops.newFile(root) });
+  fresh.register(app, "explorer.newFile", { title: "Explorer: New File…", hidden: false, run: () => ops.newFile(t.root) });
   fresh.register(app, "explorer.refresh", { title: "Explorer: Refresh", hidden: false, run: refresh });
   // The same on the explorer's selected row (the menu bar's Explorer menu).
-  const current = () => rows.find((r) => r.path === sel.cursor);
-  fresh.register(app, "explorer.newFolder", { title: "Explorer: New Folder…", hidden: false, run: () => ops.newFolder(dirOf(root, current())) });
+  const current = () => t.rows.find((r) => r.path === t.sel.cursor);
+  fresh.register(app, "explorer.newFolder", { title: "Explorer: New Folder…", hidden: false, run: () => ops.newFolder(dirOf(t.root, current())) });
   fresh.register(app, "explorer.rename", { title: "Explorer: Rename…", hidden: false, run: () => { const r = current(); if (r !== undefined) ops.rename(r); } });
   fresh.register(app, "explorer.delete", { title: "Explorer: Delete", hidden: false, run: () => ops.remove(targets(current())) });
   fresh.register(app, "explorer.selectAll", { title: "Explorer: Select All", hidden: false, run: () => { selectAll(); panel.focus("tree"); } });
@@ -469,8 +501,25 @@ export function activate(app) {
   fresh.addMenuItem(app, "Explorer", fresh.MENU_BAR_SEPARATOR);
   fresh.addMenuToggle(app, "Explorer", "explorer.toggleHidden", "Show Hidden Files", () => flags().explorer_hidden === true);
   fresh.addMenuToggle(app, "Explorer", "explorer.toggleIgnored", "Show Gitignored Files", () => flags().explorer_ignored === true);
-  fresh.register(app, "explorer.collapseAll", { title: "Explorer: Collapse All", hidden: false, run: () => { for (const d of [...open]) if (d !== root) collapse(d); render(); } });
+  fresh.register(app, "explorer.collapseAll", { title: "Explorer: Collapse All", hidden: false, run: () => { for (const d of [...t.open]) if (d !== t.root) collapse(d); render(); } });
   // `explorer.focus` and `explorer.toggle` have the editor's keys
   // (`focus_file_explorer`, `toggle_file_explorer`: keymap.js).
-  expand(root).then(() => { render(); });
+  expand(t.root).then(() => { render(); });
+  // Another window shown: its tree is, as it was left (listed again if
+  // something changed in it meanwhile); listed the first time.
+  fresh.on(app, "window.shown", () => {
+    const id = fresh.windowId(app);
+    const kept = trees.find((x) => x.window === id);
+    if (kept !== undefined) {
+      t = kept;
+      if (!kept.stale) { render(); return; }
+      kept.stale = false;
+      refresh();
+      return;
+    }
+    t = treeOf(id, fresh.root(app));
+    trees.push(t);
+    render();
+    expand(t.root).then(() => { render(); });
+  });
 }

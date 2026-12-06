@@ -1,11 +1,12 @@
 // Transport to the data server: requests as JSON POSTs, pushed events over
 // one Server-Sent Events stream.
 
-// This page's client id (none until `hello` gives it one), and its
-// window: the workspace its requests are about. The server keeps no record
-// of which workspace a client looks at, so each request names it
-// (`workspace`, its id), unless the request names another itself (none
-// until the page has chosen its workspace).
+// This page's client id (none until `hello` gives it one), and the
+// workspace shown (its window: `App.show` switches it): the workspace its
+// requests are about. The server keeps no record of which workspace a
+// client looks at, so each request names it (`workspace`, its id), unless
+// the request names another itself, as a window not shown does (none until
+// the page has chosen its first workspace).
 /** const session: {client: Number | Null, workspace: WindowId | Null} */
 export const session = { client: null, workspace: null };
 // The client id, once `hello` gave it (every request but `hello` is made
@@ -82,7 +83,7 @@ const page = { leaving: false };
 export function leave() { page.leaving = true; }
 
 // The answer is `{ok: result}` or `{error: {code, message}}`. Each request
-// names the page's workspace, unless `args` name another. A request the
+// names the workspace shown, unless `args` name another. A request the
 // browser cuts off as the page goes is not answered at all: nothing on a
 // page that is going acts on it, or reports it as a failure.
 async function send(op, args) {

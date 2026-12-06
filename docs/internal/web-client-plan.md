@@ -230,7 +230,10 @@ operations are one list, the server's, which `hello` gives the browser; the
 page does not start without the editor's settings and keymap (no
 defaults), the server refuses a malformed `hello`, a plugin's terminal takes
 its `title`, `processId` is refused rather than 0, and the plugins the page
-does not run are named in the console. Open, most important first:
+does not run are named in the console; switching workspaces is in place
+(each workspace the page shows is a window of its own, held by its id;
+a preparing window's id is the server's, `window.mint`, and the workspace
+opened for it takes it). Open, most important first:
 
 | Finding | Where | What |
 |---|---|---|
@@ -246,7 +249,6 @@ does not run are named in the console. Open, most important first:
 | Rejection tracker | `fresh-plugin-runtime` `thread.rs` | Reports a rejection as fatal when it happens rather than when unhandled; plugins work round it (`yieldToCaller`) |
 | Browser plugin isolation | `editor_plugins.js` | Plugins run with `new Function` in the page and can call `/api` directly |
 | `move()` latency | `editor_plugins.js` | Blocked by `waitForState` delays |
-| Switching workspaces reloads the page | `editor_plugins.js` `move()` / `viewedClosed()`, `app.js`, `main.js` | Done: the server keeps no record of what a client views. A workspace's id is its durable one (`ws-…`, the editor's `WindowId`); every request about a workspace names it (`workspace`) and the server routes by it (none: `bad_request`; unknown: `not_found`; asleep: started); `hello` pins nothing; a client hears the events of every workspace it works in, each tagged with its id; the page names its workspace in each request (`rpc.js`), acts on its own workspace's events only (`App.onEvent`), and keeps `?ws=<id>` on the one it shows (`history.replaceState`). Left: the switch itself still navigates (`move()` sets `?ws=` and loads the page; `viewedClosed()` loads the first workspace's). `App` holds a workspace's state (buffers, documents, layout, terminals, explorer, view state) as its own fields, and every part `main.js` makes is bound to that one `App`; switching in place needs that state moved into a window held by id, swapped on a switch while the editor's (settings, keymap, configuration, module, plugins hearing `active_window_changed`) stays. A page's preparing window (`createPreparingWindow`) has a page-local id (`preparing:<n>`): `workspace.open` takes no id to adopt it under, and the page has no way to mint one without a second minting of `WindowId` |
 | Workspaces a client works in never sleep | `host/orchestrator.rs` `named` | A workspace a client's request names is held (kept started) for good, so a page that showed it, or a plugin that named it, keeps it awake |
 | Remote client transport | `protocol/client.rs` | A TCP connection per request; requests from the editor's threads (`call_here`: terminal input among them) wait, in order, on the client's queue; watches polled |
 | Server ops on the UI thread | `editor_client.rs` | Synchronous calls from the editor's render thread |

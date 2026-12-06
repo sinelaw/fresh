@@ -18,7 +18,7 @@ import { memoryBackend, blankEvent } from "../tree/memory.js";
 // with what the page was asked for: the editor's focus, the left column's
 // widths, the events the plugins heard and the keys left to the editor.
 function floats() {
-  const asked = { focusEditor: 0, dockWidth: [], heard: [], editorKeys: [] };
+  const asked = { focusEditor: 0, dockWidth: [], heard: [], editorKeys: [], dockOpened: [] };
   const runtime = new WidgetRuntime({
     window: () => "ws-test",
     hear: (plugin, e) => { asked.heard.push([plugin, e.widget_key, e.event_type, e.payload]); },
@@ -38,6 +38,7 @@ function floats() {
     focusEditor: () => { asked.focusEditor += 1; },
     setDockWidth: (cols) => { asked.dockWidth.push(cols); },
     dockWidth: () => 300,
+    dockOpened: (open) => { asked.dockOpened.push(open); },
   });
   chrome.attach(mem.backend, (b) => { fl.view(b); fl.dockView(b); });
   const draw = () => { chrome.flush(); };

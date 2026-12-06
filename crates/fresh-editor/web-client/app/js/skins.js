@@ -96,14 +96,11 @@ function skinBase(all, ws, id) {
 function noSkins() { return []; }
 
 export class Skins {
-  // `editor`: what skins ask of the editor (js/main.js); `workspace`: the
-  // id of the workspace the page shows.
-  /** method constructor(editor: SkinsEditor, workspace: WindowId) => Undefined */
-  constructor(editor, workspace) {
+  // `editor`: what skins ask of the editor (js/main.js).
+  /** method constructor(editor: SkinsEditor) => Undefined */
+  constructor(editor) {
     const port /*: SkinsEditor */ = editor;
     this.editor = port;
-    /** this.workspace: WindowId */
-    this.workspace = workspace;
     this.all = noSkins();
     this.current = noShown(); // the resolved skin on screen: a list of at most one
     this.timer = 0;
@@ -133,12 +130,12 @@ export class Skins {
 
   // Where a skin's files are served: a built-in skin's beside the client's
   // own files, a user skin's through the workspace whose host has it.
-  base(id) { return skinBase(this.all, this.workspace, id); }
+  base(id) { return skinBase(this.all, this.editor.workspace(), id); }
 
   // A skin with what it extends folded in: the chain base first; the last
   // skin to set a frame, scale, furniture or theme wins.
   resolve(id) {
-    const all = this.all, ws = this.workspace;
+    const all = this.all, ws = this.editor.workspace();
     return resolvedSkin(id, chainOf(all, id, 0), (x) => skinBase(all, ws, x));
   }
 
