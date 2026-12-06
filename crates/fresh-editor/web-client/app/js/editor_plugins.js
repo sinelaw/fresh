@@ -45,9 +45,9 @@ const PICTURE_ORDER = -2147483648;
 /** const RUNS: Set<String> */
 export const RUNS = new Set(["welcome_screen", "git_explorer", "merge_conflict", "search_replace", "git_statusbar", "goto_with_selection", "git_gutter", "diff_nav", "git_find_file", "find_references", "git_blame", "git_grep", "diagnostics_panel", "git_log", "compare_files", "markdown_compose", "markdown_toc", "image_viewer", "audit_mode", "live_diff", "workboard", "orchestrator"]);
 
-// The window a plugin runs in: the workspace this client views (the
+// The window a plugin runs in: the workspace this page shows (the
 // editor's windows are the server's workspaces). Plugins run only in one.
-/** function windowOf(ed: PluginsEditor) => Number */
+/** function windowOf(ed: PluginsEditor) => WindowId */
 function windowOf(ed) {
   for (const id of ed.workspaceId()) return id;
   throw new Error("this client views no workspace");
@@ -57,27 +57,27 @@ function windowOf(ed) {
 // of, else its root; `remote` for one on another machine), then the
 // windows being prepared (`createPreparingWindow`), which the server has
 // no workspace for yet.
-/** function windowsOf(ed: PluginsEditor, preparing: Map<Number, Preparing>) => WindowInfo[] */
+/** function windowsOf(ed: PluginsEditor, preparing: Map<WindowId, Preparing>) => WindowInfo[] */
 function windowsOf(ed, preparing) {
   /** const kept: WindowInfo[] */
   const kept = ed.workspaces().map((w) => {
     const worktree = w.worktree, remote = w.remote;
-    return { id: w.id, stable_id: w.stable_id, label: w.name, root: w.root, project_path: worktree === null ? w.root : worktree.repo, remote: remote === null ? undefined : remote };
+    return { id: w.id, base: false, label: w.name, root: w.root, project_path: worktree === null ? w.root : worktree.repo, remote: remote === null ? undefined : remote };
   });
   // (On no machine yet.)
   /** const nowhere: RemoteBackend? */
   const nowhere = undefined;
   /** const made: WindowInfo[] */
-  const made = [...preparing.values()].map((p) => ({ id: p.id, stable_id: p.stable_id, label: p.label, root: p.root, project_path: p.root, remote: nowhere }));
+  const made = [...preparing.values()].map((p) => ({ id: p.id, base: false, label: p.label, root: p.root, project_path: p.root, remote: nowhere }));
   return [...kept, ...made];
 }
 
 // A window being prepared: a placeholder the orchestrator shows while it
 // makes the workspace (its worktree, its connect), until
-// `createWindowWithTerminal` or `attachRemoteAgent` adopts it.
+// `createWindowWithTerminal` or `attachRemoteAgent` adopts it. Its id is
+// the page's own (`preparing:<n>`): it names no workspace of the server's.
 /** type Preparing = {
- *   id: Number,
- *   stable_id: String,
+ *   id: WindowId,
  *   label: String,
  *   root: String,
  *   message: String,
@@ -87,8 +87,6 @@ function windowsOf(ed, preparing) {
 // (`window_interaction`), in ms, as the editor tells them
 // (src/app/chrome/base.rs `INTERACTION_HOOK_EVERY`).
 const INTERACTION_EVERY = 30000;
-// Their ids, above any the server gives its workspaces.
-const PREPARING_IDS = 1000000000;
 
 // A word for a POSIX shell, quoted when it needs to be; an argument list
 // as the command line the server runs in the user's shell.
@@ -565,7 +563,7 @@ function logged(plugin, what, e) { console.error(`plugin ${plugin}: ${what}: ${f
  * } */
 
 /** type PluginsEditor = {
- *   workspaceId: () => Number[],
+ *   workspaceId: () => WindowId[],
  *   authorityLabel: () => String,
  *   workspaces: () => WorkspaceEntry[],
  *   workspaceOpened: (WorkspaceEntry) => Undefined,
@@ -765,14 +763,14 @@ export class EditorPlugins {
     /** this.coloursAsked: Map<Number, Set<String>> */
     this.coloursAsked = new Map();
     // The windows being prepared (`createPreparingWindow`), by id.
-    /** this.preparing: Map<Number, Preparing> */
+    /** this.preparing: Map<WindowId, Preparing> */
     this.preparing = new Map();
-    this.nextPreparing = PREPARING_IDS;
+    this.nextPreparing = 1;
     // The window the plugins put in front when it is not the one this page
     // views (a list of at most one): the page goes to it once the plugins'
     // work in flight is done (`move`), as the editor's switch takes effect
     // between its plugins' commands.
-    /** this.front: Number[] */
+    /** this.front: WindowId[] */
     this.front = [];
     // The plugins' calls whose answers are still to come: work in flight
     // the page waits for before it moves. A timer is not work: it is
@@ -784,7 +782,7 @@ export class EditorPlugins {
     // The workspace this page views, closed by its plugins while the page
     // goes elsewhere: closed as it goes (its plugins' work runs there until
     // then). A list of at most one.
-    /** this.closeOnLeave: Number[] */
+    /** this.closeOnLeave: WindowId[] */
     this.closeOnLeave = [];
     // Whether the dock opens at this launch (`plugins.list`), until a
     // panel is mounted there or the plugins are ready without one.
@@ -796,7 +794,7 @@ export class EditorPlugins {
     // or is cancelled: its count, so a late answer to a cancelled one is
     // closed.
     this.attaching = 0;
-    /** this.cycleOrder: Number[] */
+    /** this.cycleOrder: WindowId[] */
     this.cycleOrder = [];
     // When the plugins last heard the user did something (`interacted`).
     this.interactedAt = -INTERACTION_EVERY;
@@ -806,14 +804,14 @@ export class EditorPlugins {
 
   // The window in front for the plugins: the one they put there, else the
   // one this page views.
-  /** method activeWindow() => Number */
+  /** method activeWindow() => WindowId */
   activeWindow() { return this.front.at(0) ?? windowOf(this.editor); }
 
   // Put window `id` in front (`setActiveWindow`): the page goes to it once
   // the plugins' work in flight is done; back to the viewed one, it stays.
-  /** method setFront(id: Number) => Boolean */
+  /** method setFront(id: WindowId) => Boolean */
   setFront(id) {
-    if (!(id > 0) || !windowsOf(this.editor, this.preparing).some((w) => w.id === id)) return false;
+    if (!windowsOf(this.editor, this.preparing).some((w) => w.id === id)) return false;
     this.front = this.editor.workspaceId().includes(id) ? [] : [id];
     this.scheduleMove();
     return true;
@@ -848,7 +846,7 @@ export class EditorPlugins {
     }
     for (const here of this.editor.workspaceId()) leaveWindow(here);
     const url = new URL(location.href);
-    url.searchParams.set("ws", String(to));
+    url.searchParams.set("ws", to);
     url.searchParams.delete("open");
     location.assign(url.href);
   }
@@ -886,7 +884,7 @@ export class EditorPlugins {
 
   // `closeWindow`: the server closes the workspace; the one this page
   // views, as the page leaves it (the editor refuses the one in front).
-  /** method closeWindow(plugin: String, id: Number) => Boolean */
+  /** method closeWindow(plugin: String, id: WindowId) => Boolean */
   closeWindow(plugin, id) {
     if (this.preparing.delete(id)) {
       if (this.front.includes(id)) this.front = [];
@@ -910,7 +908,7 @@ export class EditorPlugins {
    *     host: HostSpec,
    *     command: String[],
    *     resume: String[],
-   *     adopt: Number[],
+   *     adopt: WindowId[],
    *   },
    * ) => Promise<{workspace: WorkspaceEntry, terminal: Number}> */
   async openWindow(spec) {
@@ -1243,18 +1241,19 @@ export class EditorPlugins {
    *   plugin: String,
    *   key: String,
    *   value: PluginValue,
-   *   windowId: Number | Null,
+   *   windowId: WindowId | Null,
    * ) => Boolean */
   writeWindowState(plugin, key, value, windowId) {
     for (const why of listOf(this.windowStateRefused)) throw new Error(`setWindowState: ${why}`);
     const kept = value === null || value === undefined ? null : structuredClone(value);
-    const own = windowId === null || windowId === windowOf(this.editor);
+    const window = windowId ?? windowOf(this.editor);
+    const own = window === windowOf(this.editor);
     if (own) {
       const state = this.windowState.get(plugin) ?? new Map();
       if (kept === null) state.delete(key); else state.set(key, kept);
       if (state.size === 0) this.windowState.delete(plugin); else this.windowState.set(plugin, state);
     }
-    rpc("window_state.set", { plugin, key, value: kept, workspace: own ? null : windowId }).catch((e) => { logged(plugin, "setWindowState", e); });
+    rpc("window_state.set", { plugin, key, value: kept, workspace: window }).catch((e) => { logged(plugin, "setWindowState", e); });
     return true;
   }
 
@@ -1488,9 +1487,7 @@ export class EditorPlugins {
       return pane;
     }));
     panes.sort((a, b) => a.x - b.x || a.y - b.y);
-    const id = windowOf(ed);
-    const stableId = ed.workspaces().filter((w) => w.id === id).map((w) => w.stable_id).at(0) ?? "";
-    return { cwd: ed.root(), windowId: id, stableId, windows: windowsOf(ed, this.preparing), panes, activeSplitId: ed.activePane().id };
+    return { cwd: ed.root(), windowId: windowOf(ed), windows: windowsOf(ed, this.preparing), panes, activeSplitId: ed.activePane().id };
   }
 
   // Buffer group `g` closed (by its plugin, or its tab's ×).
@@ -2505,11 +2502,11 @@ export class EditorPlugins {
       dockOpen: () => ed.floats.docked() || this.dockReserved,
       dockCols: () => (ed.floats.docked() ? Math.floor(ed.floats.host.dockWidth() / ed.metrics().cw) : 0),
       createPreparingWindow: async (o) => {
-        const id = this.nextPreparing++;
-        const made = { id, stable_id: `preparing-${id}`, label: o.label, root: o.root, message: o.message ?? "", failed: false };
+        const id = `preparing:${this.nextPreparing++}`;
+        const made = { id, label: o.label, root: o.root, message: o.message ?? "", failed: false };
         this.preparing.set(id, made);
         if (o.activate === true) this.front = [id];
-        return { windowId: id, stableId: made.stable_id, bufferId: 0 };
+        return { windowId: id, bufferId: 0 };
       },
       setWindowPreparing: (id, message, label, failed, done) => {
         const p = this.preparing.get(id);
@@ -2528,7 +2525,7 @@ export class EditorPlugins {
           root: o.root, label: o.label ?? "", host: { kind: "local" }, command: o.command ?? [], resume: o.resume ?? [],
           adopt: o.adoptWindow === undefined || o.adoptWindow === null ? [] : [o.adoptWindow],
         });
-        return { windowId: workspace.id, stableId: workspace.stable_id, terminalId: terminal, bufferId: 0 };
+        return { windowId: workspace.id, terminalId: terminal, bufferId: 0 };
       })()),
       createTerminal: (o) => tracked(this, (async () => {
         const opts = o;

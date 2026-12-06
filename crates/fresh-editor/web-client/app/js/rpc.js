@@ -1,9 +1,13 @@
 // Transport to the data server: requests as JSON POSTs, pushed events over
 // one Server-Sent Events stream.
 
-// This page's client id: none until `hello` gives it one.
-/** const session: {client: Number | Null} */
-export const session = { client: null };
+// This page's client id (none until `hello` gives it one), and its
+// window: the workspace its requests are about. The server keeps no record
+// of which workspace a client looks at, so each request names it
+// (`workspace`, its id), unless the request names another itself (none
+// until the page has chosen its workspace).
+/** const session: {client: Number | Null, workspace: WindowId | Null} */
+export const session = { client: null, workspace: null };
 // The client id, once `hello` gave it (every request but `hello` is made
 // after).
 /** function clientId() => Number */
@@ -77,7 +81,8 @@ const page = { leaving: false };
 /** function leave() => Undefined */
 export function leave() { page.leaving = true; }
 
-// The answer is `{ok: result}` or `{error: {code, message}}`. A request the
+// The answer is `{ok: result}` or `{error: {code, message}}`. Each request
+// names the page's workspace, unless `args` name another. A request the
 // browser cuts off as the page goes is not answered at all: nothing on a
 // page that is going acts on it, or reports it as a failure.
 async function send(op, args) {
@@ -86,7 +91,7 @@ async function send(op, args) {
     // JSON, which a page elsewhere cannot send here unasked (the server
     // takes nothing else).
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ ...args, op, client: session.client }),
+    body: JSON.stringify({ workspace: session.workspace, ...args, op, client: session.client }),
   }).catch((e) => {
     if (page.leaving) return new Promise(() => {});
     throw e;
@@ -102,17 +107,27 @@ async function send(op, args) {
   return e ? refused(e.code, e.message) : answered(j.ok);
 }
 
-// The server's events for this client. The browser reconnects a stream
+// The server's events for this client, each with its `workspace`: the
+// server tags a workspace's own events with it, for a client working in
+// several (the workspaces' news names the workspace it is about there).
+// The browser reconnects a stream
 // that drops; the server forgets a client whose stream ended, and refuses
 // the reconnection: then (the stream closed for good) `onLost` is called,
 // once, unless the page is going.
 /** function connectEvents(
- *   onEvent: (ServerEvent) => Undefined,
+ *   onEvent: (ServerEvent, WindowId | Undefined) => Undefined,
  *   onLost: () => Undefined,
  * ) => EventSource */
 export function connectEvents(onEvent, onLost) {
   const es = new EventSource(`/events?client=${clientId()}`);
-  es.onmessage = (m) => { onEvent(JSON.parse(m.data)); };
+  es.onmessage = (m) => {
+    // (Read twice: as the event, and for the tag every event may carry.)
+    /** const ev: ServerEvent */
+    const ev = JSON.parse(m.data);
+    /** const tag: {workspace: WindowId?} */
+    const tag = JSON.parse(m.data);
+    onEvent(ev, tag.workspace);
+  };
   es.onerror = (_e) => {
     // 2: CLOSED (the browser gave up on it).
     if (es.readyState === 2 && !page.leaving) onLost();

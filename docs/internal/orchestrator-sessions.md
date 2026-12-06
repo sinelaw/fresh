@@ -90,9 +90,12 @@ cache:
 
 - A per-directory workspace file under the data dir's `workspaces/`, named
   `<encoded-root>.<stable_id>.json`. The `stable_id` is the workspace's
-  **durable identity** — minted once at window creation
-  (`Window::new` → `workspace::generate_stable_id`), adopted from the file on
-  restore (`apply_workspace_layout`), and stable across restarts and relabels.
+  **durable identity** and the window's id (`WindowId`): one identity for
+  both — minted once at window creation (`workspace::generate_stable_id`,
+  `WindowId::generate`), adopted from the file on restore
+  (`apply_workspace_layout`), and stable across restarts and relabels. The
+  workspace server names a workspace by it too, and every request about one
+  names it.
   The encoded canonical root in the filename is only a *locator index* so
   root-based lookup can prefilter on names without reading every file; the
   `working_dir` recorded inside the file stays authoritative wherever names

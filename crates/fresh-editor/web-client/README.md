@@ -393,20 +393,24 @@ client then opens `GET /events?client=ID`, a Server-Sent Events stream of
 JSON events. When that stream ends the client is forgotten: its documents
 are closed, its watches removed and its processes killed.
 
-A client views one workspace. `hello {workspace?}` binds it to that one (by
-default the first open), and answers `{client, workspace, workspaces}`:
-`workspace` is what the client starts from (`{id, name, root, host,
-trusted, terminals, lsp}`), or `null` when the one asked for is closed (or
-none is open); `workspaces` is every open workspace (`{id, name, root, host,
-status}`). Every other operation acts on the client's workspace; a client
-of a closed one gets `not_found`. Viewing another workspace is a new
-client.
+A workspace's id is its durable identity (`ws-<nanos hex>-<seq hex>`, the
+editor's `WindowId`): the same id names the editor's window on it. The
+server keeps no record of which workspace a client looks at. `hello`
+registers a client and answers `{client, ordered, workspaces, folders}`:
+`workspaces` is every workspace (`{id, name, root, host, status}`). Every
+operation about a workspace names it (`workspace`, its id); one naming
+none is refused with `bad_request`, one naming a workspace the server does
+not have with `not_found`, and an asleep one is started. A client works in
+every workspace its requests name: it hears their events, each tagged with
+its workspace's id (`workspace`). `workspace.hello` is what a client
+working in the named workspace starts from (`{id, name, root, host,
+trusted, terminals, lsp, servers, published}`). The page names its own
+workspace in each request (`app/js/rpc.js`).
 
 Operations:
 
-- `hello`, `workspace.trust`, `workspace.seen` (the user has seen what
-  needed attention, and the work its terminals did; `{workspace}` names
-  another workspace, for a client viewing none: the editor's plugins)
+- `hello`, `workspace.hello`, `workspace.trust`, `workspace.seen` (the
+  user has seen what needed attention, and the work its terminals did)
 - `detection.load` (`{url}`, optional): read the rules that tell a
   terminal waits on the user again — the data folder's
   `orchestrator/detection-rules.json` (`{version, blocked: [regex…],
@@ -431,8 +435,7 @@ Operations:
   and language servers; refused with `unsaved` while it holds unsaved
   documents, unless `discard`; `remove_worktree` deletes its worktree, the
   branch stays; a workspace that could not be opened again is dismissed),
-  `workspace.list` (`{workspaces, folders}`, as `hello` answers them: for a
-  client that says no hello, the editor's plugins),
+  `workspace.list` (`{workspaces, folders}`, as `hello` answers them),
   `workspace.signal` (`{workspace, signal}`: a POSIX signal, `INT`,
   `TERM`, … to every terminal's process group in it, as the editor's
   `signalWindow`; answers `{signalled}`), `workspace.forget` (`{root}`:
@@ -491,9 +494,9 @@ Operations:
   writes)
 - `term.open` (`{cols, rows, name, command, resume, workspace}`: the login
   shell, or `command` in it — an agent session — and `resume`, the command
-  that takes it up again when the server restarts; in the viewed
-  workspace, or in `workspace`, another the client does not view, as the
-  orchestrator starts one in a window not in front; or `argv`, run as it
+  that takes it up again when the server restarts; in the named
+  workspace, which need not be the one in front (the orchestrator starts
+  one in a window not in front); or `argv`, run as it
   is rather than in the shell, in `cwd` (default: the workspace's root)
   with `env` (`[[name, value]]`) set after `env_remove` is unset, as the
   terminal editor opens one), `term.input` (`{term, data}` as text, or `data64` as base64 bytes), `term.resize`,
@@ -541,7 +544,7 @@ Operations:
   diagnostics are cleared)
 - `theme.list`, `theme.get` (the editor's built-in themes and the skins'
   themes, resolved)
-- `keymap.get`: the editor's keymap as its configuration for the viewed
+- `keymap.get`: the editor's keymap as its configuration for the named
   workspace resolves it — the active keymap (`default`, `emacs`, …) with
   the user's own keybindings over it — as `{keymap, bindings: [{keys,
   action, args}]}`: every key or chord that does something in a buffer, in
@@ -591,18 +594,18 @@ Operations:
   the plugins' manifests and the dock's state it remembers,
   `src/app/chrome/dock.rs`): every one the editor loads
   (the bundled ones, the user's, the packages'), enabled and ordered as its
-  configuration for the viewed workspace has them, compiled to one script
+  configuration for the named workspace has them, compiled to one script
   by the editor's own compiler, with its strings (`editor.t`'s templates)
   in the editor's locale (`src/workspace_server/host/plugins.rs`)
 - `plugin.read_dir` (`{path}`): a folder's entries as the editor's plugin
   API reads them (`editor.readDir`, through the editor's own
   `PluginFilesystem`): `{entries: [{name, is_file, is_dir}]}`, none when
   it cannot be read
-- `window_state.get`: the plugins' window state for the viewed workspace
+- `window_state.get`: the plugins' window state for the named workspace
   (`editor.getWindowState`), `{state: {plugin: {key: value}}}`, and
-  `window_state.set` (`{plugin, key, value, workspace?}`; null deletes;
-  `workspace` names another open workspace, the editor's other window, by
-  its id): kept in the workspace's file as `session_plugin_state`, where
+  `window_state.set` (`{plugin, key, value}`; null deletes; for the named
+  workspace, the editor's window on it): kept in the workspace's file as
+  `session_plugin_state`, where
   the editor's windows
   keep theirs, set by the editor's own setter
   (`registry::set_plugin_state`); a server that keeps no workspaces, or a
@@ -641,7 +644,7 @@ Operations:
 - `env.get` (`{name}`): an environment variable of the server's, where
   its programs run (`editor.getEnv`), `{value}` (null: unset).
   `plugins.list` also gives the home folder (`home_dir`,
-  `editor.getHomeDir`), and a workspace's hello its host as the editor's
+  `editor.getHomeDir`), and `workspace.hello` its host as the editor's
   window names it (`authority_label`, `editor.getAuthorityLabel`)
 - `plugin.create_dir` (`{path}`) and `plugin.replace_file` (`{path,
   text}`): the editor's `createDir` (the folder and those above it) and
@@ -649,7 +652,7 @@ Operations:
   editor's own `PluginFilesystem` on the workspace's filesystem:
   `{ok}`; a replaced file is announced as changed
 - `config.get`: the editor's whole configuration as it resolves it for the
-  workspace viewed, with the client's session laid over it as the editor
+  named workspace, with the client's session laid over it as the editor
   lays its own (`lay_session_settings`: its plugins' `setSetting`s, then
   the defaults of the settings fields they declared): `{config}`, the
   plugin API's `getConfig()`, its `plugins.<name>.settings` the plugin's
@@ -780,15 +783,16 @@ is null for an untitled document saved as a file),
 `lsp.diagnostics` (`{doc, uri, version, items}`: `uri` is the one the
 language server names the document by), `lsp.published` (`{uri, items}`:
 every server's diagnostics of a file now, open or not, in the servers'
-terms; `hello` carries them all, as `published`), `term.data`, `term.size`, `term.exit`, `proc.exit`,
+terms; `workspace.hello` carries them all, as `published`), `term.data`, `term.size`, `term.exit`, `proc.exit`,
 `fs.changed`, `workspace.trusted` (with the available language servers),
 `lsp.status` (`{status}`, after a server was restarted or stopped, or said
-what it offers; `hello` carries it too, as `servers`),
+what it offers; `workspace.hello` carries it too, as `servers`),
 `lsp.edited` (`{label, changes, opened}`: a language server edited files;
 `opened`, those opened for it, which the client shows in tabs),
 `lsp.refresh` (`{language, what}`: ask that language's server for `what`,
 `inlayHint`, `semanticTokens` or `codeLens`, of its documents again) —
-to the clients of the workspace they concern; and to every client,
+to the clients working in the workspace they concern, tagged with its id
+(`workspace`); and to every client,
 `workspace.added` (`{workspace}`), `workspace.removed` (`{workspace: id}`),
 `workspace.changed` (`{workspace}`: its name, folder, pin, or a retry),
 `orchestrator.folders` (`{folders}`), `workspace.status` (`{workspace:
@@ -814,10 +818,10 @@ an agent, decide — the first of waiting, working, done, idle, unknown,
 exited that one is in — and that terminal's id; `idle` and none with no
 terminal); `procs`; `errors` and `warnings` (from the language servers'
 latest reports for its open documents); `branch` (read from `.git/HEAD`
-through its filesystem); `viewers` (clients viewing it); `worked` (when
+through its filesystem); `viewers` (clients working in it); `worked` (when
 the user last typed into its files or terminals); and `attention`, why it
 needs the user — a terminal rang the bell, or an agent session turned
-waiting, done or exited — until a client viewing it sends
+waiting, done or exited — until a client working in it sends
 `workspace.seen` (which also sees its terminals' finished work).
 
 ## Orchestrator
@@ -825,10 +829,11 @@ waiting, done or exited — until a client viewing it sends
 One server, many workspaces — the editor's Orchestrator. Each workspace is
 a folder on a host (this machine, an SSH host, a container, the local
 agent) with its own trust, files, terminals, agents and language servers.
-A browser tab views one at a time (`?ws=<id>`); switching loads the page
-for the other one, so its tabs, splits, terminals and plugins come back as
-this browser left them and never mix with another's. Two tabs can view two
-workspaces side by side.
+A browser tab shows one at a time, named by its id in the address
+(`?ws=<id>`; the server's first when it names none the server has);
+switching loads the page for the other one, so its tabs, splits,
+terminals and plugins come back as this browser left them and never mix
+with another's. Two tabs can show two workspaces side by side.
 
 The dock, New Workspace, Run Agent, Import Sessions, the machines and
 repositories, attention and Jump to Attention are the editor's own
@@ -847,9 +852,11 @@ editor's windows are the server's workspaces:
 - `createWindowWithTerminal` and `attachRemoteAgent` (SSH) open a
   workspace with its agent (`workspace.open`), in front;
   `createPreparingWindow` is a placeholder the page keeps until one of
-  them adopts it. `createTerminal` opens a terminal in the viewed
-  workspace (in a tab) or another (`term.open` with `workspace`).
-- `closeWindow` closes one (the viewed one as the page leaves it),
+  them adopts it (its id, `preparing:<n>`, is the page's own: the
+  workspace opened for it has the server's). `createTerminal` opens a
+  terminal in the page's workspace (in a tab) or another (`term.open`
+  naming it).
+- `closeWindow` closes one (the page's own as the page leaves it),
   `signalWindow` signals its terminals (`workspace.signal`),
   `deleteWorkspace` forgets a folder (`workspace.forget`).
 - The dock opens at launch as the editor's does (`plugins.list`'s
@@ -858,8 +865,8 @@ editor's windows are the server's workspaces:
   it and back, or opens it; the workspace's name in the top bar opens it.
 
 The page's own part (`app/js/workspaces.js`): the list `hello` gave, kept
-up to date from the server's news, the page's title and the viewed
-workspace's terminals' states for its tabs. (A workspace's work is seen,
+up to date from the server's news, the page's title and its workspace's
+terminals' states for its tabs. (A workspace's work is seen,
 `workspace.seen`, as the plugin sees it: when it comes in front.) A page whose workspace was
 closed goes to another; with none open, the user's home folder is opened.
 

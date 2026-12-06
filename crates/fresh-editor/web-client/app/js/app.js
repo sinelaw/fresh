@@ -350,8 +350,8 @@ export class App {
     // What this browser remembers of the workspace (session.js).
     /** this.session: Session */
     this.session = c.session;
-    // The workspace this page views (null: none is open, the page is the
-    // orchestrator's dock alone), and the URL's parameters.
+    // The workspace this page shows (null: it was closed), and the URL's
+    // parameters.
     /** this.workspace: WorkspaceHello | Null */
     this.workspace = c.workspace;
     // The page's query (`?ws=…&open=…`).
@@ -420,7 +420,7 @@ export class App {
     // The workspace's name heads the page.
     this.workspaces.renderTitle();
     this.showKeys();
-    connectEvents((ev) => { this.onEvent(ev); }, () => { this.lostServer(); });
+    connectEvents((ev, workspace) => { this.onEvent(ev, workspace); }, () => { this.lostServer(); });
     if (ws) this.session.open(hostText(ws.host), ws.root);
     this.activePane.listen();
     this.listenInput();
@@ -1744,8 +1744,13 @@ export class App {
   // ------------------------------------------------------------- server events
 
   // The server's news, in order.
-  onEvent(news) {
+  onEvent(news, workspace) {
     const ev /*: ServerEvent */ = news;
+    // A workspace's own event is this window's when it is of this window's
+    // workspace: the client works in others too, those its plugins name (a
+    // terminal one opens there), and hears theirs. The workspaces' news is
+    // every window's.
+    if (!toPlugins(ev) && workspace !== listOf(this.workspace).map((w) => w.id).at(0)) return;
     if (ev.ev === "doc.ops") {
       const b = this.docs.get(ev.doc);
       if (!b) return;

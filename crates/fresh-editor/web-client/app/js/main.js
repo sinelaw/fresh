@@ -1,6 +1,6 @@
 // The page's entry: loads the WebAssembly module (every buffer keeps its
-// decorations' positions in it, so nothing starts without it), asks the
-// server which workspace this page views, makes the application's parts
+// decorations' positions in it, so nothing starts without it), chooses the
+// workspace this page shows (its window), makes the application's parts
 // (each holding a getter for the application, which is made last, from
 // them) and starts it with the built-in plugins.
 
@@ -87,30 +87,34 @@ async function main() {
   const wasm = loaded[0];
   useClusters(wasm);
   useTextOps(wasm);
-  // The workspace this page views: `?ws=<id>`, or the server's first.
   const params = new URLSearchParams(location.search);
   // A query parameter of the page (none: not given).
   /** const queryParam: (String) => String | Null */
   const queryParam = (name) => params.get(name);
-  const asked = params.get("ws");
-  const greeted = await attempt("hello", { workspace: asked === null ? null : Number(asked) });
+  const greeted = await attempt("hello", {});
   if (greeted.kind === "refused") { cannotStart(`the server refused it: ${greeted.detail}.`); return; }
   const hello = greeted.value;
   orderedBy(hello.ordered);
   session.client = hello.client;
-  const ws = hello.workspace;
-  // None to view (the one asked for was closed, or none is open): the page
-  // goes to the first the server has, else to the user's home folder,
-  // opened as the editor opens the folder it starts in.
-  if (ws === null) {
-    for (const w of hello.workspaces.slice(0, 1)) { location.assign(`${location.pathname}?ws=${w.id}`); return; }
+  // The workspace this page shows: `?ws=<id>` when the server has it, else
+  // its first, else the user's home folder, opened as the editor opens the
+  // folder it starts in.
+  /** const listed: WorkspaceEntry[] */
+  const listed = hello.workspaces;
+  const asked = listed.filter((w) => w.id === params.get("ws"));
+  /** const chosen: WindowId[] */
+  const chosen = [...asked, ...listed].slice(0, 1).map((w) => w.id);
+  if (chosen.length === 0) {
     const { home_dir } = await rpc("plugins.list", { file_launch: false });
     const { workspace } = await rpc("workspace.open", { root: home_dir, trusted: false });
-    location.assign(`${location.pathname}?ws=${workspace.id}`);
-    return;
+    chosen.push(workspace.id);
   }
-  if (params.get("ws") !== String(ws.id)) {
-    params.set("ws", String(ws.id));
+  session.workspace = chosen[0];
+  /** const ws: WorkspaceHello */
+  const ws = await rpc("workspace.hello", {});
+  // The address names the workspace shown, to come back to it.
+  if (params.get("ws") !== ws.id) {
+    params.set("ws", ws.id);
     history.replaceState(null, "", `?${params}`);
   }
   // The editor's settings and keymap (its configuration's, for the
@@ -302,6 +306,7 @@ async function main() {
   // plugin's entries; its mode's keys; a key it and its place leave to
   // the editor.
   const runtime = new WidgetRuntime({
+    window: () => ws.id,
     hear: (plugin, args) => {
       /** const e: HookEvent */
       const e = { hook: "widget_event", args };
@@ -570,9 +575,9 @@ async function main() {
     session: remembered,
     workspace: ws,
     params: { get: queryParam },
-    workspaces: new Workspaces(workspacesEditor, hello.workspaces, hello.folders, ws === null ? null : ws.id),
+    workspaces: new Workspaces(workspacesEditor, hello.workspaces, hello.folders, ws.id),
     dockFocus: () => floats.toggleDockFocus(),
-    skins: new Skins(skinsEditor, ws === null ? null : ws.id),
+    skins: new Skins(skinsEditor, ws.id),
     editing: new Editing(editingEditor),
     ui: new UIKit(uiEditor, chrome, layer),
     prompt,

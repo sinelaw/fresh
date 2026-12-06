@@ -20,6 +20,7 @@ import { memoryBackend, blankEvent } from "../tree/memory.js";
 function floats() {
   const asked = { focusEditor: 0, dockWidth: [], heard: [], editorKeys: [] };
   const runtime = new WidgetRuntime({
+    window: () => "ws-test",
     hear: (plugin, e) => { asked.heard.push([plugin, e.widget_key, e.event_type, e.payload]); },
     entries: (vs) => vs.map((v) => ({ text: String(v), props: {}, style: null, inline: [] })),
     modeKeys: () => [],

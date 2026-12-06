@@ -241,7 +241,8 @@ test("a file's cursor and folds come back after a reload, kept by the server whe
   expect(ed.consoleErrors).toEqual([]);
 });
 
-// Operation `op` of a client of the server's own (not the page's).
+// Operation `op` of a client of the server's own (not the page's), about
+// the server's one workspace, the project.
 async function api(server, op, args) {
   const call = async (body) => {
     const headers = { "Content-Type": "application/json", Authorization: `Bearer ${server.token()}` };
@@ -250,8 +251,8 @@ async function api(server, op, args) {
     if (j.error) throw new Error(`${body.op}: ${j.error.message}`);
     return j.ok;
   };
-  const { client } = await call({ op: "hello", workspace: null });
-  return call({ ...args, op, client });
+  const { client, workspaces } = await call({ op: "hello" });
+  return call({ ...args, op, client, workspace: workspaces[0].id });
 }
 
 test("an untitled document's cursor comes back after a reload, kept by the server as the editor keeps an unnamed buffer's", async ({ page }) => {

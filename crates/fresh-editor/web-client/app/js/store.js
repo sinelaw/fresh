@@ -36,7 +36,7 @@ export function writeTab(key, value) { writeIn("tab", key, value); }
 // kept by the page that switches, taken once by the page that loads it,
 // which tells its plugins (`active_window_changed`).
 const WINDOW_LEFT = "fresh-web:window-left";
-/** function leaveWindow(id: Number) => Undefined */
+/** function leaveWindow(id: WindowId) => Undefined */
 export function leaveWindow(id) { writeTab(WINDOW_LEFT, id); }
 // Whether the dock had the keyboard when the page switched: the page it
 // loads gives it back, as the editor's dock keeps it across a switch.
@@ -50,9 +50,9 @@ export function dockFocusedLeft() {
   writeTab(DOCK_FOCUSED, null);
   return focused === true;
 }
-/** function windowLeft() => Number | Null */
+/** function windowLeft() => WindowId | Null */
 export function windowLeft() {
-  /** const id: Number | Null */
+  /** const id: WindowId | Null */
   const id = readTab(WINDOW_LEFT);
   writeTab(WINDOW_LEFT, null);
   return id;

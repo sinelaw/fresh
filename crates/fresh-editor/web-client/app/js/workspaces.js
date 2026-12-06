@@ -33,7 +33,7 @@ export class Workspaces {
    *   editor: WorkspacesEditor,
    *   list: WorkspaceEntry[],
    *   folders: String[],
-   *   current: Number | Null,
+   *   current: WindowId | Null,
    * ) => Undefined */
   constructor(editor, list, folders, current) {
     /** this.editor: WorkspacesEditor */
@@ -43,7 +43,7 @@ export class Workspaces {
     /** this.folders: String[] */
     this.folders = folders;
     // The workspace this page views (none: none, or it was closed).
-    /** this.current: Number | Null */
+    /** this.current: WindowId | Null */
     this.current = current;
     this.closedHere = false;
   }
@@ -66,7 +66,7 @@ export class Workspaces {
     this.list = had.length > 0 ? this.list.map((x) => (x.id === w.id ? next : x)) : [...this.list, next];
     if (w.id === this.current) this.renderTitle();
   }
-  /** method removed(id: Number) => Undefined */
+  /** method removed(id: WindowId) => Undefined */
   removed(id) {
     this.list = this.list.filter((w) => w.id !== id);
     if (id !== this.current) return;
@@ -75,7 +75,7 @@ export class Workspaces {
     this.editor.closed();
     this.renderTitle();
   }
-  /** method statusOf(id: Number, status: WorkspaceStatus) => Undefined */
+  /** method statusOf(id: WindowId, status: WorkspaceStatus) => Undefined */
   statusOf(id, status) {
     for (const w of this.list.filter((x) => x.id === id)) {
       w.status = status;

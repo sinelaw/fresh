@@ -85,11 +85,11 @@ function resolvedSkin(id, chain, base) {
 }
 // Where skin `id`'s files are served: a built-in skin's beside the
 // client's own files, a user skin's through workspace `ws`, whose host has
-// it (none: the page views no workspace).
-/** function skinBase(all: SkinInfo[], ws: Number | Null, id: String) => String */
+// it.
+/** function skinBase(all: SkinInfo[], ws: WindowId, id: String) => String */
 function skinBase(all, ws, id) {
   const s = skinIn(all, id);
-  return s !== null && s.source === "user" && ws !== null ? `workspaces/${ws}/skins/${id}/` : `skins/${id}/`;
+  return s !== null && s.source === "user" ? `workspaces/${encodeURIComponent(ws)}/skins/${id}/` : `skins/${id}/`;
 }
 
 /** function noSkins() => SkinInfo[] */
@@ -97,10 +97,12 @@ function noSkins() { return []; }
 
 export class Skins {
   // `editor`: what skins ask of the editor (js/main.js); `workspace`: the
-  // id of the workspace the page views (none: the dock alone).
+  // id of the workspace the page shows.
+  /** method constructor(editor: SkinsEditor, workspace: WindowId) => Undefined */
   constructor(editor, workspace) {
     const port /*: SkinsEditor */ = editor;
     this.editor = port;
+    /** this.workspace: WindowId */
     this.workspace = workspace;
     this.all = noSkins();
     this.current = noShown(); // the resolved skin on screen: a list of at most one

@@ -29,12 +29,13 @@ import { specOf } from "./widget_spec.js";
 import { proseView } from "./prose.js";
 import { viewOf } from "#plugin-scope";
 
-// What the runtime asks of the page: a plugin's `widget_event` hook
-// fired; entries laid out as the editor lays them out; a plugin mode's
+// What the runtime asks of the page: the window its panels are in; a
+// plugin's `widget_event` hook fired; entries laid out as the editor lays them out; a plugin mode's
 // keys; a key as the keymap names it, and the character it types ("" for
 // none); a key no panel took, the editor's; the size of a character cell
 // (a pointer's cell is said in them).
 /** type RuntimeHost = {
+ *   window: () => WindowId,
  *   hear: (String, WidgetEvent) => Undefined,
  *   entries: (PluginValue[]) => Entry[],
  *   modeKeys: (String) => ModeKey[],
@@ -414,11 +415,11 @@ export class PluginPanel {
   // Event `type` of widget `key` to the plugin, `payload` with it.
   /** method emit(key: String, type: String, payload: Dict<Json>) => Undefined */
   emit(key, type, payload) {
-    const { hear } = this.runtime.host;
+    const { hear, window } = this.runtime.host;
     /** const said: Json */
     const said = payload;
     /** const e: WidgetEvent */
-    const e = { window_id: 0, panel_id: this.id, widget_key: key, event_type: type, payload: said, focus_key: this.focus };
+    const e = { window_id: window(), panel_id: this.id, widget_key: key, event_type: type, payload: said, focus_key: this.focus };
     hear(this.plugin, e);
   }
 

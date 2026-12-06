@@ -23,6 +23,7 @@ async function mountPanel(page, spec, bindings) {
     window.ran = [];
     window.passed = [];
     const runtime = new WidgetRuntime({
+      window: () => "ws-test",
       hear: (_plugin, ev) => { window.heard.push(ev); },
       entries: (vs) => vs.map((v) => ({ text: String(v.text ?? v), props: {}, style: null, inline: [] })),
       modeKeys: () => bindings.map(([key, command]) => ({ key, run: () => { window.ran.push(command); }, shortcut: false, on: [] })),
