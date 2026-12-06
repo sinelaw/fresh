@@ -15,6 +15,7 @@ const EDITOR_DEFAULTS = {
   keymap: "default", theme: "high-contrast", auto_close: true, auto_save: false, auto_save_seconds: 30,
   highlight_current_line: true, highlight_occurrences: true, highlight_brackets: true, rainbow_brackets: true,
   indentation_guide: "none", inlay_hints: true, rulers: [], page_width: 80, preview_tabs: true,
+  explorer_hidden: false, explorer_ignored: false,
 };
 
 // A binding as the server sends it.
