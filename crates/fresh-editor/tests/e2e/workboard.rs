@@ -1192,3 +1192,60 @@ fn focus_stays_with_the_cards_through_adds_deletes_and_cancels() {
     h.wait_until(|h| is_selected(h, "Gamma")).unwrap();
     assert!(!h.screen_to_string().contains("Half"));
 }
+
+/// Whether the Inbox shows the workspace's row (the PARKED group is open).
+fn card_row_shown(h: &EditorTestHarness) -> bool {
+    h.screen_to_string()
+        .lines()
+        .any(|l| l.contains("homeproj") && !l.contains("PARKED") && !l.contains("Tab/M-1-4"))
+}
+
+/// A folded group stays folded across a lens switch and back, and → on a
+/// folded heading unfolds it with the cursor left on the heading (Enter
+/// there folds it again rather than opening the card under it).
+#[test]
+fn a_fold_survives_a_lens_switch_and_right_keeps_the_heading() {
+    let (_tmp, root) = setup();
+    let mut h =
+        EditorTestHarness::with_config_and_working_dir(120, 30, Config::default(), root).unwrap();
+    h.render().unwrap();
+    open_board(&mut h);
+    h.wait_until(|h| h.screen_to_string().contains("PARKED") && card_row_shown(h))
+        .unwrap();
+
+    // ← climbs from the card to its heading, ← again folds it.
+    h.send_key(KeyCode::Left, KeyModifiers::NONE).unwrap();
+    h.render().unwrap();
+    h.send_key(KeyCode::Left, KeyModifiers::NONE).unwrap();
+    h.wait_until(|h| !card_row_shown(h)).unwrap();
+
+    // → unfolds it with the cursor still on the heading: Enter there folds
+    // it again rather than opening the card.
+    h.send_key(KeyCode::Right, KeyModifiers::NONE).unwrap();
+    h.wait_until(card_row_shown).unwrap();
+    h.send_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
+    h.wait_until(|h| !card_row_shown(h) && h.screen_to_string().contains("PARKED"))
+        .unwrap();
+
+    alt(&mut h, KeyCode::Char('2'));
+    h.wait_until(|h| h.screen_to_string().contains("homeproj  1"))
+        .unwrap();
+    alt(&mut h, KeyCode::Char('1'));
+    h.wait_until(|h| h.screen_to_string().contains("PARKED"))
+        .unwrap();
+    for _ in 0..5 {
+        h.render().unwrap();
+    }
+    let screen = h.screen_to_string();
+    assert!(
+        !card_row_shown(&h),
+        "the fold is kept across lenses:\n{screen}"
+    );
+
+    // And the cursor came back onto the folded heading: → and Enter work there.
+    h.send_key(KeyCode::Right, KeyModifiers::NONE).unwrap();
+    h.wait_until(card_row_shown).unwrap();
+    h.send_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
+    h.wait_until(|h| !card_row_shown(h) && h.screen_to_string().contains("PARKED"))
+        .unwrap();
+}

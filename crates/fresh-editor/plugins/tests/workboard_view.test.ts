@@ -126,6 +126,19 @@ eq(t2.itemKeys[t2.selectedIndex], cardItemKey(cards[2].key), "inbox: the cursor 
 
 const foldersTree = all(panelSpec(input({ lens: "folders" })), "tree")[0];
 eq(foldersTree.nodes.filter((x: Any) => x.depth === 1).every((x: Any) => x.draggable === true), true, "folders: cards their backend files can be dragged to another folder");
+{
+  const found: Card = {
+    key: cardKey("detected", "h"),
+    source: "detected",
+    kind: "history",
+    item: { id: "h", title: "found", state: "idle", cwd: "/home/me/found" },
+    since: 0,
+    pin: null,
+  };
+  const tree = all(panelSpec(input({ lens: "folders", cards: [...cards, found] })), "tree")[0];
+  const row = tree.itemKeys.indexOf(cardItemKey(found.key));
+  eq(row >= 0 && tree.nodes[row].draggable === true, true, "folders: a card no backend files can be picked up too, so its drop can say why it stays");
+}
 eq(table.nodes.some((x: Any) => x.draggable), false, "inbox: cards are not draggable (sorting is automatic)");
 
 // ── The Board: one board widget of columns ────────────────────────────────

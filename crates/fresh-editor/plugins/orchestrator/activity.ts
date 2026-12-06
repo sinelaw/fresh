@@ -366,6 +366,13 @@ async function readAgentReports(ac: Activity): Promise<void> {
       (s.reported !== undefined && next !== undefined && s.reported.status === next.status &&
         s.reported.since === next.since && s.reported.pid === next.pid && s.reported.reason === next.reason);
     if (same) continue;
+    // A turn that ended while you looked elsewhere is unseen work, as
+    // Claude says so: the finish shows ✓ whatever the terminal printed (an
+    // agent in a tmux pane opened from the board may print little).
+    const rests = (st: string | undefined) => st === "idle" || st === "done";
+    if (s.reported?.state === "working" && rests(next?.state) && s.id !== editor.activeWindow()) {
+      s.workedSinceSeen = true;
+    }
     s.reported = next;
     if (sessionState(ac.agentState, s) !== before) changed = true;
   }

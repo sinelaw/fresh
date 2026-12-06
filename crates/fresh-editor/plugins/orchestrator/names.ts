@@ -22,23 +22,41 @@ export function sessionNameBaseFor(repoRoot: string): string {
   return slug.length > 0 ? slug : "session";
 }
 
+// The last number each project's auto-names reached, by name stem
+// (`sessionNameBaseFor`): one counter per project, so the first worktree of
+// one project is `<project>-1` whatever the others reached.
+const COUNTERS_KEY = "orchestrator.session_counters";
+
+function counters(): Record<string, number> {
+  const v = editor.getGlobalState(COUNTERS_KEY);
+  return v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, number>) : {};
+}
+
+// The last auto-name number issued for the project named `base`.
+export function autoSessionCounter(base: string): number {
+  const n = counters()[base];
+  return typeof n === "number" && Number.isFinite(n) ? n : 0;
+}
+
+function setAutoSessionCounter(base: string, n: number): void {
+  editor.setGlobalState(COUNTERS_KEY, { ...counters(), [base]: n });
+}
+
 // Advance the persisted counter past `name` when it is one of this project's
 // `<base>-N` auto-names. Idempotent and monotonic: a name the user typed, or
 // one from another project, leaves the counter alone, and a re-submit of the
 // same name cannot walk it backwards.
 export function claimAutoSessionName(name: string): void {
-  // **Only a name this counter issued.** The counter is global across
-  // projects, so a *typed* name that merely ends in digits — `release-2026`,
-  // a ticket number, a date — would drive every later auto-name in every
-  // project past it. The caller establishes provenance by passing the name
-  // only when it is the one the form generated; all this does is advance the
-  // counter past its number, monotonically, so a re-submit cannot walk it
-  // backwards.
-  const m = /-(\d+)$/.exec(name);
+  // **Only a name this counter issued.** A *typed* name that merely ends in
+  // digits — `release-2026`, a ticket number, a date — would drive every
+  // later auto-name of its project past it. The caller establishes
+  // provenance by passing the name only when it is the one the form
+  // generated; all this does is advance that project's counter past its
+  // number, monotonically, so a re-submit cannot walk it backwards.
+  const m = /^(.*)-(\d+)$/.exec(name);
   if (!m) return;
-  const n = parseInt(m[1], 10);
-  const cur = (editor.getGlobalState("orchestrator.session_counter") as number | undefined) ?? 0;
-  if (n > cur) editor.setGlobalState("orchestrator.session_counter", n);
+  const n = parseInt(m[2], 10);
+  if (n > autoSessionCounter(m[1])) setAutoSessionCounter(m[1], n);
 }
 
 export async function nextAutoSessionName(
@@ -50,7 +68,7 @@ export async function nextAutoSessionName(
   // project the session belongs to (F6). The name also seeds the
   // worktree branch.
   //
-  // Persisted counter so consecutive empty submits keep incrementing
+  // Persisted counter, per project, so consecutive empty submits keep incrementing
   // even across plugin reloads. But the counter alone isn't
   // sufficient: a previous run may have left a branch / worktree behind
   // (orchestrator's archive / external git delete / interrupted
@@ -66,10 +84,7 @@ export async function nextAutoSessionName(
   // increment normally.
   const persist = options?.persist === true;
   const base = sessionNameBaseFor(repoRoot);
-  const counterBefore = (editor.getGlobalState("orchestrator.session_counter") as
-    | number
-    | undefined) ?? 0;
-  let next = counterBefore + 1;
+  let next = autoSessionCounter(base) + 1;
 
   // Collect existing branch names that look like `<project>-N` so we
   // can skip past them. `git for-each-ref` is faster and tighter
@@ -94,7 +109,7 @@ export async function nextAutoSessionName(
     next += 1;
   }
   if (persist) {
-    editor.setGlobalState("orchestrator.session_counter", next);
+    setAutoSessionCounter(base, next);
   }
   return `${base}-${next}`;
 }

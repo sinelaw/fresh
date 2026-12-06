@@ -172,9 +172,9 @@ const inBilling = wcard(ws("inv", "working", { folderId: "f2" }));
 const inWork = wcard(ws("ops", "idle", { folderId: "f1" }));
 const lost = wcard(ws("old", "idle", { folderId: "gone" }));
 const fg = folderGroups([inBilling, rate, inWork, lost], filing);
-eq(fg.map((g) => g.label), ["Work", "Work / Billing", "Empty", "Not in a folder"], "folders: the backend's order, full names, an empty folder listed as somewhere to drop");
-eq(fg[2].cards.length, 0, "folders: the empty folder has no cards");
-eq(names(fg[3].cards), ["rate-limit", "old"], "folders: unfiled and unknown folders land together");
+eq(fg.map((g) => g.label), ["Not in a folder", "Work", "Work / Billing", "Empty"], "folders: unfiled first, as the dock lists them, then the backend's order, full names, an empty folder listed as somewhere to drop");
+eq(fg[3].cards.length, 0, "folders: the empty folder has no cards");
+eq(names(fg[0].cards), ["rate-limit", "old"], "folders: unfiled and unknown folders land together");
 eq(parseFolderGroupId(folderGroupId("workspaces", "f2")), { source: "workspaces", folderId: "f2" }, "folders: a heading names its backend and folder");
 eq(parseFolderGroupId("outside"), null, "folders: another heading names none");
 
@@ -320,6 +320,18 @@ eq(
   ["home", "fix-ci", "older", "remote"],
   "covered: a found session where a workspace or running session already is drops out; another machine's stays",
 );
+
+// A Claude transcript with no `cwd` (a session moved to the background) is
+// known by the folder Claude filed it under: its directory, encoded.
+const noDir = card("hist", "history", { id: "e", title: "claude 4b35b51e", state: "idle" });
+const noDirElsewhere = card("hist", "history", { id: "f", title: "claude 9c0ffee0", state: "idle" });
+const folderOf = (c: Card) => ({ e: "-home-me-old", f: "-home-me-elsewhere" } as Record<string, string>)[c.item.id] ?? null;
+eq(
+  names(withoutCovered([atHome, noDir, noDirElsewhere], folderOf)),
+  ["home", "claude 9c0ffee0"],
+  "covered: a found session with no directory drops out when its transcript's folder is a covered directory's",
+);
+eq(names(withoutCovered([atHome, noDir])), ["home", "claude 4b35b51e"], "covered: with no folder to go by, it stays");
 
 // ── Time in state ──────────────────────────────────────────────────────────
 

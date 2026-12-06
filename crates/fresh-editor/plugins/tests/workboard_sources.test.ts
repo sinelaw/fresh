@@ -3,6 +3,7 @@
 import type { DetectedSession } from "../lib/discovery.ts";
 import type { LiveSession } from "../lib/live_sessions.ts";
 import {
+  claudeTranscriptFolder,
   detectedItemId,
   detectedItems,
   liveSessionItem,
@@ -100,6 +101,18 @@ const nameless = detectedItems(
   now,
 )[0];
 eq(nameless.title, "claude_code 4b35b51e", "found: no title and no directory reads as its tool and short id, not a UUID");
+
+const bg = (path: string, cwd?: string): DetectedSession => ({
+  ...found("bg", 0),
+  session: { id: "bg", tool: "claude-code", path, ...(cwd ? { cwd } : {}) },
+});
+eq(
+  claudeTranscriptFolder(bg("/home/me/.claude/projects/-home-me-wt-beta-1/4b35b51e.jsonl")),
+  "-home-me-wt-beta-1",
+  "found: a transcript with no directory is known by the folder Claude filed it under",
+);
+eq(claudeTranscriptFolder(bg("/home/me/.claude/projects/-x/4b.jsonl", "/x")), null, "found: one with a directory goes by that");
+eq(claudeTranscriptFolder(bg("/home/me/.codex/sessions/2026/rollout.jsonl")), null, "found: another tool's layout has no such folder");
 
 const id = detectedItemId(found("x", 0));
 eq(parseDetectedItemId(id), { machineKey: "local", tool: "claude_code", sessionId: "x" }, "found: the id carries machine, tool and session");

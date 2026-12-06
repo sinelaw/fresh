@@ -25,6 +25,7 @@
  * only on a board one of whose backends lists such cards.
  */
 
+import { encodeProjectDir } from "../lib/claude_code_format.ts";
 import { commandLine, type OutsideOpen } from "../lib/open_outside.ts";
 
 export type { OutsideOpen };
@@ -236,15 +237,31 @@ export function urgency(state: AgentState | null): number {
 
 /** Drop the sessions found in history whose directory is already on the
  *  board — a workspace's root, or where a running session works: that
- *  card is the one for that work. */
-export function withoutCovered(cards: readonly Card[]): Card[] {
+ *  card is the one for that work.
+ *
+ *  A found session that recorded no directory (a Claude Code transcript
+ *  whose records carry no `cwd`, as a session moved to the background
+ *  writes) is matched by `claudeFolderOf`: the folder Claude filed its
+ *  transcript under, which is its directory encoded
+ *  (`lib/claude_code_format.ts`). */
+export function withoutCovered(
+  cards: readonly Card[],
+  claudeFolderOf: (card: Card) => string | null = () => null,
+): Card[] {
   const trim = (p: string) => p.replace(/[\\/]+$/, "");
   const covered = new Set<string>();
+  const coveredFolders = new Set<string>();
   for (const c of cards) {
     if (c.kind !== "running" || c.item.where || !c.item.cwd) continue;
     covered.add(trim(c.item.cwd));
+    coveredFolders.add(encodeProjectDir(c.item.cwd));
   }
-  return cards.filter((c) => c.kind !== "history" || c.item.where !== undefined || !covered.has(trim(c.item.cwd ?? "")));
+  return cards.filter((c) => {
+    if (c.kind !== "history" || c.item.where !== undefined) return true;
+    if (c.item.cwd) return !covered.has(trim(c.item.cwd));
+    const folder = claudeFolderOf(c);
+    return folder === null || !coveredFolders.has(folder);
+  });
 }
 
 // ── Boards ──────────────────────────────────────────────────────────────────
@@ -540,8 +557,9 @@ export function parseFolderGroupId(id: string): { source: string; folderId: stri
   return null;
 }
 
-/** Folders: each filing backend's folders in its own order, then its cards
- *  filed in none of them. Members keep the backend's order: the user
+/** Folders: each filing backend's cards filed in none of its folders, then
+ *  its folders in its own order — the dock's order, unfiled workspaces
+ *  first. Members keep the backend's order: the user
  *  arranged them, so this lens does not re-sort. An empty folder is listed
  *  too: it is where a card dragged onto it goes. Agents from backends that
  *  do not file theirs are grouped as Outside the editor. */
@@ -550,14 +568,14 @@ export function folderGroups(cards: readonly Card[], filing: readonly SourceFold
   const agents = cards.filter(isAgentCard);
   for (const { source, folders } of filing) {
     const known = new Set(folders.map((f) => f.folderId));
-    for (const f of folders) {
-      const members = agents.filter((c) => c.source === source && c.item.folder === f.folderId);
-      groups.push({ id: folderGroupId(source, f.folderId), label: folderPath(f.folderId, folders), tone: null, cards: members });
-    }
     const loose = agents.filter(
       (c) => c.source === source && c.item.folder !== undefined && (c.item.folder === null || !known.has(c.item.folder)),
     );
     if (loose.length > 0) groups.push({ id: folderGroupId(source, ""), label: "Not in a folder", tone: null, cards: loose });
+    for (const f of folders) {
+      const members = agents.filter((c) => c.source === source && c.item.folder === f.folderId);
+      groups.push({ id: folderGroupId(source, f.folderId), label: folderPath(f.folderId, folders), tone: null, cards: members });
+    }
   }
   const filers = new Set(filing.map((f) => f.source));
   const outside = agents.filter((c) => !filers.has(c.source) || c.item.folder === undefined);
