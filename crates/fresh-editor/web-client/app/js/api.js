@@ -98,6 +98,9 @@ const docOfHeld = (app, buffer) => found(held(app, buffer)).flatMap((b) => listO
 // a window that is gone by then refuses it. A buffer's (a handle's) are
 // about its own window (`buffer.window`).
 export const windowId = (app) => app.win.id;
+// Whether workspace `id`'s window is still open here (one closed is let go
+// of, with its work).
+export const windowOpen = (app, id) => app.windows.has(id);
 export const root = (app) => app.win.root;
 export const hostName = (app) => app.win.hostName;
 export const trusted = (app) => app.win.trusted;

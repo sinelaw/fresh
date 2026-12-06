@@ -771,7 +771,7 @@ export class PluginPanel {
     b.open("div", id, "wdropdown" + (open ? " open" : ""));
     b.on("mousedown", (_e) => { this.pressedIn.add(`dropdown:${s.key}`); });
     this.caption(b, s.label, s.labelWidth);
-    b.leaf("button", "value", "wdropdown-value" + (this.focus === s.key ? " focused" : ""), `${s.options.at(at) ?? s.placeholder} ▾`);
+    b.leaf("button", "value", "wdropdown-value" + (this.focus === s.key ? " focused" : ""), `${(at < 0 ? undefined : s.options.at(at)) ?? s.placeholder} ▾`);
     b.attr("aria-haspopup", "listbox");
     if (s.key !== "") this.focusable(b, c, s.key);
     b.on("click", (_e) => { this.setOpen(s.key, !open); });

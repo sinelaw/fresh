@@ -190,6 +190,8 @@ export function activate(app) {
   const expand = async (tree, dir) => {
     tree.open.add(dir);
     await load(tree, dir);
+    // (Its window closed meanwhile: nothing is left to watch for.)
+    if (!fresh.windowOpen(app, tree.window)) return;
     if (!tree.watching.has(dir)) {
       tree.watching.set(dir, fresh.watch(app, tree.window, dir, async () => {
         if (tree !== t) { tree.stale = true; return; }
@@ -541,6 +543,8 @@ export function activate(app) {
   fresh.on(app, "window.shown", () => {
     const id = fresh.windowId(app);
     t.panelOpen = panel.open;
+    // The trees of windows closed go with them.
+    trees.splice(0, trees.length, ...trees.filter((x) => fresh.windowOpen(app, x.window)));
     const kept = trees.find((x) => x.window === id);
     if (kept !== undefined) {
       t = kept;
