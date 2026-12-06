@@ -51,16 +51,19 @@ pub fn run_gui(
     let _tracing_handles = crate::services::tracing_setup::init_global(&log_path);
     tracing::info!("GUI mode starting");
 
-    let dir_context = DirectoryContext::from_system()?;
     let working_dir = std::env::current_dir().unwrap_or_default();
 
+    // With `--config`, saves must go back to that file (#3851).
     #[allow(unused_mut)]
-    let mut loaded_config = if let Some(path) = config_path {
-        config::Config::load_from_file(path)
-            .with_context(|| format!("Failed to load config from {}", path.display()))?
-    } else {
-        config::Config::load_with_layers(&dir_context, &working_dir)
-    };
+    let (mut loaded_config, dir_context) = config::Config::load_for_startup(
+        DirectoryContext::from_system()?,
+        config_path.map(PathBuf::as_path),
+        &working_dir,
+    )
+    .with_context(|| match config_path {
+        Some(path) => format!("Failed to load config from {}", path.display()),
+        None => "Failed to load config".to_string(),
+    })?;
 
     // On macOS GUI, auto-select the macos-gui keybinding map (the macos map
     // plus GUI-only bindings) unless the user has explicitly set a different keymap.

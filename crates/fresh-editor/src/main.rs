@@ -2042,21 +2042,24 @@ fn initialize_app(args: &Args) -> AnyhowResult<SetupState> {
         workspace_trust.level() == fresh::services::workspace_trust::TrustLevel::Trusted,
     );
 
-    let mut config = if let Some(config_path) = &args.config {
-        // Explicit config file overrides layered system
-        match config::Config::load_from_file(config_path) {
-            Ok(cfg) => cfg,
-            Err(e) => {
+    // An explicit `--config` file overrides the layered system, and is then
+    // where saves go (#3851): the returned context records it.
+    let (mut config, config_dir_context) = match config::Config::load_for_startup(
+        dir_context,
+        args.config.as_deref(),
+        &effective_working_dir,
+    ) {
+        Ok(loaded) => loaded,
+        Err(e) => {
+            if let Some(config_path) = &args.config {
                 eprintln!(
                     "Error: Failed to load config from {}: {}",
                     config_path.display(),
                     e
                 );
-                anyhow::bail!(io::Error::new(io::ErrorKind::InvalidData, e.to_string()));
             }
+            anyhow::bail!(io::Error::new(io::ErrorKind::InvalidData, e.to_string()));
         }
-    } else {
-        config::Config::load_with_layers(&dir_context, &effective_working_dir)
     };
 
     tracing::info!("Config loaded");
@@ -2114,12 +2117,7 @@ fn initialize_app(args: &Args) -> AnyhowResult<SetupState> {
     tracing::info!("Terminal size: {}x{}", size.width, size.height);
 
     tracing::info!("Loading directory context...");
-    let mut dir_context = DirectoryContext::from_system()?;
-    if let Some(config_path) = &args.config {
-        // The `--config` file is the only config read above, so it is also
-        // where the User layer is saved (#3851).
-        dir_context = dir_context.with_config_file(config_path);
-    }
+    let dir_context = config_dir_context;
     tracing::info!("Directory context loaded");
     let current_working_dir = working_dir;
 
@@ -3493,18 +3491,9 @@ fn run_server_command(args: &Args, web_addr: Option<String>) -> AnyhowResult<()>
 
     // Load editor config
     boot!("[server] Loading editor config...");
-    let (mut editor_config, dir_context) = if let Some(config_path) = &args.config {
-        // Saves to the User layer must go back to this file (#3851).
-        (
-            config::Config::load_from_file(config_path)?,
-            dir_context.with_config_file(config_path),
-        )
-    } else {
-        (
-            config::Config::load_with_layers(&dir_context, &config_dir),
-            dir_context,
-        )
-    };
+    // With `--config`, saves must go back to that file (#3851).
+    let (mut editor_config, dir_context) =
+        config::Config::load_for_startup(dir_context, args.config.as_deref(), &config_dir)?;
     boot!("[server] Editor config loaded");
 
     // Re-init i18n now that the config is known. The only init that has run

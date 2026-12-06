@@ -1349,6 +1349,27 @@ impl Config {
         Self::config_search_paths(working_dir).into_iter().next()
     }
 
+    /// Load the startup config the way every entry point (terminal, daemon,
+    /// GUI) does: from the `--config` file alone when one is given, otherwise
+    /// from the layers. Returns `dir_context` with that file recorded as the
+    /// User config file, so saves go back to the file that was read (#3851).
+    pub fn load_for_startup(
+        dir_context: DirectoryContext,
+        config_file: Option<&Path>,
+        working_dir: &Path,
+    ) -> Result<(Self, DirectoryContext), ConfigError> {
+        match config_file {
+            Some(path) => Ok((
+                Self::load_from_file(path)?,
+                dir_context.with_config_file(path),
+            )),
+            None => Ok((
+                Self::load_with_layers(&dir_context, working_dir),
+                dir_context,
+            )),
+        }
+    }
+
     /// Load configuration using the 4-level layer system.
     ///
     /// Merges layers in precedence order: Session > Project > User > System
@@ -2010,6 +2031,30 @@ mod tests {
         assert_eq!(reloaded.editor.tab_size, 3);
         assert!(!reloaded.auto_attach);
         assert_eq!(resolver.resolve().unwrap().editor.tab_size, 3);
+    }
+
+    /// The startup loader is what ties a `--config` file to where saves go:
+    /// with one, the config comes from it alone and the User layer is it.
+    #[test]
+    fn load_for_startup_records_the_config_file() {
+        let temp_dir = TempDir::new().unwrap();
+        let working_dir = temp_dir.path().join("project");
+        std::fs::create_dir_all(&working_dir).unwrap();
+        let dir_context = DirectoryContext::for_testing(temp_dir.path());
+        std::fs::create_dir_all(&dir_context.config_dir).unwrap();
+        std::fs::write(dir_context.config_path(), r#"{"theme": "light"}"#).unwrap();
+        let config_file = temp_dir.path().join("dotfiles.json");
+        std::fs::write(&config_file, r#"{"theme": "dark"}"#).unwrap();
+
+        let (config, ctx) =
+            Config::load_for_startup(dir_context.clone(), Some(&config_file), &working_dir)
+                .unwrap();
+        assert_eq!(config.theme.0, "dark");
+        assert_eq!(ctx.config_path(), config_file);
+
+        let (config, ctx) = Config::load_for_startup(dir_context, None, &working_dir).unwrap();
+        assert_eq!(config.theme.0, "light");
+        assert_eq!(ctx.config_path(), ctx.config_dir.join(Config::FILENAME));
     }
 
     #[test]
