@@ -31,6 +31,7 @@
 
   --mono: "JetBrains Mono", "Fira Code", "DejaVu Sans Mono", Menlo, Consolas, monospace;
   --lh: 18px;
+  --w-lh: var(--lh);
 }
 * { box-sizing: border-box; }
 html, body { margin: 0; height: 100%; background: var(--bg); color: var(--fg); overflow: hidden; }
@@ -40,7 +41,9 @@ html, body { margin: 0; height: 100%; background: var(--bg); color: var(--fg); o
    from them too. */
 body {
   --ui-font: system-ui, sans-serif;
-  --ui-font-size: calc(13px * var(--ui-scale, 1)); --ui-font-sm: calc(var(--ui-font-size) * 12 / 13); --ui-font-xs: calc(var(--ui-font-size) * 11 / 13);
+  --ui-font-size: round(calc(13px * var(--ui-scale, 1)), 1px);
+  --ui-font-sm: round(calc(var(--ui-font-size) * 12 / 13), 1px); --ui-font-xs: max(11px, round(calc(var(--ui-font-size) * 11 / 13), 1px));
+  --ui-font-lg: round(calc(var(--ui-font-size) * 15 / 13), 1px);
   --editor-font-size: calc(13px * var(--ui-scale, 1) * var(--editor-zoom, 1));
   font: var(--ui-font-size) var(--ui-font);
 }
@@ -92,7 +95,7 @@ body {
 .group-host > .split, .group-host > .pane { flex: 1 1 0; }
 .pane.panel > .tabs { display: none; }
 .group-host:has(.pane.active) > .tabs .tab.active { border-top: 1px solid var(--accent); }
-.tab { padding: 5px 10px; border-right: 1px solid var(--border); white-space: nowrap; cursor: pointer; color: var(--muted); user-select: none; }
+.tab { padding: 5px 10px; border-right: 1px solid var(--border); border-top: 1px solid transparent; white-space: nowrap; cursor: pointer; color: var(--muted); user-select: none; }
 .tab.active { background: var(--bg); color: var(--fg); }
 .pane.active .tab.active { border-top: 1px solid var(--accent); }
 .tab .x { margin-left: 8px; opacity: .5; }
@@ -129,6 +132,7 @@ body {
 #editor-area:not(.keyboard) .caret { display: none; }
 @keyframes blink { 50% { opacity: 0; } }
 .scrollbar { position: absolute; right: 0; top: 0; bottom: 0; width: 12px; background: color-mix(in srgb, var(--fg) 3%, transparent); }
+.scrollbar.fits .thumb { visibility: hidden; }
 .thumb { position: absolute; left: 2px; right: 2px; background: color-mix(in srgb, var(--muted) 40%, transparent); border-radius: 3px; }
 /* Marks on the scrollbar (view.js renderMarks): git, search, diagnostics
    lanes and the cursor's line. */
@@ -139,7 +143,7 @@ body {
 .scrollbar .mark.lane2 { right: 0; width: 4px; height: 3px; }
 .scrollbar .mark.cursor { left: 0; right: 0; background: var(--fg); opacity: .6; }
 /* A terminal's tab: its screen fills the split. */
-.pane .term-box { display: none; flex: 1 1 0; min-height: 0; padding: 2px 4px; background: var(--terminal-bg); }
+.pane .term-box { display: none; flex: 1 1 0; min-height: 0; overflow: hidden; padding: 2px 4px; background: var(--terminal-bg); }
 .pane.terminal .term-box { display: block; }
 .pane.terminal .surface { display: none; }
 .xterm-host { height: 100%; }
@@ -150,6 +154,7 @@ body {
 #prompt .hint:empty { display: none; }
 #prompt .bar { display: flex; align-items: center; gap: 8px; padding: 6px; }
 #prompt .label { color: var(--muted); white-space: nowrap; }
+#prompt .label:empty { display: none; }
 #prompt input { flex: 1; background: var(--control-bg); color: var(--control-fg); border: 1px solid var(--accent); padding: 4px 6px; font: var(--ui-font-size) var(--mono); outline: none; }
 #prompt .list { max-height: 50vh; overflow: auto; }
 #prompt .toolbar { margin: 0 6px; position: relative; cursor: default; display: flex; flex-direction: column; }
@@ -158,6 +163,9 @@ body {
 /* A plugin's panel (widget_runtime.js), in place of the buffer's text. */
 .widget-panel { display: none; }
 .surface.panel .widget-panel { display: flex; flex-direction: column; position: absolute; inset: 0; overflow: hidden; cursor: default; }
+/* A panel in a pane (a buffer group's toolbar) is laid out in its rows: its
+   controls one editor line high, as in the terminal. */
+.surface.panel .wpanel { --w-lh: var(--lh); --w-ctl-h: var(--lh); padding-block: 0; }
 .surface.panel .gutter, .surface.panel .text, .surface.panel .carets, .surface.panel .rulers, .surface.panel .scrollbar, .surface.panel .doc { display: none; }
 /* A composite buffer (composite.js): rows of panes, each a fixed number of cells. */
 .composite-view { display: none; }
@@ -166,12 +174,13 @@ body {
 .crow { height: var(--lh); white-space: pre; overflow: hidden; }
 .crow .cpane { display: inline-block; vertical-align: top; height: var(--lh); overflow: hidden; }
 .surface.pinned .scrollbar { display: none; }
-#prompt .item { display: flex; justify-content: space-between; gap: 12px; padding: 3px 10px; cursor: pointer; font-family: var(--mono); font-size: var(--ui-font-sm); }
+#prompt .item { display: flex; justify-content: space-between; gap: 12px; padding: 3px 10px; cursor: pointer; font-size: var(--ui-font-sm); }
 #prompt .item .d { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #prompt .item.sel { background: var(--sel-bg); color: var(--sel-fg); }
 #prompt .item.more { color: var(--muted); cursor: default; }
 #prompt .item.sel .d { color: inherit; opacity: .75; }
-#popup { --w-font: var(--ui-font); --w-font-size: var(--ui-font-sm); --w-mono: var(--mono); --w-mono-size: var(--ui-font-sm); --fg: var(--popup-fg);
+#popup { --w-font: var(--ui-font); --w-font-size: var(--ui-font-sm); --w-mono: var(--mono); --w-mono-size: var(--ui-font-sm); --w-lh: max(var(--lh), calc(var(--w-font-size) * 1.4));
+  --w-small: max(11px, round(calc(var(--w-font-size) * 11 / 13), 1px)); --w-ctl-h: var(--w-lh); --fg: var(--popup-fg);
   position: fixed; max-width: 600px; max-height: 300px; overflow: auto; background: var(--popup-bg); color: var(--popup-fg); border: 1px solid var(--popup-border); box-shadow: 0 4px 12px var(--shadow); padding: 6px 8px; font: var(--w-font-size) var(--w-font); line-height: 1.45; overflow-wrap: anywhere; z-index: 9; }
 #popup > :last-child { margin-bottom: 0; }
 #input { position: fixed; left: -1000px; top: 0; width: 10px; height: 10px; opacity: 0; }
@@ -180,8 +189,9 @@ body {
 /* Panels (the plugin UI kit) */
 .panel { display: flex; flex-direction: column; min-height: 0; background: var(--panel); outline: none; }
 .panel-sidebar { flex: 1 1 0; border-bottom: 1px solid var(--border); }
+.panel-sidebar:last-child { border-bottom: 0; }
 .panel-right { flex: 1 1 0; }
-.panel-head { display: flex; justify-content: space-between; padding: 5px 10px; text-transform: uppercase; font-size: var(--ui-font-xs); color: var(--muted); }
+.panel-head { display: flex; justify-content: space-between; align-items: center; padding: 5px 10px; text-transform: uppercase; font-size: var(--ui-font-xs); color: var(--muted); }
 .panel-head .x { cursor: pointer; padding: 0 4px; border-radius: 3px; font-size: var(--ui-font-sm); line-height: 1; text-transform: none; }
 .panel-head .x:hover { background: var(--hover-bg); color: var(--fg); }
 .panel-head .t { flex: 1; }
@@ -215,29 +225,85 @@ body {
 .float-close:hover { background: var(--hover-bg); color: var(--fg); }
 .float-body { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: auto; }
 .float-dock { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: hidden; outline: none; }
+/* A dialog is the page's own: a width a form reads well at (what the
+   plugin asks for, up to it), room around its form, rows parted by more
+   than a pane's, a blank between sections half a row, and its controls
+   one height. */
+.float-box.modal:not(.frameless) { max-width: 60em; }
+.float-head { padding: 6px 6px 6px 16px; }
+.float-body > .wpanel { padding: 12px 16px; gap: 6px; }
+.float-body .wcol { gap: 6px; }
+.float-body .wcol > .wspacer { min-height: calc(var(--lh) / 2); }
+.float-body > .wpanel { --w-ctl-h: calc(var(--w-lh) + 6px); }
+.float-body .wbutton:not(.bare), .float-body .wdropdown-value { padding-inline: 1.2ch; }
+.float-body textarea.wfield { padding: 4px 1ch; }
+.float-body .wdivider { margin: 6px 0; }
+.float-body .wdivider.titled { margin-top: 10px; }
+/* A heading is its section's start: no blank row under it. */
+.float-body .wdivider.titled + .wspacer { display: none; }
 /* A plugin's panel's controls (widget_runtime.js). Its type is the panel
-   kit's own: controls, labels, headings and cards in --w-font (the chrome's
-   face), and what a plugin lays out in cells or what is typed (raw rows,
-   lists, trees, fields) in --w-mono (the editor's). A skin sets these, or
-   any part's colours, on .wpanel. */
-.wpanel { --w-font: var(--ui-font); --w-font-size: var(--ui-font-size); --w-mono: var(--mono); --w-mono-size: var(--editor-font-size);
-  flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 2px; padding: 4px 6px; overflow: auto; outline: none; font: var(--w-font-size) var(--w-font); line-height: var(--lh); position: relative; }
-.wraw, .wlist, .wtree, .wfield, .wcompletions, .wcombo { font-family: var(--w-mono); font-size: var(--w-mono-size); }
+   kit's own, one size for the panel: controls, labels, headings, cards and
+   trees (their columns are the page's, not spaces) in --w-font (the
+   chrome's face), and what a plugin may still line up with spaces or what
+   is typed (raw rows, lists, fields) in --w-mono. A skin sets these, or any
+   part's colours, on .wpanel. */
+/* The page lays a panel's form out itself: --wgap parts its controls, and
+   its captions are in a column --wlabel wide (the widest of them, set on
+   the panel), the controls in the field column after it. */
+/* --w-lh is a panel's row: the editor's line, or taller where the skin's
+   face needs it, so every skin's rows fit their type. A panel has two type
+   sizes, --w-font-size and one step down, --w-small (headings, keys), and
+   one height for its boxed controls, --w-ctl-h (a row in a pane, as in the
+   terminal; taller in a dialog). A skin sets these, not sizes per part. */
+.wpanel { --w-font: var(--ui-font); --w-font-size: var(--ui-font-size); --w-mono: var(--mono); --w-mono-size: var(--ui-font-size); --wgap: .75em;
+  --w-lh: max(var(--lh), calc(var(--w-font-size) * 1.4));
+  --w-small: max(11px, round(calc(var(--w-font-size) * 11 / 13), 1px)); --w-ctl-h: var(--w-lh);
+  flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 2px; padding: 4px 6px; overflow: auto; outline: none; font: var(--w-font-size) var(--w-font); line-height: var(--w-lh); position: relative; }
+.wraw, .wlist, .wfield, .wcompletions, .wcombo { font-family: var(--w-mono); font-size: var(--w-mono-size); }
+.wtree { font-family: var(--w-font); font-size: var(--w-font-size); }
 .wpanel.page { margin: 0 auto; width: 100%; }
 /* In a pane a panel has the pane's rows, as in the terminal: no room
    above or below them. */
 .surface.panel .wpanel { padding-top: 0; padding-bottom: 0; }
-.wrow { display: flex; align-items: center; gap: 1ch; min-width: 0; }
+.wrow { display: flex; align-items: center; gap: var(--wgap); min-width: 0; }
 .wrow.wrap { flex-wrap: wrap; }
+/* A wrapping group inside a row shrinks to the room left and wraps there. */
+.wrow > .wrow.wrap { flex: 0 1 auto; min-width: 0; }
 .wrow.end { justify-content: flex-end; }
+/* Columns side by side start at the top. */
+.wrow > .wcol { align-self: flex-start; }
 .wcol { display: flex; flex-direction: column; gap: 2px; min-width: 0; min-height: 0; }
-.wcol > .wspacer { min-height: var(--lh); }
+.float-dock .wcol { gap: 4px; }
+.wcol > .wspacer { min-height: var(--w-lh); }
 .wspacer { flex: 0 0 auto; }
 .wspacer.flex { flex: 1 1 0; }
-.wdivider { border-top: 1px solid var(--border); margin: calc(var(--lh) / 2 - 1px) 0; align-self: stretch; }
+/* A fixed spacer is the page's gap, once: between two pieces it parts them
+   by --wgap (not a gap either side of it), and at a row's edge it parts
+   nothing (the panel's padding is the margin there). */
+.wrow > .wspacer:not(.flex) { margin-left: calc(-1 * var(--wgap)); }
+.wrow > .wspacer:not(.flex):first-child { margin-left: 0; margin-right: calc(-1 * var(--wgap)); }
+.wdivider { border-top: 1px solid var(--border); margin: calc(var(--w-lh) / 2 - 1px) 0; align-self: stretch; }
+.wdivider.titled { display: flex; align-items: center; gap: var(--wgap); border-top: 0; color: var(--muted); }
+.wdivider.titled::after { content: ""; flex: 1; border-top: 1px solid var(--border); }
+/* A heading (a titled rule, a section's legend, a heading label, a table's
+   header, a board column's head): one look, the small step, quieter than the rows. */
+:is(.wdivider-title, .wsection legend, .wlabel.heading, .wtree-header, .wboard-head) { color: var(--muted); font-size: var(--w-small); font-weight: 600; letter-spacing: .04em; text-transform: uppercase; }
+.wdivider-title { white-space: pre; }
+/* A plugin's tabs, as the page's: a row of tabs over a rule, the chosen one
+   underlined in the accent; each says its key. */
+.wtabs { display: flex; flex: none; align-items: stretch; gap: .25em; border-bottom: 1px solid var(--border); }
+.wtab { background: none; border: 0; border-bottom: 2px solid transparent; margin-bottom: -1px; padding: 0 .8em; color: var(--muted); font: inherit; cursor: pointer; white-space: nowrap; }
+.wtab:hover { color: var(--fg); background: var(--hover-bg); }
+.wtab.sel { color: var(--fg); border-bottom-color: var(--accent); font-weight: 600; }
+/* The key a control answers to, on the control (a tab, a button): one
+   look for both, quieter than the label. Skins restyle it here. */
+:is(.wtab, .wbutton) kbd { margin-left: .6ch; font: var(--w-small) var(--w-mono); color: inherit; opacity: .7; }
+/* Every boxed control is one height: buttons, tabs, dropdowns, one-line
+   fields side by side line up, in every skin. */
+:is(.wbutton:not(.bare), .wtab, .wdropdown-value, input.wfield) { box-sizing: border-box; height: var(--w-ctl-h); padding-block: 0; }
 .whints { display: flex; flex-wrap: wrap; gap: 0 2ch; color: var(--muted); }
 /* A key, as a key cap. */
-.whint kbd { font: .92em var(--w-mono); color: var(--fg); margin-right: .6ch; padding: 0 .5ch; border: 1px solid var(--border); border-bottom-width: 2px; border-radius: 4px; background: var(--control-bg); line-height: 1.3; }
+.whint kbd { font: var(--w-small) var(--w-mono); color: var(--fg); margin-right: .6ch; padding: 0 .5ch; border: 1px solid var(--border); border-bottom-width: 2px; border-radius: 4px; background: var(--control-bg); line-height: 1.3; }
 .wlabel { white-space: pre; min-width: 0; }
 .wlabel.wrap { white-space: pre-wrap; overflow-wrap: anywhere; }
 .wlabel.elide { overflow: hidden; text-overflow: ellipsis; }
@@ -245,48 +311,79 @@ body {
 /* What a label is for (its role), drawn as the page draws it; a skin
    restyles each. */
 .wlabel.title { font-weight: 600; }
-.wlabel.heading { color: var(--muted); font-weight: 600; font-size: .85em; letter-spacing: .04em; }
 .wlabel.note, .wlabel.count { color: var(--muted); }
 .wlabel.count { font-variant-numeric: tabular-nums; }
-.wlabel.key { font: .92em var(--w-mono); color: var(--fg); padding: 0 .5ch; border: 1px solid var(--border); border-bottom-width: 2px; border-radius: 4px; background: var(--control-bg); }
+.wlabel.key { font: var(--w-small) var(--w-mono); color: var(--fg); padding: 0 .5ch; border: 1px solid var(--border); border-bottom-width: 2px; border-radius: 4px; background: var(--control-bg); }
 .wlabel.warning { color: var(--warning); }
 .wlabel.error { color: var(--error); font-weight: 600; }
 .wline { display: block; white-space: pre; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+/* A row with an end group: its text takes the room left and is cut at its
+   end; the end group keeps its size against the row's end. */
+.wline.split { display: flex; gap: 1ch; }
+.wline.split > .wstart { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.wline.split > .wend { flex: none; }
+/* `fadeTail`: a cut text fades into the row's ground instead of ending in an
+   ellipsis. The fade covers the end of the text's box, which is the row's
+   room, not its text: a short text never reaches it. */
+.wline.fade:not(.split), .wline.fade > .wstart {
+  text-overflow: clip;
+  mask-image: linear-gradient(to right, #000 calc(100% - 3ch), transparent);
+}
 .wraw { display: flex; flex-direction: column; min-width: 0; }
 .wsection { border: 1px solid var(--border); border-radius: 3px; margin: 0; padding: 2px 1ch; min-width: 0; display: flex; flex-direction: column; }
-.wsection legend { padding: 0 1ch; color: var(--muted); }
+.wsection.bare { border: 0; padding: 0; }
+.wrow > .wsection { flex: 1 1 auto; }
+.wsection legend { padding: 0 1ch; }
 .woverlay { position: absolute; z-index: 2; left: 6px; right: 6px; background: var(--popup-bg); border: 1px solid var(--popup-border); box-shadow: 0 4px 12px var(--shadow); }
 .wcaption { white-space: pre; color: var(--fg); flex: 0 0 auto; }
-.labels-right .wcaption { text-align: right; padding-right: 1ch; }
+.wcaption.column { width: var(--wlabel); overflow: hidden; text-overflow: ellipsis; }
+.labels-right .wcaption.column { text-align: right; }
+/* In the field column: a note under a field, a toggle's box. An empty
+   label there is the caption column, left blank. */
+.wlabel.infield, .wtoggle.infield { margin-left: calc(var(--wlabel) + var(--wgap)); }
+.wlabel.infield:empty { margin-left: 0; width: var(--wlabel); flex: none; }
+.wreadout { display: flex; align-items: baseline; gap: var(--wgap); min-width: 0; }
+.wreadout > .wlabel { flex: 1; }
+/* Text that wraps takes what its row leaves, so what follows it in the
+   row lines up at the row's end. */
+.wrow > .wlabel.wrap, .wrow > .wlabel.elide, .wrow > .wreadout.wrap { flex: 1 1 0; }
+/* Beside wrapping text (a bullet, an indent's mark) a row lines up on its
+   first line, not its middle. */
+.wrow:has(> .wlabel.wrap, > .wreadout.wrap) { align-items: first baseline; }
 /* A button is a row high, its border included. */
-.wbutton { background: var(--control-bg); color: var(--control-fg); border: 1px solid var(--border); border-radius: 4px; padding: 0 1ch; font: inherit; line-height: calc(var(--lh) - 2px); cursor: pointer; white-space: pre; outline: none; }
+.wbutton { background: var(--control-bg); color: var(--control-fg); border: 1px solid var(--border); border-radius: 4px; padding: 0 1ch; font: inherit; cursor: pointer; white-space: pre; outline: none; }
 .wbutton.primary { background: var(--accent); color: var(--on-accent); border-color: var(--accent); }
 .wbutton.danger { border-color: var(--error); color: var(--error); }
-.wbutton.bare { background: none; border-color: transparent; color: inherit; padding: 0; }
+.wbutton.bare { background: none; border: 0; color: inherit; padding: 0; }
 .wbutton.full { align-self: stretch; flex: 1; text-align: left; }
+/* A bare button that fills its row (a menu's item) has room inside its
+   band; the page gives it, the label carries none. */
+.wbutton.bare.full { padding: 0 .5em; }
 .wbutton:hover { background: var(--hover-bg); }
 .wbutton.primary:hover { background: color-mix(in srgb, var(--accent) 80%, var(--fg)); }
 .wbutton:disabled { opacity: .5; cursor: default; }
 .wbutton:focus-visible, .wbutton.focused:focus { outline: 1px solid var(--accent); outline-offset: 1px; }
-.wtoggle { display: inline-flex; align-items: center; gap: 1ch; cursor: pointer; white-space: pre; }
+.wtoggle { display: inline-flex; align-items: center; gap: var(--wgap); cursor: pointer; white-space: pre; }
 .wtoggle.disabled { color: var(--muted); cursor: default; }
 .wtoggle input { margin: 0; accent-color: var(--accent); }
 .wtoggle input:focus-visible { outline: 1px solid var(--accent); outline-offset: 2px; }
-.wradio { display: inline-flex; align-items: center; gap: 1ch; outline: none; }
+.wradio { display: inline-flex; align-items: center; gap: var(--wgap); outline: none; }
 .wradio-option { cursor: pointer; padding: 0 1ch; border: 1px solid transparent; }
 .wradio-option::before { content: "○ "; }
 .wradio-option.on::before { content: "● "; }
 .wradio:focus .wradio-option.on { border-color: var(--accent); }
-.wdropdown { position: relative; display: inline-flex; align-items: center; gap: 1ch; }
-.wdropdown-value { background: var(--control-bg); color: var(--control-fg); border: 1px solid var(--border); border-radius: 4px; padding: 0 1ch; font: inherit; cursor: pointer; text-align: left; outline: none; }
+.wdropdown { position: relative; display: inline-flex; align-items: center; gap: var(--wgap); }
+.wdropdown-value { background: var(--control-bg); color: var(--control-fg); border: 1px solid var(--border); border-radius: 4px; padding: 0 1ch; font: inherit; cursor: pointer; text-align: left; white-space: nowrap; outline: none; }
 .wdropdown-value:focus { border-color: var(--accent); }
-.wdropdown-options { position: absolute; top: 100%; right: 0; z-index: 3; min-width: 100%; max-height: calc(8 * var(--lh)); overflow: auto; background: var(--popup-bg); border: 1px solid var(--popup-border); box-shadow: 0 4px 12px var(--shadow); }
+.wdropdown-options { position: absolute; top: 100%; right: 0; z-index: 3; min-width: 100%; max-height: calc(8 * var(--w-lh)); overflow: auto; background: var(--popup-bg); border: 1px solid var(--popup-border); box-shadow: 0 4px 12px var(--shadow); }
 .wdropdown-option { padding: 0 1ch; white-space: pre; cursor: pointer; }
 .wdropdown-option:hover { background: var(--hover-bg); }
 .wdropdown-option.sel { background: var(--sel-bg); color: var(--sel-fg); }
-.wtext { position: relative; display: flex; align-items: center; gap: 1ch; min-width: 0; }
+.wtext { position: relative; display: flex; align-items: center; gap: var(--wgap); min-width: 0; }
 .wtext.full { flex: 1; }
-.wfield { flex: 1; min-width: 0; background: var(--control-bg); color: var(--control-fg); border: 1px solid var(--border); border-radius: 3px; padding: 0 1ch; font: inherit; line-height: var(--lh); outline: none; resize: none; }
+/* A field takes its row's room (the page sizes it, not the plugin). */
+.wrow > .wtext { flex: 1 1 10em; }
+.wfield { flex: 1; min-width: 0; background: var(--control-bg); color: var(--control-fg); border: 1px solid var(--border); border-radius: 3px; padding: 0 1ch; font: inherit; line-height: var(--w-lh); outline: none; resize: none; }
 .wfield:focus { border-color: var(--accent); }
 .wfield[readonly] { color: var(--muted); }
 /* A markdown text (code-tour's step): the page's prose, in its UI font,
@@ -301,7 +398,7 @@ body {
 .md blockquote { padding-left: 1ch; border-left: 3px solid var(--border); color: var(--muted); }
 .md .md-item { position: relative; margin: 0 0 0.2em; }
 .md .md-mark { position: absolute; transform: translateX(-2ch); color: var(--muted); }
-.md .md-code { padding: 0.4em 1ch; background: var(--control-bg); border-radius: 4px; overflow: auto; font: var(--w-mono-size) var(--w-mono); line-height: var(--lh); }
+.md .md-code { padding: 0.4em 1ch; background: var(--control-bg); border-radius: 4px; overflow: auto; font: var(--w-mono-size) var(--w-mono); line-height: var(--w-lh); }
 .md code.md-c, .md a.md-c { font-family: var(--w-mono); font-size: 0.92em; padding: 0 0.3ch; background: var(--control-bg); border-radius: 3px; }
 .md .md-b { font-weight: 600; } .md .md-i { font-style: italic; } .md .md-s { text-decoration: line-through; }
 .md a { color: var(--accent); }
@@ -309,12 +406,13 @@ body {
 .md .md-table { border-collapse: collapse; }
 .md .md-table th, .md .md-table td { border: 1px solid var(--border); padding: 0.1em 1ch; text-align: left; }
 .wcombo { background: var(--control-bg); color: var(--control-fg); border: 1px solid var(--border); padding: 0 .5ch; cursor: pointer; margin-left: -1ch; }
-.wcompletions { position: absolute; top: 100%; left: 0; right: 0; z-index: 3; max-height: calc(8 * var(--lh)); overflow: auto; background: var(--popup-bg); border: 1px solid var(--popup-border); box-shadow: 0 4px 12px var(--shadow); }
+.wcompletions { position: absolute; top: 100%; left: 0; right: 0; z-index: 3; max-height: calc(8 * var(--w-lh)); overflow: auto; background: var(--popup-bg); border: 1px solid var(--popup-border); box-shadow: 0 4px 12px var(--shadow); }
 .wcompletion { padding: 0 1ch; white-space: pre; cursor: pointer; }
 .wcompletion:hover { background: var(--hover-bg); }
 .wcompletion.sel { background: var(--sel-bg); color: var(--sel-fg); }
 .wlist, .wtree { display: flex; flex-direction: column; min-height: 0; overflow: auto; outline: none; }
 .wlist-row, .wtree-row { cursor: pointer; min-width: 0; }
+.wtree-row { padding-left: calc(.5ch + var(--depth, 0) * 1.25em); padding-right: .5ch; }
 .wlist-row:hover, .wtree-row:hover { background: var(--hover-bg); }
 .wlist-row.sel, .wtree-row.sel { background: var(--sel-inactive-bg); }
 .wlist:focus .wlist-row.sel, .wtree:focus .wtree-row.sel { background: var(--sel-bg); color: var(--sel-fg); }
@@ -323,10 +421,29 @@ body {
 .wtree-head { display: flex; align-items: center; gap: 1ch; min-width: 0; }
 .wtree-head .wline { flex: 1; }
 .wtree-disclosure { flex: 0 0 auto; width: 1ch; color: var(--muted); }
+.wtree:has(.wtree-disclosure) .wtree-head:not(:has(> .wtree-disclosure))::before { content: ""; flex: 0 0 auto; width: 1ch; }
 .wtree-check { margin: 0; accent-color: var(--accent); }
 .wtree-action { visibility: hidden; background: none; border: 0; color: var(--muted); font: inherit; padding: 0 .5ch; cursor: pointer; }
 .wtree-row:hover .wtree-action, .wtree-row.sel .wtree-action { visibility: visible; }
+.wtree-action.on-hover { display: none; }
+.wtree-row:hover .wtree-action.on-hover { display: inline-block; }
+.wtree-row:hover .wtree-head:has(> .wtree-action.on-hover) > .wline > .wend { display: none; }
 .wline.extra { color: var(--muted); }
+/* A tree drawn as a table (its `columns`): a grid whose rows share its
+   tracks (subgrid), so every cell stands under its title. The tracks are
+   the row's lead (disclosure and box), the plugin's columns (`--cols`, the
+   only part the page sets inline), the room left, and the row's buttons.
+   A row with no cells (a group's heading) spans the table. */
+.wtree.table { display: grid; align-content: start; column-gap: 2ch; grid-template-columns: auto var(--cols) minmax(0, 1fr) auto; }
+.wtree.table > .wtree-row, .wtree.table > .wtree-header { grid-column: 1 / -1; display: grid; grid-template-columns: subgrid; }
+.wtree.table > .wtree-row > * { grid-column: 1 / -1; }
+/* `gap: normal`: a subgrid takes the table's gaps. */
+.wtree.table .wtree-head.cells { display: grid; grid-template-columns: subgrid; gap: normal; }
+.wtree.table .wtree-head.cells > .wtree-action { grid-column: -2; }
+.wtree-lead { display: flex; align-items: center; gap: 1ch; }
+.wtree-header { border-bottom: 1px solid var(--border); }
+.wcell { min-width: 0; white-space: pre; overflow: hidden; text-overflow: ellipsis; }
+.wcell.keep-tail { direction: rtl; text-align: left; }
 .wtree.dragging, .wtree.dragging * { cursor: grabbing; }
 .wtree-row.lifted { opacity: .5; }
 .wtree-row.drop-target { outline: 1px solid var(--accent); outline-offset: -1px; }
@@ -337,7 +454,7 @@ body {
 .wcol:has(.wboard) { flex: 1 1 auto; }
 .wboard { flex: 1 1 auto; display: flex; gap: 2ch; min-height: 0; min-width: 0; outline: none; }
 .wboard-col { flex: 1 1 0; min-width: 6ch; min-height: 0; display: flex; flex-direction: column; }
-.wboard-head { display: block; white-space: pre; overflow: hidden; text-overflow: ellipsis; font-weight: bold; }
+.wboard-head { display: block; white-space: pre; overflow: hidden; text-overflow: ellipsis; }
 .wboard-rule { border-bottom: 1px solid var(--border); margin: 2px 0 4px; }
 .wboard-body { flex: 1; min-height: 0; overflow: auto; display: flex; flex-direction: column; gap: 4px; padding-right: 2px; }
 .wboard-empty { color: var(--muted); font-style: italic; padding-left: 1ch; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -372,10 +489,11 @@ body {
 .panel-dialog:has(> .panel-body > .settings) { top: 7vh; width: min(1120px, 94vw); height: 82vh; max-height: 82vh; }
 .ui-col.settings { gap: 8px; padding: 4px 2px; }
 .ui-row.settings-bar { flex: none; }
-.settings-bar .ui-input { max-width: 360px; }
+.settings-bar .ui-input { max-width: 360px; font-family: var(--ui-font); }
+.settings-bar :is(.ui-input, .ui-select, .ui-button) { box-sizing: border-box; height: round(calc(var(--ui-font-sm) * 1.4 + 8px), 1px); padding-block: 0; }
 .ui-row.settings-body { flex: 1; min-height: 0; align-items: stretch; gap: 12px; }
 .ui-list.settings-pages { flex: none; width: 210px; border-right: 1px solid var(--border); }
-.settings-pages .ui-list-row { font-family: var(--ui-font); font-size: var(--ui-font-size); }
+.settings-pages .ui-list-row { font-size: var(--ui-font-size); }
 .ui-col.settings-items { min-height: 0; overflow: auto; gap: 8px; padding: 2px 8px 12px 2px; }
 .ui-text.settings-section { flex: none; margin-top: 10px; font-size: var(--ui-font-sm); font-weight: 600; letter-spacing: .05em; text-transform: uppercase; color: var(--muted); }
 /* Every card on one grid, so each card's control and action line up with
@@ -394,7 +512,7 @@ body {
 .ui-prose.settings-desc { grid-column: 1 / 3; color: var(--muted); font-size: var(--ui-font-sm); line-height: 1.45; }
 .settings-desc p { margin: 0 0 0.4em; }
 .settings-desc > :last-child { margin-bottom: 0; }
-.settings-badge { font-size: 11px; line-height: 16px; padding: 0 7px; border: 1px solid var(--border); border-radius: 9px; color: var(--muted); }
+.settings-badge { font-size: var(--ui-font-xs); line-height: 16px; padding: 0 7px; border: 1px solid var(--border); border-radius: 9px; color: var(--muted); }
 .settings-badge.changed { border-color: var(--accent); color: var(--accent); }
 .ui-col.settings-entries { flex: none; gap: 1px; }
 /* An entry's key, its summary and its Edit, each in its column. */
@@ -437,7 +555,7 @@ body {
 .ui-spacer { flex: 1; }
 .ui-list { position: relative; flex: 1; min-height: 60px; overflow: auto; outline: none; }
 .ui-list-inner { position: relative; }
-.ui-list-row { position: absolute; left: 0; right: 0; height: 22px; line-height: 22px; padding: 0 6px; white-space: pre; overflow: hidden; text-overflow: ellipsis; cursor: pointer; font-family: var(--mono); font-size: var(--ui-font-sm); display: flex; gap: 8px; }
+.ui-list-row { position: absolute; left: 0; right: 0; height: 22px; line-height: 22px; padding: 0 6px; white-space: pre; overflow: hidden; text-overflow: ellipsis; cursor: pointer; font-size: var(--ui-font-sm); display: flex; gap: 8px; }
 .ui-list-row > .ui-row { flex: 1; }
 .ui-list-row:hover { background: var(--hover-bg); }
 .ui-list-row.sel { background: var(--sel-inactive-bg); }
@@ -458,6 +576,11 @@ body {
 .ui-list:focus .ui-list-row.sticky.sel { background: linear-gradient(var(--sel-bg), var(--sel-bg)) var(--panel); }
 .ui-list-row.sticky.last { box-shadow: 0 1px 0 var(--border), 0 3px 4px -2px var(--shadow); }
 .ui-tree-row { gap: 0; }
+/* A tree row's lead: an indent of its depth, and its folder's arrow (a
+   leaf keeps the arrow's room). */
+.ui-twisty { flex: none; width: 1.1em; margin-left: calc(var(--depth) * 1em); text-align: center; color: var(--muted); }
+/* A row's leading slot (an icon): a box of its own, so the names line up. */
+.ui-text.ui-slot { flex: none; min-width: 1.5em; text-align: center; }
 /* Sashes (js/sash.js): no size in the layout; the grip reaches 4px either
    side of the line it sits on, and lights up while pointed at or dragged. */
 .sash { flex: 0 0 auto; position: relative; z-index: 6; }

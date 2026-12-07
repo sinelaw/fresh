@@ -6,8 +6,10 @@ A theme colours the page; a **skin** dresses it: the frame around the
 editor, where the chrome goes and how it looks, its type and density, and the
 editor theme that paints the buffers. Built in: **Default** (the page's own
 look), **Compact** (a dense frame mixed from any editor theme),
-**Winamp Classic** (a brushed-metal player window with LCD content) and
-**Bridge** (a starship console, with its own editor theme and font). Pick one
+**Winamp Classic** (a brushed-metal player window with LCD content),
+**Bridge** (a starship console, with its own editor theme and font), and
+**Slate** with **Slate Light** (calm neutrals, Inter and one indigo accent,
+the work in an inset card, each with its own editor theme). Pick one
 with **Select Skin…** in the palette or the skin button at the end of the top
 bar (moving through the list tries each on; Escape puts the last one back),
 or cycle with **Ctrl+Alt+T**. The choice is per browser; `?skin=default` in
@@ -98,9 +100,21 @@ To follow any editor theme, mix from its ground and ink, as Compact does:
 `--shell: color-mix(in srgb, var(--bg), var(--fg) 4%)`.
 
 **Type.** On `body`: `--ui-font` (the chrome's face), `--ui-font-size` (and
-`--ui-font-sm`, `--ui-font-xs`, derived from it), `--editor-font-size` (the
+the scale derived from it, in whole pixels: `--ui-font-lg` for titles,
+`--ui-font-sm`, `--ui-font-xs`, never under 11px), `--editor-font-size` (the
 buffers and terminals; keep `--mono` monospace). All follow `@scale` unless
-the skin sets them. A font can come with the skin: an `@font-face` whose
+the skin sets them. Use the scale rather than sizes of your own (`.9em`,
+`13px`): a part sized off it adds a size that sits a pixel from its
+neighbours.
+
+**Plugin panels** (`.wpanel`, `#popup`) take theirs from a few tokens a skin
+may set: `--w-font` / `--w-font-size` (everything in the panel),
+`--w-small` (one step down: headings, keys), `--w-mono` / `--w-mono-size`
+(what is typed or may be lined up with spaces), `--w-lh` (a row) and
+`--w-ctl-h` (the one height of buttons, tabs, dropdowns and one-line fields;
+a row in a pane, taller in a dialog). Headings (`.wdivider-title`, a
+`.wsection` legend, `.wlabel.heading`, `.wtree-header`, `.wboard-head`) share
+one look; restyle them together. A font can come with the skin: an `@font-face` whose
 `src` is a file in its folder, as Bridge bundles Antonio.
 
 **Layout** is plain CSS too: Bridge takes the top bar and the status bar out
@@ -130,3 +144,17 @@ re-picking the skin (or reloading) shows a change. Check it with the
 explorer, a source file with a selection, a split, the terminal, the
 palette, a context menu, a plugin dialog (Keyboard Shortcuts), and a Markdown
 file in compose mode, under a dark and a light editor theme.
+
+To check a skin without driving the application, build the **skin
+reference**: a static page for each part of the client in a known state
+(menus, the palette, Settings, completions, panels, the Workboard…), with a
+bar that puts any skin on it, reloads your skin's CSS in place and names the
+part under the pointer. From `crates/fresh-editor/web-client/e2e`, after
+`cargo build -p fresh-editor --features web`:
+
+```
+SKIN_REF_SKINS=~/.config/fresh/web-skins/my-skin npm run skin-reference
+python3 -m http.server -d skin-reference-out
+```
+
+See "The skin reference" in the web client's README for its options.

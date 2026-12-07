@@ -4,8 +4,8 @@
 // or the palette, and how discovery reaches each one.
 
 import { DISCOVER_ALL_KEY, type DiscoverTarget, type FormSeed } from "../lib/discovery.ts";
-import { FloatingWidgetPanel, type WidgetEvt, type WidgetSpec, button, col, flexSpacer, label, labeledSection, list, row, spacer, styledRow } from "../lib/widgets.ts";
-import { FORM_WIDTH_PCT, NOTE_STYLE, footerRule, isListEvent, withAccel } from "./form_widgets.ts";
+import { FloatingWidgetPanel, type WidgetEvt, type WidgetSpec, button, col, flexSpacer, label, labeledSection, row, spacer, tree, treeNode } from "../lib/widgets.ts";
+import { FORM_WIDTH_PCT, NOTE_STYLE, footerRule, isListEvent } from "./form_widgets.ts";
 import { type MachineDialog, openMachineDialog } from "./machine_dialog.ts";
 import { type Machines, invalidateMachines, refreshSshHosts, loadMachines, machineKindTag, machineSummary, machineWorkspaceCount, sshTargetParts, unaddedSshHosts } from "./machines.ts";
 import { type Sessions, allSessions, ownsWindow } from "./sessions.ts";
@@ -207,52 +207,31 @@ function closeMachinesDialog(ml: MachinesList): void {
   ml.cursor = null;
 }
 
-// The list's columns, sized to what they hold: the longest name and the
-// longest address, each plus a gap.
-interface MachinesCols {
-  name: number;
-  addr: number;
-}
-
-function machinesCols(rows: MachinesRow[]): MachinesCols {
-  const w = (s: string): number => editor.stringWidth(s);
-  return {
-    name: Math.max(0, ...rows.map((r) => w(machineRowName(r)))) + 3,
-    addr: Math.max(0, ...rows.map((r) => w(machineRowAddress(r)))) + 3,
-  };
-}
-
-function machineRowName(r: MachinesRow): string {
-  return r.machine.name;
-}
-
-function machineRowAddress(r: MachinesRow): string {
-  return machineSummary(r.machine);
-}
-
-// `name  kind  address  state`: the state is the last test's answer, with
-// the workspaces open on it.
-function machinesRowEntry(ml: MachinesList, r: MachinesRow, cols: MachinesCols): TextPropertyEntry {
+// `name  kind  address  last test  workspaces`, as a table's cells: each
+// client lines the columns up itself. The last test's answer, and how many
+// workspaces are open on the machine.
+function machinesRowNode(ml: MachinesList, r: MachinesRow): TreeNode {
   const dim = { fg: "ui.menu_disabled_fg" };
-  const pad = (s: string, n: number): string => s + " ".repeat(Math.max(0, n - editor.stringWidth(s)));
   const m = r.machine;
   const t = m.lastTest;
-  const state: StyledSegment[] = [
-    t === null
-      ? { text: "—", style: dim }
-      : t.ok
-      ? { text: editor.t("machine.test_ok"), style: { fg: "ui.help_key_fg" } }
-      : { text: `✗ ${agoText(t.at)}`, style: { fg: "diagnostic.error_fg" } },
-  ];
   const n = machineWorkspaceCount(ml.machines, m);
-  if (n > 0) state.push({ text: ` · ${editor.t("machine.workspaces", { n: String(n) })}`, style: dim });
-  return styledRow([
-    { text: pad(machineRowName(r), cols.name) },
-    { text: pad(machineKindTag(m), 5), style: dim },
-    { text: pad(machineRowAddress(r), cols.addr), style: dim },
-    ...state,
-  ]);
+  return treeNode({ text: m.name }, {
+    cells: [
+      { text: m.name },
+      { text: machineKindTag(m), style: dim },
+      { text: machineSummary(m), style: dim },
+      t === null
+        ? { text: "—", style: dim }
+        : t.ok
+        ? { text: editor.t("machine.test_ok"), style: { fg: "ui.help_key_fg" } }
+        : { text: `✗ ${agoText(t.at)}`, style: { fg: "diagnostic.error_fg" } },
+      { text: n > 0 ? editor.t("machine.workspaces", { n: String(n) }) : "", style: dim },
+    ],
+  });
 }
+
+// The machines table's columns: untitled — the box names the list.
+const MACHINE_COLUMNS = [{ title: "" }, { title: "" }, { title: "" }, { title: "" }, { title: "" }];
 
 // The machines in a box, and one footer: add a machine, open the selected
 // one, close. Local is not listed: there is nothing to set up about it, and
@@ -261,19 +240,17 @@ function buildMachinesSpec(ml: MachinesList): WidgetSpec {
   const st = ml.cursor!;
   const rows = machinesRows(ml);
   const sel = rows[st.index] ?? null;
-  const cols = machinesCols(rows);
   return col(
     spacer(0),
+    // The box has no legend: the dialog's title names the list.
     row(spacer(2), labeledSection({
-      label: rows.length
-        ? editor.t("machine.list_count", { count: String(rows.length) })
-        : editor.t("machine.list_title"),
-      child: list({
-        items: rows.map((r) => machinesRowEntry(ml, r, cols)),
+      child: tree({
+        nodes: rows.map((r) => machinesRowNode(ml, r)),
         itemKeys: rows.map((r) => r.key),
         selectedIndex: st.index,
         // Three rows even when empty, so the box reads as a list.
         visibleRows: Math.max(3, Math.min(8, rows.length)),
+        columns: MACHINE_COLUMNS,
         key: "machines",
       }),
     })),
@@ -286,15 +263,13 @@ function buildMachinesSpec(ml: MachinesList): WidgetSpec {
       button(`+ ${editor.t("machine.add")}`, { key: "machines-add" }),
       spacer(3),
       // Opens the selected machine to edit. Inert with nothing selected.
-      withAccel(
-        button(editor.t("machine.btn_edit_more"), {
-          key: "machines-open",
-          disabled: !sel,
-        }),
-        "⏎",
-      ),
+      button(editor.t("machine.btn_edit_more"), {
+        key: "machines-open",
+        disabled: !sel,
+        hint: "Enter",
+      }),
       flexSpacer(),
-      withAccel(button(editor.t("machine.btn_close"), { key: "machines-close" }), "Esc"),
+      button(editor.t("machine.btn_close"), { key: "machines-close", hint: "Esc" }),
       spacer(2),
     ),
     spacer(0),
@@ -306,7 +281,7 @@ function buildMachinesSpec(ml: MachinesList): WidgetSpec {
 function machinesHint(ml: MachinesList): WidgetSpec[] {
   const n = unaddedSshHosts(ml.machines).length;
   if (n === 0) return [];
-  return [label(`  ${editor.t("machine.hosts_not_added", { count: String(n) })}`, { style: NOTE_STYLE })];
+  return [row(spacer(2), label(editor.t("machine.hosts_not_added", { count: String(n) }), { style: NOTE_STYLE }))];
 }
 
 export function renderMachinesDialog(ml: MachinesList): void {

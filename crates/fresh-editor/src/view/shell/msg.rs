@@ -695,9 +695,13 @@ pub enum UiFact {
     GripRelease {
         which: Grip,
     },
-    /// A left press landed outside the dock column. Blurs a focused dock and
-    /// does nothing to one already blurred; either way the press goes on.
-    DockBlur,
+    /// A left press landed outside the dock column, at this cell. Blurs a
+    /// focused dock and does nothing to one already blurred; either way the
+    /// press goes on.
+    DockBlur {
+        x: u16,
+        y: u16,
+    },
     /// The tree's focus entered (`held`) or left a panel's interior. While the
     /// panel keeps its keyboard layer that is a layer above it opening or
     /// closing — see `Editor::panel_keyboard_changed`.

@@ -6,8 +6,8 @@
 // docs/internal/orchestrator-sessions.md.
 
 import { PathPicker, machinePicker } from "../lib/pickers.ts";
-import { FloatingWidgetPanel, type WidgetEvt, type WidgetSpec, button, col, endRow, label, labeledSection, list, radio, row, spacer } from "../lib/widgets.ts";
-import { FORM_HEIGHT_PCT, FORM_LABEL_W, FORM_WIDTH_PCT, NOTE_STYLE, SECTION_STYLE, WARN_STYLE, actionButton, applyTextChange, field, fieldColumnRow, fieldOf, footerRule, formLabel, formToggle, gap, isListEvent, sectionHeader } from "./form_widgets.ts";
+import { FloatingWidgetPanel, type WidgetEvt, type WidgetSpec, button, col, endRow, label, labeledSection, radio, row, spacer, tree, treeNode } from "../lib/widgets.ts";
+import { FORM_HEIGHT_PCT, FORM_LABEL_W, FORM_WIDTH_PCT, NOTE_STYLE, WARN_STYLE, actionButton, applyTextChange, field, fieldColumnRow, fieldOf, footerRule, formLabel, formToggle, gap, isListEvent, readout, sectionHeader, sectionRule } from "./form_widgets.ts";
 import { pathIsInsideGitWorkTree } from "./git.ts";
 import { type MachineDialog, openMachineDialog } from "./machine_dialog.ts";
 import { type Machines, invalidateMachines } from "./machines.ts";
@@ -615,14 +615,17 @@ function buildRepoDialogSpec(pd: ProjectsDialog): WidgetSpec {
       ...gap(),
     );
     if (repos.length === 0) {
-      kids.push(label(`  ${editor.t("repo.none_yet")}`, { style: NOTE_STYLE }));
+      kids.push(row(spacer(2), label(editor.t("repo.none_yet"), { style: NOTE_STYLE })));
     } else {
-      const w = Math.max(12, ...repos.map((r) => r.name.length)) + 3;
-      // Boxed, like Browse, so it reads as a list to pick from.
+      // Boxed, like Browse, so it reads as a list to pick from: a table
+      // of name and where it comes from, untitled (the box names it).
       kids.push(row(spacer(2), labeledSection({
         label: editor.t("repo.list_title", { count: String(repos.length) }),
-        child: list({
-          items: repos.map((r) => ({ text: `${r.name.padEnd(w)}${repoRemoteLabel(pd.projects, r)}` })),
+        child: tree({
+          nodes: repos.map((r) => treeNode({ text: r.name }, {
+            cells: [{ text: r.name }, { text: repoRemoteLabel(pd.projects, r), style: { fg: "ui.menu_disabled_fg" } }],
+          })),
+          columns: [{ title: "" }, { title: "", elide: "head" }],
           itemKeys: repos.map((r) => r.id),
           selectedIndex: Math.max(0, repos.findIndex((r) => r.id === d.repoId)),
           visibleRows: Math.min(6, repos.length),
@@ -634,11 +637,11 @@ function buildRepoDialogSpec(pd: ProjectsDialog): WidgetSpec {
     const r = repoById(pd.projects, d.repoId);
     if (r) {
       kids.push(
-        label(`  ${r.name.toUpperCase()} ${"─".repeat(400)}`, { style: SECTION_STYLE }),
+        sectionRule(r.name.toUpperCase()),
         ...gap(),
         ...repoActionRows(d, r),
         ...gap(),
-        label(`${formLabel("repo.remote").padStart(FORM_LABEL_W)}: ${r.remote || (r.kind === "folder" ? editor.t("repo.remote_none_folder") : editor.t("repo.remote_none_local"))}`),
+        readout(formLabel("repo.remote"), r.remote || (r.kind === "folder" ? editor.t("repo.remote_none_folder") : editor.t("repo.remote_none_local"))),
         ...repoWhereSummaryRows(pd, d, r),
       );
     }
@@ -646,7 +649,7 @@ function buildRepoDialogSpec(pd: ProjectsDialog): WidgetSpec {
     kids.push(...addProjectRows(pd, d));
   }
   kids.push(...gap(), footerRule(), ...gap());
-  if (d.error) kids.push(label(`  ${d.error}`, { style: { fg: "diagnostic.error_fg", bold: true }, wrap: true }));
+  if (d.error) kids.push(row(spacer(2), label(d.error, { style: { fg: "diagnostic.error_fg", bold: true }, wrap: true })));
   kids.push(repoFooterRow(pd, d), ...gap());
   return col(...kids);
 }
@@ -843,35 +846,32 @@ function repoActionRows(d: RepoDialogState, r: Repository): WidgetSpec[] {
 function repoWhereSummaryRows(pd: ProjectsDialog, d: RepoDialogState, r: Repository): WidgetSpec[] {
   const on = cloneMachineKeys(pd.projects).filter((k) => r.clones[k]).map((k) => machineKeyLabel(pd.projects, k));
   const out: WidgetSpec[] = [
-    label(
-      `${formLabel("repo.on").padStart(FORM_LABEL_W)}: ${on.length ? on.join(" · ") : editor.t("repo.on_none")}`,
-      { wrap: true },
-    ),
+    readout(formLabel("repo.on"), on.length ? on.join(" · ") : editor.t("repo.on_none"), { wrap: true }),
     ...gap(),
     fieldColumnRow(actionButton(editor.t(d.machinesOpen ? "repo.machines_hide" : "repo.machines_show"), "repo_machines_toggle")),
   ];
   if (!d.machinesOpen) return out;
   out.push(...gap());
-  // The paths as one column, so each row's buttons line up.
+  // Each path takes what its row leaves (it wraps), so the rows' buttons
+  // line up at the end.
   const shown = (k: string) => (r.clones[k] ? tildePath(r.clones[k]) : "—");
-  const pathW = Math.max(12, ...cloneMachineKeys(pd.projects).map((k) => shown(k).length));
   for (const k of cloneMachineKeys(pd.projects)) {
     const name = machineKeyLabel(pd.projects, k);
     const path = r.clones[k];
     if (d.place && d.place.machineKey === k) {
       out.push(
-        label(`${name.padStart(FORM_LABEL_W)}:`, { style: { bold: true } }),
+        readout(name, ""),
         ...placeAskRows(pd, d.place),
         fieldColumnRow(
           actionButton(editor.t("form.btn_cancel_short"), "place_cancel"),
           spacer(4),
-          button(`  ${placeGoLabel(d.place, false)}  `, { intent: "primary", key: "place_go", disabled: !placeReady(pd, d.place) }),
+          button(placeGoLabel(d.place, false), { intent: "primary", key: "place_go", disabled: !placeReady(pd, d.place) }),
         ),
         ...gap(),
       );
       continue;
     }
-    const kids: WidgetSpec[] = [label(`${name.padStart(FORM_LABEL_W)}: ${shown(k).padEnd(pathW)}`), spacer(3)];
+    const kids: WidgetSpec[] = [readout(name, shown(k), { wrap: true }), spacer(3)];
     if (path) {
       kids.push(actionButton(editor.t("repo.m_change"), `repo_m_change:${k}`), spacer(2), actionButton(editor.t("repo.m_forget"), `repo_m_forget:${k}`));
     } else {
@@ -911,12 +911,12 @@ function repoFooterRow(pd: ProjectsDialog, d: RepoDialogState): WidgetSpec {
     // and the button says so.
     const cloneFirst = d.addFrom === "url" && !d.checking && !d.cloning && d.check?.state === "missing";
     const primary = cloneFirst
-      ? button(`  ${editor.t("repo.btn_clone_add")}  `, {
+      ? button(editor.t("repo.btn_clone_add"), {
         intent: "primary",
         key: "repo_clone_add",
         disabled: d.urlCheck.state !== "ok" || !d.name.value.trim(),
       })
-      : button(`  ${editor.t("repo.btn_add")}  `, { intent: "primary", key: "repo_save", disabled: !ok || !d.name.value.trim() });
+      : button(editor.t("repo.btn_add"), { intent: "primary", key: "repo_save", disabled: !ok || !d.name.value.trim() });
     return endRow(
       actionButton(editor.t("form.btn_cancel_short"), "repo_cancel"),
       spacer(5),
@@ -927,7 +927,7 @@ function repoFooterRow(pd: ProjectsDialog, d: RepoDialogState): WidgetSpec {
   // Managing saves per row, so the footer only leaves: back to the form that
   // opened it, or out.
   const done = d.form.setAside ? editor.t("repo.back_to_form_btn") : editor.t("repo.done");
-  return endRow(button(`  ${done}  `, { intent: "primary", key: "repo_done" }), spacer(3));
+  return endRow(button(done, { intent: "primary", key: "repo_done" }), spacer(3));
 }
 
 // ── Checks ───────────────────────────────────────────────────────────────────

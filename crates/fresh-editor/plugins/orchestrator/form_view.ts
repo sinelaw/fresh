@@ -9,7 +9,7 @@ import { machinePicker } from "../lib/pickers.ts";
 import { type WidgetSpec, button, col, dropdown, endRow, label, labeledSection, radio, row, spacer, text, toggle } from "../lib/widgets.ts";
 import { agentEntryForCmd, agentPresets } from "./agents.ts";
 import { type NewSessionForm, type WorkspaceForm } from "./form_state.ts";
-import { FORM_LABEL_W, NOTE_STYLE, WARN_STYLE, actionButton, field, fieldColumnRow, fieldNote, footerRule, formLabel, formRoomy, gap, noteText, sectionHeader, splitPlaceholder, withAccel } from "./form_widgets.ts";
+import { FORM_LABEL_W, NOTE_STYLE, WARN_STYLE, actionButton, field, fieldColumnRow, fieldNote, footerRule, formLabel, formRoomy, gap, noteText, readout, sectionHeader, splitPlaceholder } from "./form_widgets.ts";
 import { loadMachines, machineById, machineKindTag, machineSummary } from "./machines.ts";
 import { autoSessionCounter, sessionNameBaseFor } from "./names.ts";
 import { type PlaceAsk, placeAskRows, placeGoLabel, placeReady } from "./projects_dialog.ts";
@@ -686,7 +686,7 @@ export function repoWhereRows(wf: WorkspaceForm, f: NewSessionForm, r: Repositor
     return [label(editor.t(line, { path: tildePath(clone) }), { labelWidth: FORM_LABEL_W, style: NOTE_STYLE, wrap: true })];
   }
   return [
-    label(`${formLabel(r.kind === "folder" ? "repo.folder" : "form.main_clone").padStart(FORM_LABEL_W)}: ${tildePath(clone)}`),
+    readout(formLabel(r.kind === "folder" ? "repo.folder" : "form.main_clone"), tildePath(clone)),
     fieldColumnRow(actionButton(editor.t("form.change_clone"), "change_clone")),
   ];
 }
@@ -760,17 +760,17 @@ export function formFooterRows(wf: WorkspaceForm, creating: boolean): WidgetSpec
   // One row: each button with its key beside it, the primary last.
   const actions = creating
     ? endRow(
-      withAccel(button(editor.t("form.btn_cancel_short"), { key: "cancel" }), "Esc"),
+      button(editor.t("form.btn_cancel_short"), { key: "cancel", hint: "Esc" }),
       spacer(3),
-      withAccel(button(editor.t("form.btn_launch_bg"), { key: "create-bg", disabled: !ok }), "Alt+⏎"),
+      button(editor.t("form.btn_launch_bg"), { key: "create-bg", disabled: !ok, hint: "Alt+Enter" }),
       spacer(3),
-      withAccel(button(editor.t("form.btn_launch"), { intent: "primary", key: "create-visit", disabled: !ok }), "Ctrl+⏎"),
+      button(editor.t("form.btn_launch"), { intent: "primary", key: "create-visit", disabled: !ok, hint: "Ctrl+Enter" }),
       spacer(2),
     )
     : endRow(
-      withAccel(button(editor.t("form.btn_cancel_short"), { key: "cancel" }), "Esc"),
+      button(editor.t("form.btn_cancel_short"), { key: "cancel", hint: "Esc" }),
       spacer(3),
-      withAccel(button(editor.t("run_agent.btn_run"), { intent: "primary", key: "create-visit", disabled: !ok }), "Ctrl+⏎"),
+      button(editor.t("run_agent.btn_run"), { intent: "primary", key: "create-visit", disabled: !ok, hint: "Ctrl+Enter" }),
       spacer(2),
     );
   const tail = wf.form.lastError
@@ -790,14 +790,14 @@ export function placeFooterRows(wf: WorkspaceForm, f: NewSessionForm, a: PlaceAs
   return [
     footerRule(),
     ...gap(),
-    label(`  ⚠ ${editor.t("place.question", { name: r?.name ?? "", machine })}`, { style: { ...WARN_STYLE, bold: true } }),
+    row(spacer(2), label(`⚠ ${editor.t("place.question", { name: r?.name ?? "", machine })}`, { style: { ...WARN_STYLE, bold: true } })),
     ...gap(),
     ...placeAskRows(wf.projectsDialog, a),
     ...gap(),
     endRow(
       button(editor.t("form.btn_cancel_short"), { key: "place_cancel" }),
       spacer(5),
-      button(`  ${placeGoLabel(a, true)}  `, { intent: "primary", key: "place_go", disabled: !placeReady(wf.projectsDialog, a) }),
+      button(placeGoLabel(a, true), { intent: "primary", key: "place_go", disabled: !placeReady(wf.projectsDialog, a) }),
       spacer(3),
     ),
   ];

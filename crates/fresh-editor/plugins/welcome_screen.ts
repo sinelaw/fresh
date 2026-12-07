@@ -2,11 +2,12 @@
 import {
   button,
   col,
-  raw,
+  flexSpacer,
+  hintBar,
+  label,
   row,
   spacer,
   type StyledSegment,
-  styledRow,
   toggle,
   type WidgetSpec,
   WidgetPanel,
@@ -39,7 +40,7 @@ const editor = getEditor();
 //   another buffer, and never reopens because something else went away.
 //   A file launch (`fresh FILE`, `$EDITOR`) or piped input (`cmd | fresh`,
 //   `fresh -`) does not open it, nor does a client attaching to a session
-//   that is already running (a browser page reloaded). Closing it
+//   another page is watching (a second browser page). Closing it
 //   is the reader's (Escape, or the tab's ×), and `Welcome` in the
 //   palette brings it back. `show_on_startup` (plugin setting, and the
 //   toggle at the bottom of the page) turns the startup open off.
@@ -148,50 +149,32 @@ migrateStartupOverride();
 
 // ── Layout helpers ───────────────────────────────────────────────────
 
+// The page says what its text is (a line, a paragraph, a heading) and
+// each client lays it out: the terminal wraps at its cells, the browser
+// at its own measure. Nothing here counts columns.
+
+/** A line of styled text, kept whole. */
 function line(segments: StyledSegment[]): WidgetSpec {
-  return raw([styledRow(segments)]);
+  return label(segments);
 }
 
 function blank(): WidgetSpec {
-  return line([{ text: "" }]);
+  return spacer(0);
 }
 
 function heading(t: string): WidgetSpec {
-  return line([{ text: t, style: { fg: C.heading, bold: true } }]);
+  return label(t, { style: { fg: C.heading, bold: true } });
 }
 
-function cols(s: string): number {
-  try {
-    return editor.stringWidth(s);
-  } catch (_e) {
-    return s.length;
-  }
+/** `w` set in by `n` (the terminal's indent; the browser's panel has its
+ *  own margin). */
+function indented(n: number, w: WidgetSpec): WidgetSpec {
+  return n > 0 ? row(spacer(n), w) : w;
 }
 
-function wrap(text: string, width: number): string[] {
-  const out: string[] = [];
-  let cur = "";
-  for (const w of text.split(" ")) {
-    if (!cur) cur = w;
-    else if (cols(cur) + 1 + cols(w) <= width) cur += " " + w;
-    else {
-      out.push(cur);
-      cur = w;
-    }
-  }
-  if (cur) out.push(cur);
-  return out;
-}
-
-/** A paragraph wrapped to the measure, with a hanging indent. */
-function para(text: string, fg: string, first = "", rest = ""): WidgetSpec[] {
-  const width = Math.max(16, measure() - cols(first));
-  return wrap(text, width).map((l, i) =>
-    line([
-      { text: i === 0 ? first : rest, style: { fg: C.gutter } },
-      { text: l, style: { fg } },
-    ])
-  );
+/** A paragraph, wrapped where it is drawn, set in by `indent`. */
+function para(text: string, fg: string, indent = 0): WidgetSpec {
+  return indented(indent, label(text, { wrap: true, style: { fg } }));
 }
 
 function viewportWidth(): number {
@@ -233,7 +216,7 @@ function title(): WidgetSpec[] {
   return [
     blank(),
     line([{ text: t, style: { fg: C.title, bold: true } }]),
-    ...para(editor.t("tagline"), C.muted),
+    para(editor.t("tagline"), C.muted),
   ];
 }
 
@@ -256,17 +239,19 @@ function whatsNew(): WidgetSpec[] {
     if (block.kind === "blank") {
       out.push(blank());
     } else if (block.kind === "heading") {
-      out.push(line([{ text: "  " + block.text, style: { fg: C.heading, bold: true } }]));
+      out.push(indented(2, heading(block.text)));
     } else if (block.kind === "bullet") {
-      const pad = "  ".repeat(block.depth + 1);
-      out.push(...richPara(inline(block.text, C.body), pad + "• ", pad + "  "));
+      // Its mark beside it, the text wrapping under itself; a nested
+      // bullet has the hollow mark (the browser does not indent it).
+      const mark = label(block.depth > 0 ? "◦" : "•", { style: { fg: C.gutter } });
+      out.push(row(spacer(2 * (block.depth + 1)), mark, spacer(1), label(inline(block.text, C.body), { wrap: true })));
     } else {
       const fg = block.kind === "quote" ? C.muted : C.body;
-      out.push(...richPara(inline(block.text, fg), "  ", "  "));
+      out.push(richPara(inline(block.text, fg), 2));
     }
   }
   out.push(blank());
-  out.push(...para(editor.t("news.full", { url: RELEASES_URL }), C.muted, "  ", "  "));
+  out.push(para(editor.t("news.full", { url: RELEASES_URL }), C.muted, 2));
   return out;
 }
 
@@ -328,52 +313,9 @@ function inline(text: string, fg: string, bold = false): StyledSegment[] {
   return out;
 }
 
-/** Styled text wrapped to the measure at spaces, with a hanging indent.
- *  A word keeps its styles across the break. */
-function richPara(segs: StyledSegment[], first: string, rest: string): WidgetSpec[] {
-  type Word = { parts: StyledSegment[]; width: number };
-  const words: Word[] = [];
-  let word: Word = { parts: [], width: 0 };
-  for (const seg of segs) {
-    const pieces = seg.text.split(" ");
-    pieces.forEach((piece, i) => {
-      if (i > 0) {
-        if (word.parts.length) words.push(word);
-        word = { parts: [], width: 0 };
-      }
-      if (piece) {
-        word.parts.push({ text: piece, style: seg.style });
-        word.width += cols(piece);
-      }
-    });
-  }
-  if (word.parts.length) words.push(word);
-
-  const rows: StyledSegment[][] = [];
-  let cur: StyledSegment[] = [];
-  let used = 0;
-  const width = (r: number) => Math.max(16, measure() - cols(r === 0 ? first : rest));
-  for (const w of words) {
-    if (used > 0 && used + 1 + w.width > width(rows.length)) {
-      rows.push(cur);
-      cur = [];
-      used = 0;
-    }
-    if (used > 0) {
-      // A space inside a link is part of the link's underline.
-      const before = cur[cur.length - 1]?.style;
-      const after = w.parts[0]?.style;
-      const linked = before?.underline && after?.underline;
-      cur.push(linked ? { text: " ", style: before } : { text: " " });
-      used += 1;
-    }
-    cur.push(...w.parts);
-    used += w.width;
-  }
-  if (cur.length || rows.length === 0) rows.push(cur);
-  return rows.map((r, i) =>
-    line([{ text: i === 0 ? first : rest, style: { fg: C.gutter } }, ...r])
-  );
+/** Styled text wrapped where it is drawn, set in by `indent`. */
+function richPara(segs: StyledSegment[], indent = 0): WidgetSpec {
+  return indented(indent, label(segs, { wrap: true }));
 }
 
 function nerdFont(): WidgetSpec[] {
@@ -384,7 +326,7 @@ function nerdFont(): WidgetSpec[] {
       spacer(3),
       line([{ text: NERD_SAMPLES, style: { fg: C.mark } }]),
     ),
-    ...para(editor.t("nerd.hint"), C.muted, "    ", "    "),
+    para(editor.t("nerd.hint"), C.muted, 4),
   ];
 }
 
@@ -402,26 +344,22 @@ function essentialsList(): Essential[] {
   ];
 }
 
+/** Each essential with the reader's key for it at the row's end, where
+ *  both clients line the keys up; a hint under its essential. */
 function essentials(): WidgetSpec[] {
-  const list = essentialsList();
-  const labelCols = Math.max(...list.map((e) => cols(e.label)));
-  const keys = list.map((e) => keyFor(e.action) ?? "");
-  const keyCols = Math.max(...keys.map((k) => cols(k)));
   const out: WidgetSpec[] = [blank(), heading(editor.t("ess.heading"))];
-  list.forEach((e, i) => {
-    const k = keys[i];
-    const parts: WidgetSpec[] = [
-      line([{ text: "  ▸ ", style: { fg: C.mark } }]),
+  for (const e of essentialsList()) {
+    const k = keyFor(e.action);
+    out.push(row(
+      spacer(2),
+      label("▸", { style: { fg: C.mark } }),
+      spacer(1),
       button(e.label, { key: e.key, bare: true, style: LINK, hoverStyle: HOVER_LINK }),
-      spacer(labelCols - cols(e.label) + 2),
-      line([keySeg(k), { text: " ".repeat(keyCols - cols(k)) }]),
-    ];
-    // The hint goes only where there is room for it on the row.
-    if (e.hint && 4 + labelCols + 2 + keyCols + 2 + cols(e.hint) <= measure()) {
-      parts.push(line([{ text: "  " + e.hint, style: { fg: C.muted } }]));
-    }
-    out.push(row(...parts));
-  });
+      flexSpacer(),
+      ...(k ? [label(k, { role: "key" })] : []),
+    ));
+    if (e.hint) out.push(para(e.hint, C.muted, 6));
+  }
   return out;
 }
 
@@ -438,28 +376,14 @@ function familiar(): WidgetSpec[] {
   ];
   const have = verbs
     .map(([action, word]) => [keyFor(action), word] as const)
-    .filter((p): p is readonly [string, string] => p[0] !== null);
-  const out: WidgetSpec[] = [blank()];
-  // Packed into rows that fit the measure; the reader's keys may be long.
-  let segs: StyledSegment[] = [{ text: "  " }];
-  let used = 2;
-  have.forEach(([k, word]) => {
-    const w = cols(k) + 1 + cols(word);
-    const sep = used > 2 ? 3 : 0;
-    if (used > 2 && used + sep + w > measure()) {
-      out.push(line(segs));
-      segs = [{ text: "  " }];
-      used = 2;
-    } else if (sep) {
-      segs.push({ text: " · ", style: { fg: C.gutter } });
-      used += sep;
-    }
-    segs.push(keySeg(k), { text: " " + word, style: { fg: C.body } });
-    used += w;
-  });
-  if (used > 2) out.push(line(segs));
-  out.push(...para(editor.t("keys.mouse"), C.muted, "  ", "  "));
-  return out;
+    .filter((p): p is readonly [string, string] => !!p[0]);
+  return [
+    blank(),
+    // A hint bar: each client fits it to its width, the last to go first —
+    // but the way out stays.
+    row(spacer(2), hintBar(have.map(([k, word], i) => ({ keys: k, label: word, priority: word === editor.t("keys.quit") ? have.length : have.length - 1 - i })))),
+    para(editor.t("keys.mouse"), C.muted, 2),
+  ];
 }
 
 function footer(): WidgetSpec[] {
@@ -467,22 +391,17 @@ function footer(): WidgetSpec[] {
     blank(),
     toggle(showOnStartup(), editor.t("startup.label"), { key: "startupToggle" }),
     toggle(autoAttach(), editor.t("attach.label"), { key: "autoAttachToggle" }),
-    ...para(
-      editor.t(autoAttach() ? "attach.on_hint" : "attach.off_hint"),
-      C.muted,
-      "    ",
-      "    ",
-    ),
+    para(editor.t(autoAttach() ? "attach.on_hint" : "attach.off_hint"), C.muted, 4),
     blank(),
   ];
   const k = keyFor("welcome_close", "welcome");
-  const segs: StyledSegment[] = [{ text: "  " }];
+  const segs: StyledSegment[] = [];
   if (k) {
     segs.push(keySeg(k), { text: " " + editor.t("close.closes") + " · ", style: { fg: C.muted } });
   }
   segs.push({ text: editor.t("close.reopen"), style: { fg: C.muted } });
   // Wrapped, not cut: on a narrow pane it is longer than the measure.
-  out.push(...richPara(segs.slice(1), "  ", "  "), blank());
+  out.push(richPara(segs, 2), blank());
   return out;
 }
 

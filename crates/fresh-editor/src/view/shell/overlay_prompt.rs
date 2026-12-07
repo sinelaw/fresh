@@ -493,6 +493,7 @@ pub(crate) fn toolbar_panel(i: super::panel::Interior) -> Node<UiMsg> {
                 reveal: i.reveal.clone(),
                 avail_height: None,
                 fill: false,
+                hugs: false,
                 scrollbar_reveal: None,
                 surface: super::widgets::panel_surface(),
                 markdown: i.markdown.as_ref().map(|m| m.ctx()),

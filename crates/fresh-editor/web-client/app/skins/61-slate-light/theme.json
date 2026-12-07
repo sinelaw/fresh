@@ -1,0 +1,15 @@
+{
+  "name": "slate-light",
+  "extends": "builtin://light",
+  "editor": { "bg": [255, 255, 255], "fg": [40, 42, 48], "cursor": [94, 106, 210],
+              "line_number_fg": [158, 162, 170], "line_number_bg": [255, 255, 255],
+              "current_line_bg": [248, 248, 250], "selection_bg": [222, 225, 251],
+              "whitespace_indicator_fg": [226, 227, 231], "ruler_bg": [244, 244, 246] },
+  "ui": { "terminal_bg": [255, 255, 255], "terminal_fg": [40, 42, 48],
+          "popup_bg": [255, 255, 255], "popup_border_fg": [226, 227, 231], "popup_text_fg": [40, 42, 48],
+          "popup_selection_bg": [240, 240, 243], "suggestion_bg": [255, 255, 255], "suggestion_selected_bg": [240, 240, 243],
+          "status_bar_bg": [245, 245, 247], "status_bar_fg": [107, 111, 118] },
+  "syntax": { "keyword": [94, 106, 210], "string": [22, 128, 82], "comment": { "color": [143, 147, 156], "modifier": ["italic"] },
+              "function": [168, 92, 0], "type": [14, 116, 158], "constant": [199, 75, 30],
+              "variable": [40, 42, 48], "variable_builtin": [94, 106, 210], "operator": [96, 100, 110] }
+}

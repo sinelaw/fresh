@@ -3136,8 +3136,20 @@ impl Editor {
                 }
             }
             UiFact::PanelKeyboard { slot, held } => self.panel_keyboard_changed(slot, held),
-            UiFact::DockBlur => {
-                if self.dock.as_ref().is_some_and(|f| f.focused) {
+            // **Not a press on the floating panel.** A focused dock stays
+            // focused under one (its keyboard is covered, and comes back when
+            // the panel closes), so a press inside the panel — a choice in the
+            // dock's own Menu that reaches past the column — is not the user
+            // leaving the dock.
+            UiFact::DockBlur { x, y } => {
+                let on_panel = self.shell_ui.as_ref().is_some_and(|ui| {
+                    ui.find_by_key(&crate::view::shell::panel::key())
+                        .is_some_and(|el| {
+                            ui.rect_of(el)
+                                .contains(fresh_ui::Point::new(x as i32, y as i32))
+                        })
+                });
+                if !on_panel && self.dock.as_ref().is_some_and(|f| f.focused) {
                     self.blur_floating_panel(crate::app::PanelSlot::Dock);
                 }
             }

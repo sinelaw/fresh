@@ -83,7 +83,7 @@ function appOf() {
   const other = window("ws-b", [file(7, "/b/c.txt"), scratch(8)]);
   app.windows = new Map([["ws-a", app.win], ["ws-b", other]]);
   app.unsaved = { forget: (_id) => {} };
-  app.viewStates = { forget: (_b) => {} };
+  app.viewStates = { forget: (_b) => {}, drop: (_b) => {} };
   app.hl = [];
   const dropped = [];
   app.editorPlugins = { windowDropped: (id, buffers) => { dropped.push({ id, buffers: buffers.map((b) => b.id) }); } };

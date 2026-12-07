@@ -2184,6 +2184,12 @@ export class App {
   // the widget panels are drawn again by the server in it.
   applyTheme(key, vars) {
     for (const [k, v] of Object.entries(vars)) document.documentElement.style.setProperty(k, v);
+    // The browser's own controls (check boxes, selects, scrollbars) in the
+    // theme's light or dark, by its ground.
+    for (const ground of listOf(/^#([0-9a-f]{6})$/i.exec(vars["--bg"] ?? "")).map((m) => parseInt(m[1], 16))) {
+      const luma = 0.2126 * (ground >> 16) + 0.7152 * ((ground >> 8) & 255) + 0.0722 * (ground & 255);
+      document.documentElement.style.colorScheme = luma < 128 ? "dark" : "light";
+    }
     for (const w of this.windows.values()) w.terminals.applyTheme();
     if (key !== this.themeKey) { this.themeKey = key; this.host.emit("theme.changed"); }
   }

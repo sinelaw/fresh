@@ -981,8 +981,10 @@ A theme colours the page; a **skin** dresses it: the frame around the
 editor, where the chrome goes and how it looks, its type and density, and the
 editor theme that paints the buffers. Built in: **Default** (the page's own
 look), **Compact** (a dense frame mixed from any editor theme),
-**Winamp Classic** (a brushed-metal player window with LCD content) and
-**Bridge** (a starship console, with its own editor theme and font). Pick one
+**Winamp Classic** (a brushed-metal player window with LCD content),
+**Bridge** (a starship console, with its own editor theme and font), and
+**Slate** with **Slate Light** (calm neutrals, Inter and one indigo accent,
+the work in an inset card, each with its own editor theme). Pick one
 with **Select Skin…** in the palette or the skin button at the end of the top
 bar (moving through the list tries each on; Escape puts the last one back),
 or cycle with **Ctrl+Alt+T**. The choice is per browser; `?skin=default` in
@@ -1112,6 +1114,29 @@ re-picking the skin (or reloading) shows a change. Check it with the
 explorer, a source file with a selection, a split, the terminal, the
 palette, a context menu, a plugin dialog (Keyboard Shortcuts), and a Markdown
 file in compose mode, under a dark and a light editor theme.
+
+### The skin reference
+
+A set of static pages, one per part of the client in a known state (the
+palette, each menu, Settings, a completion list, the diagnostics panel, a
+terminal, the Workboard, and so on), saved from the running client with its
+scripts taken out. A bar on each page puts any skin on it as the client
+would, reloads the skin's CSS in place, names the part under the pointer
+and steps between the pages, so a skin can be written against all of them
+without driving the application. Its index lists every part and which skins
+style it. Build it once (`cargo build -p fresh-editor --features web`), then
+from `web-client/e2e`:
+
+```
+SKIN_REF_SKINS=~/my-skin npm run skin-reference
+python3 -m http.server -d skin-reference-out
+```
+
+`SKIN_REF_SKINS` names your skin folders (`:` between them): the pages link
+them, so a saved change shows on the next Reload CSS. `SKIN_REF_SHOTS=1`
+also takes a picture of every page in every skin (`shots/<skin>/`), shown on
+the index; `SKIN_REF_ONLY=palette-commands,settings` takes only those pages;
+`SKIN_REF_OUT` puts the set elsewhere.
 
 ## The page: strings for text rows, the tree for everything else
 

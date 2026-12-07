@@ -495,6 +495,7 @@ fn text_list_row(field_key: &str, row: Option<usize>, value: &str) -> WidgetSpec
                 fg: Some(OverlayColorSpec::theme_key(REMOVE_FG)),
                 ..Default::default()
             }),
+            hint: None,
         });
     }
     WidgetSpec::Row {
@@ -662,6 +663,7 @@ pub fn settings_items_to_widget(items: &[super::items::SettingItem]) -> WidgetSp
                     children.push(WidgetSpec::Divider {
                         ch: "─".to_string(),
                         style: None,
+                        title: None,
                         key: None,
                     });
                 }

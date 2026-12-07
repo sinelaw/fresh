@@ -3,10 +3,9 @@
 // The Explain State popup: why a workspace reads as working, needing you,
 // done or idle.
 
-import { FloatingWidgetPanel, type WidgetEvt, type WidgetSpec, button, col, endRow, label, spacer } from "../lib/widgets.ts";
+import { FloatingWidgetPanel, type WidgetEvt, type WidgetSpec, button, col, endRow, label, row, spacer } from "../lib/widgets.ts";
 import { type AgentStateRules, STATE_SYMBOL } from "./agent_state.ts";
 import { type DockStore, workspaceCustomName } from "./dock_store.ts";
-import { withAccel } from "./form_widgets.ts";
 import { type AgentSession, type StateExplanation } from "./types.ts";
 
 const editor = getEditor();
@@ -54,9 +53,8 @@ function buildExplainSpec(xp: ExplainPopup, s: AgentSession, ex: StateExplanatio
   ]);
   // A reason runs long — it quotes a rule's pattern, or the terminal line
   // that matched — so it wraps to the popup's width, which is the host's to
-  // know. The leading two spaces are what each continuation row starts at,
-  // so a wrapped reason stays inside its own bullet.
-  const reasons = ex.reasons.map((r) => label(`  \u{2022} ${r}`, { wrap: true }));
+  // know. Beside its bullet, so a wrapped reason stays inside it.
+  const reasons = ex.reasons.map((r) => row(spacer(2), label("\u{2022}"), spacer(1), label(r, { wrap: true })));
   const rules = label(
     editor.t("explain.rules_loaded", { version: String(ex.rules.version), source: ex.rules.source }),
     { style: dim },
@@ -70,12 +68,12 @@ function buildExplainSpec(xp: ExplainPopup, s: AgentSession, ex: StateExplanatio
     // bar or a table reflowed is a different picture. The row is cut at the
     // border instead, and says so: the head is the part that matched a rule.
     for (const l of ex.recentLines) {
-      parts.push(label(`  ${l}`, { style: { ...dim, italic: true }, elide: "tail" }));
+      parts.push(row(spacer(2), label(l, { style: { ...dim, italic: true }, elide: "tail" })));
     }
   }
   parts.push(
     spacer(0),
-    endRow(withAccel(button(editor.t("machine.btn_close"), { key: "explain-close" }), "Esc")),
+    endRow(button(editor.t("machine.btn_close"), { key: "explain-close", hint: "Esc" })),
   );
   return col(...parts);
 }

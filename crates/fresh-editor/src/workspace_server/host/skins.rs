@@ -375,7 +375,14 @@ mod tests {
             .iter()
             .map(|s| s["id"].as_str().unwrap())
             .collect();
-        for id in ["default", "compact", "winamp", "bridge"] {
+        for id in [
+            "default",
+            "compact",
+            "winamp",
+            "bridge",
+            "slate",
+            "slate-light",
+        ] {
             assert!(ids.contains(&id), "{id} in {ids:?}");
         }
         let t = crate::workspace_server::host::themes::get(Some(&ws), "skin/bridge").unwrap();

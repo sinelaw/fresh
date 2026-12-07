@@ -4,7 +4,8 @@
   "type": "module",
   "description": "End-to-end browser tests for the Fresh web client (see playwright.config.mjs)",
   "scripts": {
-    "test": "playwright test"
+    "test": "playwright test",
+    "skin-reference": "playwright test -c skin-reference.config.mjs"
   },
   "devDependencies": {
     "@playwright/test": "1.61.1"

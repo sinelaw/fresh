@@ -2303,6 +2303,15 @@ pub(crate) trait PanelHost {
                     );
                 }
             }
+            WidgetMutation::SetTitle { widget_key, title } => {
+                if let Some(panel) = self.widget_registry_mut().get_mut(panel_key) {
+                    crate::widgets::set_title_in_spec(
+                        std::rc::Rc::make_mut(&mut panel.spec),
+                        &widget_key,
+                        title,
+                    );
+                }
+            }
             WidgetMutation::SetFocusKey { widget_key } => {
                 // Panel-level focus is a fact of the registry, not of the
                 // spec. The description marks the widget it names `autofocus`

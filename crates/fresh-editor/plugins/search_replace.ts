@@ -2,6 +2,7 @@
 import {
   button,
   col,
+  divider,
   flexSpacer,
   FloatingWidgetPanel,
   hintBar,
@@ -352,12 +353,6 @@ function charLen(s: string): number {
   return len;
 }
 
-function padStr(s: string, width: number): string {
-  const len = charLen(s);
-  if (len >= width) return s;
-  return s + " ".repeat(width - len);
-}
-
 /** Truncate to at most maxLen display columns (codepoint-aware). */
 function truncate(s: string, maxLen: number): string {
   const sLen = charLen(s);
@@ -657,11 +652,7 @@ function buildScopeRowSpec(): WidgetSpec {
   const scopeLabel = panel.sourceBufferRelPath
     ? editor.t("panel.scope_row_file", { file: panel.sourceBufferRelPath })
     : editor.t("panel.scope_row_unnamed");
-  const scopeText = raw([{
-    text: " " + scopeLabel,
-    properties: { type: "scope-row" },
-    style: { fg: C.label, italic: true },
-  }]);
+  const scopeText = row(spacer(1), label(scopeLabel, { style: { fg: C.label, italic: true } }));
   if (!replaceAllOnScopeRow()) return scopeText;
   // Wrapping, so a panel too narrow for both puts the button on a line of
   // its own instead of cutting its label off. The button carries its own
@@ -689,16 +680,16 @@ function buildMatchStatsEntries(): TextPropertyEntry[] {
   const truncatedSuffix = truncated ? " " + editor.t("panel.limited") : "";
   let matchStats = "";
   if (totalMatches > 0) {
-    matchStats = "  " + editor.t("panel.match_stats", { count: String(totalMatches), files: String(fileCount) }) + truncatedSuffix;
+    matchStats = editor.t("panel.match_stats", { count: String(totalMatches), files: String(fileCount) }) + truncatedSuffix;
   } else if (panel.busy && panel.searchPattern) {
-    matchStats = "  " + editor.t("panel.searching");
+    matchStats = editor.t("panel.searching");
   } else if (panel.searchPattern && panel.searchPerformed && !panel.busy) {
-    matchStats = "  " + editor.t("panel.no_matches");
+    matchStats = editor.t("panel.no_matches");
   }
   if (matchStats.length === 0) return [];
   const overlays: InlineOverlay[] = [];
   if (truncated && totalMatches > 0) {
-    const statsWithoutSuffix = "  " + editor.t("panel.match_stats", {
+    const statsWithoutSuffix = editor.t("panel.match_stats", {
       count: String(totalMatches),
       files: String(fileCount),
     });
@@ -751,6 +742,7 @@ function buildLine1Spec(): WidgetSpec {
       fieldWidth: 25,
       key: "replaceField",
     }),
+    spacer(2),
     raw(buildMatchStatsEntries(), "matchStats"),
   );
 }
@@ -986,12 +978,7 @@ function buildMatchListSpec(): WidgetSpec {
   // through to the Tree branch below) until the next search
   // completes — dropping back to "Type a search pattern above"
   // mid-edit feels jumpy.
-  const emptyState = (key: string) =>
-    raw([{
-      text: padStr("  " + editor.t(key), W),
-      properties: { type: "empty" },
-      style: { fg: C.dim },
-    }]);
+  const emptyState = (key: string) => row(spacer(2), label(editor.t(key), { style: { fg: C.dim } }));
   if (!panel.searchPattern) {
     return emptyState("panel.type_pattern");
   }
@@ -1026,88 +1013,20 @@ function buildMatchListSpec(): WidgetSpec {
   });
 }
 
-// Phase selector for `buildPanelEntries`. The hand-rolled options
-// row and line-1 query fields were extracted into typed widget specs
-// (`buildOptionsRowSpec`, `buildLine1Spec`); this parameter lets
-// callers ask for the body before the options row ("preOptions"),
-// the body after it ("postOptions"), or — for tests / fallback
-// paths — both with no gap ("all"). Today "preOptions" is empty
-// because line 1 lives in `buildLine1Spec`; the parameter remains
-// for symmetry and to keep the boundary explicit.
-type BuildPhase = "all" | "preOptions" | "postOptions";
+// The matches heading: what the rule over the matches says, kept current
+// while a search streams in (`setTitle`, not the whole spec again).
+function matchesHeading(): string {
+  if (!panel) return "";
+  const total = panel.searchResults.length;
+  return total > 0
+    ? editor.t("panel.matches_count", { count: String(total), files: String(panel.fileGroups.length) }) + (panel.truncated ? " " + editor.t("panel.limited") : "")
+    : editor.t("panel.matches_title");
+}
 
-function buildPanelEntries(phase: BuildPhase = "all"): TextPropertyEntry[] {
-  if (!panel) return [];
-  const { searchPattern, replaceText, searchResults, fileGroups, focusPanel, queryField,
-    optionIndex, caseSensitive, useRegex, wholeWords, cursorPos } = panel;
-  // The line-1 + options-row variables are still destructured for
-  // readability with the rest of the function but are now consumed
-  // by `buildLine1Spec()` and `buildOptionsRowSpec()` (composed into
-  // the spec at update time).
-  void searchPattern;
-  void replaceText;
-  void searchResults;
-  void fileGroups;
-  void focusPanel;
-  void queryField;
-  void cursorPos;
-  void optionIndex;
-  void caseSensitive;
-  void useRegex;
-  void wholeWords;
-
-  const W = Math.max(MIN_WIDTH, panel.viewportWidth - 2);
-  const entries: TextPropertyEntry[] = [];
-
-  const totalMatches = searchResults.length;
-  const fileCount = fileGroups.length;
-
-  // ── Line 1 (search/replace fields + match-count stats) is now
-  //    rendered by `buildLine1Spec()` — see updatePanelContent. The
-  //    pre-options phase therefore returns no entries; the spec
-  //    composes the typed Row directly between the col children. ──
-
-  // ── Line 2 (options toggles + Replace All button) is now rendered
-  //    by the host as a `Row { Toggle, Toggle, Toggle, Spacer, Button }`
-  //    spec — see `buildOptionsRowSpec` and `updatePanelContent`.
-  //    `buildPanelEntries` is split into a "pre-options" half (this
-  //    function up to here) and a "post-options" tail (everything from
-  //    the separator onward). `updatePanelContent` weaves the spec
-  //    between them so the visual order stays identical to before. ──
-  if (phase === "preOptions") return entries;
-  // ── For phase==="postOptions", also drop the line-1 entry pushed
-  //    above so the caller can compose: `col(raw(pre), optionsRow,
-  //    raw(post), hintBar)` without duplicating line 1.
-  if (phase === "postOptions") entries.length = 0;
-
-  // ── Separator ──
-  const sepChar = "─";
-  const matchesLabel = totalMatches > 0
-    ? " " + editor.t("panel.matches_count", { count: String(totalMatches), files: String(fileCount) }) + (panel.truncated ? " " + editor.t("panel.limited") : "") + " "
-    : " " + editor.t("panel.matches_title") + " ";
-  const sepRemaining = W - charLen(matchesLabel);
-  const sepLeft = Math.floor(sepRemaining / 2);
-  const sepRight = sepRemaining - sepLeft;
-  const sepLine = (sepLeft > 0 ? sepChar.repeat(sepLeft) : "") + matchesLabel + (sepRight > 0 ? sepChar.repeat(sepRight) : "");
-  entries.push({
-    text: sepLine + "\n",
-    properties: { type: "separator" },
-    style: { fg: C.separator },
-    inlineOverlays: [{
-      start: byteLen(sepChar.repeat(sepLeft)),
-      end: byteLen(sepChar.repeat(sepLeft) + matchesLabel),
-      style: { fg: C.label, bold: true },
-    }],
-  });
-
-  // ── Matches tree is now rendered by `buildMatchListSpec()` —
-  //    see `updatePanelContent`. The List widget owns scroll
-  //    offset (auto-clamps to keep selection in view) and click
-  //    routing. ──
-
-  // The help footer is no longer pushed here — it's now rendered by
-  // the host's HintBar widget (see updatePanelContent).
-  return entries;
+// The rule over the matches, headed by `matchesHeading`: each client
+// draws the heading and the line its own way.
+function buildSeparatorSpec(): WidgetSpec {
+  return divider({ key: "separator", title: matchesHeading(), style: { fg: C.separator } });
 }
 
 // Build the hint entries for the panel footer.
@@ -1171,7 +1090,7 @@ function updatePanelContent(): void {
 
   // Migration step 4 (see docs/internal/plugin-widget-library-design.md
   // §10): the entire visible panel is now typed widgets except for
-  // a single `Raw` separator entry.
+  // the match-count stats beside the fields.
   //
   //   * `Row{ Spacer, TextInput, Spacer, TextInput, Raw{ stats } }`
   //                                       — search/replace inputs +
@@ -1181,7 +1100,8 @@ function updatePanelContent(): void {
   //   * `HintBar{ ... }`                  — keyboard-hint row, sits
   //                                       directly above the matches
   //                                       section.
-  //   * `Raw{ separator entry }`         — matches divider.
+  //   * `Divider{ title }`               — the rule over the matches,
+  //                                       headed by their count.
   //   * `List{ ... }` or `Raw{empty msg}` — virtual-scrolled match
   //                                       rows (host owns scroll +
   //                                       selection styling +
@@ -1198,7 +1118,7 @@ function updatePanelContent(): void {
       buildOptionsRowSpec(),
       buildScopeRowSpec(),
       hintBar(buildHelpHints()),
-      raw(buildPanelEntries("postOptions"), "separator"),
+      buildSeparatorSpec(),
       buildMatchListSpec(),
     ),
   );
@@ -1243,11 +1163,14 @@ const UI_FLUSH_MAX_DELTA = 100;
  * per-chunk callbacks crossing the FFI boundary, so the host's main
  * thread is free to process input and render between pumps.
  */
+/** Search `pattern` into `p`'s results, streaming them into its panel.
+ *  Null when the search failed (the status says so unless `silent`); the
+ *  caller says what a finished one found, once it has drawn it. */
 async function performSearch(
   p: PanelState | null,
   pattern: string,
   silent?: boolean,
-): Promise<SearchResult[]> {
+): Promise<SearchResult[] | null> {
   if (!p) return [];
 
   const generation = ++p.searchGeneration;
@@ -1465,7 +1388,7 @@ async function performSearch(
         // don't need refreshing. The only state that drifted is the
         // small chrome strings: the matchStats label next to the
         // input fields, and the "Matches (N in M files)" header in
-        // the separator. Update them in place via `setRawEntries`
+        // the separator. Update them in place (`setRawEntries`, `setTitle`)
         // (a few-hundred-byte mutation) instead of re-emitting the
         // full p spec — the latter would force `js_to_json` over
         // every TreeNode (~447 bytes × 5 000 nodes = 2.2 MB) and
@@ -1484,7 +1407,7 @@ async function performSearch(
             const w = p.widgetPanel;
             withPanel(p, () => {
               w.setRawEntries("matchStats", buildMatchStatsEntries());
-              w.setRawEntries("separator", buildPanelEntries("postOptions"));
+              w.setTitle("separator", matchesHeading());
             });
           }
         }
@@ -1498,7 +1421,7 @@ async function performSearch(
         const w = p.widgetPanel;
         withPanel(p, () => {
           w.setRawEntries("matchStats", buildMatchStatsEntries());
-          w.setRawEntries("separator", buildPanelEntries("postOptions"));
+          w.setTitle("separator", matchesHeading());
         });
       }
 
@@ -1530,26 +1453,24 @@ async function performSearch(
     }
 
     p.truncated = truncated;
-
-    // Status messages are per window: one for a background panel is held
-    // until its window is back (`showStatusFor`).
-
-    if (!silent) {
-      if (allResults.length === 0) {
-        showStatusFor(p, editor.t("status.no_matches", { pattern }));
-      } else if (p.truncated) {
-        showStatusFor(p, editor.t("status.found_matches", { count: String(allResults.length) }) + " " + editor.t("panel.limited"));
-      } else {
-        showStatusFor(p, editor.t("status.found_matches", { count: String(allResults.length) }));
-      }
-    }
     return allResults;
   } catch (e) {
+    // Status messages are per window: one for a background panel is held
+    // until its window is back (`showStatusFor`).
     if (!silent) {
       showStatusFor(p, editor.t("status.search_error", { error: String(e) }));
     }
-    return [];
+    return null;
   }
+}
+
+/** What a finished search of `pattern` says on the status line: its
+ *  count, or that nothing matched. */
+function searchedStatus(p: PanelState, pattern: string): string {
+  const count = p.searchResults.length;
+  if (count === 0) return editor.t("status.no_matches", { pattern });
+  const found = editor.t("status.found_matches", { count: String(count) });
+  return p.truncated ? found + " " + editor.t("panel.limited") : found;
 }
 
 // =============================================================================
@@ -1913,7 +1834,8 @@ async function rerunSearch(keepPosition = false): Promise<void> {
   p.busy = true;
   p.matchIndex = 0;
   p.scrollOffset = 0;
-  await performSearch(p, p.searchPattern);
+  const pattern = p.searchPattern;
+  const found = await performSearch(p, pattern);
   if (p.searchGeneration !== myGen || panels.get(p.windowId) !== p) return;
   // performSearch maintained searchResults / fileGroups incrementally while
   // streaming and pushed matchStats / separator updates via cheap targeted
@@ -1928,9 +1850,7 @@ async function rerunSearch(keepPosition = false): Promise<void> {
     // Finished in the background: the resume position (parked with the
     // panel) and the redraw are applied when its window is back.
     p.needsRedraw = true;
-    return;
-  }
-  if (p.widgetPanel) {
+  } else if (p.widgetPanel) {
     // The only full re-emit of the run — after streaming has stopped, so it
     // doesn't compete with input the way per-batch re-emits would. With
     // zero matches it is also what replaces the "Searching…" body (last
@@ -1940,13 +1860,24 @@ async function rerunSearch(keepPosition = false): Promise<void> {
     if (resumeAt && p.searchResults.length > 0) p.matchIndex = flatIndexAtLocation(resumeAt);
     updatePanelContent();
   }
+  // Said last: once the status says what the search found, the panel shows
+  // it (a failed search said so already).
+  if (found !== null) showStatusFor(p, searchedStatus(p, pattern));
 }
 
 function rerunSearchDebounced(keepPosition = false): void {
   const owner = panel;
   if (!owner) return;
   const gen = ++owner.debounceGeneration;
-  editor.delay(SEARCH_DEBOUNCE_MS).then(() => {
+  // The query changed: a search still running is an earlier query's, and
+  // what it found is not this one's. It stops now, and until this one has
+  // finished the status says a search is under way rather than what an
+  // earlier one found.
+  if (owner.searchPattern) {
+    owner.searchGeneration++;
+    showStatusFor(owner, editor.t("panel.searching"));
+  }
+  const run = editor.delay(SEARCH_DEBOUNCE_MS).then(async () => {
     if (gen !== owner.debounceGeneration) return;
     if (panel !== owner) {
       // Asked for in a window the user has since left: run it when that
@@ -1955,12 +1886,13 @@ function rerunSearchDebounced(keepPosition = false): void {
       owner.staleKeepPosition = owner.staleKeepPosition || keepPosition;
       return;
     }
-    const run = rerunSearch(keepPosition);
-    if (!keepPosition) return;
-    owner.searchAfterEdit = run;
-    run.finally(() => {
-      if (owner.searchAfterEdit === run) owner.searchAfterEdit = null;
-    });
+    await rerunSearch(keepPosition);
+  });
+  if (!keepPosition) return;
+  // An edit's re-search: a step asked for from now on waits for it.
+  owner.searchAfterEdit = run;
+  run.finally(() => {
+    if (owner.searchAfterEdit === run) owner.searchAfterEdit = null;
   });
 }
 
@@ -1980,7 +1912,7 @@ async function rerunSearchQuiet(p: PanelState | null = panel): Promise<void> {
   p.debounceGeneration++;
   p.busy = true;
   const myGen = p.searchGeneration + 1;
-  const results = await performSearch(p, p.searchPattern, true);
+  const results = (await performSearch(p, p.searchPattern, true)) ?? [];
   if (p.searchGeneration !== myGen || panels.get(p.windowId) !== p) return;
   p.searchResults = results;
   p.fileGroups = withPanel(p, () => buildFileGroups(results));
@@ -2112,14 +2044,14 @@ function confirmReplace(count: number, files: number): Promise<boolean> {
     dialog.mount(
       col(
         spacer(0),
-        label(" " + editor.t("dialog.confirm_replace_body", {
+        row(spacer(1), label(editor.t("dialog.confirm_replace_body", {
           count: String(count),
           files: String(files),
-        }), { wrap: true }),
-        label(" " + editor.t("dialog.confirm_replace_undo_note"), {
+        }), { wrap: true })),
+        row(spacer(1), label(editor.t("dialog.confirm_replace_undo_note"), {
           wrap: true,
           style: { fg: C.label, italic: true },
-        }),
+        })),
         spacer(0),
         row(
           flexSpacer(),

@@ -191,7 +191,9 @@ mod stable_id {
         std::fs::create_dir_all(&project).unwrap();
         let project = project.canonicalize().unwrap();
         std::fs::write(project.join("a.txt"), "x").unwrap();
-        let dir_context = DirectoryContext::for_testing(&sandbox.path().join("data-home"));
+        // Saves and boot discovery in one data dir, as in a real run.
+        let (dir_context, _pin) =
+            crate::common::global_state::isolated_dir_context(&sandbox.path().join("data-home"));
 
         // Editor 1: open a file, save twice (a checkpoint plus a quit save).
         let first_id;

@@ -303,11 +303,14 @@ impl Editor {
         let root = window.root.clone();
         let canonical_root = root.canonicalize().unwrap_or_else(|_| root.clone());
         let host = window.host_key();
-        // The unnamed buffers other saved workspaces on this root place:
-        // theirs to come back with
-        let placed_elsewhere = match scope {
-            AdoptScope::Workspace => crate::workspace::unnamed_refs_for_root(&root, &window.id),
-            AdoptScope::Root | AdoptScope::OpenFiles => std::collections::HashSet::new(),
+        // The unnamed buffers and files other saved workspaces on this root
+        // place: theirs to come back with, as they are restored too
+        let (placed_elsewhere, files_elsewhere) = match scope {
+            AdoptScope::Workspace => (
+                crate::workspace::unnamed_refs_for_root(&root, &window.id),
+                crate::workspace::files_placed_for_root(&root, &window.id),
+            ),
+            AdoptScope::Root | AdoptScope::OpenFiles => Default::default(),
         };
         // Only work on this window's host: the same path elsewhere is
         // another file. A remote window not connected yet matches none.
@@ -339,7 +342,7 @@ impl Editor {
                 adopted += 1;
             }
         }
-        adopted += self.show_unshown_docs(only, open_tabs, scope);
+        adopted += self.show_unshown_docs(only, open_tabs, scope, &files_elsewhere);
         self.adopting_recovery = nested;
         if adopted > 0 {
             tracing::info!(
@@ -425,6 +428,7 @@ impl Editor {
         only: Option<&[PathBuf]>,
         open_tabs: bool,
         scope: AdoptScope,
+        files_elsewhere: &std::collections::HashSet<PathBuf>,
     ) -> usize {
         if !open_tabs || scope == AdoptScope::OpenFiles {
             return 0;
@@ -445,8 +449,11 @@ impl Editor {
                 if !only.is_none_or(|paths| paths.contains(&path)) {
                     continue;
                 }
-                // Opening it would go to the workspace that has it open
-                if self.file_open_in_other_window(&path).is_some() {
+                // Opening it would go to the workspace that has it open, or
+                // that comes back with it
+                if self.file_open_in_other_window(&path).is_some()
+                    || files_elsewhere.contains(&path)
+                {
                     continue;
                 }
                 match self.open_file(&path) {

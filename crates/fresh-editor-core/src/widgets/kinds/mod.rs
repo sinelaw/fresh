@@ -33,6 +33,7 @@ pub mod radio;
 mod raw;
 mod spacer;
 pub mod table;
+mod tabs;
 pub mod text;
 mod toggle;
 pub mod tree;
@@ -461,6 +462,7 @@ pub fn behavior(spec: &WidgetSpec) -> &'static dyn WidgetImpl {
         WidgetSpec::HintBar { .. } => &hint_bar::HintBar,
         WidgetSpec::Label { .. } => &label::Label,
         WidgetSpec::Spacer { .. } => &spacer::Spacer,
+        WidgetSpec::Tabs { .. } => &tabs::Tabs,
         WidgetSpec::Divider { .. } => &divider::Divider,
         WidgetSpec::Raw { .. } => &raw::Raw,
         WidgetSpec::Toggle { .. } => &toggle::Toggle,

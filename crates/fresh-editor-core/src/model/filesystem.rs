@@ -20,6 +20,7 @@ use crate::model::host_path::{AsHostPath, HostPath, HostPathBuf, PathStyle, Unde
 // ============================================================================
 
 /// Type of filesystem entry
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum EntryType {
     File,
@@ -82,6 +83,7 @@ pub struct WalkEntry<'a> {
 }
 
 /// A directory entry returned by `read_dir`
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(rename = "FsDirEntry"))]
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct DirEntry {
     /// Full path to the entry, in the listing filesystem's own spelling.
@@ -148,11 +150,16 @@ impl DirEntry {
 // ============================================================================
 
 /// Metadata about a file or directory
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct FileMetadata {
     /// Size in bytes (0 for directories)
     pub size: u64,
     /// Last modification time
+    #[cfg_attr(
+        feature = "ts",
+        ts(type = "{ secs_since_epoch: number, nanos_since_epoch: number } | null")
+    )]
     pub modified: Option<SystemTime>,
     /// File permissions (opaque, platform-specific)
     pub permissions: Option<FilePermissions>,
@@ -218,6 +225,7 @@ impl Default for FileMetadata {
 }
 
 /// Opaque file permissions wrapper
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(type = "number"))]
 #[derive(Debug, Clone)]
 pub struct FilePermissions {
     #[cfg(unix)]
@@ -412,6 +420,7 @@ impl FileReader for StdFileReader {}
 // matches and the same `SearchMatch`.
 
 /// Options for searching within a file via `FileSystem::search_file`.
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct FileSearchOptions {
     /// If true, treat pattern as a literal string (regex-escape it).
@@ -431,9 +440,11 @@ pub use crate::model::buffer::SearchMatch;
 /// still holds bytes seen earlier, without keeping them. SHA-256 so the
 /// answer is the same on any host and in any release — a remote agent
 /// computes it where the file lives ([`FileSystem::content_digest`]).
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ContentDigest {
     pub size: u64,
+    #[cfg_attr(feature = "ts", ts(type = "number[]"))]
     pub sha256: [u8; 32],
 }
 

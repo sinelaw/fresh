@@ -81,6 +81,10 @@ export interface AgentSession {
     since: number;
     pid: number;
   };
+  // The agent reported a turn ending while another window was in front
+  // (`turnEndedUnseen`): unseen work the server cannot know of, as it does
+  // not read the agent's report. Seeing the window clears it.
+  reportedUnseen?: boolean;
   // The state `sweepAttention` last saw for this session, so a change
   // into blocked/done is announced exactly once per transition.
   notifiedState?: AgentState;

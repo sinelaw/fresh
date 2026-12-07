@@ -4,9 +4,9 @@ import { git, resolveGitRepoForPath } from "./lib/git_repo.ts";
 import {
   button,
   col,
-  flexSpacer,
   hintBar,
   type HintEntry,
+  label,
   labeledSection,
   list,
   raw,
@@ -260,15 +260,16 @@ function buildHeader(t: TourInstance): WidgetSpec {
     { text: t.manifest.title, style: { bold: true } },
   ];
   if (t.drift) {
-    titleSegments.push({ text: "   " + t.drift, style: { fg: C.dim, italic: true } });
+    titleSegments.push({ text: " · ", style: { fg: C.dim } }, { text: t.drift, style: { fg: C.dim, italic: true } });
   }
 
+  // Where the tour is, and its meter beside it.
   const counter = compact
-    ? `${t.step + 1}/${total} ${meter(t.step, total)}`
+    ? `${t.step + 1}/${total}`
     : editor.t("panel.step_counter", {
       step: String(t.step + 1),
       total: String(total),
-    }) + "  " + meter(t.step, total);
+    });
 
   // The step's context actions live up here (not on a bottom row of
   // their own — vertical space goes to the prose instead).
@@ -285,25 +286,19 @@ function buildHeader(t: TourInstance): WidgetSpec {
     ];
 
   // The title (and drift notice) gets what the controls leave over, so a
-  // long notice is cut short instead of pushing `[ Exit ]` off the row.
+  // long notice is cut short (by each client, where it draws it) instead
+  // of pushing `[ Exit ]` off the row.
   const prevLabel = compact ? "◀" : editor.t("btn.prev");
   const nextLabel = compact ? "▶" : editor.t("btn.next");
   const exitLabel = compact
     ? (last ? "✓" : "✕")
     : (last ? editor.t("btn.finish") : editor.t("btn.exit"));
-  const BUTTON_CHROME = 4;
-  const controlsWidth = 1 + charLen(counter) + 2 + actionsWidth(t) +
-    1 + charLen(prevLabel) + BUTTON_CHROME +
-    1 + charLen(nextLabel) + BUTTON_CHROME +
-    1 + charLen(exitLabel) + BUTTON_CHROME + 1;
-
   return row(
     spacer(1),
-    raw([styledRow(titleSegments, {
-      truncateToChars: Math.max(8, hostPanelWidth(t) - controlsWidth - 1),
-    })], "title"),
-    flexSpacer(),
-    raw([styledRow([{ text: counter, style: { fg: C.dim } }])], "progress"),
+    label(titleSegments, { elide: "tail" }),
+    label(counter, { style: { fg: C.dim } }),
+    spacer(compact ? 1 : 2),
+    label(meter(t.step, total), { style: { fg: C.dim } }),
     spacer(2),
     ...actions,
     spacer(1),
@@ -418,18 +413,6 @@ function buildBody(t: TourInstance): WidgetSpec {
 /** Rendered width of the header's step-action buttons, including the
  * spacer between them. `[ Label ]` is the button chrome, so a label of n
  * characters occupies n + 4 columns. */
-function actionsWidth(t: TourInstance): number {
-  const chrome = 4;
-  if (isContentStep(currentStep(t))) return 0;
-  if (t.fileMissing) return charLen(editor.t("btn.skip")) + chrome;
-  if (t.dockWidth < COMPACT_WIDTH) return charLen(editor.t("btn.jump_short")) + chrome;
-  return (
-    charLen(editor.t("btn.jump")) + chrome +
-    1 +
-    charLen(editor.t("btn.rehighlight")) + chrome
-  );
-}
-
 function buildHints(t: TourInstance): HintEntry[] {
   const core: HintEntry[] = [
     { keys: "n", label: editor.t("hint.next") },

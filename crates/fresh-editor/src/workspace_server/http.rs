@@ -399,7 +399,7 @@ async fn events(
     if !allowed(&headers, false) {
         return forbidden();
     }
-    let Some(rx) = orch.hub.take_stream(q.client) else {
+    let Some(rx) = orch.hub.watch(q.client) else {
         return (axum::http::StatusCode::NOT_FOUND, "no such client").into_response();
     };
     let guard = ClientGuard(orch, q.client);

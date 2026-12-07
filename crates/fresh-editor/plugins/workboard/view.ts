@@ -23,7 +23,6 @@
  *     its own would have nowhere to go.
  */
 
-import { byteLength } from "../lib/text.ts";
 import {
   board,
   type BoardColumn,
@@ -38,6 +37,7 @@ import {
   row,
   spacer,
   styledRow,
+  tabs,
   text,
   textArea,
   toggle,
@@ -45,6 +45,7 @@ import {
   treeNode,
   type TreeNode,
   type WidgetSpec,
+  wrappingRow,
 } from "../lib/widgets.ts";
 import {
   type AgentState,
@@ -95,10 +96,6 @@ export interface Icons {
   branch: string;
   pin: string;
   notes: string;
-  /** The rounded caps around the current lens, as the editor's own tabs
-   *  wear them in a theme with `chrome.nerd_font` caps. */
-  capLeft: string;
-  capRight: string;
 }
 
 export const PLAIN_ICONS: Icons = {
@@ -116,8 +113,6 @@ export const PLAIN_ICONS: Icons = {
   branch: "",
   pin: "⊙",
   notes: "≡",
-  capLeft: " ",
-  capRight: " ",
 };
 
 export const NERD_ICONS: Icons = {
@@ -148,8 +143,6 @@ export const NERD_ICONS: Icons = {
   branch: "\ue0a0", // powerline branch
   pin: "\uf435", // nf-oct-pin
   notes: "\uf0f6", // nf-fa-file_text_o
-  capLeft: "\ue0b6",
-  capRight: "\ue0b4",
 };
 
 const iconsFor = (input: { nerd?: boolean }): Icons => (input.nerd ? NERD_ICONS : PLAIN_ICONS);
@@ -187,7 +180,8 @@ const withIcon = (icon: string, text: string): string => (icon ? `${icon} ${text
  *  selection, scroll and folds; the Board lens is one board widget
  *  (`BOARD_KEY`). */
 export const LIST_KEY_PREFIX = "wb-list:";
-export const LENS_KEY_PREFIX = "lens:";
+/** The lens tabs' key: a `select` on it names the lens by its index. */
+export const LENS_TABS_KEY = "wb-lenses";
 export const CARD_PREFIX = "card:";
 export const GROUP_PREFIX = "group:";
 export const BOARD_PICK_KEY = "wb-board";
@@ -267,7 +261,7 @@ function formButtons(...buttons: WidgetSpec[]): WidgetSpec {
 }
 
 function errorLine(error: string): WidgetSpec[] {
-  return error ? [label(` ${error}`, { style: { fg: ALARM, bold: true } })] : [];
+  return error ? [row(spacer(1), label(error, { style: { fg: ALARM, bold: true } }))] : [];
 }
 
 function heading(text: string): WidgetSpec {
@@ -316,9 +310,10 @@ export function pageSpec(page: PageView): WidgetSpec {
     case "columns":
       return col(
         heading(`Columns of ${page.board}`),
-        label(" Rename a column in place; ↑ ↓ reorder; ✕ removes it (its cards move to the first column).", {
+        row(spacer(1), label("Rename a column in place; ↑ ↓ reorder; ✕ removes it (its cards move to the first column).", {
           style: { fg: DIM },
-        }),
+          wrap: true,
+        })),
         spacer(0),
         ...page.rows.map((r, i) =>
           row(
@@ -344,7 +339,7 @@ export function pageSpec(page: PageView): WidgetSpec {
         spacer(0),
         text({ key: K.boardName, label: "Name", labelWidth: FORM_LABEL, value: page.name, fieldWidth: 32, placeholder: "Board name" }),
         spacer(0),
-        label(" Show cards from:", { style: { fg: DIM } }),
+        row(spacer(1), label("Show cards from:", { style: { fg: DIM } })),
         ...page.sources.map((s) => row(spacer(2), toggle(s.on, s.label, { key: `${K.boardSource}${s.id}` }))),
         ...errorLine(page.error),
         spacer(0),
@@ -407,7 +402,21 @@ export interface ViewInput {
   /** A string's width in cells (`editor.stringWidth`); one per character
    *  where there is no editor to ask. */
   textWidth?: (s: string) => number;
+  /** What the user presses for each of the board's commands, as the
+   *  editor says it (`editor.getKeybindingLabel`, by command name): a
+   *  rebound key shows as bound, and a command with no key says none. */
+  keys?: Readonly<Record<string, string>>;
 }
+
+/** The key the user presses for `command`, as the editor names it; ""
+ *  when it has none. */
+export function keyOf(input: Pick<ViewInput, "keys">, command: string): string {
+  return input.keys?.[command] ?? "";
+}
+
+/** The board's commands with keys of their own, in the order the editor
+ *  binds them (`workboard.ts`'s mode). */
+export const LENS_COMMANDS = ["workboard_lens_1", "workboard_lens_2", "workboard_lens_3", "workboard_lens_4"];
 
 /** What a card says about itself, one short phrase: its agent's question,
  *  else what its backend says. */
@@ -421,18 +430,15 @@ function alarming(card: Card): boolean {
   return card.item.question !== undefined || card.item.alarm === true;
 }
 
-/** A card row in two groups, the right one flush against the card's
- *  border: the host knows the card's real width, so it places the gap. A
- *  row too long for the card fades out at the cut rather than ending in
- *  `…`, as the dock's cards do. */
+/** A card row: what it is, and its end group (`right`) flush against the
+ *  card's right side (`styledRow`'s `trailing`) — each client places the
+ *  gap at the card's real width. A row too long for the card fades out at
+ *  the cut rather than ending in `…`, as the dock's cards do. */
 function splitRow(left: StyledSegment[], right: StyledSegment[]): TextPropertyEntry {
   // With nothing on the right, a blank keeps the margin the card's left
   // side has: a long name fades out a column short of the border, not
   // against it.
-  const tail = right.length === 0 ? [{ text: " " }] : right;
-  const entry = styledRow([...left, ...tail]);
-  entry.properties = { align: "between", splitByte: left.reduce((n, seg) => n + byteLength(seg.text), 0), fadeTail: true };
-  return entry;
+  return styledRow(left, { properties: { fadeTail: true }, trailing: right.length === 0 ? [{ text: " " }] : right });
 }
 
 function mark(card: Card, icons: Icons): { text: string; style: Partial<OverlayOptions> } {
@@ -464,7 +470,6 @@ export function headerSpec(input: ViewInput, icons: Icons = PLAIN_ICONS): Widget
       flexSpacer(),
     );
   }
-  const capStyle = { fg: "ui.tab_active_bg" };
   const boardIndex = Math.max(0, input.boards.findIndex((b) => b.id === input.board.id));
   // How much of the header fits: on a narrow screen the chords go first
   // (the hints say them too), then the tabs' icons. A board name is cut to
@@ -472,60 +477,55 @@ export function headerSpec(input: ViewInput, icons: Icons = PLAIN_ICONS): Widget
   const names = [...input.boards.map((b) => clip(b.name, NAME_MAX)), "+ New board…"];
   const fit = headerFit(input, icons, names);
   // The row starts with a plain cell: a row takes its ground from its
-  // first child, and a filled tab there would have painted the whole row.
+  // first child.
   const parts: WidgetSpec[] = [
     spacer(1),
     dropdown(names, { key: BOARD_PICK_KEY, selectedIndex: boardIndex }),
     spacer(1),
   ];
-  // One lens needs no switch: a task board is its columns.
+  // One lens needs no switch: a task board is its columns. The lenses are
+  // tabs, each saying the key that chooses it; clicked, or chosen
+  // with the digits / Tab (Tab is the lens switch, so the tabs stay out of
+  // the focus ring and focus stays on cards).
   if (input.lenses.length > 1) {
-    input.lenses.forEach((id, i) => {
-      const active = id === input.lens;
-      const fill = active ? { bg: "ui.tab_active_bg" } : {};
-      parts.push(active ? label(icons.capLeft, { style: capStyle }) : spacer(1));
-      // The lens's shortcut, in the ink the hint bar gives its keys — said
-      // on the tab it chooses, as Alt and the digit choose them. On the
-      // active tab's fill that ink is unreadable: there it takes the tab's.
-      const ink = active ? "ui.tab_active_fg" : ACCENT;
-      if (fit.chords) parts.push(label([{ text: ` M-${i + 1}`, style: { fg: ink, bold: true, ...fill } }]));
-      parts.push(
-        button(lensText(id, fit, icons), {
-          key: `${LENS_KEY_PREFIX}${id}`,
-          intent: active ? "primary" : "normal",
-          bare: true,
-          // Clicked, or chosen with the digits / Tab; Tab is the lens switch,
-          // so the tabs stay out of the focus ring and focus stays on cards.
-          focusable: false,
-          style: active ? { fg: "ui.tab_active_fg", bg: "ui.tab_active_bg", bold: true } : { fg: "ui.tab_inactive_fg" },
-          hoverStyle: active
-            ? { fg: "ui.tab_active_fg", bg: "ui.tab_active_bg", bold: true }
-            : { fg: "ui.tab_active_fg", bg: "ui.tab_hover_bg" },
+    parts.push(
+      tabs(
+        input.lenses.map((id, i) => {
+          const hint = fit.chords ? keyOf(input, LENS_COMMANDS[i] ?? "") : "";
+          return { label: lensText(id, fit, icons), ...(hint ? { hint } : {}) };
         }),
-      );
-      parts.push(active ? label(icons.capRight, { style: capStyle }) : spacer(1));
-    });
-    parts.push(spacer(1));
+        { key: LENS_TABS_KEY, selectedIndex: input.lenses.indexOf(input.lens) },
+      ),
+      spacer(1),
+    );
   }
-  // Each tool says its chord, as the lens tabs do: the header is where a
+  // Each tool says its key, as the lens tabs do: the header is where a
   // keyboard user looks for how to reach it.
-  const tool = (chord: string, text: string, key: string) => [
-    ...(fit.chords ? [label([{ text: ` ${chord}`, style: { fg: ACCENT, bold: true } }])] : []),
-    button(text, {
-      key,
-      bare: true,
-      focusable: false,
-      style: { fg: "ui.tab_inactive_fg" },
-      hoverStyle: { fg: "ui.tab_active_fg", bg: "ui.tab_hover_bg" },
-    }),
-  ];
-  // Narrower still, the tools go: their chords stay in the hints.
+  const tool = (command: string, text: string, key: string) => {
+    const hint = fit.chords ? keyOf(input, command) : "";
+    // Two cells between tools: a key sits after its own label, so one
+    // cell would read as the next tool's.
+    return [
+      spacer(2),
+      button(text, {
+        key,
+        bare: true,
+        focusable: false,
+        ...(hint ? { hint } : {}),
+        style: { fg: "ui.tab_inactive_fg" },
+        hoverStyle: { fg: "ui.tab_active_fg", bg: "ui.tab_hover_bg" },
+      }),
+    ];
+  };
+  // Narrower still, the tools go: their keys stay in the hints.
   if (fit.tools) {
-    if (input.canAdd) parts.push(...tool("M-a", " + Card ", ADD_KEY));
-    parts.push(...tool("M-c", " Columns ", COLUMNS_KEY), ...tool("M-b", " Board… ", BOARD_EDIT_KEY));
+    if (input.canAdd) parts.push(...tool(TOOL_COMMANDS.add, "+ Card", ADD_KEY));
+    parts.push(...tool(TOOL_COMMANDS.columns, "Columns", COLUMNS_KEY), ...tool(TOOL_COMMANDS.board, "Board…", BOARD_EDIT_KEY));
   }
-  parts.push(spacer(2));
-  return row(...parts, flexSpacer(), label(countsOf(input, icons)));
+  // The controls wrap as a group where the host lays them out narrower
+  // than they are (the browser's panel); the counts stay at the right end.
+  const [lead, ...controls] = parts;
+  return row(lead, wrappingRow(...controls), spacer(2), flexSpacer(), label(countsOf(input, icons)));
 }
 
 /** The counts of what needs you, for the header's right end. */
@@ -547,8 +547,7 @@ function countsOf(input: ViewInput, icons: Icons): StyledSegment[] {
 /** What lens `id`'s tab says, as much of the header as fits. */
 function lensText(id: LensId, fit: HeaderFit, icons: Icons): string {
   const name = LENSES.find((x) => x.id === id)!.label;
-  const text = fit.icons ? withIcon(icons.lens[id], name) : name;
-  return fit.tight ? text : ` ${text} `;
+  return fit.icons ? withIcon(icons.lens[id], name) : name;
 }
 
 /** The most of a board's name the header's switch shows. */
@@ -559,34 +558,57 @@ function clip(s: string, max: number): string {
   return chars.length <= max ? s : `${chars.slice(0, max - 1).join("")}…`;
 }
 
-/** Which of the header's extras show: the chords beside the tabs and
- *  tools, the lens icons, the padding inside the tabs, the tools. */
-export type HeaderFit = { chords: boolean; icons: boolean; tight: boolean; tools: boolean };
+/** The header's tools' commands. */
+const TOOL_COMMANDS = { add: "workboard_add_card", columns: "workboard_columns", board: "workboard_board_settings" };
+
+/** Every command whose key the view shows (`ViewInput.keys`). */
+export const KEYED_COMMANDS = [
+  ...LENS_COMMANDS,
+  ...Object.values(TOOL_COMMANDS),
+  "workboard_delete_card",
+  "workboard_unpin",
+  "workboard_select_next_waiting",
+  "workboard_prev_board",
+  "workboard_next_board",
+];
+
+/** Which of the header's extras show: the keys on the tabs and the tools,
+ *  the lens icons, the tools. */
+export type HeaderFit = { chords: boolean; icons: boolean; tools: boolean };
 
 /** The most of the header that fits `input.width`, dropping (in turn) the
- *  chords, the icons, the tabs' padding and the tools. Unknown width:
- *  everything. */
+ *  chords, the icons and the tools. Unknown width: everything. */
 export function headerFit(input: ViewInput, icons: Icons, names: string[]): HeaderFit {
   const cells = input.textWidth ?? ((s: string) => [...s].length);
   const width = input.width ?? 0;
   const fits: HeaderFit[] = [
-    { chords: true, icons: true, tight: false, tools: true },
-    { chords: false, icons: true, tight: false, tools: true },
-    { chords: false, icons: false, tight: false, tools: true },
-    { chords: false, icons: false, tight: true, tools: true },
-    { chords: false, icons: false, tight: true, tools: false },
+    { chords: true, icons: true, tools: true },
+    { chords: false, icons: true, tools: true },
+    { chords: false, icons: false, tools: true },
+    { chords: false, icons: false, tools: false },
   ];
-  // What `headerSpec` lays out, cell for cell: the switch (its widest name,
-  // with its caret), a tab per lens with its caps, each tool, the counts.
+  // About what `headerSpec` lays out in the terminal: the switch (its widest
+  // name, with its caret), a tab per lens (its caps, padding and chord, and
+  // the gap after it), each tool, the counts.
   const measure = (fit: HeaderFit): number => {
-    const chord = fit.chords ? 4 : 0;
+    // A key, and the cell after it.
+    const key = (command: string): number => {
+      const k = fit.chords ? keyOf(input, command) : "";
+      return k ? cells(k) + 1 : 0;
+    };
     let n = 1 + Math.max(...names.map(cells)) + 4 + 1;
     if (input.lenses.length > 1) {
-      for (const id of input.lenses) n += 2 + chord + cells(lensText(id, fit, icons));
-      n += 1;
+      // A tab: its caps and the cell inside each, its key, its name; one
+      // cell between tabs.
+      input.lenses.forEach((id, i) => { n += 4 + key(LENS_COMMANDS[i] ?? "") + cells(lensText(id, fit, icons)) + 1; });
     }
     if (fit.tools) {
-      for (const t of [...(input.canAdd ? [" + Card "] : []), " Columns ", " Board… "]) n += chord + cells(t);
+      const tools: Array<[string, string]> = [
+        ...(input.canAdd ? [[TOOL_COMMANDS.add, "+ Card"] as [string, string]] : []),
+        [TOOL_COMMANDS.columns, "Columns"],
+        [TOOL_COMMANDS.board, "Board…"],
+      ];
+      for (const [command, text] of tools) n += 2 + key(command) + cells(text);
     }
     return n + 2 + countsOf(input, icons).reduce((w, seg) => w + cells(seg.text), 0);
   };
@@ -603,19 +625,21 @@ export function listSpec(lens: LensId, groups: readonly Group[], input: ViewInpu
   const key = listKey(lens);
   const chosen = input.selected.get(key);
   let selectedIndex = -1;
-  // What the lens groups by gets the group's icon: a project, a folder.
+  // What the lens groups by gets the group's icon: a project, a folder
+  // (the Inbox's sections, none).
   const groupIcon = lens === "projects" ? icons.project : lens === "folders" ? icons.lens.folders : "";
   for (const g of groups) {
     const tone = g.tone ? STATE_MARK[g.tone].fg : ACCENT;
     // The Inbox's groups are sections (NEEDS YOU … DETECTED), set in
-    // capitals alike, each led by its state's mark; the other lenses' are
-    // names — a project, a folder — and keep their own spelling.
+    // capitals alike, in their state's ink (each card under one carries
+    // the state's mark itself, so the heading does not repeat it); the
+    // other lenses' are names — a project, a folder — and keep their own
+    // spelling.
     const head = lens === "inbox" ? g.label.toUpperCase() : g.label;
-    const icon = lens === "inbox" ? (g.tone ? icons.state[g.tone] : "") : groupIcon;
     nodes.push(
       treeNode(
         styledRow([
-          { text: withIcon(icon, head), style: { fg: tone, bold: true } },
+          { text: withIcon(groupIcon, head), style: { fg: tone, bold: true } },
           { text: `  ${g.cards.length}`, style: { fg: DIM } },
         ]),
         { hasChildren: true },
@@ -636,7 +660,9 @@ export function listSpec(lens: LensId, groups: readonly Group[], input: ViewInpu
           draggable: lens === "folders",
           cells: [
             mark(card, icons),
-            { text: card.item.title, style: card.item.active ? { bold: true, fg: ACCENT } : { bold: true } },
+            // Plain under its bold heading, so the group reads above its
+            // cards; the open card's in the accent.
+            { text: card.item.title, style: card.item.active ? { fg: ACCENT } : {} },
             { text: statusText(card), style: { fg: alarming(card) ? ALARM : DIM } },
             { text: withIcon(icons.project, projectOf(card.item)), style: { fg: DIM } },
             {
@@ -782,7 +808,7 @@ export function boardSpec(groups: readonly Group[], input: ViewInput): WidgetSpe
   });
 }
 
-export function hints(lens: LensId, input: Pick<ViewInput, "lenses" | "canAdd" | "focused" | "cards">): HintEntry[] {
+export function hints(lens: LensId, input: Pick<ViewInput, "lenses" | "canAdd" | "focused" | "cards" | "keys">): HintEntry[] {
   const card = input.focused ?? null;
   const any = input.cards.length > 0;
   // Each with how much it is worth keeping on a narrow screen — the bar
@@ -792,18 +818,30 @@ export function hints(lens: LensId, input: Pick<ViewInput, "lenses" | "canAdd" |
   const add = (keys: string, label: string, priority?: number) =>
     all.push(priority === undefined ? { keys, label } : { keys, label, priority });
   if (any) add("Enter", "open", 9);
-  if (input.canAdd) add("M-a", "add", 8);
-  if (card?.deletable) add("M-d", "delete", 6);
-  if (card?.pinned) add("M-p", "unpin", 6);
+  // A command's key, as the editor names it; a command with none is not
+  // hinted.
+  const key = (command: string, label: string, priority?: number) => {
+    const k = keyOf(input, command);
+    if (k) add(k, label, priority);
+  };
+  if (input.canAdd) key(TOOL_COMMANDS.add, "add", 8);
+  if (card?.deletable) key("workboard_delete_card", "delete", 6);
+  if (card?.pinned) key("workboard_unpin", "unpin", 6);
   if (input.lenses.length > 1) {
-    add("M-n", "next waiting", 3);
-    add(`Tab/M-1-${input.lenses.length}`, "lens", 5);
+    key("workboard_select_next_waiting", "next waiting", 3);
+    // Each tab says its own key; Tab steps through them.
+    add("Tab", "lens", 5);
   }
-  if (lens === "board" && any) add("drag/S-←↑↓→", "move", 4);
+  if (lens === "board" && any) add("drag/Shift+←↑↓→", "move", 4);
   if (lens !== "board" && any) add("←/→", "fold", 2);
   if (lens === "folders") add("drag", "file in folder", 2);
-  add("M-c/M-b", "columns/board", 5);
-  add("M-←/→", "board", 4);
+  // Pairs share an entry, as one key's two halves: the bar is narrow.
+  const pair = (a: string, b: string, label: string, priority: number) => {
+    const ks = [keyOf(input, a), keyOf(input, b)].filter((k) => k !== "");
+    if (ks.length > 0) add(ks.join("/"), label, priority);
+  };
+  pair(TOOL_COMMANDS.columns, TOOL_COMMANDS.board, "columns/board", 5);
+  pair("workboard_prev_board", "workboard_next_board", "boards", 4);
   add("Esc", "close");
   return all;
 }
@@ -819,7 +857,7 @@ export const ASKING_HINTS: HintEntry[] = [
 export function panelSpec(input: ViewInput): WidgetSpec {
   const icons = iconsFor(input);
   const noticeStyle = input.noticeIsInfo ? { fg: ACCENT } : { fg: ALARM, bold: true };
-  const notice = input.notice ? [label(` ${input.notice}`, { style: noticeStyle })] : [];
+  const notice = input.notice ? [row(spacer(1), label(input.notice, { style: noticeStyle }))] : [];
   if (input.page) {
     return col(
       headerSpec(input, icons),
@@ -835,7 +873,7 @@ export function panelSpec(input: ViewInput): WidgetSpec {
   // A list lens with nothing to list says so.
   const empty = input.lens !== "board" && groups.every((g) => g.cards.length === 0);
   const body = empty
-    ? label(" Nothing here yet.", { style: { fg: DIM } })
+    ? row(spacer(1), label("Nothing here yet.", { style: { fg: DIM } }))
     : input.lens === "board"
     ? boardSpec(groups, input)
     : listSpec(input.lens, groups, input);

@@ -171,7 +171,7 @@ fn key(h: &mut EditorTestHarness, code: KeyCode) {
 }
 
 /// Tab to the control `needle` names — matched *right after* the focus
-/// marker, because several rows hold two controls (`[ Cancel ]  [   Add ]`,
+/// marker, because several rows hold two controls (`[ Cancel ]  [ Add ]`,
 /// a field and its `[ Browse… ]`) and a line match alone would stop on the
 /// wrong one.
 fn stop(h: &mut EditorTestHarness, needle: &str) {
@@ -243,7 +243,7 @@ fn add_by_url(w: &mut World) {
     let url = w.url.clone();
     w.h.type_text(&url).unwrap();
     wait_for(&mut w.h, "Clone and add");
-    press(&mut w.h, "[   Clone and add");
+    press(&mut w.h, "[ Clone and add ]");
     wait_for(&mut w.h, "Known projects (1)");
 }
 
@@ -271,7 +271,7 @@ fn save_as_project_adds_the_forms_folder_and_picks_it() {
     assert!(s.contains("~/code/app"), "the form's folder is filled in:\n{s}");
     assert!(s.contains("(•) Use its origin"), "the clone's origin is offered as the remote:\n{s}");
 
-    press(&mut w.h, "[   Add");
+    press(&mut w.h, "[ Add ]");
     wait_for(&mut w.h, FORM_TITLE);
     choose_terminal_agent(&mut w.h);
     wait_for(&mut w.h, "at ~/code/app");
@@ -294,7 +294,7 @@ fn add_by_url_clones_into_the_machines_clone_folder() {
     assert!(s.contains("Name: [app"), "the name follows the URL:\n{s}");
     assert!(s.contains("[~/src/app"), "the path is the clone folder plus the name:\n{s}");
 
-    press(&mut w.h, "[   Clone and add");
+    press(&mut w.h, "[ Clone and add ]");
     wait_for(&mut w.h, "Known projects (1)");
     assert!(screen(&w.h).contains("On: Local"), "{}", screen(&w.h));
     press(&mut w.h, "[ ▹ Machines (advanced)");
@@ -316,7 +316,7 @@ fn add_by_url_onto_an_existing_clone_just_adds() {
     retype(&mut w.h, "~/code/app");
     wait_for(&mut w.h, "existing clone");
     assert!(!screen(&w.h).contains("Clone and add"), "{}", screen(&w.h));
-    press(&mut w.h, "[   Add");
+    press(&mut w.h, "[ Add ]");
     wait_for(&mut w.h, "Known projects (1)");
     press(&mut w.h, "[ ▹ Machines (advanced)");
     wait_for(&mut w.h, "Local: ~/code/app");
@@ -336,7 +336,7 @@ fn add_folder_resolves_the_clone_and_can_stay_local_only() {
     stop(&mut w.h, "Remote:");
     key(&mut w.h, KeyCode::Right);
     wait_for(&mut w.h, "(•) None (this machine only)");
-    press(&mut w.h, "[   Add");
+    press(&mut w.h, "[ Add ]");
     wait_for(&mut w.h, "Known projects (1)");
     let s = screen(&w.h);
     assert!(s.contains("app") && s.contains("~/code/app"), "listed by its path:\n{s}");
@@ -353,7 +353,7 @@ fn plain_folder_project_lists_its_path_and_opens_in_place() {
     stop(&mut w.h, "Folder:");
     w.h.type_text("~/notes").unwrap();
     wait_for(&mut w.h, "folder · not a git repository");
-    press(&mut w.h, "[   Add");
+    press(&mut w.h, "[ Add ]");
     wait_for(&mut w.h, "Known projects (1)");
     assert!(screen(&w.h).contains("~/notes"), "{}", screen(&w.h));
     assert!(screen(&w.h).contains("FOLDER") || screen(&w.h).contains("a plain folder"), "{}", screen(&w.h));
@@ -402,7 +402,7 @@ fn launch_asks_where_the_project_is_and_clones_it() {
     if !pty_available() {
         return;
     }
-    press(&mut w.h, "[   Clone and launch");
+    press(&mut w.h, "[ Clone and launch ]");
     launched(&mut w.h);
 
     // The answer was kept: Local now has the clone it made.
@@ -455,7 +455,7 @@ fn launch_asks_and_uses_a_folder_that_is_already_there() {
     stop(&mut w.h, "Folder:");
     w.h.type_text("~/src/app").unwrap();
     wait_for(&mut w.h, "origin matches");
-    press(&mut w.h, "[   Use it and launch");
+    press(&mut w.h, "[ Use it and launch ]");
     launched(&mut w.h);
 }
 
@@ -472,7 +472,7 @@ fn a_projects_moved_folder_is_flagged_and_changed_from_the_form() {
     stop(&mut w.h, "Folder:");
     w.h.type_text("~/notes").unwrap();
     wait_for(&mut w.h, "folder · not a git repository");
-    press(&mut w.h, "[   Add");
+    press(&mut w.h, "[ Add ]");
     wait_for(&mut w.h, "Known projects (1)");
 
     let home = w._tmp.path().canonicalize().unwrap().join("home");
@@ -491,9 +491,9 @@ fn a_projects_moved_folder_is_flagged_and_changed_from_the_form() {
     stop(&mut w.h, "Folder:");
     retype(&mut w.h, "~/notes-moved");
     wait_for(&mut w.h, "folder · not a git repository");
-    press(&mut w.h, "[   Use this folder");
+    press(&mut w.h, "[ Use this folder ]");
     wait_for(&mut w.h, "Back to New Workspace");
-    press(&mut w.h, "[   Back to New Workspace");
+    press(&mut w.h, "[ Back to New Workspace ]");
     wait_for(&mut w.h, "at ~/notes-moved");
     wait_for(&mut w.h, "opens as is");
     assert!(!screen(&w.h).contains("This folder doesn't exist"), "{}", screen(&w.h));
@@ -522,7 +522,7 @@ fn machine_rows_forget_and_pick_a_folder() {
     stop(&mut w.h, "Folder:");
     w.h.type_text("~/src/app").unwrap();
     wait_for(&mut w.h, "origin matches");
-    press(&mut w.h, "[   Use this folder");
+    press(&mut w.h, "[ Use this folder ]");
     wait_for(&mut w.h, "On: Local");
     assert!(screen(&w.h).contains("Change…"), "{}", screen(&w.h));
 }
@@ -544,7 +544,7 @@ fn a_clone_onto_a_folder_with_files_fails_and_keeps_them() {
     stop(&mut w.h, "Clone into:");
     retype(&mut w.h, "~/notes");
     wait_for(&mut w.h, "[~/notes");
-    press(&mut w.h, "[   Clone");
+    press(&mut w.h, "[ Clone ]");
     wait_for(&mut w.h, "already exists");
 
     let todo = w.home.join("notes").join("todo.md");
@@ -585,7 +585,7 @@ fn a_clone_that_fails_after_starting_leaves_the_target_alone() {
     stop(&mut w.h, "Clone into:");
     retype(&mut w.h, "~/empty");
     wait_for(&mut w.h, "[~/empty");
-    press(&mut w.h, "[   Clone");
+    press(&mut w.h, "[ Clone ]");
     wait_for(&mut w.h, "clone failed");
 
     assert!(empty.is_dir(), "the empty target folder is still there");
@@ -626,7 +626,7 @@ fn closing_add_project_mid_clone_still_adds_the_project() {
     let url = w.url.clone();
     w.h.type_text(&url).unwrap();
     wait_for(&mut w.h, "Clone and add");
-    press(&mut w.h, "[   Clone and add");
+    press(&mut w.h, "[ Clone and add ]");
     wait_for(&mut w.h, "cloning");
 
     key(&mut w.h, KeyCode::Esc);
@@ -660,7 +660,7 @@ fn adding_a_known_remote_elsewhere_is_refused_and_keeps_the_project() {
     stop(&mut w.h, "Path:");
     retype(&mut w.h, "~/code/app");
     wait_for(&mut w.h, "existing clone");
-    press(&mut w.h, "[   Add");
+    press(&mut w.h, "[ Add ]");
     wait_for(&mut w.h, "already the project app");
 
     key(&mut w.h, KeyCode::Esc);
@@ -724,7 +724,7 @@ fn add_folder_on_a_remote_machine_checks_it_over_ssh() {
     stop(&mut w.h, "Folder:");
     w.h.type_text("~/src/api").unwrap();
     wait_for(&mut w.h, "✓ git repo");
-    press(&mut w.h, "[   Add");
+    press(&mut w.h, "[ Add ]");
     wait_for(&mut w.h, "Known projects (1)");
     assert!(screen(&w.h).contains("On: gpu"), "{}", screen(&w.h));
 }
@@ -762,7 +762,7 @@ fn a_remote_clone_under_home_reads_as_a_repository() {
     stop(&mut w.h, "Folder:");
     w.h.type_text("~/src/api").unwrap();
     wait_for(&mut w.h, "✓ git repo");
-    press(&mut w.h, "[   Add");
+    press(&mut w.h, "[ Add ]");
     wait_for(&mut w.h, "On: gpu");
 
     // New workspace on it, on gpu: the form reads the clone as a repository.

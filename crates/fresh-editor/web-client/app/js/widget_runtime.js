@@ -8,8 +8,9 @@
 // editor sends them. The editor's behaviour is the reference for what each
 // kind does with keys, focus and events (fresh-editor-core's
 // `widgets/kinds`, src/app/panel_host.rs, src/app/widget_runtime.rs); how
-// it looks is the page's. Sizes the plugin gives in character cells are
-// widths in `ch`.
+// it looks is the page's. Sizes the plugin gives in character cells (a
+// field's width, a section's, a tree's indent) are the terminal's layout:
+// the page sizes its controls itself (a field takes its row's room).
 //
 // A panel is drawn where it is placed: in a pane in place of its buffer's
 // text (`mountPluginPanel`, view.js), or floating over the page or in the
@@ -25,7 +26,7 @@ import { elementBackend } from "../tree/dom.js";
 import { drawnOf, cssOf } from "./paint.js";
 import { color } from "./highlight.js";
 import { byteLen, byteToIdx } from "./utf8.js";
-import { specOf } from "./widget_spec.js";
+import { specOf, nodeOf } from "./widget_spec.js";
 import { proseView } from "./prose.js";
 import { viewOf } from "#plugin-scope";
 
@@ -43,6 +44,7 @@ import { viewOf } from "#plugin-scope";
  *   typed: (Ev) => String,
  *   editorKey: (String) => Undefined,
  *   metrics: () => {cw: Number, lh: Number},
+ *   textWidth: (String) => Number,
  * } */
 
 // What holds a panel: the buffer it is mounted into (none: a floating
@@ -130,32 +132,71 @@ function prune(m, keys) { for (const k of [...m.keys()]) if (!keys.has(k)) m.del
 function noDrag() { return []; }
 
 // An entry's text in spans: its style over all of it, its inline parts'
-// over theirs (byte ranges of its text).
+// over theirs (byte ranges of its text). A row with an end group (the
+// plugin's `trailing`, which the editor's layout marks `align: "between"`
+// at `splitByte`) is two boxes: its text, which takes the room left and
+// is cut (or, `fadeTail`, fades) at its end, and the end group, which
+// keeps its size at the row's end.
 /** function entryView(b: Builder, key: String, cls: String, e: Entry) => Undefined */
 function entryView(b, key, cls, e) {
-  b.open("span", key, cls);
+  const len = byteLen(e.text);
+  const split = splitOf(e, len);
+  const fade = e.props.fadeTail === true ? " fade" : "";
+  b.open("span", key, cls + (split === null ? "" : " split") + fade);
   const base = e.style;
   if (base !== null) b.attr("style", cssOf(drawnOf(base)));
-  const len = byteLen(e.text);
-  /** const cuts: Number[] */
-  const cuts = [0, len];
-  for (const p of e.inline) { cuts.push(clamp(p.start, 0, len)); cuts.push(clamp(p.end, 0, len)); }
-  const at = [...new Set(cuts)].sort((x, y) => x - y);
-  // An element has one text: all of it, or a span for each piece.
-  if (e.inline.length === 0) b.text(e.text);
-  else for (let i = 0; i + 1 < at.length; i++) {
-    const from = at[i], to = at[i + 1];
-    const s = e.text.slice(byteToIdx(e.text, from), byteToIdx(e.text, to));
-    const parts = e.inline.filter((p) => p.start <= from && p.end >= to);
-    b.leaf("span", `p${i}`, "", s);
-    if (parts.length > 0) b.attr("style", parts.map((p) => cssOf(drawnOf(p.style))).join(""));
+  if (split === null) pieces(b, e, 0, len);
+  else {
+    b.open("span", "start", "wstart");
+    pieces(b, e, 0, split);
+    b.close();
+    b.open("span", "end", "wend");
+    pieces(b, e, split, len);
+    b.close();
   }
   b.close();
 }
 
-// A width in character cells (none: 0) as CSS.
-/** function cells(b: Builder, prop: String, n: Number) => Undefined */
-function cells(b, prop, n) { if (n > 0) b.style(prop, `${n}ch`); }
+// Where entry `e` (its text `len` bytes) is split into its text and its
+// end group; none: a row of one part.
+/** function splitOf(e: Entry, len: Number) => Number | Null */
+function splitOf(e, len) {
+  const at = e.props.splitByte;
+  return e.props.align === "between" && typeof at === "number" && at >= 0 && at < len ? at : null;
+}
+
+// Bytes `from` to `to` of entry `e`'s text: one text, or a span for each
+// piece its inline parts cut it into.
+/** function pieces(b: Builder, e: Entry, from: Number, to: Number) => Undefined */
+function pieces(b, e, from, to) {
+  const parts = e.inline.filter((p) => p.end > from && p.start < to);
+  /** const cuts: Number[] */
+  const cuts = [from, to];
+  for (const p of parts) { cuts.push(clamp(p.start, from, to)); cuts.push(clamp(p.end, from, to)); }
+  const at = [...new Set(cuts)].sort((x, y) => x - y);
+  const slice = (x, y) => e.text.slice(byteToIdx(e.text, x), byteToIdx(e.text, y));
+  // An element has one text: all of it, or a span for each piece.
+  if (parts.length === 0) { b.text(slice(from, to)); return; }
+  for (let i = 0; i + 1 < at.length; i++) {
+    const x = at[i], y = at[i + 1];
+    const over = parts.filter((p) => p.start <= x && p.end >= y);
+    b.leaf("span", `p${x}`, "", slice(x, y));
+    if (over.length > 0) b.attr("style", over.map((p) => cssOf(drawnOf(p.style))).join(""));
+  }
+}
+
+
+// The captions in `s` that are in its form's caption column (a control's
+// label with a `labelWidth`; a toggle's, when its label comes first).
+/** function captions(s: WSpec) => String[] */
+function captions(s) {
+  if (s.kind === "row" || s.kind === "col") return s.children.flatMap(captions);
+  if (s.kind === "labeledSection" || s.kind === "overlay") return captions(s.child);
+  if (s.kind === "text" || s.kind === "dropdown" || s.kind === "radio") return s.labelWidth > 0 ? [s.label] : [];
+  if (s.kind === "toggle") return s.labelFirst && s.labelWidth > 0 ? [s.label] : [];
+  if (s.kind === "label") return s.labelWidth > 0 && s.caption !== "" ? [s.caption] : [];
+  return [];
+}
 
 // The keys a focused text field takes itself, as the editor's field does
 // (typing, moving its caret, editing): the browser's field does them.
@@ -537,6 +578,11 @@ export class PluginPanel {
     b.open("div", "wpanel", "wpanel" + (this.active ? " active" : "") + (this.holder.page ? " page" : ""));
     b.attr("tabindex", "-1");
     for (const cols of this.compose === null ? [] : [this.compose]) b.style("max-width", `${cols}ch`);
+    // The page lays the panel's form out itself: its controls' captions
+    // in a column as wide as the widest of them (`labelWidth` says a
+    // caption is in it, not how wide it is), the controls after it.
+    const { textWidth } = this.runtime.host;
+    b.style("--wlabel", `${Math.max(0, ...captions(this.spec).map((t) => textWidth(t)))}em`);
     if (this.holder.page) {
       b.on("scroll", (e) => { this.scrolled = e.scrollTop; });
       for (const y of this.scrollTo) { b.prop("scrollTop", String(y)); c.once(); }
@@ -620,14 +666,46 @@ export class PluginPanel {
       b.close();
       return;
     }
+    // A spacer parts what is either side of it (a flex one pushes them
+    // apart): by the page's own gap, not by its cells.
     if (s.kind === "spacer") {
       b.leaf("span", id, s.flex ? "wspacer flex" : "wspacer", "");
-      cells(b, "width", s.cols);
       return;
     }
+    // A rule (its glyph is the terminal's); titled, it heads a section:
+    // the page's heading, the line after it.
     if (s.kind === "divider") {
-      b.leaf("div", id, "wdivider", "");
+      if (s.title === "") b.leaf("div", id, "wdivider", "");
+      else {
+        b.open("div", id, "wdivider titled");
+        b.attr("role", "heading");
+        b.leaf("span", "title", "wdivider-title", s.title);
+        b.close();
+      }
       { const st = s.style; if (st !== null) b.attr("style", cssOf(drawnOf(st))); }
+      return;
+    }
+    // Tabs: the page's own (a tab list, the chosen one marked); a press
+    // on one tells the plugin, which moves the choice.
+    if (s.kind === "tabs") {
+      b.open("div", id, "wtabs");
+      b.attr("role", "tablist");
+      s.tabs.forEach((t, i) => {
+        const chosen = i === s.selectedIndex;
+        b.open("button", `t${i}`, "wtab" + (chosen ? " sel" : ""));
+        b.attr("role", "tab");
+        b.attr("aria-selected", String(chosen));
+        b.attr("tabindex", "-1");
+        b.on("mousedown", (e) => {
+          if (e.button !== 0) return;
+          e.preventDefault();
+          this.emit(s.key, "select", { index: i, key: String(i) });
+        });
+        b.leaf("span", "l", "", t.label);
+        if (t.hint !== "") b.leaf("kbd", "k", "", t.hint);
+        b.close();
+      });
+      b.close();
       return;
     }
     if (s.kind === "hintBar") {
@@ -649,9 +727,10 @@ export class PluginPanel {
       return;
     }
     if (s.kind === "labeledSection") {
-      b.open("fieldset", id, "wsection");
+      // Unnamed, it frames nothing the page's controls do not frame
+      // themselves (a field's box): it is only what it holds.
+      b.open("fieldset", id, s.label !== "" ? "wsection" : "wsection bare");
       if (s.widthPct > 0) b.style("flex", `0 0 ${s.widthPct}%`);
-      cells(b, "width", s.widthCols);
       if (s.label !== "") b.leaf("legend", "legend", "", s.label);
       this.widget(b, c, s.child, `${path}.c`);
       b.close();
@@ -675,20 +754,26 @@ export class PluginPanel {
     this.tree(b, c, s, id);
   }
 
-  // A control's label before it, `width` cells wide (none: as wide as it
-  // is).
+  // A control's label before it: in the panel's caption column when it
+  // has a `width` (none: as wide as it is).
   /** method caption(b: Builder, text: String, width: Number) => Undefined */
   caption(b, text, width) {
     if (text === "" && width <= 0) return;
-    b.leaf("span", "caption", "wcaption", text);
-    cells(b, "min-width", width);
+    b.leaf("span", "caption", width > 0 ? "wcaption column" : "wcaption", text);
   }
 
   /** method label(b: Builder, s: WSpec, id: String) => Undefined */
   label(b, s, id) {
     if (s.kind !== "label") return;
-    b.open("span", id, "wlabel" + (s.role !== "plain" ? ` ${s.role}` : "") + (s.wrap ? " wrap" : "") + (s.elide !== "none" ? ` elide ${s.elide}` : ""));
-    cells(b, "min-width", s.labelWidth);
+    // With a `labelWidth`, it is in the form's field column: after the
+    // caption column (an empty one is that column, left blank), or beside
+    // its caption, a value shown on the form's grid.
+    const captioned = s.labelWidth > 0 && s.caption !== "";
+    if (captioned) {
+      b.open("div", id, "wreadout" + (s.wrap ? " wrap" : ""));
+      this.caption(b, s.caption, s.labelWidth);
+    }
+    b.open("span", captioned ? "value" : id, "wlabel" + (s.role !== "plain" ? ` ${s.role}` : "") + (s.wrap ? " wrap" : "") + (s.elide !== "none" ? ` elide ${s.elide}` : "") + (s.labelWidth > 0 && !captioned ? " infield" : ""));
     { const st = s.style; if (st !== null) b.attr("style", cssOf(drawnOf(st))); }
     if (s.segments.length === 0) b.text(s.text);
     s.segments.forEach((g, i) => {
@@ -697,12 +782,20 @@ export class PluginPanel {
       if (st !== null) b.attr("style", cssOf(drawnOf(st)));
     });
     b.close();
+    if (captioned) b.close();
   }
 
   /** method button(b: Builder, c: Chrome, s: WSpec, id: String) => Undefined */
   button(b, c, s, id) {
     if (s.kind !== "button") return;
-    b.leaf("button", id, (s.bare ? "wbutton bare" : `wbutton ${s.intent}`) + (s.fullWidth ? " full" : "") + (this.focus === s.key && s.key !== "" ? " focused" : ""), s.label);
+    const cls = (s.bare ? "wbutton bare" : `wbutton ${s.intent}`) + (s.fullWidth ? " full" : "") + (this.focus === s.key && s.key !== "" ? " focused" : "");
+    // A key it answers to sits on it, as on a tab: the label, then the key.
+    if (s.hint === "") b.leaf("button", id, cls, s.label);
+    else {
+      b.open("button", id, cls + " hinted");
+      b.leaf("span", "label", "", s.label);
+      b.leaf("kbd", "hint", "", s.hint);
+    }
     b.prop("disabled", String(s.disabled));
     { const st = s.style; if (st !== null) b.attr("style", cssOf(drawnOf(st))); }
     if (s.key !== "" && s.focusable) this.focusable(b, c, s.key);
@@ -712,6 +805,7 @@ export class PluginPanel {
       b.on("mousedown", (e) => { e.preventDefault(); });
     }
     b.on("click", (_e) => { if (!s.disabled) this.emit(s.key, "activate", { via: "click" }); });
+    if (s.hint !== "") b.close();
   }
 
   /** method toggle(b: Builder, c: Chrome, s: WSpec, id: String) => Undefined */
@@ -719,8 +813,10 @@ export class PluginPanel {
     if (s.kind !== "toggle") return;
     // Whether it is checked is the plugin's: it shows what the spec says.
     const flip = () => { if (!s.disabled) this.emit(s.key, "toggle", { checked: !s.checked, via: "click" }); };
-    b.open("span", id, "wtoggle" + (s.labelFirst ? " first" : "") + (s.disabled ? " disabled" : "") + (this.focus === s.key ? " focused" : ""));
-    if (s.labelFirst) this.toggleLabel(b, s.label, s.labelWidth, () => {});
+    // Its label first and a `labelWidth`: the label is a caption, in the
+    // caption column; its box first: the box is in the field column.
+    b.open("span", id, "wtoggle" + (s.labelFirst ? " first" : "") + (!s.labelFirst && s.labelWidth > 0 ? " infield" : "") + (s.disabled ? " disabled" : "") + (this.focus === s.key ? " focused" : ""));
+    if (s.labelFirst) this.toggleLabel(b, s.label, s.labelWidth > 0, () => {});
     b.leaf("input", "box", "", "");
     b.attr("type", "checkbox");
     b.prop("checked", String(s.checked));
@@ -728,20 +824,20 @@ export class PluginPanel {
     b.prop("disabled", String(s.disabled));
     if (s.key !== "") this.focusable(b, c, s.key);
     b.on("click", (e) => { e.preventDefault(); flip(); });
-    if (!s.labelFirst) this.toggleLabel(b, s.label, s.labelWidth, flip);
+    if (!s.labelFirst) this.toggleLabel(b, s.label, false, flip);
     b.close();
   }
 
-  // A toggle's label, `press` run when it is pressed.
+  // A toggle's label (in the caption column when `column`), `press` run
+  // when it is pressed.
   /** method toggleLabel(
    *   b: Builder,
    *   label: String,
-   *   width: Number,
+   *   column: Boolean,
    *   press: () => Undefined,
    * ) => Undefined */
-  toggleLabel(b, label, width, press) {
-    b.leaf("span", "label", "wcaption", label);
-    cells(b, "min-width", width);
+  toggleLabel(b, label, column, press) {
+    b.leaf("span", "label", column ? "wcaption column" : "wcaption", label);
     b.on("click", (_e) => { press(); });
   }
 
@@ -825,7 +921,6 @@ export class PluginPanel {
     this.caption(b, s.label, s.labelWidth);
     b.leaf(multi ? "textarea" : "input", "field", "wfield" + (this.focus === s.key ? " focused" : ""), "");
     if (multi) b.attr("rows", String(Math.max(s.rows, Math.max(s.minRows, 1))));
-    cells(b, "width", s.fieldWidth);
     if (s.placeholder !== "") b.attr("placeholder", s.placeholder);
     b.attr("spellcheck", "false");
     b.prop("readOnly", String(s.readOnly));
@@ -860,7 +955,7 @@ export class PluginPanel {
     if (s.kind !== "text") return;
     b.open("div", id, "wprose md" + (this.focus === s.key ? " focused" : ""));
     b.attr("tabindex", "0");
-    if (s.rows > 1) b.style("height", `calc(${s.rows} * var(--lh))`);
+    if (s.rows > 1) b.style("height", `calc(${s.rows} * var(--w-lh))`);
     if (s.key !== "") this.focusable(b, c, s.key);
     proseView(b, s.value);
     b.close();
@@ -914,7 +1009,7 @@ export class PluginPanel {
     const sel = clamp(this.sel.get(s.key) ?? s.selectedIndex, -1, n - 1);
     b.open("div", id, "wlist" + (this.focus === s.key ? " focused" : ""));
     b.attr("role", "listbox");
-    if (s.visibleRows > 0) b.style("max-height", `calc(${s.visibleRows} * var(--lh))`);
+    if (s.visibleRows > 0) b.style("max-height", `calc(${s.visibleRows} * var(--w-lh))`);
     if (s.key !== "" && s.focusable) { b.attr("tabindex", "0"); this.focusable(b, c, s.key); }
     for (let i = 0; i < n; i++) {
       const key = s.itemKeys.at(i) ?? String(i);
@@ -948,11 +1043,30 @@ export class PluginPanel {
     const sel = this.sel.get(s.key) ?? s.selectedIndex;
     const open = this.expanded.get(s.key) ?? new Set(s.expandedKeys);
     const drag = this.drag.filter((d) => d.tree === s.key && d.strayed);
-    b.open("div", id, "wtree" + (this.focus === s.key ? " focused" : "") + (s.cardBorders ? " cards" : "") + (drag.length > 0 ? " dragging" : ""));
-    b.attr("role", "tree");
+    const table = s.columns.length > 0;
+    b.open("div", id, "wtree" + (this.focus === s.key ? " focused" : "") + (s.cardBorders ? " cards" : "") + (table ? " table" : "") + (drag.length > 0 ? " dragging" : ""));
+    b.attr("role", table ? "treegrid" : "tree");
     b.attr("tabindex", "0");
-    if (s.visibleRows > 0) b.style("max-height", `calc(${s.visibleRows * Math.max(1, s.itemHeight)} * var(--lh))`);
+    if (s.visibleRows > 0) b.style("max-height", `calc(${s.visibleRows * Math.max(1, s.itemHeight)} * var(--w-lh))`);
     if (s.key !== "") this.focusable(b, c, s.key);
+    // A table: a grid whose columns are the row's lead (its disclosure and
+    // box), a track per column, the room left over, and the rows'
+    // buttons. A capped column grows to its cap; the others to their
+    // widest cell, and when there is too little room the widest gives
+    // first. Its titles stand over it, and stay there as it scrolls.
+    if (table) {
+      // Only the columns are the plugin's; the stylesheet places them
+      // (style.css `.wtree.table`), so a skin lays the table out.
+      b.style("--cols", s.columns.map((col) => (col.maxWidth > 0 ? `fit-content(${col.maxWidth}ch)` : "minmax(0, max-content)")).join(" "));
+      // Columns that all go untitled have no header row.
+      if (s.columns.some((col) => col.title !== "")) {
+        b.open("div", "header", "wtree-header");
+        b.attr("role", "row");
+        b.leaf("span", "lead", "wtree-lead", "");
+        s.columns.forEach((col, k) => { b.leaf("span", `t${k}`, "wcell", col.title); b.attr("role", "columnheader"); });
+        b.close();
+      }
+    }
     for (const r of this.treeRows(s)) {
       const node = r.node, i = r.index;
       const key = s.itemKeys.at(i) ?? String(i);
@@ -960,7 +1074,8 @@ export class PluginPanel {
       b.open("div", `n:${key}`, "wtree-row" + (i === sel ? " sel" : "") + (node.flush ? " flush" : "") + (lifted ? " lifted" : "") + (over ? " drop-target" : ""));
       b.attr("role", "treeitem");
       if (node.hasChildren) b.attr("aria-expanded", String(open.has(key)));
-      if (!node.flush) b.style("padding-left", `${node.depth * s.indentCols}ch`);
+      // Indented a step (the page's) a level, if the tree indents.
+      if (!node.flush && s.indentCols > 0) b.style("--depth", String(node.depth));
       if (i === sel && this.reveal === s.key) { b.prop("reveal", "true"); c.once(); }
       b.on("mousedown", (e) => {
         if (e.button === 2) {
@@ -977,7 +1092,10 @@ export class PluginPanel {
       b.on("contextmenu", (e) => { e.preventDefault(); });
       b.on("mouseenter", (_e) => { this.over(s.key, key); });
       b.on("dblclick", (_e) => { this.emit(s.key, "activate", { index: i, key }); });
-      b.open("div", "head", "wtree-head");
+      const cells = table && node.cells.length > 0;
+      b.open("div", "head", "wtree-head" + (cells ? " cells" : ""));
+      // A table's row keeps its disclosure and box in the lead column.
+      if (cells) b.open("span", "lead", "wtree-lead");
       if (node.hasChildren && !node.flush) {
         b.leaf("span", "disclosure", "wtree-disclosure", open.has(key) ? "▾" : "▸");
         b.on("mousedown", (e) => {
@@ -995,10 +1113,23 @@ export class PluginPanel {
         b.on("mousedown", (e) => { e.stopPropagation(); e.preventDefault(); this.emit(s.key, "toggle", { index: i, key, checked: !checked, via: "click" }); });
         b.on("click", (e) => { e.preventDefault(); });
       }
-      entryView(b, "text", "wline", node.text);
-      const action = node.action;
+      if (cells) {
+        b.close();
+        // A cell a column has none for is blank: every cell stays under its title.
+        s.columns.forEach((col, k) => {
+          const cell = node.cells.at(k) ?? { text: "", style: null };
+          b.leaf("span", `c${k}`, "wcell" + (col.elide === "head" ? " keep-tail" : ""), cell.text);
+          b.attr("role", "gridcell");
+          const st = cell.style;
+          if (st !== null) b.attr("style", cssOf(drawnOf(st)));
+        });
+      } else entryView(b, "text", "wline", node.text);
+      // A row's `hoverAction` (its menu's `⋯`, say) is its button while
+      // the pointer is over it, in place of its end group.
+      const hover = node.text.props.hoverAction;
+      const action = node.action ?? (typeof hover === "string" ? hover : null);
       if (action !== null) {
-        b.leaf("button", "action", "wtree-action", action);
+        b.leaf("button", "action", "wtree-action" + (node.action === null ? " on-hover" : ""), action);
         b.attr("tabindex", "-1");
         b.on("mousedown", (e) => {
           e.stopPropagation();
@@ -1955,6 +2086,8 @@ export class WidgetRuntime {
       p.rewrite(key, (s) => (s.kind === "toggle" ? { ...s, checked: m.checked } : s));
     } else if (m.kind === "setCheckedKeys") {
       p.rewrite(key, (s) => (s.kind === "tree" ? { ...s, nodes: s.nodes.map((n, i) => (n.checked !== null && m.keys.includes(s.itemKeys.at(i) ?? String(i)) ? boxed(n, m.checked) : n)) } : s));
+    } else if (m.kind === "setTitle") {
+      p.rewrite(key, (s) => (s.kind === "divider" ? { ...s, title: m.title } : s));
     } else if (m.kind === "setRawEntries") {
       const entries = this.host.entries(m.entries);
       p.rewrite(key, (s) => (s.kind === "raw" ? { ...s, entries } : s));
@@ -1963,6 +2096,10 @@ export class WidgetRuntime {
     } else if (m.kind === "setDropdown") {
       for (const s of p.find(key)) if (s.kind === "dropdown") p.choice.set(key, clamp(m.index, s.placeholder !== "" ? -1 : 0, s.options.length - 1));
       if (p.open === key) p.highlight = Math.max(0, p.choice.get(key) ?? 0);
+    } else if (m.kind === "appendTreeNodes") {
+      // More of a tree's nodes (results as they come), after the ones it has.
+      const nodes = m.nodes.map((n) => nodeOf({ entries: this.host.entries }, n));
+      p.rewrite(key, (s) => (s.kind === "tree" ? { ...s, nodes: [...s.nodes, ...nodes], itemKeys: [...s.itemKeys, ...m.newKeys] } : s));
     } else if (m.kind === "setExpandedKeys") {
       p.expanded.set(key, new Set(m.keys));
     } else if (m.kind === "setCompletions") {
@@ -2022,6 +2159,9 @@ export class WidgetRuntime {
  *   commit: Boolean,
  *   checked: Boolean,
  *   entries: PluginValue[],
+ *   title: String,
+ *   nodes: PluginValue[],
+ *   newKeys: String[],
  * } */
 /** function mutationOf(v: PluginValue) => Mutation */
 function mutationOf(v) {
@@ -2048,14 +2188,16 @@ function mutationOf(v) {
     if (w.kind !== "list") return [];
     return w.items.flatMap((x) => { const y = viewOf(x); return y.kind === "string" ? [y.value] : []; });
   };
-  const commit = o.commit, checked = o.checked, entries = o.entries;
+  const commit = o.commit, checked = o.checked, entries = o.entries, newNodes = o.newNodes;
   const c = commit === undefined ? null : viewOf(commit);
   const ch = checked === undefined ? null : viewOf(checked);
   const es = entries === undefined ? null : viewOf(entries);
+  const ns = newNodes === undefined ? null : viewOf(newNodes);
   return {
     kind: str("kind"), key: str("widgetKey"), index: num("index", -1), item: str("key"), value: str("value"), cursor: num("cursorByte", -1),
     keys: strs("keys"), items: strs("items"), source: str("sourceKey"), commit: c !== null && c.kind === "boolean" && c.value,
     checked: ch !== null && ch.kind === "boolean" && ch.value, entries: es !== null && es.kind === "list" ? es.items : [],
+    title: str("title"), nodes: ns !== null && ns.kind === "list" ? ns.items : [], newKeys: strs("newItemKeys"),
   };
 }
 

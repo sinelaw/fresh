@@ -885,6 +885,7 @@ fn test_next_buffer_skips_hidden_buffers() {
             segments: Vec::new(),
             pad_to_chars: None,
             truncate_to_chars: None,
+            trailing: Vec::new(),
         }],
         show_line_numbers: true,
         show_cursors: true,

@@ -29,7 +29,7 @@
 /* ---- top bar: one quiet line ---- */
 .skin-compact #topbar { padding: 2px 8px; gap: 10px; background: var(--shell); border-bottom: 1px solid var(--hairline); }
 .skin-compact #topbar .brand { color: var(--fg); }
-.skin-compact #topbar .hint { font-size: .9em; }
+.skin-compact #topbar .hint { font-size: var(--ui-font-sm); }
 .skin-compact #skin-btn { border-color: var(--hairline-strong); padding: 0 8px; }
 
 /* ---- tabs: inactive ones recede into the frame; the active one is part
@@ -43,7 +43,7 @@
 /* ---- side panels: the frame's shade, hairline walls ---- */
 .skin-compact :is(#left-dock, #sidebar, #right-dock, #dock, #bar) { background: var(--shell); border-color: var(--hairline); }
 .skin-compact .panel-sidebar { border-bottom-color: var(--hairline); }
-.skin-compact .panel-head { font-size: .8em; letter-spacing: .04em; padding: 4px 10px; }
+.skin-compact .panel-head { letter-spacing: .04em; padding: 4px 10px; }
 .skin-compact .ui-list-row { height: 22px; margin: 0 4px; padding: 0 6px; border-radius: 3px; }
 .skin-compact .ui-list-row.sel { background: var(--sel-inactive-bg); }
 .skin-compact .ui-list:focus :is(.ui-list-row.sel, .ui-list-row.marked) { background: var(--tint); }
@@ -78,10 +78,10 @@
 /* ---- plugins' panels (the panel kit, .w*): the same card language ---- */
 .skin-compact .float-box { background: var(--well); border: 1px solid var(--hairline-strong); border-radius: 4px; box-shadow: 0 10px 28px rgba(0, 0, 0, .4); }
 .skin-compact .float-box.frameless { background: var(--shell); border: 0; border-radius: 0; box-shadow: none; }
-.skin-compact .float-head { font-size: .9em; letter-spacing: .02em; border-bottom-color: var(--hairline); }
+.skin-compact .float-head { font-size: var(--ui-font-sm); letter-spacing: .02em; border-bottom-color: var(--hairline); }
 .skin-compact .wbutton { border-radius: 3px; background: var(--well); border-color: var(--hairline-strong); }
 .skin-compact .wbutton.primary { background: var(--accent); border-color: var(--accent); }
-.skin-compact .wbutton.bare { background: none; border-color: transparent; }
+.skin-compact .wbutton.bare { background: none; }
 .skin-compact :is(.wfield, .wdropdown-value, .wcombo) { background: var(--bg); border-color: var(--hairline-strong); border-radius: 3px; }
 .skin-compact :is(.wfield, .wdropdown-value):focus { border-color: var(--accent); }
 .skin-compact :is(.wlist-row, .wtree-row) { border-radius: 3px; }
@@ -91,5 +91,21 @@
 .skin-compact .wboard-card { background: var(--well); border-color: var(--hairline-strong); }
 .skin-compact .wboard-card.sel { border-color: var(--accent); background: var(--well); box-shadow: inset 2px 0 0 var(--accent); }
 .skin-compact :is(.wboard.focused, .wboard:focus) .wboard-card.sel { background: var(--tint); color: inherit; }
-.skin-compact .wboard-head { font-weight: 600; font-size: .9em; letter-spacing: .04em; color: var(--muted); }
 .skin-compact .whint kbd { border-color: var(--hairline-strong); border-bottom-width: 1px; border-radius: 3px; background: var(--well); }
+.skin-compact .wtabs { border-color: var(--hairline); }
+.skin-compact .wtab { padding-inline: .7em; }
+.skin-compact .wtree-header { border-color: var(--hairline-strong); }
+
+/* ---- Settings: the card language, the theme's code chips ---- */
+.skin-compact .ui-col.settings-item { border-radius: 4px; border-color: var(--hairline-strong); }
+.skin-compact .md :is(code.md-c, .md-code) { background: var(--well); }
+
+/* ---- the palette's edges: its label, rows and hint on one line, the last
+   row clear of the card's foot ---- */
+.skin-compact #prompt .bar { padding: 6px 6px 4px 12px; }
+.skin-compact #prompt .list { padding-bottom: 4px; }
+.skin-compact #prompt .hint { padding: 3px 12px; }
+
+/* ---- a split's line is the panes' only divider ---- */
+.skin-compact .split > .pane:not(:last-child) .scrollbar { box-shadow: none; }
+.skin-compact #skin-btn { border-radius: 3px; }

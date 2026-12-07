@@ -1,0 +1,15 @@
+{
+  "name": "slate",
+  "extends": "builtin://dark",
+  "editor": { "bg": [16, 17, 19], "fg": [226, 228, 233], "cursor": [124, 134, 240],
+              "line_number_fg": [84, 88, 97], "line_number_bg": [16, 17, 19],
+              "current_line_bg": [22, 23, 26], "selection_bg": [45, 49, 88],
+              "whitespace_indicator_fg": [44, 46, 52], "ruler_bg": [24, 25, 28] },
+  "ui": { "terminal_bg": [16, 17, 19], "terminal_fg": [226, 228, 233],
+          "popup_bg": [25, 26, 30], "popup_border_fg": [44, 46, 53], "popup_text_fg": [226, 228, 233],
+          "popup_selection_bg": [41, 43, 52], "suggestion_bg": [25, 26, 30], "suggestion_selected_bg": [41, 43, 52],
+          "status_bar_bg": [11, 12, 13], "status_bar_fg": [138, 143, 152] },
+  "syntax": { "keyword": [162, 168, 255], "string": [143, 211, 166], "comment": { "color": [98, 103, 114], "modifier": ["italic"] },
+              "function": [241, 194, 125], "type": [111, 194, 224], "constant": [245, 158, 114],
+              "variable": [226, 228, 233], "variable_builtin": [162, 168, 255], "operator": [160, 165, 175] }
+}

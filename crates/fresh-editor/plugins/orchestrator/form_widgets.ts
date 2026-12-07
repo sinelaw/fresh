@@ -3,7 +3,7 @@
 // The pieces every dialog is built from: labelled fields, notes, toggles,
 // buttons, section headers and the footer rule, laid out on one grid.
 
-import { type WidgetSpec, button, label, row, spacer, text, toggle } from "../lib/widgets.ts";
+import { type WidgetSpec, button, divider, label, row, spacer, text, toggle } from "../lib/widgets.ts";
 import { type Field } from "./types.ts";
 import { hostCursor, utf8Len } from "./util.ts";
 
@@ -70,13 +70,6 @@ export function splitPlaceholder(s: string): { placeholder: string; note: string
 
 export const NOTE_STYLE = { fg: "ui.menu_disabled_fg", italic: true } as const;
 
-// A button and its accelerator, as one unit: a nested row is never split by
-// a wrapping row, so a narrow footer never strands an `Esc` on a line of its
-// own.
-export function withAccel(b: WidgetSpec, k: string): WidgetSpec {
-  return row(b, label(k, { style: NOTE_STYLE }));
-}
-
 // One row under a field, in the field column: `↳ hint`.
 export function fieldNote(text: string, style: Partial<OverlayOptions> = NOTE_STYLE): WidgetSpec {
   return label(`↳ ${noteText(text)}`, { labelWidth: FORM_LABEL_W, style });
@@ -104,12 +97,20 @@ export function field(
   return out;
 }
 
+// A value shown on the form's grid, not edited: `Label: value`, the label in
+// the label column and the value where a field's starts.
+export function readout(
+  caption: string,
+  value: string | StyledSegment[],
+  o: { style?: Partial<OverlayOptions>; wrap?: boolean } = {},
+): WidgetSpec {
+  return label(value, { labelWidth: FORM_LABEL_W, caption, ...o });
+}
+
 // A form toggle: chip-first, indented into the field column.
 export function formToggle(checked: boolean, lbl: string, key: string): WidgetSpec {
   return toggle(checked, lbl, { key, labelWidth: FORM_LABEL_W });
 }
-
-export const SECTION_STYLE = { fg: "ui.menu_disabled_fg", bold: true } as const;
 
 export const WARN_STYLE = { fg: "diagnostic.warning_fg" } as const;
 
@@ -125,22 +126,27 @@ export function gap(): WidgetSpec[] {
   return formRoomy() ? [spacer(0)] : [];
 }
 
-// `PROMPT ─────…` — a section's name and a rule to the right edge. The rule
-// is a long label the host clips at the panel's inner width, so it always
-// ends at the border without this side knowing the width.
-// The rule above a dialog's buttons, inset like the section rules so it
-// keeps the same margin from the ring on both sides.
+const RULE_STYLE = { fg: "ui.menu_disabled_fg" } as const;
+
+// The rule above a dialog's buttons: the host draws it across the panel.
 export function footerRule(): WidgetSpec {
-  return label("─".repeat(400), { style: { fg: "ui.menu_disabled_fg" } });
+  return divider({ style: RULE_STYLE });
+}
+
+// A section's heading: its name, and a rule to the right edge
+// (`PROMPT ─────…`), drawn by the host.
+export function sectionRule(title: string): WidgetSpec {
+  return divider({ title, style: RULE_STYLE });
 }
 
 export function sectionHeader(key: string): WidgetSpec {
-  return label(`${editor.t(key)} ${"─".repeat(400)}`, { style: SECTION_STYLE });
+  return sectionRule(editor.t(key));
 }
 
-// A row in the field column: controls indented to where values start.
+// A row in the field column: controls indented to where values start. The
+// empty label is the label column, left blank.
 export function fieldColumnRow(...kids: WidgetSpec[]): WidgetSpec {
-  return row(spacer(FORM_LABEL_W + 2), ...kids);
+  return row(label("", { labelWidth: FORM_LABEL_W }), ...kids);
 }
 
 // A secondary action inside the form or the Repositories dialog: the

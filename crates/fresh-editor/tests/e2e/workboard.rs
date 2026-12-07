@@ -50,9 +50,9 @@ fn open_board(h: &mut EditorTestHarness) {
     run_command(h, "Workboard: Open");
     h.wait_until(|h| {
         let s = h.screen_to_string();
-        // The board is frameless — no title — so it is known by its own
-        // lens-switch hint.
-        s.contains("Tab/M-1-4")
+        // The board is frameless — no title — so it is known by its hint
+        // bar's last entry, which a narrow bar never drops.
+        s.contains("Esc close")
             && s.contains("Inbox")
             && s.contains("Folders")
             && s.contains("homeproj")
@@ -184,14 +184,14 @@ fn a_click_selects_a_card_and_a_double_click_opens_it() {
     past_double_click(&h);
     h.render().unwrap();
     assert!(
-        h.screen_to_string().contains("Tab/M-1-4"),
+        h.screen_to_string().contains("Esc close"),
         "a single click leaves the board open:\n{}",
         h.screen_to_string()
     );
 
     h.mouse_click(col, row).unwrap();
     h.mouse_click(col, row).unwrap();
-    h.wait_until(|h| !h.screen_to_string().contains("Tab/M-1-4"))
+    h.wait_until(|h| !h.screen_to_string().contains("Esc close"))
         .unwrap();
 }
 
@@ -368,7 +368,7 @@ fn a_card_that_opens_outside_the_editor_asks_first_and_keeps_the_board_open() {
         .unwrap();
     let screen = h.screen_to_string();
     assert!(
-        screen.contains("1 Inbox"),
+        screen.contains("Esc close"),
         "Esc keeps the board open:\n{screen}"
     );
     assert!(
@@ -388,14 +388,14 @@ fn a_card_that_opens_outside_the_editor_asks_first_and_keeps_the_board_open() {
     })
     .unwrap();
     assert!(
-        h.screen_to_string().contains("1 Inbox"),
+        h.screen_to_string().contains("Esc close"),
         "the board stays open:\n{}",
         h.screen_to_string()
     );
 
     // Still on the card, and Esc with no dialog up closes the board.
     h.send_key(KeyCode::Esc, KeyModifiers::NONE).unwrap();
-    h.wait_until(|h| !h.screen_to_string().contains("1 Inbox"))
+    h.wait_until(|h| !h.screen_to_string().contains("Esc close"))
         .unwrap();
 }
 
@@ -415,7 +415,7 @@ fn the_open_outside_dialog_cancels_from_its_button() {
         .unwrap();
     let screen = h.screen_to_string();
     assert!(
-        screen.contains("1 Inbox"),
+        screen.contains("Esc close"),
         "the board stays open:\n{screen}"
     );
     assert!(!screen.contains("Opened"), "nothing opened:\n{screen}");
@@ -457,7 +457,7 @@ fn the_dock_board_button_opens_the_workboard() {
     h.mouse_click(col + 2, row).unwrap();
     h.wait_until(|h| {
         let s = h.screen_to_string();
-        s.contains("1 Inbox") && s.contains("4 Board")
+        s.contains("Esc close") && s.contains("Inbox") && s.contains("Board")
     })
     .unwrap();
 }

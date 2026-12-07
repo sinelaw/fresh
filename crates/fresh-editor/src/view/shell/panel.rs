@@ -880,6 +880,8 @@ fn body(p: &Panel) -> Node<UiMsg> {
     // itself, which is the second layout this migration exists to remove.
     let rests_empty = i.keyboard && i.focus_key.is_empty();
     let fill = p.fill_height_pct.is_some();
+    // An anchored popup is as wide as its content: no width is handed down.
+    let hugs = matches!(p.spot, Spot::Anchored { .. });
     // **A dialog's right margin mirrors its left.** A panel that reserves the
     // `▸ ` gutter starts every control two columns in from the ring; without
     // the same two on the right, full-width fields and section rules ran
@@ -909,22 +911,26 @@ fn body(p: &Panel) -> Node<UiMsg> {
                 hovered_popup_row: i.hovered_popup_row.clone(),
                 avail_height: i.avail_height,
                 fill,
+                hugs,
                 scrollbar_reveal: i.scrollbar_reveal,
                 surface: super::widgets::panel_surface(),
                 markdown: i.markdown.as_ref().map(|m| m.ctx()),
             },
         );
-        // Filling, the spec's root spans the area it was laid into, so its
-        // rows (and a table's columns) spread across the panel rather than
-        // stopping at the widest sibling's natural width.
-        match fill {
-            true => node.w(Sizing::Flex(1)),
-            false => node,
+        // Given a width — filling, or a centred panel's percentage — the
+        // spec's root spans the area it was laid into, so its rows (and a
+        // table's columns) spread across the panel rather than stopping at
+        // the widest sibling's natural width, and a wrapped sentence wraps at
+        // the panel's edge rather than at the width of the buttons under it.
+        // Only a panel that hugs is as wide as its content.
+        match hugs {
+            false => node.w(Sizing::Flex(1)),
+            true => node,
         }
     });
-    let inner = match fill {
-        true => inner.w(Sizing::Flex(1)),
-        false => inner,
+    let inner = match hugs {
+        false => inner.w(Sizing::Flex(1)),
+        true => inner,
     };
     // The scope its keyboard layer names, and the fallback for what its
     // widgets decline — see `interior`. Every described interior is one,
@@ -1438,6 +1444,7 @@ mod tests {
                     full_width: false,
                     hover_style: None,
                     style: None,
+                    hint: None,
                 }],
                 key: None,
             }),
@@ -1785,6 +1792,7 @@ mod tests {
             full_width: true,
             hover_style: None,
             style: None,
+            hint: None,
         };
         let spec = WidgetSpec::Col {
             children: vec![
@@ -1797,6 +1805,7 @@ mod tests {
                 WidgetSpec::Divider {
                     ch: String::new(),
                     style: None,
+                    title: None,
                     key: None,
                 },
                 raw(" Esc closes"),
@@ -1950,6 +1959,7 @@ mod tests {
             full_width: false,
             hover_style: None,
             style: None,
+            hint: None,
         };
         let p = panel(
             Spot::Centered { width_pct: 60 },
