@@ -68,3 +68,45 @@ fn hint_follows_custom_keybindings() {
         "Ctrl+Shift+P  command palette   ·   Ctrl+O  open file   ·   Ctrl+Shift+E  file explorer",
     );
 }
+
+/// The status bar's "Palette: <key>" chip names the key that opens the
+/// palette in the active keymap, as the empty-workspace hint does. It named
+/// the first key bound to `quick_open` anywhere, so with Ctrl+P rebound to
+/// file search it still said Ctrl+P.
+#[test]
+fn status_bar_palette_chip_follows_custom_keybindings() {
+    let config = Config {
+        active_keybinding_map: "vscode".into(),
+        keybindings: vec![
+            bind("p", &["ctrl"], "quick_open_files", "global"),
+            bind("p", &["ctrl", "shift"], "command_palette", "global"),
+        ],
+        ..Config::default()
+    };
+    let mut harness = EditorTestHarness::with_config(120, 32, config).unwrap();
+    harness.load_buffer_from_text("line one").unwrap();
+    harness.render().unwrap();
+    let status = harness.get_status_bar();
+    assert!(
+        status.contains("Palette: Ctrl+Shift+P"),
+        "expected the palette's real key.\nStatus bar: {status}"
+    );
+}
+
+/// With no key reaching the palette, the chip is left out rather than
+/// advertising a key that does something else.
+#[test]
+fn status_bar_palette_chip_hides_when_no_key_opens_the_palette() {
+    let config = Config {
+        keybindings: vec![bind("p", &["ctrl"], "quick_open_files", "global")],
+        ..Config::default()
+    };
+    let mut harness = EditorTestHarness::with_config(120, 32, config).unwrap();
+    harness.load_buffer_from_text("line one").unwrap();
+    harness.render().unwrap();
+    let status = harness.get_status_bar();
+    assert!(
+        !status.contains("Palette:"),
+        "no key opens the palette, so no chip.\nStatus bar: {status}"
+    );
+}
