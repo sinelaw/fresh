@@ -265,6 +265,44 @@ fn test_open_terminal() {
     harness.assert_screen_contains("Terminal");
 }
 
+/// The `#` buffer switcher names a terminal the way its tab does. A terminal
+/// is backed by a scrollback file in the data dir, and the switcher listed it
+/// by that file's name with the data-dir path beside it.
+#[test]
+fn test_buffer_switcher_names_a_terminal_like_its_tab() {
+    let mut harness = harness_or_return!(120, 24);
+    harness.editor_mut().open_terminal();
+    harness.render().unwrap();
+    harness.assert_screen_contains("*Terminal 0*");
+
+    // Leave terminal mode so the palette key reaches the editor.
+    harness
+        .send_key(KeyCode::Char(' '), KeyModifiers::CONTROL)
+        .unwrap();
+    harness
+        .send_key(KeyCode::Char('p'), KeyModifiers::CONTROL)
+        .unwrap();
+    harness
+        .send_key(KeyCode::Backspace, KeyModifiers::NONE)
+        .unwrap();
+    harness.type_text("#").unwrap();
+    harness.render().unwrap();
+
+    let screen = harness.screen_to_string();
+    assert!(
+        !screen.contains("fresh-terminal-"),
+        "the switcher shows the backing file.\nScreen:\n{screen}"
+    );
+    let rows_naming_it = screen
+        .lines()
+        .filter(|l| l.contains("*Terminal 0*"))
+        .count();
+    assert_eq!(
+        rows_naming_it, 2,
+        "the tab and the switcher row both name it.\nScreen:\n{screen}"
+    );
+}
+
 /// #3778: a workspace whose trust is Blocked runs nothing, so Open Terminal
 /// refuses with a status message instead of starting a shell.
 #[test]

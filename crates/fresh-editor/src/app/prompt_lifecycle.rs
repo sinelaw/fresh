@@ -309,7 +309,13 @@ impl Editor {
                 if meta.is_some_and(|m| m.hidden_from_tabs || m.synthetic_placeholder) {
                     return None;
                 }
-                match state.buffer.file_path() {
+                // A terminal is backed by a scrollback file in the data dir,
+                // but its tab is named by its metadata, not that file, so it
+                // is listed like a pathless virtual buffer (see
+                // `view::ui::tabs`, which names tabs the same way).
+                let is_terminal = meta.and_then(|m| m.virtual_mode()) == Some("terminal");
+                let file_path = state.buffer.file_path().filter(|_| !is_terminal);
+                match file_path {
                     Some(path) => {
                         let name = path
                             .file_name()
