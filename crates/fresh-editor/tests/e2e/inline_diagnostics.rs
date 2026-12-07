@@ -116,6 +116,44 @@ fn test_inline_diagnostic_truncation() {
     harness.assert_screen_contains("this is a very lon…");
 }
 
+/// A message in a script whose characters take two columns each (Japanese
+/// here) is cut by its columns, like any other: what fits before the edge,
+/// then `…`. Counted in chars it was given twice the room it had and ran off
+/// the screen with no `…`.
+#[test]
+fn test_inline_diagnostic_truncation_wide_text() {
+    let mut config = fresh::config::Config::default();
+    config.editor.diagnostics_inline_text = true;
+    config.editor.line_numbers = false;
+
+    let mut harness = EditorTestHarness::with_config(40, 10, config).unwrap();
+    harness.new_buffer().unwrap();
+    harness.type_text("let x = bad;").unwrap();
+    harness.render().unwrap();
+
+    harness
+        .apply_event(diagnostic_overlay(
+            8..11,
+            100,
+            "これは非常に長い診断メッセージなので切り詰められるべきです",
+        ))
+        .unwrap();
+    harness.render().unwrap();
+
+    // A wide character's second cell reads as a space; join the cells back.
+    // (The row also carries the scrollbar in its last column.)
+    let row = harness
+        .screen_to_string()
+        .lines()
+        .find(|l| l.starts_with("let x = bad;"))
+        .unwrap()
+        .replace(' ', "");
+    assert!(
+        row.contains("これは非常に長い") && row.contains('…'),
+        "the message should be cut with `…` inside the screen, got {row:?}"
+    );
+}
+
 /// When the cursor is on a line with an inline diagnostic, the current-line
 /// highlight should extend across the full width of the line — including the
 /// padding gap and the diagnostic text itself — not stop at the end of the
