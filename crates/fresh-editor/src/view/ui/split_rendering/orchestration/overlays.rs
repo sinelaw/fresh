@@ -3,7 +3,9 @@
 //! These two functions are the only places that write the shared carriers;
 //! every consumer is another module inside `orchestration/`.
 
-use super::super::folding::{diff_indicators_for_viewport, fold_indicators_for_viewport};
+use super::super::folding::{
+    diff_indicators_for_viewport, fold_indicators_for_viewport, fold_skip_set,
+};
 use super::super::style::inline_diagnostic_style;
 use super::contexts::{DecorationContext, SelectionContext};
 use crate::model::cursor::{Cursor, Cursors, SelectionMode};
@@ -163,10 +165,23 @@ pub(crate) fn decoration_context(
 ) -> DecorationContext {
     use crate::view::folding::indent_folding;
 
+    // Collapsed folds inside the window. Their bytes are not drawn, yet the
+    // window runs from the first drawn byte to the last, so a large fold is
+    // nearly all of it: everything sized or scanned by the window below has
+    // to leave them out, or a 1.5 MB fold costs every frame as much as
+    // drawing 1.5 MB would.
+    let hidden = hidden_ranges_in(
+        fold_skip_set(&state.buffer, &state.marker_list, folds),
+        viewport_start,
+        viewport_end,
+    );
+
     // Extend highlighting range by ~1 viewport size before/after for better
     // context. Helps tree-sitter parse multi-line constructs that span
-    // viewport boundaries.
-    let viewport_size = viewport_end.saturating_sub(viewport_start);
+    // viewport boundaries. The size is what is drawn, not the span.
+    let viewport_size = viewport_end
+        .saturating_sub(viewport_start)
+        .saturating_sub(hidden.iter().map(|r| r.len()).sum::<usize>());
     let highlight_start = viewport_start.saturating_sub(viewport_size);
     let highlight_end = viewport_end
         .saturating_add(viewport_size)
@@ -248,6 +263,7 @@ pub(crate) fn decoration_context(
         viewport_start,
         viewport_end,
         &bracket_skip_ranges,
+        &hidden,
     );
 
     // Semantic tokens are stored as overlays so their ranges track edits.
@@ -255,11 +271,20 @@ pub(crate) fn decoration_context(
     let is_compose = matches!(view_mode, ViewMode::PageView);
     let mut semantic_token_spans = Vec::new();
     let mut viewport_overlays = Vec::new();
-    for (overlay, range) in
+    // Queried per drawn segment: the marker query walks every marker in its
+    // range, and a fold's interior can hold tens of thousands. An overlay
+    // reaching across a fold comes back from both sides; keep it once.
+    let mut seen: HashSet<*const crate::view::overlay::Overlay> = HashSet::new();
+    let segments = visible_segments(viewport_start, viewport_end, &hidden);
+    let overlays_in_view = segments.iter().flat_map(|segment| {
         state
             .overlays
-            .query_viewport(viewport_start, viewport_end, &state.marker_list)
-    {
+            .query_viewport(segment.start, segment.end, &state.marker_list)
+    });
+    for (overlay, range) in overlays_in_view {
+        if segments.len() > 1 && !seen.insert(overlay as *const _) {
+            continue;
+        }
         if crate::services::lsp::semantic_tokens::is_semantic_token_overlay(overlay) {
             if let crate::view::overlay::OverlayFace::Foreground { color } = &overlay.face {
                 semantic_token_spans.push(crate::primitives::highlighter::HighlightSpan {
@@ -372,4 +397,40 @@ pub(crate) fn decoration_context(
         line_indicators,
         fold_indicators,
     }
+}
+
+/// The parts of `ranges` (collapsed fold interiors, sorted by start, possibly
+/// nested) inside `start..end`, clipped to it and merged so that none
+/// overlap.
+fn hidden_ranges_in(ranges: Vec<Range<usize>>, start: usize, end: usize) -> Vec<Range<usize>> {
+    let mut merged: Vec<Range<usize>> = Vec::new();
+    for range in ranges {
+        let range = range.start.max(start)..range.end.min(end);
+        if range.is_empty() {
+            continue;
+        }
+        match merged.last_mut() {
+            Some(last) if range.start <= last.end => last.end = last.end.max(range.end),
+            _ => merged.push(range),
+        }
+    }
+    merged
+}
+
+/// `start..end` less the `hidden` ranges (disjoint, sorted, inside it): the
+/// stretches that are drawn. Always at least one segment, so an empty window
+/// still queries what sits at its position.
+fn visible_segments(start: usize, end: usize, hidden: &[Range<usize>]) -> Vec<Range<usize>> {
+    let mut segments = Vec::with_capacity(hidden.len() + 1);
+    let mut at = start;
+    for range in hidden {
+        if range.start > at {
+            segments.push(at..range.start);
+        }
+        at = range.end;
+    }
+    if at < end || segments.is_empty() {
+        segments.push(at.min(end)..end);
+    }
+    segments
 }

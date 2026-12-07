@@ -318,6 +318,8 @@ struct ColorizationCache {
     viewport: Range<usize>,
     colors: [Color; 6],
     skip_ranges: Vec<Range<usize>>,
+    /// Ranges hidden by collapsed folds, whose brackets get no overlay.
+    hidden: Vec<Range<usize>>,
     /// Whether `<`/`>` counted as brackets — a language switch on the same
     /// buffer changes the overlays this pass would produce.
     angle_brackets: bool,
@@ -357,7 +359,9 @@ impl BracketHighlightOverlay {
     ///
     /// `skip_ranges` are byte ranges (comments and strings, sorted by start)
     /// whose brackets must be ignored — they are prose/data, not structural
-    /// punctuation (issue #2405).
+    /// punctuation (issue #2405). `hidden` are the byte ranges collapsed folds
+    /// hide inside the viewport (disjoint, sorted by start): their brackets
+    /// still count towards the nesting depth but get no overlay.
     ///
     /// Returns true if overlays were updated
     #[allow(clippy::too_many_arguments)]
@@ -372,6 +376,7 @@ impl BracketHighlightOverlay {
         viewport_start: usize,
         viewport_end: usize,
         skip_ranges: &[Range<usize>],
+        hidden: &[Range<usize>],
     ) -> bool {
         let new_match_color = theme.bracket_match_fg;
         let new_rainbow_colors = [
@@ -403,6 +408,7 @@ impl BracketHighlightOverlay {
                 viewport_start,
                 viewport_end,
                 skip_ranges,
+                hidden,
                 settings.angle_brackets,
             );
         } else {
@@ -582,13 +588,18 @@ impl BracketHighlightOverlay {
         viewport_start: usize,
         viewport_end: usize,
         skip_ranges: &[Range<usize>],
+        hidden: &[Range<usize>],
         angle_brackets: bool,
     ) -> bool {
         if viewport_start >= viewport_end || buffer.is_empty() {
             return self.clear_colorization(overlays, marker_list);
         }
 
-        let viewport_size = viewport_end.saturating_sub(viewport_start);
+        // The context before the viewport is a screenful of what is drawn,
+        // not of the span: under a large fold that span is mostly hidden.
+        let viewport_size = viewport_end
+            .saturating_sub(viewport_start)
+            .saturating_sub(hidden.iter().map(|r| r.len()).sum::<usize>());
         let scan_start = viewport_start.saturating_sub(viewport_size);
         let scan_end = viewport_end.min(buffer.len());
         if scan_start >= scan_end {
@@ -608,6 +619,7 @@ impl BracketHighlightOverlay {
                 && cache.viewport == (viewport_start..viewport_end)
                 && cache.colors == self.rainbow_colors
                 && cache.skip_ranges == skip_ranges
+                && cache.hidden == hidden
                 && cache.angle_brackets == angle_brackets
                 && cache.removal_epochs == overlays.removal_epochs_for(&ns)
             {
@@ -646,7 +658,7 @@ impl BracketHighlightOverlay {
             if opening {
                 let depth = stack.len();
                 stack.push(c);
-                if pos >= viewport_start {
+                if pos >= viewport_start && !pos_in_ranges(hidden, pos) {
                     wanted.insert(pos, depth % self.rainbow_colors.len());
                 }
                 continue;
@@ -658,7 +670,10 @@ impl BracketHighlightOverlay {
                     stack.pop();
                 }
             }
-            if pos >= viewport_start {
+            // A bracket under a collapsed fold is not drawn; a fold over a
+            // big JSON array would otherwise leave tens of thousands of
+            // overlays for every frame to walk past.
+            if pos >= viewport_start && !pos_in_ranges(hidden, pos) {
                 wanted.insert(pos, depth % self.rainbow_colors.len());
             }
         }
@@ -712,6 +727,7 @@ impl BracketHighlightOverlay {
             viewport: viewport_start..viewport_end,
             colors: self.rainbow_colors,
             skip_ranges: skip_ranges.to_vec(),
+            hidden: hidden.to_vec(),
             angle_brackets,
             removal_epochs: overlays.removal_epochs_for(&ns),
         });
@@ -738,7 +754,46 @@ mod tests {
         overlays: &mut OverlayManager,
         markers: &mut MarkerList,
     ) -> bool {
-        overlay.update_colorization(buffer, overlays, markers, 0, buffer.len(), &[], false)
+        overlay.update_colorization(buffer, overlays, markers, 0, buffer.len(), &[], &[], false)
+    }
+
+    /// Brackets under a collapsed fold get no overlay, yet still count
+    /// towards the depth of the brackets drawn after the fold.
+    #[test]
+    fn folded_brackets_get_no_overlay_but_keep_their_depth() {
+        let text = "[\n[\n[\n]\n]\n[\n]\n]\n";
+        let buffer = Buffer::from_str_test(text);
+        let hidden_start = text.find("\n").unwrap() + 1;
+        let hidden_end = text.rfind("\n[").unwrap() + 1;
+        let mut overlays = OverlayManager::new();
+        let mut markers = MarkerList::new();
+        let mut overlay = BracketHighlightOverlay::new();
+        overlay.update_colorization(
+            &buffer,
+            &mut overlays,
+            &mut markers,
+            0,
+            buffer.len(),
+            &[],
+            std::slice::from_ref(&(hidden_start..hidden_end)),
+            false,
+        );
+        let ns = bracket_colorization_namespace();
+        let mut colored: Vec<(usize, Color)> = overlays
+            .in_namespace(&ns)
+            .filter_map(|o| match o.face {
+                OverlayFace::Foreground { color } => Some((o.range(&markers).start, color)),
+                _ => None,
+            })
+            .collect();
+        colored.sort_by_key(|(pos, _)| *pos);
+        let positions: Vec<usize> = colored.iter().map(|(pos, _)| *pos).collect();
+        assert_eq!(
+            positions,
+            vec![0, hidden_end, hidden_end + 2, hidden_end + 4]
+        );
+        // The `[` after the fold is at depth 1, as it is unfolded.
+        assert_eq!(colored[1].1, colour_at(&buffer, hidden_end, &[]).unwrap());
     }
 
     /// The colour painted at `byte`, scanning the whole buffer.
@@ -753,6 +808,7 @@ mod tests {
             0,
             buffer.len(),
             skip_ranges,
+            &[],
             false,
         );
         let ns = bracket_colorization_namespace();
@@ -812,6 +868,7 @@ mod tests {
             cursor,
             0,
             buffer.len(),
+            &[],
             &[],
         );
     }

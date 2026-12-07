@@ -2009,3 +2009,44 @@ fn test_fold_indicator_does_not_touch_line_number() {
         "fold arrow must not touch the line number: {text:?}"
     );
 }
+
+/// While the issue #3842 JSON array is folded, the frame decorates what is
+/// drawn, not the folded span: no rainbow-bracket overlay is left on the
+/// ~80 000 hidden brackets, which every frame (every key press) then had to
+/// walk past.
+#[test]
+fn test_folded_json_brackets_get_no_overlays() {
+    let content = issue_3842_big_json();
+    let fixture = TestFixture::new("big.json", &content).unwrap();
+    let mut harness =
+        EditorTestHarness::with_config(80, 30, fresh::config::Config::default()).unwrap();
+    harness.open_file(&fixture.path).unwrap();
+    harness.render().unwrap();
+
+    let header = content.find("  \"block\": [").unwrap();
+    let cursors = harness.editor_mut().active_cursors_mut();
+    cursors.primary_mut().position = header;
+    cursors.primary_mut().anchor = None;
+    harness
+        .editor_mut()
+        .active_window_mut()
+        .toggle_fold_at_cursor();
+    harness.render().unwrap();
+    harness.assert_screen_contains("\"block\": [ ...");
+    harness
+        .send_key(KeyCode::Right, KeyModifiers::NONE)
+        .unwrap();
+    harness.render().unwrap();
+
+    let ns = fresh::view::bracket_highlight_overlay::bracket_colorization_namespace();
+    let state = harness.editor().active_state();
+    let rainbow = state.overlays.in_namespace(&ns).count();
+    assert!(
+        rainbow > 0,
+        "the drawn brackets are still colored (rainbow brackets are on by default)"
+    );
+    assert!(
+        rainbow < 100,
+        "only drawn brackets get overlays, found {rainbow}"
+    );
+}
