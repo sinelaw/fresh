@@ -10,6 +10,7 @@ use crate::common::harness::{EditorTestHarness, HarnessOptions};
 use crossterm::event::{KeyCode, KeyModifiers};
 use fresh::config::Config;
 use fresh::config_io::DirectoryContext;
+use fresh::model::filesystem::Canonical;
 use fresh::services::recovery::{entries_for_root, RecoveryEntry};
 use std::path::Path;
 use tempfile::TempDir;
@@ -112,7 +113,7 @@ fn co_tenant_workspaces_on_one_root_share_one_buffer_for_a_file() {
     let (dir_context, _pin) = isolated_dir_context(sandbox.path());
     let root = sandbox.path().join("project");
     std::fs::create_dir(&root).unwrap();
-    let root = root.canonicalize().unwrap();
+    let root = root.canonical().unwrap();
     let file = root.join("F.txt");
     std::fs::write(&file, "base\n").unwrap();
     std::fs::write(root.join("d.txt"), "d\n").unwrap();
@@ -188,8 +189,8 @@ fn a_workspace_restored_after_another_took_a_file_leaves_it_there() {
     }
     let file = shared.join("F.txt");
     std::fs::write(&file, "base\n").unwrap();
-    let file = file.canonicalize().unwrap();
-    let ws_b_root = ws_b.canonicalize().unwrap();
+    let file = file.canonical().unwrap();
+    let ws_b_root = ws_b.canonical().unwrap();
     // Workspace layouts live in the data dir, which a daemon's restore reads
     let (dir_context, _pin) = isolated_dir_context(temp.path());
 
@@ -278,7 +279,7 @@ fn a_second_editor_in_the_process_shares_a_file_the_first_has_open() {
     std::fs::create_dir(&root).unwrap();
     let file = root.join("F.txt");
     std::fs::write(&file, "base\n").unwrap();
-    let file = file.canonicalize().unwrap();
+    let file = file.canonical().unwrap();
     let dir_context = DirectoryContext::for_testing(temp.path());
 
     let mut direct = launch(&root, &dir_context);
@@ -335,7 +336,7 @@ fn a_new_window_leaves_a_saved_co_tenants_work_to_it() {
     let (dir_context, _pin) = isolated_dir_context(sandbox.path());
     let root = sandbox.path().join("project");
     std::fs::create_dir(&root).unwrap();
-    let root = root.canonicalize().unwrap();
+    let root = root.canonical().unwrap();
     for name in ["d.txt", "e.txt"] {
         std::fs::write(root.join(name), "x\n").unwrap();
     }

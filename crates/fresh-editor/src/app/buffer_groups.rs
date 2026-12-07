@@ -493,14 +493,16 @@ impl super::Editor {
         } else {
             path
         };
-        let canonical = std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
+        // The file is on the active window's machine.
+        let fs = std::sync::Arc::clone(&self.authority().filesystem);
+        let canonical = crate::app::path_utils::path_key(&*fs, &path);
         let already_open = self
             .active_window()
             .buffers
             .iter()
             .find(|(_, state)| {
                 state.buffer.file_path().is_some_and(|p| {
-                    p == path || std::fs::canonicalize(p).is_ok_and(|p| p == canonical)
+                    p == path || crate::app::path_utils::path_key(&*fs, p) == canonical
                 })
             })
             .map(|(bid, _)| *bid);

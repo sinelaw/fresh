@@ -9,6 +9,7 @@
 
 use crate::common::harness::EditorTestHarness;
 use crossterm::event::{KeyCode, KeyModifiers};
+use fresh::model::filesystem::Canonical;
 
 /// A Python project with a fake LSP server (bash script) that answers
 /// `initialize` with `capabilities` and logs what it receives.
@@ -27,7 +28,7 @@ fn fake_python_server(
     let temp_dir = tempfile::TempDir::new()?;
     // On macOS, temp paths are symlinks; the editor canonicalizes paths, so
     // URIs must use the canonical path to match.
-    let project_root = temp_dir.path().canonicalize()?;
+    let project_root = temp_dir.path().canonical()?;
 
     // A "trait" definition and its concrete implementation in the same file.
     // Cursor goes onto the trait name; implementation jumps to the impl block.

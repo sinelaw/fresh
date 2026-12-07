@@ -14,6 +14,7 @@
 use crate::common::harness::{EditorTestHarness, HarnessOptions};
 use crossterm::event::{KeyCode, KeyModifiers};
 use fresh::config::Config;
+use fresh::model::filesystem::Canonical;
 use fresh::model::filesystem::{
     ContentDigest, DirEntry, FileMetadata, FilePermissions, FileReader, FileSystem, FileWriter,
     StdFileSystem,
@@ -386,7 +387,7 @@ fn a_same_size_change_is_hashed_once_not_on_every_poll() {
     harness.open_file(&file).unwrap();
     // Wide enough for the poll's "File <full path> changed on disk (...)"
     // whole, however long the temp dir's path (macOS, Windows).
-    let path_len = file.canonicalize().unwrap().display().to_string().len() as u16;
+    let path_len = file.canonical().unwrap().display().to_string().len() as u16;
     harness.resize(160 + path_len, 24).unwrap();
     harness.render().unwrap();
     fs.notes_reads.store(0, Ordering::SeqCst);

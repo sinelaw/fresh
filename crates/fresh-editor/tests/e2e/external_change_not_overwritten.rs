@@ -10,6 +10,7 @@
 use crate::common::harness::EditorTestHarness;
 use crossterm::event::{KeyCode, KeyModifiers};
 use fresh::config::Config;
+use fresh::model::filesystem::Canonical;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
@@ -66,7 +67,7 @@ fn dirty_buffers(config: Config, names: &[&str]) -> (EditorTestHarness, Vec<Path
 /// are long enough to cut it off at a fixed width, before the part a test
 /// waits for.
 fn fit_poll_message(harness: &mut EditorTestHarness, path: &Path) {
-    let canonical = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    let canonical = path.canonical().unwrap_or_else(|_| path.to_path_buf());
     let width = WIDTH.max(canonical.display().to_string().len() as u16 + 160);
     harness.resize(width, HEIGHT).unwrap();
 }

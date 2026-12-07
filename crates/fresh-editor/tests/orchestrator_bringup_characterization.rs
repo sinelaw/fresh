@@ -24,6 +24,7 @@ use fresh::model::filesystem::StdFileSystem;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tempfile::TempDir;
+use fresh::model::filesystem::Canonical;
 
 /// The set of temp dirs a bring-up scenario plays out in. `data_root`
 /// is what `DirectoryContext::for_testing` is rooted at; the editor's
@@ -50,9 +51,9 @@ impl Scenario {
         let worktree = TempDir::new().unwrap();
         let other = TempDir::new().unwrap();
         let data_root = TempDir::new().unwrap();
-        let project_canon = project.path().canonicalize().unwrap();
-        let worktree_canon = worktree.path().canonicalize().unwrap();
-        let other_canon = other.path().canonicalize().unwrap();
+        let project_canon = project.path().canonical().unwrap();
+        let worktree_canon = worktree.path().canonical().unwrap();
+        let other_canon = other.path().canonical().unwrap();
         Self {
             project,
             worktree,
@@ -74,7 +75,7 @@ impl Scenario {
     fn place_workspace(&self, root: &Path, label: &str) {
         let ws_dir = self.data_dir().join("workspaces");
         std::fs::create_dir_all(&ws_dir).unwrap();
-        let canonical = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+        let canonical = root.canonical().unwrap_or_else(|_| root.to_path_buf());
         let mut ws = fresh::workspace::Workspace::new(canonical.clone());
         ws.label = Some(label.to_string());
         let filename = format!(
@@ -93,7 +94,7 @@ impl Scenario {
     fn place_focused_workspace(&self, root: &Path, label: &str, at: u64) {
         let ws_dir = self.data_dir().join("workspaces");
         std::fs::create_dir_all(&ws_dir).unwrap();
-        let canonical = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+        let canonical = root.canonical().unwrap_or_else(|_| root.to_path_buf());
         let mut ws = fresh::workspace::Workspace::new(canonical.clone());
         ws.label = Some(label.to_string());
         ws.last_focused_at = Some(at);
@@ -115,7 +116,7 @@ impl Scenario {
     fn place_co_tenant(&self, root: &Path, stable_id: &str, label: &str) {
         let ws_dir = self.data_dir().join("workspaces");
         std::fs::create_dir_all(&ws_dir).unwrap();
-        let canonical = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+        let canonical = root.canonical().unwrap_or_else(|_| root.to_path_buf());
         let mut ws = fresh::workspace::Workspace::new(canonical.clone());
         ws.label = Some(label.to_string());
         ws.stable_id = Some(fresh_core::WindowId::from_string(stable_id));
@@ -138,7 +139,7 @@ impl Scenario {
     fn place_remote_workspace(&self, root: &Path, label: &str) {
         let ws_dir = self.data_dir().join("workspaces");
         std::fs::create_dir_all(&ws_dir).unwrap();
-        let canonical = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+        let canonical = root.canonical().unwrap_or_else(|_| root.to_path_buf());
         let mut ws = fresh::workspace::Workspace::new(canonical.clone());
         ws.label = Some(label.to_string());
         ws.authority_spec = fresh::services::authority::SessionAuthoritySpec::RemoteAgent(
@@ -400,7 +401,7 @@ fn stale_session_for_deleted_dir_is_gced() {
     let s = Scenario::new();
     // A session for a dir that we delete before bring-up.
     let gone = TempDir::new().unwrap();
-    let gone_canon = gone.path().canonicalize().unwrap();
+    let gone_canon = gone.path().canonical().unwrap();
     s.place_workspace(&gone_canon, "gone");
     s.place_workspace(&s.other_canon, "other");
     drop(gone); // remove the directory from disk

@@ -36,6 +36,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use crate::common::global_state::isolated_dir_context;
+use fresh::model::filesystem::Canonical;
 
 fn editor_in(project: &Path, dir_context: &DirectoryContext) -> fresh::app::Editor {
     let filesystem: Arc<dyn fresh::model::filesystem::FileSystem + Send + Sync> =
@@ -114,7 +115,7 @@ fn new_terminal_does_not_adopt_a_restored_terminal_transcript() {
     let (dir_context, _data_dir_pin) = isolated_dir_context(sandbox.path());
     let project = sandbox.path().join("project");
     std::fs::create_dir(&project).unwrap();
-    let project = project.canonicalize().unwrap();
+    let project = project.canonical().unwrap();
 
     // Session 1: two terminals, then close the first. What survives to the
     // workspace is the *second* one — the one holding `…-1`.
@@ -164,7 +165,7 @@ fn new_terminal_discards_a_leftover_transcript_on_its_path() {
     let (dir_context, _data_dir_pin) = isolated_dir_context(sandbox.path());
     let project = sandbox.path().join("project");
     std::fs::create_dir(&project).unwrap();
-    let project = project.canonicalize().unwrap();
+    let project = project.canonical().unwrap();
 
     // A previous run died without closing its terminal, leaving a transcript
     // on the path this run's first terminal will be offered.

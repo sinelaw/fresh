@@ -16,6 +16,7 @@ use std::path::Path;
 use tempfile::TempDir;
 
 use crate::common::harness::EditorTestHarness;
+use fresh::model::filesystem::Canonical;
 
 fn read_workspace(working_dir: &Path) -> Option<Workspace> {
     let path = find_workspace_file_by_root(working_dir).ok()??;
@@ -58,7 +59,7 @@ fn save_with_only_virtual_buffer_does_not_clobber_real_workspace() {
     let temp = TempDir::new().unwrap();
     let project_dir = temp.path().join("project");
     std::fs::create_dir(&project_dir).unwrap();
-    let project_dir = project_dir.canonicalize().unwrap();
+    let project_dir = project_dir.canonical().unwrap();
 
     let real_file = project_dir.join("kept.txt");
     std::fs::write(&real_file, "important user content").unwrap();
@@ -164,7 +165,7 @@ fn closing_restored_terminal_with_only_dashboard_drops_it_from_workspace() {
     let temp = TempDir::new().unwrap();
     let project_dir = temp.path().join("project");
     std::fs::create_dir(&project_dir).unwrap();
-    let project_dir = project_dir.canonicalize().unwrap();
+    let project_dir = project_dir.canonical().unwrap();
 
     let mut harness = EditorTestHarness::with_config_and_working_dir(
         80,
@@ -233,7 +234,7 @@ fn closing_real_files_without_virtual_buffer_overwrites_workspace() {
     let temp = TempDir::new().unwrap();
     let project_dir = temp.path().join("project");
     std::fs::create_dir(&project_dir).unwrap();
-    let project_dir = project_dir.canonicalize().unwrap();
+    let project_dir = project_dir.canonical().unwrap();
 
     let real_file = project_dir.join("once.txt");
     std::fs::write(&real_file, "first session").unwrap();

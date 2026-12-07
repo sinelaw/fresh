@@ -41,6 +41,7 @@ pub use types::{
 };
 
 use crate::model::buffer::TextBuffer;
+use crate::model::filesystem::Canonical;
 use fresh_core::WindowId;
 use std::collections::HashSet;
 use std::io;
@@ -214,7 +215,7 @@ impl RecoveryService {
             return Ok(None);
         };
         // Canonicalized as workspace files are, so one root is one hint
-        let root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+        let root = root.canonical().unwrap_or_else(|_| root.to_path_buf());
         store.own_entry(id).save_recovery_owned(
             id,
             chunks,
@@ -632,6 +633,7 @@ impl RecoveryService {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::filesystem::Canonical;
     use tempfile::TempDir;
 
     fn service(base: &TempDir) -> RecoveryService {
@@ -827,7 +829,7 @@ mod tests {
         back_up(&mut crashed, &root, None, b"x");
         drop(crashed);
         let entry = recoverable(&service(&base), &root).remove(0);
-        assert_eq!(entry.metadata.root, Some(root.canonicalize().unwrap()));
+        assert_eq!(entry.metadata.root, Some(root.canonical().unwrap()));
         assert_eq!(entry.metadata.workspace_id, None);
     }
 

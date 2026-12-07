@@ -32,6 +32,7 @@ use std::sync::Arc;
 use std::time::Duration;
 use tempfile::TempDir;
 
+use fresh::model::filesystem::Canonical;
 use fresh_editor_core::model::host_path::{AsHostPath, HostPath, HostPathBuf};
 #[cfg(unix)]
 use std::fs::Permissions;
@@ -352,7 +353,7 @@ impl WriteDeniedFileSystem {
     }
 
     fn is_denied(&self, path: &Path) -> bool {
-        let canonical = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
+        let canonical = |p: &Path| p.canonical().unwrap_or_else(|_| p.to_path_buf());
         path == self.denied || canonical(path) == canonical(&self.denied)
     }
 }
@@ -1102,12 +1103,7 @@ fn a_sudo_save_failing_part_way_is_not_taken_for_a_change_on_disk() {
     });
     // Wide enough for the poll's "File <full path> changed on disk (...)"
     // whole, however long the temp dir's path (macOS, Windows).
-    let path_len = file_path
-        .canonicalize()
-        .unwrap()
-        .display()
-        .to_string()
-        .len() as u16;
+    let path_len = file_path.canonical().unwrap().display().to_string().len() as u16;
     let mut harness = EditorTestHarness::create(
         200 + path_len,
         24,
@@ -1189,12 +1185,7 @@ fn a_retry_after_a_large_files_sudo_save_failed_part_way_is_refused() {
     let mut config = Config::default();
     config.editor.large_file_threshold_bytes = 1024;
     // Wide enough for the whole refusal, which names the file's full path.
-    let path_len = file_path
-        .canonicalize()
-        .unwrap()
-        .display()
-        .to_string()
-        .len() as u16;
+    let path_len = file_path.canonical().unwrap().display().to_string().len() as u16;
     let mut harness = EditorTestHarness::create(
         400 + path_len,
         24,

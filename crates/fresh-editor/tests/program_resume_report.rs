@@ -7,6 +7,7 @@ use crate::common::pty::{pty_available, spawn_on_pty, ChildStdin, PtyChild};
 use fresh::services::program_resume::{check_report, ResumeCommand, Verdict};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use fresh::model::filesystem::Canonical;
 
 const TOKEN: &str = "test-token-0123456789abcdef";
 
@@ -45,7 +46,7 @@ fn setup(home: &Path) -> PathBuf {
         "{\n  \"check_for_updates\": false\n}\n",
     )
     .unwrap();
-    project.canonicalize().unwrap()
+    project.canonical().unwrap()
 }
 
 fn reports(output: &[u8]) -> Vec<(u32, Verdict)> {
@@ -75,7 +76,7 @@ fn wait_for_reports(client: &mut PtyChild, n: usize) -> Vec<(u32, Verdict)> {
 }
 
 fn binary() -> String {
-    std::fs::canonicalize(env!("CARGO_BIN_EXE_fresh"))
+    fresh::model::filesystem::canonical_path(env!("CARGO_BIN_EXE_fresh"))
         .unwrap()
         .display()
         .to_string()

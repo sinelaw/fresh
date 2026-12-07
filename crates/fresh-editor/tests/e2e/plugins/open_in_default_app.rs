@@ -10,6 +10,7 @@ use crate::common::context_menu::{click_text, right_click_explorer_entry, right_
 use crate::common::harness::{copy_plugin, copy_plugin_lib, EditorTestHarness};
 use crossterm::event::{KeyCode, KeyModifiers};
 use fresh::config::Config;
+use fresh::model::filesystem::Canonical;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -56,13 +57,13 @@ fn setup() -> (tempfile::TempDir, PathBuf, EditorTestHarness) {
 /// for the project's notes.txt, named by a full path a launcher takes (on
 /// Windows, not the `\\?\` form `start` refuses).
 fn expect_notes(harness: &mut EditorTestHarness, root: &Path) {
-    let notes = root.join("notes.txt").canonicalize().unwrap();
+    let notes = root.join("notes.txt").canonical().unwrap();
     harness
         .editor_mut()
         .set_system_opener(Arc::new(move |path: &Path| -> Result<(), String> {
             let usable = path.is_absolute() && !path.to_string_lossy().starts_with(r"\\?\");
             // The same file, however the platform spells its canonical path.
-            if usable && path.canonicalize().ok().as_deref() == Some(notes.as_path()) {
+            if usable && path.canonical().ok().as_deref() == Some(notes.as_path()) {
                 Ok(())
             } else {
                 Err(format!("asked for {}", path.display()))

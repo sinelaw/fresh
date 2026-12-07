@@ -20,6 +20,7 @@
 
 use crate::common::harness::{copy_plugin, copy_plugin_lib, EditorTestHarness, HarnessOptions};
 use crossterm::event::{KeyCode, KeyModifiers};
+use fresh::model::filesystem::Canonical;
 use std::fs;
 use std::path::Path;
 
@@ -33,7 +34,7 @@ fn set_up_workspace() -> (tempfile::TempDir, std::path::PathBuf) {
     fresh::i18n::set_locale("en");
 
     let temp = tempfile::tempdir().unwrap();
-    let workspace = temp.path().canonicalize().unwrap();
+    let workspace = temp.path().canonical().unwrap();
 
     let dc = workspace.join(".devcontainer");
     fs::create_dir_all(&dc).unwrap();
@@ -819,7 +820,7 @@ fn switching_to_a_folder_with_a_devcontainer_offers_attach() {
     // Start in a folder without a dev container config.
     fresh::i18n::set_locale("en");
     let start_temp = tempfile::tempdir().unwrap();
-    let start = start_temp.path().canonicalize().unwrap();
+    let start = start_temp.path().canonical().unwrap();
     let plugins_dir = start.join("plugins");
     fs::create_dir_all(&plugins_dir).unwrap();
     copy_plugin_lib(&plugins_dir);

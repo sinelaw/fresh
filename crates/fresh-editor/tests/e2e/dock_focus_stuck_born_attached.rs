@@ -43,6 +43,7 @@
 //!      form's, and a second marker typed into A renders.
 
 use crate::common::harness::EditorTestHarness;
+use fresh::model::filesystem::Canonical;
 use fresh_core::api::{PluginCommand, WidgetSpec};
 use portable_pty::{native_pty_system, PtySize};
 
@@ -97,7 +98,7 @@ fn born_attached_session_does_not_wedge_source_window_typing() {
     // "Orchestrator: New" from. Open a real file so there's a focused, editable
     // buffer whose contents we can observe on screen.
     let window_a = harness.editor().active_window_id();
-    let project_root = harness.project_dir().unwrap().canonicalize().unwrap();
+    let project_root = harness.project_dir().unwrap().canonical().unwrap();
     let file_path = project_root.join("wedge.txt");
     std::fs::write(&file_path, "first line\n").unwrap();
     harness.open_file(&file_path).unwrap();

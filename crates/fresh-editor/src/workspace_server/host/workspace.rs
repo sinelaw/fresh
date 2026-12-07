@@ -3107,6 +3107,7 @@ impl Op for msg::FsCall {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::filesystem::Canonical;
     use crate::workspace_server::host::authority::HostSpec;
     use crate::workspace_server::host::error::code_of;
     use crate::workspace_server::host::orchestrator::tests::C;
@@ -3265,6 +3266,7 @@ mod tests {
 
     /// `host` runs on this computer, in the workspace's folder when it is
     /// one here (`spawnHostProcess`); a file for its output is refused.
+    #[cfg(unix)]
     #[test]
     fn a_host_process_runs_on_this_computer() {
         let (dir, orch, _s) = app(true);
@@ -3278,10 +3280,11 @@ mod tests {
             .unwrap()["proc"]
             .clone();
         let exit = event(&mut rx, "proc.exit", Duration::from_secs(10)).unwrap();
-        let here = std::fs::canonicalize(dir.path()).unwrap();
+        let here = crate::model::filesystem::canonical_path(dir.path()).unwrap();
         assert_eq!((exit["proc"].clone(), exit["code"].clone()), (p, json!(3)));
         assert_eq!(
-            std::fs::canonicalize(exit["stdout"].as_str().unwrap().trim()).unwrap(),
+            crate::model::filesystem::canonical_path(exit["stdout"].as_str().unwrap().trim())
+                .unwrap(),
             here
         );
         let e = orch
@@ -3454,7 +3457,7 @@ mod tests {
     #[test]
     fn an_untitled_document_is_kept_while_unsaved_and_saved_as_a_file() {
         let (dir, orch, _s) = app(true);
-        let root = dir.path().canonicalize().unwrap();
+        let root = dir.path().canonical().unwrap();
         let (c, rx) = client(&orch);
         let new = |c: &C| orch.ask(c, "doc.new", &json!({})).unwrap();
         let a = new(&c);
@@ -3564,7 +3567,7 @@ mod tests {
     #[test]
     fn open_documents_follow_a_rename_and_survive_a_delete() {
         let (dir, orch, _s) = app(true);
-        let root = dir.path().canonicalize().unwrap();
+        let root = dir.path().canonical().unwrap();
         std::fs::create_dir(root.join("src")).unwrap();
         std::fs::write(root.join("src/a.txt"), "a\n").unwrap();
         let (c, mut rx) = client(&orch);
@@ -4053,7 +4056,7 @@ mod tests {
     #[test]
     fn every_files_diagnostics_are_kept_open_or_not() {
         let (dir, orch, s) = app(true);
-        let root = dir.path().canonicalize().unwrap();
+        let root = dir.path().canonical().unwrap();
         std::fs::write(root.join("a.py"), "x = 1\n").unwrap();
         std::fs::write(root.join("b.py"), "y = 2\n").unwrap();
         let b = path_to_file_uri(&root.join("b.py")).unwrap();
@@ -4103,7 +4106,7 @@ mod tests {
     #[test]
     fn a_language_server_edits_open_and_unopened_files() {
         let (dir, orch, s) = app(true);
-        let root = dir.path().canonicalize().unwrap();
+        let root = dir.path().canonical().unwrap();
         for (f, t) in [("a.py", "x = 1\n"), ("b.py", "y = 2\n"), ("c.py", "z\n")] {
             std::fs::write(root.join(f), t).unwrap();
         }

@@ -296,7 +296,7 @@ fn compute_roots(root: Option<PathBuf>) -> Vec<PathBuf> {
         return Vec::new();
     };
     let mut roots = vec![lexical_normalize(&root)];
-    if let Ok(canonical) = std::fs::canonicalize(&root) {
+    if let Ok(canonical) = crate::model::filesystem::canonical_path(&root) {
         let canonical = lexical_normalize(&canonical);
         if !roots.contains(&canonical) {
             roots.push(canonical);

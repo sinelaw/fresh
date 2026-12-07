@@ -194,6 +194,7 @@ impl Editor {
 mod tests {
     use super::*;
     use crate::input::keybindings::Action;
+    use crate::model::filesystem::Canonical;
     use crate::test_api::EditorTestApi;
     use std::time::{Duration, Instant};
 
@@ -203,7 +204,7 @@ mod tests {
     #[test]
     fn a_project_search_is_made_by_the_server_on_what_the_editor_shows() {
         let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().canonicalize().unwrap();
+        let root = dir.path().canonical().unwrap();
         std::fs::write(root.join("open.txt"), "hello\n").unwrap();
         std::fs::write(root.join("closed.txt"), "NEEDLE on disk\n").unwrap();
         let state_dir = tempfile::tempdir().unwrap();

@@ -11,6 +11,7 @@ use crate::common::harness::{EditorTestHarness, HarnessOptions};
 use crossterm::event::{KeyCode, KeyModifiers};
 use fresh::config::{Config, TerminalShellConfig};
 use fresh::config_io::DirectoryContext;
+use fresh::model::filesystem::Canonical;
 use portable_pty::{native_pty_system, PtySize};
 use std::path::{Path, PathBuf};
 use tempfile::TempDir;
@@ -52,7 +53,7 @@ struct Fixture {
 impl Fixture {
     fn new() -> Self {
         let temp = TempDir::new().unwrap();
-        let root = temp.path().canonicalize().unwrap();
+        let root = temp.path().canonical().unwrap();
         let project = root.join("project");
         let elsewhere = root.join("elsewhere");
         std::fs::create_dir(&project).unwrap();

@@ -329,6 +329,7 @@ use crate::input::quick_open::{
 };
 use crate::model::cursor::Cursors;
 use crate::model::event::{Event, EventLog, LeafId};
+use crate::model::filesystem::Canonical;
 use crate::model::filesystem::FileSystem;
 use crate::services::async_bridge::AsyncBridge;
 use crate::services::fs::FsManager;
@@ -2214,7 +2215,7 @@ impl Editor {
             self.working_dir().join(input_path)
         };
 
-        let canonical = resolved.canonicalize().unwrap_or_else(|_| resolved.clone());
+        let canonical = resolved.canonical().unwrap_or_else(|_| resolved.clone());
 
         let parsed = crate::primitives::ansi_background::AnsiBackground::from_file(&canonical)?;
 

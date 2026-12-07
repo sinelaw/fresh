@@ -1460,8 +1460,9 @@ impl Editor {
     /// second time (which fails with "command already registered").
     #[cfg(feature = "plugins")]
     pub(crate) fn reload_plugin_file(&mut self, path: &std::path::Path) {
-        let resolve =
-            |p: &std::path::Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+        let resolve = |p: &std::path::Path| {
+            crate::model::filesystem::canonical_path(p).unwrap_or_else(|_| p.to_path_buf())
+        };
         let target = resolve(path);
         let manager = self.plugin_manager.read().unwrap();
         let running = manager

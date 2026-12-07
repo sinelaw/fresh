@@ -4351,6 +4351,7 @@ mod tests {
     use crate::app::Editor;
     use crate::config::Config;
     use crate::config_io::DirectoryContext;
+    use crate::model::filesystem::Canonical;
     use crate::services::project_search::search_file_glob_matches;
     use fresh_core::api::LayoutHints;
     use std::sync::Arc;
@@ -4384,7 +4385,7 @@ mod tests {
         let (mut editor, temp) = make_editor();
         let file = temp.path().join("f.txt");
         std::fs::write(&file, "hello world\n").unwrap();
-        let file = file.canonicalize().unwrap();
+        let file = file.canonical().unwrap();
         let home = editor.active_window_id();
         let other_root = temp.path().join("other");
         std::fs::create_dir(&other_root).unwrap();

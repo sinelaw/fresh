@@ -8,6 +8,7 @@ use crate::common::global_state::isolated_dir_context;
 use crate::common::harness::{copy_plugin, copy_plugin_lib, EditorTestHarness, HarnessOptions};
 use crossterm::event::{KeyCode, KeyModifiers};
 use fresh::config::Config;
+use fresh::model::filesystem::Canonical;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -23,7 +24,7 @@ fn config() -> Config {
 /// `<tmp>/web` and `<tmp>/api`, each holding one saved file that mentions
 /// the marker; Live Grep's plugin lives in `web`, where the editor starts.
 fn two_projects(temp: &Path) -> (PathBuf, PathBuf) {
-    let root = temp.canonicalize().unwrap();
+    let root = temp.canonical().unwrap();
     let web = root.join("web");
     let api = root.join("api");
     fs::create_dir_all(web.join("plugins")).unwrap();

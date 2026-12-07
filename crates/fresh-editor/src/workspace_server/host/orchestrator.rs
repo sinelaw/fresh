@@ -2357,6 +2357,7 @@ fn check_mounted(authority: &Authority, root: &Path) -> Result<()> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::model::filesystem::Canonical;
     use crate::workspace_server::host::error::code_of;
     use std::time::{Duration, Instant};
     use tokio::sync::mpsc::UnboundedReceiver;
@@ -2634,7 +2635,7 @@ pub(crate) mod tests {
         assert_eq!(opened["workspace"]["id"], minted.as_str());
         assert_eq!(
             orch.workspace(&minted).unwrap().ws.root,
-            d.path().canonicalize().unwrap()
+            d.path().canonical().unwrap()
         );
         assert!(events(&mut rx)
             .iter()
@@ -3022,7 +3023,10 @@ pub(crate) mod tests {
                 .unwrap()
                 .clone()
         };
-        let (e1, e2) = (at(d1.path()), at(d2.path()));
+        let (e1, e2) = (
+            at(&d1.path().canonical().unwrap()),
+            at(&d2.path().canonical().unwrap()),
+        );
         assert_eq!(
             (
                 e1["label"].clone(),
@@ -3135,7 +3139,10 @@ pub(crate) mod tests {
             .unwrap();
         let wt = w.meta().worktree.unwrap();
         assert_eq!(wt.branch, format!("{name}-1"));
-        assert_eq!(Path::new(&wt.repo), repo.canonicalize().unwrap());
+        assert_eq!(
+            Path::new(&wt.repo).canonical().unwrap(),
+            repo.canonical().unwrap()
+        );
         let base = w.ws.root.parent().unwrap().to_path_buf();
         assert!(base.ends_with(format!(
             ".local/share/fresh/workspace-server/worktrees/{name}"

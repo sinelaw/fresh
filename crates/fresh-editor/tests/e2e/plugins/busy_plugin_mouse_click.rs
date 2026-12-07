@@ -16,6 +16,7 @@
 use crate::common::harness::{copy_plugin_lib, EditorTestHarness};
 use crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use fresh::config::Config;
+use fresh::model::filesystem::Canonical;
 use std::fs;
 
 fn probe_plugin(release: &std::path::Path) -> String {
@@ -41,7 +42,7 @@ editor.setStatus("busy probe loaded");
 #[test]
 fn mouse_click_does_not_wait_for_a_busy_plugin() {
     let dir = tempfile::TempDir::new().unwrap();
-    let root = dir.path().canonicalize().unwrap();
+    let root = dir.path().canonical().unwrap();
     let file = root.join("notes.txt");
     fs::write(&file, "hello world\n").unwrap();
     let release = root.join("release-plugin");

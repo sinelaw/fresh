@@ -326,11 +326,12 @@ impl Root {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::filesystem::Canonical;
     use crate::workspace_server::host::authority::Authority;
 
     fn local_ws() -> (tempfile::TempDir, Root) {
         let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().canonicalize().unwrap();
+        let root = dir.path().canonical().unwrap();
         let ws = Root {
             root,
             authority: Arc::new(Authority::local()),

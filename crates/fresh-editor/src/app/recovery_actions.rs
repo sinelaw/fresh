@@ -246,11 +246,10 @@ impl Editor {
 
     /// The ids of this editor's windows on the active window's root.
     fn open_workspace_ids_for_active(&self) -> std::collections::HashSet<WindowId> {
-        use crate::workspace_server::host::registry::canonical_key;
-        let key = canonical_key(&self.active_window().root);
+        let root = &self.active_window().root;
         self.windows
             .values()
-            .filter(|w| canonical_key(&w.root) == key)
+            .filter(|w| &w.root == root)
             .map(|w| w.id.clone())
             .collect()
     }
@@ -301,7 +300,6 @@ impl Editor {
         }
         let window = self.active_window();
         let root = window.root.clone();
-        let canonical_root = root.canonicalize().unwrap_or_else(|_| root.clone());
         let host = window.host_key();
         // The unnamed buffers and files other saved workspaces on this root
         // place: theirs to come back with, as they are restored too
@@ -323,7 +321,7 @@ impl Editor {
             .list_recoverable(Some((&root, &known)), Some(host.as_deref()))
             .into_iter()
             .filter(|entry| {
-                let on_this_root = entry.metadata.root.as_deref() == Some(canonical_root.as_path());
+                let on_this_root = entry.metadata.root.as_deref() == Some(root.as_path());
                 entry.metadata.original_path.is_none()
                     && match scope {
                         AdoptScope::OpenFiles => false,

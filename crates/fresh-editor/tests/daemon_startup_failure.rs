@@ -9,6 +9,7 @@
 use crate::common::pty::{pty_available, spawn_on_pty, ChildStdin};
 use std::process::Command;
 use std::time::Duration;
+use fresh::model::filesystem::Canonical;
 
 #[test]
 fn a_client_reports_a_daemon_that_dies_during_startup() {
@@ -17,7 +18,7 @@ fn a_client_reports_a_daemon_that_dies_during_startup() {
         return;
     }
     let home = tempfile::tempdir().unwrap();
-    let home = home.path().canonicalize().unwrap();
+    let home = home.path().canonical().unwrap();
     std::fs::create_dir_all(home.join("project")).unwrap();
     // Longer than `sun_path` once the socket names are appended.
     let run = home.join("r".repeat(120));

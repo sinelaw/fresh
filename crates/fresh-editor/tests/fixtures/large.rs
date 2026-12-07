@@ -201,6 +201,7 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 use std::time::Instant;
+use fresh::model::filesystem::Canonical;
 
 // Re-export BufferId from event module for backward compatibility
 pub use self::types::{BufferKind, BufferMetadata, HoverTarget};
@@ -1084,7 +1085,7 @@ impl Editor {
 
         // Canonicalize working_dir to resolve symlinks and normalize path components
         // This ensures consistent path comparisons throughout the editor
-        let working_dir = working_dir.canonicalize().unwrap_or(working_dir);
+        let working_dir = working_dir.canonical().unwrap_or(working_dir);
 
         // Load all themes into registry
         tracing::info!("Loading themes...");
@@ -2260,7 +2261,7 @@ impl Editor {
             self.working_dir.join(input_path)
         };
 
-        let canonical = resolved.canonicalize().unwrap_or_else(|_| resolved.clone());
+        let canonical = resolved.canonical().unwrap_or_else(|_| resolved.clone());
 
         let parsed = crate::primitives::ansi_background::AnsiBackground::from_file(&canonical)?;
 
@@ -3977,7 +3978,7 @@ impl Editor {
     /// - No state leaks between projects
     pub fn change_working_dir(&mut self, new_path: PathBuf) {
         // Canonicalize the path to resolve symlinks and normalize
-        let new_path = new_path.canonicalize().unwrap_or(new_path);
+        let new_path = new_path.canonical().unwrap_or(new_path);
 
         // Request a restart with the new working directory
         // The main loop will handle creating a fresh editor instance

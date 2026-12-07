@@ -1161,6 +1161,28 @@ pub trait FileSystemExt: FileSystem {
     }
 }
 
+/// `path` on this machine with its links resolved and its name made whole
+/// (`std::fs::canonicalize`), as paths are written: on Windows without the
+/// `\\?\` prefix `std` gives it, which no URI, user or other program
+/// spells, unless the path needs it (too long for the plain form, or a
+/// name the plain form reads as something else).
+pub fn canonical_path(path: impl AsRef<Path>) -> io::Result<std::path::PathBuf> {
+    let canonical = std::fs::canonicalize(path)?;
+    Ok(crate::primitives::path_utils::strip_verbatim_prefix(&canonical).into_owned())
+}
+
+/// [`canonical_path`] as a method of a path: the one canonical form of a
+/// path on this machine, in place of `Path::canonicalize`.
+pub trait Canonical {
+    fn canonical(&self) -> io::Result<std::path::PathBuf>;
+}
+
+impl Canonical for Path {
+    fn canonical(&self) -> io::Result<std::path::PathBuf> {
+        canonical_path(self)
+    }
+}
+
 /// Blanket implementation: all FileSystem types automatically get async methods
 impl<T: FileSystem> FileSystemExt for T {}
 
@@ -2129,8 +2151,7 @@ impl FileSystem for StdFileSystem {
 
     // Path Operations
     fn canonicalize(&self, path: &HostPath) -> io::Result<HostPathBuf> {
-        let path = path.as_path();
-        std::fs::canonicalize(path).map(HostPathBuf::from_path_buf)
+        canonical_path(path.as_path()).map(HostPathBuf::from_path_buf)
     }
 
     // Utility

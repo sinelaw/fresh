@@ -10,7 +10,11 @@ use std::path::Path;
 // `FileSystem::expand_tilde`.
 
 /// Convert a Windows verbatim path (`\\?\C:\…` or `\\?\UNC\server\share\…`)
-/// into its non-verbatim equivalent (`C:\…` or `\\server\share\…`).
+/// into its non-verbatim equivalent (`C:\…` or `\\server\share\…`) when
+/// the plain form names the same file: it keeps the verbatim form for a path
+/// too long for the plain one, or with a name the plain form reads as
+/// something else (one ending in a dot or a space, or a device's: `NUL`,
+/// `COM1`).
 ///
 /// Returns the input unchanged on non-Windows platforms or for paths that
 /// have no verbatim prefix.
@@ -18,6 +22,10 @@ pub fn strip_verbatim_prefix(path: &Path) -> Cow<'_, Path> {
     #[cfg(windows)]
     {
         use std::path::{Component, PathBuf, Prefix};
+
+        /// The longest path the plain form takes (`MAX_PATH`, its
+        /// terminator left out).
+        const MAX_PLAIN: usize = 259;
 
         let mut components = path.components();
         let prefix = match components.next() {
@@ -39,13 +47,32 @@ pub fn strip_verbatim_prefix(path: &Path) -> Cow<'_, Path> {
             }
             _ => return Cow::Borrowed(path),
         }
+        let reserved = |name: &str| {
+            let stem = name.split('.').next().unwrap_or(name).to_ascii_uppercase();
+            matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+                || ((stem.starts_with("COM") || stem.starts_with("LPT"))
+                    && stem.len() == 4
+                    && stem.as_bytes()[3].is_ascii_digit())
+        };
         // Skip the original RootDir (which the rebuilt prefix already includes)
         // and append the rest of the components.
         for component in components {
-            if matches!(component, Component::RootDir) {
-                continue;
+            match component {
+                Component::RootDir => continue,
+                Component::Normal(name) => {
+                    let plain = name
+                        .to_str()
+                        .is_some_and(|n| !n.ends_with('.') && !n.ends_with(' ') && !reserved(n));
+                    if !plain {
+                        return Cow::Borrowed(path);
+                    }
+                }
+                _ => {}
             }
             rebuilt.push(component.as_os_str());
+        }
+        if rebuilt.as_os_str().len() > MAX_PLAIN {
+            return Cow::Borrowed(path);
         }
         Cow::Owned(rebuilt)
     }

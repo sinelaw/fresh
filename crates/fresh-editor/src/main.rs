@@ -11,6 +11,7 @@ use anyhow::{Context, Result as AnyhowResult};
 use clap::{CommandFactory, FromArgMatches, Parser};
 use crossterm::event::{poll as event_poll, read as event_read};
 use fresh::input::key_translator::KeyTranslator;
+use fresh::model::filesystem::Canonical;
 #[cfg(target_os = "linux")]
 use fresh::services::gpm::{gpm_to_crossterm, GpmClient};
 use fresh::services::terminal_modes::{self, KeyboardConfig, TerminalModes};
@@ -1159,7 +1160,7 @@ fn build_file_requests(
         } else {
             loc.path.clone()
         };
-        let canonical_path = abs_path.canonicalize().unwrap_or(abs_path);
+        let canonical_path = abs_path.canonical().unwrap_or(abs_path);
         if canonical_path.is_dir() {
             continue;
         }
@@ -2735,7 +2736,8 @@ fn add_typescript_dev_dependency(dir: &Path) -> AnyhowResult<()> {
 /// per step for the summary.
 fn set_up_plugin_dev(dir: &Path) -> Vec<String> {
     let mut report = Vec::new();
-    let abs_dir = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+    let abs_dir =
+        fresh::model::filesystem::canonical_path(dir).unwrap_or_else(|_| dir.to_path_buf());
     let dir_context = match fresh::config_io::DirectoryContext::from_system() {
         Ok(d) => d,
         Err(e) => {
@@ -3864,7 +3866,8 @@ fn resolve_session(session_name: Option<&str>) -> anyhow::Result<SocketPaths> {
             if path.is_absolute() || name.contains('/') || name.contains('\\') {
                 // Canonicalize so that e.g. `/home/user/project/` and
                 // `/home/user/project` both match.
-                let canonical = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+                let canonical = fresh::model::filesystem::canonical_path(path)
+                    .unwrap_or_else(|_| path.to_path_buf());
                 let by_dir = SocketPaths::for_working_dir(&canonical)?;
                 if by_dir.is_server_alive() {
                     return Ok(by_dir);
@@ -4282,7 +4285,7 @@ fn forward_to_session(session: &str, files: &[String]) -> AnyhowResult<bool> {
         } else {
             loc.path.clone()
         };
-        let canonical = abs.canonicalize().unwrap_or(abs);
+        let canonical = abs.canonical().unwrap_or(abs);
         if canonical.is_dir() {
             dir_paths.push(canonical);
         }
@@ -6129,7 +6132,7 @@ fn check_diff_args(args: &Args, left: PathBuf, right: PathBuf) -> (PathBuf, Path
                 path.display()
             ));
         }
-        std::fs::canonicalize(&path).unwrap_or(path)
+        fresh::model::filesystem::canonical_path(&path).unwrap_or(path)
     };
     let (left, right) = (resolve(left), resolve(right));
     if left == right {

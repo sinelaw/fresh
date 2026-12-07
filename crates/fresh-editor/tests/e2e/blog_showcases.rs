@@ -17,6 +17,7 @@ use crate::common::harness::{copy_plugin, copy_plugin_lib, EditorTestHarness, Ha
 #[cfg(feature = "plugins")]
 use crate::common::launch_form::FORM_TITLE;
 use crossterm::event::{KeyCode, KeyModifiers};
+use fresh::model::filesystem::Canonical;
 use lsp_types::FoldingRange;
 use std::fs;
 
@@ -3592,7 +3593,7 @@ fn blog_showcase_fresh_0_4_0_universal_search() {
 
     fresh::i18n::set_locale("en");
     let temp = tempfile::TempDir::new().unwrap();
-    let root = temp.path().canonicalize().unwrap().join("proj");
+    let root = temp.path().canonical().unwrap().join("proj");
     std::fs::create_dir_all(root.join("src")).unwrap();
 
     // A small, readable project. `config` (lowercase) recurs across all three
@@ -3799,7 +3800,7 @@ fn blog_showcase_fresh_0_4_0_orchestrator_dock() {
 
     fresh::i18n::set_locale("en");
     let temp = tempfile::TempDir::new().unwrap();
-    let base = temp.path().canonicalize().unwrap();
+    let base = temp.path().canonical().unwrap();
 
     // Each session is its own git repo (so the dock shows a branch).
     let mk_repo = |name: &str, files: &[(&str, &str)]| -> std::path::PathBuf {
@@ -4709,7 +4710,7 @@ fn blog_showcase_orchestrator_worktrees() {
 
     fresh::i18n::set_locale("en");
     let temp = tempfile::TempDir::new().unwrap();
-    let base = temp.path().canonicalize().unwrap();
+    let base = temp.path().canonical().unwrap();
     let repo = base.join("api");
 
     // --- One repository -----------------------------------------------------

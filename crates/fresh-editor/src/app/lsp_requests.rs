@@ -3968,6 +3968,7 @@ impl Editor {
 
 #[cfg(test)]
 mod tests {
+    use crate::model::filesystem::Canonical;
     use crate::model::filesystem::StdFileSystem;
     use std::sync::Arc;
 
@@ -3983,7 +3984,7 @@ mod tests {
     #[test]
     fn a_workspace_edit_makes_its_files_through_the_workspace_server() {
         let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().canonicalize().unwrap();
+        let root = dir.path().canonical().unwrap();
         std::fs::write(root.join("old.rs"), "old\n").unwrap();
         let state_dir = tempfile::tempdir().unwrap();
         let dirs = crate::config_io::DirectoryContext::for_testing(state_dir.path());
@@ -4061,7 +4062,7 @@ mod tests {
         let file = |name: &str| {
             let path = temp.path().join(name);
             std::fs::write(&path, "one\n").unwrap();
-            path.canonicalize().unwrap()
+            path.canonical().unwrap()
         };
         let (here, there) = (file("here.rs"), file("there.rs"));
         let home = editor.active_window_id();

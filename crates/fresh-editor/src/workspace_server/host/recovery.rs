@@ -45,6 +45,7 @@
 //!   once the document has an entry, read when the entry brings it back,
 //!   and deleted with the entry.
 
+use crate::model::filesystem::Canonical;
 use crate::model::ot::Prim;
 use crate::services::recovery::{
     self, Content, RecoveryConfig, RecoveryEntry, RecoveryService, Taken, Taking,
@@ -269,10 +270,7 @@ impl Recovery {
         files: bool,
         held: EditHeld<'_>,
     ) -> Vec<u64> {
-        let canonical = self
-            .root
-            .canonicalize()
-            .unwrap_or_else(|_| self.root.clone());
+        let canonical = self.root.canonical().unwrap_or_else(|_| self.root.clone());
         let entries = {
             let service = self.service.lock().unwrap();
             let known = RecoveryService::known_workspace_ids(&self.root, [stable_id.clone()]);
@@ -711,7 +709,7 @@ mod tests {
         let orch = server(data.path());
         let c = client(&orch, root.path());
         let unshown = call(&orch, &c, "doc.unshown", json!({}))["docs"].clone();
-        let file_name = file.to_string_lossy().into_owned();
+        let file_name = file.canonical().unwrap().to_string_lossy().into_owned();
         assert_eq!(unshown.as_array().unwrap().len(), 1);
         assert_eq!(unshown[0]["path"], Value::Null);
         assert_eq!(unshown[0]["copy_of"], json!(file_name));

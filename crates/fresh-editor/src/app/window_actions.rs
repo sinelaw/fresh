@@ -91,15 +91,16 @@ impl crate::app::Editor {
     /// `PluginCommand::CreateWindow` dispatcher rejects relative
     /// paths before reaching here.
     ///
-    /// Find an existing window whose root resolves to the same
-    /// canonical directory, if any. Backs the one-session-per-dir
-    /// invariant: opening a directory that already has a window
-    /// reuses it rather than creating a duplicate.
+    /// Find an existing window at `root`, if any. Backs the
+    /// one-session-per-dir invariant: opening a directory that already has a
+    /// window reuses it rather than creating a duplicate. A window's root is
+    /// kept as its own authority's filesystem spells it
+    /// ([`path_key`](crate::app::path_utils::path_key)), and `root` has to be
+    /// keyed by the filesystem it is meant for before it is looked up here.
     pub(crate) fn find_window_by_root(&self, root: &std::path::Path) -> Option<WindowId> {
-        let key = crate::workspace_server::host::registry::canonical_key(root);
         self.windows
             .iter()
-            .find(|(_, w)| crate::workspace_server::host::registry::canonical_key(&w.root) == key)
+            .find(|(_, w)| w.root == root)
             .map(|(id, _)| id.clone())
     }
 
@@ -112,15 +113,12 @@ impl crate::app::Editor {
         connection: std::sync::Arc<crate::services::authority::Connection>,
         root: PathBuf,
     ) -> WindowId {
-        let root = root.canonicalize().unwrap_or(root);
+        let root = crate::app::path_utils::path_key(&*connection.authority.filesystem, &root);
         // Prefer the active window: several windows can share a root, and
         // `find_window_by_root` would pick whichever comes first.
         let here = self.active_window.clone();
         let at_root = |editor: &Self, id: fresh_core::WindowId| {
-            editor.windows.get(&id).is_some_and(|w| {
-                crate::workspace_server::host::registry::canonical_key(&w.root)
-                    == crate::workspace_server::host::registry::canonical_key(&root)
-            })
+            editor.windows.get(&id).is_some_and(|w| w.root == root)
         };
         let target = if at_root(self, here.clone()) {
             Some(here)
@@ -158,6 +156,8 @@ impl crate::app::Editor {
     /// cross-window render (e.g. the Orchestrator preview pane's
     /// `WindowEmbed`) draws blank.
     pub fn create_window_at(&mut self, root: PathBuf, label: String) -> WindowId {
+        // A new window here is a local session: its root is this machine's.
+        let root = crate::app::path_utils::path_key(&*self.local_filesystem, &root);
         self.mark_plugin_snapshot_dirty();
         // The dedup below has to see a persisted workspace for `root` even
         // when the registry has not been read yet.
@@ -184,11 +184,7 @@ impl crate::app::Editor {
     /// Number of live windows whose canonical root matches `root` — the size
     /// of a root's co-tenant session group.
     pub(crate) fn windows_at_root_count(&self, root: &std::path::Path) -> usize {
-        let key = crate::workspace_server::host::registry::canonical_key(root);
-        self.windows
-            .values()
-            .filter(|w| crate::workspace_server::host::registry::canonical_key(&w.root) == key)
-            .count()
+        self.windows.values().filter(|w| w.root == root).count()
     }
 
     /// Create a **new** window co-tenanting `root` — a tab extracted into its
@@ -434,6 +430,8 @@ impl crate::app::Editor {
         // *active* window, and half this function reads through that).
         let adopt_id = adopt.filter(|id| self.windows.contains_key(id));
         let id = adopt_id.clone().unwrap_or_else(WindowId::generate);
+        // The root is on the machine `connection` reaches.
+        let root = crate::app::path_utils::path_key(&*connection.authority.filesystem, &root);
 
         // The backend the editor was acting through before this new
         // session — captured so `adopt_active_window_authority` can tell

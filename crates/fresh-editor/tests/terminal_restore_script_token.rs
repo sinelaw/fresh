@@ -45,6 +45,7 @@ use std::sync::Arc;
 const MARKER: &str = "FRESH_CMD_TOKEN_IS:";
 
 use crate::common::global_state::isolated_dir_context;
+use fresh::model::filesystem::Canonical;
 
 fn editor_in(project: &Path, dir_context: &DirectoryContext) -> fresh::app::Editor {
     let filesystem: Arc<dyn fresh::model::filesystem::FileSystem + Send + Sync> =
@@ -159,7 +160,7 @@ fn a_restored_agent_terminal_can_still_drive_the_editor() {
     let (dir_context, _data_dir_pin) = isolated_dir_context(sandbox.path());
     let project = sandbox.path().join("project");
     std::fs::create_dir(&project).unwrap();
-    let project = project.canonicalize().unwrap();
+    let project = project.canonical().unwrap();
 
     // Session 1: an agent is running with editor control when the editor quits.
     let first_token = {

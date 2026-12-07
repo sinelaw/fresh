@@ -16,6 +16,7 @@ use proptest::prelude::*;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use fresh::model::filesystem::Canonical;
 
 fn editor_in(project: &Path, dir_context: &DirectoryContext) -> fresh::app::Editor {
     let filesystem: Arc<dyn fresh::model::filesystem::FileSystem + Send + Sync> =
@@ -65,8 +66,8 @@ proptest! {
         std::fs::create_dir_all(&project).unwrap();
         std::fs::create_dir_all(&external).unwrap();
         std::fs::create_dir_all(&data_home).unwrap();
-        let project = project.canonicalize().unwrap();
-        let external = external.canonicalize().unwrap();
+        let project = project.canonical().unwrap();
+        let external = external.canonical().unwrap();
 
         // Materialize the files and collect their absolute paths.
         let mut expected: BTreeSet<PathBuf> = BTreeSet::new();
@@ -131,6 +132,7 @@ mod stable_id {
     };
     use std::path::{Path, PathBuf};
     use std::sync::Arc;
+    use fresh::model::filesystem::Canonical;
 
     fn editor_in(project: &Path, dir_context: &DirectoryContext) -> fresh::app::Editor {
         let filesystem: Arc<dyn fresh::model::filesystem::FileSystem + Send + Sync> =
@@ -161,7 +163,7 @@ mod stable_id {
     /// starts with `project`'s encoded root. Unique temp roots per test keep
     /// parallel tests from seeing each other's files.
     fn files_for_root(project: &Path) -> Vec<PathBuf> {
-        let canonical = project.canonicalize().unwrap();
+        let canonical = project.canonical().unwrap();
         let prefix = encode_path_for_filename(&canonical);
         let dir = get_workspaces_dir().unwrap();
         match std::fs::read_dir(dir) {
@@ -191,7 +193,7 @@ mod stable_id {
         let sandbox = tempfile::tempdir().unwrap();
         let project = sandbox.path().join("project");
         std::fs::create_dir_all(&project).unwrap();
-        let project = project.canonicalize().unwrap();
+        let project = project.canonical().unwrap();
         std::fs::write(project.join("a.txt"), "x").unwrap();
         // Saves and boot discovery in one data dir, as in a real run.
         let (dir_context, _pin) =
@@ -237,7 +239,7 @@ mod stable_id {
         let sandbox = tempfile::tempdir().unwrap();
         let project = sandbox.path().join("project");
         std::fs::create_dir_all(&project).unwrap();
-        let project = project.canonicalize().unwrap();
+        let project = project.canonical().unwrap();
         std::fs::write(project.join("legacy.txt"), "x").unwrap();
         let dir_context = DirectoryContext::for_testing(&sandbox.path().join("data-home"));
 
@@ -296,7 +298,7 @@ mod stable_id {
         let sandbox = tempfile::tempdir().unwrap();
         let project = sandbox.path().join("project");
         std::fs::create_dir_all(&project).unwrap();
-        let project = project.canonicalize().unwrap();
+        let project = project.canonical().unwrap();
 
         let dir = get_workspaces_dir().unwrap();
         std::fs::create_dir_all(&dir).unwrap();
@@ -345,8 +347,8 @@ mod stable_id {
         let long = sandbox.path().join("proj.aux");
         std::fs::create_dir_all(&short).unwrap();
         std::fs::create_dir_all(&long).unwrap();
-        let short = short.canonicalize().unwrap();
-        let long = long.canonicalize().unwrap();
+        let short = short.canonical().unwrap();
+        let long = long.canonical().unwrap();
 
         let mut ws_long = Workspace::new(long.clone());
         ws_long.label = Some("long-root".to_string());
@@ -370,7 +372,7 @@ mod stable_id {
         let sandbox = tempfile::tempdir().unwrap();
         let project = sandbox.path().join("project");
         std::fs::create_dir_all(&project).unwrap();
-        let project = project.canonicalize().unwrap();
+        let project = project.canonical().unwrap();
 
         let dir = get_workspaces_dir().unwrap();
         std::fs::create_dir_all(&dir).unwrap();
@@ -432,7 +434,7 @@ mod stable_id {
         let sandbox = tempfile::tempdir().unwrap();
         let project = sandbox.path().join("project");
         std::fs::create_dir_all(&project).unwrap();
-        let project = project.canonicalize().unwrap();
+        let project = project.canonical().unwrap();
 
         let dir = get_workspaces_dir().unwrap();
         std::fs::create_dir_all(&dir).unwrap();
@@ -473,7 +475,7 @@ mod stable_id {
         let sandbox = tempfile::tempdir().unwrap();
         let project = sandbox.path().join("project");
         std::fs::create_dir_all(&project).unwrap();
-        let project = project.canonicalize().unwrap();
+        let project = project.canonical().unwrap();
 
         let dir = get_workspaces_dir().unwrap();
         std::fs::create_dir_all(&dir).unwrap();
@@ -508,7 +510,7 @@ mod stable_id {
         let sandbox = tempfile::tempdir().unwrap();
         let project = sandbox.path().join("project");
         std::fs::create_dir_all(&project).unwrap();
-        let project = project.canonicalize().unwrap();
+        let project = project.canonical().unwrap();
 
         let dir = get_workspaces_dir().unwrap();
         std::fs::create_dir_all(&dir).unwrap();
@@ -567,8 +569,8 @@ fn closed_files_roundtrip_relative_inside_absolute_outside() {
     for dir in [&project, &external, &data_home] {
         std::fs::create_dir_all(dir).unwrap();
     }
-    let project = project.canonicalize().unwrap();
-    let external = external.canonicalize().unwrap();
+    let project = project.canonical().unwrap();
+    let external = external.canonical().unwrap();
     std::fs::create_dir_all(project.join("src")).unwrap();
     let inside = project.join("src/main.rs");
     let outside = external.join("notes.txt");

@@ -46,6 +46,7 @@ pub use buffers::WindowBuffers;
 use crate::app::types::ChromeLayout;
 use crate::app::window_resources::WindowResources;
 use crate::model::event::{Event, LeafId};
+use crate::model::filesystem::Canonical;
 use crate::services::lsp::diagnostics::AnchoredDiagnostic;
 use crate::services::lsp::manager::{configure_lsp_servers, LspManager};
 use crate::types::LspFeature;
@@ -4527,7 +4528,7 @@ impl Window {
 
         // Canonicalize the path.
         let canonical_path = resolved_path
-            .canonicalize()
+            .canonical()
             .unwrap_or_else(|_| resolved_path.clone());
         let path = canonical_path.as_path();
 

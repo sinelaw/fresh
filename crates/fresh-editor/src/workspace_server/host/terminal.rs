@@ -22,7 +22,7 @@ use crate::workspace_server::host::detection::{Detection, Question, Rules};
 use crate::workspace_server::host::hub::Room;
 use anyhow::{anyhow, Result};
 use base64::Engine;
-use portable_pty::{native_pty_system, Child, MasterPty, PtySize};
+use portable_pty::{native_pty_system, ChildKiller, MasterPty, PtySize};
 use serde_json::{json, Value};
 use std::collections::{HashMap, VecDeque};
 use std::io::{Read, Write};
@@ -240,8 +240,14 @@ pub struct TermProcesses {
 struct Term {
     out: Arc<Mutex<Output>>,
     writer: Box<dyn Write + Send>,
-    master: Box<dyn MasterPty + Send>,
-    child: Box<dyn Child + Send + Sync>,
+    /// Its PTY's master; none once its program ended on Windows, where
+    /// the PTY is closed for its output to end (see [`Terms::open_command`]).
+    master: Arc<Mutex<Option<Box<dyn MasterPty + Send>>>>,
+    /// Stops its program; the thread waiting for the program holds it.
+    killer: Box<dyn ChildKiller + Send + Sync>,
+    pid: Option<u32>,
+    /// The thread that waits for its program to end.
+    waiter: Option<std::thread::JoinHandle<()>>,
     size: PtySize,
     /// The name it was opened with.
     name: String,
@@ -279,7 +285,10 @@ impl Term {
         #[cfg(unix)]
         let program = self
             .master
-            .as_raw_fd()
+            .lock()
+            .unwrap()
+            .as_ref()
+            .and_then(|m| m.as_raw_fd())
             .and_then(crate::services::terminal::manager::foreground_process_name)
             .map(|n| sanitize_title(&n))
             .filter(|n| !n.is_empty());
@@ -391,13 +400,31 @@ impl Terms {
         let pair = native_pty_system()
             .openpty(size)
             .map_err(|e| anyhow!("{e}"))?;
-        let child = pair
+        let mut child = pair
             .slave
             .spawn_command(builder)
             .map_err(|e| anyhow!("{e}"))?;
         drop(pair.slave);
         let mut reader = pair.master.try_clone_reader().map_err(|e| anyhow!("{e}"))?;
         let writer = pair.master.take_writer().map_err(|e| anyhow!("{e}"))?;
+        let master = Arc::new(Mutex::new(Some(pair.master)));
+        let (killer, pid) = (child.clone_killer(), child.process_id());
+        // Its output ends (the reader below reaches its end) when the PTY
+        // hangs up. On Unix that is when the program and what it started
+        // let the PTY go; a Windows pseudoconsole keeps its output open
+        // after the program ends, until the PTY itself is closed, so there
+        // it is closed once the program has ended.
+        let waiter = {
+            #[cfg(windows)]
+            let master = master.clone();
+            std::thread::spawn(move || {
+                if let Err(e) = child.wait() {
+                    tracing::warn!("terminal: waiting for its program: {e}");
+                }
+                #[cfg(windows)]
+                drop(master.lock().unwrap().take());
+            })
+        };
         let id = self.next.fetch_add(1, Ordering::SeqCst) + 1;
         let out = Arc::new(Mutex::new(Output {
             replay: VecDeque::new(),
@@ -443,8 +470,10 @@ impl Terms {
             Term {
                 out,
                 writer,
-                master: pair.master,
-                child,
+                master,
+                killer,
+                pid,
+                waiter: Some(waiter),
                 size,
                 name,
                 command: command.map(str::to_string),
@@ -479,14 +508,16 @@ impl Terms {
     pub fn processes(&self, id: u64) -> Result<TermProcesses> {
         let m = self.map.lock().unwrap();
         let t = m.get(&id).ok_or_else(|| not_found(id))?;
+        #[cfg(unix)]
+        let master = t.master.lock().unwrap();
         Ok(TermProcesses {
             #[cfg(unix)]
-            foreground: t.master.process_group_leader(),
+            foreground: master.as_ref().and_then(|m| m.process_group_leader()),
             #[cfg(unix)]
-            tty: t.master.tty_name(),
+            tty: master.as_ref().and_then(|m| m.tty_name()),
             #[cfg(unix)]
-            master_fd: t.master.as_raw_fd(),
-            pid: t.child.process_id(),
+            master_fd: master.as_ref().and_then(|m| m.as_raw_fd()),
+            pid: t.pid,
         })
     }
 
@@ -509,7 +540,9 @@ impl Terms {
         let mut m = self.map.lock().unwrap();
         let t = m.get_mut(&id).ok_or_else(|| not_found(id))?;
         if t.size != size {
-            t.master.resize(size).map_err(|e| anyhow!("{e}"))?;
+            if let Some(master) = t.master.lock().unwrap().as_ref() {
+                master.resize(size).map_err(|e| anyhow!("{e}"))?;
+            }
             let cells = (t.size.cols, t.size.rows) != (size.cols, size.rows);
             t.size = size;
             if cells {
@@ -529,8 +562,10 @@ impl Terms {
         if let Some(mut t) = term {
             // The local end: the shell (or the `ssh`/`docker` client
             // reaching it, whose PTY hangs up the shell on the host).
-            let _ = t.child.kill();
-            let _ = t.child.wait();
+            let _ = t.killer.kill();
+            if let Some(waiter) = t.waiter.take() {
+                let _ = waiter.join();
+            }
         }
     }
 
@@ -544,7 +579,7 @@ impl Terms {
             .lock()
             .unwrap()
             .values()
-            .filter_map(|t| t.child.process_id())
+            .filter_map(|t| t.pid)
             .collect();
         let mut sent = 0;
         let mut failed: Option<anyhow::Error> = None;

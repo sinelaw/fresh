@@ -5,6 +5,7 @@
 //! These are separated from config.rs to allow schema-only builds.
 
 use crate::config::{Config, ConfigError};
+use crate::model::filesystem::Canonical;
 use crate::partial_config::{Merge, PartialConfig};
 use serde_json::Value;
 #[cfg(any(target_os = "macos", test))]
@@ -1595,7 +1596,7 @@ impl DirectoryContext {
     // so a project's full state is self-contained in one directory.
     pub fn project_state_dir(&self, working_dir: &std::path::Path) -> std::path::PathBuf {
         let canonical = working_dir
-            .canonicalize()
+            .canonical()
             .unwrap_or_else(|_| working_dir.to_path_buf());
         self.workspaces_dir()
             .join(crate::path_encode::encode_path_for_filename(&canonical))

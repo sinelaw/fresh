@@ -18,6 +18,7 @@
 use crate::common::harness::{copy_plugin_lib, EditorTestHarness};
 use crossterm::event::{KeyCode, KeyModifiers};
 use std::fs;
+use fresh::model::filesystem::Canonical;
 
 const PROBE_PLUGIN: &str = r#"
 const editor = getEditor();
@@ -51,7 +52,7 @@ editor.registerCommand("Probe Window In Missing Folder", "", "probe_window_in_mi
 fn moved_away() -> (tempfile::TempDir, EditorTestHarness, std::path::PathBuf) {
     fresh::i18n::set_locale("en");
     let tmp = tempfile::TempDir::new().unwrap();
-    let base = tmp.path().canonicalize().unwrap();
+    let base = tmp.path().canonical().unwrap();
     let root = base.join("proj");
     let plugins_dir = root.join("plugins");
     fs::create_dir_all(&plugins_dir).unwrap();

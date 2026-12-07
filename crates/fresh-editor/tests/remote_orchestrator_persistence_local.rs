@@ -28,6 +28,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use fresh_editor_core::model::host_path::{AsHostPath, HostPath, HostPathBuf};
+use fresh::model::filesystem::Canonical;
 
 /// A filesystem that delegates to the local `StdFileSystem` but pretends to be
 /// a remote SSH connection and records every path it is asked about. We use the
@@ -243,7 +244,7 @@ fn orchestrator_registry_read_stays_local_in_remote_mode() {
     let mk = |n: &str| {
         let p = sandbox.path().join(n);
         std::fs::create_dir_all(&p).unwrap();
-        p.canonicalize().unwrap()
+        p.canonical().unwrap()
     };
     let data_home = mk("data-home");
     let project = mk("project");

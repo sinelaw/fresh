@@ -26,73 +26,6 @@ use crate::view::split::SplitViewState;
 use super::window::Window;
 use super::{Editor, FloatingWidgetState};
 
-/// Normalize a session path for the plugin API. Sessions reach `WindowInfo`
-/// from two sources — the canonicalized launch session and `create_window_at`'s
-/// raw `PathBuf` — so any byte-level path field (lex sort, equality, …) in a
-/// plugin needs them encoded the same way. On Windows that means resolving
-/// 8.3 short names (`RUNNER~1` → `runneradmin`) and stripping the `\\?\`
-/// verbatim prefix `canonicalize` adds. No-op on non-Windows.
-///
-/// `canonicalize` only works on paths that exist on disk. Worktree session
-/// roots created by the orchestrator often point at directories that haven't
-/// been materialized yet (`<repo>/wt-<name>`), so a naïve canonicalize would
-/// leave them in their original 8.3 short-name form while the launch session
-/// — whose root exists — gets the long-name form, and lex compare inverts
-/// on case (`R` 0x52 < `r` 0x72). Walk up to the deepest existing ancestor,
-/// canonicalize that, then re-attach the missing tail so siblings share the
-/// same prefix encoding regardless of which exist.
-///
-/// Only for a session whose root is on *this* machine, which `local` states.
-/// 8.3 short names and the `\\?\` prefix are local-Windows phenomena, and
-/// `Path::canonicalize` resolves on the client: for a remote session root it
-/// answered about the wrong filesystem, and the walk up to a "deepest
-/// existing ancestor" could find one on the client and hand the plugin API a
-/// path on this machine in place of the host's — a Windows client would turn
-/// the remote `/srv/proj` into `C:\srv\proj`, since `/` canonicalizes to the
-/// current drive's root.
-fn normalize_plugin_path(local: bool, path: std::path::PathBuf) -> std::path::PathBuf {
-    #[cfg(windows)]
-    if local {
-        let canonical = canonicalize_deepest_existing(&path);
-        let s = canonical.to_string_lossy();
-        if let Some(stripped) = s.strip_prefix(r"\\?\") {
-            return std::path::PathBuf::from(stripped);
-        }
-        return canonical;
-    }
-    #[cfg(not(windows))]
-    let _ = local;
-    path
-}
-
-#[cfg(windows)]
-fn canonicalize_deepest_existing(path: &std::path::Path) -> std::path::PathBuf {
-    if let Ok(c) = path.canonicalize() {
-        return c;
-    }
-    // Walk up to the deepest ancestor that does canonicalize, then re-attach
-    // the components we walked past. Falls back to the raw path if no
-    // ancestor canonicalizes (drive root missing, etc).
-    let mut tail: Vec<&std::ffi::OsStr> = Vec::new();
-    let mut ancestor = path;
-    loop {
-        let Some(parent) = ancestor.parent() else {
-            return path.to_path_buf();
-        };
-        if let Some(name) = ancestor.file_name() {
-            tail.push(name);
-        }
-        if let Ok(c) = parent.canonicalize() {
-            let mut out = c;
-            for name in tail.iter().rev() {
-                out.push(name);
-            }
-            return out;
-        }
-        ancestor = parent;
-    }
-}
-
 /// Returns the byte offset of the start (want_end=false) or end (want_end=true)
 /// of `line` (0-indexed) within `content`. Returns `None` when `line` is out of
 /// range. The "end" position is the byte index of the terminating `\n`; for the
@@ -582,15 +515,12 @@ impl Editor {
                     .map(std::path::PathBuf::from)
                     .or_else(|| d.project_path.clone())
                     .unwrap_or_else(|| d.root.clone());
-                // A dormant session has no live filesystem to ask, but its
-                // authority spec already says whether it is a remote one.
-                let local = d.authority_spec.remote_backend_info(false).is_none();
                 fresh_core::api::WindowInfo {
                     id: d.id.clone(),
                     base: false,
                     label: d.label.clone(),
-                    root: normalize_plugin_path(local, d.root.clone()),
-                    project_path: normalize_plugin_path(local, project_path),
+                    root: d.root.clone(),
+                    project_path,
                     shared_worktree: d.shared_worktree,
                     // Never connected (or its window would exist) — the dock
                     // badges it as its real backend, disconnected.
@@ -618,13 +548,12 @@ impl Editor {
                     .and_then(|m| m.get("shared_worktree"))
                     .and_then(|v| v.as_bool())
                     .unwrap_or(false);
-                let local = s.authority().filesystem.remote_connection_info().is_none();
                 fresh_core::api::WindowInfo {
                     id: s.id.clone(),
                     base: s.base,
                     label: s.label.clone(),
-                    root: normalize_plugin_path(local, s.root.clone()),
-                    project_path: normalize_plugin_path(local, project_path),
+                    root: s.root.clone(),
+                    project_path,
                     shared_worktree,
                     // A live connection is what distinguishes a live remote
                     // window from a dormant one's disconnected shell.

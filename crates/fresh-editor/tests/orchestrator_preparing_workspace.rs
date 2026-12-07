@@ -24,6 +24,7 @@
 use crate::common::harness::{EditorTestHarness, HarnessOptions};
 use fresh_core::api::PluginCommand;
 use portable_pty::{native_pty_system, PtySize};
+use fresh::model::filesystem::Canonical;
 
 fn pty_available() -> bool {
     native_pty_system()
@@ -56,7 +57,7 @@ fn creating_a_workspace_commits_the_switch_before_the_worktree_exists() {
     let base = tempfile::tempdir().unwrap();
     let project = base.path().join("project");
     std::fs::create_dir_all(&project).unwrap();
-    let project = project.canonicalize().unwrap();
+    let project = project.canonical().unwrap();
 
     let mut h = harness_at(&project);
     // A visible buffer in the workspace the user is leaving — the thing that
@@ -113,7 +114,7 @@ fn finishing_a_background_create_leaves_the_user_where_they_are() {
     let base = tempfile::tempdir().unwrap();
     let project = base.path().join("project");
     std::fs::create_dir_all(&project).unwrap();
-    let project = project.canonicalize().unwrap();
+    let project = project.canonical().unwrap();
 
     let mut h = harness_at(&project);
     h.open_file(&project.join("local_marker.txt")).unwrap();
@@ -215,7 +216,7 @@ fn a_placeholder_page_panel_is_not_mirrored_into_the_seed_buffer() {
     let base = tempfile::tempdir().unwrap();
     let project = base.path().join("project");
     std::fs::create_dir_all(&project).unwrap();
-    let project = project.canonicalize().unwrap();
+    let project = project.canonical().unwrap();
 
     let warnings = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let subscriber = tracing_subscriber::registry().with(PaneMirrorWarnings(warnings.clone()));
