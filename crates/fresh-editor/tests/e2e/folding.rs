@@ -1991,3 +1991,21 @@ fn test_fold_to_eof_without_trailing_newline_hides_everything_after() {
     assert_eq!(primary_position(&harness), header_end, "Down");
     harness.assert_screen_contains("block: ...");
 }
+
+/// The fold arrow keeps a space between itself and a line number that fills
+/// the number column (`▸11 │` with two-digit numbers, `▾34956 │` with five).
+#[test]
+fn test_fold_indicator_does_not_touch_line_number() {
+    let mut content: String = (0..10).map(|i| format!("k{i}: 1\n")).collect();
+    let header = content.len();
+    content.push_str("block:\n  a: 1\n  b: 2\n");
+    content.extend((0..30).map(|i| format!("z{i}: 1\n")));
+    let (harness, _fixture) = open_and_fold_yaml(&content, header);
+
+    let (row, _) = find_text_position(&harness, "block: ...");
+    let text = harness.get_row_text(row);
+    assert!(
+        text.starts_with("▸ 11 │"),
+        "fold arrow must not touch the line number: {text:?}"
+    );
+}

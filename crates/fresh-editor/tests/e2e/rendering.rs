@@ -262,9 +262,9 @@ fn test_cursor_position_with_large_line_numbers() {
 
     // Now verify cursor positioning is correct for the gutter width
     // In byte offset mode, gutter sized for file size (~73,000,000 bytes = 8 digits)
-    // Format: [indicator (1)] + [max(4, digits)] + [" │ " (3 chars)]
+    // Format: [indicator (1)] + [digits + 1 space] + [" │ " (3 chars)]
     let digits = ((buffer_len as f64).log10().floor() as usize) + 1;
-    let expected_gutter = 1 + digits.max(4) + 3;
+    let expected_gutter = 1 + digits + 1 + 3;
     println!("\nExpected gutter width: {expected_gutter} (1 + {digits}-digit byte offset + 3)",);
     println!("Actual gutter_width: {gutter_width}");
 

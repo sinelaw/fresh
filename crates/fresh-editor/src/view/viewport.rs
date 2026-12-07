@@ -263,9 +263,10 @@ fn previous_line_start(buffer: &mut Buffer, byte: usize) -> Option<usize> {
 ///
 /// Format: `"[indicator]{:>N} │ "` — a 1-char indicator column (space, or
 /// `●`/`✗`/`⚠`), N right-aligned digits, and a 3-char `" │ "` separator. Total
-/// `1 + N + 3`, with `MIN_LINE_NUMBER_DIGITS` the floor on N so a one-line
-/// buffer does not feel cramped, and the buffer's own line count deciding the
-/// rest — a small file does not pay for a four-digit column. In byte-offset
+/// `1 + N + 3`, with N one more than the longest number's digits so that a
+/// number never touches the indicator (`margin::line_number_column_width`,
+/// floored at `MIN_LINE_NUMBER_DIGITS`), and the buffer's own line count
+/// deciding the rest — a small file does not pay for a four-digit column. In byte-offset
 /// mode (a buffer with no line count) the gutter shows byte offsets, so the
 /// file's length decides the digits.
 ///
@@ -294,7 +295,7 @@ pub fn gutter_width(buffer: &Buffer, separator_drawn: bool) -> usize {
     } else {
         ((gutter_estimate as f64).log10().floor() as usize) + 1
     };
-    1 + digits.max(crate::view::margin::MIN_LINE_NUMBER_DIGITS)
+    1 + crate::view::margin::line_number_column_width(digits)
         + crate::view::margin::gutter_separator_cols(separator_drawn)
 }
 
