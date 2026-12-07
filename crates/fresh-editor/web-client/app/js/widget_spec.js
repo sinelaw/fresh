@@ -86,7 +86,7 @@ function entryOf(host, v) {
 }
 
 /** function nodeOf(host: SpecHost, v: PluginValue) => WNode */
-function nodeOf(host, v) {
+export function nodeOf(host, v) {
   const o = fieldsOf(v, "a tree node");
   const c = field(o, "checked");
   const a = field(o, "action");
@@ -99,7 +99,15 @@ function nodeOf(host, v) {
     checked: c.kind === "boolean" ? c.value : null,
     extraLines: host.entries(items(o, "extraLines")),
     action: a.kind === "string" ? a.value : null,
+    cells: items(o, "cells").map(segmentOf),
   };
+}
+
+// A styled piece of text (a label's segment, a table's cell).
+/** function segmentOf(v: PluginValue) => WSegment */
+function segmentOf(v) {
+  const g = fieldsOf(v, "a segment");
+  return { text: text(g, "text", ""), style: styleIn(g, "style") };
 }
 
 // Plugin value `v` as a widget spec.
@@ -117,9 +125,13 @@ export function specOf(host, v) {
   if (kind === "hintBar") {
     return { kind: "hintBar", key, entries: items(o, "entries").map((e) => { const h = fieldsOf(e, "a hint"); return { keys: text(h, "keys", ""), label: text(h, "label", "") }; }) };
   }
+  if (kind === "tabs") {
+    const tabs = items(o, "tabs").map((t) => { const f = fieldsOf(t, "a tab"); return { label: text(f, "label", ""), hint: text(f, "hint", "") }; });
+    return { kind: "tabs", key, tabs, selectedIndex: num(o, "selectedIndex", 0) };
+  }
   if (kind === "label") {
-    const segments = items(o, "segments").map((s) => { const g = fieldsOf(s, "a segment"); return { text: text(g, "text", ""), style: styleIn(g, "style") }; });
-    return { kind: "label", key, text: text(o, "text", ""), segments, style: styleIn(o, "style"), labelWidth: num(o, "labelWidth", 0), wrap: flag(o, "wrap", false), elide: text(o, "elide", "none"), role: text(o, "role", "plain") };
+    const segments = items(o, "segments").map(segmentOf);
+    return { kind: "label", key, text: text(o, "text", ""), segments, style: styleIn(o, "style"), labelWidth: num(o, "labelWidth", 0), caption: text(o, "caption", ""), wrap: flag(o, "wrap", false), elide: text(o, "elide", "none"), role: text(o, "role", "plain") };
   }
   if (kind === "raw") return { kind: "raw", key, entries: host.entries(items(o, "entries")) };
   if (kind === "toggle") {
@@ -133,11 +145,11 @@ export function specOf(host, v) {
     return {
       kind: "button", key, label: text(o, "label", ""), intent: text(o, "intent", "normal"), disabled: flag(o, "disabled", false),
       focusable: flag(o, "focusable", true), bare: flag(o, "bare", false), fullWidth: flag(o, "fullWidth", false),
-      style: styleIn(o, "style"), hoverStyle: styleIn(o, "hoverStyle"),
+      style: styleIn(o, "style"), hoverStyle: styleIn(o, "hoverStyle"), hint: text(o, "hint", ""),
     };
   }
   if (kind === "spacer") return { kind: "spacer", key, cols: num(o, "cols", 0), flex: flag(o, "flex", false) };
-  if (kind === "divider") return { kind: "divider", key, ch: text(o, "ch", "─"), style: styleIn(o, "style") };
+  if (kind === "divider") return { kind: "divider", key, ch: text(o, "ch", "─"), style: styleIn(o, "style"), title: text(o, "title", "") };
   if (kind === "list") {
     return {
       kind: "list", key, items: host.entries(items(o, "items")), itemSpecs: items(o, "itemSpecs").map((c) => specOf(host, c)),
@@ -151,6 +163,7 @@ export function specOf(host, v) {
       selectedIndex: num(o, "selectedIndex", -1), visibleRows: num(o, "visibleRows", 0), expandedKeys: strings(o, "expandedKeys"),
       checkable: flag(o, "checkable", false), itemHeight: num(o, "itemHeight", 1), cardBorders: flag(o, "cardBorders", false),
       indentCols: num(o, "indentCols", 2), toggleOnClick: flag(o, "toggleOnClick", false),
+      columns: items(o, "columns").map((c) => { const f = fieldsOf(c, "a table column"); return { title: text(f, "title", ""), elide: text(f, "elide", "tail"), maxWidth: num(f, "maxWidth", 0) }; }),
     };
   }
   if (kind === "text") {

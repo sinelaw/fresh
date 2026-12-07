@@ -663,9 +663,7 @@ impl SharedDocs {
     /// Stop following watch `watch`.
     pub fn unwatch(&self, watch: u64) {
         self.client.unfollow(Route::Watch(watch));
-        if let Err(e) = self.send(msg::FsUnwatch { watch }, None) {
-            tracing::debug!("workspace server: watch {watch} not stopped: {e:#}");
-        }
+        self.send(msg::FsUnwatch { watch }, None);
     }
 
     /// Bring back into documents `docs` (held here) the unsaved text kept
@@ -964,9 +962,7 @@ impl SharedDocs {
 
     /// Stop search `search` (its last `search.found` says it is done).
     pub fn cancel_search(&self, search: u64) {
-        if let Err(e) = self.send(msg::SearchCancel { search }, None) {
-            tracing::debug!("workspace server: a search was not cancelled: {e}");
-        }
+        self.send(msg::SearchCancel { search }, None);
     }
 
     /// Search `search` is done with: its events are no longer followed.

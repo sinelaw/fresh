@@ -27,6 +27,7 @@ function rig(modes = new Map()) {
     typed: (e) => (e.key.length === 1 && !e.ctrlKey ? e.key : ""),
     editorKey: (k) => { editorKeys.push(k); },
     metrics: () => ({ cw: 10, lh: 20 }),
+    textWidth: (t) => t.length * 0.6,
   });
   return { runtime, heard, editorKeys };
 }

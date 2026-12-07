@@ -1660,6 +1660,7 @@ mod tests {
             full_width: false,
             hover_style: None,
             style: None,
+            hint: None,
         };
         let p = crate::view::shell::panel::Panel {
             spot: crate::view::shell::panel::Spot::Centered { width_pct: 60 },

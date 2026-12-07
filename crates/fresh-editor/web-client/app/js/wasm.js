@@ -49,12 +49,12 @@ const enc = new TextEncoder();
  *   entries_normalize: (Number, Number) => Number,
  *   config_field: (Number, Number) => Number,
  *   fuzzy_scores: (Number, Number) => Number,
+ *   ot_rebase: (Number, Number) => Number,
  *   word_motion: (Number, Number) => Number,
  *   word_at: (Number, Number) => Number,
  *   new_line: (Number, Number) => Number,
  *   status_text: (Number, Number) => Number,
  *   line_edit: (Number, Number) => Number,
- *   ot_rebase: (Number, Number) => Number,
  * } */
 export class Wasm {
   // `module`: the compiled module `exports` are an instance's of.

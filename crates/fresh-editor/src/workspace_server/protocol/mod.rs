@@ -15,6 +15,7 @@
 //! Positions are UTF-8 byte offsets everywhere.
 
 pub mod client;
+pub mod fs;
 #[cfg(feature = "ts")]
 pub mod wire_types;
 

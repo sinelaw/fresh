@@ -1382,6 +1382,45 @@ pub fn unnamed_refs_for_root(
     refs
 }
 
+/// The files the saved workspaces on `root` other than `except` place in
+/// their layouts, as absolute paths (canonical where the file exists): the
+/// files whose unsaved work those workspaces come back with, which another
+/// workspace on the root leaves to them, as it does their unnamed buffers
+/// ([`unnamed_refs_for_root`]).
+pub fn files_placed_for_root(
+    root: &Path,
+    except: &fresh_core::WindowId,
+) -> std::collections::HashSet<PathBuf> {
+    let canonical_root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+    let mut files = std::collections::HashSet::new();
+    for id in workspace_ids_for_root(root) {
+        if &id == except {
+            continue;
+        }
+        let Ok(path) = workspace_path_for(root, &id) else {
+            continue;
+        };
+        let Ok(Some(workspace)) = Workspace::load_from_path(&path, root) else {
+            continue;
+        };
+        let tabs = workspace.split_states.values().flat_map(|split| {
+            split
+                .open_tabs
+                .iter()
+                .filter_map(|tab| match tab {
+                    SerializedTabRef::File(file) => Some(file),
+                    SerializedTabRef::Terminal(_) | SerializedTabRef::Unnamed(_) => None,
+                })
+                .chain(&split.open_files)
+        });
+        for file in tabs.chain(&workspace.external_files) {
+            let file = canonical_root.join(file);
+            files.insert(file.canonicalize().unwrap_or(file));
+        }
+    }
+    files
+}
+
 /// The stable ids of every saved workspace, whatever its root, read from
 /// the names of the `<encoded root>.<id>.json` files: an id never holds a
 /// dot, and an encoded root never ends in one. Recovery uses it to tell an

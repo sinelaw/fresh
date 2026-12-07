@@ -74,12 +74,6 @@ function resumeArgv(agent: string, id: string): { argv: string[]; exact: boolean
 const FORM_LABEL_W = 15;
 const NOTE_STYLE = { fg: "ui.menu_disabled_fg", italic: true } as const;
 
-/** A button and its accelerator as one unit, so a wrapping footer never
- *  strands the accelerator on its own line. */
-function withAccel(b: WidgetSpec, k: string): WidgetSpec {
-  return row(b, label(k, { style: NOTE_STYLE }));
-}
-
 function fieldNote(note: string): WidgetSpec {
   return label(`↳ ${note}`, { labelWidth: FORM_LABEL_W, style: NOTE_STYLE });
 }
@@ -202,14 +196,12 @@ function buildDiscoverSpec(): WidgetSpec {
       spacer(2),
       button(`+ ${editor.t("discover.add_machine")}`, { key: "discover-add-machine" }),
       spacer(3),
-      withAccel(
-        button(editor.t("discover.btn_scan"), {
-          intent: "primary",
-          key: "discover-scan",
-          disabled: unreachable,
-        }),
-        "⏎",
-      ),
+      button(editor.t("discover.btn_scan"), {
+        intent: "primary",
+        key: "discover-scan",
+        disabled: unreachable,
+        hint: "Enter",
+      }),
     ),
     row(
       text({
@@ -303,7 +295,7 @@ function buildDiscoverSpec(): WidgetSpec {
     spacer(0),
     row(
       flexSpacer(),
-      withAccel(button(editor.t("discover.btn_close"), { key: "discover-close" }), "Esc"),
+      button(editor.t("discover.btn_close"), { key: "discover-close", hint: "Esc" }),
       spacer(2),
     ),
   );

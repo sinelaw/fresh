@@ -130,6 +130,7 @@ export function frontChanged(ac: Activity): void {
 // The user looked at `s`: the work it did is seen (the server's to forget,
 // for every client).
 export function seeSession(ac: Activity, s: AgentSession): void {
+  s.reportedUnseen = false;
   const w = serverWorkspace(ac.dockStore, s);
   if (!w || !readingFor(ac.agentState, s)) return;
   editor.workspaceServer("workspace.seen", { workspace: w.id }).catch((e) => {
@@ -210,7 +211,7 @@ async function readAgentReports(ac: Activity): Promise<void> {
     if (same) continue;
     // A turn that ended while you looked elsewhere is unseen work (✓).
     if (turnEndedUnseen(s.reported?.state, next?.state, s.id === editor.activeWindow())) {
-      s.workedSinceSeen = true;
+      s.reportedUnseen = true;
     }
     s.reported = next;
     if (sessionState(ac.agentState, s) !== before) changed = true;

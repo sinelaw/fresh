@@ -26,6 +26,7 @@ fn reproduce_cursor_panic() {
             segments: Vec::new(),
             pad_to_chars: None,
             truncate_to_chars: None,
+            trailing: Vec::new(),
         }],
         show_line_numbers: true,
         show_cursors: false, // <--- The trigger: hiding cursors

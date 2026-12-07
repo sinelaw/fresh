@@ -174,9 +174,12 @@ pub struct HelloReply {
     /// The operations sent in order ([`ordered`]).
     #[serde(default)]
     pub ordered: Vec<String>,
-    /// A client was here before this one: it attaches to the session the
-    /// server keeps rather than starting it (a page reloaded or opened
-    /// again), so it shows no startup pages (`editor.attachLaunch()`).
+    /// A remote client watches the session now (a page has its event
+    /// stream open): this one attaches to the session it shows rather than
+    /// starting it (a second page), so it shows no startup pages
+    /// (`editor.attachLaunch()`). A program that only makes requests, or the
+    /// process's own in-process clients, watch nothing; a page reloaded, or
+    /// opened once the others are gone, starts the session again.
     #[serde(default)]
     pub attached: bool,
 }
@@ -251,7 +254,7 @@ pub struct WorkspaceOpened {
     pub workspace: WorkspaceEntry,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct WorkspaceEntry {
     pub id: WindowId,
     pub root: String,
@@ -336,12 +339,11 @@ pub struct ConfigIndentation {
 
 /// What the editor's Enter reads of a buffer's `language` (none: no
 /// language): see [`NewLineConfig`].
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
 pub struct ConfigNewLine {
     #[serde(default)]
     pub language: Option<String>,
 }
-request!(ConfigNewLine, "config.new_line", NewLineConfig);
 
 /// The editor's own words under `prefix` (`"lsp."`), in its locale (each
 /// one it lacks in English), as `t!` finds them: what a client shows where
@@ -372,6 +374,20 @@ pub struct NamedLanguage {
 #[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
 pub struct Strings {
     pub strings: std::collections::BTreeMap<String, String>,
+}
+
+/// What the editor's Enter reads of a language's configuration: whether it
+/// auto-indents, the language's own indentation patterns
+/// (`languages.<id>.indent`), and its edit rules (`languages.<id>.edit_rules`).
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct NewLineConfig {
+    pub auto_indent: bool,
+    // The web client hands these to its WebAssembly module's `new_line`
+    // as they are (the module reads them with serde), unread.
+    #[ts(type = "Json")]
+    pub indent: Option<fresh_core::indent_rules::IndentRulesConfig>,
+    #[ts(type = "Json[]")]
+    pub edit_rules: Vec<fresh_core::api::EditRule>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
@@ -416,6 +432,20 @@ pub struct KeyBinding {
 #[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
 pub struct KeysParse {
     pub keys: Vec<String>,
+}
+
+/// A binding of `keys` (in any spelling the editor reads: `C-S-p`,
+/// `C-x C-s`) to the editor's `action` (`menu_open:File` with its args)
+/// added to the configuration's `keybindings` (with `remove`: the user's
+/// binding of them to it taken out), written to the user's configuration as
+/// the editor's keybinding editor writes one. Every client hears
+/// `settings.changed`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
+pub struct KeymapBind {
+    pub keys: String,
+    pub action: String,
+    #[serde(default)]
+    pub remove: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
@@ -933,11 +963,14 @@ pub struct StyledRange {
 
 // ---- files: the editor's filesystem ----------------------------------------
 
-/// The editor's remote agent on the workspace's host, started by the server
-/// (its own program, so a restricted workspace may run it): a pipe speaking
-/// the agent protocol, whose first line says it is ready.
-#[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
-pub struct AgentOpen {}
+/// A call of the workspace's filesystem (`protocol::fs`): what an editor
+/// in another process reads and writes its files with.
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct FsCall {
+    pub call: super::fs::Call,
+}
+
+// ---- pipes: processes with their standard streams --------------------------
 
 /// `program` with `args` in `cwd` on the host, its standard streams piped
 /// to the client (`proc.data`, `proc.write`).
@@ -984,8 +1017,8 @@ pub struct Killed {
 // ---- terminals -------------------------------------------------------------
 
 /// A terminal on the host: the user's shell, or `command` (a shell command
-/// line) in it.
-#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+/// line) in it; or, with `argv`, that program exactly.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
 pub struct TermOpen {
     #[serde(default = "default_cols", deserialize_with = "null_or_cols")]
     pub cols: u16,
@@ -1075,15 +1108,14 @@ pub struct TermClose {
 }
 
 /// What runs in a terminal, as its PTY tells.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct TermProcessesGet {
     pub term: u64,
 }
-request!(TermProcessesGet, "term.processes", TermProcesses);
 
 /// The facts of the server's process and its host: a client in another
 /// process reads none of them as its own.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
 pub struct TermProcesses {
     /// The server's process id: whether the facts below are a client's own
     /// (its process's) to use.
@@ -1244,44 +1276,37 @@ pub struct DocTornWrite {
 /// first, as the document's own save does, so a crash on either side of
 /// the write is settled at the next start. `doc.saved_externally` follows
 /// the write, `doc.abandon_external_save` a failed one.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct DocBeginExternalSave {
     pub doc: u64,
     pub path: String,
     pub size: u64,
 }
-request!(
-    DocBeginExternalSave,
-    "doc.begin_external_save",
-    ExternalSave
-);
 
 /// Whether the save was recorded (never for a file the server reaches on
 /// another host, whose state the next start cannot take).
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct ExternalSave {
     pub journaled: bool,
 }
 
 /// The write `doc.begin_external_save` recorded (`journaled`) failed: the
 /// document's recovery entry is its unsaved text again.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct DocAbandonExternalSave {
     pub doc: u64,
     pub journaled: bool,
 }
-request!(DocAbandonExternalSave, "doc.abandon_external_save", Empty);
 
 /// A large document's unsaved changes to its file, as recovery keeps them:
 /// what a client that reads the file itself (the terminal editor) replays
 /// over it to hold the document's text.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct DocChanges {
     pub doc: u64,
 }
-request!(DocChanges, "doc.changes", Changes);
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct Changes {
     /// The log version they are of.
     pub version: u64,
@@ -1289,7 +1314,7 @@ pub struct Changes {
 }
 
 /// `original_len` bytes of the file at `offset` replaced by `content`.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct Chunk {
     pub offset: usize,
     pub original_len: usize,
@@ -1299,21 +1324,18 @@ pub struct Chunk {
 /// This client paces the server's look at the documents' files from now
 /// on, while it is connected: the server looks when it asks (`disk.check`),
 /// on its own poll's clock, and not on its own.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
 pub struct DiskPace {}
-request!(DiskPace, "disk.pace", Empty);
 
 /// Look at the documents' files now: what changed comes as their events.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
 pub struct DiskCheck {}
-request!(DiskCheck, "disk.check", Empty);
 
 /// Write the documents' unsaved text to the recovery store now. The client
 /// paces the recovery from then on, while it is connected: the server's own
 /// clock stands aside.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
 pub struct RecoveryWrite {}
-request!(RecoveryWrite, "recovery.write", Empty);
 
 /// Replace the document's text, every client's unsaved edits included,
 /// with its file's (sent to every client as edits).
@@ -1478,6 +1500,23 @@ pub struct Unshown {
     pub docs: Vec<UnshownDoc>,
 }
 
+/// Bring back into documents `docs`, which clients hold, the unsaved text
+/// kept for their files that nobody holds now (another editor that had a
+/// file open let it go): into each as an edit from the server
+/// (`doc.ops`, client 0), or beside it as an untitled copy nobody holds yet
+/// when it holds unsaved text of its own or its file changed on disk since.
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct DocRecover {
+    pub docs: Vec<u64>,
+}
+
+/// The documents `doc.recover` brought text back into: those asked about,
+/// and the untitled copies made beside them.
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct Recovered {
+    pub docs: Vec<UnshownDoc>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct UnshownDoc {
     pub doc: u64,
@@ -1599,7 +1638,9 @@ pub struct Files {
     pub files: Vec<String>,
 }
 
-/// Create the file (or, `dir`, the folder) `path`.
+/// Create the file (or, `dir`, the folder) `path`. An existing file is
+/// refused (`exists`), or with `ignore_existing` left as it is: nothing is
+/// done (a language server's edit that says `ignoreIfExists`).
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct FsCreate {
     pub path: String,
@@ -1609,7 +1650,15 @@ pub struct FsCreate {
     pub ignore_existing: bool,
 }
 
-/// Move `from` to `to`, and its open documents with it.
+/// Whether an operation that may be skipped (`ignore_existing`) was made.
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct Made {
+    pub made: bool,
+}
+
+/// Move `from` to `to`, and its open documents with it, into the folders
+/// `to` names. An existing `to` is refused (`exists`), or with
+/// `ignore_existing` left as it is: nothing is done.
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct FsRename {
     pub from: String,
@@ -2300,6 +2349,8 @@ requests! {
     I18nStrings = "i18n.strings" -> Strings;
     LanguageOfName = "language.of_name" -> NamedLanguage;
     KeysParse = "keys.parse" -> ParsedKeys;
+    KeymapBind = "keymap.bind" -> Empty;
+    ConfigNewLine = "config.new_line" -> NewLineConfig;
 
     // the editor's plugins
     PluginsList = "plugins.list" -> Plugins;
@@ -2327,8 +2378,6 @@ requests! {
     HelpManualGet = "help.manual" -> HelpManual;
 
     // pipes: processes with their standard streams
-    /// The agent runs any program it is asked to (its `exec`).
-    AgentOpen = "agent.open" -> PipeOpened, runs;
     ProcPipe = "proc.pipe" -> PipeOpened, runs;
     ProcWrite = "proc.write" -> Empty;
     ProcCloseStdin = "proc.close_stdin" -> Empty;
@@ -2339,6 +2388,7 @@ requests! {
     TermInput = "term.input" -> Empty;
     TermResize = "term.resize" -> Empty;
     TermClose = "term.close" -> Empty;
+    TermProcessesGet = "term.processes" -> TermProcesses;
 
     // documents
     DocOpen = "doc.open" -> DocInfo, ordered;
@@ -2351,6 +2401,12 @@ requests! {
     DocTornWrite = "doc.torn_write" -> Empty;
     DocReload = "doc.reload" -> DocInfo, ordered;
     DocClose = "doc.close" -> Closed, ordered;
+    DocBeginExternalSave = "doc.begin_external_save" -> ExternalSave;
+    DocAbandonExternalSave = "doc.abandon_external_save" -> Empty;
+    DocChanges = "doc.changes" -> Changes;
+    DiskPace = "disk.pace" -> Empty;
+    DiskCheck = "disk.check" -> Empty;
+    RecoveryWrite = "recovery.write" -> Empty;
 
     // the rest of a workspace's documents
     DocNew = "doc.new" -> DocInfo, ordered;
@@ -2363,6 +2419,7 @@ requests! {
     /// None: the document has no such line.
     DocLineStart = "doc.line_start" -> Found;
     DocUnshown = "doc.unshown" -> Unshown;
+    DocRecover = "doc.recover" -> Recovered, ordered;
     DocUnsaved = "doc.unsaved" -> Unsaved;
     DocCompare = "doc.compare" -> fresh_core::api::CompareResult;
     DocSaveAs = "doc.save_as" -> DocInfo, ordered;
@@ -2375,10 +2432,13 @@ requests! {
     FsWrite = "fs.write" -> Empty, ordered;
     FsFind = "fs.find" -> Files;
     FsSubRepos = "fs.sub_repos" -> Files;
-    FsCreate = "fs.create" -> Empty, ordered;
-    FsRename = "fs.rename" -> Empty, ordered;
+    FsCreate = "fs.create" -> Made, ordered;
+    FsRename = "fs.rename" -> Made, ordered;
     FsDelete = "fs.delete" -> Empty, ordered;
     FsCopy = "fs.copy" -> Copied, ordered;
+    /// Not `runs` as a whole: of its calls only `sudo_write` runs a program
+    /// (`sudo`), refused in a restricted workspace by its `Op`.
+    FsCall = "fs.call" -> super::fs::Outcome;
 
     // diff baselines
     BaselineRegister = "baseline.register" -> BaselineId;
@@ -2464,7 +2524,8 @@ pub struct ProcData {
     pub data: String,
 }
 
-/// A process ended; `code` is none when a signal ended it.
+/// A process ended; `code` is none when a signal ended it. One `proc.run`
+/// started says what it wrote (a pipe's output came as `proc.data`).
 #[derive(Debug, Clone, Deserialize, TS)]
 pub struct ProcExit {
     pub proc: u64,

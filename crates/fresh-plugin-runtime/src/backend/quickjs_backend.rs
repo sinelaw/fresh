@@ -2870,8 +2870,8 @@ impl JsEditorApi {
     }
 
     /// Whether these plugins started by attaching to a session that was
-    /// already running rather than with it (a browser page opened, or
-    /// reloaded, against a `fresh --web` that had a client before). Such a
+    /// already running rather than with it (a browser page opened while
+    /// another page watches the `fresh --web` session). Such a
     /// start is not a launch: plugins leave out startup pages. Always false
     /// here: this editor's plugins start with its session, and a terminal
     /// that attaches to it joins them.
@@ -10435,6 +10435,7 @@ fn initial_entries(
             segments: e.segments.unwrap_or_default(),
             pad_to_chars: e.pad_to_chars,
             truncate_to_chars: e.truncate_to_chars,
+            trailing: Vec::new(),
         })
         .collect()
 }
@@ -15121,7 +15122,7 @@ mod tests {
             globalThis._authExists = editor.fileExists("/definitely/not/on/disk/xyz");
             globalThis._entries = editor.readDir("/whatever").map(e => e.name).join(",");
             // windowPath(id, ...) → that window's authority (still the sentinel).
-            globalThis._winRead = editor.readFile(editor.windowPath(7, "/definitely/not/on/disk/xyz"));
+            globalThis._winRead = editor.readFile(editor.windowPath("7", "/definitely/not/on/disk/xyz"));
             // localPath(...) → the local host, reading the real temp file.
             globalThis._localRead = editor.readFile(editor.localPath("{local}"));
         "#,

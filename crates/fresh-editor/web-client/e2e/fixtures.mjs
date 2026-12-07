@@ -177,6 +177,12 @@ export async function startServer(files = {}, fakeLsp = null, config = null) {
      * which it keeps the token as a cookie; `query` (`?open=…`) is added. */
     entry: (query = "") => `http://127.0.0.1:${port}/?token=${token}${query.replace(/^\?/, "&")}`,
     project,
+    /** The server's HOME (its config, data and user skins are under it). */
+    home,
+    /** A request to the server's API as client `hello.client`; its answer. */
+    api: (op, args = {}) => api(op, hello.client, args),
+    /** The server's greeting: its client id and its workspaces. */
+    hello,
     /** A project file's text on disk. */
     read: (name) => readFileSync(join(project, name), "utf8"),
     /** A project file's bytes on disk. */

@@ -1037,6 +1037,100 @@ pub unsafe extern "C" fn fuzzy_scores(ptr: *const u8, len: u32) -> *const u8 {
     })
 }
 
+// ---------------------------------------------------------------- operational transform
+
+/// An insertion as [`ot_rebase`] carries it: its length in bytes, and its
+/// place in the batch it came in (the caller keeps its text).
+#[derive(Clone, Copy)]
+struct Inserted {
+    len: usize,
+    at: u32,
+}
+
+impl fresh_core::ot::Inserted for Inserted {
+    fn byte_len(&self) -> usize {
+        self.len
+    }
+}
+
+type Shaped = fresh_core::ot::Primitive<Inserted>;
+
+const OT_INS: u32 = 0;
+const OT_DEL: u32 = 1;
+
+/// A batch of primitives: `[n u32]` then `n` `[kind, pos, len]` (kind 0 an
+/// insertion, `len` its text's bytes; 1 a deletion).
+fn read_batch(r: &mut Reader<'_>) -> Result<Vec<Shaped>, String> {
+    let mut at = 0u32;
+    r.list(|r| {
+        let (kind, pos, len) = (r.word()?, r.size()?, r.size()?);
+        let prim = match kind {
+            OT_INS => Shaped::Ins {
+                pos,
+                text: Inserted { len, at },
+            },
+            OT_DEL => Shaped::Del { pos, len },
+            k => return Err(format!("no primitive kind {k}")),
+        };
+        at += 1;
+        Ok(prim)
+    })
+}
+
+/// A batch as [`ot_rebase`] answers it: `[n u32]` then `n` `[kind, pos,
+/// x]`, `x` an insertion's place in the batch given (its text is that
+/// one's), a deletion's length.
+fn write_batch(out: &mut Vec<u32>, batch: &[Shaped]) -> Result<(), String> {
+    out.push(word(batch.len())?);
+    for p in batch {
+        match p {
+            Shaped::Ins { pos, text } => out.extend([OT_INS, word(*pos)?, text.at]),
+            Shaped::Del { pos, len } => out.extend([OT_DEL, word(*pos)?, word(*len)?]),
+        }
+    }
+    Ok(())
+}
+
+/// Edits the server sequenced reaching a replica with edits of its own not
+/// yet sequenced, moved as the editor moves them
+/// ([`fresh_core::ot::rebase`]), in one call per event: `ours` (a list of
+/// batches: those sent, then those not sent), `theirs` (one batch), then
+/// `steps` (a list of batches: the replica's undo and redo steps). Each
+/// batch as `read_batch` reads it: the transform reads only lengths, so no
+/// text crosses. Answers ours moved past theirs, theirs moved past ours (as
+/// they apply to the replica's text), and each step moved past those, in
+/// that order and shape, each batch as `write_batch` writes it.
+///
+/// # Safety
+/// `ptr` points to `len` readable bytes.
+#[no_mangle]
+pub unsafe extern "C" fn ot_rebase(ptr: *const u8, len: u32) -> *const u32 {
+    use fresh_core::ot::{rebase, transform_seqs};
+    with(|m| {
+        // SAFETY: the caller's contract.
+        let b = unsafe { bytes(ptr, len) };
+        let moved = (|| {
+            let mut r = Reader::new(b, "edits");
+            let mut ours = r.list(read_batch)?;
+            let theirs = read_batch(&mut r)?;
+            let steps = r.list(read_batch)?;
+            r.finish()?;
+            let theirs = rebase(ours.iter_mut(), theirs);
+            let mut out = vec![word(ours.len())?];
+            for batch in &ours {
+                write_batch(&mut out, batch)?;
+            }
+            write_batch(&mut out, &theirs)?;
+            out.push(word(steps.len())?);
+            for step in &steps {
+                write_batch(&mut out, &transform_seqs(step, &theirs, false).0)?;
+            }
+            Ok(out)
+        })();
+        m.answer(moved)
+    })
+}
+
 // ---------------------------------------------------------------- editing
 
 /// A JSON call's field `k` as a byte offset into `text`, which it must lie
@@ -1164,70 +1258,6 @@ pub unsafe extern "C" fn status_text(ptr: *const u8, len: u32) -> *const u8 {
 /// prose when `language` is none or `text`. The JSON `{from, to, text,
 /// caret}` out: the bytes of `text` it replaces, what it puts there, and
 /// where the caret goes, all offsets into `text`.
-
-// ---------------------------------------------------------------- operational transform
-
-/// An insertion as [`ot_rebase`] carries it: its length in bytes, and its
-/// place in the batch it came in (the caller keeps its text).
-#[derive(Clone, Copy)]
-struct Inserted {
-    len: usize,
-    at: u32,
-}
-
-impl fresh_core::ot::Inserted for Inserted {
-    fn byte_len(&self) -> usize {
-        self.len
-    }
-}
-
-type Shaped = fresh_core::ot::Primitive<Inserted>;
-
-const OT_INS: u32 = 0;
-const OT_DEL: u32 = 1;
-
-/// A batch of primitives: `[n u32]` then `n` `[kind, pos, len]` (kind 0 an
-/// insertion, `len` its text's bytes; 1 a deletion).
-fn read_batch(r: &mut Reader<'_>) -> Result<Vec<Shaped>, String> {
-    let mut at = 0u32;
-    r.list(|r| {
-        let (kind, pos, len) = (r.word()?, r.size()?, r.size()?);
-        let prim = match kind {
-            OT_INS => Shaped::Ins {
-                pos,
-                text: Inserted { len, at },
-            },
-            OT_DEL => Shaped::Del { pos, len },
-            k => return Err(format!("no primitive kind {k}")),
-        };
-        at += 1;
-        Ok(prim)
-    })
-}
-
-/// A batch as [`ot_rebase`] answers it: `[n u32]` then `n` `[kind, pos,
-/// x]`, `x` an insertion's place in the batch given (its text is that
-/// one's), a deletion's length.
-fn write_batch(out: &mut Vec<u32>, batch: &[Shaped]) -> Result<(), String> {
-    out.push(word(batch.len())?);
-    for p in batch {
-        match p {
-            Shaped::Ins { pos, text } => out.extend([OT_INS, word(*pos)?, text.at]),
-            Shaped::Del { pos, len } => out.extend([OT_DEL, word(*pos)?, word(*len)?]),
-        }
-    }
-    Ok(())
-}
-
-/// Edits the server sequenced reaching a replica with edits of its own not
-/// yet sequenced, moved as the editor moves them
-/// ([`fresh_core::ot::rebase`]), in one call per event: `ours` (a list of
-/// batches: those sent, then those not sent), `theirs` (one batch), then
-/// `steps` (a list of batches: the replica's undo and redo steps). Each
-/// batch as `read_batch` reads it: the transform reads only lengths, so no
-/// text crosses. Answers ours moved past theirs, theirs moved past ours (as
-/// they apply to the replica's text), and each step moved past those, in
-/// that order and shape, each batch as `write_batch` writes it.
 ///
 /// # Safety
 /// `ptr` points to `len` readable bytes.
@@ -1446,31 +1476,6 @@ pub unsafe extern "C" fn word_at(ptr: *const u8, len: u32) -> *const u8 {
             serde_json::to_string(&word).map_err(|e| e.to_string())
         });
         converted(m, out)
-
-pub unsafe extern "C" fn ot_rebase(ptr: *const u8, len: u32) -> *const u32 {
-    use fresh_core::ot::{rebase, transform_seqs};
-    with(|m| {
-        // SAFETY: the caller's contract.
-        let b = unsafe { bytes(ptr, len) };
-        let moved = (|| {
-            let mut r = Reader::new(b, "edits");
-            let mut ours = r.list(read_batch)?;
-            let theirs = read_batch(&mut r)?;
-            let steps = r.list(read_batch)?;
-            r.finish()?;
-            let theirs = rebase(ours.iter_mut(), theirs);
-            let mut out = vec![word(ours.len())?];
-            for batch in &ours {
-                write_batch(&mut out, batch)?;
-            }
-            write_batch(&mut out, &theirs)?;
-            out.push(word(steps.len())?);
-            for step in &steps {
-                write_batch(&mut out, &transform_seqs(step, &theirs, false).0)?;
-            }
-            Ok(out)
-        })();
-        m.answer(moved)
     })
 }
 

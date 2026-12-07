@@ -14,7 +14,7 @@ import { dismissPending, retryPending, startPendingWorkspace } from "./create.ts
 import { buildSshSpec } from "./create_spec.ts";
 import { type DockMenuTarget, type DockNode, type DockUi, type MovePick, configuredDockMode } from "./dock_state.ts";
 import { FOLDER_NODE_PREFIX, SESSION_NODE_PREFIX, assignSessionToFolder, createFolder, customNameFor, dateBucketOf, deleteFolder, dockGroupBy, folderById, folderNodeKey, folderOfSession, isPinned, lastInteractionMs, markSessionActiveToday, ownRootKey, recordInteraction, renameFolder, sessionNodeKey, sessionShortName, setDockGroupBy, setPinned, workspaceCustomName } from "./dock_store.ts";
-import { DOCK_CARD_HEIGHT, DOCK_PROJECT_OVERLAY_KEY, MAIN_MENU_PREFIX, MAIN_MENU_PROJECT_KEY, MIN_LIST_ROWS, PROJECT_MENU_KEY, buildCreateFolderSpec, buildDockMenuSpec, buildDockSpec, buildMainMenuSpec, clampMenuIndex, dockNodeAt, dockWidth, dropFolderFor, filterSessions, hasLocalFolder, projectMenuKeys, workspaceFolderMissing } from "./dock_view.ts";
+import { DOCK_CARD_HEIGHT, DOCK_PROJECT_OVERLAY_KEY, MAIN_MENU_PREFIX, MAIN_MENU_PROJECT_KEY, MIN_LIST_ROWS, PROJECT_MENU_KEY, buildCreateFolderSpec, buildDockMenuSpec, buildDockSpec, buildMainMenuSpec, clampMenuIndex, mainMenuChoice, dockNodeAt, dockWidth, dropFolderFor, filterSessions, hasLocalFolder, projectMenuKeys, workspaceFolderMissing } from "./dock_view.ts";
 import { openExplainPopup, renderExplainPopup } from "./explain.ts";
 import { EXTERNAL_FOLDERS_KEY, type ExternalUpdate, LIVE_NODE_PREFIX, applyExternalUpdate, desktopLink, dockExpandedKeys, externalCommand, externalFeed, externalFolderOf, externalFoldersMap, externalGroupKey, externalPlan, folderKeyExpanded, isExternalFolder, isSyntheticFolder, isViewFolder, liveByKey, openLiveOutside, setFolderKeyExpanded, teleportedWorkspace } from "./external.ts";
 import { openForm, openWorkspaceForm, renderForm } from "./form.ts";
@@ -655,7 +655,7 @@ export function runDockMenuOption(dk: DockUi, optKey: string): void {
     return;
   }
   // The settings flip in place and the menu stays up, so a second choice
-  // is one key away; its `●` marks move with the flip. Each goes through
+  // is one key away; its marks move with the flip. Each goes through
   // the published verb, so the menu and a script take the same path.
   if (optKey === "main:view:compact" || optKey === "main:view:card") {
     apiSetDockView(dk, optKey === "main:view:card" ? "card" : "compact");
@@ -1943,10 +1943,15 @@ export function routeMainMenuEvent(dk: DockUi, e: WidgetEvt): boolean {
     applyProjectFilter(dk, projectMenuKeys(dk)[index] ?? "");
     return true;
   }
-  if (e.event_type === "activate" && typeof e.widget_key === "string" && e.widget_key.startsWith(MAIN_MENU_PREFIX)) {
-    runDockMenuOption(dk, e.widget_key.slice(MAIN_MENU_PREFIX.length));
+  if (typeof e.widget_key !== "string" || !e.widget_key.startsWith(MAIN_MENU_PREFIX)) return true;
+  const key = e.widget_key.slice(MAIN_MENU_PREFIX.length);
+  // An action pressed, or a switch flipped: the option itself. A choice
+  // changed: the option it now names.
+  if (e.event_type === "activate" || e.event_type === "toggle") runDockMenuOption(dk, key);
+  if (e.event_type === "change") {
+    const opt = mainMenuChoice(dk, key, Number(((e.payload ?? {}) as Record<string, unknown>).index ?? -1));
+    if (opt !== null) runDockMenuOption(dk, opt);
   }
-  return true;
   return true;
 }
 

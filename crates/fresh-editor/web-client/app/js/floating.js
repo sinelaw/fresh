@@ -186,7 +186,7 @@ export class Floats {
         e.preventDefault();
         if (!modal) this.cancel(f);
       });
-      b.open("div", "box", "float-box " + f.place + (f.frameless ? " frameless" : ""));
+      b.open("div", "box", "float-box " + f.place + (f.frameless ? " frameless" : "") + (f.fill ? " fill" : ""));
       b.on("mousedown", (e) => { e.stopPropagation(); });
       if (modal) {
         b.style("width", `${f.args.width_pct}%`);

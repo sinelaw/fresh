@@ -10,7 +10,6 @@
 import * as fresh from "../js/api.js";
 import * as ui from "../js/ui.js";
 import { listOf } from "../js/maybe.js";
-import { textWidth } from "../js/clusters.js";
 
 // A row of the tree.
 /** type Row = {
@@ -246,13 +245,15 @@ export function activate(app) {
   const rowNode = (r) => {
     const x = t.slots.get(r.path);
     const dim = r.ignored || cutPending(r);
-    const lead = " ".repeat(r.depth * 2) + (r.dir ? (t.open.has(r.path) ? "▾ " : "▸ ") : "  ");
-    const out = [ui.text({ ...ui.TEXT, mono: true, dim }, lead)];
+    const out = [ui.twisty(r.depth, r.dir ? (t.open.has(r.path) ? "open" : "closed") : "leaf")];
     if (x !== undefined) {
-      for (const l of listOf(x.leading)) out.push(ui.text({ ...ui.TEXT, mono: true, dim, color: listOf(l.fg) }, l.text + " ".repeat(Math.max(0, l.width - textWidth(l.text)))));
+      // The slot is a box of its own, so the names after it line up.
+      for (const l of listOf(x.leading)) out.push(ui.text({ ...ui.TEXT, class: "ui-slot", mono: true, dim, color: listOf(l.fg) }, l.text));
     }
     const name = x === undefined || dim ? [] : listOf(x.name);
-    out.push(ui.text({ ...ui.TEXT, mono: true, dim, color: name }, r.name));
+    // A name in the chrome's face, as the other side panels' rows; the
+    // slots (glyphs, a status letter) stay monospace so they line up.
+    out.push(ui.text({ ...ui.TEXT, dim, color: name }, r.name));
     if (x !== undefined) {
       for (const t of listOf(x.trailing)) {
         const tip = listOf(x.tooltip).map((tt) => [tt.title, ...tt.lines].join("\n")).at(0) ?? "";

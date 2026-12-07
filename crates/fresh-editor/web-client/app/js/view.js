@@ -1243,6 +1243,9 @@ export class Pane {
     const h = this.size.sb;
     this.thumbEl.style.top = `${frac * h}px`;
     this.thumbEl.style.height = `${Math.max(16, size * h)}px`;
+    // The whole of it in view: a thumb as long as the track says nothing.
+    if (size >= 1 && frac <= 0) this.scrollbarEl.classList.add("fits");
+    else this.scrollbarEl.classList.remove("fits");
     this.renderMarks(v, h);
   }
 

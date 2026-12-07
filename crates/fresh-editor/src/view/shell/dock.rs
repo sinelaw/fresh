@@ -164,6 +164,7 @@ fn column(interior: Option<super::panel::Interior>) -> Node<UiMsg> {
                     reveal: i.reveal.clone(),
                     avail_height: i.avail_height,
                     fill: false,
+                    hugs: false,
                     scrollbar_reveal: i.scrollbar_reveal,
                     surface: super::widgets::panel_surface(),
                     markdown: i.markdown.as_ref().map(|m| m.ctx()),
@@ -365,8 +366,12 @@ pub fn blur_observer(width: u16, frame: Node<UiMsg>) -> Node<UiMsg> {
     gesture(frame).on_capture(
         GestureKind::Press,
         Rc::new(move |e: &Event| {
-            (e.button == MouseButton::Left && e.pos.x >= width as i32)
-                .then_some(UiMsg::Ui(UiFact::DockBlur))
+            (e.button == MouseButton::Left && e.pos.x >= width as i32).then(|| {
+                UiMsg::Ui(UiFact::DockBlur {
+                    x: e.pos.x.clamp(0, u16::MAX as i32) as u16,
+                    y: e.pos.y.clamp(0, u16::MAX as i32) as u16,
+                })
+            })
         }),
     )
 }
@@ -616,7 +621,7 @@ mod tests {
         assert!(
             got.msgs
                 .iter()
-                .any(|m| matches!(m, UiMsg::Ui(UiFact::DockBlur))),
+                .any(|m| matches!(m, UiMsg::Ui(UiFact::DockBlur { .. }))),
             "outside the column, got {:?}",
             got.msgs
         );
@@ -663,6 +668,7 @@ mod tests {
             full_width: false,
             hover_style: None,
             style: None,
+            hint: None,
         };
         let spec = WidgetSpec::Col {
             children: vec![button("one", "one"), button("two", "two")],

@@ -94,10 +94,12 @@ export function agentQuestionLine(rs: AgentStateRules, s: AgentSession): string 
   return agentQuestionMatch(rs, s)?.line ?? null;
 }
 
-// Work nobody has seen, as the server tells it — unless the window is the
-// one in front, whose work is seen as it happens.
+// Work nobody has seen, as the server tells it, or a turn the agent reported
+// ending out of sight — unless the window is the one in front, whose work is
+// seen as it happens.
 function unseenWork(rs: AgentStateRules, s: AgentSession): boolean {
-  return readingFor(rs, s)?.terminal?.worked === true && s.id !== editor.activeWindow();
+  const worked = readingFor(rs, s)?.terminal?.worked === true || s.reportedUnseen === true;
+  return worked && s.id !== editor.activeWindow();
 }
 
 export function explainState(rs: AgentStateRules, s: AgentSession): StateExplanation {

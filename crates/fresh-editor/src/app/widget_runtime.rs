@@ -1512,6 +1512,7 @@ mod tests {
             full_width: false,
             hover_style: None,
             style: None,
+            hint: None,
         }
     }
 

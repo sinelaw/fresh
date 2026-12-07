@@ -35,20 +35,23 @@
  *   | {kind: "row", key: String, children: WSpec[], wrap: Boolean, justifyEnd: Boolean}
  *   | {kind: "col", key: String, children: WSpec[]}
  *   | {kind: "hintBar", key: String, entries: WHint[]}
- *   | {kind: "label", key: String, text: String, segments: WSegment[], style: Style | Null, labelWidth: Number, wrap: Boolean, elide: String, role: String}
+ *   | {kind: "label", key: String, text: String, segments: WSegment[], style: Style | Null, labelWidth: Number, caption: String, wrap: Boolean, elide: String, role: String}
  *   | {kind: "raw", key: String, entries: Entry[]}
  *   | {kind: "toggle", key: String, checked: Boolean, label: String, labelFirst: Boolean, labelWidth: Number, disabled: Boolean, indeterminate: Boolean}
  *   | {kind: "dropdown", key: String, options: String[], selectedIndex: Number, label: String, labelWidth: Number, placeholder: String}
  *   | {kind: "radio", key: String, options: String[], selectedIndex: Number, label: String, labelWidth: Number}
- *   | {kind: "button", key: String, label: String, intent: String, disabled: Boolean, focusable: Boolean, bare: Boolean, fullWidth: Boolean, style: Style | Null, hoverStyle: Style | Null}
+ *   | {kind: "button", key: String, label: String, intent: String, disabled: Boolean, focusable: Boolean, bare: Boolean, fullWidth: Boolean, style: Style | Null, hoverStyle: Style | Null, hint: String}
  *   | {kind: "spacer", key: String, cols: Number, flex: Boolean}
- *   | {kind: "divider", key: String, ch: String, style: Style | Null}
+ *   | {kind: "divider", key: String, ch: String, style: Style | Null, title: String}
  *   | {kind: "list", key: String, items: Entry[], itemSpecs: WSpec[], itemKeys: String[], selectedIndex: Number, visibleRows: Number, focusable: Boolean, typeAhead: Boolean}
- *   | {kind: "tree", key: String, nodes: WNode[], itemKeys: String[], selectedIndex: Number, visibleRows: Number, expandedKeys: String[], checkable: Boolean, itemHeight: Number, cardBorders: Boolean, indentCols: Number, toggleOnClick: Boolean}
+ *   | {kind: "tree", key: String, nodes: WNode[], itemKeys: String[], selectedIndex: Number, visibleRows: Number, expandedKeys: String[], checkable: Boolean, itemHeight: Number, cardBorders: Boolean, indentCols: Number, toggleOnClick: Boolean, columns: WTableColumn[]}
  *   | {kind: "text", key: String, value: String, cursorByte: Number, label: String, placeholder: String, rows: Number, minRows: Number, maxRows: Number, fieldWidth: Number, fullWidth: Boolean, completions: String[], labelWidth: Number, readOnly: Boolean, combo: Boolean, markdown: Boolean}
  *   | {kind: "labeledSection", key: String, label: String, child: WSpec, widthPct: Number, widthCols: Number, hoverStyle: Style | Null}
  *   | {kind: "board", key: String, columns: WColumn[], selected: String}
- *   | {kind: "overlay", key: String, child: WSpec} */
+ *   | {kind: "overlay", key: String, child: WSpec}
+ *   | {kind: "tabs", key: String, tabs: WTab[], selectedIndex: Number} */
+// A tab of a `tabs` widget: what it says, and its key ("" for none).
+/** type WTab = {label: String, hint: String} */
 // A board's column: its key (what `move` names it by), its heading, the
 // theme key of the rule under it ("" for the border's colour), what an
 // empty one says, and its cards.
@@ -63,8 +66,9 @@
 // it can be dragged to another place.
 /** type WCard = {key: String, lines: Entry[], draggable: Boolean} */
 // A tree's node: its row, how deep it is, whether it has children, its
-// check box (none: no box), the rows under it, and the plugin's action of
-// its hover `⋯` (none: none).
+// check box (none: no box), the rows under it, the plugin's action of
+// its hover `⋯` (none: none), and its cells when the tree is a table
+// (none: drawn from its row across the table).
 /** type WNode = {
  *   text: Entry,
  *   depth: Number,
@@ -74,7 +78,12 @@
  *   checked: Boolean | Null,
  *   extraLines: Entry[],
  *   action: String | Null,
+ *   cells: WSegment[],
  * } */
+// A table's column (a tree's `columns`): its title, which end of a cell
+// too wide for it goes ("tail" keeps the head, "head" the tail), and the
+// most it grows, in characters (0: no cap).
+/** type WTableColumn = {title: String, elide: String, maxWidth: Number} */
 /** type WHint = {keys: String, label: String} */
 /** type WSegment = {text: String, style: Style | Null} */
 
@@ -1118,6 +1127,7 @@
  *   | {kind: "col", props: BoxProps, children: UINode[]}
  *   | {kind: "spacer"}
  *   | {kind: "text", props: TextProps, text: String}
+ *   | {kind: "twisty", depth: Number, state: String}
  *   | {kind: "prose", props: BoxProps, md: String}
  *   | {kind: "button", props: ButtonProps, label: String}
  *   | {kind: "toggle", props: ToggleProps, label: String}
@@ -1540,6 +1550,8 @@
 // The palette's rows for commands (`keys`: the keys bound to it, none for
 // most) and open buffers (`stored`: the server keeps it; `path`: its
 // file's, a list of at most one: none while untitled).
+// A command as the palette lists it; `keys`: its key as people write it
+// ("Ctrl+Alt+Up"), a list of at most one.
 /** type PaletteCommand = {title: String, keys: String[], source: String, run: () => Undefined} */
 /** type PaletteBuffer = {
  *   name: String,

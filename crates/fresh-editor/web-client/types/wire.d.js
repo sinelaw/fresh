@@ -5,9 +5,30 @@
 // Do not edit: change the Rust types and generate it again (CI checks it
 // is current).
 
+// What a [`Call`] answers when it succeeds.
+/** type Answer =
+ *   | {kind: "done"}
+ *   | {kind: "style", value: PathStyle}
+ *   | {kind: "bytes", value: Bytes}
+ *   | {kind: "count", value: Number}
+ *   | {kind: "digest", value: ContentDigest}
+ *   | {kind: "metadata", value: FileMetadata}
+ *   | {kind: "entries", value: FsDirEntry[]}
+ *   | {kind: "path", value: HostPathBuf}
+ *   | {kind: "paths", value: HostPathBuf[]}
+ *   | {kind: "bool", value: Boolean}
+ *   | {kind: "uid", value: Number}
+ *   | {kind: "matches", value: SearchMatch[]}
+ *   | {kind: "handle", value: Number}
+ *   | {kind: "position", value: Number}
+ *   | {kind: "walked", value: {entries: Walked[], end: Boolean}} */
+
 /** type BaselineId = {baseline: Number} */
 
 /** type BaselineLines = {lines: String[][]} */
+
+// Bytes, base64 on the wire.
+/** type Bytes = String */
 
 // What a program drew: the cells it takes, and the picture of them, a PNG
 // of `width` × `height` pixels (the cells at the cell size asked).
@@ -21,6 +42,11 @@
 
 // The file's mtime (ms since the epoch) when it changed; none when not.
 /** type ChangedOnDisk = {mtime_ms: Number | Null} */
+
+/** type Changes = {version: Number, chunks: Chunk[]} */
+
+// `original_len` bytes of the file at `offset` replaced by `content`.
+/** type Chunk = {offset: Number, original_len: Number, content: Text} */
 
 // A document let go: whether it was dropped, and else how many other
 // clients still hold it.
@@ -109,6 +135,12 @@
  *   selection: [Number, Number | Null] | Null,
  * } */
 
+// A file's size and the SHA-256 of its bytes: enough to tell whether it
+// still holds bytes seen earlier, without keeping them. SHA-256 so the
+// answer is the same on any host and in any release — a remote agent
+// computes it where the file lives ([`FileSystem::content_digest`]).
+/** type ContentDigest = {size: Number, sha256: Number[]} */
+
 /** type Copied = {path: String} */
 
 // Result of a host-side baseline diff (`diffAgainstBaseline` /
@@ -186,6 +218,9 @@
 
 /** type Entries = {entries: Json[]} */
 
+// Type of filesystem entry
+/** type EntryType = "File" | "Directory" | "Symlink" */
+
 /** type EnvValue = {value: String | Null} */
 
 /** type Expanded = {texts: String[]} */
@@ -208,13 +243,46 @@
 
 /** type ExplorerTooltip = {title: String, lines: String[]} */
 
+// Whether the save was recorded (never for a file the server reaches on
+// another host, whose state the next start cannot take).
+/** type ExternalSave = {journaled: Boolean} */
+
+// Why a [`Call`] failed: the filesystem's error, as the editor reads it
+// (its kind kept), or that a replacement would not be the same file.
+/** type Failure =
+ *   | {io: {kind: String, message: String}}
+ *   | {identity_not_preserved: {hard_links: Boolean, message: String}} */
+
 /** type FileBytes = {data64: String} */
+
+// Metadata about a file or directory
+/** type FileMetadata = {
+ *   size: Number,
+ *   modified: {secs_since_epoch: Number, nanos_since_epoch: Number} | Null,
+ *   permissions: FilePermissions | Null,
+ *   is_hidden: Boolean,
+ *   is_readonly: Boolean,
+ *   uid: Number | Null,
+ *   gid: Number | Null,
+ * } */
+
+// Opaque file permissions wrapper
+/** type FilePermissions = Number */
 
 /** type FileText = {text: String} */
 
 /** type Files = {files: String[]} */
 
 /** type Found = {pos: Number | Null} */
+
+// A directory entry returned by `read_dir`
+/** type FsDirEntry = {
+ *   path: HostPathBuf,
+ *   name: String,
+ *   entry_type: EntryType,
+ *   metadata: FileMetadata | Null,
+ *   symlink_target_is_dir: Boolean,
+ * } */
 
 /** type GlobalState = {state: Dict<Dict<Json>>} */
 
@@ -224,6 +292,9 @@
 // (`*Fresh Manual*`): its text as drawn (the escape codes in it hidden, as
 // the editor's renderer hides them) and the styles those codes give it.
 /** type HelpManual = {name: String, text: String, styles: StyledRange[]} */
+
+// An owned path belonging to some filesystem. The borrowed form is [`HostPath`].
+/** type HostPathBuf = String */
 
 /** type Indentation = {tab_size: Number, use_tabs: Boolean} */
 
@@ -258,7 +329,15 @@
 // tree-sitter knows).
 /** type NamedLanguage = {language: String | Null, syntax: String | Null} */
 
+// What the editor's Enter reads of a language's configuration: whether it
+// auto-indents, the language's own indentation patterns
+// (`languages.<id>.indent`), and its edit rules (`languages.<id>.edit_rules`).
+/** type NewLineConfig = {auto_indent: Boolean, indent: Json, edit_rules: Json[]} */
+
 /** type ParsedKeys = {keys: (String | Null)[], labels: (String | Null)[]} */
+
+// Which platform's rules a path follows.
+/** type PathStyle = "Posix" | "Windows" */
 
 /** type PipeOpened = {proc: Number} */
 
@@ -281,6 +360,10 @@
  *   dock_open: Boolean,
  * } */
 
+// The documents `doc.recover` brought text back into: those asked about,
+// and the untitled copies made beside them.
+/** type Recovered = {docs: UnshownDoc[]} */
+
 // The latest release's notes. Returned by `editor.releaseNotes()`.
 /** type ReleaseNotes = {version: String, markdown: String} */
 
@@ -291,6 +374,16 @@
 /** type ResolvedConfig = {config: Json} */
 
 /** type ScratchToken = {token: String | Null, path: String | Null} */
+
+// A single search match with position and context.
+/** type SearchMatch = {
+ *   byte_offset: Number,
+ *   length: Number,
+ *   line: Number,
+ *   column: Number,
+ *   context: String,
+ *   context_offset: Number,
+ * } */
 
 /** type SerializedCursor = {position: Number, anchor: Number | Null, sticky_column: Number} */
 
@@ -459,6 +552,9 @@
 
 // Where the cursor may move beyond the end of a line (virtual space).
 /** type VirtualSpaceMode = "off" | "block" | "on" */
+
+// One entry a walk reported: `WalkEntry`, owning its path.
+/** type Walked = {path: HostPathBuf, rel: String, entry_type: EntryType, metadata: FileMetadata} */
 
 /** type Watching = {watch: Number} */
 

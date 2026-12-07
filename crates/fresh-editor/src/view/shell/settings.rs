@@ -962,6 +962,7 @@ fn control(c: &Card, band: &str) -> Node<UiMsg> {
             reveal: fresh_ui::behavior::anchor::Anchor::new(),
             avail_height: None,
             fill: false,
+            hugs: false,
             scrollbar_reveal: None,
             surface: surface.clone(),
             // As in `entry.rs`: a settings control is never a markdown

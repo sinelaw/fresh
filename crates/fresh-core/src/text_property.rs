@@ -185,6 +185,17 @@ pub struct TextPropertyEntry {
     /// Applied by `normalize_widths`, as `pad_to_chars` is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub truncate_to_chars: Option<u32>,
+    /// **The row's end group**: styled pieces drawn flush against the end
+    /// of the row, whatever its width — a card's status, a count, a key.
+    /// The row's own text (`text` / `segments`) takes the room that is left
+    /// and is what gives way when there is too little: it is cut (or faded,
+    /// with the `fadeTail` property), and the end group stays whole.
+    ///
+    /// Where the row is drawn decides the gap: the terminal pads between
+    /// the two groups to its width (`normalize_widths`), the browser lays
+    /// them out as a flexible start and an end that does not shrink.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub trailing: Vec<StyledSegment>,
 }
 
 impl TextPropertyEntry {
@@ -228,6 +239,10 @@ impl TextPropertyEntry {
                 .collect(),
             pad_to_chars: width("padToChars"),
             truncate_to_chars: width("truncateToChars"),
+            trailing: list("trailing")
+                .into_iter()
+                .filter_map(|v| serde_json::from_value(v).ok())
+                .collect(),
         })
     }
 
@@ -241,13 +256,16 @@ impl TextPropertyEntry {
             segments: Vec::new(),
             pad_to_chars: None,
             truncate_to_chars: None,
+            trailing: Vec::new(),
         }
     }
 
     /// Resolve `segments` (if any) into `text` plus inline overlays,
     /// then apply `truncate_to_chars`, then `pad_to_chars`, then
     /// convert any `unit: Char` overlays to byte offsets against the
-    /// resulting `text`. Idempotent: an entry with no segments,
+    /// resulting `text`, then append the `trailing` group (its start
+    /// recorded as `align: "between"` + `splitByte`, which the terminal's
+    /// row fitting reads). Idempotent: an entry with no segments,
     /// pad/truncate hints, or char-unit overlays is left untouched.
     ///
     /// Truncation rounds the byte cut to a UTF-8 codepoint boundary.
@@ -256,42 +274,10 @@ impl TextPropertyEntry {
     pub fn normalize_widths(&mut self) {
         if !self.segments.is_empty() {
             // Segments are authoritative: replace any pre-existing
-            // `text`. Per-segment style becomes a Char-unit overlay
-            // covering the segment; nested overlays shift by the
-            // segment's start in their declared unit.
+            // `text`.
             let segments = std::mem::take(&mut self.segments);
             self.text.clear();
-            let mut char_cursor: usize = 0;
-            let mut byte_cursor: usize = 0;
-            for seg in segments {
-                let seg_chars = seg.text.chars().count();
-                let seg_bytes = seg.text.len();
-                if let Some(style) = seg.style {
-                    self.inline_overlays.push(InlineOverlay {
-                        start: char_cursor,
-                        end: char_cursor + seg_chars,
-                        style,
-                        properties: HashMap::new(),
-                        unit: OffsetUnit::Char,
-                    });
-                }
-                for mut o in seg.overlays {
-                    match o.unit {
-                        OffsetUnit::Char => {
-                            o.start += char_cursor;
-                            o.end += char_cursor;
-                        }
-                        OffsetUnit::Byte => {
-                            o.start += byte_cursor;
-                            o.end += byte_cursor;
-                        }
-                    }
-                    self.inline_overlays.push(o);
-                }
-                self.text.push_str(&seg.text);
-                char_cursor += seg_chars;
-                byte_cursor += seg_bytes;
-            }
+            self.push_segments(segments);
         }
 
         if let Some(max_chars) = self.truncate_to_chars {
@@ -332,6 +318,25 @@ impl TextPropertyEntry {
             }
         }
 
+        self.char_overlays_to_bytes();
+        if !self.trailing.is_empty() {
+            // The end group follows the row's text, and the row says where
+            // it starts: the terminal's row fitting (`fit_between_row`)
+            // keeps it whole against the row's end and gives the text what
+            // is left.
+            let split = self.text.len();
+            let trailing = std::mem::take(&mut self.trailing);
+            self.push_segments(trailing);
+            self.properties
+                .insert("align".to_string(), serde_json::json!("between"));
+            self.properties
+                .insert("splitByte".to_string(), serde_json::json!(split));
+            self.char_overlays_to_bytes();
+        }
+    }
+
+    /// Every `unit: Char` overlay as byte offsets into `text` as it is now.
+    fn char_overlays_to_bytes(&mut self) {
         let needs_conversion = self
             .inline_overlays
             .iter()
@@ -382,6 +387,43 @@ impl TextPropertyEntry {
             unit: OffsetUnit::Byte,
         });
         self
+    }
+
+    /// Append `segments` to `text`: each styled segment's style becomes a
+    /// Char-unit overlay over it, and its nested overlays shift by where it
+    /// lands, in their declared unit.
+    fn push_segments(&mut self, segments: Vec<StyledSegment>) {
+        let mut char_cursor: usize = self.text.chars().count();
+        let mut byte_cursor: usize = self.text.len();
+        for seg in segments {
+            let seg_chars = seg.text.chars().count();
+            let seg_bytes = seg.text.len();
+            if let Some(style) = seg.style {
+                self.inline_overlays.push(InlineOverlay {
+                    start: char_cursor,
+                    end: char_cursor + seg_chars,
+                    style,
+                    properties: HashMap::new(),
+                    unit: OffsetUnit::Char,
+                });
+            }
+            for mut o in seg.overlays {
+                match o.unit {
+                    OffsetUnit::Char => {
+                        o.start += char_cursor;
+                        o.end += char_cursor;
+                    }
+                    OffsetUnit::Byte => {
+                        o.start += byte_cursor;
+                        o.end += byte_cursor;
+                    }
+                }
+                self.inline_overlays.push(o);
+            }
+            self.text.push_str(&seg.text);
+            char_cursor += seg_chars;
+            byte_cursor += seg_bytes;
+        }
     }
 
     /// Push a styled segment. After `normalize_widths` runs, the

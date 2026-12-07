@@ -3,7 +3,7 @@
 // Lifecycle actions: Stop, Archive, Delete and Unarchive, what each is
 // allowed on, and the words of their confirmation.
 
-import { type WidgetSpec, button, col, endRow, label, spacer, styledRow, toggle } from "../lib/widgets.ts";
+import { type WidgetSpec, button, col, endRow, label, spacer, toggle } from "../lib/widgets.ts";
 import { FRESH_CLI_ALLOW_SCRIPT } from "./agents.ts";
 import { archivedPathFor, archivedRepoRoot, loadArchiveManifest, saveArchiveManifest } from "./archive.ts";
 import { type DockStore, sessionShortName } from "./dock_store.ts";
@@ -215,22 +215,16 @@ export function buildConfirmBody(
   const cap = capAction(action);
   const existing = ids.filter((id) => hasSession(lc.sessions, id));
   const ss = existing[0] !== undefined ? getSession(lc.sessions, existing[0]) : undefined;
-  const entries: TextPropertyEntry[] = [
-    styledRow([
-      {
-        text: editor.t("confirm.single_header", { cap, name: ss ? sessionShortName(lc.dockStore, ss) : "" }),
-        style: { bold: true },
-      },
-    ]),
+  // What it is, what it will do (one line each, wrapped to the box), and a
+  // warning when files are going: rows the host lays out, not text.
+  const rows: WidgetSpec[] = [
+    label(editor.t("confirm.single_header", { cap, name: ss ? sessionShortName(lc.dockStore, ss) : "" }), { role: "title", wrap: true }),
   ];
   const worktree = action === "delete" && confirmTouchesWorktree(lc, existing);
   const unreachable = worktree && confirmHasUnreachableRemote(lc, existing);
-  entries.push(
-    styledRow([{ text: "" }]),
-    styledRow([{ text: editor.t("confirm.this_will") }]),
-  );
+  rows.push(spacer(0), label(editor.t("confirm.this_will"), { wrap: true }));
   for (const line of confirmActionLines(lc, action, worktree, unreachable)) {
-    entries.push(styledRow([{ text: line }]));
+    rows.push(line === "" ? spacer(0) : label(line, { wrap: true }));
   }
   // **Only when files are actually going.** Delete removes nothing on disk for
   // an in-place session, and nothing when the worktree is being kept, so in
@@ -238,18 +232,10 @@ export function buildConfirmBody(
   // warning that cries wolf is worse than none, because the one that matters
   // stops being read.
   if (action === "delete" && worktree && lc.confirmRemoveWorktree && !unreachable) {
-    entries.push(
-      styledRow([{ text: "" }]),
-      styledRow([
-        {
-          text: editor.t("confirm.uncommitted_lost"),
-          style: { fg: "diagnostic.error_fg", bold: true },
-        },
-      ]),
-    );
+    rows.push(spacer(0), label(editor.t("confirm.uncommitted_lost"), { role: "error", wrap: true }));
   }
   return col(
-    { kind: "raw", entries },
+    ...rows,
     // Only rendered when there is a worktree to remove: on an in-place or
     // shared-tree session the control would be a switch wired to nothing.
     // Checked by default, because removing it is what Delete has always

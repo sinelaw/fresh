@@ -956,6 +956,9 @@ impl Workspace {
         // what is on `PATH`), once the workspace was trusted here.
         let on_host = op == msg::ProcRun::OP && m.get("host") == Some(&Value::Bool(true));
         let allowed = trusted || (on_host && self.runs_host_programs());
+        // Files are read and written whatever the trust (`fs.*`, and every
+        // `fs.call` but `sudo_write`, which runs `sudo`: refused in its
+        // `Op`).
         if !allowed && msg::operation(op).is_some_and(|o| o.runs) {
             fail!(
                 Untrusted,
@@ -1073,31 +1076,15 @@ impl Workspace {
             msg::FsRename::OP => self.serve::<msg::FsRename>(client, m)?,
             msg::FsDelete::OP => self.serve::<msg::FsDelete>(client, m)?,
             msg::FsCopy::OP => self.serve::<msg::FsCopy>(client, m)?,
-            msg::SearchBegin::OP => {
-                let r: msg::SearchBegin = args(op, m)?;
-                self.begin_search(client, r);
-                json!(msg::Empty {})
-            }
-            msg::SearchCancel::OP => {
-                let r: msg::SearchCancel = args(op, m)?;
-                self.searches.cancel(client, r.search);
-                json!(msg::Empty {})
-            }
+            msg::FsCall::OP => self.serve::<msg::FsCall>(client, m)?,
+            msg::SearchBegin::OP => self.serve::<msg::SearchBegin>(client, m)?,
+            msg::SearchCancel::OP => self.serve::<msg::SearchCancel>(client, m)?,
             msg::DocExpand::OP => {
                 let r: msg::DocExpand = args(op, m)?;
                 json!(self.expand(r)?)
             }
-            msg::FsWatch::OP => {
-                let r: msg::FsWatch = args(op, m)?;
-                json!(msg::Watching {
-                    watch: self.watches.add(ws, client, ws.resolve(&r.path))
-                })
-            }
-            msg::FsUnwatch::OP => {
-                let r: msg::FsUnwatch = args(op, m)?;
-                self.watches.remove(r.watch);
-                json!(msg::Empty {})
-            }
+            msg::FsWatch::OP => self.serve::<msg::FsWatch>(client, m)?,
+            msg::FsUnwatch::OP => self.serve::<msg::FsUnwatch>(client, m)?,
             msg::BaselineRegister::OP => {
                 let r: msg::BaselineRegister = args(op, m)?;
                 let path = ws.resolve(&r.path);
@@ -1208,6 +1195,7 @@ impl Workspace {
                 })
             }
             msg::DocUnshown::OP => self.serve::<msg::DocUnshown>(client, m)?,
+            msg::DocRecover::OP => self.serve::<msg::DocRecover>(client, m)?,
             msg::DocUnsaved::OP => {
                 let r: msg::DocUnsaved = args(op, m)?;
                 let mut docs = self.docs.lock().unwrap();
@@ -1245,6 +1233,14 @@ impl Workspace {
             msg::DocChangedOnDisk::OP => self.serve::<msg::DocChangedOnDisk>(client, m)?,
             msg::DocSavedExternally::OP => self.serve::<msg::DocSavedExternally>(client, m)?,
             msg::DocTornWrite::OP => self.serve::<msg::DocTornWrite>(client, m)?,
+            msg::DocBeginExternalSave::OP => self.serve::<msg::DocBeginExternalSave>(client, m)?,
+            msg::DocAbandonExternalSave::OP => {
+                self.serve::<msg::DocAbandonExternalSave>(client, m)?
+            }
+            msg::DocChanges::OP => self.serve::<msg::DocChanges>(client, m)?,
+            msg::DiskPace::OP => self.serve::<msg::DiskPace>(client, m)?,
+            msg::DiskCheck::OP => self.serve::<msg::DiskCheck>(client, m)?,
+            msg::RecoveryWrite::OP => self.serve::<msg::RecoveryWrite>(client, m)?,
 
             msg::TermOpen::OP => {
                 let r: msg::TermOpen = args(op, m)?;
@@ -1283,6 +1279,7 @@ impl Workspace {
                 };
                 json!(msg::TermOpened { term })
             }
+            msg::TermProcessesGet::OP => self.serve::<msg::TermProcessesGet>(client, m)?,
             msg::TermInput::OP => {
                 self.worked();
                 let r: msg::TermInput = args(op, m)?;
@@ -1359,30 +1356,6 @@ impl Workspace {
                         r.env,
                         r.cwd.as_deref(),
                         None
-                    )?
-                })
-            }
-            // The editor's own remote agent, for a client that reads the
-            // workspace's files through it: the server's program, not the
-            // workspace's, so a restricted workspace runs it too.
-            msg::AgentOpen::OP => {
-                let _: msg::AgentOpen = args(op, m)?;
-                let source = crate::services::remote::AGENT_SOURCE;
-                let bootstrap = format!(
-                    "import sys;exec(sys.stdin.buffer.read({}).decode())",
-                    source.len()
-                );
-                let args = vec!["-u".to_string(), "-c".to_string(), bootstrap];
-                json!(msg::PipeOpened {
-                    proc: self.procs.pipe(
-                        self.room.clone(),
-                        ws,
-                        client,
-                        "python3",
-                        &args,
-                        Vec::new(),
-                        None,
-                        Some(source.as_bytes())
                     )?
                 })
             }
@@ -3886,6 +3859,9 @@ mod tests {
     fn what_a_language_server_offers_reaches_every_client() {
         let (_dir, orch, s) = app(true);
         let (c, mut rx) = client(&orch);
+        // A page working in the workspace (its events reach the clients that
+        // named it).
+        orch.ask(&c, "workspace.hello", &json!({})).unwrap();
         let caps = json!({"documentHighlightProvider": null});
         assert!(s.lsp.start("python", &fake_lsp(caps)).is_some());
         let ev = event(&mut rx, "lsp.status", Duration::from_secs(10)).unwrap();
@@ -3905,7 +3881,8 @@ mod tests {
             "{offers}"
         );
         // A page opened later reads it in `hello`.
-        let hello = orch.ask(&c, "workspace.hello", &json!({})).unwrap();
+        let (later, _later_rx) = client(&orch);
+        let hello = orch.ask(&later, "workspace.hello", &json!({})).unwrap();
         assert_eq!(&hello["servers"]["python"]["offers"], offers);
         // Registered later: offered from then on, until unregistered.
         let offered = |rx: &mut tokio::sync::mpsc::UnboundedReceiver<

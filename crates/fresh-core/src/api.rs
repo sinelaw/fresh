@@ -2410,6 +2410,20 @@ pub struct HintEntry {
     pub priority: Option<u8>,
 }
 
+/// One tab of a `Tabs` widget.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+#[ts(export, rename_all = "camelCase")]
+pub struct TabEntry {
+    /// What the tab says.
+    pub label: String,
+    /// The key that chooses it, as the editor names it (`"Alt+1"`), shown
+    /// on the tab after its name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub hint: Option<String>,
+}
+
 /// Default for `TextInput::cursor_byte` when the plugin doesn't
 /// supply one. -1 ⇒ "no cursor visible" (the field is unfocused
 /// or read-only).
@@ -2661,7 +2675,8 @@ pub struct TableCell {
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 #[ts(export, rename_all = "camelCase")]
 pub struct TableColumn {
-    /// The header row's title over this column.
+    /// The header row's title over this column. A table whose columns
+    /// are all untitled has no header row.
     #[serde(default)]
     pub title: String,
     /// Which end of a cell too wide for its column goes: `head` keeps the
@@ -2860,6 +2875,24 @@ pub enum WidgetSpec {
     /// Keyboard-hint footer (one row, comma-separated `<keys> <label>` items).
     HintBar {
         entries: Vec<HintEntry>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        key: Option<String>,
+    },
+    /// **A row of tabs**: one chosen among several views (a board's lenses).
+    /// Each client draws tabs as it draws its own: the terminal as its tab
+    /// strip does (the active tab filled, with the theme's caps), the browser
+    /// as native tabs. A tab's `hint` (its key as the editor names it,
+    /// `"Alt+1"`) is shown after its name.
+    ///
+    /// The choice is the plugin's: a click on tab `i` fires `select`
+    /// `{ index: i }`, and the plugin sends the spec again with
+    /// `selected_index` moved (or not). Not in the focus ring: the keys that
+    /// switch tabs are the plugin's own.
+    Tabs {
+        tabs: Vec<TabEntry>,
+        /// The chosen tab's index; out of range: none.
+        #[serde(default)]
+        selected_index: u32,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         key: Option<String>,
     },
@@ -3225,6 +3258,15 @@ pub enum WidgetSpec {
         #[ts(type = "Partial<OverlayOptions>")]
         #[serde(default, skip_serializing_if = "Option::is_none")]
         style: Option<OverlayOptions>,
+        /// The key that does what the button does, as the editor names
+        /// it (`"Alt+A"`, `editor.getKeybindingLabel`), shown after the
+        /// label as each client draws a key (the terminal bold, the
+        /// browser as a `<kbd>`). The label
+        /// stays the action's name alone, with no spaces around it for
+        /// room — the room between controls is the layout's.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        hint: Option<String>,
     },
     /// Horizontal whitespace eater. In a `Row`, produces `cols`
     /// spaces (or fills remaining width if `flex: true`); in a
@@ -3254,6 +3296,11 @@ pub enum WidgetSpec {
         /// Glyph repeated across the full width. Defaults to `─`.
         #[serde(default = "default_divider_char")]
         ch: String,
+        /// What the rule heads: a section's name, at its start
+        /// (`NAME ───` in a terminal; a browser draws its own heading and
+        /// line). Unset or empty: a plain rule.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        title: Option<String>,
         /// Optional whole-rule styling (e.g. a dim `fg`). Same shape as a
         /// styled segment's `style`.
         #[ts(type = "Partial<OverlayOptions>")]
@@ -3771,6 +3818,11 @@ pub enum WidgetSpec {
         /// this label width. `0` = flush left.
         #[serde(default)]
         label_width: u32,
+        /// With a `label_width`: what the label column holds beside the
+        /// text, as a control's label (`Remote: origin`). The text is then
+        /// a value shown on the form's grid, not edited.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        caption: Option<String>,
         /// Two or more styled runs on the one row — a state glyph in the
         /// state's colour, then the name it belongs to. When non-empty
         /// these replace `text`, exactly as they do on a
@@ -3918,6 +3970,7 @@ impl WidgetSpec {
             | WidgetSpec::Raw { key, .. }
             | WidgetSpec::Row { key, .. }
             | WidgetSpec::Spacer { key, .. }
+            | WidgetSpec::Tabs { key, .. }
             | WidgetSpec::Text { key, .. }
             | WidgetSpec::Toggle { key, .. }
             | WidgetSpec::Tree { key, .. }
@@ -4191,6 +4244,10 @@ pub enum WidgetMutation {
         widget_key: String,
         entries: Vec<crate::text_property::TextPropertyEntry>,
     },
+    /// Set a keyed `Divider`'s title in place (empty: a plain rule). The
+    /// streaming search pump keeps its "Matches (N in M files)" heading
+    /// current with this, for the reason `SetRawEntries` exists.
+    SetTitle { widget_key: String, title: String },
     /// Set the panel's focused widget to `widget_key`. Passing a key
     /// that isn't a tabbable in the current spec is harmless — the
     /// next render clamps focus to the first tabbable, same as for an
@@ -8007,6 +8064,14 @@ pub struct JsTextPropertyEntry {
     #[serde(default)]
     #[ts(optional)]
     pub segments: Option<Vec<crate::text_property::StyledSegment>>,
+    /// The row's end group: styled pieces drawn flush against the end of
+    /// the row, whatever its width (a card's status, a count). The row's
+    /// own text takes the room left and is what gives way: it is cut, or
+    /// faded with the `fadeTail` property, and this stays whole. The client
+    /// places the gap; a plugin pads nothing.
+    #[serde(default)]
+    #[ts(optional)]
+    pub trailing: Option<Vec<crate::text_property::StyledSegment>>,
 }
 
 /// Directory entry returned by readDir

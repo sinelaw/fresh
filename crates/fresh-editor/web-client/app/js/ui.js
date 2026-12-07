@@ -66,6 +66,10 @@ export function col(p, children) { return { kind: "col", props: p, children }; }
 export function spacer() { return { kind: "spacer" }; }
 /** function text(p: TextProps, s: String) => UINode */
 export function text(p, s) { return { kind: "text", props: p, text: s }; }
+// A tree row's lead: indented for its `depth`, with its folder's arrow
+// ("open", "closed"; a "leaf" has none, its room kept).
+/** function twisty(depth: Number, state: String) => UINode */
+export function twisty(depth, state) { return { kind: "twisty", depth, state }; }
 // Markdown, drawn as the page draws prose (prose.js).
 /** function prose(p: BoxProps, md: String) => UINode */
 export function prose(p, md) { return { kind: "prose", props: p, md }; }
@@ -557,6 +561,11 @@ export class PanelView {
     }
     if (n.kind === "spacer") { b.leaf("div", "", "ui-spacer", ""); return; }
     if (n.kind === "text") { textNode(b, n.props, n.text); return; }
+    if (n.kind === "twisty") {
+      b.leaf("span", "", `ui-twisty ${n.state}`, n.state === "open" ? "▾" : n.state === "closed" ? "▸" : "");
+      b.style("--depth", String(n.depth));
+      return;
+    }
     if (n.kind === "prose") {
       b.open("div", "", `ui-prose md${n.props.class === "" ? "" : ` ${n.props.class}`}`);
       proseView(b, n.md);
@@ -840,7 +849,7 @@ export class PanelView {
     const shown = treeRows(nodes, toggled, 0);
     this.list(b, rowsOf({
       ...listProps(key, shown, (t, _i) => row({ ...BOX, class: "ui-tree-row" }, [
-        text({ ...TEXT, class: "ui-tree-indent" }, " ".repeat(t.depth * 2) + (t.b.leaf ? "  " : t.isOpen ? "▾ " : "▸ ")),
+        twisty(t.depth, t.b.leaf ? "leaf" : t.isOpen ? "open" : "closed"),
         t.b.label,
       ])),
       depth: [(t) => t.depth],

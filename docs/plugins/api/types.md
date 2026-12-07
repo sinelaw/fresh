@@ -5104,6 +5104,14 @@ type TextPropertyEntry = {
   * `truncateToChars` and `padToChars`.
   */
   segments?: Array<StyledSegment>;
+  /**
+  * The row's end group: styled pieces drawn flush against the end of
+  * the row, whatever its width (a card's status, a count). The row's
+  * own text takes the room left and is what gives way: it is cut, or
+  * faded with the `fadeTail` property, and this stays whole. The client
+  * places the gap; a plugin pads nothing.
+  */
+  trailing?: Array<StyledSegment>;
 };
 ```
 
@@ -5799,6 +5807,10 @@ type WidgetMutation = {
   widgetKey: string;
   entries: Array<TextPropertyEntry>;
 } | {
+  "kind": "setTitle";
+  widgetKey: string;
+  title: string;
+} | {
   "kind": "setFocusKey";
   widgetKey: string;
 } | {
@@ -5938,6 +5950,14 @@ type WidgetSpec = {
 } | {
   "kind": "hintBar";
   entries: Array<HintEntry>;
+  key?: string | null;
+} | {
+  "kind": "tabs";
+  tabs: Array<TabEntry>;
+  /**
+  * The chosen tab's index; out of range: none.
+  */
+  selectedIndex: number;
   key?: string | null;
 } | {
   "kind": "toggle";
@@ -6269,6 +6289,15 @@ type WidgetSpec = {
   * order of immediacy.
   */
   style?: Partial<OverlayOptions>;
+  /**
+  * The key that does what the button does, as the editor names
+  * it (`"Alt+A"`, `editor.getKeybindingLabel`), shown after the
+  * label as each client draws a key (the terminal bold, the
+  * browser as a `<kbd>`). The label
+  * stays the action's name alone, with no spaces around it for
+  * room — the room between controls is the layout's.
+  */
+  hint?: string;
 } | {
   "kind": "spacer";
   cols: number;
@@ -6280,6 +6309,12 @@ type WidgetSpec = {
   * Glyph repeated across the full width. Defaults to `─`.
   */
   ch: string;
+  /**
+  * What the rule heads: a section's name, at its start
+  * (`NAME ───` in a terminal; a browser draws its own heading and
+  * line). Unset or empty: a plain rule.
+  */
+  title?: string | null;
   /**
   * Optional whole-rule styling (e.g. a dim `fg`). Same shape as a
   * styled segment's `style`.
@@ -6663,6 +6698,12 @@ type WidgetSpec = {
   * this label width. `0` = flush left.
   */
   labelWidth: number;
+  /**
+  * With a `label_width`: what the label column holds beside the
+  * text, as a control's label (`Remote: origin`). The text is then
+  * a value shown on the form's grid, not edited.
+  */
+  caption?: string | null;
   /**
   * Two or more styled runs on the one row — a state glyph in the
   * state's colour, then the name it belongs to. When non-empty

@@ -31,6 +31,7 @@ async function mountPanel(page, spec, bindings) {
       typed: (e) => typedBy(e.key, e.ctrlKey || e.metaKey, e.altKey),
       editorKey: (k) => { window.passed.push(k); },
       metrics: () => ({ cw: 8, lh: 18 }),
+      textWidth: (t) => t.length * 0.6,
     });
     const panel = runtime.mount("e2e", 1, {
       bufferId: 1, autoFocusFirst: true, page: false, place: () => "pane", mode: () => "e2e",

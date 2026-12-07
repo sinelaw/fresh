@@ -630,6 +630,7 @@ pub fn render_completion_dim_separator_overlay(total_cols: usize) -> TextPropert
         segments: Vec::new(),
         pad_to_chars: None,
         truncate_to_chars: None,
+        trailing: Vec::new(),
     }
 }
 
@@ -663,6 +664,7 @@ pub fn render_completion_bottom_border(total_cols: usize) -> TextPropertyEntry {
         segments: Vec::new(),
         pad_to_chars: None,
         truncate_to_chars: None,
+        trailing: Vec::new(),
     }
 }
 
@@ -771,6 +773,7 @@ pub fn render_completion_item_overlay(
         segments: Vec::new(),
         pad_to_chars: None,
         truncate_to_chars: None,
+        trailing: Vec::new(),
     }
 }
 
@@ -980,6 +983,7 @@ pub fn render_completion_item(
         segments: Vec::new(),
         pad_to_chars: None,
         truncate_to_chars: None,
+        trailing: Vec::new(),
     }
 }
 
@@ -1125,6 +1129,7 @@ pub fn wrap_entry_between(
         segments: Vec::new(),
         pad_to_chars: None,
         truncate_to_chars: None,
+        trailing: Vec::new(),
     }
 }
 
@@ -1212,6 +1217,7 @@ pub fn render_hint_bar(entries: &[HintEntry], width: Option<u32>) -> TextPropert
         segments: Vec::new(),
         pad_to_chars: None,
         truncate_to_chars: None,
+        trailing: Vec::new(),
     }
 }
 
@@ -1297,6 +1303,7 @@ pub fn render_toggle(
         segments: Vec::new(),
         pad_to_chars: None,
         truncate_to_chars: None,
+        trailing: Vec::new(),
     }
 }
 
@@ -1499,6 +1506,7 @@ pub fn render_number(
         segments: Vec::new(),
         pad_to_chars: None,
         truncate_to_chars: None,
+        trailing: Vec::new(),
     };
     RenderedNumber {
         entry,
@@ -1669,6 +1677,7 @@ pub fn render_toggle_form(
         segments: Vec::new(),
         pad_to_chars: None,
         truncate_to_chars: None,
+        trailing: Vec::new(),
     };
     (entry, (chip_start, chip_end))
 }
@@ -1740,6 +1749,33 @@ pub fn render_label(
     segments: &[StyledSegment],
     role: LabelRole,
 ) -> TextPropertyEntry {
+    render_label_captioned(
+        text,
+        style,
+        label_width,
+        None,
+        marker_gutter,
+        panel_width,
+        segments,
+        role,
+    )
+}
+
+/// [`render_label`] with a `caption` in the label column, laid out as a
+/// form control's label is (`{gutter}{caption}: {text}`): a value shown,
+/// not edited, on the form's grid. Without a label column (`label_width`
+/// 0, or none left on a narrow panel) the caption is dropped with it.
+#[allow(clippy::too_many_arguments)]
+pub fn render_label_captioned(
+    text: &str,
+    style: Option<&OverlayOptions>,
+    label_width: u32,
+    caption: Option<(&str, LabelAlign)>,
+    marker_gutter: bool,
+    panel_width: u32,
+    segments: &[StyledSegment],
+    role: LabelRole,
+) -> TextPropertyEntry {
     let style = role_under(role, style);
     let style = style.as_ref();
     let marker = focus_gutter_prefix(false, marker_gutter);
@@ -1750,7 +1786,13 @@ pub fn render_label(
     );
     let mut prefix = String::with_capacity(marker.len() + indent);
     prefix.push_str(marker);
-    prefix.extend(std::iter::repeat_n(' ', indent));
+    match caption {
+        Some((c, align)) if indent >= 2 => {
+            prefix.push_str(&fit_label(c, indent - 2, align));
+            prefix.push_str(": ");
+        }
+        _ => prefix.extend(std::iter::repeat_n(' ', indent)),
+    }
 
     // Styled runs carry their own inks, so the row is handed on as segments
     // for `normalize_widths` to concatenate — the same path a plugin's own
@@ -1772,6 +1814,7 @@ pub fn render_label(
             segments: out,
             pad_to_chars: None,
             truncate_to_chars: None,
+            trailing: Vec::new(),
         };
     }
 
@@ -1800,6 +1843,7 @@ pub fn render_label(
         segments: Vec::new(),
         pad_to_chars: None,
         truncate_to_chars: None,
+        trailing: Vec::new(),
     }
 }
 
@@ -1928,6 +1972,7 @@ pub fn render_radio(
             segments: Vec::new(),
             pad_to_chars: None,
             truncate_to_chars: None,
+            trailing: Vec::new(),
         },
         option_ranges,
     }
@@ -2065,6 +2110,7 @@ pub fn render_dropdown(
         segments: Vec::new(),
         pad_to_chars: None,
         truncate_to_chars: None,
+        trailing: Vec::new(),
     };
 
     // Open: option rows aligned under the button, windowed to
@@ -2624,6 +2670,7 @@ fn fade_whole_row(src: &TextPropertyEntry, width: usize) -> Option<TextPropertyE
         segments: Vec::new(),
         pad_to_chars: None,
         truncate_to_chars: None,
+        trailing: Vec::new(),
     })
 }
 
@@ -2654,7 +2701,8 @@ fn overlays_in_bytes(entry: &TextPropertyEntry) -> Vec<InlineOverlay> {
 }
 
 /// The byte offset a row asks to be split at — `align: "between"` with a
-/// `splitByte` strictly inside its text — or `None` for an ordinary row.
+/// `splitByte` before its text's end (`0`: the row is all end group) — or
+/// `None` for an ordinary row.
 fn between_split(entry: &TextPropertyEntry) -> Option<usize> {
     if entry.properties.get("align").and_then(|v| v.as_str()) != Some("between") {
         return None;
@@ -2664,7 +2712,7 @@ fn between_split(entry: &TextPropertyEntry) -> Option<usize> {
         .get("splitByte")
         .and_then(|v| v.as_u64())
         .map(|v| v as usize)
-        .filter(|&b| b > 0 && b < entry.text.len() && entry.text.is_char_boundary(b))
+        .filter(|&b| b < entry.text.len() && entry.text.is_char_boundary(b))
 }
 
 /// A between-row cut into its left and right groups, each with the overlays
@@ -2741,7 +2789,7 @@ pub fn fit_between_row(
 ) -> Option<TextPropertyEntry> {
     use crate::primitives::display_width::str_width;
     let text = &src.text;
-    if split == 0 || split >= text.len() || !text.is_char_boundary(split) {
+    if split >= text.len() || !text.is_char_boundary(split) {
         return None;
     }
     let (left, right) = text.split_at(split);
@@ -2800,6 +2848,7 @@ pub fn fit_between_row(
         segments: Vec::new(),
         pad_to_chars: None,
         truncate_to_chars: None,
+        trailing: Vec::new(),
     })
 }
 
@@ -3284,6 +3333,7 @@ pub fn render_tree_row(
         segments: Vec::new(),
         pad_to_chars: None,
         truncate_to_chars: None,
+        trailing: Vec::new(),
     };
 
     // Continuation rows for a fixed-height card (item_height > 1).
@@ -3328,6 +3378,7 @@ pub fn render_tree_row(
                         segments: Vec::new(),
                         pad_to_chars: None,
                         truncate_to_chars: None,
+                        trailing: Vec::new(),
                     });
                 }
                 // Blank padding row (the node has fewer lines than the
@@ -3996,6 +4047,7 @@ pub fn render_text_input(
             segments: Vec::new(),
             pad_to_chars: None,
             truncate_to_chars: None,
+            trailing: Vec::new(),
         },
         cursor_byte_in_entry,
         inner_byte_start,
@@ -4154,6 +4206,7 @@ pub fn text_area_label(label: &str) -> TextPropertyEntry {
         segments: Vec::new(),
         pad_to_chars: None,
         truncate_to_chars: None,
+        trailing: Vec::new(),
     }
 }
 
@@ -4262,6 +4315,7 @@ pub fn text_area_row(
         segments: Vec::new(),
         pad_to_chars: None,
         truncate_to_chars: None,
+        trailing: Vec::new(),
     };
     (entry, caret)
 }

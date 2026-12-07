@@ -36,6 +36,9 @@ struct Slot {
     /// Told each time an event is queued: a client in this process, which
     /// delivers its events as they come ([`Hub::set_wake`]).
     wake: Option<Wake>,
+    /// A remote client (a page) whose stream is open: it watches the
+    /// session until the stream goes and the client with it.
+    watching: bool,
 }
 
 /// What a client in this process is told when an event is queued for it.
@@ -82,6 +85,7 @@ impl Hub {
                 rx: Some(rx),
                 workspaces: HashSet::new(),
                 wake: None,
+                watching: false,
             },
         );
         id
@@ -100,6 +104,24 @@ impl Hub {
     /// The receiving end of `client`'s events, once: the stream takes it.
     pub fn take_stream(&self, client: u64) -> Option<Receiver<Message>> {
         self.clients.lock().unwrap().get_mut(&client)?.rx.take()
+    }
+
+    /// The receiving end of a remote client's events, once, as
+    /// [`Self::take_stream`]: that client watches the session while it is
+    /// registered (its stream going forgets it).
+    pub fn watch(&self, client: u64) -> Option<Receiver<Message>> {
+        let mut clients = self.clients.lock().unwrap();
+        let slot = clients.get_mut(&client)?;
+        let rx = slot.rx.take()?;
+        slot.watching = true;
+        Some(rx)
+    }
+
+    /// Whether a remote client watches the session now: one that comes
+    /// attaches to it. A program that only makes requests never opens a
+    /// stream, and the process's own in-process clients are not watchers.
+    pub fn watched(&self) -> bool {
+        self.clients.lock().unwrap().values().any(|s| s.watching)
     }
 
     /// Whether `client`'s stream was never opened; if so it cannot be from
@@ -270,6 +292,22 @@ mod tests {
         assert!(hub.close_unopened(idle));
         // Too late to open it now.
         assert!(hub.take_stream(idle).is_none());
+    }
+
+    /// The session is watched while a remote client has its stream open:
+    /// not by a client in this process, nor once the watcher is gone.
+    #[test]
+    fn the_session_is_watched_only_while_a_remote_stream_is_open() {
+        let hub = Hub::default();
+        let local = hub.register();
+        let _local = hub.take_stream(local).expect("its stream");
+        assert!(!hub.watched());
+        let page = hub.register();
+        assert!(!hub.watched());
+        let _page = hub.watch(page).expect("its stream");
+        assert!(hub.watched());
+        hub.forget(page);
+        assert!(!hub.watched());
     }
 }
 
