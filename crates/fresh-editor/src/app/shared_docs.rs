@@ -973,6 +973,9 @@ mod tests {
             80,
             24,
             Some(project.clone()),
+            crate::workspace_server::editor_client::start_server(
+                &DirectoryContext::for_testing(temp.path()).data_dir,
+            ),
             DirectoryContext::for_testing(temp.path()),
             crate::view::color_support::ColorCapability::TrueColor,
             Arc::new(crate::model::filesystem::StdFileSystem),

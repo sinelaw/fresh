@@ -1194,7 +1194,10 @@ impl Orchestrator {
     /// registry, `stable_id`, asleep, is started on the window's backend. A
     /// new one is configured as `config` (none: as the editor loads it for
     /// the folder) and is not kept in the registry: it goes when its last
-    /// window does.
+    /// window does. It takes the window's id, unless a workspace still
+    /// started has that id (the one the window had on another backend or
+    /// folder, which something else still uses): one workspace per id, so
+    /// that one is left as it is and the new one gets an id of its own.
     pub fn adopt(
         &self,
         host: Arc<Authority>,
@@ -1237,7 +1240,11 @@ impl Orchestrator {
         });
         let seq = self.next.fetch_add(1, Ordering::SeqCst) + 1;
         let mut meta = Meta::new(SessionAuthoritySpec::Local);
-        meta.stable_id = stable_id.clone();
+        meta.stable_id = if self.workspaces.lock().unwrap().contains_key(stable_id) {
+            WindowId::generate()
+        } else {
+            stable_id.clone()
+        };
         // Trusted here: the host's trust, the window's, decides
         // (`Workspace::trusted`).
         let session = Workspace::new(
@@ -1260,6 +1267,30 @@ impl Orchestrator {
         session
     }
 
+    /// A window that was a client of `from` ([`Self::adopt`]) takes up the
+    /// workspace at `root` on `host` in its place: its backend reconnected,
+    /// or it moved to another. One already open there (its own, when the
+    /// window reached the same host again) it joins before it lets `from`
+    /// go, so what runs there runs on. Otherwise it lets `from` go first,
+    /// so the window's own id is free for the new workspace when nothing
+    /// else holds `from`.
+    pub fn adopt_in_place_of(
+        &self,
+        from: &Arc<Workspace>,
+        host: Arc<Authority>,
+        root: PathBuf,
+        stable_id: &WindowId,
+        config: Option<&Config>,
+    ) -> Arc<Workspace> {
+        if self.open_at(&host.name(), &host.fs(), &root).is_some() {
+            let session = self.adopt(host, root, stable_id, config);
+            self.release(from);
+            return session;
+        }
+        self.release(from);
+        self.adopt(host, root, stable_id, config)
+    }
+
     /// Whether workspace `id` stays started without an editor window on
     /// it: it was opened from the dock or taken up with its agents
     /// ([`Self::held`]), or a connected client works in it.
@@ -1267,12 +1298,25 @@ impl Orchestrator {
         self.held.lock().unwrap().contains(id) || self.hub.viewers(id) > 0
     }
 
-    /// A window that was a client of workspace `id` ([`Self::adopt`]) is
+    /// A window that was a client of `workspace` ([`Self::adopt`]) is
     /// gone. When it was the last, and nothing else holds the workspace
     /// ([`Self::is_held`]), what it ran there stops and its documents are
     /// forgotten: one the registry keeps goes back to sleep, listed still.
-    pub fn release(&self, id: &WindowId) {
+    /// The workspace is the one `adopt` gave the window, not an id: a
+    /// workspace that is no longer started (the server shut down, or
+    /// someone closed it) has nothing to release.
+    pub fn release(&self, workspace: &Arc<Workspace>) {
+        let id = &workspace.id;
         let _joining = self.joining.lock().unwrap();
+        let started = self
+            .workspaces
+            .lock()
+            .unwrap()
+            .get(id)
+            .is_some_and(|w| Arc::ptr_eq(w, workspace));
+        if !started {
+            return;
+        }
         {
             let mut windows = self.windows.lock().unwrap();
             let Some(n) = windows.get_mut(id) else {
@@ -2641,8 +2685,8 @@ pub(crate) mod tests {
         let held = orch.ask(&c, "workspace.close", &close).unwrap_err();
         assert_eq!(code_of(&held), Code::Failed, "not closed under a window");
 
-        orch.release(&first.id);
-        orch.release(&first.id);
+        orch.release(&first);
+        orch.release(&second);
         assert!(
             orch.workspace(&first.id).is_some(),
             "the registry keeps what a browser opened"
@@ -2650,7 +2694,7 @@ pub(crate) mod tests {
         orch.ask(&c, "workspace.close", &close).unwrap();
 
         let alone = window(&orch);
-        orch.release(&alone.id);
+        orch.release(&alone);
         assert!(
             orch.workspace(&alone.id).is_none(),
             "a window's own workspace goes with its last window"
@@ -2683,7 +2727,7 @@ pub(crate) mod tests {
 
         orch.drop_client(c1.id);
         assert!(orch.is_held(&w.id), "the other client still works in it");
-        orch.release(&w.id);
+        orch.release(&w);
         assert!(
             orch.workspace(&w.id).is_some(),
             "kept started for the client working in it"
@@ -2697,11 +2741,56 @@ pub(crate) mod tests {
         assert!(orch.is_held(&w.id), "the window's client works in it");
         orch.leave(own.id, &w.id);
         assert!(!orch.is_held(&w.id), "no client works in it");
-        orch.release(&w.id);
+        orch.release(&again);
         assert!(
             orch.workspace(&w.id).is_none(),
             "it goes with its last window"
         );
+    }
+
+    /// A window that moves to another host while a client still works in
+    /// its workspace takes up a workspace of its own under a new id: the
+    /// old one runs on, untouched, for its client, and letting the old one
+    /// go again does nothing to the new.
+    #[test]
+    fn a_window_moving_host_leaves_its_old_workspace_to_whoever_works_in_it() {
+        let (d, reg) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let orch = Orchestrator::new(store(reg.path()));
+        let id = WindowId::generate();
+        let old = orch.adopt(
+            Arc::new(Authority::local()),
+            d.path().join("."),
+            &id,
+            Some(&Config::default()),
+        );
+        assert_eq!(old.id, id, "the window's own workspace has its id");
+        let (c, _rx) = client(&orch, &old.id);
+        orch.ask(&c, "workspace.hello", &json!({})).unwrap();
+
+        orch.release(&old);
+        let elsewhere = Authority::adopted(
+            "elsewhere".into(),
+            Authority::local().editor().share(),
+            None,
+        );
+        let new = orch.adopt(elsewhere, d.path().join("."), &id, Some(&Config::default()));
+        assert_ne!(new.id, id, "the id is still the old workspace's");
+        assert!(
+            orch.workspace(&id).is_some_and(|w| Arc::ptr_eq(&w, &old)),
+            "the old workspace runs on for its client"
+        );
+
+        orch.release(&old);
+        assert!(
+            orch.workspace(&new.id).is_some(),
+            "letting the old one go leaves the new"
+        );
+        orch.release(&new);
+        assert!(
+            orch.workspace(&new.id).is_none(),
+            "the new one goes with its window"
+        );
+        assert!(orch.workspace(&id).is_some(), "the old one is its client's");
     }
 
     /// Closing a workspace ends every client's hold on it.

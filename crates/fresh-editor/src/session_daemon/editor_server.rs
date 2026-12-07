@@ -41,6 +41,9 @@ pub struct EditorServerConfig {
     pub editor_config: Config,
     /// Directory context for config/data paths
     pub dir_context: DirectoryContext,
+    /// The daemon's workspace server: every editor it builds is a client
+    /// of it, and the daemon shuts it down at exit.
+    pub workspace_server: Arc<crate::workspace_server::host::orchestrator::Orchestrator>,
     /// Whether plugins are enabled
     pub plugins_enabled: bool,
     /// Whether to auto-load ~/.config/fresh/init.ts (requires `plugins_enabled`).
@@ -693,6 +696,7 @@ impl EditorServer {
             self.term_size.cols,
             self.term_size.rows,
             Some(self.config.working_dir.clone()),
+            self.config.workspace_server.clone(),
             self.config.dir_context.clone(),
             self.config.plugins_enabled,
             color_capability,
@@ -1640,6 +1644,9 @@ mod wave_dismiss_tests {
             session_name: Some(unique_session_name(prefix)),
             idle_timeout: Some(Duration::from_secs(30)),
             editor_config,
+            workspace_server: crate::workspace_server::editor_client::start_server(
+                &DirectoryContext::for_testing(&temp_dir).data_dir,
+            ),
             dir_context: DirectoryContext::for_testing(&temp_dir),
             plugins_enabled: false,
             init_enabled: false,

@@ -137,6 +137,8 @@ export function activate(app) {
   // they differ. One question at a time; one more asked after it when
   // something changed meanwhile.
   let asking = false, askAgain = false;
+  // The active buffer's file, named in the theme's colour for it.
+  let activePath = "";
   const resolveSlots = async () => {
     if (asking) { askAgain = true; return; }
     asking = true;
@@ -250,10 +252,13 @@ export function activate(app) {
       // The slot is a box of its own, so the names after it line up.
       for (const l of listOf(x.leading)) out.push(ui.text({ ...ui.TEXT, class: "ui-slot", mono: true, dim, color: listOf(l.fg) }, l.text));
     }
-    const name = x === undefined || dim ? [] : listOf(x.name);
+    // The active buffer's file is named in the theme's colour for it,
+    // over a decoration's.
+    const current = r.path === activePath;
+    const name = x === undefined || dim || current ? [] : listOf(x.name);
     // A name in the chrome's face, as the other side panels' rows; the
     // slots (glyphs, a status letter) stay monospace so they line up.
-    out.push(ui.text({ ...ui.TEXT, dim, color: name }, r.name));
+    out.push(ui.text({ ...ui.TEXT, class: current ? "ui-current" : "", dim, color: name }, r.name));
     if (x !== undefined) {
       for (const t of listOf(x.trailing)) {
         const tip = listOf(x.tooltip).map((tt) => [tt.title, ...tt.lines].join("\n")).at(0) ?? "";
@@ -480,7 +485,11 @@ export function activate(app) {
     if (tree === t) render();
   };
 
-  fresh.onBuffer(app, "buffer.activated", (buffer) => { for (const p of buffer.path()) reveal(p); });
+  fresh.onBuffer(app, "buffer.activated", (buffer) => {
+    activePath = buffer.path().at(0) ?? "";
+    render();
+    for (const p of buffer.path()) reveal(p);
+  });
   fresh.onBuffer(app, "buffer.saved", (_b) => { refresh(t); });
   // The rows' slots asked again when the editor plugins' entries, the
   // theme or the unsaved files change.

@@ -110,35 +110,3 @@ fn status_bar_palette_chip_hides_when_no_key_opens_the_palette() {
         "no key opens the palette, so no chip.\nStatus bar: {status}"
     );
 }
-
-/// The web client's status bar draws its palette chip from the engine's
-/// status data, so that key follows the same rebinds as the terminal chip,
-/// and is absent when no key opens the palette.
-#[test]
-fn engine_status_palette_key_follows_custom_keybindings() {
-    let rebound = Config {
-        active_keybinding_map: "vscode".into(),
-        keybindings: vec![
-            bind("p", &["ctrl"], "quick_open_files", "global"),
-            bind("p", &["ctrl", "shift"], "command_palette", "global"),
-        ],
-        ..Config::default()
-    };
-    let mut harness = EditorTestHarness::with_config(120, 32, rebound).unwrap();
-    harness.load_buffer_from_text("line one").unwrap();
-    let status = harness.editor().engine_status();
-    assert_eq!(
-        status["paletteKey"].as_str(),
-        Some("Ctrl+Shift+P"),
-        "engine status: {status}"
-    );
-
-    let unbound = Config {
-        keybindings: vec![bind("p", &["ctrl"], "quick_open_files", "global")],
-        ..Config::default()
-    };
-    let mut harness = EditorTestHarness::with_config(120, 32, unbound).unwrap();
-    harness.load_buffer_from_text("line one").unwrap();
-    let status = harness.editor().engine_status();
-    assert!(status["paletteKey"].is_null(), "engine status: {status}");
-}

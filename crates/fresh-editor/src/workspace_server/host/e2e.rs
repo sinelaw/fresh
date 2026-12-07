@@ -437,6 +437,9 @@ fn the_editor_and_another_client_share_a_document() {
         80,
         24,
         Some(s.root.clone()),
+        crate::workspace_server::editor_client::start_server(
+            &crate::config_io::DirectoryContext::for_testing(state_dir.path()).data_dir,
+        ),
         crate::config_io::DirectoryContext::for_testing(state_dir.path()),
         crate::view::color_support::ColorCapability::TrueColor,
         Arc::new(fresh_editor_core::model::filesystem::StdFileSystem),

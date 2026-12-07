@@ -40,6 +40,15 @@ test("key labels follow the Default keymap", async ({ page }) => {
   await expect(ed.prompt).toBeHidden();
 });
 
+test("the status bar's palette chip names the key that opens the palette in the keymap", async ({ page }) => {
+  const ed = new Editor(page, server());
+  await ed.open("keys.txt");
+  const chip = page.locator("#status-right > span", { hasText: /^Palette: / });
+  await expect(chip).toHaveText("Palette: Ctrl+P");
+  await ed.command("Keymap: Emacs");
+  await expect(chip).toHaveText("Palette: Alt+X");
+});
+
 test("Ctrl+W is the editor's (select a word), not closing the tab", async ({ page }) => {
   const ed = new Editor(page, server());
   await ed.open("keys.txt");

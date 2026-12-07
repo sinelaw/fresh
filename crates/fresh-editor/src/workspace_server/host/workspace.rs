@@ -2610,6 +2610,9 @@ impl Workspace {
     /// The workspace is closed, or the server is exiting: stop every
     /// process, terminal and language server it started on the host.
     pub fn shutdown(&self) {
+        // What it stops reports so to no one: a workspace started under
+        // the same id after it is another's.
+        self.room.close();
         self.procs.stop_all();
         self.terms.close_all();
         self.lsp.stop_all();

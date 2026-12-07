@@ -125,12 +125,17 @@ pub fn run_gui(
         // For GUI, we always have true color.
         let color_capability = crate::view::color_support::ColorCapability::TrueColor;
         let filesystem: Arc<dyn FileSystem + Send + Sync> = Arc::new(StdFileSystem);
+        // The program's workspace server: the editor is its client, and the
+        // window shuts it down when it closes.
+        let workspace_server =
+            crate::workspace_server::editor_client::start_server(&dir_context.data_dir);
 
         let mut editor = Editor::with_working_dir(
             loaded_config,
             cols,
             rows,
             Some(working_dir),
+            workspace_server.clone(),
             dir_context,
             !no_plugins,
             color_capability,
@@ -181,6 +186,7 @@ pub fn run_gui(
         let last_theme = editor.theme().name.clone();
         Ok(EditorApp {
             editor,
+            workspace_server,
             workspace_enabled,
             last_theme,
         })
@@ -193,6 +199,8 @@ pub fn run_gui(
 
 struct EditorApp {
     editor: Editor,
+    /// The program's workspace server, shut down once the editor has saved.
+    workspace_server: Arc<crate::workspace_server::host::orchestrator::Orchestrator>,
     workspace_enabled: bool,
     /// Last theme name seen — used to detect theme switches and push
     /// an updated ANSI color table to the wgpu backend.
@@ -286,6 +294,7 @@ impl GuiApplication for EditorApp {
         if let Err(e) = self.editor.persist_on_exit(self.workspace_enabled) {
             tracing::debug!("Close-time persistence incomplete: {e}");
         }
+        self.workspace_server.shutdown();
     }
 
     fn menu_definitions(&self) -> Vec<fresh_core::menu::Menu> {

@@ -6534,6 +6534,7 @@ mod dock_reservation_tests {
             COLS,
             ROWS,
             None,
+            crate::workspace_server::editor_client::start_server(&dir_context.data_dir),
             dir_context,
             crate::view::color_support::ColorCapability::TrueColor,
             Arc::new(crate::model::filesystem::StdFileSystem),

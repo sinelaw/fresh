@@ -711,6 +711,9 @@ struct SetupState {
     file_locations: Vec<FileLocation>,
     show_file_explorer: bool,
     dir_context: DirectoryContext,
+    /// The program's workspace server, on the user's registry: the editor
+    /// is its client, and `real_main` shuts it down at exit.
+    workspace_server: std::sync::Arc<fresh::workspace_server::host::orchestrator::Orchestrator>,
     current_working_dir: Option<PathBuf>,
     /// Stdin streaming state (if --stdin flag or "-" file was used)
     /// Contains temp file path and background thread handle
@@ -2052,14 +2055,16 @@ fn initialize_app(args: &Args) -> AnyhowResult<SetupState> {
             }
         }
     }
+    let dir_context = fresh::config_io::DirectoryContext::from_system()?;
+    // The program's workspace server, from the start: the launch reads the
+    // registry through it, and the editor is its client.
+    let workspace_server =
+        fresh::workspace_server::editor_client::start_server(&dir_context.data_dir);
     // A bare `fresh` that did not go to the daemon opens where the daemon
     // would have: see `bare_launch_dir`.
     if remote_info.is_none() && is_bare_terminal_launch() {
         let cwd = std::env::current_dir()?;
-        let dir = bare_launch_dir(
-            &fresh::config_io::DirectoryContext::from_system()?,
-            cwd.clone(),
-        );
+        let dir = bare_launch_dir(&dir_context, &workspace_server, cwd.clone());
         if dir != cwd {
             working_dir = Some(dir);
         }
@@ -2076,8 +2081,6 @@ fn initialize_app(args: &Args) -> AnyhowResult<SetupState> {
             .cloned()
             .unwrap_or_else(|| std::env::current_dir().unwrap_or_default())
     };
-
-    let dir_context = fresh::config_io::DirectoryContext::from_system()?;
 
     // Re-anchor trust to this project now that the working dir is known.
     // `store_for_workspace` keys a linked git worktree on the repo that owns
@@ -2196,6 +2199,7 @@ fn initialize_app(args: &Args) -> AnyhowResult<SetupState> {
         file_locations,
         show_file_explorer,
         dir_context,
+        workspace_server,
         current_working_dir,
         stdin_stream,
         key_translator,
@@ -3601,10 +3605,26 @@ fn run_server_command(args: &Args, web_addr: Option<String>) -> AnyhowResult<()>
     // always keyed off the local cwd (the remote host doesn't have
     // our config layout), matching the standalone path.
     let dir_context = fresh::config_io::DirectoryContext::from_system()?;
+    // The daemon on the workspace server: a server in this process holds the
+    // folder's documents, the editor's among them, and `--web` serves it,
+    // with the web client, to browsers. The daemon shuts it down at exit.
+    let workspace_server = std::sync::Arc::new(daemon_workspace_server(
+        &dir_context.data_dir,
+        // Its local host is this editor's (a remote session's server keeps
+        // one of its own).
+        remote_info
+            .is_none()
+            .then(|| fresh::workspace_server::editor_client::host_env_of(&authority, &dir_context)),
+    )?);
+    // Every window of the daemon's editor is a workspace of this server
+    // (`EditorServerConfig::workspace_server`), and the launch reads the
+    // registry through it.
     // A daemon started by a bare `fresh` opens where that `fresh` would.
     let working_dir = match &remote_info {
         Some(remote) => PathBuf::from(&remote.path),
-        None if args.orchestrator_mode => bare_launch_dir(&dir_context, std::env::current_dir()?),
+        None if args.orchestrator_mode => {
+            bare_launch_dir(&dir_context, &workspace_server, std::env::current_dir()?)
+        }
         None => std::env::current_dir()?,
     };
     let config_dir = std::env::current_dir()?;
@@ -3657,22 +3677,6 @@ fn run_server_command(args: &Args, web_addr: Option<String>) -> AnyhowResult<()>
     };
 
     let session_keepalive: Option<Box<dyn std::any::Any + Send>> = remote_session;
-    // The daemon on the workspace server: a server in this process holds the
-    // folder's documents, the editor's among them, and `--web` serves it,
-    // with the web client, to browsers.
-    let workspace_server = std::sync::Arc::new(daemon_workspace_server(
-        &dir_context.data_dir,
-        // Its local host is this editor's (a remote session's server keeps
-        // one of its own).
-        remote_info
-            .is_none()
-            .then(|| fresh::workspace_server::editor_client::host_env_of(&authority, &dir_context)),
-    )?);
-    // Every window of the daemon's editor is a workspace of this server.
-    fresh::workspace_server::editor_client::set_process_server(
-        &dir_context.data_dir,
-        workspace_server.clone(),
-    );
     // Its first window's workspace is open from the start, not from when a
     // terminal attaches and the editor is built: `--web` has no terminal,
     // and its browsers view (and open their files in) this workspace.
@@ -3682,7 +3686,7 @@ fn run_server_command(args: &Args, web_addr: Option<String>) -> AnyhowResult<()>
         .unwrap_or_else(fresh_core::WindowId::generate);
     let startup_authority = fresh::workspace_server::editor_client::serve(
         std::sync::Arc::new(fresh::services::authority::Connection::plain(authority)),
-        &dir_context.data_dir,
+        &workspace_server,
         &working_dir,
         &reopened,
         Some(&editor_config),
@@ -3705,6 +3709,7 @@ fn run_server_command(args: &Args, web_addr: Option<String>) -> AnyhowResult<()>
         idle_timeout: None,
         editor_config,
         dir_context,
+        workspace_server: workspace_server.clone(),
         plugins_enabled: !args.no_plugins,
         init_enabled: !args.no_init,
         orchestrator_mode: args.orchestrator_mode,
@@ -6057,13 +6062,17 @@ fn is_bare_terminal_launch() -> bool {
 
 /// The directory a bare `fresh` opens: `cwd`, or with `open_last_workspace`
 /// on, the workspace used last, wherever it is
-/// (`Editor::last_used_workspace_root`). Still `cwd` when there is no such
-/// workspace.
-fn bare_launch_dir(dir_context: &fresh::config_io::DirectoryContext, cwd: PathBuf) -> PathBuf {
+/// (the last used of those `workspace_server`'s registry keeps). Still `cwd`
+/// when there is no such workspace.
+fn bare_launch_dir(
+    dir_context: &fresh::config_io::DirectoryContext,
+    workspace_server: &fresh::workspace_server::host::orchestrator::Orchestrator,
+    cwd: PathBuf,
+) -> PathBuf {
     if !config::Config::load_with_layers(dir_context, &cwd).open_last_workspace {
         return cwd;
     }
-    Editor::last_used_workspace_root(dir_context).unwrap_or(cwd)
+    workspace_server.last_used_root().unwrap_or(cwd)
 }
 
 /// Check the two files of `--diff LEFT RIGHT` and return them absolute.
@@ -6169,7 +6178,9 @@ fn run_attach(
     open_cwd: bool,
 ) -> AnyhowResult<()> {
     use crossterm::terminal::enable_raw_mode;
-    use fresh::session_daemon::protocol::{ClientControl, ServerControl, TermSize, PROTOCOL_VERSION};
+    use fresh::session_daemon::protocol::{
+        ClientControl, ServerControl, TermSize, PROTOCOL_VERSION,
+    };
     use fresh::session_daemon::spawn_server_detached;
 
     #[cfg(windows)]
@@ -7105,6 +7116,7 @@ fn real_main() -> AnyhowResult<()> {
         file_locations,
         show_file_explorer,
         dir_context,
+        workspace_server,
         current_working_dir: initial_working_dir,
         mut stdin_stream,
         key_translator,
@@ -7206,6 +7218,7 @@ fn real_main() -> AnyhowResult<()> {
             terminal_width,
             terminal_height,
             current_working_dir.clone(),
+            workspace_server.clone(),
             dir_context.clone(),
             !args.no_plugins,
             color_capability,
@@ -7354,6 +7367,9 @@ fn real_main() -> AnyhowResult<()> {
         let loop_result = iteration.loop_result;
 
         drop(editor);
+        // The editor has saved its workspaces: the program's server writes
+        // the registry and stops what its workspaces started.
+        workspace_server.shutdown();
 
         (loop_result, update_result)
     };

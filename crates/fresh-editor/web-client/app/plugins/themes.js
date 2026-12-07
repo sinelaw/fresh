@@ -152,6 +152,9 @@ export function themeVars(theme) {
   /** const out: Dict<String> */
   const out = {};
   for (const [name, f] of Object.entries(VARS)) out[name] = hex(f(k, c));
+  // The active buffer's file in the explorer: the cursor's colour where
+  // the theme names none, as the editor's loader has it.
+  out["--explorer-current-fg"] = hex(colorAt(theme, "ui.file_explorer_current_fg") ?? k("editor.cursor", "fg"));
   out["--shadow"] = luminance(c.bg) > 0.5 ? "rgba(0,0,0,.18)" : "rgba(0,0,0,.5)";
   return out;
 }

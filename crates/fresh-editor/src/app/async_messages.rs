@@ -2107,6 +2107,9 @@ mod tests {
             80,
             24,
             None,
+            crate::workspace_server::editor_client::start_server(
+                &crate::config_io::DirectoryContext::for_testing(temp.path()).data_dir,
+            ),
             crate::config_io::DirectoryContext::for_testing(temp.path()),
             crate::view::color_support::ColorCapability::TrueColor,
             std::sync::Arc::new(crate::model::filesystem::StdFileSystem),

@@ -71,6 +71,7 @@
    editor theme's. */
 .skin-winamp :is(#topbar, #left-dock, #sidebar, #right-dock, #bar, #dock, #status, .tabs, #prompt, #popup, .ctxmenu, .panel-dialog, .float-box) {
   --fg: #e9d9c2; --muted: #bda88c; --faint: #8a7660; --border: #1b1109; --panel: #3c2c23;
+  --explorer-current-fg: #fff;
   --accent: #4ef07f; --on-accent: #04140a; --emphasis: #f7c978; --link: #7fe8a0;
   --control-bg: #070606; --control-fg: #4ef07f; --hover-bg: rgba(255, 208, 150, .10);
   --sel-bg: rgba(78, 240, 127, .26); --sel-fg: #eafff0; --sel-inactive-bg: rgba(78, 240, 127, .12);

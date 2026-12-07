@@ -217,7 +217,8 @@ said you were somewhere else.
 
 **`open_last_workspace`** (config, default off) is that old pick, for a bare
 `fresh` in either mode. It is resolved *before* the editor is built
-(`bare_launch_dir` in `main.rs`, via `Editor::last_used_workspace_root`): the
+(`bare_launch_dir` in `main.rs`, through the program's workspace server's
+`last_used_root`): the
 launch directory becomes the root of the local workspace with the highest
 `last_focused_at` (epoch ms), stamped by `set_active_window` and at window
 creation, persisted by `capture_workspace` and re-adopted by
