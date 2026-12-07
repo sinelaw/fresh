@@ -1131,6 +1131,48 @@ fn a_pass_through_dismissal_leaves_the_key_for_what_it_was_aimed_at() {
     assert!(!typed(&mut ui), "the key is still going somewhere");
 }
 
+/// **A pass-through layer the key was not aimed at goes, whoever takes the
+/// key.**
+///
+/// The keyboard's "outside" is the focus chain: a layer focus is not inside
+/// is not where the key was going, exactly as a press beside a layer was not
+/// aimed at it. The pointer dismisses such a layer *before* the press is
+/// routed; the keyboard asked only after the focus chain had declined the key,
+/// so a focused document that answers every keystroke — the editor's buffer —
+/// left the editor's theme inspector up forever, and the key it was meant to
+/// close it with went on to the document.
+#[test]
+fn a_pass_through_layer_outside_the_focus_chain_goes_on_a_key_focus_answers() {
+    let log: Log = Rc::new(RefCell::new(Vec::new()));
+    let l = log.clone();
+    let d = log.clone();
+    let mut ui: Ui<()> = Ui::new();
+    ui.frame(
+        stack().children([
+            // The focused document, which answers every key.
+            fresh_ui::focusable(col().theme("doc"))
+                .autofocus()
+                .on_key(move |e: &Event| {
+                    e.stop();
+                    note(&d, "document".into())
+                }),
+            fresh_ui::layer()
+                .anchor(fresh_ui::Anchor::Point(0, 0))
+                .place(fresh_ui::Place::Over)
+                .dismiss(fresh_ui::Dismiss::ANY_KEY.passing_through())
+                .on_dismiss_handler(Rc::new(move |_: &Event| note(&l, "dismissed".into())))
+                .child(col().w(Sizing::Cells(4)).h(Sizing::Cells(2)).theme("pop")),
+        ]),
+        FRAME,
+    );
+    let got = ui.dispatch(Input::Key(fresh_ui::KeyPress::with(
+        fresh_ui::KeyCode::Char('j'),
+        Mods::NONE,
+    )));
+    assert!(got.claimed, "the document took the key");
+    assert_eq!(*log.borrow(), vec!["dismissed", "document"]);
+}
+
 /// **The thing a menu hangs off is not outside it.**
 ///
 /// A press on the trigger that opened a list is one gesture — close it — and

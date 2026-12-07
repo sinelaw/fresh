@@ -150,6 +150,7 @@ use crate::element::ElementId;
 use crate::event::{
     Axis, Ctl, Event, Flow, GestureKind, KeyPress, Mods, MouseButton, Phase, SelectionOnFocus,
 };
+use crate::hit::DismissWhich;
 use crate::render::geom::Point;
 use crate::schedule::{DirtyCause, Ui};
 
@@ -1041,6 +1042,16 @@ impl<M: 'static> Ui<M> {
             Some(f) => self.path_to(f),
             None => self.root.map(|r| vec![r]).unwrap_or_default(),
         };
+        // **A layer the key is not aimed at, and that is in the way of
+        // nothing, goes first.** The keyboard's "outside" is the focus chain:
+        // a layer focus is not inside was not where the key was going, as a
+        // press beside a layer was not aimed at it — and the pointer
+        // dismisses such a layer *before* routing the press. Asked only after
+        // the chain declined, a focused element that answers every key (the
+        // editor's buffer) would leave a passing-through layer up for good.
+        // Only a passing-through layer: one that spends the key is still
+        // asked after the chain, as it always was.
+        self.dismiss_for_key(k, DismissWhich::PassingOutside(&chain), out);
         match self.propagate_key(&chain, k, out) {
             Flow::Stop => return true,
             Flow::Continue => {}
@@ -1056,7 +1067,7 @@ impl<M: 'static> Ui<M> {
         // A key that dismisses a layer is answered by that layer: Escape
         // closing a menu is the menu's reply, not a key that also belongs to
         // whatever is behind it.
-        let (dismissed, spent) = self.dismiss_for_key(k, out);
+        let (dismissed, spent) = self.dismiss_for_key(k, DismissWhich::Rest(&chain), out);
         if spent {
             return true;
         }
