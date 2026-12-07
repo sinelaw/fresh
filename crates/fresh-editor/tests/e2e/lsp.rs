@@ -10606,10 +10606,11 @@ fn test_no_hover_requests_while_modal_dialog_open() -> anyhow::Result<()> {
     harness.open_file(&test_file)?;
     harness.render()?;
 
-    // Control: with no modal open, hovering a symbol produces a hover popup
+    // Control: with no modal open, hovering a symbol (x=12 is inside
+    // `hover_target_N`, clear of the gutter) produces a hover popup
     // (proves the hover pipeline works in this setup, so the suppression
     // assertions below can't pass vacuously).
-    harness.mouse_move(6, 2)?;
+    harness.mouse_move(12, 2)?;
     harness.wait_until(|h| h.screen_to_string().contains("Test hover content"))?;
 
     // Leaving the editor area dismisses the popup and clears hover state.
@@ -10641,7 +10642,7 @@ fn test_no_hover_requests_while_modal_dialog_open() -> anyhow::Result<()> {
     // it: close the dialog, arm a hover, reopen, then run the timer.
     harness.send_key(KeyCode::Esc, KeyModifiers::NONE)?;
     harness.render()?;
-    harness.mouse_move(6, 3)?;
+    harness.mouse_move(12, 3)?;
     assert!(
         harness.editor().get_mouse_hover_state().is_some(),
         "hover should be armed again once the dialog is closed"
