@@ -565,6 +565,15 @@ impl Editor {
             .get(&split_id)
             .map(|vs| vs.buffer_tab_state().viewport.left_column)
             .unwrap_or(0);
+        // The clicked byte's column as its row draws it — tabs out to the
+        // buffer's tab stops, and on a soft-wrapped row counted from the
+        // row's start — which is the column Up and Down measure their goal
+        // in. A count of the line's characters gives tabs no width and
+        // ignores wrapping, so the next Down landed columns to the left
+        // (or, on a continuation row, at the next row's end).
+        let drawn_column = self
+            .active_window()
+            .byte_to_visual_column(split_id, target_position);
         let new_sticky_column = self.buffers().get(&buffer_id).and_then(|state| {
             if virtual_lines_below > 0 {
                 return Some(left_col + click_target.text_col);
@@ -580,7 +589,9 @@ impl Editor {
                     return Some(width + click_overshoot);
                 }
             }
-            crate::primitives::display_width::visual_column_of(&state.buffer, target_position)
+            drawn_column.or_else(|| {
+                crate::primitives::display_width::visual_column_of(&state.buffer, target_position)
+            })
         });
 
         // Everything above decides where the click puts a caret — byte,
