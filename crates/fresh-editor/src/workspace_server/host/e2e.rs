@@ -309,11 +309,13 @@ fn the_editors_authority_reaches_files_processes_and_servers_through_the_server(
     let out = rt
         .block_on(auth.process_spawner.spawn(
             "sh".into(),
-            vec!["-c".into(), "echo hi; pwd".into()],
+            vec!["-c".into(), "echo hi; echo > ran-here".into()],
             Some(s.root.to_string_lossy().into_owned()),
         ))
         .unwrap();
-    assert_eq!(out.stdout, format!("hi\n{}\n", s.root.display()));
+    assert_eq!(out.stdout, "hi\n");
+    // In the folder it was given.
+    assert!(s.root.join("ran-here").is_file());
     let (_keep_running, never_killed) = tokio::sync::oneshot::channel();
     let out = rt
         .block_on(auth.process_spawner.spawn_cancellable(

@@ -3289,10 +3289,12 @@ pub(crate) mod tests {
         let w = open(&orch, &root, false);
         let (a, mut rx) = client(&orch, &w.id);
 
+        // The editor's default, which is the platform's.
+        let default = crate::config::Config::default().active_keybinding_map.0;
         let km = orch.ask(&a, "keymap.get", &json!({})).unwrap();
-        assert_eq!(km["keymap"], "default");
+        assert_eq!(km["keymap"], default.as_str());
         let s = orch.ask(&a, "settings.get", &json!({})).unwrap();
-        assert_eq!(s["settings"]["keymap"], "default");
+        assert_eq!(s["settings"]["keymap"], default.as_str());
 
         assert_eq!(s["paths"]["keymap"], "active_keybinding_map");
         let set = json!({"path": "active_keybinding_map", "value": "emacs"});

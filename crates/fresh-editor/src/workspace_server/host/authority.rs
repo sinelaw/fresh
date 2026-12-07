@@ -503,21 +503,24 @@ mod tests {
         );
     }
 
-    #[cfg(unix)]
     #[test]
     fn a_local_program_runs_in_its_folder() {
-        use crate::model::filesystem::Canonical;
         let dir = tempfile::tempdir().unwrap();
         let a = Authority::local();
+        // A file it makes by a relative name lands in its folder (a shell
+        // spells its folder its own way: MSYS's `/c/…` on Windows).
         let out = a
             .run(
                 "sh",
-                &["-c".into(), "pwd; echo err >&2; exit 3".into()],
+                &[
+                    "-c".into(),
+                    "echo out; echo > here; echo err >&2; exit 3".into(),
+                ],
                 dir.path(),
             )
             .unwrap();
-        let root = dir.path().canonical().unwrap();
-        assert_eq!(out.stdout, format!("{}\n", root.display()));
+        assert!(dir.path().join("here").is_file());
+        assert_eq!(out.stdout, "out\n");
         assert_eq!(out.stderr, "err\n");
         assert_eq!(out.exit_code, 3);
     }
