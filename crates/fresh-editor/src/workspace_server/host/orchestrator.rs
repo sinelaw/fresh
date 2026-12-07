@@ -2439,6 +2439,75 @@ pub(crate) mod tests {
         out
     }
 
+    /// A terminal as a client's terminal shows it: read from its start
+    /// (`term.attach`), then followed through `term.data`, and what the
+    /// program asks of the terminal (where the cursor is, what terminal it
+    /// is) answered as the terminal's input, as the clients' terminals
+    /// answer it.
+    ///
+    /// The server keeps every terminal's screen but leaves the answers to
+    /// the clients (see `Output::scan`), so a test that runs a terminal with
+    /// no client looking would wait on them: Windows' ConPTY asks where the
+    /// cursor is before it shows anything, and shows nothing until it is
+    /// told.
+    pub(crate) struct Viewer {
+        term: Value,
+        screen: crate::services::terminal::TerminalState,
+        /// How far into the terminal's output this has shown.
+        end: u64,
+    }
+
+    impl Viewer {
+        pub(crate) fn attach(orch: &Orchestrator, c: &C, term: &Value) -> Self {
+            let a = orch
+                .ask(c, "term.attach", &json!({ "term": term }))
+                .unwrap();
+            let size = |k: &str| a[k].as_u64().unwrap() as u16;
+            let mut viewer = Viewer {
+                term: term.clone(),
+                screen: crate::services::terminal::TerminalState::new(size("cols"), size("rows")),
+                end: 0,
+            };
+            let replay = unb64(&a["data"]);
+            let end = a["end"].as_u64().unwrap();
+            viewer.show(orch, c, end - replay.len() as u64, &replay);
+            viewer
+        }
+
+        /// A client's `evs`, this terminal's output among them shown.
+        pub(crate) fn follow(&mut self, orch: &Orchestrator, c: &C, evs: &[Value]) {
+            for e in evs {
+                if e["ev"] == "term.data" && e["term"] == self.term {
+                    let at = e["at"].as_u64().unwrap();
+                    self.show(orch, c, at, &unb64(&e["data"]));
+                }
+            }
+        }
+
+        /// `bytes`, from offset `at` of the terminal's output, past what
+        /// was shown already.
+        fn show(&mut self, orch: &Orchestrator, c: &C, at: u64, bytes: &[u8]) {
+            let seen = self.end.saturating_sub(at).min(bytes.len() as u64) as usize;
+            let new = &bytes[seen..];
+            if new.is_empty() {
+                return;
+            }
+            self.end = at + bytes.len() as u64;
+            self.screen.process_output(new);
+            for answer in self.screen.drain_pty_write_queue() {
+                orch.ask(c, "term.input", &json!({"term": self.term, "data": answer}))
+                    .unwrap();
+            }
+        }
+    }
+
+    fn unb64(v: &Value) -> Vec<u8> {
+        use base64::Engine;
+        base64::engine::general_purpose::STANDARD
+            .decode(v.as_str().unwrap())
+            .unwrap()
+    }
+
     fn until(mut f: impl FnMut() -> bool) -> bool {
         let end = Instant::now() + Duration::from_secs(10);
         while Instant::now() < end {
@@ -2478,9 +2547,12 @@ pub(crate) mod tests {
             .ask(&c2, "term.open", &json!({"command": "echo hi from two"}))
             .unwrap()["term"]
             .clone();
-        assert!(until(|| events(&mut rx2)
-            .iter()
-            .any(|e| e["ev"] == "term.exit" && e["term"] == t)));
+        let mut viewer = Viewer::attach(&orch, &c2, &t);
+        assert!(until(|| {
+            let evs = events(&mut rx2);
+            viewer.follow(&orch, &c2, &evs);
+            evs.iter().any(|e| e["ev"] == "term.exit" && e["term"] == t)
+        }));
         assert!(events(&mut rx1)
             .iter()
             .all(|e| !e["ev"].as_str().unwrap().starts_with("term.")));
@@ -2908,18 +2980,22 @@ pub(crate) mod tests {
                 st["attention"].clone(),
             )
         };
-        assert!(until(|| state(&w).0 == "working"));
-        assert!(until(|| state(&w).0 == "waiting"), "a question on screen");
-        assert_eq!(state(&w).1, json!(format!("{name} is waiting for you")));
+        // A client looks at it (see `Viewer`).
+        let (c, mut rx) = client(&orch, &w.id);
+        let mut viewer = Viewer::attach(&orch, &c, &json!(agent));
+        let mut look = || {
+            viewer.follow(&orch, &c, &events(&mut rx));
+            state(&w)
+        };
+        assert!(until(|| look().0 == "working"));
+        assert!(until(|| look().0 == "waiting"), "a question on screen");
+        assert_eq!(look().1, json!(format!("{name} is waiting for you")));
         w.seen();
-        assert!(state(&w).1.is_null());
+        assert!(look().1.is_null());
         // Answered: it works, then rings the bell.
-        let (c, _rx) = client(&orch, &w.id);
         orch.ask(&c, "term.input", &json!({"term": agent, "data": "y\n"}))
             .unwrap();
-        assert!(until(
-            || state(&w).1 == json!(format!("{name} rang the bell"))
-        ));
+        assert!(until(|| look().1 == json!(format!("{name} rang the bell"))));
         orch.ask(&c, "workspace.seen", &json!({})).unwrap();
         assert!(state(&w).1.is_null());
         orch.shutdown();

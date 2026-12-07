@@ -217,6 +217,19 @@ impl Output {
         self.screen.process_output(bytes);
         // What it would answer, and copy, is for the clients' own
         // terminals: they answer.
+        //
+        // To be changed: the server should answer. A program waits on its
+        // terminal's answers (the cursor's position, what terminal it is),
+        // and with no client looking nothing gives them: Windows' ConPTY
+        // asks where the cursor is before it shows anything at all, so an
+        // agent session started with no client looking stays blank and
+        // still until one opens it. This screen is always here, the size
+        // the PTY is, and sees every byte, so its answers should be written
+        // to the PTY here, and the clients should stop answering for the
+        // server's terminals (the editor's emulator drops its PTY writes for
+        // them; the browser's xterm.js takes the queries with
+        // `parser.registerCsiHandler` and does not reply), or the program
+        // reads each answer twice, the second as typed input.
         self.screen.drain_pty_write_queue();
         self.screen.drain_clipboard_queue();
         self.activity.output(now, rules);
