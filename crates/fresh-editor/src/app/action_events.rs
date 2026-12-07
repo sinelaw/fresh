@@ -106,7 +106,8 @@ impl crate::app::window::Window {
                 let auto_indent = state.buffer_settings.auto_indent(global_auto_indent);
                 let auto_close = state.buffer_settings.auto_close;
                 let auto_surround = state.buffer_settings.auto_surround;
-                convert_action_to_events(
+                let skips_folds = steps_over_folds(&action);
+                let mut events = convert_action_to_events(
                     state,
                     &mut vs.cursors,
                     action,
@@ -119,7 +120,28 @@ impl crate::app::window::Window {
                     edit_rules.as_deref(),
                     rule_reach,
                     Some(&language_lookup),
-                )
+                );
+                // The byte-based movers don't know about folds; a caret they
+                // put on a hidden line would sit (and type) in text nobody
+                // can see. Step it over the fold the way Down does.
+                if skips_folds && !vs.folds.is_empty() {
+                    for event in events.iter_mut().flatten() {
+                        if let Event::MoveCursor {
+                            old_position,
+                            new_position,
+                            ..
+                        } = event
+                        {
+                            *new_position = vs.folds.nearest_visible_position(
+                                &state.buffer,
+                                &state.marker_list,
+                                *new_position,
+                                *new_position > *old_position,
+                            );
+                        }
+                    }
+                }
+                events
             })
             .expect("active window must have a populated split layout")
     }
@@ -535,7 +557,12 @@ impl crate::app::window::Window {
                                 *direction,
                                 _estimated_line_length,
                             ) {
-                                Some((pos, goal)) => (pos, Some(goal)),
+                                // Read off the buffer, not the drawn rows, so
+                                // it knows nothing of folds either.
+                                Some((pos, goal)) => (
+                                    self.nearest_visible_position(split_id, pos, *direction > 0),
+                                    Some(goal),
+                                ),
                                 // Either wrap is off, or this cursor is at the
                                 // buffer's edge. Both are cases the byte-based
                                 // movers answer — including the edge, where
@@ -665,6 +692,18 @@ impl crate::app::window::Window {
             None => after,
             Some(_) => end_pos,
         }
+    }
+
+    /// [`FoldManager::nearest_visible_position`](crate::view::folding::FoldManager::nearest_visible_position)
+    /// for the buffer shown in `split_id`.
+    fn nearest_visible_position(&mut self, split_id: LeafId, pos: usize, forward: bool) -> usize {
+        let buffer_id = self.active_buffer();
+        self.buffers
+            .with_buffer_and_split(buffer_id, split_id, |state, vs| {
+                vs.folds
+                    .nearest_visible_position(&state.buffer, &state.marker_list, pos, forward)
+            })
+            .unwrap_or(pos)
     }
 
     fn compute_wrap_aware_visual_move_fallback(
@@ -976,6 +1015,46 @@ fn char_at(buffer: &crate::model::buffer::Buffer, pos: usize) -> Option<char> {
 
 /// Whether `action` moves the cursor (or re-selects) without being a
 /// block-select step, and so should end an active block selection.
+/// Caret motions whose byte-based landing can fall on a line hidden by a
+/// collapsed fold, and which then step over it to the nearest visible
+/// position. Vertical motion and paging normally walk the rendered rows,
+/// which leave hidden lines out, and only reach the byte-based movers at the
+/// edge of what was drawn — such as Down on a header whose fold runs to the
+/// end of the file.
+fn steps_over_folds(action: &Action) -> bool {
+    matches!(
+        action,
+        Action::MoveUp
+            | Action::MoveDown
+            | Action::ViMoveUp
+            | Action::ViMoveDown
+            | Action::SelectUp
+            | Action::SelectDown
+            | Action::MovePageUp
+            | Action::MovePageDown
+            | Action::SelectPageUp
+            | Action::SelectPageDown
+            | Action::MoveLeft
+            | Action::MoveRight
+            | Action::SelectLeft
+            | Action::SelectRight
+            | Action::MoveWordLeft
+            | Action::MoveWordRight
+            | Action::MoveWordEnd
+            | Action::ViMoveWordEnd
+            | Action::SelectWordLeft
+            | Action::SelectWordRight
+            | Action::SelectWordEnd
+            | Action::ViSelectWordEnd
+            | Action::MoveToParagraphUp
+            | Action::MoveToParagraphDown
+            | Action::SelectToParagraphUp
+            | Action::SelectToParagraphDown
+            | Action::MoveDocumentEnd
+            | Action::SelectDocumentEnd
+    )
+}
+
 fn ends_block_selection(action: &Action) -> bool {
     action.is_movement_or_editing()
         && !action.is_editing()

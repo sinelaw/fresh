@@ -1226,7 +1226,6 @@ pub(crate) fn render_view_lines(input: LineRenderInput<'_>) -> LineRenderOutput 
             show_line_numbers,
             highlight_current_line,
             is_active,
-            last_gutter_num,
             visible_line_count,
             trailing_empty_line_rendered,
             terminal_bg: effective_editor_bg == Color::Reset,

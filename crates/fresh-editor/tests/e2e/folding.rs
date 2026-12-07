@@ -1837,3 +1837,157 @@ fn test_fold_block_over_limit_is_reported_not_folded() {
     harness.assert_screen_contains("\"id\": 0000000");
     harness.assert_screen_contains("Block not folded");
 }
+
+/// Open `content` as YAML and collapse the indent fold whose header line
+/// starts at `header` (a byte offset), leaving the cursor on the header.
+fn open_and_fold_yaml(content: &str, header: usize) -> (EditorTestHarness, TestFixture) {
+    let fixture = TestFixture::new("fold_motion.yaml", content).unwrap();
+    let mut harness = EditorTestHarness::new(80, 24).unwrap();
+    harness.open_file(&fixture.path).unwrap();
+    harness.render().unwrap();
+    let cursors = harness.editor_mut().active_cursors_mut();
+    cursors.primary_mut().position = header;
+    cursors.primary_mut().anchor = None;
+    harness
+        .editor_mut()
+        .active_window_mut()
+        .toggle_fold_at_cursor();
+    harness.render().unwrap();
+    harness.assert_screen_contains("block: ...");
+    (harness, fixture)
+}
+
+fn primary_position(harness: &EditorTestHarness) -> usize {
+    harness.editor().active_cursors().primary().position
+}
+
+/// Right at the end of a collapsed fold's header steps over the hidden lines
+/// to the first visible position after the fold, the way Down does, and
+/// Left from there comes back to the header's end. Typing after Right edits
+/// the visible line, not the hidden one.
+#[test]
+fn test_horizontal_motion_skips_collapsed_fold() {
+    let content = "top: 1\nblock:\n  a: 1\n  b: 2\nafter: 1\n";
+    let header = content.find("block:").unwrap();
+    let header_end = header + "block:".len();
+    let after = content.find("after: 1").unwrap();
+    let (mut harness, _fixture) = open_and_fold_yaml(content, header);
+
+    harness.send_key(KeyCode::End, KeyModifiers::NONE).unwrap();
+    assert_eq!(primary_position(&harness), header_end);
+
+    harness
+        .send_key(KeyCode::Right, KeyModifiers::NONE)
+        .unwrap();
+    assert_eq!(
+        primary_position(&harness),
+        after,
+        "Right from the end of a folded header must land after the fold"
+    );
+
+    harness.send_key(KeyCode::Left, KeyModifiers::NONE).unwrap();
+    assert_eq!(
+        primary_position(&harness),
+        header_end,
+        "Left from the line after a fold must land on the header's end"
+    );
+
+    // Word motion crosses the fold the same way.
+    harness
+        .send_key(KeyCode::Right, KeyModifiers::CONTROL)
+        .unwrap();
+    assert_eq!(primary_position(&harness), after, "Ctrl+Right");
+    harness
+        .send_key(KeyCode::Left, KeyModifiers::CONTROL)
+        .unwrap();
+    assert_eq!(primary_position(&harness), header_end, "Ctrl+Left");
+
+    // Shift+Right selects the hidden block along with the fold.
+    harness
+        .send_key(KeyCode::Right, KeyModifiers::SHIFT)
+        .unwrap();
+    let primary = *harness.editor().active_cursors().primary();
+    assert_eq!(primary.position, after, "Shift+Right");
+    assert_eq!(primary.anchor, Some(header_end), "Shift+Right keeps anchor");
+
+    // Typing lands on the visible line after the fold.
+    harness.send_key(KeyCode::Left, KeyModifiers::NONE).unwrap();
+    harness
+        .send_key(KeyCode::Right, KeyModifiers::NONE)
+        .unwrap();
+    harness.type_text("x").unwrap();
+    assert_eq!(
+        harness.get_buffer_content().unwrap(),
+        "top: 1\nblock:\n  a: 1\n  b: 2\nxafter: 1\n"
+    );
+    harness.assert_screen_contains("block: ...");
+    // Text typed at the start of the line after the fold belongs to that
+    // line; the fold must not grow over it.
+    harness.assert_screen_contains("xafter: 1");
+    harness.assert_screen_not_contains("a: 1");
+}
+
+/// The row after a fold that runs to the end of the file is the empty last
+/// line (after the trailing newline), numbered as that line, and Ctrl+End
+/// goes there.
+#[test]
+fn test_fold_to_eof_with_trailing_newline_numbers_last_line() {
+    let content = "first: 1\nblock:\n  a: 1\n  b: 2\n  LAST: 1\n";
+    let header = content.find("block:").unwrap();
+    let (mut harness, _fixture) = open_and_fold_yaml(content, header);
+
+    let (header_row, _) = find_text_position(&harness, "block: ...");
+    let next_row = harness.get_row_text(header_row + 1);
+    assert!(
+        next_row.trim_start().starts_with("6 "),
+        "the row after the fold is line 6 (the empty last line), got {next_row:?}\nScreen:\n{}",
+        harness.screen_to_string()
+    );
+
+    harness
+        .send_key(KeyCode::End, KeyModifiers::CONTROL)
+        .unwrap();
+    assert_eq!(primary_position(&harness), content.len());
+    let (_, cursor_row) = harness.screen_cursor_position();
+    assert_eq!(cursor_row, header_row + 1);
+}
+
+/// With no trailing newline, nothing follows a fold that runs to the end of
+/// the file: no extra numbered row is drawn, and Ctrl+End stops at the end
+/// of the header instead of inside the hidden text.
+#[test]
+fn test_fold_to_eof_without_trailing_newline_hides_everything_after() {
+    let content = "first: 1\nblock:\n  a: 1\n  b: 2\n  LAST: 1";
+    let header = content.find("block:").unwrap();
+    let header_end = header + "block:".len();
+    let (mut harness, _fixture) = open_and_fold_yaml(content, header);
+
+    let (header_row, _) = find_text_position(&harness, "block: ...");
+    let next_row = harness.get_row_text(header_row + 1);
+    assert!(
+        next_row.trim_start().starts_with('~'),
+        "nothing is drawn after a fold reaching EOF, got {next_row:?}\nScreen:\n{}",
+        harness.screen_to_string()
+    );
+
+    harness
+        .send_key(KeyCode::End, KeyModifiers::CONTROL)
+        .unwrap();
+    assert_eq!(
+        primary_position(&harness),
+        header_end,
+        "Ctrl+End must not put the cursor inside the fold"
+    );
+
+    // Right from the header's end has nowhere visible to go.
+    harness
+        .send_key(KeyCode::Right, KeyModifiers::NONE)
+        .unwrap();
+    assert_eq!(primary_position(&harness), header_end);
+
+    // Nor does Down from the start of the header.
+    harness.send_key(KeyCode::Home, KeyModifiers::NONE).unwrap();
+    harness.send_key(KeyCode::Down, KeyModifiers::NONE).unwrap();
+    assert_eq!(primary_position(&harness), header_end, "Down");
+    harness.assert_screen_contains("block: ...");
+}
