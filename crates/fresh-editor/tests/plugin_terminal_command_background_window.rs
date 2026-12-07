@@ -17,6 +17,7 @@
 use crate::common::harness::{EditorTestHarness, HarnessOptions};
 use fresh_core::api::PluginCommand;
 use portable_pty::{native_pty_system, PtySize};
+use fresh::model::filesystem::Canonical;
 
 fn pty_available() -> bool {
     native_pty_system()
@@ -32,7 +33,7 @@ fn pty_available() -> bool {
 fn mk(dir: &std::path::Path, name: &str) -> std::path::PathBuf {
     let p = dir.join(name);
     std::fs::create_dir_all(&p).unwrap();
-    p.canonicalize().unwrap()
+    p.canonical().unwrap()
 }
 
 /// Seed a new window whose only content is a terminal running `sh -c <script>`

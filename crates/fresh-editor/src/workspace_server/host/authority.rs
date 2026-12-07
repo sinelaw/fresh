@@ -503,8 +503,10 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_local_program_runs_in_its_folder() {
+        use crate::model::filesystem::Canonical;
         let dir = tempfile::tempdir().unwrap();
         let a = Authority::local();
         let out = a
@@ -514,7 +516,7 @@ mod tests {
                 dir.path(),
             )
             .unwrap();
-        let root = dir.path().canonicalize().unwrap();
+        let root = dir.path().canonical().unwrap();
         assert_eq!(out.stdout, format!("{}\n", root.display()));
         assert_eq!(out.stderr, "err\n");
         assert_eq!(out.exit_code, 3);

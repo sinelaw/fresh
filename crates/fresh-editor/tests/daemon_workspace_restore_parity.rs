@@ -33,6 +33,7 @@ use fresh::config_io::DirectoryContext;
 use std::path::{Path, PathBuf};
 
 use crate::common::global_state::isolated_dir_context;
+use fresh::model::filesystem::Canonical;
 
 fn harness_in(project: &Path, dir_context: &DirectoryContext) -> EditorTestHarness {
     let config = Config {
@@ -74,7 +75,7 @@ fn every_invocation_sees_and_opens_the_same_workspaces() {
     let mk = |n: &str| {
         let p = sandbox.path().join(n);
         std::fs::create_dir_all(&p).unwrap();
-        p.canonicalize().unwrap()
+        p.canonical().unwrap()
     };
     let alpha_root = mk("alpha");
     let beta_root = mk("beta");

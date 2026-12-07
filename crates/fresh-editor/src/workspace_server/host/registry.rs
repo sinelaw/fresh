@@ -33,6 +33,7 @@
 //! window is booted at the cwd. Every other discovered workspace comes back
 //! as an inert shell (no splits/LSP) restored lazily on first dive/preview.
 
+use crate::model::filesystem::Canonical;
 use fresh_editor_core::model::host_path::AsHostPath;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -1035,7 +1036,7 @@ fn paths_equal(a: &Path, b: &Path) -> bool {
 /// `/repos/inty/` (and a symlinked tmpdir vs its real path) map to
 /// the same session.
 pub(crate) fn canonical_key(path: &Path) -> PathBuf {
-    path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
+    path.canonical().unwrap_or_else(|_| path.to_path_buf())
 }
 
 /// Scan `<data>/orchestrator/*/windows.json` for legacy v1
@@ -1216,6 +1217,7 @@ fn read_orch_session_meta(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::filesystem::Canonical;
 
     fn make_window(id: &str, root: &str, project_path: Option<&str>) -> PersistedWindow {
         PersistedWindow {
@@ -1331,7 +1333,7 @@ mod tests {
 
         // A workspace file for an existing dir...
         let live = tempfile::tempdir().unwrap();
-        let live_root = live.path().canonicalize().unwrap();
+        let live_root = live.path().canonical().unwrap();
         let live_file = ws_dir.join("live.json");
         std::fs::write(
             &live_file,
@@ -1381,7 +1383,7 @@ mod tests {
         std::fs::create_dir_all(&ws_dir).unwrap();
 
         let remote_root = tempfile::tempdir().unwrap();
-        let remote_root = remote_root.path().canonicalize().unwrap();
+        let remote_root = remote_root.path().canonical().unwrap();
         let spec = SessionAuthoritySpec::Plugin(AuthorityPayload {
             filesystem: FilesystemSpec::Local,
             spawner: SpawnerSpec::DockerExec {
@@ -1407,7 +1409,7 @@ mod tests {
 
         // A plain local session with no `authority_spec` field at all.
         let local_root = tempfile::tempdir().unwrap();
-        let local_root = local_root.path().canonicalize().unwrap();
+        let local_root = local_root.path().canonical().unwrap();
         std::fs::write(
             ws_dir.join("local.json"),
             serde_json::to_vec(&serde_json::json!({
@@ -1510,7 +1512,7 @@ mod tests {
         let data = tempfile::tempdir().unwrap();
         let data_dir = data.path();
         let proj = tempfile::tempdir().unwrap();
-        let proj_root = proj.path().canonicalize().unwrap();
+        let proj_root = proj.path().canonical().unwrap();
 
         // An existing per-dir workspace file with no label yet.
         let ws_path = workspace_file_for(data_dir, &proj_root);

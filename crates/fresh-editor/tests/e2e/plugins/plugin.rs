@@ -6,6 +6,7 @@ use crate::common::harness::{copy_plugin, copy_plugin_lib, EditorTestHarness};
 use crate::common::tracing::init_tracing_from_env;
 use crossterm::event::{KeyCode, KeyModifiers};
 use fresh::config::Config;
+use fresh::model::filesystem::Canonical;
 use fresh::services::lsp::LspServerConfig;
 use fresh::services::process_limits::ProcessLimits;
 use fresh::types::LspLanguageConfig;
@@ -1086,9 +1087,7 @@ editor.setStatus("Test diagnostics plugin loaded");
     // Get the diagnostics for our file
     // Note: On macOS, temp paths like /var/folders/... get canonicalized to /private/var/folders/...
     // so we need to canonicalize the path before constructing the URI
-    let canonical_path = test_file
-        .canonicalize()
-        .unwrap_or_else(|_| test_file.clone());
+    let canonical_path = test_file.canonical().unwrap_or_else(|_| test_file.clone());
     let file_uri = format!("file://{}", canonical_path.to_string_lossy());
     let diags = stored
         .get(&file_uri)

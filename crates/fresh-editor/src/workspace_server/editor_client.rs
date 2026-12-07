@@ -1461,6 +1461,7 @@ fn io_error(e: anyhow::Error) -> std::io::Error {
 mod tests {
     use super::*;
     use crate::input::keybindings::Action;
+    use crate::model::filesystem::Canonical;
     use crate::model::ot::Prim;
     use crate::test_api::EditorTestApi;
     use std::time::{Duration, Instant};
@@ -1500,7 +1501,7 @@ mod tests {
     #[test]
     fn a_window_shares_its_documents_through_its_workspace_server() {
         let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().canonicalize().unwrap();
+        let root = dir.path().canonical().unwrap();
         std::fs::write(root.join("a.txt"), "hello\n").unwrap();
 
         let state_dir = tempfile::tempdir().unwrap();

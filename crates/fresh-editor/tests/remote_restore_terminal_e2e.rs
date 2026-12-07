@@ -51,6 +51,7 @@ use crossterm::event::{KeyCode, KeyModifiers};
 use crate::common::harness::{EditorTestHarness, HarnessOptions};
 use fresh::services::authority::{RemoteAgentSpec, RemoteTransportSpec, SessionAuthoritySpec};
 use fresh_core::api::PluginCommand;
+use fresh::model::filesystem::Canonical;
 
 // --------------------------------------------------------------------------
 // Throwaway sshd bring-up (key-only, loopback). Mirrors remote_ssh_terminal.rs.
@@ -257,7 +258,7 @@ const W: u16 = 120;
 const H: u16 = 40;
 
 fn canonical(p: &Path) -> PathBuf {
-    p.canonicalize().unwrap_or_else(|_| p.to_path_buf())
+    p.canonical().unwrap_or_else(|_| p.to_path_buf())
 }
 
 #[test]

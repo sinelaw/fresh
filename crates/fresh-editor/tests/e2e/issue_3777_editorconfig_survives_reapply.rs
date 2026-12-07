@@ -8,10 +8,11 @@
 
 use crate::common::harness::EditorTestHarness;
 use crossterm::event::{KeyCode, KeyModifiers};
+use fresh::model::filesystem::Canonical;
 
 fn setup() -> anyhow::Result<(tempfile::TempDir, EditorTestHarness, std::path::PathBuf)> {
     let temp = tempfile::TempDir::new()?;
-    let root = temp.path().canonicalize()?;
+    let root = temp.path().canonical()?;
     std::fs::write(
         root.join(".editorconfig"),
         "root = true\n\n[*]\nindent_style = tab\ntab_width = 8\n",

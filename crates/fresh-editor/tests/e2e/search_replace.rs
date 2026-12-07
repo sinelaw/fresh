@@ -6,6 +6,7 @@ use crate::common::tracing::init_tracing_from_env;
 use crossterm::event::{KeyCode, KeyModifiers};
 use fresh::config::Config;
 use fresh::config_io::DirectoryContext;
+use fresh::model::filesystem::Canonical;
 use std::fs;
 
 /// Set up a project directory with the search_replace plugin.
@@ -4199,7 +4200,7 @@ fn test_search_replace_panel_is_per_window() {
     // Canonical, like the harness's own root: on macOS the temp dir is behind
     // a symlink (/var → /private/var), and a window rooted at the symlinked
     // path lists an open buffer (canonical path) and its file twice.
-    let other_root = other_root.canonicalize().unwrap();
+    let other_root = other_root.canonical().unwrap();
     fs::write(
         other_root.join("other.txt"),
         "hello from the other window\nsecond line\n",
@@ -4300,7 +4301,7 @@ fn test_search_replace_search_continues_in_the_background() {
     // Canonical, like the harness's own root: on macOS the temp dir is behind
     // a symlink (/var → /private/var), and a window rooted at the symlinked
     // path lists an open buffer (canonical path) and its file twice.
-    let other_root = other_root.canonicalize().unwrap();
+    let other_root = other_root.canonical().unwrap();
     let many = other_root.join("many");
     for i in 0..FILES {
         fs::write(many.join(format!("g{i}.txt")), format!("zqxneedle {i}\n")).unwrap();

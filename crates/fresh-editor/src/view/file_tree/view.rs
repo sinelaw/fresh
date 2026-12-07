@@ -1821,6 +1821,7 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn test_collect_symlink_mappings_includes_collapsed_visible_symlink_dirs() {
+        use crate::model::filesystem::Canonical;
         use std::os::unix::fs::symlink;
 
         let temp_dir = TempDir::new().unwrap();
@@ -1839,7 +1840,7 @@ mod tests {
         let view = FileTreeView::new(tree);
 
         let mappings = view.collect_symlink_mappings(&StdFileSystem);
-        let canonical_real_dir = real_dir.canonicalize().unwrap();
+        let canonical_real_dir = real_dir.canonical().unwrap();
         assert_eq!(mappings.get(&link_dir), Some(&canonical_real_dir));
     }
 

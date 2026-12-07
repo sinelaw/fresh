@@ -32,6 +32,7 @@
 
 use crate::common::harness::{copy_plugin, copy_plugin_lib, EditorTestHarness};
 use crossterm::event::{KeyCode, KeyModifiers};
+use fresh::model::filesystem::Canonical;
 use std::fs;
 
 #[test]
@@ -42,7 +43,7 @@ fn run_lifecycle_runs_initialize_command_in_the_workspace() {
     // Canonicalized: on Windows this is the verbatim `\\?\C:\...` form a
     // real session's folder has; on macOS it resolves `/var` →
     // `/private/var`.
-    let workspace = temp.path().canonicalize().unwrap();
+    let workspace = temp.path().canonical().unwrap();
     let dc = workspace.join(".devcontainer");
     fs::create_dir_all(&dc).unwrap();
     let dc_json = serde_json::json!({

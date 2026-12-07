@@ -1241,9 +1241,9 @@ impl Editor {
         let working_dir = working_dir
             .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
 
-        // Canonicalize working_dir to resolve symlinks and normalize path components
-        // This ensures consistent path comparisons throughout the editor
-        let working_dir = working_dir.canonicalize().unwrap_or(working_dir);
+        // The working directory as the boot authority's filesystem spells it,
+        // the form every window root is kept in.
+        let working_dir = crate::app::path_utils::path_key(&*filesystem, &working_dir);
 
         t.phase("preamble");
         // Load all themes into registry

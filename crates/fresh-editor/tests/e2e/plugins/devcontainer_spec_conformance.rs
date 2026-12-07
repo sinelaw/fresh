@@ -35,6 +35,7 @@ use crate::common::harness::{
     copy_plugin, copy_plugin_lib, shell_path, EditorTestHarness, HarnessOptions,
 };
 use crossterm::event::{KeyCode, KeyModifiers};
+use fresh::model::filesystem::Canonical;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -74,7 +75,7 @@ fn attached_container(h: &EditorTestHarness) -> Option<String> {
 fn workspace_with_devcontainer(dc_json: &str) -> (tempfile::TempDir, PathBuf) {
     fresh::i18n::set_locale("en");
     let temp = tempfile::tempdir().unwrap();
-    let workspace = temp.path().canonicalize().unwrap();
+    let workspace = temp.path().canonical().unwrap();
     let dc = workspace.join(".devcontainer");
     fs::create_dir_all(&dc).unwrap();
     fs::write(dc.join("devcontainer.json"), dc_json).unwrap();
@@ -457,7 +458,7 @@ fn jsonc_config_with_comments_and_trailing_commas_is_detected() {
 fn subfolder_devcontainer_json_is_detected() {
     fresh::i18n::set_locale("en");
     let temp = tempfile::tempdir().unwrap();
-    let workspace = temp.path().canonicalize().unwrap();
+    let workspace = temp.path().canonical().unwrap();
     // No top-level `.devcontainer/devcontainer.json` — only the subfolder one.
     let sub = workspace.join(".devcontainer").join("rust-dev");
     fs::create_dir_all(&sub).unwrap();
@@ -1121,7 +1122,7 @@ fn wait_for_explicit_value_changes_the_cutoff() {
 fn no_devcontainer_config_does_not_surface_parse_error() {
     fresh::i18n::set_locale("en");
     let temp = tempfile::tempdir().unwrap();
-    let workspace = temp.path().canonicalize().unwrap();
+    let workspace = temp.path().canonical().unwrap();
 
     // Deliberately create NO `.devcontainer/`, no `.devcontainer.json`.
     let plugins_dir = workspace.join("plugins");

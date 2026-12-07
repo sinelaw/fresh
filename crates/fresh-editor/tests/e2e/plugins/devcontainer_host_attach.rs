@@ -23,6 +23,7 @@
 use crate::common::global_state::pin_path_with_dir_first;
 use crate::common::harness::{copy_plugin, copy_plugin_lib, EditorTestHarness, HarnessOptions};
 use crossterm::event::{KeyCode, KeyModifiers};
+use fresh::model::filesystem::Canonical;
 use std::fs;
 use std::path::Path;
 
@@ -66,7 +67,7 @@ fn attach_runs_host_steps_and_logs_cli_errors_on_every_os() {
     // Canonicalized on purpose: on Windows this gives the verbatim
     // `\\?\C:\...` form, which is what a real session's cwd looks like
     // (the path in #3876 has it).
-    let root = temp.path().canonicalize().unwrap();
+    let root = temp.path().canonical().unwrap();
     let workspace = root.join("workspace");
     let bin = root.join("bin");
     fs::create_dir_all(workspace.join(".devcontainer")).unwrap();

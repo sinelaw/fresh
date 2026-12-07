@@ -2,6 +2,7 @@ use crate::common::git_test_helper::GitTestRepo;
 use crate::common::harness::EditorTestHarness;
 use crossterm::event::{KeyCode, KeyModifiers};
 use fresh::config::Config;
+use fresh::model::filesystem::Canonical;
 use fresh_editor_core::model::host_path::PathStyle;
 use std::fs;
 
@@ -2298,7 +2299,7 @@ fn test_file_explorer_new_file_creates_missing_parent_directories() {
     // Canonicalize: the editor stores the resolved path, so on platforms that
     // reach the temp dir through a symlink (macOS) or spell it differently
     // (Windows verbatim prefixes) the raw handout compares unequal.
-    let project_root = harness.project_dir().unwrap().canonicalize().unwrap();
+    let project_root = harness.project_dir().unwrap().canonical().unwrap();
 
     harness.editor_mut().focus_file_explorer();
     harness.wait_for_file_explorer().unwrap();
@@ -3193,7 +3194,7 @@ fn test_saving_gitignore_reloads_ignore_patterns() {
     let mut harness = EditorTestHarness::with_temp_project(120, 40).unwrap();
     // Canonicalize so path comparisons match the tree's internal form on
     // macOS (tempdirs live under /var/folders → /private/var/folders).
-    let project_root = harness.project_dir().unwrap().canonicalize().unwrap();
+    let project_root = harness.project_dir().unwrap().canonical().unwrap();
 
     // Start with a .gitignore that does NOT match .target_file.
     let gitignore_path = project_root.join(".gitignore");
@@ -3253,7 +3254,7 @@ fn test_saving_gitignore_reloads_ignore_patterns() {
 #[test]
 fn test_saving_nested_gitignore_reloads_for_that_dir() {
     let mut harness = EditorTestHarness::with_temp_project(120, 40).unwrap();
-    let project_root = harness.project_dir().unwrap().canonicalize().unwrap();
+    let project_root = harness.project_dir().unwrap().canonical().unwrap();
     let subdir = project_root.join("subdir");
     fs::create_dir(&subdir).unwrap();
 
@@ -3338,7 +3339,7 @@ fn poll_file_tree_until(
 #[test]
 fn test_external_gitignore_edit_and_delete_reload_via_poll() {
     let mut harness = EditorTestHarness::with_temp_project(120, 40).unwrap();
-    let project_root = harness.project_dir().unwrap().canonicalize().unwrap();
+    let project_root = harness.project_dir().unwrap().canonical().unwrap();
 
     let gitignore_path = project_root.join(".gitignore");
     fs::write(&gitignore_path, "foo.txt\n").unwrap();
@@ -3398,7 +3399,7 @@ fn test_external_gitignore_edit_and_delete_reload_via_poll() {
 #[test]
 fn test_externally_creating_gitignore_loads_rules_via_poll() {
     let mut harness = EditorTestHarness::with_temp_project(120, 40).unwrap();
-    let project_root = harness.project_dir().unwrap().canonicalize().unwrap();
+    let project_root = harness.project_dir().unwrap().canonical().unwrap();
 
     fs::write(project_root.join("foo.txt"), "").unwrap();
 

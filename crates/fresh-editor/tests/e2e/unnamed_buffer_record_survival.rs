@@ -16,6 +16,7 @@ use crate::common::global_state::isolated_dir_context;
 use crate::common::harness::{EditorTestHarness, HarnessOptions};
 use fresh::config::Config;
 use fresh::config_io::DirectoryContext;
+use fresh::model::filesystem::Canonical;
 use fresh::workspace::Workspace;
 use std::path::Path;
 use tempfile::TempDir;
@@ -164,7 +165,7 @@ fn a_workspace_file_that_cannot_be_parsed_is_not_abandoned() {
 
     // `Workspace::save` names its file from the pinned data dir
     // (`get_workspaces_dir`); count only this project's files.
-    let canonical = project.canonicalize().unwrap_or_else(|_| project.clone());
+    let canonical = project.canonical().unwrap_or_else(|_| project.clone());
     let prefix = format!(
         "{}.",
         fresh::workspace::encode_path_for_filename(&canonical)

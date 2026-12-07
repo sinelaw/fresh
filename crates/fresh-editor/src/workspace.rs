@@ -30,6 +30,7 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::input::input_history::get_data_dir;
+use crate::model::filesystem::Canonical;
 
 /// Current workspace file format version
 pub const WORKSPACE_VERSION: u32 = 1;
@@ -991,7 +992,7 @@ impl PersistedFileWorkspace {
     /// `data_dir`.
     fn state_file_path_in(data_dir: &Path, source_path: &Path) -> PathBuf {
         let canonical = source_path
-            .canonicalize()
+            .canonical()
             .unwrap_or_else(|_| source_path.to_path_buf());
         // A deep path's encoding can pass `NAME_MAX` (#3787): such a name is
         // folded as a workspace file's root is. Every name that fits keeps its
@@ -1251,7 +1252,7 @@ fn workspace_root_keys(encoded: &str) -> Vec<String> {
 /// [`find_workspace_file_by_root`].
 pub fn get_workspace_path(working_dir: &Path) -> io::Result<PathBuf> {
     let canonical = working_dir
-        .canonicalize()
+        .canonical()
         .unwrap_or_else(|_| working_dir.to_path_buf());
     let encoded = encode_path_for_filename(&canonical);
     let filename = format!("{}.json", workspace_root_key(&encoded, ".json"));
@@ -1302,7 +1303,7 @@ pub fn workspace_path_in(
     stable_id: &fresh_core::WindowId,
 ) -> PathBuf {
     let canonical = working_dir
-        .canonicalize()
+        .canonical()
         .unwrap_or_else(|_| working_dir.to_path_buf());
     let encoded = encode_path_for_filename(&canonical);
     let suffix = format!(".{}.json", sanitize_stable_id(stable_id));
@@ -1320,7 +1321,7 @@ pub fn workspace_ids_for_root(root: &Path) -> std::collections::HashSet<fresh_co
     let Ok(dir) = get_workspaces_dir() else {
         return ids;
     };
-    let canonical = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+    let canonical = root.canonical().unwrap_or_else(|_| root.to_path_buf());
     let encoded = encode_path_for_filename(&canonical);
     let keys = workspace_root_keys(&encoded);
     let Ok(entries) = std::fs::read_dir(&dir) else {
@@ -1391,7 +1392,7 @@ pub fn files_placed_for_root(
     root: &Path,
     except: &fresh_core::WindowId,
 ) -> std::collections::HashSet<PathBuf> {
-    let canonical_root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+    let canonical_root = root.canonical().unwrap_or_else(|_| root.to_path_buf());
     let mut files = std::collections::HashSet::new();
     for id in workspace_ids_for_root(root) {
         if &id == except {
@@ -1415,7 +1416,7 @@ pub fn files_placed_for_root(
         });
         for file in tabs.chain(&workspace.external_files) {
             let file = canonical_root.join(file);
-            files.insert(file.canonicalize().unwrap_or(file));
+            files.insert(file.canonical().unwrap_or(file));
         }
     }
     files
@@ -1465,7 +1466,7 @@ fn candidate_files_for_root(working_dir: &Path) -> io::Result<Vec<WorkspaceFileI
 /// [`candidate_files_for_root`] in the workspaces directory `dir`.
 fn candidate_files_in(dir: &Path, working_dir: &Path) -> io::Result<Vec<WorkspaceFileIdentity>> {
     let target = working_dir
-        .canonicalize()
+        .canonical()
         .unwrap_or_else(|_| working_dir.to_path_buf());
     let encoded = encode_path_for_filename(&target);
     let legacy_name = format!("{}.json", workspace_root_key(&encoded, ".json"));
@@ -1534,7 +1535,7 @@ fn candidate_files_in(dir: &Path, working_dir: &Path) -> io::Result<Vec<Workspac
         // would otherwise leave one side canonical and the other raw and
         // drop a file whose recorded `working_dir` equals the lookup path
         // exactly — losing a valid saved session.
-        let claimed_canonical = claimed.canonicalize().unwrap_or_else(|_| claimed.clone());
+        let claimed_canonical = claimed.canonical().unwrap_or_else(|_| claimed.clone());
         if claimed_canonical != target && claimed != working_dir {
             continue;
         }
@@ -1708,11 +1709,11 @@ impl Workspace {
 
         // Validate working_dir matches (canonicalize both for comparison)
         let expected = expected_working_dir
-            .canonicalize()
+            .canonical()
             .unwrap_or_else(|_| expected_working_dir.to_path_buf());
         let found = workspace
             .working_dir
-            .canonicalize()
+            .canonical()
             .unwrap_or_else(|_| workspace.working_dir.clone());
 
         if expected != found {

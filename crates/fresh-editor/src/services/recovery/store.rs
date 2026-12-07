@@ -34,6 +34,7 @@
 
 use super::storage::RecoveryStorage;
 use super::types::{generate_buffer_id, HotExitEntry, RecoveryEntry, SaveOutcome};
+use crate::model::filesystem::Canonical;
 use fresh_core::WindowId;
 use std::collections::HashSet;
 use std::fs;
@@ -306,7 +307,7 @@ impl Store {
     /// A store whose editor is still running is its live buffers', and is
     /// skipped.
     fn legacy_entries(&self, root: &Path, known_ids: &HashSet<WindowId>) -> Vec<RecoveryEntry> {
-        let canonical = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+        let canonical = root.canonical().unwrap_or_else(|_| root.to_path_buf());
         let mut own: Vec<PathBuf> = [root, canonical.as_path()]
             .iter()
             .map(|r| {
@@ -493,7 +494,7 @@ pub fn all_entries(base: &Path) -> Vec<RecoveryEntry> {
 /// [`super::types::RecoveryMetadata::root`]), held or not: for looking at
 /// what is there, not for restoring.
 pub fn entries_for_root(base: &Path, root: &Path) -> Vec<RecoveryEntry> {
-    let canonical = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+    let canonical = root.canonical().unwrap_or_else(|_| root.to_path_buf());
     all_entries(base)
         .into_iter()
         .filter(|entry| entry.metadata.root.as_deref() == Some(canonical.as_path()))
@@ -626,6 +627,7 @@ fn take_from_legacy_store(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::filesystem::Canonical;
     use crate::services::recovery::types::RecoveryChunk;
     use tempfile::TempDir;
 
@@ -720,7 +722,7 @@ mod tests {
     fn an_old_direct_launch_store_is_read_and_taken_from() {
         let base = TempDir::new().unwrap();
         let root = root(&base);
-        let canonical = root.canonicalize().unwrap();
+        let canonical = root.canonical().unwrap();
         let old = RecoveryStorage::with_dir(
             base.path()
                 .join("default")
@@ -859,7 +861,7 @@ mod tests {
         .unwrap();
         let previous = fresh_editor_core::data_dir::set_data_dir_override(Some(data_dir));
 
-        let canonical = root.canonicalize().unwrap();
+        let canonical = root.canonical().unwrap();
         let old = RecoveryStorage::with_dir(
             base.path()
                 .join("default")

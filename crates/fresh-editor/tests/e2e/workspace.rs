@@ -438,8 +438,8 @@ fn test_session_data_integrity() {
     assert!(!session.split_states.is_empty(), "Should have split states");
     // Canonicalize paths to handle macOS /var -> /private/var symlink
     assert_eq!(
-        std::fs::canonicalize(&session.working_dir).unwrap(),
-        std::fs::canonicalize(&project_dir).unwrap()
+        fresh::model::filesystem::canonical_path(&session.working_dir).unwrap(),
+        fresh::model::filesystem::canonical_path(&project_dir).unwrap()
     );
 
     // Verify serialization works
@@ -451,8 +451,8 @@ fn test_session_data_integrity() {
     let restored: fresh::workspace::Workspace = serde_json::from_str(&json).unwrap();
     assert_eq!(session.version, restored.version);
     assert_eq!(
-        std::fs::canonicalize(&session.working_dir).unwrap(),
-        std::fs::canonicalize(&restored.working_dir).unwrap()
+        fresh::model::filesystem::canonical_path(&session.working_dir).unwrap(),
+        fresh::model::filesystem::canonical_path(&restored.working_dir).unwrap()
     );
 }
 

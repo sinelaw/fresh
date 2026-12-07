@@ -37,6 +37,7 @@ use crate::common::harness::{
     copy_plugin, copy_plugin_lib, shell_path, EditorTestHarness, HarnessOptions,
 };
 use crossterm::event::{KeyCode, KeyModifiers};
+use fresh::model::filesystem::Canonical;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -55,7 +56,7 @@ fn set_up_probe_workspace(
     fresh::i18n::set_locale("en");
 
     let workspace_temp = tempfile::tempdir().unwrap();
-    let workspace = workspace_temp.path().canonicalize().unwrap();
+    let workspace = workspace_temp.path().canonical().unwrap();
     let probe = workspace.join("probe.log");
 
     let dc = workspace.join(".devcontainer");

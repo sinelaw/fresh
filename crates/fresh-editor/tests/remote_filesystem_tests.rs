@@ -100,7 +100,7 @@ fn test_find_up_reports_matching_ancestors_nearest_first() {
     // `os.path.realpath`), so compare against canonical paths. On macOS the
     // temp dir is `/var/folders/...`, a symlink to `/private/var/folders/...`,
     // and unresolved expectations never match what comes back.
-    let root = std::fs::canonicalize(temp_dir.path()).unwrap();
+    let root = fresh::model::filesystem::canonical_path(temp_dir.path()).unwrap();
     let nested = root.join("proj/include/detail");
     std::fs::create_dir_all(&nested).unwrap();
     std::fs::write(root.join("proj/compile_commands.json"), b"[]").unwrap();
@@ -129,7 +129,7 @@ fn test_find_up_without_a_match_is_empty() {
         return;
     };
 
-    let nested = std::fs::canonicalize(temp_dir.path()).unwrap().join("a/b");
+    let nested = fresh::model::filesystem::canonical_path(temp_dir.path()).unwrap().join("a/b");
     std::fs::create_dir_all(&nested).unwrap();
     std::fs::write(nested.join("present.json"), b"").unwrap();
 
@@ -155,7 +155,7 @@ fn test_find_up_respects_max_dirs() {
         return;
     };
 
-    let root = std::fs::canonicalize(temp_dir.path()).unwrap();
+    let root = fresh::model::filesystem::canonical_path(temp_dir.path()).unwrap();
     let nested = root.join("proj/include");
     std::fs::create_dir_all(&nested).unwrap();
     std::fs::write(root.join("proj/marker.txt"), b"").unwrap();

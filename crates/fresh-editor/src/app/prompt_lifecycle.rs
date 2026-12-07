@@ -679,8 +679,9 @@ impl Editor {
     /// container / SSH host; a local window gets a fresh local authority
     /// scoped to the new root.
     pub fn change_working_dir(&mut self, new_path: PathBuf) {
-        // Canonicalize the path to resolve symlinks and normalize
-        let new_path = new_path.canonicalize().unwrap_or(new_path);
+        // The new root is on the active window's machine: a remote window
+        // carries its backend there, and a local one stays here.
+        let new_path = crate::app::path_utils::path_key(&*self.authority().filesystem, &new_path);
         let old_id = self.active_window.clone();
 
         // Already showing this root in the active window — nothing to do.

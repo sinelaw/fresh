@@ -21,6 +21,7 @@ use crate::common::harness::{EditorTestHarness, HarnessOptions};
 use crossterm::event::{KeyCode, KeyModifiers};
 use fresh::config::{Config, TerminalShellConfig};
 use fresh::config_io::DirectoryContext;
+use fresh::model::filesystem::Canonical;
 use portable_pty::{native_pty_system, PtySize};
 use tempfile::TempDir;
 
@@ -69,7 +70,7 @@ fn a_terminal_cd_elsewhere_is_restored_in_that_directory() {
     }
 
     let temp_dir = TempDir::new().unwrap();
-    let root = temp_dir.path().canonicalize().unwrap();
+    let root = temp_dir.path().canonical().unwrap();
     let project_dir = root.join("path-a");
     let other_dir = root.join("path-b");
     std::fs::create_dir(&project_dir).unwrap();

@@ -13,6 +13,7 @@ use crossterm::event::{KeyCode, KeyModifiers};
 use fresh::config::Config;
 use fresh::config_io::DirectoryContext;
 use std::path::{Path, PathBuf};
+use fresh::model::filesystem::Canonical;
 
 fn harness_in(project: &Path, dir_context: &DirectoryContext, config: Config) -> EditorTestHarness {
     EditorTestHarness::create(
@@ -73,7 +74,7 @@ fn open_search_prompt(harness: &mut EditorTestHarness) -> String {
 fn project_with_file(base: &Path) -> (PathBuf, PathBuf) {
     let project = base.join("project");
     std::fs::create_dir_all(&project).unwrap();
-    let project = project.canonicalize().unwrap();
+    let project = project.canonical().unwrap();
     let file = project.join("notes.txt");
     std::fs::write(&file, "alpha beta gamma\nsecond line\n").unwrap();
     (project, file)

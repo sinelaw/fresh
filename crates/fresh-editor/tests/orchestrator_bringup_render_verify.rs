@@ -15,6 +15,7 @@ use fresh::config::Config;
 use fresh::config_io::DirectoryContext;
 use fresh_core::WindowId;
 use std::path::{Path, PathBuf};
+use fresh::model::filesystem::Canonical;
 
 fn json_path(p: &Path) -> String {
     serde_json::to_string(p)
@@ -31,7 +32,7 @@ fn hijack_harness() -> (EditorTestHarness, PathBuf, PathBuf, tempfile::TempDir) 
     let mk = |n: &str| {
         let p = sandbox.path().join(n);
         std::fs::create_dir_all(&p).unwrap();
-        p.canonicalize().unwrap()
+        p.canonical().unwrap()
     };
     let data_home = mk("data-home");
     let project = mk("project");
@@ -86,7 +87,7 @@ fn launch_in_project_roots_rendered_ui_at_project() {
     let mk = |n: &str| {
         let p = sandbox.path().join(n);
         std::fs::create_dir_all(&p).unwrap();
-        p.canonicalize().unwrap()
+        p.canonical().unwrap()
     };
     let data_home = mk("data-home");
     let project = mk("project");
@@ -283,7 +284,7 @@ fn launch_restores_the_projects_own_workspace_into_the_project_window() {
     let mk = |n: &str| {
         let p = sandbox.path().join(n);
         std::fs::create_dir_all(&p).unwrap();
-        p.canonicalize().unwrap()
+        p.canonical().unwrap()
     };
     let data_home = mk("data-home");
     let project = mk("project");

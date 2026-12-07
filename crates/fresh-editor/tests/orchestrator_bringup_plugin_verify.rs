@@ -11,6 +11,7 @@ use crate::common::harness::{EditorTestHarness, HarnessOptions};
 use fresh::config::Config;
 use fresh::config_io::DirectoryContext;
 use std::path::{Path, PathBuf};
+use fresh::model::filesystem::Canonical;
 
 fn json_path(p: &Path) -> String {
     serde_json::to_string(p)
@@ -27,7 +28,7 @@ fn observe_rendered_root_with_orchestrator_plugin_loaded() {
     let mk = |n: &str| {
         let p = sandbox.path().join(n);
         std::fs::create_dir_all(&p).unwrap();
-        p.canonicalize().unwrap()
+        p.canonical().unwrap()
     };
     let data_home = mk("data-home");
     let project = mk("project");

@@ -3,7 +3,7 @@
 //! as windows when something first needs it, and where a bare `fresh`
 //! opens.
 
-use crate::workspace_server::host::registry::{canonical_key, WorkspaceScope};
+use crate::workspace_server::host::registry::WorkspaceScope;
 use crate::workspace_server::protocol::client::Client;
 use crate::workspace_server::protocol::msg::Event;
 use std::path::PathBuf;
@@ -64,16 +64,13 @@ impl Editor {
             .chain(self.dormant_remote.keys())
             .cloned()
             .collect();
-        let live_roots: std::collections::HashSet<PathBuf> = self
-            .windows
-            .values()
-            .map(|w| canonical_key(&w.root))
-            .collect();
+        let live_roots: std::collections::HashSet<PathBuf> =
+            self.windows.values().map(|w| w.root.clone()).collect();
         env.windows.retain(|ps| {
             if ps.durable {
                 !live_ids.contains(&ps.id)
             } else {
-                !live_roots.contains(&canonical_key(&ps.root))
+                !live_roots.contains(&ps.root)
             }
         });
         let added: Vec<fresh_core::WindowId> = env.windows.iter().map(|ps| ps.id.clone()).collect();

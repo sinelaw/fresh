@@ -35,6 +35,7 @@ use portable_pty::{native_pty_system, PtySize};
 use std::fs;
 use std::path::Path;
 use std::process::Command;
+use fresh::model::filesystem::Canonical;
 
 const PROJECTS_TITLE: &str = "┌ Projects";
 const ADD_TITLE: &str = "┌ Add Project";
@@ -85,7 +86,7 @@ struct Setup {
 fn world(setup: Setup) -> World {
     fresh::i18n::set_locale("en");
     let tmp = tempfile::tempdir().unwrap();
-    let base = tmp.path().canonicalize().unwrap();
+    let base = tmp.path().canonical().unwrap();
     let (dir_context, data_pin) = isolated_dir_context(&base);
     let home = base.join("home");
     let home_dir = home.clone();
@@ -475,7 +476,7 @@ fn a_projects_moved_folder_is_flagged_and_changed_from_the_form() {
     press(&mut w.h, "[ Add ]");
     wait_for(&mut w.h, "Known projects (1)");
 
-    let home = w._tmp.path().canonicalize().unwrap().join("home");
+    let home = w._tmp.path().canonical().unwrap().join("home");
     fs::rename(home.join("notes"), home.join("notes-moved")).unwrap();
 
     press(&mut w.h, "[ New workspace here");

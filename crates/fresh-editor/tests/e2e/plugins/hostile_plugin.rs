@@ -15,6 +15,7 @@
 
 use crate::common::harness::{copy_plugin, copy_plugin_lib, EditorTestHarness};
 use fresh::config::{Config, PluginConfig};
+use fresh::model::filesystem::Canonical;
 use std::fs;
 use std::time::{Duration, Instant};
 
@@ -36,7 +37,7 @@ fn hostile_plugin_cannot_stall_the_editor_loop() {
     let temp = tempfile::TempDir::new().expect("tempdir");
     let working_dir = temp.path().join("work");
     fs::create_dir_all(&working_dir).unwrap();
-    let root = working_dir.canonicalize().unwrap();
+    let root = working_dir.canonical().unwrap();
     let plugins_dir = working_dir.join("plugins");
     fs::create_dir_all(&plugins_dir).unwrap();
     copy_plugin(&plugins_dir, "dashboard");

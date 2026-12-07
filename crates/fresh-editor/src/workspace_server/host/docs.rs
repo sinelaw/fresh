@@ -957,17 +957,23 @@ impl Docs {
         self.by_path.get(path).copied()
     }
 
-    /// The document a language server names by `uri`: a file's by its
-    /// path, an untitled one by its `untitled:` URI.
+    /// The document a language server names by `uri`: the one its own URI
+    /// ([`Doc::uri`]) names the same file as, an untitled one by its
+    /// `untitled:` URI. Compared as paths read from both URIs, not by the
+    /// path the document is kept under: on Windows that is the canonical
+    /// `\\?\C:\…`, which no URI spells.
     pub fn by_uri(&self, uri: &str) -> Option<u64> {
-        match file_uri_to_path(uri) {
-            Some(path) => self.by_path(&path),
-            None => self
-                .docs
-                .values()
-                .find(|d| d.uri().as_deref() == Some(uri))
-                .map(|d| d.id),
-        }
+        let named = file_uri_to_path(uri);
+        self.docs
+            .values()
+            .find(|d| {
+                let own = d.uri();
+                match &named {
+                    Some(path) => own.and_then(|u| file_uri_to_path(&u)).as_ref() == Some(path),
+                    None => own.as_deref() == Some(uri),
+                }
+            })
+            .map(|d| d.id)
     }
 
     /// A client disconnected: it closes everything.

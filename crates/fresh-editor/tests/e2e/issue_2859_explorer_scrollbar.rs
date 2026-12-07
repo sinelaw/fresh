@@ -11,6 +11,7 @@ use crate::common::explorer::{first_explorer_token, glyph_col, token_on_line_wit
 use crate::common::harness::EditorTestHarness;
 use crossterm::event::{KeyCode, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use fresh::config::{Config, ExplorerWidth};
+use fresh::model::filesystem::Canonical;
 use ratatui::style::Color;
 use std::fs;
 
@@ -313,7 +314,7 @@ fn status_indicator_glyph_sits_in_the_last_content_column() {
     // Canonicalize: on platforms where the temp dir is reached through a
     // symlink, an uncanonicalized path keys the buffer differently from the
     // explorer's node and the marker never appears.
-    let project_root = harness.project_dir().unwrap().canonicalize().unwrap();
+    let project_root = harness.project_dir().unwrap().canonical().unwrap();
     harness
         .open_file(&project_root.join("file_00.txt"))
         .unwrap();
@@ -406,7 +407,7 @@ fn overflowing_row_offers_no_status_tooltip_under_the_scrollbar() {
 
     // Canonicalize for the same reason the hover test does: a symlinked temp
     // dir would key the buffer differently from the explorer's node.
-    let project_root = harness.project_dir().unwrap().canonicalize().unwrap();
+    let project_root = harness.project_dir().unwrap().canonical().unwrap();
     harness.open_file(&project_root.join(&long_name)).unwrap();
     // The helper leaves focus in the explorer, where typing goes to its
     // filter box instead of the buffer -- and an unmodified buffer grows no

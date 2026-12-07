@@ -11,6 +11,7 @@
 
 use crate::common::harness::{copy_plugin, copy_plugin_lib, EditorTestHarness};
 use crossterm::event::{KeyCode, KeyModifiers};
+use fresh::model::filesystem::Canonical;
 use std::fs;
 
 #[test]
@@ -22,7 +23,7 @@ fn quickfix_enter_opens_match_location() {
     }
 
     let temp_dir = tempfile::TempDir::new().unwrap();
-    let project_root = temp_dir.path().canonicalize().unwrap().join("project_root");
+    let project_root = temp_dir.path().canonical().unwrap().join("project_root");
     fs::create_dir(&project_root).unwrap();
 
     let run_git = |args: &[&str]| {

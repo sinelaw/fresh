@@ -4,6 +4,7 @@ use crate::common::harness::{copy_plugin, copy_plugin_lib, EditorTestHarness};
 use crossterm::event::{KeyCode, KeyModifiers};
 use fresh::input::commands::Suggestion;
 use fresh::input::keybindings::Action;
+use fresh::model::filesystem::Canonical;
 use fresh::view::prompt::PromptType;
 use std::fs;
 
@@ -20,7 +21,7 @@ fn test_live_grep_git_grep_flow_finds_match_in_repo() {
     }
 
     let temp_dir = tempfile::TempDir::new().unwrap();
-    let project_root = temp_dir.path().canonicalize().unwrap().join("project_root");
+    let project_root = temp_dir.path().canonical().unwrap().join("project_root");
     fs::create_dir(&project_root).unwrap();
 
     // Initialise a real git repo so `git rev-parse --is-inside-work-tree`
@@ -127,7 +128,7 @@ fn test_live_grep_leaves_out_custom_ignore_patterns() {
     }
 
     let temp_dir = tempfile::TempDir::new().unwrap();
-    let project_root = temp_dir.path().canonicalize().unwrap().join("project_root");
+    let project_root = temp_dir.path().canonical().unwrap().join("project_root");
     fs::create_dir(&project_root).unwrap();
     let run_git = |args: &[&str]| {
         let out = git_command(&project_root).args(args).output().unwrap();
@@ -207,7 +208,7 @@ fn test_live_grep_leaves_out_custom_ignore_patterns() {
 #[test]
 fn test_live_grep_buffers_scope_finds_unmodified_open_buffer() {
     let temp_dir = tempfile::TempDir::new().unwrap();
-    let project_root = temp_dir.path().canonicalize().unwrap().join("project_root");
+    let project_root = temp_dir.path().canonical().unwrap().join("project_root");
     fs::create_dir(&project_root).unwrap();
 
     let plugins_dir = project_root.join("plugins");
@@ -280,7 +281,7 @@ fn test_live_grep_buffers_scope_finds_unmodified_open_buffer() {
 #[test]
 fn live_grep_folds_case_until_the_case_toggle_says_otherwise() {
     let temp_dir = tempfile::TempDir::new().unwrap();
-    let project_root = temp_dir.path().canonicalize().unwrap().join("project_root");
+    let project_root = temp_dir.path().canonical().unwrap().join("project_root");
     fs::create_dir(&project_root).unwrap();
 
     let plugins_dir = project_root.join("plugins");
@@ -364,7 +365,7 @@ fn live_grep_folds_case_until_the_case_toggle_says_otherwise() {
 #[test]
 fn test_live_grep_preview_highlights_query_matches() {
     let temp_dir = tempfile::TempDir::new().unwrap();
-    let project_root = temp_dir.path().canonicalize().unwrap().join("project_root");
+    let project_root = temp_dir.path().canonical().unwrap().join("project_root");
     fs::create_dir(&project_root).unwrap();
 
     let plugins_dir = project_root.join("plugins");
@@ -467,7 +468,7 @@ fn test_live_grep_preview_highlights_query_matches() {
 #[test]
 fn test_goto_match_in_wrapped_doc_keeps_match_visible() {
     let temp_dir = tempfile::TempDir::new().unwrap();
-    let project_root = temp_dir.path().canonicalize().unwrap().join("project_root");
+    let project_root = temp_dir.path().canonical().unwrap().join("project_root");
     fs::create_dir(&project_root).unwrap();
 
     // Lines long enough to wrap several times at width 100, stacked above
@@ -1771,7 +1772,7 @@ fn live_grep_finds_text_still_on_a_terminal_screen() {
     }
 
     let temp_dir = tempfile::TempDir::new().unwrap();
-    let project_root = temp_dir.path().canonicalize().unwrap().join("project_root");
+    let project_root = temp_dir.path().canonical().unwrap().join("project_root");
     fs::create_dir(&project_root).unwrap();
     let plugins_dir = project_root.join("plugins");
     fs::create_dir(&plugins_dir).unwrap();
@@ -1846,7 +1847,7 @@ fn live_grep_names_a_terminal_history_hit_after_its_terminal() {
     }
 
     let temp_dir = tempfile::TempDir::new().unwrap();
-    let project_root = temp_dir.path().canonicalize().unwrap().join("project_root");
+    let project_root = temp_dir.path().canonical().unwrap().join("project_root");
     fs::create_dir(&project_root).unwrap();
     let plugins_dir = project_root.join("plugins");
     fs::create_dir(&plugins_dir).unwrap();
@@ -1899,7 +1900,7 @@ fn live_grep_names_a_terminal_history_hit_after_its_terminal() {
 #[test]
 fn test_keys_typed_right_after_alt_slash_go_to_the_live_grep_prompt() {
     let temp_dir = tempfile::TempDir::new().unwrap();
-    let project_root = temp_dir.path().canonicalize().unwrap().join("project_root");
+    let project_root = temp_dir.path().canonical().unwrap().join("project_root");
     fs::create_dir(&project_root).unwrap();
     let plugins_dir = project_root.join("plugins");
     fs::create_dir(&plugins_dir).unwrap();

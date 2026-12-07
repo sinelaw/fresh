@@ -14,6 +14,7 @@ use crate::common::global_state::{isolated_dir_context, DataDirPin};
 use crate::common::harness::{EditorTestHarness, HarnessOptions};
 use crossterm::event::{KeyCode, KeyModifiers};
 use fresh::config_io::DirectoryContext;
+use fresh::model::filesystem::Canonical;
 use std::fs;
 use std::path::{Path, PathBuf};
 use tempfile::TempDir;
@@ -30,7 +31,7 @@ struct Project {
 
 fn project() -> Project {
     let temp = TempDir::new().unwrap();
-    let base = temp.path().canonicalize().unwrap();
+    let base = temp.path().canonical().unwrap();
     let (dir_context, data_pin) = isolated_dir_context(&base);
     let root = base.join("proj");
     let patches = root.join("debian").join("patches");

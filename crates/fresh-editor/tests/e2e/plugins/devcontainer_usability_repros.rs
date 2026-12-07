@@ -56,6 +56,7 @@
 use crate::common::harness::HarnessOptions;
 use crate::common::harness::{copy_plugin, copy_plugin_lib, EditorTestHarness};
 use crossterm::event::{KeyCode, KeyModifiers};
+use fresh::model::filesystem::Canonical;
 use std::fs;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -72,7 +73,7 @@ fn set_up_workspace() -> (tempfile::TempDir, PathBuf) {
     fresh::i18n::set_locale("en");
 
     let temp = tempfile::tempdir().unwrap();
-    let workspace = temp.path().canonicalize().unwrap();
+    let workspace = temp.path().canonical().unwrap();
 
     let dc = workspace.join(".devcontainer");
     fs::create_dir_all(&dc).unwrap();
@@ -425,7 +426,7 @@ fn palette_attach_command_hidden_when_already_attached() {
 fn broken_devcontainer_json_surfaces_parse_error_in_status_bar() {
     fresh::i18n::set_locale("en");
     let temp = tempfile::tempdir().unwrap();
-    let workspace = temp.path().canonicalize().unwrap();
+    let workspace = temp.path().canonical().unwrap();
 
     let dc = workspace.join(".devcontainer");
     fs::create_dir_all(&dc).unwrap();
@@ -486,7 +487,7 @@ fn broken_devcontainer_json_surfaces_parse_error_in_status_bar() {
 fn broken_devcontainer_json_keeps_recovery_commands_registered() {
     fresh::i18n::set_locale("en");
     let temp = tempfile::tempdir().unwrap();
-    let workspace = temp.path().canonicalize().unwrap();
+    let workspace = temp.path().canonical().unwrap();
 
     let dc = workspace.join(".devcontainer");
     fs::create_dir_all(&dc).unwrap();
@@ -563,7 +564,7 @@ fn broken_devcontainer_json_keeps_recovery_commands_registered() {
 fn auto_forward_notify_fires_for_configured_port() {
     fresh::i18n::set_locale("en");
     let temp = tempfile::tempdir().unwrap();
-    let workspace = temp.path().canonicalize().unwrap();
+    let workspace = temp.path().canonical().unwrap();
 
     let dc = workspace.join(".devcontainer");
     fs::create_dir_all(&dc).unwrap();
@@ -1012,7 +1013,7 @@ fn show_container_logs_buffer_has_line_wrap_disabled() {
 fn lifecycle_command_output_lands_in_panel() {
     fresh::i18n::set_locale("en");
     let temp = tempfile::tempdir().unwrap();
-    let workspace = temp.path().canonicalize().unwrap();
+    let workspace = temp.path().canonical().unwrap();
     let dc = workspace.join(".devcontainer");
     fs::create_dir_all(&dc).unwrap();
     // postCreateCommand prints a recognizable marker so we can

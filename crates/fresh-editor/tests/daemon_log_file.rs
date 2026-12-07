@@ -9,6 +9,7 @@
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
+use fresh::model::filesystem::Canonical;
 
 /// A `fresh` whose config, state and sockets all live under `home`.
 fn isolated_fresh(home: &Path) -> Command {
@@ -30,7 +31,7 @@ fn isolated_fresh(home: &Path) -> Command {
 #[test]
 fn a_detached_daemon_writes_its_log_file() {
     let home = tempfile::tempdir().unwrap();
-    let home = home.path().canonicalize().unwrap();
+    let home = home.path().canonical().unwrap();
     std::fs::create_dir_all(home.join("project")).unwrap();
     std::fs::create_dir_all(home.join("run")).unwrap();
 
