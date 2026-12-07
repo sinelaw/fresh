@@ -32,7 +32,7 @@ mod skins;
 
 use std::io::{ErrorKind, Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -85,12 +85,19 @@ const NERD_FONT: &[u8] = include_bytes!("../../fonts/SymbolsNerdFontMono-Regular
 /// hook's effects arrive asynchronously from the plugin thread, so firing it
 /// would let a dock or a welcome tab land on the buffer a tick or two after
 /// the reset returned — exactly the race the reset exists to remove.
-pub fn build_editor(cols: u16, rows: u16, files: &[PathBuf], fire_ready: bool) -> Result<Editor> {
-    let dir_context = DirectoryContext::from_system()?;
+///
+/// `config_file` is the `--config` file, if any: the config is then read from
+/// it alone and saves go back to it, as in every other host.
+pub fn build_editor(
+    cols: u16,
+    rows: u16,
+    files: &[PathBuf],
+    config_file: Option<&Path>,
+    fire_ready: bool,
+) -> Result<Editor> {
     let working_dir = std::env::current_dir().unwrap_or_default();
-    let mut cfg = config::Config::load_with_layers(&dir_context, &working_dir);
-    // Cell-level animations are the terminal's; the web client has its own.
-    cfg.editor.animations = false;
+    let (cfg, dir_context) =
+        load_config(DirectoryContext::from_system()?, config_file, &working_dir)?;
     let fs: Arc<dyn FileSystem + Send + Sync> = Arc::new(StdFileSystem);
 
     let mut editor = Editor::with_working_dir(
@@ -130,6 +137,26 @@ pub fn build_editor(cols: u16, rows: u16, files: &[PathBuf], fire_ready: bool) -
         editor.fire_ready_hook();
     }
     Ok(editor)
+}
+
+/// The config the bridge's editor starts with: the shared startup loader's
+/// (the `--config` file alone when one is given, otherwise the layers), with
+/// cell-level animations off — they are the terminal's; the web client has
+/// its own.
+fn load_config(
+    dir_context: DirectoryContext,
+    config_file: Option<&Path>,
+    working_dir: &Path,
+) -> Result<(config::Config, DirectoryContext)> {
+    let (mut cfg, dir_context) =
+        config::Config::load_for_startup(dir_context, config_file, working_dir).map_err(|e| {
+            match config_file {
+                Some(path) => anyhow::anyhow!("Failed to load config from {}: {e}", path.display()),
+                None => anyhow::anyhow!("Failed to load config: {e}"),
+            }
+        })?;
+    cfg.editor.animations = false;
+    Ok((cfg, dir_context))
 }
 
 /// Tick cadence: rebuild/diff/push the scene at ~25 fps while the editor
@@ -422,9 +449,9 @@ impl WebBridge {
 /// Run the standalone host: build an editor, serve it to browsers, forever.
 /// `fresh --web` does not come here — it runs the session daemon, which hosts
 /// the same [`WebBridge`] so terminals can attach to the same editor.
-pub fn run(addr: &str, files: &[PathBuf]) -> Result<()> {
+pub fn run(addr: &str, files: &[PathBuf], config_file: Option<&Path>) -> Result<()> {
     let (cols, rows) = DEFAULT_SIZE;
-    let mut editor = build_editor(cols, rows, files, true)?;
+    let mut editor = build_editor(cols, rows, files, config_file, true)?;
 
     // The in-process control socket, so a `fresh` run inside an embedded
     // terminal can forward opens and drive the command channel back to this
@@ -700,7 +727,9 @@ fn serve_request(
             // The old editor's files are let go first, or the new one would
             // find them open in another editor and get them read-only.
             editor.release_file_locks();
-            match build_editor(cols, rows, files, false) {
+            // The rebuilt editor reads the same `--config` file, if any.
+            let config_file = editor.dir_context().config_file.clone();
+            match build_editor(cols, rows, files, config_file.as_deref(), false) {
                 Ok(e) => *editor = e,
                 Err(err) => eprintln!("reset failed: {err}"),
             }
@@ -1410,6 +1439,29 @@ mod tests {
     use super::{
         digit_row_char, host_only, origin_host_matches, try_parse_request, HTTP_REQUEST_CAP,
     };
+
+    /// The standalone host reads a `--config` file the way every other host
+    /// does: from that file alone, which is then where saves go.
+    #[test]
+    fn the_bridge_loads_the_config_file_it_is_given() {
+        use crate::config_io::DirectoryContext;
+        let temp = tempfile::tempdir().unwrap();
+        let dir_context = DirectoryContext::for_testing(temp.path());
+        std::fs::create_dir_all(&dir_context.config_dir).unwrap();
+        std::fs::write(dir_context.config_path(), r#"{"theme": "dark"}"#).unwrap();
+        let config_file = temp.path().join("dotfiles.json");
+        std::fs::write(&config_file, r#"{"theme": "light"}"#).unwrap();
+
+        let (cfg, ctx) =
+            super::load_config(dir_context.clone(), Some(&config_file), temp.path()).unwrap();
+        assert_eq!(cfg.theme.0, "light");
+        assert_eq!(ctx.config_path(), config_file);
+        assert!(!cfg.editor.animations);
+
+        let (cfg, ctx) = super::load_config(dir_context, None, temp.path()).unwrap();
+        assert_eq!(cfg.theme.0, "dark");
+        assert_eq!(ctx.config_path(), ctx.config_dir.join("config.json"));
+    }
 
     #[test]
     fn the_page_carries_its_build() {
