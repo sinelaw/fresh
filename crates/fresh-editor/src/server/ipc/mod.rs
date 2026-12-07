@@ -148,14 +148,58 @@ impl SocketPaths {
     ///
     /// Only a positive `Dead` verdict may delete anything: an `Unreachable`
     /// probe means we were denied the answer, not given a negative one.
+    ///
+    /// The session's lock decides it where it can be read: a server holds
+    /// it from before it binds until it exits, so sockets nobody listens on
+    /// in a session nobody holds are a dead server's — whatever process the
+    /// pid file names. A killed daemon's pid can stay taken (a zombie not yet
+    /// reaped, or reused by another process), which `probe_server` reads as
+    /// alive, and that left the session unusable.
     pub fn cleanup_if_stale(&self) -> bool {
-        if self.exists() && self.probe_server() == ServerLiveness::Dead {
+        if !self.exists() {
+            return false;
+        }
+        match self.try_lock_session() {
+            // Held while the files go, so no server can bind in between.
+            Some(Some(_lock)) => {
+                // Not one that never locks (an older Fresh): nobody listens.
+                if platform::probe_server_by_connect(&self.control)
+                    != platform::ConnectProbe::Refused
+                {
+                    return false;
+                }
+                // Best-effort cleanup of stale socket files
+                #[allow(clippy::let_underscore_must_use)]
+                let _ = self.cleanup();
+                return true;
+            }
+            // Running, or still on its way out.
+            Some(None) => return false,
+            None => {}
+        }
+        if self.probe_server() == ServerLiveness::Dead {
             // Best-effort cleanup of stale socket files
             #[allow(clippy::let_underscore_must_use)]
             let _ = self.cleanup();
             true
         } else {
             false
+        }
+    }
+
+    /// The session's lock if no server holds it (`Some(Some(_))`, released
+    /// on drop), `Some(None)` if one does, `None` where this process cannot
+    /// tell (the lock file cannot be opened, or the filesystem cannot lock).
+    fn try_lock_session(&self) -> Option<Option<std::fs::File>> {
+        let mut options = std::fs::OpenOptions::new();
+        options.read(true).write(true).create(true).truncate(false);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        let file = options.open(&self.lock).ok()?;
+        match file.try_lock() {
+            Ok(()) => Some(Some(file)),
+            Err(std::fs::TryLockError::WouldBlock) => Some(None),
+            Err(std::fs::TryLockError::Error(_)) => None,
         }
     }
 

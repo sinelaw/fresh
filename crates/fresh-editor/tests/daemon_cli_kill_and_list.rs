@@ -127,6 +127,10 @@ fn list_leaves_out_direct_editors_control_sockets() {
         std::fs::write(dir.join(format!("{name}.data.sock")), "").unwrap();
         std::fs::write(dir.join(format!("{name}.pid")), pid.to_string()).unwrap();
     }
+    // The live editor holds its session's lock, as every server does for as
+    // long as it runs (`ServerListener::bind`).
+    let live_lock = std::fs::File::create(dir.join(format!("{live}.lock"))).unwrap();
+    live_lock.try_lock().unwrap();
 
     let out = daemon_cmd(home, &["list"]);
     let _ = daemon.kill();
