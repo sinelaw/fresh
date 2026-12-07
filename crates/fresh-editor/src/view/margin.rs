@@ -9,6 +9,17 @@ use std::collections::BTreeMap;
 /// number column that feels cramped next to the indicator and separator.
 pub const MIN_LINE_NUMBER_DIGITS: usize = 2;
 
+/// Width of the line-number column for numbers up to `digits` digits long.
+///
+/// One cell wider than the longest number, so the numbers are right-aligned
+/// with a space to their left: the indicator column sits directly before
+/// this one, and a fold arrow, diagnostic or git marker would otherwise touch
+/// a number that fills the column (`▾34956 │`). Never narrower than
+/// [`MIN_LINE_NUMBER_DIGITS`].
+pub fn line_number_column_width(digits: usize) -> usize {
+    (digits + 1).max(MIN_LINE_NUMBER_DIGITS)
+}
+
 /// Position of a margin in the editor
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum MarginPosition {
@@ -654,7 +665,7 @@ fn update_left_width_for_buffer(
         } else {
             ((buffer_total_lines as f64).log10().floor() as usize) + 1
         };
-        cfg.width = digits.max(MIN_LINE_NUMBER_DIGITS);
+        cfg.width = line_number_column_width(digits);
     }
 }
 
@@ -769,26 +780,31 @@ mod tests {
         manager.update_width_for_buffer(1, true);
         assert_eq!(manager.left_config.width, MIN_LINE_NUMBER_DIGITS);
 
-        // Two-digit buffer
-        manager.update_width_for_buffer(99, true);
+        // Single-digit buffer — one digit plus the space before it
+        manager.update_width_for_buffer(9, true);
         assert_eq!(manager.left_config.width, 2);
 
-        // Three-digit buffer — now tracks the actual digit count rather than
+        // Two-digit buffer — every number keeps a space before it, so the
+        // indicator column never touches it
+        manager.update_width_for_buffer(99, true);
+        assert_eq!(manager.left_config.width, 3);
+
+        // Three-digit buffer — tracks the actual digit count rather than
         // padding to a fixed minimum of 4 (see issue #1204).
         manager.update_width_for_buffer(500, true);
-        assert_eq!(manager.left_config.width, 3);
+        assert_eq!(manager.left_config.width, 4);
 
         // Medium buffer (4 digits)
         manager.update_width_for_buffer(1000, true);
-        assert_eq!(manager.left_config.width, 4);
+        assert_eq!(manager.left_config.width, 5);
 
         // Large buffer (5 digits)
         manager.update_width_for_buffer(10000, true);
-        assert_eq!(manager.left_config.width, 5);
+        assert_eq!(manager.left_config.width, 6);
 
         // Very large buffer (7 digits)
         manager.update_width_for_buffer(1000000, true);
-        assert_eq!(manager.left_config.width, 7);
+        assert_eq!(manager.left_config.width, 8);
     }
 
     #[test]
@@ -798,17 +814,21 @@ mod tests {
         // minimum of 4 digits.
         let mut manager = MarginManager::new();
 
-        // Small buffer — 2-digit minimum, gutter = 1 (indicator) + 2 + 3 (" │ ")
-        manager.update_width_for_buffer(10, true);
+        // Single-digit line count — gutter = 1 (indicator) + 2 + 3 (" │ ")
+        manager.update_width_for_buffer(9, true);
         assert_eq!(manager.left_total_width(), 6);
 
-        // 3-digit line count — gutter grows to 7
-        manager.update_width_for_buffer(250, true);
+        // 2-digit line count — gutter = 1 + (2 digits + 1 space) + 3
+        manager.update_width_for_buffer(10, true);
         assert_eq!(manager.left_total_width(), 7);
 
-        // 4-digit line count — gutter grows to 8
-        manager.update_width_for_buffer(5000, true);
+        // 3-digit line count — gutter grows to 8
+        manager.update_width_for_buffer(250, true);
         assert_eq!(manager.left_total_width(), 8);
+
+        // 4-digit line count — gutter grows to 9
+        manager.update_width_for_buffer(5000, true);
+        assert_eq!(manager.left_total_width(), 9);
     }
 
     #[test]

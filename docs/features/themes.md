@@ -192,7 +192,9 @@ The explorer panel has its own colors too: `ui.file_explorer_bg` and
 `ui.file_explorer_fg` (the panel's ground and file names, default
 `editor.bg` / `editor.fg`), `ui.file_explorer_border_fg` and
 `ui.file_explorer_border_focused_fg` (the box, unfocused and focused), and
-`ui.file_explorer_indicator_fg` (the `>` / `▼` folder arrows).
+`ui.file_explorer_indicator_fg` (the `>` / `▼` folder arrows). The web
+client's explorer names the active tab's file in
+`ui.file_explorer_current_fg` (default `editor.cursor`).
 
 ### Gutter colors
 

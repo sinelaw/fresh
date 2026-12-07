@@ -41,6 +41,7 @@ api.on("theme", () => {
   set("--danger", t.error);
   set("--warning", t.warning);
   set("--thumb", t.scrollbarThumb);
+  set("--explorer-current-fg", t.explorerCurrentFg);
   themeVars.theme = vars;
   themeVars.ink = {};
   writeThemeRule();

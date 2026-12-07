@@ -443,7 +443,13 @@ pub(super) fn build_view_data(
     // Convert tokens to display lines using the view pipeline.
     let is_binary = state.buffer.is_binary();
     let ansi_aware = !is_binary;
-    let at_buffer_end = {
+    // A fold reaching the buffer end hides the last line, so the stream's
+    // last *visible* newline is the fold header's, not the buffer's: the
+    // iterator must not emit its trailing empty line after it. Whether the
+    // buffer has one (it does when it ends with a newline) is left to the
+    // implicit trailing line, which numbers it from the buffer.
+    let tail_folded = fold_skip.iter().any(|r| r.end >= state.buffer.len());
+    let at_buffer_end = !tail_folded && {
         let max_source_offset = tokens
             .iter()
             .filter_map(|t| t.source_offset)

@@ -188,6 +188,14 @@ pub(crate) fn screen_to_buffer_position_with_overshoot(
                     return (byte_pos, 0);
                 }
             }
+            // Nothing from the source to the left: the cell is padding that
+            // opens the row — a wrapped continuation row's hanging indent.
+            // The click belongs at the row's first character, not its end.
+            for c in col + 1..content_end_col {
+                if let Some(byte_pos) = line_mapping.source_byte_at_visual_col(c) {
+                    return (byte_pos, 0);
+                }
+            }
             (line_mapping.line_end_byte, 0)
         } else {
             // Click is past end of visible content.

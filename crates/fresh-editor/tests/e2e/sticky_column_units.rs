@@ -98,3 +98,123 @@ fn test_bracket_expansion_leaves_no_bogus_goal_column() {
     let expected = format!("{}X{}", &target[..col], &target[col..]);
     harness.assert_screen_contains(&expected);
 }
+
+/// Click the cell `click`, check the cursor is drawn there, press `key`, and
+/// return where the cursor is drawn then.
+fn click_then(harness: &mut EditorTestHarness, click: (u16, u16), key: KeyCode) -> (u16, u16) {
+    harness.mouse_click(click.0, click.1).unwrap();
+    harness.render().unwrap();
+    assert_eq!(
+        harness.screen_cursor_position(),
+        click,
+        "the click should put the cursor where it landed\n{}",
+        harness.screen_to_string()
+    );
+    harness.send_key(key, KeyModifiers::NONE).unwrap();
+    harness.render().unwrap();
+    harness.screen_cursor_position()
+}
+
+/// A click on a tab-indented line must set the goal column from the column
+/// the tabs are drawn to, not from a count that treats each tab as zero
+/// columns wide: the following Down landed 2 × `tab_size` columns left of
+/// the clicked one.
+#[test]
+fn test_click_after_tabs_then_down_keeps_screen_column() {
+    for tab_size in [4usize, 8] {
+        let mut config = fresh::config::Config::default();
+        config.editor.tab_size = tab_size;
+        let mut harness = EditorTestHarness::with_config(80, 24, config).unwrap();
+        let _fixture = harness
+            .load_buffer_from_text("\t\tabcdefghijklmnop\nABCDEFGHIJKLMNOPQRSTUVWXYZ\n")
+            .unwrap();
+        let (x, y) = harness
+            .find_text_on_screen("abcdefghijklmnop")
+            .expect("first line visible");
+        // Click on `f`.
+        let click = (x + 5, y);
+        let after = click_then(&mut harness, click, KeyCode::Down);
+        assert_eq!(
+            after,
+            (click.0, click.1 + 1),
+            "tab_size {tab_size}: Down after the click should keep the clicked \
+             screen column\n{}",
+            harness.screen_to_string()
+        );
+        // And Up returns to the clicked character.
+        harness.send_key(KeyCode::Up, KeyModifiers::NONE).unwrap();
+        harness.render().unwrap();
+        assert_eq!(harness.screen_cursor_position(), click);
+    }
+}
+
+/// The same with tabs and double-width characters before the clicked one.
+#[test]
+fn test_click_after_tabs_and_wide_chars_then_down_keeps_screen_column() {
+    let mut config = fresh::config::Config::default();
+    config.editor.tab_size = 4;
+    let mut harness = EditorTestHarness::with_config(80, 24, config).unwrap();
+    let _fixture = harness
+        .load_buffer_from_text("\t你好\tabcdef\nABCDEFGHIJKLMNOPQRSTUVWXYZ\n")
+        .unwrap();
+    let (x, y) = harness
+        .find_text_on_screen("abcdef")
+        .expect("first line visible");
+    let click = (x + 2, y);
+    let after = click_then(&mut harness, click, KeyCode::Down);
+    assert_eq!(
+        after,
+        (click.0, click.1 + 1),
+        "Down after the click should keep the clicked screen column\n{}",
+        harness.screen_to_string()
+    );
+}
+
+/// With soft wrap on, the goal column is a column of the visual row, so a
+/// click on a continuation row of a tab-indented line followed by Down must
+/// land straight below it, on the next row.
+#[test]
+fn test_click_on_wrapped_row_then_down_keeps_screen_column() {
+    let mut config = fresh::config::Config::default();
+    config.editor.tab_size = 4;
+    config.editor.line_wrap = true;
+    let mut harness = EditorTestHarness::with_config(40, 24, config).unwrap();
+    let words: Vec<String> = (0..40).map(|i| format!("w{i:02}")).collect();
+    let _fixture = harness
+        .load_buffer_from_text(&format!("\t\t{}\n", words.join(" ")))
+        .unwrap();
+    let (x, y) = harness.find_text_on_screen("w00").expect("line visible");
+    // Second visual row of the line, a few columns into its text.
+    let click = (x + 6, y + 1);
+    let after = click_then(&mut harness, click, KeyCode::Down);
+    assert_eq!(
+        after,
+        (click.0, click.1 + 1),
+        "Down after the click should land on the next visual row, same column\n{}",
+        harness.screen_to_string()
+    );
+}
+
+/// A drag over a tab-indented line records the goal column the same way.
+#[test]
+fn test_drag_after_tabs_then_down_keeps_screen_column() {
+    let mut config = fresh::config::Config::default();
+    config.editor.tab_size = 4;
+    let mut harness = EditorTestHarness::with_config(80, 24, config).unwrap();
+    let _fixture = harness
+        .load_buffer_from_text("\t\tabcdefghijklmnop\nABCDEFGHIJKLMNOPQRSTUVWXYZ\n")
+        .unwrap();
+    let (x, y) = harness
+        .find_text_on_screen("abcdefghijklmnop")
+        .expect("first line visible");
+    // Drag from `a` to `f`.
+    harness.mouse_drag(x, y, x + 5, y).unwrap();
+    harness.send_key(KeyCode::Down, KeyModifiers::NONE).unwrap();
+    harness.render().unwrap();
+    assert_eq!(
+        harness.screen_cursor_position(),
+        (x + 5, y + 1),
+        "Down after the drag should keep the head's screen column\n{}",
+        harness.screen_to_string()
+    );
+}

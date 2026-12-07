@@ -106,7 +106,8 @@
     "tab_drop_zone_bg": [70, 130, 180],
     "tab_drop_zone_border": [100, 149, 237],
     "popup_selection_fg": [255, 255, 255],
-    "file_explorer_pinned_bg": [36, 38, 48]
+    "file_explorer_pinned_bg": [36, 38, 48],
+    "file_explorer_current_fg": [98, 182, 252]
   },
   "search": {
     "match_bg": [100, 100, 20],

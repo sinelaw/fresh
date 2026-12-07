@@ -68,10 +68,11 @@ fn layout_cursor_after_move_down() {
 
 #[test]
 fn layout_gutter_width_grows_at_100_lines() {
-    // ≥100 lines ⇒ 3-digit line numbers ⇒ gutter_width = 1+3+3 = 7.
+    // ≥100 lines ⇒ 3-digit line numbers, plus the space before them ⇒
+    // gutter_width = 1+4+3 = 8.
     let text: String = (0..120).map(|i| format!("line {i}\n")).collect();
     assert_layout_scenario(LayoutScenario {
-        description: "120-line buffer pads gutter to 3 digits + frame = 7 cells".into(),
+        description: "120-line buffer pads gutter to 3 digits + space + frame = 8 cells".into(),
         initial_text: text,
         width: 100,
         height: 30,
@@ -79,7 +80,7 @@ fn layout_gutter_width_grows_at_100_lines() {
         config: None,
         expected_top_byte: Some(0),
         expected_snapshot: RenderSnapshotExpect {
-            gutter_width: Some(7),
+            gutter_width: Some(8),
             ..Default::default()
         },
         ..Default::default()

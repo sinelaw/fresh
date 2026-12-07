@@ -317,9 +317,7 @@ impl WrapMachine {
             ViewTokenWireKind::Space => {
                 if self.measuring_indent {
                     self.line_indent += 1;
-                    if self.line_indent + MIN_CONTINUATION_CONTENT_WIDTH > eff {
-                        self.line_indent = 0;
-                    }
+                    self.drop_overwide_indent(eff);
                 }
                 if self.col + 1 > eff {
                     self.space_overflow(eff);
@@ -409,10 +407,24 @@ impl WrapMachine {
         if ws_chars != text.chars().count() {
             self.measuring_indent = false;
         }
-        // Dropped to zero when it would leave a continuation row unusably
-        // narrow — the clamp that also guarantees the split loop makes progress.
+        self.drop_overwide_indent(eff);
+    }
+
+    /// Give up the hanging indent when the leading whitespace measured so far
+    /// would leave a continuation row unusably narrow — the clamp that also
+    /// guarantees the split loop makes progress.
+    ///
+    /// The line then has no hanging indent at all, so measuring stops too.
+    /// Measuring on counted the rest of the whitespace from zero, giving an
+    /// arbitrary indent, and one that could change between rows: 20 tabs at
+    /// `tab_size` 8 in a 94-column pane hung the row the whitespace wrapped
+    /// onto at 8 and the rows after it at 72; 30 spaces in a 32-column pane
+    /// hung them at 7. Whitespace wider than the row still wraps, as it is
+    /// drawn at its full width.
+    fn drop_overwide_indent(&mut self, eff: usize) {
         if self.line_indent + MIN_CONTINUATION_CONTENT_WIDTH > eff {
             self.line_indent = 0;
+            self.measuring_indent = false;
         }
     }
 
@@ -1125,6 +1137,69 @@ mod tests {
                 other => panic!("continuation row should open with its indent, got {other:?}"),
             }
         }
+    }
+
+    /// Tokenize `s` the way `build_base_tokens` does for leading whitespace:
+    /// one token per space and per tab, then the rest as words.
+    fn tokenize_indented(s: &str) -> Vec<ViewTokenWire> {
+        let rest = s.trim_start_matches([' ', '\t']);
+        let lead = s.len() - rest.len();
+        let mut out: Vec<ViewTokenWire> = s[..lead]
+            .char_indices()
+            .map(|(i, c)| if c == ' ' { space(i) } else { text("\t", i) })
+            .collect();
+        out.extend(tokenize(rest).into_iter().map(|mut t| {
+            t.source_offset = t.source_offset.map(|o| o + lead);
+            t
+        }));
+        out
+    }
+
+    /// Leading whitespace that leaves less than the minimum content width on
+    /// a continuation row gets no hanging indent at all. The measurement used
+    /// to drop the indent to zero when it grew too wide and then keep
+    /// counting the rest of the whitespace from zero, so 20 tabs at tab_size
+    /// 8 in a 94-column pane hung continuation rows at 72, and 30 spaces in a
+    /// 32-column pane at 7.
+    #[test]
+    fn overwide_indent_gives_no_hanging_indent() {
+        let cases = [
+            (format!("{}{}", "\t".repeat(20), "word ".repeat(60)), 8, 94),
+            (format!("{}{}", " ".repeat(30), "word ".repeat(30)), 4, 32),
+            // Exactly at the limit: the indent plus the minimum content width
+            // overflows by one column.
+            (format!("{}{}", " ".repeat(23), "word ".repeat(30)), 4, 32),
+        ];
+        for (line, tab_size, width) in cases {
+            let out = WrapMachine::run(
+                tokenize_indented(&line),
+                WrapRule::Word {
+                    content_width: width,
+                    gutter_width: 0,
+                    hanging_indent: true,
+                    tab_size,
+                },
+            );
+            assert!(out.rows.len() > 2, "the line should wrap");
+            for (i, row) in out.rows.iter().enumerate().skip(1) {
+                assert_eq!(
+                    row.carry.line_indent, 0,
+                    "row {i} of {line:?} at width {width} should have no hanging indent"
+                );
+            }
+        }
+        // One column narrower than the limit keeps its indent.
+        let line = format!("{}{}", " ".repeat(22), "word ".repeat(30));
+        let out = WrapMachine::run(
+            tokenize_indented(&line),
+            WrapRule::Word {
+                content_width: 32,
+                gutter_width: 0,
+                hanging_indent: true,
+                tab_size: 4,
+            },
+        );
+        assert_eq!(out.rows[1].carry.line_indent, 22);
     }
 
     /// Mid-line tabs are measured with the rule's tab size too, so a row the

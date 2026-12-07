@@ -43,6 +43,30 @@ impl Editor {
 
         // Update modified status based on event log position
         self.active_window_mut().update_modified_from_event_log();
+        if !events.is_empty() {
+            self.clear_edit_report();
+        }
+    }
+
+    /// Drop a status message that reported an edit ("Pasted", "Cut"), once
+    /// undo or redo has moved the buffer away from the state it described.
+    ///
+    /// Only those exact messages are cleared, as `cancel_wave_animation`
+    /// clears only its own: anything else in the status bar reports something
+    /// an undo does not take back.
+    fn clear_edit_report(&mut self) {
+        let reports = [
+            t!("clipboard.pasted").to_string(),
+            t!("clipboard.cut").to_string(),
+            t!("clipboard.cut_line").to_string(),
+        ];
+        let w = self.active_window_mut();
+        if w.status_message
+            .as_ref()
+            .is_some_and(|m| reports.contains(m))
+        {
+            w.clear_status_message();
+        }
     }
 
     /// Handle Redo action - reapply an undone edit operation.
@@ -53,6 +77,7 @@ impl Editor {
         }
 
         let events = self.active_event_log_mut().redo();
+        let applied = !events.is_empty();
 
         // Apply all events collected during redo
         for event in events {
@@ -61,5 +86,8 @@ impl Editor {
 
         // Update modified status based on event log position
         self.active_window_mut().update_modified_from_event_log();
+        if applied {
+            self.clear_edit_report();
+        }
     }
 }

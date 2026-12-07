@@ -1615,7 +1615,15 @@ impl<M: 'static> Ui<M> {
     /// that dismissed itself *passing through* is no longer in the way of the
     /// input, which is a different answer from never having been there, and
     /// only the pair can tell them apart.
-    pub(crate) fn dismiss_for_key(&mut self, k: KeyPress, out: &mut Vec<M>) -> (bool, bool) {
+    ///
+    /// `which` splits the layers in two by whether the key is aimed at them —
+    /// see [`DismissWhich`].
+    pub(crate) fn dismiss_for_key(
+        &mut self,
+        k: KeyPress,
+        which: DismissWhich<'_>,
+        out: &mut Vec<M>,
+    ) -> (bool, bool) {
         use crate::event::KeyCode;
         let layers: Vec<ElementId> = self
             .pending_layers
@@ -1631,6 +1639,10 @@ impl<M: 'static> Ui<M> {
                 || geom.dismiss.any_key
                 || geom.dismiss.any_input;
             if !matched {
+                continue;
+            }
+            let early = geom.dismiss.pass_through && !which.chain().contains(&lid);
+            if early != matches!(which, DismissWhich::PassingOutside(_)) {
                 continue;
             }
             if let Some(h) = self.dismiss_handler(lid) {
@@ -1664,6 +1676,27 @@ impl<M: 'static> Ui<M> {
             spent |= !geom.dismiss.pass_through;
         }
         (dismissed, spent)
+    }
+}
+
+/// Which of the layers a key dismisses are being asked.
+///
+/// Both carry the focus chain the key travels. A layer that passes the key
+/// through and is not on that chain is neither in the way of the key nor where
+/// it was going, so it is asked before the chain is offered the key
+/// (`PassingOutside`); every other layer is asked only once the chain has
+/// declined it (`Rest`), so a layer holding focus keeps the keys it uses.
+#[derive(Clone, Copy)]
+pub(crate) enum DismissWhich<'a> {
+    PassingOutside(&'a [ElementId]),
+    Rest(&'a [ElementId]),
+}
+
+impl<'a> DismissWhich<'a> {
+    fn chain(self) -> &'a [ElementId] {
+        match self {
+            DismissWhich::PassingOutside(c) | DismissWhich::Rest(c) => c,
+        }
     }
 }
 

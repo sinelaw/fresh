@@ -730,13 +730,17 @@ impl StatusBarRenderer {
                 )
             }
             StatusBarElement::Palette => {
-                let shortcut = ctx
-                    .keybindings
-                    .get_keybinding_for_action(
-                        &crate::input::keybindings::Action::QuickOpen,
-                        crate::input::keybindings::KeyContext::Global,
-                    )
-                    .unwrap_or_else(|| "?".to_string());
+                use crate::input::keybindings::{Action, KeyContext};
+                // The key that actually opens the palette in the active
+                // keymap, chosen as the empty-workspace hint chooses it
+                // (`placeholder_hint_text`): a key a user rebind or unbind
+                // took away is not offered (issue #3931). With none, the
+                // chip is left out rather than naming a key that does
+                // something else.
+                let shortcut = ctx.keybindings.effective_keybinding_for_actions(
+                    &[Action::QuickOpen, Action::CommandPalette],
+                    KeyContext::Normal,
+                )?;
                 let text = t!("status.palette", shortcut = shortcut).to_string();
                 clickable(
                     text,

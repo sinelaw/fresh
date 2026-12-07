@@ -166,6 +166,42 @@ fn test_paste_undo_is_atomic() {
     harness.assert_buffer_content("hello world");
 }
 
+/// "Pasted" reports the paste, so once the paste is undone the report is
+/// stale and goes with it; a redo does not bring it back.
+#[test]
+fn test_undoing_a_paste_clears_the_pasted_status() {
+    let mut harness = EditorTestHarness::new(80, 24).unwrap();
+    harness.type_text("hello").unwrap();
+    harness
+        .editor_mut()
+        .set_clipboard_for_test(" world".to_string());
+    harness.editor_mut().paste_for_test();
+    harness.render().unwrap();
+    assert!(
+        harness.get_status_bar().contains("Pasted"),
+        "setup: the paste is reported.\nStatus bar: {}",
+        harness.get_status_bar()
+    );
+
+    harness
+        .send_key(KeyCode::Char('z'), KeyModifiers::CONTROL)
+        .unwrap();
+    harness.render().unwrap();
+    harness.assert_buffer_content("hello");
+    assert!(
+        !harness.get_status_bar().contains("Pasted"),
+        "the paste was undone.\nStatus bar: {}",
+        harness.get_status_bar()
+    );
+
+    harness
+        .send_key(KeyCode::Char('y'), KeyModifiers::CONTROL)
+        .unwrap();
+    harness.render().unwrap();
+    harness.assert_buffer_content("hello world");
+    assert!(!harness.get_status_bar().contains("Pasted"));
+}
+
 /// Test that multi-cursor paste is atomic for undo
 #[test]
 fn test_multi_cursor_paste_undo_is_atomic() {

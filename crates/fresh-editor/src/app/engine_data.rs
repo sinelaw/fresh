@@ -285,13 +285,23 @@ impl Editor {
         );
         out.insert("lsp".into(), json!(lsp));
         out.insert("lspState".into(), json!(format!("{lsp_state:?}")));
-        // The key that opens the palette (the terminal status bar's hint).
+        // The key that opens the palette (the terminal status bar's hint),
+        // looked up as that hint looks it up: a key a user rebind or unbind
+        // took away is not offered, and with none the client leaves the
+        // chip out (issue #3931).
         out.insert(
             "paletteKey".into(),
-            json!(self.keybindings.read().unwrap().get_keybinding_for_action(
-                &crate::input::keybindings::Action::QuickOpen,
-                crate::input::keybindings::KeyContext::Global,
-            )),
+            json!(self
+                .keybindings
+                .read()
+                .unwrap()
+                .effective_keybinding_for_actions(
+                    &[
+                        crate::input::keybindings::Action::QuickOpen,
+                        crate::input::keybindings::Action::CommandPalette,
+                    ],
+                    crate::input::keybindings::KeyContext::Normal,
+                )),
         );
         out.insert("message".into(), json!(win.status_message));
         out.insert("pluginMessage".into(), json!(win.plugin_status_message));

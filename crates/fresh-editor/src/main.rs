@@ -3362,6 +3362,83 @@ fn wait_for_spawned_daemon(socket_paths: &SocketPaths, pid: u32) -> AnyhowResult
     }
 }
 
+/// Connect to the session's daemon and say hello: the connection and the
+/// daemon's reply.
+fn open_session(
+    socket_paths: &SocketPaths,
+    term_size: fresh::server::protocol::TermSize,
+) -> io::Result<(fresh::server::ipc::ClientConnection, String)> {
+    use fresh::server::protocol::ClientHello;
+    let conn = fresh::server::ipc::ClientConnection::connect(socket_paths)?;
+    conn.send_hello(ClientHello::new(term_size))?;
+    let response = conn.read_control()?.ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::UnexpectedEof,
+            "Server closed connection during handshake",
+        )
+    })?;
+    Ok((conn, response))
+}
+
+/// Whether `open_session` failed because nobody (any longer) serves the
+/// session, as opposed to being denied the answer (`PermissionDenied`).
+fn daemon_went_away(e: &io::Error) -> bool {
+    matches!(
+        e.kind(),
+        io::ErrorKind::ConnectionRefused
+            | io::ErrorKind::ConnectionReset
+            | io::ErrorKind::ConnectionAborted
+            | io::ErrorKind::BrokenPipe
+            | io::ErrorKind::UnexpectedEof
+    )
+}
+
+/// After a daemon taken for live did not answer: wait for it to be gone —
+/// its session's files stale, which `cleanup_if_stale` decides and clears —
+/// then start one with `spawn` and connect to it. Returns the connection,
+/// the daemon's reply, and whether a daemon was started (one may have come
+/// up meanwhile, started by another client).
+///
+/// Never takes the session from a daemon that still holds it: one that does
+/// for longer than a shutdown takes is reported, not replaced.
+fn wait_out_dying_daemon(
+    socket_paths: &SocketPaths,
+    term_size: fresh::server::protocol::TermSize,
+    spawn: impl FnOnce() -> io::Result<u32>,
+) -> AnyhowResult<(fresh::server::ipc::ClientConnection, String, bool)> {
+    // A `SIGTERM` takes up to the signal handler's dump deadline (2 s).
+    const EXIT_LIMIT: std::time::Duration = std::time::Duration::from_secs(5);
+    let deadline = std::time::Instant::now() + EXIT_LIMIT;
+    loop {
+        if socket_paths.cleanup_if_stale() {
+            eprintln!("Cleaned up stale daemon.");
+        }
+        if !socket_paths.is_server_alive() {
+            eprintln!("Starting daemon...");
+            let pid = spawn()?;
+            log_spawned_daemon(pid);
+            wait_for_spawned_daemon(socket_paths, pid)?;
+            let (conn, response) = open_session(socket_paths, term_size)?;
+            return Ok((conn, response, true));
+        }
+        match open_session(socket_paths, term_size) {
+            Ok((conn, response)) => return Ok((conn, response, false)),
+            Err(e) if daemon_went_away(&e) => {}
+            Err(e) => return Err(e.into()),
+        }
+        if std::time::Instant::now() >= deadline {
+            let pid = socket_paths.read_pid().ok().flatten();
+            anyhow::bail!(
+                "The daemon for this session{} is running but not accepting connections. \
+                 Stop it{} and run fresh again.",
+                pid.map(|p| format!(" (pid {p})")).unwrap_or_default(),
+                pid.map(|p| format!(" (`kill {p}`)")).unwrap_or_default(),
+            );
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+}
+
 /// Record, in the client's log, where a daemon it just spawned logs.
 fn log_spawned_daemon(pid: u32) {
     #[cfg(unix)]
@@ -5960,9 +6037,7 @@ fn run_attach(
     open_cwd: bool,
 ) -> AnyhowResult<()> {
     use crossterm::terminal::enable_raw_mode;
-    use fresh::server::protocol::{
-        ClientControl, ClientHello, ServerControl, TermSize, PROTOCOL_VERSION,
-    };
+    use fresh::server::protocol::{ClientControl, ServerControl, TermSize, PROTOCOL_VERSION};
     use fresh::server::spawn_server_detached;
 
     #[cfg(windows)]
@@ -6025,24 +6100,37 @@ fn run_attach(
     if let Some(pid) = spawned {
         wait_for_spawned_daemon(&socket_paths, pid)?;
     }
-    let server_was_started = spawned.is_some();
+    let mut server_was_started = spawned.is_some();
 
-    // Now connect - server is ready
-    let conn = fresh::server::ipc::ClientConnection::connect(&socket_paths)?;
+    let term_size = TermSize::new(cols, rows);
+
+    // Now connect - server is ready - and perform the handshake
+    let (conn, response) = match open_session(&socket_paths, term_size) {
+        Ok(opened) => opened,
+        // A daemon that was killed is taken for a live one while its pid
+        // lasts — the seconds a `SIGTERM` takes to finish, or until a
+        // `SIGKILL`ed one is reaped — and refuses the connection. Wait for
+        // it to be gone, then start one in its place.
+        Err(e) if !server_was_started && daemon_went_away(&e) => {
+            tracing::info!("Daemon did not answer ({e}); waiting for it to exit");
+            let opened = wait_out_dying_daemon(&socket_paths, term_size, || {
+                spawn_server_detached(&fresh::server::DaemonSpawn {
+                    session_name,
+                    ssh_url: ssh_url.as_deref(),
+                    locale,
+                    config,
+                    orchestrator_mode,
+                })
+            })?;
+            server_was_started = opened.2;
+            (opened.0, opened.1)
+        }
+        Err(e) => return Err(e.into()),
+    };
 
     if server_was_started {
         eprintln!("Server started.");
     }
-
-    let term_size = TermSize::new(cols, rows);
-
-    // Perform handshake
-    conn.send_hello(ClientHello::new(term_size))?;
-
-    // Read server response
-    let response = conn
-        .read_control()?
-        .ok_or_else(|| anyhow::anyhow!("Server closed connection during handshake"))?;
 
     let server_msg: ServerControl = serde_json::from_str(&response)?;
 

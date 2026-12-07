@@ -329,6 +329,7 @@ pub mod panel_without_mode;
 pub mod paste;
 pub mod per_buffer_view_settings;
 pub mod per_session_authority;
+pub mod picker_saves_only_changed_key;
 #[cfg(feature = "plugins")]
 pub mod plugins;
 pub mod popup_selection;
@@ -452,6 +453,7 @@ pub mod terminal_split_focus_live;
 pub mod test_scrollbar_keybinds_cursor;
 pub mod theme;
 pub mod theme_chrome;
+pub mod theme_info_popup;
 pub mod theme_screenshots;
 pub mod toggle_bars;
 pub mod toggle_comment;
@@ -491,3 +493,4 @@ pub mod word_drag_selection;
 pub mod workboard;
 #[cfg(feature = "plugins")]
 pub mod workspace;
+pub mod wrap_hanging_indent_edges;

@@ -1106,6 +1106,33 @@ fn a_card_is_dragged_to_another_column_and_down_its_own() {
     .unwrap();
 }
 
+/// Folders lens: a card from the "Outside the editor" group dropped on a
+/// folder is refused in the words of the group it is in. It used to say the
+/// source's own label ("many are not filed in folders here", or "sessions
+/// found in history …") under a heading that names neither.
+#[test]
+fn dropping_an_outside_card_on_a_folder_names_the_outside_group() {
+    let (_tmp, mut h) = board_with_source(&many_source_plugin(1, false), Config::default());
+    alt(&mut h, KeyCode::Char('3'));
+    h.wait_until(|h| {
+        let s = h.screen_to_string();
+        s.contains("Outside the editor") && s.contains("Not in a folder")
+    })
+    .unwrap();
+
+    let card = pos_of(&h, "row-00");
+    let folder = pos_of(&h, "Not in a folder");
+    drag(&mut h, card, folder, true);
+    h.wait_until(|h| h.screen_to_string().contains("Could not move row-00"))
+        .unwrap();
+    let screen = h.screen_to_string();
+    assert!(
+        screen
+            .contains("Could not move row-00: sessions outside the editor can't be put in folders"),
+        "the refusal names the group the card is in:\n{screen}"
+    );
+}
+
 /// Whether the card titled `title` has the board's selection: its row's
 /// border, left of the title, is the heavy one.
 fn is_selected(h: &EditorTestHarness, title: &str) -> bool {

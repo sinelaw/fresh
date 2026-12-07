@@ -28,16 +28,16 @@ impl LayoutShadow {
             text.bytes().filter(|&b| b == b'\n').count() + if text.ends_with('\n') { 0 } else { 1 }
         };
         // Mirrors `Viewport::gutter_width` in
-        // `src/view/viewport.rs`: `1 + max(digits, 2) + 3` —
-        // 1-cell left padding, line-number digits (minimum 2), and
-        // 3 cells of trailing separator/marker.
+        // `src/view/viewport.rs`: `1 + max(digits + 1, 2) + 3` —
+        // 1-cell indicator column, line-number digits with a space
+        // before them (minimum 2), and 3 cells of trailing separator.
         let mut digits = 1u16;
         let mut n = line_count;
         while n >= 10 {
             digits += 1;
             n /= 10;
         }
-        let gutter_width = 1 + digits.max(2) + 3;
+        let gutter_width = 1 + (digits + 1).max(2) + 3;
         RenderSnapshot {
             width,
             height,

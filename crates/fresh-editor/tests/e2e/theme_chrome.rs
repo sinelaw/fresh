@@ -308,10 +308,10 @@ fn scrolling_measures_the_gutter_without_its_separator() {
     .unwrap();
     let project_root = dir.path().join("project_root");
     fs::create_dir_all(&project_root).unwrap();
-    // 56 characters: one row beside the 4-column gutter in a 62-column
-    // terminal, two beside the 6-column one with the separator.
+    // 55 characters: one row beside the 5-column gutter in a 62-column
+    // terminal, two beside the 7-column one with the separator.
     let text: String = (1..=60)
-        .map(|i| format!("w{i:05}{}\n", "x".repeat(50)))
+        .map(|i| format!("w{i:05}{}\n", "x".repeat(49)))
         .collect();
     fs::write(project_root.join("long.txt"), text).unwrap();
 

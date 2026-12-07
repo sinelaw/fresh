@@ -16,6 +16,7 @@
   --fg: #e9d9c2; --muted: #bda88c;
   --bg2: #4a2d1c; --bg3: #3b2417; --border: #1b1109; --border-c: #1b1109;
   --accent: #4ef07f; --on-accent: #04140a; --ui-accent: #f6c471; --on-ui-accent: #2a1608;
+  --explorer-current-fg: #fff;
   --menuhi: #313c90; --on-menuhi: #ffffff; --on-menuhi-dim: #c9cdf0;
   --menu-bg: #3c2c23; --menu-fg: #e7d6bd;
   --popup-bg: #3c2c23; --popup-fg: #e9d9c2;
@@ -242,7 +243,6 @@ body.theme-winamp { --wa-olive:
 .theme-winamp :is(#sash, #dock-sash, .split-sash) { background: var(--wa-metal); box-shadow: var(--wa-out); }
 .theme-winamp .ex-head { color: var(--wa-amber); text-transform: uppercase; opacity: 1; text-shadow: none; }
 .theme-winamp .ex-row.selected { background: var(--wa-lcd-sel); }
-.theme-winamp .ex-row.current .ex-name { color: #fff; filter: none; }
 
 /* Floating windows: skin windows, not frosted glass; their lists are the LCD. */
 .theme-winamp .dropdown, .theme-winamp .ask, .theme-winamp .popup, .theme-winamp .settings,

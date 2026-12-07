@@ -1603,7 +1603,9 @@ function fileDropped(itemKey: string, target: string): void {
   // Dropped back where it came from, or on nothing to file into.
   if (other?.key === card.key || (gid !== null && !folder) || (gid === null && other?.item.folder === undefined)) return;
   if (!src.file || card.item.folder === undefined) {
-    say(`Could not move ${card.item.title}: ${src.label.toLowerCase()} are not filed in folders here`, true);
+    // Exactly the cards `folderGroups` puts under "Outside the editor", so
+    // the refusal says it in that group's words, not the source's label.
+    say(`Could not move ${card.item.title}: sessions outside the editor can't be put in folders`, true);
     return;
   }
   const into = folder ? folder.source : other!.source;

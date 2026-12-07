@@ -107,13 +107,17 @@ impl FoldManager {
             return;
         }
 
-        // All right gravity, like every `MarkerList::create` marker.
+        // Right gravity, like every `MarkerList::create` marker, except the
+        // end: `end` is the first byte of the visible line after the fold,
+        // and text typed there (or a line break opened there) belongs to that
+        // line. A right-gravity end was pushed past it, so the fold grew over
+        // what was just typed and hid it.
         let header_marker = marker_list.create(
             indent_folding::find_line_start_byte(buffer, start.saturating_sub(1))
                 .unwrap_or(start.saturating_sub(1)),
         );
         let start_marker = marker_list.create(start);
-        let end_marker = marker_list.create(end);
+        let end_marker = marker_list.create_left_gravity(end);
 
         self.ranges.push(FoldRange {
             header_marker,
@@ -268,6 +272,59 @@ impl FoldManager {
         }
 
         ranges
+    }
+
+    /// The nearest position to `pos` that is not hidden by a collapsed fold,
+    /// looking past the fold when `forward` and back to its header otherwise.
+    ///
+    /// A position is hidden when the line it is on is: `start_byte <= pos <
+    /// end_byte`, and also `end_byte` itself when the fold runs to the end of
+    /// a buffer with no trailing newline — that last byte position is the end
+    /// of the last hidden line, not the start of a visible one. Past the fold
+    /// is its `end_byte`, the start of the first line after it; when there is
+    /// no such line, or going back, it is the end of the header line (on its
+    /// line terminator, where End puts the cursor).
+    pub fn nearest_visible_position(
+        &self,
+        buffer: &Buffer,
+        marker_list: &MarkerList,
+        pos: usize,
+        forward: bool,
+    ) -> usize {
+        if self.ranges.is_empty() {
+            return pos;
+        }
+        let len = buffer.len();
+        let ends_with_newline = len > 0 && buffer.slice_bytes(len - 1..len) == b"\n";
+        let ranges = self.resolved_ranges(buffer, marker_list);
+        let hides = |r: &ResolvedFoldRange, p: usize| {
+            r.start_byte <= p
+                && (p < r.end_byte || (p == len && r.end_byte == len && !ends_with_newline))
+        };
+        let header_end = |r: &ResolvedFoldRange| {
+            let nl = r.start_byte - 1;
+            if nl > 0 && buffer.slice_bytes(nl - 1..nl) == b"\r" {
+                nl - 1
+            } else {
+                nl
+            }
+        };
+        let mut pos = pos;
+        // Folds can nest or abut, so landing past one may land in another;
+        // each step leaves one fold for good, so this ends.
+        for _ in 0..=ranges.len() {
+            let Some(range) = ranges.iter().find(|r| hides(r, pos)) else {
+                break;
+            };
+            pos = if forward && !hides(range, range.end_byte) {
+                range.end_byte
+            } else {
+                // The outermost fold hiding this header end, if any, is
+                // found on the next pass.
+                header_end(range)
+            };
+        }
+        pos
     }
 
     /// Return a map of header_byte -> placeholder for collapsed folds.

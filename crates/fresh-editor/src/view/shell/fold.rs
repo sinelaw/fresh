@@ -531,6 +531,13 @@ fn put_symbol(buf: &mut Buffer, x: u16, y: u16, sym: &str, w: u16, style: Style,
         return;
     }
     cut_wide_glyph_before(buf, x, y);
+    // A control character has its one cell (see `fresh_ui::glyph`) and shows
+    // as a blank there: written raw, a `\t` or `\r` would move the terminal's
+    // cursor and shift everything painted after it on the row.
+    let sym = match sym.contains(char::is_control) {
+        true => " ",
+        false => sym,
+    };
     let cell = &mut buf[(x, y)];
     cell.set_symbol(sym);
     cell.set_style(style);
@@ -910,6 +917,17 @@ mod width_tests {
             8,
         );
         assert_eq!(symbols(&buf), ["你", " ", "好", " ", "f", "n", "~", "~"]);
+    }
+
+    /// A control character is one cell to `unicode-width`, so layout gives it
+    /// one, and it is painted as a blank there. Written into the cell as it
+    /// is, a `\t` reached the terminal raw and moved its cursor to the next
+    /// tab stop, so everything after it on the row — the Git Log's column
+    /// separator, in the report — landed somewhere else.
+    #[test]
+    fn a_control_character_paints_as_a_blank_in_its_one_cell() {
+        let buf = fold_into(row().children([text("a\tb\rc"), text("|")]), 7);
+        assert_eq!(symbols(&buf), ["a", " ", "b", " ", "c", "|", "~"]);
     }
 
     /// A combining mark is painted into its base's cell and takes no column

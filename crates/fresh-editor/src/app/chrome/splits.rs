@@ -1364,9 +1364,19 @@ impl Editor {
                     Some(word_end) => (find_word_start(&state.buffer, target_position), word_end),
                     None => (target_position, anchor_position),
                 };
-                // Visual column, not byte column — see `visual_column_of`.
-                let new_sticky_column =
-                    crate::primitives::display_width::visual_column_of(&state.buffer, new_position);
+                // The column the head's row draws it at, as a click sets it
+                // (tabs at the buffer's tab stops, counted from the start of
+                // a wrapped row); a head off screen has no drawn row, and
+                // falls back to the line's character widths.
+                let new_sticky_column = view
+                    .as_deref()
+                    .and_then(|v| v.byte_to_visual_column(new_position))
+                    .or_else(|| {
+                        crate::primitives::display_width::visual_column_of(
+                            &state.buffer,
+                            new_position,
+                        )
+                    });
                 Some((target_position, new_position, anchor_pos, new_sticky_column))
             })
         else {

@@ -33,7 +33,7 @@ fn layout_shadow_agrees_on_gutter_width_for_short_buffer() {
 
 #[test]
 fn layout_shadow_agrees_on_gutter_width_for_two_digit_buffer() {
-    // 12 lines ⇒ 2-digit line numbers ⇒ gutter_width = 3.
+    // 12 lines ⇒ 2-digit line numbers plus the space before them.
     let text: String = (1..=12).map(|i| format!("line {i}\n")).collect();
     let editor = editor_snapshot(&text, 80, 24);
     let shadow = LayoutShadow::snapshot(&text, 80, 24);

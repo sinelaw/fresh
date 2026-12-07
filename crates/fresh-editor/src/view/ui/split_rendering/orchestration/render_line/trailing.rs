@@ -54,7 +54,6 @@ pub(super) struct PostRowContext<'a> {
     pub show_line_numbers: bool,
     pub highlight_current_line: bool,
     pub is_active: bool,
-    pub last_gutter_num: Option<usize>,
     pub visible_line_count: usize,
     pub trailing_empty_line_rendered: bool,
     /// Whether the pane hands its background to the terminal; see
@@ -79,6 +78,13 @@ pub(super) fn render_implicit_trailing_line(
     if !end.terminated_with_newline {
         return;
     }
+    // The last row drawn ending in a newline is not enough: a collapsed fold
+    // running to the end of the buffer leaves its header as the last row, and
+    // without a final newline there is no empty line after the fold to draw.
+    let len = ctx.state.buffer.len();
+    if len == 0 || ctx.state.buffer.slice_bytes(len - 1..len) != b"\n" {
+        return;
+    }
 
     if *acc.lines_rendered < ctx.visible_line_count && !ctx.trailing_empty_line_rendered {
         render_implicit_line_into(end, ctx, acc);
@@ -97,10 +103,12 @@ fn render_implicit_line_into(
 ) {
     let mut implicit_line_spans = Vec::new();
     let implicit_line_byte = ctx.state.buffer.len();
+    // The buffer's own number for its last line: the row above may be a
+    // collapsed fold's header, with the hidden lines between them.
     let implicit_gutter_num = if ctx.byte_offset_mode {
         implicit_line_byte
     } else {
-        ctx.last_gutter_num.map_or(0, |n| n + 1)
+        ctx.state.buffer.get_line_number(implicit_line_byte)
     };
 
     let implicit_is_cursor_line = implicit_line_byte == ctx.cursor_line_start_byte;
