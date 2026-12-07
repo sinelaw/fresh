@@ -173,7 +173,14 @@ mod tests {
 
     #[test]
     fn the_default_keymap_is_the_editors() {
-        let km = keymap(&Config::default());
+        // The platform's default (macOS has its own).
+        let config = Config::default();
+        assert_eq!(keymap(&config).keymap, config.active_keybinding_map.0);
+        let config = Config {
+            active_keybinding_map: "default".into(),
+            ..Config::default()
+        };
+        let km = keymap(&config);
         assert_eq!(km.keymap, "default");
         // Ctrl+W selects a word, Ctrl+P is Quick Open, Ctrl+O opens a file.
         assert_eq!(bound(&km, "C-w").unwrap().action, "select_word");
@@ -249,7 +256,7 @@ mod tests {
     fn each_setting_comes_with_the_path_it_is_saved_by() {
         let config = Config::default();
         let s = settings(&config).unwrap();
-        assert_eq!(s.settings["keymap"], "default");
+        assert_eq!(s.settings["keymap"], config.active_keybinding_map.0);
         assert_eq!(s.settings["auto_save"], false);
         assert!(s.keymaps.iter().any(|k| k == "emacs"));
         assert_eq!(s.paths["auto_save"], "editor.auto_save_enabled");

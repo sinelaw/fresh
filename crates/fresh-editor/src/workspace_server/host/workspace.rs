@@ -3266,7 +3266,6 @@ mod tests {
 
     /// `host` runs on this computer, in the workspace's folder when it is
     /// one here (`spawnHostProcess`); a file for its output is refused.
-    #[cfg(unix)]
     #[test]
     fn a_host_process_runs_on_this_computer() {
         let (dir, orch, _s) = app(true);
@@ -3275,18 +3274,15 @@ mod tests {
             .ask(
                 &c,
                 "proc.run",
-                &json!({"program": "sh", "args": ["-c", "pwd; exit 3"], "host": true}),
+                &json!({"program": "sh", "args": ["-c", "echo > here; exit 3"], "host": true}),
             )
             .unwrap()["proc"]
             .clone();
         let exit = event(&mut rx, "proc.exit", Duration::from_secs(10)).unwrap();
-        let here = crate::model::filesystem::canonical_path(dir.path()).unwrap();
         assert_eq!((exit["proc"].clone(), exit["code"].clone()), (p, json!(3)));
-        assert_eq!(
-            crate::model::filesystem::canonical_path(exit["stdout"].as_str().unwrap().trim())
-                .unwrap(),
-            here
-        );
+        // In the workspace's folder: a file it makes by a relative name
+        // lands there.
+        assert!(dir.path().join("here").is_file());
         let e = orch
             .ask(
                 &c,
