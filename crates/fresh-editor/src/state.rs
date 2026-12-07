@@ -393,6 +393,12 @@ pub struct EditorState {
     /// consumes it. Entries are one-shot.
     pub pending_virtual_lines: Vec<(crate::model::event::CursorId, usize)>,
 
+    /// Wrap-end positions to install on cursors when their next MoveCursor
+    /// event applies (`Cursor::wrap_end_at`), queued for the same reason as
+    /// `pending_virtual_lines`. An entry installs only when the event lands
+    /// the cursor on that position. Entries are one-shot.
+    pub pending_wrap_end: Vec<(crate::model::event::CursorId, usize)>,
+
     /// Set once a plugin explicitly controls this buffer's cursor
     /// visibility via `setBufferShowCursors`. When true, the widget
     /// runtime stops overriding the cursor (`apply_widget_focus_cursor`
@@ -620,6 +626,7 @@ impl EditorState {
             text_properties: TextPropertyManager::new(),
             show_cursors: true,
             pending_virtual_lines: Vec::new(),
+            pending_wrap_end: Vec::new(),
             cursor_visibility_locked: false,
             editing_disabled: false,
             disk_change_reported: None,
@@ -1003,6 +1010,7 @@ impl EditorState {
             // vertical navigation must re-derive from the new position. A
             // stale goal would send the next Up/Down to the pre-edit column.
             cursor.forget_goal();
+            cursor.wrap_end_at = None;
         }
     }
 
@@ -1061,6 +1069,7 @@ impl EditorState {
             cursor.clear_selection();
             // See apply_insert: edits invalidate the vertical-navigation goal.
             cursor.forget_goal();
+            cursor.wrap_end_at = None;
         }
     }
 
@@ -1295,8 +1304,18 @@ impl EditorState {
             // steps) keep it.
             if cursor.position != new_position {
                 cursor.virtual_lines_below = 0;
+                cursor.wrap_end_at = None;
             }
             cursor.position = new_position;
+            // `End` asked for this position at the end of the row above.
+            if let Some(idx) = self
+                .pending_wrap_end
+                .iter()
+                .position(|(id, _)| *id == cursor_id)
+            {
+                let (_, at) = self.pending_wrap_end.swap_remove(idx);
+                cursor.wrap_end_at = (at == new_position).then_some(at);
+            }
             cursor.anchor = new_anchor;
             cursor.sticky_column = new_sticky_column;
             // Install a queued virtual-line count (vertical movement into /

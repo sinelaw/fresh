@@ -593,6 +593,7 @@ impl Editor {
                 target_position,
                 new_sticky_column,
                 virtual_lines_below,
+                click_target.wrap_end,
             );
         }
 
@@ -644,6 +645,7 @@ impl Editor {
             target_position,
             new_anchor.unwrap_or(target_position),
             virtual_lines_below,
+            click_target.wrap_end,
             moved,
         );
 
@@ -679,6 +681,7 @@ impl Editor {
         head: usize,
         drag_anchor: usize,
         virtual_lines_below: usize,
+        wrap_end: bool,
         placed: &crate::model::event::Event,
     ) {
         // The click named a cell on screen: keep the rows where they are
@@ -701,6 +704,13 @@ impl Editor {
         if virtual_lines_below > 0 {
             if let Some(cursor) = self.active_cursors_mut().get_mut(cursor_id) {
                 cursor.virtual_lines_below = virtual_lines_below;
+            }
+        } else if wrap_end {
+            // Past the content of a row wrapped inside a run: the caret is
+            // drawn at the end of the clicked row, not at the start of the
+            // row below that draws the byte (see Cursor::wrap_end_at).
+            if let Some(cursor) = self.active_cursors_mut().get_mut(cursor_id) {
+                cursor.wrap_end_at = Some(head);
             }
         }
         // Start text selection drag for potential mouse drag
@@ -734,6 +744,7 @@ impl Editor {
         position: usize,
         sticky_column: Option<usize>,
         virtual_lines_below: usize,
+        wrap_end: bool,
     ) -> AnyhowResult<()> {
         use crate::model::cursor::Cursor;
         use crate::model::event::Event;
@@ -792,6 +803,7 @@ impl Editor {
                 position,
                 position,
                 virtual_lines_below,
+                wrap_end,
                 &event,
             ),
             None => self.active_window_mut().mouse_state.drag = None,

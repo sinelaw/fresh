@@ -993,12 +993,19 @@ pub(crate) fn render_view_lines(input: LineRenderInput<'_>) -> LineRenderOutput 
         let mut row_text_end_x: Option<u16> = None;
         if !line_spans.is_empty() {
             let row_end_exclusive = row_end_exclusive(current_view_line, &state.buffer);
+            // Only a primary that `End` left at a wrap end is drawn there.
+            let row_wrap_end = if selection.primary_at_wrap_end {
+                row_wrap_end(current_view_line, &state.buffer)
+            } else {
+                None
+            };
             if let Some(x) = locate_cursor_in_view_map(
                 &line_view_map,
                 primary_cursor_position,
                 cursor_line_start_byte,
                 cursor_line_end_byte,
                 row_end_exclusive,
+                row_wrap_end,
                 is_on_cursor_line,
                 current_row,
                 &mut cursor,
@@ -1468,6 +1475,9 @@ fn locate_cursor_in_view_map(
     // content character. That position is the row's own — it is where `End`
     // goes — but no cell carries it, because the wrap consumed the separator.
     row_end_exclusive: Option<usize>,
+    // This row's `wrap_end`, when the primary cursor is drawn at a wrap end
+    // (`Cursor::at_wrap_end`); `None` otherwise.
+    row_wrap_end: Option<usize>,
     is_on_cursor_line: bool,
     current_row: u16,
     cursor: &mut CursorTracker,
@@ -1517,6 +1527,14 @@ fn locate_cursor_in_view_map(
         && row_end_exclusive == Some(primary_cursor_position)
         && (is_on_cursor_line || row_draws_cursor_line)
     {
+        if let Some(x) = last_visible_x {
+            cursor.place(x.saturating_add(1), current_row);
+        }
+    }
+    // A cursor `End` left past the last character of a row wrapped inside a
+    // run. The row below draws that byte, but this row is passed first, so
+    // claiming it here keeps the caret on the row `End` went to the end of.
+    if !cursor.found && row_wrap_end == Some(primary_cursor_position) {
         if let Some(x) = last_visible_x {
             cursor.place(x.saturating_add(1), current_row);
         }
@@ -1631,6 +1649,33 @@ fn row_end_exclusive(view_line: &ViewLine, buffer: &crate::model::buffer::Buffer
     }
 }
 
+/// The position just past the last character of a row that a soft wrap broke
+/// inside a run with no whitespace in it — CJK text, `wrap_mode: "char"`, a
+/// token longer than the row. That is the first byte of the row below; see
+/// `ViewLineMapping::wrap_end`.
+///
+/// A soft wrap ends the row with a break that maps to no source byte. A break
+/// after whitespace (the usual word wrap) is not one of these: the position
+/// past the space is not where anything is typed onto the row.
+fn row_wrap_end(view_line: &ViewLine, buffer: &crate::model::buffer::Buffer) -> Option<usize> {
+    if !view_line.ends_with_newline || view_line.char_source_bytes.last() != Some(&None) {
+        return None;
+    }
+    let (idx, byte) = view_line
+        .char_source_bytes
+        .iter()
+        .enumerate()
+        .rev()
+        .find_map(|(idx, m)| m.map(|byte| (idx, byte)))?;
+    let ch = view_line
+        .text
+        .chars()
+        .nth(idx)
+        .filter(|c| !c.is_whitespace())?;
+    let end = byte + ch.len_utf8();
+    (end < buffer.len() && !byte_at_is_whitespace(buffer, end)).then_some(end)
+}
+
 /// Whether the buffer's character at `pos` is whitespace. `pos` must be a
 /// character boundary; the width is read from the leading byte so a slice that
 /// ends mid-character cannot make this fail silently.
@@ -1704,6 +1749,7 @@ fn build_view_line_mapping(
     let line_end_byte = row_line_end_byte(view_line, prev_line_end_byte, buffer_len);
 
     let end_exclusive = row_end_exclusive(view_line, buffer).filter(|end| *end != line_end_byte);
+    let wrap_end = row_wrap_end(view_line, buffer);
 
     // Content mapping starts after the gutter
     let content_map = if line_view_map.len() >= gutter_width {
@@ -1726,5 +1772,6 @@ fn build_view_line_mapping(
         line_end_byte,
         is_plugin_virtual,
         end_exclusive,
+        wrap_end,
     }
 }

@@ -32,6 +32,15 @@ pub struct ViewLineMapping {
     /// the row below claims the byte, and a `Home` or `Up` after `End` acts on
     /// the wrong row.
     pub end_exclusive: Option<usize>,
+    /// The position just past the last character, when a soft wrap broke this
+    /// row inside a run with no whitespace in it (CJK text, char wrap, a token
+    /// longer than the row). `None` for every other row.
+    ///
+    /// Unlike `end_exclusive` this position has a cell: it is the first byte of
+    /// the row below, which draws it and owns it. This row claims it only for
+    /// a cursor that `End` left there (`Cursor::at_wrap_end`), so the caret is
+    /// drawn past the row's last character instead of on it.
+    pub wrap_end: Option<usize>,
 }
 
 impl ViewLineMapping {
@@ -132,6 +141,7 @@ mod view_line_mapping_tests {
             line_end_byte,
             is_plugin_virtual: false,
             end_exclusive: None,
+            wrap_end: None,
         }
     }
 
