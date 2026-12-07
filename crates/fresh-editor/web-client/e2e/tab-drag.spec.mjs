@@ -15,6 +15,14 @@ async function box(locator) {
   return b;
 }
 
+// left.txt and right.txt, tabs of one split (right.txt opened from the
+// explorer, kept).
+async function twoTabs(page, ed) {
+  await ed.open("left.txt");
+  await page.locator("#sidebar .ui-list-row", { hasText: /^\s*right\.txt$/ }).dblclick();
+  await expect(page.locator("#editor-area .pane .tab")).toHaveText(["left.txt×", "right.txt×"]);
+}
+
 // Press on `tab`, and move the pointer (in steps) to `to` without letting go.
 async function dragTo(page, tab, to) {
   const t = await box(tab);
@@ -25,8 +33,7 @@ async function dragTo(page, tab, to) {
 
 test("a tab dragged to an edge of a split marks the half a new split there takes, and dropped there, makes it", async ({ page }) => {
   const ed = new Editor(page, server());
-  await ed.open("left.txt");
-  await ed.open("right.txt");
+  await twoTabs(page, ed);
   const panes = page.locator("#editor-area .pane");
   await expect(panes).toHaveCount(1);
   const tab = (name) => page.locator(".pane .tab", { hasText: name });
@@ -78,8 +85,7 @@ test("a tab dragged to an edge of a split marks the half a new split there takes
 
 test("a tab dragged into the middle of another split moves there, the whole split marked", async ({ page }) => {
   const ed = new Editor(page, server());
-  await ed.open("left.txt");
-  await ed.open("right.txt");
+  await twoTabs(page, ed);
   const panes = page.locator("#editor-area .pane");
   const tab = (name) => page.locator(".pane .tab", { hasText: name });
   // Make a second split (on the right) and drag the other tab into its middle.
