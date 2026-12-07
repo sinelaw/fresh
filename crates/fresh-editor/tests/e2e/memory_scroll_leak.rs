@@ -153,6 +153,7 @@ fn test_page_down_to_bottom_crossterm_backend_no_memory_explosion() {
         W,
         H,
         Some(temp_dir.path().to_path_buf()),
+        fresh::workspace_server::editor_client::start_server(&dir_context.data_dir),
         dir_context,
         fresh::view::color_support::ColorCapability::TrueColor,
         filesystem,

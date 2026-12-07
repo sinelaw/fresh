@@ -474,7 +474,7 @@ impl Editor {
         let mut workspace = win.capture_workspace();
         // The sidebar's sections are editor state (see `app::sidebar`), so
         // the window's snapshot does not know them; they ride in its file.
-        workspace.file_explorer.sections = self.sidebar_section_states(id);
+        workspace.file_explorer.sections = self.sidebar_section_states(id.clone());
 
         // The snapshot records the prompt-history rings wholesale, but a
         // window that never restored its workspace (`fresh file.rs` skips
@@ -526,9 +526,12 @@ impl Editor {
         workspace.save()?;
         // The workspace server's registry is this store: it keeps the
         // window's workspace from now on, under the window's name.
-        if let Some(stable_id) = &workspace.stable_id {
-            crate::workspace_server::editor_client::process_server(&self.dir_context.data_dir)
-                .window_saved(stable_id, workspace.label.as_deref());
+        if let (Some(stable_id), Some(win)) = (&workspace.stable_id, self.windows.get(&id)) {
+            crate::workspace_server::editor_client::window_saved(
+                &win.connection,
+                stable_id,
+                workspace.label.as_deref(),
+            );
         }
         Ok(())
     }

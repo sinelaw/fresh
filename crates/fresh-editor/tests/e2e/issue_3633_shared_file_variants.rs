@@ -26,21 +26,25 @@ fn launch(dir: &Path, dir_context: &DirectoryContext) -> EditorTestHarness {
 }
 
 fn launch_with(dir: &Path, dir_context: &DirectoryContext, config: Config) -> EditorTestHarness {
-    EditorTestHarness::create(
-        120,
-        24,
-        HarnessOptions::new()
-            .with_config(config)
-            .with_working_dir(dir.to_path_buf())
-            .with_shared_dir_context(dir_context.clone())
-            .with_empty_plugins_dir(),
-    )
-    .unwrap()
+    EditorTestHarness::create(120, 24, options(dir, dir_context, config)).unwrap()
+}
+
+fn options(dir: &Path, dir_context: &DirectoryContext, config: Config) -> HarnessOptions {
+    HarnessOptions::new()
+        .with_config(config)
+        .with_working_dir(dir.to_path_buf())
+        .with_shared_dir_context(dir_context.clone())
+        .with_empty_plugins_dir()
 }
 
 /// An Orchestrator daemon whose first workspace is on `dir`.
 fn daemon_in(dir: &Path, dir_context: &DirectoryContext) -> EditorTestHarness {
-    let mut harness = launch(dir, dir_context);
+    daemon_with(options(dir, dir_context, hot_exit_config()))
+}
+
+/// An Orchestrator daemon built with `options`.
+fn daemon_with(options: HarnessOptions) -> EditorTestHarness {
+    let mut harness = EditorTestHarness::create(120, 24, options).unwrap();
     harness.editor_mut().set_session_mode(true);
     harness
         .editor_mut()
@@ -263,7 +267,7 @@ fn buffer_of(h: &EditorTestHarness, file: &Path) -> Option<(String, bool)> {
 }
 
 /// (c) Two editors at once on one project in one process — a direct launch
-/// and the Orchestrator — are two clients of the process's workspace server
+/// and the Orchestrator — are two clients of the program's workspace server
 /// at that folder. The second to open F gets the document the first has
 /// open, its unsaved work included, so there is never a second version of
 /// it, and an edit in either is in both. Nothing is saved.
@@ -283,7 +287,12 @@ fn a_second_editor_in_the_process_shares_a_file_the_first_has_open() {
     direct.type_text("D-EDIT ").unwrap();
     tick(&mut direct);
 
-    let mut daemon = daemon_in(&root, &dir_context);
+    // The second editor is the same program's: a client of the first's
+    // workspace server.
+    let mut daemon = daemon_with(
+        options(&root, &dir_context, hot_exit_config())
+            .with_workspace_server(direct.workspace_server().clone()),
+    );
     daemon.open_file(&file).unwrap();
     daemon
         .wait_until(|h| buffer_of(h, &file).is_some_and(|(text, _)| text.contains("D-EDIT")))

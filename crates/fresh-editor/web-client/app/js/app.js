@@ -2791,7 +2791,13 @@ export class App {
         ];
       }
       if (name === "chord") return this.keyboard.chordText().flatMap((c) => fact(statusText(JSON.stringify({ element: name, keys: [c] })), "", null));
-      if (name === "palette") return fact(this.t("status.palette", { shortcut: this.keyboard.keyLabel("palette.commands").at(0) ?? "?" }), titled("Command Palette", "palette.commands"), cmd("palette.commands"));
+      // A key that opens the palette in the keymap in force (its commands,
+      // or its files, which reach the commands with `>`); with none the
+      // chip is left out rather than naming a key that does nothing.
+      if (name === "palette") {
+        const key = [...this.keyboard.keyLabel("palette.commands"), ...this.keyboard.keyLabel("palette.files")].slice(0, 1);
+        return key.flatMap((shortcut) => fact(this.t("status.palette", { shortcut }), titled("Command Palette", "palette.commands"), cmd("palette.commands")));
+      }
       if (name === "clock") {
         const d = new Date();
         return fact(statusText(JSON.stringify({ element: name, hour: d.getHours(), minute: d.getMinutes() })), "", null);

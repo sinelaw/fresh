@@ -39,6 +39,9 @@ fn make_server_config(
         session_name: Some(session_name.to_string()),
         idle_timeout: None,
         editor_config: config,
+        workspace_server: fresh::workspace_server::editor_client::start_server(
+            &dir_context.data_dir,
+        ),
         dir_context,
         plugins_enabled: false,
         init_enabled: false,

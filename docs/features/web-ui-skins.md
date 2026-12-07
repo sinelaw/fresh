@@ -96,6 +96,9 @@ from there — and leaves the buffers' ink to the theme by scoping the chrome's:
 }
 ```
 
+The explorer names the active buffer's file in `--explorer-current-fg` (the
+theme's `ui.file_explorer_current_fg`); Winamp sets it white on its LCD.
+
 To follow any editor theme, mix from its ground and ink, as Compact does:
 `--shell: color-mix(in srgb, var(--bg), var(--fg) 4%)`.
 

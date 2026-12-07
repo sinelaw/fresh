@@ -230,9 +230,15 @@ impl Hub {
 /// it. What it sends is tagged with the workspace (`workspace`: its
 /// `stable_id`), for a client working in several to route.
 #[derive(Clone)]
+///
+/// A room is one started workspace's, not its id's: once the workspace
+/// stops ([`Self::close`]), what it still sends (a terminal it killed
+/// reporting its exit) reaches no one, not the clients of a workspace
+/// started under the same id after it.
 pub struct Room {
     hub: Arc<Hub>,
     workspace: WindowId,
+    open: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl Room {
@@ -240,7 +246,17 @@ impl Room {
         Room {
             hub,
             workspace: workspace.clone(),
+            open: Arc::new(std::sync::atomic::AtomicBool::new(true)),
         }
+    }
+
+    /// The workspace stopped: nothing it sends from now on is delivered.
+    pub fn close(&self) {
+        self.open.store(false, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    fn is_open(&self) -> bool {
+        self.open.load(std::sync::atomic::Ordering::SeqCst)
     }
 
     /// `ev`, tagged with the workspace.
@@ -258,6 +274,9 @@ impl Room {
     }
 
     pub fn send(&self, client: u64, ev: &Value) {
+        if !self.is_open() {
+            return;
+        }
         if let Some(s) = self.hub.clients.lock().unwrap().get(&client) {
             if s.workspaces.contains(&self.workspace) {
                 s.push(self.tagged(ev));
@@ -267,6 +286,9 @@ impl Room {
 
     /// To every client working in the workspace.
     pub fn broadcast(&self, ev: &Value) {
+        if !self.is_open() {
+            return;
+        }
         self.hub
             .broadcast_to(Some(&self.workspace), self.tagged(ev));
     }
@@ -350,5 +372,29 @@ mod room_tests {
         hub.closed(&ws_a);
         assert_eq!(a.viewers(), 0);
         assert_eq!(hub.joined(both), [ws_b]);
+    }
+
+    /// What a stopped workspace still sends (a terminal it killed
+    /// reporting its exit) does not reach the clients of the workspace
+    /// started under its id after it.
+    #[test]
+    fn a_stopped_workspaces_events_do_not_reach_the_next_under_its_id() {
+        let hub = Arc::new(Hub::default());
+        let client = hub.register();
+        let mut rx = hub.take_stream(client).unwrap();
+        let id = WindowId::from_string("ws-a");
+        let stopped = Room::new(hub.clone(), &id);
+        stopped.close();
+        let started = Room::new(hub.clone(), &id);
+        hub.join(client, &id).unwrap();
+
+        stopped.broadcast(&serde_json::json!({"ev": "term.exit", "term": 1}));
+        stopped.send(client, &serde_json::json!({"ev": "term.exit", "term": 1}));
+        started.broadcast(&serde_json::json!({"ev": "term.data", "term": 1}));
+
+        let got: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok())
+            .map(|m| m["ev"].clone())
+            .collect();
+        assert_eq!(got, ["term.data"]);
     }
 }

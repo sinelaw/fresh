@@ -576,14 +576,27 @@ impl Editor {
             );
             // A remote session not connected yet holds a placeholder until
             // it is (`promote_dormant_remote`, a reconnect).
+            let held = std::sync::Arc::clone(&self.windows[&id].connection);
             let connection = if local {
-                self.adopt_connection(std::sync::Arc::new(connection), &root, &id)
+                self.adopt_connection_in_place_of(
+                    &held,
+                    std::sync::Arc::new(connection),
+                    &root,
+                    &id,
+                )
             } else {
+                self.release_connection(&held);
                 self.open_connection(connection)
             };
             installs.push((id, connection));
         }
-        let active_connection = self.adopt_connection(connection, &active_root, &active_id);
+        let held = std::sync::Arc::clone(&self.active_window().connection);
+        let active_connection = if std::sync::Arc::ptr_eq(&held, &connection) {
+            connection
+        } else {
+            self.adopt_connection_in_place_of(&held, connection, &active_root, &active_id)
+        };
+        drop(held);
         installs.push((active_id, active_connection));
         // Re-point each window's LSP backend, then give the window its connection.
         for (id, connection) in installs {
@@ -674,10 +687,19 @@ impl Editor {
         window_id: fresh_core::WindowId,
         connection: std::sync::Arc<crate::services::authority::Connection>,
     ) {
-        let Some(root) = self.windows.get(&window_id).map(|w| w.root.clone()) else {
+        let Some((root, held)) = self
+            .windows
+            .get(&window_id)
+            .map(|w| (w.root.clone(), std::sync::Arc::clone(&w.connection)))
+        else {
             return;
         };
-        let connection = self.adopt_connection(connection, &root, &window_id);
+        if std::sync::Arc::ptr_eq(&held, &connection) {
+            return;
+        }
+        let connection = self.adopt_connection_in_place_of(&held, connection, &root, &window_id);
+        // The window's is the last reference: the prune below closes it.
+        drop(held);
         let is_active = self.active_window == window_id;
         if let Some(w) = self.windows.get_mut(&window_id) {
             w.set_connection(connection);
@@ -737,7 +759,7 @@ impl Editor {
 
     /// The connection of a window at `root` — the registry's workspace
     /// `stable_id`, when it is one — : `connection` (any backend) as a
-    /// client of this process's workspace server, registered. The same
+    /// client of the editor's workspace server, registered. The same
     /// `Arc` twice is a no-op.
     pub(crate) fn adopt_connection(
         &mut self,
@@ -745,17 +767,48 @@ impl Editor {
         root: &std::path::Path,
         stable_id: &fresh_core::WindowId,
     ) -> std::sync::Arc<crate::services::authority::Connection> {
-        #[cfg(feature = "runtime")]
         let connection = crate::workspace_server::editor_client::serve(
             connection,
-            &self.dir_context.data_dir,
+            &self.workspace_server,
             root,
             stable_id,
             Some(&self.config),
         );
-        #[cfg(not(feature = "runtime"))]
-        let _ = (root, stable_id);
         self.connections.share(connection).1
+    }
+
+    /// [`Self::adopt_connection`] for a window that held `held` until now
+    /// (its backend reconnected, or it moved to another): it takes up its
+    /// new workspace in place of the one `held` served it.
+    pub(crate) fn adopt_connection_in_place_of(
+        &mut self,
+        held: &crate::services::authority::Connection,
+        connection: std::sync::Arc<crate::services::authority::Connection>,
+        root: &std::path::Path,
+        stable_id: &fresh_core::WindowId,
+    ) -> std::sync::Arc<crate::services::authority::Connection> {
+        let connection = crate::workspace_server::editor_client::serve_in_place_of(
+            held,
+            connection,
+            &self.workspace_server,
+            root,
+            stable_id,
+            Some(&self.config),
+        );
+        self.connections.share(connection).1
+    }
+
+    /// A window lets `connection` go: its workspace on the editor's
+    /// workspace server is released ([`editor_client::release`]). Hands
+    /// back the backend it was served over, for the window to take
+    /// elsewhere; none for a connection that is not a client of the server.
+    ///
+    /// [`editor_client::release`]: crate::workspace_server::editor_client::release
+    pub(crate) fn release_connection(
+        &self,
+        connection: &crate::services::authority::Connection,
+    ) -> Option<std::sync::Arc<crate::services::authority::Connection>> {
+        crate::workspace_server::editor_client::release(connection)
     }
 
     /// Register the connections of windows built before the registry existed.
@@ -848,7 +901,9 @@ impl Editor {
                 std::sync::Arc::new(crate::services::env_provider::EnvProvider::inactive()),
             ),
         ));
-        std::mem::replace(&mut self.active_window_mut().connection, placeholder)
+        let taken = std::mem::replace(&mut self.active_window_mut().connection, placeholder);
+        // The window lets its workspace go; the backend goes with it.
+        self.release_connection(&taken).unwrap_or(taken)
     }
 
     /// Run a blocking effect (filesystem writes/deletes, teardown I/O) off

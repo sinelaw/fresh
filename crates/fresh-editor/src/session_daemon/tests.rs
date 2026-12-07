@@ -57,6 +57,9 @@ mod integration_tests {
             session_name: Some(session_name.to_string()),
             idle_timeout,
             editor_config: crate::config::Config::default(),
+            workspace_server: crate::workspace_server::editor_client::start_server(
+                &crate::config_io::DirectoryContext::for_testing(temp_dir).data_dir,
+            ),
             dir_context: crate::config_io::DirectoryContext::for_testing(temp_dir),
             plugins_enabled: false,
             init_enabled: false,
@@ -697,6 +700,9 @@ mod integration_tests {
             session_name: Some(session_name.clone()),
             idle_timeout: Some(Duration::from_secs(30)),
             editor_config: config,
+            workspace_server: crate::workspace_server::editor_client::start_server(
+                &dir_context.data_dir,
+            ),
             dir_context,
             plugins_enabled: false,
             init_enabled: false,
@@ -870,6 +876,9 @@ mod integration_tests {
             session_name: Some(session_name.clone()),
             idle_timeout: Some(Duration::from_secs(30)),
             editor_config: config,
+            workspace_server: crate::workspace_server::editor_client::start_server(
+                &dir_context.data_dir,
+            ),
             dir_context,
             plugins_enabled: false,
             init_enabled: false,
@@ -1620,6 +1629,9 @@ mod integration_tests {
             session_name: Some(unique_session_name("startup-auth")),
             idle_timeout: Some(Duration::from_secs(30)),
             editor_config: Config::default(),
+            workspace_server: crate::workspace_server::editor_client::start_server(
+                &dir_context.data_dir,
+            ),
             dir_context,
             plugins_enabled: false,
             init_enabled: false,

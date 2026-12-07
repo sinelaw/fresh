@@ -82,75 +82,37 @@ where
     }
 }
 
-/// What a window served by this process's workspace server holds
-/// ([`serve`]): its client of the server, and its workspace there, let go
-/// (after the client) with the window's connection. The client lives as
-/// long as the window's connection (this holds it), so the workspace its
-/// requests name stays held for the window while the window is open.
+/// What a window served by a workspace server holds ([`serve`]): its
+/// client of the server, the workspace the server gave it, and the backend
+/// it was served over. The window lets them go itself ([`release`]); the
+/// client lives as long as the window's connection (this holds it), so the
+/// workspace its requests name stays held for the window while it is open.
 struct Served {
-    _client: Client,
-    _workspace: Adopted,
+    client: Client,
+    orch: Arc<Orchestrator>,
+    workspace: Arc<Workspace>,
+    backend: Arc<Connection>,
 }
 
-/// A window's workspace on the process's server, released when the window
-/// lets its connection go: the window's client leaves it first (a clone of
-/// the client a task still holds does not keep the workspace started for a
-/// window that is gone), then the window lets it go.
-struct Adopted {
-    orch: std::sync::Weak<Orchestrator>,
-    id: fresh_core::WindowId,
-    client: u64,
-}
-
-impl Drop for Adopted {
-    fn drop(&mut self) {
-        if let Some(orch) = self.orch.upgrade() {
-            orch.leave(self.client, &self.id);
-            orch.release(&self.id);
-        }
+/// A workspace server on the user's registry in `data_dir`, its dock read.
+/// Whoever runs the editor starts one (the program's `main`, the session
+/// daemon, a test standing in for one run of the program), hands it to the
+/// editor and its windows, and shuts it down ([`Orchestrator::shutdown`])
+/// once the editor has saved its workspaces.
+pub fn start_server(data_dir: &Path) -> Arc<Orchestrator> {
+    let registry = crate::workspace_server::host::registry::Registry::at(
+        Arc::new(crate::model::filesystem::StdFileSystem),
+        data_dir.to_path_buf(),
+    );
+    let orch = Orchestrator::new(Some(registry));
+    if let Err(e) = orch.open_registry() {
+        tracing::warn!("workspace server: the dock was not read: {e:#}");
     }
+    Arc::new(orch)
 }
-
-/// The workspace server of this process for the user whose registry is in
-/// `data_dir`: the one every editor window is a client of (the session
-/// daemon's, once it has said so with [`set_process_server`]; else one
-/// started for the editor, on that registry). A process has one user, so
-/// one server; tests with editors of several users in one process have one
-/// each.
-pub fn process_server(data_dir: &Path) -> Arc<Orchestrator> {
-    let mut servers = PROCESS_SERVERS.lock().unwrap_or_else(|e| e.into_inner());
-    servers
-        .entry(data_dir.to_path_buf())
-        .or_insert_with(|| {
-            let registry = crate::workspace_server::host::registry::Registry::at(
-                Arc::new(crate::model::filesystem::StdFileSystem),
-                data_dir.to_path_buf(),
-            );
-            let orch = Orchestrator::new(Some(registry));
-            if let Err(e) = orch.open_registry() {
-                tracing::warn!("workspace server: the dock was not read: {e:#}");
-            }
-            Arc::new(orch)
-        })
-        .clone()
-}
-
-/// `orch`, on the registry in `data_dir`, is this process's workspace
-/// server from now on: the windows the editor opens are its workspaces (a
-/// browser of it sees them).
-pub fn set_process_server(data_dir: &Path, orch: Arc<Orchestrator>) {
-    PROCESS_SERVERS
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .insert(data_dir.to_path_buf(), orch);
-}
-
-static PROCESS_SERVERS: std::sync::Mutex<
-    std::collections::BTreeMap<std::path::PathBuf, Arc<Orchestrator>>,
-> = std::sync::Mutex::new(std::collections::BTreeMap::new());
 
 /// A window's connection (any backend: this machine, SSH, a container) as
-/// a client of this process's workspace server, in process: no port, no
+/// a client of the workspace server `orch`, in process: no port, no
 /// requests, direct calls. The backend becomes the host of a workspace at
 /// `root` ([`Orchestrator::adopt`]) — the one open there already, or the
 /// window's in the registry (`window`, its id), else a new one under the
@@ -159,19 +121,53 @@ static PROCESS_SERVERS: std::sync::Mutex<
 /// and language servers are that workspace's, the same objects the
 /// server's other clients (browsers) see. The window's client is the
 /// workspace's handle: each request it sends names the workspace. The
-/// window lets it go when the returned connection goes. A connection that
-/// is already a client of the server is that client.
+/// window lets it go ([`release`]) when it closes. A connection that is
+/// already a client of the server is that client.
 pub fn serve(
     connection: Arc<Connection>,
-    data_dir: &Path,
+    orch: &Arc<Orchestrator>,
     root: &Path,
     window: &fresh_core::WindowId,
     config: Option<&crate::config::Config>,
 ) -> Arc<Connection> {
+    serve_from(None, connection, orch, root, window, config)
+}
+
+/// [`serve`] `connection` for a window that held `held` until now (its
+/// backend reconnected, or it moved to another): the window takes up its
+/// new workspace in place of the one `held` served it
+/// ([`Orchestrator::adopt_in_place_of`]).
+pub fn serve_in_place_of(
+    held: &Connection,
+    connection: Arc<Connection>,
+    orch: &Arc<Orchestrator>,
+    root: &Path,
+    window: &fresh_core::WindowId,
+    config: Option<&crate::config::Config>,
+) -> Arc<Connection> {
+    serve_from(take(held), connection, orch, root, window, config)
+}
+
+fn serve_from(
+    from: Option<Box<Served>>,
+    connection: Arc<Connection>,
+    orch: &Arc<Orchestrator>,
+    root: &Path,
+    window: &fresh_core::WindowId,
+    config: Option<&crate::config::Config>,
+) -> Arc<Connection> {
+    // The window's client leaves the workspace it had first (a clone of
+    // the client a task still holds does not keep it started for the
+    // window).
+    if let Some(from) = &from {
+        from.orch.leave(from.client.id(), &from.workspace.id);
+    }
     if connection.authority.shared_docs.is_some() {
+        if let Some(from) = from {
+            from.orch.release(&from.workspace);
+        }
         return connection;
     }
-    let orch = process_server(data_dir);
     let name = if connection.authority.display_label.is_empty() {
         "local".to_string()
     } else {
@@ -179,19 +175,17 @@ pub fn serve(
     };
     // The workspace's host reaches the backend through the window's own
     // objects, and keeps its connection (carrier, reconnect tasks) alive.
-    let backend = connection.authority.share();
     let host = crate::workspace_server::host::authority::Authority::adopted(
         name,
-        backend,
-        Some(Box::new(connection)),
+        connection.authority.share(),
+        Some(Box::new(connection.clone())),
     );
-    let session = orch.adopt(host, root.to_path_buf(), window, config);
-    let client = Client::attach(orch.clone()).in_workspace(session.id.clone());
-    let workspace = Adopted {
-        orch: Arc::downgrade(&orch),
-        id: session.id.clone(),
-        client: client.id(),
+    let root = root.to_path_buf();
+    let session = match from {
+        Some(from) => orch.adopt_in_place_of(&from.workspace, host, root, window, config),
+        None => orch.adopt(host, root, window, config),
     };
+    let client = Client::attach(orch.clone()).in_workspace(session.id.clone());
     let mut authority = session.ws.authority.editor().share();
     authority.terminal_wrapper.pty = Some(PtyHost(Arc::new(ServerPty::new(
         client.clone(),
@@ -204,10 +198,52 @@ pub fn serve(
     Arc::new(Connection {
         authority,
         keepalive: std::sync::Mutex::new(Some(Box::new(Served {
-            _client: client,
-            _workspace: workspace,
+            client,
+            orch: orch.clone(),
+            workspace: session,
+            backend: connection,
         }))),
     })
+}
+
+/// What serves `connection`, taken out of it: none for a connection that
+/// is not a client of the server, or was let go already.
+fn take(connection: &Connection) -> Option<Box<Served>> {
+    let mut kept = connection.keepalive.lock().unwrap();
+    if !kept.as_ref().is_some_and(|k| k.is::<Served>()) {
+        return None;
+    }
+    kept.take()?.downcast::<Served>().ok()
+}
+
+/// The window lets `connection` go (it closes, or moves to another
+/// folder): its client leaves the workspace the server gave it (a clone
+/// of the client a task still holds does not keep the workspace started
+/// for a window that is gone), and the window lets the workspace go
+/// ([`Orchestrator::release`]). Hands back the backend the connection was
+/// served over, to serve again where the window goes; none for a
+/// connection that is not a client of the server, or was let go already.
+pub fn release(connection: &Connection) -> Option<Arc<Connection>> {
+    let served = take(connection)?;
+    served.orch.leave(served.client.id(), &served.workspace.id);
+    served.orch.release(&served.workspace);
+    Some(served.backend)
+}
+
+/// The window `window` was saved under `label`: the server's registry
+/// keeps its workspace from now on ([`Orchestrator::window_saved`]) when
+/// the window's connection is a client of the workspace under the window's
+/// own id. One the server gave a new id (the window's id was still
+/// another workspace's) goes with the window.
+pub fn window_saved(connection: &Connection, window: &fresh_core::WindowId, label: Option<&str>) {
+    let orch = {
+        let kept = connection.keepalive.lock().unwrap();
+        match kept.as_ref().and_then(|k| k.downcast_ref::<Served>()) {
+            Some(served) if &served.workspace.id == window => served.orch.clone(),
+            _ => return,
+        }
+    };
+    orch.window_saved(window, label);
 }
 
 /// A process's exit status from its exit code; none (a signal ended it, or
@@ -1458,23 +1494,24 @@ mod tests {
         .into_owned()
     }
 
-    /// A window is a client of the process's workspace server, in process:
+    /// A window is a client of its workspace server, in process:
     /// its document is the one the server holds, which another client of
     /// that server (a browser, over HTTP) edits with it.
     #[test]
-    fn a_window_shares_its_documents_through_the_process_server() {
+    fn a_window_shares_its_documents_through_its_workspace_server() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().canonicalize().unwrap();
         std::fs::write(root.join("a.txt"), "hello\n").unwrap();
 
         let state_dir = tempfile::tempdir().unwrap();
         let dirs = crate::config_io::DirectoryContext::for_testing(state_dir.path());
-        let data_dir = dirs.data_dir.clone();
+        let orch = start_server(&dirs.data_dir);
         let mut ed = crate::app::Editor::for_test(
             fresh_editor_core::config::Config::default(),
             80,
             24,
             Some(root.clone()),
+            orch.clone(),
             dirs,
             crate::view::color_support::ColorCapability::TrueColor,
             Arc::new(fresh_editor_core::model::filesystem::StdFileSystem),
@@ -1485,14 +1522,13 @@ mod tests {
             false,
         )
         .unwrap();
-        // The window's workspace on the process's server.
-        let orch = process_server(&data_dir);
+        // The window's workspace on the editor's server.
         let workspace = orch
             .list()
             .iter()
             .find(|w| w["root"] == root.to_string_lossy().as_ref())
             .and_then(|w| w["id"].as_str().map(msg::WindowId::from_string))
-            .expect("the window is a workspace of the process's server");
+            .expect("the window is a workspace of the editor's server");
         let path = root.join("a.txt");
         ed.open_file(&path).unwrap();
         let tick = |ed: &mut crate::app::Editor| {

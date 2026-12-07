@@ -3,7 +3,6 @@
 //! as windows when something first needs it, and where a bare `fresh`
 //! opens.
 
-use crate::workspace_server::editor_client::process_server;
 use crate::workspace_server::host::registry::{canonical_key, WorkspaceScope};
 use crate::workspace_server::protocol::client::Client;
 use crate::workspace_server::protocol::msg::Event;
@@ -11,7 +10,7 @@ use std::path::PathBuf;
 
 use super::Editor;
 
-/// The editor's plugins as a client of the process's workspace server:
+/// The editor's plugins as a client of its workspace server:
 /// they make the requests a browser makes, and are told what it is told
 /// (the `workspace_server_event` hook).
 pub(super) struct ServerClient {
@@ -20,14 +19,6 @@ pub(super) struct ServerClient {
 }
 
 impl Editor {
-    /// See [`crate::workspace_server::host::orchestrator::Orchestrator::last_used_root`]. For the launch paths, which decide
-    /// the working directory before an editor exists.
-    pub fn last_used_workspace_root(
-        dir_context: &crate::config_io::DirectoryContext,
-    ) -> Option<PathBuf> {
-        process_server(&dir_context.data_dir).last_used_root()
-    }
-
     /// Bring every persisted workspace into the editor, once. A launch starts
     /// with only its own directory's workspaces (Orchestrator mode adds the
     /// one it reopens, the last used anywhere); the rest of the registry is
@@ -44,7 +35,8 @@ impl Editor {
         }
         self.all_workspaces_loaded = true;
         let start = std::time::Instant::now();
-        let Some(env) = process_server(&self.dir_context.data_dir)
+        let Some(env) = self
+            .workspace_server
             .registered(self.working_dir(), WorkspaceScope::All)
         else {
             return;
@@ -97,6 +89,7 @@ impl Editor {
             self.terminal_width,
             self.terminal_height,
             &self.dir_context,
+            &self.workspace_server,
             &shell_resources,
         );
         for (id, shell) in shells {
@@ -136,7 +129,8 @@ impl Editor {
         if self.windows.contains_key(&id) || self.dormant_remote.contains_key(&id) {
             return;
         }
-        let Some(mut env) = process_server(&self.dir_context.data_dir)
+        let Some(mut env) = self
+            .workspace_server
             .registered(std::path::Path::new(root), WorkspaceScope::LaunchDir)
         else {
             return;
@@ -163,16 +157,16 @@ impl Editor {
         }
     }
 
-    /// The editor as a client of the process's workspace server.
+    /// The editor as a client of its workspace server.
     fn server_client(&mut self) -> &mut ServerClient {
         self.workspace_server_client.get_or_insert_with(|| {
-            let client = Client::attach(process_server(&self.dir_context.data_dir));
+            let client = Client::attach(self.workspace_server.clone());
             let events = client.events();
             ServerClient { client, events }
         })
     }
 
-    /// Request `op` of the process's workspace server for the plugins
+    /// Request `op` of the editor's workspace server for the plugins
     /// (`editor.workspaceServer`), as its client.
     #[cfg(feature = "plugins")]
     pub(crate) fn workspace_server_request(

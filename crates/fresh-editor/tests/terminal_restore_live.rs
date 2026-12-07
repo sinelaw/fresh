@@ -44,6 +44,7 @@ fn editor_in(project: &Path, dir_context: &DirectoryContext) -> fresh::app::Edit
         80,
         24,
         Some(project.to_path_buf()),
+        fresh::workspace_server::editor_client::start_server(&dir_context.data_dir),
         dir_context.clone(),
         fresh::view::color_support::ColorCapability::TrueColor,
         filesystem,

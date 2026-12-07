@@ -28,8 +28,14 @@ protocol crate.
 | `fresh` | The editor on a server in its own process, as a library (no port): its documents, saves, disk following, terminals and language servers are the server's. The session daemon serves that server over HTTP too with `--web` |
 
 Every window of the terminal editor is a client of one server in its
-process, the one on the user's registry (`process_server(data_dir)`; the
-session daemon's, which says so with `set_process_server`). When a window gets its connection
+process, on the user's registry. Whoever runs the editor owns that server:
+`main` starts it (`editor_client::start_server`) before the editor, the
+session daemon starts its own, the GUI its own, a test harness one per
+program run it stands for. The owner passes it to the editor's
+constructor (`Editor::with_working_dir_opts` and the others take it as an
+argument; there is no process-wide registry of servers) and, once the
+editor has saved its workspaces at exit, calls `Orchestrator::shutdown`,
+which writes the registry and stops what the workspaces started. When a window gets its connection
 (`Editor::adopt_connection`, and the boot windows as they are built), the
 connection's backend, whatever it is (this machine, SSH, a container),
 becomes the host of a workspace of that server at the window's folder
@@ -37,11 +43,23 @@ becomes the host of a workspace of that server at the window's folder
 terminals, documents and language servers through that workspace
 (`workspace_server::editor_client::serve`). A folder already open on that host
 — in a browser, in another window — is that workspace: the window joins it
-and they share its documents. When its last window lets its
-connection go, the workspace stops, unless a client of the server asked
-for it (opened it from the dock, viewed it, started it again): one the
-registry keeps goes back to sleep, listed still, and one it does not goes.
-A workspace a window holds is not closed from the dock under it. A remote session not connected
+and they share its documents. A window lets its workspace go itself,
+when it closes (`editor_client::release`, which `Editor::close_window`
+calls) or takes up another in its place (`Editor::set_session_connection`,
+`editor_client::serve_in_place_of`): it joins the new one first when its
+new backend reaches a workspace already open there (a reconnect to the same
+host), and otherwise lets the old one go first, so its own id is free.
+Letting go names the workspace the window was given, not an id
+(`Orchestrator::release`): one that is no longer started is untouched.
+When its last window lets it go, the workspace stops, unless a client of
+the server asked for it (opened it from the dock, viewed it, started it
+again): one the registry keeps goes back to sleep, listed still, and one
+it does not goes. While another client still works in a window's old
+workspace, the window's new one has a new id (`Orchestrator::adopt`
+never puts a second workspace under a started one's id), and the
+registry keeps only a window's workspace under the window's own id
+(`editor_client::window_saved`). A workspace a window holds is not closed
+from the dock under it. A remote session not connected
 yet holds a local placeholder, not on the server, until it connects.
 
 One set of language servers runs per workspace, the server's. An editor in

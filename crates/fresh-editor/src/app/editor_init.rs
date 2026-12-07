@@ -491,6 +491,7 @@ pub(super) struct EditorParts {
     pub(super) config_cached_json: Arc<serde_json::Value>,
     pub(super) user_config_raw: Arc<serde_json::Value>,
     pub(super) dir_context: DirectoryContext,
+    pub(super) workspace_server: Arc<crate::workspace_server::host::orchestrator::Orchestrator>,
 
     // Themes
     pub(super) theme: Arc<RwLock<crate::view::theme::Theme>>,
@@ -614,6 +615,9 @@ pub(super) fn build_persisted_window_shells(
     width: u16,
     height: u16,
     dir_context: &DirectoryContext,
+    #[cfg_attr(not(feature = "runtime"), allow(unused_variables))] workspace_server: &Arc<
+        crate::workspace_server::host::orchestrator::Orchestrator,
+    >,
     shell_resources: &crate::app::window_resources::WindowResources,
 ) -> (
     HashMap<fresh_core::WindowId, crate::app::window::Window>,
@@ -678,7 +682,7 @@ pub(super) fn build_persisted_window_shells(
         let connection = std::sync::Arc::new(crate::services::authority::Connection::plain(
             shell_authority,
         ));
-        // A local session is a client of the process's workspace server; a
+        // A local session is a client of the editor's workspace server; a
         // container session holds this placeholder until its plugin
         // attaches it again.
         #[cfg(feature = "runtime")]
@@ -687,7 +691,7 @@ pub(super) fn build_persisted_window_shells(
         } else {
             crate::workspace_server::editor_client::serve(
                 connection,
-                &dir_context.data_dir,
+                workspace_server,
                 &ps.root,
                 &id,
                 Some(&shell_resources.config),
@@ -761,6 +765,7 @@ impl Editor {
             config_cached_json: parts.config_cached_json,
             user_config_raw: parts.user_config_raw,
             dir_context: parts.dir_context.clone(),
+            workspace_server: parts.workspace_server,
             grammar_registry: parts.grammar_registry,
             pending_grammars: parts.pending_grammars,
             needs_full_grammar_build: parts.needs_full_grammar_build,
@@ -978,6 +983,7 @@ impl Editor {
         config: Config,
         width: u16,
         height: u16,
+        workspace_server: Arc<crate::workspace_server::host::orchestrator::Orchestrator>,
         dir_context: DirectoryContext,
         color_capability: crate::view::color_support::ColorCapability,
         filesystem: Arc<dyn FileSystem + Send + Sync>,
@@ -987,6 +993,7 @@ impl Editor {
             width,
             height,
             None,
+            workspace_server,
             dir_context,
             true,
             color_capability,
@@ -1002,6 +1009,7 @@ impl Editor {
         width: u16,
         height: u16,
         working_dir: Option<PathBuf>,
+        workspace_server: Arc<crate::workspace_server::host::orchestrator::Orchestrator>,
         dir_context: DirectoryContext,
         plugins_enabled: bool,
         color_capability: crate::view::color_support::ColorCapability,
@@ -1019,6 +1027,7 @@ impl Editor {
             width,
             height,
             working_dir,
+            workspace_server,
             dir_context,
             plugins_enabled,
             color_capability,
@@ -1053,6 +1062,7 @@ impl Editor {
         width: u16,
         height: u16,
         working_dir: Option<PathBuf>,
+        workspace_server: Arc<crate::workspace_server::host::orchestrator::Orchestrator>,
         dir_context: DirectoryContext,
         plugins_enabled: bool,
         color_capability: crate::view::color_support::ColorCapability,
@@ -1087,6 +1097,7 @@ impl Editor {
             connection,
             plugins_enabled,
             true, // enable_embedded_plugins (production: always allow embedded fallback)
+            workspace_server,
             dir_context,
             None,
             color_capability,
@@ -1113,6 +1124,7 @@ impl Editor {
         width: u16,
         height: u16,
         working_dir: Option<PathBuf>,
+        workspace_server: Arc<crate::workspace_server::host::orchestrator::Orchestrator>,
         dir_context: DirectoryContext,
         color_capability: crate::view::color_support::ColorCapability,
         filesystem: Arc<dyn FileSystem + Send + Sync>,
@@ -1145,6 +1157,7 @@ impl Editor {
             connection,
             enable_plugins,
             enable_embedded_plugins,
+            workspace_server,
             dir_context,
             time_source,
             color_capability,
@@ -1181,7 +1194,7 @@ impl Editor {
     }
 
     /// The connection of a local editor on `filesystem` (its window makes
-    /// it a client of the process's workspace server).
+    /// it a client of the editor's workspace server).
     fn local_connection(
         filesystem: Arc<dyn FileSystem + Send + Sync>,
     ) -> Arc<crate::services::authority::Connection> {
@@ -1203,6 +1216,7 @@ impl Editor {
         enable_plugins: bool,
         #[cfg_attr(not(feature = "embed-plugins"), allow(unused_variables))]
         enable_embedded_plugins: bool,
+        workspace_server: Arc<crate::workspace_server::host::orchestrator::Orchestrator>,
         dir_context: DirectoryContext,
         time_source: Option<SharedTimeSource>,
         color_capability: crate::view::color_support::ColorCapability,
@@ -1339,9 +1353,7 @@ impl Editor {
         // plain `fresh FILE`'s startup.
         use crate::workspace_server::host::registry::WorkspaceScope;
         // Through the workspace server: its registry is this list.
-        let persisted_env =
-            crate::workspace_server::editor_client::process_server(&dir_context.data_dir)
-                .registered(&working_dir, WorkspaceScope::LaunchDir);
+        let persisted_env = workspace_server.registered(&working_dir, WorkspaceScope::LaunchDir);
         tracing::debug!("editor_init: reading persisted plugin state");
         let plugin_global_state = crate::app::plugin_global_state::read_persisted_plugin_state(
             orchestrator_filesystem.as_ref(),
@@ -1675,7 +1687,7 @@ impl Editor {
         };
 
         // The active window references the editor's boot connection, as a
-        // client of the process's workspace server; a remote session
+        // client of the editor's workspace server; a remote session
         // restored onto the local boot backend holds it as a placeholder
         // until it connects.
         #[cfg(feature = "runtime")]
@@ -1686,7 +1698,7 @@ impl Editor {
         } else {
             crate::workspace_server::editor_client::serve(
                 connection,
-                &dir_context.data_dir,
+                &workspace_server,
                 &active_root,
                 &active_window_id,
                 Some(&config_arc),
@@ -1746,6 +1758,7 @@ impl Editor {
             width,
             height,
             &dir_context,
+            &workspace_server,
             &background_shell_resources,
         );
         windows.insert(active_window_id.clone(), active_win);
@@ -1771,6 +1784,7 @@ impl Editor {
             config_cached_json,
             user_config_raw: Arc::new(user_config_raw),
             dir_context: dir_context.clone(),
+            workspace_server,
             theme,
             theme_registry,
             theme_cache,

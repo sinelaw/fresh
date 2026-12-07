@@ -208,6 +208,7 @@ impl Scenario {
             80,
             24,
             Some(cwd.to_path_buf()),
+            fresh::workspace_server::editor_client::start_server(&dir_context.data_dir),
             dir_context,
             fresh::view::color_support::ColorCapability::TrueColor,
             filesystem,
@@ -440,6 +441,7 @@ fn restore_previous_session_false_still_picks_window_but_skips_workspace() {
         80,
         24,
         Some(s.project_canon.clone()),
+        fresh::workspace_server::editor_client::start_server(&dir_context.data_dir),
         dir_context,
         fresh::view::color_support::ColorCapability::TrueColor,
         filesystem,
@@ -583,7 +585,11 @@ fn orchestrator_boot_opens_the_launch_dir_workspace() {
 fn the_last_used_workspace_is_the_most_recently_focused() {
     let s = Scenario::new();
     let dir_context = DirectoryContext::for_testing(s.data_root.path());
-    let last_used = || fresh::app::Editor::last_used_workspace_root(&dir_context);
+    // What a launch reads, through the program's workspace server.
+    let last_used = || {
+        fresh::workspace_server::editor_client::start_server(&dir_context.data_dir)
+            .last_used_root()
+    };
     assert_eq!(last_used(), None, "a first run has none");
 
     s.place_workspace(&s.project_canon, "project");

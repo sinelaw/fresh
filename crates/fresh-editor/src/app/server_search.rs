@@ -213,6 +213,7 @@ mod tests {
             80,
             24,
             Some(root.clone()),
+            crate::workspace_server::editor_client::start_server(&dirs.data_dir),
             dirs,
             crate::view::color_support::ColorCapability::TrueColor,
             Arc::new(fresh_editor_core::model::filesystem::StdFileSystem),

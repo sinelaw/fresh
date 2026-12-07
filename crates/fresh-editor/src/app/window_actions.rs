@@ -550,7 +550,9 @@ impl crate::app::Editor {
                 // being a placeholder — with the spawn failure as its
                 // message — rather than vanishing out from under the user
                 // who is sitting in it.
-                self.windows.remove(&id);
+                if let Some(half_built) = self.windows.remove(&id) {
+                    self.release_connection(&half_built.connection);
+                }
                 // The half-built window's id is dead too — nothing will ever
                 // be described under it again.
                 self.forget_window_ui_state(id);
@@ -1469,6 +1471,8 @@ impl crate::app::Editor {
             tracing::warn!("close_window: unknown session id {id}");
             return false;
         };
+        // The window lets its workspace on the server go.
+        self.release_connection(&closed.connection);
         // Its buffers go with it. A plugin that keyed state on one of them
         // (an outline, a diagnostics panel) learns that the way it learns of
         // any other close — before `window_closed`, so the buffer-level
