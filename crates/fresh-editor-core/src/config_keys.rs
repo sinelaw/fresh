@@ -1,4 +1,4 @@
-//! Typed keys for the settings that command-palette toggles persist.
+//! Typed keys for the settings that command-palette toggles and pickers persist.
 //!
 //! `Editor::persist_config_change` (in `fresh-editor`) accepts a
 //! [`SettingKey<T>`] — never a raw JSON-pointer string. The constructor is
@@ -79,7 +79,9 @@ macro_rules! setting_keys {
 }
 
 setting_keys! {
+    ACTIVE_KEYBINDING_MAP: crate::config::KeybindingMapName = "/active_keybinding_map";
     AUTO_ATTACH: bool = "/auto_attach";
+    EDITOR_CURSOR_STYLE: crate::config::CursorStyle = "/editor/cursor_style";
     EDITOR_LINE_NUMBERS: bool = "/editor/line_numbers";
     EDITOR_LINE_WRAP: bool = "/editor/line_wrap";
     EDITOR_HIGHLIGHT_CURRENT_LINE: bool = "/editor/highlight_current_line";
@@ -95,6 +97,7 @@ setting_keys! {
     FILE_EXPLORER_SHOW_HIDDEN: bool = "/file_explorer/show_hidden";
     FILE_EXPLORER_SHOW_GITIGNORED: bool = "/file_explorer/show_gitignored";
     FILE_EXPLORER_SIDE: crate::config::FileExplorerSide = "/file_explorer/side";
+    LOCALE: crate::config::LocaleName = "/locale";
 }
 
 #[cfg(test)]

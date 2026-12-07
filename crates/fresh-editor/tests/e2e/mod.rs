@@ -329,6 +329,7 @@ pub mod panel_without_mode;
 pub mod paste;
 pub mod per_buffer_view_settings;
 pub mod per_session_authority;
+pub mod picker_saves_only_changed_key;
 #[cfg(feature = "plugins")]
 pub mod plugins;
 pub mod popup_selection;

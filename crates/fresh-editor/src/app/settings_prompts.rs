@@ -700,24 +700,15 @@ impl Editor {
         }
     }
 
-    /// Save the current keybinding map setting to the user's config file
+    /// Save the current keybinding map to the config file that defines it (the
+    /// user's, unless a project or session file does) — that one key only,
+    /// as a toggle does: the whole config would bring along everything that
+    /// lives only in memory (plugin defaults, `setSetting` values).
     pub(super) fn save_keybinding_map_to_config(&mut self) {
-        // Create the directory if it doesn't exist
-        if let Err(e) = self
-            .authority()
-            .filesystem
-            .create_dir_all(self.dir_context.config_dir.as_host())
-        {
-            tracing::warn!("Failed to create config directory: {}", e);
-            return;
-        }
-
-        // Save the config using the resolver
-        let resolver =
-            ConfigResolver::new(self.dir_context.clone(), self.working_dir().to_path_buf());
-        if let Err(e) = resolver.save_to_layer(&self.config, ConfigLayer::User) {
-            tracing::warn!("Failed to save keybinding map to config: {}", e);
-        }
+        self.persist_config_change(
+            crate::config_keys::ACTIVE_KEYBINDING_MAP,
+            self.config.active_keybinding_map.clone(),
+        );
     }
 
     /// Start the cursor style selection prompt
@@ -842,24 +833,15 @@ impl Editor {
         ));
     }
 
-    /// Save the current cursor style setting to the user's config file
+    /// Save the current cursor style to the config file that defines it (the
+    /// user's, unless a project or session file does) — that one key only,
+    /// as a toggle does: the whole config would bring along everything that
+    /// lives only in memory (plugin defaults, `setSetting` values).
     pub(super) fn save_cursor_style_to_config(&mut self) {
-        // Create the directory if it doesn't exist
-        if let Err(e) = self
-            .authority()
-            .filesystem
-            .create_dir_all(self.dir_context.config_dir.as_host())
-        {
-            tracing::warn!("Failed to create config directory: {}", e);
-            return;
-        }
-
-        // Save the config using the resolver
-        let resolver =
-            ConfigResolver::new(self.dir_context.clone(), self.working_dir().to_path_buf());
-        if let Err(e) = resolver.save_to_layer(&self.config, ConfigLayer::User) {
-            tracing::warn!("Failed to save cursor style to config: {}", e);
-        }
+        self.persist_config_change(
+            crate::config_keys::EDITOR_CURSOR_STYLE,
+            self.config.editor.cursor_style,
+        );
     }
 
     /// Start the locale selection prompt with available locales
@@ -959,23 +941,11 @@ impl Editor {
         }
     }
 
-    /// Save the current locale setting to the user's config file
+    /// Save the current locale to the config file that defines it (the
+    /// user's, unless a project or session file does) — that one key only,
+    /// as a toggle does: the whole config would bring along everything that
+    /// lives only in memory (plugin defaults, `setSetting` values).
     pub(super) fn save_locale_to_config(&mut self) {
-        // Create the directory if it doesn't exist
-        if let Err(e) = self
-            .authority()
-            .filesystem
-            .create_dir_all(self.dir_context.config_dir.as_host())
-        {
-            tracing::warn!("Failed to create config directory: {}", e);
-            return;
-        }
-
-        // Save the config using the resolver
-        let resolver =
-            ConfigResolver::new(self.dir_context.clone(), self.working_dir().to_path_buf());
-        if let Err(e) = resolver.save_to_layer(&self.config, ConfigLayer::User) {
-            tracing::warn!("Failed to save locale to config: {}", e);
-        }
+        self.persist_config_change(crate::config_keys::LOCALE, self.config.locale.clone());
     }
 }
