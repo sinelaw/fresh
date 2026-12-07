@@ -893,6 +893,7 @@ fn theme(editor: &Editor) -> Value {
         "error": c(t.diagnostic_error_fg),
         "warning": c(t.diagnostic_warning_fg),
         "scrollbarThumb": c(t.scrollbar_thumb_fg),
+        "explorerCurrentFg": c(t.file_explorer_current_fg),
     })
 }
 

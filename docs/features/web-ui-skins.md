@@ -95,6 +95,7 @@ The chrome is drawn from custom properties. A skin sets them on `:root.theme-<id
   --status-bg: #16131f;   --status-fg: #b9b1cc;
   --popup-bg: #221d2e;    --popup-fg: #e6e1f0;    /* the palette, dialogs, completion */
   --bg2: #221d2e;         --bg3: #1b1725;         /* side panels (explorer, dock) */
+  --explorer-current-fg: #ff2fa0;                 /* the active tab's file in the explorer */
   --border: #3a3150;
   --hairline: rgba(255,255,255,.08);  --hairline-strong: rgba(255,255,255,.15);
   --hover: rgba(255,255,255,.06);

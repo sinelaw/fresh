@@ -98,7 +98,7 @@ body.disconnected::after { content: ""; position: fixed; inset: 0; z-index: 90; 
 .ex-row { display: flex; align-items: center; gap: 4px; padding: 2px 8px; white-space: nowrap; cursor: default; }
 .ex-row:hover { background: var(--hover); }
 .ex-row.selected { background: color-mix(in srgb, var(--accent) 35%, transparent); }
-.ex-row.current .ex-name { color: var(--accent); filter: brightness(1.4); }
+.ex-row.current .ex-name { color: var(--explorer-current-fg, var(--accent)); }
 .ex-twisty { width: 14px; flex: 0 0 auto; opacity: .85; font-size: 11px; text-align: center; color: var(--muted); }
 .ex-name { overflow: hidden; text-overflow: ellipsis; }
 #sidebar-panels { flex: 0 1 auto; overflow: auto; max-height: 50%; }

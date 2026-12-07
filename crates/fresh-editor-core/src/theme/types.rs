@@ -1456,6 +1456,11 @@ pub struct UiColors {
     /// explorer. Falls back to `diagnostic.warning_fg`.
     #[serde(default)]
     pub file_explorer_indicator_fg: Option<StyledColorDef>,
+    /// Name of the file the active tab shows, where the file explorer marks
+    /// it (the web client's explorer). Falls back to `editor.cursor`, which
+    /// every theme makes stand out on the editor's ground.
+    #[serde(default)]
+    pub file_explorer_current_fg: Option<StyledColorDef>,
     /// One color for every file-type icon (drawn while `editor.nerd_font_icons`
     /// is on). Unset, each kind of file keeps its own color.
     #[serde(default)]
@@ -1808,6 +1813,8 @@ pub struct Theme {
     pub file_explorer_border_focused_fg: Color,
     /// Folder expand/collapse arrows in the file explorer.
     pub file_explorer_indicator_fg: Color,
+    /// The active tab's file, where the file explorer marks it.
+    pub file_explorer_current_fg: Color,
     /// One color for every file-type icon; `None` keeps each kind's own.
     pub file_icon_fg: Option<Color>,
 
@@ -2072,6 +2079,7 @@ impl From<ThemeFile> for Theme {
             file_explorer_border_fg: styled_color(&file.ui.file_explorer_border_fg),
             file_explorer_border_focused_fg: styled_color(&file.ui.file_explorer_border_focused_fg),
             file_explorer_indicator_fg: styled_color(&file.ui.file_explorer_indicator_fg),
+            file_explorer_current_fg: styled_color(&file.ui.file_explorer_current_fg),
             file_icon_fg: file
                 .ui
                 .file_icon_fg
@@ -2295,6 +2303,7 @@ impl From<Theme> for ThemeFile {
                     "ui.file_explorer_border_focused_fg",
                 ),
                 file_explorer_indicator_fg: styled(&theme, "ui.file_explorer_indicator_fg"),
+                file_explorer_current_fg: styled(&theme, "ui.file_explorer_current_fg"),
                 file_icon_fg: styled(&theme, "ui.file_icon_fg"),
             },
             search: SearchColors {
@@ -2578,6 +2587,7 @@ const KEYS_FOLLOWING_FALLBACK_ACROSS_EXTENDS: &[&str] = &[
     "ui.file_explorer_border_fg",
     "ui.file_explorer_border_focused_fg",
     "ui.file_explorer_indicator_fg",
+    "ui.file_explorer_current_fg",
     "syntax.number",
     "syntax.property",
     "syntax.attribute",
@@ -3189,6 +3199,7 @@ theme_color_keys! {
         "file_explorer_directory_fg" => color file_explorer_directory_fg fallback "syntax.keyword",
         "file_explorer_fg" => color file_explorer_fg fallback "editor.fg",
         "file_explorer_indicator_fg" => color file_explorer_indicator_fg fallback "diagnostic.warning_fg",
+        "file_explorer_current_fg" => color file_explorer_current_fg fallback "editor.cursor",
         "file_icon_fg" => opt file_icon_fg,
         "file_explorer_pinned_bg" => color file_explorer_pinned_bg fallback "editor.current_line_bg",
         "file_status_added_fg" => color file_status_added_fg fallback "diagnostic.info_fg",
@@ -4770,6 +4781,34 @@ mod tests {
         )
         .unwrap();
         assert_eq!(theme.file_explorer_directory_fg, Color::Rgb(237, 65, 65));
+    }
+
+    /// The web explorer's mark on the active tab's file follows the cursor
+    /// color unless a theme names it, and the light theme names one that
+    /// reads on its light ground (the accent it used to borrow was a pale
+    /// fill, near white once brightened as text).
+    #[test]
+    fn file_explorer_current_fg_falls_back_to_cursor() {
+        for builtin in BUILTIN_THEMES {
+            let raw: serde_json::Value = serde_json::from_str(builtin.json).unwrap();
+            if names_key(&raw, "ui.file_explorer_current_fg") {
+                continue;
+            }
+            let theme = Theme::from_json(builtin.json).unwrap();
+            assert_eq!(
+                theme.file_explorer_current_fg, theme.cursor,
+                "Theme '{}' changed its current-file color",
+                builtin.name
+            );
+        }
+        let light = Theme::load_builtin(THEME_LIGHT).expect("light builtin");
+        assert_eq!(light.file_explorer_current_fg, Color::Rgb(0, 92, 170));
+        let theme = Theme::from_json(
+            r#"{"name": "cur", "extends": "builtin://light",
+                "ui": {"file_explorer_current_fg": [200, 0, 0]}}"#,
+        )
+        .unwrap();
+        assert_eq!(theme.file_explorer_current_fg, Color::Rgb(200, 0, 0));
     }
 
     #[test]
