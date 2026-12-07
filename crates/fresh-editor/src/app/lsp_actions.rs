@@ -844,8 +844,11 @@ impl crate::app::window::Window {
                             None
                         }
                         FoldRangeSearch::NotFound => None,
+                        // Short, and the limit first: the bar gives a
+                        // message only what the elements around it leave,
+                        // and it is cut from the right.
                         FoldRangeSearch::TooLarge => Some(format!(
-                            "Block not folded: it is larger than the {} MB fold limit",
+                            "Over {} MB fold limit: not folded",
                             max_scan_bytes / (1024 * 1024)
                         )),
                     }

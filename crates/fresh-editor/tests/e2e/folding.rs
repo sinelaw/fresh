@@ -1835,7 +1835,7 @@ fn test_fold_block_over_limit_is_reported_not_folded() {
 
     harness.assert_screen_not_contains("\"block\": [ ...");
     harness.assert_screen_contains("\"id\": 0000000");
-    harness.assert_screen_contains("Block not folded");
+    harness.assert_screen_contains("Over 2 MB fold limit: not folded");
 }
 
 /// Open `content` as YAML and collapse the indent fold whose header line
