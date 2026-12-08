@@ -103,6 +103,8 @@ fn test_line_numbers_current_buffer_scopes_to_buffer() {
 #[test]
 fn test_line_numbers_current_buffer_persists_across_restart() {
     let temp_dir = TempDir::new().unwrap();
+    // One data directory for every launch, as a user's relaunches share one.
+    let dir_context = fresh::config_io::DirectoryContext::for_testing(temp_dir.path());
     let project_dir = temp_dir.path().join("project");
     std::fs::create_dir(&project_dir).unwrap();
     let file = project_dir.join("a.txt");
@@ -110,11 +112,12 @@ fn test_line_numbers_current_buffer_persists_across_restart() {
 
     // Session 1: turn line numbers off for this buffer, then save the workspace.
     {
-        let mut harness = EditorTestHarness::with_config_and_working_dir(
+        let mut harness = EditorTestHarness::with_shared_dir_context(
             120,
             24,
             Config::default(),
             project_dir.clone(),
+            dir_context.clone(),
         )
         .unwrap();
         harness.open_file(&file).unwrap();
@@ -130,11 +133,12 @@ fn test_line_numbers_current_buffer_persists_across_restart() {
 
     // Session 2: restore the workspace; line numbers stay off for this buffer.
     {
-        let mut harness = EditorTestHarness::with_config_and_working_dir(
+        let mut harness = EditorTestHarness::with_shared_dir_context(
             120,
             24,
             Config::default(),
             project_dir.clone(),
+            dir_context.clone(),
         )
         .unwrap();
         let restored = harness.editor_mut().try_restore_workspace().unwrap();
@@ -185,6 +189,8 @@ fn test_line_wrap_current_buffer_scopes_to_buffer() {
 #[test]
 fn test_line_wrap_current_buffer_persists_across_restart() {
     let temp_dir = TempDir::new().unwrap();
+    // One data directory for every launch, as a user's relaunches share one.
+    let dir_context = fresh::config_io::DirectoryContext::for_testing(temp_dir.path());
     let project_dir = temp_dir.path().join("project");
     std::fs::create_dir(&project_dir).unwrap();
     let file = project_dir.join("a.txt");
@@ -198,11 +204,12 @@ fn test_line_wrap_current_buffer_persists_across_restart() {
 
     // Session 1: wrap is on (tail visible); turn it off for this buffer.
     {
-        let mut harness = EditorTestHarness::with_config_and_working_dir(
+        let mut harness = EditorTestHarness::with_shared_dir_context(
             60,
             24,
             mk_config(),
             project_dir.clone(),
+            dir_context.clone(),
         )
         .unwrap();
         harness.open_file(&file).unwrap();
@@ -218,11 +225,12 @@ fn test_line_wrap_current_buffer_persists_across_restart() {
 
     // Session 2: restore; wrap stays off for this buffer (tail truncated).
     {
-        let mut harness = EditorTestHarness::with_config_and_working_dir(
+        let mut harness = EditorTestHarness::with_shared_dir_context(
             60,
             24,
             mk_config(),
             project_dir.clone(),
+            dir_context.clone(),
         )
         .unwrap();
         let restored = harness.editor_mut().try_restore_workspace().unwrap();
@@ -275,6 +283,8 @@ fn test_indentation_guide_current_buffer_scopes_to_buffer() {
 #[test]
 fn test_indentation_guide_current_buffer_persists_across_restart() {
     let temp_dir = TempDir::new().unwrap();
+    // One data directory for every launch, as a user's relaunches share one.
+    let dir_context = fresh::config_io::DirectoryContext::for_testing(temp_dir.path());
     let project_dir = temp_dir.path().join("project");
     std::fs::create_dir(&project_dir).unwrap();
     let file = project_dir.join("a.rs");
@@ -282,11 +292,12 @@ fn test_indentation_guide_current_buffer_persists_across_restart() {
 
     // Session 1: guides are off globally; turn them on for this buffer.
     {
-        let mut harness = EditorTestHarness::with_config_and_working_dir(
+        let mut harness = EditorTestHarness::with_shared_dir_context(
             120,
             24,
             Config::default(),
             project_dir.clone(),
+            dir_context.clone(),
         )
         .unwrap();
         harness.open_file(&file).unwrap();
@@ -305,11 +316,12 @@ fn test_indentation_guide_current_buffer_persists_across_restart() {
     // Session 2: restore; the guides come back even though the global mode is
     // still `none`.
     {
-        let mut harness = EditorTestHarness::with_config_and_working_dir(
+        let mut harness = EditorTestHarness::with_shared_dir_context(
             120,
             24,
             Config::default(),
             project_dir.clone(),
+            dir_context.clone(),
         )
         .unwrap();
         let restored = harness.editor_mut().try_restore_workspace().unwrap();
@@ -371,6 +383,8 @@ fn test_fold_indicators_current_buffer_scopes_to_buffer() {
 #[test]
 fn test_fold_indicators_current_buffer_persists_across_restart() {
     let temp_dir = TempDir::new().unwrap();
+    // One data directory for every launch, as a user's relaunches share one.
+    let dir_context = fresh::config_io::DirectoryContext::for_testing(temp_dir.path());
     let project_dir = temp_dir.path().join("project");
     std::fs::create_dir(&project_dir).unwrap();
     let file = project_dir.join("a.rs");
@@ -378,11 +392,12 @@ fn test_fold_indicators_current_buffer_persists_across_restart() {
 
     // Session 1: hide the fold arrows for this buffer.
     {
-        let mut harness = EditorTestHarness::with_config_and_working_dir(
+        let mut harness = EditorTestHarness::with_shared_dir_context(
             120,
             24,
             Config::default(),
             project_dir.clone(),
+            dir_context.clone(),
         )
         .unwrap();
         harness.open_file(&file).unwrap();
@@ -398,11 +413,12 @@ fn test_fold_indicators_current_buffer_persists_across_restart() {
 
     // Session 2: restore; the arrows stay hidden for this buffer.
     {
-        let mut harness = EditorTestHarness::with_config_and_working_dir(
+        let mut harness = EditorTestHarness::with_shared_dir_context(
             120,
             24,
             Config::default(),
             project_dir.clone(),
+            dir_context.clone(),
         )
         .unwrap();
         let restored = harness.editor_mut().try_restore_workspace().unwrap();
@@ -426,6 +442,8 @@ fn test_fold_indicators_current_buffer_persists_across_restart() {
 #[test]
 fn test_whitespace_indicators_current_buffer_persists_across_restart() {
     let temp_dir = TempDir::new().unwrap();
+    // One data directory for every launch, as a user's relaunches share one.
+    let dir_context = fresh::config_io::DirectoryContext::for_testing(temp_dir.path());
     let project_dir = temp_dir.path().join("project");
     std::fs::create_dir(&project_dir).unwrap();
     let file = project_dir.join("a.go");
@@ -433,11 +451,12 @@ fn test_whitespace_indicators_current_buffer_persists_across_restart() {
 
     // Session 1: Go hides tab indicators; turn them on for this buffer.
     {
-        let mut harness = EditorTestHarness::with_config_and_working_dir(
+        let mut harness = EditorTestHarness::with_shared_dir_context(
             120,
             24,
             Config::default(),
             project_dir.clone(),
+            dir_context.clone(),
         )
         .unwrap();
         harness.open_file(&file).unwrap();
@@ -452,11 +471,12 @@ fn test_whitespace_indicators_current_buffer_persists_across_restart() {
 
     // Session 2: restore; the indicators are still shown for this buffer.
     {
-        let mut harness = EditorTestHarness::with_config_and_working_dir(
+        let mut harness = EditorTestHarness::with_shared_dir_context(
             120,
             24,
             Config::default(),
             project_dir.clone(),
+            dir_context.clone(),
         )
         .unwrap();
         let restored = harness.editor_mut().try_restore_workspace().unwrap();
@@ -475,6 +495,8 @@ fn test_whitespace_indicators_current_buffer_persists_across_restart() {
 #[test]
 fn test_indentation_style_current_buffer_persists_across_restart() {
     let temp_dir = TempDir::new().unwrap();
+    // One data directory for every launch, as a user's relaunches share one.
+    let dir_context = fresh::config_io::DirectoryContext::for_testing(temp_dir.path());
     let project_dir = temp_dir.path().join("project");
     std::fs::create_dir(&project_dir).unwrap();
     let file = project_dir.join("a.go");
@@ -482,11 +504,12 @@ fn test_indentation_style_current_buffer_persists_across_restart() {
 
     // Session 1: show tab indicators, then switch this buffer to spaces.
     {
-        let mut harness = EditorTestHarness::with_config_and_working_dir(
+        let mut harness = EditorTestHarness::with_shared_dir_context(
             120,
             24,
             Config::default(),
             project_dir.clone(),
+            dir_context.clone(),
         )
         .unwrap();
         harness.open_file(&file).unwrap();
@@ -499,11 +522,12 @@ fn test_indentation_style_current_buffer_persists_across_restart() {
 
     // Session 2: restore, then press Tab — spaces, so no indicator appears.
     {
-        let mut harness = EditorTestHarness::with_config_and_working_dir(
+        let mut harness = EditorTestHarness::with_shared_dir_context(
             120,
             24,
             Config::default(),
             project_dir.clone(),
+            dir_context.clone(),
         )
         .unwrap();
         let restored = harness.editor_mut().try_restore_workspace().unwrap();
@@ -960,6 +984,8 @@ fn test_global_view_toggles_save_to_the_user_config_layer() {
 #[test]
 fn test_current_line_highlight_current_buffer_scopes_and_persists() {
     let temp_dir = TempDir::new().unwrap();
+    // One data directory for every launch, as a user's relaunches share one.
+    let dir_context = fresh::config_io::DirectoryContext::for_testing(temp_dir.path());
     let project_dir = temp_dir.path().join("project");
     std::fs::create_dir(&project_dir).unwrap();
     let a = project_dir.join("a.txt");
@@ -969,11 +995,12 @@ fn test_current_line_highlight_current_buffer_scopes_and_persists() {
 
     // Session 1: pin the highlight off for a.txt only.
     {
-        let mut harness = EditorTestHarness::with_config_and_working_dir(
+        let mut harness = EditorTestHarness::with_shared_dir_context(
             120,
             24,
             Config::default(),
             project_dir.clone(),
+            dir_context.clone(),
         )
         .unwrap();
         harness.open_file(&a).unwrap();
@@ -1008,11 +1035,12 @@ fn test_current_line_highlight_current_buffer_scopes_and_persists() {
 
     // Session 2: restore; a.txt is still unhighlighted, b.txt still is.
     {
-        let mut harness = EditorTestHarness::with_config_and_working_dir(
+        let mut harness = EditorTestHarness::with_shared_dir_context(
             120,
             24,
             Config::default(),
             project_dir.clone(),
+            dir_context.clone(),
         )
         .unwrap();
         let restored = harness.editor_mut().try_restore_workspace().unwrap();
@@ -1042,6 +1070,8 @@ fn test_current_line_highlight_current_buffer_scopes_and_persists() {
 #[test]
 fn test_occurrence_highlight_current_buffer_persists_across_restart() {
     let temp_dir = TempDir::new().unwrap();
+    // One data directory for every launch, as a user's relaunches share one.
+    let dir_context = fresh::config_io::DirectoryContext::for_testing(temp_dir.path());
     let project_dir = temp_dir.path().join("project");
     std::fs::create_dir(&project_dir).unwrap();
     let file = project_dir.join("a.rs");
@@ -1049,11 +1079,12 @@ fn test_occurrence_highlight_current_buffer_persists_across_restart() {
 
     // Session 1: pin occurrence highlighting off for this buffer.
     {
-        let mut harness = EditorTestHarness::with_config_and_working_dir(
+        let mut harness = EditorTestHarness::with_shared_dir_context(
             200,
             24,
             Config::default(),
             project_dir.clone(),
+            dir_context.clone(),
         )
         .unwrap();
         harness.open_file(&file).unwrap();
@@ -1069,11 +1100,12 @@ fn test_occurrence_highlight_current_buffer_persists_across_restart() {
     // `reference_highlight_overlay.enabled` from config, so this is where a
     // dropped override would show up), and toggle again.
     {
-        let mut harness = EditorTestHarness::with_config_and_working_dir(
+        let mut harness = EditorTestHarness::with_shared_dir_context(
             200,
             24,
             Config::default(),
             project_dir.clone(),
+            dir_context.clone(),
         )
         .unwrap();
         let restored = harness.editor_mut().try_restore_workspace().unwrap();
@@ -1263,6 +1295,8 @@ fn test_global_toggle_writes_the_layer_that_defines_the_key() {
 #[test]
 fn test_workspace_does_not_shadow_config_persisted_settings() {
     let temp_dir = TempDir::new().unwrap();
+    // One data directory for every launch, as a user's relaunches share one.
+    let dir_context = fresh::config_io::DirectoryContext::for_testing(temp_dir.path());
     let project_dir = temp_dir.path().join("project");
     std::fs::create_dir(&project_dir).unwrap();
     let file = project_dir.join("a.txt");
@@ -1272,9 +1306,14 @@ fn test_workspace_does_not_shadow_config_persisted_settings() {
     {
         let mut config = Config::default();
         config.editor.line_wrap = false;
-        let mut harness =
-            EditorTestHarness::with_config_and_working_dir(60, 24, config, project_dir.clone())
-                .unwrap();
+        let mut harness = EditorTestHarness::with_shared_dir_context(
+            60,
+            24,
+            config,
+            project_dir.clone(),
+            dir_context.clone(),
+        )
+        .unwrap();
         harness.open_file(&file).unwrap();
         harness.render().unwrap();
         harness.assert_screen_not_contains("TAILAAA");
@@ -1286,9 +1325,14 @@ fn test_workspace_does_not_shadow_config_persisted_settings() {
     {
         let mut config = Config::default();
         config.editor.line_wrap = true;
-        let mut harness =
-            EditorTestHarness::with_config_and_working_dir(60, 24, config, project_dir.clone())
-                .unwrap();
+        let mut harness = EditorTestHarness::with_shared_dir_context(
+            60,
+            24,
+            config,
+            project_dir.clone(),
+            dir_context.clone(),
+        )
+        .unwrap();
         let restored = harness.editor_mut().try_restore_workspace().unwrap();
         assert!(restored, "workspace should have been restored");
         harness.render().unwrap();
@@ -1304,6 +1348,8 @@ fn test_workspace_does_not_shadow_config_persisted_settings() {
 #[test]
 fn test_tab_indicators_toggle_independent_of_space_dots() {
     let temp_dir = TempDir::new().unwrap();
+    // One data directory for every launch, as a user's relaunches share one.
+    let dir_context = fresh::config_io::DirectoryContext::for_testing(temp_dir.path());
     let project_dir = temp_dir.path().join("project");
     std::fs::create_dir(&project_dir).unwrap();
     let file = project_dir.join("a.txt");
@@ -1319,11 +1365,12 @@ fn test_tab_indicators_toggle_independent_of_space_dots() {
 
     // Session 1
     {
-        let mut harness = EditorTestHarness::with_config_and_working_dir(
+        let mut harness = EditorTestHarness::with_shared_dir_context(
             100,
             24,
             mk_config(),
             project_dir.clone(),
+            dir_context.clone(),
         )
         .unwrap();
         harness.open_file(&file).unwrap();
@@ -1360,11 +1407,12 @@ fn test_tab_indicators_toggle_independent_of_space_dots() {
 
     // Session 2: the tab pin survives the restart; the dots still show.
     {
-        let mut harness = EditorTestHarness::with_config_and_working_dir(
+        let mut harness = EditorTestHarness::with_shared_dir_context(
             100,
             24,
             mk_config(),
             project_dir.clone(),
+            dir_context.clone(),
         )
         .unwrap();
         let restored = harness.editor_mut().try_restore_workspace().unwrap();

@@ -4208,6 +4208,8 @@ fn test_compose_mode_width_survives_session_restore() {
     let md_content = format!("# Session Test\n\n{}\n", long_line);
 
     let temp_dir = tempfile::TempDir::new().unwrap();
+    // One data directory for every launch, as a user's relaunches share one.
+    let dir_context = fresh::config_io::DirectoryContext::for_testing(temp_dir.path());
     let project_root = temp_dir.path().join("project");
     std::fs::create_dir(&project_root).unwrap();
 
@@ -4274,11 +4276,12 @@ fn test_compose_mode_width_survives_session_restore() {
 
     // --- Session 1: open both files, enable compose on md, set width to 40, save ---
     {
-        let mut harness = EditorTestHarness::with_config_and_working_dir(
+        let mut harness = EditorTestHarness::with_shared_dir_context(
             80,
             25,
             Default::default(),
             project_root.clone(),
+            dir_context.clone(),
         )
         .unwrap();
 
@@ -4316,11 +4319,12 @@ fn test_compose_mode_width_survives_session_restore() {
 
     // --- Session 2: restore, verify both buffers, then change compose width ---
     {
-        let mut harness = EditorTestHarness::with_config_and_working_dir(
+        let mut harness = EditorTestHarness::with_shared_dir_context(
             80,
             25,
             Default::default(),
             project_root.clone(),
+            dir_context.clone(),
         )
         .unwrap();
 

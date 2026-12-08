@@ -14,6 +14,8 @@ use tempfile::TempDir;
 #[test]
 fn test_session_saves_and_restores_open_files() {
     let temp_dir = TempDir::new().unwrap();
+    // One data directory for every launch, as a user's relaunches share one.
+    let dir_context = DirectoryContext::for_testing(temp_dir.path());
     let project_dir = temp_dir.path().join("project");
     std::fs::create_dir(&project_dir).unwrap();
 
@@ -24,11 +26,12 @@ fn test_session_saves_and_restores_open_files() {
 
     // First session: open files and save
     {
-        let mut harness = EditorTestHarness::with_config_and_working_dir(
+        let mut harness = EditorTestHarness::with_shared_dir_context(
             80,
             24,
             Config::default(),
             project_dir.clone(),
+            dir_context.clone(),
         )
         .unwrap();
 
@@ -43,11 +46,12 @@ fn test_session_saves_and_restores_open_files() {
 
     // Second session: restore and verify
     {
-        let mut harness = EditorTestHarness::with_config_and_working_dir(
+        let mut harness = EditorTestHarness::with_shared_dir_context(
             80,
             24,
             Config::default(),
             project_dir.clone(),
+            dir_context.clone(),
         )
         .unwrap();
 
@@ -71,6 +75,8 @@ fn test_session_saves_and_restores_open_files() {
 #[test]
 fn test_session_restores_cursor_line() {
     let temp_dir = TempDir::new().unwrap();
+    // One data directory for every launch, as a user's relaunches share one.
+    let dir_context = DirectoryContext::for_testing(temp_dir.path());
     let project_dir = temp_dir.path().join("project");
     std::fs::create_dir(&project_dir).unwrap();
 
@@ -83,11 +89,12 @@ fn test_session_restores_cursor_line() {
 
     // First session: move cursor to line 5
     {
-        let mut harness = EditorTestHarness::with_config_and_working_dir(
+        let mut harness = EditorTestHarness::with_shared_dir_context(
             80,
             24,
             Config::default(),
             project_dir.clone(),
+            dir_context.clone(),
         )
         .unwrap();
 
@@ -108,11 +115,12 @@ fn test_session_restores_cursor_line() {
 
     // Second session: restore and verify cursor position is restored
     {
-        let mut harness = EditorTestHarness::with_config_and_working_dir(
+        let mut harness = EditorTestHarness::with_shared_dir_context(
             80,
             24,
             Config::default(),
             project_dir.clone(),
+            dir_context.clone(),
         )
         .unwrap();
 
@@ -132,6 +140,8 @@ fn test_session_restores_cursor_line() {
 #[test]
 fn test_session_handles_missing_files() {
     let temp_dir = TempDir::new().unwrap();
+    // One data directory for every launch, as a user's relaunches share one.
+    let dir_context = fresh::config_io::DirectoryContext::for_testing(temp_dir.path());
     let project_dir = temp_dir.path().join("project");
     std::fs::create_dir(&project_dir).unwrap();
 
@@ -142,11 +152,12 @@ fn test_session_handles_missing_files() {
 
     // First session: open both files
     {
-        let mut harness = EditorTestHarness::with_config_and_working_dir(
+        let mut harness = EditorTestHarness::with_shared_dir_context(
             80,
             24,
             Config::default(),
             project_dir.clone(),
+            dir_context.clone(),
         )
         .unwrap();
 
@@ -166,11 +177,12 @@ fn test_session_handles_missing_files() {
 
     // Second session: should restore without error
     {
-        let mut harness = EditorTestHarness::with_config_and_working_dir(
+        let mut harness = EditorTestHarness::with_shared_dir_context(
             80,
             24,
             Config::default(),
             project_dir.clone(),
+            dir_context.clone(),
         )
         .unwrap();
 
@@ -191,6 +203,8 @@ fn test_session_handles_missing_files() {
 #[test]
 fn test_no_session_flag_behavior() {
     let temp_dir = TempDir::new().unwrap();
+    // One data directory for every launch, as a user's relaunches share one.
+    let dir_context = fresh::config_io::DirectoryContext::for_testing(temp_dir.path());
     let project_dir = temp_dir.path().join("project");
     std::fs::create_dir(&project_dir).unwrap();
 
@@ -199,11 +213,12 @@ fn test_no_session_flag_behavior() {
 
     // First: save a session with the file
     {
-        let mut harness = EditorTestHarness::with_config_and_working_dir(
+        let mut harness = EditorTestHarness::with_shared_dir_context(
             80,
             24,
             Config::default(),
             project_dir.clone(),
+            dir_context.clone(),
         )
         .unwrap();
 
@@ -217,11 +232,12 @@ fn test_no_session_flag_behavior() {
     // Second: create new editor WITHOUT restoring
     // This simulates --no-session flag behavior
     {
-        let mut harness = EditorTestHarness::with_config_and_working_dir(
+        let mut harness = EditorTestHarness::with_shared_dir_context(
             80,
             24,
             Config::default(),
             project_dir.clone(),
+            dir_context.clone(),
         )
         .unwrap();
 
@@ -239,6 +255,8 @@ fn test_no_session_flag_behavior() {
 #[test]
 fn test_restore_previous_session_config_disabled() {
     let temp_dir = TempDir::new().unwrap();
+    // One data directory for every launch, as a user's relaunches share one.
+    let dir_context = DirectoryContext::for_testing(temp_dir.path());
     let project_dir = temp_dir.path().join("project");
     std::fs::create_dir(&project_dir).unwrap();
 
@@ -248,11 +266,12 @@ fn test_restore_previous_session_config_disabled() {
     // First session: open the file and save the workspace so there is
     // something to restore.
     {
-        let mut harness = EditorTestHarness::with_config_and_working_dir(
+        let mut harness = EditorTestHarness::with_shared_dir_context(
             80,
             24,
             Config::default(),
             project_dir.clone(),
+            dir_context.clone(),
         )
         .unwrap();
 
@@ -269,9 +288,14 @@ fn test_restore_previous_session_config_disabled() {
     let mut config = Config::default();
     config.editor.restore_previous_session = false;
     {
-        let mut harness =
-            EditorTestHarness::with_config_and_working_dir(80, 24, config, project_dir.clone())
-                .unwrap();
+        let mut harness = EditorTestHarness::with_shared_dir_context(
+            80,
+            24,
+            config,
+            project_dir.clone(),
+            dir_context.clone(),
+        )
+        .unwrap();
 
         let restored = harness.startup(true, &[]).unwrap();
         assert!(
@@ -288,11 +312,12 @@ fn test_restore_previous_session_config_disabled() {
     // workspace file was still on disk and is now picked up.  This guards
     // against accidentally skipping the save side when restore is disabled.
     {
-        let mut harness = EditorTestHarness::with_config_and_working_dir(
+        let mut harness = EditorTestHarness::with_shared_dir_context(
             80,
             24,
             Config::default(),
             project_dir.clone(),
+            dir_context.clone(),
         )
         .unwrap();
 
@@ -311,6 +336,8 @@ fn test_restore_previous_session_config_disabled() {
 #[test]
 fn test_session_restores_multiple_files() {
     let temp_dir = TempDir::new().unwrap();
+    // One data directory for every launch, as a user's relaunches share one.
+    let dir_context = fresh::config_io::DirectoryContext::for_testing(temp_dir.path());
     let project_dir = temp_dir.path().join("project");
     std::fs::create_dir(&project_dir).unwrap();
 
@@ -325,11 +352,12 @@ fn test_session_restores_multiple_files() {
 
     // First session: open all files
     {
-        let mut harness = EditorTestHarness::with_config_and_working_dir(
+        let mut harness = EditorTestHarness::with_shared_dir_context(
             80,
             24,
             Config::default(),
             project_dir.clone(),
+            dir_context.clone(),
         )
         .unwrap();
 
@@ -345,11 +373,12 @@ fn test_session_restores_multiple_files() {
 
     // Second session: verify all restored
     {
-        let mut harness = EditorTestHarness::with_config_and_working_dir(
+        let mut harness = EditorTestHarness::with_shared_dir_context(
             80,
             24,
             Config::default(),
             project_dir.clone(),
+            dir_context.clone(),
         )
         .unwrap();
 
@@ -460,6 +489,8 @@ fn test_session_data_integrity() {
 #[test]
 fn test_session_restores_scroll_position() {
     let temp_dir = TempDir::new().unwrap();
+    // One data directory for every launch, as a user's relaunches share one.
+    let dir_context = DirectoryContext::for_testing(temp_dir.path());
     let project_dir = temp_dir.path().join("project");
     std::fs::create_dir(&project_dir).unwrap();
 
@@ -472,11 +503,12 @@ fn test_session_restores_scroll_position() {
 
     // First session: scroll down significantly
     {
-        let mut harness = EditorTestHarness::with_config_and_working_dir(
+        let mut harness = EditorTestHarness::with_shared_dir_context(
             80,
             24,
             Config::default(),
             project_dir.clone(),
+            dir_context.clone(),
         )
         .unwrap();
 
@@ -499,11 +531,12 @@ fn test_session_restores_scroll_position() {
 
     // Second session: verify scroll position restored
     {
-        let mut harness = EditorTestHarness::with_config_and_working_dir(
+        let mut harness = EditorTestHarness::with_shared_dir_context(
             80,
             24,
             Config::default(),
             project_dir.clone(),
+            dir_context.clone(),
         )
         .unwrap();
 
@@ -519,6 +552,8 @@ fn test_session_restores_scroll_position() {
 #[test]
 fn test_session_preserves_active_tab() {
     let temp_dir = TempDir::new().unwrap();
+    // One data directory for every launch, as a user's relaunches share one.
+    let dir_context = DirectoryContext::for_testing(temp_dir.path());
     let project_dir = temp_dir.path().join("project");
     std::fs::create_dir(&project_dir).unwrap();
 
@@ -529,11 +564,12 @@ fn test_session_preserves_active_tab() {
 
     // First session: open both files, switch to first
     {
-        let mut harness = EditorTestHarness::with_config_and_working_dir(
+        let mut harness = EditorTestHarness::with_shared_dir_context(
             80,
             24,
             Config::default(),
             project_dir.clone(),
+            dir_context.clone(),
         )
         .unwrap();
 
@@ -553,11 +589,12 @@ fn test_session_preserves_active_tab() {
 
     // Second session: should restore with first file active
     {
-        let mut harness = EditorTestHarness::with_config_and_working_dir(
+        let mut harness = EditorTestHarness::with_shared_dir_context(
             80,
             24,
             Config::default(),
             project_dir.clone(),
+            dir_context.clone(),
         )
         .unwrap();
 
@@ -598,6 +635,8 @@ fn prev_split(harness: &mut EditorTestHarness) {
 #[test]
 fn test_session_restores_cursor_in_splits() {
     let temp_dir = TempDir::new().unwrap();
+    // One data directory for every launch, as a user's relaunches share one.
+    let dir_context = DirectoryContext::for_testing(temp_dir.path());
     let project_dir = temp_dir.path().join("project");
     std::fs::create_dir(&project_dir).unwrap();
 
@@ -614,11 +653,12 @@ fn test_session_restores_cursor_in_splits() {
 
     // First session: create splits and move cursors
     {
-        let mut harness = EditorTestHarness::with_config_and_working_dir(
+        let mut harness = EditorTestHarness::with_shared_dir_context(
             80,
             24,
             Config::default(),
             project_dir.clone(),
+            dir_context.clone(),
         )
         .unwrap();
 
@@ -648,11 +688,12 @@ fn test_session_restores_cursor_in_splits() {
 
     // Second session: restore and verify cursor positions
     {
-        let mut harness = EditorTestHarness::with_config_and_working_dir(
+        let mut harness = EditorTestHarness::with_shared_dir_context(
             80,
             24,
             Config::default(),
             project_dir.clone(),
+            dir_context.clone(),
         )
         .unwrap();
 
@@ -683,6 +724,8 @@ fn test_session_restores_cursor_in_splits() {
 #[test]
 fn test_session_restores_scroll_in_splits() {
     let temp_dir = TempDir::new().unwrap();
+    // One data directory for every launch, as a user's relaunches share one.
+    let dir_context = DirectoryContext::for_testing(temp_dir.path());
     let project_dir = temp_dir.path().join("project");
     std::fs::create_dir(&project_dir).unwrap();
 
@@ -698,11 +741,12 @@ fn test_session_restores_scroll_in_splits() {
 
     // First session: create splits and scroll both
     {
-        let mut harness = EditorTestHarness::with_config_and_working_dir(
+        let mut harness = EditorTestHarness::with_shared_dir_context(
             80,
             24,
             Config::default(),
             project_dir.clone(),
+            dir_context.clone(),
         )
         .unwrap();
 
@@ -730,11 +774,12 @@ fn test_session_restores_scroll_in_splits() {
 
     // Second session: restore and verify scroll positions
     {
-        let mut harness = EditorTestHarness::with_config_and_working_dir(
+        let mut harness = EditorTestHarness::with_shared_dir_context(
             80,
             24,
             Config::default(),
             project_dir.clone(),
+            dir_context.clone(),
         )
         .unwrap();
 
@@ -758,6 +803,8 @@ fn test_session_restores_scroll_in_splits() {
 #[test]
 fn test_session_cursor_visible_after_restore() {
     let temp_dir = TempDir::new().unwrap();
+    // One data directory for every launch, as a user's relaunches share one.
+    let dir_context = DirectoryContext::for_testing(temp_dir.path());
     let project_dir = temp_dir.path().join("project");
     std::fs::create_dir(&project_dir).unwrap();
 
@@ -770,11 +817,12 @@ fn test_session_cursor_visible_after_restore() {
 
     // First session: move cursor to middle of file (cursor visible, scroll follows)
     {
-        let mut harness = EditorTestHarness::with_config_and_working_dir(
+        let mut harness = EditorTestHarness::with_shared_dir_context(
             80,
             24,
             Config::default(),
             project_dir.clone(),
+            dir_context.clone(),
         )
         .unwrap();
 
@@ -807,11 +855,12 @@ fn test_session_cursor_visible_after_restore() {
 
     // Second session: restore and verify cursor is STILL visible
     {
-        let mut harness = EditorTestHarness::with_config_and_working_dir(
+        let mut harness = EditorTestHarness::with_shared_dir_context(
             80,
             24,
             Config::default(),
             project_dir.clone(),
+            dir_context.clone(),
         )
         .unwrap();
 
@@ -839,6 +888,8 @@ fn test_session_cursor_visible_after_restore() {
 #[test]
 fn test_session_cursor_visible_in_splits_after_restore() {
     let temp_dir = TempDir::new().unwrap();
+    // One data directory for every launch, as a user's relaunches share one.
+    let dir_context = DirectoryContext::for_testing(temp_dir.path());
     let project_dir = temp_dir.path().join("project");
     std::fs::create_dir(&project_dir).unwrap();
 
@@ -855,11 +906,12 @@ fn test_session_cursor_visible_in_splits_after_restore() {
     // First session: create split and move cursor to line 150
     // Using user's terminal size: 158 columns x 42 lines
     {
-        let mut harness = EditorTestHarness::with_config_and_working_dir(
+        let mut harness = EditorTestHarness::with_shared_dir_context(
             158,
             42,
             Config::default(),
             project_dir.clone(),
+            dir_context.clone(),
         )
         .unwrap();
 
@@ -911,11 +963,12 @@ fn test_session_cursor_visible_in_splits_after_restore() {
 
     // Second session: restore and verify cursor is visible in active split
     {
-        let mut harness = EditorTestHarness::with_config_and_working_dir(
+        let mut harness = EditorTestHarness::with_shared_dir_context(
             158,
             42,
             Config::default(),
             project_dir.clone(),
+            dir_context.clone(),
         )
         .unwrap();
 
@@ -1033,6 +1086,8 @@ fn test_session_cursor_visible_in_splits_after_restore() {
 #[test]
 fn test_session_restores_files_when_plugin_buffer_was_active() {
     let temp_dir = TempDir::new().unwrap();
+    // One data directory for every launch, as a user's relaunches share one.
+    let dir_context = DirectoryContext::for_testing(temp_dir.path());
     let project_dir = temp_dir.path().join("project");
     std::fs::create_dir(&project_dir).unwrap();
 
@@ -1041,11 +1096,12 @@ fn test_session_restores_files_when_plugin_buffer_was_active() {
 
     // First session: open a real file, then create a scratch buffer (simulates plugin buffer)
     {
-        let mut harness = EditorTestHarness::with_config_and_working_dir(
+        let mut harness = EditorTestHarness::with_shared_dir_context(
             80,
             24,
             Config::default(),
             project_dir.clone(),
+            dir_context.clone(),
         )
         .unwrap();
 
@@ -1083,11 +1139,12 @@ fn test_session_restores_files_when_plugin_buffer_was_active() {
 
     // Second session: restore and verify the real file is restored
     {
-        let mut harness = EditorTestHarness::with_config_and_working_dir(
+        let mut harness = EditorTestHarness::with_shared_dir_context(
             80,
             24,
             Config::default(),
             project_dir.clone(),
+            dir_context.clone(),
         )
         .unwrap();
 
@@ -1108,6 +1165,8 @@ fn test_session_restores_files_when_plugin_buffer_was_active() {
 #[test]
 fn test_session_restores_splits() {
     let temp_dir = TempDir::new().unwrap();
+    // One data directory for every launch, as a user's relaunches share one.
+    let dir_context = DirectoryContext::for_testing(temp_dir.path());
     let project_dir = temp_dir.path().join("project");
     std::fs::create_dir(&project_dir).unwrap();
 
@@ -1118,11 +1177,12 @@ fn test_session_restores_splits() {
 
     // First session: create two splits with different files
     {
-        let mut harness = EditorTestHarness::with_config_and_working_dir(
+        let mut harness = EditorTestHarness::with_shared_dir_context(
             80,
             24,
             Config::default(),
             project_dir.clone(),
+            dir_context.clone(),
         )
         .unwrap();
 
@@ -1152,11 +1212,12 @@ fn test_session_restores_splits() {
 
     // Second session: restore and verify splits are recreated
     {
-        let mut harness = EditorTestHarness::with_config_and_working_dir(
+        let mut harness = EditorTestHarness::with_shared_dir_context(
             80,
             24,
             Config::default(),
             project_dir.clone(),
+            dir_context.clone(),
         )
         .unwrap();
 
@@ -1185,6 +1246,8 @@ fn test_session_restores_splits() {
 #[test]
 fn test_session_restores_external_files() {
     let temp_dir = TempDir::new().unwrap();
+    // One data directory for every launch, as a user's relaunches share one.
+    let dir_context = DirectoryContext::for_testing(temp_dir.path());
     let project_dir = temp_dir.path().join("project");
     let external_dir = temp_dir.path().join("external");
     std::fs::create_dir(&project_dir).unwrap();
@@ -1198,11 +1261,12 @@ fn test_session_restores_external_files() {
 
     // First session: open both files and save
     {
-        let mut harness = EditorTestHarness::with_config_and_working_dir(
+        let mut harness = EditorTestHarness::with_shared_dir_context(
             80,
             24,
             Config::default(),
             project_dir.clone(),
+            dir_context.clone(),
         )
         .unwrap();
 
@@ -1234,11 +1298,12 @@ fn test_session_restores_external_files() {
 
     // Second session: restore and verify both files are available
     {
-        let mut harness = EditorTestHarness::with_config_and_working_dir(
+        let mut harness = EditorTestHarness::with_shared_dir_context(
             80,
             24,
             Config::default(),
             project_dir.clone(),
+            dir_context.clone(),
         )
         .unwrap();
 
@@ -1448,6 +1513,8 @@ fn test_session_restores_show_hidden_off_over_config_default() {
 #[test]
 fn test_session_restores_buffer_to_split_mapping() {
     let temp_dir = TempDir::new().unwrap();
+    // One data directory for every launch, as a user's relaunches share one.
+    let dir_context = DirectoryContext::for_testing(temp_dir.path());
     let project_dir = temp_dir.path().join("project");
     std::fs::create_dir(&project_dir).unwrap();
 
@@ -1458,11 +1525,12 @@ fn test_session_restores_buffer_to_split_mapping() {
 
     // First session: create two splits, each with a different file
     {
-        let mut harness = EditorTestHarness::with_config_and_working_dir(
+        let mut harness = EditorTestHarness::with_shared_dir_context(
             100,
             24,
             Config::default(),
             project_dir.clone(),
+            dir_context.clone(),
         )
         .unwrap();
 
@@ -1491,11 +1559,12 @@ fn test_session_restores_buffer_to_split_mapping() {
 
     // Second session: restore and verify each split shows ONLY its own file
     {
-        let mut harness = EditorTestHarness::with_config_and_working_dir(
+        let mut harness = EditorTestHarness::with_shared_dir_context(
             100,
             24,
             Config::default(),
             project_dir.clone(),
+            dir_context.clone(),
         )
         .unwrap();
 
@@ -1530,6 +1599,8 @@ fn test_session_restores_buffer_to_split_mapping() {
 #[test]
 fn test_session_restores_tabs_per_split() {
     let temp_dir = TempDir::new().unwrap();
+    // One data directory for every launch, as a user's relaunches share one.
+    let dir_context = DirectoryContext::for_testing(temp_dir.path());
     let project_dir = temp_dir.path().join("project");
     std::fs::create_dir(&project_dir).unwrap();
 
@@ -1542,11 +1613,12 @@ fn test_session_restores_tabs_per_split() {
 
     // First session: left split has 2 tabs (a, b), right split has 1 tab (c)
     {
-        let mut harness = EditorTestHarness::with_config_and_working_dir(
+        let mut harness = EditorTestHarness::with_shared_dir_context(
             120,
             24,
             Config::default(),
             project_dir.clone(),
+            dir_context.clone(),
         )
         .unwrap();
 
@@ -1575,11 +1647,12 @@ fn test_session_restores_tabs_per_split() {
 
     // Second session: restore and verify tab assignment
     {
-        let mut harness = EditorTestHarness::with_config_and_working_dir(
+        let mut harness = EditorTestHarness::with_shared_dir_context(
             120,
             24,
             Config::default(),
             project_dir.clone(),
+            dir_context.clone(),
         )
         .unwrap();
 
@@ -1627,6 +1700,8 @@ fn test_session_restores_split_labels() {
     use fresh::services::plugins::api::PluginCommand;
 
     let temp_dir = TempDir::new().unwrap();
+    // One data directory for every launch, as a user's relaunches share one.
+    let dir_context = DirectoryContext::for_testing(temp_dir.path());
     let project_dir = temp_dir.path().join("project");
     std::fs::create_dir(&project_dir).unwrap();
 
@@ -1637,11 +1712,12 @@ fn test_session_restores_split_labels() {
 
     // First session: create labeled split, save workspace
     {
-        let mut harness = EditorTestHarness::with_config_and_working_dir(
+        let mut harness = EditorTestHarness::with_shared_dir_context(
             100,
             24,
             Config::default(),
             project_dir.clone(),
+            dir_context.clone(),
         )
         .unwrap();
 
@@ -1666,11 +1742,12 @@ fn test_session_restores_split_labels() {
 
     // Second session: restore and verify the label is present
     {
-        let mut harness = EditorTestHarness::with_config_and_working_dir(
+        let mut harness = EditorTestHarness::with_shared_dir_context(
             100,
             24,
             Config::default(),
             project_dir.clone(),
+            dir_context.clone(),
         )
         .unwrap();
 
@@ -2668,12 +2745,15 @@ fn test_session_keeps_a_file_that_could_not_be_opened() {
     std::fs::write(&real, "REAL_FILE_CONTENT").unwrap();
     std::fs::write(&other, "OTHER_CONTENT").unwrap();
 
+    // One data directory for every launch, as a user's relaunches share one.
+    let dir_context = DirectoryContext::for_testing(temp_dir.path());
     let launch = || {
-        EditorTestHarness::with_config_and_working_dir(
+        EditorTestHarness::with_shared_dir_context(
             100,
             24,
             Config::default(),
             project_dir.clone(),
+            dir_context.clone(),
         )
         .unwrap()
     };
@@ -2745,12 +2825,15 @@ fn test_session_keeps_a_file_that_fails_on_every_launch() {
     let outside = temp_dir.path().join("outside.txt");
     std::fs::write(&outside, "OUTSIDE").unwrap();
 
+    // One data directory for every launch, as a user's relaunches share one.
+    let dir_context = DirectoryContext::for_testing(temp_dir.path());
     let launch = || {
-        EditorTestHarness::with_config_and_working_dir(
+        EditorTestHarness::with_shared_dir_context(
             300,
             24,
             Config::default(),
             project_dir.clone(),
+            dir_context.clone(),
         )
         .unwrap()
     };
