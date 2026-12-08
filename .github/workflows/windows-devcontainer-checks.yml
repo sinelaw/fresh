@@ -40,11 +40,9 @@ on:
       - crates/fresh-editor/tests/e2e/plugins/devcontainer*
   workflow_dispatch:
 
-# A run in progress finishes; a newer push waits for it (only the newest
-# waits), so each run's results, such as a check before a fix, are kept.
 concurrency:
   group: windows-devcontainer-checks-${{ github.ref }}
-  cancel-in-progress: false
+  cancel-in-progress: true
 
 permissions:
   contents: read
