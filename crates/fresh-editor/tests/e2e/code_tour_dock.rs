@@ -133,7 +133,7 @@ fn setup_tour_project() -> (tempfile::TempDir, PathBuf) {
     // `/var/folders/...`, a symlink to `/private/var/...`; the editor stores
     // the resolved path on the buffer, so a manifest holding the unresolved
     // one never matches and no step ever finds its file.
-    let project_root = fs::canonicalize(&project_root).unwrap();
+    let project_root = fresh::model::filesystem::canonical_path(&project_root).unwrap();
 
     let plugins_dir = project_root.join("plugins");
     fs::create_dir(&plugins_dir).unwrap();
@@ -1959,7 +1959,7 @@ fn setup_codetour_project() -> (tempfile::TempDir, PathBuf) {
     let temp_dir = tempfile::TempDir::new().unwrap();
     let project_root = temp_dir.path().join("project_root");
     fs::create_dir(&project_root).unwrap();
-    let project_root = fs::canonicalize(&project_root).unwrap();
+    let project_root = fresh::model::filesystem::canonical_path(&project_root).unwrap();
 
     let plugins_dir = project_root.join("plugins");
     fs::create_dir(&plugins_dir).unwrap();

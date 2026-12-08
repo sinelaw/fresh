@@ -50,7 +50,7 @@ fn setup_project() -> (tempfile::TempDir, PathBuf) {
     let temp = tempfile::TempDir::new().unwrap();
     // On macOS a tempdir is a symlink into `/private/var`; the editor stores
     // the resolved path.
-    let root = fs::canonicalize(temp.path()).unwrap();
+    let root = fresh::model::filesystem::canonical_path(temp.path()).unwrap();
     fs::create_dir(root.join("nested")).unwrap();
     fs::write(root.join("nested/inner_file.txt"), "inner\n").unwrap();
     fs::write(root.join("alpha.txt"), "alpha\n").unwrap();

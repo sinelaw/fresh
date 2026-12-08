@@ -28,6 +28,9 @@ fn setup_project(name: &str) -> (tempfile::TempDir, PathBuf) {
     let temp_dir = tempfile::TempDir::new().unwrap();
     let root = temp_dir.path().join(name);
     fs::create_dir(&root).unwrap();
+    // As the editor keys a window's root: resolved through links (macOS's
+    // `/var` → `/private/var`) and long names (Windows' `RUNNER~1`).
+    let root = fresh::model::filesystem::canonical_path(&root).unwrap();
     let plugins_dir = root.join("plugins");
     fs::create_dir(&plugins_dir).unwrap();
     copy_plugin_lib(&plugins_dir);

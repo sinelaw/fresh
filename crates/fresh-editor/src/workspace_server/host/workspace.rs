@@ -3501,7 +3501,7 @@ mod tests {
         let info = orch
             .ask(&c, "doc.save_as", &json!({"doc": a, "path": "sub/n.py"}))
             .unwrap();
-        assert_eq!(info["path"], json!(root.join("sub/n.py")));
+        assert_eq!(info["path"], json!(root.join("sub").join("n.py")));
         assert_eq!(
             (
                 info["untitled"].clone(),
@@ -3536,7 +3536,7 @@ mod tests {
         )
         .unwrap();
         let ev = event(&mut rx, "doc.renamed", Duration::from_secs(1)).unwrap();
-        assert_eq!(ev["from"], json!(root.join("sub/n.py")));
+        assert_eq!(ev["from"], json!(root.join("sub").join("n.py")));
         assert_eq!(
             std::fs::read_to_string(root.join("taken.py")).unwrap(),
             "# hello\n"
@@ -3591,8 +3591,8 @@ mod tests {
         .unwrap();
         let ev = event(&mut rx, "doc.renamed", Duration::from_secs(1)).unwrap();
         assert_eq!(ev["doc"], a);
-        assert_eq!(ev["from"], json!(root.join("src/a.txt")));
-        assert_eq!(ev["info"]["path"], json!(root.join("src/b.py")));
+        assert_eq!(ev["from"], json!(root.join("src").join("a.txt")));
+        assert_eq!(ev["info"]["path"], json!(root.join("src").join("b.py")));
         assert_eq!(ev["info"]["language"], "python");
         orch.ask(&c, "doc.save", &json!({"doc": a})).unwrap();
         assert_eq!(
@@ -3605,7 +3605,7 @@ mod tests {
         orch.ask(&c, "fs.rename", &json!({"from": "src", "to": "lib"}))
             .unwrap();
         let ev = event(&mut rx, "doc.renamed", Duration::from_secs(1)).unwrap();
-        assert_eq!(ev["info"]["path"], json!(root.join("lib/b.py")));
+        assert_eq!(ev["info"]["path"], json!(root.join("lib").join("b.py")));
         let again = orch
             .ask(&c, "doc.open", &json!({"path": "lib/b.py"}))
             .unwrap();

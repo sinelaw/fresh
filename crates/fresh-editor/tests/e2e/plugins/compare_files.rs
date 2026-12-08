@@ -67,7 +67,7 @@ fn launch_files(left: (&str, &[u8]), right: (&str, &[u8]), width: u16, height: u
             .unwrap();
     // Production order (real_main): the pair is recorded, then `ready`
     // fires. The editor opens neither file itself.
-    let canonical = |p: &PathBuf| fs::canonicalize(p).unwrap();
+    let canonical = |p: &PathBuf| fresh::model::filesystem::canonical_path(p).unwrap();
     h.editor_mut()
         .set_diff_launch(canonical(&left_path), canonical(&right_path));
     h.editor_mut().fire_ready_hook();

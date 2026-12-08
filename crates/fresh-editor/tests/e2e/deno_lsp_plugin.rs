@@ -15,7 +15,7 @@ fn project(files: &[(&str, &str)]) -> (tempfile::TempDir, PathBuf) {
     let temp_dir = tempfile::TempDir::new().unwrap();
     let root = temp_dir.path().join("project_root");
     fs::create_dir(&root).unwrap();
-    let root = fs::canonicalize(&root).unwrap();
+    let root = fresh::model::filesystem::canonical_path(&root).unwrap();
 
     let plugins_dir = root.join("plugins");
     fs::create_dir(&plugins_dir).unwrap();
@@ -274,7 +274,7 @@ fn leaving_a_deno_project_restores_the_configured_server() {
         ("index.ts", "export const x: number = 1;\n"),
     ]);
     let plain = tempfile::TempDir::new().unwrap();
-    let plain_root = fs::canonicalize(plain.path()).unwrap();
+    let plain_root = fresh::model::filesystem::canonical_path(plain.path()).unwrap();
     fs::write(plain_root.join("package.json"), "{ \"name\": \"p\" }\n").unwrap();
 
     let mut harness = harness_in(&deno_root);

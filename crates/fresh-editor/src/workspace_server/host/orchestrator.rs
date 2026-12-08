@@ -2451,6 +2451,8 @@ pub(crate) mod tests {
     /// cursor is before it shows anything, and shows nothing until it is
     /// told.
     pub(crate) struct Viewer {
+        /// The workspace the terminal is in (terminal ids are a workspace's).
+        ws: WindowId,
         term: Value,
         screen: crate::services::terminal::TerminalState,
         /// How far into the terminal's output this has shown.
@@ -2458,12 +2460,13 @@ pub(crate) mod tests {
     }
 
     impl Viewer {
-        pub(crate) fn attach(orch: &Orchestrator, c: &C, term: &Value) -> Self {
+        pub(crate) fn attach(orch: &Orchestrator, c: &C, ws: &WindowId, term: &Value) -> Self {
             let a = orch
-                .ask(c, "term.attach", &json!({ "term": term }))
+                .ask(c, "term.attach", &json!({"workspace": ws, "term": term}))
                 .unwrap();
             let size = |k: &str| a[k].as_u64().unwrap() as u16;
             let mut viewer = Viewer {
+                ws: ws.clone(),
                 term: term.clone(),
                 screen: crate::services::terminal::TerminalState::new(size("cols"), size("rows")),
                 end: 0,
@@ -2477,7 +2480,10 @@ pub(crate) mod tests {
         /// A client's `evs`, this terminal's output among them shown.
         pub(crate) fn follow(&mut self, orch: &Orchestrator, c: &C, evs: &[Value]) {
             for e in evs {
-                if e["ev"] == "term.data" && e["term"] == self.term {
+                if e["ev"] == "term.data"
+                    && e["workspace"] == self.ws.as_str()
+                    && e["term"] == self.term
+                {
                     let at = e["at"].as_u64().unwrap();
                     self.show(orch, c, at, &unb64(&e["data"]));
                 }
@@ -2495,8 +2501,8 @@ pub(crate) mod tests {
             self.end = at + bytes.len() as u64;
             self.screen.process_output(new);
             for answer in self.screen.drain_pty_write_queue() {
-                orch.ask(c, "term.input", &json!({"term": self.term, "data": answer}))
-                    .unwrap();
+                let input = json!({"workspace": self.ws, "term": self.term, "data": answer});
+                orch.ask(c, "term.input", &input).unwrap();
             }
         }
     }
@@ -2547,7 +2553,7 @@ pub(crate) mod tests {
             .ask(&c2, "term.open", &json!({"command": "echo hi from two"}))
             .unwrap()["term"]
             .clone();
-        let mut viewer = Viewer::attach(&orch, &c2, &t);
+        let mut viewer = Viewer::attach(&orch, &c2, &w2.id, &t);
         assert!(until(|| {
             let evs = events(&mut rx2);
             viewer.follow(&orch, &c2, &evs);
@@ -2616,6 +2622,9 @@ pub(crate) mod tests {
             ask_in(&w1.id, "term.open", json!({"command": "echo one"})).unwrap()["term"].clone();
         let t2 =
             ask_in(&w2.id, "term.open", json!({"command": "echo two"})).unwrap()["term"].clone();
+        // Looked at, as a client's terminal (see `Viewer`).
+        let mut v1 = Viewer::attach(&orch, &c, &w1.id, &t1);
+        let mut v2 = Viewer::attach(&orch, &c, &w2.id, &t2);
         let mut seen = Vec::new();
         let exited = |seen: &[Value], t: &Value, ws: &WindowId| {
             seen.iter()
@@ -2623,7 +2632,10 @@ pub(crate) mod tests {
         };
         assert!(
             until(|| {
-                seen.extend(events(&mut rx));
+                let evs = events(&mut rx);
+                v1.follow(&orch, &c, &evs);
+                v2.follow(&orch, &c, &evs);
+                seen.extend(evs);
                 exited(&seen, &t1, &w1.id) && exited(&seen, &t2, &w2.id)
             }),
             "{seen:?}"
@@ -2982,7 +2994,7 @@ pub(crate) mod tests {
         };
         // A client looks at it (see `Viewer`).
         let (c, mut rx) = client(&orch, &w.id);
-        let mut viewer = Viewer::attach(&orch, &c, &json!(agent));
+        let mut viewer = Viewer::attach(&orch, &c, &w.id, &json!(agent));
         let mut look = || {
             viewer.follow(&orch, &c, &events(&mut rx));
             state(&w)
@@ -3274,14 +3286,21 @@ pub(crate) mod tests {
                 })
                 .unwrap();
             // An agent that ended is not taken up again.
-            w.open_terminal(
-                msg::pty_size(80, 24, 0, 0),
-                None,
-                Some("true"),
-                Some("echo never"),
-            )
-            .unwrap();
-            assert!(until(|| w.status()["terminals"][1]["state"] == "exited"));
+            let ended = w
+                .open_terminal(
+                    msg::pty_size(80, 24, 0, 0),
+                    None,
+                    Some("true"),
+                    Some("echo never"),
+                )
+                .unwrap();
+            // Looked at, as a client's terminal (see `Viewer`).
+            let (c, mut rx) = client(&orch, &w.id);
+            let mut viewer = Viewer::attach(&orch, &c, &w.id, &json!(ended));
+            assert!(until(|| {
+                viewer.follow(&orch, &c, &events(&mut rx));
+                w.status()["terminals"][1]["state"] == "exited"
+            }));
             orch.shutdown();
             w.id.clone()
         };

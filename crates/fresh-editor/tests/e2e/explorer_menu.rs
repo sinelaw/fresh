@@ -788,7 +788,13 @@ fn select_entry(harness: &mut EditorTestHarness, rel: &str) {
             .editor_mut()
             .file_explorer_mut()
             .expect("the file explorer should be open");
-        let wanted = explorer.tree().root_path().join(rel);
+        // One name at a time: `rel` is written with `/`, which on Windows
+        // is not how the tree spells a path.
+        let wanted = rel
+            .split('/')
+            .fold(explorer.tree().root_path().to_path_buf(), |p, name| {
+                p.join(name)
+            });
         explorer.navigate_to_path(&wanted);
         wanted
     };

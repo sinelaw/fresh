@@ -1032,7 +1032,12 @@ mod tests {
             .unwrap();
         pump_shared(&shared, &mut editor);
 
-        assert_eq!(editor.working_dir(), project.path());
+        // The folder as the editor keys a window's root (resolved through
+        // links and long names).
+        assert_eq!(
+            editor.working_dir(),
+            crate::model::filesystem::canonical_path(project.path()).unwrap()
+        );
         assert!(
             editor.global_popups().top().is_some_and(|p| matches!(
                 p.resolver,
