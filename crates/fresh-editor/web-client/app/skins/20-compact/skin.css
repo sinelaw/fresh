@@ -17,6 +17,10 @@
   --hairline: color-mix(in srgb, var(--fg) 9%, transparent);
   --hairline-strong: color-mix(in srgb, var(--fg) 16%, transparent);
   --tint: color-mix(in srgb, var(--accent) 26%, transparent);
+  /* The frame's grid: rows' pills stand --cp-gutter in from an edge, text
+     --cp-inset (a pill's own padding more). */
+  --cp-gutter: 4px;
+  --cp-inset: 10px;
   background: var(--shell);
 }
 .skin-compact :is(#topbar, #left-dock, #sidebar, #right-dock, #bar, #dock, #status, .tabs, #prompt, #popup, .ctxmenu, .panel-dialog, .float-box) {
@@ -27,7 +31,7 @@
 }
 
 /* ---- top bar: one quiet line ---- */
-.skin-compact #topbar { padding: 2px 8px; gap: 10px; background: var(--shell); border-bottom: 1px solid var(--hairline); }
+.skin-compact #topbar { padding: 2px var(--cp-inset); gap: 10px; background: var(--shell); border-bottom: 1px solid var(--hairline); }
 .skin-compact #topbar .brand { color: var(--fg); }
 .skin-compact #topbar .hint { font-size: var(--ui-font-sm); }
 .skin-compact #skin-btn { border-color: var(--hairline-strong); padding: 0 8px; }
@@ -43,14 +47,17 @@
 /* ---- side panels: the frame's shade, hairline walls ---- */
 .skin-compact :is(#left-dock, #sidebar, #right-dock, #dock, #bar) { background: var(--shell); border-color: var(--hairline); }
 .skin-compact .panel-sidebar { border-bottom-color: var(--hairline); }
-.skin-compact .panel-head { letter-spacing: .04em; padding: 4px 10px; }
-.skin-compact .ui-list-row { margin: 0 4px; padding: 0 6px; border-radius: 3px; }
+.skin-compact .panel-head { letter-spacing: .04em; padding: 4px var(--cp-gutter) 4px var(--cp-inset); }
+/* A side panel's rows inset by their own margin, not the panel body's too:
+   their text under the head's. */
+.skin-compact .panel-sidebar > .panel-body { padding-inline: 0; }
+.skin-compact .ui-list-row { margin: 0 var(--cp-gutter); padding: 0 calc(var(--cp-inset) - var(--cp-gutter)); border-radius: 3px; }
 .skin-compact .ui-list-row.sel { background: var(--sel-inactive-bg); }
 .skin-compact .ui-list:focus :is(.ui-list-row.sel, .ui-list-row.marked) { background: var(--tint); }
 .skin-compact .split > .sash { border-color: var(--hairline); }
 
 /* ---- status bar: one quiet line, not a banner ---- */
-.skin-compact #status { background: var(--shell); color: var(--muted); border-top: 1px solid var(--hairline); padding: 2px 10px; }
+.skin-compact #status { background: var(--shell); color: var(--muted); border-top: 1px solid var(--hairline); padding: 2px calc(var(--cp-inset) - 4px); }
 
 /* ---- palette, dialogs, pop-ups: one card language ---- */
 .skin-compact :is(#prompt, #popup, .panel-dialog), .skin-compact .ctxmenu { background: var(--well); border: 1px solid var(--hairline-strong); border-radius: 4px;
@@ -61,9 +68,13 @@
 .skin-compact #prompt input:focus { border-color: var(--accent); }
 .skin-compact #prompt .item { height: 24px; align-items: center; margin: 0 4px; padding: 0 8px; border-radius: 3px; }
 .skin-compact #prompt .item.sel { background: var(--tint); }
-.skin-compact .ctxmenu { padding: 3px; }
-.skin-compact .ctxmenu .menu-item { border-radius: 3px; padding-top: 2px; padding-bottom: 2px; }
-.skin-compact .ctxmenu .menu-item.hi { background: var(--tint); color: inherit; }
+.skin-compact .ctxmenu { --cp-menu-pad: 3px; padding: var(--cp-menu-pad) 0; }
+/* A row spans the menu, so a submenu opens at the menu's edge (js/menu.js
+   puts it at its row's end); its highlight is a band inset in it. */
+.skin-compact .ctxmenu .menu-item { position: relative; isolation: isolate; padding: 2px calc(var(--cp-menu-pad) + 14px); }
+.skin-compact .ctxmenu.checks .menu-item { padding-left: calc(var(--cp-menu-pad) + 8px); }
+.skin-compact .ctxmenu .menu-item.hi { background: none; color: inherit; }
+.skin-compact .ctxmenu .menu-item.hi::before { content: ""; position: absolute; inset: 0 var(--cp-menu-pad); z-index: -1; border-radius: 3px; background: var(--tint); }
 .skin-compact .ui-button { border-radius: 3px; padding: 2px 12px; background: var(--well); border: 1px solid var(--hairline-strong); }
 .skin-compact .ui-button.primary { background: var(--accent); border-color: var(--accent); }
 .skin-compact :is(.ui-input, .ui-select, .ui-field-button) { background: var(--bg); border: 1px solid var(--hairline-strong); border-radius: 3px; }
