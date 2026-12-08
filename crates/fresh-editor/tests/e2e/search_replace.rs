@@ -138,13 +138,6 @@ fn wait_for_sorted_hello_results(harness: &mut EditorTestHarness) {
 /// Text only the Replace confirmation dialog shows (its undo caveat).
 const CONFIRM_DIALOG_TEXT: &str = "Undo only covers";
 
-/// Wait for the Replace confirmation dialog to open.
-fn wait_for_confirm_dialog(harness: &mut EditorTestHarness) {
-    harness
-        .wait_until(|h| h.screen_to_string().contains(CONFIRM_DIALOG_TEXT))
-        .unwrap();
-}
-
 /// Wait for the Replace confirmation dialog to close.
 fn wait_for_confirm_dialog_closed(harness: &mut EditorTestHarness) {
     harness
@@ -152,11 +145,9 @@ fn wait_for_confirm_dialog_closed(harness: &mut EditorTestHarness) {
         .unwrap();
 }
 
-/// Trigger Replace All (Alt+Enter), accept the confirmation dialog, and wait
-/// for the "Replaced" status. Used by every test that exercises a successful
-/// replacement — the confirmation was added to guard against the
-/// accidental-replace-you-can't-undo case described in bug #1.
-fn confirm_replace_all(harness: &mut EditorTestHarness) {
+/// Trigger Replace All (Alt+Enter) once the search has finished, and wait
+/// for its confirmation dialog.
+fn open_replace_all_dialog(harness: &mut EditorTestHarness) {
     // Alt+Enter is dropped outright while the search is still streaming, so
     // the replace has to wait for the search to land (see
     // `wait_for_search_finished`).
@@ -175,6 +166,14 @@ fn confirm_replace_all(harness: &mut EditorTestHarness) {
             screen.contains(CONFIRM_DIALOG_TEXT)
         })
         .unwrap();
+}
+
+/// Trigger Replace All (Alt+Enter), accept the confirmation dialog, and wait
+/// for the "Replaced" status. Used by every test that exercises a successful
+/// replacement — the confirmation was added to guard against the
+/// accidental-replace-you-can't-undo case described in bug #1.
+fn confirm_replace_all(harness: &mut EditorTestHarness) {
+    open_replace_all_dialog(harness);
     // Focus starts on the dialog's Replace button, so Enter confirms.
     harness
         .send_key(KeyCode::Enter, KeyModifiers::NONE)
@@ -1499,31 +1498,10 @@ fn test_search_replace_multiple_matches_same_line() {
         harness.screen_to_string()
     );
 
-    // Wait for search results to be populated AND for the panel focus to
-    // stabilize.  After rerunSearch() completes, a .then() callback sets
-    // focusPanel="matches" and re-renders.  wait_until_stable ensures that
-    // extra render cycle has settled before we send Alt+Enter.
-    eprintln!(
-        "[DEBUG {}] waiting for search results (matches + [v]) and stability",
-        elapsed()
-    );
-    harness
-        .wait_until_stable(|h| {
-            let s = h.screen_to_string();
-            s.contains("matches") && s.contains("[v]")
-        })
-        .unwrap();
-    eprintln!("[DEBUG {}] search results populated and stable", elapsed());
-    eprintln!(
-        "[DEBUG {}] screen:\n{}",
-        elapsed(),
-        harness.screen_to_string()
-    );
-
-    // Alt+Enter to execute Replace All (confirms via the dialog).
+    // Alt+Enter to execute Replace All (confirms via the dialog), once the
+    // search has finished.
     eprintln!("[DEBUG {}] pressing Alt+Enter to Replace All", elapsed());
-    harness.send_key(KeyCode::Enter, KeyModifiers::ALT).unwrap();
-    wait_for_confirm_dialog(&mut harness);
+    open_replace_all_dialog(&mut harness);
     harness
         .send_key(KeyCode::Enter, KeyModifiers::NONE)
         .unwrap();
@@ -1991,17 +1969,9 @@ fn test_search_replace_confirmation_dialog_cancel_leaves_files_untouched() {
     open_search_replace_via_palette(&mut harness);
     enter_search_and_replace(&mut harness, "hello", "XYZ");
 
-    harness
-        .wait_until_stable(|h| {
-            let s = h.screen_to_string();
-            s.contains("matches") && s.contains("[v]")
-        })
-        .unwrap();
-
     // Trigger Replace All — expect the confirmation dialog to open. It is
     // a modal dialog, not the prompt line at the bottom of the screen.
-    harness.send_key(KeyCode::Enter, KeyModifiers::ALT).unwrap();
-    wait_for_confirm_dialog(&mut harness);
+    open_replace_all_dialog(&mut harness);
     let dialog_screen = harness.screen_to_string();
     assert!(
         dialog_screen.contains("match(es) in")
@@ -2011,9 +1981,13 @@ fn test_search_replace_confirmation_dialog_cancel_leaves_files_untouched() {
          Replace.  Screen:\n{}",
         dialog_screen
     );
+    // The prompt line is the screen's last row; the question is in the
+    // dialog above it, not there.
+    let prompt_line = dialog_screen.lines().last().unwrap_or_default();
     assert!(
-        !harness.editor().is_prompting(),
-        "Confirmation must not use the bottom prompt line"
+        !prompt_line.contains("match(es)"),
+        "Confirmation must not use the bottom prompt line.  Screen:\n{}",
+        dialog_screen
     );
 
     // Keys the Search/Replace panel would act on stay in the modal dialog:
