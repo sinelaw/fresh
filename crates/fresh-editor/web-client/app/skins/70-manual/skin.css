@@ -1,0 +1,400 @@
+/* ==FreshSkin==
+@id           manual
+@name         System Manual
+@description  A 1984 system-guide page in crisp 1-bit: pinstriped windows, stippled data, a bitmap font
+@author       Fresh
+@frame        full
+@scale        1
+@editor-theme theme.json
+==/FreshSkin== */
+
+/* GNU Unifont, an 8×16 bitmap font drawn as square outlines (64 units to
+   the em, 4 to a pixel: at 16px each of its dots is one screen pixel),
+   bundled as a subset of its Latin, Greek, Cyrillic, punctuation, arrow,
+   box-drawing and symbol blocks. Its copyright and licence (SIL Open Font
+   License 1.1; it is also GPL-2.0+ with the font embedding exception) are
+   in fonts/OFL.txt. It has one weight and no italic: bold is struck twice
+   (below), and nothing is slanted. */
+@font-face { font-family: "Unifont Skin"; font-style: normal; font-weight: 400; font-display: block;
+  src: url(fonts/unifont.woff2) format("woff2");
+  unicode-range: U+0000-04FF, U+1E00-1EFF, U+2000-22FF, U+2300-243F, U+2460-27BF, U+27C0-27FF, U+2900-297F, U+2B00-2BFF, U+FFFD; }
+
+/* System Manual — a page from a 1984 system guide, in 1-bit. White paper
+   with a sparse dot stipple; every part a document window (a 1px black
+   frame, a solid shadow down and right, a pinstriped title bar with a
+   hollow close box and its title on a white plate); controls are
+   rounded push buttons, stored content sits in square stippled boxes with
+   its text on white plates, groups are marching ants. Everything is black
+   on white; colour is ink only, a few saturated hues on lines and text,
+   never a fill, so the page reads the same without it.
+
+   The grid. A literal 4px dot would set the 8×16 font 64px tall, so the
+   type stays at its own size (16px: one font dot to a screen pixel) and
+   the art keeps to a 4px grid: every box, padding, row and offset is a
+   multiple of 4px, the patterns tile on it, and every line is a whole
+   pixel. Nothing is smoothed: no radius, no blur, no translucency. */
+
+/* ---- the palette, the patterns, the type ------------------------------- */
+.skin-manual body {
+  --mn-ink: #000; --mn-paper: #fff;
+  /* The colour, as ink: navy for the interface, forest green for data,
+     burnt orange for messages, cyan, and red for removals. */
+  --mn-navy: #000088; --mn-forest: #007000; --mn-orange: #c84800; --mn-cyan: #0080a0; --mn-red: #d00000;
+  /* The desk: paper with a dot every 8px, staggered (16px tile). */
+  --mn-desk: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' shape-rendering='crispEdges'%3E%3Cpath d='M0 0h1v1H0zM8 8h1v1H8z'/%3E%3C/svg%3E");
+  /* Stored content: a sparse MacPaint stipple in the data's green ink. */
+  --mn-stipple: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='8' height='4' shape-rendering='crispEdges'%3E%3Cpath fill='%23007000' d='M0 0h1v1H0zM4 2h1v1H4z'/%3E%3C/svg%3E");
+  /* A title bar's pinstripes: a line every other pixel. */
+  --mn-stripes: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='4' height='2' shape-rendering='crispEdges'%3E%3Cpath d='M0 0h4v1H0z'/%3E%3C/svg%3E");
+  /* What a dialog dims the page with: a 50% dot screen, not a tint. */
+  --mn-screen: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='4' height='4' shape-rendering='crispEdges'%3E%3Cpath d='M0 0h1v1H0zM2 2h1v1H2zM2 0h1v1H2zM0 2h1v1H0z'/%3E%3C/svg%3E");
+  /* A push button: a 2-pixel outline with stepped corners, as a 9-slice
+     (3px corners), on white; pressed, the same filled black. The default
+     button's outline is 3 pixels (4px corners). */
+  --mn-button: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='10' shape-rendering='crispEdges'%3E%3Cpath fill='%23fff' d='M2 2h6v6H2z'/%3E%3Cpath d='M2 0h6v1H2zM1 1h8v1H1zM1 8h8v1H1zM2 9h6v1H2zM0 2h2v6H0zM8 2h2v6H8z'/%3E%3C/svg%3E");
+  --mn-button-down: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='10' shape-rendering='crispEdges'%3E%3Cpath d='M2 2h6v6H2zM2 0h6v1H2zM1 1h8v1H1zM1 8h8v1H1zM2 9h6v1H2zM0 2h2v6H0zM8 2h2v6H8z'/%3E%3C/svg%3E");
+  --mn-button-default: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' shape-rendering='crispEdges'%3E%3Cpath fill='%23fff' d='M3 3h6v6H3z'/%3E%3Cpath d='M3 0h6v1H3zM2 1h8v1H2zM1 2h10v1H1zM1 9h10v1H1zM2 10h8v1H2zM3 11h6v1H3zM0 3h3v6H0zM9 3h3v6H9z'/%3E%3C/svg%3E");
+  --mn-button-default-down: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' shape-rendering='crispEdges'%3E%3Cpath d='M3 3h6v6H3zM3 0h6v1H3zM2 1h8v1H2zM1 2h10v1H1zM1 9h10v1H1zM2 10h8v1H2zM3 11h6v1H3zM0 3h3v6H0zM9 3h3v6H9z'/%3E%3C/svg%3E");
+  /* A name tag: a 1-pixel outline with one-pixel corners (2px slices). */
+  --mn-tag: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='6' height='6' shape-rendering='crispEdges'%3E%3Cpath fill='%23fff' d='M2 1h2v4H2zM1 2h4v2H1z'/%3E%3Cpath d='M2 0h2v1H2zM1 1h1v1H1zM4 1h1v1H4zM0 2h1v2H0zM5 2h1v2H5zM1 4h1v1H1zM4 4h1v1H4zM2 5h2v1H2z'/%3E%3C/svg%3E");
+  /* A check box and a radio button, drawn in pixels. */
+  --mn-check: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' shape-rendering='crispEdges'%3E%3Cpath fill='%23fff' d='M1 1h10v10H1z'/%3E%3Cpath d='M0 0h12v1H0zM0 11h12v1H0zM0 0h1v12H0zM11 0h1v12H11z'/%3E%3C/svg%3E");
+  --mn-check-on: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' shape-rendering='crispEdges'%3E%3Cpath fill='%23fff' d='M1 1h10v10H1z'/%3E%3Cpath d='M0 0h12v1H0zM0 11h12v1H0zM0 0h1v12H0zM11 0h1v12H11zM2 2h1v1H2zM3 3h1v1H3zM4 4h1v1H4zM5 5h1v1H5zM6 6h1v1H6zM7 7h1v1H7zM8 8h1v1H8zM9 9h1v1H9zM9 2h1v1H9zM8 3h1v1H8zM7 4h1v1H7zM6 5h1v1H6zM5 6h1v1H5zM4 7h1v1H4zM3 8h1v1H3zM2 9h1v1H2z'/%3E%3C/svg%3E");
+  --mn-radio: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' shape-rendering='crispEdges'%3E%3Cpath fill='%23fff' d='M4 1h4v10H4zM2 2h8v8H2zM1 4h10v4H1z'/%3E%3Cpath d='M4 0h4v1H4zM2 1h2v1H2zM8 1h2v1H8zM1 2h1v2H1zM10 2h1v2H10zM0 4h1v4H0zM11 4h1v4H11zM1 8h1v2H1zM10 8h1v2H10zM2 10h2v1H2zM8 10h2v1H8zM4 11h4v1H4z'/%3E%3C/svg%3E");
+  --mn-radio-on: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' shape-rendering='crispEdges'%3E%3Cpath fill='%23fff' d='M4 1h4v10H4zM2 2h8v8H2zM1 4h10v4H1z'/%3E%3Cpath d='M4 0h4v1H4zM2 1h2v1H2zM8 1h2v1H8zM1 2h1v2H1zM10 2h1v2H10zM0 4h1v4H0zM11 4h1v4H11zM1 8h1v2H1zM10 8h1v2H10zM2 10h2v1H2zM8 10h2v1H8zM4 11h4v1H4zM5 3h2v6H5zM3 5h6v2H3zM4 4h4v4H4z'/%3E%3C/svg%3E");
+  /* Marching ants: 2 on, 2 off, round a group's box. */
+  --mn-ants: repeating-linear-gradient(90deg, var(--mn-ink) 0 2px, transparent 2px 4px) top left / 100% 1px no-repeat,
+    repeating-linear-gradient(90deg, var(--mn-ink) 0 2px, transparent 2px 4px) bottom left / 100% 1px no-repeat,
+    repeating-linear-gradient(180deg, var(--mn-ink) 0 2px, transparent 2px 4px) top left / 1px 100% no-repeat,
+    repeating-linear-gradient(180deg, var(--mn-ink) 0 2px, transparent 2px 4px) top right / 1px 100% no-repeat;
+  /* A window's shadow: solid, 4px down and right. */
+  --mn-shadow: 4px 4px 0 var(--mn-ink);
+  /* Bold: the glyph struck again one pixel to the right (js/paint.js
+     draws the editor's bold with these too). */
+  --bold-weight: normal; --bold-shadow: 1px 0 currentColor;
+  --mn-bold: 1px 0 currentColor;
+
+  /* Every face is the bitmap one, at its own size: the chrome, the
+     buffers, the documents. The editor's zoom goes by whole steps. */
+  --ui-font: var(--symbols), "Unifont Skin", monospace;
+  --mono: var(--symbols), "Unifont Skin", monospace;
+  --doc-font: var(--ui-font);
+  --ui-font-size: 16px; --ui-font-sm: 16px; --ui-font-xs: 16px; --ui-font-lg: 16px; --ui-row-font: 16px;
+  --editor-font-size: calc(16px * max(1, round(var(--editor-zoom, 1))));
+  --doc-size: var(--editor-font-size);
+  --code-size: 1em;
+  line-height: 16px;
+  font-synthesis: none;
+  -webkit-font-smoothing: none;
+  font-smooth: never;
+  text-rendering: optimizeSpeed;
+  accent-color: var(--mn-ink);
+  background: var(--mn-paper) var(--mn-desk);
+
+  /* The chrome in black and white (the buffers' colours are the theme's). */
+  --panel: var(--mn-paper); --border: var(--mn-ink); --muted: var(--mn-ink); --faint: var(--mn-ink);
+  --accent: var(--mn-navy); --on-accent: var(--mn-paper); --emphasis: var(--mn-navy); --link: var(--mn-navy);
+  --control-bg: var(--mn-paper); --control-fg: var(--mn-ink); --hover-bg: var(--mn-paper);
+  --sel-bg: var(--mn-ink); --sel-fg: var(--mn-paper); --sel-inactive-bg: var(--mn-paper);
+  --popup-bg: var(--mn-paper); --popup-fg: var(--mn-ink); --popup-border: var(--mn-ink);
+  --status-bg: var(--mn-paper); --status-fg: var(--mn-ink);
+  /* Selected text in the buffer: inverse video (with the theme's black
+     selection). */
+  --selection-fg: var(--mn-paper);
+}
+/* The chrome's own ink and paper, whatever the editor theme (which keeps
+   the buffers'). */
+.skin-manual :is(#topbar, #left-dock, #sidebar, #right-dock, #bar, #dock, #status, .tabs, #prompt, #popup, .ctxmenu, .panel-dialog, .float-box, .lost-server-box) {
+  --fg: var(--mn-ink); --bg: var(--mn-paper); color: var(--mn-ink);
+}
+/* The client's lists step by 24px rows, their text 8px in. */
+.skin-manual { --ui-row-h: 24px; --ui-row-pad: 8px; }
+.skin-manual :is(img, canvas, .picture) { image-rendering: pixelated; }
+.skin-manual svg { shape-rendering: crispEdges; }
+
+/* Emphasis is the glyph struck twice, never another face. */
+.skin-manual :is(#topbar .brand, .float-title, .panel-dialog .panel-head .t, .wlabel.title, .wlabel.error, .ui-text.bold, .ui-list-row.header,
+  .wtab.sel, .wdivider-title, .wsection legend, .wlabel.heading, .wtree-header, .wboard-head, .ui-text.settings-section,
+  .md :is(h1, h2, h3, h4, h5, h6, .md-b), .doc-body :is(h1, h2, h3, h4, h5, h6), .doc-table th, .md .md-table th,
+  .wbutton.primary, .ui-button.primary, .tab.active, .settings-badge.changed) {
+  font-weight: var(--bold-weight); text-shadow: var(--bold-shadow);
+}
+/* Headings are the text's size (16px) or twice it, never between. */
+.skin-manual :is(.md, .doc-body) :is(h2, h3, h4, h5, h6) { font-size: 16px; line-height: 24px; }
+.skin-manual :is(.md, .doc-body) h1 { font-size: 32px; line-height: 40px; }
+.skin-manual :is(.wdivider-title, .wsection legend, .wlabel.heading, .wtree-header, .wboard-head, .ui-text.settings-section) { letter-spacing: 0; }
+
+/* ---- the desk and its windows -------------------------------------------- */
+.skin-manual #app { background: var(--mn-paper) var(--mn-desk); }
+/* The menu bar across the top: white, a rule under it; a title chosen is
+   inverse video. */
+.skin-manual #topbar { background: var(--mn-paper); border-bottom: 1px solid var(--mn-ink); padding: 0 8px; gap: 8px; min-height: 24px; color: var(--mn-ink); }
+.skin-manual #topbar .brand { color: var(--mn-ink); padding: 0 8px; }
+.skin-manual #menubar { margin: 0; gap: 0; }
+.skin-manual .mtop { padding: 4px 8px; border-radius: 0; line-height: 16px; }
+.skin-manual :is(.mtop:hover, .mtop.open) { background: var(--mn-ink); color: var(--mn-paper); }
+.skin-manual #ws-name { color: var(--mn-navy); }
+.skin-manual #topbar .hint { color: var(--mn-ink); }
+.skin-manual #drawer-btn { border-radius: 0; padding: 4px 8px; margin-left: -8px; font-size: 16px; line-height: 16px; }
+.skin-manual #drawer-btn:hover { background: var(--mn-ink); color: var(--mn-paper); }
+
+/* The columns and the work stand on the desk as windows: framed, a solid
+   shadow, 8px of desk between them. */
+.skin-manual #main { padding: 8px 12px 12px 8px; gap: 12px; }
+.skin-manual :is(#left-dock, #sidebar, #work) { background: var(--mn-paper); border: 1px solid var(--mn-ink); box-shadow: var(--mn-shadow); }
+.skin-manual :is(#right-dock, #bar, #dock) { background: var(--mn-paper); border-color: var(--mn-ink); }
+/* A column in the drawer is a window over the desk too. */
+.skin-manual :is(#left-dock, #sidebar, #right-dock).drawer { box-shadow: var(--mn-shadow); border: 1px solid var(--mn-ink); }
+.skin-manual .drawer-scrim { background: var(--mn-screen); }
+
+/* A title bar: pinstripes inset by a white margin, its title on a white
+   plate in the middle, a hollow close box at its left. The side panels'
+   heads, a floating panel's, a dialog's. */
+.skin-manual :is(.panel-head, .float-head) {
+  min-height: 24px; padding: 4px 8px; gap: 8px; text-transform: none; letter-spacing: 0; font-size: 16px; line-height: 16px; color: var(--mn-ink);
+  background: var(--mn-stripes) content-box, var(--mn-paper);
+  border-bottom: 1px solid var(--mn-ink);
+}
+.skin-manual :is(.panel-head .t, .float-title) { flex: 0 1 auto; margin-inline: auto; padding: 0 8px; background: var(--mn-paper); }
+.skin-manual :is(.panel-actions) { margin: 0; gap: 0; padding: 0 4px; background: var(--mn-paper); }
+.skin-manual .panel-action { border-radius: 0; padding: 0 4px; font-size: 16px; line-height: 16px; }
+.skin-manual .panel-action:hover { background: var(--mn-ink); color: var(--mn-paper); }
+/* The close box: a 12px hollow square on a 4px plate, at the bar's left. */
+.skin-manual :is(.panel-head .x, .float-close) {
+  order: -1; flex: none; box-sizing: border-box; width: 12px; height: 12px; padding: 0; margin: 0 4px; border: 1px solid var(--mn-ink); border-radius: 0;
+  background: var(--mn-paper); box-shadow: 0 0 0 4px var(--mn-paper); font-size: 0; line-height: 0; color: transparent; overflow: hidden;
+}
+.skin-manual :is(.panel-head .x, .float-close):hover { background: var(--mn-paper); }
+.skin-manual :is(.panel-head .x, .float-close):active { background: var(--mn-ink); }
+/* A section that holds the keyboard: its title in inverse video. */
+.skin-manual .panel-section.focused .panel-head .t { background: var(--mn-ink); color: var(--mn-paper); }
+.skin-manual .panel-sidebar { border-bottom-color: var(--mn-ink); }
+.skin-manual .panel-body { padding: 4px 8px; }
+
+/* ---- lists and stored content --------------------------------------------- */
+/* The client's own lists (the explorer, Settings' pages, the key bindings)
+   and a plugin's tree in a side column (the Orchestrator's workspaces): a
+   plain white list, as a directory window's; the row chosen is inverse
+   video, chosen without the keyboard a dotted frame. */
+.skin-manual .ui-list { background: var(--mn-paper); }
+.skin-manual .ui-list-row { align-items: center; }
+.skin-manual :is(.ui-list-row:hover, .ui-list-row.sel, .ui-list-row.marked) { background: none; color: inherit; }
+.skin-manual :is(.ui-list-row.sel, .ui-list-row.marked) { outline: 1px dotted var(--mn-ink); outline-offset: -2px; }
+.skin-manual .ui-list:focus :is(.ui-list-row.sel, .ui-list-row.marked) { background: var(--mn-ink); color: var(--mn-paper); outline: 0; }
+.skin-manual .ui-list:focus .ui-list-row.sel.marked { box-shadow: none; outline: 1px dotted var(--mn-paper); outline-offset: -3px; }
+.skin-manual .ui-list-row.sticky, .skin-manual .ui-list-row.sticky:is(:hover, .sel) { background: var(--mn-paper); }
+.skin-manual .ui-list:focus .ui-list-row.sticky.sel { background: var(--mn-ink); }
+.skin-manual .ui-list-row.sticky.last { box-shadow: 0 1px 0 var(--mn-ink); }
+.skin-manual .ui-twisty { color: inherit; width: 16px; }
+.skin-manual .ui-text.ui-slot { min-width: 16px; }
+.skin-manual .ui-text.ui-current { color: var(--mn-navy); }
+.skin-manual .ui-list:focus :is(.ui-list-row.sel, .ui-list-row.marked) .ui-text.ui-current { color: inherit; }
+/* Dragging: where a row lands is a dotted frame (a planned place). */
+.skin-manual .ui-list-row.drop-target { background: none; outline: 1px dotted var(--mn-ink); outline-offset: -2px; }
+.skin-manual .ui-list.drop-target { outline: 1px dotted var(--mn-ink); outline-offset: -2px; }
+/* A dialog's list is a box of its own. */
+.skin-manual .panel-dialog .ui-list { border: 1px solid var(--mn-ink); }
+
+.skin-manual :is(.wlist-row, .wtree-row):is(:hover, .sel) { background: none; }
+.skin-manual :is(.wlist-row.sel, .wtree-row.sel) { outline: 1px dotted var(--mn-ink); outline-offset: -2px; }
+.skin-manual :is(.wlist:focus .wlist-row.sel, .wtree:focus .wtree-row.sel) { background: var(--mn-ink); color: var(--mn-paper); outline: 0; }
+.skin-manual .wtree-row.drop-target { outline: 1px dotted var(--mn-ink); outline-offset: -2px; }
+.skin-manual :is(.wtree-disclosure, .wtree-action, .wline.extra) { color: inherit; }
+.skin-manual .wtree.cards .wtree-row { border: 1px solid var(--mn-ink); border-radius: 0; background: var(--mn-paper); }
+.skin-manual .wtree.cards { gap: 4px; }
+.skin-manual .wtree-header { border-bottom: 1px solid var(--mn-ink); }
+
+/* Fields: square boxes, a stippled mat round the text's white plate. */
+.skin-manual :is(.ui-input, .ui-textarea, .wfield, .wdropdown-value, .wcombo, .ui-select, .settings-control > .ui-select, .settings-bar .ui-select, #prompt input) {
+  border: 4px solid transparent; border-radius: 0; box-shadow: 0 0 0 1px var(--mn-ink) inset, 0 0 0 1px var(--mn-ink);
+  background: linear-gradient(var(--mn-paper), var(--mn-paper)) padding-box, var(--mn-paper) var(--mn-stipple) border-box;
+  color: var(--mn-ink); font: 16px/16px var(--mono); padding: 0 4px;
+}
+.skin-manual :is(.ui-input, .ui-textarea, .wfield, .wdropdown-value, .wcombo, .ui-select, #prompt input):focus {
+  border-color: transparent; box-shadow: 0 0 0 1px var(--mn-ink) inset, 0 0 0 2px var(--mn-ink); outline: none; }
+.skin-manual .wfield { line-height: 16px; }
+/* A select's arrow: a pixel triangle at its end, not the platform's. */
+.skin-manual :is(.ui-select, .settings-control > .ui-select, .settings-bar .ui-select) { appearance: none; padding-right: 20px;
+  background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='8' height='4' shape-rendering='crispEdges'%3E%3Cpath d='M0 0h7v1H0zM1 1h5v1H1zM2 2h3v1H2zM3 3h1v1H3z'/%3E%3C/svg%3E") right 4px center / 8px 4px no-repeat padding-box,
+    linear-gradient(var(--mn-paper), var(--mn-paper)) padding-box, var(--mn-paper) var(--mn-stipple) border-box; }
+.skin-manual .wfield[readonly] { color: var(--mn-ink); }
+.skin-manual .ui-field-button { border: 1px solid var(--mn-ink); border-radius: 0; background: var(--mn-paper); font: 16px/16px var(--ui-font); }
+.skin-manual body .ui-joined.open > :is(.ui-input, .ui-field-button) { border-bottom-color: transparent; }
+
+/* ---- push buttons ------------------------------------------------------------ */
+/* Rounded in pixel steps (the 9-slice above), a 2-pixel outline on white;
+   pressed, filled black; the default one's outline 3 pixels. */
+.skin-manual :is(.ui-button, .wbutton:not(.bare), #skin-btn, .pane-switch) {
+  border: 3px solid transparent; border-radius: 0; border-image: var(--mn-button) 3 fill / 3px stretch; background: none;
+  color: var(--mn-ink); font: 16px/16px var(--ui-font); padding: 0 8px; box-shadow: none;
+}
+.skin-manual :is(.ui-button, .wbutton:not(.bare), #skin-btn, .pane-switch):is(:hover) { background: none; color: var(--mn-ink); }
+.skin-manual :is(.ui-button, .wbutton:not(.bare), #skin-btn, .pane-switch):active { border-image-source: var(--mn-button-down); color: var(--mn-paper); }
+.skin-manual :is(.ui-button.primary, .wbutton.primary) { border-width: 4px; border-image: var(--mn-button-default) 4 fill / 4px stretch; padding-inline: 8px; }
+.skin-manual :is(.ui-button.primary, .wbutton.primary):active { border-image-source: var(--mn-button-default-down); color: var(--mn-paper); }
+.skin-manual .wbutton.danger { color: var(--mn-red); }
+.skin-manual :is(.ui-button, .wbutton):disabled { opacity: 1; color: var(--mn-ink); text-decoration: line-through; }
+.skin-manual :is(.wbutton:focus-visible, .wbutton.focused:focus, .ui-button:focus-visible) { outline: 1px dotted var(--mn-ink); outline-offset: 2px; }
+.skin-manual #skin-btn { padding: 0 8px; min-height: 20px; }
+.skin-manual .ui-row.ui-bar :is(.ui-input, .ui-select, .ui-button) { height: 28px; }
+/* A button with its menu open is the menu's tab: its outline goes on into
+   the menu's frame. */
+.skin-manual body .ui-button.open { border: 1px solid var(--mn-ink); border-bottom-color: var(--mn-paper); border-image: none; padding-inline: 10px; background: var(--mn-paper); }
+.skin-manual .wbutton.bare { border-radius: 0; }
+.skin-manual .wbutton.bare:is(:focus-visible, .focused:focus) { background: var(--mn-ink); color: var(--mn-paper); }
+.skin-manual .ui-toggle { border-radius: 0; font: 16px/16px var(--mono); color: var(--mn-ink); }
+.skin-manual .ui-toggle.on { background: var(--mn-ink); color: var(--mn-paper); border-color: var(--mn-ink); }
+/* Check boxes and radio buttons in pixels. */
+.skin-manual :is(.wtoggle input[type=checkbox], .ui-check input[type=checkbox], .wtree-check) {
+  appearance: none; flex: none; width: 12px; height: 12px; margin: 0; background: var(--mn-check); }
+.skin-manual :is(.wtoggle input[type=checkbox], .ui-check input[type=checkbox], .wtree-check):checked { background: var(--mn-check-on); }
+.skin-manual .wradio-option::before { width: 12px; height: 12px; border: 0; border-radius: 0; background: var(--mn-radio); }
+.skin-manual .wradio-option.on::before { background: var(--mn-radio-on); }
+.skin-manual .wradio:focus .wradio-option.on { border-color: transparent; outline: 1px dotted var(--mn-ink); }
+/* A key: a small square cap. */
+.skin-manual :is(.whint kbd, .wlabel.key) { font: 16px/16px var(--mono); border: 1px solid var(--mn-ink); border-radius: 0; background: var(--mn-paper); color: var(--mn-ink); padding: 0 4px; }
+.skin-manual :is(.wtab, .wbutton) kbd { font: 16px var(--mono); opacity: 1; }
+.skin-manual .whints { color: var(--mn-ink); }
+
+/* ---- groups: marching ants and a name tag -------------------------------------- */
+.skin-manual .wsection:not(.bare) { border: 0; border-radius: 0; padding: 4px 8px 8px; background: var(--mn-ants); }
+.skin-manual .wsection:not(.bare) > legend { padding: 0 6px; color: var(--mn-ink); border: 2px solid transparent; border-image: var(--mn-tag) 2 fill / 2px stretch; line-height: 16px; }
+.skin-manual :is(.wdivider, .wdivider.titled::after, .wboard-rule, .md hr, .ctxmenu hr) { border-color: var(--mn-ink); }
+.skin-manual .wdivider.titled { color: var(--mn-ink); }
+
+/* ---- the work: tabs, the buffer, the gutter --------------------------------- */
+/* The work's head is its title bar; each tab a plate on it, the active one
+   framed, the focused split's in inverse video. */
+.skin-manual :is(.pane, .group-host) .tabs { background: var(--mn-stripes) content-box, var(--mn-paper);
+  border-bottom: 1px solid var(--mn-ink); min-height: 24px; padding: 4px 8px; gap: 4px; align-items: center; }
+.skin-manual .dock-tabs { background: var(--mn-stripes) content-box, var(--mn-paper); border-bottom: 1px solid var(--mn-ink); padding: 4px 8px; gap: 4px; }
+.skin-manual .tab { padding: 0 8px; border: 0; color: var(--mn-ink); background: var(--mn-paper); line-height: 16px; }
+.skin-manual .tab.active { background: var(--mn-paper); color: var(--mn-ink); box-shadow: 0 0 0 1px var(--mn-ink); }
+.skin-manual .pane.active .tab.active, .skin-manual .group-host:has(.pane.active) > .tabs .tab.active { border-top: 0; background: var(--mn-ink); color: var(--mn-paper); box-shadow: none; }
+/* A preview tab is not yet kept: a dotted frame, as a planned part. */
+.skin-manual .tab.preview { font-style: normal; outline: 1px dotted var(--mn-ink); outline-offset: 0; }
+.skin-manual .tab .x { opacity: 1; margin-left: 8px; }
+.skin-manual .tab.drop-before { box-shadow: -4px 0 0 var(--mn-ink); }
+.skin-manual .tab.drop-after { box-shadow: 4px 0 0 var(--mn-ink); }
+.skin-manual .pane.drop-into::after { background: var(--mn-screen); outline: 2px dotted var(--mn-ink); }
+.skin-manual .split > .sash { border-color: var(--mn-ink); }
+.skin-manual .sash:hover::before, .skin-manual .sash.dragging::before { background: var(--mn-screen); transition: none; }
+.skin-manual .pane-switch { border-image: var(--mn-button) 3 fill / 3px stretch; margin: 2px 4px; padding: 0 8px; }
+
+/* The gutter: line numbers in ink against a rule. */
+.skin-manual .gutter { color: var(--mn-ink); box-shadow: inset -1px 0 0 var(--mn-ink); }
+.skin-manual .text .row.current { background: none; }
+.skin-manual .caret { width: 2px; }
+/* Rulers and indentation guides are planned lines: dotted. */
+.skin-manual .ruler { background: none; border-left: 1px dotted var(--mn-ink); }
+.skin-manual .guide { background: repeating-linear-gradient(180deg, var(--mn-ink) 0 1px, transparent 1px 4px); }
+.skin-manual .row.virtual { color: var(--mn-ink); text-decoration: underline dotted; }
+
+/* The scrollbar: a framed well of dot screen, its thumb a white box. */
+.skin-manual .scrollbar { width: 16px; background: var(--mn-paper) var(--mn-screen); box-shadow: inset 1px 0 0 var(--mn-ink); }
+.skin-manual .thumb { left: 1px; right: 0; border-radius: 0; background: var(--mn-paper); border: 1px solid var(--mn-ink); }
+.skin-manual .thumb:hover { background: var(--mn-paper); }
+.skin-manual .scrollbar .mark.cursor { opacity: 1; background: var(--mn-ink); }
+/* A terminal: its screen inset on the window's grid. */
+.skin-manual .pane .term-box { padding: 4px 8px; }
+
+/* ---- captions and alerts: the double rule ------------------------------------ */
+/* The status bar is the page's caption: a double rule over it. */
+.skin-manual #status { border-top: 4px double var(--mn-ink); padding: 0 8px; line-height: 20px; background: var(--mn-paper); color: var(--mn-ink); }
+.skin-manual :is(#status-left, #status-right) > span { border-radius: 0; padding: 0 4px; }
+.skin-manual #status .click:hover { background: var(--mn-ink); color: var(--mn-paper); }
+.skin-manual :is(#status-left, #status-right) > .status-sep { opacity: 1; }
+/* Hovers and pop-ups: alert boxes, a double rule, no shadow. */
+.skin-manual #popup { border: 4px double var(--mn-ink); border-radius: 0; box-shadow: none; padding: 4px 8px; line-height: 24px; --w-lh: 24px; }
+.skin-manual .lost-server { background: var(--mn-screen); }
+.skin-manual .lost-server-box { border: 4px double var(--mn-ink); border-radius: 0; background: var(--mn-paper); box-shadow: var(--mn-shadow); font-family: var(--mono); }
+
+/* ---- windows over the page: the palette, dialogs, floating panels ---------- */
+.skin-manual :is(.backdrop, .float-layer.scrim) { background: var(--mn-screen); }
+.skin-manual :is(.float-box, .panel-dialog) { background: var(--mn-paper); border: 1px solid var(--mn-ink); border-radius: 0; box-shadow: var(--mn-shadow); }
+.skin-manual .float-box.frameless { border: 0; box-shadow: none; }
+.skin-manual .float-head { padding: 4px 8px; font-weight: normal; }
+/* Its title in the middle of the bar, wherever the close box puts it. */
+.skin-manual .float-head::after { content: ""; flex: none; width: 20px; }
+.skin-manual .panel-dialog .panel-head { color: var(--mn-ink); }
+.skin-manual .float-body > .wpanel { --w-ctl-h: 28px; padding: 12px 16px; }
+.skin-manual .float-body .wbutton:not(.bare), .skin-manual .float-body .wdropdown-value { padding-inline: 8px; }
+/* The palette: a window whose title bar is the prompt, its field a plate
+   on the stripes; its rows below; its hint a caption under a double rule. */
+.skin-manual #prompt { border: 1px solid var(--mn-ink); border-radius: 0; box-shadow: var(--mn-shadow); background: var(--mn-paper); }
+.skin-manual #prompt .bar { padding: 4px 8px; gap: 8px; background: var(--mn-stripes) content-box, var(--mn-paper); border-bottom: 1px solid var(--mn-ink); }
+.skin-manual #prompt .label { color: var(--mn-ink); background: var(--mn-paper); padding: 4px 8px; line-height: 16px; }
+.skin-manual #prompt input { font: 16px/16px var(--mono); padding: 4px 8px; }
+.skin-manual #prompt .item { padding: 4px 12px; font-size: 16px; line-height: 16px; }
+.skin-manual #prompt .item .d { color: var(--mn-navy); }
+.skin-manual #prompt .item.sel .d { color: inherit; opacity: 1; }
+.skin-manual #prompt .item.more { color: var(--mn-ink); }
+.skin-manual #prompt .hint { border-top: 4px double var(--mn-ink); padding: 4px 12px; color: var(--mn-ink); font-size: 16px; line-height: 16px; }
+
+/* Menus: a white sheet, a frame and the window's shadow; the row under the
+   pointer in inverse video; separators dotted. */
+.skin-manual .ctxmenu { border: 1px solid var(--mn-ink); border-radius: 0; box-shadow: var(--mn-shadow); padding: 4px 0; font-size: 16px; }
+.skin-manual .ctxmenu .menu-item { padding: 4px 16px; line-height: 16px; }
+.skin-manual .ctxmenu.checks .menu-item { grid-template-columns: 16px 1fr auto; padding-left: 8px; }
+.skin-manual .ctxmenu .menu-item .keys { color: var(--mn-ink); font-size: 16px; }
+.skin-manual .ctxmenu .menu-item.disabled { opacity: 1; color: var(--mn-ink); background: none; }
+.skin-manual .ctxmenu .menu-item.disabled .label { text-decoration: line-through; }
+.skin-manual .ctxmenu hr { border-top: 1px dotted var(--mn-ink); margin: 4px 0; }
+.skin-manual body .ctxmenu.attached { box-shadow: var(--mn-shadow); }
+.skin-manual body .ctxmenu.attached.of-field { font: 16px var(--mono); }
+.skin-manual :is(.wdropdown-options, .wcompletions, .woverlay) { border: 1px solid var(--mn-ink); border-radius: 0; box-shadow: var(--mn-shadow); background: var(--mn-paper); }
+.skin-manual :is(.wdropdown-option, .wcompletion):hover { background: none; }
+
+/* ---- plugins' panels (.w*) -------------------------------------------------- */
+.skin-manual .wpanel { --w-font-size: 16px; --w-mono-size: 16px; --w-small: 16px; --w-lh: 24px; --w-ctl-h: 24px; --wgap: 8px; padding: 4px 8px; }
+.skin-manual .surface.panel .wpanel { --w-lh: var(--lh); --w-ctl-h: var(--lh); }
+.skin-manual :is(.wlabel.note, .wlabel.count) { color: var(--mn-navy); }
+.skin-manual .wlabel.warning { color: var(--mn-orange); }
+.skin-manual .wlabel.error { color: var(--mn-red); }
+.skin-manual .wtabs { border-bottom: 1px solid var(--mn-ink); gap: 4px; }
+.skin-manual .wtab { border: 1px solid transparent; border-bottom: 0; margin-bottom: 0; padding: 0 8px; color: var(--mn-ink); }
+.skin-manual .wtab:hover { background: none; }
+.skin-manual .wtab.sel { border-color: var(--mn-ink); background: var(--mn-ink); color: var(--mn-paper); }
+.skin-manual .wprose { line-height: 24px; }
+.skin-manual .wprose.focused { border: 1px dotted var(--mn-ink); }
+.skin-manual .wline.fade:not(.split), .skin-manual .wline.fade > .wstart { mask-image: none; text-overflow: ellipsis; }
+/* The Workboard: columns of square cards, each a framed box with a solid
+   shadow; the card chosen in inverse video; a dragged card's ghost dotted. */
+.skin-manual .wboard-col { background: var(--mn-paper) var(--mn-stipple); border: 1px solid var(--mn-ink); padding: 4px 8px 8px; }
+.skin-manual .wboard-head { background: var(--mn-paper); align-self: flex-start; padding: 0 4px; color: var(--mn-ink); }
+.skin-manual .wboard-rule { border-bottom: 0; margin: 2px 0; }
+.skin-manual .wboard-body { gap: 8px; padding: 0 4px 4px 0; }
+.skin-manual .wboard-card { border: 1px solid var(--mn-ink); border-radius: 0; background: var(--mn-paper); box-shadow: 2px 2px 0 var(--mn-ink); }
+.skin-manual .wboard:not(.dragging) .wboard-card:hover { background: var(--mn-paper); }
+.skin-manual .wboard-card.sel { border-color: var(--mn-ink); background: var(--mn-paper); outline: 1px solid var(--mn-ink); }
+.skin-manual :is(.wboard.focused, .wboard:focus) .wboard-card.sel { background: var(--mn-ink); color: var(--mn-paper); }
+.skin-manual .wboard-ghost { border: 1px dotted var(--mn-ink); border-radius: 0; }
+.skin-manual .wboard-empty { color: var(--mn-ink); font-style: normal; background: var(--mn-paper); align-self: flex-start; padding: 0 4px; }
+
+/* ---- prose and documents ----------------------------------------------------- */
+.skin-manual .md .md-code { border-radius: 0; border: 1px solid var(--mn-ink); background: var(--mn-paper); }
+/* Inline code: the same face as the text, so it is told by its ink. */
+.skin-manual .md :is(code.md-c, a.md-c) { border-radius: 0; background: none; padding: 0; font-size: 1em; color: var(--mn-navy); }
+.skin-manual .md .md-i { font-style: normal; text-decoration: underline; }
+.skin-manual .md blockquote { border-left: 4px double var(--mn-ink); color: var(--mn-ink); }
+.skin-manual :is(.md, .doc-body) a { color: var(--mn-navy); }
+.skin-manual .doc-content { line-height: 24px; }
+.skin-manual .doc-body :is(h1, h2) { border-bottom: 4px double var(--mn-ink); }
+.skin-manual .doc-code { border-radius: 0; border: 1px solid var(--mn-ink); box-shadow: 4px 4px 0 var(--mn-ink); background: var(--mn-paper); }
+.skin-manual .doc-code[data-lang]::after { font: 16px var(--ui-font); color: var(--mn-ink); background: var(--mn-paper); padding: 0 4px; }
+.skin-manual .doc-table tr:nth-child(odd) td { background: none; }
+.skin-manual .doc-table th { background: var(--mn-paper); }
+.skin-manual .doc-more { border-radius: 0; border: 1px dotted var(--mn-ink); background: var(--mn-paper); }
+
+/* ---- Settings ----------------------------------------------------------------- */
+.skin-manual .ui-col.settings-item { border: 1px solid var(--mn-ink); border-radius: 0; background: var(--mn-paper); padding: 8px 12px; }
+.skin-manual .ui-col.settings-item.changed { border-color: var(--mn-ink); box-shadow: inset 4px 0 0 var(--mn-navy); }
+.skin-manual .ui-text.settings-section { color: var(--mn-ink); font-size: 16px; text-transform: none; }
+.skin-manual .ui-prose.settings-desc { color: var(--mn-ink); font-size: 16px; line-height: 16px; }
+.skin-manual .settings-badge { border: 2px solid transparent; border-radius: 0; border-image: var(--mn-tag) 2 fill / 2px stretch; color: var(--mn-ink); font-size: 16px; line-height: 16px; padding: 0 4px; }
+.skin-manual .settings-badge.changed { color: var(--mn-navy); }
+.skin-manual .settings-entry { border-radius: 0; }
+.skin-manual .settings-entry:hover { background: none; box-shadow: inset 0 0 0 1px var(--mn-ink); }
+.skin-manual .ui-col.settings-scrim { background: var(--mn-screen); }
+.skin-manual .ui-col.settings-modal { border: 1px solid var(--mn-ink); border-radius: 0; box-shadow: var(--mn-shadow); background: var(--mn-paper); }
+.skin-manual .ui-row.settings-entry-head { border-bottom: 1px solid var(--mn-ink); }

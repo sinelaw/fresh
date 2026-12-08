@@ -29,7 +29,11 @@ let nextPaneId = 1;
 const RAINBOW = [1, 2, 3, 4, 5, 6].map((n) => restyler(plainStyle(`editor.bracket_rainbow_${n}`, null)));
 const OCCURRENCE = restyler(plainStyle(null, "editor.occurrence_bg"));
 const BRACKET = restyler({ ...plainStyle("editor.bracket_match_fg", null), bold: true, underline: true });
-const SELECTED = restyler(plainStyle(null, "editor.selection_bg"));
+// The selection: its ground, and its text in `--selection-fg` where the
+// skin gives one (inverse video), else in the text's own colour.
+const SELECTED_GROUND = restyler(plainStyle(null, "editor.selection_bg"));
+/** const SELECTED: (Drawn) => Drawn */
+const SELECTED = (st) => { const s = SELECTED_GROUND(st); return { ...s, fg: `var(--selection-fg, ${s.fg ?? "var(--fg)"})` }; };
 // Each buffer's bracket depth at every line start, for what its syntax
 // says (`syn`: its text and colours as of `syn.gen`).
 const depthCache = new WeakMap();

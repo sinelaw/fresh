@@ -382,6 +382,7 @@ mod tests {
             "bridge",
             "slate",
             "slate-light",
+            "manual",
         ] {
             assert!(ids.contains(&id), "{id} in {ids:?}");
         }

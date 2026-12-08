@@ -93,7 +93,8 @@ export function styleKey(s) {
 // The inline CSS for a style, cached by its key. `mono` is inline code in a
 // document; `markup` is revealed Markdown source, drawn dim; `reverse`
 // swaps the colours (each, when not given, the page's own), as a terminal's
-// reverse video does.
+// reverse video does. How bold and inline code are drawn is the skin's
+// (style.css): `--bold-weight` and `--bold-shadow`, `--code-size`.
 /** const cssCache: Map<String, String> */
 const cssCache = new Map();
 // The inline CSS for a style.
@@ -108,9 +109,9 @@ export function cssFor(st, key) {
   const fg = st.markup ? "var(--faint)" : st.fg;
   const c = [
     st.reverse ? `color:${st.bg ?? "var(--bg)"};` : fg !== null ? `color:${fg};` : "",
-    st.mono ? "font-family:var(--mono);font-size:.88em;background:var(--code-bg);border-radius:3px;" : "",
+    st.mono ? "font-family:var(--mono);font-size:var(--code-size, .88em);background:var(--code-bg);border-radius:3px;" : "",
     st.reverse ? `background:${fg ?? "var(--fg)"};` : st.bg !== null ? `background:${st.bg};` : "",
-    st.bold ? "font-weight:bold;" : "",
+    st.bold ? "font-weight:var(--bold-weight, bold);text-shadow:var(--bold-shadow);" : "",
     st.italic ? "font-style:italic;" : "",
     decoration,
   ].join("");

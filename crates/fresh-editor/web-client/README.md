@@ -978,6 +978,7 @@ skin overrides them in its stylesheet (see Skins).
 | `--shadow` | shadows and the dialog backdrop |
 | `--terminal-bg`, `--terminal-fg` | the terminal |
 | `--caret`, `--selection`, `--current-line`, `--occurrence` | the editor's cursor, selection, current line, occurrences |
+| `--selection-fg` | selected text in a buffer; no theme sets it (the text keeps its own colours), a skin may (inverse video) |
 | `--whitespace`, `--ruler` | whitespace indicators; rulers (indentation guides are `--fg`, faint) |
 | `--bracket-match` | the bracket at the cursor and its match |
 | `--bracket-rainbow-1` … `-6` | brackets by nesting depth (rainbow brackets) |
@@ -998,7 +999,9 @@ look), **Compact** (a dense frame mixed from any editor theme),
 **Winamp Classic** (a brushed-metal player window with LCD content),
 **Bridge** (a starship console, with its own editor theme and font), and
 **Slate** with **Slate Light** (calm neutrals, Inter and one indigo accent,
-the work in an inset card, each with its own editor theme). Pick one
+the work in an inset card, each with its own editor theme), and **System Manual**
+(a 1984 system guide in 1-bit: pinstriped windows, push buttons, stippled
+fields and a bitmap font, Unifont). Pick one
 with **Select Skin…** in the palette or the skin button at the end of the top
 bar (moving through the list tries each on; Escape puts the last one back),
 or cycle with **Ctrl+Alt+T**. The choice is per browser; `?skin=default` in
@@ -1105,7 +1108,11 @@ the skin sets them. A plugin's panel (`.wpanel`) sets its own from them:
 font), `--w-mono` and `--w-mono-size` for what it lays out in cells or what
 is typed (raw rows, lists, trees, fields); a skin can set either pair on
 `.wpanel`. A font can come with the skin: an `@font-face` whose
-`src` is a file in its folder, as Bridge bundles Antonio.
+`src` is a file in its folder, as Bridge bundles Antonio. How the buffers' and
+plugins' drawn text shows bold and inline code is the skin's too:
+`--bold-weight` (default `bold`) and `--bold-shadow` (default none: a
+bitmap face can strike its glyph twice, `1px 0 currentColor`), and
+`--code-size` (inline code's size in a document, default `.88em`).
 
 **Rows.** The client's own lists and trees (`.ui-list`: the explorer,
 Settings' pages, the key bindings) are laid out by the page at a fixed
