@@ -65,6 +65,11 @@ Invoke-Scenario 'e2e: build log shows progress while up runs' `
 Invoke-Scenario 'e2e: cancel stops up and what it started' `
     all_tests.exe cancel_stops_up_and_what_it_started
 
+# `up` must be seen to end while lifecycle hooks after `waitFor` still run
+# (they hold whatever output handles reach them).
+Invoke-Scenario 'e2e: up ends before hooks after waitFor' `
+    all_tests.exe devcontainer_spec_conformance::wait_for_
+
 # 6. Control: the attach itself, which resolves `docker` on the process PATH.
 Invoke-Scenario 'control: attach only, no terminal' `
     all_tests.exe attach_via_fake_devcontainer_lands_container_authority
