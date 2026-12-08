@@ -176,19 +176,45 @@ pub fn lease_config_globals() -> Option<HarnessLease> {
 /// [`pin_data_dir`] replaces the env mutation with a *thread-local*
 /// redirection, so each test's persistence tree is private to it and no lock
 /// is needed: tests keep running in parallel and none of them can move
-/// another's store. The guard restores the previous value on drop, which
-/// matters under `--test-threads=1` (where every test shares the main thread)
-/// and for tests that pin more than once in sequence.
+/// another's store.
+///
+/// Every [`EditorTestHarness`](crate::common::harness::EditorTestHarness) pins
+/// its own `DirectoryContext::data_dir` for as long as it lives, so an editor's
+/// workspace saves land in the store its boot discovery reads, as they do in a
+/// real run (where both are the one frozen data directory). Unpinned, a
+/// harness saved to the user's real data directory while discovering in its
+/// own temp dir: a relaunch then never found its window, minted a new id, and
+/// restored whichever file for the folder looked freshest.
+///
+/// Pins nest as a per-thread stack: the innermost live pin is the data
+/// directory, and a pin that drops takes only its own entry away, whatever
+/// order pins drop in — two harnesses alive at once may go in either order.
 ///
 /// Hold the guard for as long as the editor it isolates is alive.
 #[must_use = "the data dir reverts as soon as the guard is dropped"]
 pub struct DataDirPin {
-    previous: Option<std::path::PathBuf>,
+    id: u64,
+}
+
+thread_local! {
+    /// This thread's live pins, innermost last, and the override that was in
+    /// place before the first of them (restored when the last one goes).
+    static DATA_DIR_PINS: std::cell::RefCell<(Vec<(u64, std::path::PathBuf)>, Option<std::path::PathBuf>)> =
+        const { std::cell::RefCell::new((Vec::new(), None)) };
 }
 
 impl Drop for DataDirPin {
     fn drop(&mut self) {
-        let _ = fresh::input::input_history::set_data_dir_override(self.previous.take());
+        DATA_DIR_PINS.with(|pins| {
+            let mut pins = pins.borrow_mut();
+            let (stack, base) = &mut *pins;
+            stack.retain(|(id, _)| *id != self.id);
+            let now = match stack.last() {
+                Some((_, dir)) => Some(dir.clone()),
+                None => base.take(),
+            };
+            let _ = fresh::input::input_history::set_data_dir_override(now);
+        });
     }
 }
 
@@ -199,6 +225,7 @@ impl Drop for DataDirPin {
 /// `Workspace::save` writes. Pass the same path as the `DirectoryContext`'s
 /// `data_dir` and boot discovery agrees with what was saved.
 pub fn pin_data_dir(dir: impl Into<std::path::PathBuf>) -> DataDirPin {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let dir = dir.into();
     // Created eagerly: a save writes into `<dir>/workspaces`, but a *read*
     // (boot discovery) of a directory that was never created should look like
@@ -206,8 +233,17 @@ pub fn pin_data_dir(dir: impl Into<std::path::PathBuf>) -> DataDirPin {
     // pin's contract ("this directory is your data dir") true for callers that
     // plant fixtures into it before building an editor.
     std::fs::create_dir_all(&dir).expect("create pinned data dir");
-    let previous = fresh::input::input_history::set_data_dir_override(Some(dir));
-    DataDirPin { previous }
+    let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    DATA_DIR_PINS.with(|pins| {
+        let mut pins = pins.borrow_mut();
+        let previous = fresh::input::input_history::set_data_dir_override(Some(dir.clone()));
+        let (stack, base) = &mut *pins;
+        if stack.is_empty() {
+            *base = previous;
+        }
+        stack.push((id, dir));
+    });
+    DataDirPin { id }
 }
 
 /// A `DirectoryContext` whose `data_dir` is the pinned data dir, both under

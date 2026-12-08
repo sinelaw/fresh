@@ -1563,6 +1563,8 @@ fn test_session_restore_terminal_active_buffer() {
     }
 
     let temp_dir = TempDir::new().unwrap();
+    // One data directory for every launch, as a user's relaunches share one.
+    let dir_context = fresh::config_io::DirectoryContext::for_testing(temp_dir.path());
     let project_dir = temp_dir.path().join("project");
     std::fs::create_dir(&project_dir).unwrap();
 
@@ -1572,11 +1574,12 @@ fn test_session_restore_terminal_active_buffer() {
 
     // First session: open file, open terminal, terminal should be active
     {
-        let mut harness = EditorTestHarness::with_config_and_working_dir(
+        let mut harness = EditorTestHarness::with_shared_dir_context(
             80,
             24,
             Config::default(),
             project_dir.clone(),
+            dir_context.clone(),
         )
         .unwrap();
 
@@ -1627,11 +1630,12 @@ fn test_session_restore_terminal_active_buffer() {
 
     // Second session: restore and verify terminal is still active
     {
-        let mut harness = EditorTestHarness::with_config_and_working_dir(
+        let mut harness = EditorTestHarness::with_shared_dir_context(
             80,
             24,
             Config::default(),
             project_dir.clone(),
+            dir_context.clone(),
         )
         .unwrap();
 

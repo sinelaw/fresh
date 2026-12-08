@@ -175,6 +175,18 @@ impl Record {
     }
 }
 
+/// Who takes up a workspace kept asleep in the registry.
+enum Waker<'a> {
+    /// The registry's own reasons (boot, the dock, a client's
+    /// `workspace.open`): on the authority given, else reached as the
+    /// registry keeps the host, with the trust the registry kept and the
+    /// folder's configuration.
+    Registry(Option<Arc<Authority>>),
+    /// An editor window, bringing its authority and its configuration (none:
+    /// the folder's). The window's trust decides, not the kept one.
+    Window(Arc<Authority>, Option<&'a Config>),
+}
+
 /// The dock's own file beside the registry: its folders.
 #[derive(Default, Serialize, Deserialize)]
 struct Dock {
@@ -492,6 +504,21 @@ impl Orchestrator {
                 .map(|dirs| Config::load_with_layers(&dirs, root))
                 .unwrap_or_default(),
         )
+    }
+
+    /// The configuration a workspace at `root` starts with: the window's
+    /// (`window`) when an editor window takes it up, whether the workspace
+    /// is new or kept asleep in the registry, else the editor's for the
+    /// folder. The window's can differ from the folder's (a `--config` file,
+    /// settings it was started with), and its workspace runs what it runs.
+    fn starting_config(&self, window: Option<&Config>, root: &Path) -> Arc<Config> {
+        match window {
+            Some(c) => {
+                crate::workspace_server::host::languages::configure(c);
+                Arc::new(c.clone())
+            }
+            None => self.config_for(root),
+        }
     }
 
     /// The folder whose configuration request `m` of client `client`
@@ -889,7 +916,7 @@ impl Orchestrator {
             .map(|(id, _)| id.clone())
             .collect();
         for id in agents {
-            match self.wake(&id, None) {
+            match self.wake(&id, Waker::Registry(None)) {
                 Ok(_) => {
                     self.held.lock().unwrap().insert(id);
                 }
@@ -913,17 +940,16 @@ impl Orchestrator {
         Ok(())
     }
 
-    /// Start asleep workspace `id`: on `host` when a window brings it,
-    /// else reached the way the registry keeps it. One that can't be stays
-    /// asleep, with why.
-    fn wake(&self, id: &WindowId, host: Option<Arc<Authority>>) -> Result<Arc<Workspace>> {
+    /// Start asleep workspace `id`, as `waker` takes it up. One that can't
+    /// be stays asleep, with why.
+    fn wake(&self, id: &WindowId, waker: Waker) -> Result<Arc<Workspace>> {
         let (r, _) = self
             .asleep
             .lock()
             .unwrap()
             .remove(id)
             .ok_or_else(|| err(Code::NotFound, format!("no workspace {id} asleep")))?;
-        match self.start(r.clone(), host) {
+        match self.start(r.clone(), waker) {
             Ok(s) => {
                 self.hub
                     .broadcast(&json!({"ev": "workspace.changed", "workspace": s.entry()}));
@@ -953,10 +979,20 @@ impl Orchestrator {
         }
     }
 
-    /// Reach a record's host (or take `host`, already reached), find its
-    /// root there and start following it.
-    fn start(&self, r: Record, host: Option<Arc<Authority>>) -> Result<Arc<Workspace>> {
+    /// Reach a record's host (or take the one `waker` brings, already
+    /// reached), find its root there and start following it.
+    fn start(&self, r: Record, waker: Waker) -> Result<Arc<Workspace>> {
         let root = PathBuf::from(&r.root);
+        // A window brings its own authority, whose trust is the window's:
+        // that decides (`Workspace::trusted`), as for a workspace new to the
+        // window, not what the record kept from its last session — which
+        // could be a level that session only held for itself. Its
+        // configuration is the window's too.
+        let by_window = matches!(waker, Waker::Window(..));
+        let (host, trusted, window) = match waker {
+            Waker::Registry(host) => (host, r.trusted, None),
+            Waker::Window(host, config) => (Some(host), true, config),
+        };
         let authority = match host {
             Some(h) => h,
             None => authority::connect_spec(&r.meta.host, &self.host_env.for_root(&root))
@@ -979,11 +1015,11 @@ impl Orchestrator {
         }
         let ws = Arc::new(Root { root, authority });
         let resume = r.meta.resume.clone();
-        let config = self.config_for(&ws.root);
+        let config = self.starting_config(window, &ws.root);
         let s = Workspace::new(
             r.seq,
             ws,
-            r.trusted,
+            trusted,
             r.meta,
             self.hub.clone(),
             &config,
@@ -995,8 +1031,9 @@ impl Orchestrator {
             .unwrap()
             .insert(s.id.clone(), s.clone());
         // Its agents take up where they left off (a restricted workspace
-        // runs none).
-        if r.trusted {
+        // runs none; a window's is as trusted as the window says).
+        let runs_agents = if by_window { s.trusted() } else { r.trusted };
+        if runs_agents {
             for cmd in &resume {
                 if let Err(e) =
                     s.open_terminal(msg::pty_size(120, 30, 0, 0), None, Some(cmd), Some(cmd))
@@ -1105,7 +1142,7 @@ impl Orchestrator {
                 }
                 (s, false)
             }
-            (None, Some(id)) => (self.wake(&id, Some(authority))?, false),
+            (None, Some(id)) => (self.wake(&id, Waker::Registry(Some(authority)))?, false),
             (None, None) => {
                 if let Some(id) = o.id {
                     if self.workspace(id).is_some() || self.asleep.lock().unwrap().contains_key(id)
@@ -1191,10 +1228,10 @@ impl Orchestrator {
     /// [`Self::release`]. One already open there (a browser's, another
     /// window's) is that workspace, so they share its documents, and the
     /// window's own backend is not needed. The window's workspace in the
-    /// registry, `stable_id`, asleep, is started on the window's backend. A
-    /// new one is configured as `config` (none: as the editor loads it for
-    /// the folder) and is not kept in the registry: it goes when its last
-    /// window does. It takes the window's id, unless a workspace still
+    /// registry, `stable_id`, asleep, is started on the window's backend.
+    /// Either way the window's workspace is configured as `config` (none: as
+    /// the editor loads it for the folder). A new one is not kept in the
+    /// registry: it goes when its last window does. It takes the window's id, unless a workspace still
     /// started has that id (the one the window had on another backend or
     /// folder, which something else still uses): one workspace per id, so
     /// that one is left as it is and the new one gets an id of its own.
@@ -1219,7 +1256,7 @@ impl Orchestrator {
         let asleep = self.asleep.lock().unwrap().contains_key(stable_id);
         if asleep {
             let id = stable_id;
-            match self.wake(id, Some(host.clone())) {
+            match self.wake(id, Waker::Window(host.clone(), config)) {
                 Ok(session) => {
                     *self.windows.lock().unwrap().entry(id.clone()).or_default() += 1;
                     return session;
@@ -1227,13 +1264,7 @@ impl Orchestrator {
                 Err(e) => tracing::warn!("workspace {id}: not started for its window: {e:#}"),
             }
         }
-        let config = match config {
-            Some(c) => {
-                crate::workspace_server::host::languages::configure(c);
-                Arc::new(c.clone())
-            }
-            None => self.config_for(&root),
-        };
+        let config = self.starting_config(config, &root);
         let ws = Arc::new(Root {
             root,
             authority: host,
@@ -1662,7 +1693,9 @@ impl Orchestrator {
         };
         let s = match self.workspace(&id) {
             Some(s) => s,
-            None if self.asleep.lock().unwrap().contains_key(&id) => self.wake(&id, None)?,
+            None if self.asleep.lock().unwrap().contains_key(&id) => {
+                self.wake(&id, Waker::Registry(None))?
+            }
             None => fail!(NotFound, "no workspace {id}"),
         };
         self.hub.join(client, &id)?;
@@ -3050,7 +3083,7 @@ pub(crate) mod tests {
         // One that cannot be started stays asleep, with why, to retry.
         let d2_path = d2.path().to_path_buf();
         drop(d2);
-        assert!(orch.wake(&w2, None).is_err());
+        assert!(orch.wake(&w2, Waker::Registry(None)).is_err());
         let failed = orch
             .list()
             .into_iter()
@@ -3058,7 +3091,7 @@ pub(crate) mod tests {
             .unwrap();
         assert!(failed["error"].as_str().unwrap().contains("not a folder"));
         std::fs::create_dir_all(&d2_path).unwrap();
-        let back = orch.wake(&w2, None).unwrap();
+        let back = orch.wake(&w2, Waker::Registry(None)).unwrap();
         assert_eq!(back.status()["trusted"], false, "as it was");
         // A new workspace's id is minted after theirs; deleting a folder
         // moves its workspaces up.

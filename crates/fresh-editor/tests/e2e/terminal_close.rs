@@ -313,6 +313,8 @@ fn test_closed_terminal_not_restored_from_session() {
     use tempfile::TempDir;
 
     let temp_dir = TempDir::new().unwrap();
+    // One data directory for every launch, as a user's relaunches share one.
+    let dir_context = fresh::config_io::DirectoryContext::for_testing(temp_dir.path());
     let project_dir = temp_dir.path().join("project");
     std::fs::create_dir(&project_dir).unwrap();
 
@@ -321,11 +323,12 @@ fn test_closed_terminal_not_restored_from_session() {
 
     // First session: open file, open terminal, close terminal, save session
     {
-        let mut harness = EditorTestHarness::with_config_and_working_dir(
+        let mut harness = EditorTestHarness::with_shared_dir_context(
             120,
             30,
             Config::default(),
             project_dir.clone(),
+            dir_context.clone(),
         )
         .unwrap();
 
@@ -372,11 +375,12 @@ fn test_closed_terminal_not_restored_from_session() {
 
     // Second session: restore and verify terminal doesn't come back
     {
-        let mut harness = EditorTestHarness::with_config_and_working_dir(
+        let mut harness = EditorTestHarness::with_shared_dir_context(
             120,
             30,
             Config::default(),
             project_dir.clone(),
+            dir_context.clone(),
         )
         .unwrap();
 

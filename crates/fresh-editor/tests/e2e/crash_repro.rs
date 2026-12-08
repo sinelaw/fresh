@@ -631,6 +631,8 @@ fn test_saved_at_index_out_of_bounds_after_undo_and_edit() {
 #[test]
 fn test_issue_1278_crash_workspace_deleted_file() {
     let temp_dir = TempDir::new().unwrap();
+    // One data directory for every launch, as a user's relaunches share one.
+    let dir_context = fresh::config_io::DirectoryContext::for_testing(temp_dir.path());
     let project_dir = temp_dir.path().join("project");
     fs::create_dir(&project_dir).unwrap();
 
@@ -641,11 +643,12 @@ fn test_issue_1278_crash_workspace_deleted_file() {
 
     // Session 1: open somefile.txt and save workspace
     {
-        let mut harness = EditorTestHarness::with_config_and_working_dir(
+        let mut harness = EditorTestHarness::with_shared_dir_context(
             80,
             24,
             Config::default(),
             project_dir.clone(),
+            dir_context.clone(),
         )
         .unwrap();
 
@@ -660,11 +663,12 @@ fn test_issue_1278_crash_workspace_deleted_file() {
     // Session 2: open a different file via startup() (mirrors production path).
     // Before the fix this panics at buffer_management.rs:195.
     {
-        let mut harness = EditorTestHarness::with_config_and_working_dir(
+        let mut harness = EditorTestHarness::with_shared_dir_context(
             80,
             24,
             Config::default(),
             project_dir.clone(),
+            dir_context.clone(),
         )
         .unwrap();
 

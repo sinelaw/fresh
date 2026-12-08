@@ -8,9 +8,11 @@
 //! workspace file is allowed to contain) is in
 //! `tests/workspace_persistence_gates.rs`.
 
+use crate::common::global_state::isolated_dir_context;
 use crate::common::harness::EditorTestHarness;
 use crossterm::event::{KeyCode, KeyModifiers};
 use fresh::config::Config;
+use fresh::config_io::DirectoryContext;
 use std::fs;
 use std::path::{Path, PathBuf};
 use tempfile::TempDir;
@@ -23,12 +25,15 @@ fn write_commit_editmsg(project_dir: &Path, content: &str) -> PathBuf {
     msg
 }
 
-fn project_harness(project_dir: &Path) -> EditorTestHarness {
-    EditorTestHarness::with_config_and_working_dir(
+/// One launch of the editor on `project_dir`, with the data directory every
+/// launch of the test shares (`isolated_dir_context`), as a user's do.
+fn project_harness(project_dir: &Path, dir_context: &DirectoryContext) -> EditorTestHarness {
+    EditorTestHarness::with_shared_dir_context(
         100,
         24,
         Config::default(),
         project_dir.to_path_buf(),
+        dir_context.clone(),
     )
     .unwrap()
 }
@@ -43,6 +48,7 @@ const REGENERATED: &str = "\n# Please enter the commit message for your changes.
 #[test]
 fn test_commit_editmsg_reopens_at_start_after_regeneration() {
     let temp = TempDir::new().unwrap();
+    let (dir_context, _data_dir) = isolated_dir_context(temp.path());
     let project_dir = temp.path().join("repo");
     fs::create_dir(&project_dir).unwrap();
     let msg = write_commit_editmsg(&project_dir, "First message\nsecond line\nthird line\n");
@@ -50,7 +56,7 @@ fn test_commit_editmsg_reopens_at_start_after_regeneration() {
     // Session 1: move the cursor off the first line, then quit the way the
     // editor does — flushing per-file state.
     {
-        let mut harness = project_harness(&project_dir);
+        let mut harness = project_harness(&project_dir, &dir_context);
         harness.open_file(&msg).unwrap();
         harness.send_key(KeyCode::Down, KeyModifiers::NONE).unwrap();
         harness.send_key(KeyCode::Down, KeyModifiers::NONE).unwrap();
@@ -63,7 +69,7 @@ fn test_commit_editmsg_reopens_at_start_after_regeneration() {
 
     // Session 2: the stale offset must not be applied to the new content.
     {
-        let mut harness = project_harness(&project_dir);
+        let mut harness = project_harness(&project_dir, &dir_context);
         harness.open_file(&msg).unwrap();
         harness.render().unwrap();
         assert!(
@@ -100,13 +106,14 @@ fn test_restore_ignores_poisoned_git_file_state_in_workspace() {
     use fresh::workspace::{SerializedTabRef, Workspace};
 
     let temp = TempDir::new().unwrap();
+    let (dir_context, _data_dir) = isolated_dir_context(temp.path());
     let project_dir = temp.path().join("repo");
     fs::create_dir(&project_dir).unwrap();
     let regular = project_dir.join("notes.txt");
     fs::write(&regular, "regular file\n").unwrap();
 
     {
-        let mut harness = project_harness(&project_dir);
+        let mut harness = project_harness(&project_dir, &dir_context);
         harness.open_file(&regular).unwrap();
         harness.editor_mut().save_workspace().unwrap();
     }
@@ -141,7 +148,7 @@ fn test_restore_ignores_poisoned_git_file_state_in_workspace() {
     write_commit_editmsg(&project_dir, REGENERATED);
 
     {
-        let mut harness = project_harness(&project_dir);
+        let mut harness = project_harness(&project_dir, &dir_context);
         let restored = harness.editor_mut().try_restore_workspace().unwrap();
         assert!(restored, "workspace should have been restored");
         harness.render().unwrap();

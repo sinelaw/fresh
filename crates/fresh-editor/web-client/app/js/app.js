@@ -246,9 +246,10 @@ export class App {
     this.killRing = [];
     this.metrics = { cw: 8, lh: 18 };
     this.status = "";
-    // A tab being dragged: whether it moved far enough to be a drag, where it
-// would drop (a list of at most one), and the move that said so (its time).
-/** type TabDrag = {dragging: Boolean, over: TabDrop[], claimed: Number} */
+    // A tab being dragged: its view, whether it moved far enough to be a
+// drag, where it would drop (a list of at most one), and the move that said
+// so (its time).
+/** type TabDrag = {view: View, dragging: Boolean, over: TabDrop[], claimed: Number} */
 
 // The status bar's facts, and what they say (to redraw only when that
     // changes).
@@ -716,7 +717,8 @@ export class App {
   // A split: its tabs, its surface (or a terminal's screen), each its own
   // element the page places; active while it has the editor's keys, `max`
   // while maximized, `panel` as a buffer group's panel, `terminal` while it
-  // shows a terminal. A tab dragged over it marks where it would drop.
+  // shows a terminal. A tab dragged over it marks where it would drop: all
+  // of it, or the half a new split on that side would take.
   /** method paneView(b: Builder, pane: Pane, flex: String) => Undefined */
   paneView(b, pane, flex) {
     const drop = this.tabDrag.flatMap((t) => t.over).filter((d) => d.pane === pane);
@@ -726,14 +728,14 @@ export class App {
     if (this.win.maximized.includes(pane)) cls.push("max");
     if (pane.panelOf.length > 0) cls.push("panel");
     if (pane.showsTerminal()) cls.push("terminal");
-    if (drop.some((d) => d.side === "into")) cls.push("drop-into");
+    for (const d of drop.filter((x) => x.tab === -1)) cls.push(`drop-${d.side}`);
     b.open("div", `pane-${pane.id}`, cls.join(" "));
     b.style("flex", flex);
     b.on("resize", (e) => { pane.box = boxOf(e); });
-    // Dragged over (not over one of its tabs): into it. Not into a group's
-    // panel: its tabs are the group's.
-    b.on("pointermove", (e) => { if (pane.panelOf.length === 0) this.dragOver(e, { pane, index: pane.views.length, tab: -1, side: "into" }); });
-    pane.tabsView(b, drop, (e, d) => { this.dragOver(e, d); });
+    // Dragged over (not over its tabs): near an edge, a new split on that
+    // side; else into it. Not a group's panel: its tabs are the group's.
+    b.on("pointermove", (e) => { if (pane.panelOf.length === 0) this.dragOver(e, this.tabDrop(e, pane)); });
+    pane.tabsView(b, drop, (e, d) => { this.dragOver(e, [d]); });
     b.place("surface", pane.surfaceEl);
     b.place("term", pane.termEl);
     b.close();
@@ -1325,17 +1327,20 @@ export class App {
   // ------------------------------------------------------------- tabs
 
   // A press on a tab shows it. Dragged a few pixels, the tab moves: along
-  // its strip to where it is dropped, or to another split — onto its tabs
-  // (at that place) or its text (at the end). The drop place is marked on
-  // the tab it lands beside (`.drop-before` / `.drop-after`) or the split
-  // (`.drop-into`).
+  // its strip to where it is dropped, to another split — onto its tabs (at
+  // that place) or its text (at the end) — or, dropped near an edge of a
+  // split's text, to a new split on that side of it, as the terminal
+  // editor's drag does. The drop place is marked on the tab it lands beside
+  // (`.drop-before` / `.drop-after`), the split (`.drop-into`), or the half
+  // of it the new split takes (`.drop-left`, `.drop-right`, `.drop-top`,
+  // `.drop-bottom`).
   /** method tabPress(e: Ev, pane: Pane, v: View) => Undefined */
   tabPress(e, pane, v) {
     this.keep(v);
     pane.show(v.buf, false);
     this.focusPane(pane);
     /** const d: TabDrag */
-    const d = { dragging: false, over: [], claimed: -1 };
+    const d = { view: v, dragging: false, over: [], claimed: -1 };
     this.tabDrag = [d];
     drag(e, (m) => {
       if (!d.dragging && Math.hypot(m.clientX - e.clientX, m.clientY - e.clientY) < 5) return;
@@ -1351,18 +1356,63 @@ export class App {
       document.documentElement.classList.remove("tab-dragging");
       this.tabDrag = [];
       this.chrome.mark();
-      if (d.dragging) for (const t of d.over) this.moveView(v, t.pane, t.index);
+      if (!d.dragging) return;
+      for (const t of d.over) {
+        if (t.tab === -1 && t.side !== "into") this.splitFromTab(v, t.pane, t.side);
+        else this.moveView(v, t.pane, t.index);
+      }
     });
   }
-  // A tab being dragged is over `place`: the first to hear a move (a tab,
-  // then the split it is in) says where it would drop.
-  /** method dragOver(e: Ev, place: TabDrop) => Undefined */
+  // A tab being dragged is over `place` (a list of at most one; none: it
+  // would not drop there): the first to hear a move (a tab, its strip, then
+  // the split it is in) says where it would drop.
+  /** method dragOver(e: Ev, place: TabDrop[]) => Undefined */
   dragOver(e, place) {
     for (const d of this.tabDrag) {
       if (!d.dragging || d.claimed === e.timeStamp) continue;
       d.claimed = e.timeStamp;
-      d.over = [place];
+      d.over = place;
     }
+  }
+  // Where a tab dragged over split `pane` (not over its tabs) would drop, as
+  // the terminal editor decides it (tab_drag.rs): within a quarter of its
+  // width of its left or right edge, then of its height of its top or
+  // bottom, a new split on that side; else into it — nowhere in the split
+  // the tab is in, where it already is. A split's only tab makes no new
+  // split beside it: it would leave its split empty.
+  /** method tabDrop(e: Ev, pane: Pane) => TabDrop[] */
+  tabDrop(e, pane) {
+    const into = { pane, index: pane.views.length, tab: -1, side: "into" };
+    const edge = (side) => ({ pane, index: 0, tab: -1, side });
+    const x = e.clientX - e.targetLeft;
+    const y = e.clientY - e.targetTop;
+    const w = e.targetWidth;
+    const h = e.targetHeight;
+    const ex = Math.max(24, w * 0.25);
+    const ey = Math.max(24, h * 0.25);
+    const side = x < ex ? "left" : x >= w - ex ? "right" : y < ey ? "top" : y >= h - ey ? "bottom" : "into";
+    const own = this.tabDrag.filter((d) => d.view.pane === pane);
+    if (side === "into") return own.length > 0 ? [] : [into];
+    if (own.length > 0 && pane.views.length === 1) return [];
+    return [edge(side)];
+  }
+  // Tab `v` dropped against side `side` ("left", "right", "top", "bottom")
+  // of split `to`: a new split there, taking half of it, shows it — a new
+  // view of its buffer keeping its cursors, scroll, mode and folds — and
+  // takes the keys. Its old split loses it, closing when left with no tabs.
+  /** method splitFromTab(v: View, to: Pane, side: String) => Undefined */
+  splitFromTab(v, to, side) {
+    const from = v.pane;
+    if (!this.win.hasPane(to)) return;
+    const np = this.splitAt([to], side === "left" || side === "right" ? "h" : "v", 0.5, side === "left" || side === "top", []);
+    copyTab(v, np, 0);
+    np.show(v.buf, false);
+    from.closeView(v);
+    this.closeGroupsOutOfTabs(this.win);
+    if (from.views.length === 0 && from.panelOf.length === 0 && leavesOf(this.win.layoutTree).length > 1) this.closePane(from);
+    this.focusPane(np);
+    this.renderAll();
+    this.win.memory.remember();
   }
   // Move view `v` to place `index` among the tabs of `to`. In another split
   // it is a new view of the buffer there, keeping its cursors, scroll,

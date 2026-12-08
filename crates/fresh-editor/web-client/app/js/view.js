@@ -342,8 +342,10 @@ export function copyTab(v, to, index) {
 /** type MouseAt = {x: Number, y: Number, button: Number, shift: Boolean} */
 
 // Where a dragged tab would drop: in split `pane`, at `index` among its
-// tabs; over its tab `tab` (on its `side`, "before" or "after"), or into the
-// split (`tab` -1, `side` "into").
+// tabs; over its tab `tab` (on its `side`, "before" or "after"), into the
+// split (`tab` -1, `side` "into"), or against an edge of it (`tab` -1,
+// `side` "left", "right", "top" or "bottom": a new split on that side,
+// taking half of it).
 /** type TabDrop = {pane: Pane, index: Number, tab: Number, side: String} */
 
 // A plugin's buffer group (`createGroup`, app.js): its panels, each a
@@ -591,6 +593,8 @@ export class Pane {
     // A buffer group's panel has no tabs: the group's (or the buffer's it
     // is shown in) is the split's.
     if (this.panelOf.length > 0) { b.close(); return; }
+    // Dragged over the strip past its tabs: at its end.
+    b.on("pointermove", (e) => { dragOver(e, { pane: this, index: this.views.length, tab: -1, side: "into" }); });
     const names = this.views.map((v) => v.buf.name);
     const grouped = this.groupShown.length > 0;
     const inTab = (v) => this.groupShown.some((g) => g.tabOf.includes(v.buf));

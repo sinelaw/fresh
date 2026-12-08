@@ -761,6 +761,12 @@ pub struct EditorTestHarness {
     /// pin cannot change what this editor renders. Declared last: it is
     /// released only once the editor is gone.
     _globals_lease: Option<crate::common::global_state::HarnessLease>,
+
+    /// This editor's data directory, pinned for the editor's life
+    /// (`global_state::pin_data_dir`): its workspace saves go where its boot
+    /// discovery looks, its `DirectoryContext::data_dir`, as one data
+    /// directory serves both in a real run.
+    _data_dir_pin: crate::common::global_state::DataDirPin,
 }
 
 impl Drop for EditorTestHarness {
@@ -945,6 +951,8 @@ impl EditorTestHarness {
             )
         });
         t.phase("dir_context");
+        // Before the editor exists: building it already reads the store.
+        let data_dir_pin = crate::common::global_state::pin_data_dir(dir_context.data_dir.clone());
 
         // Create TestTimeSource for controllable time in tests
         let test_time_source = Arc::new(TestTimeSource::new());
@@ -1139,6 +1147,7 @@ impl EditorTestHarness {
             term_height: height,
             _teardown_stall: None,
             _globals_lease: globals_lease,
+            _data_dir_pin: data_dir_pin,
         };
         t.finish();
         Ok(h)
