@@ -110,5 +110,5 @@ jobs:
           key: ${{ steps.bins.outputs.cache-primary-key }}
 
       - name: Run scenarios
-        timeout-minutes: 25
+        timeout-minutes: 40
         run: scripts/windows-repro/scenarios.ps1 -Bin repro-bin

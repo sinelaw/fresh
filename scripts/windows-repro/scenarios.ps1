@@ -12,15 +12,25 @@ $Bin = Resolve-Path (Join-Path $repo $Bin)
 $crate = Join-Path $repo 'crates\fresh-editor'
 $results = [System.Collections.Generic.List[object]]::new()
 
+# A scenario still running after this long is stopped (with what it
+# started) and counts as failed, so one hang does not keep the rest from
+# running. The tests' own waits are open-ended by design (CONTRIBUTING.md).
+$scenarioTimeoutMs = 5 * 60 * 1000
+
 function Invoke-Scenario {
     param([string]$Name, [string]$Exe, [string]$Filter)
     Write-Host "::group::$Name"
-    Push-Location $crate
-    & (Join-Path $Bin $Exe) $Filter --nocapture --test-threads=1 2>&1 | Out-Host
-    $code = $LASTEXITCODE
-    Pop-Location
+    $p = Start-Process -FilePath (Join-Path $Bin $Exe) -WorkingDirectory $crate `
+        -ArgumentList "$Filter --nocapture --test-threads=1" -NoNewWindow -PassThru
+    # Keeps the process handle, without which ExitCode is never read.
+    $null = $p.Handle
+    if ($p.WaitForExit($scenarioTimeoutMs)) {
+        $got = if ($p.ExitCode -eq 0) { 'PASS' } else { 'FAIL' }
+    } else {
+        taskkill /T /F /PID $p.Id | Out-Host
+        $got = 'FAIL (timed out)'
+    }
     Write-Host '::endgroup::'
-    $got = if ($code -eq 0) { 'PASS' } else { 'FAIL' }
     $results.Add([pscustomobject]@{ Scenario = $Name; Result = $got })
 }
 
