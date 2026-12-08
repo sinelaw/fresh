@@ -173,6 +173,81 @@ impl EventListener for PtyWriteListener {
     }
 }
 
+/// A color scheme request a program makes (see [`ColorSchemeScanner`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ColorSchemeRequest {
+    /// Tell it, or stop telling it, when the pane turns light or dark
+    /// (`CSI ? 2031 h` / `l`; a reset, `ESC c`, stops it).
+    Updates(bool),
+    /// Say whether the pane is light or dark now (`CSI ? 996 n`).
+    Query,
+}
+
+/// Incremental scanner for the color scheme requests in the raw PTY stream
+/// (the convention Contour started and kitty, Ghostty and Neovim follow):
+/// `CSI ? … 2031 … h` / `l` among a mode list, `CSI ? 996 n`, and a reset.
+/// The emulator we embed knows none of them. Sequences can straddle reads,
+/// so it resumes where the last chunk left off.
+#[derive(Debug, Default)]
+struct ColorSchemeScanner {
+    state: ColorSchemeState,
+    /// The parameters read so far, of a `CSI ?` sequence.
+    params: Vec<u8>,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+enum ColorSchemeState {
+    #[default]
+    Ground,
+    Esc,
+    Csi,
+    Private,
+}
+
+/// More parameter bytes than any request here has: a sequence this long is
+/// none of them.
+const COLOR_SCHEME_PARAMS_MAX: usize = 64;
+
+impl ColorSchemeScanner {
+    fn feed(&mut self, data: &[u8], out: &mut Vec<ColorSchemeRequest>) {
+        use ColorSchemeState::*;
+        for &b in data {
+            self.state = match (self.state, b) {
+                (_, 0x1b) => Esc,
+                (Esc, b'[') => Csi,
+                (Esc, b'c') => {
+                    out.push(ColorSchemeRequest::Updates(false));
+                    Ground
+                }
+                (Csi, b'?') => {
+                    self.params.clear();
+                    Private
+                }
+                (Private, b'0'..=b'9' | b';') if self.params.len() < COLOR_SCHEME_PARAMS_MAX => {
+                    self.params.push(b);
+                    Private
+                }
+                (Private, b'h' | b'l' | b'n') => {
+                    self.finish(b, out);
+                    Ground
+                }
+                _ => Ground,
+            };
+        }
+    }
+
+    fn finish(&mut self, last: u8, out: &mut Vec<ColorSchemeRequest>) {
+        let mut params = self.params.split(|&b| b == b';');
+        match last {
+            b'h' | b'l' if params.any(|p| p == b"2031") => {
+                out.push(ColorSchemeRequest::Updates(last == b'h'));
+            }
+            b'n' if self.params == b"996" => out.push(ColorSchemeRequest::Query),
+            _ => {}
+        }
+    }
+}
+
 /// Incremental scanner that extracts the working directory a shell reports via
 /// the OSC 7 escape sequence (`ESC ] 7 ; file://host/path BEL`, or terminated
 /// by `ST` = `ESC \`).
@@ -564,6 +639,12 @@ pub struct TerminalState {
     /// The pane's colors, shared with the event listener that answers color
     /// queries.
     colors: Arc<Mutex<TerminalColors>>,
+    /// Reads the program's color scheme requests out of the stream: the
+    /// emulator knows neither (see [`ColorSchemeScanner`]).
+    color_scheme: ColorSchemeScanner,
+    /// The program asked to be told when the pane turns light or dark
+    /// (`CSI ? 2031 h`).
+    color_scheme_updates: bool,
     /// The bells rung, counted by the event listener.
     bells: Arc<std::sync::atomic::AtomicU64>,
     /// OSC 7577 state; `None` when this terminal got no token.
@@ -720,6 +801,8 @@ impl TerminalState {
             osc_activity: OscActivityScanner::default(),
             graphics: TerminalGraphics::default(),
             colors,
+            color_scheme: ColorSchemeScanner::default(),
+            color_scheme_updates: false,
             bells,
             program_resume: None,
             program_resume_scanner: Default::default(),
@@ -760,6 +843,29 @@ impl TerminalState {
     pub fn set_colors(&mut self, colors: TerminalColors) {
         if let Ok(mut c) = self.colors.lock() {
             *c = colors;
+        }
+    }
+
+    /// The colors the pane is drawn in, and answers with.
+    pub fn pane_colors(&self) -> super::colors::PaneColors {
+        self.colors.lock().map(|c| c.get()).unwrap_or_default()
+    }
+
+    /// The pane's colors changed: a program that asked to be told
+    /// (`CSI ? 2031 h`) is, among its answers (drain them with
+    /// [`Self::drain_pty_write_queue`]).
+    pub fn colors_changed(&self) {
+        if self.color_scheme_updates {
+            self.queue_color_scheme_report();
+        }
+    }
+
+    /// Whether the pane is dark or light, as a program that follows the
+    /// terminal's look reads it (`CSI ? 997 ; 1 n`: dark; `2`: light).
+    fn queue_color_scheme_report(&self) {
+        let scheme = if self.pane_colors().is_dark() { 1 } else { 2 };
+        if let Ok(mut queue) = self.pty_write_queue.lock() {
+            queue.push(format!("\x1b[?997;{scheme}n"));
         }
     }
 
@@ -882,6 +988,17 @@ impl TerminalState {
                     queue.push(reply);
                 }
             });
+
+        // The color scheme's requests, which the emulator drops: being
+        // told of changes (mode 2031), and asking it now (`CSI ? 996 n`).
+        let mut requests = Vec::new();
+        self.color_scheme.feed(data, &mut requests);
+        for request in requests {
+            match request {
+                ColorSchemeRequest::Updates(on) => self.color_scheme_updates = on,
+                ColorSchemeRequest::Query => self.queue_color_scheme_report(),
+            }
+        }
         // The parser may have emitted OSC title events (0/1/2) into the
         // listener's pending slot during `advance`. Apply the latest so
         // the stored title reflects what the program requested.
@@ -1861,58 +1978,14 @@ fn color_to_rgb(color: &alacritty_terminal::vte::ansi::Color) -> Option<(u8, u8,
 
     match color {
         Color::Spec(rgb) => Some((rgb.r, rgb.g, rgb.b)),
-        Color::Named(named) => {
-            // Convert named colors to RGB
-            // Using standard ANSI color palette
-            let rgb = match named {
-                alacritty_terminal::vte::ansi::NamedColor::Black => (0, 0, 0),
-                alacritty_terminal::vte::ansi::NamedColor::Red => (205, 49, 49),
-                alacritty_terminal::vte::ansi::NamedColor::Green => (13, 188, 121),
-                alacritty_terminal::vte::ansi::NamedColor::Yellow => (229, 229, 16),
-                alacritty_terminal::vte::ansi::NamedColor::Blue => (36, 114, 200),
-                alacritty_terminal::vte::ansi::NamedColor::Magenta => (188, 63, 188),
-                alacritty_terminal::vte::ansi::NamedColor::Cyan => (17, 168, 205),
-                alacritty_terminal::vte::ansi::NamedColor::White => (229, 229, 229),
-                alacritty_terminal::vte::ansi::NamedColor::BrightBlack => (102, 102, 102),
-                alacritty_terminal::vte::ansi::NamedColor::BrightRed => (241, 76, 76),
-                alacritty_terminal::vte::ansi::NamedColor::BrightGreen => (35, 209, 139),
-                alacritty_terminal::vte::ansi::NamedColor::BrightYellow => (245, 245, 67),
-                alacritty_terminal::vte::ansi::NamedColor::BrightBlue => (59, 142, 234),
-                alacritty_terminal::vte::ansi::NamedColor::BrightMagenta => (214, 112, 214),
-                alacritty_terminal::vte::ansi::NamedColor::BrightCyan => (41, 184, 219),
-                alacritty_terminal::vte::ansi::NamedColor::BrightWhite => (255, 255, 255),
-                alacritty_terminal::vte::ansi::NamedColor::Foreground => return None,
-                alacritty_terminal::vte::ansi::NamedColor::Background => return None,
-                alacritty_terminal::vte::ansi::NamedColor::Cursor => return None,
-                _ => return None,
-            };
-            Some(rgb)
-        }
+        // The 16 ANSI colors: the palette every client draws them in.
+        Color::Named(named) => super::colors::ANSI_PALETTE.get(*named as usize).copied(),
         Color::Indexed(idx) => {
             // Convert 256-color index to RGB
             // Standard 256-color palette
             let idx = *idx as usize;
             if idx < 16 {
-                // Standard colors (same as named)
-                let colors = [
-                    (0, 0, 0),       // Black
-                    (205, 49, 49),   // Red
-                    (13, 188, 121),  // Green
-                    (229, 229, 16),  // Yellow
-                    (36, 114, 200),  // Blue
-                    (188, 63, 188),  // Magenta
-                    (17, 168, 205),  // Cyan
-                    (229, 229, 229), // White
-                    (102, 102, 102), // Bright Black
-                    (241, 76, 76),   // Bright Red
-                    (35, 209, 139),  // Bright Green
-                    (245, 245, 67),  // Bright Yellow
-                    (59, 142, 234),  // Bright Blue
-                    (214, 112, 214), // Bright Magenta
-                    (41, 184, 219),  // Bright Cyan
-                    (255, 255, 255), // Bright White
-                ];
-                Some(colors[idx])
+                Some(super::colors::ANSI_PALETTE[idx])
             } else if idx < 232 {
                 // 216 color cube (6x6x6)
                 let idx = idx - 16;
@@ -3101,5 +3174,49 @@ mod color_query_tests {
             t.drain_pty_write_queue(),
             vec!["\x1b]11;rgb:0000/0000/0000\x07".to_string()]
         );
+    }
+
+    /// A program that follows the terminal's light or dark look asks it
+    /// (`CSI ? 996 n`) and asks to be told of changes (mode 2031, among
+    /// others in one list); the requests may come split anywhere, and a
+    /// reset stops the telling.
+    #[test]
+    fn color_scheme_requests_are_answered() {
+        let mut t = TerminalState::new(20, 5);
+        let colors = TerminalColors::new();
+        t.set_colors(colors.clone());
+        // Dark (the default background).
+        t.process_output(b"\x1b[?99");
+        t.process_output(b"6n");
+        assert_eq!(t.drain_pty_write_queue(), vec!["\x1b[?997;1n".to_string()]);
+
+        // Not asked to be told yet: a change says nothing.
+        let light = PaneColors {
+            foreground: (0, 0, 0),
+            background: (255, 255, 250),
+        };
+        colors.set(light);
+        t.colors_changed();
+        assert!(t.drain_pty_write_queue().is_empty());
+
+        t.process_output(b"\x1b[?1049;20");
+        t.process_output(b"31h");
+        colors.set(PaneColors::default());
+        t.colors_changed();
+        assert_eq!(t.drain_pty_write_queue(), vec!["\x1b[?997;1n".to_string()]);
+
+        // Stopped by the program, then by a reset.
+        t.process_output(b"\x1b[?2031l");
+        t.colors_changed();
+        assert!(t.drain_pty_write_queue().is_empty());
+        t.process_output(b"\x1b[?2031h\x1bc");
+        colors.set(light);
+        t.colors_changed();
+        assert!(t.drain_pty_write_queue().is_empty());
+
+        // Other private modes and reports are none of these.
+        t.process_output(b"\x1b[?2032h\x1b[?9960n\x1b[?20311h");
+        t.colors_changed();
+        assert!(t.drain_pty_write_queue().is_empty());
     }
 }

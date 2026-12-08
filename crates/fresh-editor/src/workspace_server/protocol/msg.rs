@@ -1064,6 +1064,53 @@ fn default_rows() -> u16 {
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct TermOpened {
     pub term: u64,
+    /// The colors its workspace's terminals are drawn in.
+    pub colors: TermPaneColors,
+}
+
+/// The colors a workspace's terminals are drawn in, by every client, and
+/// what their programs are told when they ask (`OSC 10/11/12 ; ?`, and
+/// `OSC 4 ; n ; ?` for the 16 ANSI colors), so the answer is what shows.
+/// Each `[r, g, b]`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct TermPaneColors {
+    pub foreground: [u8; 3],
+    pub background: [u8; 3],
+    /// The 16 ANSI colors: black, red, green, yellow, blue, magenta, cyan,
+    /// white, then their bright forms.
+    pub palette: [[u8; 3]; 16],
+}
+
+impl From<crate::services::terminal::PaneColors> for TermPaneColors {
+    fn from(c: crate::services::terminal::PaneColors) -> Self {
+        let rgb = |(r, g, b): (u8, u8, u8)| [r, g, b];
+        Self {
+            foreground: rgb(c.foreground),
+            background: rgb(c.background),
+            palette: crate::services::terminal::ANSI_PALETTE.map(rgb),
+        }
+    }
+}
+
+impl TermPaneColors {
+    /// Its foreground and background (its palette is every pane's).
+    pub fn pane(&self) -> crate::services::terminal::PaneColors {
+        let rgb = |[r, g, b]: [u8; 3]| (r, g, b);
+        crate::services::terminal::PaneColors {
+            foreground: rgb(self.foreground),
+            background: rgb(self.background),
+        }
+    }
+}
+
+/// The colors a client draws its workspace's terminals in, from its theme:
+/// every client draws them in these from now on, and their programs are
+/// told these. With several clients, the last to say wins, as with a
+/// terminal's size.
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct TermColorsSet {
+    pub foreground: [u8; 3],
+    pub background: [u8; 3],
 }
 
 /// Input for a terminal: `data` as text, or `data64` as base64 bytes.
@@ -2387,6 +2434,7 @@ requests! {
     TermOpen = "term.open" -> TermOpened;
     TermInput = "term.input" -> Empty;
     TermResize = "term.resize" -> Empty;
+    TermColorsSet = "term.colors" -> Empty;
     TermClose = "term.close" -> Empty;
     TermProcessesGet = "term.processes" -> TermProcesses;
 
@@ -2544,6 +2592,13 @@ pub struct TermData {
     pub data: String,
 }
 
+/// A terminal's colors changed (one event per terminal of the workspace).
+#[derive(Debug, Clone, Deserialize, TS)]
+pub struct TermColors {
+    pub term: u64,
+    pub colors: TermPaneColors,
+}
+
 /// What an event is about, for routing it to whoever follows that.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Route {
@@ -2566,6 +2621,8 @@ pub enum Event {
     TermExit {
         term: u64,
     },
+    /// The colors its workspace's terminals are drawn in changed.
+    TermColors(TermColors),
     SearchFound(SearchFound),
     /// Anything else, as it came.
     Other(Value),
@@ -2583,6 +2640,7 @@ impl Event {
             Some("proc.data") => read(&v).map(Event::ProcData),
             Some("proc.exit") => read(&v).map(Event::ProcExit),
             Some("term.data") => read(&v).map(Event::TermData),
+            Some("term.colors") => read(&v).map(Event::TermColors),
             Some("search.found") => read(&v).map(Event::SearchFound),
             Some("term.exit") => v
                 .get("term")
@@ -2601,6 +2659,7 @@ impl Event {
             Event::ProcExit(e) => Some(Route::Proc(e.proc)),
             Event::TermData(d) => Some(Route::Term(d.term)),
             Event::TermExit { term } => Some(Route::Term(*term)),
+            Event::TermColors(c) => Some(Route::Term(c.term)),
             Event::SearchFound(f) => Some(Route::Search(f.search)),
             Event::Other(v) => {
                 let id = |k: &str| v.get(k).and_then(Value::as_u64);

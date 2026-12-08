@@ -149,7 +149,29 @@ pub struct TerminalWrapper {
 /// A source of PTYs other than this machine's: the terminal manager opens
 /// the terminal through it instead of `native_pty_system()`.
 #[derive(Clone)]
-pub struct PtyHost(pub Arc<dyn portable_pty::PtySystem + Send + Sync>);
+pub struct PtyHost(pub Arc<dyn HostPty>);
+
+/// A party that runs terminals for the editor (the workspace server, on
+/// the workspace's host). It answers what their programs ask of their
+/// terminal itself (where the cursor is, what terminal it is, its colors),
+/// with or without a client looking, so the editor does not; and it keeps
+/// the colors their panes are drawn in, which the editor draws them in, so
+/// what a program is told is what shows.
+pub trait HostPty: Send + Sync {
+    /// Open a PTY there: it, and the colors its pane is drawn in, kept
+    /// current as they change.
+    fn openpty(
+        &self,
+        size: portable_pty::PtySize,
+    ) -> anyhow::Result<(
+        portable_pty::PtyPair,
+        crate::services::terminal::TerminalColors,
+    )>;
+
+    /// The editor draws its terminals in `colors`, from its theme: they
+    /// are every pane's from now on (until a client says others).
+    fn draw_in(&self, colors: crate::services::terminal::PaneColors);
+}
 
 impl std::fmt::Debug for PtyHost {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

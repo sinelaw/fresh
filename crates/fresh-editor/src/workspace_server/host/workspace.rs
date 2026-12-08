@@ -1277,7 +1277,10 @@ impl Workspace {
                         resume.as_deref(),
                     )?,
                 };
-                json!(msg::TermOpened { term })
+                json!(msg::TermOpened {
+                    term,
+                    colors: self.terms.colors(),
+                })
             }
             msg::TermProcessesGet::OP => self.serve::<msg::TermProcessesGet>(client, m)?,
             msg::TermInput::OP => {
@@ -1299,6 +1302,18 @@ impl Workspace {
                     r.term,
                     msg::pty_size(r.cols, r.rows, r.px_width, r.px_height),
                 )?;
+                json!(msg::Empty {})
+            }
+            msg::TermColorsSet::OP => {
+                let r: msg::TermColorsSet = args(op, m)?;
+                let rgb = |[r, g, b]: [u8; 3]| (r, g, b);
+                self.terms.set_colors(
+                    &self.room,
+                    crate::services::terminal::PaneColors {
+                        foreground: rgb(r.foreground),
+                        background: rgb(r.background),
+                    },
+                );
                 json!(msg::Empty {})
             }
             msg::TermAttach::OP => {

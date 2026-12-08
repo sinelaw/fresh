@@ -1355,6 +1355,11 @@ impl EditorServer {
                 }
                 Ok(true)
             }
+            // The client's terminal said its colors (asked in its setup).
+            Event::Color(report) => {
+                editor.host_color(report);
+                Ok(true)
+            }
             _ => Ok(false),
         }
     }

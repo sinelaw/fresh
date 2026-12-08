@@ -441,7 +441,7 @@ impl Editor {
             Event::Key(k) => (is_keystroke(k.kind), true),
             Event::Mouse(_) => (true, true),
             Event::FocusGained | Event::Paste(_) => (true, false),
-            Event::FocusLost | Event::Resize(_, _) => (false, false),
+            Event::FocusLost | Event::Resize(_, _) | Event::Color(_) => (false, false),
         };
         if dismiss {
             self.cancel_wave_animation();

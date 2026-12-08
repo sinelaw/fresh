@@ -422,6 +422,8 @@ pub fn terminal_setup_sequences(
     buf.extend_from_slice(seq::ENABLE_FOCUS_EVENTS);
     // Enable bracketed paste
     buf.extend_from_slice(seq::ENABLE_BRACKETED_PASTE);
+    // Ask the client's terminal its colors (its answers come with its input)
+    buf.extend_from_slice(seq::QUERY_COLORS);
     // Hide cursor initially
     buf.extend_from_slice(seq::HIDE_CURSOR);
 
@@ -558,6 +560,8 @@ mod tests {
         assert!(setup_str.contains("\x1b[?1000h"));
         // Focus events
         assert!(setup_str.contains("\x1b[?1004h"));
+        // The terminal's colors, asked
+        assert!(setup_str.contains("\x1b]10;?\x1b\\\x1b]11;?\x1b\\"));
     }
 
     #[test]

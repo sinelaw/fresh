@@ -60,7 +60,7 @@ pub fn capture(req: &CaptureRequest) -> Result<CapturedImage, String> {
     // newline would otherwise scroll its picture's top row away.
     let term_rows = rows.saturating_add(1);
     let (cw, ch) = req.cell;
-    let pair = super::manager::open_pty(
+    let (pair, _) = super::manager::open_pty(
         None,
         cols,
         term_rows,

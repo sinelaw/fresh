@@ -157,6 +157,10 @@ parser exists to prevent — each is covered by a test that fails without the fi
   literal characters — OSC 52 clipboard responses, OSC 10/11 colour queries,
   DECRQSS/XTGETTCAP/XTVERSION replies, and kitty graphics APC all hit this. A
   non-`ST` `ESC` inside a string resyncs a fresh sequence rather than leaking.
+  One string is read rather than discarded: an OSC 10/11 colour report
+  (`rgb:` or `rgba:`, 1–4 hex digits per channel) becomes `Event::Color`,
+  the host terminal's colours that a theme's `Reset` terminal colours
+  resolve to. The editor asks for them when it enables its terminal modes.
 - **Kitty functional keys map out of the Private Use Area.** The CSI-u
   dispatcher resolves the PUA range (U+E000–U+F8FF) through a functional-key
   table — lock/menu keys, F13–F35, the full keypad, media keys, standalone
