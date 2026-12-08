@@ -651,15 +651,29 @@ impl Editor {
         let size = frame.area();
         // `terminal.graphics` may have changed since the last frame.
         self.apply_terminal_graphics_setting();
-        // Terminal programs that ask the pane's colors get the theme's.
+        // Terminal panes are drawn in the theme's terminal colors, and
+        // their programs that ask are told them. A host running terminals
+        // (the workspace server) is told them too: every client draws its
+        // terminals in them from then on, and it answers with them.
         {
             let theme = self.theme.read().unwrap();
-            self.terminal_colors.set_from_theme(
+            let changed = self.terminal_colors.set_from_theme(
                 theme.terminal_fg,
                 theme.terminal_bg,
                 theme.editor_fg,
                 theme.editor_bg,
+                self.host_colors,
             );
+            drop(theme);
+            let colors = self.terminal_colors.get();
+            for window in self.windows.values() {
+                if changed {
+                    window.terminal_manager.colors_changed();
+                }
+                if let Some(host) = &window.authority().terminal_wrapper.pty {
+                    host.0.draw_in(colors);
+                }
+            }
         }
 
         {

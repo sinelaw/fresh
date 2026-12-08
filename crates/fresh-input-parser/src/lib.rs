@@ -125,8 +125,9 @@ impl Deref for KeyPress {
 ///
 /// Mirrors [`crossterm::event::Event`] variant for variant, except that `Key`
 /// carries a [`KeyPress`] rather than a bare `KeyEvent` so the layout character
-/// survives the trip to the keymap. Convert with [`Event::into_crossterm`] at
-/// any boundary that only speaks crossterm.
+/// survives the trip to the keymap, and that the terminal's answers about its
+/// colors ([`Event::Color`]) are read too. Convert with
+/// [`Event::into_crossterm`] at any boundary that only speaks crossterm.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Event {
     FocusGained,
@@ -135,7 +136,51 @@ pub enum Event {
     Mouse(MouseEvent),
     Paste(String),
     Resize(u16, u16),
+    /// The terminal said one of its colors, answering `OSC 10 ; ?` or
+    /// `OSC 11 ; ?`.
+    Color(ColorReport),
 }
+
+/// One of the terminal's own colors, as it answered a question about it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ColorReport {
+    /// Its default text color (`OSC 10`).
+    Foreground((u8, u8, u8)),
+    /// Its default background (`OSC 11`).
+    Background((u8, u8, u8)),
+}
+
+impl ColorReport {
+    /// The answer in an OSC string's body (`10;rgb:RRRR/GGGG/BBBB`, each
+    /// part one to four hex digits; `rgba:` with an alpha part too), if it
+    /// is one.
+    pub fn parse(body: &[u8]) -> Option<Self> {
+        let body = std::str::from_utf8(body).ok()?;
+        let (number, spec) = body.split_once(';')?;
+        let parts = spec
+            .strip_prefix("rgb:")
+            .or_else(|| spec.strip_prefix("rgba:"))?;
+        let mut channels = parts.split('/').map(|part| {
+            let digits = u32::try_from(part.len())
+                .ok()
+                .filter(|n| (1..=4).contains(n))?;
+            let value = u32::from_str_radix(part, 16).ok()?;
+            // Scaled from `digits` hex digits to eight bits.
+            let max = 16u32.pow(digits) - 1;
+            u8::try_from((value * 255 + max / 2) / max).ok()
+        });
+        let rgb = (channels.next()??, channels.next()??, channels.next()??);
+        match number {
+            "10" => Some(ColorReport::Foreground(rgb)),
+            "11" => Some(ColorReport::Background(rgb)),
+            _ => None,
+        }
+    }
+}
+
+/// The longest OSC body kept to be read as a [`ColorReport`]: a longer one
+/// (a clipboard reply, say) is no color, and is only discarded.
+const MAX_OSC_KEPT: usize = 64;
 
 impl Event {
     /// A key event with no separate layout character.
@@ -143,17 +188,19 @@ impl Event {
         Event::Key(KeyPress::new(event))
     }
 
-    /// Drop the layout character and hand back a plain crossterm event.
-    pub fn into_crossterm(self) -> crossterm::event::Event {
+    /// Drop the layout character and hand back a plain crossterm event:
+    /// none for a color report, which crossterm has no event for.
+    pub fn into_crossterm(self) -> Option<crossterm::event::Event> {
         use crossterm::event::Event as C;
-        match self {
+        Some(match self {
             Event::FocusGained => C::FocusGained,
             Event::FocusLost => C::FocusLost,
             Event::Key(press) => C::Key(press.event),
             Event::Mouse(mouse) => C::Mouse(mouse),
             Event::Paste(text) => C::Paste(text),
             Event::Resize(w, h) => C::Resize(w, h),
-        }
+            Event::Color(_) => return None,
+        })
     }
 }
 
@@ -307,6 +354,9 @@ pub struct InputParser {
     /// character per report, parsed as the byte stream it is. See
     /// [`InputParser::dispatch_win32_input`]. Created on first use.
     carried: Option<Box<InputParser>>,
+    /// The body of the OSC string being read, while it may still be a
+    /// [`ColorReport`]; none inside any other string, or one too long.
+    osc: Option<Vec<u8>>,
 }
 
 impl Default for InputParser {
@@ -323,6 +373,7 @@ impl InputParser {
             paste: Vec::new(),
             win32_text: Utf16Joiner::default(),
             carried: None,
+            osc: None,
         }
     }
 
@@ -476,7 +527,7 @@ impl InputParser {
                     }
                 }
                 State::StringSeq { saw_esc, .. } => {
-                    if !self.feed_string(byte, saw_esc) {
+                    if !self.feed_string(byte, saw_esc, out) {
                         continue;
                     }
                 }
@@ -532,6 +583,9 @@ impl InputParser {
             // rather than swallow all further input as string content
             // (sinelaw/fresh#2930).
             b'P' | b']' | b'_' | b'^' | b'X' => {
+                // An OSC's body is kept: it may be the terminal's answer
+                // about a color.
+                self.osc = (byte == b']').then(Vec::new);
                 self.state = State::StringSeq {
                     saw_esc: false,
                     pending_alt: Some(byte),
@@ -751,22 +805,28 @@ impl InputParser {
     /// `StringSeq` state: discard the body of a DCS/OSC/APC/PM/SOS string until
     /// its terminator. Returns `false` if `byte` must be reprocessed from
     /// ground (an `ESC` that turned out to start a fresh sequence, not `ST`).
-    fn feed_string(&mut self, byte: u8, saw_esc: bool) -> bool {
+    fn feed_string(&mut self, byte: u8, saw_esc: bool, out: &mut Vec<Event>) -> bool {
         if saw_esc {
             if byte == b'\\' {
-                // `ST` (ESC \): string complete, discard it.
+                // `ST` (ESC \): string complete.
+                self.end_string(out);
                 self.state = State::Ground;
                 true
             } else {
                 // The `ESC` was not part of an `ST`: it begins a new escape
                 // sequence. Resync through the Escape state, reprocessing this
                 // byte as the disambiguator.
+                self.osc = None;
                 self.state = State::Escape;
                 false
             }
         } else {
             match byte {
-                0x07 => self.state = State::Ground, // BEL: legacy OSC terminator
+                0x07 => {
+                    // BEL: legacy OSC terminator.
+                    self.end_string(out);
+                    self.state = State::Ground;
+                }
                 0x1b => {
                     self.state = State::StringSeq {
                         saw_esc: true,
@@ -774,9 +834,17 @@ impl InputParser {
                     }
                 }
                 _ => {
-                    // Discard the content byte. Any body byte commits the
-                    // prefix as a real string sequence: it is no longer
-                    // flushable as an Alt chord.
+                    // Discard the content byte (an OSC's is kept, while it
+                    // may be a color). Any body byte commits the prefix as a
+                    // real string sequence: it is no longer flushable as an
+                    // Alt chord.
+                    if let Some(body) = &mut self.osc {
+                        if body.len() < MAX_OSC_KEPT {
+                            body.push(byte);
+                        } else {
+                            self.osc = None;
+                        }
+                    }
                     self.state = State::StringSeq {
                         saw_esc: false,
                         pending_alt: None,
@@ -784,6 +852,14 @@ impl InputParser {
                 }
             }
             true
+        }
+    }
+
+    /// A string ended: the terminal's answer about a color, if it was one;
+    /// anything else is discarded.
+    fn end_string(&mut self, out: &mut Vec<Event>) {
+        if let Some(report) = self.osc.take().and_then(|body| ColorReport::parse(&body)) {
+            out.push(Event::Color(report));
         }
     }
 

@@ -708,6 +708,11 @@ pub struct Editor {
     /// queries; refreshed from the theme every frame.
     pub(crate) terminal_colors: crate::services::terminal::TerminalColors,
 
+    /// The colors of the terminal the editor runs in, as it said them
+    /// (asked when the editor takes the screen): a theme's "Default"
+    /// terminal colors are these.
+    pub(crate) host_colors: crate::services::terminal::HostColors,
+
     /// What of terminal programs' images is on the outer terminal, so each
     /// frame sends only the changes (see `terminal_images`).
     pub(crate) terminal_images: crate::app::terminal_images::ImageCompositor,

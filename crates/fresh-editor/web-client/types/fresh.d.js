@@ -1640,10 +1640,26 @@
 
 // What the server pushes over the event stream.
 // A terminal's output (from stream offset `at`), its exit, its new size.
+// The colours a workspace's terminals are drawn in (src/workspace_server/
+// protocol/msg.rs: `TermPaneColors`), which their programs are told: each
+// [r, g, b], the 16 ANSI colours in order.
+/** type PaneColors = {foreground: Number[], background: Number[], palette: Number[][]} */
+// A terminal as `term.attach` answers: what it is, the replay of its
+// output (base64, ending at stream offset `end`), and its colours.
+/** type TermAttached = {
+ *   name: String,
+ *   agent: Boolean,
+ *   state: String,
+ *   data: String,
+ *   end: Number,
+ *   exited: Boolean,
+ *   colors: PaneColors,
+ * } */
 /** type TermEvent =
  *   | {ev: "term.data", term: Number, at: Number, data: String}
  *   | {ev: "term.exit", term: Number}
- *   | {ev: "term.size", term: Number, cols: Number, rows: Number} */
+ *   | {ev: "term.size", term: Number, cols: Number, rows: Number}
+ *   | {ev: "term.colors", term: Number, colors: PaneColors} */
 // Edits the server sequenced, as a document's log pushes them, with the
 // document's length and line count (none: not counted yet) after them.
 /** type DocOps = {

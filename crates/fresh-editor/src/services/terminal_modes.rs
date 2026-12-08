@@ -53,6 +53,11 @@ pub mod sequences {
     pub const ENABLE_BRACKETED_PASTE: &[u8] = b"\x1b[?2004h";
     pub const DISABLE_BRACKETED_PASTE: &[u8] = b"\x1b[?2004l";
 
+    // The terminal's own colors, asked (OSC 10 / OSC 11 with `?`): a theme's
+    // "Default" terminal colors are what it answers (`Event::Color`). A
+    // terminal that does not know the question ignores it.
+    pub const QUERY_COLORS: &[u8] = b"\x1b]10;?\x1b\\\x1b]11;?\x1b\\";
+
     // Cursor
     pub const SHOW_CURSOR: &[u8] = b"\x1b[?25h";
     pub const HIDE_CURSOR: &[u8] = b"\x1b[?25l";
@@ -254,6 +259,17 @@ impl TerminalModes {
         } else {
             modes.bracketed_paste = true;
             tracing::debug!("Enabled bracketed paste mode");
+        }
+
+        // Ask the terminal its own colors: the answers come with the input.
+        {
+            let mut out = stdout();
+            if let Err(e) = out
+                .write_all(sequences::QUERY_COLORS)
+                .and_then(|()| out.flush())
+            {
+                tracing::debug!("Failed to ask the terminal its colors: {}", e);
+            }
         }
 
         // Keep anything written to fd 2 from painting over the frame (#3662).

@@ -756,6 +756,7 @@ impl Editor {
             terminal_id_alloc: parts.terminal_id_alloc,
             graphics_host: parts.graphics_host,
             terminal_colors: parts.terminal_colors,
+            host_colors: crate::services::terminal::HostColors::default(),
             terminal_images: crate::app::terminal_images::ImageCompositor::default(),
             graphics_output: Vec::new(),
             outer_terminal_graphics: false,

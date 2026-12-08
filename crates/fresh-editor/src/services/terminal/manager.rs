@@ -137,6 +137,9 @@ pub struct TerminalHandle {
     graphics: GraphicsHost,
     /// The size in pixels the PTY was last given.
     pixels: (u16, u16),
+    /// What its program asks of its terminal is answered here (it runs on
+    /// this machine), not by the host running it.
+    answered_here: bool,
 }
 
 /// A text area's size in pixels from the outer terminal's cell size, 0×0
@@ -449,7 +452,10 @@ impl TerminalManager {
         extra_env: HashMap<String, String>,
     ) -> Result<TerminalHandle, String> {
         let (px_width, px_height) = pixel_size(&self.graphics, cols, rows);
-        let pty_pair = open_pty(
+        // A host that runs the terminal (the workspace server) answers its
+        // program and gives the colors its pane is drawn in; a terminal on
+        // this machine is answered here, in the editor's colors.
+        let (pty_pair, host_colors) = open_pty(
             terminal_wrapper.pty.as_ref(),
             cols,
             rows,
@@ -497,7 +503,8 @@ impl TerminalManager {
 
         let mut terminal_state = TerminalState::new(cols, rows);
         terminal_state.set_graphics_host(self.graphics.clone());
-        terminal_state.set_colors(self.colors.clone());
+        let answered_here = host_colors.is_none();
+        terminal_state.set_colors(host_colors.unwrap_or_else(|| self.colors.clone()));
         terminal_state.set_remote_program(!cwd_is_local);
         if let Some(token) = program_resume_token {
             let mut tracker = crate::services::program_resume::ResumeTracker::new(token);
@@ -554,7 +561,7 @@ impl TerminalManager {
         let reader_loop = ReaderLoop {
             reader,
             state: state.clone(),
-            response_tx: command_tx.clone(),
+            response_tx: answered_here.then(|| command_tx.clone()),
             backing_writer,
             log_writer,
             async_bridge: self.async_bridge.clone(),
@@ -623,7 +630,23 @@ impl TerminalManager {
             wt_id,
             graphics: self.graphics.clone(),
             pixels: (px_width, px_height),
+            answered_here,
         })
+    }
+
+    /// The editor's terminal colors changed (its theme): a program in a
+    /// terminal answered here that asked to be told (`CSI ? 2031 h`) is.
+    /// (A host that runs the terminal tells its program itself.)
+    pub fn colors_changed(&self) {
+        for handle in self.terminals.values().filter(|h| h.answered_here) {
+            let Ok(state) = handle.state.lock() else {
+                continue;
+            };
+            state.colors_changed();
+            for answer in state.drain_pty_write_queue() {
+                handle.write(answer.as_bytes());
+            }
+        }
     }
 
     /// Remove a live terminal from this manager *without* shutting it down,
@@ -694,7 +717,7 @@ pub(super) fn open_pty(
     rows: u16,
     pixel_width: u16,
     pixel_height: u16,
-) -> Result<portable_pty::PtyPair, String> {
+) -> Result<(portable_pty::PtyPair, Option<TerminalColors>), String> {
     let size = PtySize {
         rows,
         cols,
@@ -702,8 +725,8 @@ pub(super) fn open_pty(
         pixel_height,
     };
     match host {
-        Some(host) => host.0.openpty(size),
-        None => native_pty_system().openpty(size),
+        Some(host) => host.0.openpty(size).map(|(pair, colors)| (pair, Some(colors))),
+        None => native_pty_system().openpty(size).map(|pair| (pair, None)),
     }
         .map_err(|e| {
             #[cfg(windows)]
@@ -987,8 +1010,9 @@ fn spawn_writer_thread(
 struct ReaderLoop {
     reader: Box<dyn Read + Send>,
     state: Arc<Mutex<TerminalState>>,
-    /// Sends PTY write-responses (e.g. DSR cursor reports) back to the writer.
-    response_tx: mpsc::Sender<TerminalCommand>,
+    /// Sends PTY write-responses (e.g. DSR cursor reports) back to the
+    /// writer; none where the host running the terminal answers them.
+    response_tx: Option<mpsc::Sender<TerminalCommand>>,
     /// Incremental scrollback stream (rendered lines), if a backing file is set.
     backing_writer: Option<std::io::BufWriter<std::fs::File>>,
     /// Raw byte log for session-restore replay, if a log file is set.
@@ -1077,17 +1101,20 @@ impl ReaderLoop {
 
         // Send any PTY write responses (e.g. DSR cursor position). Critical on
         // Windows ConPTY, where PowerShell waits for this before prompting.
-        for response in state.drain_pty_write_queue() {
-            tracing::debug!(
-                "Terminal {:?} sending PTY response: {:?}",
-                self.terminal_id,
-                response
-            );
-            // Receiver may be dropped if the writer thread exited.
-            #[allow(clippy::let_underscore_must_use)]
-            let _ = self
-                .response_tx
-                .send(TerminalCommand::Write(response.into_bytes()));
+        // A host that runs the terminal answers them itself: they are
+        // dropped here, or its program would read each answer twice.
+        let responses = state.drain_pty_write_queue();
+        if let Some(tx) = &self.response_tx {
+            for response in responses {
+                tracing::debug!(
+                    "Terminal {:?} sending PTY response: {:?}",
+                    self.terminal_id,
+                    response
+                );
+                // Receiver may be dropped if the writer thread exited.
+                #[allow(clippy::let_underscore_must_use)]
+                let _ = tx.send(TerminalCommand::Write(response.into_bytes()));
+            }
         }
 
         // Forward OSC 52 clipboard writes to the editor, which owns the
@@ -1283,7 +1310,7 @@ mod tests {
         let reader_loop = ReaderLoop {
             reader: Box::new(GatedPty(pty_rx)),
             state: state.clone(),
-            response_tx,
+            response_tx: Some(response_tx),
             backing_writer: None,
             log_writer: None,
             async_bridge: Some(bridge.clone()),

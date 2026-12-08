@@ -220,7 +220,34 @@ const innerHeight;
  *   background: String,
  *   foreground: String,
  *   cursor: String,
+ *   cursorAccent: String,
  *   selectionBackground: String,
+ *   black: String,
+ *   red: String,
+ *   green: String,
+ *   yellow: String,
+ *   blue: String,
+ *   magenta: String,
+ *   cyan: String,
+ *   white: String,
+ *   brightBlack: String,
+ *   brightRed: String,
+ *   brightGreen: String,
+ *   brightYellow: String,
+ *   brightBlue: String,
+ *   brightMagenta: String,
+ *   brightCyan: String,
+ *   brightWhite: String,
+ * } */
+// A control sequence xterm.js's parser is told to handle: its final
+// byte, and its prefix and intermediate bytes ("": none).
+/** type XtermSequence = {final: String, prefix: String, intermediates: String} */
+// Its parser's hooks: each handler returns whether it took the sequence
+// (true: xterm.js's own handler does not run).
+/** type XtermParser = {
+ *   registerCsiHandler: (XtermSequence, (Number[]) => Boolean) => Undefined,
+ *   registerDcsHandler: (XtermSequence, (String) => Boolean) => Undefined,
+ *   registerOscHandler: (Number, (String) => Boolean) => Undefined,
  * } */
 /** type XtermOptions = {
  *   fontFamily: String,
@@ -234,6 +261,7 @@ const innerHeight;
 /** type XtermFit = {fit: () => Undefined} */
 /** type Xterm<E, K> = {
  *   options: XtermOptions,
+ *   parser: XtermParser,
  *   open: (E) => Undefined,
  *   write: (String | Uint8Array) => Undefined,
  *   focus: () => Undefined,

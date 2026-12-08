@@ -510,7 +510,23 @@ impl Editor {
                 self.focus_gained();
                 Ok(true)
             }
+            Ev::Color(report) => {
+                self.host_color(report);
+                Ok(true)
+            }
             _ => Ok(false),
+        }
+    }
+
+    /// The terminal the editor runs in said one of its colors (answering
+    /// the question asked when the editor took the screen): a theme's
+    /// "Default" terminal colors are it, in the panes' colors from the next
+    /// frame.
+    pub fn host_color(&mut self, report: fresh_input_parser::ColorReport) {
+        use fresh_input_parser::ColorReport;
+        match report {
+            ColorReport::Foreground(rgb) => self.host_colors.foreground = Some(rgb),
+            ColorReport::Background(rgb) => self.host_colors.background = Some(rgb),
         }
     }
 

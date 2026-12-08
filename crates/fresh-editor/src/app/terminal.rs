@@ -2892,17 +2892,20 @@ impl Window {
             .as_ref()
             .and_then(|h| (h.buffer_id == buffer_id).then(|| (h.row, h.cols.clone())));
         ratatui::widgets::Widget::render(ratatui::widgets::Clear, content_rect, buf);
-        let theme = self.resources.theme.read().unwrap();
-        use crate::view::theme::ThemeStyle;
-        use ratatui::style::Style;
-        let terminal_bg = Style::default().theme_bg(&theme, "ui.terminal_bg");
+        use ratatui::style::{Color, Style};
+        // The pane's own colors (its host's, for a terminal the workspace
+        // server runs; the theme's otherwise): what its program is told
+        // when it asks, so the answer is what shows.
+        let pane = state.pane_colors();
+        let rgb = |(r, g, b): (u8, u8, u8)| Color::Rgb(r, g, b);
+        let terminal_bg = Style::default().bg(rgb(pane.background));
         render::render_terminal_content(
             &content,
             cursor_pos,
             cursor_visible,
             content_rect,
             buf,
-            Style::default().theme_fg(&theme, "ui.terminal_fg"),
+            Style::default().fg(rgb(pane.foreground)),
             terminal_bg,
             link_highlight,
         );

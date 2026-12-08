@@ -4,10 +4,19 @@
 //! [`Authority`](crate::workspace_server::host::authority::Authority), so
 //! the same code serves a local shell, an SSH session or a devcontainer) and
 //! streams the bytes. Each client runs its own terminal emulator on them
-//! (xterm.js, the editor's); the server keeps the screen too, without
-//! scrollback, only to read what the program shows. A replay buffer of recent output lets a client that attaches
-//! late, or reconnects, rebuild the screen: every chunk carries its offset in
-//! the stream, and the replay says where it ends, so nothing is shown twice.
+//! (xterm.js, the editor's) to draw it; the server keeps the screen too,
+//! without scrollback, to read what the program shows and to answer what
+//! the program asks its terminal (where the cursor is, what terminal it is,
+//! its colors): one answer, given whether or not a client is looking, and
+//! the clients give none. A replay buffer of recent output lets a client
+//! that attaches late, or reconnects, rebuild the screen: every chunk
+//! carries its offset in the stream, and the replay says where it ends, so
+//! nothing is shown twice.
+//!
+//! The colors a workspace's terminals are drawn in are the workspace's
+//! ([`Terms::set_colors`]): its clients say them, from their themes, and
+//! every client draws its terminals in them, so what a program is told of
+//! them is what shows.
 //!
 //! A terminal may run a command instead of an interactive shell: an **agent
 //! session** (a coding agent's CLI, or any long-running program). The server
@@ -17,9 +26,10 @@
 //! terminal's state is read ([`State`]) by the process's rules
 //! ([`Detection`]). Every client shows that one reading.
 
-use crate::services::terminal::TerminalState;
+use crate::services::terminal::{PaneColors, TerminalColors, TerminalState};
 use crate::workspace_server::host::detection::{Detection, Question, Rules};
 use crate::workspace_server::host::hub::Room;
+use crate::workspace_server::protocol::msg;
 use anyhow::{anyhow, Result};
 use base64::Engine;
 use portable_pty::{native_pty_system, ChildKiller, MasterPty, PtySize};
@@ -213,26 +223,48 @@ struct Output {
 }
 
 impl Output {
-    fn scan(&mut self, bytes: &[u8], now: Instant, rules: &Rules) {
+    /// Read `bytes` of its output: what the program asked of its terminal,
+    /// answered, to be written back to it.
+    fn scan(&mut self, bytes: &[u8], now: Instant, rules: &Rules) -> Vec<String> {
         self.screen.process_output(bytes);
-        // What it would answer, and copy, is for the clients' own
-        // terminals: they answer.
-        //
-        // To be changed: the server should answer. A program waits on its
-        // terminal's answers (the cursor's position, what terminal it is),
-        // and with no client looking nothing gives them: Windows' ConPTY
-        // asks where the cursor is before it shows anything at all, so an
-        // agent session started with no client looking stays blank and
-        // still until one opens it. This screen is always here, the size
-        // the PTY is, and sees every byte, so its answers should be written
-        // to the PTY here, and the clients should stop answering for the
-        // server's terminals (the editor's emulator drops its PTY writes for
-        // them; the browser's xterm.js takes the queries with
-        // `parser.registerCsiHandler` and does not reply), or the program
-        // reads each answer twice, the second as typed input.
-        self.screen.drain_pty_write_queue();
+        // What it copies is for the clients' own clipboards: each reads
+        // the stream itself.
         self.screen.drain_clipboard_queue();
         self.activity.output(now, rules);
+        // A program waits on its terminal's answers (Windows' ConPTY asks
+        // where the cursor is before it shows anything at all), so this
+        // screen, always here, the PTY's size and seeing every byte, gives
+        // them, with no client looking too. The clients do not answer for
+        // the server's terminals, or the program would read each answer
+        // twice, the second as typed input.
+        self.screen.drain_pty_write_queue()
+    }
+}
+
+/// A terminal's cells' size in pixels, from its size in pixels where its
+/// client said it (unknown otherwise): what a program that asks it
+/// (`CSI 16 t`, `CSI 14 t`, to lay out its images) is told.
+fn cell_pixels(screen: &TerminalState, size: PtySize) {
+    if size.cols > 0 && size.rows > 0 {
+        screen
+            .graphics_host()
+            .set_cell_size(size.pixel_width / size.cols, size.pixel_height / size.rows);
+    }
+}
+
+/// Write `answers` to a terminal's program.
+fn answer(writer: &Mutex<Box<dyn Write + Send>>, answers: &[String]) {
+    if answers.is_empty() {
+        return;
+    }
+    let mut w = writer.lock().unwrap();
+    let written = answers
+        .iter()
+        .try_for_each(|a| w.write_all(a.as_bytes()))
+        .and_then(|()| w.flush());
+    if let Err(e) = written {
+        // Its program is gone, and so is what it asked.
+        tracing::debug!("terminal: an answer was not written: {e}");
     }
 }
 
@@ -252,7 +284,9 @@ pub struct TermProcesses {
 
 struct Term {
     out: Arc<Mutex<Output>>,
-    writer: Box<dyn Write + Send>,
+    /// Its program's input: what its clients type, and what the server
+    /// answers it.
+    writer: Arc<Mutex<Box<dyn Write + Send>>>,
     /// Its PTY's master; none once its program ended on Windows, where
     /// the PTY is closed for its output to end (see [`Terms::open_command`]).
     master: Arc<Mutex<Option<Box<dyn MasterPty + Send>>>>,
@@ -359,6 +393,9 @@ pub struct Terms {
     map: Mutex<HashMap<u64, Term>>,
     next: AtomicU64,
     detection: Arc<Detection>,
+    /// The colors every one of them is drawn in, and answers with: one
+    /// value for all, shared by their screens.
+    colors: TerminalColors,
 }
 
 /// A command line as a terminal's name: itself, cut to 32 characters.
@@ -388,6 +425,31 @@ impl Terms {
             map: Mutex::default(),
             next: AtomicU64::default(),
             detection,
+            colors: TerminalColors::new(),
+        }
+    }
+
+    /// The colors they are drawn in.
+    pub fn colors(&self) -> msg::TermPaneColors {
+        self.colors.get().into()
+    }
+
+    /// A client draws them in `colors` (its theme's): every client does
+    /// from now on, and their programs are told these. A program that
+    /// asked to be told when they turn light or dark (`CSI ? 2031 h`) is.
+    pub fn set_colors(&self, room: &Room, colors: PaneColors) {
+        if !self.colors.set(colors) {
+            return;
+        }
+        let wire = msg::TermPaneColors::from(colors);
+        for (id, t) in self.map.lock().unwrap().iter() {
+            let answers = {
+                let o = t.out.lock().unwrap();
+                o.screen.colors_changed();
+                o.screen.drain_pty_write_queue()
+            };
+            answer(&t.writer, &answers);
+            room.broadcast(&json!({"ev": "term.colors", "term": id, "colors": wire}));
         }
     }
 
@@ -419,7 +481,9 @@ impl Terms {
             .map_err(|e| anyhow!("{e}"))?;
         drop(pair.slave);
         let mut reader = pair.master.try_clone_reader().map_err(|e| anyhow!("{e}"))?;
-        let writer = pair.master.take_writer().map_err(|e| anyhow!("{e}"))?;
+        let writer = Arc::new(Mutex::new(
+            pair.master.take_writer().map_err(|e| anyhow!("{e}"))?,
+        ));
         let master = Arc::new(Mutex::new(Some(pair.master)));
         let (killer, pid) = (child.clone_killer(), child.process_id());
         // Its output ends (the reader below reaches its end) when the PTY
@@ -439,15 +503,19 @@ impl Terms {
             })
         };
         let id = self.next.fetch_add(1, Ordering::SeqCst) + 1;
+        let mut screen = TerminalState::screen_only(size.cols, size.rows);
+        screen.set_colors(self.colors.clone());
+        cell_pixels(&screen, size);
         let out = Arc::new(Mutex::new(Output {
             replay: VecDeque::new(),
             end: 0,
             exited: false,
-            screen: TerminalState::screen_only(size.cols, size.rows),
+            screen,
             activity: Activity::new(Instant::now()),
         }));
         {
             let out = out.clone();
+            let writer = writer.clone();
             let detection = self.detection.clone();
             std::thread::spawn(move || {
                 let mut buf = [0u8; 32768];
@@ -463,10 +531,12 @@ impl Terms {
                             let over = o.replay.len().saturating_sub(REPLAY_BYTES);
                             o.replay.drain(..over);
                             o.end += n as u64;
-                            o.scan(&buf[..n], Instant::now(), &detection.rules());
+                            let answers = o.scan(&buf[..n], Instant::now(), &detection.rules());
                             room.broadcast(
                                 &json!({"ev": "term.data", "term": id, "at": at, "data": b64(&buf[..n])}),
                             );
+                            drop(o);
+                            answer(&writer, &answers);
                         }
                     }
                 }
@@ -511,6 +581,7 @@ impl Terms {
         v["exited"] = json!(o.exited);
         v["cols"] = json!(t.size.cols);
         v["rows"] = json!(t.size.rows);
+        v["colors"] = json!(self.colors());
         Ok(v)
     }
 
@@ -541,8 +612,9 @@ impl Terms {
         if data == b"\x1b[I" || data == b"\x1b[O" {
             t.out.lock().unwrap().activity.nudged = Some(Instant::now());
         }
-        t.writer.write_all(data)?;
-        t.writer.flush()?;
+        let mut w = t.writer.lock().unwrap();
+        w.write_all(data)?;
+        w.flush()?;
         Ok(())
     }
 
@@ -558,8 +630,9 @@ impl Terms {
             }
             let cells = (t.size.cols, t.size.rows) != (size.cols, size.rows);
             t.size = size;
+            let mut o = t.out.lock().unwrap();
+            cell_pixels(&o.screen, size);
             if cells {
-                let mut o = t.out.lock().unwrap();
                 o.screen.resize(size.cols, size.rows);
                 o.activity.nudged = Some(Instant::now());
                 drop(o);
@@ -675,6 +748,45 @@ mod tests {
         fn state(&self, at: Instant) -> State {
             read(&self.screen, &self.a, false, at, &self.rules).state
         }
+    }
+
+    /// The server's screen answers what the program asks of its terminal,
+    /// with no client looking: where the cursor is (what Windows' ConPTY
+    /// asks before it shows anything at all), and its colors, which are the
+    /// workspace's terminals' colors, as every client draws them.
+    #[test]
+    fn the_screen_answers_what_the_program_asks() {
+        let colors = TerminalColors::new();
+        colors.set(PaneColors {
+            foreground: (1, 2, 3),
+            background: (250, 250, 250),
+        });
+        let mut screen = TerminalState::screen_only(40, 6);
+        screen.set_colors(colors.clone());
+        let mut o = Output {
+            replay: VecDeque::new(),
+            end: 0,
+            exited: false,
+            screen,
+            activity: Activity::new(Instant::now()),
+        };
+        let (now, rules) = (Instant::now(), Rules::builtin());
+        assert_eq!(o.scan(b"ab\x1b[6n", now, &rules), vec!["\x1b[1;3R"]);
+        let background = o.scan(b"\x1b]11;?\x07", now, &rules);
+        assert!(
+            background.len() == 1 && background[0].starts_with("\x1b]11;rgb:fafa/fafa/fafa"),
+            "{background:?}"
+        );
+        // Light or dark: asked, and told when it changes once the program
+        // asked to be.
+        assert_eq!(o.scan(b"\x1b[?996n", now, &rules), vec!["\x1b[?997;2n"]);
+        assert!(o.scan(b"\x1b[?2031h", now, &rules).is_empty());
+        colors.set(PaneColors {
+            foreground: (250, 250, 250),
+            background: (0, 0, 0),
+        });
+        o.screen.colors_changed();
+        assert_eq!(o.screen.drain_pty_write_queue(), vec!["\x1b[?997;1n"]);
     }
 
     #[test]

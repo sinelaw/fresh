@@ -531,9 +531,16 @@ Operations:
   one in a window not in front); or `argv`, run as it
   is rather than in the shell, in `cwd` (default: the workspace's root)
   with `env` (`[[name, value]]`) set after `env_remove` is unset, as the
-  terminal editor opens one), `term.input` (`{term, data}` as text, or `data64` as base64 bytes), `term.resize`,
-  `term.attach` (the replay, and `{name, command, agent, title, state}`),
-  `term.close`, `term.processes` (`{term}`: `{process, pid, foreground,
+  terminal editor opens one; answers `{term, colors}`, the workspace's pane
+  colours), `term.input` (`{term, data}` as text, or `data64` as base64 bytes), `term.resize`,
+  `term.attach` (the replay, and `{name, command, agent, title, state,
+  colors}`), `term.colors` (`{foreground, background}`: the client's theme
+  colours for terminal panes, which become the workspace's; every terminal
+  then gets a `term.colors` event with `{foreground, background, palette}`
+  and every client draws those. The server's own screen of each terminal
+  answers the program's queries — cursor position, device attributes,
+  OSC 4/10/11/12 colours, mode 2031 colour-scheme changes — so clients send
+  no answers of their own), `term.close`, `term.processes` (`{term}`: `{process, pid, foreground,
   tty, master_fd}`, the server's own process id and the terminal's child,
   foreground process group, tty and PTY descriptor, which only a client
   in the server's process can use)

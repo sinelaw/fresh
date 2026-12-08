@@ -1,7 +1,12 @@
 // Terminals, drawn by xterm.js in this client from the byte stream the
 // server's PTY produces. The server owns the process (on whatever host the
 // workspace's authority is) and a replay buffer; every client runs its own
-// emulator, so the terminal behaves exactly as xterm.js does anywhere.
+// emulator to draw it. The server answers what the program asks of its
+// terminal (where the cursor is, what terminal it is, its colours), so
+// xterm.js answers nothing, or the program would read each answer twice.
+// The terminals are drawn in the colours the server keeps for the
+// workspace's terminals (its programs are told those): this client says
+// its theme's when the theme changes, as every client does.
 //
 // Output chunks carry their offset in the stream. A terminal attached late
 // replays the server's buffer, which ends at a known offset, and then takes
@@ -10,14 +15,62 @@
 import { rpcIn } from "./rpc.js";
 import { found } from "./maybe.js";
 
-// The terminal's colours, from the theme's variables (xterm draws on a
-// canvas, so it takes values, not variables). Its ANSI colours are kept
-// readable on any background by xterm's contrast floor.
-const xtermTheme = () => {
+/** function cssRgb(c: Number[]) => String */
+const cssRgb = (c) => `rgb(${c[0]}, ${c[1]}, ${c[2]})`;
+
+// The terminal's colours (xterm draws on a canvas, so it takes values, not
+// variables): the workspace's, which its programs are told; the selection
+// is the theme's. Its ANSI colours are kept readable on any background by
+// xterm's contrast floor.
+/** function xtermTheme(c: PaneColors) => XtermTheme */
+const xtermTheme = (c) => {
   const css = getComputedStyle(document.documentElement);
-  const v = (name) => css.getPropertyValue(name).trim();
-  return { background: v("--terminal-bg"), foreground: v("--terminal-fg"), cursor: v("--caret"), selectionBackground: v("--selection") };
+  const ansi = c.palette.map(cssRgb);
+  return {
+    background: cssRgb(c.background),
+    foreground: cssRgb(c.foreground),
+    // A program that asks the cursor's colour is told the foreground.
+    cursor: cssRgb(c.foreground),
+    cursorAccent: cssRgb(c.background),
+    selectionBackground: css.getPropertyValue("--selection").trim(),
+    black: ansi[0], red: ansi[1], green: ansi[2], yellow: ansi[3],
+    blue: ansi[4], magenta: ansi[5], cyan: ansi[6], white: ansi[7],
+    brightBlack: ansi[8], brightRed: ansi[9], brightGreen: ansi[10], brightYellow: ansi[11],
+    brightBlue: ansi[12], brightMagenta: ansi[13], brightCyan: ansi[14], brightWhite: ansi[15],
+  };
 };
+
+// A CSS colour (a theme's variable: any form CSS takes) as [r, g, b], read
+// back from a canvas it is painted on.
+/** function rgbOf(value: String) => Number[] */
+function rgbOf(value) {
+  const canvas = document.createElement("canvas");
+  canvas.width = 1;
+  canvas.height = 1;
+  const ctx = canvas.getContext("2d");
+  if (ctx === null) throw new Error("no 2d canvas to read a colour with");
+  ctx.fillStyle = value;
+  ctx.fillRect(0, 0, 1, 1);
+  const d = ctx.getImageData(0, 0, 1, 1).data;
+  return [d[0], d[1], d[2]];
+}
+
+// The sequences a program asks its terminal with that xterm.js would
+// answer: the server answers them. Device status (cursor position), device
+// attributes, mode reports, setting reports; and the colour sequences,
+// which the server answers and the panes are drawn from (a program's own
+// colour changes are not taken, as no client takes them).
+/** const QUERIES: XtermSequence[] */
+const QUERIES = [
+  { final: "n", prefix: "", intermediates: "" },
+  { final: "n", prefix: "?", intermediates: "" },
+  { final: "c", prefix: "", intermediates: "" },
+  { final: "c", prefix: ">", intermediates: "" },
+  { final: "p", prefix: "", intermediates: "$" },
+  { final: "p", prefix: "?", intermediates: "$" },
+];
+/** const COLOUR_OSCS: Number[] */
+const COLOUR_OSCS = [4, 10, 11, 12, 104, 110, 111, 112];
 
 // The terminal's font: the editor's (the skin sets its size).
 const termFont = () => {
@@ -65,10 +118,16 @@ const NOT_ATTACHED = null;
 
 class Term {
   // Workspace `workspace`'s terminal `id` (each request about it names the
-  // workspace: its window may not be the one shown); `changed()`: its
-  // label changed (its title, its agent's state, or it exited).
-  /** method constructor(workspace: WindowId, id: Number, changed: () => Undefined) => Undefined */
-  constructor(workspace, id, changed) {
+  // workspace: its window may not be the one shown), drawn in `colors`;
+  // `changed()`: its label changed (its title, its agent's state, or it
+  // exited).
+  /** method constructor(
+   *   workspace: WindowId,
+   *   id: Number,
+   *   colors: PaneColors,
+   *   changed: () => Undefined,
+   * ) => Undefined */
+  constructor(workspace, id, colors, changed) {
     this.changed = changed;
     /** this.workspace: WindowId */
     this.workspace = workspace;
@@ -94,9 +153,13 @@ class Term {
       cursorBlink: true,
       allowProposedApi: true,
       scrollback: 5000,
-      theme: xtermTheme(),
+      theme: xtermTheme(colors),
       minimumContrastRatio: 4.5,
     });
+    this.el.style.background = cssRgb(colors.background);
+    for (const q of QUERIES) this.xt.parser.registerCsiHandler(q, (_p) => true);
+    this.xt.parser.registerDcsHandler({ final: "q", prefix: "", intermediates: "$" }, (_d) => true);
+    for (const osc of COLOUR_OSCS) this.xt.parser.registerOscHandler(osc, (_d) => true);
     this.fit = new FitAddon.FitAddon();
     this.xt.loadAddon(this.fit);
     this.xt.open(this.el);
@@ -128,8 +191,9 @@ class Term {
     return p;
   }
 
-  async attach() {
-    const r = await rpcIn(this.workspace, "term.attach", { term: this.id });
+  // Its state as the server attached it (`term.attach`'s answer).
+  /** method attach(r: TermAttached) => Undefined */
+  attach(r) {
     // What it is: its name, and whether it runs an agent's command.
     this.name = r.name;
     this.agent = r.agent;
@@ -147,6 +211,15 @@ class Term {
     if (a.kind !== "write") return;
     this.xt.write(a.bytes);
     this.stream = streamAt(a.end);
+  }
+
+  // Draw it in `colors`.
+  /** method paint(colors: PaneColors) => Undefined */
+  paint(colors) {
+    this.xt.options.theme = xtermTheme(colors);
+    this.el.style.background = cssRgb(colors.background);
+    const box = this.el.parentElement;
+    if (box !== null) box.style.background = cssRgb(colors.background);
   }
 
   exited() {
@@ -184,6 +257,35 @@ export class Terminals {
     this.terms = new Map(); // by id
     this.closed = new Set(); // ids closed here: their last output is not a new terminal
     this.wanted = []; // the one to take the keyboard once on screen: a list of at most one id
+    // The colours the workspace's terminals are drawn in: the server says
+    // them when a terminal is opened or attached, and when they change.
+    /** this.colors: PaneColors | Null */
+    this.colors = null;
+    // The colours this client last said it draws terminals in (its
+    // theme's), so it says them again only when its theme changes them.
+    /** this.said: String */
+    this.said = "";
+  }
+
+  // Say the colours this client's theme draws terminals in: the server's
+  // for the workspace from now on (every client draws its terminals in
+  // them, and their programs are told them), until a client says others.
+  say() {
+    const css = getComputedStyle(document.documentElement);
+    const foreground = rgbOf(css.getPropertyValue("--terminal-fg").trim());
+    const background = rgbOf(css.getPropertyValue("--terminal-bg").trim());
+    const key = JSON.stringify([foreground, background]);
+    if (key === this.said) return;
+    this.said = key;
+    rpcIn(this.workspace, "term.colors", { foreground, background })
+      .catch((e) => { console.warn(`terminals: their colours were not said: ${String(e)}`); });
+  }
+
+  // The workspace's terminals' colours are `colors`: each is drawn in them.
+  /** method paint(colors: PaneColors) => Undefined */
+  paint(colors) {
+    this.colors = colors;
+    for (const t of this.terms.values()) t.paint(colors);
   }
 
   // Element `el` took the page's focus: a terminal still to take the
@@ -221,10 +323,17 @@ export class Terminals {
   async add(id) {
     for (const had of found(this.terms.get(id))) return had;
     const ed /*: TerminalsEditor */ = this.editor;
-    const t = new Term(this.workspace, id, () => { ed.changed(id); });
+    // This client shows the workspace's terminals from now on: it says
+    // the colours it draws them in, if it has not.
+    this.say();
+    // What it is, its screen so far, and the colours it is drawn in.
+    const r = await rpcIn(this.workspace, "term.attach", { term: id });
+    for (const had of found(this.terms.get(id))) return had;
+    this.paint(r.colors);
+    const t = new Term(this.workspace, id, r.colors, () => { ed.changed(id); });
     t.listen((e) => ed.key(e), () => { ed.typed(); });
     this.terms.set(id, t);
-    await t.attach();
+    t.attach(r);
     return t;
   }
 
@@ -236,9 +345,11 @@ export class Terminals {
    *   resume: String | Null,
    * ) => Promise<Number> */
   async create(name, command, resume) {
-    const id = (await rpcIn(this.workspace, "term.open", { cols: 100, rows: 24, name, command, resume })).term;
-    await this.add(id);
-    return id;
+    this.say();
+    const opened = await rpcIn(this.workspace, "term.open", { cols: 100, rows: 24, name, command, resume });
+    this.paint(opened.colors);
+    await this.add(opened.term);
+    return opened.term;
   }
 
   // Put terminal `id`'s screen in `box` (taking it from wherever it was);
@@ -246,6 +357,7 @@ export class Terminals {
   mount(id, box) {
     for (const t of found(this.terms.get(id))) {
       if (t.el.parentElement !== box) box.replaceChildren(t.el);
+      box.style.background = t.el.style.background;
       requestAnimationFrame(() => {
         t.refit();
         if (this.wanted.includes(id)) { this.wanted = []; t.xt.focus(); }
@@ -291,9 +403,13 @@ export class Terminals {
     this.terms.clear();
   }
 
+  // The theme changed: its terminal colours are said (the server answers
+  // with the workspace's, which may be another client's, and every
+  // terminal is drawn in those), and the selection is drawn in its colour.
   applyTheme() {
-    const theme = xtermTheme();
-    for (const t of this.terms.values()) t.xt.options.theme = theme;
+    this.say();
+    const colors = this.colors;
+    if (colors !== null) this.paint(colors);
   }
 
   applyFont() {
@@ -311,6 +427,8 @@ export class Terminals {
       if (t.length === 0 && !this.closed.has(ev.term)) this.add(ev.term).then((_t) => { ed.appeared(ev.term); });
     } else if (ev.ev === "term.exit") {
       for (const x of found(this.terms.get(ev.term))) x.exited();
+    } else if (ev.ev === "term.colors") {
+      this.paint(ev.colors);
     }
   }
 }

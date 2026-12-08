@@ -86,7 +86,7 @@ pub mod term;
 #[cfg(windows)]
 pub mod windows_shell;
 
-pub use colors::{PaneColors, TerminalColors};
+pub use colors::{HostColors, PaneColors, TerminalColors, ANSI_PALETTE};
 pub use graphics::{GraphicsBackend, GraphicsHost, ImageAdvertising, ImageDraw, PaintedImage};
 pub use manager::{detect_shell, BackingMode, TerminalId, TerminalIdAllocator, TerminalManager};
 pub use term::{BackingFile, BackingFileAt, PrependedHead, TerminalCell, TerminalState};

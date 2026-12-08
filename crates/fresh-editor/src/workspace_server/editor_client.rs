@@ -42,13 +42,16 @@ use crate::workspace_server::protocol::client::{error_code, Client, Killer, Pipe
 use crate::workspace_server::protocol::msg::{self, Event, Route};
 use anyhow::{anyhow, Context};
 
-use crate::services::authority::{Authority, CommandWrap, Connection, PtyHost, TerminalWrapper};
+use crate::services::authority::{
+    Authority, CommandWrap, Connection, HostPty, PtyHost, TerminalWrapper,
+};
 use crate::services::env_provider::EnvProvider;
 use crate::services::remote::{
     shell_quote, ChildIn, ChildOut, ExternalChild, LongRunningSpawner, ProcessSpawner,
     RawSpawnResult, SpawnError, SpawnResult, StdioChild,
 };
 use crate::services::runtime::LiveRuntime;
+use crate::services::terminal::{PaneColors, TerminalColors};
 use crate::services::workspace_trust::{TrustLevel, WorkspaceTrust};
 use crate::types::ProcessLimits;
 use crate::workspace_server::editor_fs::ServerFileSystem;
@@ -1042,17 +1045,25 @@ pub const SERVER_SHELL: &str = "fresh-workspace-server-shell";
 
 /// Terminals on the workspace server's host (`term.*`): a PTY whose output,
 /// input and size are the server terminal's. The editor's own emulator
-/// draws it, as any terminal.
+/// draws it, in the colors the server keeps for the workspace's terminals;
+/// the server answers what its program asks of its terminal.
 pub struct ServerPty {
     client: Client,
     /// The editor's trust: what it allows, the server's workspace is
     /// trusted for.
     trust: Arc<WorkspaceTrust>,
+    /// The colors the editor last said it draws terminals in, so it says
+    /// them again only when its theme changes them.
+    drawn_in: std::sync::Mutex<Option<PaneColors>>,
 }
 
 impl ServerPty {
     fn new(client: Client, trust: Arc<WorkspaceTrust>) -> Self {
-        ServerPty { client, trust }
+        ServerPty {
+            client,
+            trust,
+            drawn_in: std::sync::Mutex::new(None),
+        }
     }
 }
 
@@ -1068,6 +1079,9 @@ struct TermShared {
     events: std::sync::Mutex<Option<tokio::sync::mpsc::UnboundedReceiver<Event>>>,
     /// Set when its output ended.
     ended: (std::sync::Mutex<bool>, std::sync::Condvar),
+    /// The colors its pane is drawn in: the server's for its workspace's
+    /// terminals, from its start, kept current by its events.
+    colors: TerminalColors,
 }
 
 impl TermShared {
@@ -1114,6 +1128,7 @@ impl TermShared {
             other => other,
         }?;
         let id = opened.term;
+        self.colors.set(opened.colors.pane());
         // Its output from the start: what came before this was kept for
         // whoever follows it.
         *self.events.lock().unwrap_or_else(|e| e.into_inner()) =
@@ -1158,8 +1173,12 @@ impl TermShared {
     }
 }
 
-impl portable_pty::PtySystem for ServerPty {
-    fn openpty(&self, size: portable_pty::PtySize) -> anyhow::Result<portable_pty::PtyPair> {
+impl HostPty for ServerPty {
+    fn openpty(
+        &self,
+        size: portable_pty::PtySize,
+    ) -> anyhow::Result<(portable_pty::PtyPair, TerminalColors)> {
+        let colors = TerminalColors::new();
         let shared = Arc::new(TermShared {
             client: self.client.clone(),
             trust: self.trust.clone(),
@@ -1167,11 +1186,31 @@ impl portable_pty::PtySystem for ServerPty {
             size: std::sync::Mutex::new(size),
             events: std::sync::Mutex::new(None),
             ended: (std::sync::Mutex::new(false), std::sync::Condvar::new()),
+            colors: colors.clone(),
         });
-        Ok(portable_pty::PtyPair {
+        let pair = portable_pty::PtyPair {
             slave: Box::new(ServerSlave(shared.clone())),
             master: Box::new(ServerMaster(shared)),
-        })
+        };
+        Ok((pair, colors))
+    }
+
+    fn draw_in(&self, colors: PaneColors) {
+        {
+            let mut drawn_in = self.drawn_in.lock().unwrap_or_else(|e| e.into_inner());
+            if *drawn_in == Some(colors) {
+                return;
+            }
+            *drawn_in = Some(colors);
+        }
+        let rgb = |(r, g, b): (u8, u8, u8)| [r, g, b];
+        self.client.send_here(
+            &msg::TermColorsSet {
+                foreground: rgb(colors.foreground),
+                background: rgb(colors.background),
+            },
+            |e| tracing::warn!("workspace server: the terminals' colors were not set: {e:#}"),
+        );
     }
 }
 
@@ -1206,6 +1245,9 @@ impl std::io::Read for ServerReader {
                     if let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(&d.data) {
                         self.pending = bytes;
                     }
+                }
+                Some(Event::TermColors(c)) => {
+                    self.shared.colors.set(c.colors.pane());
                 }
                 Some(Event::TermExit { .. }) | None => {
                     self.shared.end();
