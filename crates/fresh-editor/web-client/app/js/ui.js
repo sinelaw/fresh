@@ -147,10 +147,6 @@ export function tree(p) {
   return { kind: "tree", key: p.key, nodes: p.nodes.map((nd) => branchOf(p, nd)), none: (e, at) => { p.onKey(e, [], at); } };
 }
 
-// A list's row: its height and the step between rows, as the skin sets it
-// (`--ui-row-h`, style.css).
-/** function rowHeight() => Number */
-function rowHeight() { return parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--ui-row-h")); }
 // The text in a box (`.ui-input`): its border and padding, in px (style.css;
 // a skin with a wider frame says its own in `--field-inset`).
 const FIELD_INSET = 7;
@@ -222,6 +218,11 @@ export class UIKit {
 
   // The menu open, closed.
   closeMenu() { this.layer.close(); }
+
+  // A list's row: its height and the step between rows, as the skin sets it
+  // (`--ui-row-h` on <html>, style.css).
+  /** method rowHeight() => Number */
+  rowHeight() { return parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--ui-row-h")); }
 
   // A menu dropping from `d.box` (a button, or the joined group it is in):
   // under it, at least as wide, and drawn as one shape with it (the
@@ -321,6 +322,7 @@ function noGroups() { return new Map(); }
 /** type ViewHost = {
  *   drop: (MenuItem[], DropFrom, () => Undefined) => Undefined,
  *   closeMenu: () => Undefined,
+ *   rowHeight: () => Number,
  * } */
 // A menu's box to drop from, and whether it is a box's list of values.
 /** type DropFrom = {box: DOMRect, field: Boolean} */
@@ -356,7 +358,7 @@ class Panel {
     // Whether the keyboard is in the panel.
     this.holdsFocus = false;
     // Its contents, drawn by the page.
-    this.contents = new PanelView({ drop: (items, d, closed) => { kit.drop(items, d, closed); }, closeMenu: () => { kit.closeMenu(); } });
+    this.contents = new PanelView({ drop: (items, d, closed) => { kit.drop(items, d, closed); }, closeMenu: () => { kit.closeMenu(); }, rowHeight: () => kit.rowHeight() });
     this.contents.drawnBy(kit.chrome);
   }
 
@@ -685,7 +687,7 @@ export class PanelView {
   // scroll are kept by key.
   /** method list(b: Builder, r: Rows) => Undefined */
   list(b, r) {
-    const rowH = rowHeight();
+    const rowH = this.host.rowHeight();
     const key = r.key;
     const n = r.count;
     const st = this.lists.get(key) ?? { sel: 0, scroll: 0, height: 0, drop: [], dragging: false };
@@ -803,7 +805,7 @@ export class PanelView {
    *   d: RowDrop,
    * ) => Undefined */
   dragFrom(r, st, e, i, at, d) {
-    const rowH = rowHeight();
+    const rowH = this.host.rowHeight();
     const x0 = e.clientX, y0 = e.clientY;
     const left = e.targetLeft, right = e.targetLeft + e.targetWidth;
     // The list's top on screen: the row's, less how far down the list it is.

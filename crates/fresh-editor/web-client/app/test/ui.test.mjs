@@ -13,7 +13,8 @@ import { memoryBackend, blankEvent } from "../tree/memory.js";
 // its panel to drop, with what closes them.
 function panelView() {
   const drops = [];
-  const view = new PanelView({ drop: (items, d, closed) => { drops.push({ items, d, closed }); }, closeMenu: () => {} });
+  // (A list's row as style.css sets it, `--ui-row-h`.)
+  const view = new PanelView({ drop: (items, d, closed) => { drops.push({ items, d, closed }); }, closeMenu: () => {}, rowHeight: () => 22 });
   const mem = memoryBackend();
   view.attach(mem.backend);
   return { view, mem, drops };
