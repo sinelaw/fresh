@@ -35,8 +35,12 @@
   --w-lh: var(--lh);
   /* A row of the client's own lists and trees (the explorer, Settings'
      pages): its height and the step between rows (js/ui.js lays them out
-     by it). A skin sets it on <html> (`.skin-<id>`). */
+     by it), and its text's inset from the row's edge. A plugin's tree in a
+     side column (the Orchestrator's workspaces) has the same rows. A skin
+     sets them on <html> (`.skin-<id>`); and the rows' type size on body
+     (`--ui-row-font`, the chrome's small size unless it says). */
   --ui-row-h: 22px;
+  --ui-row-pad: 6px;
 }
 * { box-sizing: border-box; }
 html, body { margin: 0; height: 100%; background: var(--bg); color: var(--fg); overflow: hidden; }
@@ -50,6 +54,7 @@ body {
   --ui-font-sm: round(calc(var(--ui-font-size) * 12 / 13), 1px); --ui-font-xs: max(11px, round(calc(var(--ui-font-size) * 11 / 13), 1px));
   --ui-font-lg: round(calc(var(--ui-font-size) * 15 / 13), 1px);
   --editor-font-size: calc(13px * var(--ui-scale, 1) * var(--editor-zoom, 1));
+  --ui-row-font: var(--ui-font-sm);
   font: var(--ui-font-size) var(--ui-font);
 }
 #app { display: flex; flex-direction: column; height: 100vh; position: relative; }
@@ -315,9 +320,10 @@ body {
 :is(.wdivider-title, .wsection legend, .wlabel.heading, .wtree-header, .wboard-head) { color: var(--muted); font-size: var(--w-small); font-weight: 600; letter-spacing: .04em; text-transform: uppercase; }
 .wdivider-title { white-space: pre; }
 /* A plugin's tabs, as the page's: a row of tabs over a rule, the chosen one
-   underlined in the accent; each says its key. */
+   underlined in the accent; each says its key. The underline's room is
+   matched above, so a tab's label is centred as every boxed control's. */
 .wtabs { display: flex; flex: none; align-items: stretch; gap: .25em; border-bottom: 1px solid var(--border); }
-.wtab { background: none; border: 0; border-bottom: 2px solid transparent; margin-bottom: -1px; padding: 0 .8em; color: var(--muted); font: inherit; cursor: pointer; white-space: nowrap; }
+.wtab { background: none; border: 0; border-block: 2px solid transparent; margin-bottom: -1px; padding: 0 .8em; color: var(--muted); font: inherit; cursor: pointer; white-space: nowrap; }
 .wtab:hover { color: var(--fg); background: var(--hover-bg); }
 .wtab.sel { color: var(--fg); border-bottom-color: var(--accent); font-weight: 600; }
 /* The key a control answers to, on the control (a tab, a button): one
@@ -326,6 +332,13 @@ body {
 /* Every boxed control is one height: buttons, tabs, dropdowns, one-line
    fields side by side line up, in every skin. */
 :is(.wbutton:not(.bare), .wtab, .wdropdown-value, input.wfield) { box-sizing: border-box; height: var(--w-ctl-h); padding-block: 0; }
+/* A button's label, and the key it says, centred in its height (a boxed
+   one's line is a panel's row, taller than the box inside its border; a
+   bare one's mixes the label's face and the key's): centred in the row too,
+   its text is on the row's line, as the text beside it. A full-width one's
+   starts at its start. */
+:is(.wbutton, .wtab, .wdropdown-value) { display: inline-flex; align-items: center; justify-content: center; }
+.wbutton.full { justify-content: flex-start; }
 .whints { display: flex; flex-wrap: wrap; gap: 0 2ch; color: var(--muted); }
 /* A key, as a key cap. */
 .whint kbd { font: var(--w-small) var(--w-mono); color: var(--fg); margin-right: .6ch; padding: 0 .5ch; border: 1px solid var(--border); border-bottom-width: 2px; border-radius: 4px; background: var(--control-bg); line-height: 1.3; }
@@ -438,6 +451,11 @@ body {
 .wlist, .wtree { display: flex; flex-direction: column; min-height: 0; overflow: auto; outline: none; }
 .wlist-row, .wtree-row { cursor: pointer; min-width: 0; }
 .wtree-row { padding-left: calc(.5ch + var(--depth, 0) * 1.25em); padding-right: .5ch; }
+/* A plugin's tree in a side column (the Orchestrator's workspaces) reads as
+   the column's list (the explorer): its rows the list's height, inset and
+   type, its lines centred in them. (Not its cards or its tables: their own.) */
+:is(#left-dock, #sidebar, #right-dock) .wtree:not(.cards, .table) > .wtree-row { display: flex; flex-direction: column; justify-content: center;
+  min-height: var(--ui-row-h); padding-left: calc(var(--ui-row-pad) + var(--depth, 0) * 1.25em); padding-right: var(--ui-row-pad); font-size: var(--ui-row-font); }
 .wlist-row:hover, .wtree-row:hover { background: var(--hover-bg); }
 .wlist-row.sel, .wtree-row.sel { background: var(--sel-inactive-bg); }
 .wlist:focus .wlist-row.sel, .wtree:focus .wtree-row.sel { background: var(--sel-bg); color: var(--sel-fg); }
@@ -582,7 +600,7 @@ body {
 .ui-spacer { flex: 1; }
 .ui-list { position: relative; flex: 1; min-height: 60px; overflow: auto; outline: none; }
 .ui-list-inner { position: relative; }
-.ui-list-row { position: absolute; left: 0; right: 0; height: var(--ui-row-h); line-height: var(--ui-row-h); padding: 0 6px; white-space: pre; overflow: hidden; text-overflow: ellipsis; cursor: pointer; font-size: var(--ui-font-sm); display: flex; gap: 8px; }
+.ui-list-row { position: absolute; left: 0; right: 0; height: var(--ui-row-h); line-height: var(--ui-row-h); padding: 0 var(--ui-row-pad); white-space: pre; overflow: hidden; text-overflow: ellipsis; cursor: pointer; font-size: var(--ui-row-font); display: flex; gap: 8px; }
 .ui-list-row > .ui-row { flex: 1; }
 .ui-list-row:hover { background: var(--hover-bg); }
 .ui-list-row.sel { background: var(--sel-inactive-bg); }
