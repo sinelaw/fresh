@@ -770,11 +770,18 @@ fn build_shell_command(
         command: shell,
         args: cmd_args,
         manages_cwd: skip_cwd,
-        ..
+        pty,
     } = terminal_wrapper;
     tracing::info!("Spawning terminal with shell: {}", shell);
 
-    let mut cmd = terminal_command_builder(&shell);
+    // Another party's PTY (a workspace server) runs the program on its own
+    // host, where it finds it; only a program for this machine's PTY is
+    // resolved here.
+    let mut cmd = if pty.is_none() {
+        terminal_command_builder(&shell)
+    } else {
+        CommandBuilder::new(&shell)
+    };
     for arg in &cmd_args {
         cmd.arg(arg);
     }
@@ -1648,12 +1655,13 @@ mod tests {
                         command: name.to_string(),
                         args: Vec::new(),
                         manages_cwd: true,
+                        pty: None,
                     },
                     None,
                     &crate::services::env_provider::EnvDelta::default(),
                     &HashMap::new(),
                 );
-                let pair = open_pty(80, 24, 0, 0).unwrap();
+                let (pair, _) = open_pty(None, 80, 24, 0, 0).unwrap();
                 let child = pair.slave.spawn_command(cmd);
                 (pair, child)
             })
