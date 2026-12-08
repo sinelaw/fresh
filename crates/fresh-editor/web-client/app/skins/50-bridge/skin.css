@@ -291,11 +291,14 @@
 .skin-bridge .float-close { color: #000; background: var(--br-lilac); border-radius: 999px; font-weight: 700; }
 .skin-bridge .float-close:hover { background: var(--br-orange); color: #000; }
 .skin-bridge .wbutton { border: 0; border-radius: 999px; background: var(--br-lilac); color: #000;
-  font: 600 var(--w-small) var(--ui-font); text-transform: uppercase; letter-spacing: .06em; padding: 0 1.6ch; }
+  font: 600 var(--w-small) var(--ui-font); text-transform: uppercase; letter-spacing: .06em; }
+.skin-bridge .wbutton:not(.bare) { padding: 0 1.6ch; }
 .skin-bridge .wbutton:hover { background: var(--br-lilac); filter: brightness(1.12); }
 .skin-bridge .wbutton.primary { background: var(--br-orange); color: #000; }
 .skin-bridge .wbutton.danger { background: var(--br-red); color: #000; }
-.skin-bridge .wbutton.bare { background: none; color: inherit; font: inherit; text-transform: none; letter-spacing: 0; padding: 0; }
+.skin-bridge .wbutton.bare { background: none; color: inherit; font: inherit; text-transform: none; letter-spacing: 0; }
+/* A bare one with the keyboard: lit as a highlighted row, a pill from its start. */
+.skin-bridge .wbutton.bare:is(:focus-visible, .focused:focus) { background: var(--br-lav); color: #000; border-radius: 0 999px 999px 0; }
 .skin-bridge :is(.wfield, .wdropdown-value, .wcombo) { background: #000; color: var(--br-text); border: 2px solid var(--br-lav); border-left-width: 6px;
   border-radius: 0 10px 10px 0; }
 .skin-bridge :is(.wfield, .wdropdown-value):focus { border-color: var(--br-orange); }

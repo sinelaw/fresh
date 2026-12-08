@@ -252,7 +252,7 @@ body {
 .float-layer { position: absolute; inset: 0; z-index: 15; display: flex; align-items: center; justify-content: center; }
 .float-layer.scrim { background: var(--shadow); }
 .float-box { display: flex; flex-direction: column; min-height: 0; background: var(--popup-bg); color: var(--popup-fg); border: 1px solid var(--popup-border); box-shadow: 0 8px 24px var(--shadow); }
-.float-box.popup { position: absolute; max-width: 80vw; max-height: 80vh; }
+.float-box.popup { position: fixed; max-width: 80vw; max-height: 80vh; }
 .float-box.frameless { border: 0; box-shadow: none; }
 .float-head { display: flex; align-items: center; gap: 8px; padding: 4px 4px 4px 10px; border-bottom: 1px solid var(--border); font-weight: 600; }
 .float-title { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -406,14 +406,21 @@ body {
 .wbutton.primary:hover { background: color-mix(in srgb, var(--accent) 80%, var(--fg)); }
 .wbutton:disabled { opacity: .5; cursor: default; }
 .wbutton:focus-visible, .wbutton.focused:focus { outline: 1px solid var(--accent); outline-offset: 1px; }
+/* A bare button with the keyboard (a menu's item, a link) is lit as a
+   menu's row is, its own band, rather than ringed: an outline round text
+   that has no box fits nothing. */
+.wbutton.bare:is(:focus-visible, .focused:focus) { outline: none; background: var(--sel-bg); color: var(--sel-fg); border-radius: 3px; }
 .wtoggle { display: inline-flex; align-items: center; gap: var(--wgap); cursor: pointer; white-space: pre; }
 .wtoggle.disabled { color: var(--muted); cursor: default; }
 .wtoggle input { margin: 0; accent-color: var(--accent); }
 .wtoggle input:focus-visible { outline: 1px solid var(--accent); outline-offset: 2px; }
 .wradio { display: inline-flex; align-items: center; gap: var(--wgap); outline: none; }
-.wradio-option { cursor: pointer; padding: 0 1ch; border: 1px solid transparent; }
-.wradio-option::before { content: "○ "; }
-.wradio-option.on::before { content: "● "; }
+/* An option's mark is drawn, not a character (one would be set in whichever
+   face has it, on that face's line, off the label's): a ring the text's
+   size, a dot in it when chosen, centred on the label. */
+.wradio-option { display: inline-flex; align-items: center; gap: .6ch; cursor: pointer; padding: 0 1ch; border: 1px solid transparent; }
+.wradio-option::before { content: ""; flex: none; box-sizing: border-box; width: .75em; height: .75em; border: 1px solid currentColor; border-radius: 50%; }
+.wradio-option.on::before { background: radial-gradient(currentColor 0 32%, transparent 38%); }
 .wradio:focus .wradio-option.on { border-color: var(--accent); }
 .wdropdown { position: relative; display: inline-flex; align-items: center; gap: var(--wgap); }
 .wdropdown-value { background: var(--control-bg); color: var(--control-fg); border: 1px solid var(--border); border-radius: 4px; padding: 0 1ch; font: inherit; cursor: pointer; text-align: left; white-space: nowrap; outline: none; }

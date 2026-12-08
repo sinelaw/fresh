@@ -1,6 +1,6 @@
 // The editor's plugins' floating panels (`mountFloatingWidget`), drawn by
 // the page's widget runtime (widget_runtime.js): a dialog centred over the
-// page, a popup anchored at a cell of it (a context menu), or a panel
+// page, a popup hanging from what opened it (a context menu), or a panel
 // docked as the column at the page's left. Placed as the editor places
 // them (src/app/plugin_dispatch.rs `FloatingPanelControl`): a dialog is
 // `width_pct` of the page wide and as tall as its rows, up to `height_pct`
@@ -20,8 +20,8 @@ import { PluginPanel, WidgetRuntime } from "./widget_runtime.js";
 
 // One floating panel: its plugin and id, its panel, its mount's arguments,
 // whether it is the dock (its slot; as the editor keeps a dock apart from
-// a centred panel), where it is now ("modal", "popup" or "dock"), the cell
-// a popup is anchored at, and a dialog's "fullscreen", "fill" and
+// a centred panel), where it is now ("modal", "popup" or "dock"), the
+// place on the page a popup hangs from, and a dialog's "fullscreen", "fill" and
 // "frameless".
 /** type Float = {
  *   plugin: String,
@@ -30,7 +30,7 @@ import { PluginPanel, WidgetRuntime } from "./widget_runtime.js";
  *   args: FloatArgs,
  *   slotDock: Boolean,
  *   place: String,
- *   at: Number[],
+ *   at: Point,
  *   fullscreen: Boolean,
  *   fill: Boolean,
  *   frameless: Boolean,
@@ -38,14 +38,13 @@ import { PluginPanel, WidgetRuntime } from "./widget_runtime.js";
 
 // What the floating panels ask of the page: the page itself (which draws
 // them), the widget runtime, the sidebar's sections (an id moved out of
-// it), the cell size, the editor given the keyboard, the left column's
+// it), the editor given the keyboard, the left column's
 // width set, in cells (`dock_width`), and as it is, in px, and that the
 // dock opened or closed (the editor remembers it for its next start).
 /** type FloatsHost = {
  *   chrome: Chrome,
  *   runtime: WidgetRuntime,
  *   sections: Sections,
- *   metrics: () => {cw: Number, lh: Number},
  *   focusEditor: () => Undefined,
  *   setDockWidth: (Number) => Undefined,
  *   dockWidth: () => Number,
@@ -90,7 +89,7 @@ export class Floats {
     }, spec);
     panel.marks = [() => { this.host.chrome.mark(); }];
     /** const made: Float */
-    const made = { plugin, id, panel, args, slotDock: args.dock, place: args.dock ? "dock" : "modal", at: [0, 0], fullscreen: false, fill: false, frameless: false };
+    const made = { plugin, id, panel, args, slotDock: args.dock, place: args.dock ? "dock" : "modal", at: { x: 0, y: 0 }, fullscreen: false, fill: false, frameless: false };
     f.push(made);
     this.list.push(made);
     if (args.start_blurred) panel.mountedBlurred();
@@ -150,10 +149,11 @@ export class Floats {
       f.place = op === "dock" ? "dock" : "modal";
       f.panel.takeKeyboard();
     } else if (op === "anchor") {
-      // The cell, packed as `y << 16 | x`.
-      const packed = Math.max(0, Math.floor(arg));
+      // Under what opened it (the control pressed or focused, the
+      // pointer of a context click), not at the cell the plugin names:
+      // the page lays out its own controls.
       f.place = "popup";
-      f.at = [packed % 0x10000, Math.floor(packed / 0x10000) % 0x10000];
+      f.at = this.host.runtime.opener;
       f.fullscreen = false;
       f.fill = false;
       f.panel.takeKeyboard();
@@ -176,7 +176,6 @@ export class Floats {
   // (dimmed behind a dialog), its box in it.
   /** method view(b: Builder) => Undefined */
   view(b) {
-    const { cw, lh } = this.host.metrics();
     for (const f of this.list.filter((x) => x.place !== "dock")) {
       const modal = f.place === "modal";
       b.open("div", `float-${f.plugin}-${f.id}`, "float-layer" + (modal ? " scrim" : ""));
@@ -192,8 +191,8 @@ export class Floats {
         b.style("width", `${f.args.width_pct}%`);
         b.style(f.fill ? "height" : "max-height", `${f.args.height_pct}%`);
       } else {
-        b.style("left", `${f.at[0] * cw}px`);
-        b.style("top", `${f.at[1] * lh}px`);
+        b.style("left", `${f.at.x}px`);
+        b.style("top", `${f.at.y}px`);
       }
       const title = f.args.title;
       if (modal && !f.frameless && (title !== null || f.args.closable)) {

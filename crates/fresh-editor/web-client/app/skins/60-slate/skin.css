@@ -178,7 +178,7 @@
 .skin-slate .wlabel.title { font-weight: 600; letter-spacing: -.01em; }
 .skin-slate .wlabel.heading { font-weight: 500; color: var(--sl-ink-2); }
 .skin-slate .wlabel.note { color: var(--sl-ink-3); }
-.skin-slate :is(.wlist-row, .wtree-row) { border-radius: 6px; }
+.skin-slate :is(.wlist-row, .wtree-row, .wbutton.bare) { border-radius: 6px; }
 .skin-slate :is(.wlist-row, .wtree-row):hover { background: var(--sl-hover); }
 .skin-slate :is(.wlist-row.sel, .wtree-row.sel) { background: var(--sl-chosen); color: inherit; }
 .skin-slate :is(.wlist:focus .wlist-row.sel, .wtree:focus .wtree-row.sel) { background: var(--sl-chosen); color: inherit; box-shadow: inset 0 0 0 1px var(--sl-line-strong); }
