@@ -33,6 +33,10 @@
   --mono: "JetBrains Mono", "Fira Code", "DejaVu Sans Mono", Menlo, Consolas, monospace;
   --lh: 18px;
   --w-lh: var(--lh);
+  /* A row of the client's own lists and trees (the explorer, Settings'
+     pages): its height and the step between rows (js/ui.js lays them out
+     by it). A skin sets it on <html> (`.skin-<id>`). */
+  --ui-row-h: 22px;
 }
 * { box-sizing: border-box; }
 html, body { margin: 0; height: 100%; background: var(--bg); color: var(--fg); overflow: hidden; }
@@ -156,7 +160,9 @@ body {
 #prompt .bar { display: flex; align-items: center; gap: 8px; padding: 6px; }
 #prompt .label { color: var(--muted); white-space: nowrap; }
 #prompt .label:empty { display: none; }
-#prompt input { flex: 1; background: var(--control-bg); color: var(--control-fg); border: 1px solid var(--accent); padding: 4px 6px; font: var(--ui-font-size) var(--mono); outline: none; }
+/* It takes the bar's room left, down to none (a long label on a phone's
+   width): an input's own width would push the bar wider than the prompt. */
+#prompt input { flex: 1; min-width: 0; background: var(--control-bg); color: var(--control-fg); border: 1px solid var(--accent); padding: 4px 6px; font: var(--ui-font-size) var(--mono); outline: none; }
 #prompt .list { max-height: 50vh; overflow: auto; }
 #prompt .toolbar { margin: 0 6px; position: relative; cursor: default; display: flex; flex-direction: column; }
 #prompt .toolbar .wpanel { padding: 2px 0; overflow: visible; }
@@ -556,7 +562,7 @@ body {
 .ui-spacer { flex: 1; }
 .ui-list { position: relative; flex: 1; min-height: 60px; overflow: auto; outline: none; }
 .ui-list-inner { position: relative; }
-.ui-list-row { position: absolute; left: 0; right: 0; height: 22px; line-height: 22px; padding: 0 6px; white-space: pre; overflow: hidden; text-overflow: ellipsis; cursor: pointer; font-size: var(--ui-font-sm); display: flex; gap: 8px; }
+.ui-list-row { position: absolute; left: 0; right: 0; height: var(--ui-row-h); line-height: var(--ui-row-h); padding: 0 6px; white-space: pre; overflow: hidden; text-overflow: ellipsis; cursor: pointer; font-size: var(--ui-font-sm); display: flex; gap: 8px; }
 .ui-list-row > .ui-row { flex: 1; }
 .ui-list-row:hover { background: var(--hover-bg); }
 .ui-list-row.sel { background: var(--sel-inactive-bg); }

@@ -1101,6 +1101,12 @@ is typed (raw rows, lists, trees, fields); a skin can set either pair on
 `.wpanel`. A font can come with the skin: an `@font-face` whose
 `src` is a file in its folder, as Bridge bundles Antonio.
 
+**Rows.** The client's own lists and trees (`.ui-list`: the explorer,
+Settings' pages, the key bindings) are laid out by the page at a fixed
+step, `--ui-row-h` (22px): a skin with taller or shorter rows sets it on
+`<html>` (`.skin-<id> { --ui-row-h: 28px; }`), not a height on
+`.ui-list-row`, so the rows step by what they are drawn at.
+
 **Layout** is plain CSS too: Bridge takes the top bar and the status bar out
 of the window's flow (`position: fixed`) into its frame's bars, and Winamp
 draws its title bar and foot around the client.
@@ -1151,6 +1157,14 @@ them, so a saved change shows on the next Reload CSS. `SKIN_REF_SHOTS=1`
 also takes a picture of every page in every skin (`shots/<skin>/`), shown on
 the index; `SKIN_REF_ONLY=palette-commands,settings` takes only those pages;
 `SKIN_REF_OUT` puts the set elsewhere.
+
+The static pages are laid out in Default's measures (where a menu opens,
+how far apart a list's rows are, a terminal's size), so they cannot show a
+skin's own spacing at the pixel. `SKIN_REF_LIVE=slate,slate-light` also
+takes every scene in the running client with each of those skins picked, at
+twice the pixels, into `live/<skin>/<viewport>/`, at the sizes
+`SKIN_REF_LIVE_VIEWPORTS` names (default `1280x800,390x844`, a desktop and a
+phone).
 
 ## The page: strings for text rows, the tree for everything else
 
