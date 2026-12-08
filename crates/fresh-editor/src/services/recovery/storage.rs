@@ -1087,11 +1087,40 @@ mod tests {
     mod proptests {
         use super::*;
         use proptest::prelude::*;
+        use std::cell::Cell;
 
         /// Generate a random original file content (small sizes for effective testing)
         fn original_content_strategy() -> impl Strategy<Value = Vec<u8>> {
             // Use smaller sizes (8-256 bytes) to more effectively test edge cases
             prop::collection::vec(any::<u8>(), 8..256)
+        }
+
+        thread_local! {
+            /// The temporary directory every proptest case on this thread
+            /// works in, and how many cases have used it. See `case_storage`.
+            static CASES: (TempDir, Cell<usize>) = (TempDir::new().unwrap(), Cell::new(0));
+        }
+
+        /// Storage for one proptest case, in a new subdirectory of the one
+        /// temporary directory its test shares.
+        ///
+        /// A proptest runs up to 256 cases. A `TempDir` per case creates and
+        /// removes that many directories in the system temp folder. On the
+        /// Windows CI runners, creating one there occasionally fails with
+        /// "Access is denied" (os error 5) before the case runs. Here each
+        /// test creates one directory in the temp folder, and its cases use
+        /// subdirectories named by a counter, so no name is ever reused and
+        /// nothing is removed until the test's thread ends.
+        fn case_storage() -> (RecoveryStorage, PathBuf) {
+            CASES.with(|(root, used)| {
+                let dir = root.path().join(format!("case-{}", used.get()));
+                used.set(used.get() + 1);
+                fs::create_dir(&dir).unwrap();
+                let storage = RecoveryStorage {
+                    recovery_dir: dir.clone(),
+                };
+                (storage, dir)
+            })
         }
 
         /// A modification operation on a buffer
@@ -1238,10 +1267,10 @@ mod tests {
                 original in original_content_strategy(),
                 seed in any::<usize>()
             ) {
-                let (storage, temp_dir) = create_test_storage();
+                let (storage, case_dir) = case_storage();
 
                 // Create original file
-                let original_path = temp_dir.path().join("original.txt");
+                let original_path = case_dir.join("original.txt");
                 fs::write(&original_path, &original).unwrap();
 
                 // Generate a modification based on content size
@@ -1309,10 +1338,10 @@ mod tests {
                 seed in any::<u64>()
             ) {
 
-                let (storage, temp_dir) = create_test_storage();
+                let (storage, case_dir) = case_storage();
 
                 // Create original file
-                let original_path = temp_dir.path().join("original.txt");
+                let original_path = case_dir.join("original.txt");
                 fs::write(&original_path, &original).unwrap();
 
                 // Generate non-overlapping modification positions
@@ -1417,10 +1446,10 @@ mod tests {
                 (position_name, modification) in prop::collection::vec(any::<u8>(), 16..64)
                     .prop_flat_map(|v| position_targeted_modification(v.len()))
             ) {
-                let (storage, temp_dir) = create_test_storage();
+                let (storage, case_dir) = case_storage();
 
                 // Create original file
-                let original_path = temp_dir.path().join("original.txt");
+                let original_path = case_dir.join("original.txt");
                 fs::write(&original_path, &original).unwrap();
 
                 // Apply modification
@@ -1457,10 +1486,10 @@ mod tests {
                     return Ok(());
                 }
 
-                let (storage, temp_dir) = create_test_storage();
+                let (storage, case_dir) = case_storage();
 
                 // Create original file
-                let original_path = temp_dir.path().join("original.txt");
+                let original_path = case_dir.join("original.txt");
                 fs::write(&original_path, &original).unwrap();
 
                 // Replace 0 bytes with 0 bytes (no-op)
@@ -1495,10 +1524,10 @@ mod tests {
                 original in prop::collection::vec(any::<u8>(), 8..64),
                 replacement in prop::collection::vec(any::<u8>(), 1..64)
             ) {
-                let (storage, temp_dir) = create_test_storage();
+                let (storage, case_dir) = case_storage();
 
                 // Create original file
-                let original_path = temp_dir.path().join("original.txt");
+                let original_path = case_dir.join("original.txt");
                 fs::write(&original_path, &original).unwrap();
 
                 // Replace entire content
@@ -1533,10 +1562,10 @@ mod tests {
                 original in prop::collection::vec(any::<u8>(), 1..64),
                 prefix in prop::collection::vec(any::<u8>(), 1..32)
             ) {
-                let (storage, temp_dir) = create_test_storage();
+                let (storage, case_dir) = case_storage();
 
                 // Create original file
-                let original_path = temp_dir.path().join("original.txt");
+                let original_path = case_dir.join("original.txt");
                 fs::write(&original_path, &original).unwrap();
 
                 // Insert at beginning (offset=0, original_len=0)
@@ -1571,10 +1600,10 @@ mod tests {
                 original in prop::collection::vec(any::<u8>(), 1..64),
                 suffix in prop::collection::vec(any::<u8>(), 1..32)
             ) {
-                let (storage, temp_dir) = create_test_storage();
+                let (storage, case_dir) = case_storage();
 
                 // Create original file
-                let original_path = temp_dir.path().join("original.txt");
+                let original_path = case_dir.join("original.txt");
                 fs::write(&original_path, &original).unwrap();
 
                 // Insert at end
@@ -1606,10 +1635,10 @@ mod tests {
             /// Property: Delete all content should result in empty
             #[test]
             fn prop_delete_all(original in prop::collection::vec(any::<u8>(), 1..64)) {
-                let (storage, temp_dir) = create_test_storage();
+                let (storage, case_dir) = case_storage();
 
                 // Create original file
-                let original_path = temp_dir.path().join("original.txt");
+                let original_path = case_dir.join("original.txt");
                 fs::write(&original_path, &original).unwrap();
 
                 // Delete all content
@@ -1641,7 +1670,7 @@ mod tests {
                 original_len in 0..100usize,
                 content in prop::collection::vec(any::<u8>(), 0..64)
             ) {
-                let (storage, _temp) = create_test_storage();
+                let (storage, _) = case_storage();
 
                 let chunk = RecoveryChunk::new(offset, original_len, content.clone());
 
@@ -1667,7 +1696,7 @@ mod tests {
                     1..5
                 )
             ) {
-                let (storage, _temp) = create_test_storage();
+                let (storage, _) = case_storage();
 
                 // Create chunks with increasing offsets
                 let mut offset = 0;
