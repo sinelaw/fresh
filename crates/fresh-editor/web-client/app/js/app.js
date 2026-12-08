@@ -1189,6 +1189,9 @@ export class App {
   // The keyboard to what split `p` shows: a terminal's tab gives it to the
   // terminal, any other to the editor.
   giveKeyboard(p) {
+    // The drawer is over the editor: the editor taking the keyboard back
+    // (Escape in a panel in it, which goes back to the editor) shuts it.
+    this.setDrawer(false);
     // A plugin's panel shown in `p` takes it (below); one elsewhere
     // holding it gives it up.
     const panels = p.shown.flatMap((v) => this.runtime.ofBuffer(v.buf.id));
