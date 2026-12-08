@@ -36,6 +36,8 @@ pub mod devcontainer_run_lifecycle;
 pub mod devcontainer_spec_conformance;
 #[cfg(feature = "test-fakes")]
 pub mod devcontainer_spec_repros;
+#[cfg(feature = "test-fakes")]
+pub mod devcontainer_terminal_e2e;
 pub mod devcontainer_usability_repros;
 pub mod diagnostics_panel_bugs;
 pub mod diagnostics_panel_jump;

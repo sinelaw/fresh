@@ -1,0 +1,88 @@
+# Quick reproduction loop for Windows dev-container bugs on a real Windows
+# runner. Builds the e2e and unit test binaries once (cached by a hash of the
+# Rust sources), so a push that only edits scripts/windows-repro/ skips the
+# build and goes straight to the scenarios. See scripts/windows-repro/.
+name: Windows dev-container repro
+
+on:
+  push:
+    branches:
+      - ccr-4291834f-c4e71y
+    paths:
+      - .github/workflows/windows-devcontainer-repro.yml
+      - scripts/windows-repro/**
+      - crates/**
+      - Cargo.lock
+  workflow_dispatch:
+
+concurrency:
+  group: windows-devcontainer-repro-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: never
+  # Smaller, faster-linking debug binaries; backtraces keep line numbers.
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+
+jobs:
+  repro:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      # What this runner can and cannot do for dev containers.
+      - name: Probe the runner
+        continue-on-error: true
+        run: scripts/windows-repro/probe.ps1
+
+      - name: Restore test binaries
+        id: bins
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            repro-bin
+            target/debug/fake-devcontainer.exe
+          key: win-repro-bins-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'crates/**') }}
+
+      - name: Cache Cargo build
+        if: steps.bins.outputs.cache-hit != 'true'
+        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+        with:
+          prefix-key: win-repro
+
+      - name: Build test binaries
+        if: steps.bins.outputs.cache-hit != 'true'
+        run: |
+          rustup show active-toolchain
+          $json = cargo test --no-run --locked -p fresh-editor --features test-fakes --lib --test all_tests --message-format=json-render-diagnostics
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          New-Item -ItemType Directory -Force repro-bin | Out-Null
+          foreach ($line in $json) {
+            if (-not $line.StartsWith('{')) { continue }
+            $m = $line | ConvertFrom-Json
+            if ($m.reason -ne 'compiler-artifact' -or -not $m.executable) { continue }
+            if ($m.target.name -eq 'all_tests') { Copy-Item $m.executable repro-bin\all_tests.exe }
+            if ($m.target.name -eq 'fresh' -and $m.target.kind -contains 'lib') { Copy-Item $m.executable repro-bin\lib_tests.exe }
+          }
+          Get-ChildItem repro-bin, target\debug\fake-devcontainer.exe | Format-Table Name, Length
+
+      - name: Save test binaries
+        if: steps.bins.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            repro-bin
+            target/debug/fake-devcontainer.exe
+          key: ${{ steps.bins.outputs.cache-primary-key }}
+
+      - name: Run scenarios
+        run: scripts/windows-repro/scenarios.ps1 -Bin repro-bin
