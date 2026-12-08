@@ -49,7 +49,7 @@
   --br-orange: #ff9c1a; --br-open: #fff4e2; --br-gold: #ffcc66; --br-tan: #ffcc99; --br-peach: #ff9966;
   --br-lilac: #cc99cc; --br-lav: #9999ee; --br-blue: #99ccff; --br-red: #dd6666;
   --br-text: #ffe2c4; --br-dim: #a99bd8; --br-line: #2a2240;
-  --ui-font: "Antonio", "Oswald", "Roboto Condensed", "Arial Narrow", sans-serif;
+  --ui-font: var(--symbols), "Antonio", "Oswald", "Roboto Condensed", "Arial Narrow", sans-serif;
   --ui-font-size: round(calc(16px * var(--ui-scale)), 1px);
   background: #000; accent-color: var(--br-orange);
 }

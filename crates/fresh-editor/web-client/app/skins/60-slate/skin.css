@@ -43,7 +43,7 @@
   --sl-ink-3: color-mix(in oklab, var(--fg) 52%, var(--bg));
   --sl-ring: 0 0 0 3px color-mix(in srgb, var(--sl-indigo) 28%, transparent);
   --sl-sheet-shadow: 0 0 0 1px rgba(0, 0, 0, .18), 0 16px 48px rgba(0, 0, 0, .38), 0 4px 12px rgba(0, 0, 0, .22);
-  --ui-font: "Inter Skin", "Inter", "Inter Variable", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --ui-font: var(--symbols), "Inter Skin", "Inter", "Inter Variable", system-ui, -apple-system, "Segoe UI", sans-serif;
   --doc-font: var(--ui-font);
   background: var(--sl-frame);
   accent-color: var(--sl-indigo);

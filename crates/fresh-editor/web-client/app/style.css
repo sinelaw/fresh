@@ -1,3 +1,14 @@
+/* Icons (the explorer's and tabs' file types with editor.nerd_font_icons,
+   a terminal's prompt): Nerd Font glyphs, private-use code points no
+   system font draws. "Symbols Nerd Font Mono" (MIT, fonts/SymbolsNerdFont-LICENSE.txt),
+   bundled in its two private-use planes, each fetched only once a glyph of
+   it is shown; heading every font stack (`--symbols`), it draws those
+   code points and nothing else. */
+@font-face { font-family: "Fresh Symbols"; font-display: block;
+  src: url(fonts/symbols-nerd-font-mono-pua.woff2) format("woff2"); unicode-range: U+E000-F8FF; }
+@font-face { font-family: "Fresh Symbols"; font-display: block;
+  src: url(fonts/symbols-nerd-font-mono-pua-supplementary.woff2) format("woff2"); unicode-range: U+F0000-FFFFD; }
+
 /* Every colour of the page is one of these variables; nothing below names a
    colour. These are the dark theme's; a theme (plugins/themes.js) sets every
    one of them from an editor theme. Theme keys plugins use ("syntax.keyword",
@@ -30,7 +41,9 @@
   /* Diagnostics */
   --error: #cd3131; --warning: #e5e510; --info: #2472c8; --hint: #808080;
 
-  --mono: "JetBrains Mono", "Fira Code", "DejaVu Sans Mono", Menlo, Consolas, monospace;
+  /* A font stack starts with the icons' (see "Fresh Symbols" above). */
+  --symbols: "Fresh Symbols";
+  --mono: var(--symbols), "JetBrains Mono", "Fira Code", "DejaVu Sans Mono", Menlo, Consolas, monospace;
   --lh: 18px;
   --w-lh: var(--lh);
   /* A row of the client's own lists and trees (the explorer, Settings'
@@ -49,7 +62,7 @@ html, body { margin: 0; height: 100%; background: var(--bg); color: var(--fg); o
    that sets `--ui-font-size` or `--editor-font-size` scales what is derived
    from them too. */
 body {
-  --ui-font: system-ui, sans-serif;
+  --ui-font: var(--symbols), system-ui, sans-serif;
   --ui-font-size: round(calc(13px * var(--ui-scale, 1)), 1px);
   --ui-font-sm: round(calc(var(--ui-font-size) * 12 / 13), 1px); --ui-font-xs: max(11px, round(calc(var(--ui-font-size) * 11 / 13), 1px));
   --ui-font-lg: round(calc(var(--ui-font-size) * 15 / 13), 1px);

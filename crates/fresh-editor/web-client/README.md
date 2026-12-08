@@ -1096,7 +1096,10 @@ To follow any editor theme, mix from its ground and ink, as Compact does:
 
 **Type.** On `body`: `--ui-font` (the chrome's face), `--ui-font-size` (and
 `--ui-font-sm`, `--ui-font-xs`, derived from it), `--editor-font-size` (the
-buffers and terminals; keep `--mono` monospace). All follow `@scale` unless
+buffers and terminals; keep `--mono` monospace). A skin's `--ui-font` or
+`--mono` starts with `var(--symbols)`, the bundled icon font, which draws
+only the Nerd Font glyphs (private-use code points) and leaves every other
+character to the faces after it. All follow `@scale` unless
 the skin sets them. A plugin's panel (`.wpanel`) sets its own from them:
 `--w-font` and `--w-font-size` for its controls, labels and cards (the UI
 font), `--w-mono` and `--w-mono-size` for what it lays out in cells or what
