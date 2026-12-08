@@ -139,7 +139,7 @@ impl PartialOrd for FuzzyMatch {
 ///
 /// # Examples
 /// ```
-/// use fresh::input::fuzzy::fuzzy_match;
+/// use fresh_core::fuzzy::fuzzy_match;
 ///
 /// // Exact substring match
 /// let result = fuzzy_match("save", "Save File");
