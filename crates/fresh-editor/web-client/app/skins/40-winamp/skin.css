@@ -183,6 +183,9 @@
 .skin-winamp .ctxmenu.checks .menu-item { padding-left: calc(var(--wa-menu-pad) + 8px); }
 .skin-winamp .ctxmenu .menu-item::before { content: ""; position: absolute; inset: 0 var(--wa-menu-pad); z-index: -1; }
 .skin-winamp .ctxmenu .menu-item + .menu-item::before { box-shadow: inset 0 1px 0 rgba(0, 0, 0, .5), inset 0 2px 0 rgba(255, 214, 158, .09); }
+/* The groove takes the top 2px of the row under it: the label is centred
+   in the plate below the groove (a pixel more above it, one less below). */
+.skin-winamp .ctxmenu .menu-item + .menu-item { padding-top: 4px; padding-bottom: 2px; }
 .skin-winamp .ctxmenu .menu-item.hi { background: none; color: #f6f2df; }
 .skin-winamp .ctxmenu .menu-item.hi::before { background: var(--wa-olive); box-shadow: var(--wa-vbevel); }
 .skin-winamp .ctxmenu .menu-item .keys { color: var(--wa-amber); }
