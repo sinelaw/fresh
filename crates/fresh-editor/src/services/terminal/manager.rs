@@ -752,7 +752,7 @@ fn build_shell_command(
     } = terminal_wrapper;
     tracing::info!("Spawning terminal with shell: {}", shell);
 
-    let mut cmd = CommandBuilder::new(&shell);
+    let mut cmd = terminal_command_builder(&shell);
     for arg in &cmd_args {
         cmd.arg(arg);
     }
@@ -811,6 +811,42 @@ fn build_shell_command(
     }
 
     (cmd, shell)
+}
+
+/// A `CommandBuilder` for the terminal's `program`, found the way every other
+/// spawn on this computer finds it ([`resolve_program`]): on this process's
+/// `PATH`, honouring `PATHEXT`.
+///
+/// On Windows portable-pty builds the child's environment from the registry
+/// (`HKLM…\Session Manager\Environment` + `HKCU\Environment`) rather than
+/// from this process, and searches only that `PATH` for a bare name, handing
+/// the result to `CreateProcessW` as `lpApplicationName` — which neither
+/// searches `PATH` nor appends `.exe`. A program only this process's `PATH`
+/// has (a `docker` from a shell profile or dev shell) was therefore not found:
+/// the dev-container attach, which resolves `docker` here, succeeded, and its
+/// terminal then failed with "File not found" (wezterm/wezterm#4205). Handing
+/// portable-pty the resolved path avoids its search.
+///
+/// `CreateProcessW` runs only executables, so a resolved `.cmd`/`.bat` shim
+/// runs through `cmd.exe /d /c`.
+///
+/// [`resolve_program`]: crate::services::remote::resolve_program
+fn terminal_command_builder(program: &str) -> CommandBuilder {
+    let resolved = crate::services::remote::resolve_program(program);
+    #[cfg(windows)]
+    {
+        let is_batch = std::path::Path::new(resolved.as_ref())
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("cmd") || e.eq_ignore_ascii_case("bat"));
+        if is_batch {
+            let comspec = std::env::var_os("ComSpec").unwrap_or_else(|| "cmd.exe".into());
+            let mut cmd = CommandBuilder::new(comspec);
+            cmd.args(["/d", "/c"]);
+            cmd.arg(resolved.as_ref());
+            return cmd;
+        }
+    }
+    CommandBuilder::new(resolved.as_ref())
 }
 
 /// Open the optional raw-PTY log file for full-session capture. `Continue`
@@ -1544,54 +1580,70 @@ mod tests {
     /// profile or dev shell puts it there.
     #[test]
     fn wrapper_program_on_the_process_path_only_is_spawned() {
-        const PROBE: &str = "fresh-pty-path-probe";
         let dir = tempfile::tempdir().unwrap();
+        // (name, exit code it ends with): each must be the program that ran.
+        let mut probes: Vec<(&str, u32)> = Vec::new();
         #[cfg(windows)]
         {
             let root = std::env::var_os("SystemRoot").expect("SystemRoot");
             let whoami = std::path::Path::new(&root)
                 .join("System32")
                 .join("whoami.exe");
-            std::fs::copy(&whoami, dir.path().join(format!("{PROBE}.exe"))).unwrap();
+            std::fs::copy(&whoami, dir.path().join("fresh-pty-path-probe.exe")).unwrap();
+            probes.push(("fresh-pty-path-probe", 0));
+            // An npm-style `.cmd` shim, as `docker`/`devcontainer` may be.
+            std::fs::write(dir.path().join("fresh-pty-path-shim.cmd"), "@exit /b 7\r\n").unwrap();
+            probes.push(("fresh-pty-path-shim", 7));
         }
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            let script = dir.path().join(PROBE);
-            std::fs::write(&script, "#!/bin/sh\nexit 0\n").unwrap();
+            let script = dir.path().join("fresh-pty-path-probe");
+            std::fs::write(&script, "#!/bin/sh\nexit 7\n").unwrap();
             std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+            probes.push(("fresh-pty-path-probe", 7));
         }
 
-        // Prepend for the spawn only; other tests never name this program.
+        // Prepend for the spawns only; other tests never name these programs.
         let saved = std::env::var_os("PATH");
         let mut dirs = vec![dir.path().to_path_buf()];
         dirs.extend(std::env::split_paths(saved.as_deref().unwrap_or_default()));
         std::env::set_var("PATH", std::env::join_paths(dirs).unwrap());
-        let (cmd, _) = build_shell_command(
-            TerminalWrapper {
-                command: PROBE.to_string(),
-                args: Vec::new(),
-                manages_cwd: true,
-            },
-            None,
-            &crate::services::env_provider::EnvDelta::default(),
-            &HashMap::new(),
-        );
-        let pair = open_pty(80, 24, 0, 0).unwrap();
-        let spawned = pair.slave.spawn_command(cmd);
+        let spawned: Vec<_> = probes
+            .iter()
+            .map(|(name, _)| {
+                let (cmd, _) = build_shell_command(
+                    TerminalWrapper {
+                        command: name.to_string(),
+                        args: Vec::new(),
+                        manages_cwd: true,
+                    },
+                    None,
+                    &crate::services::env_provider::EnvDelta::default(),
+                    &HashMap::new(),
+                );
+                let pair = open_pty(80, 24, 0, 0).unwrap();
+                let child = pair.slave.spawn_command(cmd);
+                (pair, child)
+            })
+            .collect();
         match saved {
             Some(p) => std::env::set_var("PATH", p),
             None => std::env::remove_var("PATH"),
         }
 
-        let mut child = spawned.unwrap_or_else(|e| {
-            panic!(
-                "`{PROBE}` is on this process's PATH, but the terminal could not spawn it: {e:#}"
-            )
-        });
-        // Drain the PTY so the child never blocks on output.
-        let mut reader = pair.master.try_clone_reader().unwrap();
-        thread::spawn(move || std::io::copy(&mut reader, &mut std::io::sink()));
-        assert!(child.wait().unwrap().success(), "`{PROBE}` exited non-zero");
+        for ((name, code), (pair, child)) in probes.iter().zip(spawned) {
+            let mut child = child.unwrap_or_else(|e| {
+                panic!("`{name}` is on this process's PATH, but the terminal could not spawn it: {e:#}")
+            });
+            // Drain the PTY so the child never blocks on output.
+            let mut reader = pair.master.try_clone_reader().unwrap();
+            thread::spawn(move || std::io::copy(&mut reader, &mut std::io::sink()));
+            assert_eq!(
+                child.wait().unwrap().exit_code(),
+                *code,
+                "exit code of `{name}`"
+            );
+        }
     }
 }
