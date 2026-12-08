@@ -67,13 +67,20 @@ impl Root {
     }
 
     /// Resolve a client-supplied path: absolute as given, relative to the
-    /// root otherwise.
+    /// root otherwise, under the rules of the root's filesystem. A relative
+    /// path is `/`-separated whatever the client, and is joined with the
+    /// host's own separator: `Path::join` kept the `/`, so on Windows
+    /// `src/b.py` became `…\src/b.py`, a spelling no listing or
+    /// canonicalized path has, and a document renamed there was not found
+    /// again under its own name.
     pub fn resolve(&self, p: &str) -> PathBuf {
-        let p = Path::new(p);
-        if p.is_absolute() {
-            p.to_path_buf()
+        let fs = self.fs();
+        if fs.at(host(Path::new(p)).as_host_path()).is_absolute() {
+            PathBuf::from(p)
         } else {
-            self.root.join(p)
+            fs.at(host(&self.root).as_host_path())
+                .join_rel(p)
+                .into_path_buf()
         }
     }
 
