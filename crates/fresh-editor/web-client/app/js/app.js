@@ -599,7 +599,10 @@ export class App {
     document.body.appendChild(s);
     const r = s.getBoundingClientRect();
     this.metrics = { cw: r.width / 100, lh: Math.ceil(r.height) };
+    // The editor text's line and character, for what the page sizes in
+    // them (a plugin's fixed split: so many lines of its text).
     document.documentElement.style.setProperty("--lh", `${this.metrics.lh}px`);
+    document.documentElement.style.setProperty("--cw", `${this.metrics.cw}px`);
     s.remove();
   }
 
@@ -680,9 +683,9 @@ export class App {
       // One side a number of rows (or columns): it keeps them, the other
       // takes the rest, and there is no sash.
       for (const fixed of size.fixed) {
-        const px = fixed.cells * (x ? this.metrics.cw : this.metrics.lh);
-        this.layoutView(b, f.a, `${key}a`, fixed.side === "a" ? `0 0 ${px}px` : "1 1 0");
-        this.layoutView(b, f.b, `${key}b`, fixed.side === "a" ? "1 1 0" : `0 0 ${px}px`);
+        const basis = `0 0 calc(${fixed.cells} * var(${x ? "--cw" : "--lh"}))`;
+        this.layoutView(b, f.a, `${key}a`, fixed.side === "a" ? basis : "1 1 0");
+        this.layoutView(b, f.b, `${key}b`, fixed.side === "a" ? "1 1 0" : basis);
         b.close();
         return;
       }

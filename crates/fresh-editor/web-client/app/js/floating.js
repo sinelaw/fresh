@@ -39,14 +39,13 @@ import { PluginPanel, WidgetRuntime } from "./widget_runtime.js";
 // What the floating panels ask of the page: the page itself (which draws
 // them), the widget runtime, the sidebar's sections (an id moved out of
 // it), the editor given the keyboard, the left column's
-// width set, in cells (`dock_width`), and as it is, in px, and that the
+// width as it is, in px, and that the
 // dock opened or closed (the editor remembers it for its next start).
 /** type FloatsHost = {
  *   chrome: Chrome,
  *   runtime: WidgetRuntime,
  *   sections: Sections,
  *   focusEditor: () => Undefined,
- *   setDockWidth: (Number) => Undefined,
  *   dockWidth: () => Number,
  *   dockOpened: (Boolean) => Undefined,
  * } */
@@ -139,9 +138,11 @@ export class Floats {
   /** method control(f: Float, op: String, arg: Number) => Undefined */
   control(f, op, arg) {
     const docked = this.docked();
-    if (op === "dock_width") { this.host.setDockWidth(Math.max(1, Math.floor(arg))); return; }
     if (op === "sidebar") throw new Error(`floatingPanelControl(${f.id}, "sidebar"): a floating panel moved into the sidebar is not supported by this client`);
-    if (op === "sidebar_rows" || op === "reveal") return;
+    // A width or height in cells (`dock_width`, `sidebar_rows`) is the
+    // terminal's layout: the page sizes its columns itself (the dock's
+    // sash sets it, and the page remembers it).
+    if (op === "dock_width" || op === "sidebar_rows" || op === "reveal") return;
     if (op === "focus") f.panel.takeKeyboard();
     else if (op === "blur") {
       if (f.panel.active) { f.panel.keyboard(false, {}); this.host.focusEditor(); }

@@ -44,7 +44,7 @@
   /* A font stack starts with the icons' (see "Fresh Symbols" above). */
   --symbols: "Fresh Symbols";
   --mono: var(--symbols), "JetBrains Mono", "Fira Code", "DejaVu Sans Mono", Menlo, Consolas, monospace;
-  --lh: 18px;
+  --lh: 18px; --cw: 8px; /* the editor text's line and character (measured: js/app.js) */
   --w-lh: var(--lh);
   /* A row of the client's own lists and trees (the explorer, Settings'
      pages): its height and the step between rows (js/ui.js lays them out

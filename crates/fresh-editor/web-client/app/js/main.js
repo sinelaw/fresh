@@ -335,7 +335,6 @@ async function main() {
     keyName: (e) => keyNamed(e.key, e.code, e.shiftKey, e.ctrlKey || e.metaKey, e.altKey),
     typed: (e) => typedBy(e.key, e.ctrlKey || e.metaKey, e.altKey),
     editorKey: (k) => { keyboard.editorKey(k); },
-    metrics: () => app.metrics,
     textWidth,
   });
   // The sidebar's sections the editor's plugins mount (sections.js): drawn
@@ -361,7 +360,6 @@ async function main() {
     runtime,
     sections,
     focusEditor: () => { app.focusPane(app.win.activePane); },
-    setDockWidth: (cols) => { parts.setSize("left", [Math.round(cols * app.metrics.cw)]); },
     // (As the page last laid it out.)
     dockWidth: () => { const el = document.querySelector("#left-dock"); return el === null ? 0 : el.getBoundingClientRect().width; },
     // Remembered for the editor's next start, as the editor remembers it
