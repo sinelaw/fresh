@@ -18,7 +18,7 @@ import { memoryBackend, blankEvent } from "../tree/memory.js";
 // with what the page was asked for: the editor's focus, the left column's
 // widths, the events the plugins heard and the keys left to the editor.
 function floats() {
-  const asked = { focusEditor: 0, dockWidth: [], heard: [], editorKeys: [], dockOpened: [] };
+  const asked = { focusEditor: 0, heard: [], editorKeys: [], dockOpened: [] };
   const runtime = new WidgetRuntime({
     window: () => "ws-test",
     hear: (plugin, e) => { asked.heard.push([plugin, e.widget_key, e.event_type, e.payload]); },
@@ -27,7 +27,6 @@ function floats() {
     keyName: (e) => e.key,
     typed: (e) => (e.key.length === 1 ? e.key : ""),
     editorKey: (k) => { asked.editorKeys.push(k); },
-    metrics: () => ({ cw: 10, lh: 20 }),
     textWidth: (t) => t.length * 0.6,
   });
   const mem = memoryBackend();
@@ -36,7 +35,6 @@ function floats() {
   const fl = new Floats({
     chrome, runtime, sections,
     focusEditor: () => { asked.focusEditor += 1; },
-    setDockWidth: (cols) => { asked.dockWidth.push(cols); },
     dockWidth: () => 300,
     dockOpened: (open) => { asked.dockOpened.push(open); },
   });
@@ -150,12 +148,15 @@ test("the dock gives up the keyboard with Esc, and with a chord, which goes on t
   assert.equal(fl.list.length, 1, "blurred, the dock stays");
 });
 
-test("floatingPanelControl: the column's width is the page's; the sidebar is refused", () => {
-  const { fl, asked } = floats();
+test("floatingPanelControl: a width in cells is the terminal's, the column's the page's; the sidebar is refused", () => {
+  const { fl, mem, draw } = floats();
   const f = fl.mount("plug", 1, okSpec, args());
   fl.control(f, "dock", 0);
   assert.equal(f.place, "dock");
+  draw();
+  const before = JSON.stringify(live(mem, "float-dock"));
   fl.control(f, "dock_width", 30.7);
-  assert.deepEqual(asked.dockWidth, [30]);
+  draw();
+  assert.equal(JSON.stringify(live(mem, "float-dock")), before, "the dock is drawn as it was");
   assert.throws(() => { fl.control(f, "sidebar", 5); }, /floatingPanelControl\(1, "sidebar"\)/);
 });

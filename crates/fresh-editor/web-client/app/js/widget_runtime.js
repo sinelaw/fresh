@@ -33,8 +33,8 @@ import { viewOf } from "#plugin-scope";
 // What the runtime asks of the page: the window its panels are in; a
 // plugin's `widget_event` hook fired; entries laid out as the editor lays them out; a plugin mode's
 // keys; a key as the keymap names it, and the character it types ("" for
-// none); a key no panel took, the editor's; the size of a character cell
-// (a pointer's cell is said in them).
+// none); a key no panel took, the editor's; a text's width in the
+// panels' face.
 /** type RuntimeHost = {
  *   window: () => WindowId,
  *   hear: (String, WidgetEvent) => Undefined,
@@ -43,7 +43,6 @@ import { viewOf } from "#plugin-scope";
  *   keyName: (Ev) => String,
  *   typed: (Ev) => String,
  *   editorKey: (String) => Undefined,
- *   metrics: () => {cw: Number, lh: Number},
  *   textWidth: (String) => Number,
  * } */
 
@@ -122,6 +121,11 @@ function samePlace(a, b) { return a.column === b.column && a.index === b.index; 
 // Tree node `n` with its box ticked or not.
 /** function boxed(n: WNode, checked: Boolean) => WNode */
 function boxed(n, checked) { return { ...n, checked }; }
+
+// The keys that scroll a page (a pane's panel) when nothing in it takes
+// them: the browser's own, as on any page.
+/** const PAGE_SCROLL_KEYS: String[] */
+const PAGE_SCROLL_KEYS = ["Up", "Down", "PageUp", "PageDown", "C-Home", "C-End"];
 
 // A place on the page, in the window's px.
 /** type Point = {x: Number, y: Number} */
@@ -292,11 +296,6 @@ export class PluginPanel {
     // a keyed overlay, a field's completions, a dropdown's list.
     /** this.pressedIn: Set<String> */
     this.pressedIn = new Set();
-    // A page's scroll, as it last was, and one asked for (a list of at
-    // most one), in px.
-    this.scrolled = 0;
-    /** this.scrollTo: Number[] */
-    this.scrollTo = [];
     // The column a pane's buffer is composed into (`setLayoutHints`'
     // `composeWidth`, in cells; none: the pane's width).
     /** this.compose: Number | Null */
@@ -589,11 +588,6 @@ export class PluginPanel {
     // caption is in it, not how wide it is), the controls after it.
     const { textWidth } = this.runtime.host;
     b.style("--wlabel", `${Math.max(0, ...captions(this.spec).map((t) => textWidth(t)))}em`);
-    if (this.holder.page) {
-      b.on("scroll", (e) => { this.scrolled = e.scrollTop; });
-      for (const y of this.scrollTo) { b.prop("scrollTop", String(y)); c.once(); }
-      this.scrollTo = [];
-    }
     this.placed = false;
     b.on("keydown", (e) => { this.keydown(e); });
     b.on("focusin", (e) => { if (!e.inside) this.keyboard(true, {}); });
@@ -1670,8 +1664,7 @@ export class PluginPanel {
     if (took !== "pass") return took;
     if (this.panelKey(k)) return "took";
     if (this.chordKey(mode.filter((x) => !x.shortcut), k)) return "took";
-    this.runtime.unclaimed(this, k, ch !== "");
-    return "took";
+    return this.runtime.unclaimed(this, k, ch !== "");
   }
 
   // Keys `seq` typed, against the mode's keys `mode`: the binding they
@@ -2022,51 +2015,37 @@ export class WidgetRuntime {
   // keeps every other key; the dock and a section give up the keyboard
   // with a chord or a named key, which goes to the editor; a prompt's
   // toolbar gives it back to the prompt with Esc and keeps any other; a
-  // pane keeps a character and gives another key to the editor (a page
-  // scrolled by its own first).
-  /** method unclaimed(p: PluginPanel, k: String, typed: Boolean) => Undefined */
+  // pane keeps a character and gives another key to the editor, but a
+  // page's scrolling keys are the browser's, which scrolls it as it
+  // scrolls any page. "native": the browser takes the key; "took": it
+  // goes no further.
+  /** method unclaimed(p: PluginPanel, k: String, typed: Boolean) => String */
   unclaimed(p, k, typed) {
     const { editorKey } = this.host;
     const place = p.holder.place();
     if (place === "modal" || place === "popup") {
-      if (k !== "Esc") return;
+      if (k !== "Esc") return "took";
       p.emit(p.focus, "cancel", {});
       p.holder.cancelled();
-      return;
+      return "took";
     }
     if (place === "toolbar") {
       if (k === "Esc") { p.keyboard(false, {}); p.holder.blurred(); }
-      return;
+      return "took";
     }
     if (place === "dock" || place === "section") {
-      if (k === "Esc") { p.keyboard(false, {}); p.holder.blurred(); return; }
-      if (typed) return;
+      if (k === "Esc") { p.keyboard(false, {}); p.holder.blurred(); return "took"; }
+      if (typed) return "took";
       p.keyboard(false, { passed_on: true });
       p.holder.blurred();
       editorKey(k);
-      return;
+      return "took";
     }
-    if (p.holder.page && this.scrollPage(p, k)) return;
+    if (p.holder.page && PAGE_SCROLL_KEYS.includes(k)) return "native";
     // A character is the panel's; another key nothing in it binds is the
     // editor's.
-    if (typed) return;
-    editorKey(k);
-  }
-
-  // Key `k` to page `p`, which scrolls it by a row, a screen, or to an
-  // end: whether it did.
-  /** method scrollPage(p: PluginPanel, k: String) => Boolean */
-  scrollPage(p, k) {
-    const { metrics } = this.host;
-    const { lh } = metrics();
-    const screen = 20 * lh;
-    const by = k === "Down" ? lh : k === "Up" ? -lh : k === "PageDown" ? screen : k === "PageUp" ? -screen : 0;
-    if (by !== 0) p.scrollTo = [Math.max(0, p.scrolled + by)];
-    else if (k === "C-Home") p.scrollTo = [0];
-    else if (k === "C-End") p.scrollTo = [1e9];
-    else return false;
-    p.redraw();
-    return true;
+    if (!typed) editorKey(k);
+    return "took";
   }
 
   // Toggle `key` of panel `p` flipped as a press on it flips it

@@ -26,7 +26,6 @@ function rig(modes = new Map()) {
     keyName: (e) => e.key,
     typed: (e) => (e.key.length === 1 && !e.ctrlKey ? e.key : ""),
     editorKey: (k) => { editorKeys.push(k); },
-    metrics: () => ({ cw: 10, lh: 20 }),
     textWidth: (t) => t.length * 0.6,
   });
   return { runtime, heard, editorKeys };
@@ -185,17 +184,15 @@ test("an update keeps the state of the widgets still there and the spec's values
   assert.equal(p.fields.has("name"), false);
 });
 
-test("a page scrolls with the keys no control takes", () => {
+test("a page leaves the scrolling keys no control takes to the browser, which scrolls it", () => {
   const r = rig();
   const { p, mem } = pane(r, { kind: "col", children: [{ kind: "label", text: "Welcome" }] }, { page: true, autoFocusFirst: false });
-  press(mem, "PageDown");
-  assert.equal(prop(live(mem, "wpanel")[0], "scrollTop"), String(20 * 20));
-  assert.ok(mem.fire("wpanel", "scroll", { ...blankEvent(), scrollTop: 400 }));
-  press(mem, "Up");
-  assert.equal(prop(live(mem, "wpanel")[0], "scrollTop"), "380");
+  /** @type {String[]} */
+  const prevented = [];
+  for (const key of ["PageDown", "Up", "C-End", "a", "C-p"]) press(mem, key, { preventDefault: () => { prevented.push(key); } });
+  assert.deepEqual(prevented, ["a", "C-p"]);
+  assert.equal(prop(live(mem, "wpanel")[0], "scrollTop"), undefined, "the page sets no scroll of its own");
   // A character is the pane's; another key is the editor's.
-  press(mem, "a");
-  press(mem, "C-p");
   assert.deepEqual(r.editorKeys, ["C-p"]);
   assert.equal(p.focus, "");
 });
