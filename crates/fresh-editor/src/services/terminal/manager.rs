@@ -774,14 +774,7 @@ fn build_shell_command(
     } = terminal_wrapper;
     tracing::info!("Spawning terminal with shell: {}", shell);
 
-    // Another party's PTY (a workspace server) runs the program on its own
-    // host, where it finds it; only a program for this machine's PTY is
-    // resolved here.
-    let mut cmd = if pty.is_none() {
-        terminal_command_builder(&shell)
-    } else {
-        CommandBuilder::new(&shell)
-    };
+    let mut cmd = CommandBuilder::new(&shell);
     for arg in &cmd_args {
         cmd.arg(arg);
     }
@@ -839,43 +832,57 @@ fn build_shell_command(
         cmd.env(k, v);
     }
 
+    // Another party's PTY (a workspace server) runs the program on its own
+    // host, which finds it there (see `Terminals::open_command`); only a
+    // program for this machine's PTY is found here.
+    if pty.is_none() {
+        find_program_on_this_machine(&mut cmd);
+    }
+
     (cmd, shell)
 }
 
-/// A `CommandBuilder` for the terminal's `program`, found the way every other
-/// spawn on this computer finds it ([`resolve_program`]): on this process's
-/// `PATH`, honouring `PATHEXT`.
+/// Point `cmd` at its program as found the way every other spawn on this
+/// computer finds it ([`resolve_program`]): on this process's `PATH`,
+/// honouring `PATHEXT`. Call it on a command about to be spawned in a PTY of
+/// this machine (`native_pty_system`); its arguments, folder and environment
+/// are kept.
 ///
 /// On Windows portable-pty builds the child's environment from the registry
 /// (`HKLM…\Session Manager\Environment` + `HKCU\Environment`) rather than
 /// from this process, and searches only that `PATH` for a bare name, handing
 /// the result to `CreateProcessW` as `lpApplicationName` — which neither
 /// searches `PATH` nor appends `.exe`. A program only this process's `PATH`
-/// has (a `docker` from a shell profile or dev shell) was therefore not found:
-/// the dev-container attach, which resolves `docker` here, succeeded, and its
-/// terminal then failed with "File not found" (wezterm/wezterm#4205). Handing
-/// portable-pty the resolved path avoids its search.
+/// has (a `docker` from a shell profile or dev shell) was therefore not found,
+/// or another one of that name was run: the dev-container attach, which
+/// resolves `docker` here, succeeded, and its terminal then failed
+/// (wezterm/wezterm#4205). Handing portable-pty the resolved path avoids its
+/// search.
 ///
 /// `CreateProcessW` runs only executables, so a resolved `.cmd`/`.bat` shim
 /// runs through `cmd.exe /d /c`.
 ///
 /// [`resolve_program`]: crate::services::remote::resolve_program
-fn terminal_command_builder(program: &str) -> CommandBuilder {
-    let resolved = crate::services::remote::resolve_program(program);
+pub(crate) fn find_program_on_this_machine(cmd: &mut CommandBuilder) {
+    let argv = cmd.get_argv_mut();
+    let resolved = match argv.first().and_then(|p| p.to_str()) {
+        Some(program) => crate::services::remote::resolve_program(program).into_owned(),
+        // portable-pty's default program (the user's shell), or a name
+        // that is not text: left to portable-pty.
+        None => return,
+    };
     #[cfg(windows)]
     {
-        let is_batch = std::path::Path::new(resolved.as_ref())
+        let is_batch = std::path::Path::new(&resolved)
             .extension()
             .is_some_and(|e| e.eq_ignore_ascii_case("cmd") || e.eq_ignore_ascii_case("bat"));
         if is_batch {
             let comspec = std::env::var_os("ComSpec").unwrap_or_else(|| "cmd.exe".into());
-            let mut cmd = CommandBuilder::new(comspec);
-            cmd.args(["/d", "/c"]);
-            cmd.arg(resolved.as_ref());
-            return cmd;
+            argv.splice(0..1, [comspec, "/d".into(), "/c".into(), resolved.into()]);
+            return;
         }
     }
-    CommandBuilder::new(resolved.as_ref())
+    argv[0] = resolved.into();
 }
 
 /// Open the optional raw-PTY log file for full-session capture. `Continue`
