@@ -25,13 +25,8 @@
 .frame-bezel #prompt { top: calc(var(--shell-pad) + var(--bezel-top) + 40px); }
 .frame-bezel .panel-dialog:has(> .panel-body > .settings) { top: calc(var(--shell-pad) + var(--bezel-top) + 12px);
   height: calc(100vh - 2 * var(--shell-pad) - var(--bezel-top) - var(--bezel-bot) - 24px); max-height: none; }
-/* A narrow window has no room for a bezel. */
-@media (max-width: 720px) {
-  .frame-bezel #device { display: none; }
-  .frame-bezel #app { inset: 0; }
-  .frame-bezel #prompt { top: 60px; }
-  .frame-bezel .panel-dialog:has(> .panel-body > .settings) { top: 7vh; height: 82vh; max-height: 82vh; }
-}
+/* A narrow window has no room for a bezel: there the page is `frame-full`
+   whatever the skin asks (js/skins.js), and none of the above holds. */
 
 /* The skin button: the skin's name at the end of the top bar. */
 #skin-btn { flex: 0 0 auto; padding: 1px 10px; border-radius: 999px; font: inherit; font-size: var(--ui-font-sm); cursor: pointer;

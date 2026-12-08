@@ -49,7 +49,14 @@
   accent-color: var(--sl-indigo);
   font-feature-settings: "cv11", "ss03";
   -webkit-font-smoothing: antialiased;
+  /* The frame's grid: boxes (the card, rows' pills, buttons) stand
+     --sl-gutter in from an edge, text --sl-inset (a pill's own padding
+     more). */
+  --sl-gutter: 8px;
+  --sl-inset: 16px;
 }
+/* The client's lists step by Slate's taller row (on <html>: js/ui.js reads it there). */
+.skin-slate { --ui-row-h: 28px; }
 .skin-slate :is(#topbar, #left-dock, #sidebar, #right-dock, #bar, #dock, #status, .tabs, #prompt, #popup, .ctxmenu, .panel-dialog, .float-box) {
   --panel: var(--sl-frame); --border: var(--sl-line); --muted: var(--sl-ink-3); --faint: color-mix(in oklab, var(--fg) 36%, var(--bg));
   --accent: var(--sl-indigo); --on-accent: #fff; --emphasis: var(--fg); --link: var(--sl-indigo-hi);
@@ -60,7 +67,7 @@
 }
 
 /* ---- the frame: top bar, the card, the status line ----------------------- */
-.skin-slate #topbar { padding: 6px 12px; gap: 10px; background: var(--sl-frame); border-bottom: 0; min-height: 36px; }
+.skin-slate #topbar { padding: 6px var(--sl-gutter) 6px var(--sl-inset); gap: 10px; background: var(--sl-frame); border-bottom: 0; min-height: 36px; }
 .skin-slate #topbar .brand { color: var(--fg); font-weight: 600; letter-spacing: -.01em; }
 .skin-slate .mtop { color: var(--sl-ink-2); padding: 3px 8px; border-radius: 6px; }
 .skin-slate .mtop:hover, .skin-slate .mtop.open { background: var(--sl-chosen); color: var(--fg); }
@@ -69,20 +76,27 @@
 .skin-slate #skin-btn { border: 1px solid var(--sl-line-strong); border-radius: 6px; padding: 1px 10px; background: var(--sl-hover); color: var(--sl-ink-2); }
 .skin-slate #skin-btn:hover { color: var(--fg); background: var(--sl-chosen); }
 
-.skin-slate #main { padding: 0 8px 0 0; gap: 0; }
-.skin-slate #work { margin: 0 0 0 8px; background: var(--sl-card); border: 1px solid var(--sl-line); border-radius: 10px; overflow: hidden;
+.skin-slate #main { padding: 0 var(--sl-gutter) 0 0; gap: 0; }
+.skin-slate #work { margin: 0 0 0 var(--sl-gutter); background: var(--sl-card); border: 1px solid var(--sl-line); border-radius: 10px; overflow: hidden;
   box-shadow: 0 1px 2px rgba(0, 0, 0, .12); }
-.skin-slate #status { background: var(--sl-frame); color: var(--sl-ink-3); border-top: 0; padding: 5px 14px 6px; font-size: var(--ui-font-xs); }
-.skin-slate #status .click { border-radius: 5px; padding-inline: 6px; }
+.skin-slate #status { background: var(--sl-frame); color: var(--sl-ink-3); border-top: 0; padding: 5px calc(var(--sl-inset) - 6px) 6px; font-size: var(--ui-font-xs); }
+.skin-slate :is(#status-left, #status-right) > span:not(.status-sep) { border-radius: 5px; padding-inline: 6px; }
 .skin-slate #status .click:hover { background: var(--sl-chosen); color: var(--fg); }
 
 /* ---- the explorer and the other side panels: on the frame, no walls ------ */
 .skin-slate :is(#left-dock, #sidebar) { background: var(--sl-frame); border: 0; }
+.skin-slate #left-dock .wpanel { padding-inline: var(--sl-gutter); }
 .skin-slate :is(#right-dock, #bar, #dock) { background: var(--sl-card); border-color: var(--sl-line); }
+/* A bar over the card's top (Find): its controls as far from the card's
+   rounded edge above as from its sides. */
+.skin-slate .panel-bar .panel-body { padding: var(--sl-gutter); }
 .skin-slate .panel-sidebar { border-bottom-color: var(--sl-line); }
-.skin-slate .panel-head { text-transform: none; font-size: var(--ui-font-sm); font-weight: 500; color: var(--sl-ink-3); padding: 6px 12px 4px 14px; letter-spacing: 0; }
+/* A side panel's rows inset by their own margin (on the frame's grid), not
+   the panel body's too. */
+.skin-slate .panel-sidebar > .panel-body { padding-inline: 0; }
+.skin-slate .panel-head { text-transform: none; font-size: var(--ui-font-sm); font-weight: 500; color: var(--sl-ink-3); padding: 6px var(--sl-gutter) 4px var(--sl-inset); letter-spacing: 0; }
 .skin-slate .panel-head .x { border-radius: 5px; }
-.skin-slate .ui-list-row { height: 28px; margin: 0 8px; padding: 0 8px; border-radius: 6px; color: var(--sl-ink-2); }
+.skin-slate .ui-list-row { margin: 0 var(--sl-gutter); padding: 0 calc(var(--sl-inset) - var(--sl-gutter)); border-radius: 6px; color: var(--sl-ink-2); }
 .skin-slate .ui-list-row:hover { background: var(--sl-hover); color: var(--fg); }
 .skin-slate .ui-list-row.sel { background: var(--sl-chosen); color: var(--fg); }
 .skin-slate .ui-list:focus :is(.ui-list-row.sel, .ui-list-row.marked) { background: var(--sl-chosen); color: var(--fg); box-shadow: inset 0 0 0 1px var(--sl-line-strong); }
@@ -94,10 +108,13 @@
 .skin-slate .tab { padding: 4px 8px 4px 10px; margin: 5px 0; border: 1px solid transparent; border-radius: 6px; color: var(--sl-ink-3); line-height: 18px; }
 .skin-slate .tab:hover { background: var(--sl-hover); color: var(--sl-ink-2); }
 .skin-slate .tab.active { background: var(--sl-hover); color: var(--sl-ink-2); border-color: var(--sl-line); }
-.skin-slate .pane.active .tab.active { border-top-color: var(--sl-line-strong); border-color: var(--sl-line-strong); background: var(--sl-chosen); color: var(--fg); }
+.skin-slate .pane.active .tab.active { border-color: var(--sl-line-strong); background: var(--sl-chosen); color: var(--fg); }
 .skin-slate .tab .x { border-radius: 4px; padding: 0 2px; }
 .skin-slate .tab .x:hover { background: var(--sl-chosen); }
 .skin-slate .split > .sash { border-color: var(--sl-line); }
+/* A terminal's screen: its text where a buffer's line numbers start, not
+   against the card's edge. */
+.skin-slate .pane .term-box { padding: 4px var(--sl-gutter); }
 
 /* ---- the buffer: a thin, rounded scrollbar ------------------------------- */
 .skin-slate .scrollbar { width: 10px; background: transparent; box-shadow: none; }
@@ -105,26 +122,30 @@
 .skin-slate .thumb:hover { background: color-mix(in srgb, var(--fg) 26%, transparent); }
 
 /* ---- the palette: a command menu --------------------------------------- */
-.skin-slate #prompt { top: 12vh; width: min(640px, 92vw); background: var(--sl-raised); border: 1px solid var(--sl-line-strong); border-radius: 12px;
+.skin-slate #prompt { --sl-text-x: 18px; top: 12vh; width: min(640px, 92vw); background: var(--sl-raised); border: 1px solid var(--sl-line-strong); border-radius: 12px;
   box-shadow: var(--sl-sheet-shadow); overflow: hidden; }
-.skin-slate #prompt .bar { padding: 4px 6px 4px 16px; gap: 10px; border-bottom: 1px solid var(--sl-line); min-height: 48px; }
+.skin-slate #prompt .bar { padding: 4px 6px 4px var(--sl-text-x); gap: 10px; border-bottom: 1px solid var(--sl-line); min-height: 48px; }
 .skin-slate #prompt .label { color: var(--sl-ink-3); }
-.skin-slate #prompt input { background: transparent; border: 0; padding: 10px 4px; font: 400 var(--ui-font-lg) var(--ui-font); color: var(--fg); }
+.skin-slate #prompt input { background: transparent; border: 0; padding: 10px 0; font: 400 var(--ui-font-lg) var(--ui-font); color: var(--fg); }
 .skin-slate #prompt .list { padding: 6px 0; }
-.skin-slate #prompt .item { min-height: 36px; align-items: center; margin: 0 6px; padding: 0 12px; border-radius: 8px; font-size: var(--ui-font-size); color: var(--sl-ink-2); }
+.skin-slate #prompt .item { min-height: 36px; align-items: center; margin: 0 6px; padding: 0 calc(var(--sl-text-x) - 6px); border-radius: 8px; font-size: var(--ui-font-size); color: var(--sl-ink-2); }
 .skin-slate #prompt .item.sel { background: var(--sl-chosen); color: var(--fg); }
 .skin-slate #prompt .item .d { color: var(--sl-ink-3); font-size: var(--ui-font-xs); }
-.skin-slate #prompt .hint { padding: 7px 16px; border-top: 1px solid var(--sl-line); color: var(--sl-ink-3); background: color-mix(in oklab, var(--sl-raised), black 6%); }
+.skin-slate #prompt .hint { padding: 7px var(--sl-text-x); border-top: 1px solid var(--sl-line); color: var(--sl-ink-3); background: color-mix(in oklab, var(--sl-raised), black 6%); }
 
 /* ---- menus and pop-ups: rounded sheets -------------------------------------- */
-.skin-slate .ctxmenu { background: var(--sl-raised); border: 1px solid var(--sl-line-strong); border-radius: 8px; padding: 4px; box-shadow: var(--sl-sheet-shadow); }
-.skin-slate .ctxmenu .menu-item { border-radius: 5px; min-height: 28px; padding-top: 0; padding-bottom: 0; align-items: center; }
-.skin-slate .ctxmenu .menu-item.hi { background: var(--sl-chosen); color: var(--fg); }
+.skin-slate .ctxmenu { --sl-menu-pad: 4px; background: var(--sl-raised); border: 1px solid var(--sl-line-strong); border-radius: 8px; padding: var(--sl-menu-pad) 0; box-shadow: var(--sl-sheet-shadow); }
+/* A row spans the sheet, so a submenu opens at the sheet's edge (js/menu.js
+   puts it at its row's end); its highlight is a pill inset in it. */
+.skin-slate .ctxmenu .menu-item { position: relative; isolation: isolate; min-height: 28px; padding: 0 calc(var(--sl-menu-pad) + 14px); align-items: center; }
+.skin-slate .ctxmenu.checks .menu-item { padding-left: calc(var(--sl-menu-pad) + 8px); }
+.skin-slate .ctxmenu .menu-item.hi { background: none; color: var(--fg); }
+.skin-slate .ctxmenu .menu-item.hi::before { content: ""; position: absolute; inset: 0 var(--sl-menu-pad); z-index: -1; border-radius: 5px; background: var(--sl-chosen); }
 .skin-slate .ctxmenu .menu-item .keys { color: var(--sl-ink-3); }
 .skin-slate .ctxmenu .menu-item.disabled { color: var(--faint); }
-.skin-slate .ctxmenu hr { border: 0; border-top: 1px solid var(--sl-line); margin: 4px -4px; }
+.skin-slate .ctxmenu hr { border-top-color: var(--sl-line); }
 .skin-slate .ctxmenu.attached { --attached-radius: 8px; }
-.skin-slate .ctxmenu.attached.of-field { background: var(--sl-raised); padding: 4px; }
+.skin-slate .ctxmenu.attached.of-field { background: var(--sl-raised); }
 .skin-slate #popup { background: var(--sl-raised); border: 1px solid var(--sl-line-strong); border-radius: 8px; box-shadow: var(--sl-sheet-shadow); }
 
 /* ---- dialogs: a dimmed, blurred page behind a rounded sheet --------------- */
@@ -134,16 +155,22 @@
 .skin-slate .float-head { padding: 10px 16px; border-bottom: 1px solid var(--sl-line); font-weight: 500; }
 .skin-slate .float-title { font-weight: 500; }
 .skin-slate .float-close { border-radius: 5px; }
-.skin-slate .panel-dialog .panel-head { padding: 10px 16px; border-bottom: 1px solid var(--sl-line); color: var(--fg); font-weight: 500; }
+/* A dialog's head: its title where its rows' text starts, its close button
+   ending where its body's controls do. */
+.skin-slate .panel-dialog .panel-head { padding: 10px 6px 10px 14px; border-bottom: 1px solid var(--sl-line); color: var(--fg); font-weight: 500; }
+/* A dialog's list (Settings' pages, the key bindings) fills its column, as
+   the fields above it do; Settings' pages keep clear of their divider. */
+.skin-slate .panel-dialog .ui-list-row { margin-inline: 0; }
+.skin-slate .panel-dialog .settings-pages .ui-list-row { margin-right: var(--sl-gutter); }
 
 /* ---- controls ------------------------------------------------------------ */
-.skin-slate :is(.ui-button, .wbutton) { border-radius: 6px; padding: 3px 12px; background: var(--sl-hover); border: 1px solid var(--sl-line-strong); color: var(--fg); font-weight: 500; }
+.skin-slate :is(.ui-button, .wbutton:not(.bare)) { border-radius: 6px; background: var(--sl-hover); border: 1px solid var(--sl-line-strong); color: var(--fg); font-weight: 500; }
+.skin-slate .ui-button { padding-inline: 12px; }
 .skin-slate :is(.ui-button, .wbutton):hover { background: var(--sl-chosen); }
 .skin-slate :is(.ui-button.primary, .wbutton.primary) { background: var(--sl-indigo); border-color: color-mix(in oklab, var(--sl-indigo), white 12%); color: #fff;
   box-shadow: 0 1px 2px rgba(0, 0, 0, .25), inset 0 1px 0 rgba(255, 255, 255, .12); }
 .skin-slate :is(.ui-button.primary, .wbutton.primary):hover { background: var(--sl-indigo-hi); }
 .skin-slate .wbutton.danger { color: var(--error); }
-.skin-slate .wbutton.bare { background: none; border-color: transparent; }
 .skin-slate :is(.ui-input, .ui-select, .ui-field-button, .wfield, .wdropdown-value, .wcombo) { background: color-mix(in srgb, var(--fg) 3%, transparent);
   border: 1px solid var(--sl-line-strong); border-radius: 6px; }
 .skin-slate :is(.ui-input, .ui-select, .wfield, .wdropdown-value):focus { border-color: var(--sl-indigo); box-shadow: var(--sl-ring); outline: none; }
@@ -170,7 +197,8 @@
 .skin-slate .wdropdown-option.sel { background: var(--sl-chosen); color: inherit; }
 
 /* ---- the Workboard: soft columns of raised cards ------------------------------ */
-.skin-slate .wboard-col { background: color-mix(in srgb, var(--fg) 2%, transparent); border-radius: 10px; }
+/* A column is a tinted, rounded well: its head and cards stand in from its edge. */
+.skin-slate .wboard-col { background: color-mix(in srgb, var(--fg) 2%, transparent); border-radius: 10px; padding: 6px; }
 .skin-slate .wboard-head { font-weight: 500; color: var(--sl-ink-2); }
 .skin-slate .wboard-card { background: var(--sl-raised); border: 1px solid var(--sl-line); border-radius: 8px; box-shadow: 0 1px 2px rgba(0, 0, 0, .14); }
 .skin-slate .wboard-card:hover { border-color: var(--sl-line-strong); }

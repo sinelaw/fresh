@@ -23,6 +23,14 @@
 //   SKIN_REF_SHOTS   `1`: also a screenshot of each scene in each skin
 //                    (shots/<skin>/<scene>.png), shown on the index
 //   SKIN_REF_ONLY    a scene id (or a comma-separated list): only those
+//   SKIN_REF_LIVE    skin ids (`,`-separated): also each scene in the
+//                    running client with that skin picked, a picture at
+//                    twice the pixels (live/<skin>/<viewport>/<scene>.png):
+//                    what the static pages cannot show, the skin's own
+//                    measures (menus and pop-ups placed, lists' rows, a
+//                    terminal's size)
+//   SKIN_REF_LIVE_VIEWPORTS  their sizes, `,`-separated WIDTHxHEIGHT
+//                    (default: 1280x800,390x844, a desktop and a phone)
 //
 // Not kept: what only the running page has — hover and focus styles (the
 // focused element is marked `data-ref-focus`), animations, scroll
@@ -44,6 +52,11 @@ const AUTHOR_SKINS = (process.env.SKIN_REF_SKINS ?? "").split(":").filter((p) =>
 const SHOTS = process.env.SKIN_REF_SHOTS === "1";
 const ONLY = (process.env.SKIN_REF_ONLY ?? "").split(",").filter((s) => s !== "");
 const VIEWPORT = { width: 1280, height: 800 };
+const LIVE = (process.env.SKIN_REF_LIVE ?? "").split(",").filter((s) => s !== "");
+const LIVE_VIEWPORTS = (process.env.SKIN_REF_LIVE_VIEWPORTS ?? "1280x800,390x844").split(",").map((v) => {
+  const [width, height] = v.split("x").map(Number);
+  return { name: v, width, height };
+});
 
 // ── The scenes ───────────────────────────────────────────────────────────
 
@@ -191,6 +204,28 @@ async function snapshot(page) {
   });
 }
 
+// Pick skin `skin` on a page of `server` (open on main.rs) as a user does,
+// from the palette's Select Skin…: with its editor theme.
+async function pickSkin(page, server, skin) {
+  const ed = new Editor(page, server);
+  // The file the address opens has the keyboard first (it would close a
+  // picker opened before it).
+  await expect(ed.activeTab).toContainText("main.rs");
+  await expect(page.locator("textarea:focus")).toHaveCount(1);
+  // The palette's Select Skin… (its prompt is the picker's next).
+  await ed.menuItem(await ed.openMenu("View"), "Command Palette…").click();
+  await expect(ed.prompt.locator("input")).toHaveValue(">");
+  await page.keyboard.type("Select Skin…");
+  await expect(ed.prompt.locator(".list .item.sel .t")).toHaveText("Select Skin…");
+  await page.keyboard.press("Enter");
+  await expect(ed.prompt.locator(".label")).toHaveText("Skin");
+  await expect(ed.prompt.locator("input")).toBeFocused();
+  await page.keyboard.type(skin.name);
+  await expect(ed.prompt.locator(".list .item.sel .t")).toHaveText(skin.name);
+  await page.keyboard.press("Enter");
+  await expect(page.locator("#status-left")).toContainText(`Skin: ${skin.name}`);
+}
+
 // What the client puts on the page for skin `id`: read off the page it
 // draws in that skin, so the pages put it on exactly as the client does.
 async function skinAsApplied(page, server, skin) {
@@ -201,25 +236,7 @@ async function skinAsApplied(page, server, skin) {
   // A skin with an editor theme brings it when it is picked (not when the
   // address names it): pick it, as a user does, and keep the theme's colours.
   const themed = skin.theme !== null && skin.theme !== undefined;
-  if (themed) {
-    const ed = new Editor(page, server);
-    // The file the address opens has the keyboard first (it would close a
-    // picker opened before it).
-    await expect(ed.activeTab).toContainText("main.rs");
-    await expect(page.locator("textarea:focus")).toHaveCount(1);
-    // The palette's Select Skin… (its prompt is the picker's next).
-    await ed.menuItem(await ed.openMenu("View"), "Command Palette…").click();
-    await expect(ed.prompt.locator("input")).toHaveValue(">");
-    await page.keyboard.type("Select Skin…");
-    await expect(ed.prompt.locator(".list .item.sel .t")).toHaveText("Select Skin…");
-    await page.keyboard.press("Enter");
-    await expect(ed.prompt.locator(".label")).toHaveText("Skin");
-    await expect(ed.prompt.locator("input")).toBeFocused();
-    await page.keyboard.type(skin.name);
-    await expect(ed.prompt.locator(".list .item.sel .t")).toHaveText(skin.name);
-    await page.keyboard.press("Enter");
-    await expect(page.locator("#status-left")).toContainText(`Skin: ${skin.name}`);
-  }
+  if (themed) await pickSkin(page, server, skin);
   return page.evaluate(async (themed) => {
     const html = document.documentElement;
     // A user's skin is served through its workspace; the pages keep every
@@ -488,6 +505,42 @@ test("skin reference", async ({ browser }) => {
     }
     await page.context().close();
     await site.close();
+  }
+
+  // Each scene again in the running client, in each skin asked for: the
+  // skin picked, then the scene's steps, at each viewport.
+  for (const id of LIVE) {
+    const skin = skins.find((s) => s.id === id);
+    if (skin === undefined) { console.log(`no skin ${id}: not taken live`); continue; }
+    for (const vp of LIVE_VIEWPORTS) {
+      const dir = join(OUT, "live", id, vp.name);
+      mkdirSync(dir, { recursive: true });
+      for (const scene of scenes) {
+        const server = await start(scene);
+        const context = await browser.newContext({ viewport: { width: vp.width, height: vp.height }, deviceScaleFactor: 2 });
+        const page = await context.newPage();
+        const ed = new Editor(page, server);
+        try {
+          await page.goto(server.entry(`?skin=${encodeURIComponent(id)}&open=main.rs`), { waitUntil: "domcontentloaded" });
+          await expect(page.locator("#skin-btn")).toHaveText(skin.name);
+          await pickSkin(page, server, skin);
+          // The choice is kept: the scene's own address keeps the skin.
+          if (scene.open) await ed.open(scene.open);
+          else await ed.goto();
+          await scene.run?.(ed, page);
+          await page.waitForTimeout(400);
+          await page.evaluate(() => document.fonts.ready);
+          await page.screenshot({ path: join(dir, `${scene.id}.png`) });
+          console.log(`took ${scene.id} live in ${id} at ${vp.name}`);
+        } catch (e) {
+          await page.screenshot({ path: join(dir, `${scene.id}.failed.png`) }).catch(() => {});
+          console.log(`did not take ${scene.id} live in ${id} at ${vp.name}: ${String(e?.message ?? e).split("\n")[0]}`);
+        } finally {
+          await context.close();
+          await server.stop();
+        }
+      }
+    }
   }
 
   const failed = taken.filter((s) => s.error);

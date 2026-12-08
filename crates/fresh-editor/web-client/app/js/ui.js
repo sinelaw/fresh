@@ -147,7 +147,6 @@ export function tree(p) {
   return { kind: "tree", key: p.key, nodes: p.nodes.map((nd) => branchOf(p, nd)), none: (e, at) => { p.onKey(e, [], at); } };
 }
 
-const ROW_H = 22;
 // The text in a box (`.ui-input`): its border and padding, in px (style.css;
 // a skin with a wider frame says its own in `--field-inset`).
 const FIELD_INSET = 7;
@@ -219,6 +218,11 @@ export class UIKit {
 
   // The menu open, closed.
   closeMenu() { this.layer.close(); }
+
+  // A list's row: its height and the step between rows, as the skin sets it
+  // (`--ui-row-h` on <html>, style.css).
+  /** method rowHeight() => Number */
+  rowHeight() { return parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--ui-row-h")); }
 
   // A menu dropping from `d.box` (a button, or the joined group it is in):
   // under it, at least as wide, and drawn as one shape with it (the
@@ -318,6 +322,7 @@ function noGroups() { return new Map(); }
 /** type ViewHost = {
  *   drop: (MenuItem[], DropFrom, () => Undefined) => Undefined,
  *   closeMenu: () => Undefined,
+ *   rowHeight: () => Number,
  * } */
 // A menu's box to drop from, and whether it is a box's list of values.
 /** type DropFrom = {box: DOMRect, field: Boolean} */
@@ -353,7 +358,7 @@ class Panel {
     // Whether the keyboard is in the panel.
     this.holdsFocus = false;
     // Its contents, drawn by the page.
-    this.contents = new PanelView({ drop: (items, d, closed) => { kit.drop(items, d, closed); }, closeMenu: () => { kit.closeMenu(); } });
+    this.contents = new PanelView({ drop: (items, d, closed) => { kit.drop(items, d, closed); }, closeMenu: () => { kit.closeMenu(); }, rowHeight: () => kit.rowHeight() });
     this.contents.drawnBy(kit.chrome);
   }
 
@@ -682,6 +687,7 @@ export class PanelView {
   // scroll are kept by key.
   /** method list(b: Builder, r: Rows) => Undefined */
   list(b, r) {
+    const rowH = this.host.rowHeight();
     const key = r.key;
     const n = r.count;
     const st = this.lists.get(key) ?? { sel: 0, scroll: 0, height: 0, drop: [], dragging: false };
@@ -695,14 +701,14 @@ export class PanelView {
     while (st.sel < n - 1 && r.header(st.sel)) st.sel++;
     // The rows that fit (before the list has said its height: a guess).
     const height = st.height > 0 ? st.height : 300;
-    const page = Math.max(1, Math.floor(height / ROW_H));
+    const page = Math.max(1, Math.floor(height / rowH));
     // In a tree, as many rows as the selected row has ancestors may be
     // pinned over the top: the selection is shown under them.
     if (this.reveal.includes(key)) {
-      const top = st.sel * ROW_H;
-      const pin = r.depth.filter((_d) => st.sel < n).map((depth) => depth(st.sel) * ROW_H).reduce((a, x) => a + x, 0);
+      const top = st.sel * rowH;
+      const pin = r.depth.filter((_d) => st.sel < n).map((depth) => depth(st.sel) * rowH).reduce((a, x) => a + x, 0);
       if (top - pin < st.scroll) st.scroll = Math.max(0, top - pin);
-      else if (top + ROW_H > st.scroll + height) st.scroll = top + ROW_H - height;
+      else if (top + rowH > st.scroll + height) st.scroll = top + rowH - height;
     }
     b.open("div", key, "ui-list" + classes(r.class) + (st.dragging ? " dragging" : "") + (st.drop.some((t) => t.onto.length === 0) ? " drop-target" : ""));
     b.attr("tabindex", "0");
@@ -712,7 +718,7 @@ export class PanelView {
     b.on("resize", (e) => { st.height = e.targetHeight; this.mark(); });
     b.on("scroll", (e) => { st.scroll = e.scrollTop; this.mark(); });
     // The point under the selected row, for a menu the keys open.
-    const below = (e) => ({ x: e.targetLeft + 12, y: e.targetTop + (st.sel + 1) * ROW_H - st.scroll });
+    const below = (e) => ({ x: e.targetLeft + 12, y: e.targetTop + (st.sel + 1) * rowH - st.scroll });
     b.on("keydown", (e) => {
       if (e.key === "ArrowDown" || e.key === "ArrowUp") { e.preventDefault(); this.listMove(key, e.key === "ArrowDown" ? 1 : -1, e); }
       else if (e.key === "PageDown" || e.key === "PageUp") { e.preventDefault(); this.listMove(key, (e.key === "PageDown" ? 1 : -1) * page, e); }
@@ -730,16 +736,16 @@ export class PanelView {
       if (n > 0) r.onSelect(st.sel, "key", e);
     });
     b.open("div", "inner", "ui-list-inner");
-    b.style("height", `${n * ROW_H}px`);
-    const first = Math.max(0, Math.floor(st.scroll / ROW_H) - 5);
+    b.style("height", `${n * rowH}px`);
+    const first = Math.max(0, Math.floor(st.scroll / rowH) - 5);
     const last = Math.min(n, first + page + 10);
-    for (let i = first; i < last; i++) this.listRow(b, r, st, i, `r${i}`, i * ROW_H, "", () => {});
+    for (let i = first; i < last; i++) this.listRow(b, r, st, i, `r${i}`, i * rowH, "", () => {});
     // Pinned rows go over the rows they cover. A press on one scrolls
     // its folder back to where it is (under the rows pinned above it).
-    const chain = r.depth.flatMap((depth) => pinnedAt(depth, n, Math.floor(st.scroll / ROW_H)));
+    const chain = r.depth.flatMap((depth) => pinnedAt(depth, n, Math.floor(st.scroll / rowH)));
     chain.forEach((i, k) => {
-      this.listRow(b, r, st, i, `pin${k}`, st.scroll + k * ROW_H, " sticky" + (k === chain.length - 1 ? " last" : ""), () => {
-        st.scroll = (i - k) * ROW_H;
+      this.listRow(b, r, st, i, `pin${k}`, st.scroll + k * rowH, " sticky" + (k === chain.length - 1 ? " last" : ""), () => {
+        st.scroll = (i - k) * rowH;
         this.reveal.push(key);
       });
     });
@@ -799,6 +805,7 @@ export class PanelView {
    *   d: RowDrop,
    * ) => Undefined */
   dragFrom(r, st, e, i, at, d) {
+    const rowH = this.host.rowHeight();
     const x0 = e.clientX, y0 = e.clientY;
     const left = e.targetLeft, right = e.targetLeft + e.targetWidth;
     // The list's top on screen: the row's, less how far down the list it is.
@@ -808,9 +815,9 @@ export class PanelView {
     const under = (x, y) => {
       if (x < left || x >= right || y < top || y >= top + height) return [];
       const n = r.count;
-      const chain = r.depth.flatMap((depth) => pinnedAt(depth, n, Math.floor(st.scroll / ROW_H)));
-      const k = Math.floor((y - top) / ROW_H);
-      const row = k < chain.length ? chain.slice(k, k + 1) : [Math.floor((y - top + st.scroll) / ROW_H)].filter((j) => j < n);
+      const chain = r.depth.flatMap((depth) => pinnedAt(depth, n, Math.floor(st.scroll / rowH)));
+      const k = Math.floor((y - top) / rowH);
+      const row = k < chain.length ? chain.slice(k, k + 1) : [Math.floor((y - top + st.scroll) / rowH)].filter((j) => j < n);
       return [{ onto: row }];
     };
     drag(e, (m) => {

@@ -606,6 +606,8 @@ export class App {
   // After the editor font changes (a skin's density or fonts): measure the
   // cell again and redraw every view and terminal at it.
   remeasure() {
+    // The page's own lists step by the skin's row (js/ui.js): drawn again.
+    this.chrome.mark();
     const { cw, lh } = this.metrics;
     this.measure();
     for (const w of this.windows.values()) w.terminals.applyFont();

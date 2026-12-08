@@ -33,6 +33,10 @@
   --mono: "JetBrains Mono", "Fira Code", "DejaVu Sans Mono", Menlo, Consolas, monospace;
   --lh: 18px;
   --w-lh: var(--lh);
+  /* A row of the client's own lists and trees (the explorer, Settings'
+     pages): its height and the step between rows (js/ui.js lays them out
+     by it). A skin sets it on <html> (`.skin-<id>`). */
+  --ui-row-h: 22px;
 }
 * { box-sizing: border-box; }
 html, body { margin: 0; height: 100%; background: var(--bg); color: var(--fg); overflow: hidden; }
@@ -52,10 +56,24 @@ body {
 .cannot-start { margin: 2em; font-family: var(--mono); color: var(--fg); }
 .lost-server { position: fixed; inset: 0; z-index: 1000; display: flex; align-items: center; justify-content: center; background: rgba(0, 0, 0, 0.6); padding: 16px; }
 .lost-server-box { max-width: 36em; display: flex; flex-direction: column; align-items: center; gap: 1em; padding: 1.5em 2em; background: var(--panel); color: var(--fg); border: 1px solid var(--border); border-radius: 6px; font-family: var(--mono); text-align: center; }
-#topbar { display: flex; gap: 12px; align-items: center; padding: 4px 10px; background: var(--panel); border-bottom: 1px solid var(--border); }
+/* The chrome's text starts 12px from the window's edge: the top bar's, a
+   panel's head and rows (its body's 6px and a row's 6px), the status bar's
+   (its 8px and a fact's 4px). */
+#topbar { display: flex; gap: 12px; align-items: center; padding: 4px 12px; background: var(--panel); border-bottom: 1px solid var(--border); }
 #topbar .brand { font-weight: 600; color: var(--emphasis); }
 #ws-name { margin-left: 6px; }
 #topbar .hint { margin-left: auto; color: var(--muted); }
+/* The top bar is one line at any width (a phone's too): what has no room
+   gives way in turn — the keys' hint first, then the workspace's name, each
+   cut at its end, then the menu bar, which scrolls sideways; the brand and
+   the skin button keep their size. */
+#topbar > * { flex-shrink: 0; }
+#topbar > :is(.hint, #ws-name, #menubar) { min-width: 0; }
+#topbar > :is(.hint, #ws-name) { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#topbar > .hint { flex-shrink: 10000; }
+#topbar > #ws-name { flex-shrink: 1000; }
+#topbar > #menubar { flex-shrink: 1; overflow-x: auto; scrollbar-width: none; }
+#menubar > .mtop { flex: none; }
 #main { flex: 1; display: flex; min-height: 0; }
 #sidebar { width: 260px; background: var(--panel); border-right: 1px solid var(--border); flex-shrink: 0; display: flex; flex-direction: column; min-height: 0; }
 #sidebar.hidden { display: none; }
@@ -148,15 +166,19 @@ body {
 .pane.terminal .term-box { display: block; }
 .pane.terminal .surface { display: none; }
 .xterm-host { height: 100%; }
-#status { display: flex; justify-content: space-between; padding: 2px 10px; background: var(--status-bg); color: var(--status-fg); border-top: 1px solid var(--border); font-size: var(--ui-font-sm); white-space: nowrap; overflow: hidden; }
+#status { display: flex; justify-content: space-between; padding: 2px 8px; background: var(--status-bg); color: var(--status-fg); border-top: 1px solid var(--border); font-size: var(--ui-font-sm); white-space: nowrap; overflow: hidden; }
 #prompt { position: fixed; top: 60px; left: 50%; transform: translateX(-50%); width: min(700px, 90vw); background: var(--popup-bg); color: var(--popup-fg); border: 1px solid var(--popup-border); box-shadow: 0 8px 24px var(--shadow); z-index: 25; }
 #prompt.hidden, #popup.hidden { display: none; }
 #prompt .hint { padding: 3px 10px; color: var(--muted); font-size: var(--ui-font-xs); border-top: 1px solid var(--border); }
 #prompt .hint:empty { display: none; }
-#prompt .bar { display: flex; align-items: center; gap: 8px; padding: 6px; }
+/* Its label (or its field, with none) starts where the rows' and the hint's
+   text does: a row's 10px. */
+#prompt .bar { display: flex; align-items: center; gap: 8px; padding: 6px 6px 6px 10px; }
 #prompt .label { color: var(--muted); white-space: nowrap; }
 #prompt .label:empty { display: none; }
-#prompt input { flex: 1; background: var(--control-bg); color: var(--control-fg); border: 1px solid var(--accent); padding: 4px 6px; font: var(--ui-font-size) var(--mono); outline: none; }
+/* It takes the bar's room left, down to none (a long label on a phone's
+   width): an input's own width would push the bar wider than the prompt. */
+#prompt input { flex: 1; min-width: 0; background: var(--control-bg); color: var(--control-fg); border: 1px solid var(--accent); padding: 4px 6px; font: var(--ui-font-size) var(--mono); outline: none; }
 #prompt .list { max-height: 50vh; overflow: auto; }
 #prompt .toolbar { margin: 0 6px; position: relative; cursor: default; display: flex; flex-direction: column; }
 #prompt .toolbar .wpanel { padding: 2px 0; overflow: visible; }
@@ -192,7 +214,9 @@ body {
 .panel-sidebar { flex: 1 1 0; border-bottom: 1px solid var(--border); }
 .panel-sidebar:last-child { border-bottom: 0; }
 .panel-right { flex: 1 1 0; }
-.panel-head { display: flex; justify-content: space-between; align-items: center; padding: 5px 10px; text-transform: uppercase; font-size: var(--ui-font-xs); color: var(--muted); }
+/* A head's title on its rows' text, its buttons ending where its body's
+   rows and controls do (the body's 6px). */
+.panel-head { display: flex; justify-content: space-between; align-items: center; padding: 5px 6px 5px 12px; text-transform: uppercase; font-size: var(--ui-font-xs); color: var(--muted); }
 .panel-head .x { cursor: pointer; padding: 0 4px; border-radius: 3px; font-size: var(--ui-font-sm); line-height: 1; text-transform: none; }
 .panel-head .x:hover { background: var(--hover-bg); color: var(--fg); }
 .panel-head .t { flex: 1; }
@@ -491,7 +515,6 @@ body {
 .ui-col.settings { gap: 8px; padding: 4px 2px; }
 .ui-row.settings-bar { flex: none; }
 .settings-bar .ui-input { max-width: 360px; font-family: var(--ui-font); }
-.settings-bar :is(.ui-input, .ui-select, .ui-button) { box-sizing: border-box; height: round(calc(var(--ui-font-sm) * 1.4 + 8px), 1px); padding-block: 0; }
 .ui-row.settings-body { flex: 1; min-height: 0; align-items: stretch; gap: 12px; }
 .ui-list.settings-pages { flex: none; width: 210px; border-right: 1px solid var(--border); }
 .settings-pages .ui-list-row { font-size: var(--ui-font-size); }
@@ -537,6 +560,9 @@ body {
 .ui-row.settings-entry-head { flex: none; padding: 2px 0 8px; border-bottom: 1px solid var(--border); }
 .ui-col.settings-dual { flex: none; gap: 1px; max-height: 240px; overflow: auto; }
 .ui-row { display: flex; gap: 6px; align-items: center; min-width: 0; }
+/* A bar of controls (Settings', the key bindings', Find's): its boxes and
+   buttons one height, side by side, whatever each one's frame and type. */
+.ui-row.ui-bar :is(.ui-input, .ui-select, .ui-button) { box-sizing: border-box; height: round(calc(var(--ui-font-sm) * 1.4 + 8px), 1px); padding-block: 0; }
 .ui-col { display: flex; flex-direction: column; gap: 4px; min-height: 0; flex: 1; }
 .ui-text.dim { color: var(--muted); }
 .ui-text.mono { font-family: var(--mono); font-size: var(--ui-font-sm); }
@@ -556,7 +582,7 @@ body {
 .ui-spacer { flex: 1; }
 .ui-list { position: relative; flex: 1; min-height: 60px; overflow: auto; outline: none; }
 .ui-list-inner { position: relative; }
-.ui-list-row { position: absolute; left: 0; right: 0; height: 22px; line-height: 22px; padding: 0 6px; white-space: pre; overflow: hidden; text-overflow: ellipsis; cursor: pointer; font-size: var(--ui-font-sm); display: flex; gap: 8px; }
+.ui-list-row { position: absolute; left: 0; right: 0; height: var(--ui-row-h); line-height: var(--ui-row-h); padding: 0 6px; white-space: pre; overflow: hidden; text-overflow: ellipsis; cursor: pointer; font-size: var(--ui-font-sm); display: flex; gap: 8px; }
 .ui-list-row > .ui-row { flex: 1; }
 .ui-list-row:hover { background: var(--hover-bg); }
 .ui-list-row.sel { background: var(--sel-inactive-bg); }

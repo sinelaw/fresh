@@ -95,6 +95,13 @@ function skinBase(all, ws, id) {
 /** function noSkins() => SkinInfo[] */
 function noSkins() { return []; }
 
+// A bezel needs room: in a window this narrow the client fills it, so the
+// frame on screen is `full` whatever the skin asks.
+const NARROW = "(max-width: 720px)";
+// The frame on screen for a skin asking for `frame`.
+/** function frameShown(frame: String) => String */
+function frameShown(frame) { return frame === "bezel" && window.matchMedia(NARROW).matches ? "full" : frame; }
+
 export class Skins {
   // `editor`: what skins ask of the editor (js/main.js).
   /** method constructor(editor: SkinsEditor) => Undefined */
@@ -107,9 +114,20 @@ export class Skins {
     this.applying = Promise.resolve(undefined); // the skins being put on, in order
   }
 
+  // `<html>`'s `frame-*`: the frame on screen (a skin's `.frame-bezel`
+  // rules hold only while its bezel shows).
+  /** method showFrame(frame: String) => Undefined */
+  showFrame(frame) {
+    const html = document.documentElement;
+    for (const c of [...html.classList]) if (c.startsWith("frame-")) html.classList.remove(c);
+    html.classList.add(`frame-${frameShown(frame)}`);
+  }
+
   // List the skins and put the chosen one on: before the first paint, so
   // the editor's cell is measured in the skin's font.
   async load() {
+    // The window crossing the width a bezel needs changes the frame shown.
+    window.matchMedia(NARROW).addEventListener("change", (_e) => { for (const sk of this.current) this.showFrame(sk.frame); });
     await this.reread();
     // The skin the URL names, else the one this browser chose; one known.
     const asked = listOf(new URLSearchParams(location.search).get("skin") ?? savedSkin()).filter((id) => skinIn(this.all, id) !== null);
@@ -154,9 +172,9 @@ export class Skins {
   async put(id) {
     const sk = this.resolve(id);
     const html = document.documentElement;
-    for (const c of [...html.classList]) if (c.startsWith("skin-") || c.startsWith("frame-")) html.classList.remove(c);
+    for (const c of [...html.classList]) if (c.startsWith("skin-")) html.classList.remove(c);
     for (const c of sk.chain) html.classList.add(`skin-${c}`);
-    html.classList.add(`frame-${sk.frame}`);
+    this.showFrame(sk.frame);
     html.style.setProperty("--ui-scale", String(sk.scale));
     // The skin's stylesheets replace the last skin's once they have loaded,
     // so the page never shows between two skins.
