@@ -14,7 +14,8 @@
 
 // ------------------------------------------------------------------ events
 // What a listener receives (./dom.js enriches the browser's event with the
-// target's box and scroll, a field's value and whether the user is typing).
+// box of the element listening and of the one the keyboard is on, its
+// scroll, a field's value and whether the user is typing).
 
 /** type Ev = {
  *   clientX: Number, clientY: Number, offsetX: Number, offsetY: Number,
@@ -24,6 +25,7 @@
  *   detail: Number, typing: Boolean, terminal: Boolean, onControl: Boolean, value: String, checked: Boolean, caret: Number,
  *   first: Boolean, inside: Boolean,
  *   targetLeft: Number, targetTop: Number, targetWidth: Number, targetHeight: Number,
+ *   activeLeft: Number, activeTop: Number, activeWidth: Number, activeHeight: Number,
  *   scrollLeft: Number, scrollTop: Number,
  *   preventDefault: () => Undefined, stopPropagation: () => Undefined,
  * } */

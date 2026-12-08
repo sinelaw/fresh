@@ -1,6 +1,7 @@
 /* Icons (the explorer's and tabs' file types with editor.nerd_font_icons,
    a terminal's prompt): Nerd Font glyphs, private-use code points no
-   system font draws. "Symbols Nerd Font Mono" (MIT, fonts/SymbolsNerdFont-LICENSE.txt),
+   system font draws. "Symbols Nerd Font Mono" (Nerd Fonts; its glyph sets'
+   licences, MIT, CC BY 4.0, Apache 2.0, OFL, in fonts/SymbolsNerdFont-LICENSES.txt),
    bundled in its two private-use planes, each fetched only once a glyph of
    it is shown; heading every font stack (`--symbols`), it draws those
    code points and nothing else. */
@@ -262,7 +263,10 @@ body {
 .float-layer { position: absolute; inset: 0; z-index: 15; display: flex; align-items: center; justify-content: center; }
 .float-layer.scrim { background: var(--shadow); }
 .float-box { display: flex; flex-direction: column; min-height: 0; background: var(--popup-bg); color: var(--popup-fg); border: 1px solid var(--popup-border); box-shadow: 0 8px 24px var(--shadow); }
-.float-box.popup { position: fixed; max-width: 80vw; max-height: 80vh; }
+/* A popup hangs at (--at-x, --at-y), under what opened it, moved back by
+   as much as it would cross the window's right or bottom edge. */
+.float-box.popup { position: fixed; left: var(--at-x); top: var(--at-y); max-width: 80vw; max-height: 80vh;
+  translate: min(0px, calc(100vw - var(--at-x) - 100% - 4px)) min(0px, calc(100vh - var(--at-y) - 100% - 4px)); }
 .float-box.frameless { border: 0; box-shadow: none; }
 .float-head { display: flex; align-items: center; gap: 8px; padding: 4px 4px 4px 10px; border-bottom: 1px solid var(--border); font-weight: 600; }
 .float-title { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -407,7 +411,7 @@ body {
 .wbutton { background: var(--control-bg); color: var(--control-fg); border: 1px solid var(--border); border-radius: 4px; padding: 0 1ch; font: inherit; cursor: pointer; white-space: pre; outline: none; }
 .wbutton.primary { background: var(--accent); color: var(--on-accent); border-color: var(--accent); }
 .wbutton.danger { border-color: var(--error); color: var(--error); }
-.wbutton.bare { background: none; border: 0; color: inherit; padding: 0; }
+.wbutton.bare { background: none; border: 0; border-radius: 3px; color: inherit; padding: 0; }
 .wbutton.full { align-self: stretch; flex: 1; text-align: left; }
 /* A bare button that fills its row (a menu's item) has room inside its
    band; the page gives it, the label carries none. */
@@ -419,7 +423,7 @@ body {
 /* A bare button with the keyboard (a menu's item, a link) is lit as a
    menu's row is, its own band, rather than ringed: an outline round text
    that has no box fits nothing. */
-.wbutton.bare:is(:focus-visible, .focused:focus) { outline: none; background: var(--sel-bg); color: var(--sel-fg); border-radius: 3px; }
+.wbutton.bare:is(:focus-visible, .focused:focus) { outline: none; background: var(--sel-bg); color: var(--sel-fg); }
 .wtoggle { display: inline-flex; align-items: center; gap: var(--wgap); cursor: pointer; white-space: pre; }
 .wtoggle.disabled { color: var(--muted); cursor: default; }
 .wtoggle input { margin: 0; accent-color: var(--accent); }
@@ -433,7 +437,7 @@ body {
 .wradio-option.on::before { background: radial-gradient(currentColor 0 32%, transparent 38%); }
 .wradio:focus .wradio-option.on { border-color: var(--accent); }
 .wdropdown { position: relative; display: inline-flex; align-items: center; gap: var(--wgap); }
-.wdropdown-value { background: var(--control-bg); color: var(--control-fg); border: 1px solid var(--border); border-radius: 4px; padding: 0 1ch; font: inherit; cursor: pointer; text-align: left; white-space: nowrap; outline: none; }
+.wdropdown-value { background: var(--control-bg); color: var(--control-fg); border: 1px solid var(--border); border-radius: 4px; padding: 0 1ch; font: inherit; cursor: pointer; justify-content: flex-start; white-space: nowrap; outline: none; }
 .wdropdown-value:focus { border-color: var(--accent); }
 .wdropdown-options { position: absolute; top: 100%; right: 0; z-index: 3; min-width: 100%; max-height: calc(8 * var(--w-lh)); overflow: auto; background: var(--popup-bg); border: 1px solid var(--popup-border); box-shadow: 0 4px 12px var(--shadow); }
 .wdropdown-option { padding: 0 1ch; white-space: pre; cursor: pointer; }
@@ -692,7 +696,7 @@ body {
    declares its document lines (`addDocumentLine`). Its size follows the
    editor's (declared on body, beside it). */
 body {
-  --doc-font: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --doc-font: var(--symbols), system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
   --doc-size: calc(var(--editor-font-size) * 15 / 13);
 }
 .doc { display: none; }

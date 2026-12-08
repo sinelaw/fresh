@@ -193,7 +193,7 @@
 .skin-bridge .panel-head :is(.panel-action, .x) { color: #000; font-weight: 700; border-radius: 999px; padding: 1px 6px; }
 .skin-bridge .panel-head :is(.panel-action, .x):hover { background: #000; color: var(--br-lilac); }
 .skin-bridge body { --ui-row-font: var(--ui-font-size); }
-.skin-bridge :is(.ui-list-row, .ui-list-row .ui-text) { font-family: var(--ui-font); letter-spacing: .02em; }
+.skin-bridge :is(.ui-list-row, .ui-list-row .ui-text) { font-family: var(--ui-font); font-size: var(--ui-row-font); letter-spacing: .02em; }
 /* A docked panel's rows (the Orchestrator's) start at the column's edge, as
    the explorer's: square there, rounded at their other end. */
 .skin-bridge #left-dock .wpanel { padding-left: 0; }
@@ -319,7 +319,7 @@
 
 /* ---- the pills: their lettering centred in the pill, however tall the
    face's line ---- */
-.skin-bridge .wbutton:not(.bare) { line-height: 1; display: inline-flex; align-items: center; }
+.skin-bridge .wbutton:not(.bare) { line-height: 1; }
 
 /* ---- the bottom bar: square segments, no line over them ---- */
 .skin-bridge #status { border-top: 0; }
