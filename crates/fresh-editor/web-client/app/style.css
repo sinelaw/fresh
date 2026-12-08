@@ -184,6 +184,8 @@ body {
 .pane.terminal .term-box { display: block; }
 .pane.terminal .surface { display: none; }
 .xterm-host { height: 100%; }
+/* A terminal's tab in a split while its screen is in another (js/terminal.js). */
+.term-elsewhere { height: 100%; display: flex; align-items: center; justify-content: center; padding: 1em; text-align: center; color: var(--muted); font: var(--ui-font-sm) var(--ui-font); cursor: pointer; }
 #status { display: flex; justify-content: space-between; padding: 2px 8px; background: var(--status-bg); color: var(--status-fg); border-top: 1px solid var(--border); font-size: var(--ui-font-sm); white-space: nowrap; overflow: hidden; }
 #prompt { position: fixed; top: 60px; left: 50%; transform: translateX(-50%); width: min(700px, 90vw); background: var(--popup-bg); color: var(--popup-fg); border: 1px solid var(--popup-border); box-shadow: 0 8px 24px var(--shadow); z-index: 25; }
 #prompt.hidden, #popup.hidden { display: none; }
