@@ -147,6 +147,8 @@ pub(crate) async fn run_on_host(
     if let Some(dir) = cwd {
         cmd.current_dir(dir);
     }
+    // Its own process group, so `kill` stops what it started too.
+    super::lead_group(&mut cmd);
     let mut child = match cmd.spawn() {
         Ok(c) => c,
         Err(e) => return (String::new(), e.to_string(), -1),
@@ -175,7 +177,14 @@ pub(crate) async fn run_on_host(
         tokio::select! {
             status = child.wait() => status.map(|s| s.code().unwrap_or(-1)).unwrap_or(-1),
             _ = &mut kill => {
-                // SIGKILL and reap; its own children may outlive it.
+                // The whole group (on Windows the process tree): what it
+                // started holds its pipes too, so the reads above would
+                // wait for it, and it would go on running. A `.cmd` shim's
+                // `cmd.exe` is the child, the program under it a grandchild.
+                if let Some(pid) = child.id() {
+                    #[allow(clippy::let_underscore_must_use)]
+                    let _ = tokio::task::spawn_blocking(move || super::kill_group(pid)).await;
+                }
                 #[allow(clippy::let_underscore_must_use)]
                 let _ = child.start_kill();
                 child.wait().await.map(|s| s.code().unwrap_or(-1)).unwrap_or(-1)

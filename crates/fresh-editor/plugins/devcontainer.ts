@@ -885,6 +885,25 @@ function withoutVerbatimPrefix(path: string): string {
   return path;
 }
 
+/// `words` as a `cmd.exe` command line: each word quoted where cmd would
+/// otherwise split it or take a character as an operator. Null when a word
+/// holds what no quoting protects from cmd (`%` expands even in quotes, and
+/// `"` ends them) or a line break, or needs quotes and ends in `\` (the
+/// program cmd runs would read `\"` as a quote, not the end of the word).
+function cmdCommandLine(words: string[]): string | null {
+  const parts: string[] = [];
+  for (const word of words) {
+    if (/["%\r\n]/.test(word)) return null;
+    if (word === "" || /[\s&|<>()^,;=]/.test(word)) {
+      if (word.endsWith("\\")) return null;
+      parts.push(`"${word}"`);
+    } else {
+      parts.push(word);
+    }
+  }
+  return parts.join(" ");
+}
+
 /// This computer. Made only by `openHost`.
 interface Host {
   readonly shell: Shell;
@@ -1999,14 +2018,29 @@ async function attach(session: AttachSession, extraArgs: string[]): Promise<void
   });
 
   const upArgs = ["up", "--workspace-folder", host.workspace, ...extraArgs];
+  // Whether the CLI's stderr comes back in the result, to be written to the
+  // log when it exits, instead of streaming into the log.
+  let stderrInResult = false;
   switch (host.shell) {
-    case "cmd":
-      // No `sh` to redirect stderr with (#3876): run the CLI directly and
-      // write its stderr to the log when it exits. The log fills in at the
-      // end instead of streaming. Created empty now for the split to show.
+    case "cmd": {
+      // `cmd.exe` redirects stderr into the log (#3876: there is no `sh`),
+      // so the log streams as on POSIX. The log is created empty first for
+      // the split to show.
       editor.writeFile(editor.localPath(logPath), "");
-      session.up = host.run({ program: devcontainerBin, args: upArgs });
+      const line = cmdCommandLine([devcontainerBin, ...upArgs]);
+      const log = cmdCommandLine([withoutVerbatimPrefix(logPath.replace(/\//g, "\\"))]);
+      if (line !== null && log !== null) {
+        // `/d`: no AutoRun; `/v:off`: `!` is literal. Fresh passes the
+        // line after `/s /c` in quotes, as cmd takes it.
+        session.up = host.run({ program: "cmd", args: ["/d", "/v:off", "/c", `${line} 2> ${log}`] });
+      } else {
+        // A path cmd cannot be given safely (`%` or `"` in it): run the
+        // CLI directly; its stderr reaches the log when it exits.
+        stderrInResult = true;
+        session.up = host.run({ program: devcontainerBin, args: upArgs });
+      }
       break;
+    }
     case "posix":
       // `sh -c 'exec "$BIN" "$@" 2> "$LOG"' sh <log> <bin> <args...>`:
       // positional arguments, so the log path, CLI and workspace are never
@@ -2035,7 +2069,7 @@ async function attach(session: AttachSession, extraArgs: string[]): Promise<void
   // the kill's non-zero exit is not a failure.
   if (session.cancelled) return;
 
-  if (host.shell === "cmd") {
+  if (stderrInResult) {
     editor.replaceFile(editor.localPath(logPath), result.stderr);
   }
 
@@ -2282,6 +2316,22 @@ async function devcontainer_rebuild(): Promise<void> {
 }
 registerHandler("devcontainer_rebuild", devcontainer_rebuild);
 
+/// Rebuild with nothing from Docker's build cache, and the base image
+/// pulled again: a plain rebuild reuses cached layers, so a `RUN` that
+/// downloads something, or a moved tag such as `:latest`, keeps what the
+/// first build got.
+async function devcontainer_rebuild_no_cache(): Promise<void> {
+  if (!config) {
+    editor.setStatus(editor.t("status.no_config"));
+    return;
+  }
+  await runDevcontainerUp(activeWindowRef(), config, [
+    "--remove-existing-container",
+    "--build-no-cache",
+  ]);
+}
+registerHandler("devcontainer_rebuild_no_cache", devcontainer_rebuild_no_cache);
+
 /// Retry a failed attach: what the FailedAttach popup's Retry and the
 /// Remote Indicator run.
 async function devcontainer_retry_attach(): Promise<void> {
@@ -2342,9 +2392,10 @@ async function devcontainer_cancel_attach(): Promise<void> {
   }
   // Flag first, so the attach sees it when the killed `up` returns and
   // does not paint FailedAttach over Local. The window is free again at
-  // once rather than when `up` returns: on Windows, killing npm's
-  // `devcontainer.cmd` stops `cmd.exe` but not the Node process under it,
-  // and `up` settles only when that exits.
+  // once rather than when `up` returns. The kill stops `up` with what it
+  // started (on Windows `cmd.exe`, npm's `devcontainer.cmd` and the Node
+  // process under them), so a later attach does not race a build still
+  // running from this one.
   session.cancelled = true;
   attaches.delete(session.window.id);
   editor.setRemoteIndicatorState({ kind: "local" });
@@ -2723,6 +2774,7 @@ function registerRecoveryCommands(): void {
     "%cmd.show_features",
     "%cmd.show_ports",
     "%cmd.rebuild",
+    "%cmd.rebuild_no_cache",
     "%cmd.run_lifecycle",
   ]) {
     editor.unregisterCommand(name);
@@ -2790,6 +2842,12 @@ function registerCommands(): void {
     "%cmd.rebuild",
     "%cmd.rebuild_desc",
     "devcontainer_rebuild",
+    null,
+  );
+  editor.registerCommand(
+    "%cmd.rebuild_no_cache",
+    "%cmd.rebuild_no_cache_desc",
+    "devcontainer_rebuild_no_cache",
     null,
   );
   editor.registerCommand(
@@ -2872,6 +2930,7 @@ function unregisterConfigCommands(): void {
     "%cmd.show_features",
     "%cmd.show_ports",
     "%cmd.rebuild",
+    "%cmd.rebuild_no_cache",
     "%cmd.show_build_logs",
     "%cmd.run_lifecycle",
     "%cmd.show_forwarded_ports_panel",
