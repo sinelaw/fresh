@@ -137,13 +137,13 @@
 
 /* The status bar: the kbps/kHz readout — black LCD with scanlines. */
 .skin-winamp #status { background: var(--wa-lcd); color: var(--wa-green); text-shadow: var(--wa-glow); box-shadow: var(--wa-in);
-  font-size: 1em; padding: 3px 12px; }
+  font-size: 1em; padding: 3px 8px; }
 
 /* The explorer, the dock and side panels: sunken playlist panes. */
 .skin-winamp :is(#left-dock, #sidebar, #dock, #right-dock, #bar) { background: var(--wa-lcd); color: var(--wa-lcd-fg); text-shadow: var(--wa-glow); }
 .skin-winamp :is(#left-dock, #sidebar, #dock, #right-dock, #bar) .panel { background: transparent; }
 .skin-winamp :is(#left-dock, #sidebar) { border-right: 3px solid #2c2019; box-shadow: inset -1px 0 0 rgba(255, 214, 158, .12); }
-.skin-winamp .panel-head { color: var(--wa-amber); text-shadow: none; }
+.skin-winamp .panel-head { color: var(--wa-amber); text-shadow: none; padding-inline: 12px 6px; }
 .skin-winamp .panel-sidebar { border-bottom-color: #2c2019; }
 .skin-winamp .ui-list-row:hover { background: rgba(78, 240, 127, .06); }
 .skin-winamp .ui-list-row.sel, .skin-winamp .ui-list:focus .ui-list-row.sel, .skin-winamp .ui-list-row.marked { background: var(--wa-lcd-sel); color: #eafff0; }
@@ -170,16 +170,24 @@
 .skin-winamp #prompt .item.sel { background: var(--wa-lcd-sel); color: #eafff0; }
 .skin-winamp #prompt .hint { color: var(--wa-amber); border-top: 0; padding-top: 6px; }
 .skin-winamp #popup { color: var(--wa-lcd-fg); }
-.skin-winamp .panel-dialog .panel-head { color: var(--wa-amber); letter-spacing: .12em; }
+/* A dialog's head: its title and close plate on the edges of the LCD well
+   under them (the body's 6px inset). */
+.skin-winamp .panel-dialog .panel-head { color: var(--wa-amber); letter-spacing: .12em; padding-inline: 6px; }
 .skin-winamp .panel-dialog .panel-body { margin: 0 6px 6px; background: var(--wa-lcd); color: var(--wa-lcd-fg); box-shadow: var(--wa-in); }
 /* Menus: each row its own plate, parted by an engraved groove; the one
    under the pointer is the lit olive plate. */
-.skin-winamp .ctxmenu { padding: 3px; }
-.skin-winamp .ctxmenu .menu-item + .menu-item { box-shadow: inset 0 1px 0 rgba(0, 0, 0, .5), inset 0 2px 0 rgba(255, 214, 158, .09); }
-.skin-winamp .ctxmenu .menu-item.hi { background: var(--wa-olive); color: #f6f2df; box-shadow: var(--wa-vbevel); }
+.skin-winamp .ctxmenu { --wa-menu-pad: 3px; padding: var(--wa-menu-pad) 0; }
+/* A row spans the menu, so a submenu opens at the menu's edge (js/menu.js
+   puts it at its row's end); its plate and groove stand in from it. */
+.skin-winamp .ctxmenu .menu-item { position: relative; isolation: isolate; padding-inline: calc(var(--wa-menu-pad) + 14px); }
+.skin-winamp .ctxmenu.checks .menu-item { padding-left: calc(var(--wa-menu-pad) + 8px); }
+.skin-winamp .ctxmenu .menu-item::before { content: ""; position: absolute; inset: 0 var(--wa-menu-pad); z-index: -1; }
+.skin-winamp .ctxmenu .menu-item + .menu-item::before { box-shadow: inset 0 1px 0 rgba(0, 0, 0, .5), inset 0 2px 0 rgba(255, 214, 158, .09); }
+.skin-winamp .ctxmenu .menu-item.hi { background: none; color: #f6f2df; }
+.skin-winamp .ctxmenu .menu-item.hi::before { background: var(--wa-olive); box-shadow: var(--wa-vbevel); }
 .skin-winamp .ctxmenu .menu-item .keys { color: var(--wa-amber); }
 .skin-winamp .ctxmenu .menu-item.hi .keys { color: inherit; }
-.skin-winamp .ctxmenu hr { border-top: 2px solid rgba(0, 0, 0, .75); border-bottom: 1px solid rgba(255, 214, 158, .12); margin: 5px 2px; }
+.skin-winamp .ctxmenu hr { border-top: 2px solid rgba(0, 0, 0, .75); border-bottom: 1px solid rgba(255, 214, 158, .12); margin: 5px calc(var(--wa-menu-pad) + 2px); }
 /* The menu bar: engraved lettering on the top rail; the open title is the
    lit olive plate. */
 .skin-winamp .mtop { color: #e7d6bd; text-shadow: 0 1px 0 rgba(0, 0, 0, .7); border-radius: 0; padding: 2px 9px; }
@@ -225,8 +233,9 @@
   box-shadow: -1px 0 0 rgba(0, 0, 0, .6), 1px 1px 0 rgba(0, 0, 0, .6), inset 1px 0 0 var(--wa-lt), inset -1px -1px 0 var(--wa-dk), 6px 8px 0 rgba(0, 0, 0, .5); }
 .skin-winamp .ui-joined.open > :is(.ui-input, .ui-field-button) { border-bottom-color: rgba(78, 240, 127, .14); box-shadow: inset 0 1px 0 var(--wa-dk); }
 .skin-winamp .ui-joined.open > .ui-input { box-shadow: inset 1px 1px 0 var(--wa-dk); }
-.skin-winamp .ctxmenu.of-field .menu-item + .menu-item { box-shadow: none; }
-.skin-winamp .ctxmenu.of-field .menu-item.hi { background: var(--wa-green); color: #000; box-shadow: none; text-shadow: none; }
+.skin-winamp .ctxmenu.of-field .menu-item + .menu-item::before { box-shadow: none; }
+.skin-winamp .ctxmenu.of-field .menu-item.hi { color: #000; text-shadow: none; }
+.skin-winamp .ctxmenu.of-field .menu-item.hi::before { inset: 0; background: var(--wa-green); box-shadow: none; }
 .skin-winamp .ctxmenu.of-field .menu-item .keys { color: inherit; opacity: .7; }
 
 /* ---- plugins' panels (the panel kit, .w*): skin windows like the
@@ -244,12 +253,13 @@
 .skin-winamp :is(.float-body, #left-dock, #sidebar, #dock, #right-dock, #bar) :is(.wlist-row.sel, .wtree-row.sel) { background: var(--wa-lcd-sel); }
 .skin-winamp :is(.wlist:focus .wlist-row.sel, .wtree:focus .wtree-row.sel) { background: var(--wa-lcd-sel); color: #eafff0; }
 .skin-winamp .wbutton { background: var(--wa-gloss), var(--wa-plate); color: #f0dcc2; border: 0; border-radius: 3px;
-  box-shadow: var(--wa-ctl); text-shadow: 0 1px 0 rgba(0, 0, 0, .5); padding: 0 1.2ch; }
+  box-shadow: var(--wa-ctl); text-shadow: 0 1px 0 rgba(0, 0, 0, .5); }
+.skin-winamp .wbutton:not(.bare) { padding: 0 1.2ch; }
 .skin-winamp .wbutton:hover { background: var(--wa-gloss), linear-gradient(180deg, #67503b, #4d392a); color: var(--wa-amber); }
 .skin-winamp .wbutton:active { box-shadow: var(--wa-ctl-press); }
 .skin-winamp .wbutton.primary { background: var(--wa-olive); color: #f4f6df;
   box-shadow: var(--wa-ring), var(--wa-vbevel), inset 0 1px 0 rgba(255, 255, 255, .32), 0 2px 4px rgba(0, 0, 0, .45); }
-.skin-winamp .wbutton.bare { background: none; box-shadow: none; color: inherit; text-shadow: inherit; padding: 0; }
+.skin-winamp .wbutton.bare { background: none; box-shadow: none; color: inherit; text-shadow: inherit; }
 .skin-winamp :is(.wfield, .wdropdown-value, .wcombo) { background: var(--wa-lcd); color: var(--wa-green); border: 1px solid #6b5440; border-radius: 0;
   box-shadow: var(--wa-in); caret-color: var(--wa-green); text-shadow: var(--wa-glow); }
 .skin-winamp :is(.wfield, .wdropdown-value):focus { border-color: var(--wa-green-dim); }
