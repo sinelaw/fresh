@@ -49,14 +49,12 @@
   accent-color: var(--sl-indigo);
   font-feature-settings: "cv11", "ss03";
   -webkit-font-smoothing: antialiased;
-  /* The frame's grid: boxes (the card, rows' pills, buttons) stand
-     --sl-gutter in from an edge, text --sl-inset (a pill's own padding
-     more). */
-  --sl-gutter: 8px;
-  --sl-inset: 16px;
 }
-/* The client's lists step by Slate's taller row (on <html>: js/ui.js reads it there). */
-.skin-slate { --ui-row-h: 28px; }
+/* The frame's grid: boxes (the card, rows' pills, buttons) stand
+   --sl-gutter in from an edge, text --sl-inset (a pill's own padding more).
+   The client's lists step by Slate's taller row, their text a pill's
+   padding in (on <html>: js/ui.js reads the row there). */
+.skin-slate { --sl-gutter: 8px; --sl-inset: 16px; --ui-row-h: 28px; --ui-row-pad: calc(var(--sl-inset) - var(--sl-gutter)); }
 .skin-slate :is(#topbar, #left-dock, #sidebar, #right-dock, #bar, #dock, #status, .tabs, #prompt, #popup, .ctxmenu, .panel-dialog, .float-box) {
   --panel: var(--sl-frame); --border: var(--sl-line); --muted: var(--sl-ink-3); --faint: color-mix(in oklab, var(--fg) 36%, var(--bg));
   --accent: var(--sl-indigo); --on-accent: #fff; --emphasis: var(--fg); --link: var(--sl-indigo-hi);
@@ -96,7 +94,7 @@
 .skin-slate .panel-sidebar > .panel-body { padding-inline: 0; }
 .skin-slate .panel-head { text-transform: none; font-size: var(--ui-font-sm); font-weight: 500; color: var(--sl-ink-3); padding: 6px var(--sl-gutter) 4px var(--sl-inset); letter-spacing: 0; }
 .skin-slate .panel-head .x { border-radius: 5px; }
-.skin-slate .ui-list-row { margin: 0 var(--sl-gutter); padding: 0 calc(var(--sl-inset) - var(--sl-gutter)); border-radius: 6px; color: var(--sl-ink-2); }
+.skin-slate .ui-list-row { margin: 0 var(--sl-gutter); border-radius: 6px; color: var(--sl-ink-2); }
 .skin-slate .ui-list-row:hover { background: var(--sl-hover); color: var(--fg); }
 .skin-slate .ui-list-row.sel { background: var(--sl-chosen); color: var(--fg); }
 .skin-slate .ui-list:focus :is(.ui-list-row.sel, .ui-list-row.marked) { background: var(--sl-chosen); color: var(--fg); box-shadow: inset 0 0 0 1px var(--sl-line-strong); }
