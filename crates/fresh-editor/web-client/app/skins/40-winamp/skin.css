@@ -159,7 +159,8 @@
 .skin-winamp :is(#prompt, #popup, .panel-dialog), .skin-winamp .ctxmenu { background: var(--wa-metal); color: #e9d9c2; border: 0; border-radius: 3px;
   box-shadow: var(--wa-seam), var(--wa-out), 6px 8px 0 rgba(0, 0, 0, .5); }
 .skin-winamp #prompt { padding: 6px; }
-.skin-winamp #prompt .bar { padding: 2px 2px 6px; }
+/* The input's well and the list's well under it: one width, edge to edge. */
+.skin-winamp #prompt .bar { padding: 2px 0 6px; }
 .skin-winamp #prompt .label { color: var(--wa-amber); letter-spacing: .04em; }
 .skin-winamp #prompt input { background: var(--wa-lcd); color: var(--wa-green); border: 1px solid #000; border-radius: 0;
   box-shadow: var(--wa-in); text-shadow: var(--wa-glow); caret-color: var(--wa-green); }
