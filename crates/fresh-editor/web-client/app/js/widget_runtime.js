@@ -123,6 +123,12 @@ function samePlace(a, b) { return a.column === b.column && a.index === b.index; 
 /** function boxed(n: WNode, checked: Boolean) => WNode */
 function boxed(n, checked) { return { ...n, checked }; }
 
+// A place on the page, in the window's px.
+/** type Point = {x: Number, y: Number} */
+// Under the element an event is on: at its bottom-left corner.
+/** function below(e: Ev) => Point */
+function below(e) { return { x: e.targetLeft, y: e.targetTop + e.targetHeight }; }
+
 /** function clamp(n: Number, lo: Number, hi: Number) => Number */
 function clamp(n, lo, hi) { return Math.max(lo, Math.min(hi, n)); }
 // The entries of `m` keyed by none of `keys` dropped.
@@ -647,7 +653,10 @@ export class PluginPanel {
   /** method focusable(b: Builder, c: Chrome, key: String) => Undefined */
   focusable(b, c, key) {
     b.attr("data-key", key);
-    b.on("focus", (_e) => { if (this.focus !== key) this.focusOn(key, false); });
+    b.on("focus", (e) => {
+      this.runtime.openedFrom(below(e));
+      if (this.focus !== key) this.focusOn(key, false);
+    });
     this.focusing(b, c, key);
   }
 
@@ -804,7 +813,11 @@ export class PluginPanel {
       b.attr("tabindex", "-1");
       b.on("mousedown", (e) => { e.preventDefault(); });
     }
-    b.on("click", (_e) => { if (!s.disabled) this.emit(s.key, "activate", { via: "click" }); });
+    b.on("click", (e) => {
+      if (s.disabled) return;
+      this.runtime.openedFrom(below(e));
+      this.emit(s.key, "activate", { via: "click" });
+    });
     if (s.hint !== "") b.close();
   }
 
@@ -1080,9 +1093,8 @@ export class PluginPanel {
       b.on("mousedown", (e) => {
         if (e.button === 2) {
           this.select(s, i, key, false);
-          const { metrics } = this.runtime.host;
-          const { cw, lh } = metrics();
-          this.emit(s.key, "context", { index: i, key, col: Math.floor(e.clientX / cw), row: Math.floor(e.clientY / lh) });
+          this.runtime.openedFrom({ x: e.clientX, y: e.clientY });
+          this.emit(s.key, "context", { index: i, key });
           return;
         }
         if (e.button !== 0) return;
@@ -1169,9 +1181,8 @@ export class PluginPanel {
       this.emit(s.key, "expand", { index: i, key, expanded: on });
       return;
     }
-    const { metrics } = this.runtime.host;
-    const { cw, lh } = metrics();
-    this.emit(s.key, "select", { index: i, key, col: Math.floor(e.clientX / cw), row: Math.floor(e.clientY / lh), via: "click" });
+    this.runtime.openedFrom(below(e));
+    this.emit(s.key, "select", { index: i, key, via: "click" });
   }
 
   // Node `key` of tree `s` expanded or collapsed (unheard).
@@ -1928,7 +1939,16 @@ export class WidgetRuntime {
     // another.
     /** this.owner: PluginPanel[] */
     this.owner = [];
+    // Where on the page (the window's px) a popup a plugin opens now hangs
+    // from: under the control last pressed or focused, at the pointer of a
+    // context click.
+    /** this.opener: Point */
+    this.opener = { x: 0, y: 0 };
   }
+
+  // A popup opened now hangs from `at`.
+  /** method openedFrom(at: Point) => Undefined */
+  openedFrom(at) { this.opener = at; }
 
   // The panel holding the keyboard (a list of at most one).
   /** method keyboardOwner() => PluginPanel[] */

@@ -359,7 +359,6 @@ async function main() {
     chrome,
     runtime,
     sections,
-    metrics: () => app.metrics,
     focusEditor: () => { app.focusPane(app.win.activePane); },
     setDockWidth: (cols) => { parts.setSize("left", [Math.round(cols * app.metrics.cw)]); },
     // (As the page last laid it out.)

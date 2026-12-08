@@ -1,7 +1,7 @@
 // The plugins' floating panels (js/floating.js), drawn by the page's widget
 // runtime (js/widget_runtime.js) on the tree library's memory backend: a
 // dialog centred over the page and dimmed behind, its frame and `[×]`; a
-// popup at the cell it is anchored at; the dock in the left column; one
+// popup hanging from what opened it; the dock in the left column; one
 // centred panel at a time; and what Esc and a key a panel leaves do in
 // each place, as the editor has them.
 //
@@ -35,7 +35,6 @@ function floats() {
   const sections = { get: () => [], unmount: () => {} };
   const fl = new Floats({
     chrome, runtime, sections,
-    metrics: () => ({ cw: 10, lh: 20 }),
     focusEditor: () => { asked.focusEditor += 1; },
     setDockWidth: (cols) => { asked.dockWidth.push(cols); },
     dockWidth: () => 300,
@@ -44,7 +43,7 @@ function floats() {
   chrome.attach(mem.backend, (b) => { fl.view(b); fl.dockView(b); });
   const draw = () => { chrome.flush(); };
   draw();
-  return { fl, mem, asked, draw };
+  return { fl, runtime, mem, asked, draw };
 }
 
 // `mountFloatingWidget`'s arguments, as editor_plugins.js reads them.
@@ -98,14 +97,15 @@ test("a second centred panel takes the first one down; a dock stays beside it", 
   assert.ok(fl.docked());
 });
 
-test("anchored, a panel is a popup at its cell; a press outside it cancels it", () => {
-  const { fl, mem, asked, draw } = floats();
+test("anchored, a panel is a popup under what opened it, whatever cell it names; a press outside it cancels it", () => {
+  const { fl, runtime, mem, asked, draw } = floats();
   const f = fl.mount("plug", 1, okSpec, args());
+  runtime.openedFrom({ x: 42, y: 77 });
   fl.control(f, "anchor", (3 << 16) | 5);
   draw();
   const [box] = live(mem, "float-box");
   assert.equal(box.cls, "float-box popup");
-  assert.deepEqual([style(box, "left"), style(box, "top")], ["50px", "60px"]);
+  assert.deepEqual([style(box, "left"), style(box, "top")], ["42px", "77px"]);
   assert.equal(live(mem, "float-head").length, 0, "a popup has no frame");
   assert.ok(mem.fire("float-layer", "mousedown", { ...blankEvent(), inside: false }));
   assert.deepEqual(asked.heard, [["plug", "ok", "cancel", {}]]);

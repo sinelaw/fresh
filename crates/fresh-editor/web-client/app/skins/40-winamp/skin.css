@@ -264,6 +264,8 @@
 .skin-winamp .wbutton.primary { background: var(--wa-olive); color: #f4f6df;
   box-shadow: var(--wa-ring), var(--wa-vbevel), inset 0 1px 0 rgba(255, 255, 255, .32), 0 2px 4px rgba(0, 0, 0, .45); }
 .skin-winamp .wbutton.bare { background: none; box-shadow: none; color: inherit; text-shadow: inherit; }
+/* A bare one with the keyboard: the lit olive plate, as a menu's row. */
+.skin-winamp .wbutton.bare:is(:focus-visible, .focused:focus) { background: var(--wa-olive); color: #f6f2df; box-shadow: var(--wa-vbevel); border-radius: 0; }
 .skin-winamp :is(.wfield, .wdropdown-value, .wcombo) { background: var(--wa-lcd); color: var(--wa-green); border: 1px solid #6b5440; border-radius: 0;
   box-shadow: var(--wa-in); caret-color: var(--wa-green); text-shadow: var(--wa-glow); }
 .skin-winamp :is(.wfield, .wdropdown-value):focus { border-color: var(--wa-green-dim); }
