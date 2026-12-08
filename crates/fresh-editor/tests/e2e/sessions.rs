@@ -256,7 +256,11 @@ fn create_session_falls_back_to_basename_label() {
 #[test]
 fn set_active_session_swaps_pointer_and_working_dir() {
     let mut harness = EditorTestHarness::with_temp_project(80, 24).unwrap();
-    let new_root = PathBuf::from("/tmp/wt-feat-auth");
+    // As the editor keys a window's root: `/tmp` resolved (macOS's is a
+    // link to `/private/tmp`); the folder itself need not exist yet.
+    let new_root = fresh::model::filesystem::canonical_path(std::env::temp_dir())
+        .unwrap()
+        .join("wt-feat-auth");
     let new_id = harness
         .editor_mut()
         .create_window_at(new_root.clone(), "feat-auth".into());

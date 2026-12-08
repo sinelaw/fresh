@@ -48,6 +48,9 @@ fn setup() -> (tempfile::TempDir, PathBuf, Config) {
 
     let job_dir = temp_dir.path().join("jobdir");
     fs::create_dir(&job_dir).unwrap();
+    // A process's folder as the system reports it: resolved (macOS's
+    // `/var` is a link to `/private/var`).
+    let job_dir = fresh::model::filesystem::canonical_path(&job_dir).unwrap();
     let bin = temp_dir.path().join("bin");
     fs::create_dir(&bin).unwrap();
     let claude = bin.join("fake-claude");

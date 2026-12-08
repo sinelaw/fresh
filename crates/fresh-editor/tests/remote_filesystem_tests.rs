@@ -129,7 +129,10 @@ fn test_find_up_without_a_match_is_empty() {
         return;
     };
 
-    let nested = fresh::model::filesystem::canonical_path(temp_dir.path()).unwrap().join("a/b");
+    let nested = fresh::model::filesystem::canonical_path(temp_dir.path())
+        .unwrap()
+        .join("a")
+        .join("b");
     std::fs::create_dir_all(&nested).unwrap();
     std::fs::write(nested.join("present.json"), b"").unwrap();
 
