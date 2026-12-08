@@ -56,7 +56,10 @@ body {
 .cannot-start { margin: 2em; font-family: var(--mono); color: var(--fg); }
 .lost-server { position: fixed; inset: 0; z-index: 1000; display: flex; align-items: center; justify-content: center; background: rgba(0, 0, 0, 0.6); padding: 16px; }
 .lost-server-box { max-width: 36em; display: flex; flex-direction: column; align-items: center; gap: 1em; padding: 1.5em 2em; background: var(--panel); color: var(--fg); border: 1px solid var(--border); border-radius: 6px; font-family: var(--mono); text-align: center; }
-#topbar { display: flex; gap: 12px; align-items: center; padding: 4px 10px; background: var(--panel); border-bottom: 1px solid var(--border); }
+/* The chrome's text starts 12px from the window's edge: the top bar's, a
+   panel's head and rows (its body's 6px and a row's 6px), the status bar's
+   (its 8px and a fact's 4px). */
+#topbar { display: flex; gap: 12px; align-items: center; padding: 4px 12px; background: var(--panel); border-bottom: 1px solid var(--border); }
 #topbar .brand { font-weight: 600; color: var(--emphasis); }
 #ws-name { margin-left: 6px; }
 #topbar .hint { margin-left: auto; color: var(--muted); }
@@ -152,12 +155,14 @@ body {
 .pane.terminal .term-box { display: block; }
 .pane.terminal .surface { display: none; }
 .xterm-host { height: 100%; }
-#status { display: flex; justify-content: space-between; padding: 2px 10px; background: var(--status-bg); color: var(--status-fg); border-top: 1px solid var(--border); font-size: var(--ui-font-sm); white-space: nowrap; overflow: hidden; }
+#status { display: flex; justify-content: space-between; padding: 2px 8px; background: var(--status-bg); color: var(--status-fg); border-top: 1px solid var(--border); font-size: var(--ui-font-sm); white-space: nowrap; overflow: hidden; }
 #prompt { position: fixed; top: 60px; left: 50%; transform: translateX(-50%); width: min(700px, 90vw); background: var(--popup-bg); color: var(--popup-fg); border: 1px solid var(--popup-border); box-shadow: 0 8px 24px var(--shadow); z-index: 25; }
 #prompt.hidden, #popup.hidden { display: none; }
 #prompt .hint { padding: 3px 10px; color: var(--muted); font-size: var(--ui-font-xs); border-top: 1px solid var(--border); }
 #prompt .hint:empty { display: none; }
-#prompt .bar { display: flex; align-items: center; gap: 8px; padding: 6px; }
+/* Its label (or its field, with none) starts where the rows' and the hint's
+   text does: a row's 10px. */
+#prompt .bar { display: flex; align-items: center; gap: 8px; padding: 6px 6px 6px 10px; }
 #prompt .label { color: var(--muted); white-space: nowrap; }
 #prompt .label:empty { display: none; }
 /* It takes the bar's room left, down to none (a long label on a phone's
@@ -198,7 +203,9 @@ body {
 .panel-sidebar { flex: 1 1 0; border-bottom: 1px solid var(--border); }
 .panel-sidebar:last-child { border-bottom: 0; }
 .panel-right { flex: 1 1 0; }
-.panel-head { display: flex; justify-content: space-between; align-items: center; padding: 5px 10px; text-transform: uppercase; font-size: var(--ui-font-xs); color: var(--muted); }
+/* A head's title on its rows' text, its buttons ending where its body's
+   rows and controls do (the body's 6px). */
+.panel-head { display: flex; justify-content: space-between; align-items: center; padding: 5px 6px 5px 12px; text-transform: uppercase; font-size: var(--ui-font-xs); color: var(--muted); }
 .panel-head .x { cursor: pointer; padding: 0 4px; border-radius: 3px; font-size: var(--ui-font-sm); line-height: 1; text-transform: none; }
 .panel-head .x:hover { background: var(--hover-bg); color: var(--fg); }
 .panel-head .t { flex: 1; }

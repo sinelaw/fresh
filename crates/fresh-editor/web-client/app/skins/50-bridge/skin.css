@@ -209,7 +209,7 @@
 .skin-bridge :is(#prompt, .panel-dialog) { background: #000; color: var(--br-text); border: 0; border-radius: 0;
   border-top: 18px solid var(--br-orange); border-left: 18px solid var(--br-orange); border-top-left-radius: 46px 36px;
   border-bottom: 8px solid var(--br-lilac); border-bottom-left-radius: 26px 18px; box-shadow: 0 0 0 1px #000, 0 24px 70px rgba(0, 0, 0, .85); }
-.skin-bridge .panel-dialog .panel-head { background: none; color: var(--br-orange); font-size: var(--ui-font-lg); padding: 6px 10px; margin: 0; }
+.skin-bridge .panel-dialog .panel-head { background: none; color: var(--br-orange); font-size: var(--ui-font-lg); padding: 6px 6px 6px 12px; margin: 0; }
 /* The bar's field spans the rows' pills, edge to edge; a label, the hint
    and the rows' text start at one line, the rows' padding in. */
 .skin-bridge #prompt { --br-row-pad: 12px; }
