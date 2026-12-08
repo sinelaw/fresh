@@ -8,8 +8,16 @@
 #
 # Idempotent: re-running skips what is already there. Needs root (apt,
 # dockerd) and network access to apt, WineHQ, download.docker.com,
-# nodejs.org and the npm registry.
+# nodejs.org and the npm registry. Ubuntu only. Meant for a disposable
+# machine (a sandbox or VM): it installs packages, unpacks a .deb over /
+# and runs dockerd as root behind an unauthenticated TCP proxy.
 set -euo pipefail
+
+. /etc/os-release
+if [ "${ID:-}" != ubuntu ]; then
+  echo "setup.sh: Ubuntu only (WineHQ's apt source is per Ubuntu release); this is ${ID:-unknown}" >&2
+  exit 1
+fi
 
 ROOT="${1:?usage: setup.sh <root-dir>}"
 mkdir -p "$ROOT"
@@ -31,7 +39,6 @@ fi
 if [ ! -x /opt/wine-devel/bin/wine ]; then
   # WineHQ's build, not the distro's: Wine 9's ConPTY never delivers output,
   # so the integrated terminal cannot be exercised on it.
-  . /etc/os-release
   mkdir -p /etc/apt/keyrings
   curl -sSfL -o /etc/apt/keyrings/winehq-archive.key https://dl.winehq.org/wine-builds/winehq.key
   echo "deb [arch=amd64 signed-by=/etc/apt/keyrings/winehq-archive.key] https://dl.winehq.org/wine-builds/ubuntu/ ${VERSION_CODENAME} main" \

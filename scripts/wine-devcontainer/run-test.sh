@@ -36,5 +36,5 @@ echo "==> running '$FILTER' under $("$WINE" --version)"
 # From the crate dir, on Wine's Z: drive, so the CARGO_MANIFEST_DIR paths
 # compiled into the tests (plugin sources) resolve.
 cd "$REPO/crates/fresh-editor"
-FRESH_REAL_DEVCONTAINER=1 "$WINE" "$ROOT/all_tests.exe" "$FILTER" --nocapture --test-threads=1 \
+FRESH_REAL_DEVCONTAINER=1 "$WINE" "$ROOT/all_tests.exe" "$FILTER" --include-ignored --nocapture --test-threads=1 \
   </dev/null 2>&1 | tee "$ROOT/test.log"

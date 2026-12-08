@@ -85,12 +85,11 @@ fn terminal_after_attach_runs_the_docker_the_attach_used() {
     harness.editor_mut().open_terminal();
     harness.tick_and_render().unwrap();
     let opened = harness.editor().is_terminal_mode();
-    // The fake records the exec before running anything, so a short wait
-    // covers process start-up; nothing here depends on the shell itself.
-    for _ in 0..100 {
-        if !terminal_execs(&harness).is_empty() {
-            break;
-        }
+    // The fake records the exec before running anything; the wait covers
+    // process start-up on a loaded runner (a ConPTY on Windows). Nothing
+    // here depends on the shell itself.
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
+    while terminal_execs(&harness).is_empty() && std::time::Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(50));
         harness.tick_and_render().unwrap();
     }

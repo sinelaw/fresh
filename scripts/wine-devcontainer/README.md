@@ -22,14 +22,19 @@ host shell, `.cmd` resolution, PATHEXT, …).
 
 ## Use
 
+Run this only on a disposable machine (a sandbox or VM): `setup.sh` installs
+packages as root, and the proxy gives anyone who can reach its port control
+of the root Docker daemon.
+
 ```sh
 scripts/wine-devcontainer/setup.sh  /tmp/wine-dc            # once; idempotent
 scripts/wine-devcontainer/run-test.sh /tmp/wine-dc           # devcontainer_real_cli
 scripts/wine-devcontainer/run-test.sh /tmp/wine-dc <filter>  # any e2e test, Windows build
 ```
 
-The test (`tests/e2e/plugins/devcontainer_real_cli.rs`) is a no-op unless
-`FRESH_REAL_DEVCONTAINER=1`, so it is harmless in CI; the same test runs on a
+The test (`tests/e2e/plugins/devcontainer_real_cli.rs`) is ignored by default
+and a no-op unless `FRESH_REAL_DEVCONTAINER=1` (`run-test.sh` passes both
+`--include-ignored` and the variable), so it is harmless in CI; the same test runs on a
 real Windows or Linux machine that has `devcontainer` and `docker`. It attaches
 through the "Reopen in Container" popup, opens the integrated terminal and
 runs a command in the container's shell, edits the Dockerfile, runs

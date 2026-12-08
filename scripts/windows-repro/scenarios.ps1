@@ -13,7 +13,7 @@ $crate = Join-Path $repo 'crates\fresh-editor'
 $results = [System.Collections.Generic.List[object]]::new()
 
 function Invoke-Scenario {
-    param([string]$Name, [string]$Exe, [string]$Filter, [string]$Expect = 'PASS')
+    param([string]$Name, [string]$Exe, [string]$Filter)
     Write-Host "::group::$Name"
     Push-Location $crate
     & (Join-Path $Bin $Exe) $Filter --nocapture --test-threads=1 2>&1 | Out-Host
@@ -21,13 +21,19 @@ function Invoke-Scenario {
     Pop-Location
     Write-Host '::endgroup::'
     $got = if ($code -eq 0) { 'PASS' } else { 'FAIL' }
-    $results.Add([pscustomobject]@{ Scenario = $Name; Result = $got; Expected = $Expect })
+    $results.Add([pscustomobject]@{ Scenario = $Name; Result = $got })
 }
 
-# The registry PATH portable-pty builds a terminal's environment from.
+# The registry PATH portable-pty builds a terminal's environment from. It is
+# read and written unexpanded (REG_EXPAND_SZ), so `%SystemRoot%`-style
+# entries survive the restore. Scenario 4 changes this machine-wide setting:
+# run this script only on a disposable runner.
 $machineEnv = 'HKLM:\System\CurrentControlSet\Control\Session Manager\Environment'
+function Get-MachinePath {
+    (Get-Item $machineEnv).GetValue('Path', '', 'DoNotExpandEnvironmentNames')
+}
 function Set-MachinePath([string]$value) {
-    Set-ItemProperty -Path $machineEnv -Name Path -Value $value
+    Set-ItemProperty -Path $machineEnv -Name Path -Value $value -Type ExpandString
 }
 
 # 1. Fresh's terminal spawn path, for a program on the process PATH only.
@@ -46,7 +52,7 @@ Invoke-Scenario 'control: attach only, no terminal' `
 # 4. Control for the diagnosis: the same e2e with the fake `docker` also
 #    first on the *registry* PATH. If the cause is the registry rebuild, this
 #    passes even without a fix.
-$saved = (Get-ItemProperty $machineEnv).Path
+$saved = Get-MachinePath
 $dir = 'C:\repro-registry-docker'
 New-Item -ItemType Directory -Force $dir | Out-Null
 Copy-Item (Join-Path $repo 'target\debug\fake-devcontainer.exe') (Join-Path $dir 'docker.exe')

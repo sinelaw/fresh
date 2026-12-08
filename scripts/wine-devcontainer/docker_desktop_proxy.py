@@ -13,6 +13,10 @@ streams (`docker exec -it`, attach) included, passes through byte for byte.
         --upstream /var/run/docker.sock --wineprefix "$WINEPREFIX"
 
 Point the Windows client at it with DOCKER_HOST=tcp://127.0.0.1:2376.
+
+The listener has no authentication: anyone who can connect to it controls
+the daemon, which is root on this machine. Run it only on a disposable
+machine, and listen on loopback only.
 """
 
 import argparse

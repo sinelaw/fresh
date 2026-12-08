@@ -859,8 +859,12 @@ fn build_shell_command(
 /// (wezterm/wezterm#4205). Handing portable-pty the resolved path avoids its
 /// search.
 ///
-/// `CreateProcessW` runs only executables, so a resolved `.cmd`/`.bat` shim
-/// runs through `cmd.exe /d /c`.
+/// A program found as a `.cmd`/`.bat` file is left as it was named. A batch
+/// file runs in `cmd.exe`, which parses its command line by its own rules,
+/// and portable-pty writes the arguments with C-runtime quoting that cmd
+/// does not undo (nor can it take a command line written for cmd): an
+/// argument with a space, a quote, `%`, `&` or `|` (a container's
+/// environment passed as `-e K=V`) would be split or run as a command.
 ///
 /// [`resolve_program`]: crate::services::remote::resolve_program
 pub(crate) fn find_program_on_this_machine(cmd: &mut CommandBuilder) {
@@ -871,18 +875,12 @@ pub(crate) fn find_program_on_this_machine(cmd: &mut CommandBuilder) {
         // that is not text: left to portable-pty.
         None => return,
     };
-    #[cfg(windows)]
-    {
-        let is_batch = std::path::Path::new(&resolved)
-            .extension()
-            .is_some_and(|e| e.eq_ignore_ascii_case("cmd") || e.eq_ignore_ascii_case("bat"));
-        if is_batch {
-            let comspec = std::env::var_os("ComSpec").unwrap_or_else(|| "cmd.exe".into());
-            argv.splice(0..1, [comspec, "/d".into(), "/c".into(), resolved.into()]);
-            return;
-        }
+    let is_batch = std::path::Path::new(&resolved)
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("cmd") || e.eq_ignore_ascii_case("bat"));
+    if !is_batch {
+        argv[0] = resolved.into();
     }
-    argv[0] = resolved.into();
 }
 
 /// Open the optional raw-PTY log file for full-session capture. `Continue`
@@ -1636,9 +1634,9 @@ mod tests {
                 .join("whoami.exe");
             std::fs::copy(&whoami, dir.path().join("fresh-pty-path-probe.exe")).unwrap();
             probes.push(("fresh-pty-path-probe", 0));
-            // An npm-style `.cmd` shim, as `docker`/`devcontainer` may be.
+            // A `.cmd` shim, which is left as it is named (see
+            // `find_program_on_this_machine`).
             std::fs::write(dir.path().join("fresh-pty-path-shim.cmd"), "@exit /b 7\r\n").unwrap();
-            probes.push(("fresh-pty-path-shim", 7));
         }
         #[cfg(unix)]
         {
@@ -1650,10 +1648,28 @@ mod tests {
         }
 
         // Prepend for the spawns only; other tests never name these programs.
-        let saved = std::env::var_os("PATH");
+        // The guard puts `PATH` back even if building or spawning panics.
+        struct RestorePath(Option<std::ffi::OsString>);
+        impl Drop for RestorePath {
+            fn drop(&mut self) {
+                match self.0.take() {
+                    Some(p) => std::env::set_var("PATH", p),
+                    None => std::env::remove_var("PATH"),
+                }
+            }
+        }
+        let restore = RestorePath(std::env::var_os("PATH"));
         let mut dirs = vec![dir.path().to_path_buf()];
-        dirs.extend(std::env::split_paths(saved.as_deref().unwrap_or_default()));
+        dirs.extend(std::env::split_paths(
+            restore.0.as_deref().unwrap_or_default(),
+        ));
         std::env::set_var("PATH", std::env::join_paths(dirs).unwrap());
+        #[cfg(windows)]
+        {
+            let mut shim = CommandBuilder::new("fresh-pty-path-shim");
+            find_program_on_this_machine(&mut shim);
+            assert_eq!(shim.get_argv()[0], "fresh-pty-path-shim");
+        }
         let spawned: Vec<_> = probes
             .iter()
             .map(|(name, _)| {
@@ -1673,10 +1689,7 @@ mod tests {
                 (pair, child)
             })
             .collect();
-        match saved {
-            Some(p) => std::env::set_var("PATH", p),
-            None => std::env::remove_var("PATH"),
-        }
+        drop(restore);
 
         for ((name, code), (pair, child)) in probes.iter().zip(spawned) {
             let mut child = child.unwrap_or_else(|e| {

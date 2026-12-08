@@ -1,7 +1,8 @@
 //! Dev-container flows against the *real* `devcontainer` CLI and a real
 //! Docker daemon — not the fake (`src/bin/fake_devcontainer.rs`).
 //!
-//! Opt-in: does nothing unless `FRESH_REAL_DEVCONTAINER=1`. It needs a
+//! Opt-in: ignored by default, and does nothing unless
+//! `FRESH_REAL_DEVCONTAINER=1` (run with `--include-ignored`). It needs a
 //! `devcontainer` and a `docker` on `PATH` that can build and run Linux
 //! containers, and an image `debian:bookworm-slim` the daemon can resolve.
 //!
@@ -131,6 +132,7 @@ fn run_in_terminal(harness: &mut EditorTestHarness, expect: &str) -> String {
 }
 
 #[test]
+#[ignore = "needs a real devcontainer CLI and Docker: FRESH_REAL_DEVCONTAINER=1, --include-ignored"]
 fn real_cli_attach_terminal_and_rebuild() {
     if !enabled() {
         eprintln!("skipping: set FRESH_REAL_DEVCONTAINER=1 to run against the real CLI");
