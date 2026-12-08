@@ -895,7 +895,9 @@ interface Host {
   /// verbatim path as its working directory, and the dev-container CLI and
   /// Docker record a workspace as `C:\...`.
   readonly workspace: string;
-  run(inv: Invocation): ProcessHandle<SpawnResult>;
+  /// Runs `inv` in `workspace`. With `stderrTo`, its stderr goes into that
+  /// file as it arrives (see `spawnHostProcess`).
+  run(inv: Invocation, stderrTo?: string): ProcessHandle<SpawnResult>;
 }
 
 async function openHost(window: WindowRef): Promise<Host> {
@@ -906,7 +908,7 @@ async function openHost(window: WindowRef): Promise<Host> {
   return {
     shell,
     workspace,
-    run: (inv) => editor.spawnHostProcess(inv.program, inv.args, workspace),
+    run: (inv, stderrTo) => editor.spawnHostProcess(inv.program, inv.args, workspace, stderrTo),
   };
 }
 
@@ -2001,11 +2003,17 @@ async function attach(session: AttachSession, extraArgs: string[]): Promise<void
   const upArgs = ["up", "--workspace-folder", host.workspace, ...extraArgs];
   switch (host.shell) {
     case "cmd":
-      // No `sh` to redirect stderr with (#3876): run the CLI directly and
-      // write its stderr to the log when it exits. The log fills in at the
-      // end instead of streaming. Created empty now for the split to show.
+      // No `sh` to redirect stderr with (#3876), and not `cmd.exe` either:
+      // its copy of the editor's stderr pipe reaches what the CLI leaves
+      // running (hooks after `waitFor`), so `up` would not be seen to end
+      // until they did. The editor writes the CLI's stderr into the log as
+      // it arrives instead. The log is created empty first for the split
+      // to show.
       editor.writeFile(editor.localPath(logPath), "");
-      session.up = host.run({ program: devcontainerBin, args: upArgs });
+      session.up = host.run(
+        { program: devcontainerBin, args: upArgs },
+        withoutVerbatimPrefix(logPath.replace(/\//g, "\\")),
+      );
       break;
     case "posix":
       // `sh -c 'exec "$BIN" "$@" 2> "$LOG"' sh <log> <bin> <args...>`:
@@ -2035,7 +2043,9 @@ async function attach(session: AttachSession, extraArgs: string[]): Promise<void
   // the kill's non-zero exit is not a failure.
   if (session.cancelled) return;
 
-  if (host.shell === "cmd") {
+  // Stderr the editor could not write to the log (it could not open the
+  // file) comes back here instead.
+  if (host.shell === "cmd" && result.stderr.length > 0) {
     editor.replaceFile(editor.localPath(logPath), result.stderr);
   }
 
@@ -2282,6 +2292,22 @@ async function devcontainer_rebuild(): Promise<void> {
 }
 registerHandler("devcontainer_rebuild", devcontainer_rebuild);
 
+/// Rebuild with nothing from Docker's build cache, and the base image
+/// pulled again: a plain rebuild reuses cached layers, so a `RUN` that
+/// downloads something, or a moved tag such as `:latest`, keeps what the
+/// first build got.
+async function devcontainer_rebuild_no_cache(): Promise<void> {
+  if (!config) {
+    editor.setStatus(editor.t("status.no_config"));
+    return;
+  }
+  await runDevcontainerUp(activeWindowRef(), config, [
+    "--remove-existing-container",
+    "--build-no-cache",
+  ]);
+}
+registerHandler("devcontainer_rebuild_no_cache", devcontainer_rebuild_no_cache);
+
 /// Retry a failed attach: what the FailedAttach popup's Retry and the
 /// Remote Indicator run.
 async function devcontainer_retry_attach(): Promise<void> {
@@ -2342,9 +2368,10 @@ async function devcontainer_cancel_attach(): Promise<void> {
   }
   // Flag first, so the attach sees it when the killed `up` returns and
   // does not paint FailedAttach over Local. The window is free again at
-  // once rather than when `up` returns: on Windows, killing npm's
-  // `devcontainer.cmd` stops `cmd.exe` but not the Node process under it,
-  // and `up` settles only when that exits.
+  // once rather than when `up` returns. The kill stops `up` with what it
+  // started (on Windows `cmd.exe`, npm's `devcontainer.cmd` and the Node
+  // process under them), so a later attach does not race a build still
+  // running from this one.
   session.cancelled = true;
   attaches.delete(session.window.id);
   editor.setRemoteIndicatorState({ kind: "local" });
@@ -2723,6 +2750,7 @@ function registerRecoveryCommands(): void {
     "%cmd.show_features",
     "%cmd.show_ports",
     "%cmd.rebuild",
+    "%cmd.rebuild_no_cache",
     "%cmd.run_lifecycle",
   ]) {
     editor.unregisterCommand(name);
@@ -2790,6 +2818,12 @@ function registerCommands(): void {
     "%cmd.rebuild",
     "%cmd.rebuild_desc",
     "devcontainer_rebuild",
+    null,
+  );
+  editor.registerCommand(
+    "%cmd.rebuild_no_cache",
+    "%cmd.rebuild_no_cache_desc",
+    "devcontainer_rebuild_no_cache",
     null,
   );
   editor.registerCommand(
@@ -2872,6 +2906,7 @@ function unregisterConfigCommands(): void {
     "%cmd.show_features",
     "%cmd.show_ports",
     "%cmd.rebuild",
+    "%cmd.rebuild_no_cache",
     "%cmd.show_build_logs",
     "%cmd.run_lifecycle",
     "%cmd.show_forwarded_ports_panel",

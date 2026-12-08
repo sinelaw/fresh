@@ -30,11 +30,16 @@ pub mod devcontainer_host_attach;
 #[cfg(feature = "test-fakes")]
 pub mod devcontainer_lsp_definition;
 pub mod devcontainer_ports_panel;
+pub mod devcontainer_real_cli;
+#[cfg(feature = "test-fakes")]
+pub mod devcontainer_rebuild_e2e;
 pub mod devcontainer_run_lifecycle;
 #[cfg(feature = "test-fakes")]
 pub mod devcontainer_spec_conformance;
 #[cfg(feature = "test-fakes")]
 pub mod devcontainer_spec_repros;
+#[cfg(feature = "test-fakes")]
+pub mod devcontainer_terminal_e2e;
 pub mod devcontainer_usability_repros;
 pub mod diagnostics_panel_bugs;
 pub mod diagnostics_panel_jump;

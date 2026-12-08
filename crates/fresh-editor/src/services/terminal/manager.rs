@@ -770,7 +770,7 @@ fn build_shell_command(
         command: shell,
         args: cmd_args,
         manages_cwd: skip_cwd,
-        ..
+        pty,
     } = terminal_wrapper;
     tracing::info!("Spawning terminal with shell: {}", shell);
 
@@ -832,7 +832,55 @@ fn build_shell_command(
         cmd.env(k, v);
     }
 
+    // Another party's PTY (a workspace server) runs the program on its own
+    // host, which finds it there (see `Terminals::open_command`); only a
+    // program for this machine's PTY is found here.
+    if pty.is_none() {
+        find_program_on_this_machine(&mut cmd);
+    }
+
     (cmd, shell)
+}
+
+/// Point `cmd` at its program as found the way every other spawn on this
+/// computer finds it ([`resolve_program`]): on this process's `PATH`,
+/// honouring `PATHEXT`. Call it on a command about to be spawned in a PTY of
+/// this machine (`native_pty_system`); its arguments, folder and environment
+/// are kept.
+///
+/// On Windows portable-pty builds the child's environment from the registry
+/// (`HKLM…\Session Manager\Environment` + `HKCU\Environment`) rather than
+/// from this process, and searches only that `PATH` for a bare name, handing
+/// the result to `CreateProcessW` as `lpApplicationName` — which neither
+/// searches `PATH` nor appends `.exe`. A program only this process's `PATH`
+/// has (a `docker` from a shell profile or dev shell) was therefore not found,
+/// or another one of that name was run: the dev-container attach, which
+/// resolves `docker` here, succeeded, and its terminal then failed
+/// (wezterm/wezterm#4205). Handing portable-pty the resolved path avoids its
+/// search.
+///
+/// A program found as a `.cmd`/`.bat` file is left as it was named. A batch
+/// file runs in `cmd.exe`, which parses its command line by its own rules,
+/// and portable-pty writes the arguments with C-runtime quoting that cmd
+/// does not undo (nor can it take a command line written for cmd): an
+/// argument with a space, a quote, `%`, `&` or `|` (a container's
+/// environment passed as `-e K=V`) would be split or run as a command.
+///
+/// [`resolve_program`]: crate::services::remote::resolve_program
+pub(crate) fn find_program_on_this_machine(cmd: &mut CommandBuilder) {
+    let argv = cmd.get_argv_mut();
+    let resolved = match argv.first().and_then(|p| p.to_str()) {
+        Some(program) => crate::services::remote::resolve_program(program).into_owned(),
+        // portable-pty's default program (the user's shell), or a name
+        // that is not text: left to portable-pty.
+        None => return,
+    };
+    let is_batch = std::path::Path::new(&resolved)
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("cmd") || e.eq_ignore_ascii_case("bat"));
+    if !is_batch {
+        argv[0] = resolved.into();
+    }
 }
 
 /// Open the optional raw-PTY log file for full-session capture. `Continue`
@@ -1560,6 +1608,118 @@ mod tests {
     fn test_detect_shell() {
         let shell = detect_shell();
         assert!(!shell.is_empty());
+    }
+
+    /// A re-parenting wrapper (`docker exec …`, `ssh …`) names its program
+    /// bare, and the terminal must find it on the editor's own `PATH`, as
+    /// every other spawn does (the dev-container attach finds `docker` there).
+    ///
+    /// On Windows portable-pty rebuilds the child's environment from the
+    /// registry (`HKLM…\Session Manager\Environment` + `HKCU\Environment`),
+    /// dropping `PATH` entries that only the editor process has, and hands the
+    /// bare name to `CreateProcessW` as `lpApplicationName`, which neither
+    /// searches `PATH` nor appends `.exe` (wezterm/wezterm#4205). The program
+    /// here is on the process `PATH` only, as `docker` is when a shell
+    /// profile or dev shell puts it there.
+    #[test]
+    fn wrapper_program_on_the_process_path_only_is_spawned() {
+        let dir = tempfile::tempdir().unwrap();
+        // (name, exit code it ends with): each must be the program that ran.
+        let mut probes: Vec<(&str, u32)> = Vec::new();
+        #[cfg(windows)]
+        {
+            let root = std::env::var_os("SystemRoot").expect("SystemRoot");
+            let whoami = std::path::Path::new(&root)
+                .join("System32")
+                .join("whoami.exe");
+            std::fs::copy(&whoami, dir.path().join("fresh-pty-path-probe.exe")).unwrap();
+            probes.push(("fresh-pty-path-probe", 0));
+            // A `.cmd` shim, which is left as it is named (see
+            // `find_program_on_this_machine`).
+            std::fs::write(dir.path().join("fresh-pty-path-shim.cmd"), "@exit /b 7\r\n").unwrap();
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let script = dir.path().join("fresh-pty-path-probe");
+            std::fs::write(&script, "#!/bin/sh\nexit 7\n").unwrap();
+            std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+            probes.push(("fresh-pty-path-probe", 7));
+        }
+
+        // Prepend for the spawns only; other tests never name these programs.
+        // The guard puts `PATH` back even if building or spawning panics.
+        struct RestorePath(Option<std::ffi::OsString>);
+        impl Drop for RestorePath {
+            fn drop(&mut self) {
+                match self.0.take() {
+                    Some(p) => std::env::set_var("PATH", p),
+                    None => std::env::remove_var("PATH"),
+                }
+            }
+        }
+        let restore = RestorePath(std::env::var_os("PATH"));
+        let mut dirs = vec![dir.path().to_path_buf()];
+        dirs.extend(std::env::split_paths(
+            restore.0.as_deref().unwrap_or_default(),
+        ));
+        std::env::set_var("PATH", std::env::join_paths(dirs).unwrap());
+        #[cfg(windows)]
+        {
+            let mut shim = CommandBuilder::new("fresh-pty-path-shim");
+            find_program_on_this_machine(&mut shim);
+            assert_eq!(shim.get_argv()[0], "fresh-pty-path-shim");
+        }
+        let spawned: Vec<_> = probes
+            .iter()
+            .map(|(name, _)| {
+                let (cmd, _) = build_shell_command(
+                    TerminalWrapper {
+                        command: name.to_string(),
+                        args: Vec::new(),
+                        manages_cwd: true,
+                        pty: None,
+                    },
+                    None,
+                    &crate::services::env_provider::EnvDelta::default(),
+                    &HashMap::new(),
+                );
+                let (pair, _) = open_pty(None, 80, 24, 0, 0).unwrap();
+                let child = pair.slave.spawn_command(cmd);
+                (pair, child)
+            })
+            .collect();
+        drop(restore);
+
+        for ((name, code), (pair, child)) in probes.iter().zip(spawned) {
+            let mut child = child.unwrap_or_else(|e| {
+                panic!("`{name}` is on this process's PATH, but the terminal could not spawn it: {e:#}")
+            });
+            // Be the terminal: drain the output, and answer the cursor-position
+            // query (DSR) ConPTY sends first and holds the child for.
+            let mut reader = pair.master.try_clone_reader().unwrap();
+            let mut writer = pair.master.take_writer().unwrap();
+            thread::spawn(move || {
+                let mut buf = [0u8; 4096];
+                while let Ok(n) = reader.read(&mut buf) {
+                    if n == 0 {
+                        break;
+                    }
+                    if buf[..n].windows(4).any(|w| w == b"\x1b[6n")
+                        && writer.write_all(b"\x1b[1;1R").is_err()
+                    {
+                        break;
+                    }
+                }
+            });
+            let (tx, rx) = mpsc::channel();
+            thread::spawn(move || tx.send(child.wait()));
+            let status = rx
+                .recv_timeout(std::time::Duration::from_secs(60))
+                .unwrap_or_else(|_| panic!("`{name}` did not exit within 60s"))
+                .unwrap();
+            assert_eq!(status.exit_code(), *code, "exit code of `{name}`");
+        }
     }
 }
 

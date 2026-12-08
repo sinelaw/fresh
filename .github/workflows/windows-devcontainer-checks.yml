@@ -1,0 +1,114 @@
+# Windows dev-container checks on a real Windows runner: the dev-container
+# e2e tests (terminal after attach, rebuild, build log, cancel) and controls,
+# run by scripts/windows-repro/scenarios.ps1. The main CI runs Windows tests
+# only on master, so this runs them for pull requests that touch what they
+# cover. The test binaries are cached by a hash of the Rust sources, so a
+# change that only edits scripts/windows-repro/ skips the build.
+name: Windows dev-container checks
+
+on:
+  # The same paths for both triggers.
+  pull_request:
+    paths:
+      - .github/workflows/windows-devcontainer-checks.yml
+      - scripts/windows-repro/**
+      - Cargo.lock
+      - crates/fresh-editor/plugins/devcontainer*
+      - crates/fresh-editor/src/bin/fake_devcontainer.rs
+      - crates/fresh-editor/src/services/authority/**
+      - crates/fresh-editor/src/services/remote/**
+      - crates/fresh-editor/src/services/terminal/**
+      - crates/fresh-editor/src/workspace_server/editor_client.rs
+      - crates/fresh-editor/src/workspace_server/host/terminal.rs
+      - crates/fresh-editor/tests/common/**
+      - crates/fresh-editor/tests/e2e/plugins/devcontainer*
+  push:
+    branches:
+      - master
+    paths:
+      - .github/workflows/windows-devcontainer-checks.yml
+      - scripts/windows-repro/**
+      - Cargo.lock
+      - crates/fresh-editor/plugins/devcontainer*
+      - crates/fresh-editor/src/bin/fake_devcontainer.rs
+      - crates/fresh-editor/src/services/authority/**
+      - crates/fresh-editor/src/services/remote/**
+      - crates/fresh-editor/src/services/terminal/**
+      - crates/fresh-editor/src/workspace_server/editor_client.rs
+      - crates/fresh-editor/src/workspace_server/host/terminal.rs
+      - crates/fresh-editor/tests/common/**
+      - crates/fresh-editor/tests/e2e/plugins/devcontainer*
+  workflow_dispatch:
+
+concurrency:
+  group: windows-devcontainer-checks-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: never
+  # Smaller, faster-linking debug binaries; backtraces keep line numbers.
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+
+jobs:
+  repro:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      # What this runner can and cannot do for dev containers.
+      - name: Probe the runner
+        continue-on-error: true
+        run: scripts/windows-repro/probe.ps1
+
+      - name: Restore test binaries
+        id: bins
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            repro-bin
+            target/debug/fake-devcontainer.exe
+          key: win-repro-bins-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'crates/**') }}
+
+      - name: Cache Cargo build
+        if: steps.bins.outputs.cache-hit != 'true'
+        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+        with:
+          prefix-key: win-repro
+
+      - name: Build test binaries
+        if: steps.bins.outputs.cache-hit != 'true'
+        run: |
+          rustup show active-toolchain
+          $json = cargo test --no-run --locked -p fresh-editor --features test-fakes --lib --test all_tests --message-format=json-render-diagnostics
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          New-Item -ItemType Directory -Force repro-bin | Out-Null
+          foreach ($line in $json) {
+            if (-not $line.StartsWith('{')) { continue }
+            $m = $line | ConvertFrom-Json
+            if ($m.reason -ne 'compiler-artifact' -or -not $m.executable) { continue }
+            if ($m.target.name -eq 'all_tests') { Copy-Item $m.executable repro-bin\all_tests.exe }
+            if ($m.target.name -eq 'fresh' -and $m.target.kind -contains 'lib') { Copy-Item $m.executable repro-bin\lib_tests.exe }
+          }
+          Get-ChildItem repro-bin, target\debug\fake-devcontainer.exe | Format-Table Name, Length
+
+      - name: Save test binaries
+        if: steps.bins.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            repro-bin
+            target/debug/fake-devcontainer.exe
+          key: ${{ steps.bins.outputs.cache-primary-key }}
+
+      - name: Run scenarios
+        timeout-minutes: 40
+        run: scripts/windows-repro/scenarios.ps1 -Bin repro-bin

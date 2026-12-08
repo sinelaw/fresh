@@ -74,6 +74,7 @@ pub fn capture(req: &CaptureRequest) -> Result<CapturedImage, String> {
         cmd.cwd(dir);
     }
     cmd.env("TERM", "xterm-256color");
+    super::manager::find_program_on_this_machine(&mut cmd);
     let mut child = pair
         .slave
         .spawn_command(cmd)

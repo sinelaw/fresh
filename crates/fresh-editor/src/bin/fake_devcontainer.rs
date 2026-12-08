@@ -14,6 +14,9 @@
 //! ```text
 //! last_id                    id of the container the last `up` returned
 //! exec_history               one line per `docker exec`: id \t -e pairs \t argv
+//! up_history                 one line per `devcontainer up`: its arguments, \t-separated
+//! up_heartbeat               a count `up` raises every 50 ms while it hangs
+//! up_pid                     the process id of an `up` that hangs
 //! probe_response             what the userEnvProbe exec prints, if present
 //! container_fs/<abs path>    files `docker exec <id> cat <abs path>` reads
 //! containers/<id>/workspace  host workspace folder
@@ -30,7 +33,7 @@
 //! | `FAKE_DC_UP_LINES` | Number of "pulling layers" lines (default 6). |
 //! | `FAKE_DC_UP_FAIL=1` | Fail with `error: <reason>` on stderr. |
 //! | `FAKE_DC_UP_FAIL_REASON` | The reason (default `image not found: ubuntu:bogus`). |
-//! | `FAKE_DC_UP_HANG=1` | Never finish (for cancel tests). |
+//! | `FAKE_DC_UP_HANG=1` | Never finish (for cancel tests), counting in `up_heartbeat`. |
 //! | `FAKE_DC_UP_BAD_JSON=1` | Print a result line that is not JSON. |
 //! | `FAKE_DC_UP_NO_CONTAINER_ID=1` | Leave `containerId` out of the result. |
 //! | `FAKE_DC_REMOTE_USER` | `remoteUser` (empty for none); default from the config. |
@@ -328,6 +331,13 @@ fn cmd_up(args: &[String]) -> Result<ExitCode, String> {
 
     let state = state_dir()?;
     fs::create_dir_all(containers_dir(&state)).map_err(|e| e.to_string())?;
+    if let Ok(mut f) = fs::OpenOptions::new()
+        .append(true)
+        .create(true)
+        .open(state.join("up_history"))
+    {
+        let _ = writeln!(f, "{}", args.join("\t"));
+    }
     let delay_ms: u64 = std::env::var("FAKE_DC_UP_DELAY_MS")
         .ok()
         .and_then(|v| v.parse().ok())
@@ -446,8 +456,15 @@ fn cmd_up(args: &[String]) -> Result<ExitCode, String> {
 
     if env_flag("FAKE_DC_UP_HANG") {
         progress.emit("[+] Hanging on purpose for cancel test (FAKE_DC_UP_HANG=1)");
+        // A count that goes on rising while this process lives, so a test
+        // can tell a stopped `up` from one still running.
+        let _ = fs::write(state.join("up_pid"), std::process::id().to_string());
+        let heartbeat = state.join("up_heartbeat");
+        let mut n: u64 = 0;
         loop {
-            std::thread::sleep(Duration::from_secs(30));
+            let _ = fs::write(&heartbeat, n.to_string());
+            n += 1;
+            std::thread::sleep(Duration::from_millis(50));
         }
     }
 

@@ -9053,6 +9053,12 @@ impl JsEditorApi {
     /// as `spawnProcess`. With no `cwd`, it runs in the active window's
     /// folder — or, when that folder no longer exists, in the folder
     /// the editor itself was started in.
+    ///
+    /// Optional 4th argument `stderrTo: string` writes the child's stderr
+    /// into the named file on this computer as it arrives, instead of
+    /// collecting it: a log the user can watch while the process runs.
+    /// The resolved `SpawnResult.stderr` is empty in that case, unless the
+    /// file could not be created.
     #[plugin_api(
         async_thenable,
         js_name = "spawnHostProcess",
@@ -9065,6 +9071,7 @@ impl JsEditorApi {
         command: String,
         args: Vec<String>,
         cwd: fresh_js::function::Opt<String>,
+        stderr_to: fresh_js::function::Opt<String>,
     ) -> u64 {
         let id = self.alloc_request_id();
         // The default is only a convenience: the active window's folder.
@@ -9075,7 +9082,9 @@ impl JsEditorApi {
         // user picked to repair it. This always runs on this computer, so
         // test it on the local filesystem and leave the default out when it
         // is not a folder.
-        let effective_cwd = cwd.0.or_else(|| {
+        // An empty `cwd` is no `cwd`: the wrapper passes "" to reach the
+        // 4th argument without one.
+        let effective_cwd = cwd.0.filter(|s| !s.is_empty()).or_else(|| {
             let local = self.services.local_filesystem();
             self.state_snapshot
                 .read()
@@ -9089,6 +9098,10 @@ impl JsEditorApi {
             command,
             args,
             cwd: effective_cwd,
+            stderr_to: stderr_to
+                .0
+                .filter(|s| !s.is_empty())
+                .map(std::path::PathBuf::from),
         });
         id
     }
@@ -10701,7 +10714,7 @@ const EDITOR_PROMISE_BOOTSTRAP: &str = r#"
                 // exposes a real `kill()` that forwards to
                 // `_killHostProcess`. Generic wrap has no hook for
                 // that.
-                editor.spawnHostProcess = function(command, args, cwd) {
+                editor.spawnHostProcess = function(command, args, cwd, stderrTo) {
                     if (typeof editor._spawnHostProcessStart !== 'function') {
                         throw new Error('editor.spawnHostProcess is not implemented (missing _spawnHostProcessStart)');
                     }
@@ -10711,8 +10724,13 @@ const EDITOR_PROMISE_BOOTSTRAP: &str = r#"
                     // every host-spawn then failed with ENOENT. Use two
                     // arity forms so the Rust `Opt<String>` stays `None`
                     // instead of `Some("")`.
+                    // With `stderrTo`, a missing cwd is "", which the Rust
+                    // side reads as none.
                     let callbackId;
-                    if (typeof cwd === "string" && cwd.length > 0) {
+                    if (typeof stderrTo === "string" && stderrTo.length > 0) {
+                        const dir = (typeof cwd === "string") ? cwd : "";
+                        callbackId = editor._spawnHostProcessStart(command, args || [], dir, stderrTo);
+                    } else if (typeof cwd === "string" && cwd.length > 0) {
                         callbackId = editor._spawnHostProcessStart(command, args || [], cwd);
                     } else {
                         callbackId = editor._spawnHostProcessStart(command, args || []);

@@ -554,6 +554,10 @@ impl Terms {
         command: Option<&str>,
         resume: Option<&str>,
     ) -> Result<u64> {
+        // Its program as this machine finds it: on Windows the PTY would
+        // look it up on the registry's `PATH`, not this process's.
+        let mut builder = builder;
+        crate::services::terminal::manager::find_program_on_this_machine(&mut builder);
         let pair = native_pty_system()
             .openpty(size)
             .map_err(|e| anyhow!("{e}"))?;

@@ -121,11 +121,17 @@ pub(crate) fn host_command(program: &str, args: &[String]) -> tokio::process::Co
 /// Workspace Trust decides first (`trust`: the window's), since this does
 /// not go through the authority's spawner, whose gate would. Resolves with
 /// its stdout, stderr and exit code: -1 when it could not be started (the
-/// reason in stderr) or a signal ended it. `kill` stops it.
+/// reason in stderr) or a signal ended it. `kill` stops it, with what it
+/// started.
+///
+/// With `stderr_to`, its stderr is written to that file as it arrives (a
+/// log to watch while it runs) and the stderr returned is empty; if the
+/// file cannot be created, stderr is collected as without it.
 pub(crate) async fn run_on_host(
     program: &str,
     args: &[String],
     cwd: Option<&str>,
+    stderr_to: Option<&std::path::Path>,
     trust: &WorkspaceTrust,
     mut kill: tokio::sync::oneshot::Receiver<()>,
 ) -> (String, String, i32) {
@@ -147,6 +153,8 @@ pub(crate) async fn run_on_host(
     if let Some(dir) = cwd {
         cmd.current_dir(dir);
     }
+    // Its own process group, so `kill` stops what it started too.
+    super::lead_group(&mut cmd);
     let mut child = match cmd.spawn() {
         Ok(c) => c,
         Err(e) => return (String::new(), e.to_string(), -1),
@@ -163,11 +171,48 @@ pub(crate) async fn run_on_host(
         }
         buf
     };
+    let stderr_file = match stderr_to {
+        Some(path) => match tokio::fs::File::create(path).await {
+            Ok(f) => Some(f),
+            Err(e) => {
+                tracing::warn!("run_on_host: stderr to {path:?}: {e}; collecting it instead");
+                None
+            }
+        },
+        None => None,
+    };
     let stderr = async {
         let mut buf = String::new();
-        if let Some(s) = stderr_pipe {
-            #[allow(clippy::let_underscore_must_use)]
-            let _ = BufReader::new(s).read_to_string(&mut buf).await;
+        let Some(mut s) = stderr_pipe else {
+            return buf;
+        };
+        match stderr_file {
+            // Each chunk is written as it is read, so the file grows while
+            // the program runs.
+            // A write that fails stops the writing, not the reading: the
+            // program must not block on a full pipe.
+            Some(file) => {
+                use tokio::io::AsyncWriteExt;
+                let mut file = Some(file);
+                let mut chunk = [0u8; 8192];
+                loop {
+                    match s.read(&mut chunk).await {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => {
+                            if let Some(f) = file.as_mut() {
+                                let written = f.write_all(&chunk[..n]).await;
+                                if written.is_err() || f.flush().await.is_err() {
+                                    file = None;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            None => {
+                #[allow(clippy::let_underscore_must_use)]
+                let _ = BufReader::new(s).read_to_string(&mut buf).await;
+            }
         }
         buf
     };
@@ -175,7 +220,14 @@ pub(crate) async fn run_on_host(
         tokio::select! {
             status = child.wait() => status.map(|s| s.code().unwrap_or(-1)).unwrap_or(-1),
             _ = &mut kill => {
-                // SIGKILL and reap; its own children may outlive it.
+                // The whole group (on Windows the process tree): what it
+                // started holds its pipes too, so the reads above would
+                // wait for it, and it would go on running. A `.cmd` shim's
+                // `cmd.exe` is the child, the program under it a grandchild.
+                if let Some(pid) = child.id() {
+                    #[allow(clippy::let_underscore_must_use)]
+                    let _ = tokio::task::spawn_blocking(move || super::kill_group(pid)).await;
+                }
                 #[allow(clippy::let_underscore_must_use)]
                 let _ = child.start_kill();
                 child.wait().await.map(|s| s.code().unwrap_or(-1)).unwrap_or(-1)

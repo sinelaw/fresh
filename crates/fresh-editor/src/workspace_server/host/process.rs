@@ -150,9 +150,15 @@ impl Procs {
         let running = self.running.clone();
         let (program, args) = (program.to_string(), args.to_vec());
         runtime().spawn(async move {
-            let (stdout, stderr, code) =
-                crate::services::remote::run_on_host(&program, &args, cwd.as_deref(), &trust, rx)
-                    .await;
+            let (stdout, stderr, code) = crate::services::remote::run_on_host(
+                &program,
+                &args,
+                cwd.as_deref(),
+                None,
+                &trust,
+                rx,
+            )
+            .await;
             let killed = running
                 .lock()
                 .unwrap()

@@ -8,6 +8,9 @@
 //!
 //! - **Here** (local spawners): the child is made a group leader
 //!   ([`lead_group`]) and the group is sent `SIGKILL` ([`kill_group`]).
+//!   Windows has no process groups: there [`kill_group`] ends the process
+//!   tree under the child (`taskkill /T /F`), which reaches what a `.cmd`
+//!   shim's `cmd.exe` started (npm's `devcontainer.cmd` runs Node).
 //! - **Through the remote agent** (one-shot spawns over SSH or into a pod):
 //!   the agent starts each process in a session of its own and signals its
 //!   group (`agent.py`, `stop_process`).
@@ -31,10 +34,44 @@ pub(crate) fn lead_group(cmd: &mut tokio::process::Command) {
     let _ = cmd;
 }
 
-/// Send `SIGKILL` to the process group led by `pid`. Returns whether it was
-/// sent (false off Unix, or when the group is gone).
+/// Send `SIGKILL` to the process group led by `pid`; on Windows, end the
+/// process tree under `pid`. Returns whether it was sent (false when the
+/// group or process is gone).
+///
+/// `pid` must be a child the caller has not reaped (a `Child` it holds):
+/// then the id cannot have been reused for another process. On Windows this
+/// waits for `taskkill`, tens of milliseconds.
 pub(crate) fn kill_group(pid: u32) -> bool {
-    signal_group(pid, "SIGKILL") == Ok(true)
+    #[cfg(windows)]
+    {
+        kill_tree(pid)
+    }
+    #[cfg(not(windows))]
+    {
+        signal_group(pid, "SIGKILL") == Ok(true)
+    }
+}
+
+/// End the process `pid` and every process under it, by parent id, with
+/// the system's own `taskkill` (by full path, not a `taskkill` on `PATH`).
+/// It must run while `pid` is alive: once it has ended, what it started has
+/// no living parent to be found under.
+#[cfg(windows)]
+fn kill_tree(pid: u32) -> bool {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let system_root = std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into());
+    let taskkill = std::path::Path::new(&system_root)
+        .join("System32")
+        .join("taskkill.exe");
+    std::process::Command::new(taskkill)
+        .args(["/T", "/F", "/PID", &pid.to_string()])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW)
+        .status()
+        .is_ok_and(|s| s.success())
 }
 
 /// Send `signal` (`SIGTERM`, `SIGKILL`, `SIGINT` or `SIGHUP`) to the process
