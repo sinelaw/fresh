@@ -607,8 +607,13 @@ export class PluginPanel {
     // A press in a prompt's toolbar is its control's, and the prompt's
     // input keeps the keyboard (Enter still picks): the press moves no
     // focus.
+    // A press that opened a popup or a dialog (a row's menu, which the
+    // plugin mounts as it hears the press) leaves the page's focus to it:
+    // the browser would move it to what was pressed, which would take the
+    // keyboard back. (While one is up it covers the page, so a press
+    // reaching a panel under it opened it.)
     b.on("mousedown", (e) => {
-      if (this.holder.place() === "toolbar") e.preventDefault();
+      if (this.holder.place() === "toolbar" || this.runtime.keyboardOwner().some((p) => p !== this && ["popup", "modal"].includes(p.holder.place()))) e.preventDefault();
       this.pressed();
     });
     this.widget(b, c, this.spec, "w");

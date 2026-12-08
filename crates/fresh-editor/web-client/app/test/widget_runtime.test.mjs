@@ -344,3 +344,21 @@ test("a character typed before the page's focus has followed the panel's goes to
   assert.equal(prevented, true);
   assert.deepEqual(p.fields.get("b"), { value: "w", cursor: 1 });
 });
+
+test("a press that opens a popup leaves the page's focus to it; any other press moves it as the browser does", () => {
+  const r = rig();
+  const { mem } = pane(r, form);
+  /** @type {String[]} */
+  const prevented = [];
+  const down = (label) => { assert.ok(mem.fire("wpanel", "mousedown", { ...blankEvent(), preventDefault: () => { prevented.push(label); } })); };
+  down("plain press");
+  // The plugin, hearing the press, mounts its menu as a popup, which takes the keyboard.
+  const menu = r.runtime.mount("plug", 2, {
+    bufferId: null, autoFocusFirst: true, page: false, place: () => "popup", mode: () => "",
+    blurred: () => {}, cancelled: () => {},
+  }, { kind: "col", children: [{ kind: "button", key: "visit", label: "Visit" }] });
+  menu.takeKeyboard();
+  down("press that opened the menu");
+  assert.deepEqual(prevented, ["press that opened the menu"]);
+  assert.deepEqual(r.runtime.keyboardOwner(), [menu]);
+});
