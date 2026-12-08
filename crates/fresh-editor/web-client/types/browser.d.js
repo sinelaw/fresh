@@ -260,6 +260,27 @@ const innerHeight;
  *   minimumContrastRatio: Number,
  * } */
 /** type XtermFit = {fit: () => Undefined} */
+// A cell of its buffer: its characters (none: the second column of a wide
+// one) and width, its colours (each a palette index or 0xRRGGBB, as its
+// mode says) and attributes (each nonzero when set).
+/** type XtermCell = {
+ *   getChars: () => String,
+ *   getWidth: () => Number,
+ *   isFgRGB: () => Boolean,
+ *   isFgPalette: () => Boolean,
+ *   isBgRGB: () => Boolean,
+ *   isBgPalette: () => Boolean,
+ *   getFgColor: () => Number,
+ *   getBgColor: () => Number,
+ *   isBold: () => Number,
+ *   isDim: () => Number,
+ *   isItalic: () => Number,
+ *   isUnderline: () => Number,
+ *   isInverse: () => Number,
+ * } */
+/** type XtermLine = {length: Number, getCell: (Number) => XtermCell | Undefined} */
+// Its active buffer: the first row on screen, and its lines.
+/** type XtermBuffer = {viewportY: Number, getLine: (Number) => XtermLine | Undefined} */
 /** type Xterm<E, K> = {
  *   options: XtermOptions,
  *   cols: Number,
@@ -274,6 +295,8 @@ const innerHeight;
  *   onBinary: ((String) => Undefined) => Undefined,
  *   onResize: (({cols: Number, rows: Number}) => Undefined) => Undefined,
  *   onTitleChange: ((String) => Undefined) => Undefined,
+ *   onWriteParsed: (() => Undefined) => Undefined,
+ *   buffer: {active: XtermBuffer},
  *   attachCustomKeyEventHandler: ((K) => Boolean) => Undefined,
  * } */
 /** const Terminal: <E, K>new (options: XtermOptions) => Xterm<E, K> */

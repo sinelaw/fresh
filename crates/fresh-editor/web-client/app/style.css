@@ -822,3 +822,51 @@ body .ctxmenu.attached.overhang-right { border-top-right-radius: var(--attached-
 .ui-field-button { padding: 0 8px; border: 1px solid var(--border); background: var(--control-bg); color: var(--control-fg); cursor: pointer; font: var(--ui-font-sm) var(--ui-font); }
 body .ui-joined > .ui-field-button { border-left: 0; }
 .ui-joined:focus-within > .ui-field-button { border-color: var(--accent); }
+
+/* The workspace gallery (js/gallery.js): over the editor, a grid of cards,
+   each a miniature of what its workspace's editor shows (its splits' rows
+   at the editor's size, scaled by --gallery-scale to the card), its name and
+   its agent's state. It is a floating box (.float-layer, .float-box,
+   .float-head) and its cards are a board's (.wboard-card), so a skin's
+   dialogs and cards dress it; what is here is its layout. The miniature's
+   text is the editor's own rows (.surface, .row). */
+.gallery-layer { padding: 24px; }
+.float-box.gallery { width: min(1400px, 100%); max-height: 100%; font: var(--ui-font-size) var(--ui-font); }
+.gallery-head { gap: 8px; }
+.gallery-head .float-title { flex: none; }
+.gallery-head .float-close { margin-left: auto; }
+.gallery-count { color: var(--muted); font-size: var(--ui-font-sm); font-weight: normal; }
+.gallery-hint { flex: 1; min-width: 0; text-align: right; color: var(--muted); font-size: var(--ui-font-xs); font-weight: normal; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.float-body.gallery-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(260px, 100%), 1fr)); align-content: start; gap: 14px; padding: 16px; outline: none; }
+.wboard-card.gallery-card { display: flex; flex-direction: column; gap: 6px; min-width: 0; padding: 6px; outline: none; overflow: hidden; }
+.gallery-card:not(.sel):hover { background: var(--hover-bg); }
+/* The selected card holds the keyboard: the skin's selected card (.wboard-card.sel) is its mark. */
+.gallery-shot { position: relative; aspect-ratio: 16 / 10; overflow: hidden; background: var(--bg); border: 1px solid var(--border); border-radius: inherit; }
+.gallery-screen { position: absolute; left: 0; top: 0; display: flex; transform: scale(var(--gallery-scale)); transform-origin: 0 0; pointer-events: none; }
+.gallery-split { display: flex; min-width: 0; min-height: 0; }
+.gallery-split.h { flex-direction: row; }
+.gallery-split.v { flex-direction: column; }
+.gallery-split.h > * + * { border-left: 1px solid var(--border); }
+.gallery-split.v > * + * { border-top: 1px solid var(--border); }
+.gallery-pane { display: flex; min-width: 0; min-height: 0; overflow: hidden; }
+.gallery-surface { flex: 1; display: flex; min-width: 0; min-height: 0; }
+.gallery-surface > .surface { cursor: inherit; }
+.gallery-term { flex: 1; padding: 2px 4px; overflow: hidden; background: var(--terminal-bg); color: var(--terminal-fg); font-family: var(--mono); font-size: var(--editor-font-size); line-height: var(--lh); }
+.gallery-unseen { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; padding: 8px; text-align: center; color: var(--muted); font-size: var(--ui-font-sm); }
+.gallery-meta { display: flex; flex-direction: column; gap: 2px; padding: 0 4px 2px; min-width: 0; }
+.gallery-line { display: flex; align-items: baseline; gap: 6px; min-width: 0; }
+.gallery-name { flex: 0 1 auto; min-width: 0; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.gallery-here { flex: none; margin-left: auto; color: var(--muted); font-size: var(--ui-font-xs); }
+.gallery-detail { color: var(--muted); font-size: var(--ui-font-xs); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.gallery-state { flex: none; display: inline-flex; align-items: center; gap: 4px; color: var(--muted); font-size: var(--ui-font-xs); }
+.gallery-state::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
+.gallery-state.state-working { color: var(--info); }
+.gallery-state.state-waiting { color: var(--warning); }
+.gallery-state.state-done { color: var(--git-added); }
+.gallery-state.state-exited { color: var(--error); }
+@media (max-width: 720px) {
+  .gallery-layer { padding: 0; }
+  .float-box.gallery { width: 100%; height: 100%; }
+  .gallery-hint { display: none; }
+  .float-body.gallery-grid { grid-template-columns: repeat(auto-fill, minmax(min(160px, 100%), 1fr)); gap: 10px; padding: 10px; }
+}

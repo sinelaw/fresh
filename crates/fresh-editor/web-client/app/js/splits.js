@@ -92,3 +92,16 @@ export function without(n, p) {
   if (paneAt(f.b) === p) return f.a;
   return { kind: "split", fork: { dir: f.dir, size: f.size, a: without(f.a, p), b: without(f.b, p) } };
 }
+// How a split's two sides grow (CSS `flex`): a side of a fixed number of
+// rows (or columns) keeps them and the other takes the rest; else each
+// grows by its share, in thousandths (they sum past one, so a side left
+// alone, its sibling hidden by a maximized split, fills the split). The
+// editor area and the workspace gallery's miniatures lay splits out by it.
+/** function sidesFlex<P>(f: Fork<P>) => {a: String, b: String} */
+export function sidesFlex(f) {
+  for (const fixed of f.size.fixed) {
+    const basis = `0 0 calc(${fixed.cells} * var(${f.dir === "h" ? "--cw" : "--lh"}))`;
+    return fixed.side === "a" ? { a: basis, b: "1 1 0" } : { a: "1 1 0", b: basis };
+  }
+  return { a: `${f.size.ratio * 1000} 1 0`, b: `${(1 - f.size.ratio) * 1000} 1 0` };
+}

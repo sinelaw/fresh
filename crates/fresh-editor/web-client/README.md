@@ -929,6 +929,34 @@ editor's windows are the server's workspaces:
   window's: it stays as it is across a switch. Alt+O (`toggle_dock_focus`) moves the keyboard to
   it and back, or opens it; the workspace's name in the top bar opens it.
 
+**The workspace gallery** (`app/js/gallery.js`) is the page's own view of
+every workspace at a glance: a grid of cards, each a miniature of what that
+workspace's editor shows, its name, its agent's state (the server's
+`workspace.status`, as the dock shows it), its host, branch and unsaved
+files. The dock's **Gallery** button opens it (the page offers it to the
+plugins as `getPluginApi("workspace-gallery")`; the terminal editor offers
+none, so its dock has no such button), and so does **Workspaces: Gallery**
+in the palette. A click on a card, or Enter, switches to its workspace as
+the dock does (`setActiveWindow`); the arrows move between cards (up and
+down to the nearest card in the row above or below, as the grid laid them
+out), Escape closes it.
+
+A miniature is the window's own drawing, not a picture of the page: its
+splits laid out as the editor area lays them out, each the rows its pane
+last drew (`Pane.picture`: the row painter's HTML, in the theme's
+colours, with its gutter) or its terminal's screen as the emulator holds it
+(`Terminals.screen`, whose cells' colours are drawn as the terminal draws
+them), at the editor area's size, scaled down to the card by CSS
+(`--gallery-scale`). Nothing is laid out or highlighted again for it: a
+split's miniature is the strings it already made, written into an element
+of the gallery's own only when they change (while it is open: a pane that
+draws, or a terminal written, marks it). A window not shown keeps the rows
+it was drawn at (a pane taken off the page keeps its size): its terminals
+stay live, as they take their output shown or not, while its files show
+what they showed when it was left, since only the window shown draws. A
+workspace this page has not shown has no window, so nothing drawn: its card
+says so.
+
 The page's own part (`app/js/workspaces.js`): the list `hello` gave, kept
 up to date from the server's news, the page's title and each workspace's
 terminals' states for its window's tabs. (A workspace's work is seen,
@@ -1078,6 +1106,7 @@ frame shows. The parts:
 | `.panel` | a plugin panel: `.panel-head` (`.t`, `.panel-actions` > `.panel-action` buttons, `.x`), `.panel-body`; placed as `.panel-sidebar`, `.panel-right`, `.panel-bar`, `.panel-dialog` (over a `.backdrop`) |
 | `.ui-*` | the client's own controls (the explorer, its dialogs): `.ui-list` / `.ui-list-row` (`.sel`, `.header`; a tree's pinned ancestor rows `.sticky`, the innermost `.last`; while a row is dragged the list is `.dragging` and its landing row (or the list) `.drop-target`), `.ui-tree-row`, `.ui-input`, `.ui-button` (`.primary`), `.ui-toggle` (`.on`), `.ui-select`, `.ui-markdown` |
 | `.lost-server` | over the page when its event stream is lost: `.lost-server-box` (its words, a Reload `.ui-button`) |
+| `.gallery` | the workspace gallery, a `.float-box` in a `.float-layer` (`.float-head` with `.gallery-count`, `.gallery-hint`): `.gallery-grid` of `.wboard-card.gallery-card` (`.sel`, `.current`), each a `.gallery-shot` (`.gallery-screen` > `.gallery-split.h` / `.v` > `.gallery-pane` holding the editor's own `.surface` rows or a `.gallery-term`; `.gallery-unseen` for a workspace not opened here) over `.gallery-meta` (`.gallery-state.state-<state>`, `.gallery-name`, `.gallery-here`, `.gallery-detail`) |
 | `.float-layer`, `.float-box` | a plugin's floating panel: the layer over the client (`.scrim` behind a dialog), its box (`.modal`, `.popup`; `.frameless` for a full page such as the Workboard) with `.float-head` (`.float-title`, `.float-close`) over `.float-body`; docked in the left column it is `.panel.float-dock` |
 | `.w*` | a plugin's panel as the widget runtime draws it, in a floating box, a docked panel or a buffer: `.wpanel` holds `.wrow` / `.wcol`, `.wlabel` (its role: `.title`, `.heading`, `.note`, `.count`, `.key`, `.warning`, `.error`), `.wline`, `.wraw` (rows a plugin lays out in cells), `.wsection` (`legend`), `.wdivider`, `.whints` > `.whint` (`kbd` the key), `.wbutton` (`.primary`, `.danger`, `.bare`), `.wtoggle`, `.wradio` (`.wradio-option.on`), `.wdropdown` (`.wdropdown-value`, `.wdropdown-options` > `.wdropdown-option.sel`), `.wtext` > `.wfield` (`.wcombo`, `.wcompletions` > `.wcompletion.sel`), `.wprose` (markdown: `h1`–`h6`, `.md-code`, `.md-table`, `.md-item` with `.md-mark`), `.wlist` > `.wlist-row` and `.wtree` > `.wtree-row` (`.sel`; `.wtree.cards`; `.wtree-head`, `.wtree-check`, `.wtree-disclosure`, `.wtree-action`), `.wboard` > `.wboard-col` (`.wboard-head`, `.wboard-rule`, `.wboard-body` > `.wboard-card.sel`, `.wboard-empty`; `.wboard.focused`) |
 

@@ -15,6 +15,8 @@
 
 import { rpcIn } from "./rpc.js";
 import { found } from "./maybe.js";
+import { escapeHtml } from "./dom.js";
+import { isPrintable } from "./clusters.js";
 
 /** function cssRgb(c: [Number, Number, Number]) => String */
 const cssRgb = (c) => `rgb(${c[0]}, ${c[1]}, ${c[2]})`;
@@ -122,15 +124,17 @@ class Term {
   // Workspace `workspace`'s terminal `id` (each request about it names the
   // workspace: its window may not be the one shown), drawn in `colors`;
   // `changed()`: its label changed (its title, its agent's state, or it
-  // exited).
+  // exited); `wrote()`: its screen changed.
   /** method constructor(
    *   workspace: WindowId,
    *   id: Number,
    *   colors: TermPaneColors,
    *   changed: () => Undefined,
+   *   wrote: () => Undefined,
    * ) => Undefined */
-  constructor(workspace, id, colors, changed) {
+  constructor(workspace, id, colors, changed, wrote) {
     this.changed = changed;
+    this.wrote = wrote;
     /** this.workspace: WindowId */
     this.workspace = workspace;
     this.id = id;
@@ -183,6 +187,7 @@ class Term {
     // The keys the editor keeps while a terminal has the keyboard.
     this.xt.attachCustomKeyEventHandler((e) => !editorKey(e));
     this.xt.onTitleChange((t) => { this.title = t; this.changed(); });
+    this.xt.onWriteParsed(() => { this.wrote(); });
     new ResizeObserver(() => { this.refit(); }).observe(this.el);
   }
 
@@ -234,6 +239,64 @@ class Term {
     this.done = true;
     this.xt.write("\r\n\x1b[2m[process exited]\x1b[0m\r\n");
     this.changed();
+  }
+
+  // Its screen as rows of HTML, as its buffer holds it (whether or not it
+  // is on screen): each row a `.row` of runs in their colours, a wide
+  // character in a box its columns wide (as an editor row draws one). For
+  // a miniature of it (gallery.js).
+  /** method screenRows() => String[] */
+  screenRows() {
+    const buf = this.xt.buffer.active;
+    /** const rows: String[] */
+    const rows = [];
+    for (let y = buf.viewportY; y < buf.viewportY + this.xt.rows; y++) {
+      const line = buf.getLine(y);
+      if (line === undefined) break;
+      /** const runs: {css: String, html: String}[] */
+      const runs = [];
+      for (let x = 0; x < line.length; x++) {
+        const cell = line.getCell(x);
+        if (cell === undefined || cell.getWidth() === 0) continue;
+        const ch = cell.getChars() || " ";
+        const html = isPrintable(ch) ? escapeHtml(ch) : `<span class="cl w${Math.min(cell.getWidth(), 2)}">${escapeHtml(ch)}</span>`;
+        const css = this.cellCss(cell);
+        const last = runs.at(-1);
+        if (last !== undefined && last.css === css) last.html += html;
+        else runs.push({ css, html });
+      }
+      while (runs.length > 0 && runs[runs.length - 1].css === "" && runs[runs.length - 1].html.trim() === "") runs.pop();
+      const spans = runs.map((r) => (r.css === "" ? r.html : `<span style="${r.css}">${r.html}</span>`)).join("");
+      rows.push(`<div class="row">${spans === "" ? "\u200b" : spans}</div>`);
+    }
+    return rows;
+  }
+
+  // A cell's colours and attributes as CSS ("": the terminal's own).
+  /** method cellCss(cell: XtermCell) => String */
+  cellCss(cell) {
+    const fg = this.cellColour(cell.isFgRGB(), cell.isFgPalette(), cell.getFgColor());
+    const bg = this.cellColour(cell.isBgRGB(), cell.isBgPalette(), cell.getBgColor());
+    const inverse = cell.isInverse() !== 0;
+    const ink = inverse ? [bg.at(0) ?? cssRgb(this.colors.background)] : fg;
+    const ground = inverse ? [fg.at(0) ?? cssRgb(this.colors.foreground)] : bg;
+    return [
+      ...ink.map((c) => `color:${c}`),
+      ...ground.map((c) => `background:${c}`),
+      ...(cell.isBold() !== 0 ? ["font-weight:bold"] : []),
+      ...(cell.isDim() !== 0 ? ["opacity:.6"] : []),
+      ...(cell.isItalic() !== 0 ? ["font-style:italic"] : []),
+      ...(cell.isUnderline() !== 0 ? ["text-decoration:underline"] : []),
+    ].join(";");
+  }
+
+  // A cell's colour from its mode (true colour, or a palette entry) and
+  // value, as CSS (a list of at most one: none, the terminal's default).
+  /** method cellColour(rgb: Boolean, palette: Boolean, value: Number) => String[] */
+  cellColour(rgb, palette, value) {
+    if (rgb) return [`rgb(${(value >> 16) & 255}, ${(value >> 8) & 255}, ${value & 255})`];
+    if (palette) return found(this.colors.palette[value]).map(cssRgb);
+    return [];
   }
 
   // What its tab says: the agent's state or that it exited, then the
@@ -342,6 +405,10 @@ export class Terminals {
   // The ids of those running an agent's command.
   agents() { return [...this.terms.values()].filter((t) => t.agent).map((t) => t.id); }
   has(id) { return this.terms.has(id); }
+  // Terminal `id`'s screen as rows of HTML (none: it is not one of these),
+  // and the colour it is drawn on.
+  /** method screen(id: Number) => {rows: String[], background: String}[] */
+  screen(id) { return found(this.terms.get(id)).map((t) => ({ rows: t.screenRows(), background: cssRgb(t.colors.background) })); }
   label(id) { return found(this.terms.get(id)).map((t) => t.label).at(0) ?? `Terminal ${id}`; }
 
   // The terminals' states from the workspace's status: an agent session's
@@ -362,7 +429,7 @@ export class Terminals {
     // What it is, its screen so far, and the colours it is drawn in.
     const r = await rpcIn(this.workspace, "term.attach", { term: id });
     for (const had of found(this.terms.get(id))) return had;
-    const t = new Term(this.workspace, id, r.colors, () => { ed.changed(id); });
+    const t = new Term(this.workspace, id, r.colors, () => { ed.changed(id); }, () => { ed.wrote(id); });
     t.listen((e) => ed.key(e), () => { ed.typed(); });
     this.terms.set(id, t);
     t.attach(r);

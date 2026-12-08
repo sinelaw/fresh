@@ -46,6 +46,7 @@ import { useTextOps, occurrenceWordAt } from "./text_ops.js";
 
 import { $ } from "./dom.js";
 import { found, some } from "./maybe.js";
+import { Gallery } from "./gallery.js";
 
 // The editor's menu context keys of its file explorer, each the explorer's
 // menu check here (the command whose rows it checks).
@@ -98,6 +99,24 @@ async function main() {
   session.client = hello.client;
   // The page (chrome.js), drawn from the parts once they are made.
   const chrome = new Chrome();
+  // The workspace gallery (gallery.js): every workspace's miniature, over
+  // the editor; a pick switches as the Orchestrator's dock does
+  // (`setActiveWindow`).
+  const gallery = new Gallery({
+    workspaces: () => app.workspaces.list,
+    current: () => app.workspaces.current,
+    preview: (id) => app.previewOf(id),
+    surface: () => {
+      const el = document.createElement("div");
+      el.className = "gallery-surface";
+      return el;
+    },
+    fill: (el, html) => { el.innerHTML = html; },
+    pick: (id) => { editorPlugins.setFront(id); },
+    focusEditor: () => { app.focusPane(app.win.activePane); },
+    mark: () => { chrome.mark(); },
+    once: () => { chrome.once(); },
+  });
   // The workspaces (workspaces.js): the page's title, a workspace's
   // terminals' states for its window's tabs, and a workspace closed: the
   // one shown is switched away from (to the first left, else the home
@@ -279,6 +298,7 @@ async function main() {
     syntaxOf: (buf) => app.syntaxOf(buf),
     indentationOf: (buf) => app.indentationOf(buf),
     wantColours: (buf, from, to) => { for (const hl of app.hl) hl.want(buf, from, to); },
+    drawn: (_pane) => { gallery.changed(); },
   };
   // Editing: say something, apply an edit (as typed, or not), hear that a
   // cursor moved, the auto-close setting, and language server positions.
@@ -555,6 +575,7 @@ async function main() {
       appeared: (id) => { terminalTabs.appeared(id); },
       // The user did something in the workspace (the plugins hear it).
       typed: () => { editorPlugins.interacted(); },
+      wrote: (_id) => { gallery.changed(); },
     };
     const terminals = new Terminals(terminalsEditor, id);
     // What is open, remembered and put back: the layout and its active
@@ -682,6 +703,7 @@ async function main() {
     status: (b) => { app.statusView(b); },
     overlays: (b) => {
       floats.view(b);
+      gallery.view(b);
       prompt.view(b);
       app.popupView(b);
       app.ui.dialogs(b);
@@ -702,6 +724,10 @@ async function main() {
   const markNarrow = () => { document.documentElement.classList.toggle("layout-narrow", narrowWindow()); };
   markNarrow();
   onNarrowChange(() => { markNarrow(); app.narrowChanged(); });
+  // The gallery, offered to the plugins (the Orchestrator's dock shows it
+  // where the page has one) and as a command.
+  editorPlugins.offerApi("workspace-gallery", { open: () => { gallery.show(); } });
+  app.commands.set("workspace.gallery", { title: "Workspaces: Gallery", source: "core", hidden: () => false, run: async () => { gallery.show(); } });
   chrome.attach(domBackend("app"), (b) => { pageView(b, parts); });
   chrome.flush();
   // A part of the page taking the focus keeps it from a terminal still to
