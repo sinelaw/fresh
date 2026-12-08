@@ -7013,6 +7013,9 @@ pub enum PluginCommand {
         command: String,
         args: Vec<String>,
         cwd: Option<String>,
+        /// When `Some(path)`, the child's stderr is written to `path` as it
+        /// arrives instead of being collected into the result's `stderr`.
+        stderr_to: Option<PathBuf>,
         callback_id: JsCallbackId,
     },
 
@@ -7022,10 +7025,9 @@ pub enum PluginCommand {
     /// when the caller invokes `.kill()`).
     ///
     /// No-op when the id is unknown — the process may have already
-    /// exited, or the caller may hold a stale handle. SIGKILL on
-    /// Unix per `tokio::process::Child::start_kill`; children of the
-    /// killed process may leak (see Q-C2 in
-    /// `DEVCONTAINER_SPEC_GAP_PLAN.md`).
+    /// exited, or the caller may hold a stale handle. Stops what the
+    /// process started too: its process group on Unix, its process tree
+    /// on Windows.
     KillHostProcess { process_id: u64 },
 
     /// Mount a declarative widget panel inside an existing virtual

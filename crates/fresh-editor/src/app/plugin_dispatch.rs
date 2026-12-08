@@ -1638,9 +1638,10 @@ impl Editor {
                 command,
                 args,
                 cwd,
+                stderr_to,
                 callback_id,
             } => {
-                self.handle_spawn_host_process(command, args, cwd, callback_id);
+                self.handle_spawn_host_process(command, args, cwd, stderr_to, callback_id);
             }
 
             PluginCommand::KillHostProcess { process_id } => {
@@ -4021,6 +4022,7 @@ impl Editor {
         command: String,
         args: Vec<String>,
         cwd: Option<String>,
+        stderr_to: Option<std::path::PathBuf>,
         callback_id: JsCallbackId,
     ) {
         // Bypass the active authority on purpose: this is
@@ -4056,6 +4058,7 @@ impl Editor {
                     &command,
                     &args,
                     effective_cwd.as_deref(),
+                    stderr_to.as_deref(),
                     &trust,
                     kill_rx,
                 )

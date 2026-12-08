@@ -885,25 +885,6 @@ function withoutVerbatimPrefix(path: string): string {
   return path;
 }
 
-/// `words` as a `cmd.exe` command line: each word quoted where cmd would
-/// otherwise split it or take a character as an operator. Null when a word
-/// holds what no quoting protects from cmd (`%` expands even in quotes, and
-/// `"` ends them) or a line break, or needs quotes and ends in `\` (the
-/// program cmd runs would read `\"` as a quote, not the end of the word).
-function cmdCommandLine(words: string[]): string | null {
-  const parts: string[] = [];
-  for (const word of words) {
-    if (/["%\r\n]/.test(word)) return null;
-    if (word === "" || /[\s&|<>()^,;=]/.test(word)) {
-      if (word.endsWith("\\")) return null;
-      parts.push(`"${word}"`);
-    } else {
-      parts.push(word);
-    }
-  }
-  return parts.join(" ");
-}
-
 /// This computer. Made only by `openHost`.
 interface Host {
   readonly shell: Shell;
@@ -914,7 +895,9 @@ interface Host {
   /// verbatim path as its working directory, and the dev-container CLI and
   /// Docker record a workspace as `C:\...`.
   readonly workspace: string;
-  run(inv: Invocation): ProcessHandle<SpawnResult>;
+  /// Runs `inv` in `workspace`. With `stderrTo`, its stderr goes into that
+  /// file as it arrives (see `spawnHostProcess`).
+  run(inv: Invocation, stderrTo?: string): ProcessHandle<SpawnResult>;
 }
 
 async function openHost(window: WindowRef): Promise<Host> {
@@ -925,7 +908,7 @@ async function openHost(window: WindowRef): Promise<Host> {
   return {
     shell,
     workspace,
-    run: (inv) => editor.spawnHostProcess(inv.program, inv.args, workspace),
+    run: (inv, stderrTo) => editor.spawnHostProcess(inv.program, inv.args, workspace, stderrTo),
   };
 }
 
@@ -2018,29 +2001,20 @@ async function attach(session: AttachSession, extraArgs: string[]): Promise<void
   });
 
   const upArgs = ["up", "--workspace-folder", host.workspace, ...extraArgs];
-  // Whether the CLI's stderr comes back in the result, to be written to the
-  // log when it exits, instead of streaming into the log.
-  let stderrInResult = false;
   switch (host.shell) {
-    case "cmd": {
-      // `cmd.exe` redirects stderr into the log (#3876: there is no `sh`),
-      // so the log streams as on POSIX. The log is created empty first for
-      // the split to show.
+    case "cmd":
+      // No `sh` to redirect stderr with (#3876), and not `cmd.exe` either:
+      // its copy of the editor's stderr pipe reaches what the CLI leaves
+      // running (hooks after `waitFor`), so `up` would not be seen to end
+      // until they did. The editor writes the CLI's stderr into the log as
+      // it arrives instead. The log is created empty first for the split
+      // to show.
       editor.writeFile(editor.localPath(logPath), "");
-      const line = cmdCommandLine([devcontainerBin, ...upArgs]);
-      const log = cmdCommandLine([withoutVerbatimPrefix(logPath.replace(/\//g, "\\"))]);
-      if (line !== null && log !== null) {
-        // `/d`: no AutoRun; `/v:off`: `!` is literal. Fresh passes the
-        // line after `/s /c` in quotes, as cmd takes it.
-        session.up = host.run({ program: "cmd", args: ["/d", "/v:off", "/c", `${line} 2> ${log}`] });
-      } else {
-        // A path cmd cannot be given safely (`%` or `"` in it): run the
-        // CLI directly; its stderr reaches the log when it exits.
-        stderrInResult = true;
-        session.up = host.run({ program: devcontainerBin, args: upArgs });
-      }
+      session.up = host.run(
+        { program: devcontainerBin, args: upArgs },
+        withoutVerbatimPrefix(logPath.replace(/\//g, "\\")),
+      );
       break;
-    }
     case "posix":
       // `sh -c 'exec "$BIN" "$@" 2> "$LOG"' sh <log> <bin> <args...>`:
       // positional arguments, so the log path, CLI and workspace are never
@@ -2069,7 +2043,9 @@ async function attach(session: AttachSession, extraArgs: string[]): Promise<void
   // the kill's non-zero exit is not a failure.
   if (session.cancelled) return;
 
-  if (stderrInResult) {
+  // Stderr the editor could not write to the log (it could not open the
+  // file) comes back here instead.
+  if (host.shell === "cmd" && result.stderr.length > 0) {
     editor.replaceFile(editor.localPath(logPath), result.stderr);
   }
 
