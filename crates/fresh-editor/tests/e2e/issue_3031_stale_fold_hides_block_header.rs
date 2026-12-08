@@ -22,9 +22,9 @@
 //! <https://github.com/sinelaw/fresh/issues/3031>
 
 use crate::common::fixtures::TestFixture;
+use crate::common::global_state::isolated_dir_context;
 use crate::common::harness::{layout, EditorTestHarness, HarnessOptions};
 use fresh::config::Config;
-use fresh::config_io::DirectoryContext;
 use fresh::model::event::Event;
 use fresh::workspace::Workspace;
 use tempfile::TempDir;
@@ -119,7 +119,10 @@ fn test_stale_legacy_fold_on_blank_line_is_dropped_on_restore() {
     let file_path = project_dir.join("config.kdl");
     std::fs::write(&file_path, NIRI_CONFIG).unwrap();
 
-    let dir_context = DirectoryContext::for_testing(temp_dir.path());
+    // Held for the whole test: the session file is aged between launches,
+    // from this thread, so the test's own reads and writes need the store
+    // the editors use.
+    let (dir_context, _data_dir) = isolated_dir_context(temp_dir.path());
 
     // --- Session 1: fold the `debug` block so the session records a fold.
     {

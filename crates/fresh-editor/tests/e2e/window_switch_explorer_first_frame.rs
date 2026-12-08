@@ -102,24 +102,6 @@ fn switched_to_window_paints_explorer_chrome_on_first_frame() {
         h.shutdown(true).unwrap();
     }
 
-    // Mirror beta's saved workspace into the shared DirectoryContext's
-    // workspaces dir. `Workspace::save` writes to the process-global data
-    // dir while session discovery scans `dir_context.data_dir/workspaces`;
-    // in production both are `<data_dir>/fresh`, but the test harness keeps
-    // them apart for isolation, so bridge the two by hand. (The global copy
-    // must stay: `materialize_window` loads the workspace content from it.)
-    //
-    // Resolve the actual saved file rather than assuming the legacy
-    // root-keyed name: a workspace that passed through a `Window` carries a
-    // durable `stable_id`, so it lands at `<encoded-root>.<id>.json`, not
-    // `<encoded-root>.json`.
-    let saved = fresh::workspace::find_workspace_file_by_root(&beta)
-        .unwrap()
-        .expect("beta's workspace was saved to the global data dir");
-    let discovery_dir = dir_context.data_dir.join("workspaces");
-    fs::create_dir_all(&discovery_dir).unwrap();
-    fs::copy(&saved, discovery_dir.join(saved.file_name().unwrap())).unwrap();
-
     // Session 2: launch in `alpha`. Startup discovers beta's persisted
     // session and holds it as a lazily-materialized shell — the same state
     // an Orchestrator-dock card or "Next Window" target is in.
