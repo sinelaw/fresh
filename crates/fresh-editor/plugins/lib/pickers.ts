@@ -275,7 +275,7 @@ export class PathPicker {
     return true;
   }
 
-  private items(b: FolderBrowser): { text: string; dir: string | null; up?: boolean; file?: string }[] {
+  private items(b: FolderBrowser): { text: string; dir: string | null; up?: boolean; file?: string; git?: boolean }[] {
     const child = (name: string) => (b.dir === "/" ? `/${name}` : `${b.dir.replace(/\/+$/, "")}/${name}`);
     return [
       { text: "..", dir: this.o.source.parentDir(b.dir), up: true },
@@ -283,7 +283,7 @@ export class PathPicker {
       ...b.entries.map((e) =>
         e.file
           ? { text: e.name, dir: null, file: child(e.name) }
-          : { text: `${`${e.name}/`.padEnd(40)} ${e.git ? "git" : ""}`, dir: child(e.name) }
+          : { text: `${e.name}/`, dir: child(e.name), git: e.git }
       ),
     ];
   }
@@ -298,8 +298,13 @@ export class PathPicker {
     const items = b.loading || b.error ? this.items(b).slice(0, 1) : this.items(b);
     const dimmed = { fg: "ui.menu_disabled_fg" };
     const body = list({
+      // A git folder says so at the row's end.
       items: items.map((i) =>
-        i.file && this.o.dim?.(this.lastSegment(i.file)) ? { text: i.text, style: dimmed } : { text: i.text }
+        i.file && this.o.dim?.(this.lastSegment(i.file))
+          ? { text: i.text, style: dimmed }
+          : i.git
+          ? { text: i.text, trailing: [{ text: "git", style: dimmed }] }
+          : { text: i.text }
       ),
       // What each row is: the way up, the pick-this-folder row, or an
       // entry by its path — names are unique within a folder.

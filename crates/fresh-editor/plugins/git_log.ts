@@ -363,10 +363,12 @@ function donePathForHash(hash: string): string {
  * interrupted (external kill, editor exit, crash) and must be
  * regenerated rather than displayed partially.
  */
-function isCommitDiffComplete(hash: string): boolean {
+async function isCommitDiffComplete(hash: string): Promise<boolean> {
+  // Awaited: a client that asks its server answers later (the terminal
+  // editor answers at once, which `await` reads the same).
   return (
-    editor.fileExists(editor.localPath(cachePathForHash(hash))) &&
-    editor.fileExists(editor.localPath(donePathForHash(hash)))
+    (await editor.fileExists(editor.localPath(cachePathForHash(hash)))) &&
+    (await editor.fileExists(editor.localPath(donePathForHash(hash))))
   );
 }
 
@@ -474,7 +476,7 @@ async function ensureCommitBuffer(commit: GitCommit, cwd: string): Promise<numbe
     // clean exit (e.g. git was killed externally) and left the buffer
     // partial — regenerate into the same buffer id so the panel retarget
     // and scroll handling are unaffected.
-    if (state.inFlightSpawns.has(hash) || isCommitDiffComplete(hash)) {
+    if (state.inFlightSpawns.has(hash) || (await isCommitDiffComplete(hash))) {
       return existing;
     }
     const handle = spawnGitShow(hash, cwd);
@@ -488,7 +490,7 @@ async function ensureCommitBuffer(commit: GitCommit, cwd: string): Promise<numbe
   // editor exited or git was killed mid-stream in a previous run) is
   // regenerated. `openFileStreaming` opens the file either way — for the
   // regenerate path the spawn truncates and rewrites it underneath.
-  if (!isCommitDiffComplete(hash)) {
+  if (!(await isCommitDiffComplete(hash))) {
     const handle = spawnGitShow(hash, cwd);
     state.inFlightSpawns.set(hash, handle);
     const bufferId = await editor.openFileStreaming(path);

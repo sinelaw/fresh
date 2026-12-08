@@ -891,9 +891,12 @@ mod tests {
         // grace-window read pulls it in and the reply is consumed whole.
         pipe.write(b"11;rgb:2e2e/3434/3636\x07");
         reader.drain_stdin();
-        assert!(
-            drain_events(&mut reader).is_empty(),
-            "OSC reply must be swallowed, not emitted",
+        // Read whole, as the color it reports: none of it as keys.
+        assert_eq!(
+            drain_events(&mut reader),
+            vec![InputEvent::Color(
+                fresh_input_parser::ColorReport::Background((0x2e, 0x34, 0x36))
+            )],
         );
     }
 }

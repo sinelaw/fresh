@@ -90,9 +90,12 @@ cache:
 
 - A per-directory workspace file under the data dir's `workspaces/`, named
   `<encoded-root>.<stable_id>.json`. The `stable_id` is the workspace's
-  **durable identity** — minted once at window creation
-  (`Window::new` → `workspace::generate_stable_id`), adopted from the file on
-  restore (`apply_workspace_layout`), and stable across restarts and relabels.
+  **durable identity** and the window's id (`WindowId`): one identity for
+  both — minted once at window creation (`workspace::generate_stable_id`,
+  `WindowId::generate`), adopted from the file on restore
+  (`apply_workspace_layout`), and stable across restarts and relabels. The
+  workspace server names a workspace by it too, and every request about one
+  names it.
   The encoded canonical root in the filename is only a *locator index* so
   root-based lookup can prefilter on names without reading every file; the
   `working_dir` recorded inside the file stays authoritative wherever names
@@ -214,7 +217,8 @@ said you were somewhere else.
 
 **`open_last_workspace`** (config, default off) is that old pick, for a bare
 `fresh` in either mode. It is resolved *before* the editor is built
-(`bare_launch_dir` in `main.rs`, via `Editor::last_used_workspace_root`): the
+(`bare_launch_dir` in `main.rs`, through the program's workspace server's
+`last_used_root`): the
 launch directory becomes the root of the local workspace with the highest
 `last_focused_at` (epoch ms), stamped by `set_active_window` and at window
 creation, persisted by `capture_workspace` and re-adopted by
@@ -559,7 +563,8 @@ renders a dim fallback.
 ### 5.3 Discovered worktrees
 
 Rows can be on-disk worktrees found via `git worktree list` that have **no live
-window yet**. They carry a synthetic **negative id** and no terminal id; diving
+window yet**. Their row id is `discovered:<path>` (it names no window) and they
+have no terminal id; diving
 *attaches* a new session to that `root`, and the row is dropped from the
 in-memory session map the moment a real window opens there.
 

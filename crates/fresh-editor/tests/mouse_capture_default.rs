@@ -31,6 +31,7 @@ fn editor_in(project: &Path, dir_context: &DirectoryContext) -> fresh::app::Edit
         80,
         24,
         Some(project.to_path_buf()),
+        fresh::workspace_server::editor_client::start_server(&dir_context.data_dir),
         dir_context.clone(),
         fresh::view::color_support::ColorCapability::TrueColor,
         filesystem,
@@ -78,7 +79,7 @@ fn mouse_capture_state_is_shared_across_windows() {
 
     // The freshly created workspace window observes the live state, not a
     // stale per-window default.
-    editor.set_active_window(workspace_id);
+    editor.set_active_window(workspace_id.clone());
     assert!(
         editor.is_mouse_enabled(),
         "a freshly created workspace window should report mouse capture as enabled",

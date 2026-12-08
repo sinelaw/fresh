@@ -3,17 +3,18 @@
 //! Reuses the view pipeline (`build_view_data`) per pane and draws each
 //! aligned row with syntax highlighting, selection, and inline diff
 //! highlights.
-use super::super::spans::{compute_inline_diff, span_at};
+use super::super::spans::span_at;
 use super::super::view_data::build_view_data;
 use crate::model::composite_buffer::{AlignedRow, CompositeBuffer};
 use crate::model::event::BufferId;
-use crate::primitives::display_width::char_width;
 use crate::state::{EditorState, ViewMode};
-use crate::view::composite_view::{CompositeViewState, PaneLayout, PANE_GUTTER_WIDTH};
+use crate::view::composite_view::{
+    pane_row, view_line_index, CompositeViewState, PaneLayout, PANE_GUTTER_WIDTH,
+};
 use crate::view::folding::FoldManager;
 use crate::view::theme::Theme;
 use crate::view::theme::ThemeStyle;
-use crate::view::ui::view_pipeline::{should_show_line_number, ViewLine};
+use crate::view::ui::view_pipeline::ViewLine;
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Style};
 use ratatui::text::{Line, Span};
@@ -217,14 +218,7 @@ fn build_pane_render_data(
             // there is no scrolled viewport to anchor to.
             None,
         );
-        let mut line_to_view_line: HashMap<usize, usize> = HashMap::new();
-        let mut current_line = first_line;
-        for (idx, view_line) in view_data.lines.iter().enumerate() {
-            if should_show_line_number(view_line) {
-                line_to_view_line.insert(current_line, idx);
-                current_line += 1;
-            }
-        }
+        let line_to_view_line = view_line_index(&view_data.lines, first_line);
         pane_render_data.push(Some(PaneRenderData {
             lines: view_data.lines,
             line_to_view_line,
@@ -271,28 +265,13 @@ fn compute_modification_inline_diffs(
     composite: &CompositeBuffer,
     buffers: &HashMap<BufferId, EditorState>,
 ) -> Vec<Vec<Range<usize>>> {
-    use crate::model::composite_buffer::RowType;
-    if aligned_row.row_type != RowType::Modification {
-        return vec![Vec::new(); composite.sources.len()];
-    }
-    let line_contents: Vec<Option<String>> = composite
-        .sources
-        .iter()
-        .enumerate()
-        .map(|(pane_idx, source)| {
-            let line_ref = aligned_row.get_pane_line(pane_idx)?;
-            let source_state = buffers.get(&source.buffer_id)?;
-            source_state
-                .buffer
-                .get_line(line_ref.line)
-                .map(|line| String::from_utf8_lossy(&line).to_string())
-        })
-        .collect();
-    if let [Some(old_text), Some(new_text), ..] = line_contents.as_slice() {
-        let (old_ranges, new_ranges) = compute_inline_diff(old_text, new_text);
-        return vec![old_ranges, new_ranges];
-    }
-    vec![Vec::new(); composite.sources.len()]
+    let lines = |pane: usize, line: usize| -> Option<Vec<u8>> {
+        buffers
+            .get(&composite.sources.get(pane)?.buffer_id)?
+            .buffer
+            .get_line(line)
+    };
+    crate::app::composite_nav::row_inline_diffs(aligned_row, composite.sources.len(), &lines)
 }
 /// Paint one aligned content row: every pane cell plus the separators between
 /// them, at `row_y`.
@@ -501,7 +480,9 @@ fn editor_ground(theme: &Theme, effective_editor_bg: Color) -> Style {
         .add_modifier(theme.resolve_modifier_key("editor.bg"))
 }
 
-/// Render ViewLine content with syntax highlighting to spans.
+/// Render ViewLine content with syntax highlighting to spans: the cells
+/// [`pane_row`] lays out, each in its syntax colour on the row's ground
+/// (a selected or changed one marked), the cursor's reversed.
 #[allow(clippy::too_many_arguments)]
 fn render_view_line_content(
     spans: &mut Vec<Span<'static>>,
@@ -517,11 +498,15 @@ fn render_view_line_content(
     highlight_bg: Option<Style>,
     selection_cols: Option<(usize, usize)>,
 ) {
-    let text = &view_line.text;
-    let char_source_bytes = &view_line.char_source_bytes;
-    let chars: Vec<char> = text.chars().collect();
-    let mut col = 0usize;
-    let mut rendered = 0usize;
+    let row = pane_row(
+        view_line,
+        left_column,
+        max_width,
+        show_cursor,
+        cursor_column,
+        inline_ranges,
+        selection_cols,
+    );
     let mut current_span_text = String::new();
     let mut current_style: Option<Style> = None;
     let mut hl_cursor = 0usize;
@@ -531,25 +516,13 @@ fn render_view_line_content(
     let cursor_cell = Style::default()
         .theme_fg(theme, "editor.bg")
         .theme_bg(theme, "editor.fg");
-    for (char_idx, ch) in chars.iter().enumerate() {
-        let cw = char_width(*ch);
-        // Skip characters before left_column
-        if col < left_column {
-            col += cw;
-            continue;
-        }
-        if rendered >= max_width {
-            break;
-        }
-        let byte_pos = char_source_bytes.get(char_idx).and_then(|b| *b);
-        let highlight = byte_pos.and_then(|bp| span_at(highlight_spans, &mut hl_cursor, bp));
-        let in_inline_range = inline_ranges.iter().any(|r| r.contains(&char_idx));
-        let in_selection = selection_cols
-            .map(|(start, end)| col >= start && col < end)
-            .unwrap_or(false);
-        let char_bg = if in_selection {
+    for cell in &row.cells {
+        let highlight = cell
+            .source_byte
+            .and_then(|bp| span_at(highlight_spans, &mut hl_cursor, bp));
+        let char_bg = if cell.selected {
             selection
-        } else if in_inline_range {
+        } else if cell.changed {
             highlight_bg.unwrap_or(bg)
         } else {
             bg
@@ -566,39 +539,28 @@ fn render_view_line_content(
         } else {
             plain.patch(char_bg)
         };
-        let final_style = if show_cursor && col == cursor_column {
-            cursor_cell
-        } else {
-            char_style
-        };
+        let final_style = if cell.cursor { cursor_cell } else { char_style };
         if let Some(style) = current_style {
             if style != final_style && !current_span_text.is_empty() {
                 spans.push(Span::styled(std::mem::take(&mut current_span_text), style));
             }
         }
         current_style = Some(final_style);
-        current_span_text.push(*ch);
-        col += cw;
-        rendered += cw;
+        current_span_text.push(cell.ch);
     }
     if !current_span_text.is_empty() {
         if let Some(style) = current_style {
             spans.push(Span::styled(current_span_text, style));
         }
     }
-    if rendered < max_width {
-        let padding_len = max_width - rendered;
-        let cursor_visual = cursor_column.saturating_sub(left_column);
-        if show_cursor && cursor_visual >= rendered && cursor_visual < max_width {
-            let cursor_offset = cursor_visual - rendered;
-            let cursor_style = Style::default()
-                .theme_fg(theme, "editor.bg")
-                .theme_bg(theme, "editor.fg");
+    if row.rendered < max_width {
+        let padding_len = max_width - row.rendered;
+        if let Some(cursor_offset) = row.padding_cursor {
             let normal_style = bg;
             if cursor_offset > 0 {
                 spans.push(Span::styled(" ".repeat(cursor_offset), normal_style));
             }
-            spans.push(Span::styled(" ", cursor_style));
+            spans.push(Span::styled(" ", cursor_cell));
             let remaining = padding_len.saturating_sub(cursor_offset + 1);
             if remaining > 0 {
                 spans.push(Span::styled(" ".repeat(remaining), normal_style));

@@ -11,9 +11,9 @@ repository.workspace = true
 homepage.workspace = true
 keywords = ["editor", "terminal", "tui", "text-editor", "lsp"]
 categories = ["command-line-utilities", "text-editors"]
-# web-ui/ itself must ship — build.rs assembles the embedded page from it under
-# the `web` feature — but its Playwright harness is dev-only.
-exclude = ["web-ui/test/**"]
+# web-client/ itself must ship — build.rs embeds it under the `web` feature —
+# but its Playwright suite and unit tests are dev-only.
+exclude = ["web-client/e2e/**", "web-client/app/test/**"]
 
 [[bin]]
 name = "fresh"
@@ -33,6 +33,13 @@ required-features = ["windows-console-shim"]
 name = "generate_schema"
 path = "src/bin/generate_schema.rs"
 required-features = ["dev-bins"]
+
+# The web client's wire types (`web-client/types/wire.d.js`), from
+# `workspace_server::protocol::msg`.
+[[bin]]
+name = "generate_wire_types"
+path = "src/bin/generate_wire_types.rs"
+required-features = ["ts"]
 
 [[bin]]
 name = "event_debug"
@@ -54,15 +61,6 @@ required-features = ["dev-bins", "runtime"]
 [lib]
 name = "fresh"
 path = "src/lib.rs"
-
-# The web-UI bridge server example and the web/TUI scene-parity test both use
-# the `webui` module, which only exists under the `web` feature. Declaring
-# them here lets `cargo build`/`cargo test` skip them cleanly when `web` is off
-# instead of failing to resolve `fresh::webui`.
-[[example]]
-name = "webui_server"
-path = "examples/webui_server.rs"
-required-features = ["web"]
 
 # Integration tests are one binary, not one per file. cargo builds a separate
 # binary per `tests/*.rs` root, each statically linking the whole editor and
@@ -108,6 +106,9 @@ precompiled-plugins = ["embed-plugins", "dep:fresh-parser-js"]
 # Feature for optional development binaries (generate_schema, event_debug)
 # Includes ratatui for theme type definitions needed by schema generation
 dev-bins = ["dep:ratatui", "dep:vt100"]
+# ts-rs's derive on the workspace server's wire types, for generating the
+# web client's (`generate_wire_types`); the no-op stand-in otherwise.
+ts = ["dep:ts-rs", "fresh-core/ts", "fresh-editor-core/ts"]
 # Builds the test-only fakes (`fake-devcontainer`) the e2e tests run. No
 # dependencies of its own, so any test configuration can turn it on.
 test-fakes = []
@@ -149,6 +150,8 @@ runtime = [
     "dep:alacritty_terminal",
     "dep:vte",  # see the vte entry below: keeps build/test feature resolution identical
     "dep:portable-pty",
+    "dep:futures-util",
+    "dep:globset",
     "dep:png",
     "dep:flate2",
     "dep:trash",
@@ -166,15 +169,12 @@ http = ["dep:ureq", "fresh-update/net"]
 # default; dropped from min-size/no-default builds so they stay small and never
 # link the extraction/TLS stack.
 self-update = ["http", "fresh-update/engine"]
-# Web UI: `fresh --web [ADDR]` serves the real editor to a browser over a
-# local HTTP + WebSocket bridge (the `webui` module), hosted inside the session
-# daemon so `fresh -a` can attach a terminal to the same editor. The frontend
-# (the page
-# build.rs assembles from web-ui/) is embedded into the binary so the build
-# is self-contained. Opt-in (not in `default`) because it embeds ~140 KiB of
-# HTML and pulls in the sha1 WebSocket-handshake dep. Requires the full
-# editor `runtime`.
-web = ["runtime", "dep:sha1", "dep:sysinfo"]
+# The web client: the workspace server over HTTP (`fresh --web`, the
+# session daemon serving it), with the thick web client
+# (web-client/) and its highlighter (fresh-highlight-wasm, built for
+# wasm32-unknown-unknown) embedded, so the binary is self-contained. Opt-in
+# (not in `default`): it adds axum and the client's assets.
+web = ["runtime", "dep:axum", "tokio/signal"]
 # GUI mode - native window with GPU-accelerated rendering via wgpu
 # All windowing/GPU dependencies live in the fresh-gui crate.
 gui = [
@@ -203,6 +203,9 @@ wasm = [
 [dependencies]
 # Local crates
 fresh-core.workspace = true
+# The no-op `#[derive(TS)]` of the wire types without the `ts` feature.
+fresh-plugin-api-macros.workspace = true
+ts-rs = { workspace = true, optional = true, features = ["serde-json-impl"] }
 # The data / presentation-primitives layer: config, the text model, the
 # render primitives, the widget tree and the theme data. Split out so an
 # edit anywhere in `app`/`view`/`services` does not recompile 85k lines that
@@ -213,6 +216,12 @@ fresh-editor-core = { workspace = true, default-features = false }
 fresh-ui.workspace = true
 # Positions that follow edits (overlays, virtual text, folds, margins...).
 fresh-markers.workspace = true
+# The workspace server (`workspace_server`): joining its language-server
+# probes, and matching the file watchers servers register.
+futures-util = { version = "0.3", optional = true }
+globset = { version = "0.4", optional = true }
+# Its HTTP side (`fresh serve`, the `web` feature).
+axum = { version = "0.8", optional = true }
 fresh-update.workspace = true
 # Provides the shared `Language` / `HighlightCategory` types (small, always
 # needed by the syntect grammar catalog). The heavy tree-sitter grammar
@@ -253,7 +262,7 @@ tracing = { workspace = true }
 tracing-subscriber = { version = "0.3", features = ["env-filter"], optional = true }
 
 lsp-types = { workspace = true, optional = true }
-tokio = { version = "1.49", features = ["fs", "io-util", "process", "rt", "rt-multi-thread", "sync", "time", "macros"], optional = true }
+tokio = { version = "1.49", features = ["fs", "io-util", "process", "rt", "rt-multi-thread", "sync", "time", "macros", "net"], optional = true }
 async-trait = { version = "0.1", optional = true }
 
 ignore = { version = "0.4", default-features = false, optional = true }
@@ -272,12 +281,8 @@ nix = { version = ">=0.30, <0.32", features = ["signal", "pthread", "resource", 
 
 # anyhow is always needed for model error handling
 anyhow = { workspace = true }
-# base64 for remote protocol encoding (and the webui WebSocket handshake)
+# base64 for remote protocol encoding
 base64 = { version = "0.22" }
-# sha1 for the webui WebSocket handshake (Sec-WebSocket-Accept); already in
-# Cargo.lock as a transitive dep, so enabling `web` adds no new compilation.
-# Gated behind the `web` feature — the only place it is used.
-sha1 = { version = "0.11", optional = true }
 # thiserror for custom error types
 thiserror = { version = "2.0" }
 # dirs is always needed for path_utils home directory expansion
@@ -333,7 +338,6 @@ vt100 = { version = "0.16", optional = true }
 
 # GUI mode — all windowing/GPU deps are encapsulated in fresh-gui
 fresh-gui = { workspace = true, optional = true }
-sysinfo = { version = "0.33", default-features = false, features = ["system"], optional = true }
 
 [dev-dependencies]
 # Also a normal dependency; declared here so integration tests can reach

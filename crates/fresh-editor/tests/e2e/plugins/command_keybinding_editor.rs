@@ -5,6 +5,7 @@
 
 use crate::common::harness::EditorTestHarness;
 use crossterm::event::{KeyCode, KeyModifiers};
+use fresh::model::filesystem::Canonical;
 use std::time::Duration;
 
 /// Helper: write a plugin file, open it, and load it from buffer.
@@ -227,7 +228,7 @@ editor.setStatus("let-plugin loaded");
 #[test]
 fn test_welcome_demo_does_not_rename_builtin_save() {
     let temp = tempfile::TempDir::new().unwrap();
-    let project = temp.path().canonicalize().unwrap();
+    let project = temp.path().canonical().unwrap();
     let plugins_dir = project.join("plugins");
     std::fs::create_dir_all(&plugins_dir).unwrap();
     crate::common::harness::copy_plugin_lib(&plugins_dir);

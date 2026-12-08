@@ -15,7 +15,7 @@
 import { BIG_FILE_ARGS } from "../lib/git_repo.ts";
 import { WindowMachines } from "../lib/window_machines.ts";
 import { parsePorcelainV2 } from "./git.ts";
-import { type Sessions, getSession } from "./sessions.ts";
+import { type Sessions, getSession, ownsWindow } from "./sessions.ts";
 import { type AgentSession, type DockView, type PrInfo, type PrProbe } from "./types.ts";
 
 const editor = getEditor();
@@ -25,8 +25,8 @@ const editor = getEditor();
 // changes its fields.
 export interface Probes {
   sessions: Sessions;
-  prProbesInFlight: Set<number>;
-  gitProbesInFlight: Set<number>;
+  prProbesInFlight: Set<WindowId>;
+  gitProbesInFlight: Set<WindowId>;
   // Sessions whose worktree is being moved or removed. Every probe runs with its
   // cwd inside the worktree, and Windows refuses to delete (or rename) a
   // directory a live process is sitting in: a poll-tick `git status` (or, when
@@ -34,14 +34,16 @@ export interface Probes {
   // "Permission denied". `holdProbesOff` stops a session's probes from spawning,
   // kills the ones already running, and waits for them to exit before the
   // caller touches the directory.
-  probesHeldOff: Set<number>;
-  probeProcs: Map<number, Set<ProcessHandle<CommandResult>>>;
+  probesHeldOff: Set<WindowId>;
+  probeProcs: Map<WindowId, Set<ProcessHandle<CommandResult>>>;
   // The machine each window's commands run on: that window's own backend, so a
   // remote workspace is probed on its host whichever window is in front.
   windowMachines: WindowMachines;
   prBatchesInFlight: number;
   prRepos: Map<string, { at: number; repo: { owner: string; name: string; } | null; }>;
   probePollActive: boolean;
+  // The poll's timer while it runs.
+  probePollTimer: number | null;
   probeRefreshPending: boolean;
   lastProbeRefreshAt: number;
 }
@@ -49,14 +51,15 @@ export interface Probes {
 export function createProbes(sessions: Sessions): Probes {
   return {
     sessions,
-    prProbesInFlight: new Set<number>(),
-    gitProbesInFlight: new Set<number>(),
-    probesHeldOff: new Set<number>(),
-    probeProcs: new Map<number, Set<ProcessHandle<CommandResult>>>(),
+    prProbesInFlight: new Set<WindowId>(),
+    gitProbesInFlight: new Set<WindowId>(),
+    probesHeldOff: new Set<WindowId>(),
+    probeProcs: new Map<WindowId, Set<ProcessHandle<CommandResult>>>(),
     windowMachines: new WindowMachines(editor),
     prBatchesInFlight: 0,
     prRepos: new Map<string, { at: number; repo: { owner: string; name: string } | null }>(),
     probePollActive: false,
+    probePollTimer: null,
     probeRefreshPending: false,
     lastProbeRefreshAt: 0,
   };
@@ -77,7 +80,7 @@ const GIT_PROBE_TTL_MS = 15_000;
 const MAX_CONCURRENT_GIT_PROBES = 6;
 
 // A window closed: drop the machine its probes ran on.
-export function forgetWindowMachine(pr: Probes, windowId: number): void {
+export function forgetWindowMachine(pr: Probes, windowId: WindowId): void {
   pr.windowMachines.close(windowId);
 }
 
@@ -104,7 +107,7 @@ async function probeSpawnFor(
   const s = members[0];
   if (!s || heldOff()) return failed;
   let handle: ProcessHandle<CommandResult>;
-  if (s.id > 0) {
+  if (ownsWindow(s.id)) {
     const win = editor.listWindows().find((w) => w.id === s.id);
     if (!win || (win.remote && !win.remote.connected)) return failed;
     const machine = await pr.windowMachines.get(s.id).catch(() => null);
@@ -133,7 +136,7 @@ async function probeSpawnFor(
   }
 }
 
-export async function holdProbesOff<T>(pr: Probes, id: number, action: () => Promise<T>): Promise<T> {
+export async function holdProbesOff<T>(pr: Probes, id: WindowId, action: () => Promise<T>): Promise<T> {
   pr.probesHeldOff.add(id);
   try {
     const running = [...(pr.probeProcs.get(id) ?? [])];
@@ -210,9 +213,9 @@ function prProbeDue(pr: Probes, s: AgentSession): boolean {
 // probed from the same machine. `null` when there is nothing to run on.
 function prBatchKey(s: AgentSession): string | null {
   // A discovered worktree (no window) is probed on the active window's machine.
-  const runsOn = s.id > 0 ? s.id : editor.activeWindow();
+  const runsOn = ownsWindow(s.id) ? s.id : editor.activeWindow();
   const win = editor.listWindows().find((w) => w.id === runsOn);
-  if (s.id > 0 && (!win || (win.remote && !win.remote.connected))) return null;
+  if (ownsWindow(s.id) && (!win || (win.remote && !win.remote.connected))) return null;
   const machine = win?.remote ? `${win.remote.kind}:${win.remote.detail}` : "local";
   return `${machine}\u0000${s.projectPath || s.root}`;
 }
@@ -322,7 +325,7 @@ async function probePrBatch(pr: Probes, key: string, members: AgentSession[], do
     // back to the branch fallback on refresh).
     s.pr = { status: "loading", fetchedAt: s.pr?.fetchedAt ?? 0, info: s.pr?.info };
   }
-  const found = new Map<number, PrProbe | undefined>();
+  const found = new Map<WindowId, PrProbe | undefined>();
   try {
     const branches = await Promise.all(members.map((s) => sessionBranch(pr, s)));
     const queried = [...new Set(branches.filter((b) => b))];
@@ -470,12 +473,17 @@ async function probeGit(pr: Probes, s: AgentSession, dock: DockView): Promise<vo
 // the panel closes.
 const PROBE_POLL_INTERVAL_MS = 5_000;
 
+// A timer, not a loop of `delay`s: the poll is a schedule, not work in
+// progress (a client that waits for the plugins' work to finish, as the
+// browser does before it switches workspaces, does not wait on it).
 export function startProbePolling(pr: Probes, dock: DockView): void {
   if (pr.probePollActive) return;
   pr.probePollActive = true;
   const tick = (): void => {
     if (!dock.rows()) {
       pr.probePollActive = false;
+      if (pr.probePollTimer !== null) editor.clearInterval(pr.probePollTimer);
+      pr.probePollTimer = null;
       return;
     }
     drainPrProbes(pr, dock);
@@ -483,8 +491,9 @@ export function startProbePolling(pr: Probes, dock: DockView): void {
     // than all firing on this tick — each completion refills the freed slot,
     // so throughput is preserved without the same-tick spawn burst.
     drainGitProbes(pr, dock);
-    void editor.delay(PROBE_POLL_INTERVAL_MS).then(tick);
   };
+  registerHandler("orchestrator_probe_tick", tick);
+  pr.probePollTimer = editor.setInterval(PROBE_POLL_INTERVAL_MS, "orchestrator_probe_tick");
   tick();
 }
 
@@ -517,9 +526,10 @@ function scheduleProbeRefresh(pr: Probes, dock: DockView): void {
   // the last probe refresh, whichever is longer.
   const sinceLast = Date.now() - pr.lastProbeRefreshAt;
   const wait = Math.max(150, PROBE_REFRESH_MIN_INTERVAL_MS - sinceLast);
-  void editor.delay(wait).then(() => {
+  registerHandler("orchestrator_probe_refresh", () => {
     pr.probeRefreshPending = false;
     pr.lastProbeRefreshAt = Date.now();
     dock.redraw();
   });
+  editor.setTimeout(wait, "orchestrator_probe_refresh");
 }

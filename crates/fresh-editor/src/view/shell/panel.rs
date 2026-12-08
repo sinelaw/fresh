@@ -49,6 +49,19 @@ pub enum Spot {
     Anchored { x: u16, y: u16 },
 }
 
+/// The rows a floating panel's content is given to lay out in, in a frame
+/// `frame_h` rows tall: `height_pct` of it for a centred or anchored panel,
+/// all of it for the dock (`None`), less the two rows a box's border takes.
+/// See `Editor::floating_panel_inner_height` for why the dock loses them too.
+pub fn floating_inner_height(frame_h: u16, height_pct: Option<u8>) -> u32 {
+    let term_h = frame_h.max(1) as u32;
+    let h = match height_pct {
+        None => term_h,
+        Some(pct) => (term_h * pct.clamp(1, 100) as u32) / 100,
+    };
+    h.saturating_sub(2).max(3)
+}
+
 /// The panel's frame, with everything resolved from live state.
 #[derive(Clone, Debug)]
 pub struct Panel {
@@ -148,6 +161,21 @@ impl Keymap {
         match first {
             true => Bound::None,
             false => self.resolve(&ev),
+        }
+    }
+
+    /// What the mode does with a key the focused control passed, the panel's
+    /// focus being on `focus_key`: a binding scoped to named controls
+    /// (`"on:a,b"`) is the mode's only while one of them has the focus;
+    /// otherwise the key is unbound. Every host of a panel asks this.
+    pub fn resolve_passed(&self, ev: &crossterm::event::KeyEvent, focus_key: &str) -> Bound {
+        let out_of_scope = self.resolver.read().ok().is_some_and(|kb| {
+            kb.mode_binding_scope(&self.mode, ev)
+                .is_some_and(|w| !w.iter().any(|k| k == focus_key))
+        });
+        match out_of_scope {
+            true => Bound::None,
+            false => self.resolve(ev),
         }
     }
 
@@ -614,7 +642,7 @@ pub fn interior_capturing(
         // control never did: a field whose suggestion list the user had
         // stepped into could not accept on Tab. It goes to the runtime like
         // every other key, where the control answers first and the panel's
-        // Tab (`Editor::handle_widget_focus_advance`, the same `move_focus`
+        // Tab (`PanelHost::handle_widget_focus_advance`, the same `move_focus`
         // on the same ring) is what is left.
         e.stop();
         Some(UiMsg::Ui(UiFact::PanelKey(slot)))
@@ -852,6 +880,8 @@ fn body(p: &Panel) -> Node<UiMsg> {
     // itself, which is the second layout this migration exists to remove.
     let rests_empty = i.keyboard && i.focus_key.is_empty();
     let fill = p.fill_height_pct.is_some();
+    // An anchored popup is as wide as its content: no width is handed down.
+    let hugs = matches!(p.spot, Spot::Anchored { .. });
     // **A dialog's right margin mirrors its left.** A panel that reserves the
     // `▸ ` gutter starts every control two columns in from the ring; without
     // the same two on the right, full-width fields and section rules ran
@@ -881,22 +911,26 @@ fn body(p: &Panel) -> Node<UiMsg> {
                 hovered_popup_row: i.hovered_popup_row.clone(),
                 avail_height: i.avail_height,
                 fill,
+                hugs,
                 scrollbar_reveal: i.scrollbar_reveal,
                 surface: super::widgets::panel_surface(),
                 markdown: i.markdown.as_ref().map(|m| m.ctx()),
             },
         );
-        // Filling, the spec's root spans the area it was laid into, so its
-        // rows (and a table's columns) spread across the panel rather than
-        // stopping at the widest sibling's natural width.
-        match fill {
-            true => node.w(Sizing::Flex(1)),
-            false => node,
+        // Given a width — filling, or a centred panel's percentage — the
+        // spec's root spans the area it was laid into, so its rows (and a
+        // table's columns) spread across the panel rather than stopping at
+        // the widest sibling's natural width, and a wrapped sentence wraps at
+        // the panel's edge rather than at the width of the buttons under it.
+        // Only a panel that hugs is as wide as its content.
+        match hugs {
+            false => node.w(Sizing::Flex(1)),
+            true => node,
         }
     });
-    let inner = match fill {
-        true => inner.w(Sizing::Flex(1)),
-        false => inner,
+    let inner = match hugs {
+        false => inner.w(Sizing::Flex(1)),
+        true => inner,
     };
     // The scope its keyboard layer names, and the fallback for what its
     // widgets decline — see `interior`. Every described interior is one,
@@ -1410,6 +1444,7 @@ mod tests {
                     full_width: false,
                     hover_style: None,
                     style: None,
+                    hint: None,
                 }],
                 key: None,
             }),
@@ -1757,6 +1792,7 @@ mod tests {
             full_width: true,
             hover_style: None,
             style: None,
+            hint: None,
         };
         let spec = WidgetSpec::Col {
             children: vec![
@@ -1769,6 +1805,7 @@ mod tests {
                 WidgetSpec::Divider {
                     ch: String::new(),
                     style: None,
+                    title: None,
                     key: None,
                 },
                 raw(" Esc closes"),
@@ -1922,6 +1959,7 @@ mod tests {
             full_width: false,
             hover_style: None,
             style: None,
+            hint: None,
         };
         let p = panel(
             Spot::Centered { width_pct: 60 },

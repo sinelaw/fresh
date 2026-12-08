@@ -7,6 +7,7 @@
 
 use crate::common::harness::EditorTestHarness;
 use crossterm::event::{KeyCode, KeyModifiers};
+use fresh::model::filesystem::Canonical;
 
 /// Issue #1344: Goto Definition does not work from a read-only library file.
 ///
@@ -28,7 +29,7 @@ fn test_goto_definition_from_readonly_file() -> anyhow::Result<()> {
     let temp_dir = tempfile::TempDir::new()?;
     // On macOS, temp paths like /var/folders/... are symlinks to /private/var/folders/...
     // The editor canonicalizes paths, so URIs must use the canonical path to match.
-    let project_root = temp_dir.path().canonicalize()?;
+    let project_root = temp_dir.path().canonical()?;
 
     // Create main.py (writable, in project root)
     let main_file = project_root.join("main.py");

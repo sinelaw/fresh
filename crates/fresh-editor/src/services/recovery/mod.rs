@@ -40,10 +40,101 @@ pub use types::{
     RecoveryResult, SaveOutcome, SessionInfo, MAX_CHUNK_SIZE,
 };
 
+use crate::model::buffer::TextBuffer;
+use crate::model::filesystem::Canonical;
+use fresh_core::WindowId;
 use std::collections::HashSet;
 use std::io;
 use std::path::{Path, PathBuf};
 use store::Store;
+
+/// How an entry's content comes back ([`RecoveryService::restore`]),
+/// decided in one place for whatever restores it: the editor's own buffers
+/// and the workspace server's documents.
+#[derive(Debug)]
+pub enum Restore {
+    /// The whole content, for its file's buffer (or a new one, with no file).
+    Whole(Vec<u8>),
+    /// Changes over its file as it is on disk (a large file's): only for
+    /// that file's buffer.
+    Chunks(Vec<RecoveryChunk>),
+    /// Less than was written, and no file to fall back on: it is the only
+    /// copy, so it comes back, said to be incomplete.
+    Partial {
+        content: Vec<u8>,
+        found: usize,
+        expected: usize,
+    },
+    /// Its file changed on disk since: the unsaved version comes back as a
+    /// copy beside the file, never over the newer file.
+    Copy {
+        content: Vec<u8>,
+        original_path: PathBuf,
+    },
+    /// Not restored: kept in the store for a later look. `changed_on_disk`
+    /// names a file whose change on disk is the reason.
+    Kept {
+        why: String,
+        changed_on_disk: Option<PathBuf>,
+    },
+}
+
+/// What a buffer restored from an entry is given.
+pub enum Content {
+    /// The whole content.
+    Whole(Vec<u8>),
+    /// Changes to replay over the file it holds (a large file).
+    Chunks(Vec<RecoveryChunk>),
+}
+
+/// An entry taken over to restore ([`RecoveryService::take`]).
+pub struct Taken {
+    /// The entry as it is now, held by this store's session.
+    pub entry: RecoveryEntry,
+    pub content: Content,
+    /// The file it was written for changed on disk since: it comes back as
+    /// an unnamed copy beside that file, never over it.
+    pub copy_of: Option<PathBuf>,
+    /// Less than was written came back (bytes found, of expected): the only
+    /// copy, said to be incomplete.
+    pub incomplete: Option<(usize, usize)>,
+}
+
+/// What [`RecoveryService::take`] made of an entry.
+pub enum Taking {
+    /// Taken, to restore (boxed: the entry is large beside the others).
+    Taken(Box<Taken>),
+    /// Not restored: given back for a later look, with why (said in the
+    /// log), and the file whose change on disk is the reason, if that is it.
+    Kept { changed_on_disk: Option<PathBuf> },
+    /// Another editor or workspace took it first, or it could not be taken.
+    Gone,
+}
+
+/// Replace `buffer`'s content with `content`, and mark it modified: its
+/// content is unsaved work again.
+pub fn fill(buffer: &mut TextBuffer, content: Content) {
+    match content {
+        Content::Whole(bytes) => {
+            let text = String::from_utf8_lossy(&bytes).into_owned();
+            let total = buffer.total_bytes();
+            buffer.delete(0..total);
+            buffer.insert(0, &text);
+        }
+        Content::Chunks(chunks) => {
+            // Deltas against what is on disk: replayed later offsets first,
+            // so earlier ones don't shift them. As bytes: a chunk carries the
+            // file's own bytes between nearby edits, which need not be UTF-8.
+            for chunk in chunks.into_iter().rev() {
+                if chunk.original_len > 0 {
+                    buffer.delete(chunk.offset..chunk.offset + chunk.original_len);
+                }
+                buffer.insert_bytes(chunk.offset, chunk.content);
+            }
+        }
+    }
+    buffer.set_modified(true);
+}
 
 /// Configuration for the recovery service
 #[derive(Debug, Clone)]
@@ -124,7 +215,7 @@ impl RecoveryService {
             return Ok(None);
         };
         // Canonicalized as workspace files are, so one root is one hint
-        let root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+        let root = root.canonical().unwrap_or_else(|_| root.to_path_buf());
         store.own_entry(id).save_recovery_owned(
             id,
             chunks,
@@ -138,6 +229,68 @@ impl RecoveryService {
             host,
         )?;
         Ok(Some(store.own_handle(id)))
+    }
+
+    /// Write `buffer`'s unsaved content to entry `id`, as a buffer last
+    /// edited on `root` holding the file `path` (none: an unnamed buffer,
+    /// named `buffer_name` when it has a name), and make the buffer the one
+    /// that entry backs. A large file's buffer writes only its changes to
+    /// the file. Returns whether it wrote: a large file with no changes, or
+    /// content that could not be read (logged), writes nothing.
+    pub fn back_up(
+        &mut self,
+        root: &Path,
+        id: &str,
+        buffer: &mut TextBuffer,
+        path: Option<&Path>,
+        buffer_name: Option<&str>,
+    ) -> io::Result<bool> {
+        let host = buffer
+            .filesystem()
+            .remote_connection_info()
+            .map(str::to_owned);
+        let line_count = buffer.line_count();
+        let (chunks, original_size, final_size) = if buffer.is_large_file() {
+            let chunks = match buffer.get_recovery_chunks() {
+                Ok(chunks) => chunks,
+                Err(e) => {
+                    tracing::warn!("Failed to read the changes for a recovery save: {}", e);
+                    return Ok(false);
+                }
+            };
+            if chunks.is_empty() {
+                buffer.set_recovery_pending(false);
+                return Ok(false);
+            }
+            let original_size = buffer.original_file_size().unwrap_or(0);
+            (chunks, original_size, buffer.total_bytes())
+        } else {
+            let total_bytes = buffer.total_bytes();
+            let content = match buffer.get_text_range_mut(0, total_bytes) {
+                Ok(bytes) => bytes,
+                Err(e) => {
+                    tracing::warn!("Failed to get buffer content for recovery save: {}", e);
+                    return Ok(false);
+                }
+            };
+            (vec![RecoveryChunk::new(0, 0, content)], 0, total_bytes)
+        };
+        let handle = self.save_buffer(
+            root,
+            id,
+            chunks,
+            path,
+            buffer_name,
+            line_count,
+            original_size,
+            final_size,
+            host.as_deref(),
+        )?;
+        match handle {
+            Some(handle) => buffer.set_backed_by(handle),
+            None => buffer.set_recovery_pending(false),
+        }
+        Ok(true)
     }
 
     /// Where this editor keeps entry `id`, so it can be deleted off the main
@@ -178,8 +331,8 @@ impl RecoveryService {
     /// earlier version's shared store's entries are that project's.
     pub fn known_workspace_ids(
         root: &Path,
-        open: impl IntoIterator<Item = String>,
-    ) -> HashSet<String> {
+        open: impl IntoIterator<Item = WindowId>,
+    ) -> HashSet<WindowId> {
         let mut ids = crate::workspace::workspace_ids_for_root(root);
         ids.extend(open);
         ids
@@ -191,7 +344,7 @@ impl RecoveryService {
     /// [`Self::known_workspace_ids`] — also earlier versions' entries for it.
     pub fn list_recoverable(
         &self,
-        legacy: Option<(&Path, &HashSet<String>)>,
+        legacy: Option<(&Path, &HashSet<WindowId>)>,
         host: Option<Option<&str>>,
     ) -> Vec<RecoveryEntry> {
         let Some(store) = &self.store else {
@@ -338,11 +491,149 @@ impl RecoveryService {
             })
         }
     }
+
+    /// Take `entry` (from [`Self::list_recoverable`]) over and read how it
+    /// comes back ([`Self::restore`]): the one decision every restore
+    /// makes, the editor's and the workspace server's. `into_file`: it
+    /// goes into its file's buffer, which changes over the file (a large
+    /// file's) need; else they are kept. What is not restored is given
+    /// back.
+    pub fn take(&mut self, entry: &RecoveryEntry, into_file: bool) -> Taking {
+        let entry = match self.claim(entry) {
+            Ok(Some(entry)) => entry,
+            Ok(None) => return Taking::Gone,
+            Err(e) => {
+                tracing::warn!("Failed to take over recovery entry {}: {e}", entry.id);
+                return Taking::Gone;
+            }
+        };
+        let taken = |content, copy_of, incomplete| {
+            Box::new(Taken {
+                entry: entry.clone(),
+                content,
+                copy_of,
+                incomplete,
+            })
+        };
+        let (why, changed_on_disk) = match self.restore(&entry) {
+            Restore::Whole(content) => {
+                return Taking::Taken(taken(Content::Whole(content), None, None))
+            }
+            Restore::Chunks(chunks) if into_file => {
+                return Taking::Taken(taken(Content::Chunks(chunks), None, None))
+            }
+            Restore::Chunks(_) => ("changes to a file with no buffer for it".to_string(), None),
+            Restore::Partial {
+                content,
+                found,
+                expected,
+            } => {
+                tracing::warn!("Restored unsaved work incompletely: {found} of {expected} bytes");
+                return Taking::Taken(taken(
+                    Content::Whole(content),
+                    None,
+                    Some((found, expected)),
+                ));
+            }
+            Restore::Copy {
+                content,
+                original_path,
+            } => {
+                tracing::info!(
+                    "{} changed on disk since its unsaved changes were kept; restoring them as \
+                     a copy",
+                    original_path.display()
+                );
+                return Taking::Taken(taken(Content::Whole(content), Some(original_path), None));
+            }
+            Restore::Kept {
+                why,
+                changed_on_disk,
+            } => (why, changed_on_disk),
+        };
+        self.give_back_taken(&entry.id, &why);
+        Taking::Kept { changed_on_disk }
+    }
+
+    /// Give back entry `id`, taken but not restored because of `why`.
+    pub fn give_back_taken(&mut self, id: &str, why: &str) {
+        tracing::warn!("Unsaved work in {id} not restored: {why}");
+        if let Err(e) = self.give_back(id) {
+            tracing::warn!("Failed to put back recovery entry {id}: {e}");
+        }
+    }
+
+    /// How `entry` (one this editor claimed) comes back: whole, as changes
+    /// over its file, as an incomplete only copy, as a copy beside a file
+    /// that changed since, or not at all for now.
+    pub fn restore(&self, entry: &RecoveryEntry) -> Restore {
+        match self.load_recovery(entry) {
+            Ok(RecoveryResult::Recovered { content, .. }) => Restore::Whole(content),
+            Ok(RecoveryResult::RecoveredChunks { chunks, .. }) => Restore::Chunks(chunks),
+            // A short read must never replace a file's contents: the next
+            // save would write the truncation over the real file. With no
+            // file it is the only copy, so it comes back — loudly.
+            Ok(RecoveryResult::RecoveredPartial {
+                content,
+                expected,
+                found,
+                original_path,
+            }) => match original_path {
+                Some(_) => Restore::Kept {
+                    why: format!(
+                        "it holds {found} of {expected} bytes, so the file on disk is the \
+                         better copy"
+                    ),
+                    changed_on_disk: None,
+                },
+                None => Restore::Partial {
+                    content,
+                    found,
+                    expected,
+                },
+            },
+            // The file changed since: its unsaved version comes back beside
+            // it, never over the newer file.
+            Ok(RecoveryResult::OriginalFileModified { original_path, .. })
+                if entry.metadata.original_file_size == 0 =>
+            {
+                let mut unpinned = entry.clone();
+                unpinned.metadata.original_path = None;
+                unpinned.metadata.original_mtime = None;
+                match self.load_recovery(&unpinned) {
+                    Ok(RecoveryResult::Recovered { content, .. }) => Restore::Copy {
+                        content,
+                        original_path,
+                    },
+                    other => Restore::Kept {
+                        why: format!("its copy could not be read: {other:?}"),
+                        changed_on_disk: None,
+                    },
+                }
+            }
+            // Deltas against a file that changed, or an entry that can't be
+            // read: kept for a later look.
+            Ok(other) => Restore::Kept {
+                changed_on_disk: match &other {
+                    RecoveryResult::OriginalFileModified { original_path, .. } => {
+                        Some(original_path.clone())
+                    }
+                    _ => None,
+                },
+                why: format!("{other:?}"),
+            },
+            Err(e) => Restore::Kept {
+                why: format!("it could not be read: {e}"),
+                changed_on_disk: None,
+            },
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::filesystem::Canonical;
     use tempfile::TempDir;
 
     fn service(base: &TempDir) -> RecoveryService {
@@ -538,7 +829,7 @@ mod tests {
         back_up(&mut crashed, &root, None, b"x");
         drop(crashed);
         let entry = recoverable(&service(&base), &root).remove(0);
-        assert_eq!(entry.metadata.root, Some(root.canonicalize().unwrap()));
+        assert_eq!(entry.metadata.root, Some(root.canonical().unwrap()));
         assert_eq!(entry.metadata.workspace_id, None);
     }
 

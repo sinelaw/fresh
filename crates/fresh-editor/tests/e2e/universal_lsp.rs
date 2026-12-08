@@ -8,6 +8,7 @@
 
 use crate::common::harness::EditorTestHarness;
 use crossterm::event::{KeyCode, KeyModifiers};
+use fresh::model::filesystem::Canonical;
 
 /// Verify that a universal LSP server is spawned when opening a file,
 /// and that go-to-definition and find-references work through it.
@@ -22,7 +23,7 @@ use crossterm::event::{KeyCode, KeyModifiers};
 #[cfg_attr(windows, ignore)] // Uses bash script for fake LSP server
 fn test_universal_lsp_go_to_definition_and_references() -> anyhow::Result<()> {
     let temp_dir = tempfile::TempDir::new()?;
-    let project_root = temp_dir.path().canonicalize()?;
+    let project_root = temp_dir.path().canonical()?;
 
     // Create a .git dir so root_markers detect this as a project root
     std::fs::create_dir_all(project_root.join(".git"))?;

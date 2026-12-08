@@ -109,7 +109,7 @@ impl<'a> ExplorerRoot<'a> {
     fn key(&self) -> &Path {
         self.key.get_or_init(|| {
             stats::note_root_key_build();
-            explorer_path_key(self.fs, self.root)
+            path_key(self.fs, self.root)
         })
     }
 
@@ -165,7 +165,7 @@ impl<'a> ExplorerRoot<'a> {
         }
         stats::note_canonical_fallback();
         let root_key = self.key();
-        let key = explorer_path_key(self.fs, &path);
+        let key = path_key(self.fs, &path);
         let relative = self.fs.at(key.as_host()).rel_to(root_key.as_host())?;
         Some(rebuilt_on_root(relative))
     }
@@ -251,7 +251,9 @@ pub(crate) fn canonicalize_deepest_existing(
 
 /// The spelling two paths have to be reduced to before they can be compared:
 /// resolved through symlinks and aliases by the filesystem that owns them,
-/// with a Windows verbatim prefix taken off.
+/// with a Windows verbatim prefix taken off. A window's root is kept in this
+/// form, as its own authority's filesystem spells it, so roots compare as
+/// they are.
 ///
 /// A path that does not exist yet still gets a key, from its deepest existing
 /// ancestor — a plugin may decorate a file it is about to create.
@@ -260,7 +262,7 @@ pub(crate) fn canonicalize_deepest_existing(
 /// a remote root that is the wrong filesystem: every answer was either a
 /// coincidence of the client having a path of the same name, or a failure
 /// falling back to the path unchanged.
-fn explorer_path_key(fs: &dyn FileSystem, path: &Path) -> PathBuf {
+pub(crate) fn path_key(fs: &dyn FileSystem, path: &Path) -> PathBuf {
     let canonical = fs
         .canonicalize(path.as_host())
         .or_else(|_| canonicalize_deepest_existing(fs, path))
@@ -331,6 +333,7 @@ pub(crate) fn resolve_prompt_path(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::filesystem::Canonical;
     use crate::model::filesystem::StdFileSystem;
     use std::fs;
     use tempfile::TempDir;
@@ -342,7 +345,7 @@ mod tests {
     #[test]
     fn normalize_explorer_plugin_path_accepts_forward_slash_absolute_paths() {
         let temp = TempDir::new().unwrap();
-        let root = temp.path().canonicalize().unwrap();
+        let root = temp.path().canonical().unwrap();
         let file = root.join("foo.txt");
         fs::write(&file, "hello").unwrap();
 
@@ -374,7 +377,7 @@ mod tests {
     #[test]
     fn an_admitted_path_comes_back_in_the_roots_spelling() {
         let temp = TempDir::new().unwrap();
-        let root = temp.path().canonicalize().unwrap();
+        let root = temp.path().canonical().unwrap();
         let src = root.join("src");
         fs::create_dir_all(&src).unwrap();
 
@@ -390,7 +393,7 @@ mod tests {
     #[cfg(debug_assertions)]
     fn in_root_paths_skip_the_canonical_fallback() {
         let temp = TempDir::new().unwrap();
-        let root = temp.path().canonicalize().unwrap();
+        let root = temp.path().canonical().unwrap();
         let src = root.join("src");
         fs::create_dir_all(&src).unwrap();
 
@@ -413,7 +416,7 @@ mod tests {
     #[cfg(debug_assertions)]
     fn a_batch_builds_the_root_key_at_most_once() {
         let temp = TempDir::new().unwrap();
-        let root = temp.path().canonicalize().unwrap();
+        let root = temp.path().canonical().unwrap();
 
         // Off-root, so every path is forced past the lexical fast path and
         // onto the fallback that needs the root's canonical spelling.
@@ -449,7 +452,7 @@ mod tests {
     #[cfg(debug_assertions)]
     fn an_in_root_batch_builds_no_root_key_at_all() {
         let temp = TempDir::new().unwrap();
-        let root = temp.path().canonicalize().unwrap();
+        let root = temp.path().canonical().unwrap();
         let src = root.join("src");
         fs::create_dir_all(&src).unwrap();
 
@@ -473,7 +476,7 @@ mod tests {
     #[test]
     fn admit_agrees_with_the_single_path_helpers() {
         let temp = TempDir::new().unwrap();
-        let root = temp.path().canonicalize().unwrap();
+        let root = temp.path().canonical().unwrap();
         let inside = root.join("src/lib.rs");
         let elsewhere = TempDir::new().unwrap();
         let outside = elsewhere.path().join("a.rs");
@@ -501,7 +504,7 @@ mod tests {
     #[cfg(debug_assertions)]
     fn off_root_and_alias_paths_still_use_the_fallback() {
         let temp = TempDir::new().unwrap();
-        let root = temp.path().canonicalize().unwrap();
+        let root = temp.path().canonical().unwrap();
 
         // The second temp dir is a sibling, so it is outside the root on
         // every platform. A path spelled inside the first temp dir would

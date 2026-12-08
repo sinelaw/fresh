@@ -18,6 +18,7 @@ use crate::common::dormant_ssh::isolated_dir_context;
 use crate::common::harness::{copy_plugin, copy_plugin_lib, EditorTestHarness, HarnessOptions};
 use fresh_core::api::PluginCommand;
 use serde_json::json;
+use fresh::model::filesystem::Canonical;
 
 #[test]
 fn interrupted_local_workspace_is_restored_paused_on_launch() {
@@ -26,7 +27,7 @@ fn interrupted_local_workspace_is_restored_paused_on_launch() {
     let (dir_context, _data_dir_pin) = isolated_dir_context(base.path());
     let project = base.path().join("project");
     std::fs::create_dir_all(&project).unwrap();
-    let project = project.canonicalize().unwrap();
+    let project = project.canonical().unwrap();
 
     let plugins_dir = project.join("plugins");
     std::fs::create_dir_all(&plugins_dir).unwrap();

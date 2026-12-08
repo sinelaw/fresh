@@ -98,6 +98,26 @@ export function hintBar(entries: HintEntry[]): WidgetSpec {
   return { kind: "hintBar", entries };
 }
 
+/** A row of tabs: one chosen among several views. Each client draws them
+ * as it draws its own tabs (the terminal as its tab strip, the browser as
+ * native tabs). A tab's `hint` is the key that chooses it, shown on it.
+ *
+ * A click on tab `i` fires `widget_event` `eventType: "select"` with
+ * `payload: { index: i }`; the choice is the plugin's, so send the spec
+ * again with `selectedIndex` moved. Not in the focus ring: the keys that
+ * switch tabs are the plugin's own. */
+export function tabs(
+  entries: Array<{ label: string; hint?: string }>,
+  options: { key: string; selectedIndex: number },
+): WidgetSpec {
+  return {
+    kind: "tabs",
+    tabs: entries.map((t) => (t.hint ? { label: t.label, hint: t.hint } : { label: t.label })),
+    selectedIndex: Math.max(0, options.selectedIndex),
+    key: options.key,
+  };
+}
+
 /** One row of static text — the hint under a field, a status line, a
  * read-only summary. Never focusable, never clickable. `style` colours
  * it (a dim `fg`, `italic`); `labelWidth` indents it into the field
@@ -122,14 +142,26 @@ export function hintBar(entries: HintEntry[]): WidgetSpec {
  * the tail (a path). The default clips silently, which is right when the
  * enclosing border already says the row ran out of room. Ask for it here
  * rather than appending your own `…`: only measurement knows whether the
- * text fit, so doing it yourself means being told a width first. */
+ * text fit, so doing it yourself means being told a width first.
+ *
+ * `role` says what the row is for — a `title`, a group's `heading`, a
+ * `note`, a `count`, a `key`, a `warning`, an `error` — so each client
+ * draws it its own way: the terminal in the theme's colours, the browser
+ * as a class a skin styles. Prefer it to a `style` that spells out the
+ * same inks; keep `style` for an ink that is the row's own.
+ *
+ * With a `labelWidth`, the label sits in a form's field column; a
+ * `caption` then fills the label column beside it, as a control's label
+ * does (`Remote: origin`): a value shown on the form's grid, not edited. */
 export function label(
   content: string | StyledSegment[],
   options?: {
     style?: Partial<OverlayOptions>;
     labelWidth?: number;
+    caption?: string;
     wrap?: boolean;
     elide?: Elide;
+    role?: LabelRole;
   },
 ): WidgetSpec {
   const spec: WidgetSpec = {
@@ -138,9 +170,11 @@ export function label(
     labelWidth: options?.labelWidth ?? 0,
     wrap: options?.wrap ?? false,
     elide: options?.elide ?? "none",
+    role: options?.role ?? "plain",
   };
   if (typeof content !== "string") spec.segments = content;
   if (options?.style !== undefined) spec.style = options.style;
+  if (options?.caption !== undefined) spec.caption = options.caption;
   return spec;
 }
 
@@ -167,6 +201,12 @@ export function raw(entries: TextPropertyEntry[], key?: string): WidgetSpec {
  * `padToChars: 80` pads the full row to 80 codepoints, regardless
  * of how the segments split it).
  *
+ * `trailing` is the row's end group: segments drawn flush against the
+ * row's end whatever its width (a status, a count). The row's own
+ * segments take the room left and are what gives way — cut, or faded
+ * with the `fadeTail` property. Each client places the gap; the plugin
+ * pads nothing.
+ *
  * For freeform overlays inside a single segment (e.g. highlighting
  * pattern matches inside a context string), pass them via the
  * segment's `overlays` field with `unit: "char"`. */
@@ -178,6 +218,7 @@ export function styledRow(
     properties?: Record<string, unknown>;
     style?: Partial<OverlayOptions>;
     inlineOverlays?: InlineOverlay[];
+    trailing?: StyledSegment[];
   },
 ): TextPropertyEntry {
   // Build the entry by spreading only set fields. The plugin
@@ -191,6 +232,7 @@ export function styledRow(
   if (options?.properties !== undefined) entry.properties = options.properties;
   if (options?.style !== undefined) entry.style = options.style;
   if (options?.inlineOverlays !== undefined) entry.inlineOverlays = options.inlineOverlays;
+  if (options?.trailing !== undefined && options.trailing.length > 0) entry.trailing = options.trailing;
   return entry;
 }
 
@@ -470,6 +512,11 @@ export function button(
      * can say that a word IS a control. `{ underline: true }` is the
      * conventional mark. */
     style?: Partial<OverlayOptions>;
+    /** The key that does what the button does, as the editor names it
+     * (`editor.getKeybindingLabel`), shown on the button the way each
+     * client shows a key. Keep `label` the action's name alone: no
+     * spaces around it for room, which is the layout's. */
+    hint?: string;
   },
 ): WidgetSpec {
   const spec: WidgetSpec = {
@@ -488,6 +535,7 @@ export function button(
   // as the host's `Option<OverlayOptions>`.
   if (options?.hoverStyle !== undefined) spec.hoverStyle = options.hoverStyle;
   if (options?.style !== undefined) spec.style = options.style;
+  if (options?.hint) spec.hint = options.hint;
   return spec;
 }
 
@@ -515,9 +563,11 @@ export function flexSpacer(key?: string): WidgetSpec {
  * without the plugin computing the width itself. This is the
  * declarative analogue of `flexSpacer()`: express "a rule here",
  * let the host (which owns the width) size it. Optional `style`
- * picks the colour (e.g. a dim `fg` for a quiet separator). */
+ * picks the colour (e.g. a dim `fg` for a quiet separator). With a
+ * `title` it heads a section: the title at its start, as a heading
+ * (`NAME ───` in a terminal; a browser draws its own heading and line). */
 export function divider(
-  options?: { ch?: string; style?: Partial<OverlayOptions>; key?: string },
+  options?: { ch?: string; style?: Partial<OverlayOptions>; key?: string; title?: string },
 ): WidgetSpec {
   // Omit unset keys rather than passing `undefined`: the plugin bridge
   // turns a present `undefined` into JSON `null`, which fails to
@@ -525,6 +575,7 @@ export function divider(
   const spec: WidgetSpec = { kind: "divider", ch: options?.ch ?? "─" };
   if (options?.style !== undefined) spec.style = options.style;
   if (options?.key !== undefined) spec.key = options.key;
+  if (options?.title !== undefined) spec.title = options.title;
   return spec;
 }
 
@@ -1029,41 +1080,18 @@ export function textInput(
  * tree, terminals, syntax highlighting, decorations) into the
  * reserved rectangle.
  *
- * `windowId` of 0 (or any unknown id) renders the placeholder
- * blanks without dispatching the per-window paint — which is also
- * what a `windowId` that names no window at all is normalised to,
- * see below. */
+ * A `windowId` that names no window (a workspace with no window
+ * yet) renders the placeholder blanks without dispatching the
+ * per-window paint.
+ */
 export function windowEmbed(options: {
-  windowId: number;
+  windowId: WindowId;
   rows: number;
   key?: string;
 }): WidgetSpec {
   return {
     kind: "windowEmbed",
-    // **A window id the host cannot hold is "no window", not a broken
-    // panel.** The host reads this field as a `u32`, so a negative or
-    // fractional id fails to deserialise — and it fails for the *whole
-    // spec*, which the host then drops: `updateFloatingWidget` logs
-    // `invalid spec` and the panel keeps painting whatever it last
-    // showed. A plugin that embeds a placeholder row therefore froze
-    // its own panel, and the user saw a stuck card that only unstuck on
-    // the next keystroke that happened to produce a valid spec
-    // (sinelaw/fresh#1971: the orchestrator's synthetic ids for
-    // workspaces that have no window yet, which left the picker on
-    // "Archiving… / Waiting for git…" after the archive had finished).
-    //
-    // "No window" is a state this widget already has a value for, and
-    // that value is 0. Mapping to it keeps a placeholder rendering as
-    // the blanks it is meant to render, instead of taking the panel
-    // down with it.
-    // The range is closed at *both* ends: `u32` has a top as well as a
-    // bottom, and an id above it fails to deserialise exactly as a negative
-    // one does — same rejected spec, same frozen panel.
-    windowId: Number.isFinite(options.windowId) &&
-        options.windowId > 0 &&
-        options.windowId <= 0xffff_ffff
-      ? Math.trunc(options.windowId)
-      : 0,
+    windowId: options.windowId,
     rows: options.rows,
     key: options.key,
   };
@@ -1445,6 +1473,13 @@ export class WidgetPanel {
    * block the JS thread for hundreds of ms on large panels. */
   setRawEntries(widgetKey: string, entries: TextPropertyEntry[]): boolean {
     return this.mutate({ kind: "setRawEntries", widgetKey, entries });
+  }
+
+  /** Set the title of a `divider` identified by `widgetKey` (`""` for a
+   * plain rule): a heading whose count changes, kept current without
+   * sending the whole spec again (see `setRawEntries`). */
+  setTitle(widgetKey: string, title: string): boolean {
+    return this.mutate({ kind: "setTitle", widgetKey, title });
   }
 
   /** Set the panel's focused widget by key. Passing a key that isn't

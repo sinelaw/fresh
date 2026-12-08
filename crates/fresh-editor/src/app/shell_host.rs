@@ -23,11 +23,13 @@
 //! leaf is what belongs to no pane: the pass they share, and the separators
 //! between them.
 
+use super::panel_drag::WidgetDrags as _;
+use super::panel_host::PanelHost as _;
 use crate::app::types::PointerDrag;
 
 /// An explorer row held by the pointer.
 ///
-/// Same shape as [`WidgetDrag`] and for the same reason: the press builds it
+/// Same shape as [`crate::app::panel_drag::WidgetDrag`] and for the same reason: the press builds it
 /// whole and the release takes it, because whether the gesture was a drag or a
 /// click is only known when it ends.
 #[derive(Debug, Clone)]
@@ -51,119 +53,6 @@ pub(crate) struct ExplorerDrag {
     pub pending_toggle: bool,
 }
 
-/// A draggable tree row held by the pointer (`TreeNode::draggable`).
-///
-/// **The press builds it whole, and the release takes it** — the rules of
-/// `docs/internal/retained-mode-ui.md`, *A drag's state is the gesture's*.
-/// The row took the pointer with `fresh_ui::Event::start_drag`, so the tree
-/// routes the release back to it and tells the row under the pointer; this is
-/// what the drag has to remember in between.
-#[derive(Debug, Clone)]
-pub(crate) struct WidgetDrag {
-    pub slot: crate::view::shell::widgets::Slot,
-    /// The press, whole: what a release back on its own row delivers as the
-    /// click it was.
-    pub press: crate::widgets::WidgetEvent,
-    pub byte: Option<usize>,
-    pub clicks: u8,
-    /// The drag has been over another row. Back on its own row, the release
-    /// is a drag given up rather than a click — and from the first stray on,
-    /// the plugin hears where the drag is (`drag`, then `dragend`), so a
-    /// plain click never flashes a drag's styling.
-    pub strayed: bool,
-    /// The row the drag is over.
-    pub target: Option<String>,
-    /// The row the plugin was last told the drag is over. Told once per
-    /// pointer event ([`crate::app::Editor::flush_widget_drag`]), so the
-    /// leave from one row and the enter on the next — one move — reach it as
-    /// the one change they are, not as "off every row" and then the row.
-    pub announced: Option<String>,
-    /// The pointer is on a move preview's empty row, which stands for where
-    /// the drag already was ([`Self::announced`]) — whatever order the leave
-    /// from that row and the enter on this one arrived in.
-    pub on_preview_row: bool,
-}
-
-impl WidgetDrag {
-    /// The press this drag began with, as the click a release back on it
-    /// turns out to have been.
-    fn into_click(self) -> crate::view::shell::msg::UiFact {
-        crate::view::shell::msg::UiFact::WidgetHit {
-            slot: self.slot,
-            event: self.press,
-            byte: self.byte,
-            clicks: self.clicks,
-        }
-    }
-}
-
-impl crate::app::Editor {
-    /// Tell the plugin where the held drag is, if that changed since it was
-    /// last told: `drag`, `{ key, target }` — the row lifted and the row under
-    /// the pointer (`null` off every row). What a drop there would do is the
-    /// plugin's to show. Called once a pointer event's facts are all applied.
-    pub(crate) fn flush_widget_drag(&mut self) {
-        self.flush_board_motion();
-        let Some(d) = self.widget_drag.as_mut() else {
-            return;
-        };
-        if !d.strayed || d.on_preview_row || d.target == d.announced {
-            return;
-        }
-        d.announced = d.target.clone();
-        let d = d.clone();
-        let payload = serde_json::json!({ "key": row_key(&d.press), "target": d.target });
-        self.fire_drag_event(&d, "drag", payload);
-    }
-
-    /// The tree's drag is over: forget the held row, and tell the plugin the
-    /// drag it heard about has ended (`dragend`), dropped or not.
-    fn end_widget_drag(&mut self) {
-        // A board card let go anywhere but on its board goes back.
-        self.board_cancel();
-        let Some(d) = self.widget_drag.take() else {
-            return;
-        };
-        if d.strayed {
-            let payload = serde_json::json!({ "key": row_key(&d.press) });
-            self.fire_drag_event(&d, "dragend", payload);
-        }
-    }
-
-    /// Tell the tree's plugin something about the drag — `drag`, `drop`,
-    /// `dragend` — **as an event, not as a click.** A click is delivered
-    /// through `deliver_widget_hit`, which moves the panel's focus onto the
-    /// widget and marks the payload `via: "click"`; a drag passing over a row
-    /// is neither, and routing it that way pulled the keyboard off the dock's
-    /// search field the moment a drag strayed.
-    fn fire_drag_event(&self, d: &WidgetDrag, event_type: &str, payload: serde_json::Value) {
-        if let Some(panel_key) = self.panel_key_of_slot(&d.slot) {
-            self.fire_widget_event(
-                &panel_key,
-                d.press.owner().to_string(),
-                event_type.to_string(),
-                payload,
-            );
-        }
-    }
-
-    /// Whether `event` is a row of the tree the held drag was lifted from.
-    /// Rows of another tree can take drops too, but not this drag's.
-    fn in_dragged_tree(
-        &self,
-        slot: crate::view::shell::widgets::Slot,
-        event: &crate::widgets::WidgetEvent,
-    ) -> bool {
-        self.widget_drag
-            .as_ref()
-            .is_some_and(|d| d.slot == slot && d.press.widget_key == event.widget_key)
-    }
-}
-
-/// The row a tree event names: its `key` in the payload.
-fn row_key(ev: &crate::widgets::WidgetEvent) -> Option<&str> {
-    ev.payload.get("key").and_then(|v| v.as_str())
-}
 use crate::view::settings::surface::SettingsSurface as _;
 use std::collections::HashSet;
 
@@ -349,7 +238,7 @@ impl<'a> BodyPainter<'a> {
         rects: PaneRects,
         prepared: Option<PreparedGrid>,
     ) -> Self {
-        let (scrollback, described_panes) = frame_pane_sets(editor, window);
+        let (scrollback, described_panes) = frame_pane_sets(editor, window.clone());
         Self {
             editor,
             window,
@@ -380,7 +269,7 @@ impl<'a> BodyPainter<'a> {
     /// reconciling), and then what they settled is settled on the leaves too.
     fn prepare(&mut self, screen_width: u16) {
         let state = self.state;
-        let window = self.window;
+        let window = self.window.clone();
         self.screen_width = screen_width;
         // The pass keeps its own copy: a `ContentPass` owns its rects.
         let rects = self.rects.clone();
@@ -388,7 +277,7 @@ impl<'a> BodyPainter<'a> {
         let fresh = prepared.is_none();
         let prepared = with_grid(
             self.editor,
-            window,
+            window.clone(),
             state,
             screen_width,
             &self.pane_chrome,
@@ -456,11 +345,11 @@ impl<'a> BodyPainter<'a> {
             return;
         }
         let state = self.state;
-        let window = self.window;
+        let window = self.window.clone();
         let contents = &mut self.contents;
         with_grid(
             self.editor,
-            window,
+            window.clone(),
             state,
             buf.area.width,
             &self.pane_chrome,
@@ -653,7 +542,7 @@ fn settle_views(editor: &mut Editor, window: fresh_core::WindowId, prepared: &mu
             .map(|(x, y)| (x.saturating_sub(rect.x), y.saturating_sub(rect.y)));
         settle_pane_view(
             editor,
-            window,
+            window.clone(),
             *leaf,
             rect,
             rows,
@@ -700,11 +589,11 @@ pub fn content_body(
     pane_chrome: &std::collections::HashMap<LeafId, PaneChrome>,
     prepared: &mut PreparedGrid,
 ) {
-    let (_, described_panes) = frame_pane_sets(editor, window);
+    let (_, described_panes) = frame_pane_sets(editor, window.clone());
     let pass = &prepared.pass;
     let contents = with_grid(
         editor,
-        window,
+        window.clone(),
         state,
         screen_width,
         pane_chrome,
@@ -828,7 +717,7 @@ pub fn reconcile_body(
     screen_width: u16,
     pane_chrome: &std::collections::HashMap<LeafId, PaneChrome>,
 ) -> Option<PreparedGrid> {
-    let (_, described_panes) = frame_pane_sets(editor, window);
+    let (_, described_panes) = frame_pane_sets(editor, window.clone());
     let rects = rects.clone();
     let prepared = with_grid(
         editor,
@@ -976,12 +865,17 @@ impl crate::view::shell::fold::HostPainter for BodyPainter<'_> {
     fn paint_host(&mut self, target: HostTarget, rect: Rect, buf: &mut Buffer) {
         match target {
             HostTarget::Pane(leaf) => self.pane(leaf, rect, buf),
-            HostTarget::Embed(window_id) => paint_embed(
-                self.editor,
-                fresh_core::WindowId(window_id as u64),
-                rect,
-                buf,
-            ),
+            HostTarget::Embed(key) => {
+                let window = self
+                    .editor
+                    .windows
+                    .keys()
+                    .find(|w| crate::view::shell::frame::embed_key(w) == key)
+                    .cloned();
+                if let Some(window) = window {
+                    paint_embed(self.editor, window, rect, buf)
+                }
+            }
             // The overlay prompt card's preview: a buffer the text pipeline
             // renders into the band layout gave it, or another window's
             // grid as an embed paints it — the card's one host band.
@@ -1019,7 +913,7 @@ impl EmbedPaint {
             match s.contains(&window) {
                 true => None,
                 false => {
-                    s.push(window);
+                    s.push(window.clone());
                     Some(EmbedPaint(window))
                 }
             }
@@ -1080,13 +974,13 @@ pub(crate) fn paint_embed(
     if !editor.windows.contains_key(&window) {
         return;
     }
-    let Some(_painting) = EmbedPaint::enter(window) else {
+    let Some(_painting) = EmbedPaint::enter(window.clone()) else {
         return;
     };
     // A previewed window whose workspace has not been restored yet is
     // restored on its first paint, so the embed shows real content.
-    editor.materialize_window(window);
-    let Some(splits) = editor.embed_grid(window) else {
+    editor.materialize_window(window.clone());
+    let Some(splits) = editor.embed_grid(window.clone()) else {
         return;
     };
     let pane_chrome = splits.chrome.clone();
@@ -1116,9 +1010,9 @@ pub(crate) fn paint_embed(
     // that belong to whatever is really there. The theme inspector reports
     // nothing inside an embed, which is the honest answer until the copy
     // carries provenance with it.
-    let mut prepared = reconcile_body(editor, window, state, &rects, 0, &pane_chrome);
+    let mut prepared = reconcile_body(editor, window.clone(), state, &rects, 0, &pane_chrome);
     if let Some(p) = prepared.as_mut() {
-        content_body(editor, window, state, 0, &pane_chrome, p);
+        content_body(editor, window.clone(), state, 0, &pane_chrome, p);
     }
     // The window's PTYs are sized to the panes the embed gives them before
     // the panes paint their grids — a PTY left at the size it had when last
@@ -1169,6 +1063,13 @@ pub(crate) fn paint_embed(
 /// fold can hold it while the rest of the editor is mutably borrowed.
 pub struct ShellPalette {
     theme: std::sync::Arc<crate::view::theme::Theme>,
+}
+
+impl ShellPalette {
+    /// The colours `theme` resolves the shell's names to.
+    pub(crate) fn new(theme: std::sync::Arc<crate::view::theme::Theme>) -> Self {
+        ShellPalette { theme }
+    }
 }
 
 impl crate::view::shell::fold::Palette for ShellPalette {
@@ -1713,9 +1614,7 @@ pub mod shell_theme {
 impl Editor {
     /// Snapshot the colours the shell's themes resolve to this frame.
     pub(crate) fn shell_palette(&self) -> ShellPalette {
-        ShellPalette {
-            theme: self.theme.read().unwrap().clone().into(),
-        }
+        ShellPalette::new(self.theme.read().unwrap().clone().into())
     }
 }
 
@@ -1841,7 +1740,7 @@ impl Editor {
 ///
 /// **Three bodies, two callers.** The TUI reaches them through the tree's own
 /// nodes (`UiFact::SettingsCategory` and its two siblings); the web's native
-/// settings projection reaches them by name, through `webui::apply_settings`.
+/// settings projection reaches them by name, through the settings projection.
 /// They were arms of `handle_settings_mouse` keyed on a `SettingsHit` the
 /// painter's rectangles produced, so deleting those rectangles would have
 /// taken the web's path with them.
@@ -2052,21 +1951,6 @@ impl Editor {
         }
     }
 
-    /// The widget the *tree* holds the keyboard on right now, as the panel's
-    /// own key — `None` when focus is outside any described widget, or when
-    /// there is no tree yet.
-    ///
-    /// Read by [`UiFact::WidgetFocus`] to tell a live landing from one a later
-    /// settle has already replaced; see the note there.
-    pub(super) fn tree_focused_widget_key(&self) -> Option<String> {
-        let ui = self.shell_ui.as_ref()?;
-        let id = ui.focused()?;
-        ui.key_of(id)
-            .as_ref()
-            .and_then(crate::view::shell::widgets::widget_key_of)
-            .map(str::to_string)
-    }
-
     /// Apply what the tree decided on its own since the last input: the
     /// facts `apply_autofocus` leaves in `Ui::pending_messages` when a frame
     /// settles focus.
@@ -2078,7 +1962,7 @@ impl Editor {
     /// `Ui::frame`, with no input in hand.
     ///
     /// Default `EventFacts` for the same reason
-    /// `Editor::advance_panel_focus_in_tree` uses them: they describe the
+    /// `PanelHost::advance_panel_focus_in_tree` uses them: they describe the
     /// pointer event a message was produced *by*, and a settle has none.
     ///
     /// The tree is put back before the facts are applied, because an applier
@@ -2101,7 +1985,7 @@ impl Editor {
     /// only thing that produces messages: `Ui::take_messages` carries the ones
     /// framework-initiated activity raises — a focus change asked for
     /// imperatively, which is how a plugin's `FocusAdvance` reaches the tree's
-    /// ring (`Editor::advance_panel_focus_in_tree`). One loop, so a fact
+    /// ring (`PanelHost::advance_panel_focus_in_tree`). One loop, so a fact
     /// cannot mean one thing when a key produced it and another when the host
     /// did.
     pub(super) fn apply_shell_messages(
@@ -2146,17 +2030,6 @@ impl Editor {
             }
         }
         applied
-    }
-
-    /// Apply a fact that did not come from routing an input over the tree:
-    /// a press on a control the web laid out itself (`app::native_panels`),
-    /// resolved to the fact the tree would have produced for it. Applied as
-    /// that fact is, and the description marked stale after it the same way.
-    #[cfg(feature = "web")]
-    pub(crate) fn apply_native_fact(&mut self, fact: crate::view::shell::msg::UiFact) {
-        let mut applied = Applied::default();
-        self.apply_ui_fact(fact, EventFacts::default(), &mut applied);
-        self.shell_description_stale = true;
     }
 
     /// Whether a wheel notch over a pane's content was taken by a live
@@ -2211,52 +2084,6 @@ impl Editor {
         })
     }
 
-    /// Put a markdown document's caret on `byte`, extending the selection
-    /// from its anchor when `extend`, and ask the run's viewport to bring the
-    /// row holding that byte into its window. The row is layout's answer —
-    /// the tree wrapped the text — which is why the reveal goes through the
-    /// anchor rather than through a scroll the host computes.
-    pub(crate) fn move_prose_caret(
-        &mut self,
-        panel_key: &crate::widgets::PanelKey,
-        widget: &str,
-        byte: usize,
-        extend: bool,
-    ) {
-        let moved = match self
-            .widget_registry
-            .get_mut(panel_key)
-            .and_then(|p| p.instance_states.get_mut(widget))
-        {
-            Some(crate::widgets::WidgetInstanceState::Text { editor, .. }) => {
-                match extend {
-                    true => editor.set_cursor_from_flat_selecting(byte),
-                    false => editor.set_cursor_from_flat(byte),
-                }
-                true
-            }
-            _ => false,
-        };
-        if !moved {
-            return;
-        }
-        self.prose_reveal_for(panel_key)
-            .reveal_byte(crate::view::shell::widgets::prose_run_key(widget), byte);
-        self.shell_description_stale = true;
-    }
-
-    /// The length of a markdown document's text, for a drag past its end.
-    fn prose_len(&self, panel_key: &crate::widgets::PanelKey, widget: &str) -> usize {
-        match self
-            .widget_registry
-            .get(panel_key)
-            .and_then(|p| p.instance_states.get(widget))
-        {
-            Some(crate::widgets::WidgetInstanceState::Text { editor, .. }) => editor.value().len(),
-            _ => 0,
-        }
-    }
-
     /// Apply a positional fact — the half of a message that never becomes a
     /// keybinding.
     fn apply_ui_fact(
@@ -2268,48 +2095,8 @@ impl Editor {
         use crate::view::shell::msg::UiFact;
         // A plugin tree drawn with a move preview's empty row in it reports
         // indexes counting that row; the plugin's rows do not.
-        let fact = match fact {
-            UiFact::WidgetHit {
-                slot,
-                event,
-                byte,
-                clicks,
-            } => match self.unsplice_tree_event(&slot, event, false) {
-                Some(event) => UiFact::WidgetHit {
-                    slot,
-                    event,
-                    byte,
-                    clicks,
-                },
-                None => return,
-            },
-            UiFact::WidgetContext { slot, event, x, y } => {
-                match self.unsplice_tree_event(&slot, event, false) {
-                    Some(event) => UiFact::WidgetContext { slot, event, x, y },
-                    None => return,
-                }
-            }
-            UiFact::WidgetDragStart {
-                slot,
-                event,
-                byte,
-                clicks,
-            } => match self.unsplice_tree_event(&slot, event, false) {
-                Some(event) => UiFact::WidgetDragStart {
-                    slot,
-                    event,
-                    byte,
-                    clicks,
-                },
-                None => return,
-            },
-            UiFact::WidgetDrop { slot, event } => {
-                match self.unsplice_tree_event(&slot, event, true) {
-                    Some(event) => UiFact::WidgetDrop { slot, event },
-                    None => return,
-                }
-            }
-            other => other,
+        let Some(fact) = self.unspliced(fact) else {
+            return;
         };
         match fact {
             UiFact::ChordPending { code, modifiers } => {
@@ -2409,19 +2196,13 @@ impl Editor {
                         // `PaneContentPress`, which focuses the pane itself.
                         self.focus_pane(pane);
                         if let Some(panel_key) = self.pane_panel_key(pane) {
-                            self.deliver_widget_hit(&panel_key, &hit, clicked_byte);
-                            if clicks >= 2 {
-                                self.activate_on_double_click(&panel_key, &hit);
-                            }
+                            self.widget_pressed(&panel_key, &hit, clicked_byte, clicks);
                         }
                         return;
                     }
                 };
                 if let Some(panel_key) = self.panel(slot).map(|p| p.panel_key.clone()) {
-                    self.deliver_widget_hit(&panel_key, &hit, clicked_byte);
-                    if clicks >= 2 {
-                        self.activate_on_double_click(&panel_key, &hit);
-                    }
+                    self.widget_pressed(&panel_key, &hit, clicked_byte, clicks);
                 }
             }
             UiFact::SettingsItem(idx) => {
@@ -2444,17 +2225,7 @@ impl Editor {
                 };
                 let panel_key = panel.and_then(|p| self.panel(p).map(|p| p.panel_key.clone()));
                 if let Some(panel_key) = panel_key {
-                    let ev = crate::widgets::WidgetEvent {
-                        row_target: false,
-                        context_click: false,
-                        drag_source: false,
-                        widget_key: key,
-                        widget_kind: "overlay",
-                        payload: serde_json::json!({}),
-                        event_type: "dismiss",
-                        owner_key: None,
-                    };
-                    self.deliver_widget_hit(&panel_key, &ev, None);
+                    self.dismiss_overlay(&panel_key, key);
                 }
             }
             // The pop-over's rows report their own hover, because nothing else
@@ -2484,40 +2255,8 @@ impl Editor {
                             Slot::Sidebar(i) => crate::app::PanelSlot::Sidebar(i),
                             _ => crate::app::PanelSlot::Floating,
                         };
-                        // **Asked of the spec and the state, not of a field
-                        // the last render left.** The dismissal needs one
-                        // string — which dropdown is up — and
-                        // `dropdown::open_key` answers it through the same
-                        // `resolve` the description painted the list from, so
-                        // the two cannot name different widgets.
-                        let open = self.panel(panel).and_then(|p| {
-                            let panel_key = p.panel_key.clone();
-                            let st = self.widget_registry.get(&panel_key)?;
-                            let key = crate::widgets::kinds::dropdown::open_key(
-                                &st.spec,
-                                &st.instance_states,
-                                &st.focus_key,
-                            )?;
-                            (!key.is_empty()).then_some((panel_key, key))
-                        });
-                        if let Some((panel_key, widget_key)) = open {
-                            let ev = crate::widgets::WidgetEvent {
-                                row_target: false,
-                                context_click: false,
-                                drag_source: false,
-                                widget_key,
-                                widget_kind: "dropdown",
-                                payload: serde_json::json!({}),
-                                event_type: "dropdown_toggle",
-                                owner_key: None,
-                            };
-                            self.deliver_widget_hit(&panel_key, &ev, None);
-                        } else if let Some(panel_key) =
-                            self.panel(panel).map(|p| p.panel_key.clone())
-                        {
-                            // No dropdown is up, so it is the focused field's
-                            // suggestion list the press landed outside of.
-                            self.dismiss_focused_completions(&panel_key);
+                        if let Some(panel_key) = self.panel(panel).map(|p| p.panel_key.clone()) {
+                            self.dismiss_popup(&panel_key);
                         }
                     }
                 }
@@ -2572,167 +2311,25 @@ impl Editor {
                 let Some(pk) = self.panel_key_of_slot(&slot) else {
                     return;
                 };
-                if self.widget_registry.focus_key(&pk) != Some(widget.as_str()) {
-                    self.apply_ui_fact(
-                        UiFact::WidgetFocus {
-                            slot,
-                            widget: widget.clone(),
-                        },
-                        ev,
-                        applied,
-                    );
-                }
-                self.move_prose_caret(&pk, &widget, byte, mods.shift);
-                self.prose_drag = Some((pk, widget));
+                self.prose_pressed(&pk, widget, byte, mods.shift);
             }
             UiFact::WidgetProseDrag {
                 widget,
                 byte,
                 above,
                 ..
-            } => {
-                let Some((pk, w)) = self.prose_drag.clone() else {
-                    return;
-                };
-                if w != widget {
-                    return;
+            } => self.prose_dragged(&widget, byte, above),
+            UiFact::WidgetProseRelease { .. } => self.prose_released(),
+            // A row or a card dragged: what it means is the panel's
+            // (`panel_drag`), and what it leads to — the press as the click
+            // it was, a row's hover — is applied as any fact is.
+            fact @ (UiFact::WidgetDragStart { .. }
+            | UiFact::WidgetDragOver { .. }
+            | UiFact::WidgetDragLeave { .. }
+            | UiFact::WidgetDrop { .. }) => {
+                if let Some(next) = self.widget_drag_fact(fact) {
+                    self.apply_ui_fact(next, ev, applied);
                 }
-                // Off the run is one of its two ends, and the fact says which:
-                // a drag that leaves the last row selects to the document's
-                // end, one that leaves the first selects back to its start, as
-                // both did in the buffer. Reading `None` as "the end" alone
-                // made a drag upward past the top select forward to it.
-                let target = match byte {
-                    Some(b) => b,
-                    None if above => 0,
-                    None => self.prose_len(&pk, &w),
-                };
-                self.move_prose_caret(&pk, &w, target, true);
-            }
-            UiFact::WidgetProseRelease { .. } => {
-                self.prose_drag = None;
-            }
-            UiFact::WidgetDragStart {
-                slot,
-                event,
-                byte,
-                clicks,
-            } => {
-                // A drag whose release was lost ends here, told as any other
-                // end is — otherwise the plugin goes on drawing it.
-                self.end_widget_drag();
-                if event.widget_kind == "board" {
-                    self.board_drag_start(slot, &event);
-                }
-                self.widget_drag = Some(WidgetDrag {
-                    slot,
-                    press: event,
-                    byte,
-                    clicks,
-                    strayed: false,
-                    target: None,
-                    announced: None,
-                    on_preview_row: false,
-                });
-            }
-            // A board's card drags are the board's: gaps, not drop rows.
-            UiFact::WidgetDragOver { slot, event } if event.widget_kind == "board" => {
-                self.board_drag_over(slot, &event);
-            }
-            UiFact::WidgetDragLeave { slot, event } if event.widget_kind == "board" => {
-                self.board_drag_leave(slot, &event);
-            }
-            UiFact::WidgetDrop { slot, event } if event.widget_kind == "board" => {
-                if self.board_drop(slot, &event) {
-                    if let Some(drag) = self.widget_drag.clone() {
-                        self.apply_ui_fact(drag.into_click(), ev, applied);
-                    }
-                }
-            }
-            UiFact::WidgetDragOver { slot, event } => {
-                if !self.in_dragged_tree(slot, &event) {
-                    return;
-                }
-                let over = row_key(&event).map(str::to_string);
-                // A move preview's empty row is there because of where the
-                // drag already is: over it, the drag is still there.
-                let preview_row = over
-                    .as_deref()
-                    .is_some_and(crate::app::tree_move_preview::is_preview_row);
-                if let Some(d) = self.widget_drag.as_mut() {
-                    d.on_preview_row = preview_row;
-                    if !preview_row {
-                        d.strayed |= row_key(&d.press) != over.as_deref();
-                        if d.strayed {
-                            d.target = over.clone();
-                        }
-                    }
-                }
-                // A card's hover band is the panel's memo; a compact row's is
-                // its list's, which takes the drag's hover itself.
-                let hover = UiFact::WidgetHover {
-                    slot,
-                    widget: event.widget_key.clone(),
-                    item: over.unwrap_or_default(),
-                    entered: true,
-                };
-                self.apply_ui_fact(hover, ev, applied);
-            }
-            UiFact::WidgetDragLeave { slot, event } => {
-                if !self.in_dragged_tree(slot, &event) {
-                    return;
-                }
-                let off = row_key(&event).map(str::to_string);
-                if let Some(d) = self.widget_drag.as_mut() {
-                    if off
-                        .as_deref()
-                        .is_some_and(crate::app::tree_move_preview::is_preview_row)
-                    {
-                        d.on_preview_row = false;
-                    } else if d.strayed && d.target == off {
-                        d.target = None;
-                    }
-                }
-                let hover = UiFact::WidgetHover {
-                    slot,
-                    widget: event.widget_key.clone(),
-                    item: off.unwrap_or_default(),
-                    entered: false,
-                };
-                self.apply_ui_fact(hover, ev, applied);
-            }
-            // **Where it landed decides what the drag was.** On another row
-            // of the same widget it is a drop, which the plugin hears; back
-            // on its own row without having left it, it was a click all
-            // along, and the press it deferred is delivered now. Anything
-            // else — another widget, its own row after straying — is a drag
-            // given up. The drag ends when the tree's does, after this.
-            UiFact::WidgetDrop { slot, event } => {
-                if !self.in_dragged_tree(slot, &event) {
-                    return;
-                }
-                let Some(drag) = self.widget_drag.clone() else {
-                    return;
-                };
-                let (from, to) = (row_key(&drag.press), row_key(&event));
-                // Dropped on a move preview's empty row: on where the drag
-                // was, which is what that row is showing.
-                let to = match to.is_some_and(crate::app::tree_move_preview::is_preview_row) {
-                    true => drag.announced.as_deref(),
-                    false => to,
-                };
-                if from == to {
-                    if !drag.strayed {
-                        self.apply_ui_fact(drag.into_click(), ev, applied);
-                    }
-                    return;
-                }
-                let payload = serde_json::json!({
-                    "key": from,
-                    "target": to,
-                    "index": event.payload.get("index"),
-                });
-                self.fire_drag_event(&drag, "drop", payload);
             }
             UiFact::WidgetFocus { slot, widget } => {
                 // **The one slot→panel resolver.** This match was a copy of
@@ -2744,39 +2341,7 @@ impl Editor {
                 let Some(key) = self.panel_key_of_slot(&slot) else {
                     return;
                 };
-                if self.widget_registry.focus_key(&key) == Some(widget.as_str()) {
-                    return;
-                }
-                // **Only while it is still true.**
-                //
-                // This fact is a *gain* the tree fired at some past settle, and
-                // gains are queued (`Ui::pending_messages`) until the next
-                // input drains them — so a batch can carry two, and the first
-                // is a landing the second already superseded. The tree itself
-                // is the authority on where focus is *now*: a gain it no longer
-                // agrees with describes a frame that has been laid out over,
-                // and applying it walks the panel's focus backwards.
-                //
-                // The dock's `⋯` was that walk. Its press focused the button
-                // (click-to-focus), the menu opened and took the keyboard, and
-                // the two frames in between queued `dock-menu` and then
-                // `menu-pick`. Both landed on the release: `dock-menu` first,
-                // which the plugin reads as focus leaving its menu — so the
-                // menu closed on the release of the very click that opened it,
-                // and only a click fast enough to beat the frames left it up.
-                if self.tree_focused_widget_key().is_some_and(|k| k != widget) {
-                    return;
-                }
-                // **Through the same door every other focus move uses.** This
-                // wrote `set_focus_key` directly while the comment above
-                // claimed the plugin was told, and it was not: the plugin's
-                // `focus` event and the kinds' own `on_focus_change` hook —
-                // which is how a `Tree` keeps its selected row coherent with
-                // focus — both hang off `set_panel_focus_and_notify`, and
-                // neither ran for a focus the tree decided. Tab ran them and
-                // a click did not.
-                self.set_panel_focus_and_notify(&key, widget);
-                self.rerender_widget_panel(&key);
+                self.focus_landed(&key, widget);
             }
             UiFact::WidgetWheel {
                 slot,
@@ -2862,17 +2427,7 @@ impl Editor {
                     _ => None,
                 };
                 if let Some(key) = entry {
-                    let (w, i) = self.widget_registry.hover_keys(&key);
-                    let next = match entered {
-                        true => Some((widget, item)),
-                        false if w == widget && i == item => Some((String::new(), String::new())),
-                        false => None,
-                    };
-                    if let Some((w, i)) = next {
-                        if self.widget_registry.set_hover_keys(&key, w, i) {
-                            self.shell_description_stale = true;
-                        }
-                    }
+                    self.hover_memo(&key, widget, item, entered);
                     return;
                 }
                 let panel = match slot {
@@ -3581,8 +3136,20 @@ impl Editor {
                 }
             }
             UiFact::PanelKeyboard { slot, held } => self.panel_keyboard_changed(slot, held),
-            UiFact::DockBlur => {
-                if self.dock.as_ref().is_some_and(|f| f.focused) {
+            // **Not a press on the floating panel.** A focused dock stays
+            // focused under one (its keyboard is covered, and comes back when
+            // the panel closes), so a press inside the panel — a choice in the
+            // dock's own Menu that reaches past the column — is not the user
+            // leaving the dock.
+            UiFact::DockBlur { x, y } => {
+                let on_panel = self.shell_ui.as_ref().is_some_and(|ui| {
+                    ui.find_by_key(&crate::view::shell::panel::key())
+                        .is_some_and(|el| {
+                            ui.rect_of(el)
+                                .contains(fresh_ui::Point::new(x as i32, y as i32))
+                        })
+                });
+                if !on_panel && self.dock.as_ref().is_some_and(|f| f.focused) {
                     self.blur_floating_panel(crate::app::PanelSlot::Dock);
                 }
             }

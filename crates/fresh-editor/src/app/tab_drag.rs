@@ -265,7 +265,7 @@ impl Editor {
 
         // Compute decisions UP FRONT so we can hold a single mutable
         // borrow on the source view state without re-borrowing windows.
-        let active_id = self.active_window;
+        let active_id = self.active_window.clone();
         let source_showed_buffer = self
             .active_window()
             .split_manager()
@@ -410,7 +410,7 @@ impl Editor {
         // Decide buffer-switching UP FRONT under an immutable borrow,
         // then take one mutable borrow on the active window's splits to
         // perform the actual edits without re-borrowing windows.
-        let active_id = self.active_window;
+        let active_id = self.active_window.clone();
         let source_showed_buffer = self
             .active_window()
             .split_manager()

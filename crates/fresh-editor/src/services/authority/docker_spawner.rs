@@ -16,8 +16,8 @@ use tokio::process::Command;
 
 use crate::services::process_hidden::HideWindow;
 use crate::services::remote::{
-    resolve_program, LongRunningSpawner, ProcessSpawner, RawSpawnResult, SpawnError, SpawnResult,
-    StdioChild,
+    resolve_program, HostGroup, LongRunningSpawner, ProcessSpawner, RawSpawnResult, SpawnError,
+    SpawnResult, StdioChild,
 };
 use crate::services::workspace_trust::{gate, WorkspaceTrust};
 
@@ -127,8 +127,107 @@ impl DockerExecSpawner {
     }
 }
 
+impl DockerExecSpawner {
+    /// `command` with `args` wrapped to record its process in the container
+    /// (the `(command, args)` to exec instead), and what stops it with its
+    /// group there: killing the `docker` client leaves the process running.
+    fn recorded(&self, command: &str, args: &[String]) -> (HostGroup, (String, Vec<String>)) {
+        HostGroup::wrap(command, args, |script| {
+            let mut a = vec![resolve_program("docker").into_owned()];
+            a.extend(self.build_exec_args(
+                "sh",
+                &["-c".to_string(), script.to_string()],
+                None,
+                false,
+                &[],
+            ));
+            a
+        })
+    }
+}
+
 #[async_trait]
 impl ProcessSpawner for DockerExecSpawner {
+    /// Killable: the process is recorded in the container and a kill stops
+    /// its group there, then the local `docker` client.
+    async fn spawn_cancellable(
+        &self,
+        command: String,
+        args: Vec<String>,
+        cwd: Option<String>,
+        stdout_to: Option<std::path::PathBuf>,
+        kill_rx: tokio::sync::oneshot::Receiver<()>,
+    ) -> Result<SpawnResult, SpawnError> {
+        use tokio::io::AsyncReadExt;
+        if let Some(p) = stdout_to {
+            return self.spawn_to_file(command, args, cwd, p).await;
+        }
+        gate(&self.trust, &command, cwd.as_deref())?;
+        let (group, (cmd, cargs)) = self.recorded(&command, &args);
+        let docker_args =
+            self.build_exec_args(&cmd, &cargs, cwd.as_deref().map(Path::new), false, &[]);
+        let mut child = Command::new(resolve_program("docker").as_ref())
+            .args(&docker_args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .hide_window()
+            .kill_on_drop(true)
+            .spawn()
+            .map_err(|e| SpawnError::Process(e.to_string()))?;
+        let mut out = child
+            .stdout
+            .take()
+            .ok_or_else(|| SpawnError::Process("child stdout missing".to_string()))?;
+        let mut err = child
+            .stderr
+            .take()
+            .ok_or_else(|| SpawnError::Process("child stderr missing".to_string()))?;
+        let out_task = tokio::spawn(async move {
+            let mut buf = Vec::new();
+            out.read_to_end(&mut buf).await.map(|_| buf)
+        });
+        let err_task = tokio::spawn(async move {
+            let mut buf = Vec::new();
+            err.read_to_end(&mut buf).await.map(|_| buf)
+        });
+
+        let finished = tokio::select! {
+            status = child.wait() => Some(status),
+            killed = kill_rx => {
+                // A dropped sender is no kill: it runs to its end.
+                if killed.is_ok() {
+                    if let Err(e) = tokio::task::spawn_blocking(move || group.stop()).await {
+                        tracing::debug!("docker spawn_cancellable: stopping its group: {e}");
+                    }
+                    if let Err(e) = child.start_kill() {
+                        tracing::debug!("docker spawn_cancellable: start_kill (already exited?): {e}");
+                    }
+                }
+                None
+            }
+        };
+        let status = match finished {
+            Some(status) => status,
+            None => child.wait().await,
+        };
+        let exit_code = status.map(|s| s.code().unwrap_or(-1)).unwrap_or(-1);
+
+        let stdout = out_task
+            .await
+            .map_err(|e| SpawnError::Process(format!("stdout task: {e}")))?
+            .map_err(|e| SpawnError::Process(format!("stdout drain: {e}")))?;
+        let stderr = err_task
+            .await
+            .map_err(|e| SpawnError::Process(format!("stderr task: {e}")))?
+            .map_err(|e| SpawnError::Process(format!("stderr drain: {e}")))?;
+        Ok(SpawnResult {
+            stdout: String::from_utf8_lossy(&stdout).to_string(),
+            stderr: String::from_utf8_lossy(&stderr).to_string(),
+            exit_code,
+        })
+    }
+
     async fn spawn_raw(
         &self,
         command: String,
@@ -252,7 +351,10 @@ impl LongRunningSpawner for DockerLongRunningSpawner {
         // *before* the container id so `docker exec` applies them to
         // the server process. `build_exec_args` handles both layers in
         // one pass.
-        let docker_args = self.inner.build_exec_args(command, args, cwd, true, &env);
+        // Recorded in the container, so stopping the server stops it (and
+        // what it started) there: the `docker` client's death does not.
+        let (group, (cmd, cargs)) = self.inner.recorded(command, args);
+        let docker_args = self.inner.build_exec_args(&cmd, &cargs, cwd, true, &env);
 
         let child = Command::new(resolve_program("docker").as_ref())
             .args(&docker_args)
@@ -264,7 +366,7 @@ impl LongRunningSpawner for DockerLongRunningSpawner {
             .spawn()
             .map_err(|e| SpawnError::Process(e.to_string()))?;
 
-        Ok(StdioChild::from_tokio_child(child, false))
+        Ok(StdioChild::from_tokio_child(child, false).with_host_group(group))
     }
 
     async fn command_exists(&self, command: &str) -> bool {

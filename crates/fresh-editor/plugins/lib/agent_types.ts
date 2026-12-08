@@ -40,8 +40,9 @@ export interface AgentResumeSpec {
     // conversation began, so there is nothing to resume (the editor offers a
     // restart instead). `configDir` is the agent's own config folder.
     transcriptFor?: (cwd: string, id: string, configDir: string) => string;
-    // That config folder, from the environment and the home folder.
-    configDir?: (env: (name: string) => string, home: string) => string;
+    // That config folder: the environment variable `env` names, else `home`
+    // under the home folder.
+    configDir?: { env: string; home: string };
   };
   // `byId` rejoins a known session (`{id}`), for a session found on disk
   // rather than launched by Fresh; `idPattern` is what such an id looks like.

@@ -16,6 +16,7 @@ use fresh::config::Config;
 use fresh::workspace::{find_workspace_file_by_root, Workspace};
 use std::fs;
 use std::path::{Path, PathBuf};
+use fresh::model::filesystem::Canonical;
 
 /// Every `file_states` key across all splits of the project's workspace.
 fn persisted_state_keys(project_dir: &Path) -> Vec<PathBuf> {
@@ -186,7 +187,7 @@ fn test_quit_without_workspace_save_flushes_file_state_only() {
     use fresh::workspace::PersistedFileWorkspace;
 
     let temp = tempfile::TempDir::new().unwrap();
-    let base = temp.path().canonicalize().unwrap();
+    let base = temp.path().canonical().unwrap();
     let (dir_context, _data_pin) = isolated_dir_context(&base);
     let root = base.join("proj");
     fs::create_dir(&root).unwrap();

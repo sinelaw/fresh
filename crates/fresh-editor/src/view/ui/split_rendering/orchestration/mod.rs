@@ -829,22 +829,11 @@ fn render_composite_split(
     // because it's the only place where both the CompositeViewState and the
     // correct viewport height exist.
     if let Some(hunk_index) = initial_focus_hunk {
-        let mut hunk_count = 0usize;
-        let target_row = composite.alignment.rows.iter().position(|row| {
-            if row.row_type == crate::model::composite_buffer::RowType::HunkHeader {
-                let hit = hunk_count == hunk_index;
-                hunk_count += 1;
-                hit
-            } else {
-                false
-            }
-        });
-        if let Some(row) = target_row {
-            let viewport_height = content_rect.height.saturating_sub(1) as usize;
-            let context_above = viewport_height / 3;
-            view_state.cursor_row = row;
-            view_state.scroll_row = row.saturating_sub(context_above);
-        }
+        let viewport_height = content_rect
+            .height
+            .saturating_sub(crate::app::composite_nav::COMPOSITE_HEADER_HEIGHT)
+            as usize;
+        crate::app::composite_nav::focus_hunk(composite, view_state, hunk_index, viewport_height);
     }
 
     render_composite_buffer(

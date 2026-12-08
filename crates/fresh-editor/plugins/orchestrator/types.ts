@@ -23,15 +23,12 @@ export type AgentState = "working" | "blocked" | "done" | "idle" | "unknown";
 export type CompletionItem = { value: string; kind?: "history" };
 
 export interface AgentSession {
-  // Editor's stable session id.
-  id: number;
-  // Durable workspace identity (`ws-…`) reported by the host window.
-  // Unlike `root` it distinguishes co-tenant workspaces sharing one
-  // project root (e.g. a tab extracted to a new workspace), so manual
-  // renames are keyed by it. Undefined for rows without a live window
-  // (discovered worktrees, pending placeholders) and for legacy
-  // workspace files that predate stable ids.
-  stableId?: string;
+  // Its window's id: the workspace's durable identity (`ws-…`), the same
+  // after a restart. Unlike `root` it distinguishes co-tenant workspaces
+  // sharing one project root (e.g. a tab extracted to a new workspace), so
+  // manual renames are keyed by it. A discovered worktree has no window:
+  // its row's id is minted by `discoveredIdFor` (see `ownsWindow`).
+  id: WindowId;
   // Resolved display name shown in the dock. Computed by
   // `workspaceDisplayName` from three sources, most-specific first: a
   // manual rename (`renameWorkspace`, persisted per workspace), else an
@@ -43,19 +40,11 @@ export interface AgentSession {
   // no terminal to track — kept separate from `label` so the resolver can
   // recompute the display name without losing the host's own name.
   hostLabel: string;
-  // Last-seen terminal tab title (combined foreground process + OSC title,
-  // the same string shown on the terminal's tab). Drives the auto-name
-  // when the workspace hasn't been manually renamed. `undefined` until the
-  // session's terminal reports a non-default title.
+  // Its terminal's title as the server reads it (the foreground program
+  // and the title it set, as the terminal's tab shows them; the agent's
+  // terminal, else its first). Drives the auto-name when the workspace
+  // hasn't been manually renamed. `undefined` until the server reports one.
   terminalTitle?: string;
-  // Latest explicit OSC activity signal from the session's terminal (OSC
-  // 133 command markers / OSC 9;4 progress): `true` = a command/task is
-  // running, `false` = it has finished. When set, this is authoritative for
-  // the working/idle indicator (see `sessionState`), so an agent that goes
-  // quiet mid-command still reads "working" and a finished one flips to
-  // idle at once. `undefined`/`null` ⇒ no signal, fall back to output
-  // timing.
-  oscRunning?: boolean | null;
   // Absolute filesystem root.
   root: string;
   // Canonical project root this session belongs to (set at
@@ -69,29 +58,14 @@ export interface AgentSession {
   sharedWorktree: boolean;
   // The terminal id Orchestrator spawned in this session, if any.
   terminalId: number | null;
-  // Coarse activity, recomputed from `lastOutputAt` at render time
-  // (see `sessionState`). Not authoritative on its own — the timestamp
-  // is. ("active" — the focused window — is computed separately from
-  // `editor.activeWindow()`.)
+  // Coarse activity, as `sessionState` last read it from the server's
+  // reading. Not authoritative on its own. ("active" — the focused window —
+  // is computed separately from `editor.activeWindow()`.)
   state: AgentState;
-  // Wall-clock ms of the most recent terminal_output for this session,
-  // or null if it has never produced output (or has no terminal). This
-  // is the real signal; `state` is just `Date.now() - lastOutputAt`
-  // bucketed against IDLE_AFTER_MS.
+  // When its terminals last printed (epoch ms), as the workspace server
+  // reads them; null before any did. Feeds the dock's recency order; the
+  // state itself is the server's reading (`sessionState`).
   lastOutputAt: number | null;
-  // The last few non-blank lines the agent terminal printed, oldest
-  // first (capped at RECENT_LINES). `sessionState` matches these against
-  // BLOCKED_PATTERNS to tell a "waiting on you" prompt from plain idle.
-  recentLines?: string[];
-  // The bottom of the agent terminal's visible screen (its last
-  // RECENT_LINES non-blank rows), read once it has gone quiet. A full-screen
-  // TUI parks its cursor at the top of its own UI after drawing, so the
-  // cursor row `recentLines` is built from never holds its prompt — this
-  // does. Cleared by new output; `screenTailPending` while a read waits.
-  // When there is one it alone is searched for a question: the cursor-row
-  // history keeps lines from screens a TUI has long since redrawn over.
-  screenTail?: string[];
-  screenTailPending?: boolean;
   // What the agent says about itself, when it says anything: Claude Code
   // keeps its status (`busy`, `waiting` with why, `idle`) in its session
   // registry, read for each local workspace by `refreshAgentReports`. While
@@ -107,12 +81,10 @@ export interface AgentSession {
     since: number;
     pid: number;
   };
-  // `true` once the agent has produced a sustained burst of output
-  // (≥ WORK_MIN_MS) while its window was NOT the active one — i.e.
-  // there is something the user hasn't seen yet. Cleared on activation.
-  workedSinceSeen?: boolean;
-  // Start of the current output burst (ms), for the WORK_MIN_MS check.
-  burstStartAt?: number;
+  // The agent reported a turn ending while another window was in front
+  // (`turnEndedUnseen`): unseen work the server cannot know of, as it does
+  // not read the agent's report. Seeing the window clears it.
+  reportedUnseen?: boolean;
   // The state `sweepAttention` last saw for this session, so a change
   // into blocked/done is announced exactly once per transition.
   notifiedState?: AgentState;
@@ -125,7 +97,7 @@ export interface AgentSession {
   createdAt: number;
   // `true` when this row is a worktree discovered on disk (via
   // `git worktree list`) that has no live editor window yet.
-  // Discovered rows carry a synthetic negative `id`, no
+  // Discovered rows carry a row id (`discoveredIdFor`), no
   // `terminalId`, and dive by *attaching* a new session to
   // `root` rather than switching to an existing window. They are
   // dropped from `orchestratorSessions` the moment a real window
@@ -366,15 +338,50 @@ export interface DockFolder {
   parent: string | null; // parent folder id; null = top level
 }
 
-// The rule set in force: where it came from and its version, for
-// `explainState` and the CLI's `agent explain`.
-export interface DetectionRules {
+// The rules the workspace server reads terminals by, as it reports them
+// (`detection.load`, the `detection.rules` event): where they came from and
+// their version, for `explainState` and the CLI's `agent explain`.
+export interface DetectionReport {
   version: number;
   source: "built-in" | "file" | "url";
-  blocked: string[];
-  workMinMs?: number;
-  idleAfterMs?: number;
-  recentLines?: number;
+  rules: number;
+  idle_after_ms: number;
+  work_min_ms: number;
+  recent_lines: number;
+  // The rules file the server could not use, by name.
+  problem: string | null;
+  // What loading them said, to show the user.
+  messages?: { level: "warn" | "info"; text: string }[];
+}
+
+// A terminal as the workspace server reads it (an entry of a workspace
+// status's `terminals`).
+export interface ServerTerminal {
+  id: number;
+  name: string;
+  agent: boolean;
+  // What runs, as its tab reads: the foreground program and the title it set.
+  title: string;
+  state: "working" | "waiting" | "done" | "idle" | "unknown" | "exited";
+  bells: number;
+  // The line on its screen that reads as a question, and the rule that read it so.
+  question: { line: string; rule: string; index: number } | null;
+  // Its screen's last lines with anything on them, once it is quiet.
+  lines: string[];
+  // When it last printed (epoch ms).
+  output_at: number | null;
+  // Shell integration's word: a command runs (true) or the last one ended.
+  osc: boolean | null;
+  // It did work nobody has seen (`workspace.seen` sees it).
+  worked: boolean;
+}
+
+// What the server reads of a workspace's terminals: the state they decide
+// (its status's `agent`), the terminal that decided it, and all of them.
+export interface ServerReading {
+  state: ServerTerminal["state"];
+  terminal: ServerTerminal | null;
+  terminals: ServerTerminal[];
 }
 
 // The decision chain behind a session's state, in plain words, so a wrong
@@ -561,12 +568,12 @@ export interface CloneJob {
 // dock is closed, except `showUnfocused`, which opens it.
 export interface DockView {
   // The rows it lists, in order; null while it is closed.
-  rows(): readonly number[] | null;
+  rows(): readonly WindowId[] | null;
   // Its width in columns; 0 while it is closed.
   cols(): number;
   redraw(): void;
   // Highlight a workspace's row.
-  select(id: number): void;
+  select(id: WindowId): void;
   // Redraw it with the active window's row highlighted.
   followActive(): void;
   // Open it if it is closed, without taking the keyboard from the editor.

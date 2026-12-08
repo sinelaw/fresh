@@ -1,0 +1,182 @@
+/* ==FreshSkin==
+@id           slate
+@name         Slate
+@description  Calm neutrals, Inter and one indigo accent: the work in an inset card on a quiet frame
+@author       Fresh
+@frame        full
+@scale        1
+@editor-theme theme.json
+==/FreshSkin== */
+
+/* Inter, a variable font (weights 400–600 in one file), bundled as its Latin
+   and Latin Extended subsets so the skin needs no network. Its copyright and
+   licence (SIL Open Font License 1.1) are in fonts/OFL.txt. */
+@font-face { font-family: "Inter Skin"; font-style: normal; font-weight: 400 600; font-display: block;
+  src: url(fonts/inter-latin.woff2) format("woff2");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD; }
+@font-face { font-family: "Inter Skin"; font-style: normal; font-weight: 400 600; font-display: block;
+  src: url(fonts/inter-latin-ext.woff2) format("woff2");
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C4, U+2113, U+2C60-2C7F, U+A720-A7FF; }
+
+/* Slate — a calm, modern workspace. The window is a quiet
+   frame (the top bar, the explorer, the status line) a shade darker than
+   the buffer, and the work sits in it as one card: rounded, a hairline
+   round it. Nothing is boxed that need not be: rows and tabs are soft pills
+   that show only when hovered or chosen, pop-ups are big rounded sheets
+   with a deep shadow, and the one colour is an indigo. Every shade is
+   mixed from the editor theme's ground and ink, so the skin follows a light
+   theme as well as its own dark one. */
+
+/* ---- palette and type ---------------------------------------------------- */
+.skin-slate body {
+  --sl-indigo: #5e6ad2;
+  --sl-indigo-hi: #7079e6;
+  --sl-frame: color-mix(in oklab, var(--bg), black 6%);
+  --sl-card: var(--bg);
+  --sl-raised: color-mix(in oklab, var(--bg), var(--fg) 4.5%);
+  --sl-line: color-mix(in srgb, var(--fg) 8%, transparent);
+  --sl-line-strong: color-mix(in srgb, var(--fg) 13%, transparent);
+  --sl-hover: color-mix(in srgb, var(--fg) 5%, transparent);
+  --sl-chosen: color-mix(in srgb, var(--fg) 8%, transparent);
+  --sl-tint: color-mix(in srgb, var(--sl-indigo) 22%, transparent);
+  --sl-ink-2: color-mix(in oklab, var(--fg) 72%, var(--bg));
+  --sl-ink-3: color-mix(in oklab, var(--fg) 52%, var(--bg));
+  --sl-ring: 0 0 0 3px color-mix(in srgb, var(--sl-indigo) 28%, transparent);
+  --sl-sheet-shadow: 0 0 0 1px rgba(0, 0, 0, .18), 0 16px 48px rgba(0, 0, 0, .38), 0 4px 12px rgba(0, 0, 0, .22);
+  --ui-font: "Inter Skin", "Inter", "Inter Variable", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --doc-font: var(--ui-font);
+  background: var(--sl-frame);
+  accent-color: var(--sl-indigo);
+  font-feature-settings: "cv11", "ss03";
+  -webkit-font-smoothing: antialiased;
+}
+.skin-slate :is(#topbar, #left-dock, #sidebar, #right-dock, #bar, #dock, #status, .tabs, #prompt, #popup, .ctxmenu, .panel-dialog, .float-box) {
+  --panel: var(--sl-frame); --border: var(--sl-line); --muted: var(--sl-ink-3); --faint: color-mix(in oklab, var(--fg) 36%, var(--bg));
+  --accent: var(--sl-indigo); --on-accent: #fff; --emphasis: var(--fg); --link: var(--sl-indigo-hi);
+  --popup-bg: var(--sl-raised); --popup-fg: var(--fg); --popup-border: var(--sl-line-strong); --shadow: rgba(0, 0, 0, .45);
+  --control-bg: var(--sl-hover); --control-fg: var(--fg); --hover-bg: var(--sl-hover);
+  --sel-bg: var(--sl-chosen); --sel-fg: var(--fg); --sel-inactive-bg: var(--sl-hover);
+  --status-bg: var(--sl-frame); --status-fg: var(--sl-ink-3);
+}
+
+/* ---- the frame: top bar, the card, the status line ----------------------- */
+.skin-slate #topbar { padding: 6px 12px; gap: 10px; background: var(--sl-frame); border-bottom: 0; min-height: 36px; }
+.skin-slate #topbar .brand { color: var(--fg); font-weight: 600; letter-spacing: -.01em; }
+.skin-slate .mtop { color: var(--sl-ink-2); padding: 3px 8px; border-radius: 6px; }
+.skin-slate .mtop:hover, .skin-slate .mtop.open { background: var(--sl-chosen); color: var(--fg); }
+.skin-slate #ws-name { color: var(--sl-ink-3); }
+.skin-slate #topbar .hint { color: var(--sl-ink-3); font-size: var(--ui-font-xs); }
+.skin-slate #skin-btn { border: 1px solid var(--sl-line-strong); border-radius: 6px; padding: 1px 10px; background: var(--sl-hover); color: var(--sl-ink-2); }
+.skin-slate #skin-btn:hover { color: var(--fg); background: var(--sl-chosen); }
+
+.skin-slate #main { padding: 0 8px 0 0; gap: 0; }
+.skin-slate #work { margin: 0 0 0 8px; background: var(--sl-card); border: 1px solid var(--sl-line); border-radius: 10px; overflow: hidden;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, .12); }
+.skin-slate #status { background: var(--sl-frame); color: var(--sl-ink-3); border-top: 0; padding: 5px 14px 6px; font-size: var(--ui-font-xs); }
+.skin-slate #status .click { border-radius: 5px; padding-inline: 6px; }
+.skin-slate #status .click:hover { background: var(--sl-chosen); color: var(--fg); }
+
+/* ---- the explorer and the other side panels: on the frame, no walls ------ */
+.skin-slate :is(#left-dock, #sidebar) { background: var(--sl-frame); border: 0; }
+.skin-slate :is(#right-dock, #bar, #dock) { background: var(--sl-card); border-color: var(--sl-line); }
+.skin-slate .panel-sidebar { border-bottom-color: var(--sl-line); }
+.skin-slate .panel-head { text-transform: none; font-size: var(--ui-font-sm); font-weight: 500; color: var(--sl-ink-3); padding: 6px 12px 4px 14px; letter-spacing: 0; }
+.skin-slate .panel-head .x { border-radius: 5px; }
+.skin-slate .ui-list-row { height: 28px; margin: 0 8px; padding: 0 8px; border-radius: 6px; color: var(--sl-ink-2); }
+.skin-slate .ui-list-row:hover { background: var(--sl-hover); color: var(--fg); }
+.skin-slate .ui-list-row.sel { background: var(--sl-chosen); color: var(--fg); }
+.skin-slate .ui-list:focus :is(.ui-list-row.sel, .ui-list-row.marked) { background: var(--sl-chosen); color: var(--fg); box-shadow: inset 0 0 0 1px var(--sl-line-strong); }
+.skin-slate .ui-list-row.sticky { background: var(--sl-frame); }
+
+/* ---- tabs: soft pills in the card's head ---------------------------------- */
+.skin-slate :is(.pane .tabs, .dock-tabs) { background: var(--sl-card); min-height: 38px; align-items: center; padding: 0 6px; gap: 2px;
+  box-shadow: inset 0 -1px 0 var(--sl-line); }
+.skin-slate .tab { padding: 4px 8px 4px 10px; margin: 5px 0; border: 1px solid transparent; border-radius: 6px; color: var(--sl-ink-3); line-height: 18px; }
+.skin-slate .tab:hover { background: var(--sl-hover); color: var(--sl-ink-2); }
+.skin-slate .tab.active { background: var(--sl-hover); color: var(--sl-ink-2); border-color: var(--sl-line); }
+.skin-slate .pane.active .tab.active { border-top-color: var(--sl-line-strong); border-color: var(--sl-line-strong); background: var(--sl-chosen); color: var(--fg); }
+.skin-slate .tab .x { border-radius: 4px; padding: 0 2px; }
+.skin-slate .tab .x:hover { background: var(--sl-chosen); }
+.skin-slate .split > .sash { border-color: var(--sl-line); }
+
+/* ---- the buffer: a thin, rounded scrollbar ------------------------------- */
+.skin-slate .scrollbar { width: 10px; background: transparent; box-shadow: none; }
+.skin-slate .thumb { left: 3px; right: 3px; border-radius: 4px; background: color-mix(in srgb, var(--fg) 14%, transparent); }
+.skin-slate .thumb:hover { background: color-mix(in srgb, var(--fg) 26%, transparent); }
+
+/* ---- the palette: a command menu --------------------------------------- */
+.skin-slate #prompt { top: 12vh; width: min(640px, 92vw); background: var(--sl-raised); border: 1px solid var(--sl-line-strong); border-radius: 12px;
+  box-shadow: var(--sl-sheet-shadow); overflow: hidden; }
+.skin-slate #prompt .bar { padding: 4px 6px 4px 16px; gap: 10px; border-bottom: 1px solid var(--sl-line); min-height: 48px; }
+.skin-slate #prompt .label { color: var(--sl-ink-3); }
+.skin-slate #prompt input { background: transparent; border: 0; padding: 10px 4px; font: 400 var(--ui-font-lg) var(--ui-font); color: var(--fg); }
+.skin-slate #prompt .list { padding: 6px 0; }
+.skin-slate #prompt .item { min-height: 36px; align-items: center; margin: 0 6px; padding: 0 12px; border-radius: 8px; font-size: var(--ui-font-size); color: var(--sl-ink-2); }
+.skin-slate #prompt .item.sel { background: var(--sl-chosen); color: var(--fg); }
+.skin-slate #prompt .item .d { color: var(--sl-ink-3); font-size: var(--ui-font-xs); }
+.skin-slate #prompt .hint { padding: 7px 16px; border-top: 1px solid var(--sl-line); color: var(--sl-ink-3); background: color-mix(in oklab, var(--sl-raised), black 6%); }
+
+/* ---- menus and pop-ups: rounded sheets -------------------------------------- */
+.skin-slate .ctxmenu { background: var(--sl-raised); border: 1px solid var(--sl-line-strong); border-radius: 8px; padding: 4px; box-shadow: var(--sl-sheet-shadow); }
+.skin-slate .ctxmenu .menu-item { border-radius: 5px; min-height: 28px; padding-top: 0; padding-bottom: 0; align-items: center; }
+.skin-slate .ctxmenu .menu-item.hi { background: var(--sl-chosen); color: var(--fg); }
+.skin-slate .ctxmenu .menu-item .keys { color: var(--sl-ink-3); }
+.skin-slate .ctxmenu .menu-item.disabled { color: var(--faint); }
+.skin-slate .ctxmenu hr { border: 0; border-top: 1px solid var(--sl-line); margin: 4px -4px; }
+.skin-slate .ctxmenu.attached { --attached-radius: 8px; }
+.skin-slate .ctxmenu.attached.of-field { background: var(--sl-raised); padding: 4px; }
+.skin-slate #popup { background: var(--sl-raised); border: 1px solid var(--sl-line-strong); border-radius: 8px; box-shadow: var(--sl-sheet-shadow); }
+
+/* ---- dialogs: a dimmed, blurred page behind a rounded sheet --------------- */
+.skin-slate :is(.backdrop, .float-layer.scrim) { background: rgba(0, 0, 0, .42); backdrop-filter: blur(1.5px); }
+.skin-slate :is(.panel-dialog, .float-box) { background: var(--sl-raised); border: 1px solid var(--sl-line-strong); border-radius: 12px; box-shadow: var(--sl-sheet-shadow); overflow: hidden; }
+.skin-slate .float-box.frameless { background: var(--sl-card); border: 0; border-radius: 0; box-shadow: none; }
+.skin-slate .float-head { padding: 10px 16px; border-bottom: 1px solid var(--sl-line); font-weight: 500; }
+.skin-slate .float-title { font-weight: 500; }
+.skin-slate .float-close { border-radius: 5px; }
+.skin-slate .panel-dialog .panel-head { padding: 10px 16px; border-bottom: 1px solid var(--sl-line); color: var(--fg); font-weight: 500; }
+
+/* ---- controls ------------------------------------------------------------ */
+.skin-slate :is(.ui-button, .wbutton) { border-radius: 6px; padding: 3px 12px; background: var(--sl-hover); border: 1px solid var(--sl-line-strong); color: var(--fg); font-weight: 500; }
+.skin-slate :is(.ui-button, .wbutton):hover { background: var(--sl-chosen); }
+.skin-slate :is(.ui-button.primary, .wbutton.primary) { background: var(--sl-indigo); border-color: color-mix(in oklab, var(--sl-indigo), white 12%); color: #fff;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, .25), inset 0 1px 0 rgba(255, 255, 255, .12); }
+.skin-slate :is(.ui-button.primary, .wbutton.primary):hover { background: var(--sl-indigo-hi); }
+.skin-slate .wbutton.danger { color: var(--error); }
+.skin-slate .wbutton.bare { background: none; border-color: transparent; }
+.skin-slate :is(.ui-input, .ui-select, .ui-field-button, .wfield, .wdropdown-value, .wcombo) { background: color-mix(in srgb, var(--fg) 3%, transparent);
+  border: 1px solid var(--sl-line-strong); border-radius: 6px; }
+.skin-slate :is(.ui-input, .ui-select, .wfield, .wdropdown-value):focus { border-color: var(--sl-indigo); box-shadow: var(--sl-ring); outline: none; }
+.skin-slate .ui-toggle.on { background: var(--sl-indigo); border-color: var(--sl-indigo); }
+
+/* ---- plugins' panels (the panel kit, .w*) ------------------------------------ */
+.skin-slate .wlabel.title { font-weight: 600; letter-spacing: -.01em; }
+.skin-slate .wlabel.heading { font-weight: 500; color: var(--sl-ink-2); }
+.skin-slate .wlabel.note { color: var(--sl-ink-3); }
+.skin-slate :is(.wlist-row, .wtree-row) { border-radius: 6px; }
+.skin-slate :is(.wlist-row, .wtree-row):hover { background: var(--sl-hover); }
+.skin-slate :is(.wlist-row.sel, .wtree-row.sel) { background: var(--sl-chosen); color: inherit; }
+.skin-slate :is(.wlist:focus .wlist-row.sel, .wtree:focus .wtree-row.sel) { background: var(--sl-chosen); color: inherit; box-shadow: inset 0 0 0 1px var(--sl-line-strong); }
+.skin-slate .wsection { border: 1px solid var(--sl-line); border-radius: 8px; }
+.skin-slate .wsection > legend { color: var(--sl-ink-3); font-weight: 500; }
+.skin-slate :is(.wdivider, .wboard-rule, .wtabs, .wtree-header) { border-color: var(--sl-line); }
+.skin-slate .wtree.cards .wtree-row { border: 1px solid var(--sl-line); border-radius: 8px; background: var(--sl-raised); }
+.skin-slate .whint kbd { border: 1px solid var(--sl-line-strong); border-bottom-width: 1px; border-radius: 4px; background: var(--sl-hover); color: var(--sl-ink-2);
+  font: 500 var(--ui-font-xs) var(--ui-font); padding: 0 5px; }
+.skin-slate .whint { color: var(--sl-ink-3); }
+.skin-slate .wtab { border-radius: 6px; padding-inline: .8em; }
+.skin-slate .wdropdown-options { background: var(--sl-raised); border: 1px solid var(--sl-line-strong); border-radius: 8px; box-shadow: var(--sl-sheet-shadow); padding: 4px; }
+.skin-slate .wdropdown-option { border-radius: 5px; }
+.skin-slate .wdropdown-option.sel { background: var(--sl-chosen); color: inherit; }
+
+/* ---- the Workboard: soft columns of raised cards ------------------------------ */
+.skin-slate .wboard-col { background: color-mix(in srgb, var(--fg) 2%, transparent); border-radius: 10px; }
+.skin-slate .wboard-head { font-weight: 500; color: var(--sl-ink-2); }
+.skin-slate .wboard-card { background: var(--sl-raised); border: 1px solid var(--sl-line); border-radius: 8px; box-shadow: 0 1px 2px rgba(0, 0, 0, .14); }
+.skin-slate .wboard-card:hover { border-color: var(--sl-line-strong); }
+.skin-slate .wboard-card.sel { border-color: var(--sl-indigo); background: var(--sl-raised); box-shadow: var(--sl-ring); }
+.skin-slate :is(.wboard.focused, .wboard:focus) .wboard-card.sel { background: color-mix(in oklab, var(--sl-raised), var(--sl-indigo) 10%); color: inherit; }
+.skin-slate .wboard-empty { color: var(--sl-ink-3); }
+
+/* ---- the lost-server notice ------------------------------------------------- */
+.skin-slate .lost-server-box { border-radius: 12px; border: 1px solid var(--sl-line-strong); box-shadow: var(--sl-sheet-shadow); }

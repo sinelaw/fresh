@@ -5,10 +5,10 @@
 
 import { PathPicker } from "../lib/pickers.ts";
 import { FloatingWidgetPanel, type WidgetEvt, type WidgetSpec, button, col, endRow, flexSpacer, label, radio, row, spacer } from "../lib/widgets.ts";
-import { FORM_LABEL_W, NOTE_STYLE, WARN_STYLE, applyTextChange, field, fieldColumnRow, fieldOf, footerRule, formLabel, splitLabel, withAccel } from "./form_widgets.ts";
-import { type Machines, machineById, newMachineId, removeMachine, sshTargetParts, testMachine, unaddedSshHosts, upsertMachine } from "./machines.ts";
+import { FORM_LABEL_W, NOTE_STYLE, WARN_STYLE, applyTextChange, field, fieldColumnRow, fieldOf, footerRule, formLabel, readout, splitLabel } from "./form_widgets.ts";
+import { type Machines, machineById, newMachineId, refreshSshHosts, removeMachine, sshTargetParts, testMachine, unaddedSshHosts, upsertMachine } from "./machines.ts";
 import { type Projects, browseSource } from "./repositories.ts";
-import { type SshConfigHost, parseSshTarget, sshConfigHosts, sshResolvedTarget } from "./ssh.ts";
+import { parseSshTarget, sshResolvedTarget } from "./ssh.ts";
 import { type Field, type Machine, type MachineKind, type MachineTest } from "./types.ts";
 import { agoText, parentDir, tildePath } from "./util.ts";
 
@@ -37,9 +37,6 @@ export function createMachineDialog(machines: Machines, projects: Projects): Mac
 interface MachineDialogState {
   id: string | null;
   kind: MachineKind;
-  // The hosts `~/.ssh/config` names: a Host that is one of them shows what
-  // it resolves to.
-  hosts: SshConfigHost[];
   // The last test before this form opened; a test run here replaces it.
   lastTest: MachineTest | null;
   // Remove… was pressed and waits for a yes.
@@ -88,7 +85,6 @@ export function openMachineDialog(
   const d: MachineDialogState = {
     id: existing?.id ?? null,
     kind: m?.kind ?? "ssh",
-    hosts: sshConfigHosts(),
     lastTest: existing?.lastTest ?? null,
     confirmRemove: false,
     name: fieldOf(m?.name ?? ""),
@@ -128,6 +124,10 @@ export function openMachineDialog(
     onClose,
   };
   md.dialog = d;
+  // A Host that `~/.ssh/config` names shows what it resolves to.
+  void refreshSshHosts(md.machines).then((changed) => {
+    if (changed && md.dialog === d) renderMachineDialog(md);
+  });
   md.panel = new FloatingWidgetPanel();
   md.panel.mount(buildMachineDialogSpec(md), {
     widthPct: MACHINE_DIALOG_WIDTH_PCT,
@@ -235,7 +235,7 @@ function buildMachineDialogSpec(md: MachineDialog): WidgetSpec {
         combo: d.id === null && unaddedSshHosts(md.machines).length > 0,
       }),
     );
-    const h = d.hosts.find((x) => x.alias === d.target.value.trim());
+    const h = md.machines.sshHosts.find((x) => x.alias === d.target.value.trim());
     if (h) children.push(machineFact("machine.resolves_to", [{ text: sshResolvedTarget(h) }]));
     // The key file: typed, or picked with the shared browser beside it. The
     // field fills what the row leaves beside the button — the host sizes it
@@ -257,7 +257,7 @@ function buildMachineDialogSpec(md: MachineDialog): WidgetSpec {
   children.push(
     ...field(editor.t("machine.path"), d.path, { key: "machine-path" }),
     machineFact("machine.last_test", machineTestSegments(d)),
-    fieldColumnRow(withAccel(button(editor.t("machine.btn_test"), { key: "machine-test" }), "^T")),
+    fieldColumnRow(button(editor.t("machine.btn_test"), { key: "machine-test", hint: "Ctrl+T" })),
   );
   if (d.test.state === "fail" && d.test.detail) {
     children.push(label(d.test.detail, { labelWidth: FORM_LABEL_W, style: NOTE_STYLE, wrap: true }));
@@ -271,10 +271,10 @@ function buildMachineDialogSpec(md: MachineDialog): WidgetSpec {
   children.push(spacer(0), footerRule(), spacer(0));
   if (d.confirmRemove) {
     children.push(
-      label(`  ⚠ ${editor.t("machine.remove_confirm", { name: d.name.value.trim() })}`, {
+      row(spacer(2), label(`⚠ ${editor.t("machine.remove_confirm", { name: d.name.value.trim() })}`, {
         style: WARN_STYLE,
         wrap: true,
-      }),
+      })),
       endRow(
         button(editor.t("form.btn_cancel_short"), { key: "machine-remove-no" }),
         spacer(3),
@@ -287,24 +287,24 @@ function buildMachineDialogSpec(md: MachineDialog): WidgetSpec {
   const save = button(editor.t("machine.btn_save"), {
     intent: "primary",
     key: "machine-save",
+    hint: "Ctrl+Enter",
   });
   // Remove on the left, away from Save; Cancel and Save on the right.
   children.push(row(
     spacer(2),
     ...(isNew ? [] : [button(editor.t("machine.btn_remove_more"), { intent: "danger", key: "machine-remove" })]),
     flexSpacer(),
-    withAccel(button(editor.t("form.btn_cancel_short"), { key: "machine-cancel" }), "Esc"),
+    button(editor.t("form.btn_cancel_short"), { key: "machine-cancel", hint: "Esc" }),
     spacer(3),
-    withAccel(save, "^⏎"),
+    save,
     spacer(2),
   ));
   return col(...children);
 }
 
-// A read-only row in the form's label column: `Label: value`, no brackets.
-// The value is one column in, where a field's text starts after its `[`.
+// A read-only row on the form's grid: `Label: value`, no brackets.
 function machineFact(key: string, value: StyledSegment[]): WidgetSpec {
-  return label([{ text: `${formLabel(key).padStart(FORM_LABEL_W)}:  ` }, ...value]);
+  return readout(formLabel(key), value);
 }
 
 // The last test: one running now, the answer it gave, or the one before.

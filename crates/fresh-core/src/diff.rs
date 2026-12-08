@@ -430,6 +430,28 @@ fn lcs_diff(old: &[u32], new: &[u32], old_base: u32, new_base: u32, out: &mut Ve
     }
 }
 
+/// What `compareBuffers` gives for two texts read at `left_version` and
+/// `right_version`: their hunks ([`compare_texts`]), line counts and
+/// lengths. The editor and the workspace server (`doc.compare`) both build
+/// it here.
+pub fn compare(
+    left: &[u8],
+    right: &[u8],
+    left_version: u64,
+    right_version: u64,
+) -> crate::api::CompareResult {
+    let lines = |text: &[u8]| text.split_inclusive(|b| *b == b'\n').count() as u32;
+    crate::api::CompareResult {
+        hunks: compare_texts(left, right),
+        left_lines: lines(left),
+        right_lines: lines(right),
+        left_len: left.len(),
+        right_len: right.len(),
+        left_version,
+        right_version,
+    }
+}
+
 /// Diff two texts line by line, in their own bytes, with what a
 /// side-by-side view paints from: each hunk's byte range on both sides, each
 /// changed line's text range, and the part of a changed line that differs

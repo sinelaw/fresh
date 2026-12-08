@@ -21,7 +21,7 @@ pub struct ExpandedSnippet {
 ///
 /// # Examples
 /// ```
-/// use fresh::primitives::snippet::expand_snippet;
+/// use fresh_editor_core::primitives::snippet::expand_snippet;
 ///
 /// // Simple function call
 /// let result = expand_snippet("foo($0)");

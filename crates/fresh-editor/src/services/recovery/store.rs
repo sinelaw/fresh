@@ -34,6 +34,8 @@
 
 use super::storage::RecoveryStorage;
 use super::types::{generate_buffer_id, HotExitEntry, RecoveryEntry, SaveOutcome};
+use crate::model::filesystem::Canonical;
+use fresh_core::WindowId;
 use std::collections::HashSet;
 use std::fs;
 use std::io;
@@ -238,7 +240,7 @@ impl Store {
     /// belong to that root (see [`Self::legacy_entries`]), recorded as last
     /// edited there. Saves they record as interrupted are settled first, and
     /// an entry a save wrote is not listed. Newest first.
-    pub fn recoverable(&self, legacy: Option<(&Path, &HashSet<String>)>) -> Vec<RecoveryEntry> {
+    pub fn recoverable(&self, legacy: Option<(&Path, &HashSet<WindowId>)>) -> Vec<RecoveryEntry> {
         let entries_dir = entries_dir(&self.base);
         let mut entries = Vec::new();
         if let Ok(dir) = fs::read_dir(&entries_dir) {
@@ -304,8 +306,8 @@ impl Store {
     ///
     /// A store whose editor is still running is its live buffers', and is
     /// skipped.
-    fn legacy_entries(&self, root: &Path, known_ids: &HashSet<String>) -> Vec<RecoveryEntry> {
-        let canonical = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+    fn legacy_entries(&self, root: &Path, known_ids: &HashSet<WindowId>) -> Vec<RecoveryEntry> {
+        let canonical = root.canonical().unwrap_or_else(|_| root.to_path_buf());
         let mut own: Vec<PathBuf> = [root, canonical.as_path()]
             .iter()
             .map(|r| {
@@ -322,7 +324,7 @@ impl Store {
 
         let mut entries = Vec::new();
         // Read only if a launch store has a stamped entry to place
-        let mut saved_anywhere: Option<HashSet<String>> = None;
+        let mut saved_anywhere: Option<HashSet<WindowId>> = None;
         for (dir, launch_store) in own
             .into_iter()
             .map(|d| (d, true))
@@ -492,7 +494,7 @@ pub fn all_entries(base: &Path) -> Vec<RecoveryEntry> {
 /// [`super::types::RecoveryMetadata::root`]), held or not: for looking at
 /// what is there, not for restoring.
 pub fn entries_for_root(base: &Path, root: &Path) -> Vec<RecoveryEntry> {
-    let canonical = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+    let canonical = root.canonical().unwrap_or_else(|_| root.to_path_buf());
     all_entries(base)
         .into_iter()
         .filter(|entry| entry.metadata.root.as_deref() == Some(canonical.as_path()))
@@ -625,6 +627,7 @@ fn take_from_legacy_store(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::filesystem::Canonical;
     use crate::services::recovery::types::RecoveryChunk;
     use tempfile::TempDir;
 
@@ -719,7 +722,7 @@ mod tests {
     fn an_old_direct_launch_store_is_read_and_taken_from() {
         let base = TempDir::new().unwrap();
         let root = root(&base);
-        let canonical = root.canonicalize().unwrap();
+        let canonical = root.canonical().unwrap();
         let old = RecoveryStorage::with_dir(
             base.path()
                 .join("default")
@@ -768,7 +771,7 @@ mod tests {
                 Some(1),
                 0,
                 1,
-                ws,
+                ws.map(WindowId::from_string).as_ref(),
                 None,
                 None,
             )
@@ -784,7 +787,7 @@ mod tests {
         );
 
         let store = Store::open(base.path()).unwrap();
-        let known = HashSet::from(["ws-here".to_string()]);
+        let known = HashSet::from([WindowId::from_string("ws-here")]);
         assert_eq!(
             ids(&store.recoverable(Some((&root, &known)))),
             ["mine", "unstamped"]
@@ -858,7 +861,7 @@ mod tests {
         .unwrap();
         let previous = fresh_editor_core::data_dir::set_data_dir_override(Some(data_dir));
 
-        let canonical = root.canonicalize().unwrap();
+        let canonical = root.canonical().unwrap();
         let old = RecoveryStorage::with_dir(
             base.path()
                 .join("default")
@@ -878,7 +881,7 @@ mod tests {
                 Some(1),
                 0,
                 1,
-                stamp,
+                stamp.map(WindowId::from_string).as_ref(),
                 None,
                 None,
             )
@@ -886,7 +889,7 @@ mod tests {
         }
 
         let store = Store::open(base.path()).unwrap();
-        let known = HashSet::from(["ws-here".to_string()]);
+        let known = HashSet::from([WindowId::from_string("ws-here")]);
         let listed = ids(&store.recoverable(Some((&root, &known))));
         fresh_editor_core::data_dir::set_data_dir_override(previous);
         assert_eq!(listed, ["here", "unsaved-window", "unstamped"]);

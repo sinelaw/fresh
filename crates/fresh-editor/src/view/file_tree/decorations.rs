@@ -200,19 +200,13 @@ impl FileExplorerDecorationCache {
     }
 }
 
+/// Lexical: the cache holds only paths under the explorer's root
+/// ([`FileExplorerDecorationCache::rebuild`]), spelled as the tree spells them,
+/// so a directory of that tree is their prefix as written. Resolving either
+/// through a filesystem here would ask this machine about a window's paths
+/// that may be on another.
 fn path_is_strict_child_of(child: &Path, parent: &Path) -> bool {
-    if child == parent {
-        return false;
-    }
-    if child.starts_with(parent) {
-        return true;
-    }
-
-    // Git and the filesystem can disagree on macOS (/var vs /private/var).
-    match (child.canonicalize(), parent.canonicalize()) {
-        (Ok(child), Ok(parent)) => child.starts_with(&parent) && child != parent,
-        _ => false,
-    }
+    child != parent && child.starts_with(parent)
 }
 
 pub fn resolve_explorer_status<'a>(

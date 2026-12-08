@@ -7,10 +7,9 @@ const editor = getEditor();
  * Regression surface for sinelaw/fresh#1971: a `windowEmbed` naming a
  * workspace that has no window yet froze the panel it lived in.
  *
- * The host reads `windowId` as a `u32`. A plugin that embeds a
- * placeholder row — the orchestrator gives one a synthetic negative id
- * until its workspace exists — sent a value that could not deserialise,
- * and the failure was for the *whole spec*: `updateFloatingWidget`
+ * A plugin that embeds a placeholder row — one whose id names no window
+ * yet — once sent a value that could not deserialise, and the failure was
+ * for the *whole spec*: `updateFloatingWidget`
  * logged `invalid spec` and dropped it, so the panel kept painting
  * whatever it last showed. In the picker that was the "Archiving… /
  * Waiting for git…" card, still up long after the archive had finished.
@@ -22,8 +21,8 @@ const editor = getEditor();
  */
 
 const PANEL_ID = 771971;
-// The shape of an orchestrator placeholder id: below every real window.
-const PLACEHOLDER_WINDOW_ID = -1_000_000;
+// A well-formed window id that names no window.
+const PLACEHOLDER_WINDOW_ID: WindowId = "ws-0-0";
 
 function spec(marker: string) {
   return col(

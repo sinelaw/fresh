@@ -409,6 +409,7 @@ fn control(it: &Item, band: &str) -> Node<UiMsg> {
             reveal: fresh_ui::behavior::anchor::Anchor::new(),
             avail_height: None,
             fill: false,
+            hugs: false,
             scrollbar_reveal: None,
             surface: surface.clone(),
             // No markdown document view in a settings control: the settings

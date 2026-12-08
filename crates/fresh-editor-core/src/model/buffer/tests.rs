@@ -1986,6 +1986,7 @@ mod rebuild_pristine_saved_root_tests {
             file_kind: BufferFileKind::new(true, false),
             format: BufferFormat::new(LineEnding::LF, Encoding::Utf8),
             version: 0,
+            journal: None,
             config: BufferConfig::default(),
         }
     }
@@ -2233,6 +2234,7 @@ mod rebuild_pristine_saved_root_tests {
             file_kind: BufferFileKind::new(true, false),
             format: BufferFormat::new(LineEnding::LF, Encoding::Utf8),
             version: 0,
+            journal: None,
             config: BufferConfig::default(),
         }
     }
@@ -2795,6 +2797,7 @@ mod rebuild_pristine_saved_root_tests {
             file_kind: BufferFileKind::new(true, false),
             format: BufferFormat::new(LineEnding::LF, Encoding::Utf8),
             version: 0,
+            journal: None,
             config: BufferConfig::default(),
         };
 
@@ -3267,6 +3270,7 @@ fn a_walked_stretch_is_not_walked_twice() {
         file_kind: BufferFileKind::new(true, false),
         format: BufferFormat::new(LineEnding::LF, Encoding::Utf8),
         version: 0,
+        journal: None,
         config: BufferConfig::default(),
     };
 
@@ -3346,6 +3350,7 @@ fn typing_does_not_forget_where_the_line_breaks_are_not() {
         file_kind: BufferFileKind::new(true, false),
         format: BufferFormat::new(LineEnding::LF, Encoding::Utf8),
         version: 0,
+        journal: None,
         config: BufferConfig::default(),
     };
 

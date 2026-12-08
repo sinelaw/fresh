@@ -309,6 +309,11 @@ pub struct HarnessOptions {
     pub create_empty_plugins_dir: bool,
     /// Shared DirectoryContext. If None, creates a new one for test isolation.
     pub dir_context: Option<DirectoryContext>,
+    /// The workspace server the editor is a client of, when the test stands
+    /// for one program running several editors (another harness's, see
+    /// [`EditorTestHarness::workspace_server`]). If None, the harness is a
+    /// program run of its own and starts its server.
+    pub workspace_server: Option<Arc<fresh::workspace_server::host::orchestrator::Orchestrator>>,
     /// Slow filesystem configuration for performance testing.
     pub slow_fs_config: Option<SlowFsConfig>,
     /// Custom filesystem backend. If provided, overrides slow_fs_config.
@@ -356,6 +361,7 @@ impl HarnessOptions {
             create_project_root: false,
             create_empty_plugins_dir: true,
             dir_context: None,
+            workspace_server: None,
             slow_fs_config: None,
             filesystem: None,
             preserve_keybinding_map: false,
@@ -443,6 +449,16 @@ impl HarnessOptions {
     /// Useful for session restore tests.
     pub fn with_shared_dir_context(mut self, dir_context: DirectoryContext) -> Self {
         self.dir_context = Some(dir_context);
+        self
+    }
+
+    /// Make the editor a client of `server`, another editor's: the two
+    /// editors are one program's (see [`HarnessOptions::workspace_server`]).
+    pub fn with_workspace_server(
+        mut self,
+        server: Arc<fresh::workspace_server::host::orchestrator::Orchestrator>,
+    ) -> Self {
+        self.workspace_server = Some(server);
         self
     }
 
@@ -680,6 +696,11 @@ pub struct EditorTestHarness {
     /// teardown can say whether it was the editor (plugin thread, async
     /// runtime) or the temp dir that hung.
     editor: std::mem::ManuallyDrop<Editor>,
+
+    /// The workspace server of the program run this harness stands for:
+    /// started with the editor, its client, and shut down by
+    /// [`Self::shutdown`] as the program does at exit.
+    workspace_server: Arc<fresh::workspace_server::host::orchestrator::Orchestrator>,
 
     /// Virtual terminal backend
     terminal: Terminal<TestBackend>,
@@ -1053,12 +1074,17 @@ impl EditorTestHarness {
         // that need production plugin-loading semantics (see #1722).
         let enable_embedded_plugins = options.force_embedded_plugins || !user_controls_plugins;
 
-        // Create editor
+        // The program run's workspace server (one of its own unless the
+        // test shares another editor's), and its editor.
+        let workspace_server = options.workspace_server.clone().unwrap_or_else(|| {
+            fresh::workspace_server::editor_client::start_server(&dir_context.data_dir)
+        });
         let mut editor = Editor::for_test(
             config,
             width,
             height,
             Some(working_dir),
+            workspace_server.clone(),
             dir_context.clone(),
             options
                 .color_capability
@@ -1095,6 +1121,7 @@ impl EditorTestHarness {
 
         let h = EditorTestHarness {
             editor: std::mem::ManuallyDrop::new(editor),
+            workspace_server,
             terminal,
             _temp_dir: temp_dir,
             #[cfg(feature = "test-fakes")]
@@ -1930,7 +1957,7 @@ impl EditorTestHarness {
     /// must use this; `send_key` cannot express a release.
     pub fn send_key_event(&mut self, key_event: crossterm::event::KeyEvent) -> anyhow::Result<()> {
         self.editor
-            .handle_input_event(fresh::server::input_parser::Event::key(key_event))?;
+            .handle_input_event(fresh::session_daemon::input_parser::Event::key(key_event))?;
         self.drain_async_work();
         self.render()?;
         Ok(())
@@ -1940,10 +1967,10 @@ impl EditorTestHarness {
     /// character a non-US terminal reports alongside the physical chord.
     pub fn send_key_press(
         &mut self,
-        press: fresh::server::input_parser::KeyPress,
+        press: fresh::session_daemon::input_parser::KeyPress,
     ) -> anyhow::Result<()> {
         self.editor
-            .handle_input_event(fresh::server::input_parser::Event::Key(press))?;
+            .handle_input_event(fresh::session_daemon::input_parser::Event::Key(press))?;
         self.drain_async_work();
         self.render()?;
         Ok(())
@@ -1951,7 +1978,9 @@ impl EditorTestHarness {
 
     pub fn send_paste(&mut self, text: &str) -> anyhow::Result<()> {
         self.editor
-            .handle_input_event(fresh::server::input_parser::Event::Paste(text.to_string()))?;
+            .handle_input_event(fresh::session_daemon::input_parser::Event::Paste(
+                text.to_string(),
+            ))?;
         self.drain_async_work();
         self.render()?;
         Ok(())
@@ -2459,11 +2488,22 @@ impl EditorTestHarness {
     // in main.rs so tests exercise the actual production code paths.
     // =========================================================================
 
-    /// Perform a clean shutdown through [`Editor::persist_on_exit`] — the
-    /// same call the `run_event_loop_common` quit path makes, so the harness
-    /// cannot drift from production.
+    /// The workspace server the editor is a client of.
+    pub fn workspace_server(
+        &self,
+    ) -> &Arc<fresh::workspace_server::host::orchestrator::Orchestrator> {
+        &self.workspace_server
+    }
+
+    /// Perform a clean shutdown as the program does at exit: the editor
+    /// saves through [`Editor::persist_on_exit`] (the call the
+    /// `run_event_loop_common` quit path makes, so the harness cannot drift
+    /// from production), then the workspace server writes its registry and
+    /// stops what its workspaces started.
     pub fn shutdown(&mut self, workspace_enabled: bool) -> anyhow::Result<()> {
-        self.editor.persist_on_exit(workspace_enabled)
+        let saved = self.editor.persist_on_exit(workspace_enabled);
+        self.workspace_server.shutdown();
+        saved
     }
 
     /// Perform startup, mirroring `handle_first_run_setup` in main.rs.

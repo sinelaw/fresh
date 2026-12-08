@@ -141,6 +141,50 @@ pub struct TerminalWrapper {
     /// authorities this is false so the host shell honours the per-
     /// terminal cwd the editor passes in.
     pub manages_cwd: bool,
+    /// Where the terminal's PTY is opened: this machine's (none), or another
+    /// party's, such as a workspace server running the terminal on its host.
+    pub pty: Option<PtyHost>,
+}
+
+/// A source of PTYs other than this machine's: the terminal manager opens
+/// the terminal through it instead of `native_pty_system()`.
+#[derive(Clone)]
+pub struct PtyHost(pub Arc<dyn HostPty>);
+
+/// A party that runs terminals for the editor (the workspace server, on
+/// the workspace's host). It answers what their programs ask of their
+/// terminal itself (where the cursor is, what terminal it is, its colors),
+/// with or without a client looking, so the editor does not; and it keeps
+/// the colors their panes are drawn in, which the editor draws them in, so
+/// what a program is told is what shows.
+pub trait HostPty: Send + Sync {
+    /// Open a PTY there: it, and the colors its pane is drawn in, kept
+    /// current as they change; `redraw` when they do.
+    fn openpty(
+        &self,
+        size: portable_pty::PtySize,
+        redraw: Redraw,
+    ) -> anyhow::Result<(
+        portable_pty::PtyPair,
+        crate::services::terminal::TerminalColors,
+    )>;
+
+    /// The colors the editor's theme draws terminals in: every pane's while
+    /// the editor is the client in use ([`Self::in_use`]).
+    fn draw_in(&self, colors: crate::services::terminal::PaneColors);
+
+    /// The editor is the client in use (its window has the focus): its
+    /// colors become every pane's.
+    fn in_use(&self);
+}
+
+/// Redraw a terminal's pane.
+pub type Redraw = Arc<dyn Fn() + Send + Sync>;
+
+impl std::fmt::Debug for PtyHost {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("PtyHost(..)")
+    }
 }
 
 impl TerminalWrapper {
@@ -151,6 +195,7 @@ impl TerminalWrapper {
             command: crate::services::terminal::manager::detect_shell(),
             args: Vec::new(),
             manages_cwd: false,
+            pty: None,
         }
     }
 
@@ -167,6 +212,7 @@ impl TerminalWrapper {
             command: "ssh".to_string(),
             args: build_ssh_terminal_args(params, remote_dir),
             manages_cwd: true,
+            pty: None,
         }
     }
 
@@ -181,6 +227,7 @@ impl TerminalWrapper {
             command: "kubectl".to_string(),
             args: build_kube_terminal_args(target, base_env),
             manages_cwd: true,
+            pty: None,
         }
     }
 
@@ -367,6 +414,11 @@ pub struct Authority {
     /// backend and the agent-resume terminal command compose — see
     /// `docs/internal/PER_SESSION_BACKENDS_DESIGN.md`.
     pub command_wrap: CommandWrap,
+    /// The workspace server whose documents this authority's file buffers
+    /// are (`fresh --workspace-server`): each buffer a replica of one,
+    /// edited together with the server's other clients. `None` for every
+    /// other backend.
+    pub shared_docs: Option<Arc<crate::workspace_server::editor_client::SharedDocs>>,
 }
 
 /// How [`Authority::terminal_command`] composes an interactive argv with the
@@ -437,6 +489,49 @@ impl SessionScope {
                 project_state_dir,
                 trusted,
             )),
+        }
+    }
+
+    /// The scope a workspace at `root` on this machine is born under: what
+    /// every editor window and every server workspace there gets, so a
+    /// trust decision for one project is that project's alone.
+    ///
+    /// Trust is keyed on the *repo* rather than on `root`: a session opened on
+    /// a linked git worktree is born under the main worktree's recorded
+    /// decision, so forking a worktree per agent doesn't re-ask the trust
+    /// question for code the user already vouched for. Env stays keyed on
+    /// `root` (a worktree can carry its own `.venv`).
+    pub fn for_workspace(
+        fs: &dyn crate::model::filesystem::FileSystem,
+        dirs: &crate::config_io::DirectoryContext,
+        root: &Path,
+    ) -> Self {
+        let trust_owner = crate::services::workspace_trust::trust_owner_root(fs, root);
+        Self::for_root(
+            root,
+            &dirs.project_state_dir(root),
+            &dirs.project_state_dir(&trust_owner),
+        )
+    }
+}
+
+impl Authority {
+    /// Another handle onto this same backend: the same filesystem, spawners,
+    /// trust and environment objects (not copies of them). For the editor on
+    /// a workspace server in its own process, whose authority is the
+    /// server workspace's own. Carries no shared documents.
+    pub fn share(&self) -> Authority {
+        Authority {
+            filesystem: self.filesystem.clone(),
+            process_spawner: self.process_spawner.clone(),
+            long_running_spawner: self.long_running_spawner.clone(),
+            terminal_wrapper: self.terminal_wrapper.clone(),
+            display_label: self.display_label.clone(),
+            path_translation: self.path_translation.clone(),
+            workspace_trust: self.workspace_trust.clone(),
+            env_provider: self.env_provider.clone(),
+            command_wrap: self.command_wrap.clone(),
+            shared_docs: None,
         }
     }
 }
@@ -529,13 +624,27 @@ impl Authority {
         let Some((cmd, rest)) = argv.split_first() else {
             return self.terminal_wrapper.clone();
         };
+        // A terminal opened somewhere else (a workspace server) runs the
+        // argv there, wherever its PTY comes from.
+        let mut wrapper = self.terminal_command_here(cmd, rest, argv);
+        wrapper.pty = self.terminal_wrapper.pty.clone();
+        wrapper
+    }
+
+    fn terminal_command_here(
+        &self,
+        cmd: &str,
+        rest: &[String],
+        argv: &[String],
+    ) -> TerminalWrapper {
         match &self.command_wrap {
             CommandWrap::Direct => {
                 // Local: the command is the PTY child; cwd is the terminal's.
                 TerminalWrapper {
-                    command: cmd.clone(),
+                    command: cmd.to_owned(),
                     args: rest.to_vec(),
                     manages_cwd: false,
+                    pty: None,
                 }
             }
             CommandWrap::Prefix(prefix) => {
@@ -548,6 +657,7 @@ impl Authority {
                     command: prefix[0].clone(),
                     args,
                     manages_cwd: true,
+                    pty: None,
                 }
             }
             CommandWrap::Ssh { params, remote_dir } => {
@@ -558,6 +668,7 @@ impl Authority {
                     command: "ssh".to_string(),
                     args: build_ssh_agent_terminal_args(params, remote_dir.as_deref(), argv),
                     manages_cwd: true,
+                    pty: None,
                 }
             }
             CommandWrap::Kube { target, base_env } => {
@@ -568,6 +679,7 @@ impl Authority {
                     command: "kubectl".to_string(),
                     args: build_kube_agent_terminal_args(target, base_env, argv),
                     manages_cwd: true,
+                    pty: None,
                 }
             }
         }
@@ -596,6 +708,7 @@ impl Authority {
             path_translation: None,
             workspace_trust: trust,
             env_provider: env,
+            shared_docs: None,
             // Local: commands run directly as the PTY child, no backend wrap.
             command_wrap: CommandWrap::Direct,
         }
@@ -634,6 +747,7 @@ impl Authority {
             path_translation: None,
             workspace_trust: trust,
             env_provider: env,
+            shared_docs: None,
             // An agent argv (`claude --resume <id>`) runs on the *remote* host
             // rooted at `remote_dir` via a `cd <dir>; exec <argv>` shell hop —
             // not on the local machine. See [`CommandWrap::Ssh`].
@@ -673,6 +787,7 @@ impl Authority {
             path_translation: None,
             workspace_trust: trust,
             env_provider: env,
+            shared_docs: None,
             // An agent argv runs *inside the pod* rooted at the target's
             // workspace via a `cd <ws>; exec <argv>` shell hop — not on the
             // local machine. See [`CommandWrap::Kube`].
@@ -813,6 +928,7 @@ impl Authority {
                 command,
                 args,
                 manages_cwd,
+                pty: None,
             },
         };
 
@@ -835,6 +951,7 @@ impl Authority {
             path_translation,
             workspace_trust: trust,
             env_provider: env,
+            shared_docs: None,
             command_wrap,
         })
     }
@@ -964,11 +1081,9 @@ pub struct RemoteAgentSpec {
     /// lands (the user closed it), which falls back to minting one.
     ///
     /// Never serialized: this is an instruction for *one* attach, not part of
-    /// the backend's identity, and a `WindowId` is a per-process handle that
-    /// would be meaningless — and possibly point at someone else's
-    /// workspace — by the time a persisted spec was read back.
+    /// the backend's identity.
     #[serde(default, skip_serializing)]
-    pub adopt_window: Option<u64>,
+    pub adopt_window: Option<fresh_core::WindowId>,
 }
 
 /// Transport kind for [`RemoteAgentSpec`]. Tagged + additive so new
@@ -1616,6 +1731,7 @@ mod tests {
                 "bash".into(),
             ],
             manages_cwd: true,
+            pty: None,
         };
         let override_shell = crate::config::TerminalShellConfig {
             command: "/usr/local/bin/fish".into(),

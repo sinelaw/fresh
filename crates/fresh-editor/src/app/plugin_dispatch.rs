@@ -11,6 +11,7 @@
 //!   lifecycle management, and view-control commands callable from
 //!   plugin code.
 
+use super::panel_host::PanelHost as _;
 use fresh_editor_core::model::host_path::AsHostPath;
 use std::sync::Arc;
 
@@ -24,73 +25,6 @@ use crate::view::split::SplitViewState;
 
 use super::window::Window;
 use super::{Editor, FloatingWidgetState};
-
-/// Normalize a session path for the plugin API. Sessions reach `WindowInfo`
-/// from two sources — the canonicalized launch session and `create_window_at`'s
-/// raw `PathBuf` — so any byte-level path field (lex sort, equality, …) in a
-/// plugin needs them encoded the same way. On Windows that means resolving
-/// 8.3 short names (`RUNNER~1` → `runneradmin`) and stripping the `\\?\`
-/// verbatim prefix `canonicalize` adds. No-op on non-Windows.
-///
-/// `canonicalize` only works on paths that exist on disk. Worktree session
-/// roots created by the orchestrator often point at directories that haven't
-/// been materialized yet (`<repo>/wt-<name>`), so a naïve canonicalize would
-/// leave them in their original 8.3 short-name form while the launch session
-/// — whose root exists — gets the long-name form, and lex compare inverts
-/// on case (`R` 0x52 < `r` 0x72). Walk up to the deepest existing ancestor,
-/// canonicalize that, then re-attach the missing tail so siblings share the
-/// same prefix encoding regardless of which exist.
-///
-/// Only for a session whose root is on *this* machine, which `local` states.
-/// 8.3 short names and the `\\?\` prefix are local-Windows phenomena, and
-/// `Path::canonicalize` resolves on the client: for a remote session root it
-/// answered about the wrong filesystem, and the walk up to a "deepest
-/// existing ancestor" could find one on the client and hand the plugin API a
-/// path on this machine in place of the host's — a Windows client would turn
-/// the remote `/srv/proj` into `C:\srv\proj`, since `/` canonicalizes to the
-/// current drive's root.
-fn normalize_plugin_path(local: bool, path: std::path::PathBuf) -> std::path::PathBuf {
-    #[cfg(windows)]
-    if local {
-        let canonical = canonicalize_deepest_existing(&path);
-        let s = canonical.to_string_lossy();
-        if let Some(stripped) = s.strip_prefix(r"\\?\") {
-            return std::path::PathBuf::from(stripped);
-        }
-        return canonical;
-    }
-    #[cfg(not(windows))]
-    let _ = local;
-    path
-}
-
-#[cfg(windows)]
-fn canonicalize_deepest_existing(path: &std::path::Path) -> std::path::PathBuf {
-    if let Ok(c) = path.canonicalize() {
-        return c;
-    }
-    // Walk up to the deepest ancestor that does canonicalize, then re-attach
-    // the components we walked past. Falls back to the raw path if no
-    // ancestor canonicalizes (drive root missing, etc).
-    let mut tail: Vec<&std::ffi::OsStr> = Vec::new();
-    let mut ancestor = path;
-    loop {
-        let Some(parent) = ancestor.parent() else {
-            return path.to_path_buf();
-        };
-        if let Some(name) = ancestor.file_name() {
-            tail.push(name);
-        }
-        if let Ok(c) = parent.canonicalize() {
-            let mut out = c;
-            for name in tail.iter().rev() {
-                out.push(name);
-            }
-            return out;
-        }
-        ancestor = parent;
-    }
-}
 
 /// Returns the byte offset of the start (want_end=false) or end (want_end=true)
 /// of `line` (0-indexed) within `content`. Returns `None` when `line` is out of
@@ -283,7 +217,9 @@ impl Editor {
     /// consequence is that a buffer opened *and* edited before the next pass
     /// — `replaceInBuffer` on a file that was not open — is announced only
     /// from its next edit, which is what that path's only caller wants.
-    fn take_modified_buffers(&mut self) -> Vec<(u64, crate::model::event::BufferId)> {
+    fn take_modified_buffers(
+        &mut self,
+    ) -> Vec<(fresh_core::WindowId, crate::model::event::BufferId)> {
         use std::collections::hash_map::Entry;
 
         let mut modified = Vec::new();
@@ -296,7 +232,7 @@ impl Editor {
                     Entry::Occupied(mut seen) => {
                         if *seen.get() != version {
                             seen.insert(version);
-                            modified.push((window_id.0, *buffer_id));
+                            modified.push((window_id.clone(), *buffer_id));
                         }
                     }
                     Entry::Vacant(unseen) => {
@@ -317,9 +253,12 @@ impl Editor {
     fn remote_liveness_signature(&self) -> u64 {
         self.windows
             .keys()
-            .filter(|id| self.window_connection_is_live(**id))
+            .filter(|id| self.window_connection_is_live(id))
             .fold(0u64, |acc, id| {
-                acc ^ id.0.wrapping_add(1).wrapping_mul(0x9E37_79B9_7F4A_7C15)
+                use std::hash::{Hash, Hasher};
+                let mut h = std::collections::hash_map::DefaultHasher::new();
+                id.hash(&mut h);
+                acc ^ h.finish()
             })
     }
 
@@ -454,14 +393,14 @@ impl Editor {
         // create/close and focus changes without hooking each site.
         #[cfg(feature = "plugins")]
         if let Some(registry) = self.plugin_manager.read().unwrap().window_fs_registry() {
-            let active = self.active_window;
+            let active = self.active_window.clone();
             let entries: Vec<(
                 fresh_core::WindowId,
                 std::sync::Arc<dyn crate::model::filesystem::FileSystem + Send + Sync>,
             )> = self
                 .windows
                 .iter()
-                .map(|(id, w)| (*id, std::sync::Arc::clone(&w.authority().filesystem)))
+                .map(|(id, w)| (id.clone(), std::sync::Arc::clone(&w.authority().filesystem)))
                 .collect();
             registry.rebuild(active, entries);
         }
@@ -478,7 +417,7 @@ impl Editor {
             .active_window_mut()
             .populate_plugin_state_snapshot(&mut snapshot);
         self.perf_counters.text_property_shares += shares;
-        let active = self.active_window;
+        let active = self.active_window.clone();
         // Plugin markers live only in the snapshot, keyed by buffer id, which
         // is unique editor-wide. Drop the markers of buffers that are closed —
         // open in no window. Pruning against the active window's buffers
@@ -492,7 +431,7 @@ impl Editor {
             .windows
             .iter()
             .filter(|(id, _)| **id != active)
-            .map(|(id, w)| (*id, w.background_buffer_infos()))
+            .map(|(id, w)| (id.clone(), w.background_buffer_infos()))
             .collect();
 
         // Editor-wide fields below — these reach state outside any
@@ -553,8 +492,8 @@ impl Editor {
         // Publish the session list so plugins (Orchestrator, etc.)
         // see updates from createWindow/closeWindow without
         // a separate notification path. Sorted by id for
-        // deterministic order — `next_window_id` is monotonic
-        // so this is "creation order".
+        // deterministic order — an id leads with the time it was
+        // minted, so this is roughly creation order.
         // Dormant remote sessions (SSH / kube discovered at boot, not yet
         // connected) usually have no `Window` — they live in `dormant_remote`
         // as authority-less descriptors. They must still appear in the dock,
@@ -566,7 +505,7 @@ impl Editor {
         let dormant_infos = self
             .dormant_remote
             .iter()
-            .filter(|(id, _)| !self.windows.contains_key(id))
+            .filter(|(id, _)| !self.windows.contains_key(*id))
             .map(|(_, d)| {
                 let slot = d.plugin_state.get("orchestrator");
                 let project_path = slot
@@ -576,17 +515,12 @@ impl Editor {
                     .map(std::path::PathBuf::from)
                     .or_else(|| d.project_path.clone())
                     .unwrap_or_else(|| d.root.clone());
-                // A dormant session has no live filesystem to ask, but its
-                // authority spec already says whether it is a remote one.
-                let local = d.authority_spec.remote_backend_info(false).is_none();
                 fresh_core::api::WindowInfo {
-                    id: fresh_core::WindowId(d.id),
-                    // A dormant shell carries the persisted id when its
-                    // workspace file had one; legacy files leave it empty.
-                    stable_id: d.stable_id.clone().unwrap_or_default(),
+                    id: d.id.clone(),
+                    base: false,
                     label: d.label.clone(),
-                    root: normalize_plugin_path(local, d.root.clone()),
-                    project_path: normalize_plugin_path(local, project_path),
+                    root: d.root.clone(),
+                    project_path,
                     shared_worktree: d.shared_worktree,
                     // Never connected (or its window would exist) — the dock
                     // badges it as its real backend, disconnected.
@@ -614,26 +548,25 @@ impl Editor {
                     .and_then(|m| m.get("shared_worktree"))
                     .and_then(|v| v.as_bool())
                     .unwrap_or(false);
-                let local = s.authority().filesystem.remote_connection_info().is_none();
                 fresh_core::api::WindowInfo {
-                    id: s.id,
-                    stable_id: s.stable_id.clone(),
+                    id: s.id.clone(),
+                    base: s.base,
                     label: s.label.clone(),
-                    root: normalize_plugin_path(local, s.root.clone()),
-                    project_path: normalize_plugin_path(local, project_path),
+                    root: s.root.clone(),
+                    project_path,
                     shared_worktree,
                     // A live connection is what distinguishes a live remote
                     // window from a dormant one's disconnected shell.
                     remote: s
                         .authority_spec
-                        .remote_backend_info(self.window_connection_is_live(s.id)),
+                        .remote_backend_info(self.window_connection_is_live(&s.id)),
                 }
             })
             .collect();
         session_infos.extend(dormant_infos);
-        session_infos.sort_by_key(|s| s.id.0);
+        session_infos.sort_by(|a, b| a.id.cmp(&b.id));
         snapshot.windows = session_infos;
-        snapshot.active_window_id = self.active_window;
+        snapshot.active_window_id = Some(self.active_window.clone());
 
         // Reserialize config only when the underlying `Arc<Config>`
         // pointer has actually moved since the last refresh —
@@ -1395,6 +1328,18 @@ impl Editor {
                     .unwrap()
                     .resolve_callback(callback_id, "null".to_string());
             }
+            PluginCommand::WorkspaceServer {
+                op,
+                args,
+                callback_id,
+            } => {
+                let reply = self.workspace_server_request(&op, &args);
+                let plugins = self.plugin_manager.read().unwrap();
+                match reply {
+                    Ok(v) => plugins.resolve_callback(callback_id, v.to_string()),
+                    Err(e) => plugins.reject_callback(callback_id, format!("{e:#}")),
+                }
+            }
             PluginCommand::CreateWindowWithTerminal {
                 root,
                 label,
@@ -1451,8 +1396,8 @@ impl Editor {
                 // (`promote_dormant_remote`); a failure records the reason on
                 // it (Disconnected + Retry).
                 if self.dormant_remote.contains_key(&id) {
-                    self.ensure_dormant_shell(id);
-                    self.set_active_window(id);
+                    self.ensure_dormant_shell(id.clone());
+                    self.set_active_window(id.clone());
                     // Start (or join) the backend connect AFTER the switch:
                     // status messages are per-window, so its "Connecting
                     // to …" lands on the now-active shell rather than on
@@ -1466,8 +1411,8 @@ impl Editor {
                 // See `SetActiveWindow`: the dive commits into the session's
                 // shell while its backend connects.
                 if self.dormant_remote.contains_key(&id) {
-                    self.ensure_dormant_shell(id);
-                    self.set_active_window_animated(id, &from_edge);
+                    self.ensure_dormant_shell(id.clone());
+                    self.set_active_window_animated(id.clone(), &from_edge);
                     // See `SetActiveWindow`: connect starts after the
                     // switch so its status lands on the shell.
                     self.bring_dormant_remote_online(id);
@@ -1486,7 +1431,8 @@ impl Editor {
                 // boot-time discovery can't rediscover it. Best-effort, like
                 // discovery's own GC: a failed unlink just leaves the file to
                 // be retried next launch rather than aborting the delete.
-                if let Err(e) = crate::workspace::Workspace::delete(&root) {
+                let args = serde_json::json!({ "root": root.to_string_lossy() });
+                if let Err(e) = self.workspace_server_request("workspace.forget", &args) {
                     tracing::warn!(
                         "DeleteWorkspace: could not forget workspace for {:?}: {e}",
                         root
@@ -1912,7 +1858,7 @@ impl Editor {
                 // Park the outcome where the host loop (daemon or in-process
                 // control socket) picks it up and answers the caller waiting on
                 // this request id.
-                crate::server::command_access::complete(request_id, ok, output, error);
+                crate::session_daemon::command_access::complete(request_id, ok, output, error);
             }
             PluginCommand::ExecuteActions { actions } => {
                 self.without_macro_recording(|editor| editor.handle_execute_actions(actions));
@@ -2295,7 +2241,7 @@ impl Editor {
                 window_id,
                 callback_id,
             } => {
-                let window_id = window_id.unwrap_or(self.active_window);
+                let window_id = window_id.unwrap_or_else(|| self.active_window.clone());
                 let screens = self
                     .windows
                     .get(&window_id)
@@ -2570,7 +2516,7 @@ impl Editor {
                 spec,
             } => {
                 let key = crate::widgets::PanelKey::new(plugin, panel_id);
-                self.handle_update_widget_panel(&key, spec);
+                self.update_widget_panel(&key, spec);
             }
 
             PluginCommand::UnmountWidgetPanel { plugin, panel_id } => {
@@ -2736,7 +2682,7 @@ impl Editor {
     /// running and only adopt the new env when reopened (matching the env
     /// subsystem's lazy, capture-at-spawn model).
     pub(super) fn refresh_active_window_lsp_for_env(&mut self) {
-        let active_id = self.active_window;
+        let active_id = self.active_window.clone();
         let running: Vec<String> = self
             .windows
             .get(&active_id)
@@ -2766,7 +2712,7 @@ impl Editor {
         window_id: Option<fresh_core::WindowId>,
     ) {
         let route_to_inactive =
-            window_id.filter(|&id| id != self.active_window && self.windows.contains_key(&id));
+            window_id.filter(|id| *id != self.active_window && self.windows.contains_key(id));
         if let Some(target) = route_to_inactive {
             self.handle_open_file_in_inactive_session(target, path);
         } else {
@@ -3143,37 +3089,27 @@ impl Editor {
             tracing::warn!("SaveBufferToPath: refused {}: {refusal}", path.display());
             return;
         }
-        if let Some(state) = self
-            .windows
-            .get_mut(&self.active_window)
-            .map(|w| &mut w.buffers)
-            .expect("active window present")
-            .get_mut(&buffer_id)
-        {
-            // Save to the specified path
-            match state
-                .buffer
-                .save_to_file(&path, &self.dir_context.recovery_dir())
-            {
-                Ok(()) => {
-                    // Finalize the buffer that was saved, which need not be
-                    // the active one: finalizing the active buffer deleted
-                    // the hot-exit entry of a buffer still holding unsaved
-                    // work, left the saved one marked for a backup, and ran
-                    // the saved buffer's on-save actions on the active one.
-                    if let Err(e) = self.finalize_save_buffer(buffer_id, Some(path), false) {
-                        tracing::warn!("Failed to finalize save: {}", e);
-                    }
-                    tracing::debug!("Saved buffer {:?} to path", buffer_id);
-                }
-                Err(e) => {
-                    self.handle_set_status(format!("Error saving: {}", e));
-                    tracing::error!("Failed to save buffer to path: {}", e);
-                }
-            }
-        } else {
+        if !self.buffers().contains_key(&buffer_id) {
             self.handle_set_status(format!("Buffer {:?} not found", buffer_id));
             tracing::warn!("SaveBufferToPath: buffer {:?} not found", buffer_id);
+            return;
+        }
+        match self.save_shared_doc_as(self.active_window.clone(), buffer_id, &path) {
+            Ok(()) => {
+                // Finalize the buffer that was saved, which need not be
+                // the active one: finalizing the active buffer deleted
+                // the hot-exit entry of a buffer still holding unsaved
+                // work, left the saved one marked for a backup, and ran
+                // the saved buffer's on-save actions on the active one.
+                if let Err(e) = self.finalize_save_buffer(buffer_id, Some(path), false) {
+                    tracing::warn!("Failed to finalize save: {}", e);
+                }
+                tracing::debug!("Saved buffer {:?} to path", buffer_id);
+            }
+            Err(e) => {
+                self.handle_set_status(format!("Error saving: {}", e));
+                tracing::error!("Failed to save buffer to path: {}", e);
+            }
         }
     }
 
@@ -4102,8 +4038,6 @@ impl Editor {
         // spawn (e.g. "Cancel Startup" on the Remote
         // Indicator popup during `devcontainer up`).
         if let (Some(runtime), Some(bridge)) = (&self.tokio_runtime, &self.async_bridge) {
-            use tokio::io::{AsyncReadExt, BufReader};
-
             let effective_cwd = cwd.or_else(|| {
                 std::env::current_dir()
                     .map(|p| p.to_string_lossy().to_string())
@@ -4111,106 +4045,21 @@ impl Editor {
             });
             let sender = bridge.sender();
             let process_id = callback_id.as_u64();
-
-            // Workspace Trust gates host spawns too. `spawnHostProcess`
-            // deliberately bypasses the authority spawner, so the choke-point
-            // guard never sees it — enforce the level here directly. Blocked
-            // fails every host spawn; Restricted refuses repo-local
-            // executables. Without this, Blocked wouldn't actually block
-            // everything.
-            if let crate::services::workspace_trust::SpawnDecision::Deny(reason) = self
-                .authority()
-                .workspace_trust
-                .decide(&command, effective_cwd.as_deref())
-            {
-                #[allow(clippy::let_underscore_must_use)]
-                let _ = sender.send(AsyncMessage::PluginProcessOutput {
-                    process_id,
-                    stdout: String::new(),
-                    stderr: reason,
-                    exit_code: -1,
-                });
-                return;
-            }
-
-            let (kill_tx, mut kill_rx) = tokio::sync::oneshot::channel::<()>();
+            // Workspace Trust gates host spawns too (`run_on_host` asks it):
+            // this bypasses the authority spawner, whose guard never sees it.
+            let trust = self.authority().workspace_trust.clone();
+            let (kill_tx, kill_rx) = tokio::sync::oneshot::channel::<()>();
             self.host_process_handles.insert(process_id, kill_tx);
 
             runtime.spawn(async move {
-                use crate::services::process_hidden::HideWindow;
-                // Resolved as the local spawner resolves (`PATH` order and
-                // `.cmd` shims on Windows), not by `CreateProcess`'s own
-                // search, which puts `System32` ahead of `PATH`; and a
-                // `cmd /c <command>` passed as cmd.exe reads it.
-                let mut cmd = crate::services::remote::host_command(&command, &args);
-                // As for `run` (`LocalProcessSpawner`): nothing writes to it,
-                // and one reading the editor's stdin could wait forever.
-                cmd.stdin(std::process::Stdio::null());
-                cmd.stdout(std::process::Stdio::piped());
-                cmd.stderr(std::process::Stdio::piped());
-                cmd.hide_window();
-                if let Some(ref dir) = effective_cwd {
-                    cmd.current_dir(dir);
-                }
-                let mut child = match cmd.spawn() {
-                    Ok(c) => c,
-                    Err(e) => {
-                        #[allow(clippy::let_underscore_must_use)]
-                        let _ = sender.send(AsyncMessage::PluginProcessOutput {
-                            process_id,
-                            stdout: String::new(),
-                            stderr: e.to_string(),
-                            exit_code: -1,
-                        });
-                        return;
-                    }
-                };
-
-                // Take the pipes out of the Child so the
-                // reader tasks own them; then `child.wait()`
-                // has exclusive mutable access for the
-                // kill-or-exit select. Matches the
-                // fresh-plugin-runtime process.rs pattern.
-                let stdout_pipe = child.stdout.take();
-                let stderr_pipe = child.stderr.take();
-
-                let stdout_fut = async {
-                    let mut buf = String::new();
-                    if let Some(s) = stdout_pipe {
-                        #[allow(clippy::let_underscore_must_use)]
-                        let _ = BufReader::new(s).read_to_string(&mut buf).await;
-                    }
-                    buf
-                };
-                let stderr_fut = async {
-                    let mut buf = String::new();
-                    if let Some(s) = stderr_pipe {
-                        #[allow(clippy::let_underscore_must_use)]
-                        let _ = BufReader::new(s).read_to_string(&mut buf).await;
-                    }
-                    buf
-                };
-                let wait_fut = async {
-                    tokio::select! {
-                        status = child.wait() => {
-                            status.map(|s| s.code().unwrap_or(-1)).unwrap_or(-1)
-                        }
-                        _ = &mut kill_rx => {
-                            // Best-effort SIGKILL + reap.
-                            // Children of the killed
-                            // process may leak (Q-C2).
-                            #[allow(clippy::let_underscore_must_use)]
-                            let _ = child.start_kill();
-                            child
-                                .wait()
-                                .await
-                                .map(|s| s.code().unwrap_or(-1))
-                                .unwrap_or(-1)
-                        }
-                    }
-                };
-                let (stdout, stderr, exit_code) = tokio::join!(stdout_fut, stderr_fut, wait_fut);
-
+                let (stdout, stderr, exit_code) = crate::services::remote::run_on_host(
+                    &command,
+                    &args,
+                    effective_cwd.as_deref(),
+                    &trust,
+                    kill_rx,
+                )
+                .await;
                 #[allow(clippy::let_underscore_must_use)]
                 let _ = sender.send(AsyncMessage::PluginProcessOutput {
                     process_id,
@@ -5170,13 +5019,8 @@ impl Editor {
             return;
         }
         let id = self.open_preparing_window(root, label, message);
-        let stable_id = self
-            .windows
-            .get(&id)
-            .map(|w| w.stable_id.clone())
-            .unwrap_or_default();
         if activate {
-            self.set_active_window(id);
+            self.set_active_window(id.clone());
         }
         self.relayout();
         #[cfg(feature = "plugins")]
@@ -5188,8 +5032,7 @@ impl Editor {
             .map(|w| w.active_buffer().0 as u64)
             .unwrap_or_default();
         let api_result = fresh_core::api::PreparingWindowResult {
-            window_id: id.0,
-            stable_id,
+            window_id: id,
             buffer_id,
         };
         self.plugin_manager.read().unwrap().resolve_callback(
@@ -5303,15 +5146,7 @@ impl Editor {
         ) {
             Ok((window_id, terminal_id, buffer_id)) => {
                 let api_result = fresh_core::api::SessionWithTerminalResult {
-                    window_id: window_id.0,
-                    // The durable id is minted with the window, so a caller
-                    // gets it in the same breath as the create — no lookup,
-                    // and nothing to miss if the window is closed later.
-                    stable_id: self
-                        .windows
-                        .get(&window_id)
-                        .map(|w| w.stable_id.clone())
-                        .unwrap_or_default(),
+                    window_id,
                     terminal_id: terminal_id.0 as u64,
                     buffer_id: buffer_id.0 as u64,
                 };
@@ -5355,7 +5190,7 @@ impl Editor {
         // between windows.
         let target_id = target_session_id
             .filter(|id| self.windows.contains_key(id))
-            .unwrap_or(self.active_window);
+            .unwrap_or_else(|| self.active_window.clone());
         let is_active_target = target_id == self.active_window;
 
         let cwd_buf = cwd.map(std::path::PathBuf::from);
@@ -5383,7 +5218,8 @@ impl Editor {
         // `FRESH_SESSION`). This is what lets an agent spawned into an
         // *existing* window drive the editor exactly like one born via
         // `createWindowWithTerminal` — both paths share the same helper.
-        let terminal_env = crate::app::terminal::agent_command_env(target_id, env, allow_script);
+        let terminal_env =
+            crate::app::terminal::agent_command_env(target_id.clone(), env, allow_script);
 
         let result = {
             let target = self
@@ -5419,7 +5255,7 @@ impl Editor {
                 // The spawn may have split the target's grid, and the window
                 // sized its PTYs before the new pane was placed; place the
                 // panes as the grid is now and size them again.
-                self.resize_window_terminals(target_id);
+                self.resize_window_terminals(target_id.clone());
                 if is_active_target {
                     let new_active = self.active_window().active_buffer();
                     if prev_active != Some(new_active) {
@@ -5715,7 +5551,7 @@ impl Editor {
         // holds its connection, so leave it alone here — switching to an
         // already-connected window must not tear down and rebuild it. A local
         // session has nothing to reconnect.
-        if self.window_connection_is_live(window_id) {
+        if self.window_connection_is_live(&window_id) {
             return;
         }
         // A session still descriptor-backed in `dormant_remote` (its window,
@@ -5757,10 +5593,9 @@ impl Editor {
         match spec {
             crate::services::authority::SessionAuthoritySpec::Local => {}
             crate::services::authority::SessionAuthoritySpec::RemoteAgent(agent_spec) => {
-                // Synthetic, window-derived request id (well clear of the
-                // low-numbered JS callback ids) so the in-flight/cancel
+                // Synthetic, window-derived request id so the in-flight/cancel
                 // tracking works and a repeated switch doesn't double-connect.
-                let request_id = u64::MAX - window_id.0;
+                let request_id = crate::app::window_actions::reconnect_request_id(&window_id);
                 if self.remote_attach_inflight.contains(&request_id) {
                     return;
                 }
@@ -5835,7 +5670,7 @@ impl Editor {
         // restarting the whole editor.
         let window_mode = spec.window;
         // The placeholder the Orchestrator already put the user in, if any.
-        let window_adopt = spec.adopt_window.map(fresh_core::WindowId);
+        let window_adopt = spec.adopt_window.clone();
         let window_label = spec.label.clone();
         let window_command = spec.command.clone();
         // A remote session gets its **own** fresh trust + env handles — never
@@ -5869,13 +5704,13 @@ impl Editor {
         let mode_for = |label: &str| {
             if for_machine {
                 crate::services::async_bridge::RemoteAttachMode::Machine
-            } else if let Some(window_id) = reconnect_window {
+            } else if let Some(window_id) = reconnect_window.clone() {
                 crate::services::async_bridge::RemoteAttachMode::Reconnect { window_id }
             } else if window_mode {
                 crate::services::async_bridge::RemoteAttachMode::Window {
                     label: window_label.clone().unwrap_or_else(|| label.to_string()),
                     command: window_command.clone(),
-                    adopt: window_adopt,
+                    adopt: window_adopt.clone(),
                 }
             } else {
                 crate::services::async_bridge::RemoteAttachMode::Restart
@@ -6143,31 +5978,7 @@ impl Editor {
         spec: fresh_core::api::WidgetSpec,
         options: fresh_core::api::WidgetPanelOptions,
     ) {
-        // The description reads what this writes; see
-        // `Editor::shell_description_stale`.
-        self.shell_description_stale = true;
-        // Mount = clean slate. Instance state and focus key reset
-        // so a plugin that re-mounts (e.g. reopening a panel with
-        // a fresh prefill) sees its spec values take effect. To
-        // *preserve* state across renders, the plugin uses Update.
-        let ink = self.markdown_ink();
-        let out = crate::widgets::resolve_panel(
-            &spec,
-            &std::collections::HashMap::new(),
-            "",
-            options.auto_focus_first(),
-            Some(ink.ctx()),
-        );
-        self.widget_registry.mount(
-            panel_key.clone(),
-            buffer_id,
-            spec,
-            out.instance_states,
-            out.focus_key,
-            options.auto_focus_first(),
-            options.page(),
-            options.focus_follows_cursor(),
-        );
+        self.mount_widget_panel(panel_key.clone(), buffer_id, spec, &options);
         // A page's window is the tree's; this is the host's handle on it,
         // born with the panel and dropped with it.
         if options.page() {
@@ -6192,396 +6003,6 @@ impl Editor {
             panel_key,
             buffer_id
         );
-    }
-
-    fn handle_update_widget_panel(
-        &mut self,
-        panel_key: &crate::widgets::PanelKey,
-        spec: fresh_core::api::WidgetSpec,
-    ) {
-        // The description reads what this writes; see
-        // `Editor::shell_description_stale`.
-        self.shell_description_stale = true;
-        if let Some(p) = self.tree_projections.borrow().get(panel_key) {
-            p.retain_trees_of(&spec);
-        }
-        let prev = match self.widget_registry.instance_states(panel_key) {
-            Some(s) => s.clone(),
-            None => {
-                tracing::debug!(
-                    "UpdateWidgetPanel for unknown panel {} ignored (not mounted)",
-                    panel_key
-                );
-                return;
-            }
-        };
-        let prev_focus = self
-            .widget_registry
-            .focus_key(panel_key)
-            .map(|s| s.to_string())
-            .unwrap_or_default();
-        // The policy the mount set, not a fresh default: a repaint that
-        // resolved focus differently from the mount is exactly the drift
-        // `auto_focus_first` exists to prevent.
-        let auto_focus_first = self
-            .widget_registry
-            .get(panel_key)
-            .map(|p| p.auto_focus_first)
-            .unwrap_or(true);
-        let ink = self.markdown_ink();
-        let out = crate::widgets::resolve_panel(
-            &spec,
-            &prev,
-            &prev_focus,
-            auto_focus_first,
-            Some(ink.ctx()),
-        );
-        match self
-            .widget_registry
-            .update(panel_key, spec, out.instance_states, out.focus_key)
-        {
-            // The buffer's rows are the tree's, written once the frame lays
-            // the new spec out — see `app::pane_mirror`.
-            Ok(_) => {}
-            Err(()) => {
-                tracing::debug!(
-                    "UpdateWidgetPanel for unknown panel {} ignored (not mounted)",
-                    panel_key
-                );
-            }
-        }
-    }
-
-    /// Apply a `WidgetMutation` in place, then re-render the panel.
-    /// This is the IPC fast path: the plugin doesn't re-transmit
-    /// the full spec; it sends one targeted change. The host
-    /// mutates the registry's spec / instance state and re-renders
-    /// against the just-mutated state.
-    pub(crate) fn handle_widget_mutate(
-        &mut self,
-        panel_key: &crate::widgets::PanelKey,
-        mutation: fresh_core::api::WidgetMutation,
-    ) {
-        use fresh_core::api::WidgetMutation;
-
-        // Look up the panel; bail if unknown.
-        if self.widget_registry.get(panel_key).is_none() {
-            tracing::debug!(
-                "WidgetMutate for unknown panel {} ignored (not mounted)",
-                panel_key
-            );
-            return;
-        }
-
-        match mutation {
-            WidgetMutation::SetValue {
-                widget_key,
-                value,
-                cursor_byte,
-            } => {
-                // Value+cursor live in instance state for the unified
-                // Text widget. Preserve `scroll` and `multiline` from
-                // the previous editor across the mutation so
-                // multi-line viewport offsets don't snap on a
-                // plugin-driven update; the renderer re-clamps next
-                // render anyway.
-                if let Some(panel) = self.widget_registry.get_mut(panel_key) {
-                    // Preserve `scroll` + `multiline` so plugin-
-                    // driven SetValue doesn't snap the viewport,
-                    // and preserve `completions` /
-                    // `completion_selected_index` so the popup
-                    // (if open) doesn't disappear on a value
-                    // mutation that happens to land while the
-                    // user is mid-keystroke.
-                    let (scroll, multiline, completions, sel_idx, scroll_off, navigated) =
-                        match panel.instance_states.get(&widget_key) {
-                            Some(crate::widgets::WidgetInstanceState::Text {
-                                editor,
-                                scroll,
-                                completions,
-                                completion_selected_index,
-                                completion_scroll_offset,
-                                completion_navigated,
-                                ..
-                            }) => (
-                                *scroll,
-                                editor.multiline,
-                                completions.clone(),
-                                *completion_selected_index,
-                                *completion_scroll_offset,
-                                *completion_navigated,
-                            ),
-                            _ => (0u32, true, Vec::new(), 0usize, 0u32, false),
-                        };
-                    let mut editor = if multiline {
-                        crate::primitives::text_edit::TextEdit::with_text(&value)
-                    } else {
-                        crate::primitives::text_edit::TextEdit::single_line_with_text(&value)
-                    };
-                    let target = match cursor_byte {
-                        Some(c) if c >= 0 => (c as usize).min(value.len()),
-                        _ => value.len(),
-                    };
-                    editor.set_cursor_from_flat(target);
-                    panel.instance_states.insert(
-                        widget_key,
-                        crate::widgets::WidgetInstanceState::Text {
-                            editor,
-                            scroll,
-                            completions,
-                            completion_selected_index: sel_idx,
-                            completion_scroll_offset: scroll_off,
-                            completion_navigated: navigated,
-                        },
-                    );
-                }
-            }
-            WidgetMutation::SetChecked {
-                widget_key,
-                checked,
-            } => {
-                // Toggle checked lives in the spec (not instance
-                // state). Walk the spec, find the Toggle by key,
-                // mutate.
-                if let Some(panel) = self.widget_registry.get_mut(panel_key) {
-                    crate::widgets::set_toggle_checked_in_spec(
-                        std::rc::Rc::make_mut(&mut panel.spec),
-                        &widget_key,
-                        checked,
-                    );
-                }
-            }
-            WidgetMutation::SetSelectedIndex { widget_key, index } => {
-                // Selected index lives in instance state for both List
-                // and Tree widgets — dispatch on the existing variant so
-                // a plugin-driven selection move on a Tree (e.g. Search &
-                // Replace "next match") actually updates the Tree instead
-                // of clobbering it with a List state (which drops the
-                // expanded-keys set and never moves the highlight).
-                if let Some(panel) = self.widget_registry.get_mut(panel_key) {
-                    panel.set_selected_index(&widget_key, index);
-                }
-            }
-            WidgetMutation::SetSelectedKey { widget_key, key } => {
-                if let Some(panel) = self.widget_registry.get_mut(panel_key) {
-                    panel.set_selected_key(&widget_key, &key);
-                }
-            }
-            WidgetMutation::SetNumber { widget_key, value } => {
-                // Number value is host-owned instance state; clamp to
-                // the widget's bounds and write it. The trailing
-                // rerender repaints. No `change` event — a plugin-driven
-                // set is not a user edit (matches SetValue).
-                if let Some(panel) = self.widget_registry.get_mut(panel_key) {
-                    if let Some(spec) = crate::widgets::find_widget_by_key(&panel.spec, &widget_key)
-                    {
-                        let state = crate::widgets::kinds::number::set_value_state(spec, value);
-                        panel.instance_states.insert(widget_key.clone(), state);
-                    }
-                }
-            }
-            WidgetMutation::SetDropdown { widget_key, index } => {
-                // Dropdown selected index is host-owned instance state;
-                // clamp to the option set and write it. The trailing
-                // rerender repaints. No `change` event (matches SetValue).
-                if let Some(panel) = self.widget_registry.get_mut(panel_key) {
-                    if let Some(spec) = crate::widgets::find_widget_by_key(&panel.spec, &widget_key)
-                    {
-                        let state = crate::widgets::kinds::dropdown::set_index_state(
-                            spec,
-                            panel.instance_states.get(&widget_key),
-                            index,
-                        );
-                        panel.instance_states.insert(widget_key.clone(), state);
-                    }
-                }
-            }
-            WidgetMutation::SetDualIncluded {
-                widget_key,
-                included,
-            } => {
-                // DualList included order is host-owned instance state;
-                // drop unknown values and preserve/reset cursors. The
-                // trailing rerender repaints. No `change` event.
-                if let Some(panel) = self.widget_registry.get_mut(panel_key) {
-                    if let Some(spec) = crate::widgets::find_widget_by_key(&panel.spec, &widget_key)
-                    {
-                        let state = crate::widgets::kinds::dual_list::set_included_state(
-                            spec,
-                            panel.instance_states.get(&widget_key),
-                            &included,
-                        );
-                        panel.instance_states.insert(widget_key.clone(), state);
-                    }
-                }
-            }
-            WidgetMutation::SetCompletions { widget_key, items } => {
-                // Update completion popup state on a Text widget.
-                // Non-empty `items` opens the popup and resets the
-                // host-managed selection to the top candidate;
-                // empty closes it. The candidates are host state a
-                // field nobody has typed in does not have yet, so this
-                // is one of the handlers that seeds it
-                // (`text::ensure_text_state`).
-                if let Some(panel) = self.widget_registry.get_mut(panel_key) {
-                    if let Some(widget) =
-                        crate::widgets::find_widget_by_key(&panel.spec, &widget_key).cloned()
-                    {
-                        crate::widgets::kinds::text::ensure_text_state(&widget, &widget_key, panel);
-                    }
-                    if let Some(crate::widgets::WidgetInstanceState::Text {
-                        completions,
-                        completion_selected_index,
-                        completion_scroll_offset,
-                        completion_navigated,
-                        ..
-                    }) = panel.instance_states.get_mut(&widget_key)
-                    {
-                        // A combo box's ↓ asked for this list and marked the
-                        // empty one entered, so its first candidate is
-                        // highlighted as it arrives (`kinds::text` — an empty
-                        // list is otherwise never entered).
-                        let stepped_in = completions.is_empty() && *completion_navigated;
-                        *completions = items;
-                        *completion_selected_index = 0;
-                        *completion_scroll_offset = 0;
-                        // Otherwise a (re)opened popup is not yet "entered":
-                        // Tab / Enter act on the form until the user steps in
-                        // with ↑/↓. (Closing — empty `items` — also resets
-                        // it, harmlessly.)
-                        *completion_navigated = stepped_in && !completions.is_empty();
-                    }
-                }
-            }
-            WidgetMutation::SetItems {
-                widget_key,
-                items,
-                item_keys,
-            } => {
-                // List items live in the spec.
-                if let Some(panel) = self.widget_registry.get_mut(panel_key) {
-                    crate::widgets::set_list_items_in_spec(
-                        std::rc::Rc::make_mut(&mut panel.spec),
-                        &widget_key,
-                        items,
-                        item_keys,
-                    );
-                }
-            }
-            WidgetMutation::SetExpandedKeys { widget_key, keys } => {
-                // Tree expanded_keys lives in instance state.
-                if let Some(panel) = self.widget_registry.get_mut(panel_key) {
-                    // Selection carries through the one resolver, so a
-                    // mutation on a tree nobody has touched keeps the spec's
-                    // seeded selection instead of blanking it. The scroll
-                    // offset is not here at all any more — it is the
-                    // viewport's.
-                    let prev_sel =
-                        match crate::widgets::find_widget_by_key(&panel.spec, &widget_key) {
-                            Some(spec) => {
-                                let r = crate::widgets::kinds::tree::resolve(
-                                    spec,
-                                    &widget_key,
-                                    &panel.instance_states,
-                                );
-                                r.selected
-                            }
-                            None => -1,
-                        };
-                    let expanded: std::collections::HashSet<String> = keys.into_iter().collect();
-                    panel.instance_states.insert(
-                        widget_key,
-                        crate::widgets::WidgetInstanceState::Tree {
-                            selected_index: prev_sel,
-                            expanded_keys: expanded,
-                        },
-                    );
-                }
-            }
-            WidgetMutation::SetCheckedKeys {
-                widget_key,
-                checked,
-                keys,
-            } => {
-                // Tree node `checked` lives in the spec (not instance
-                // state) — the plugin is the source of truth and can
-                // re-derive the boolean from its model on every spec
-                // emit. The mutator just stamps the new value into the
-                // matching nodes so the next render reflects it
-                // immediately, without round-tripping through the
-                // plugin.
-                if let Some(panel) = self.widget_registry.get_mut(panel_key) {
-                    crate::widgets::set_tree_checked_keys_in_spec(
-                        std::rc::Rc::make_mut(&mut panel.spec),
-                        &widget_key,
-                        checked,
-                        &keys,
-                    );
-                }
-            }
-            WidgetMutation::AppendTreeNodes {
-                widget_key,
-                new_nodes,
-                new_item_keys,
-            } => {
-                if let Some(panel) = self.widget_registry.get_mut(panel_key) {
-                    crate::widgets::append_tree_nodes_in_spec(
-                        std::rc::Rc::make_mut(&mut panel.spec),
-                        &widget_key,
-                        new_nodes,
-                        new_item_keys,
-                    );
-                }
-            }
-            WidgetMutation::SetRawEntries {
-                widget_key,
-                entries,
-            } => {
-                if let Some(panel) = self.widget_registry.get_mut(panel_key) {
-                    crate::widgets::set_raw_entries_in_spec(
-                        std::rc::Rc::make_mut(&mut panel.spec),
-                        &widget_key,
-                        entries,
-                    );
-                }
-            }
-            WidgetMutation::SetFocusKey { widget_key } => {
-                // Panel-level focus is a fact of the registry, not of the
-                // spec. The description marks the widget it names `autofocus`
-                // and the tree follows the mark on the next frame — the one
-                // that builds the widget, when the same plugin turn introduced
-                // it — so nothing here places focus in the tree. A key naming
-                // no tabbable is clamped by `rerender_widget_panel` below, the
-                // same as an empty key. No `focus` event: the plugin asked for
-                // this one, and `set_panel_focus_and_notify` exists for the
-                // moves it did not ask for.
-                self.widget_registry
-                    .decide_focus(panel_key, widget_key.clone());
-                // On a `focusFollowsCursor` page the reading row is half of
-                // what focus *is*, so it comes along here too — a plugin that
-                // focuses its search field from a hotkey means the reader to
-                // be at that field. Still no `focus` event: the plugin asked
-                // for this one.
-                self.seat_reading_row_on_focused_widget(panel_key, &widget_key);
-                self.shell_description_stale = true;
-            }
-            WidgetMutation::PreviewTreeMove {
-                widget_key,
-                source_key,
-                after_key,
-                label,
-            } => {
-                self.start_tree_move_preview(panel_key, widget_key, source_key, after_key, label);
-            }
-            WidgetMutation::EndTreeMovePreview { widget_key, commit } => {
-                self.end_tree_move_preview(panel_key, &widget_key, commit);
-            }
-        }
-
-        // Re-render with the mutated state. `rerender_widget_panel`
-        // reads the registry's current spec + instance state and
-        // pushes the result through the buffer.
-        self.rerender_widget_panel(panel_key);
     }
 
     fn handle_unmount_widget_panel(&mut self, panel_key: &crate::widgets::PanelKey) {
@@ -6771,9 +6192,9 @@ impl Editor {
                 buffer: fresh_core::BufferId(b as usize),
             }
         } else if let Some(w) = scope_spec.window {
-            SectionScope::Window(fresh_core::WindowId(w))
+            SectionScope::Window(w)
         } else {
-            SectionScope::Window(self.active_window)
+            SectionScope::Window(self.active_window.clone())
         };
         // One slot per identity: a dock or centred panel with this key
         // moves into the section, and a parked section comes back. A
@@ -6808,7 +6229,7 @@ impl Editor {
             hovered_item_key: String::new(),
             hovered_popup_row: String::new(),
         });
-        let index = self.place_panel_in_sidebar(panel, title, rows, closable, scope);
+        let index = self.place_panel_in_sidebar(panel, title, rows, closable, scope.clone());
         let slot = super::PanelSlot::Sidebar(index);
         if let Some(p) = self.panel_mut(slot) {
             p.focused = false;
@@ -7004,7 +6425,7 @@ impl Editor {
                     closable,
                     // Re-anchored from the dock or the centre: the window
                     // the user did it in, the narrow default.
-                    crate::app::sidebar::SectionScope::Window(self.active_window),
+                    crate::app::sidebar::SectionScope::Window(self.active_window.clone()),
                 );
                 if from == super::PanelSlot::Dock {
                     self.request_full_redraw();
@@ -7184,7 +6605,7 @@ impl Editor {
 
     fn handle_disable_lsp_for_language(&mut self, language: String) {
         tracing::info!("Disabling LSP for language: {}", language);
-        let __active_id = self.active_window;
+        let __active_id = self.active_window.clone();
         if let Some(lsp) = self.windows.get_mut(&__active_id).map(|w| &mut w.lsp) {
             lsp.shutdown_server(&language);
             tracing::info!("Stopped LSP server for {}", language);
@@ -7216,7 +6637,7 @@ impl Editor {
             .buffer_metadata
             .get(&self.active_buffer())
             .and_then(|meta| meta.file_path().cloned());
-        let __active_id = self.active_window;
+        let __active_id = self.active_window.clone();
         let success = if let Some(lsp) = self.windows.get_mut(&__active_id).map(|w| &mut w.lsp) {
             let (ok, msg) = lsp.manual_restart(&language, file_path.as_deref());
             self.active_window_mut().status_message = Some(msg);
@@ -7258,7 +6679,7 @@ impl Editor {
         tracing::info!("Plugin setting LSP root URI for {}: {}", language, uri);
         match uri.parse::<lsp_types::Uri>() {
             Ok(parsed_uri) => {
-                let __active_id = self.active_window;
+                let __active_id = self.active_window.clone();
                 if let Some(lsp) = self.windows.get_mut(&__active_id).map(|w| &mut w.lsp) {
                     let restarted = lsp.set_language_root_uri(&language, parsed_uri);
                     if restarted {
@@ -7383,7 +6804,7 @@ impl Editor {
         self.windows
             .iter()
             .find(|(_, w)| w.terminal_manager.get(terminal_id).is_some())
-            .map(|(&id, _)| id)
+            .map(|(id, _)| id.clone())
     }
 
     fn handle_send_terminal_input(
@@ -7412,13 +6833,13 @@ impl Editor {
 
     fn handle_close_terminal(&mut self, terminal_id: crate::services::terminal::TerminalId) {
         let owner = self.window_owning_terminal(terminal_id);
-        if owner.is_some_and(|w| w != self.active_window) {
+        if owner.clone().is_some_and(|w| w != self.active_window) {
             // A background window's terminal: `close_buffer` works on the
             // active window, so stop the process in its owning window. The
             // exit it causes is handled in that window too
             // (`handle_terminal_exited`), leaving its tab as read-only
             // scrollback.
-            if let Some(window) = owner.and_then(|w| self.windows.get_mut(&w)) {
+            if let Some(window) = owner.clone().and_then(|w| self.windows.get_mut(&w)) {
                 window.terminal_manager.close(terminal_id);
             }
             tracing::info!(
@@ -7445,42 +6866,25 @@ impl Editor {
         }
     }
 
-    /// Fan `signal` out to every process group the window
-    /// identified by `id` is tracking. The window's authority-
-    /// configured signaller (see `app/window/process_group.rs`)
-    /// decides how the signal is delivered. Failures from
-    /// individual groups land in the tracing log so a partial
-    /// failure surfaces without aborting the rest of the
-    /// stop flow.
+    /// Send `signal` to what window `id`'s terminals run: the server's
+    /// `workspace.signal` on the window's workspace, as every client
+    /// stops a workspace's processes.
     fn handle_signal_window(&mut self, id: fresh_core::WindowId, signal: &str) {
-        let Some(window) = self.windows.get_mut(&id) else {
+        let Some(window) = self.windows.get(&id) else {
             tracing::warn!("Plugin SignalWindow targeted unknown window {:?}", id);
             return;
         };
-        let results = window.process_groups.signal_all(signal);
-        for (entry, result) in results {
-            match result {
-                Ok(true) => tracing::info!(
-                    "SignalWindow {:?}: {} → pid {} ({})",
-                    id,
-                    signal,
-                    entry.leader_pid,
-                    entry.label
-                ),
-                Ok(false) => tracing::debug!(
-                    "SignalWindow {:?}: pid {} ({}) already exited",
-                    id,
-                    entry.leader_pid,
-                    entry.label
-                ),
-                Err(e) => tracing::warn!(
-                    "SignalWindow {:?}: pid {} ({}): {}",
-                    id,
-                    entry.leader_pid,
-                    entry.label,
-                    e
-                ),
-            }
+        let Some(workspace) = window.server_workspace() else {
+            tracing::warn!(
+                "SignalWindow {:?}: its workspace is not open on the server",
+                id
+            );
+            return;
+        };
+        let args = serde_json::json!({ "workspace": workspace, "signal": signal });
+        match self.workspace_server_request("workspace.signal", &args) {
+            Ok(r) => tracing::info!("SignalWindow {:?}: {signal} → {r}", id),
+            Err(e) => tracing::warn!("SignalWindow {:?}: {e:#}", id),
         }
     }
 }
@@ -7512,7 +6916,7 @@ impl Window {
                 let meta = self.buffer_metadata.get(buffer_id);
                 fresh_core::api::BufferInfo {
                     id: *buffer_id,
-                    window_id: self.id.0,
+                    window_id: self.id.clone(),
                     path: state.buffer.file_path().map(|p| p.to_path_buf()),
                     name: meta.map(|m| m.display_name.clone()).unwrap_or_default(),
                     modified: state.buffer.is_modified(),
@@ -7663,7 +7067,7 @@ impl Window {
                 .collect();
             let buffer_info = BufferInfo {
                 id: *buffer_id,
-                window_id: self.id.0,
+                window_id: self.id.clone(),
                 path: state.buffer.file_path().map(|p| p.to_path_buf()),
                 // The tab label. For a virtual buffer this is the `name` the
                 // creating plugin chose, which is the only stable way for it
@@ -8195,6 +7599,9 @@ mod tests {
             80,
             24,
             None,
+            crate::workspace_server::editor_client::start_server(
+                &DirectoryContext::for_testing(temp.path()).data_dir,
+            ),
             DirectoryContext::for_testing(temp.path()),
             crate::view::color_support::ColorCapability::TrueColor,
             Arc::new(StdFileSystem),

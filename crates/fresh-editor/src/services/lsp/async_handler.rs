@@ -16,6 +16,7 @@ use crate::services::async_bridge::{
     LspServerStatus,
 };
 use crate::services::process_limits::ProcessLimits;
+use crate::services::remote::{ChildIn as ChildStdin, ChildOut as ChildStdout};
 use crate::services::runtime::LiveRuntime;
 use lsp_types::{
     notification::{
@@ -41,7 +42,6 @@ use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{mpsc as std_mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
-use tokio::process::{ChildStdin, ChildStdout};
 use tokio::sync::{mpsc, oneshot};
 
 /// An LSP range as `((start_line, start_char), (end_line, end_char))`.
@@ -51,6 +51,18 @@ type LspRange = ((u32, u32), (u32, u32));
 /// awaiting its response. The method is retained so error responses can be
 /// classified per-method (see `log_response_error`).
 type PendingRequests = Arc<Mutex<HashMap<i64, (String, oneshot::Sender<Result<Value, String>>)>>>;
+
+/// What a host of the client may answer for it: called with the language,
+/// the method and the params of each request a server makes of the client,
+/// before the client's own handling. `Some(result)` is the answer sent and
+/// the client's handling is skipped; `None` leaves the request to it.
+///
+/// It runs off the async runtime (`spawn_blocking`), and the server's next
+/// messages wait for it, as they would for a client answering in order. The
+/// editor installs none; the workspace server, hosting this client for its
+/// documents, answers `workspace/applyEdit` with what applying the edit to
+/// its documents did (see `LspManager::set_server_request_hook`).
+pub type ServerRequestHook = Arc<dyn Fn(&str, &str, Option<&Value>) -> Option<Value> + Send + Sync>;
 
 /// Grace period after didOpen before sending didChange (in milliseconds)
 /// This gives the LSP server time to process didOpen before receiving changes
@@ -794,6 +806,7 @@ fn extract_capability_summary(caps: &ServerCapabilities) -> ServerCapabilitySumm
             lsp_types::OneOf::Right(_) => true,
         }),
         diagnostics: caps.diagnostic_provider.is_some(),
+        raw: Value::Null, // the server's own JSON, set by the caller
     }
 }
 
@@ -1003,6 +1016,13 @@ enum LspCommand {
         params: Option<Value>,
     },
 
+    /// A notification of any method, sent as given (see
+    /// [`LspHandle::send_notification`])
+    Notification {
+        method: String,
+        params: Option<Value>,
+    },
+
     /// Shutdown the server
     Shutdown,
 }
@@ -1163,6 +1183,10 @@ impl LspState {
                 LspCommand::DidSave { uri, text } => {
                     tracing::info!("Replaying DidSave for {}", uri.as_str());
                     let _ = self.handle_did_save(uri, text).await;
+                }
+                LspCommand::Notification { method, params } => {
+                    tracing::info!("Replaying notification {}", method);
+                    let _ = self.handle_raw_notification(method, params).await;
                 }
                 LspCommand::DidChangeWorkspaceFolders { added, removed } => {
                     tracing::info!(
@@ -1494,13 +1518,18 @@ impl LspState {
             ..Default::default()
         };
 
-        let result: InitializeResult = self
+        // Read as JSON first: the capabilities as the server sent them go
+        // with the summary (`ServerCapabilitySummary::raw`).
+        let answer: Value = self
             .send_request_sequential(
                 Initialize::METHOD,
                 Some(initialize_params_json(&params)?),
                 pending,
             )
             .await?;
+        let raw_capabilities = answer.get("capabilities").cloned().unwrap_or(Value::Null);
+        let result: InitializeResult = serde_json::from_value(answer)
+            .map_err(|e| format!("Failed to deserialize response: {}", e))?;
 
         tracing::info!(
             "LSP initialize result: position_encoding={:?}",
@@ -1529,7 +1558,8 @@ impl LspState {
 
         self.initialized.store(true, Ordering::SeqCst);
 
-        let capabilities = extract_capability_summary(&result.capabilities);
+        let mut capabilities = extract_capability_summary(&result.capabilities);
+        capabilities.raw = raw_capabilities;
 
         // Notify main loop
         let _ = self.async_tx.send(AsyncMessage::LspInitialized {
@@ -2990,6 +3020,20 @@ impl LspState {
         }
     }
 
+    /// Send a notification of any method, its params as given.
+    async fn handle_raw_notification(
+        &self,
+        method: String,
+        params: Option<Value>,
+    ) -> Result<(), String> {
+        let notification = JsonRpcNotification {
+            jsonrpc: "2.0".to_string(),
+            method,
+            params,
+        };
+        self.write_message(&notification).await
+    }
+
     /// Handle a plugin-initiated request by forwarding it to the server
     async fn handle_plugin_request(
         &self,
@@ -3146,6 +3190,9 @@ struct LspTask {
 
     /// Extension-to-languageId overrides for textDocument/didOpen
     language_id_overrides: HashMap<String, String>,
+
+    /// The host's say in the server's requests, if it has one.
+    server_requests: Option<ServerRequestHook>,
 }
 
 impl LspTask {
@@ -3172,6 +3219,7 @@ impl LspTask {
         document_versions: Arc<std::sync::Mutex<HashMap<PathBuf, i64>>>,
         desynced: Arc<std::sync::Mutex<std::collections::HashSet<PathBuf>>>,
         long_running_spawner: Arc<dyn crate::services::remote::LongRunningSpawner>,
+        server_requests: Option<ServerRequestHook>,
     ) -> Result<Self, String> {
         tracing::info!("Spawning async LSP server: {} {:?}", command, args);
         tracing::info!("Process limits: {:?}", process_limits);
@@ -3269,6 +3317,7 @@ impl LspTask {
             server_command: command.to_string(),
             stderr_log_path,
             language_id_overrides,
+            server_requests,
         })
     }
 
@@ -3288,6 +3337,7 @@ impl LspTask {
         document_versions: Arc<std::sync::Mutex<HashMap<PathBuf, i64>>>,
         config_options: Arc<std::sync::Mutex<Option<Value>>>,
         capabilities: Arc<std::sync::Mutex<Option<ServerCapabilities>>>,
+        server_requests: Option<ServerRequestHook>,
     ) {
         tokio::spawn(async move {
             tracing::info!("LSP stdout reader task started for {}", language);
@@ -3306,6 +3356,7 @@ impl LspTask {
                             &document_versions,
                             &config_options,
                             &capabilities,
+                            server_requests.as_ref(),
                         )
                         .await
                         {
@@ -3420,6 +3471,7 @@ impl LspTask {
             self.document_versions.clone(),
             config_options.clone(),
             state.capabilities.clone(),
+            self.server_requests.clone(),
         );
 
         // Sequential command dispatch loop.
@@ -4047,6 +4099,19 @@ impl LspTask {
                         });
                     }
                 }
+                LspCommand::Notification { method, params } => {
+                    if initialized {
+                        tracing::trace!("Processing notification {}", method);
+                        // Notification: inline, in order with the documents'.
+                        let _ = state.handle_raw_notification(method, params).await;
+                    } else {
+                        tracing::trace!(
+                            "Queueing notification {} until initialization completes",
+                            method
+                        );
+                        pending_commands.push(LspCommand::Notification { method, params });
+                    }
+                }
                 LspCommand::Shutdown => {
                     tracing::info!("Processing Shutdown command");
                     // Set flag before shutdown to prevent spurious error messages
@@ -4406,6 +4471,7 @@ async fn handle_message_dispatch(
     document_versions: &Arc<std::sync::Mutex<HashMap<PathBuf, i64>>>,
     config_options: &Arc<std::sync::Mutex<Option<Value>>>,
     capabilities: &Arc<std::sync::Mutex<Option<ServerCapabilities>>>,
+    server_requests: Option<&ServerRequestHook>,
 ) -> Result<(), String> {
     match message {
         JsonRpcMessage::Response(response) => {
@@ -4458,7 +4524,31 @@ async fn handle_message_dispatch(
         JsonRpcMessage::Request(request) => {
             // Handle server-to-client requests - MUST respond to avoid timeouts
             tracing::trace!("Received request from server: {}", request.method);
+            // The host's answer, when it has one (off the runtime: it may
+            // block on its own state).
+            let hooked = match server_requests {
+                Some(hook) => {
+                    let hook = hook.clone();
+                    let language = language.to_string();
+                    let method = request.method.clone();
+                    let params = request.params.clone();
+                    tokio::task::spawn_blocking(move || hook(&language, &method, params.as_ref()))
+                        .await
+                        .unwrap_or_else(|e| {
+                            tracing::error!("LSP server request hook failed: {}", e);
+                            None
+                        })
+                }
+                None => None,
+            };
             let response = match request.method.as_str() {
+                // The host answered it.
+                _ if hooked.is_some() => JsonRpcResponse {
+                    jsonrpc: "2.0".to_string(),
+                    id: request.id,
+                    result: hooked,
+                    error: None,
+                },
                 "window/workDoneProgress/create" => {
                     // Server wants to create a progress token - acknowledge it
                     tracing::trace!("Acknowledging workDoneProgress/create (id={})", request.id);
@@ -4815,6 +4905,27 @@ pub struct LspHandle {
     /// holding the text as it was at save time. Re-sent by
     /// `retry_pending_saves` once the server has room again (#3038).
     pending_saves: Arc<std::sync::Mutex<PendingSaves>>,
+
+    /// Shared by every clone of the handle: the server is shut down when
+    /// the last one goes (a workspace server and the editor in its process
+    /// hold the same handles).
+    alive: Arc<()>,
+}
+
+impl Clone for LspHandle {
+    fn clone(&self) -> Self {
+        Self {
+            id: self.id,
+            scope: self.scope.clone(),
+            command_tx: self.command_tx.clone(),
+            state: self.state.clone(),
+            runtime: self.runtime.clone(),
+            document_versions: self.document_versions.clone(),
+            desynced: self.desynced.clone(),
+            pending_saves: self.pending_saves.clone(),
+            alive: self.alive.clone(),
+        }
+    }
 }
 
 /// `didSave` notifications awaiting a retry, by document path: the URI to send
@@ -4846,6 +4957,37 @@ impl LspHandle {
         process_limits: ProcessLimits,
         language_id_overrides: std::collections::HashMap<String, String>,
         long_running_spawner: Arc<dyn crate::services::remote::LongRunningSpawner>,
+    ) -> Result<Self, String> {
+        Self::spawn_hooked(
+            runtime,
+            command,
+            args,
+            env,
+            scope,
+            server_name,
+            async_bridge,
+            process_limits,
+            language_id_overrides,
+            long_running_spawner,
+            None,
+        )
+    }
+
+    /// [`Self::spawn`], with `server_requests` consulted first for every
+    /// request the server makes of the client (see [`ServerRequestHook`]).
+    #[allow(clippy::too_many_arguments)]
+    pub fn spawn_hooked(
+        runtime: &LiveRuntime,
+        command: &str,
+        args: &[String],
+        env: std::collections::HashMap<String, String>,
+        scope: crate::services::lsp::manager::LanguageScope,
+        server_name: String,
+        async_bridge: &AsyncBridge,
+        process_limits: ProcessLimits,
+        language_id_overrides: std::collections::HashMap<String, String>,
+        long_running_spawner: Arc<dyn crate::services::remote::LongRunningSpawner>,
+        server_requests: Option<ServerRequestHook>,
     ) -> Result<Self, String> {
         let (command_tx, command_rx) = mpsc::channel(100); // Buffer up to 100 commands
         let async_tx = async_bridge.sender();
@@ -4893,6 +5035,7 @@ impl LspHandle {
                 document_versions_for_task,
                 desynced_for_task,
                 long_running_spawner,
+                server_requests,
             )
             .await
             {
@@ -4965,6 +5108,7 @@ impl LspHandle {
             document_versions,
             desynced,
             pending_saves: Arc::new(std::sync::Mutex::new(HashMap::new())),
+            alive: Arc::new(()),
         })
     }
 
@@ -5163,7 +5307,7 @@ impl LspHandle {
                 // it, so burning a number here does not create a gap the
                 // server's publishes fall behind — it only pushes
                 // `document_version` ahead of what the server has actually
-                // seen, which `apply_text_document_edit` compares for equality
+                // seen, which `apply_edit_run` compares for equality
                 // when deciding whether a versioned workspace edit is stale.
                 self.desynced.lock().unwrap().insert(path);
                 Err("Failed to send did_change command".to_string())
@@ -5676,6 +5820,16 @@ impl LspHandle {
         }
     }
 
+    /// Send the server a notification of any `method` (one the client has
+    /// no typed call for, such as `workspace/didChangeWatchedFiles`), with
+    /// `params` as given. Queued until the server is initialized, like the
+    /// document notifications.
+    pub fn send_notification(&self, method: String, params: Option<Value>) -> Result<(), String> {
+        self.command_tx
+            .try_send(LspCommand::Notification { method, params })
+            .map_err(|_| "Failed to send notification".to_string())
+    }
+
     /// Shutdown the server
     pub fn shutdown(&self) -> Result<(), String> {
         // Transition to Stopping state
@@ -5705,6 +5859,10 @@ impl LspHandle {
 #[allow(clippy::let_underscore_must_use)] // Best-effort cleanup in Drop; failures are not actionable
 impl Drop for LspHandle {
     fn drop(&mut self) {
+        // Another holder still uses the server.
+        if Arc::strong_count(&self.alive) > 1 {
+            return;
+        }
         // Best-effort shutdown on drop
         // Use try_send instead of blocking_send to avoid panicking if:
         // 1. The tokio runtime is shut down
@@ -6618,6 +6776,7 @@ mod tests {
                 1i64,
             )]))),
             desynced: Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
+            alive: Arc::new(()),
             pending_saves: Arc::new(std::sync::Mutex::new(HashMap::new())),
         };
         (handle, command_rx, path)
@@ -6720,6 +6879,7 @@ mod tests {
                     document_versions: versions.clone(),
                     desynced: Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
                     pending_saves: Arc::new(std::sync::Mutex::new(HashMap::new())),
+                    alive: Arc::new(()),
                 };
                 Self {
                     handle,
@@ -7071,7 +7231,7 @@ mod tests {
             version_before,
             "the version counter allocates numbers for changes the task \
              actually sends; burning one here would push `document_version` \
-             ahead of what the server has seen, which `apply_text_document_edit` \
+             ahead of what the server has seen, which `apply_edit_run` \
              compares for equality when rejecting stale workspace edits"
         );
     }

@@ -25,21 +25,23 @@ pub struct WindowFsRegistry {
 }
 
 struct WindowFsRegistryInner {
-    active: WindowId,
+    /// The active window; none until the editor's first snapshot refresh.
+    active: Option<WindowId>,
+    /// The boot window's backend, the active one's until then.
+    seed: Arc<dyn FileSystem + Send + Sync>,
     map: HashMap<WindowId, Arc<dyn FileSystem + Send + Sync>>,
 }
 
 impl WindowFsRegistry {
-    /// Seed with a single backend under `WindowId(1)` (the boot window). The
-    /// editor replaces this with the real window set on the first snapshot
+    /// Seed with the boot window's backend, the active one's. The editor
+    /// replaces this with the real window set on the first snapshot
     /// refresh, which runs during startup before any plugin executes.
     pub fn new(seed: Arc<dyn FileSystem + Send + Sync>) -> Self {
-        let mut map = HashMap::new();
-        map.insert(WindowId(1), seed);
         Self {
             inner: RwLock::new(WindowFsRegistryInner {
-                active: WindowId(1),
-                map,
+                active: None,
+                seed,
+                map: HashMap::new(),
             }),
         }
     }
@@ -51,16 +53,18 @@ impl WindowFsRegistry {
         entries: Vec<(WindowId, Arc<dyn FileSystem + Send + Sync>)>,
     ) {
         let mut inner = self.inner.write().unwrap();
-        inner.active = active;
+        inner.active = Some(active);
         inner.map = entries.into_iter().collect();
     }
 
     /// The backend for `window`, or the active window's when `None`. Returns
     /// `None` if the requested window no longer exists.
-    fn get(&self, window: Option<WindowId>) -> Option<Arc<dyn FileSystem + Send + Sync>> {
+    fn get(&self, window: Option<&WindowId>) -> Option<Arc<dyn FileSystem + Send + Sync>> {
         let inner = self.inner.read().unwrap();
-        let id = window.unwrap_or(inner.active);
-        inner.map.get(&id).cloned()
+        match window.or(inner.active.as_ref()) {
+            Some(id) => inner.map.get(id).cloned(),
+            None => Some(Arc::clone(&inner.seed)),
+        }
     }
 }
 
@@ -89,7 +93,7 @@ impl RoutedFilesystem {
     /// `registry` on each call.
     pub fn window(registry: Arc<WindowFsRegistry>, window: Option<WindowId>) -> Self {
         Self {
-            resolve: Arc::new(move || registry.get(window)),
+            resolve: Arc::new(move || registry.get(window.as_ref())),
         }
     }
 
@@ -204,10 +208,10 @@ impl PluginServiceBridge for EditorServiceBridge {
         self
     }
 
-    fn authority_filesystem(&self, window: Option<u64>) -> Arc<dyn PluginFilesystem> {
+    fn authority_filesystem(&self, window: Option<&WindowId>) -> Arc<dyn PluginFilesystem> {
         Arc::new(RoutedFilesystem::window(
             Arc::clone(&self.window_registry),
-            window.map(WindowId),
+            window.cloned(),
         ))
     }
 

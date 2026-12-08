@@ -36,7 +36,7 @@ import { gitCwdCandidate } from "./lib/git_repo.ts";
 
 import { Finder, parseGrepOutput, type SearchCancellation } from "./lib/finder.ts";
 import { ackArgs, agArgs, gitGrepArgs, grepArgs, relativeUnder, rgArgs, type GrepArgOpts } from "./lib/grep_args.ts";
-import { col, dropdown, raw, row, spacer, styledRow, toggle, wrappingRow } from "./lib/widgets.ts";
+import { col, dropdown, label, raw, row, spacer, styledRow, toggle, wrappingRow } from "./lib/widgets.ts";
 import { groupByWorkspace, orderWorkspaces, terminalRowName, type Workspace } from "./lib/workspace_groups.ts";
 import { WindowMachines } from "./lib/window_machines.ts";
 
@@ -438,7 +438,7 @@ function toolbarToggle(checked: boolean, text: string, key: string, action: stri
   }
   const parts: WidgetSpec[] = [toggle(checked, text, { key })];
   if (accel) {
-    parts.push(raw([styledRow([{ text: ` ${accel}`, style: { fg: "ui.help_key_fg" } }])]));
+    parts.push(spacer(1), label(accel, { role: "key" }));
   }
   return row(...parts);
 }
@@ -808,9 +808,9 @@ function headingLabel(ws: Workspace, count: number): string {
 
 /** Window ids top to bottom as the dock lists them, when the Orchestrator
  *  is loaded; with it, the workspaces' dock names too. */
-function dockOrder(): { windowId: number; name: string }[] {
+function dockOrder(): { windowId: WindowId; name: string }[] {
   const orchestrator = editor.getPluginApi("orchestrator") as
-    | { workspaceOrder?: () => { windowId: number; name: string }[] }
+    | { workspaceOrder?: () => { windowId: WindowId; name: string }[] }
     | null;
   try {
     return orchestrator?.workspaceOrder?.() ?? [];
@@ -1056,7 +1056,7 @@ interface WorkspaceContent {
  *  running; its terminals' history is still in its directory. */
 async function workspaceContent(workspace: Workspace): Promise<WorkspaceContent> {
   // No argument means the active window
-  const id: [] | [number] = workspace.current ? [] : [workspace.id];
+  const id: [] | [WindowId] = workspace.current ? [] : [workspace.id];
   return {
     workspace,
     // Virtual buffers (terminals, panels) and bufferless/unnamed buffers
@@ -1280,7 +1280,7 @@ async function providerForOther(workspace: Workspace, ctx: ProviderContext): Pro
 }
 
 /** `providerForOther`'s answers, by window, for one overlay. */
-const otherProviders = new Map<number, LiveGrepProvider | null>();
+const otherProviders = new Map<WindowId, LiveGrepProvider | null>();
 
 /** The window list with every saved workspace in it, read once per
  *  overlay rather than per keystroke. */

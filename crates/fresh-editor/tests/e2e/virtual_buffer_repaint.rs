@@ -22,6 +22,7 @@ fn entry(text: &str) -> TextPropertyEntry {
         segments: Vec::new(),
         pad_to_chars: None,
         truncate_to_chars: None,
+        trailing: Vec::new(),
     }
 }
 

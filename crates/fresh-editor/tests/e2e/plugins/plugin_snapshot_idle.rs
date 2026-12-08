@@ -7,6 +7,7 @@
 use crate::common::harness::{copy_plugin_lib, EditorTestHarness};
 use crossterm::event::{KeyCode, KeyModifiers};
 use fresh::config::Config;
+use fresh::model::filesystem::Canonical;
 use std::fs;
 use std::time::{Duration, Instant};
 
@@ -37,7 +38,7 @@ struct Setup {
 
 fn setup() -> Setup {
     let dir = tempfile::TempDir::new().unwrap();
-    let root = dir.path().canonicalize().unwrap();
+    let root = dir.path().canonical().unwrap();
     fs::write(root.join("notes.txt"), "alpha\nbeta\ngamma\n").unwrap();
     let plugins_dir = root.join("plugins");
     fs::create_dir(&plugins_dir).unwrap();

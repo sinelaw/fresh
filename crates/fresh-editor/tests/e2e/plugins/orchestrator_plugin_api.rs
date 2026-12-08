@@ -55,7 +55,7 @@ registerHandler("probe_file_under_folder", function () {
 });
 
 registerHandler("probe_rename", function () {
-    orch().renameWorkspace(me().windowId, "RenamedByScript");
+    orch().renameWorkspace(me().workspaceId, "RenamedByScript");
     report("PROBE_RENAMED");
 });
 
@@ -83,7 +83,7 @@ registerHandler("probe_filter_text", function () {
 // picker greys the button out; a caller gets the reason instead.
 registerHandler("probe_stop", function () {
     try {
-        orch().stopWorkspace(me().windowId);
+        orch().stopWorkspace(me().workspaceId);
         report("PROBE_STOP_RAN");
     } catch (e: any) {
         report("PROBE_STOP_REFUSED " + e.message);
@@ -106,7 +106,7 @@ registerHandler("probe_unknown_target", function () {
 // exists, so the refusal is an error rather than a silent top-level filing.
 registerHandler("probe_unknown_folder", function () {
     try {
-        orch().moveWorkspace(me().windowId, "df-nope");
+        orch().moveWorkspace(me().workspaceId, "df-nope");
         report("PROBE_FOLDER_RAN");
     } catch (e: any) {
         report("PROBE_FOLDER_REFUSED " + e.message);
@@ -115,8 +115,8 @@ registerHandler("probe_unknown_folder", function () {
 
 // The archive starts empty and stays readable — a caller can ask before
 // anything has ever been archived without special-casing the answer.
-registerHandler("probe_list_archived", function () {
-    const rows = orch().listArchived();
+registerHandler("probe_list_archived", async function () {
+    const rows = await orch().listArchived();
     report("PROBE_ARCHIVED " + rows.length);
 });
 
@@ -142,20 +142,18 @@ registerHandler("probe_ssh_no_host", async function () {
     }
 });
 
-// `getWorkspace` answers by durable id, by window number, and by dock name,
+// `getWorkspace` answers by workspace id and by dock name,
 // and carries the decision chain behind the state badge. The launch
 // workspace has no agent terminal, so it reads `idle` under the built-in
 // rules with a reason that says so.
 registerHandler("probe_get_workspace", function () {
     const o = orch();
     const w = o.getWorkspace(me().workspaceId);
-    const byNumber = o.getWorkspace(me().windowId);
     const byName = o.getWorkspace(me().name);
     const missing = o.getWorkspace("ws-does-not-exist");
     report(
         "PROBE_GET " + w.agentState + " " + w.explain.state + " rules=" + w.explain.rules.source +
         " reasons=" + w.explain.reasons.length +
-        " number=" + (byNumber && byNumber.workspaceId === w.workspaceId) +
         " name=" + (byName && byName.workspaceId === w.workspaceId) +
         " missing=" + (missing === null),
     );
@@ -166,8 +164,8 @@ registerHandler("probe_get_workspace", function () {
 // exist.
 registerHandler("probe_wait", async function () {
     const o = orch();
-    const now = await o.waitForState(me().windowId, { until: "idle", timeoutMs: 2000 });
-    const late = await o.waitForState(me().windowId, { until: ["working"], timeoutMs: 300 });
+    const now = await o.waitForState(me().workspaceId, { until: "idle", timeoutMs: 2000 });
+    const late = await o.waitForState(me().workspaceId, { until: ["working"], timeoutMs: 300 });
     let threw = "no";
     try {
         await o.waitForState("ws-does-not-exist", { timeoutMs: 100 });
@@ -394,12 +392,12 @@ fn rename_workspace_relabels_the_row_on_the_dock() {
         .unwrap();
 }
 
-/// `getWorkspace` resolves the same workspace by durable id, window number
-/// and dock name, returns `null` for an id that matches nothing, and
+/// `getWorkspace` resolves the same workspace by workspace id and by dock
+/// name, returns `null` for an id that matches nothing, and
 /// explains the badge: the launch workspace has no agent terminal, so it is
 /// `idle` under the built-in rules with at least one reason.
 #[test]
-fn get_workspace_resolves_by_id_number_and_name_and_explains_the_state() {
+fn get_workspace_resolves_by_id_and_name_and_explains_the_state() {
     let (_tmp, mut h) = harness();
 
     run_command(&mut h, "Probe Get Workspace");
@@ -413,14 +411,13 @@ fn get_workspace_resolves_by_id_number_and_name_and_explains_the_state() {
     let line = row[row.find("PROBE_GET ").unwrap()..].trim().to_string();
     assert!(
         line.starts_with("PROBE_GET idle idle rules=built-in reasons=")
-            && line.contains(" number=true name=true missing=true"),
+            && line.contains(" name=true missing=true"),
         "unexpected probe line: {line}"
     );
 }
 
 /// Which rule set `getWorkspace().explain` reports, with `rules` planted on
-/// disk. Fires the `ready` hook, which is what loads them and which only the
-/// real binary fires.
+/// disk, where the workspace server reads them.
 fn reported_rule_source(rules: &str) -> String {
     let (_tmp, root) = setup_project();
     let data_home = tempfile::tempdir().unwrap();
@@ -454,33 +451,29 @@ fn reported_rule_source(rules: &str) -> String {
         .to_string()
 }
 
-/// **A rules file cannot hand the plugin a pattern that never finishes.**
-/// `detection_rules_url` makes the rule set remote, mutable data that runs on
-/// the plugin thread against every terminal line, and JavaScript gives a regex
-/// no deadline — so `(x+x+)+y`, six characters, would hang the editor on a
-/// line of thirty `x`s. The plugin refuses a quantified group that contains a
-/// quantifier before compiling it, and falls back to the built-ins.
+/// **A rules file with no usable rule leaves the built-ins.** The server
+/// reads every terminal by these rules, and with `detection_rules_url` they
+/// are remote data; its regex engine runs in linear time, so a pattern like
+/// `(x+x+)+y` is merely a pattern, but one that does not compile is no rule,
+/// and a file of nothing else must not leave nothing detecting.
 ///
 /// **The benign case is half the test, not a courtesy.** Without it the
-/// catastrophic assertion passes whenever the file is not read at all — which
-/// is exactly what happened on the first draft of this test, because the
-/// `ready` hook that loads the rules is fired only by the real binary. A test
+/// fallback assertion passes whenever the file is not read at all. A test
 /// that cannot tell "refused" from "never looked" is not testing anything.
 #[test]
-fn a_catastrophic_detection_rule_is_refused_and_the_built_ins_stand_in() {
+fn a_rules_file_with_no_usable_rule_leaves_the_built_ins() {
     assert_eq!(
-        reported_rule_source(r#"{"version": 99, "blocked": ["press enter to continue"]}"#),
+        reported_rule_source(r#"{"version": 99, "blocked": ["(x+x+)+y"]}"#),
         "file",
         "a usable planted file must be read and reported — if this fails, the \
-         plant never arrived and the refusal case below proves nothing",
+         plant never arrived and the fallback case below proves nothing",
     );
 
     assert_eq!(
-        reported_rule_source(r#"{"version": 99, "blocked": ["(x+x+)+y"]}"#),
+        reported_rule_source(r#"{"version": 99, "blocked": ["(unclosed"]}"#),
         "built-in",
-        "the file's only rule can backtrack catastrophically, so the built-ins \
-         must be in force *and* be what the plugin reports — reporting the \
-         file's own version while the built-ins detect is how this hid",
+        "the file's only rule does not compile, so the built-ins must be in \
+         force *and* be what is reported",
     );
 }
 
@@ -711,7 +704,7 @@ fn jump_to_attention_goes_to_a_failed_create() {
     h.assert_screen_contains("PROBE_CREATE_FAILED");
     // The failed row's window is not the one the user is in.
     if h.editor().active_window_id() != home {
-        h.editor_mut().set_active_window(home);
+        h.editor_mut().set_active_window(home.clone());
         h.render().unwrap();
     }
 

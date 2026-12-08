@@ -66,7 +66,7 @@ fn setup_tour_project() -> (tempfile::TempDir, PathBuf) {
     // `/var/folders/…`, a symlink to `/private/var/…`, and the editor stores
     // the resolved path on the buffer, so an unresolved manifest path never
     // matches and no step finds its file.
-    let project_root = fs::canonicalize(&project_root).unwrap();
+    let project_root = fresh::model::filesystem::canonical_path(&project_root).unwrap();
 
     let plugins_dir = project_root.join("plugins");
     fs::create_dir(&plugins_dir).unwrap();

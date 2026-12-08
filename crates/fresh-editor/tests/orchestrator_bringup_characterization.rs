@@ -24,6 +24,7 @@ use fresh::model::filesystem::StdFileSystem;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tempfile::TempDir;
+use fresh::model::filesystem::Canonical;
 
 /// The set of temp dirs a bring-up scenario plays out in. `data_root`
 /// is what `DirectoryContext::for_testing` is rooted at; the editor's
@@ -50,9 +51,9 @@ impl Scenario {
         let worktree = TempDir::new().unwrap();
         let other = TempDir::new().unwrap();
         let data_root = TempDir::new().unwrap();
-        let project_canon = project.path().canonicalize().unwrap();
-        let worktree_canon = worktree.path().canonicalize().unwrap();
-        let other_canon = other.path().canonicalize().unwrap();
+        let project_canon = project.path().canonical().unwrap();
+        let worktree_canon = worktree.path().canonical().unwrap();
+        let other_canon = other.path().canonical().unwrap();
         Self {
             project,
             worktree,
@@ -74,7 +75,7 @@ impl Scenario {
     fn place_workspace(&self, root: &Path, label: &str) {
         let ws_dir = self.data_dir().join("workspaces");
         std::fs::create_dir_all(&ws_dir).unwrap();
-        let canonical = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+        let canonical = root.canonical().unwrap_or_else(|_| root.to_path_buf());
         let mut ws = fresh::workspace::Workspace::new(canonical.clone());
         ws.label = Some(label.to_string());
         let filename = format!(
@@ -93,7 +94,7 @@ impl Scenario {
     fn place_focused_workspace(&self, root: &Path, label: &str, at: u64) {
         let ws_dir = self.data_dir().join("workspaces");
         std::fs::create_dir_all(&ws_dir).unwrap();
-        let canonical = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+        let canonical = root.canonical().unwrap_or_else(|_| root.to_path_buf());
         let mut ws = fresh::workspace::Workspace::new(canonical.clone());
         ws.label = Some(label.to_string());
         ws.last_focused_at = Some(at);
@@ -115,10 +116,10 @@ impl Scenario {
     fn place_co_tenant(&self, root: &Path, stable_id: &str, label: &str) {
         let ws_dir = self.data_dir().join("workspaces");
         std::fs::create_dir_all(&ws_dir).unwrap();
-        let canonical = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+        let canonical = root.canonical().unwrap_or_else(|_| root.to_path_buf());
         let mut ws = fresh::workspace::Workspace::new(canonical.clone());
         ws.label = Some(label.to_string());
-        ws.stable_id = Some(stable_id.to_string());
+        ws.stable_id = Some(fresh_core::WindowId::from_string(stable_id));
         let filename = format!(
             "{}.{}.json",
             fresh::workspace::encode_path_for_filename(&canonical),
@@ -138,7 +139,7 @@ impl Scenario {
     fn place_remote_workspace(&self, root: &Path, label: &str) {
         let ws_dir = self.data_dir().join("workspaces");
         std::fs::create_dir_all(&ws_dir).unwrap();
-        let canonical = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+        let canonical = root.canonical().unwrap_or_else(|_| root.to_path_buf());
         let mut ws = fresh::workspace::Workspace::new(canonical.clone());
         ws.label = Some(label.to_string());
         ws.authority_spec = fresh::services::authority::SessionAuthoritySpec::RemoteAgent(
@@ -208,6 +209,7 @@ impl Scenario {
             80,
             24,
             Some(cwd.to_path_buf()),
+            fresh::workspace_server::editor_client::start_server(&dir_context.data_dir),
             dir_context,
             fresh::view::color_support::ColorCapability::TrueColor,
             filesystem,
@@ -224,13 +226,12 @@ impl Scenario {
 /// Enumerate the roots of every window the editor built, sorted, for
 /// stable assertions.
 fn window_roots(editor: &fresh::app::Editor) -> Vec<PathBuf> {
-    let mut roots = Vec::new();
-    // Window ids are small monotonic integers; scan a generous range.
-    for id in 1..=64u64 {
-        if let Some(w) = editor.session(fresh_core::WindowId(id)) {
-            roots.push(w.root.clone());
-        }
-    }
+    let mut roots: Vec<PathBuf> = editor
+        .window_ids_sorted()
+        .into_iter()
+        .filter_map(|id| editor.session(id))
+        .map(|w| w.root.clone())
+        .collect();
     roots.sort();
     roots
 }
@@ -400,7 +401,7 @@ fn stale_session_for_deleted_dir_is_gced() {
     let s = Scenario::new();
     // A session for a dir that we delete before bring-up.
     let gone = TempDir::new().unwrap();
-    let gone_canon = gone.path().canonicalize().unwrap();
+    let gone_canon = gone.path().canonical().unwrap();
     s.place_workspace(&gone_canon, "gone");
     s.place_workspace(&s.other_canon, "other");
     drop(gone); // remove the directory from disk
@@ -441,6 +442,7 @@ fn restore_previous_session_false_still_picks_window_but_skips_workspace() {
         80,
         24,
         Some(s.project_canon.clone()),
+        fresh::workspace_server::editor_client::start_server(&dir_context.data_dir),
         dir_context,
         fresh::view::color_support::ColorCapability::TrueColor,
         filesystem,
@@ -482,10 +484,12 @@ fn discovery_surfaces_co_tenant_workspaces_sharing_a_root() {
     );
 
     // Each carries its own durable identity.
-    let ids: std::collections::BTreeSet<String> = (1..=64u64)
-        .filter_map(|id| editor.session(fresh_core::WindowId(id)))
+    let ids: std::collections::BTreeSet<String> = editor
+        .window_ids_sorted()
+        .into_iter()
+        .filter_map(|id| editor.session(id))
         .filter(|w| w.root == s.other_canon)
-        .map(|w| w.stable_id.clone())
+        .map(|w| w.id.to_string())
         .collect();
     assert_eq!(
         ids,
@@ -551,7 +555,7 @@ fn orchestrator_boot_opens_the_launch_dir_workspace() {
     );
     let active = editor.active_window_id();
     assert_eq!(
-        editor.session(active).map(|w| w.root.clone()),
+        editor.session(active.clone()).map(|w| w.root.clone()),
         Some(s.project_canon.clone()),
         "a bare `fresh` opens the directory it was typed in"
     );
@@ -582,7 +586,11 @@ fn orchestrator_boot_opens_the_launch_dir_workspace() {
 fn the_last_used_workspace_is_the_most_recently_focused() {
     let s = Scenario::new();
     let dir_context = DirectoryContext::for_testing(s.data_root.path());
-    let last_used = || fresh::app::Editor::last_used_workspace_root(&dir_context);
+    // What a launch reads, through the program's workspace server.
+    let last_used = || {
+        fresh::workspace_server::editor_client::start_server(&dir_context.data_dir)
+            .last_used_root()
+    };
     assert_eq!(last_used(), None, "a first run has none");
 
     s.place_workspace(&s.project_canon, "project");

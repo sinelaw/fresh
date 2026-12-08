@@ -40,7 +40,7 @@ impl Editor {
                         let path = self
                             .tab_file(buffer_id)
                             .map(|p| fresh_core::api::WindowPath {
-                                window,
+                                window: window.clone(),
                                 value: p.to_string_lossy().into_owned(),
                             });
                         self.run_plugin_menu_handler(

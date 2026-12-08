@@ -5,19 +5,19 @@
 
 use crate::model::event::Event;
 use crate::services::plugins::hooks::HookArgs;
-use fresh_core::BufferId;
+use fresh_core::{BufferId, WindowId};
 
 /// Trait for converting Events into Hook invocations
 pub trait EventHooks {
     /// Get the "before" hook args for this event (if any)
-    fn before_hook(&self, buffer_id: BufferId, window_id: u64) -> Option<HookArgs>;
+    fn before_hook(&self, buffer_id: BufferId, window_id: &WindowId) -> Option<HookArgs>;
 
     /// Get the "after" hook args for this event (if any)
-    fn after_hook(&self, buffer_id: BufferId, window_id: u64) -> Option<HookArgs>;
+    fn after_hook(&self, buffer_id: BufferId, window_id: &WindowId) -> Option<HookArgs>;
 }
 
 impl EventHooks for Event {
-    fn before_hook(&self, buffer_id: BufferId, window_id: u64) -> Option<HookArgs> {
+    fn before_hook(&self, buffer_id: BufferId, window_id: &WindowId) -> Option<HookArgs> {
         match self {
             Self::Insert {
                 position,
@@ -25,13 +25,13 @@ impl EventHooks for Event {
                 cursor_id: _,
             } => Some(HookArgs::BeforeInsert {
                 buffer_id,
-                window_id,
+                window_id: window_id.clone(),
                 position: *position,
                 text: text.to_string(),
             }),
             Self::Delete { range, .. } => Some(HookArgs::BeforeDelete {
                 buffer_id,
-                window_id,
+                window_id: window_id.clone(),
                 start: range.start,
                 end: range.end,
             }),
@@ -39,7 +39,7 @@ impl EventHooks for Event {
         }
     }
 
-    fn after_hook(&self, buffer_id: BufferId, window_id: u64) -> Option<HookArgs> {
+    fn after_hook(&self, buffer_id: BufferId, window_id: &WindowId) -> Option<HookArgs> {
         match self {
             Self::Insert {
                 position,
@@ -47,7 +47,7 @@ impl EventHooks for Event {
                 cursor_id: _,
             } => Some(HookArgs::AfterInsert {
                 buffer_id,
-                window_id,
+                window_id: window_id.clone(),
                 position: *position,
                 text: text.to_string(),
                 affected_start: *position,
@@ -63,7 +63,7 @@ impl EventHooks for Event {
                 ..
             } => Some(HookArgs::AfterDelete {
                 buffer_id,
-                window_id,
+                window_id: window_id.clone(),
                 start: range.start,
                 end: range.end,
                 deleted_text: deleted_text.to_string(),
@@ -81,7 +81,7 @@ impl EventHooks for Event {
                 ..
             } => Some(HookArgs::CursorMoved {
                 buffer_id,
-                window_id,
+                window_id: window_id.clone(),
                 cursor_id: *cursor_id,
                 old_position: *old_position,
                 new_position: *new_position,
@@ -111,8 +111,12 @@ mod tests {
         let buffer_id = BufferId(1);
 
         // Should have both before and after hooks
-        assert!(event.before_hook(buffer_id, 1).is_some());
-        assert!(event.after_hook(buffer_id, 1).is_some());
+        assert!(event
+            .before_hook(buffer_id, &WindowId::from_string("ws-1"))
+            .is_some());
+        assert!(event
+            .after_hook(buffer_id, &WindowId::from_string("ws-1"))
+            .is_some());
     }
 
     #[test]
@@ -125,8 +129,12 @@ mod tests {
 
         let buffer_id = BufferId(1);
 
-        assert!(event.before_hook(buffer_id, 1).is_some());
-        assert!(event.after_hook(buffer_id, 1).is_some());
+        assert!(event
+            .before_hook(buffer_id, &WindowId::from_string("ws-1"))
+            .is_some());
+        assert!(event
+            .after_hook(buffer_id, &WindowId::from_string("ws-1"))
+            .is_some());
     }
 
     #[test]
@@ -144,7 +152,11 @@ mod tests {
         let buffer_id = BufferId(1);
 
         // Overlay events don't trigger hooks (they're visual only)
-        assert!(event.before_hook(buffer_id, 1).is_none());
-        assert!(event.after_hook(buffer_id, 1).is_none());
+        assert!(event
+            .before_hook(buffer_id, &WindowId::from_string("ws-1"))
+            .is_none());
+        assert!(event
+            .after_hook(buffer_id, &WindowId::from_string("ws-1"))
+            .is_none());
     }
 }

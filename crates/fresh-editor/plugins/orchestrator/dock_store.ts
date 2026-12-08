@@ -6,10 +6,13 @@
 //
 // The dock presents sessions in a user-organised hierarchy: arbitrary
 // folders the user creates to group, nest, and arrange their agent
-// sessions and remote connections however they like. Folders and the
-// session→folder assignment are editor-global plugin state (the dock
-// lists every project's sessions, so the organisation is global, not
-// per-project) and persist across restarts.
+// sessions and remote connections however they like. The folders, and
+// which workspace is in which, are the workspace server's (its dock,
+// which the web client shows too): a folder is its path there ("A/B"
+// nested), and a workspace's folder is a field of the workspace. Rows that
+// are no workspace of the server (an on-disk worktree not open, a
+// workspace still being made) are filed here, by root or stable id, until
+// the server lists them.
 //
 // A session is assigned by a durable key, not its numeric window id:
 // the id churns (a discovered on-disk worktree carries a synthetic
@@ -22,7 +25,7 @@
 // orchestrator-sessions.md).
 
 import { raw } from "../lib/widgets.ts";
-import { type Sessions, allSessions, getSession } from "./sessions.ts";
+import { type Sessions, allSessions, getSession, workspaceIdOf } from "./sessions.ts";
 import { type AgentSession, type DockFolder } from "./types.ts";
 import { normRoot } from "./util.ts";
 
@@ -33,6 +36,15 @@ const editor = getEditor();
 // `createDockStore`; only this module reads or changes its fields.
 export interface DockStore {
   sessions: Sessions;
+  // The server's dock, as it last told us: its folders (paths) and each
+  // workspace's folder, by stable id. Written through: a change is made
+  // here and asked of the server, which tells every client.
+  server: ServerDock;
+  // Called when the server's dock changed behind the plugin's back.
+  onServerChange: (() => void) | null;
+  // Given each workspace's status as the server tells it (null: the
+  // workspace stopped), by stable id: the activity module's.
+  onStatus: ((id: WindowId, status: unknown) => void) | null;
   // Lazily-hydrated in-memory caches, written through to global state on
   // every mutation so a later read (or the next launch) sees the change.
   folders: DockFolder[] | null;
@@ -44,9 +56,17 @@ export interface DockStore {
   interacted: Record<string, number> | null;
 }
 
+interface ServerDock {
+  folders: string[];
+  byStable: Map<string, { id: WindowId; root: string; folder: string }>;
+}
+
 export function createDockStore(sessions: Sessions): DockStore {
   return {
     sessions,
+    server: { folders: [], byStable: new Map() },
+    onServerChange: null,
+    onStatus: null,
     folders: null,
     assign: null,
     expanded: null,
@@ -63,14 +83,28 @@ const ASSIGN_KEY = "orchestrator.dock.assignments";
 
 const EXPANDED_KEY = "orchestrator.dock.expanded";
 
+// Kept by the plugin before the folders were the server's: read once, to
+// bring them over (`syncDockServer`), then dropped.
 const FOLDER_COUNTER_KEY = "orchestrator.dock.folder_counter";
 
 export const FOLDER_NODE_PREFIX = "folder:";
 
 export const SESSION_NODE_PREFIX = "session:";
 
+// The server's folders as the dock's tree: a folder's id is its path.
 function loadFolders(ds: DockStore): DockFolder[] {
   if (ds.folders) return ds.folders;
+  ds.folders = ds.server.folders.map((path) => {
+    const at = path.lastIndexOf("/");
+    return at < 0
+      ? { id: path, name: path, parent: null }
+      : { id: path, name: path.slice(at + 1), parent: path.slice(0, at) };
+  });
+  return ds.folders;
+}
+
+// The folders the plugin kept itself, before they were the server's.
+function legacyFolders(): DockFolder[] {
   const raw = editor.getGlobalState(FOLDERS_KEY);
   const out: DockFolder[] = [];
   if (Array.isArray(raw)) {
@@ -86,12 +120,155 @@ function loadFolders(ds: DockStore): DockFolder[] {
       }
     }
   }
-  ds.folders = out;
   return out;
 }
 
-function saveFolders(ds: DockStore): void {
-  editor.setGlobalState(FOLDERS_KEY, (ds.folders ?? []) as unknown as object);
+// A folder named `name` in `parent`: its path. A "/" in a name would nest
+// it, so it is written as a look-alike.
+function folderPath(parent: string | null, name: string): string {
+  const clean = name.replace(/\//g, "\u2215").trim() || "Folder";
+  return parent ? `${parent}/${clean}` : clean;
+}
+
+// Where folder path `p` lands when folder `from` becomes `to` ("" for the
+// top level), or null when it is not `from` or under it.
+function movedPath(p: string, from: string, to: string): string | null {
+  if (p === from) return to;
+  if (!p.startsWith(from + "/")) return null;
+  const rest = p.slice(from.length + 1);
+  return to ? `${to}/${rest}` : rest;
+}
+
+// Ask the server for `op`; when it refuses, take its dock as it is.
+function ask(ds: DockStore, op: string, args: Record<string, unknown>): void {
+  editor.workspaceServer(op, args).catch((e) => {
+    editor.warn(`orchestrator: ${op}: ${e}`);
+    void syncDockServer(ds);
+  });
+}
+
+// The server's workspace `s` is, when it is one.
+export function serverWorkspace(ds: DockStore, s: AgentSession) {
+  const id = workspaceIdOf(s);
+  return id ? ds.server.byStable.get(id) : undefined;
+}
+
+// The server's dock as it is now; the folders the plugin kept before are
+// brought over the first time. Then the workspaces' own filings kept here
+// while the server did not list them yet go to the server.
+export async function syncDockServer(ds: DockStore): Promise<void> {
+  const r = (await editor.workspaceServer("workspace.list", {})) as {
+    workspaces: { id: WindowId; root: string; folder: string; status?: unknown }[];
+    folders: string[];
+  };
+  ds.server.folders = [...r.folders];
+  ds.server.byStable.clear();
+  for (const w of r.workspaces) {
+    ds.server.byStable.set(w.id, { id: w.id, root: w.root, folder: w.folder ?? "" });
+    ds.onStatus?.(w.id, w.status ?? null);
+  }
+  ds.folders = null;
+  bringOverLegacyFolders(ds);
+  for (const sid of [...ds.server.byStable.keys()]) fileWithServer(ds, sid);
+  ds.onServerChange?.();
+}
+
+// The plugin's own folders (ids, parents) as the server's paths, with the
+// filings and expanded folders that named them. A folder filing of a root
+// the server has one workspace at goes to that workspace.
+function bringOverLegacyFolders(ds: DockStore): void {
+  const old = legacyFolders();
+  if (old.length === 0) return;
+  const byId = new Map(old.map((f) => [f.id, f]));
+  const paths = new Map<string, string>();
+  const pathOf = (f: DockFolder, depth = 0): string => {
+    const known = paths.get(f.id);
+    if (known !== undefined) return known;
+    const parent = f.parent ? byId.get(f.parent) : undefined;
+    const p = folderPath(parent && depth < 64 ? pathOf(parent, depth + 1) : null, f.name);
+    paths.set(f.id, p);
+    return p;
+  };
+  for (const f of old) {
+    const p = pathOf(f);
+    if (!ds.server.folders.includes(p)) {
+      ds.server.folders.push(p);
+      ask(ds, "folder.create", { path: p });
+    }
+  }
+  ds.folders = null;
+  const assign = loadAssign(ds);
+  const atRoot = new Map<string, WindowId[]>();
+  for (const w of ds.server.byStable.values()) {
+    const k = normRoot(w.root);
+    atRoot.set(k, [...(atRoot.get(k) ?? []), w.id]);
+  }
+  for (const [k, v] of Object.entries(assign)) {
+    if (v === "") continue;
+    const p = paths.get(v);
+    if (p === undefined) {
+      delete assign[k];
+      continue;
+    }
+    assign[k] = p;
+    const ids = atRoot.get(k);
+    if (ids && ids.length === 1) {
+      for (const w of ds.server.byStable.values()) if (w.id === ids[0]) w.folder = p;
+      ask(ds, "workspace.set", { workspace: ids[0], folder: p });
+    }
+  }
+  saveAssign(ds);
+  const expanded = loadExpanded(ds);
+  for (const [id, p] of paths) {
+    if (expanded.delete(folderNodeKey(id))) expanded.add(folderNodeKey(p));
+  }
+  saveExpanded(ds);
+  editor.setGlobalState(FOLDERS_KEY, null);
+  editor.setGlobalState(FOLDER_COUNTER_KEY, null);
+}
+
+// Workspace `sid` was filed here before the server listed it: the filing
+// goes to the server now.
+function fileWithServer(ds: DockStore, sid: string): void {
+  const w = ds.server.byStable.get(sid);
+  const assign = loadAssign(ds);
+  const k = stableIdKey(sid);
+  if (!w || !(k in assign)) return;
+  const folder = assign[k];
+  delete assign[k];
+  saveAssign(ds);
+  if (folder !== "" && !ds.server.folders.includes(folder)) return;
+  w.folder = folder;
+  ask(ds, "workspace.set", { workspace: w.id, folder });
+}
+
+// What the server told its clients: a workspace's folder, or the folders,
+// changed; or a workspace's status (to `onStatus`).
+export function onWorkspaceServerEvent(ds: DockStore, ev: { ev: string; [key: string]: unknown }): void {
+  if (ev.ev === "workspace.status") {
+    for (const [sid, w] of ds.server.byStable) {
+      if (w.id === ev.workspace) ds.onStatus?.(sid, ev.status);
+    }
+    return;
+  }
+  if (ev.ev === "workspace.added" || ev.ev === "workspace.changed") {
+    const w = ev.workspace as { id: WindowId; root: string; folder?: string; status?: unknown };
+    ds.server.byStable.set(w.id, { id: w.id, root: w.root, folder: w.folder ?? "" });
+    ds.onStatus?.(w.id, w.status ?? null);
+    fileWithServer(ds, w.id);
+  } else if (ev.ev === "workspace.removed") {
+    for (const [sid, w] of ds.server.byStable) {
+      if (w.id !== ev.workspace) continue;
+      ds.server.byStable.delete(sid);
+      ds.onStatus?.(sid, null);
+    }
+  } else if (ev.ev === "orchestrator.folders") {
+    ds.server.folders = [...(ev.folders as string[])];
+    ds.folders = null;
+  } else {
+    return;
+  }
+  ds.onServerChange?.();
 }
 
 function loadAssign(ds: DockStore): Record<string, string> {
@@ -129,18 +306,11 @@ export function saveExpanded(ds: DockStore): void {
   );
 }
 
-function allocFolderId(): string {
-  const raw = editor.getGlobalState(FOLDER_COUNTER_KEY);
-  const n = (typeof raw === "number" && raw >= 0 ? Math.floor(raw) : 0) + 1;
-  editor.setGlobalState(FOLDER_COUNTER_KEY, n as unknown as object);
-  return `df${n}`;
-}
-
 export function folderNodeKey(id: string): string {
   return FOLDER_NODE_PREFIX + id;
 }
 
-export function sessionNodeKey(id: number): string {
+export function sessionNodeKey(id: WindowId): string {
   return SESSION_NODE_PREFIX + id;
 }
 
@@ -165,7 +335,7 @@ export function stableIdKey(stableId: string): string {
 export function hasLiveCoTenant(ds: DockStore, s: AgentSession): boolean {
   const rootKey = normRoot(s.root);
   return [...allSessions(ds.sessions)].some(
-    (o) => o.id !== s.id && !o.discovered && !o.pending && o.id > 0 && normRoot(o.root) === rootKey,
+    (o) => o.id !== s.id && !o.discovered && !o.pending && normRoot(o.root) === rootKey,
   );
 }
 
@@ -178,7 +348,7 @@ export function hasLiveCoTenant(ds: DockStore, s: AgentSession): boolean {
 // may be that one's). The per-workspace stores read and write the folder key
 // through this, so a pin, a date or an activity day can't cross over.
 export function ownRootKey(ds: DockStore, s: AgentSession): string | null {
-  if (!s.stableId) return normRoot(s.root);
+  if (!workspaceIdOf(s)) return normRoot(s.root);
   return s.pending || hasLiveCoTenant(ds, s) ? null : normRoot(s.root);
 }
 
@@ -206,37 +376,82 @@ export function childFoldersOf(ds: DockStore, parent: string | null): DockFolder
 // the legacy per-root entry can't pull the row back into a folder).
 // Only a session with no entry of its own falls back to the legacy /
 // windowless per-root entry.
-export function folderOfSession(ds: DockStore, id: number): string | null {
+export function folderOfSession(ds: DockStore, id: WindowId): string | null {
   const s = getSession(ds.sessions, id);
   if (!s) return null;
+  // A workspace of the server is where the server files it.
+  const w = serverWorkspace(ds, s);
+  if (w) return w.folder && folderById(ds, w.folder) ? w.folder : null;
   const assign = loadAssign(ds);
-  const own = s.stableId ? assign[stableIdKey(s.stableId)] : undefined;
+  const wid = workspaceIdOf(s);
+  const own = wid ? assign[stableIdKey(wid)] : undefined;
   // A workspace still being created borrows its project's directory as a
   // root (its own doesn't exist yet), so the root-keyed fallback would file
   // it wherever the *project's* workspace lives. Its stable id is its own
   // from birth — that alone speaks for it.
   const a = own !== undefined
     ? own
-    : (s.pending && s.stableId ? undefined : assign[normRoot(s.root)]);
+    : (s.pending && wid ? undefined : assign[normRoot(s.root)]);
   return a && folderById(ds, a) ? a : null;
 }
 
+// A path no folder has yet: `p`, else `p 2`, `p 3`, ...
+function freePath(ds: DockStore, p: string): string {
+  let out = p;
+  for (let n = 2; ds.server.folders.includes(out); n++) out = `${p} ${n}`;
+  return out;
+}
+
 export function createFolder(ds: DockStore, name: string, parent: string | null): string {
-  const id = allocFolderId();
-  loadFolders(ds).push({ id, name, parent });
-  saveFolders(ds);
+  const id = freePath(ds, folderPath(parent, name));
+  ds.server.folders.push(id);
+  ds.folders = null;
+  ask(ds, "folder.create", { path: id });
   // New folders open expanded so their contents are immediately visible.
   loadExpanded(ds).add(folderNodeKey(id));
   saveExpanded(ds);
   return id;
 }
 
+// Folder `from` and everything under it is at `to` now ("" for the top
+// level, as a deleted folder's contents go): its subfolders, the
+// workspaces and rows in them, and which of them are expanded.
+function moveFolder(ds: DockStore, from: string, to: string): void {
+  const folders: string[] = [];
+  for (const p of ds.server.folders) {
+    const n = movedPath(p, from, to) ?? p;
+    if (n && !folders.includes(n)) folders.push(n);
+  }
+  ds.server.folders = folders;
+  ds.folders = null;
+  for (const w of ds.server.byStable.values()) w.folder = movedPath(w.folder, from, to) ?? w.folder;
+  const assign = loadAssign(ds);
+  for (const [k, v] of Object.entries(assign)) {
+    const n = movedPath(v, from, to);
+    if (n === null) continue;
+    if (n) assign[k] = n;
+    else delete assign[k];
+  }
+  saveAssign(ds);
+  const expanded = loadExpanded(ds);
+  for (const key of [...expanded]) {
+    if (!key.startsWith(FOLDER_NODE_PREFIX)) continue;
+    const n = movedPath(key.slice(FOLDER_NODE_PREFIX.length), from, to);
+    if (n === null) continue;
+    expanded.delete(key);
+    if (n) expanded.add(folderNodeKey(n));
+  }
+  saveExpanded(ds);
+}
+
 export function renameFolder(ds: DockStore, id: string, name: string): void {
   const f = folderById(ds, id);
-  if (f) {
-    f.name = name;
-    saveFolders(ds);
-  }
+  if (!f) return;
+  const to = folderPath(f.parent, name);
+  if (to === id) return;
+  const free = freePath(ds, to);
+  moveFolder(ds, id, free);
+  ask(ds, "folder.rename", { from: id, to: free });
 }
 
 // ── Per-workspace "last active" day — the dock's within-folder sort key ──
@@ -287,7 +502,8 @@ export function markSessionActiveToday(ds: DockStore, s: AgentSession): void {
   // Under its stable id, so workspaces sharing a folder keep their own day,
   // and under the folder when that is its own (a discovered row at the same
   // folder, or a workspace re-made with a new id, finds it there).
-  const keys = [s.stableId ? stableIdKey(s.stableId) : null, ownRootKey(ds, s)].filter((k): k is string => !!k);
+  const id = workspaceIdOf(s);
+  const keys = [id ? stableIdKey(id) : null, ownRootKey(ds, s)].filter((k): k is string => !!k);
   const day = todayDayNumber();
   const store = loadLastActive(ds);
   if (keys.every((k) => store[k] === day)) return;
@@ -307,7 +523,8 @@ export function markSessionActiveToday(ds: DockStore, s: AgentSession): void {
 export function sessionLastActiveDay(ds: DockStore, s: AgentSession): number {
   const store = loadLastActive(ds);
   const key = ownRootKey(ds, s);
-  const stored = (s.stableId ? store[stableIdKey(s.stableId)] : undefined) ?? (key ? store[key] : undefined);
+  const id = workspaceIdOf(s);
+  const stored = (id ? store[stableIdKey(id)] : undefined) ?? (key ? store[key] : undefined);
   if (stored !== undefined) return stored;
   const liveMs = Math.max(s.lastOutputAt ?? 0, s.activatedAt ?? 0, s.createdAt ?? 0);
   return liveMs > 0 ? Math.floor(liveMs / MS_PER_DAY) : todayDayNumber();
@@ -366,8 +583,9 @@ export function customNameFor(ds: DockStore, stableId: string | undefined, root:
 // occupy — so the root-keyed fallback would hand it that workspace's name.
 // It has a stable id of its own from birth, so key it by that alone.
 export function workspaceCustomName(ds: DockStore, s: AgentSession): string | undefined {
-  if (s.pending && s.stableId) return loadNames(ds)[stableIdKey(s.stableId)];
-  return customNameFor(ds, s.stableId, s.root);
+  const id = workspaceIdOf(s);
+  if (s.pending && id) return loadNames(ds)[stableIdKey(id)];
+  return customNameFor(ds, id, s.root);
 }
 
 // The workspace's own name, without the terminal-title suffix a dock row
@@ -403,32 +621,34 @@ export function workspaceDisplayName(ds: DockStore, s: AgentSession): string {
 export function deleteFolder(ds: DockStore, id: string): void {
   const f = folderById(ds, id);
   if (!f) return;
-  const parent = f.parent ?? null;
-  const folders = loadFolders(ds);
-  for (const c of folders) {
-    if ((c.parent ?? null) === id) c.parent = parent;
-  }
-  ds.folders = folders.filter((x) => x.id !== id);
-  saveFolders(ds);
-  const assign = loadAssign(ds);
-  for (const [k, v] of Object.entries(assign)) {
-    if (v === id) {
-      if (parent) assign[k] = parent;
-      else delete assign[k];
-    }
-  }
-  saveAssign(ds);
+  ds.server.folders = ds.server.folders.filter((p) => p !== id);
+  moveFolder(ds, id, f.parent ?? "");
   loadExpanded(ds).delete(folderNodeKey(id));
   saveExpanded(ds);
+  ask(ds, "folder.delete", { path: id });
 }
 
-export function assignSessionToFolder(ds: DockStore, id: number, folderId: string | null): void {
+export function assignSessionToFolder(ds: DockStore, id: WindowId, folderId: string | null): void {
   const s = getSession(ds.sessions, id);
   if (!s) return;
   const assign = loadAssign(ds);
   const rootKey = normRoot(s.root);
-  if (s.stableId) {
-    const idKey = stableIdKey(s.stableId);
+  const w = serverWorkspace(ds, s);
+  if (w) {
+    w.folder = folderId ?? "";
+    ask(ds, "workspace.set", { workspace: w.id, folder: w.folder });
+    // An on-disk row at this root, should the workspace go, is filed with
+    // it, when the root can only mean this workspace.
+    if (!hasLiveCoTenant(ds, s) && !s.pending) {
+      if (folderId) assign[rootKey] = folderId;
+      else delete assign[rootKey];
+      saveAssign(ds);
+    }
+    return;
+  }
+  const wid = workspaceIdOf(s);
+  if (wid) {
+    const idKey = stableIdKey(wid);
     const coTenant = hasLiveCoTenant(ds, s);
     if (folderId) assign[idKey] = folderId;
     // Unfiling next to a co-tenant records an explicit "top level" ("")
@@ -468,16 +688,18 @@ function loadPinned(ds: DockStore): Set<string> {
 export function isPinned(ds: DockStore, s: AgentSession): boolean {
   const set = loadPinned(ds);
   const rootKey = ownRootKey(ds, s);
-  return (!!s.stableId && set.has(stableIdKey(s.stableId))) || (!!rootKey && set.has(rootKey));
+  const id = workspaceIdOf(s);
+  return (!!id && set.has(stableIdKey(id))) || (!!rootKey && set.has(rootKey));
 }
 
 export function setPinned(ds: DockStore, s: AgentSession, on: boolean): void {
   const set = loadPinned(ds);
   const rootKey = ownRootKey(ds, s);
+  const id = workspaceIdOf(s);
   if (on) {
-    set.add(s.stableId ? stableIdKey(s.stableId) : normRoot(s.root));
+    set.add(id ? stableIdKey(id) : normRoot(s.root));
   } else {
-    if (s.stableId) set.delete(stableIdKey(s.stableId));
+    if (id) set.delete(stableIdKey(id));
     if (rootKey) set.delete(rootKey);
   }
   editor.setGlobalState(PINNED_KEY, [...set] as unknown as object);
@@ -528,7 +750,8 @@ export function recordInteraction(ds: DockStore, stableId: string | undefined, r
 
 export function lastInteractionMs(ds: DockStore, s: AgentSession): number | null {
   const store = loadInteracted(ds);
-  const own = s.stableId ? store[stableIdKey(s.stableId)] : undefined;
+  const id = workspaceIdOf(s);
+  const own = id ? store[stableIdKey(id)] : undefined;
   const rootKey = ownRootKey(ds, s);
   return own ?? (rootKey ? store[rootKey] : undefined) ?? null;
 }

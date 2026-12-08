@@ -43,6 +43,7 @@
 use crate::common::harness::{copy_plugin, copy_plugin_lib, EditorTestHarness, HarnessOptions};
 use crate::common::tracing::init_tracing_from_env;
 use crossterm::event::{KeyCode, KeyModifiers};
+use fresh::model::filesystem::Canonical;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -202,7 +203,7 @@ where
 fn fake_lsp_bin_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../../scripts/fake-lsp/bin")
-        .canonicalize()
+        .canonical()
         .expect("scripts/fake-lsp/bin must exist relative to CARGO_MANIFEST_DIR")
 }
 
@@ -214,7 +215,7 @@ fn set_up_workspace() -> (tempfile::TempDir, PathBuf) {
     fresh::i18n::set_locale("en");
 
     let temp = tempfile::tempdir().unwrap();
-    let workspace = temp.path().canonicalize().unwrap();
+    let workspace = temp.path().canonical().unwrap();
 
     let dc = workspace.join(".devcontainer");
     fs::create_dir_all(&dc).unwrap();

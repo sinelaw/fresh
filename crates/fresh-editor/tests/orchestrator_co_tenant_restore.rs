@@ -28,6 +28,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use crate::common::global_state::isolated_dir_context;
+use fresh::model::filesystem::Canonical;
 
 fn editor_in(project: &Path, dir_context: &DirectoryContext) -> fresh::app::Editor {
     let filesystem: Arc<dyn fresh::model::filesystem::FileSystem + Send + Sync> =
@@ -41,6 +42,7 @@ fn editor_in(project: &Path, dir_context: &DirectoryContext) -> fresh::app::Edit
         80,
         24,
         Some(project.to_path_buf()),
+        fresh::workspace_server::editor_client::start_server(&dir_context.data_dir),
         dir_context.clone(),
         fresh::view::color_support::ColorCapability::TrueColor,
         filesystem,
@@ -59,7 +61,7 @@ fn co_tenants_persist_and_restore_each_own_file() {
     let (dir_context, _data_dir_pin) = isolated_dir_context(sandbox.path());
     let project = sandbox.path().join("project");
     std::fs::create_dir(&project).unwrap();
-    let project = project.canonicalize().unwrap();
+    let project = project.canonical().unwrap();
     let alpha = project.join("alpha.txt");
     let beta = project.join("beta.txt");
     std::fs::write(&alpha, "alpha\n").unwrap();
@@ -99,8 +101,8 @@ fn co_tenants_persist_and_restore_each_own_file() {
     e2.materialize_all_windows();
 
     let mut file_sets: Vec<BTreeSet<PathBuf>> = Vec::new();
-    for id in 1..=64u64 {
-        if let Some(w) = e2.session(fresh_core::WindowId(id)) {
+    for id in e2.window_ids_sorted() {
+        if let Some(w) = e2.session(id) {
             if w.root != project {
                 continue;
             }

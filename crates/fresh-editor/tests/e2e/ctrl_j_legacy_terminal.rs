@@ -12,7 +12,7 @@
 
 use crate::common::harness::{EditorTestHarness, HarnessOptions};
 use fresh::config::{Config, Keybinding};
-use fresh::server::input_parser::{Event, InputParser};
+use fresh::session_daemon::input_parser::{Event, InputParser};
 use tempfile::TempDir;
 
 /// Feed raw terminal bytes through the parser into the editor, exactly as

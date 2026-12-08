@@ -165,7 +165,7 @@ fn filter_checkbox_settings_seed_the_dock() {
     open_dock_menu(&mut h);
     h.wait_until(|h| {
         let s = h.screen_to_string();
-        s.contains("[✓] All worktrees") && s.contains("[ ] Empty workspaces")
+        s.contains("[v] All worktrees") && s.contains("[ ] Empty workspaces")
     })
     .unwrap();
 }

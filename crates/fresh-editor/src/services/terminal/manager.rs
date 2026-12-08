@@ -137,6 +137,9 @@ pub struct TerminalHandle {
     graphics: GraphicsHost,
     /// The size in pixels the PTY was last given.
     pixels: (u16, u16),
+    /// What its program asks of its terminal is answered here (it runs on
+    /// this machine), not by the host running it.
+    answered_here: bool,
 }
 
 /// A text area's size in pixels from the outer terminal's cell size, 0×0
@@ -212,30 +215,7 @@ impl TerminalHandle {
     /// Only implemented on Linux (via `/proc/<pgid>/comm`); returns `None`
     /// elsewhere so callers fall back to the OSC title or default name.
     pub fn foreground_process_name(&self) -> Option<String> {
-        #[cfg(target_os = "linux")]
-        {
-            let fd = self.master_fd?;
-            // SAFETY: `fd` is the PTY master, kept open by the writer
-            // thread for the terminal's lifetime. `tcgetpgrp` only reads.
-            let pgid = unsafe { libc::tcgetpgrp(fd) };
-            if pgid <= 0 {
-                return None;
-            }
-            // Local OS introspection of a local fd. The `FileSystem` trait
-            // abstracts the *editing* filesystem (possibly remote); it does
-            // not apply to reading this host's `/proc`.
-            let comm = std::fs::read_to_string(format!("/proc/{pgid}/comm")).ok()?;
-            let name = comm.trim();
-            if name.is_empty() {
-                None
-            } else {
-                Some(name.to_string())
-            }
-        }
-        #[cfg(not(target_os = "linux"))]
-        {
-            None
-        }
+        foreground_process_name(self.master_fd?)
     }
 
     /// Get current dimensions
@@ -387,8 +367,8 @@ impl TerminalManager {
     }
 
     /// The window that owns this manager.
-    pub fn window_id(&self) -> fresh_core::WindowId {
-        self.window_id
+    pub fn window_id(&self) -> &fresh_core::WindowId {
+        &self.window_id
     }
 
     /// Set the async bridge for communication with main loop
@@ -472,7 +452,31 @@ impl TerminalManager {
         extra_env: HashMap<String, String>,
     ) -> Result<TerminalHandle, String> {
         let (px_width, px_height) = pixel_size(&self.graphics, cols, rows);
-        let pty_pair = open_pty(cols, rows, px_width, px_height)?;
+        // Tag output/exit with the owning window so the main loop never has to
+        // guess which session a `Terminal-N` belongs to (ids collide across
+        // windows). See `fresh_core::WindowTerminalId`. Shared (not copied)
+        // with the reader/wait threads so `adopt` can retag a live terminal
+        // when it moves to another window's manager.
+        let wt_id: SharedWtId = Arc::new(Mutex::new(fresh_core::WindowTerminalId::new(
+            self.window_id.clone(),
+            id,
+        )));
+        // A host that runs the terminal (the workspace server) answers its
+        // program and gives the colors its pane is drawn in, redrawing it
+        // when they change; a terminal on this machine is answered here, in
+        // the editor's colors.
+        let redraw: crate::services::authority::Redraw = {
+            let bridge = self.async_bridge.clone();
+            let wt_id = wt_id.clone();
+            Arc::new(move || notify_redraw(bridge.as_ref(), &wt_id))
+        };
+        let (pty_pair, host_colors) = open_pty(
+            terminal_wrapper.pty.as_ref().map(|host| (host, redraw)),
+            cols,
+            rows,
+            px_width,
+            px_height,
+        )?;
         let cwd_is_local = !terminal_wrapper.manages_cwd;
 
         // OSC 7577: the token must stay on this machine, with this user.
@@ -514,7 +518,8 @@ impl TerminalManager {
 
         let mut terminal_state = TerminalState::new(cols, rows);
         terminal_state.set_graphics_host(self.graphics.clone());
-        terminal_state.set_colors(self.colors.clone());
+        let answered_here = host_colors.is_none();
+        terminal_state.set_colors(host_colors.unwrap_or_else(|| self.colors.clone()));
         terminal_state.set_remote_program(!cwd_is_local);
         if let Some(token) = program_resume_token {
             let mut tracker = crate::services::program_resume::ResumeTracker::new(token);
@@ -555,23 +560,13 @@ impl TerminalManager {
         let log_writer = open_log_writer(log_path.as_deref(), backing_mode);
         let backing_writer = open_backing_writer(backing_path.as_deref(), backing_mode);
 
-        // Tag output/exit with the owning window so the main loop never has to
-        // guess which session a `Terminal-N` belongs to (ids collide across
-        // windows). See `fresh_core::WindowTerminalId`. Shared (not copied)
-        // with the reader/wait threads so `adopt` can retag a live terminal
-        // when it moves to another window's manager.
-        let wt_id: SharedWtId = Arc::new(Mutex::new(fresh_core::WindowTerminalId::new(
-            self.window_id,
-            id,
-        )));
-
         // Reader thread: drains PTY output, feeds the emulator, streams
         // scrollback / raw log to disk, and pings the main loop to redraw.
         let (drain_progress, drain_rx) = mpsc::sync_channel::<()>(1);
         let reader_loop = ReaderLoop {
             reader,
             state: state.clone(),
-            response_tx: command_tx.clone(),
+            response_tx: answered_here.then(|| command_tx.clone()),
             backing_writer,
             log_writer,
             async_bridge: self.async_bridge.clone(),
@@ -640,7 +635,23 @@ impl TerminalManager {
             wt_id,
             graphics: self.graphics.clone(),
             pixels: (px_width, px_height),
+            answered_here,
         })
+    }
+
+    /// The editor's terminal colors changed (its theme): a program in a
+    /// terminal answered here that asked to be told (`CSI ? 2031 h`) is.
+    /// (A host that runs the terminal tells its program itself.)
+    pub fn colors_changed(&self) {
+        for handle in self.terminals.values().filter(|h| h.answered_here) {
+            let Ok(state) = handle.state.lock() else {
+                continue;
+            };
+            state.colors_changed();
+            for answer in state.drain_pty_write_queue() {
+                handle.write(answer.as_bytes());
+            }
+        }
     }
 
     /// Remove a live terminal from this manager *without* shutting it down,
@@ -659,7 +670,7 @@ impl TerminalManager {
     pub fn adopt(&mut self, handle: TerminalHandle) -> TerminalId {
         let id = self.ids.next();
         if let Ok(mut wt_id) = handle.wt_id.lock() {
-            *wt_id = fresh_core::WindowTerminalId::new(self.window_id, id);
+            *wt_id = fresh_core::WindowTerminalId::new(self.window_id.clone(), id);
         }
         self.terminals.insert(id, handle);
         id
@@ -706,18 +717,28 @@ impl TerminalManager {
 /// Open a native PTY of the given size, mapping the platform error into a
 /// human-readable string (with a ConPTY hint on Windows).
 pub(super) fn open_pty(
+    host: Option<(
+        &crate::services::authority::PtyHost,
+        crate::services::authority::Redraw,
+    )>,
     cols: u16,
     rows: u16,
     pixel_width: u16,
     pixel_height: u16,
-) -> Result<portable_pty::PtyPair, String> {
-    native_pty_system()
-        .openpty(PtySize {
-            rows,
-            cols,
-            pixel_width,
-            pixel_height,
-        })
+) -> Result<(portable_pty::PtyPair, Option<TerminalColors>), String> {
+    let size = PtySize {
+        rows,
+        cols,
+        pixel_width,
+        pixel_height,
+    };
+    match host {
+        Some((host, redraw)) => host
+            .0
+            .openpty(size, redraw)
+            .map(|(pair, colors)| (pair, Some(colors))),
+        None => native_pty_system().openpty(size).map(|pair| (pair, None)),
+    }
         .map_err(|e| {
             #[cfg(windows)]
             {
@@ -749,6 +770,7 @@ fn build_shell_command(
         command: shell,
         args: cmd_args,
         manages_cwd: skip_cwd,
+        ..
     } = terminal_wrapper;
     tracing::info!("Spawning terminal with shell: {}", shell);
 
@@ -780,7 +802,7 @@ fn build_shell_command(
     // Advertise this editor's local control socket so a nested `fresh` forwards
     // file/dir opens back to us instead of starting a second editor.
     if !skip_cwd {
-        if let Some(session_id) = crate::server::local_control::local_session_id() {
+        if let Some(session_id) = crate::session_daemon::local_control::local_session_id() {
             cmd.env("FRESH_SESSION", session_id);
         }
         // Advertise the running fresh executable's own path so a nested `fresh`
@@ -937,7 +959,7 @@ fn spawn_wait_thread(
         if let Some(bridge) = &async_bridge {
             // Read the tag at exit time — the terminal may have been
             // adopted by another window since it was spawned.
-            let Ok(terminal) = wt_id.lock().map(|id| *id) else {
+            let Ok(terminal) = wt_id.lock().map(|id| id.clone()) else {
                 return;
             };
             #[allow(clippy::let_underscore_must_use)]
@@ -1035,8 +1057,9 @@ fn spawn_writer_thread(
 struct ReaderLoop {
     reader: Box<dyn Read + Send>,
     state: Arc<Mutex<TerminalState>>,
-    /// Sends PTY write-responses (e.g. DSR cursor reports) back to the writer.
-    response_tx: mpsc::Sender<TerminalCommand>,
+    /// Sends PTY write-responses (e.g. DSR cursor reports) back to the
+    /// writer; none where the host running the terminal answers them.
+    response_tx: Option<mpsc::Sender<TerminalCommand>>,
     /// Incremental scrollback stream (rendered lines), if a backing file is set.
     backing_writer: Option<std::io::BufWriter<std::fs::File>>,
     /// Raw byte log for session-restore replay, if a log file is set.
@@ -1125,17 +1148,20 @@ impl ReaderLoop {
 
         // Send any PTY write responses (e.g. DSR cursor position). Critical on
         // Windows ConPTY, where PowerShell waits for this before prompting.
-        for response in state.drain_pty_write_queue() {
-            tracing::debug!(
-                "Terminal {:?} sending PTY response: {:?}",
-                self.terminal_id,
-                response
-            );
-            // Receiver may be dropped if the writer thread exited.
-            #[allow(clippy::let_underscore_must_use)]
-            let _ = self
-                .response_tx
-                .send(TerminalCommand::Write(response.into_bytes()));
+        // A host that runs the terminal answers them itself: they are
+        // dropped here, or its program would read each answer twice.
+        let responses = state.drain_pty_write_queue();
+        if let Some(tx) = &self.response_tx {
+            for response in responses {
+                tracing::debug!(
+                    "Terminal {:?} sending PTY response: {:?}",
+                    self.terminal_id,
+                    response
+                );
+                // Receiver may be dropped if the writer thread exited.
+                #[allow(clippy::let_underscore_must_use)]
+                let _ = tx.send(TerminalCommand::Write(response.into_bytes()));
+            }
         }
 
         // Forward OSC 52 clipboard writes to the editor, which owns the
@@ -1216,19 +1242,24 @@ impl ReaderLoop {
 
     /// Notify the main loop that this terminal produced output (redraw).
     fn notify_redraw(&self) {
-        if let Some(bridge) = &self.async_bridge {
-            // Read the tag per send — the terminal may have been adopted by
-            // another window since it was spawned.
-            let Ok(terminal) = self.wt_id.lock().map(|id| *id) else {
-                return;
-            };
-            #[allow(clippy::let_underscore_must_use)]
-            let _ = bridge
-                .sender()
-                .send(crate::services::async_bridge::AsyncMessage::TerminalOutput { terminal });
-            // After the send: the loop that wakes reads the channel next.
-            bridge.wake();
-        }
+        notify_redraw(self.async_bridge.as_ref(), &self.wt_id);
+    }
+}
+
+/// Notify the main loop that terminal `wt_id` is to be redrawn.
+fn notify_redraw(bridge: Option<&AsyncBridge>, wt_id: &SharedWtId) {
+    if let Some(bridge) = bridge {
+        // Read the tag per send — the terminal may have been adopted by
+        // another window since it was spawned.
+        let Ok(terminal) = wt_id.lock().map(|id| id.clone()) else {
+            return;
+        };
+        #[allow(clippy::let_underscore_must_use)]
+        let _ = bridge
+            .sender()
+            .send(crate::services::async_bridge::AsyncMessage::TerminalOutput { terminal });
+        // After the send: the loop that wakes reads the channel next.
+        bridge.wake();
     }
 }
 
@@ -1322,7 +1353,7 @@ mod tests {
         let bridge = AsyncBridge::new();
         let state = Arc::new(Mutex::new(TerminalState::new(40, 5)));
         let wt_id: SharedWtId = Arc::new(Mutex::new(fresh_core::WindowTerminalId::new(
-            fresh_core::WindowId(1),
+            fresh_core::WindowId::from_string("ws-1"),
             TerminalId(7),
         )));
         let (response_tx, _response_rx) = mpsc::channel();
@@ -1331,7 +1362,7 @@ mod tests {
         let reader_loop = ReaderLoop {
             reader: Box::new(GatedPty(pty_rx)),
             state: state.clone(),
-            response_tx,
+            response_tx: Some(response_tx),
             backing_writer: None,
             log_writer: None,
             async_bridge: Some(bridge.clone()),
@@ -1520,13 +1551,13 @@ mod tests {
 
         let ids = TerminalIdAllocator::new();
         let win_a = TerminalManager::new(
-            WindowId(1),
+            WindowId::from_string("ws-1"),
             ids.clone(),
             GraphicsHost::new(),
             TerminalColors::new(),
         );
         let win_b = TerminalManager::new(
-            WindowId(2),
+            WindowId::from_string("ws-2"),
             ids.clone(),
             GraphicsHost::new(),
             TerminalColors::new(),
@@ -1546,18 +1577,18 @@ mod tests {
 
         // A separate editor (its own allocator) numbers independently.
         let other_editor = TerminalManager::new(
-            WindowId(1),
+            WindowId::from_string("ws-1"),
             TerminalIdAllocator::new(),
             GraphicsHost::new(),
             TerminalColors::new(),
         );
         assert_eq!(other_editor.next_terminal_id(), TerminalId(0));
 
-        assert_eq!(win_a.window_id(), WindowId(1));
-        assert_eq!(win_b.window_id(), WindowId(2));
+        assert_eq!(win_a.window_id(), &WindowId::from_string("ws-1"));
+        assert_eq!(win_b.window_id(), &WindowId::from_string("ws-2"));
         assert_ne!(
-            WindowTerminalId::new(win_a.window_id(), win_a.next_terminal_id()),
-            WindowTerminalId::new(win_b.window_id(), win_b.next_terminal_id()),
+            WindowTerminalId::new(win_a.window_id().clone(), win_a.next_terminal_id()),
+            WindowTerminalId::new(win_b.window_id().clone(), win_b.next_terminal_id()),
         );
     }
 
@@ -1661,5 +1692,34 @@ mod tests {
                 .unwrap();
             assert_eq!(status.exit_code(), *code, "exit code of `{name}`");
         }
+    }
+}
+
+/// Name of the command in the foreground of the PTY whose master is `fd`
+/// (see [`TerminalHandle::foreground_process_name`]); `None` off Linux.
+pub fn foreground_process_name(fd: i32) -> Option<String> {
+    #[cfg(target_os = "linux")]
+    {
+        // SAFETY: `fd` is a PTY master the caller keeps open.
+        // `tcgetpgrp` only reads.
+        let pgid = unsafe { libc::tcgetpgrp(fd) };
+        if pgid <= 0 {
+            return None;
+        }
+        // Local OS introspection of a local fd. The `FileSystem` trait
+        // abstracts the *editing* filesystem (possibly remote); it does
+        // not apply to reading this host's `/proc`.
+        let comm = std::fs::read_to_string(format!("/proc/{pgid}/comm")).ok()?;
+        let name = comm.trim();
+        if name.is_empty() {
+            None
+        } else {
+            Some(name.to_string())
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = fd;
+        None
     }
 }

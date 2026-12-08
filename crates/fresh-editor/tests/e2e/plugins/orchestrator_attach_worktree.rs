@@ -44,7 +44,7 @@ fn pty_available() -> bool {
 /// also resolves the macOS `/var → /private/var` symlink so the test
 /// path matches what `git rev-parse` reports).
 fn canonical_dir(p: &Path) -> PathBuf {
-    let c = std::fs::canonicalize(p).expect("canonicalize tempdir");
+    let c = fresh::model::filesystem::canonical_path(p).expect("canonicalize tempdir");
     #[cfg(windows)]
     {
         // Tempdirs are always local-disk, so the verbatim form is

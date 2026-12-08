@@ -95,12 +95,12 @@ fn failed_dormant_reconnect_commits_switch_to_empty_shell() {
     let ssh_id = dormant
         .iter()
         .find(|(_, l)| l == "ssh-dead")
-        .map(|(id, _)| *id)
+        .map(|(id, _)| id.clone())
         .expect("the SSH session must come back as a dormant descriptor");
 
     // Dive, exactly as the dock's live-switch does.
     h.editor_mut()
-        .handle_plugin_command(PluginCommand::SetActiveWindow { id: ssh_id })
+        .handle_plugin_command(PluginCommand::SetActiveWindow { id: ssh_id.clone() })
         .unwrap();
 
     // The connect fails (fake ssh) and the failure is surfaced...
@@ -145,7 +145,7 @@ fn failed_dormant_reconnect_commits_switch_to_empty_shell() {
     // ...and diving into the SSH workspace again retries + lands in the
     // shell again (the session stayed dormant behind it).
     h.editor_mut()
-        .handle_plugin_command(PluginCommand::SetActiveWindow { id: ssh_id })
+        .handle_plugin_command(PluginCommand::SetActiveWindow { id: ssh_id.clone() })
         .unwrap();
     h.wait_until(|h| h.editor().active_window_id() == ssh_id)
         .unwrap();

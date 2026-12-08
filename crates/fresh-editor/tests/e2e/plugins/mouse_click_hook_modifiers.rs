@@ -9,6 +9,7 @@
 use crate::common::harness::{copy_plugin_lib, EditorTestHarness};
 use crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use fresh::config::Config;
+use fresh::model::filesystem::Canonical;
 use std::fs;
 
 const PROBE: &str = r#"/// <reference path="./lib/fresh.d.ts" />
@@ -23,7 +24,7 @@ editor.setStatus("click probe loaded");
 
 fn setup() -> (EditorTestHarness, tempfile::TempDir) {
     let dir = tempfile::TempDir::new().unwrap();
-    let root = dir.path().canonicalize().unwrap();
+    let root = dir.path().canonical().unwrap();
     let file = root.join("notes.txt");
     fs::write(&file, "first line\nsecond line\nthird line\n").unwrap();
 

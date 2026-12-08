@@ -19,6 +19,7 @@ use fresh::services::authority::{RemoteAgentSpec, RemoteTransportSpec, SessionAu
 
 use super::global_state::{pin_path_with_dir_first, PathPin};
 use super::harness::{EditorTestHarness, HarnessOptions};
+use fresh::model::filesystem::Canonical;
 
 /// Put the always-failing fake `ssh` (`tests/fixtures/fake-ssh`) at the front
 /// of `$PATH` for the life of the returned guard — a deterministic
@@ -119,7 +120,7 @@ pub fn dead_ssh_spec(remote_path: &Path) -> SessionAuthoritySpec {
 pub fn canonical_mkdir(base: &Path, name: &str) -> PathBuf {
     let p = base.join(name);
     std::fs::create_dir_all(&p).unwrap();
-    p.canonicalize().unwrap_or(p)
+    p.canonical().unwrap_or(p)
 }
 
 /// The "previous session" both reproducers restart from: it leaves behind a
@@ -150,7 +151,7 @@ pub fn persist_previous_session(
     let a = h
         .editor_mut()
         .create_window_at(remote_root.to_path_buf(), "ssh-dead".to_string());
-    h.editor_mut().set_active_window(a);
+    h.editor_mut().set_active_window(a.clone());
     h.open_file(&remote_root.join("remote_notes.txt")).unwrap();
     h.editor_mut()
         .set_session_authority_spec(a, dead_ssh_spec(remote_root));

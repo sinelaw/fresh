@@ -14,6 +14,10 @@ pub mod encoding_heuristics;
 pub mod event;
 pub mod filesystem;
 pub mod host_path;
+pub mod journal;
+/// Operational transform: in fresh-core, so the web client's WebAssembly
+/// module transforms with it too.
+pub use fresh_core::ot;
 pub mod piece_tree;
 pub mod piece_tree_diff;
 pub mod virtual_space;

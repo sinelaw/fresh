@@ -376,11 +376,18 @@ impl Editor {
                         // Told first, as a save's own write tells it, so a
                         // crash on either side of the write leaves something
                         // the next start can settle (#3633, A7).
-                        journaled = self.buffers().get(&buffer_id).is_some_and(|state| {
-                            state
-                                .buffer
-                                .begin_external_save(&info.dest_path, data.len() as u64)
-                        });
+                        // A workspace server's document is told through its
+                        // entry there, which keeps its unsaved text.
+                        journaled = match self.active_window().shared_doc_of_buffer(buffer_id) {
+                            Some((docs, doc)) => {
+                                docs.begin_external_save(doc, &info.dest_path, data.len() as u64)
+                            }
+                            None => self.buffers().get(&buffer_id).is_some_and(|state| {
+                                state
+                                    .buffer
+                                    .begin_external_save(&info.dest_path, data.len() as u64)
+                            }),
+                        };
                         self.authority().filesystem.sudo_write(
                             info.dest_path.as_host(),
                             &data,
@@ -407,8 +414,13 @@ impl Editor {
                         ),
                         Err(e) => {
                             tracing::warn!("Sudo save failed: {}", e);
-                            if let Some(state) = self.buffers().get(&buffer_id) {
-                                state.buffer.abandon_external_save(journaled);
+                            match self.active_window().shared_doc_of_buffer(buffer_id) {
+                                Some((docs, doc)) => docs.abandon_external_save(doc, journaled),
+                                None => {
+                                    if let Some(state) = self.buffers().get(&buffer_id) {
+                                        state.buffer.abandon_external_save(journaled);
+                                    }
+                                }
                             }
                             // `sudo tee` truncates and then writes, and the
                             // chmod/chown come after: failing part-way, it
@@ -423,6 +435,13 @@ impl Editor {
                                     state
                                         .buffer
                                         .record_torn_write(info.dest_path.clone(), after);
+                                }
+                                // A workspace server's document: the server
+                                // follows the file, and knows it too.
+                                if let Some((docs, doc)) =
+                                    self.active_window().shared_doc_of_buffer(buffer_id)
+                                {
+                                    docs.torn_write(doc, info.dest_path.clone(), after);
                                 }
                             }
                             self.set_status_message(
@@ -885,12 +904,7 @@ impl Editor {
         );
 
         let active_buffer = self.active_buffer();
-        let recovery_dir = self.dir_context.recovery_dir();
-        match self
-            .active_state_mut()
-            .buffer
-            .save_to_file(&full_path, &recovery_dir)
-        {
+        match self.save_shared_doc_as(self.active_window.clone(), active_buffer, &full_path) {
             Ok(()) => {
                 // The content is in the file now. Left behind, the entry came
                 // back as an unsaved buffer at the next switch to this
@@ -902,7 +916,7 @@ impl Editor {
                 let after_save_idx = self.active_event_log().current_index();
                 let after_save_len = self.active_event_log().len();
                 tracing::debug!(
-                    "SaveFileAs AFTER buffer.save_to_file: event_log index={}, len={}",
+                    "SaveFileAs AFTER the server's save: event_log index={}, len={}",
                     after_save_idx,
                     after_save_len
                 );
@@ -967,8 +981,6 @@ impl Editor {
                     self.active_event_log().len()
                 );
 
-                self.active_window_mut().record_saved_file(&full_path);
-
                 self.active_window_mut().notify_lsp_save();
 
                 self.emit_event(
@@ -980,7 +992,7 @@ impl Editor {
                     "after_file_save",
                     crate::services::plugins::hooks::HookArgs::AfterFileSave {
                         buffer_id: self.active_buffer(),
-                        window_id: self.active_window.0,
+                        window_id: self.active_window.clone(),
                         path: full_path.clone(),
                     },
                 );
@@ -1180,6 +1192,7 @@ impl Editor {
     /// Handle SetLineEnding prompt confirmation.
     fn handle_set_line_ending(&mut self, input: &str) {
         use crate::model::buffer::LineEnding;
+        use crate::workspace_server::protocol::msg::DocSet;
 
         // Extract the line ending code from the input (e.g., "LF" from "LF (Unix/Linux/Mac)")
         let trimmed = input.trim();
@@ -1195,6 +1208,12 @@ impl Editor {
         match line_ending {
             Some(le) => {
                 self.active_state_mut().buffer.set_line_ending(le);
+                self.set_doc_format(self.active_buffer(), |doc| DocSet {
+                    doc,
+                    line_ending: Some(le.display_name().to_string()),
+                    encoding: None,
+                    language: None,
+                });
                 self.set_status_message(
                     t!("settings.line_ending_set", value = le.display_name()).to_string(),
                 );
@@ -1208,6 +1227,7 @@ impl Editor {
     /// Handle SetEncoding prompt confirmation.
     fn handle_set_encoding(&mut self, input: &str) {
         use crate::model::buffer::Encoding;
+        use crate::workspace_server::protocol::msg::DocSet;
 
         let trimmed = input.trim();
 
@@ -1229,6 +1249,12 @@ impl Editor {
         match encoding {
             Some(enc) => {
                 self.active_state_mut().buffer.set_encoding(enc);
+                self.set_doc_format(self.active_buffer(), |doc| DocSet {
+                    doc,
+                    line_ending: None,
+                    encoding: Some(enc.display_name().to_string()),
+                    language: None,
+                });
                 self.set_status_message(format!("Encoding set to {}", enc.display_name()));
             }
             None => {
@@ -1373,6 +1399,7 @@ impl Editor {
     /// Handle SetLanguage prompt confirmation.
     fn handle_set_language(&mut self, input: &str) {
         use crate::primitives::detected_language::DetectedLanguage;
+        use crate::workspace_server::protocol::msg::DocSet;
 
         let trimmed = input.trim();
 
@@ -1389,6 +1416,12 @@ impl Editor {
                 state.apply_language(DetectedLanguage::plain_text());
                 self.set_status_message("Language set to Plain Text".to_string());
             }
+            self.set_doc_format(buffer_id, |doc| DocSet {
+                doc,
+                line_ending: None,
+                encoding: None,
+                language: Some(None),
+            });
             self.refresh_buffer_config(buffer_id);
             #[cfg(feature = "plugins")]
             self.update_plugin_state_snapshot();
@@ -1420,6 +1453,13 @@ impl Editor {
                 state.apply_language(detected);
                 self.set_status_message(format!("Language set to {}", trimmed));
             }
+            let id = language.clone();
+            self.set_doc_format(buffer_id, |doc| DocSet {
+                doc,
+                line_ending: None,
+                encoding: None,
+                language: Some(Some(id)),
+            });
             self.refresh_buffer_config(buffer_id);
             #[cfg(feature = "plugins")]
             self.update_plugin_state_snapshot();
@@ -1481,6 +1521,10 @@ impl Editor {
                 t!("prompt.sudo_save_failed", error = e.to_string()).to_string(),
             );
             return;
+        }
+        // A workspace server's document: the file holds its text now.
+        if let Some((docs, doc)) = self.active_window().shared_doc_of_buffer(buffer_id) {
+            docs.saved_externally(doc);
         }
         let old_active = self.active_buffer();
         self.set_active_buffer(buffer_id);
@@ -1851,7 +1895,7 @@ impl Editor {
 
         let (success, message) = if let Some(name) = server_name {
             // Restart a specific server
-            let __active_id = self.active_window;
+            let __active_id = self.active_window.clone();
             if let Some(lsp) = self.windows.get_mut(&__active_id).map(|w| &mut w.lsp) {
                 lsp.manual_restart_server(language, name, file_path.as_deref())
             } else {
@@ -1859,7 +1903,7 @@ impl Editor {
             }
         } else {
             // Restart all enabled servers for the language
-            let __active_id = self.active_window;
+            let __active_id = self.active_window.clone();
             if let Some(lsp) = self.windows.get_mut(&__active_id).map(|w| &mut w.lsp) {
                 lsp.manual_restart(language, file_path.as_deref())
             } else {
@@ -2123,6 +2167,9 @@ impl Editor {
 /// Mark every buffer of `window` unmodified and drop its pending recovery
 /// write, so hot exit does not preserve changes the user threw away.
 fn discard_unsaved_changes(window: &mut crate::app::window::Window) {
+    // The workspace server keeps its documents' unsaved text (and their
+    // recovery): given up there too.
+    window.discard_shared_docs();
     for (_, state) in &mut window.buffers {
         state.buffer.clear_modified();
         state.buffer.set_recovery_pending(false);
@@ -2143,6 +2190,9 @@ mod tests {
                 crate::config::Config::default(),
                 80,
                 24,
+                crate::workspace_server::editor_client::start_server(
+                    &crate::config_io::DirectoryContext::for_testing(temp.path()).data_dir,
+                ),
                 crate::config_io::DirectoryContext::for_testing(temp.path()),
                 crate::view::color_support::ColorCapability::TrueColor,
                 std::sync::Arc::new(crate::model::filesystem::StdFileSystem),

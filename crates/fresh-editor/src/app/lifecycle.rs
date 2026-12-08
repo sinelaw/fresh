@@ -2,6 +2,7 @@
 //! focus/resize hooks, theme/settings queries, escape-sequence + clipboard
 //! piping, and the should_quit confirmation flow that walks modified buffers.
 
+use super::panel_host::PanelHost as _;
 use super::*;
 use crate::view::confirm::{Choice, Confirm, Tone};
 use fresh_core::WindowId;
@@ -382,7 +383,7 @@ impl Editor {
         for (window_id, _) in &dirty {
             match per_window.last_mut() {
                 Some((id, n)) if id == window_id => *n += 1,
-                _ => per_window.push((*window_id, 1)),
+                _ => per_window.push((window_id.clone(), 1)),
             }
         }
         // All of it in the workspace on screen: the plain prompt is enough.
@@ -441,6 +442,13 @@ impl Editor {
 
     /// Handle terminal focus gained event
     pub fn focus_gained(&mut self) {
+        // The editor is the client in use: the terminals the workspace
+        // server runs for it are drawn in its colors.
+        for window in self.windows.values() {
+            if let Some(host) = &window.authority().terminal_wrapper.pty {
+                host.0.in_use();
+            }
+        }
         self.mark_plugin_snapshot_dirty();
         self.plugin_manager.read().unwrap().run_hook(
             "focus_gained",
@@ -509,7 +517,23 @@ impl Editor {
                 self.focus_gained();
                 Ok(true)
             }
+            Ev::Color(report) => {
+                self.host_color(report);
+                Ok(true)
+            }
             _ => Ok(false),
+        }
+    }
+
+    /// The terminal the editor runs in said one of its colors (answering
+    /// the question asked when the editor took the screen): a theme's
+    /// "Default" terminal colors are it, in the panes' colors from the next
+    /// frame.
+    pub fn host_color(&mut self, report: fresh_input_parser::ColorReport) {
+        use fresh_input_parser::ColorReport;
+        match report {
+            ColorReport::Foreground(rgb) => self.host_colors.foreground = Some(rgb),
+            ColorReport::Background(rgb) => self.host_colors.background = Some(rgb),
         }
     }
 
@@ -580,7 +604,7 @@ impl Editor {
             window.adopt_screen(width, height, dock_cols);
         }
         self.refresh_pane_rects();
-        let active = self.active_window;
+        let active = self.active_window.clone();
         for (id, window) in self.windows.iter_mut() {
             if *id != active {
                 window.layout_panes_offscreen();
@@ -719,7 +743,7 @@ impl crate::app::window::Window {
                         .and_then(|meta| meta.file_path())
                         .is_some_and(|path| path.as_os_str().is_empty());
                 ExitSaveEntry {
-                    window: window_id,
+                    window: window_id.clone(),
                     buffer: *buffer_id,
                     save,
                     asked: !(self.quit_skips_buffer(*buffer_id) || recovered_unasked),

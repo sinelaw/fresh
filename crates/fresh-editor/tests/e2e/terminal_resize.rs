@@ -8,7 +8,7 @@ use tempfile::TempDir;
 fn test_kitty_split_resize_in_focused_terminal_dock() {
     use crossterm::event::{KeyCode, KeyModifiers};
     use fresh::config::{Config, Keybinding, TerminalShellConfig};
-    use fresh::server::input_parser::{Event, InputParser};
+    use fresh::session_daemon::input_parser::{Event, InputParser};
 
     fn send_bytes(harness: &mut EditorTestHarness, bytes: &[u8]) {
         for event in InputParser::new().parse(bytes) {

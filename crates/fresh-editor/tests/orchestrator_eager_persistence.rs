@@ -18,6 +18,7 @@ use fresh::model::filesystem::StdFileSystem;
 use fresh::workspace::Workspace;
 use std::path::Path;
 use std::sync::Arc;
+use fresh::model::filesystem::Canonical;
 
 fn editor_in(project: &Path, dir_context: &DirectoryContext) -> fresh::app::Editor {
     let filesystem: Arc<dyn fresh::model::filesystem::FileSystem + Send + Sync> =
@@ -31,6 +32,7 @@ fn editor_in(project: &Path, dir_context: &DirectoryContext) -> fresh::app::Edit
         80,
         24,
         Some(project.to_path_buf()),
+        fresh::workspace_server::editor_client::start_server(&dir_context.data_dir),
         dir_context.clone(),
         fresh::view::color_support::ColorCapability::TrueColor,
         filesystem,
@@ -56,8 +58,8 @@ fn switching_away_persists_the_outgoing_window_without_a_quit() {
     std::fs::create_dir_all(&data_home).unwrap();
     // Unique tmp roots, so the global workspace registry has no stale entry for
     // either — the precondition assertion below is meaningful.
-    let proj_a = proj_a.canonicalize().unwrap();
-    let proj_b = proj_b.canonicalize().unwrap();
+    let proj_a = proj_a.canonical().unwrap();
+    let proj_b = proj_b.canonical().unwrap();
     let file_a = proj_a.join("hello.txt");
     std::fs::write(&file_a, "hi").unwrap();
 
@@ -116,7 +118,7 @@ fn setting_global_state_persists_it_without_a_quit() {
     let data_home = sandbox.path().join("data-home");
     std::fs::create_dir_all(&proj).unwrap();
     std::fs::create_dir_all(&data_home).unwrap();
-    let proj = proj.canonicalize().unwrap();
+    let proj = proj.canonical().unwrap();
 
     let dir_context = DirectoryContext::for_testing(&data_home);
     let mut e = editor_in(&proj, &dir_context);
@@ -187,8 +189,8 @@ fn concurrent_instances_do_not_clobber_each_others_global_state() {
     std::fs::create_dir_all(&proj_a).unwrap();
     std::fs::create_dir_all(&proj_b).unwrap();
     std::fs::create_dir_all(&data_home).unwrap();
-    let proj_a = proj_a.canonicalize().unwrap();
-    let proj_b = proj_b.canonicalize().unwrap();
+    let proj_a = proj_a.canonical().unwrap();
+    let proj_b = proj_b.canonical().unwrap();
 
     let dir_context = DirectoryContext::for_testing(&data_home);
     // Instance A boots first — its in-memory copy of the global state is
@@ -293,8 +295,8 @@ fn tagging_a_new_session_persists_it_without_a_quit() {
     std::fs::create_dir_all(&proj_a).unwrap();
     std::fs::create_dir_all(&proj_b).unwrap();
     std::fs::create_dir_all(&data_home).unwrap();
-    let proj_a = proj_a.canonicalize().unwrap();
-    let proj_b = proj_b.canonicalize().unwrap();
+    let proj_a = proj_a.canonical().unwrap();
+    let proj_b = proj_b.canonical().unwrap();
     let file_a = proj_a.join("seed.txt");
     std::fs::write(&file_a, "x").unwrap();
 
@@ -355,8 +357,8 @@ fn tagging_a_background_session_by_id_leaves_the_active_one_alone() {
     std::fs::create_dir_all(&proj_a).unwrap();
     std::fs::create_dir_all(&proj_b).unwrap();
     std::fs::create_dir_all(&data_home).unwrap();
-    let proj_a = proj_a.canonicalize().unwrap();
-    let proj_b = proj_b.canonicalize().unwrap();
+    let proj_a = proj_a.canonical().unwrap();
+    let proj_b = proj_b.canonical().unwrap();
 
     let dir_context = DirectoryContext::for_testing(&data_home);
     let mut e = editor_in(&proj_a, &dir_context);
@@ -412,12 +414,14 @@ fn deleting_an_in_place_session_forgets_its_persisted_workspace() {
     std::fs::create_dir_all(&proj_b).unwrap();
     std::fs::create_dir_all(&data_home).unwrap();
     // Unique tmp roots, so the global workspace registry has no stale entry.
-    let proj_a = proj_a.canonicalize().unwrap();
-    let proj_b = proj_b.canonicalize().unwrap();
+    let proj_a = proj_a.canonical().unwrap();
+    let proj_b = proj_b.canonical().unwrap();
     let file_a = proj_a.join("hello.txt");
     std::fs::write(&file_a, "hi").unwrap();
 
-    let dir_context = DirectoryContext::for_testing(&data_home);
+    // One directory for the layouts the editor saves and the registry the
+    // workspace server forgets them from.
+    let (dir_context, _pin) = crate::common::global_state::isolated_dir_context(&data_home);
     let mut e = editor_in(&proj_a, &dir_context);
     let win_a = e.active_window_id();
     e.open_file(&file_a).unwrap();

@@ -15,8 +15,8 @@
 
 use crate::common::harness::EditorTestHarness;
 use crossterm::event::KeyCode;
-use fresh::server::input_parser::Event;
-use fresh::server::input_parser::InputParser;
+use fresh::session_daemon::input_parser::Event;
+use fresh::session_daemon::input_parser::InputParser;
 
 /// Structural bytes of a mouse/CSI sequence — the characters that leaked in
 /// #2745 when a report desynced.

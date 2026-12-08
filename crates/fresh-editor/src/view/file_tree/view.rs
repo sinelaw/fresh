@@ -852,14 +852,9 @@ impl FileTreeView {
 
     /// Install a gitignore for `dir_path` from already-read bytes. Caller
     /// performs the I/O via the editor's filesystem authority.
-    pub fn load_gitignore_from_bytes(
-        &mut self,
-        dir_path: &std::path::Path,
-        contents: &[u8],
-        mtime: Option<std::time::SystemTime>,
-    ) {
+    pub fn load_gitignore_from_bytes(&mut self, dir_path: &std::path::Path, contents: &[u8]) {
         self.ignore_patterns
-            .load_gitignore_from_bytes(dir_path, contents, mtime);
+            .load_gitignore_from_bytes(dir_path, contents);
         self.changed();
     }
 
@@ -1389,7 +1384,7 @@ mod tests {
             .expect("build/ child not found");
 
         view.tree_mut().expand_node(build_id).await.unwrap();
-        view.load_gitignore_from_bytes(&build_dir, b"*\n", None);
+        view.load_gitignore_from_bytes(&build_dir, b"*\n");
 
         let visible: Vec<NodeId> = view
             .get_display_nodes()
@@ -1826,6 +1821,7 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn test_collect_symlink_mappings_includes_collapsed_visible_symlink_dirs() {
+        use crate::model::filesystem::Canonical;
         use std::os::unix::fs::symlink;
 
         let temp_dir = TempDir::new().unwrap();
@@ -1844,7 +1840,7 @@ mod tests {
         let view = FileTreeView::new(tree);
 
         let mappings = view.collect_symlink_mappings(&StdFileSystem);
-        let canonical_real_dir = real_dir.canonicalize().unwrap();
+        let canonical_real_dir = real_dir.canonical().unwrap();
         assert_eq!(mappings.get(&link_dir), Some(&canonical_real_dir));
     }
 

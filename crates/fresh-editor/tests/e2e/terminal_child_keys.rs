@@ -9,7 +9,7 @@
 use crate::common::harness::EditorTestHarness;
 use crossterm::event::{KeyCode, KeyModifiers};
 use fresh::config::{Config, Keybinding, TerminalShellConfig};
-use fresh::server::input_parser::{Event, InputParser};
+use fresh::session_daemon::input_parser::{Event, InputParser};
 use portable_pty::{native_pty_system, PtySize};
 
 pub(crate) fn pty_available() -> bool {

@@ -192,6 +192,11 @@ pub struct TextBuffer {
 
     /// Buffer configuration (estimated line length, etc.)
     config: BufferConfig,
+
+    /// Every change to the text since the journal was last taken, as edit
+    /// primitives, while the buffer's text is shared (a workspace server's
+    /// document); `None` when nothing records.
+    journal: Option<Vec<crate::model::journal::Prim>>,
 }
 
 /// Snapshot of a TextBuffer's piece tree and associated string buffers.
@@ -269,6 +274,7 @@ impl TextBuffer {
             file_kind: BufferFileKind::new(false, false),
             format: BufferFormat::new(line_ending, encoding),
             version: 0,
+            journal: None,
             config: BufferConfig {
                 large_file_threshold: Some(large_file_threshold),
                 ..BufferConfig::default()
@@ -299,6 +305,41 @@ impl TextBuffer {
     /// — e.g. filling a restored remote placeholder with content read off-loop.
     pub fn set_file_path(&mut self, path: PathBuf) {
         self.persistence.set_file_path(path);
+    }
+
+    /// Start recording every change to the text as edit primitives
+    /// ([`Self::take_journal`]): the buffer's text is shared now.
+    pub fn start_journal(&mut self) {
+        if self.journal.is_none() {
+            self.journal = Some(Vec::new());
+        }
+    }
+
+    /// Stop recording changes, dropping what was not taken.
+    pub fn stop_journal(&mut self) {
+        self.journal = None;
+    }
+
+    /// Whether changes are being recorded.
+    pub fn has_journal(&self) -> bool {
+        self.journal.is_some()
+    }
+
+    /// The changes recorded since the last call, in order.
+    pub fn take_journal(&mut self) -> Vec<crate::model::journal::Prim> {
+        self.journal
+            .as_mut()
+            .map(std::mem::take)
+            .unwrap_or_default()
+    }
+
+    fn journal_insert(&mut self, offset: usize, text: &[u8]) {
+        if let Some(j) = self.journal.as_mut() {
+            j.push(crate::model::journal::Prim::Ins {
+                pos: offset,
+                text: text.to_vec().into(),
+            });
+        }
     }
 
     /// Current buffer version (monotonic, wraps on overflow)
@@ -350,6 +391,7 @@ impl TextBuffer {
             file_kind: BufferFileKind::new(false, true),
             format: BufferFormat::new(line_ending, Encoding::Utf8),
             version: 0,
+            journal: None,
             config: BufferConfig::default(),
         }
     }
@@ -447,6 +489,7 @@ impl TextBuffer {
             file_kind: BufferFileKind::new(false, false),
             format: BufferFormat::with_normalization(line_ending, encoding, normalized),
             version: 0,
+            journal: None,
             config: BufferConfig::default(),
         }
     }
@@ -476,6 +519,7 @@ impl TextBuffer {
             file_kind: BufferFileKind::new(false, false),
             format: BufferFormat::new(line_ending, encoding),
             version: 0,
+            journal: None,
             config: BufferConfig::default(),
         }
     }
@@ -742,6 +786,7 @@ impl TextBuffer {
             file_kind: BufferFileKind::new(true, is_binary),
             format: BufferFormat::new(line_ending, encoding),
             version: 0,
+            journal: None,
             config: BufferConfig::default(),
         })
     }
@@ -756,6 +801,22 @@ impl TextBuffer {
                 "No file path associated with buffer",
             ))
         }
+    }
+
+    /// How many bytes saving the buffer writes: its text in its encoding,
+    /// with any BOM.
+    pub fn written_len(&self) -> io::Result<u64> {
+        if self.total_bytes() == 0 {
+            return Ok(0);
+        }
+        Ok(save::build_write_recipe(
+            &self.piece_tree,
+            &self.buffers,
+            &self.format,
+            &self.file_kind,
+            &self.persistence,
+        )?
+        .len())
     }
 
     /// Build a write recipe from the piece tree for saving.
@@ -1235,6 +1296,7 @@ impl TextBuffer {
         if text.is_empty() {
             return self.piece_tree.cursor_at_offset(offset);
         }
+        self.journal_insert(offset, &text);
 
         // Count line feeds in the text to insert
         let line_feed_cnt = Some(text.iter().filter(|&&b| b == b'\n').count());
@@ -1330,6 +1392,10 @@ impl TextBuffer {
             let offset = self.position_to_offset(position);
             return self.piece_tree.cursor_at_offset(offset);
         }
+        if self.journal.is_some() {
+            let offset = self.position_to_offset(position);
+            self.journal_insert(offset, &text);
+        }
 
         self.mark_content_modified();
 
@@ -1370,6 +1436,13 @@ impl TextBuffer {
             }
         }
 
+        if let Some(j) = self.journal.as_mut() {
+            j.push(crate::model::journal::Prim::Del {
+                pos: offset,
+                len: bytes.min(self.piece_tree.total_bytes() - offset),
+            });
+        }
+
         // Update piece tree
         self.piece_tree.delete(offset, bytes, &self.buffers);
 
@@ -1386,6 +1459,14 @@ impl TextBuffer {
     /// Delete text in a line/column range
     /// This now uses the optimized piece_tree.delete_position_range() for a single traversal
     pub fn delete_range(&mut self, start: Position, end: Position) {
+        if self.journal.is_some() {
+            let (a, b) = (self.position_to_offset(start), self.position_to_offset(end));
+            if b > a {
+                if let Some(j) = self.journal.as_mut() {
+                    j.push(crate::model::journal::Prim::Del { pos: a, len: b - a });
+                }
+            }
+        }
         // Use the optimized position-based deletion
         self.piece_tree.delete_position_range(
             start.line,
@@ -1404,8 +1485,28 @@ impl TextBuffer {
     /// This is used for bulk operations like "replace all" where applying
     /// individual edits would be prohibitively slow.
     pub fn replace_content(&mut self, new_content: &str) {
+        self.replace_content_bytes(new_content.as_bytes());
+    }
+
+    /// [`Self::replace_content`] with exact bytes, which need not be UTF-8.
+    pub fn replace_content_bytes(&mut self, new_content: &[u8]) {
+        let old_len = self.piece_tree.total_bytes();
+        if let Some(j) = self.journal.as_mut() {
+            if old_len > 0 {
+                j.push(crate::model::journal::Prim::Del {
+                    pos: 0,
+                    len: old_len,
+                });
+            }
+            if !new_content.is_empty() {
+                j.push(crate::model::journal::Prim::Ins {
+                    pos: 0,
+                    text: new_content.to_vec().into(),
+                });
+            }
+        }
         let bytes = new_content.len();
-        let content_bytes = new_content.as_bytes().to_vec();
+        let content_bytes = new_content.to_vec();
 
         // Count line feeds in the new content
         let line_feed_cnt = content_bytes.iter().filter(|&&b| b == b'\n').count();
@@ -1437,10 +1538,32 @@ impl TextBuffer {
     /// because consolidate_after_save() replaces self.buffers. Without restoring
     /// buffers, the piece tree would reference buffer IDs that no longer exist.
     pub fn restore_buffer_state(&mut self, snapshot: &BufferSnapshot) {
+        let before = self
+            .journal
+            .is_some()
+            .then(|| self.get_all_text())
+            .flatten();
         self.piece_tree = snapshot.piece_tree.clone();
         self.buffers = snapshot.buffers.clone();
         self.next_buffer_id = snapshot.next_buffer_id;
         self.mark_content_modified();
+        if self.journal.is_some() {
+            // The swap as the edits between the two texts.
+            let after = self.get_all_text();
+            let prims = match (&before, &after) {
+                (Some(b), Some(a)) => crate::model::journal::diff_prims(
+                    &String::from_utf8_lossy(b),
+                    &String::from_utf8_lossy(a),
+                ),
+                _ => {
+                    tracing::warn!("journal: a restored buffer's text could not be read");
+                    Vec::new()
+                }
+            };
+            if let Some(j) = self.journal.as_mut() {
+                j.extend(prims);
+            }
+        }
     }
 
     /// Snapshot the current buffer state (piece tree + buffers) for BulkEdit undo/redo.
@@ -1459,6 +1582,24 @@ impl TextBuffer {
     /// Apply bulk edits efficiently in a single pass
     /// Returns the net change in bytes
     pub fn apply_bulk_edits(&mut self, edits: &[(usize, usize, &str)]) -> isize {
+        // Sorted by position, last first: each one's position is one in the
+        // text the earlier ones leave.
+        if let Some(j) = self.journal.as_mut() {
+            for (pos, del, text) in edits {
+                if *del > 0 {
+                    j.push(crate::model::journal::Prim::Del {
+                        pos: *pos,
+                        len: *del,
+                    });
+                }
+                if !text.is_empty() {
+                    j.push(crate::model::journal::Prim::Ins {
+                        pos: *pos,
+                        text: (*text).into(),
+                    });
+                }
+            }
+        }
         // Pre-allocate buffers for all insert texts (only non-empty texts)
         // This avoids the borrow conflict in the closure
         // IMPORTANT: Only add entries for non-empty texts because the closure
@@ -2334,6 +2475,21 @@ impl TextBuffer {
     /// Check if this buffer contains binary content
     pub fn is_binary(&self) -> bool {
         self.file_kind.is_binary()
+    }
+
+    /// The whole text, to compare with another (`compareBuffers`): refused
+    /// for a binary or large file, in a message that names it `name` (it
+    /// reaches the user).
+    pub fn text_to_compare(&mut self, name: &str) -> std::result::Result<Vec<u8>, String> {
+        if self.is_binary() {
+            return Err(format!("{name} is a binary file"));
+        }
+        if self.is_large_file() {
+            return Err(format!("{name} is too large to compare"));
+        }
+        let len = self.len();
+        self.get_text_range_mut(0, len)
+            .map_err(|e| format!("cannot read {name}: {e}"))
     }
 
     /// Get the line ending format for this buffer

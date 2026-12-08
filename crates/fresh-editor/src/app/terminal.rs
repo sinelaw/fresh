@@ -145,7 +145,7 @@ pub(crate) fn agent_command_env(
         }
     }
     if allow_script {
-        match crate::server::local_control::start() {
+        match crate::session_daemon::local_control::start() {
             Ok(session_id) => {
                 env.insert("FRESH_SESSION".to_string(), session_id.to_string());
             }
@@ -161,10 +161,9 @@ pub(crate) fn agent_command_env(
                 e
             ),
         }
-        let token = crate::server::command_access::mint(crate::server::command_access::Grant::new(
-            Some(window.0),
-            true,
-        ));
+        let token = crate::session_daemon::command_access::mint(
+            crate::session_daemon::command_access::Grant::new(Some(window), true),
+        );
         env.insert("FRESH_CMD_TOKEN".to_string(), token);
     }
     env
@@ -216,9 +215,9 @@ impl Window {
         key: TerminalId,
     ) -> HashMap<String, String> {
         if let Some(stale) = self.terminal_script_tokens.remove(&key) {
-            crate::server::command_access::revoke(&stale);
+            crate::session_daemon::command_access::revoke(&stale);
         }
-        let env = agent_command_env(self.id, None, true);
+        let env = agent_command_env(self.id.clone(), None, true);
         self.record_terminal_script_token(key, &env);
         env
     }
@@ -252,6 +251,7 @@ fn local_direct_wrapper(argv: &[String]) -> TerminalWrapper {
             command: cmd.clone(),
             args: rest.to_vec(),
             manages_cwd: false,
+            pty: None,
         },
         None => TerminalWrapper::host_shell(),
     }
@@ -332,6 +332,28 @@ impl Window {
         let cols = self.terminal_width.saturating_sub(2).max(40);
         let rows = self.terminal_height.saturating_sub(4).max(10);
         (cols, rows)
+    }
+
+    /// The grid a terminal shown in `split` is given: the pane's content slot
+    /// together with its scrollbar column, as the last layout placed it. The
+    /// live grid hides the bar and paints into all of it, so a program is told
+    /// exactly the cells it is shown in; scroll-back shows the bar over the
+    /// same grid without resizing the PTY (a resize would reflow the history
+    /// being read, and make the shell redraw). Before the first layout there
+    /// is no slot yet: estimate it from the pane's box (a tab row, a scrollbar
+    /// row). `None` for a pane the layout did not place, or placed empty.
+    pub(crate) fn terminal_grid_in(
+        &self,
+        split: crate::model::event::LeafId,
+    ) -> Option<(u16, u16)> {
+        let (cols, rows) = match self.pane_rects.grid(split) {
+            Some(grid) if grid.width > 0 && grid.height > 0 => (grid.width, grid.height),
+            _ => {
+                let pane = self.pane_rects.pane(split)?;
+                (pane.width.saturating_sub(1), pane.height.saturating_sub(2))
+            }
+        };
+        (cols > 0 && rows > 0).then_some((cols, rows))
     }
 
     /// Spawn a new PTY-backed terminal session in this window and
@@ -429,7 +451,19 @@ impl Window {
         if self.refuse_terminal_spawn_if_blocked() {
             return None;
         }
-        let (cols, rows) = self.get_terminal_dimensions();
+        // **The PTY opens at the size it is shown at.** A new terminal opens in
+        // the active split, so its grid is that pane's. A PTY opened at a
+        // guess and resized a moment later let a quick program draw on the
+        // guess: a screen it cleared at the guessed height, then grown to the
+        // pane's, pulled a scroll-back line down and moved everything a row.
+        // A terminal headed for a pane that does not exist yet (a new split,
+        // the dock) starts from the screen's size and is resized on layout.
+        let (cols, rows) = self
+            .buffers
+            .splits()
+            .map(|(mgr, _)| mgr.active_split())
+            .and_then(|split| self.terminal_grid_in(split))
+            .unwrap_or_else(|| self.get_terminal_dimensions());
 
         // Per-window async bridge — terminal output flows back through
         // the window that owns the PTY.
@@ -647,10 +681,6 @@ impl Window {
     ///   controls whether the new split becomes the window's active
     ///   split.
     ///
-    /// In all cases the leader pid is registered with the window's
-    /// `process_groups` tracker so cross-window signal operations
-    /// (Stop / Archive / Delete) can reach the spawned process group.
-    ///
     /// Returns `(terminal_id, buffer_id, created_split_id)` on
     /// success. `created_split_id` is `Some` when a split was created
     /// (either explicitly via `direction = Some` or implicitly when
@@ -687,13 +717,6 @@ impl Window {
         let terminal_id = self
             .spawn_terminal_session(cwd, persistent, command, env)
             .ok_or_else(|| "Failed to spawn terminal".to_string())?;
-
-        // Register the leader pid with this window's process_groups
-        // so window-level signal operations reach the spawned group.
-        if let Some(pid) = self.terminal_manager.get(terminal_id).and_then(|h| h.pid()) {
-            let label = format!("terminal #{}", terminal_id.0);
-            self.process_groups.register(pid, label);
-        }
 
         // Compute split-creation behaviour. The two cases (with /
         // without direction) diverge in whether we attach to the
@@ -900,6 +923,25 @@ impl Window {
         // are taken — still unique because the loop exhausted the
         // numeric variants we considered. Practically unreachable.
         format!("{} (n)", desired)
+    }
+
+    /// Give each terminal buffer its pane's colours, so its scrollback is
+    /// drawn in the colours its live screen is (see
+    /// [`crate::state::EditorState::base_colors`]).
+    pub fn sync_terminal_colors(&mut self) {
+        for (buffer_id, tb) in self.terminal_buffers.iter() {
+            let Some(colors) = self
+                .terminal_manager
+                .get(tb.terminal_id)
+                .and_then(|h| h.state.lock().ok().map(|s| s.pane_colors()))
+            else {
+                continue;
+            };
+            if let Some(state) = self.buffers.get_mut(buffer_id) {
+                let rgb = |(r, g, b): (u8, u8, u8)| ratatui::style::Color::Rgb(r, g, b);
+                state.base_colors = Some((rgb(colors.foreground), rgb(colors.background)));
+            }
+        }
     }
 
     /// Refresh terminal buffers' tab titles, tmux-style. Runs every frame,
@@ -1332,13 +1374,6 @@ impl Window {
             }
         }
 
-        // Register the reborn leader pid so window-level signal operations
-        // (Stop / Archive / Delete) reach the new process group.
-        if let Some(pid) = self.terminal_manager.get(new_id).and_then(|h| h.pid()) {
-            self.process_groups
-                .register(pid, format!("terminal #{}", new_id.0));
-        }
-
         Some(new_id)
     }
 
@@ -1541,7 +1576,7 @@ impl Editor {
             argv.push(flag.to_string());
         }
         let title = t!("update.terminal_title").to_string();
-        let window = self.active_window;
+        let window = self.active_window.clone();
         let Some((terminal_id, buffer_id)) = self
             .active_window_mut()
             .open_local_command_terminal(argv, title)
@@ -1565,7 +1600,7 @@ impl Editor {
     /// retained rects are refreshed with one `layout_only` of the frame
     /// first (`refresh_pane_rects`), then read.
     pub(crate) fn resize_visible_terminals(&mut self) {
-        self.resize_window_terminals(self.active_window);
+        self.resize_window_terminals(self.active_window.clone());
     }
 
     /// [`Self::resize_visible_terminals`] for `window`, active or not: the
@@ -2543,23 +2578,9 @@ impl Window {
         // because applying it needs `&mut self` for both the terminal manager
         // and the split view states.
         let mut plan: Vec<(crate::model::event::LeafId, BufferId, u16, u16)> = Vec::new();
-        for (split_id, buffer_id, split_area) in visible_buffers {
+        for (split_id, buffer_id, _pane) in visible_buffers {
             if self.terminal_buffers.contains_key(&buffer_id) {
-                // The terminal's grid is the pane's content slot together with
-                // its scrollbar column: the live grid hides the bar and paints
-                // into all of it, so a program is told exactly the cells it is
-                // shown in; scroll-back shows the bar over the same grid
-                // without resizing the PTY (a resize would reflow the history
-                // being read, and make the shell redraw). Before the first
-                // layout there is no slot yet: estimate it from the pane's box
-                // (a tab row, a scrollbar row).
-                let (cols, rows) = match self.pane_rects.grid(split_id) {
-                    Some(grid) if grid.width > 0 && grid.height > 0 => (grid.width, grid.height),
-                    _ => (
-                        split_area.width.saturating_sub(1),
-                        split_area.height.saturating_sub(2),
-                    ),
-                };
+                let (cols, rows) = self.terminal_grid_in(split_id).unwrap_or((0, 0));
                 plan.push((split_id, buffer_id, cols, rows));
             }
         }
@@ -2890,17 +2911,20 @@ impl Window {
             .as_ref()
             .and_then(|h| (h.buffer_id == buffer_id).then(|| (h.row, h.cols.clone())));
         ratatui::widgets::Widget::render(ratatui::widgets::Clear, content_rect, buf);
-        let theme = self.resources.theme.read().unwrap();
-        use crate::view::theme::ThemeStyle;
-        use ratatui::style::Style;
-        let terminal_bg = Style::default().theme_bg(&theme, "ui.terminal_bg");
+        use ratatui::style::{Color, Style};
+        // The pane's own colors (its host's, for a terminal the workspace
+        // server runs; the theme's otherwise): what its program is told
+        // when it asks, so the answer is what shows.
+        let pane = state.pane_colors();
+        let rgb = |(r, g, b): (u8, u8, u8)| Color::Rgb(r, g, b);
+        let terminal_bg = Style::default().bg(rgb(pane.background));
         render::render_terminal_content(
             &content,
             cursor_pos,
             cursor_visible,
             content_rect,
             buf,
-            Style::default().theme_fg(&theme, "ui.terminal_fg"),
+            Style::default().fg(rgb(pane.foreground)),
             terminal_bg,
             link_highlight,
         );

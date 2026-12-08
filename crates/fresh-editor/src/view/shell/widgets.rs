@@ -202,6 +202,12 @@ pub struct Ctx<'a> {
     /// the width it is given: in a box that hugs its content those would make
     /// the box as tall (or as wide) as its bounds instead.
     pub fill: bool,
+    /// Whether the surface is as wide as its content — an anchored popup —
+    /// rather than given a width (a centred panel's percentage, the dock's
+    /// column). The width a description is built at is then only the most it
+    /// may take, so nothing in it is split out of that: a row of blocks lays
+    /// each at its own width, as a menu of two columns wants.
+    pub hugs: bool,
     /// Whether this panel's scrollbars are *overlay* bars, and if so whether
     /// they are being revealed right now.
     ///
@@ -481,6 +487,7 @@ impl Ctx<'static> {
             reveal: fresh_ui::behavior::anchor::Anchor::new(),
             avail_height: None,
             fill: false,
+            hugs: false,
             scrollbar_reveal: None,
             surface: panel_surface(),
             markdown: None,
@@ -792,10 +799,34 @@ fn table_row(
     row().h(Sizing::Cells(1)).children(kids)
 }
 
+/// Whether `spec` asks for a share of its row's width (`width_pct`).
+fn declares_share(spec: &WidgetSpec) -> bool {
+    matches!(
+        spec,
+        WidgetSpec::LabeledSection {
+            width_pct: Some(_),
+            ..
+        }
+    )
+}
+
 /// Whether `spec`, in a row, takes the width the row's other children leave:
-/// a single-line field that asked to fill its container (`full_width`).
+/// a single-line field or a button that asked to fill its container
+/// (`full_width`: a button's share of the row, as its option says), or a
+/// label that wraps or elides — it wraps, or is cut, at what is left of the
+/// row after the pieces beside it (an indent, a bullet, the controls after
+/// a title), not at the whole row.
 fn fills_row(spec: &WidgetSpec) -> bool {
     matches!(spec, WidgetSpec::Text { rows, full_width: true, .. } if *rows <= 1)
+        || matches!(
+            spec,
+            WidgetSpec::Button {
+                full_width: true,
+                ..
+            }
+        )
+        || matches!(spec, WidgetSpec::Label { wrap: true, .. })
+        || matches!(spec, WidgetSpec::Label { elide, .. } if *elide != fresh_core::api::Elide::None)
 }
 
 /// Apply [`state_key`]'s answer, if there is one.
@@ -1068,7 +1099,7 @@ fn list_rows(p: &ListRows) -> Node<UiMsg> {
             let surface = p.surface.clone();
             move |i, st| {
                 collection_stats::note_row();
-                entry_row(&rows[i], &row_surface(st, &surface))
+                entry_row_given(&rows[i], &row_surface(st, &surface))
             }
         },
     )
@@ -1428,7 +1459,14 @@ fn tree_rows_plain(p: &TreeRows) -> Node<UiMsg> {
             // its cells stopped at their natural widths wherever its siblings
             // left it room — at the left of a wide panel, and narrower again
             // as scrolling changed what was being measured.
-            let table = col().children([t.header(&p.surface), node]);
+            // Columns that all go untitled (a list whose box names it) have
+            // no header row: nothing would be said in it.
+            let header = t
+                .columns
+                .iter()
+                .any(|c| !c.title.is_empty())
+                .then(|| t.header(&p.surface));
+            let table = col().children(header.into_iter().chain([node]));
             let table = match p.fill {
                 true => table.w(Sizing::Flex(1)),
                 false => table,
@@ -1959,7 +1997,12 @@ fn node_in(spec: &WidgetSpec, width: u16, cx: &Ctx<'_>, site: Site) -> Node<UiMs
         true => body,
         false => keyed(body, spec.key().map(widget_node_key)),
     };
-    on_the_ring(spec, cx, body)
+    // **The ring's wrapper keeps the body's floor.** It is the node a row
+    // sizes (`fills_row` flexes it), and floors are carried down from a
+    // wrapper, never up from what it wraps: a floor left on the body alone
+    // is one the row never reads.
+    let floor = body.min_w;
+    on_the_ring(spec, cx, body).min_w(floor)
 }
 
 /// The key the tree carries for plugin widget `k` when its kind has no key
@@ -2050,7 +2093,7 @@ pub fn marks(spec: &WidgetSpec, focus_key: &str) -> bool {
 ///
 /// Written on one side and read on the other, so it is named once:
 /// [`on_the_ring`] puts it on the wrapper it builds, the tree names the
-/// wrapper by it when it reports a landing, and `Editor::handle_widget_focus_advance`
+/// wrapper by it when it reports a landing, and `PanelHost::handle_widget_focus_advance`
 /// reads the panel's ring off the wrappers that carry it. Two copies of the
 /// format string would be two answers to "which element is this widget",
 /// which is the shape the focus mirror exists to remove.
@@ -2129,7 +2172,7 @@ fn on_the_ring(spec: &WidgetSpec, cx: &Ctx<'_>, n: Node<UiMsg>) -> Node<UiMsg> {
     // so a Tab the mode binds is the plugin's before the ring sees it and a
     // Tab it does not bind is the tree's, confined to the panel by the
     // pane's keyboard layer. The ring the host's advance walks
-    // (`Editor::handle_widget_focus_advance`, through `Ui::next_in`) is read
+    // (`PanelHost::handle_widget_focus_advance`, through `Ui::next_in`) is read
     // off these wrappers, which is why they are not `skip_traversal`: a
     // skipped node is off every ring, the host's included, and Search &
     // Replace could not move off its search field.
@@ -2203,6 +2246,10 @@ fn node_body(spec: &WidgetSpec, width: u16, cx: &Ctx<'_>, site: Site) -> Node<Ui
                     let w = (w as u16).max(1);
                     let n = node_in(c, w, &inner, site.across());
                     match crate::widgets::kinds::containers::predicts_block(c) {
+                        // In a box that hugs, the width is a bound, not a
+                        // share to hand out; a declared `width_pct` is
+                        // still a share of it.
+                        true if cx.hugs && !declares_share(c) => n,
                         true => n.w(Sizing::Cells(w)),
                         // A field that fills its row takes what the
                         // row's other children leave (R5).
@@ -2277,7 +2324,9 @@ fn node_body(spec: &WidgetSpec, width: u16, cx: &Ctx<'_>, site: Site) -> Node<Ui
         // whatever that width settled on. The dock's one-column divergence
         // goes with it — there is no parameter left to disagree with the
         // laid width.
-        WidgetSpec::Divider { ch, style, .. } => {
+        WidgetSpec::Divider {
+            ch, style, title, ..
+        } => {
             let glyph = match ch.is_empty() {
                 true => "─",
                 false => ch.as_str(),
@@ -2286,11 +2335,28 @@ fn node_body(spec: &WidgetSpec, width: u16, cx: &Ctx<'_>, site: Site) -> Node<Ui
                 Some(o) => ink_of(o, &cx.surface),
                 None => cx.surface.clone(),
             };
-            row()
+            let rule = row()
                 .rule(glyph)
                 .theme(ink.to_string())
                 .w(Sizing::Auto)
-                .h(Sizing::Cells(1))
+                .h(Sizing::Cells(1));
+            // A titled rule: its title, a heading, painted over the start of
+            // the rule it heads (`NAME ───`).
+            match title.as_deref().filter(|t| !t.is_empty()) {
+                Some(t) => rule.child(entry_row(
+                    &crate::widgets::render_label(
+                        &format!("{t} "),
+                        None,
+                        0,
+                        cx.marker_gutter,
+                        width as u32,
+                        &[],
+                        fresh_core::api::LabelRole::Heading,
+                    ),
+                    &cx.surface,
+                )),
+                None => rule,
+            }
         }
         // The formatter is the runtime's own: what a hint row *says* is domain
         // knowledge and does not move.
@@ -2298,23 +2364,117 @@ fn node_body(spec: &WidgetSpec, width: u16, cx: &Ctx<'_>, site: Site) -> Node<Ui
             &crate::widgets::render_hint_bar(entries, Some(width as u32)),
             &cx.surface,
         ),
+        // **Tabs, drawn as the editor's own tab strip draws its tabs**: the
+        // chosen one filled and bold, between the theme's caps when it has
+        // them (`chrome.tab_cap_left`/`right`, the strip's), the others in
+        // the inactive ink, a hovered one on the hover ground. Each tab is a
+        // hit: a press fires `select` `{ index }`, and the plugin moves the
+        // choice by sending the spec again. A tab's `hint` is its key, in the
+        // ink the hint bar gives keys (the tab's own on the filled one).
+        WidgetSpec::Tabs {
+            tabs,
+            selected_index,
+            key,
+        } => {
+            use crate::app::shell_host::shell_theme::attrs;
+            let (cap_l, cap_r) = cx
+                .markdown
+                .as_ref()
+                .map(|m| {
+                    let g = m.theme.chrome.glyphs();
+                    (g.tab_cap_left.clone(), g.tab_cap_right.clone())
+                })
+                .unwrap_or_default();
+            let hovered = cx
+                .is_hovered(key.as_deref())
+                .then(|| cx.hovered_item_key.clone());
+            let ground = cx.surface.clone();
+            let blank = |s: &str| {
+                text(" ".repeat(crate::primitives::display_width::str_width(s)))
+                    .theme(ground.to_string())
+            };
+            let mut kids: Vec<Node<UiMsg>> = Vec::new();
+            for (i, t) in tabs.iter().enumerate() {
+                let active = i as u32 == *selected_index;
+                let over = hovered.as_deref() == Some(i.to_string().as_str());
+                let ink = match (active, over) {
+                    (true, _) => attrs("ui.tab_active_fg", "ui.tab_active_bg", &["bold"]),
+                    (false, true) => attrs("ui.tab_inactive_fg", "ui.tab_hover_bg", &[]),
+                    (false, false) => attrs("ui.tab_inactive_fg", "ui.tab_inactive_bg", &[]),
+                };
+                let tab_ink = Ink::parse(&ink);
+                let cap_ink = tab_ink
+                    .as_ref()
+                    .map(|t| Ink::new(t.bg.clone(), ground.bg.clone()).to_string())
+                    .unwrap_or_else(|| ground.to_string());
+                let mut runs: Vec<Run> = vec![Run::themed(format!(" {}", t.label), ink.clone())];
+                // Its key after its name, as a button says its key.
+                if let Some(hint) = t.hint.as_deref().filter(|h| !h.is_empty()) {
+                    let hint_ink = match (active, tab_ink.as_ref()) {
+                        (true, _) | (false, None) => ink.clone(),
+                        (false, Some(t)) => Ink::new(Paint::key("ui.help_key_fg"), t.bg.clone())
+                            .with_attrs(Attrs::BOLD)
+                            .to_string(),
+                    };
+                    runs.push(Run::themed(" ", ink.clone()));
+                    runs.push(Run::themed(hint.to_string(), hint_ink));
+                }
+                runs.push(Run::themed(" ", ink.clone()));
+                let body = text_runs(runs).h(Sizing::Cells(1));
+                let mut span: Vec<Node<UiMsg>> = Vec::new();
+                match active {
+                    true if !cap_l.is_empty() => {
+                        span.push(text(cap_l.clone()).theme(cap_ink.clone()))
+                    }
+                    _ => span.push(blank(&cap_l)),
+                }
+                span.push(body);
+                match active {
+                    true if !cap_r.is_empty() => {
+                        span.push(text(cap_r.clone()).theme(cap_ink.clone()))
+                    }
+                    _ => span.push(blank(&cap_r)),
+                }
+                let tab = row().h(Sizing::Cells(1)).children(span);
+                kids.push(hit_node(
+                    tab,
+                    cx.slot,
+                    crate::widgets::WidgetEvent {
+                        row_target: false,
+                        context_click: false,
+                        drag_source: false,
+                        widget_key: key.clone().unwrap_or_default(),
+                        widget_kind: "tabs",
+                        payload: serde_json::json!({ "index": i, "key": i.to_string() }),
+                        event_type: "select",
+                        owner_key: None,
+                    },
+                    0,
+                ));
+            }
+            row().h(Sizing::Cells(1)).gap(1).children(kids)
+        }
         // A static row: the same formatter as the runtime, no hit.
         WidgetSpec::Label {
             text,
             style,
             label_width,
+            caption,
             segments,
             wrap,
             elide,
+            role,
             ..
         } => {
-            let entry = crate::widgets::render_label(
+            let entry = crate::widgets::render_label_captioned(
                 text,
                 style.as_ref(),
                 *label_width,
+                caption.as_deref().map(|c| (c, cx.label_align)),
                 cx.marker_gutter,
                 width as u32,
                 segments,
+                *role,
             );
             match wrap {
                 true => entry_rows_wrapped(&entry, &cx.surface),
@@ -2326,7 +2486,7 @@ fn node_body(spec: &WidgetSpec, width: u16, cx: &Ctx<'_>, site: Site) -> Node<Ui
         WidgetSpec::Raw { entries, .. } => col().children(
             entries
                 .iter()
-                .map(|e| entry_row(e, &cx.surface))
+                .map(|e| entry_row_given(e, &cx.surface))
                 .collect::<Vec<_>>(),
         ),
         // **The first variant whose value the host owns.** Instance state is
@@ -2657,6 +2817,7 @@ fn node_body(spec: &WidgetSpec, width: u16, cx: &Ctx<'_>, site: Site) -> Node<Ui
             hover_style,
             focusable,
             style,
+            hint,
             ..
         } => {
             let key = key.as_deref();
@@ -2676,7 +2837,7 @@ fn node_body(spec: &WidgetSpec, width: u16, cx: &Ctx<'_>, site: Site) -> Node<Ui
             // advertising itself as live would lie.
             let hovered = !disabled && cx.is_hovered(key);
             let hover = hover_style.as_ref().filter(|_| hovered);
-            let n = button_node(
+            let (n, natural) = button_node(
                 label,
                 *intent,
                 *bare,
@@ -2689,7 +2850,21 @@ fn node_body(spec: &WidgetSpec, width: u16, cx: &Ctx<'_>, site: Site) -> Node<Ui
                 style.as_ref(),
                 &cx.surface,
             );
-            match disabled {
+            // Its key, bold in the key-hint ink after the button, as the
+            // tabs say theirs; one control, so one hit over both.
+            let n = match hint.as_deref().filter(|h| !h.is_empty()) {
+                Some(h) => {
+                    let ink = Ink::new(Paint::key("ui.help_key_fg"), cx.surface.bg.clone())
+                        .with_attrs(Attrs::BOLD)
+                        .to_string();
+                    row()
+                        .h(Sizing::Cells(1))
+                        .gap(1)
+                        .children([n, text(h.to_string()).theme(ink)])
+                }
+                None => n,
+            };
+            let n = match disabled {
                 true => n,
                 false => hit_node(
                     n,
@@ -2708,6 +2883,16 @@ fn node_body(spec: &WidgetSpec, width: u16, cx: &Ctx<'_>, site: Site) -> Node<Ui
                     // press's byte is already the row's.
                     0,
                 ),
+            };
+            // **A button that fills its row is never narrower than its
+            // label.** In a row it flexes (`fills_row`), and a flexible child
+            // adds only its floor to a measure that has no width yet (rule
+            // L15): with none, a menu that hugs its rows measured each entry
+            // at nothing and cut every label to the widest line that was not a
+            // button. `node_in` hands it on to the wrapper the row flexes.
+            match *full_width && hint.as_deref().is_none_or(str::is_empty) {
+                true => n.min_w(natural),
+                false => n,
             }
         }
         // **A border, drawn as a border.** The runtime draws this one as
@@ -3443,7 +3628,7 @@ fn node_body(spec: &WidgetSpec, width: u16, cx: &Ctx<'_>, site: Site) -> Node<Ui
         // this surface always had, said as a byte rather than a row overlay.
         // A press answers with `Event::text_byte`, the run captures the
         // pointer for the drag, and `Up`/`Down` are resolved host-side from
-        // the rows the tree shaped (`Editor::prose_vertical_key`). The
+        // the rows the tree shaped (`PanelHost::prose_vertical_key`). The
         // document's state holds the document, so Copy yields it.
         //
         // This was the last widget kind whose description ran the old
@@ -4172,7 +4357,7 @@ fn node_body(spec: &WidgetSpec, width: u16, cx: &Ctx<'_>, site: Site) -> Node<Ui
         // the spec's `rows`, unchanged — a plugin sizes its own embed.
         WidgetSpec::WindowEmbed {
             window_id, rows, ..
-        } => fresh_ui::host(super::frame::embed_host_id(*window_id))
+        } => fresh_ui::host(super::frame::embed_host_id(window_id))
             .h(Sizing::Cells((*rows).min(u16::MAX as u32) as u16)),
         // **Unreachable, and the attribute is the proof**: the arms above are
         // exhaustive over `WidgetSpec`, which is what lets a card list build
@@ -4887,7 +5072,7 @@ fn button_node(
     declared_hover: Option<&OverlayOptions>,
     resting: Option<&OverlayOptions>,
     surface: &Ink,
-) -> Node<UiMsg> {
+) -> (Node<UiMsg>, u16) {
     use crate::app::shell_style;
 
     let classes = shell_style::button_classes(intent, bare, focused, hovered, disabled);
@@ -4935,6 +5120,11 @@ fn button_node(
     // shape of a focused control, and a glyph affordance already has one.
     let marker =
         crate::widgets::render::focus_gutter_prefix(focused && !disabled, marker_gutter && !bare);
+    // The width it takes when nothing stretches it: the floor a button that
+    // fills its row keeps (see the `Button` arm).
+    let natural = fresh_ui::glyph::width(marker)
+        .saturating_add(inner)
+        .saturating_add(reserved.saturating_mul(2));
     let n = match marker.is_empty() {
         true => boxed,
         false => {
@@ -4960,7 +5150,7 @@ fn button_node(
     // line — the same claim `extended_ground` reads off an entry's overlays,
     // and the same answer: flexed as well as themed, because a fill only
     // reaches the end of the line if the node does.
-    match [declared_hover, resting]
+    let n = match [declared_hover, resting]
         .into_iter()
         .flatten()
         .rfind(|o| o.extend_to_line_end && o.bg.is_some())
@@ -4975,7 +5165,8 @@ fn button_node(
             .theme(ink_of(o, surface).to_string())
             .child(n),
         None => n,
-    }
+    };
+    (n, natural)
 }
 
 /// One styled row, from a `TextPropertyEntry`.
@@ -4989,6 +5180,30 @@ fn button_node(
 /// and that is what makes the row inspectable and the web able to paint it.
 pub fn entry_row(entry: &TextPropertyEntry, surface: &Ink) -> Node<UiMsg> {
     entry_row_elided(entry, surface, fresh_ui::desc::Elide::None)
+}
+
+/// [`entry_row`] for a row a plugin sent as it is — a list's item, a raw
+/// line — which may have an end group (`trailing`).
+///
+/// **A row with an end group is two runs**: its text takes the room the end
+/// group leaves and is cut at its end, and the end group stays whole against
+/// the row's end, one column apart at the least. (A tree's rows and a card's
+/// lines are fitted by `render` before they get here; those are drawn whole.)
+fn entry_row_given(entry: &TextPropertyEntry, surface: &Ink) -> Node<UiMsg> {
+    let mut laid = entry.clone();
+    laid.normalize_widths();
+    let Some((mut left, mut right)) = crate::widgets::render::split_between_entry(&laid) else {
+        return entry_row(entry, surface);
+    };
+    left.style = laid.style.clone();
+    right.style = laid.style.clone();
+    let start = entry_row_elided(&left, surface, fresh_ui::desc::Elide::Tail).w(Sizing::Flex(1));
+    let end = entry_row(&right, surface);
+    let gap = row().w(Sizing::Cells(1)).h(Sizing::Cells(1));
+    row()
+        .h(Sizing::Cells(1))
+        .w(Sizing::Auto)
+        .children([start, gap, end])
 }
 
 /// [`entry_row`] for a row that marks the cut when it does not fit.
@@ -5486,6 +5701,7 @@ pub(crate) mod tests {
             reveal: fresh_ui::behavior::anchor::Anchor::new(),
             avail_height: None,
             fill: false,
+            hugs: false,
             scrollbar_reveal: None,
             surface: panel_surface(),
             // No theme here: the collector's markdown arm answers a missing
@@ -5675,6 +5891,7 @@ pub(crate) mod tests {
             full_width: false,
             hover_style: None,
             style: None,
+            hint: None,
         }
     }
 
@@ -6180,7 +6397,7 @@ pub(crate) mod tests {
         // described, so the gate has been deleted — and this case simply
         // renders, like the rest.
         let embed = WidgetSpec::WindowEmbed {
-            window_id: 1,
+            window_id: fresh_core::WindowId::from_string("ws-1"),
             rows: 3,
             key: None,
         };
@@ -6829,6 +7046,7 @@ pub(crate) mod tests {
             full_width: false,
             hover_style: None,
             style: None,
+            hint: None,
         };
         let spec = WidgetSpec::Col {
             children: vec![
@@ -6872,9 +7090,11 @@ pub(crate) mod tests {
             text: text.into(),
             style: None,
             label_width,
+            caption: None,
             segments: Vec::new(),
             wrap,
             elide,
+            role: Default::default(),
         }
     }
 
@@ -7024,6 +7244,7 @@ pub(crate) mod tests {
             child: Box::new(WidgetSpec::Divider {
                 ch: "─".into(),
                 style: None,
+                title: None,
                 key: None,
             }),
             width_pct: None,
@@ -8465,6 +8686,7 @@ pub(crate) mod tests {
         let rule = WidgetSpec::Divider {
             ch: String::new(),
             style: None,
+            title: None,
             key: None,
         };
         let mut ui: Ui<UiMsg> = Ui::new();

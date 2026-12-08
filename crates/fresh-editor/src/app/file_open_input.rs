@@ -3,12 +3,10 @@
 //! This module handles keyboard and mouse input specifically for the file
 //! browser popup when the Open File or Switch Project prompt is active.
 
-use super::file_open::{FileOpenSection, SortMode};
-use super::prompt_actions::parse_path_line_col;
+use super::file_open::{Browse, BrowseMode, FileOpenState, SortMode, Toggle};
 use super::Editor;
 use crate::input::keybindings::Action;
 use crate::view::prompt::PromptType;
-use fresh_editor_core::model::host_path::AsHostPath;
 use fresh_i18n::t;
 
 impl Editor {
@@ -45,267 +43,88 @@ impl Editor {
             .unwrap_or(false)
     }
 
+    /// What confirming in the open browser chooses: by its prompt, and a
+    /// plugin's pick waiting on it.
+    fn file_open_mode(&self) -> BrowseMode {
+        if self.is_folder_open_mode() {
+            BrowseMode::Folder
+        } else if self.is_save_mode() {
+            BrowseMode::Save
+        } else if self.active_window().pending_file_pick_callback.is_some() {
+            BrowseMode::Pick
+        } else {
+            BrowseMode::Open
+        }
+    }
+
+    /// Take one step of the browser's own behaviour (`app::file_open`) over
+    /// its state and the prompt's text, then do what it leaves to the
+    /// editor. `None` when there is no browser, or the step is not its.
+    fn file_open_step(
+        &mut self,
+        step: impl FnOnce(&mut FileOpenState, &mut String, BrowseMode) -> Option<Browse>,
+    ) -> Option<()> {
+        let mode = self.file_open_mode();
+        let before = self
+            .active_window()
+            .prompt
+            .as_ref()
+            .map(|p| p.input_str().to_string())
+            .unwrap_or_default();
+        let mut input = before.clone();
+        let state = self.active_window_mut().file_open_state.as_mut()?;
+        let browse = step(state, &mut input, mode)?;
+        if input != before {
+            if let Some(prompt) = self.active_window_mut().prompt.as_mut() {
+                prompt.set_input_plain(input);
+            }
+        }
+        self.file_open_follow(browse);
+        Some(())
+    }
+
+    /// Do what a step of the browser left to the editor.
+    fn file_open_follow(&mut self, browse: Browse) {
+        match browse {
+            Browse::Stay => {}
+            Browse::List(dir) => self.list_file_open_directory(dir),
+            Browse::File { path, line, column } => {
+                self.file_open_open_file_at_location(path, line, column)
+            }
+            Browse::Create(path) => self.file_open_create_new_file(path),
+            Browse::Save(path) => self.file_open_save_file(path),
+            Browse::SaveWithoutName => {
+                self.set_status_message(t!("file.save_as_no_filename").to_string())
+            }
+            Browse::Folder(path) => self.file_open_select_folder(path),
+            Browse::Cancel => {
+                self.cancel_prompt();
+                self.active_window_mut().file_open_state = None;
+            }
+        }
+    }
+
     /// Handle action for file open dialog
     /// Returns true if the action was handled, false if it should be passed to normal prompt handling
     pub fn handle_file_open_action(&mut self, action: &Action) -> bool {
         if !self.is_file_open_active() {
             return false;
         }
-
         match action {
-            // Navigation actions - Up/Down in file list
-            Action::PromptSelectPrev => {
-                if let Some(state) = &mut self.active_window_mut().file_open_state {
-                    state.select_prev();
-                }
-                true
-            }
-            Action::PromptSelectNext => {
-                if let Some(state) = &mut self.active_window_mut().file_open_state {
-                    state.select_next();
-                }
-                true
-            }
-            Action::PromptPageUp => {
-                if let Some(state) = &mut self.active_window_mut().file_open_state {
-                    state.page_up();
-                }
-                true
-            }
-            Action::PromptPageDown => {
-                if let Some(state) = &mut self.active_window_mut().file_open_state {
-                    state.page_down();
-                }
-                true
-            }
-            // Let Home/End pass through to normal prompt cursor handling
-            // PromptMoveStart and PromptMoveEnd are NOT intercepted here
-
-            // Enter to confirm selection
-            Action::PromptConfirm => {
-                self.file_open_confirm();
-                true
-            }
-
-            // Tab to autocomplete to selected item (and navigate into dir if it's a directory)
-            Action::PromptAcceptSuggestion => {
-                // Get the selected entry info
-                let selected_info =
-                    self.active_window_mut()
-                        .file_open_state
-                        .as_ref()
-                        .and_then(|s| {
-                            s.selected_index()
-                                .and_then(|idx| s.entries.get(idx))
-                                .map(|e| {
-                                    (
-                                        e.fs_entry.name.clone(),
-                                        e.fs_entry.is_dir(),
-                                        e.fs_entry.path.clone(),
-                                    )
-                                })
-                        });
-
-                if let Some((name, is_dir, path)) = selected_info {
-                    if is_dir {
-                        // Navigate into the directory
-                        self.file_open_navigate_to((path).into_path_buf());
-                    } else {
-                        // Just autocomplete the filename
-                        if let Some(prompt) = &mut self.active_window_mut().prompt {
-                            prompt.set_input_plain(name);
-                        }
-                        // Update the filter to match
-                        self.update_file_open_filter();
-                    }
-                }
-                true
-            }
-
-            // Backspace when filter is empty goes to parent
-            Action::PromptBackspace => {
-                let filter_empty = self
-                    .active_window_mut()
-                    .file_open_state
-                    .as_ref()
-                    .map(|s| s.filter.is_empty())
-                    .unwrap_or(true);
-                let prompt_empty = self
-                    .active_window()
-                    .prompt
-                    .as_ref()
-                    .map(|p| p.input_str().is_empty())
-                    .unwrap_or(true);
-
-                if filter_empty && prompt_empty {
-                    self.file_open_go_parent();
-                    true
-                } else {
-                    // Let normal prompt handling delete the character
-                    false
-                }
-            }
-
-            // Escape cancels
-            Action::PromptCancel => {
-                self.cancel_prompt();
-                self.active_window_mut().file_open_state = None;
-                true
-            }
-
-            // Toggle hidden files visibility
             Action::FileBrowserToggleHidden => {
                 self.file_open_toggle_hidden();
                 true
             }
-
-            // Toggle encoding detection
             Action::FileBrowserToggleDetectEncoding => {
                 self.file_open_toggle_detect_encoding();
                 true
             }
-
-            // Text input is handled by normal prompt, but we need to update filter
-            _ => false,
+            // The rest is the browser's (`FileOpenState::on_action`); text
+            // input is the prompt's, which updates the filter.
+            _ => self
+                .file_open_step(|state, input, mode| state.on_action(action, input, mode))
+                .is_some(),
         }
-    }
-
-    /// Confirm selection in file open dialog
-    fn file_open_confirm(&mut self) {
-        let is_folder_mode = self.is_folder_open_mode();
-        let is_save_mode = self.is_save_mode();
-        let prompt_input = self
-            .active_window()
-            .prompt
-            .as_ref()
-            .map(|p| p.input_str().to_string())
-            .unwrap_or_default();
-        let (path_input, line, column) = parse_path_line_col(&prompt_input);
-
-        // Get the current directory from file open state
-        let current_dir = self
-            .active_window_mut()
-            .file_open_state
-            .as_ref()
-            .map(|s| s.current_dir.clone())
-            .unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
-
-        // If there's any prompt input, try to resolve it as a path
-        if !path_input.is_empty() {
-            // Resolved by the filesystem being browsed, which need not be the
-            // client's: it knows where `~` is, whether the typed path is
-            // already rooted, and which separator to join with.
-            let expanded_path = self
-                .authority()
-                .filesystem
-                .resolve_typed_path(current_dir.as_host(), &path_input)
-                .into_path_buf();
-
-            // A prefix of the highlighted directory (typically a partial dotfile
-            // name) is a filter, not a new filename
-            let names_new_file = Self::should_create_new_file(&path_input)
-                && !self.file_open_highlighted_dir_extends(&path_input);
-
-            // Both asked of that filesystem too, and read before the `&mut
-            // self` calls below. `Path::is_dir` / `Path::is_file` stat the
-            // client, so a remote directory was taken for a new file name —
-            // and a path the client happens to have was browsed into while
-            // the host had nothing there.
-            let (is_dir, is_file) = {
-                let fs = &self.authority().filesystem;
-                (
-                    fs.is_dir(expanded_path.as_host()).unwrap_or(false),
-                    fs.is_file(expanded_path.as_host()).unwrap_or(false),
-                )
-            };
-
-            if is_dir {
-                if is_folder_mode {
-                    // In folder mode, selecting a directory switches to it as the project root
-                    self.file_open_select_folder(expanded_path);
-                } else {
-                    self.file_open_navigate_to(expanded_path);
-                }
-                return;
-            } else if is_save_mode {
-                // In save mode, save to the specified path
-                self.file_open_save_file(expanded_path);
-                return;
-            } else if is_file && !is_folder_mode {
-                // File exists - open it directly (handles pasted paths before async load completes)
-                // Only allowed in file mode, not folder mode
-                self.file_open_open_file_at_location(expanded_path, line, column);
-                return;
-            } else if !is_folder_mode
-                && self.active_window().pending_file_pick_callback.is_some()
-                && names_new_file
-            {
-                // Pick mode (`editor.pickFile`): the typed path names nothing
-                // on disk, and a pick has nothing to create — resolving with a
-                // path that does not exist only moves the failure into the
-                // plugin, after the browser is already gone. Reject the
-                // confirm silently: the browser stays open with the input
-                // intact, and the user fixes the name or Escapes out.
-                return;
-            } else if !is_folder_mode && names_new_file {
-                // File doesn't exist but input looks like a filename - create new file
-                // This handles cases like "newfile.txt" or "/path/to/newfile.txt"
-                self.file_open_create_new_file(expanded_path);
-                return;
-            }
-            // File doesn't exist and doesn't look like a new filename -
-            // fall through to use selected entry from file list
-            // This allows partial filters like "bar" to match "bar.txt"
-        }
-
-        // Use the selected entry from the file list
-        let (path, is_dir) = {
-            let state = match &self.active_window_mut().file_open_state {
-                Some(s) => s,
-                None => {
-                    // If no file is selected but we're in folder mode, use the current directory
-                    if is_folder_mode {
-                        self.file_open_select_folder(current_dir);
-                    }
-                    return;
-                }
-            };
-
-            let path = match state.get_selected_path() {
-                Some(p) => p,
-                None => {
-                    // In save mode with no input, we can't save
-                    if is_save_mode {
-                        self.set_status_message(t!("file.save_as_no_filename").to_string());
-                        return;
-                    }
-                    // If no file is selected but we're in folder mode, use the current directory
-                    if is_folder_mode {
-                        self.file_open_select_folder(current_dir);
-                    }
-                    return;
-                }
-            };
-
-            (path, state.selected_is_dir())
-        };
-
-        if is_dir {
-            if is_folder_mode {
-                // In folder mode, selecting a directory switches to it as the project root
-                self.file_open_select_folder(path);
-            } else {
-                // Navigate into directory
-                self.file_open_navigate_to(path);
-            }
-        } else if is_save_mode {
-            // In save mode, save to the selected file
-            self.file_open_save_file(path);
-        } else if !is_folder_mode {
-            // Open the file (only in file mode)
-            self.file_open_open_file(path);
-        }
-        // In folder mode, selecting a file does nothing
     }
 
     /// Select a folder as the new project root (for SwitchProject mode)
@@ -316,29 +135,6 @@ impl Editor {
 
         // Change the working directory
         self.change_working_dir(path);
-    }
-
-    /// Navigate to a directory in the file browser
-    fn file_open_navigate_to(&mut self, path: std::path::PathBuf) {
-        // Clear prompt input
-        if let Some(prompt) = self.active_window_mut().prompt.as_mut() {
-            prompt.set_input_plain(String::new());
-        }
-        // And the filter it drove: the new listing is built against the
-        // state's filter, and an empty prompt re-applies nothing on load, so
-        // a leftover filter would keep dimming non-matches and revealing
-        // dotfiles it prefixes (issue #3874).
-        if let Some(state) = self.active_window_mut().file_open_state.as_mut() {
-            state.filter.clear();
-        }
-
-        // Load the new directory
-        self.load_file_open_directory(path);
-    }
-
-    /// Open a file from the file browser
-    fn file_open_open_file(&mut self, path: std::path::PathBuf) {
-        self.file_open_open_file_at_location(path, None, None);
     }
 
     /// Open a file from the file browser and optionally jump to line/column
@@ -525,133 +321,12 @@ impl Editor {
         self.save_file_as_with_checks(path);
     }
 
-    /// Check if the input looks like a filename that should be created
-    /// (has an extension or contains a path separator)
-    fn should_create_new_file(input: &str) -> bool {
-        // If input contains a dot with something after it (extension), or
-        // contains a path separator, treat it as a file to be created
-        let has_extension = input.rfind('.').is_some_and(|pos| {
-            // Check there's something after the dot that's not a path separator
-            let after_dot = &input[pos + 1..];
-            !after_dot.is_empty() && !after_dot.contains('/') && !after_dot.contains('\\')
-        });
-
-        let has_path_separator = input.contains('/') || input.contains('\\');
-
-        has_extension || has_path_separator
-    }
-
-    /// Check if the highlighted entry is a directory whose name starts with
-    /// `input` (case-insensitively, like the filter)
-    fn file_open_highlighted_dir_extends(&self, input: &str) -> bool {
-        self.active_window()
-            .file_open_state
-            .as_ref()
-            .and_then(|s| s.selected_entry())
-            .is_some_and(|e| {
-                e.fs_entry.is_dir()
-                    && e.fs_entry
-                        .name
-                        .to_lowercase()
-                        .starts_with(&input.to_lowercase())
-            })
-    }
-
-    /// Navigate to parent directory
-    fn file_open_go_parent(&mut self) {
-        let parent = self
-            .active_window_mut()
-            .file_open_state
-            .as_ref()
-            .and_then(|s| s.current_dir.parent())
-            .map(|p| p.to_path_buf());
-
-        if let Some(parent_path) = parent {
-            self.file_open_navigate_to(parent_path);
-        }
-    }
-
     /// Update filter when prompt text changes
     pub fn update_file_open_filter(&mut self) {
         if !self.is_file_open_active() {
             return;
         }
-
-        let filter = self
-            .active_window()
-            .prompt
-            .as_ref()
-            .map(|p| p.input_str().to_string())
-            .unwrap_or_default();
-
-        // Check if user typed/pasted a path containing directory separators
-        // Navigate to the parent directory of the path (so the file appears in the list)
-        //
-        // What separates is the browsed filesystem's business. On a POSIX
-        // host a `\` is an ordinary character in a name, so only `/` counts;
-        // on a Windows host both do.
-        let style = self.authority().filesystem.style();
-        let is_separator = |c: char| c.is_ascii() && style.is_separator(c as u8);
-        if filter.contains(is_separator) {
-            let current_dir = self
-                .active_window_mut()
-                .file_open_state
-                .as_ref()
-                .map(|s| s.current_dir.clone())
-                .unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
-
-            // Resolved by the filesystem being browsed: `~`, rooted-ness and
-            // the join all belong to it, not to the client.
-            let full_path = self
-                .authority()
-                .filesystem
-                .resolve_typed_path(current_dir.as_host(), &filter)
-                .into_path_buf();
-
-            // Get the parent directory and filename, split under the same
-            // rules — `Path::parent` splits a remote path on the client's
-            // separator, which is the wrong place or no place at all.
-            let (target_dir, filename) = if filter.ends_with(is_separator) {
-                // Path ends with a separator, treat the whole thing as a directory
-                (full_path.clone(), String::new())
-            } else {
-                let at = self.authority().filesystem.at(full_path.as_host());
-                let parent = at
-                    .parent()
-                    .map(|p| p.to_host_path_buf().into_path_buf())
-                    .unwrap_or_else(|| full_path.clone());
-                let name = at
-                    .file_name()
-                    .map(|n| n.to_string_lossy().to_string())
-                    .unwrap_or_default();
-                (parent, name)
-            };
-
-            // Navigate to target directory if it exists and is different from
-            // current — existence asked of the filesystem being browsed.
-            let target_is_dir = self
-                .authority()
-                .filesystem
-                .is_dir(target_dir.as_host())
-                .unwrap_or(false);
-            if target_is_dir && target_dir != current_dir {
-                // Update prompt to only show the filename (directory is shown separately)
-                if let Some(prompt) = &mut self.active_window_mut().prompt {
-                    prompt.set_input_plain(filename.clone());
-                }
-                self.load_file_open_directory(target_dir);
-
-                // Apply filter with the filename only
-                if let Some(state) = &mut self.active_window_mut().file_open_state {
-                    state.apply_filter(&filename);
-                }
-                return;
-            }
-        }
-
-        if let Some(state) = &mut self.active_window_mut().file_open_state {
-            state.apply_filter(&filter);
-        }
+        self.file_open_step(|state, input, _| Some(state.filter_typed(input)));
     }
 
     /// Handle sorting toggle (called from keybinding)
@@ -663,17 +338,14 @@ impl Editor {
 
     /// Handle hidden files toggle
     pub fn file_open_toggle_hidden(&mut self) {
-        if let Some(state) = &mut self.active_window_mut().file_open_state {
-            let show_hidden = state.show_hidden;
-            state.show_hidden = !show_hidden;
-            let new_state = state.show_hidden;
-
-            // Reload directory to apply change
-            let current_dir = state.current_dir.clone();
-            self.load_file_open_directory(current_dir);
-
-            // Show status message
-            let msg = if new_state {
+        let shown = self.file_open_step(|state, _, _| Some(state.toggle(Toggle::ShowHidden)));
+        let show_hidden = self
+            .active_window()
+            .file_open_state
+            .as_ref()
+            .is_some_and(|s| s.show_hidden);
+        if shown.is_some() {
+            let msg = if show_hidden {
                 "Showing hidden files"
             } else {
                 "Hiding hidden files"
@@ -701,68 +373,24 @@ impl Editor {
     /// A navigation shortcut was pressed: the keyboard's section follows the
     /// press, and the browser goes where the shortcut points.
     pub fn file_open_press_shortcut(&mut self, index: usize) {
-        let target = self
-            .active_window()
-            .file_open_state
-            .as_ref()
-            .and_then(|s| s.shortcuts.get(index))
-            .map(|sc| sc.path.clone());
-        let Some(path) = target else {
-            return;
-        };
-        if let Some(state) = &mut self.active_window_mut().file_open_state {
-            state.active_section = FileOpenSection::Navigation;
-            state.selected_shortcut = index;
-        }
-        self.file_open_navigate_to(path);
+        self.file_open_step(|state, input, _| Some(state.press_shortcut(index, input)));
     }
 
     /// An entry row was clicked: it is the selection, and its name is the
     /// prompt's text.
     pub fn file_open_select_entry(&mut self, index: usize) {
-        let name = self
-            .active_window()
-            .file_open_state
-            .as_ref()
-            .and_then(|s| s.entries.get(index))
-            .map(|e| e.fs_entry.name.clone());
-        let Some(name) = name else {
-            return;
-        };
-        if let Some(state) = &mut self.active_window_mut().file_open_state {
-            state.active_section = FileOpenSection::Files;
-            state.select_index(Some(index));
-        }
-        if let Some(prompt) = &mut self.active_window_mut().prompt {
-            prompt.set_input_plain(name);
-        }
+        self.file_open_step(|state, input, _| {
+            state.select_entry(index, input);
+            Some(Browse::Stay)
+        });
     }
 
-    /// An entry row was double-clicked: open it.
-    ///
-    /// In Switch Project (folder-only) mode, double-clicking a directory entry
-    /// navigates INTO it like a file manager would, rather than immediately
-    /// selecting it as the new project root. Selecting a project root remains
-    /// available via Enter (or by typing a path) so keyboard users keep
-    /// one-keypress confirmation.
+    /// An entry row was double-clicked: open it (see
+    /// `FileOpenState::activate_entry`).
     pub fn file_open_activate_entry(&mut self, index: usize) {
         if !self.is_file_open_active() {
             return;
         }
-        self.file_open_select_entry(index);
-        if self.is_folder_open_mode() {
-            let dir = self
-                .active_window()
-                .file_open_state
-                .as_ref()
-                .and_then(|s| s.entries.get(index))
-                .filter(|e| e.fs_entry.is_dir())
-                .map(|e| e.fs_entry.path.clone());
-            if let Some(path) = dir {
-                self.file_open_navigate_to((path).into_path_buf());
-                return;
-            }
-        }
-        self.file_open_confirm();
+        self.file_open_step(|state, input, mode| Some(state.activate_entry(index, input, mode)));
     }
 }

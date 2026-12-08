@@ -29,18 +29,41 @@ fn stub_drawer(dir: &std::path::Path) -> String {
     path.to_string_lossy().into_owned()
 }
 
+/// A program that draws a 2×2 px picture over 4×2 cells whose pixels are
+/// its first argument's file's text (base64 RGB), so a test can change what
+/// it draws by writing the file.
+fn file_drawer(dir: &std::path::Path) -> String {
+    use std::os::unix::fs::PermissionsExt;
+    let path = dir.join("file-drawer");
+    std::fs::write(
+        &path,
+        "#!/bin/sh\nprintf '\\033_Ga=T,f=24,s=2,v=2,c=4,r=2,q=2;%s\\033\\\\' \"$(cat \"$1\")\"\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    path.to_string_lossy().into_owned()
+}
+
+/// `file_drawer`'s file for a picture all red, and all blue.
+const RED_PIXELS: &str = "/wAA/wAA/wAA/wAA";
+const BLUE_PIXELS: &str = "AAD/AAD/AAD/AAD/\n";
+
 /// The screen rows showing the picture, top to bottom, each with how many
 /// of its cells do.
 fn picture_rows(h: &EditorTestHarness) -> Vec<(u16, usize)> {
+    picture_rows_of(h, ratatui::style::Color::Rgb(255, 0, 0))
+}
+
+/// The screen rows showing a picture all `colour`, top to bottom, each with
+/// how many of its cells do.
+fn picture_rows_of(h: &EditorTestHarness, colour: ratatui::style::Color) -> Vec<(u16, usize)> {
     let buf = h.buffer();
     let mut rows = Vec::new();
     for y in buf.area.top()..buf.area.bottom() {
         let n = (buf.area.left()..buf.area.right())
             .filter(|&x| {
                 let c = &buf[(x, y)];
-                c.symbol() == "▀"
-                    && c.fg == ratatui::style::Color::Rgb(255, 0, 0)
-                    && c.bg == ratatui::style::Color::Rgb(255, 0, 0)
+                c.symbol() == "▀" && c.fg == colour && c.bg == colour
             })
             .count();
         if n > 0 {
@@ -236,6 +259,61 @@ fn an_image_file_opens_as_its_picture() {
     .unwrap();
     // The bytes are not shown: the file's buffer gave way to the picture.
     assert!(!h.screen_to_string().contains("not really"));
+}
+
+/// An image file's picture is drawn again by its program when the file
+/// changes on disk, in the same place.
+#[test]
+fn an_image_files_picture_follows_the_file() {
+    let tools = tempfile::TempDir::new().unwrap();
+    let drawer = file_drawer(tools.path());
+    let (mut h, _tmp, root) = harness(
+        "image_viewer",
+        serde_json::json!({ "command": drawer, "args": ["{file}"] }),
+    );
+    let png = root.join("pixels.png");
+    std::fs::write(&png, RED_PIXELS).unwrap();
+    h.open_file(&png).unwrap();
+    h.wait_until(|h| picture_rows(h).len() == 2).unwrap();
+    let red = picture_rows(&h);
+
+    std::fs::write(&png, BLUE_PIXELS).unwrap();
+    let blue = ratatui::style::Color::Rgb(0, 0, 255);
+    h.wait_until(|h| picture_rows_of(h, blue) == red && picture_rows(h).is_empty())
+        .unwrap();
+}
+
+/// In compose view, an image's picture is drawn again when its file
+/// changes on disk.
+#[test]
+fn compose_draws_an_image_again_when_its_file_changes() {
+    let tools = tempfile::TempDir::new().unwrap();
+    let drawer = file_drawer(tools.path());
+    let (mut h, _tmp, root) = harness(
+        "markdown_compose",
+        serde_json::json!({ "renderers": {
+            "image": { "command": drawer, "args": ["{file}"] },
+        }}),
+    );
+    let png = root.join("pixels.png");
+    std::fs::write(&png, RED_PIXELS).unwrap();
+    let md = root.join("test.md");
+    std::fs::write(
+        &md,
+        "# Title\n\n![pixels](pixels.png)\n\nAfter the picture.\n",
+    )
+    .unwrap();
+    h.open_file(&md).unwrap();
+    h.wait_for_screen_contains("test.md").unwrap();
+    h.run_palette_command("Markdown: Toggle Compose").unwrap();
+    h.wait_for_prompt_closed().unwrap();
+    h.wait_until(|h| picture_rows(h).len() == 2).unwrap();
+    let red = picture_rows(&h);
+
+    std::fs::write(&png, BLUE_PIXELS).unwrap();
+    let blue = ratatui::style::Color::Rgb(0, 0, 255);
+    h.wait_until(|h| picture_rows_of(h, blue) == red && picture_rows(h).is_empty())
+        .unwrap();
 }
 
 /// A program that draws nothing leaves the file open as bytes, and the

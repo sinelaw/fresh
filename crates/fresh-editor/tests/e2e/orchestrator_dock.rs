@@ -28,6 +28,9 @@ fn setup_project(name: &str) -> (tempfile::TempDir, PathBuf) {
     let temp_dir = tempfile::TempDir::new().unwrap();
     let root = temp_dir.path().join(name);
     fs::create_dir(&root).unwrap();
+    // As the editor keys a window's root: resolved through links (macOS's
+    // `/var` → `/private/var`) and long names (Windows' `RUNNER~1`).
+    let root = fresh::model::filesystem::canonical_path(&root).unwrap();
     let plugins_dir = root.join("plugins");
     fs::create_dir(&plugins_dir).unwrap();
     copy_plugin_lib(&plugins_dir);
@@ -1053,7 +1056,7 @@ fn dock_show_empty_toggle_flips_on_click() {
     let (tcol, trow) = pos_of(&h, "Empty workspaces");
     // On by default: marked.
     assert!(
-        h.screen_row_text(trow).contains("[✓] Empty workspaces"),
+        h.screen_row_text(trow).contains("[v] Empty workspaces"),
         "expected the switch on by default: {:?}",
         h.screen_row_text(trow)
     );
@@ -1098,7 +1101,7 @@ fn dock_alt_t_toggles_worktrees_without_blurring() {
     // Alt+T flips it on. Without the fix the chord blurs the dock and the
     // switch stays off.
     h.send_key(KeyCode::Char('t'), KeyModifiers::ALT).unwrap();
-    menu_shows(&mut h, "[✓] All worktrees");
+    menu_shows(&mut h, "[v] All worktrees");
 
     // Alt+T again flips it back off (proves it stays wired, not one-shot).
     h.send_key(KeyCode::Char('t'), KeyModifiers::ALT).unwrap();
@@ -3941,7 +3944,7 @@ fn box_border_cols(h: &EditorTestHarness, row: u16) -> (u16, u16) {
 }
 
 /// Where a Menu entry's label starts and ends on its row, and the column of
-/// the Settings box's border — the right-hand limit for an Actions entry.
+/// the first border to its right — the right-hand limit for an entry.
 fn menu_entry_bounds(h: &EditorTestHarness, label: &str) -> (u16, u16, u16) {
     let (col, row) = pos_of(h, label);
     let end = col + label.chars().count() as u16;
@@ -3992,8 +3995,8 @@ fn dock_dropdown_hover_band_spans_the_menu_row() {
             h.screen_to_string()
         )
     });
-    // The Menu is two boxes side by side: the band runs across the entry's
-    // whole column — well past its label — and stops inside its own box.
+    // The Menu is two columns side by side: the band runs across the
+    // entry's whole column — well past its label — and stops inside the box.
     assert!(
         start <= label_start && end >= label_end + 3 && end < limit,
         "the hover band must span the menu column (label {label_start}..{label_end}, \
@@ -4020,23 +4023,23 @@ fn dock_dropdown_cursor_band_spans_the_menu_row() {
     let (label_start, label_end, limit) = menu_entry_bounds(&h, "Import sessions…");
     let idle = row_bgs(&h, menu_row);
 
-    // Focus opens on "New folder…"; Tab and ↓ walk the entries in reading
-    // order, which runs across both columns a line at a time: Compact,
-    // Cards, "Machines…", then "Import sessions…".
-    h.send_key(KeyCode::Tab, KeyModifiers::NONE).unwrap();
-    h.send_key(KeyCode::Down, KeyModifiers::NONE).unwrap();
+    // Focus opens on "New folder…"; Tab and ↓ walk the entries down the
+    // actions column: "Machines…", then "Import sessions…".
     h.send_key(KeyCode::Tab, KeyModifiers::NONE).unwrap();
     h.send_key(KeyCode::Down, KeyModifiers::NONE).unwrap();
     h.wait_until(|h| row_bgs(h, menu_row) != idle).unwrap();
     let selected = row_bgs(&h, menu_row);
 
     let (start, end) = band_span(&idle, &selected).expect("the cursor row must repaint");
-    // The column runs from the panel's edge to the rule between the two
-    // columns, which keeps one blank cell on either side of it.
+    // The band runs across the actions column — the whole of its label at
+    // least: the Menu hugs its widest row, and this is the column's widest,
+    // so the column is its width (a shorter entry's band runs past its
+    // label to the same edge: `dock_dropdown_hover_band_spans_the_menu_row`)
+    // — and stops inside the Menu's box.
     assert!(
-        start <= label_start && end > label_end && end + 2 >= limit && end < limit,
+        start <= label_start && end + 1 >= label_end && end < limit,
         "the focus band must span the menu column (label {label_start}..{label_end}, \
-         column rule at {limit}), got cols {start}..{end}:\n{}",
+         box edge at {limit}), got cols {start}..{end}:\n{}",
         h.screen_to_string()
     );
 }

@@ -10,7 +10,6 @@ use anyhow::Result as AnyhowResult;
 use fresh_core::api::{
     JsCallbackId, LayoutHints, MenuPosition, OverlayOptions, PluginResponse, ReplaceResult,
 };
-use fresh_editor_core::model::host_path::AsHostPath;
 use std::sync::Arc;
 
 use super::Editor;
@@ -1395,65 +1394,7 @@ impl Editor {
         position: usize,
         text: String,
     ) {
-        let text_len = text.len();
-        let event = Event::Insert {
-            position,
-            text: text.into(),
-            cursor_id: CursorId(0),
-        };
-        // Deriving the change reads the line up to the edit to convert byte
-        // offsets into UTF-16 positions; on a one-long-line file that is
-        // megabytes per edit, and it is wasted when the buffer has no server
-        // to receive it.
-        let lsp_changes = if self.active_window().lsp_change_could_be_sent(buffer_id) {
-            self.active_window()
-                .collect_lsp_changes_for_buffer(buffer_id, &event)
-        } else {
-            Vec::new()
-        };
-        let edited = if let Some(state) = self
-            .windows
-            .get_mut(&self.active_window)
-            .expect("active window present")
-            .buffer_state_mut(buffer_id)
-        {
-            // Apply to buffer with dummy cursors (real cursors adjusted below)
-            state.apply(&mut Cursors::default(), &event);
-            if let Some(log) = self.active_window_mut().event_logs.get_mut(&buffer_id) {
-                log.append(event);
-            }
-            true
-        } else {
-            false
-        };
-        // Adjust cursors in all splits that display this buffer
-        for leaf_id in self
-            .active_window()
-            .split_manager()
-            .splits_for_buffer(buffer_id)
-        {
-            if let Some(view_state) = self
-                .active_window_mut()
-                .split_view_states_mut()
-                .get_mut(&leaf_id)
-            {
-                view_state
-                    .buffer_tab_state_mut()
-                    .cursors
-                    .adjust_for_edit(position, 0, text_len);
-            }
-        }
-        // Keep search-match highlights consistent with the edit (issue #2414).
-        self.reevaluate_plugin_edit_search_overlays(buffer_id, position, text_len);
-        // Plugin edits bypass apply_event_to_active_buffer, so the plugin
-        // interval markers must be shifted here too — otherwise plugin-tracked
-        // decorations (e.g. markdown table borders) keep stale coordinates.
-        #[cfg(feature = "plugins")]
-        self.shift_plugin_markers_for_edit(buffer_id, position, 0, text_len);
-        if edited {
-            self.active_window_mut()
-                .send_lsp_changes_for_buffer(buffer_id, lsp_changes);
-        }
+        self.insert_text_in_buffer(buffer_id, position, text, true);
     }
 
     /// Handle DeleteRange command
@@ -1462,117 +1403,7 @@ impl Editor {
         buffer_id: BufferId,
         range: std::ops::Range<usize>,
     ) {
-        let delete_start = range.start;
-        let delete_len = range.end.saturating_sub(range.start);
-        let deleted_text = self
-            .windows
-            .get_mut(&self.active_window)
-            .expect("active window present")
-            .buffer_state_mut(buffer_id)
-            .map(|state| state.get_edit_text(range.start, range.end))
-            .unwrap_or_default();
-        let removed_newline = deleted_text.contains('\n');
-        let event = Event::Delete {
-            range,
-            deleted_text,
-            cursor_id: CursorId(0),
-        };
-        // Gated as in `handle_insert_text`.
-        let lsp_changes = if self.active_window().lsp_change_could_be_sent(buffer_id) {
-            self.active_window()
-                .collect_lsp_changes_for_buffer(buffer_id, &event)
-        } else {
-            Vec::new()
-        };
-        let edited = if let Some(state) = self
-            .windows
-            .get_mut(&self.active_window)
-            .expect("active window present")
-            .buffer_state_mut(buffer_id)
-        {
-            // Apply to buffer with dummy cursors (real cursors adjusted below)
-            state.apply(&mut Cursors::default(), &event);
-            if let Some(log) = self.active_window_mut().event_logs.get_mut(&buffer_id) {
-                log.append(event);
-            }
-            true
-        } else {
-            false
-        };
-        // Adjust cursors in all splits that display this buffer
-        for leaf_id in self
-            .active_window()
-            .split_manager()
-            .splits_for_buffer(buffer_id)
-        {
-            if let Some(view_state) = self
-                .active_window_mut()
-                .split_view_states_mut()
-                .get_mut(&leaf_id)
-            {
-                view_state.buffer_tab_state_mut().cursors.adjust_for_edit(
-                    delete_start,
-                    delete_len,
-                    0,
-                );
-            }
-        }
-        // Keep search-match highlights consistent with the edit (issue #2414).
-        self.reevaluate_plugin_edit_search_overlays(buffer_id, delete_start, 0);
-        // Plugin edits bypass apply_event_to_active_buffer; shift plugin interval
-        // markers here too so plugin-tracked decorations ride the deletion, and
-        // bring the plugin line-offer set across it for the same reason.
-        #[cfg(feature = "plugins")]
-        self.shift_plugin_markers_for_edit(buffer_id, delete_start, delete_len, 0);
-        if edited {
-            self.active_window_mut()
-                .send_lsp_changes_for_buffer(buffer_id, lsp_changes);
-        }
-        if removed_newline {
-            self.handle_refresh_lines(buffer_id);
-        } else {
-            self.adjust_seen_byte_ranges_for_edit(buffer_id, delete_start, delete_len, 0);
-        }
-    }
-
-    /// Re-evaluate the active window's search-match overlays around a region a
-    /// plugin just edited.
-    ///
-    /// Plugin text edits (`InsertText` / `DeleteRange`) apply straight to the
-    /// buffer state and bypass `apply_event_to_active_buffer`, so they miss the
-    /// search-overlay reevaluation that normal edits get. Without this, a delete
-    /// that erased a highlighted match would leave the match's overlay clamped to
-    /// the deletion point; a following insert then pushes that collapsed overlay
-    /// forward, producing a phantom match position that "find next" jumps to
-    /// (issue #2414). Re-scanning the edited line(s) clears the stale overlay and
-    /// re-anchors highlights to the text that actually matches.
-    ///
-    /// Scoped to the active buffer: search overlays for the current search live
-    /// in the active buffer's state, so editing a background buffer has no search
-    /// highlights to refresh.
-    fn reevaluate_plugin_edit_search_overlays(
-        &mut self,
-        buffer_id: BufferId,
-        edit_start: usize,
-        edit_new_len: usize,
-    ) {
-        if buffer_id != self.active_buffer() {
-            return;
-        }
-        if self.active_window().interactive_replace_state.is_some() {
-            // Interactive replace manages its own highlight lifecycle.
-            return;
-        }
-        let (search_fg, search_bg) = {
-            let theme = self.theme.read().unwrap();
-            (theme.search_match_fg, theme.search_match_bg)
-        };
-        self.active_window_mut().reevaluate_search_overlays_around(
-            edit_start,
-            edit_new_len,
-            search_fg,
-            search_bg,
-        );
+        self.delete_range_in_buffer(buffer_id, range, true);
     }
 
     /// Handle InsertAtCursor command
@@ -1893,7 +1724,7 @@ impl Editor {
             .unwrap_or_else(|| self.effective_active_split());
         let term_w = self.terminal_width;
         let term_h = self.terminal_height;
-        let active_id = self.active_window;
+        let active_id = self.active_window.clone();
         let view_state = self
             .windows
             .get_mut(&active_id)
@@ -1982,27 +1813,16 @@ impl Editor {
     ) {
         // A window created in the background is not the active one; the
         // caller names it so its tag does not land on the active window.
-        let id = window_id.unwrap_or(self.active_window);
+        let id = window_id.unwrap_or_else(|| self.active_window.clone());
         let Some(session) = self.windows.get_mut(&id) else {
             return;
         };
-        match value {
-            Some(v) => {
-                session
-                    .plugin_state
-                    .entry(plugin_name)
-                    .or_default()
-                    .insert(key, v);
-            }
-            None => {
-                if let Some(map) = session.plugin_state.get_mut(&plugin_name) {
-                    map.remove(&key);
-                    if map.is_empty() {
-                        session.plugin_state.remove(&plugin_name);
-                    }
-                }
-            }
-        }
+        crate::workspace_server::host::registry::set_plugin_state(
+            &mut session.plugin_state,
+            plugin_name,
+            key,
+            value,
+        );
 
         // Per-session plugin state carries a session's *identity* (the
         // Orchestrator writes `project_path` / `shared_worktree` here right
@@ -2391,14 +2211,11 @@ impl Editor {
         self.start_prompt(label, PromptType::OpenFile);
         self.active_window_mut().pending_file_pick_callback = Some(callback_id);
         self.prefill_open_file_prompt();
-        let dir_override = directory.map(|d| {
-            let path = std::path::PathBuf::from(d);
-            if path.is_absolute() {
-                path
-            } else {
-                self.working_dir().join(path)
-            }
-        });
+        // A directory asked for is the pick's anchor; none keeps Ctrl+O's
+        // (the active file's, a terminal's working directory).
+        let dir_override = directory
+            .as_deref()
+            .map(|d| crate::app::file_open::pick_anchor(Some(d), None, self.working_dir()));
         self.init_file_open_state_at(dir_override, show_hidden);
     }
 
@@ -2534,8 +2351,6 @@ impl Editor {
         hold_keys: bool,
     ) {
         use crate::input::buffer_mode::BufferMode;
-        use crate::input::keybindings::parse_key_seq;
-        use crate::input::keybindings::{Action, KeyContext};
 
         let mode = BufferMode::new(name.clone())
             .with_read_only(read_only)
@@ -2544,46 +2359,23 @@ impl Editor {
             .with_hold_keys(hold_keys)
             .with_plugin_name(plugin_name);
 
-        // Clear any existing plugin defaults for this mode before re-registering
-        {
-            let mut kb = self.keybindings.write().unwrap();
-            kb.clear_plugin_defaults_for_mode(&name);
-            kb.set_mode_inherits_normal_bindings(&name, inherit_normal_bindings);
-        }
-
-        let mode_context = KeyContext::Mode(name.clone());
-
-        for (key_str, command) in &bindings {
-            let Some(seq) = parse_key_seq(key_str) else {
-                tracing::warn!("Failed to parse key binding: {}", key_str);
-                continue;
-            };
-            let action = Action::from_str(command, &std::collections::HashMap::new())
-                .unwrap_or_else(|| Action::PluginAction(command.clone()));
-            let mut kb = self.keybindings.write().unwrap();
-            match seq.single() {
-                Some(key) => {
-                    if shortcuts.contains(key_str) {
-                        kb.set_mode_shortcut(&name, key.code(), key.mods());
-                    }
-                    if let Some((_, widgets)) = scoped.iter().find(|(k, _)| k == key_str) {
-                        kb.set_mode_binding_scope(&name, key.code(), key.mods(), widgets.clone());
-                    }
-                    kb.load_plugin_default(mode_context.clone(), key.code(), key.mods(), action)
-                }
-                None => {
-                    tracing::debug!("Adding chord binding: {} -> {}", seq, command);
-                    let sequence = seq.keys().iter().map(|k| (k.code(), k.mods())).collect();
-                    kb.load_plugin_chord_default(mode_context.clone(), sequence, action)
-                }
-            }
-        }
+        // The mode's keys, in place of any it had: loaded as the workspace
+        // server's widget host loads them for a client's panels.
+        self.keybindings.write().unwrap().define_plugin_mode(
+            &name,
+            &bindings,
+            &shortcuts,
+            &scoped,
+            inherit_normal_bindings,
+        );
 
         self.mode_registry.register(mode);
 
         // Update keybinding labels in plugin state snapshot for getKeybindingLabel API
         #[cfg(feature = "plugins")]
         {
+            use crate::input::keybindings::parse_key_seq;
+            let mode_context = crate::input::keybindings::KeyContext::Mode(name.clone());
             if let Some(snapshot_handle) =
                 self.plugin_manager.read().unwrap().state_snapshot_handle()
             {
@@ -2634,7 +2426,7 @@ impl Editor {
             language,
             method
         );
-        let __active_id = self.active_window;
+        let __active_id = self.active_window.clone();
         let error = if let Some(lsp) = self.windows.get_mut(&__active_id).map(|w| &mut w.lsp) {
             // Respect auto_start setting for plugin requests
             use crate::services::lsp::manager::LspSpawnResult;
@@ -2787,7 +2579,7 @@ impl Editor {
             ..Default::default()
         };
         // Update LSP manager if available
-        let __active_id = self.active_window;
+        let __active_id = self.active_window.clone();
         if let Some(lsp) = self.windows.get_mut(&__active_id).map(|w| &mut w.lsp) {
             lsp.set_language_config(language.clone(), lsp_config.clone());
         }
@@ -2826,12 +2618,13 @@ impl Editor {
         git_ref: Option<String>,
         callback_id: JsCallbackId,
     ) {
-        use super::diff_baselines::{BaselineEntry, BaselineSpec};
+        use super::diff_baselines::BaselineEntry;
+        use crate::services::diff_baseline::BaselineSpec;
 
         let buffer_id = self.resolve_buffer_id(buffer_id);
         // Like every buffer command, registration names one of the active
         // window's buffers; that window owns the baseline from here on.
-        let window_id = self.active_window;
+        let window_id = self.active_window.clone();
         let path = {
             let Some(state) = self
                 .windows
@@ -2848,49 +2641,13 @@ impl Editor {
             state.buffer.file_path().map(|p| p.to_path_buf())
         };
 
-        let spec = match kind.as_str() {
-            "saved" => BaselineSpec::Saved,
-            "disk" | "gitRef" | "gitIndex" => {
-                let Some(path) = path else {
-                    self.plugin_manager.read().unwrap().reject_callback(
-                        callback_id,
-                        "buffer has no file path to baseline against".to_string(),
-                    );
-                    return;
-                };
-                match kind.as_str() {
-                    "disk" => BaselineSpec::Disk { path },
-                    _ => {
-                        let git_ref = match kind.as_str() {
-                            "gitRef" => match git_ref {
-                                Some(r) if !r.trim().is_empty() => Some(r),
-                                _ => {
-                                    self.plugin_manager.read().unwrap().reject_callback(
-                                        callback_id,
-                                        "gitRef baseline requires a ref".to_string(),
-                                    );
-                                    return;
-                                }
-                            },
-                            _ => None, // gitIndex
-                        };
-                        let cwd = path
-                            .parent()
-                            .map(|p| p.to_path_buf())
-                            .unwrap_or_else(|| std::path::PathBuf::from("."));
-                        BaselineSpec::Git {
-                            cwd,
-                            file_path: path,
-                            git_ref,
-                        }
-                    }
-                }
-            }
-            other => {
+        let spec = match BaselineSpec::of(&kind, path, git_ref) {
+            Ok(spec) => spec,
+            Err(e) => {
                 self.plugin_manager
                     .read()
                     .unwrap()
-                    .reject_callback(callback_id, format!("unknown baseline kind: {other:?}"));
+                    .reject_callback(callback_id, e);
                 return;
             }
         };
@@ -2933,7 +2690,7 @@ impl Editor {
     fn spawn_baseline_load(
         &mut self,
         baseline_id: u64,
-        spec: super::diff_baselines::BaselineSpec,
+        spec: crate::services::diff_baseline::BaselineSpec,
         callback_id: JsCallbackId,
         is_registration: bool,
     ) {
@@ -2986,7 +2743,7 @@ impl Editor {
         let (window_id, buffer_id) = {
             let inner = self.diff_baselines.inner.lock().ok()?;
             let entry = inner.entries.get(&baseline_id)?;
-            (entry.window_id, entry.buffer_id)
+            (entry.window_id.clone(), entry.buffer_id)
         };
         let window = self.windows.get(&window_id)?;
         let authority = window.authority();
@@ -3008,7 +2765,8 @@ impl Editor {
         baseline_id: u64,
         callback_id: JsCallbackId,
     ) {
-        use super::diff_baselines::{diff_against_saved, BaselineSpec, FIDELITY_EXACT};
+        use super::diff_baselines::diff_against_saved;
+        use crate::services::diff_baseline::{BaselineSpec, FIDELITY_EXACT};
 
         let buffer_id = self.resolve_buffer_id(buffer_id);
         let store = self.diff_baselines.clone();
@@ -3046,7 +2804,7 @@ impl Editor {
                     Ok(fresh_core::api::DiffBaselineResult {
                         revision: state.buffer.version(),
                         fidelity: FIDELITY_EXACT.to_string(),
-                        hunks: super::diff_baselines::diff_texts(&content.text, &new_text),
+                        hunks: crate::services::diff_baseline::diff_texts(&content.text, &new_text),
                     })
                 }
             }
@@ -3097,7 +2855,7 @@ impl Editor {
                 .content
                 .as_ref()
                 .ok_or_else(|| "new baseline content not loaded".to_string())?;
-            Ok(super::diff_baselines::diff_contents(old, new))
+            Ok(crate::services::diff_baseline::diff_contents(old, new))
         })();
         match result {
             Ok(value) => {
@@ -3143,17 +2901,10 @@ impl Editor {
             let state = window
                 .buffer_state_mut(id)
                 .ok_or_else(|| format!("{name} is not open"))?;
-            if binary || state.buffer.is_binary() {
+            if binary {
                 return Err(format!("{name} is a binary file"));
             }
-            if state.buffer.is_large_file() {
-                return Err(format!("{name} is too large to compare"));
-            }
-            let len = state.buffer.len();
-            let bytes = state
-                .buffer
-                .get_text_range_mut(0, len)
-                .map_err(|e| format!("cannot read {name}: {e}"))?;
+            let bytes = state.buffer.text_to_compare(&name)?;
             Ok((bytes, state.buffer.version()))
         };
         let ((left, left_version), (right, right_version)) =
@@ -3168,16 +2919,7 @@ impl Editor {
                 }
             };
         let diff = move || {
-            let lines = |text: &[u8]| text.split_inclusive(|b| *b == b'\n').count() as u32;
-            let value = fresh_core::api::CompareResult {
-                hunks: fresh_core::diff::compare_texts(&left, &right),
-                left_lines: lines(&left),
-                right_lines: lines(&right),
-                left_len: left.len(),
-                right_len: right.len(),
-                left_version,
-                right_version,
-            };
+            let value = fresh_core::diff::compare(&left, &right, left_version, right_version);
             serde_json::to_string(&value).map_err(|e| e.to_string())
         };
         match (&self.tokio_runtime, &self.async_bridge) {
@@ -3343,7 +3085,7 @@ impl Editor {
         ranges: Vec<(u32, u32)>,
         callback_id: JsCallbackId,
     ) {
-        use super::diff_baselines::{slice_lines, BaselineContent, BaselineSpec};
+        use crate::services::diff_baseline::{slice_lines, BaselineContent, BaselineSpec};
 
         let store = self.diff_baselines.clone();
         let result: Result<Vec<Vec<String>>, String> = (|| {
@@ -3409,7 +3151,7 @@ impl Editor {
         baseline_id: u64,
         callback_id: JsCallbackId,
     ) {
-        use super::diff_baselines::BaselineSpec;
+        use crate::services::diff_baseline::BaselineSpec;
         let spec = match self.diff_baselines.inner.lock() {
             Ok(inner) => inner.entries.get(&baseline_id).map(|e| e.spec.clone()),
             Err(_) => None,
@@ -3490,9 +3232,9 @@ impl Editor {
         if payload.get("kind").and_then(serde_json::Value::as_str) == Some("window") {
             let window = payload
                 .get("window")
-                .and_then(serde_json::Value::as_u64)
-                .map(fresh_core::WindowId)
-                .unwrap_or(self.active_window);
+                .and_then(serde_json::Value::as_str)
+                .map(fresh_core::WindowId::from_string)
+                .unwrap_or_else(|| self.active_window.clone());
             let window_id = window;
             let Some(window) = self.windows.get(&window_id) else {
                 self.plugin_manager
@@ -3879,124 +3621,6 @@ impl Editor {
         );
     }
 
-    /// What a project search needs from the editor thread, with the search
-    /// of every open buffer it must see as it is queued (see
-    /// `OpenBufferSearch`): a modified one, and an unnamed source buffer
-    /// that no walk can reach. Clean open buffers cost only their id. The
-    /// open-buffer searches stop when `handle` is cancelled. An invalid
-    /// regex is an error.
-    fn prepare_project_search(
-        &mut self,
-        pattern: String,
-        opts: crate::model::filesystem::FileSearchOptions,
-        file_glob: String,
-        source_buffer_id: usize,
-        handle: &Arc<fresh_core::api::SearchHandleState>,
-    ) -> Result<super::plugin_offloop::ProjectSearch, String> {
-        use super::plugin_offloop::search_file_glob_matches;
-        let query = opts
-            .query(&pattern)
-            .map_err(|e| format!("Invalid regex: {}", e))?;
-        let max_results = opts.max_matches;
-        let root = self.working_dir().to_path_buf();
-        // The name a file is shown and glob-matched under: relative and
-        // `/`-separated when it is in the root, as the project walk gives it.
-        // The workspace filesystem's rules, bound before the closure so it
-        // does not need to borrow `self`.
-        let style = self.authority().filesystem.style();
-        let shown_path = |path: &std::path::Path| {
-            // Split under the *filesystem's* rules rather than the client's.
-            // `rel_to_slash_string` upstream keeps a backslash in a name on a
-            // POSIX *client*, which is right as far as it goes; asking the
-            // path itself extends that to a POSIX host seen from a Windows
-            // client, where `Path::components` would split `a\b.txt` in two
-            // and name a file that does not exist.
-            match path.as_host().under(style).rel_to(root.as_host()) {
-                Some(rel) => rel,
-                None => path.to_string_lossy().into_owned(),
-            }
-        };
-
-        let window = self.active_window;
-        let mut open_paths = std::collections::HashSet::new();
-        let mut clean_buffers = std::collections::HashMap::new();
-        let mut source_result = None;
-        let mut source_file = None;
-        let mut open_results = Vec::new();
-        let mut jobs = Vec::new();
-        for (bid, state) in self
-            .windows
-            .get(&self.active_window)
-            .map(|w| &w.buffers)
-            .expect("active window present")
-        {
-            let is_source = bid.0 == source_buffer_id;
-            let path = state.buffer.file_path().map(|p| p.to_path_buf());
-            let shown = path.as_deref().map_or("[No Name]".to_string(), &shown_path);
-            if !search_file_glob_matches(&file_glob, &shown) {
-                continue;
-            }
-            let file = match &path {
-                Some(path) if !state.buffer.is_modified() => {
-                    clean_buffers.insert(path.clone(), *bid);
-                    if is_source {
-                        // The listing can miss a file the user has open
-                        // (outside the root, hidden, gitignored): it goes
-                        // ahead of the walk instead.
-                        source_file = Some(path.clone());
-                    }
-                    continue;
-                }
-                Some(path) => path.to_string_lossy().into_owned(),
-                None if is_source => "[No Name]".to_string(),
-                None => continue,
-            };
-            let (reply, receiver) = tokio::sync::oneshot::channel();
-            let job = super::open_buffer_search::OpenBufferSearch::new(
-                window,
-                *bid,
-                file,
-                query.clone(),
-                max_results,
-                &state.buffer,
-                Arc::clone(handle),
-                // The search's task may have stopped waiting; nothing to do then.
-                Box::new(move |found| drop(reply.send(found))),
-            );
-            jobs.push(job);
-            if is_source {
-                source_result = Some(receiver);
-            } else {
-                open_results.push(receiver);
-            }
-            if let Some(path) = path {
-                open_paths.insert(path);
-            }
-        }
-        for job in jobs {
-            self.start_open_buffer_search(job);
-        }
-
-        let custom_ignore = crate::view::file_tree::ignore::CustomIgnore::new(
-            &root,
-            &self.config.file_explorer.custom_ignore_patterns,
-        );
-        Ok(super::plugin_offloop::ProjectSearch {
-            pattern,
-            opts,
-            max_results,
-            file_glob,
-            root,
-            spawner: self.authority().process_spawner.clone(),
-            custom_ignore,
-            source_file,
-            open_paths,
-            source_result,
-            open_results,
-            clean_buffers,
-        })
-    }
-
     /// Search one buffer, of whichever window holds it, as it is — a slice per tick,
     /// like an open buffer in a project search — into `handle`: a
     /// `beginSearch` (or `searchBuffer`) of just that buffer.
@@ -4013,12 +3637,12 @@ impl Editor {
         // Buffer ids are unique across windows: the buffer may be another
         // workspace's (Universal Search's "All workspaces").
         let window_id = if self.active_window().buffers.contains_key(&buffer_id) {
-            self.active_window
+            self.active_window.clone()
         } else {
             self.windows
                 .iter()
                 .find(|(_, w)| w.buffers.contains_key(&buffer_id))
-                .map(|(id, _)| *id)
+                .map(|(id, _)| id.clone())
                 .ok_or_else(|| format!("Buffer {} not found", buffer_id.0))?
         };
         let window = self
@@ -4038,7 +3662,7 @@ impl Editor {
                 if window.authority_spec.is_remote() {
                     return p.to_string_lossy().into_owned();
                 }
-                super::plugin_offloop::rooted_like_the_walk(
+                crate::services::project_search::rooted_like_the_walk(
                     p,
                     &window.root,
                     &*window.authority().filesystem,
@@ -4074,8 +3698,8 @@ impl Editor {
         Ok(())
     }
 
-    /// Handle GrepProject: a project search (see `prepare_project_search` and
-    /// [`plugin_offloop::project_search`]) whose matches settle the callback
+    /// Handle GrepProject: the workspace server's project search
+    /// ([`Editor::begin_server_search`]), whose matches settle the callback
     /// when it is done.
     ///
     /// It searches the project's files by Quick Open's rules, hidden and
@@ -4094,13 +3718,6 @@ impl Editor {
         whole_words: bool,
         callback_id: JsCallbackId,
     ) {
-        let reject = |editor: &Self, message: String| {
-            editor
-                .plugin_manager
-                .read()
-                .unwrap()
-                .reject_callback(callback_id, message);
-        };
         if pattern.is_empty() {
             self.plugin_manager
                 .read()
@@ -4108,16 +3725,6 @@ impl Editor {
                 .resolve_callback(callback_id, "[]".to_string());
             return;
         }
-        // Held here, not inside the capability — see `OffLoop`: the capability
-        // rides into the spawned task, and an owning runtime in there would
-        // keep the work running after the editor has gone.
-        let Some(runtime) = self.tokio_runtime.clone() else {
-            return reject(self, "No tokio runtime available".to_string());
-        };
-        let Some(sender) = self.async_bridge.as_ref().map(|b| b.sender()) else {
-            return reject(self, "No async bridge available".to_string());
-        };
-
         // Coalesce per plugin: a plugin looping on `grepProject` collapses to
         // its latest request. Keyed by plugin so one plugin's grep never
         // cancels another's.
@@ -4129,31 +3736,28 @@ impl Editor {
             prev.cancel
                 .store(true, std::sync::atomic::Ordering::Relaxed);
         }
-
         let opts = make_search_opts(fixed_string, case_sensitive, whole_words, max_results);
-        let search = match self.prepare_project_search(pattern, opts, String::new(), 0, &handle) {
-            Ok(search) => search,
-            Err(e) => return reject(self, e),
-        };
-        super::plugin_offloop::grep_project(
-            &runtime,
-            super::plugin_offloop::OffLoop {
-                filesystem: self.authority().filesystem.clone(),
-                sender,
-                cancel: Arc::new(std::sync::atomic::AtomicBool::new(false)),
-            },
-            search,
+        if let Err(e) = self.begin_server_search(
+            pattern,
+            opts,
+            String::new(),
+            None,
             handle,
-            callback_id,
-        );
+            Some((callback_id, max_results)),
+        ) {
+            self.plugin_manager
+                .read()
+                .unwrap()
+                .reject_callback(callback_id, e);
+        }
     }
 
     // ==================== Pull-Based Streaming Search ====================
 
-    /// Handle BeginSearch: a project search (see `prepare_project_search` and
-    /// [`plugin_offloop::project_search`]) streaming into the
-    /// `SearchHandleState` the plugin pre-registered in the shared
-    /// `SearchHandleRegistry`. The consumer drains it via `_searchHandleTake`
+    /// Handle BeginSearch: the workspace server's project search
+    /// ([`Editor::begin_server_search`]), or a search of one buffer as it
+    /// is, streaming into the `SearchHandleState` the plugin pre-registered
+    /// in the shared `SearchHandleRegistry`. The consumer drains it via `_searchHandleTake`
     /// at its own cadence — there are no per-chunk JS dispatches. Aborts
     /// when the handle's `cancel` flag flips (set by `_searchHandleCancel`
     /// or by the next `BeginSearch` superseding this one).
@@ -4213,26 +3817,12 @@ impl Editor {
             }
             return;
         }
-        let Some(runtime) = self.tokio_runtime.clone() else {
-            return finish_with(Some("No tokio runtime available".to_string()));
-        };
-
-        let search = match self.prepare_project_search(
-            pattern,
-            opts,
-            file_glob,
-            source_buffer_id,
-            &handle,
-        ) {
-            Ok(search) => search,
-            Err(e) => return finish_with(Some(e)),
-        };
-        super::plugin_offloop::project_search(
-            &runtime,
-            self.authority().filesystem.clone(),
-            search,
-            Arc::clone(&handle),
-        );
+        let source = (source_buffer_id != 0).then_some(BufferId(source_buffer_id));
+        if let Err(e) =
+            self.begin_server_search(pattern, opts, file_glob, source, Arc::clone(&handle), None)
+        {
+            finish_with(Some(e));
+        }
     }
 
     // ==================== Replace In Buffer ====================
@@ -4440,6 +4030,8 @@ impl Editor {
         // via the standard event log machinery.  Project replace has no
         // meaningful cursor positions to restore on undo, so we pass empty
         // cursor lists.
+        // The workspace server saves the file once it has the replace's
+        // edits (below).
         let mut saved_path: Option<std::path::PathBuf> = None;
         let bulk_edit_event = if let Some(state) = self
             .windows
@@ -4473,25 +4065,7 @@ impl Editor {
 
             let new_snapshot = state.buffer.snapshot_buffer_state();
 
-            // Save the buffer via the FileSystem trait.  Capture the path
-            // into the outer `saved_path` so we can refresh the watched
-            // mtime after dropping the &mut self borrow on `state` —
-            // otherwise the auto-revert poller sees the new mtime, treats
-            // it as an external change, and reverts the buffer from disk,
-            // wiping the event log we're about to append (see bug #1).
-            if let Some(path) = state.buffer.file_path().map(|p| p.to_path_buf()) {
-                if let Err(e) = state
-                    .buffer
-                    .save_to_file(&path, &self.dir_context.recovery_dir())
-                {
-                    self.plugin_manager.read().unwrap().reject_callback(
-                        callback_id,
-                        format!("Failed to save file {:?}: {}", path, e),
-                    );
-                    return;
-                }
-                saved_path = Some(path);
-            }
+            saved_path = state.buffer.file_path().map(|p| p.to_path_buf());
 
             Some(Event::BulkEdit {
                 old_snapshot: Some(old_snapshot),
@@ -4510,15 +4084,15 @@ impl Editor {
             None
         };
 
-        // Refresh the watched mtime for the just-saved file so the
-        // auto-revert poller does NOT treat our own save as an external
-        // change.  Without this, `handle_file_changed` → `revert_buffer_by_id`
-        // would run and reset the event log we're about to append to,
-        // making the replace silently un-undoable (bug #1).
-        if let Some(ref path) = saved_path {
-            self.watch_file(path);
+        if saved_path.is_some() {
+            if let Err(e) = self.save_shared_doc(self.active_window.clone(), buffer_id) {
+                self.plugin_manager.read().unwrap().reject_callback(
+                    callback_id,
+                    format!("Failed to save file {:?}: {}", file_path, e),
+                );
+                return;
+            }
         }
-
         // Record the BulkEdit on the buffer's event log so Undo can revert it.
         if let Some(event) = bulk_edit_event {
             if let Some(event_log) = self.active_window_mut().event_logs.get_mut(&buffer_id) {
@@ -4774,10 +4348,11 @@ impl crate::app::window::Window {
 
 #[cfg(test)]
 mod tests {
-    use crate::app::plugin_offloop::search_file_glob_matches;
     use crate::app::Editor;
     use crate::config::Config;
     use crate::config_io::DirectoryContext;
+    use crate::model::filesystem::Canonical;
+    use crate::services::project_search::search_file_glob_matches;
     use fresh_core::api::LayoutHints;
     use std::sync::Arc;
     use tempfile::TempDir;
@@ -4792,6 +4367,7 @@ mod tests {
             config,
             80,
             24,
+            crate::workspace_server::editor_client::start_server(&dir_context.data_dir),
             dir_context,
             crate::view::color_support::ColorCapability::TrueColor,
             fs,
@@ -4809,14 +4385,14 @@ mod tests {
         let (mut editor, temp) = make_editor();
         let file = temp.path().join("f.txt");
         std::fs::write(&file, "hello world\n").unwrap();
-        let file = file.canonicalize().unwrap();
+        let file = file.canonical().unwrap();
         let home = editor.active_window_id();
         let other_root = temp.path().join("other");
         std::fs::create_dir(&other_root).unwrap();
         let other = editor.create_window_at(other_root, "other".to_string());
-        editor.set_active_window(other);
+        editor.set_active_window(other.clone());
         let buffer = editor.open_file(&file).unwrap();
-        editor.set_active_window(home);
+        editor.set_active_window(home.clone());
 
         editor.handle_replace_in_buffer(
             file.clone(),
@@ -4849,8 +4425,9 @@ mod tests {
     /// the wrong backend.
     #[test]
     fn a_baseline_loads_through_the_window_that_owns_it() {
-        use crate::app::diff_baselines::{BaselineEntry, BaselineSpec};
+        use crate::app::diff_baselines::BaselineEntry;
         use crate::model::encoding::Encoding;
+        use crate::services::diff_baseline::BaselineSpec;
         let (mut editor, temp) = make_editor();
         let path = temp.path().join("wide.txt");
         let utf16: Vec<u8> = [0xFF, 0xFE]
@@ -4864,7 +4441,7 @@ mod tests {
             1,
             BaselineEntry {
                 buffer_id,
-                window_id: owner,
+                window_id: owner.clone(),
                 spec: BaselineSpec::Disk { path },
                 generation: 0,
                 content: None,
@@ -4874,7 +4451,7 @@ mod tests {
         let other_root = temp.path().join("other");
         std::fs::create_dir(&other_root).unwrap();
         let other = editor.create_window_at(other_root, "other".to_string());
-        editor.set_active_window(other);
+        editor.set_active_window(other.clone());
         assert_eq!(editor.active_window_id(), other);
 
         let source = editor.baseline_source(1).expect("the owner is open");

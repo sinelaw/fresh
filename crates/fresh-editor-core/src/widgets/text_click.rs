@@ -84,7 +84,7 @@ pub fn row_byte_to_value_byte(
 /// not be observed — every producer of a text `focus` hit sets `byte_start`
 /// to 0, and the composing pass runs only in the text projection, which does
 /// not reach here — but the arithmetic disagreed with the other consumer of
-/// the same payload (`Editor::reposition_widget_text_cursor_from_click`,
+/// the same payload (`PanelHost::reposition_widget_text_cursor_from_click`,
 /// which rebases the click rather than the origin). A `WidgetEvent` cannot
 /// state the disagreement.
 ///

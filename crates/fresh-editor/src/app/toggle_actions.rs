@@ -441,7 +441,7 @@ impl Editor {
             Event::Key(k) => (is_keystroke(k.kind), true),
             Event::Mouse(_) => (true, true),
             Event::FocusGained | Event::Paste(_) => (true, false),
-            Event::FocusLost | Event::Resize(_, _) => (false, false),
+            Event::FocusLost | Event::Resize(_, _) | Event::Color(_) => (false, false),
         };
         if dismiss {
             self.cancel_wave_animation();
@@ -921,7 +921,7 @@ impl Editor {
         self.active_window_mut().prompt_line_visible = self.config.editor.show_prompt_line;
 
         // Update LSP configs
-        let __active_id = self.active_window;
+        let __active_id = self.active_window.clone();
         if let Some(lsp) = self.windows.get_mut(&__active_id).map(|w| &mut w.lsp) {
             lsp.set_globally_enabled(self.config.lsp_enabled);
             for (language, lsp_configs) in &self.config.lsp {
@@ -1048,26 +1048,41 @@ impl Editor {
     /// key — the pointer is unchecked here, which is exactly what the key
     /// exists to prevent.
     pub(super) fn persist_config_pointer(&self, pointer: &str, json: serde_json::Value) {
-        let resolver =
-            ConfigResolver::new(self.dir_context.clone(), self.working_dir().to_path_buf());
-        let layer = match resolver.get_layer_sources() {
-            Ok(sources) => match sources.get(pointer) {
-                Some(ConfigLayer::Session) => ConfigLayer::Session,
-                Some(ConfigLayer::Project) => ConfigLayer::Project,
-                _ => ConfigLayer::User,
-            },
-            Err(e) => {
-                tracing::warn!(
-                    "Could not resolve the config layer defining {pointer}: {e}; \
-                     writing the user layer"
-                );
-                ConfigLayer::User
-            }
-        };
-        let changes = std::collections::HashMap::from([(pointer.to_string(), json)]);
-        let deletions = std::collections::HashSet::new();
-        if let Err(e) = resolver.save_changes_to_layer(&changes, &deletions, layer) {
+        if let Err(e) =
+            persist_config_pointer_in(self.dir_context.clone(), self.working_dir(), pointer, json)
+        {
             tracing::error!("Failed to persist config change {pointer}: {e}");
         }
     }
+}
+
+/// Write one JSON pointer of the configuration for `working_dir` into
+/// whichever layer already defines it, defaulting to the user layer: the
+/// editor's `persist_config_pointer`, and a client's `saveSetting` through
+/// the workspace server.
+pub(crate) fn persist_config_pointer_in(
+    dirs: crate::config_io::DirectoryContext,
+    working_dir: &std::path::Path,
+    pointer: &str,
+    json: serde_json::Value,
+) -> anyhow::Result<()> {
+    let resolver = ConfigResolver::new(dirs, working_dir.to_path_buf());
+    let layer = match resolver.get_layer_sources() {
+        Ok(sources) => match sources.get(pointer) {
+            Some(ConfigLayer::Session) => ConfigLayer::Session,
+            Some(ConfigLayer::Project) => ConfigLayer::Project,
+            _ => ConfigLayer::User,
+        },
+        Err(e) => {
+            tracing::warn!(
+                "Could not resolve the config layer defining {pointer}: {e}; \
+                 writing the user layer"
+            );
+            ConfigLayer::User
+        }
+    };
+    let changes = std::collections::HashMap::from([(pointer.to_string(), json)]);
+    let deletions = std::collections::HashSet::new();
+    resolver.save_changes_to_layer(&changes, &deletions, layer)?;
+    Ok(())
 }

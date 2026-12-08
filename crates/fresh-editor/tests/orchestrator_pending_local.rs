@@ -13,6 +13,7 @@ use crate::common::dormant_ssh::isolated_dir_context;
 use crate::common::launch_form;
 use crate::common::harness::{copy_plugin, copy_plugin_lib, EditorTestHarness, HarnessOptions};
 use crossterm::event::{KeyCode, KeyModifiers};
+use fresh::model::filesystem::Canonical;
 
 #[test]
 fn local_submit_closes_form_and_shows_dock_row() {
@@ -21,14 +22,14 @@ fn local_submit_closes_form_and_shows_dock_row() {
     let (dir_context, _data_dir_pin) = isolated_dir_context(base.path());
     let project = base.path().join("project");
     std::fs::create_dir_all(&project).unwrap();
-    let project = project.canonicalize().unwrap();
+    let project = project.canonical().unwrap();
 
     // A distinct, non-git target dir for the new workspace, so its row carries
     // a name (`task_ws`) that can't be confused with the launch session or with
     // generic dock chrome.
     let task_dir = base.path().join("task_ws");
     std::fs::create_dir_all(&task_dir).unwrap();
-    let task_dir = task_dir.canonicalize().unwrap();
+    let task_dir = task_dir.canonical().unwrap();
 
     let plugins_dir = project.join("plugins");
     std::fs::create_dir_all(&plugins_dir).unwrap();

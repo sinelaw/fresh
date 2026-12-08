@@ -17,6 +17,7 @@ use fresh::config_io::DirectoryContext;
 use fresh::model::filesystem::StdFileSystem;
 use std::sync::Arc;
 use tempfile::TempDir;
+use fresh::model::filesystem::Canonical;
 
 #[test]
 fn save_orchestrator_state_does_not_create_dotfresh_in_working_dir() {
@@ -42,6 +43,7 @@ fn save_orchestrator_state_does_not_create_dotfresh_in_working_dir() {
         80,
         24,
         Some(project_dir.path().to_path_buf()),
+        fresh::workspace_server::editor_client::start_server(&dir_context.data_dir),
         dir_context.clone(),
         fresh::view::color_support::ColorCapability::TrueColor,
         filesystem,
@@ -89,8 +91,8 @@ fn startup_in_project_a_ignores_persisted_active_in_project_b() {
     // macOS tempdirs are symlinks; canonicalise so the editor's
     // active_window.root (which it sees after its own resolution
     // pass) compares cleanly against our expected path.
-    let project_a_canon = project_a.path().canonicalize().unwrap();
-    let project_b_canon = project_b.path().canonicalize().unwrap();
+    let project_a_canon = project_a.path().canonical().unwrap();
+    let project_b_canon = project_b.path().canonical().unwrap();
 
     // Seed windows.json with two persisted sessions and an `active`
     // pointing at project B.
@@ -135,6 +137,7 @@ fn startup_in_project_a_ignores_persisted_active_in_project_b() {
         80,
         24,
         Some(project_a_canon.clone()),
+        fresh::workspace_server::editor_client::start_server(&dir_context.data_dir),
         dir_context.clone(),
         fresh::view::color_support::ColorCapability::TrueColor,
         filesystem,

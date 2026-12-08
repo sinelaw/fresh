@@ -31,12 +31,10 @@ function eq(actual: unknown, expected: unknown, name: string): void {
   }
 }
 
-let n = 1;
 function card(name: string, state: WorkspaceLike["agentState"], extra: Partial<WorkspaceLike> = {}, question: string | null = null): Card {
   const ws: WorkspaceLike = {
     kind: "live",
     workspaceId: `ws-${name}`,
-    windowId: n++,
     active: false,
     folderId: null,
     name,
@@ -74,6 +72,13 @@ const input = (over: Partial<ViewInput> = {}): ViewInput => ({
   selected: new Map(),
   collapsed: new Set(),
   canAdd: true,
+  // As the editor names the board's keys (`getKeybindingLabel`).
+  keys: {
+    workboard_lens_1: "Alt+1", workboard_lens_2: "Alt+2", workboard_lens_3: "Alt+3", workboard_lens_4: "Alt+4",
+    workboard_add_card: "Alt+A", workboard_columns: "Alt+C", workboard_board_settings: "Alt+B",
+    workboard_delete_card: "Alt+D", workboard_unpin: "Alt+P", workboard_select_next_waiting: "Alt+N",
+    workboard_prev_board: "Alt+Left", workboard_next_board: "Alt+Right",
+  },
   ...over,
 });
 
@@ -94,8 +99,8 @@ function all(spec: Any, kind: string): Any[] {
 /** A card row's text, with `|` where the host puts the gap between its two
  *  groups. */
 const segText = (e: Any) => {
-  const t = e.segments.map((s: Any) => s.text);
-  return e.properties?.align === "between" ? `${t.slice(0, -1).join("").trim()} | ${t.at(-1).trim()}` : t.join("").trim();
+  const t = (segs: Any[]) => segs.map((s: Any) => s.text).join("").trim();
+  return e.trailing ? `${t(e.segments)} | ${t(e.trailing)}` : t(e.segments);
 };
 
 // ── The list lenses: one table tree ────────────────────────────────────────
@@ -165,7 +170,7 @@ eq(boardOf(board).columns.flatMap((c: Any) => c.cards).every((c: Any) => c.dragg
   const asking = cardsIn(board, 1)[0];
   eq(asking.key, "workspaces:ws-rate-limit", "card: keyed by its card key, what select / activate / move name");
   eq(segText(asking.lines[0]), "● rate-limit | <1m", "card: its mark, its name and how long");
-  eq(asking.lines[0].properties.align, "between", "card: the age sits flush right");
+  eq(asking.lines[0].trailing.map((g: Any) => g.text.trim()), ["<1m"], "card: the age is the row's end group, flush right");
   eq(segText(asking.lines[1]), "Postgres or Redis? | ", "card: a waiting agent's second line is its question");
   eq(segText(cardsIn(board, 3)[0].lines[1]), "api · tab-names | ±1", "card: otherwise, where it is and what changed");
   const nerdReview = cardsIn(panelSpec(input({ lens: "board", nerd: true })), 3)[0];
@@ -202,7 +207,7 @@ eq(headingsOf(tspec), ["To do  2", "Doing  1", "Done  0"], "tasks: a task board'
   eq(segText(todo[1].lines[0]), "○ Plain | ", "task: no age on a plain card");
   eq(segText(doing[0].lines[1]), "due Dec 25 | ", "task: a date further off reads as a date");
 }
-eq(all(tspec, "button").filter((b: Any) => b.key?.startsWith("lens:")).length, 0, "tasks: one lens, so no lens tabs");
+eq(all(tspec, "tabs").length, 0, "tasks: one lens, so no lens tabs");
 eq(statusText(taskCards[0]), "", "tasks: a plain card has no status");
 
 // ── Sizes are the host's ───────────────────────────────────────────────────
@@ -216,30 +221,13 @@ for (const lens of ["inbox", "projects", "folders", "board"] as const) {
 
 const [pick] = all(inbox, "dropdown");
 eq([pick.key, pick.options, pick.selectedIndex], ["wb-board", ["Agents", "Tasks", "+ New board…"], 0], "header: a switch between boards, and a way to make one");
-const lensButtons = all(inbox, "button").filter((b: Any) => b.key?.startsWith("lens:"));
-eq(lensButtons.map((b: Any) => [b.label.trim(), b.intent]), [
-  ["Inbox", "primary"],
-  ["Projects", "normal"],
-  ["Folders", "normal"],
-  ["Board", "normal"],
-], "header: lens tabs, the current one primary");
-eq(lensButtons.every((b: Any) => b.bare && !b.focusable), true, "header: the lenses are tabs, not framed buttons, and stay out of the focus ring");
-eq(lensButtons[0].style.bg, "ui.tab_active_bg", "header: the current lens is filled like the editor's active tab");
-eq(
-  all(inbox, "label").filter((l: Any) => /^ M-\d$/.test(l.segments?.[0]?.text ?? "")).map((l: Any) => l.segments[0].text.trim()),
-  ["M-1", "M-2", "M-3", "M-4"],
-  "header: each lens tab shows the Alt chord that chooses it",
-);
-eq(
-  all(inbox, "label").filter((l: Any) => /^ M-\d$/.test(l.segments?.[0]?.text ?? "")).map((l: Any) => l.segments[0].style.fg),
-  ["ui.tab_active_fg", "ui.help_key_fg", "ui.help_key_fg", "ui.help_key_fg"],
-  "header: the active tab's chord takes the tab's ink, readable on its fill",
-);
+const [lensTabs] = all(inbox, "tabs");
+eq(lensTabs.tabs.map((t: Any) => t.label), ["Inbox", "Projects", "Folders", "Board"], "header: the lenses are tabs");
+eq(lensTabs.selectedIndex, 0, "header: the current lens is the chosen tab");
+eq(lensTabs.tabs.map((t: Any) => t.hint), ["Alt+1", "Alt+2", "Alt+3", "Alt+4"], "header: each lens tab shows the key that chooses it, as the editor names it");
 {
-  const nerdButtons = all(panelSpec(input({ nerd: true })), "button").filter((b: Any) => b.key?.startsWith("lens:"));
-  eq(nerdButtons.map((b: Any) => b.label.trim()), ["\uf01c Inbox", "\uf401 Projects", "\uf07b Folders", "\uf0db Board"], "header: with Nerd Font icons, each lens wears its icon");
-  const caps = all(panelSpec(input({ nerd: true })), "label").filter((l: Any) => l.text === "\ue0b6" || l.text === "\ue0b4");
-  eq(caps.length, 2, "header: the current lens has rounded caps, as the editor's tabs do");
+  const [nerdTabs] = all(panelSpec(input({ nerd: true })), "tabs");
+  eq(nerdTabs.tabs.map((t: Any) => t.label), ["\uf01c Inbox", "\uf401 Projects", "\uf07b Folders", "\uf0db Board"], "header: with Nerd Font icons, each lens wears its icon");
 }
 const tools = (spec: Any) => all(spec, "button").filter((b: Any) => b.key?.startsWith("wb-")).map((b: Any) => b.key);
 eq(tools(inbox), ["wb-add", "wb-columns", "wb-board-edit"], "header: add a card, edit the columns, the board's settings");
@@ -255,24 +243,24 @@ eq(headingsOf(panelSpec(tinput({ cards: [] }))), ["To do  0", "Doing  0", "Done 
 const hintKeys = (spec: Any) => all(spec, "hintBar")[0].entries.map((e: Any) => e.keys);
 eq(
   hintKeys(panelSpec(tinput({ focused: { deletable: true, pinned: false } }))),
-  ["Enter", "M-a", "M-d", "drag/S-←↑↓→", "M-c/M-b", "M-←/→", "Esc"],
+  ["Enter", "Alt+A", "Alt+D", "drag/Shift+←↑↓→", "Alt+C/Alt+B", "Alt+Left/Alt+Right", "Esc"],
   "hints: a task board — add, delete this card, move, columns and board, boards",
 );
-eq(hintKeys(tspec), ["Enter", "M-a", "drag/S-←↑↓→", "M-c/M-b", "M-←/→", "Esc"], "hints: no delete for a card that cannot be deleted");
+eq(hintKeys(tspec), ["Enter", "Alt+A", "drag/Shift+←↑↓→", "Alt+C/Alt+B", "Alt+Left/Alt+Right", "Esc"], "hints: no delete for a card that cannot be deleted");
 eq(
   hintKeys(panelSpec(input({ lens: "board", focused: { deletable: false, pinned: true } }))),
-  ["Enter", "M-a", "M-p", "M-n", "Tab/M-1-4", "drag/S-←↑↓→", "M-c/M-b", "M-←/→", "Esc"],
+  ["Enter", "Alt+A", "Alt+P", "Alt+N", "Tab", "drag/Shift+←↑↓→", "Alt+C/Alt+B", "Alt+Left/Alt+Right", "Esc"],
   "hints: unpin, on a pinned card",
 );
-eq(hintKeys(inbox), ["Enter", "M-a", "M-n", "Tab/M-1-4", "←/→", "M-c/M-b", "M-←/→", "Esc"], "hints: the Inbox — next waiting, lenses, fold, boards");
-eq(hintKeys(panelSpec(tinput({ cards: [] }))), ["M-a", "M-c/M-b", "M-←/→", "Esc"], "hints: an empty board — only what does something");
+eq(hintKeys(inbox), ["Enter", "Alt+A", "Alt+N", "Tab", "←/→", "Alt+C/Alt+B", "Alt+Left/Alt+Right", "Esc"], "hints: the Inbox — next waiting, lenses, fold, boards");
+eq(hintKeys(panelSpec(tinput({ cards: [] }))), ["Alt+A", "Alt+C/Alt+B", "Alt+Left/Alt+Right", "Esc"], "hints: an empty board — only what does something");
 {
   // The bar fits itself: each hint says how much it is worth keeping.
   const bar = all(panelSpec(tinput({ focused: { deletable: true, pinned: false } })), "hintBar")[0].entries;
   const priority = (keys: string) => bar.find((e: Any) => e.keys === keys)?.priority;
   eq(priority("Esc"), undefined, "hints: Esc is never dropped");
   eq(
-    ["Enter", "M-a", "M-d"].every((k) => priority(k) > priority("drag/S-←↑↓→") && priority(k) > priority("M-←/→")),
+    ["Enter", "Alt+A", "Alt+D"].every((k) => priority(k) > priority("drag/Shift+←↑↓→") && priority(k) > priority("Alt+Left/Alt+Right")),
     true,
     "hints: on a narrow screen what a key does to this card goes last",
   );

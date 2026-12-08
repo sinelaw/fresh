@@ -136,7 +136,7 @@ export interface ScanResult {
 /** What `editor.openMachine` accepts. A machine opened by transport is read-only:
  *  it runs nothing, so scanners that need commands skip them. */
 export type MachineSpec =
-  | { kind: "window"; window?: number }
+  | { kind: "window"; window?: WindowId }
   | RemoteAgentTransport
   | AuthorityPayload;
 

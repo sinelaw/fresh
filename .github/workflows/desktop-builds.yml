@@ -47,8 +47,9 @@ on:
     paths:
       - 'desktop/**'
       - '.github/workflows/desktop-builds.yml'
-      # The bridge the app drives (its routes, `/quit` among them).
-      - 'crates/fresh-editor/src/webui/**'
+      # The web client the app shows, and the server behind it.
+      - 'crates/fresh-editor/web-client/app/**'
+      - 'crates/fresh-editor/src/workspace_server/**'
 
 jobs:
   build-desktop:
@@ -167,6 +168,8 @@ jobs:
           # As in release.yml: vendored liblzma, not the runner's.
           LZMA_API_STATIC: 1
         run: |
+          # The `web` feature builds the web client's highlighter for wasm32.
+          rustup target add wasm32-unknown-unknown
           case "$PLATFORM" in
             linux)
               cargo build --release --features web

@@ -492,6 +492,9 @@ interface PromptState<T> {
   results: T[];
   entries: DisplayEntry[];
   lastQuery: string;
+  /** The prompt's input as last typed: a filter source's items, when they
+   *  load after typing began, are filtered by it. */
+  input: string;
   searchVersion: number;
   currentSearch: Cancellation | null;
   pendingKill: Promise<unknown> | null;
@@ -536,6 +539,7 @@ export class Finder<T> {
     results: [],
     entries: [],
     lastQuery: "",
+    input: "",
     searchVersion: 0,
     currentSearch: null,
     pendingKill: null,
@@ -648,6 +652,7 @@ export class Finder<T> {
       results: [],
       entries: [],
       lastQuery: "",
+      input: options.initialQuery ?? "",
       searchVersion: 0,
       currentSearch: null,
       pendingKill: null,
@@ -840,8 +845,9 @@ export class Finder<T> {
   private async loadFilterItems(source: FilterSource<T>): Promise<void> {
     try {
       this.allItems = await source.load();
-      // Show initial suggestions
-      const filtered = this.filterItems("", source);
+      // Show the suggestions for what is typed (nothing, unless the user
+      // typed while the items loaded).
+      const filtered = this.filterItems(this.promptState.input, source);
       this.updatePromptResults(filtered);
       this.editor.setStatus(`${this.allItems.length} items available`);
     } catch (e) {
@@ -864,6 +870,7 @@ export class Finder<T> {
 
   private async onPromptChanged(input: string): Promise<void> {
     if (!this.currentSource) return;
+    this.promptState.input = input;
 
     if (this.currentSource.mode === "filter") {
       // Filter mode: filter client-side

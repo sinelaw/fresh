@@ -423,12 +423,12 @@ async function listMachineDir(
     const base = expandHome(dir);
     // A folder that is not there lists as nothing at all; say so, as the
     // remote listing's `NODIR` does, so the browser can go up to one that is.
-    if (!editor.fileExists(editor.localPath(base))) {
+    if (!(await editor.fileExists(editor.localPath(base)))) {
       return { entries: [], error: editor.t("repo.no_such_dir") };
     }
     const out: RepoBrowseEntry[] = [];
     const found: RepoBrowseEntry[] = [];
-    for (const e of editor.readDir(editor.localPath(base))) {
+    for (const e of await editor.readDir(editor.localPath(base))) {
       // Picking a file shows dotfiles: the key lives in `~/.ssh`.
       if (!files && e.name.startsWith(".")) continue;
       if (!e.is_dir) {
@@ -436,7 +436,7 @@ async function listMachineDir(
         continue;
       }
       const p = editor.pathJoin(base, e.name);
-      out.push({ name: e.name, git: editor.fileExists(editor.localPath(editor.pathJoin(p, ".git"))) });
+      out.push({ name: e.name, git: await editor.fileExists(editor.localPath(editor.pathJoin(p, ".git"))) });
     }
     out.sort((a, b) => a.name.localeCompare(b.name));
     found.sort((a, b) => a.name.localeCompare(b.name));

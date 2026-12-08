@@ -224,18 +224,15 @@ pub(crate) fn compute_buffer_layout(
     // this one answer.
     let primary_cursor_by_terminal = hardware_cursor && cursors.count() == 1;
 
-    // Compute effective editor background: terminal default or theme-defined
-    let effective_editor_bg = if use_terminal_bg {
-        Color::Reset
-    } else {
-        theme.editor_bg
-    };
-    // Both halves follow the same rule: with the terminal's own background in
-    // play, its foreground is what goes with it.
-    let effective_editor_fg = if use_terminal_bg {
-        Color::Reset
-    } else {
-        theme.editor_fg
+    // The colours of text with none of its own: the buffer's own (a
+    // terminal's scrollback, in its pane's colours), else the host
+    // terminal's default or the theme's. Both halves follow the same rule:
+    // with the terminal's own background in play, its foreground is what
+    // goes with it.
+    let (effective_editor_fg, effective_editor_bg) = match state.base_colors {
+        Some(colors) => colors,
+        None if use_terminal_bg => (Color::Reset, Color::Reset),
+        None => (theme.editor_fg, theme.editor_bg),
     };
 
     let line_wrap = viewport.line_wrap_enabled;

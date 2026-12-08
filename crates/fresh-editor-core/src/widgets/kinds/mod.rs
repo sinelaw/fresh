@@ -33,6 +33,7 @@ pub mod radio;
 mod raw;
 mod spacer;
 pub mod table;
+mod tabs;
 pub mod text;
 mod toggle;
 pub mod tree;
@@ -180,7 +181,7 @@ pub struct Viewport {
 impl Viewport {
     /// The window the *spec* asks for, for a widget nothing has laid out yet.
     ///
-    /// The last resort of `app::Editor::widget_viewport`: no tree
+    /// The last resort of `app::panel_host::PanelHost::widget_viewport`: no tree
     /// node and no paint, which is the frame between a panel's mount and its
     /// first layout. An explicit `visible_rows` is honoured exactly — it wins
     /// unconditionally in both collectors and is never superseded by a height
@@ -444,7 +445,7 @@ pub trait WidgetImpl: Sync {
 /// Three callers, and the point is that they cannot disagree:
 /// `view::shell::widgets::on_the_ring`, which puts the node on the tree's
 /// ring; `view::shell::widgets::any_on_the_ring`, which answers whether a
-/// panel has a ring before the tree exists; and `Editor::deliver_widget_hit`'s
+/// panel has a ring before the tree exists; and `PanelHost::deliver_widget_hit`'s
 /// click-to-focus, which asks whether the pressed widget is one focus can rest
 /// on. The third used to ask `WidgetPanelState::tabbable` — the collector's
 /// ring recorded at whatever render ran last — which is the same rule computed
@@ -461,6 +462,7 @@ pub fn behavior(spec: &WidgetSpec) -> &'static dyn WidgetImpl {
         WidgetSpec::HintBar { .. } => &hint_bar::HintBar,
         WidgetSpec::Label { .. } => &label::Label,
         WidgetSpec::Spacer { .. } => &spacer::Spacer,
+        WidgetSpec::Tabs { .. } => &tabs::Tabs,
         WidgetSpec::Divider { .. } => &divider::Divider,
         WidgetSpec::Raw { .. } => &raw::Raw,
         WidgetSpec::Toggle { .. } => &toggle::Toggle,

@@ -100,7 +100,8 @@ import {
   COLUMNS_KEY,
   groupIdOf,
   groupItemKey,
-  LENS_KEY_PREFIX,
+  KEYED_COMMANDS,
+  LENS_TABS_KEY,
   LIST_KEY_PREFIX,
   listKey,
   MAX_COLUMNS,
@@ -320,7 +321,7 @@ function guarded<T>(src: WorkboardSource, what: string, f: () => T, fallback: T)
 // to ask and how to open or file one.
 
 /** How to reach each listed workspace, by its item id. */
-const workspaceTargets = new Map<string, string | number>();
+const workspaceTargets = new Map<string, WindowId>();
 
 registerSource({
   id: "workspaces",
@@ -338,14 +339,14 @@ registerSource({
         let question: string | null = null;
         if (panel && ws.kind !== "pending" && workspaceState(ws) === "blocked") {
           try {
-            question = orch.getWorkspace(ws.workspaceId || ws.windowId)?.explain?.question?.trim() || null;
+            question = orch.getWorkspace(ws.workspaceId)?.explain?.question?.trim() || null;
           } catch {
             question = null;
           }
         }
-        const machine = ws.backend ? (ws.windowId >= 0 ? `window:${ws.windowId}` : null) : "local";
+        const machine = ws.backend ? `window:${ws.workspaceId}` : "local";
         const item = workspaceItem(ws, question, machine);
-        workspaceTargets.set(item.id, ws.workspaceId || ws.windowId);
+        workspaceTargets.set(item.id, ws.workspaceId);
         return item;
       });
   },
@@ -511,7 +512,7 @@ function machineOf(item: WorkboardItem): string | null {
 }
 
 function openMachine(machine: string): Promise<FreshMachine> {
-  if (machine.startsWith("window:")) return windowMachines.get(Number(machine.slice("window:".length)));
+  if (machine.startsWith("window:")) return windowMachines.get(machine.slice("window:".length));
   if (!localMachine) {
     localMachine = editor.openMachine(LOCAL_AUTHORITY);
     localMachine.catch(() => (localMachine = null));
@@ -713,7 +714,19 @@ function viewInput() {
     asking: asking !== null,
     width: editor.getScreenSize().width,
     textWidth: (s: string) => editor.stringWidth(s),
+    keys: keyLabels(),
   };
+}
+
+/** The keys of the board's commands the view shows, as the editor names
+ *  them: what the user bound, in the editor's spelling (`Alt+A`). */
+function keyLabels(): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const command of KEYED_COMMANDS) {
+    const k = editor.getKeybindingLabel(command, MODE);
+    if (k) out[command] = k;
+  }
+  return out;
 }
 
 /** The board the header's switch shows, as last told to the host (or as
@@ -1290,7 +1303,8 @@ function closePage(): void {
 function addCard(): void {
   const src = taskSource();
   if (!src) {
-    say("This board shows no hand-made cards: turn them on in Board… (M-b)", true);
+    const k = editor.getKeybindingLabel("workboard_board_settings", MODE);
+    say(`This board shows no hand-made cards: turn them on in Board…${k ? ` (${k})` : ""}`, true);
     return;
   }
   // A card is shown on the Board lens only: made from a list lens, it
@@ -1680,8 +1694,9 @@ editor.on("widget_event", (e) => {
     if (e.widget_key === COLUMNS_KEY) return editColumns();
     if (e.widget_key === BOARD_EDIT_KEY) return boardPage(saved.board);
   }
-  if (e.widget_key.startsWith(LENS_KEY_PREFIX)) {
-    if (e.event_type === "activate") setLens(e.widget_key.slice(LENS_KEY_PREFIX.length) as LensId);
+  if (e.widget_key === LENS_TABS_KEY) {
+    const lens = boardLenses()[typeof payload.index === "number" ? payload.index : -1];
+    if (e.event_type === "select" && lens) setLens(lens);
     return;
   }
   // Focus arriving on a tree or the Board (Tab, a click on the header and

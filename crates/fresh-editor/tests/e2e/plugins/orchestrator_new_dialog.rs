@@ -21,6 +21,7 @@
 
 use crate::common::harness::{copy_plugin, copy_plugin_lib, EditorTestHarness};
 use crossterm::event::{KeyCode, KeyModifiers};
+use fresh::model::filesystem::Canonical;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -32,7 +33,7 @@ fn set_up_workspace() -> (tempfile::TempDir, PathBuf) {
     fresh::i18n::set_locale("en");
 
     let temp = tempfile::tempdir().unwrap();
-    let workspace = temp.path().canonicalize().unwrap();
+    let workspace = temp.path().canonical().unwrap();
 
     fs::create_dir(workspace.join("alpha_dir")).unwrap();
     fs::create_dir(workspace.join("alpha_two")).unwrap();
@@ -55,7 +56,7 @@ fn set_up_workspace_many_alphas() -> (tempfile::TempDir, PathBuf, Vec<String>) {
     fresh::i18n::set_locale("en");
 
     let temp = tempfile::tempdir().unwrap();
-    let workspace = temp.path().canonicalize().unwrap();
+    let workspace = temp.path().canonical().unwrap();
 
     let mut names: Vec<String> = (0..10).map(|i| format!("alpha_{:02}", i)).collect();
     for n in &names {

@@ -696,6 +696,7 @@ fn markdown_entry_from_lines(lines: &[crate::markdown::StyledLine]) -> TextPrope
         segments: Vec::new(),
         pad_to_chars: None,
         truncate_to_chars: None,
+        trailing: Vec::new(),
     }
 }
 

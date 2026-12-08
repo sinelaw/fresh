@@ -10,6 +10,7 @@ use crate::common::harness::{EditorTestHarness, HarnessOptions};
 use crossterm::event::{KeyCode, KeyModifiers};
 use fresh::config::Config;
 use fresh::config_io::DirectoryContext;
+use fresh::model::filesystem::Canonical;
 use fresh::services::recovery::{RecoveryChunk, RecoveryStorage};
 use std::path::{Path, PathBuf};
 use tempfile::TempDir;
@@ -100,7 +101,7 @@ fn plant_legacy_entry(store: &Path, id: &str, path: Option<&Path>, text: &str) {
 #[test]
 fn an_earlier_versions_daemon_store_is_read() {
     let (_temp, project, dir_context) = project();
-    let file = project.join("a.txt").canonicalize().unwrap();
+    let file = project.join("a.txt").canonical().unwrap();
     let old = dir_context
         .recovery_dir()
         .join("sessions")
@@ -126,7 +127,7 @@ fn an_earlier_versions_daemon_store_is_read() {
 fn an_earlier_versions_direct_launch_store_is_read() {
     let (_temp, project, dir_context) = project();
     let old = dir_context.recovery_dir().join("default").join(
-        fresh::workspace::encode_path_for_filename(&project.canonicalize().unwrap()),
+        fresh::workspace::encode_path_for_filename(&project.canonical().unwrap()),
     );
     plant_legacy_entry(&old, "unsaved_old", None, "LEGACY-SCRATCH");
 
@@ -226,7 +227,7 @@ fn with_hot_exit_off_a_closed_windows_work_survives_the_exit() {
     let other = harness
         .editor_mut()
         .create_window_at(other_root.clone(), "other".to_string());
-    harness.editor_mut().set_active_window(other);
+    harness.editor_mut().set_active_window(other.clone());
     harness.render().unwrap();
     harness.new_buffer().unwrap();
     harness.type_text("CLOSED-WINDOW-WORK").unwrap();

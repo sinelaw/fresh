@@ -12,9 +12,11 @@
 //! 3. The workspace file could not be parsed, so a *new* workspace identity
 //!    was minted beside it and the old record abandoned.
 
+use crate::common::global_state::isolated_dir_context;
 use crate::common::harness::{EditorTestHarness, HarnessOptions};
 use fresh::config::Config;
 use fresh::config_io::DirectoryContext;
+use fresh::model::filesystem::Canonical;
 use fresh::workspace::Workspace;
 use std::path::Path;
 use tempfile::TempDir;
@@ -87,7 +89,8 @@ fn a_session_with_hot_exit_off_shows_the_kept_buffer() {
     let temp = TempDir::new().unwrap();
     let project = temp.path().join("project");
     std::fs::create_dir(&project).unwrap();
-    let dir_context = DirectoryContext::for_testing(temp.path());
+    // Saves and boot discovery in one data dir, as in a real run.
+    let (dir_context, _pin) = isolated_dir_context(temp.path());
     std::fs::create_dir_all(dir_context.workspaces_dir()).unwrap();
 
     seed_unsaved_buffer(&project, &dir_context);
@@ -108,7 +111,8 @@ fn a_session_that_cannot_list_the_store_keeps_the_record() {
     let temp = TempDir::new().unwrap();
     let project = temp.path().join("project");
     std::fs::create_dir(&project).unwrap();
-    let dir_context = DirectoryContext::for_testing(temp.path());
+    // Saves and boot discovery in one data dir, as in a real run.
+    let (dir_context, _pin) = isolated_dir_context(temp.path());
     std::fs::create_dir_all(dir_context.workspaces_dir()).unwrap();
 
     seed_unsaved_buffer(&project, &dir_context);
@@ -153,15 +157,15 @@ fn a_workspace_file_that_cannot_be_parsed_is_not_abandoned() {
     let temp = TempDir::new().unwrap();
     let project = temp.path().join("project");
     std::fs::create_dir(&project).unwrap();
-    let dir_context = DirectoryContext::for_testing(temp.path());
+    // Saves and boot discovery in one data dir, as in a real run.
+    let (dir_context, _pin) = isolated_dir_context(temp.path());
     std::fs::create_dir_all(dir_context.workspaces_dir()).unwrap();
 
     seed_unsaved_buffer(&project, &dir_context);
 
-    // `Workspace::save` names its file from the process-wide data dir
-    // (`get_workspaces_dir`), which every test in this binary shares, so
-    // count only the files whose encoded-root prefix is this project's.
-    let canonical = project.canonicalize().unwrap_or_else(|_| project.clone());
+    // `Workspace::save` names its file from the pinned data dir
+    // (`get_workspaces_dir`); count only this project's files.
+    let canonical = project.canonical().unwrap_or_else(|_| project.clone());
     let prefix = format!(
         "{}.",
         fresh::workspace::encode_path_for_filename(&canonical)

@@ -742,12 +742,16 @@ fn osc_with_payload_in_same_burst_is_not_flushable() {
 fn osc_split_right_after_introducer_still_swallowed_when_payload_follows() {
     // Read boundary lands exactly after `ESC ]` but the payload follows before
     // the stream goes idle (so the caller never invokes `flush`): the reply
-    // must still be swallowed whole. This is the split the idle-flush rule
-    // must not break: flushing is the caller's idle-time decision, and mere
-    // parsing of the two prefix bytes must not emit anything by itself.
+    // must still be read whole, as the color it reports, and none of it as
+    // keys. This is the split the idle-flush rule must not break: flushing
+    // is the caller's idle-time decision, and mere parsing of the two prefix
+    // bytes must not emit anything by itself.
     let mut p = InputParser::new();
     assert!(p.parse(b"\x1b]").is_empty());
-    assert!(p.parse(b"11;rgb:2e2e/3434/3636\x07").is_empty());
+    assert_eq!(
+        p.parse(b"11;rgb:2e2e/3434/3636\x07"),
+        vec![Event::Color(ColorReport::Background((0x2e, 0x34, 0x36)))]
+    );
     assert_eq!(
         keys(&p.parse(b"a")),
         vec![(KeyCode::Char('a'), KeyModifiers::empty())]
@@ -1377,8 +1381,66 @@ fn osc_replies_are_swallowed_not_emitted_as_text() {
     let mut p = InputParser::new();
     // ST-terminated (`ESC \`).
     assert!(p.parse(b"\x1b]52;c;SGVsbG8=\x1b\\").is_empty());
-    // BEL-terminated (legacy OSC).
-    assert!(p.parse(b"\x1b]11;rgb:2e2e/3434/3636\x07").is_empty());
+    // BEL-terminated (legacy OSC): a colour reply is read as one, and nothing
+    // of it is typed.
+    assert_eq!(
+        p.parse(b"\x1b]11;rgb:2e2e/3434/3636\x07"),
+        vec![Event::Color(ColorReport::Background((0x2e, 0x34, 0x36)))]
+    );
+}
+
+/// The terminal's answers about its colours are read as colours, in any of
+/// the forms terminals give them, split across reads anywhere.
+#[test]
+fn colour_replies_are_read() {
+    let mut p = InputParser::new();
+    assert_eq!(
+        p.parse(b"\x1b]10;rgb:ffff/8080/0000\x1b\\"),
+        vec![Event::Color(ColorReport::Foreground((255, 128, 0)))]
+    );
+    // Two hex digits a channel, and one.
+    assert_eq!(
+        p.parse(b"\x1b]11;rgb:10/20/30\x07\x1b]10;rgb:f/0/8\x07"),
+        vec![
+            Event::Color(ColorReport::Background((0x10, 0x20, 0x30))),
+            Event::Color(ColorReport::Foreground((255, 0, 136))),
+        ]
+    );
+    // With an alpha part.
+    assert_eq!(
+        p.parse(b"\x1b]11;rgba:0000/0000/0000/ffff\x1b\\"),
+        vec![Event::Color(ColorReport::Background((0, 0, 0)))]
+    );
+    // Split at every byte.
+    let reply = b"\x1b]11;rgb:fefe/fdfd/fcfc\x1b\\";
+    let mut events = Vec::new();
+    for b in reply {
+        events.extend(p.parse(std::slice::from_ref(b)));
+    }
+    assert_eq!(
+        events,
+        vec![Event::Color(ColorReport::Background((254, 253, 252)))]
+    );
+    // A key after it is a key.
+    assert_eq!(
+        keys(&p.parse(b"x")),
+        vec![(KeyCode::Char('x'), KeyModifiers::NONE)]
+    );
+}
+
+/// Other strings, and colour strings that are not answers, are no colours.
+#[test]
+fn other_strings_are_no_colours() {
+    let mut p = InputParser::new();
+    for seq in [
+        &b"\x1b]12;rgb:ffff/ffff/ffff\x07"[..], // the cursor's: not asked
+        &b"\x1b]11;?\x07"[..],                  // a question, not an answer
+        &b"\x1b]11;rgb:ff/ff\x07"[..],          // two channels
+        &b"\x1b]11;rgb:fffff/0/0\x07"[..],      // five digits
+        &b"\x1bP11;rgb:ff/ff/ff\x1b\\"[..],     // a DCS, not an OSC
+    ] {
+        assert!(p.parse(seq).is_empty(), "{seq:02x?}");
+    }
 }
 
 #[test]

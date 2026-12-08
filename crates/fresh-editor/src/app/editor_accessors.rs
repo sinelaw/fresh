@@ -11,6 +11,8 @@
 //! orchestration.
 
 use super::*;
+use crate::app::board_motion::BoardMotions as _;
+use crate::app::tree_move_preview::TreeMovePreviews as _;
 
 impl Editor {
     /// Get a reference to the async bridge (if available)
@@ -443,7 +445,7 @@ impl Editor {
 
     /// Configure LSP server for a specific language
     pub fn set_lsp_config(&mut self, language: String, config: Vec<LspServerConfig>) {
-        let __active_id = self.active_window;
+        let __active_id = self.active_window.clone();
         if let Some(lsp) = self.windows.get_mut(&__active_id).map(|w| &mut w.lsp) {
             lsp.set_language_configs(language, config);
         }
@@ -479,7 +481,7 @@ impl Editor {
     ) -> fresh_core::WindowId {
         let root = self.working_dir().to_path_buf();
         let connection =
-            self.open_connection(crate::services::authority::Connection::plain(authority));
+            std::sync::Arc::new(crate::services::authority::Connection::plain(authority));
         self.attach_connection_at(connection, root)
     }
 
@@ -495,7 +497,7 @@ impl Editor {
         keepalive: Box<dyn std::any::Any + Send>,
         working_dir: std::path::PathBuf,
     ) -> fresh_core::WindowId {
-        let connection = self.open_connection(crate::services::authority::Connection {
+        let connection = std::sync::Arc::new(crate::services::authority::Connection {
             authority,
             keepalive: std::sync::Mutex::new(Some(keepalive)),
         });
@@ -515,11 +517,11 @@ impl Editor {
         // backend the user explicitly left.
         self.active_window_mut().authority_spec =
             crate::services::authority::SessionAuthoritySpec::Local;
-        let active = self.active_window;
-        let connection = self.open_connection(crate::services::authority::Connection::plain(
+        let active = self.active_window.clone();
+        let connection = std::sync::Arc::new(crate::services::authority::Connection::plain(
             crate::services::authority::Authority::local(trust, env),
         ));
-        self.set_session_connection(active, connection);
+        self.set_session_connection(active.clone(), connection);
         // The terminals are still shells inside the container just left; move them.
         self.move_window_terminals_to_its_authority(active);
         self.prune_connections();
@@ -548,36 +550,58 @@ impl Editor {
         // trusting/activating in the active project never leaks into them. The
         // active window owns `authority`; per-window LSP backends are
         // re-pointed from whatever authority that window will own.
-        let active_id = self.active_window;
-        let bg_roots: Vec<(fresh_core::WindowId, std::path::PathBuf)> = self
+        let active_id = self.active_window.clone();
+        let bg_roots: Vec<(fresh_core::WindowId, std::path::PathBuf, bool)> = self
             .windows
             .iter()
             .filter(|(id, _)| **id != active_id)
-            .map(|(id, w)| (*id, w.root.clone()))
+            .map(|(id, w)| {
+                let local = matches!(
+                    w.authority_spec,
+                    crate::services::authority::SessionAuthoritySpec::Local
+                );
+                (id.clone(), w.root.clone(), local)
+            })
             .collect();
+        let active_root = self.active_window().root.clone();
         // (root → its own fresh local connection) for every background window.
         let mut installs: Vec<(
             fresh_core::WindowId,
             std::sync::Arc<crate::services::authority::Connection>,
         )> = Vec::with_capacity(bg_roots.len() + 1);
-        for (id, root) in bg_roots {
+        for (id, root, local) in bg_roots {
             let scope = self.session_scope_for(&root);
-            let connection = self.open_connection(crate::services::authority::Connection::plain(
+            let connection = crate::services::authority::Connection::plain(
                 crate::services::authority::Authority::local_scoped(scope),
-            ));
+            );
+            // A remote session not connected yet holds a placeholder until
+            // it is (`promote_dormant_remote`, a reconnect).
+            let held = std::sync::Arc::clone(&self.windows[&id].connection);
+            let connection = if local {
+                self.adopt_connection_in_place_of(
+                    &held,
+                    std::sync::Arc::new(connection),
+                    &root,
+                    &id,
+                )
+            } else {
+                self.release_connection(&held);
+                self.open_connection(connection)
+            };
             installs.push((id, connection));
         }
-        installs.push((active_id, self.adopt_connection(connection)));
+        let held = std::sync::Arc::clone(&self.active_window().connection);
+        let active_connection = if std::sync::Arc::ptr_eq(&held, &connection) {
+            connection
+        } else {
+            self.adopt_connection_in_place_of(&held, connection, &active_root, &active_id)
+        };
+        drop(held);
+        installs.push((active_id, active_connection));
         // Re-point each window's LSP backend, then give the window its connection.
         for (id, connection) in installs {
             if let Some(w) = self.windows.get_mut(&id) {
-                let a = &connection.authority;
-                w.lsp
-                    .set_long_running_spawner(a.long_running_spawner.clone());
-                w.lsp.set_path_translation(a.path_translation.clone());
-                w.lsp.set_filesystem(a.filesystem.clone());
-                w.lsp.set_workspace_trust(a.workspace_trust.clone());
-                w.connection = std::sync::Arc::clone(&connection);
+                w.set_connection(connection);
             }
         }
         // Re-point quick-open's file provider at the now-active backend (the
@@ -603,7 +627,7 @@ impl Editor {
     /// The active window's id. The active session under the (in-progress)
     /// per-session model; today pinned to the single window.
     pub fn active_window_id(&self) -> fresh_core::WindowId {
-        self.active_window
+        self.active_window.clone()
     }
 
     /// Swap a *single* session's (window's) authority without a restart —
@@ -663,17 +687,22 @@ impl Editor {
         window_id: fresh_core::WindowId,
         connection: std::sync::Arc<crate::services::authority::Connection>,
     ) {
-        let connection = self.adopt_connection(connection);
+        let Some((root, held)) = self
+            .windows
+            .get(&window_id)
+            .map(|w| (w.root.clone(), std::sync::Arc::clone(&w.connection)))
+        else {
+            return;
+        };
+        if std::sync::Arc::ptr_eq(&held, &connection) {
+            return;
+        }
+        let connection = self.adopt_connection_in_place_of(&held, connection, &root, &window_id);
+        // The window's is the last reference: the prune below closes it.
+        drop(held);
         let is_active = self.active_window == window_id;
         if let Some(w) = self.windows.get_mut(&window_id) {
-            // Re-point this window's LSP backend, then hand it the connection.
-            let authority = &connection.authority;
-            let lsp = &mut w.lsp;
-            lsp.set_long_running_spawner(authority.long_running_spawner.clone());
-            lsp.set_path_translation(authority.path_translation.clone());
-            lsp.set_filesystem(authority.filesystem.clone());
-            lsp.set_workspace_trust(authority.workspace_trust.clone());
-            w.connection = connection;
+            w.set_connection(connection);
         }
         // Close what the window let go of, here so no call site can forget.
         self.prune_connections();
@@ -728,12 +757,58 @@ impl Editor {
         self.connections.register(connection).1
     }
 
-    /// Register a connection built elsewhere. The same `Arc` twice is a no-op.
+    /// The connection of a window at `root` — the registry's workspace
+    /// `stable_id`, when it is one — : `connection` (any backend) as a
+    /// client of the editor's workspace server, registered. The same
+    /// `Arc` twice is a no-op.
     pub(crate) fn adopt_connection(
         &mut self,
         connection: std::sync::Arc<crate::services::authority::Connection>,
+        root: &std::path::Path,
+        stable_id: &fresh_core::WindowId,
     ) -> std::sync::Arc<crate::services::authority::Connection> {
+        let connection = crate::workspace_server::editor_client::serve(
+            connection,
+            &self.workspace_server,
+            root,
+            stable_id,
+            Some(&self.config),
+        );
         self.connections.share(connection).1
+    }
+
+    /// [`Self::adopt_connection`] for a window that held `held` until now
+    /// (its backend reconnected, or it moved to another): it takes up its
+    /// new workspace in place of the one `held` served it.
+    pub(crate) fn adopt_connection_in_place_of(
+        &mut self,
+        held: &crate::services::authority::Connection,
+        connection: std::sync::Arc<crate::services::authority::Connection>,
+        root: &std::path::Path,
+        stable_id: &fresh_core::WindowId,
+    ) -> std::sync::Arc<crate::services::authority::Connection> {
+        let connection = crate::workspace_server::editor_client::serve_in_place_of(
+            held,
+            connection,
+            &self.workspace_server,
+            root,
+            stable_id,
+            Some(&self.config),
+        );
+        self.connections.share(connection).1
+    }
+
+    /// A window lets `connection` go: its workspace on the editor's
+    /// workspace server is released ([`editor_client::release`]). Hands
+    /// back the backend it was served over, for the window to take
+    /// elsewhere; none for a connection that is not a client of the server.
+    ///
+    /// [`editor_client::release`]: crate::workspace_server::editor_client::release
+    pub(crate) fn release_connection(
+        &self,
+        connection: &crate::services::authority::Connection,
+    ) -> Option<std::sync::Arc<crate::services::authority::Connection>> {
+        crate::workspace_server::editor_client::release(connection)
     }
 
     /// Register the connections of windows built before the registry existed.
@@ -756,13 +831,13 @@ impl Editor {
         }
     }
 
-    /// Whether `window_id` holds a live connection with a keepalive, rather than
-    /// a plain local backend or a dormant session's shell.
+    /// Whether `window_id` is on its remote backend (SSH, Kubernetes), rather
+    /// than a local one or a dormant session's local placeholder.
     #[cfg(feature = "plugins")]
-    pub(crate) fn window_connection_is_live(&self, window_id: fresh_core::WindowId) -> bool {
+    pub(crate) fn window_connection_is_live(&self, window_id: &fresh_core::WindowId) -> bool {
         self.windows
-            .get(&window_id)
-            .is_some_and(|w| w.connection.keepalive.lock().is_ok_and(|k| k.is_some()))
+            .get(window_id)
+            .is_some_and(|w| w.authority().session_spec().is_remote())
     }
 
     /// Adopt the now-active window's authority into the editor-wide caches,
@@ -826,7 +901,9 @@ impl Editor {
                 std::sync::Arc::new(crate::services::env_provider::EnvProvider::inactive()),
             ),
         ));
-        std::mem::replace(&mut self.active_window_mut().connection, placeholder)
+        let taken = std::mem::replace(&mut self.active_window_mut().connection, placeholder);
+        // The window lets its workspace go; the backend goes with it.
+        self.release_connection(&taken).unwrap_or(taken)
     }
 
     /// Run a blocking effect (filesystem writes/deletes, teardown I/O) off
@@ -872,11 +949,7 @@ impl Editor {
         &self.dir_context
     }
 
-    /// The currently active `Session`. Always `WindowId(1)` until
-    /// the multi-session migration step lands; until then this is
-    /// effectively a typed wrapper around `working_dir`. New code
-    /// should prefer this accessor so the eventual migration is a
-    /// no-op for the call site.
+    /// The currently active `Session`.
     ///
     /// Panics if the active session id is not present in the
     /// `sessions` map. That invariant is upheld by the constructor
@@ -902,7 +975,7 @@ impl Editor {
 
     /// The active session's id.
     pub fn active_session_id(&self) -> fresh_core::WindowId {
-        self.active_window
+        self.active_window.clone()
     }
 
     /// True iff the editor-global dock is open AND currently holds
@@ -971,7 +1044,7 @@ impl Editor {
     pub fn dormant_remote_sessions_for_test(&self) -> Vec<(fresh_core::WindowId, String)> {
         self.dormant_remote
             .iter()
-            .map(|(id, d)| (*id, d.label.clone()))
+            .map(|(id, d)| (id.clone(), d.label.clone()))
             .collect()
     }
 
@@ -1019,27 +1092,11 @@ impl Editor {
         self.last_watch_response_for_test.as_ref()
     }
 
-    /// Inject an mtime entry into the active session's mod-time
-    /// cache. Used by tests to populate `Window.file_mod_times`
-    /// without going through real file I/O. (Pre-0b this was
-    /// reaching the warm-swap stash; post-0b it's a direct
-    /// insert into the active window's cache.)
-    #[doc(hidden)]
-    pub fn insert_mtime_for_test(&mut self, path: std::path::PathBuf, t: std::time::SystemTime) {
-        self.file_mod_times_mut().insert(path, t);
-    }
-
-    /// Whether the active session's mtime cache contains `path`.
-    #[doc(hidden)]
-    pub fn has_mtime_for_test(&self, path: &std::path::Path) -> bool {
-        self.file_mod_times().contains_key(path)
-    }
-
     /// Mutable access to the active session. Used by lifecycle code
     /// that re-targets per-session state (renaming, etc.). Same
     /// panic invariant as `active_window()`.
     pub fn active_window_mut(&mut self) -> &mut crate::app::window::Window {
-        let id = self.active_window;
+        let id = self.active_window.clone();
         self.windows
             .get_mut(&id)
             .expect("active_window id must be a member of sessions")
@@ -1156,21 +1213,6 @@ impl Editor {
         &mut self.active_window_mut().chrome_layout
     }
 
-    // --- semantic accessors for the web/GUI chrome (read-only projections) ---
-
-    /// The menu-bar state (which menu is open, highlighted item, condition
-    /// context for `when`/checkbox evaluation).
-    pub(crate) fn menu_state(&self) -> &crate::view::ui::MenuState {
-        &self.menu_state
-    }
-
-    /// The keybinding accelerator for an action (e.g. "Ctrl+S"), if any.
-    pub(crate) fn accelerator_for(&self, action: &str) -> Option<String> {
-        self.keybindings.read().ok().and_then(|kb| {
-            kb.find_keybinding_for_action(action, crate::input::keybindings::KeyContext::Normal)
-        })
-    }
-
     /// Active window's utility-dock panel-id → buffer-id map.
     /// Each window owns its own dock; switching windows shows a
     /// different (possibly empty) dock.
@@ -1181,22 +1223,6 @@ impl Editor {
     /// Mutable handle to the active window's panel-id map.
     pub(crate) fn panel_ids_mut(&mut self) -> &mut std::collections::HashMap<String, BufferId> {
         &mut self.active_window_mut().panel_ids
-    }
-
-    /// Active window's open-file mtime cache. Auto-revert only
-    /// fires for files in the active window — dormant windows
-    /// keep their mtime snapshot until the next dive.
-    pub(crate) fn file_mod_times(
-        &self,
-    ) -> &std::collections::HashMap<std::path::PathBuf, std::time::SystemTime> {
-        &self.active_window().file_mod_times
-    }
-
-    /// Mutable handle to the active window's mtime cache.
-    pub(crate) fn file_mod_times_mut(
-        &mut self,
-    ) -> &mut std::collections::HashMap<std::path::PathBuf, std::time::SystemTime> {
-        &mut self.active_window_mut().file_mod_times
     }
 
     /// Active window's file-explorer view (`None` if it's never been
@@ -1226,9 +1252,9 @@ impl Editor {
     /// Every open window's id, ascending. `windows` is a `HashMap`, so
     /// shutdown work that touches every workspace needs an order of its own to
     /// be reproducible.
-    pub(crate) fn window_ids_sorted(&self) -> Vec<fresh_core::WindowId> {
-        let mut ids: Vec<_> = self.windows.keys().copied().collect();
-        ids.sort_by_key(|id| id.0);
+    pub fn window_ids_sorted(&self) -> Vec<fresh_core::WindowId> {
+        let mut ids: Vec<_> = self.windows.keys().cloned().collect();
+        ids.sort();
         ids
     }
 
@@ -1254,7 +1280,7 @@ impl Editor {
             tracing::warn!("with_window_retargeted: unknown window id {window_id}");
             return f(self);
         }
-        let previous = self.active_window;
+        let previous = self.active_window.clone();
         self.active_window = window_id;
         let out = f(self);
         self.active_window = previous;
@@ -1388,7 +1414,7 @@ impl Editor {
     /// terminal buffer regardless of any remote authority attached to the
     /// window. If the buffer has since been closed, report that instead.
     pub fn show_self_update_output(&mut self) {
-        if let Some((window, buffer)) = self.self_update_output {
+        if let Some((window, buffer)) = self.self_update_output.clone() {
             let exists = self
                 .windows
                 .get(&window)

@@ -265,6 +265,12 @@ mod tests {
         let handle =
             PluginThreadHandle::spawn(std::sync::Arc::new(fresh_core::services::NoopServiceBridge))
                 .unwrap();
+        // As the editor does: plugins load into a named window.
+        handle
+            .state_snapshot_handle()
+            .write()
+            .unwrap()
+            .active_window_id = Some(fresh_core::WindowId::from_string("1"));
         let (errors, discovered) =
             handle.load_plugins_from_dir_with_config(dir, &std::collections::HashMap::new());
         assert!(errors.is_empty(), "{errors:?}");

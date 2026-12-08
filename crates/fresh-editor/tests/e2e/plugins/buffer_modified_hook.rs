@@ -6,6 +6,7 @@
 use crate::common::harness::{copy_plugin_lib, EditorTestHarness};
 use crossterm::event::{KeyCode, KeyModifiers};
 use fresh::config::Config;
+use fresh::model::filesystem::Canonical;
 use std::fs;
 
 const PROBE_PLUGIN: &str = r#"
@@ -30,7 +31,7 @@ editor.setStatus("probe loaded");
 
 fn harness_with_probe(text: &str) -> (EditorTestHarness, tempfile::TempDir) {
     let dir = tempfile::TempDir::new().unwrap();
-    let root = dir.path().canonicalize().unwrap();
+    let root = dir.path().canonical().unwrap();
     harness_with_probe_in(root, "notes.txt", text, Config::default(), dir)
 }
 
@@ -170,7 +171,7 @@ done
 #[cfg(unix)]
 fn lsp_code_action_fires_buffer_modified() {
     let dir = tempfile::TempDir::new().unwrap();
-    let root = dir.path().canonicalize().unwrap();
+    let root = dir.path().canonical().unwrap();
     let script = code_action_lsp_script(&root);
     let log = root.join("lsp_methods.log");
 

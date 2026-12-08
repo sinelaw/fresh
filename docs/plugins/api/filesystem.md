@@ -16,6 +16,10 @@ or the local host for a `LocalPath`).
 The path may be a file or a directory. Use `fileStat` for more detailed
 information.
 
+The web client answers with a promise of the same value (its files
+are the workspace server's), so a plugin that runs there awaits it;
+awaiting the editor's answer costs nothing.
+
 ```typescript
 fileExists(path: string | LocalPath | WindowPath | AuthorityPath): boolean;
 ```
@@ -28,6 +32,10 @@ The file is read as a UTF-8 string. Returns `null` if the file does not
 exist, cannot be read, or is not valid UTF-8, so binary files cannot be
 read this way.
 
+The web client answers with a promise of the same value (its files
+are the workspace server's), so a plugin that runs there awaits it;
+awaiting the editor's answer costs nothing.
+
 ```typescript
 readFile(path: string | LocalPath | WindowPath | AuthorityPath): string | null;
 ```
@@ -37,6 +45,11 @@ readFile(path: string | LocalPath | WindowPath | AuthorityPath): string | null;
 Write file contents to a NEW file on the path's filesystem. Parent
 directories are created as needed. Returns false if the path already
 exists — use `replaceFile` to replace a file deliberately.
+
+
+The web client answers with a promise of the same value (its files
+are the workspace server's), so a plugin that runs there awaits it;
+awaiting the editor's answer costs nothing.
 
 ```typescript
 writeFile(path: string | LocalPath | WindowPath | AuthorityPath, content: string): boolean;
@@ -58,6 +71,10 @@ user asked for again. The write is atomic: the content goes to a temp
 file which is renamed over the destination, so a reader sees either the
 old file or the new one, never a partial one.
 
+The web client answers with a promise of the same value (its files
+are the workspace server's), so a plugin that runs there awaits it;
+awaiting the editor's answer costs nothing.
+
 ```typescript
 replaceFile(path: string | LocalPath | WindowPath | AuthorityPath, content: string): boolean;
 ```
@@ -77,6 +94,10 @@ for (const e of entries) {
   const fullPath = editor.pathJoin("/home/user", e.name);
 }
 ```
+
+The web client answers with a promise of the same value (its files
+are the workspace server's), so a plugin that runs there awaits it;
+awaiting the editor's answer costs nothing.
 
 ```typescript
 readDir(path: string | LocalPath | WindowPath | AuthorityPath): DirEntry[];
@@ -110,6 +131,10 @@ Create a directory (and all parent directories) recursively on the
 path's filesystem. Returns true if the directory was created or already
 exists.
 
+The web client answers with a promise of the same value (its files
+are the workspace server's), so a plugin that runs there awaits it;
+awaiting the editor's answer costs nothing.
+
 ```typescript
 createDir(path: string | LocalPath | WindowPath | AuthorityPath): boolean;
 ```
@@ -121,6 +146,10 @@ Get file stat information
 Follows symlinks. Returns `null` for a path that does not exist rather than
 throwing. Otherwise returns `{ isFile, isDir, size, readonly }`, with `size`
 in bytes.
+
+The web client answers with a promise of the same value (its files
+are the workspace server's), so a plugin that runs there awaits it;
+awaiting the editor's answer costs nothing.
 
 ```typescript
 fileStat(path: string | LocalPath | WindowPath | AuthorityPath): unknown;
@@ -270,7 +299,7 @@ Construct a `WindowPath` — a path that resolves on a specific window's
 authority filesystem, regardless of which window is focused.
 
 ```typescript
-windowPath(windowId: number, path: string): WindowPath;
+windowPath(windowId: WindowId, path: string): WindowPath;
 ```
 
 ### `authorityPath`
@@ -319,6 +348,10 @@ unwatchPath(handle: number): boolean;
 ### `getEnv`
 
 Get an environment variable
+
+The web client answers with a promise of the same value (the
+workspace server's environment, where its programs run), so a plugin
+that runs there awaits it; awaiting the editor's answer costs nothing.
 
 ```typescript
 getEnv(name: string): string | null;
@@ -500,6 +533,10 @@ component, and a key may not be empty or start with a dot; otherwise
 nothing is written and false is returned. Use this instead of
 hand-rolling a temp-file-and-rename dance in a directory of your own.
 
+The web client keeps the state as read when its plugins load: it
+answers these at once and writes through to its server, dropping a
+value the server refuses once it says so.
+
 ```typescript
 stateSet(namespace: string, key: string, value: string): boolean;
 ```
@@ -578,7 +615,7 @@ The state is per plugin. It follows the session across saves and
 restores instead of applying globally.
 
 ```typescript
-setWindowState(key: string, value: unknown, windowId?: number | null): boolean;
+setWindowState(key: string, value: unknown, windowId?: WindowId | null): boolean;
 ```
 
 | Parameter | Description |
@@ -707,7 +744,7 @@ clearRemoteIndicatorState(): void;
 ### `openMachine`
 
 Open a machine to read without attaching it to a window.
- `{ kind: "window", window?: number }` borrows a window's own authority
+ `{ kind: "window", window?: WindowId }` borrows a window's own authority
  (the active window's when `window` is omitted): `run` on it runs where
  that window's files are, whichever window is active.
  `{ kind: "ssh" | "kubectl-exec", ... }` connects to a machine nothing is
@@ -717,7 +754,7 @@ Open a machine to read without attaching it to a window.
 ```typescript
 openMachine(spec: {
   kind: "window";
-  window?: number;
+  window?: WindowId;
 } | RemoteAgentTransport | AuthorityPayload): Promise<FreshMachine>;
 ```
 

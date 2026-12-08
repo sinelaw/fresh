@@ -2,6 +2,7 @@ use crate::common::git_test_helper::GitTestRepo;
 use crate::common::harness::EditorTestHarness;
 use crossterm::event::{KeyCode, KeyModifiers};
 use fresh::config::Config;
+use fresh::model::filesystem::Canonical;
 use fresh_editor_core::model::host_path::PathStyle;
 use std::fs;
 
@@ -2298,7 +2299,7 @@ fn test_file_explorer_new_file_creates_missing_parent_directories() {
     // Canonicalize: the editor stores the resolved path, so on platforms that
     // reach the temp dir through a symlink (macOS) or spell it differently
     // (Windows verbatim prefixes) the raw handout compares unequal.
-    let project_root = harness.project_dir().unwrap().canonicalize().unwrap();
+    let project_root = harness.project_dir().unwrap().canonical().unwrap();
 
     harness.editor_mut().focus_file_explorer();
     harness.wait_for_file_explorer().unwrap();
@@ -3193,7 +3194,7 @@ fn test_saving_gitignore_reloads_ignore_patterns() {
     let mut harness = EditorTestHarness::with_temp_project(120, 40).unwrap();
     // Canonicalize so path comparisons match the tree's internal form on
     // macOS (tempdirs live under /var/folders → /private/var/folders).
-    let project_root = harness.project_dir().unwrap().canonicalize().unwrap();
+    let project_root = harness.project_dir().unwrap().canonical().unwrap();
 
     // Start with a .gitignore that does NOT match .target_file.
     let gitignore_path = project_root.join(".gitignore");
@@ -3253,7 +3254,7 @@ fn test_saving_gitignore_reloads_ignore_patterns() {
 #[test]
 fn test_saving_nested_gitignore_reloads_for_that_dir() {
     let mut harness = EditorTestHarness::with_temp_project(120, 40).unwrap();
-    let project_root = harness.project_dir().unwrap().canonicalize().unwrap();
+    let project_root = harness.project_dir().unwrap().canonical().unwrap();
     let subdir = project_root.join("subdir");
     fs::create_dir(&subdir).unwrap();
 
@@ -3310,12 +3311,35 @@ fn test_saving_nested_gitignore_reloads_for_that_dir() {
     );
 }
 
-/// External edits to a .gitignore must be picked up by the file-tree poll,
-/// and deleting a .gitignore must drop its rules.
+/// Advance past the file explorer's poll interval and poll: the explorer's
+/// folders and `.gitignore`s are then watched by the workspace server.
+fn follow_file_tree(harness: &mut EditorTestHarness) {
+    harness.advance_time(std::time::Duration::from_secs(5));
+    harness.editor_mut().poll_file_tree_changes();
+}
+
+/// Poll the file explorer until `done` (the workspace server's watches look
+/// every 500ms of real time), for at most ten seconds.
+fn poll_file_tree_until(
+    harness: &mut EditorTestHarness,
+    done: impl Fn(&EditorTestHarness) -> bool,
+) -> bool {
+    for _ in 0..500 {
+        harness.editor_mut().poll_file_tree_changes();
+        if done(harness) {
+            return true;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    false
+}
+
+/// External edits to a .gitignore must be picked up through the workspace
+/// server's watches, and deleting a .gitignore must drop its rules.
 #[test]
 fn test_external_gitignore_edit_and_delete_reload_via_poll() {
     let mut harness = EditorTestHarness::with_temp_project(120, 40).unwrap();
-    let project_root = harness.project_dir().unwrap().canonicalize().unwrap();
+    let project_root = harness.project_dir().unwrap().canonical().unwrap();
 
     let gitignore_path = project_root.join(".gitignore");
     fs::write(&gitignore_path, "foo.txt\n").unwrap();
@@ -3342,44 +3366,40 @@ fn test_external_gitignore_edit_and_delete_reload_via_poll() {
         "initial: bar.txt should not be gitignored"
     );
 
-    // Sleep past typical 1s mtime granularity so the edit produces a distinct
-    // mtime. External write + poll tick.
+    follow_file_tree(&mut harness);
+    // Sleep past typical 1s mtime granularity so the edit (of the same size)
+    // produces a distinct mtime.
     std::thread::sleep(std::time::Duration::from_millis(1100));
     fs::write(&gitignore_path, "bar.txt\n").unwrap();
-    harness.advance_time(std::time::Duration::from_secs(5));
-    harness.editor_mut().poll_file_tree_changes();
-
+    assert!(
+        poll_file_tree_until(&mut harness, |h| check(h, "bar.txt")),
+        "after external edit: bar.txt should be gitignored"
+    );
     assert!(
         !check(&harness, "foo.txt"),
         "after external edit: foo.txt should be visible"
     );
-    assert!(
-        check(&harness, "bar.txt"),
-        "after external edit: bar.txt should be gitignored"
-    );
 
     // Delete .gitignore — the dropped entry should no longer filter anything.
     fs::remove_file(&gitignore_path).unwrap();
-    harness.advance_time(std::time::Duration::from_secs(5));
-    harness.editor_mut().poll_file_tree_changes();
-
+    assert!(
+        poll_file_tree_until(&mut harness, |h| !check(h, "bar.txt")),
+        "after delete: bar.txt should be visible"
+    );
     assert!(
         !check(&harness, "foo.txt"),
         "after delete: foo.txt should be visible"
     );
-    assert!(
-        !check(&harness, "bar.txt"),
-        "after delete: bar.txt should be visible"
-    );
 }
 
 /// Creating a .gitignore externally in an already-expanded directory must
-/// be picked up by the poll: the dir's mtime bumps, refresh_node re-lists,
-/// and the rules for that dir get loaded for the first time.
+/// be picked up: the workspace server's watch of the dir says it changed,
+/// the explorer lists it again, and the rules for that dir get loaded for
+/// the first time.
 #[test]
 fn test_externally_creating_gitignore_loads_rules_via_poll() {
     let mut harness = EditorTestHarness::with_temp_project(120, 40).unwrap();
-    let project_root = harness.project_dir().unwrap().canonicalize().unwrap();
+    let project_root = harness.project_dir().unwrap().canonical().unwrap();
 
     fs::write(project_root.join("foo.txt"), "").unwrap();
 
@@ -3399,42 +3419,23 @@ fn test_externally_creating_gitignore_loads_rules_via_poll() {
         0
     );
 
-    // Prime the dir-mtime store so the later change is detected as a
-    // difference, not as a first-sighting. Two ticks: spawn + receive.
-    harness.advance_time(std::time::Duration::from_secs(5));
-    harness.editor_mut().poll_file_tree_changes();
-    std::thread::sleep(std::time::Duration::from_millis(50));
-    harness.advance_time(std::time::Duration::from_secs(5));
-    harness.editor_mut().poll_file_tree_changes();
+    // The root is watched from here on.
+    follow_file_tree(&mut harness);
 
     // Externally create a .gitignore that matches foo.txt. Sleep past 1s
     // filesystem mtime granularity so the parent dir's mtime is distinguishable.
     std::thread::sleep(std::time::Duration::from_millis(1100));
     fs::write(project_root.join(".gitignore"), "foo.txt\n").unwrap();
 
-    // First tick spawns the bg dir-poll; subsequent ticks process its
-    // results (where refresh_node + reload-gitignore runs). Advance time
-    // past the poll interval on every iteration so the guard lets us in.
     let foo = project_root.join("foo.txt");
-    let mut picked_up = false;
-    for _ in 0..50 {
-        harness.advance_time(std::time::Duration::from_secs(5));
-        harness.editor_mut().poll_file_tree_changes();
-        if harness
+    assert!(
+        poll_file_tree_until(&mut harness, |h| h
             .editor()
             .file_explorer()
             .unwrap()
             .ignore_patterns()
-            .is_ignored(&foo, false)
-        {
-            picked_up = true;
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(20));
-    }
-    assert!(
-        picked_up,
-        "new .gitignore should be loaded via dir-mtime poll + refresh path"
+            .is_ignored(&foo, false)),
+        "new .gitignore should be loaded when the server says its folder changed"
     );
 }
 
@@ -3628,7 +3629,8 @@ fn test_file_explorer_click_markdown_enter_does_not_modify_buffer() {
 }
 
 /// Test that git status markers clear after an external commit.
-/// The editor polls `.git/index` mtime and refreshes decorations automatically.
+/// The workspace server watches `.git/index` for the file explorer, which
+/// refreshes decorations when it changes.
 /// Regression test for https://github.com/sinelaw/fresh/issues/1431
 #[test]
 #[cfg_attr(windows, ignore)]
@@ -3661,13 +3663,16 @@ fn test_file_explorer_git_markers_clear_after_external_commit() {
         })
         .unwrap();
 
-    // Ensure the current .git/index mtime is recorded by the file tree poller.
+    // Find the repository's .git/index (in the background) and watch it: it
+    // is watched once found.
     harness.advance_time(std::time::Duration::from_secs(5));
     harness.editor_mut().poll_file_tree_changes();
+    harness
+        .wait_until(|h| !h.editor().active_window().watched_git_indexes.is_empty())
+        .unwrap();
 
-    // Snapshot the seeded .git/index mtime. This is the value the poller just
-    // recorded; the external commit below must yield a *different* mtime for
-    // the change to be detected.
+    // Snapshot the watched .git/index mtime. The external commit below must
+    // yield a *different* (size, mtime) for the change to be detected.
     let index_path = repo.path.join(".git").join("index");
     let seeded_mtime = fs::metadata(&index_path).unwrap().modified().unwrap();
 
@@ -3678,11 +3683,10 @@ fn test_file_explorer_git_markers_clear_after_external_commit() {
 
     // Force .git/index to a deterministically newer mtime. Relying on the real
     // post-commit mtime is flaky: on filesystems with coarse mtime granularity
-    // the commit can land in the same tick as the seeded value, so the poller
+    // the commit can land in the same tick as the watched value, so the watch
     // never observes a change and the test hangs (the TIMEOUT this regression
     // test was failing with). Setting the mtime explicitly removes any
-    // dependence on wall-clock timing or filesystem resolution — no
-    // `thread::sleep` and no real-time waiting.
+    // dependence on wall-clock timing or filesystem resolution.
     let bumped = seeded_mtime + std::time::Duration::from_secs(10);
     std::fs::File::options()
         .write(true)
@@ -3691,12 +3695,8 @@ fn test_file_explorer_git_markers_clear_after_external_commit() {
         .set_modified(bumped)
         .unwrap();
 
-    // Advance time past poll interval — poll_file_tree_changes now also
-    // checks .git/index mtime and fires the plugin hook on change.
-    harness.advance_time(std::time::Duration::from_secs(5));
-
-    // wait_until drives the editor tick loop; the integrated git index
-    // check inside poll_file_tree_changes detects the mtime change.
+    // wait_until drives the editor tick loop; poll_file_tree_changes takes
+    // the server's word that the index changed and tells the git explorer.
     harness
         .wait_until(|h| {
             let screen = h.screen_to_string();

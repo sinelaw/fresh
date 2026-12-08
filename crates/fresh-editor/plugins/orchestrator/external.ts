@@ -7,7 +7,7 @@
 import { LOCAL_AUTHORITY } from "../lib/open_outside.ts";
 import { type LivePlan, type LiveSession, liveDetail, livePlan, liveSource, liveWhere, unrepresented } from "../lib/live_sessions.ts";
 import { DATE_BUCKETS, type DateBucket, type DockStore, FOLDER_NODE_PREFIX, folderById, folderNodeKey, loadExpanded, saveExpanded } from "./dock_store.ts";
-import { type Sessions, allSessions } from "./sessions.ts";
+import { type Sessions, allSessions, ownsWindow } from "./sessions.ts";
 import { type AgentSession } from "./types.ts";
 import { agoText } from "./util.ts";
 
@@ -242,9 +242,9 @@ export function externalUnrepresented(xs: ExternalSessions): LiveSession[] {
   const roots: string[] = [];
   const remoteRoots: { host: string; root: string }[] = [];
   for (const s of allSessions(xs.sessions)) {
-    if (s.id > 0 && !s.remote) roots.push(s.root);
+    if (ownsWindow(s.id) && !s.remote) roots.push(s.root);
     // A session taken over on its SSH host is that host's workspace now.
-    if (s.id > 0 && s.remote?.kind === "ssh") remoteRoots.push({ host: s.remote.detail, root: s.root });
+    if (ownsWindow(s.id) && s.remote?.kind === "ssh") remoteRoots.push({ host: s.remote.detail, root: s.root });
   }
   return unrepresented(xs.list, roots, editor.getDataDir(), remoteRoots)
     .sort((a, b) => (xs.order.get(a.key) ?? 0) - (xs.order.get(b.key) ?? 0));
@@ -265,11 +265,11 @@ function teleportedMap(): Record<string, string> {
   return v && typeof v === "object" ? { ...(v as Record<string, string>) } : {};
 }
 
-export function rememberTeleport(xs: ExternalSessions, cloudId: string, stableId: string): void {
+export function rememberTeleport(xs: ExternalSessions, cloudId: string, workspace: WindowId): void {
   const map = teleportedMap();
-  map[cloudId] = stableId;
+  map[cloudId] = workspace;
   // Forget copies whose workspace is gone, so the record stays small.
-  const live = new Set([...allSessions(xs.sessions)].map((w) => w.stableId).filter(Boolean));
+  const live = new Set<string>([...allSessions(xs.sessions)].map((w) => w.id).filter(ownsWindow));
   for (const [k, v] of Object.entries(map)) if (!live.has(v) && k !== cloudId) delete map[k];
   editor.setGlobalState(TELEPORTED_KEY, map);
 }
@@ -292,9 +292,9 @@ export function externalFolderOf(xs: ExternalSessions, key: string): string | nu
 /** The workspace a cloud session was teleported into, while it exists. */
 export function teleportedWorkspace(xs: ExternalSessions, s: LiveSession): AgentSession | undefined {
   if (s.source !== "claude-cloud") return undefined;
-  const stableId = teleportedMap()[s.id];
-  if (!stableId) return undefined;
-  return [...allSessions(xs.sessions)].find((w) => w.id > 0 && w.stableId === stableId);
+  const workspace = teleportedMap()[s.id];
+  if (!workspace) return undefined;
+  return [...allSessions(xs.sessions)].find((w) => ownsWindow(w.id) && w.id === workspace);
 }
 
 // Where the session is — a card's second line, and search text — or, for a
@@ -339,9 +339,9 @@ export function isOpenableUrl(url: string): boolean {
   return /^(https?|claude):\/\/[^\s\x00-\x1f\x7f]+$/i.test(url);
 }
 
-// Whether this computer is Windows, as the environment or its machine says.
+// Whether this computer is Windows, as its machine says.
 export function onWindows(): boolean {
-  return editor.getEnv("OS") === "Windows_NT" || hostPlatform === "windows";
+  return hostPlatform === "windows";
 }
 
 // The programs that open a URL with the platform's opener, each as argv:
@@ -377,7 +377,7 @@ export function externalPlan(xs: ExternalSessions, s: LiveSession): LivePlan {
     dataDir: editor.getDataDir(),
     claude: xs.commands.claude,
     codex: xs.commands.codex,
-    windows: editor.getEnv("OS") === "Windows_NT",
+    windows: onWindows(),
   }, false);
 }
 

@@ -18,6 +18,7 @@ use crate::common::dormant_ssh::{hanging_fake_ssh_on_path, isolated_dir_context}
 use crate::common::launch_form;
 use crate::common::harness::{copy_plugin, copy_plugin_lib, EditorTestHarness, HarnessOptions};
 use crossterm::event::{KeyCode, KeyModifiers};
+use fresh::model::filesystem::Canonical;
 
 #[test]
 fn ssh_submit_is_non_blocking_and_shows_connecting_row() {
@@ -27,7 +28,7 @@ fn ssh_submit_is_non_blocking_and_shows_connecting_row() {
     let (dir_context, _data_dir_pin) = isolated_dir_context(base.path());
     let project = base.path().join("project");
     std::fs::create_dir_all(&project).unwrap();
-    let project = project.canonicalize().unwrap();
+    let project = project.canonical().unwrap();
     // A remote workspace runs only on a saved machine.
     launch_form::plant_saved_ssh_machine(&dir_context.data_dir, "dead-host", "dead-host", "dead-host");
 

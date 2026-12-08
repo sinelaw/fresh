@@ -16,6 +16,7 @@ use proptest::prelude::*;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use fresh::model::filesystem::Canonical;
 
 fn editor_in(project: &Path, dir_context: &DirectoryContext) -> fresh::app::Editor {
     let filesystem: Arc<dyn fresh::model::filesystem::FileSystem + Send + Sync> =
@@ -29,6 +30,7 @@ fn editor_in(project: &Path, dir_context: &DirectoryContext) -> fresh::app::Edit
         80,
         24,
         Some(project.to_path_buf()),
+        fresh::workspace_server::editor_client::start_server(&dir_context.data_dir),
         dir_context.clone(),
         fresh::view::color_support::ColorCapability::TrueColor,
         filesystem,
@@ -64,8 +66,8 @@ proptest! {
         std::fs::create_dir_all(&project).unwrap();
         std::fs::create_dir_all(&external).unwrap();
         std::fs::create_dir_all(&data_home).unwrap();
-        let project = project.canonicalize().unwrap();
-        let external = external.canonicalize().unwrap();
+        let project = project.canonical().unwrap();
+        let external = external.canonical().unwrap();
 
         // Materialize the files and collect their absolute paths.
         let mut expected: BTreeSet<PathBuf> = BTreeSet::new();
@@ -130,6 +132,7 @@ mod stable_id {
     };
     use std::path::{Path, PathBuf};
     use std::sync::Arc;
+    use fresh::model::filesystem::Canonical;
 
     fn editor_in(project: &Path, dir_context: &DirectoryContext) -> fresh::app::Editor {
         let filesystem: Arc<dyn fresh::model::filesystem::FileSystem + Send + Sync> =
@@ -143,6 +146,7 @@ mod stable_id {
             80,
             24,
             Some(project.to_path_buf()),
+            fresh::workspace_server::editor_client::start_server(&dir_context.data_dir),
             dir_context.clone(),
             fresh::view::color_support::ColorCapability::TrueColor,
             filesystem,
@@ -159,7 +163,7 @@ mod stable_id {
     /// starts with `project`'s encoded root. Unique temp roots per test keep
     /// parallel tests from seeing each other's files.
     fn files_for_root(project: &Path) -> Vec<PathBuf> {
-        let canonical = project.canonicalize().unwrap();
+        let canonical = project.canonical().unwrap();
         let prefix = encode_path_for_filename(&canonical);
         let dir = get_workspaces_dir().unwrap();
         match std::fs::read_dir(dir) {
@@ -189,9 +193,11 @@ mod stable_id {
         let sandbox = tempfile::tempdir().unwrap();
         let project = sandbox.path().join("project");
         std::fs::create_dir_all(&project).unwrap();
-        let project = project.canonicalize().unwrap();
+        let project = project.canonical().unwrap();
         std::fs::write(project.join("a.txt"), "x").unwrap();
-        let dir_context = DirectoryContext::for_testing(&sandbox.path().join("data-home"));
+        // Saves and boot discovery in one data dir, as in a real run.
+        let (dir_context, _pin) =
+            crate::common::global_state::isolated_dir_context(&sandbox.path().join("data-home"));
 
         // Editor 1: open a file, save twice (a checkpoint plus a quit save).
         let first_id;
@@ -210,7 +216,7 @@ mod stable_id {
         let mut e2 = editor_in(&project, &dir_context);
         assert!(e2.try_restore_workspace().unwrap());
         assert_eq!(
-            e2.active_window().stable_id,
+            e2.active_window().id.as_str(),
             first_id,
             "the restored window adopts the persisted identity"
         );
@@ -233,7 +239,7 @@ mod stable_id {
         let sandbox = tempfile::tempdir().unwrap();
         let project = sandbox.path().join("project");
         std::fs::create_dir_all(&project).unwrap();
-        let project = project.canonicalize().unwrap();
+        let project = project.canonical().unwrap();
         std::fs::write(project.join("legacy.txt"), "x").unwrap();
         let dir_context = DirectoryContext::for_testing(&sandbox.path().join("data-home"));
 
@@ -259,7 +265,7 @@ mod stable_id {
         // A fresh editor finds the legacy file by root...
         let mut e = editor_in(&project, &dir_context);
         assert!(e.try_restore_workspace().unwrap());
-        let adopted = e.active_window().stable_id.clone();
+        let adopted = e.active_window().id.to_string();
         assert!(!adopted.is_empty());
 
         // ...and the next save re-keys it: the id-keyed file appears, the
@@ -281,7 +287,7 @@ mod stable_id {
             .unwrap()
             .expect("loadable by root");
         assert_eq!(
-            loaded.stable_id.as_deref(),
+            loaded.stable_id.as_ref().map(|id| id.as_str()),
             Some(adopted.as_str()),
             "the re-keyed snapshot carries the adopted identity"
         );
@@ -292,7 +298,7 @@ mod stable_id {
         let sandbox = tempfile::tempdir().unwrap();
         let project = sandbox.path().join("project");
         std::fs::create_dir_all(&project).unwrap();
-        let project = project.canonicalize().unwrap();
+        let project = project.canonical().unwrap();
 
         let dir = get_workspaces_dir().unwrap();
         std::fs::create_dir_all(&dir).unwrap();
@@ -310,7 +316,7 @@ mod stable_id {
         let mut new = Workspace::new(project.clone());
         new.label = Some("new".to_string());
         new.saved_at = 200;
-        new.stable_id = Some("ws-test-1".to_string());
+        new.stable_id = Some(fresh_core::WindowId::from_string("ws-test-1"));
         std::fs::write(
             dir.join(format!("{encoded}.ws-test-1.json")),
             serde_json::to_vec(&new).unwrap(),
@@ -341,12 +347,12 @@ mod stable_id {
         let long = sandbox.path().join("proj.aux");
         std::fs::create_dir_all(&short).unwrap();
         std::fs::create_dir_all(&long).unwrap();
-        let short = short.canonicalize().unwrap();
-        let long = long.canonicalize().unwrap();
+        let short = short.canonical().unwrap();
+        let long = long.canonical().unwrap();
 
         let mut ws_long = Workspace::new(long.clone());
         ws_long.label = Some("long-root".to_string());
-        ws_long.stable_id = Some("ws-test-long".to_string());
+        ws_long.stable_id = Some(fresh_core::WindowId::from_string("ws-test-long"));
         ws_long.save().unwrap();
 
         assert!(
@@ -366,7 +372,7 @@ mod stable_id {
         let sandbox = tempfile::tempdir().unwrap();
         let project = sandbox.path().join("project");
         std::fs::create_dir_all(&project).unwrap();
-        let project = project.canonicalize().unwrap();
+        let project = project.canonical().unwrap();
 
         let dir = get_workspaces_dir().unwrap();
         std::fs::create_dir_all(&dir).unwrap();
@@ -376,7 +382,7 @@ mod stable_id {
         let mut peer = Workspace::new(project.clone());
         peer.label = Some("peer".to_string());
         peer.saved_at = 100;
-        peer.stable_id = Some("ws-peer".to_string());
+        peer.stable_id = Some(fresh_core::WindowId::from_string("ws-peer"));
         std::fs::write(
             dir.join(format!("{encoded}.ws-peer.json")),
             serde_json::to_vec(&peer).unwrap(),
@@ -397,7 +403,7 @@ mod stable_id {
         let mut current = Workspace::new(project.clone());
         current.label = Some("current".to_string());
         current.saved_at = 200;
-        current.stable_id = Some("ws-current".to_string());
+        current.stable_id = Some(fresh_core::WindowId::from_string("ws-current"));
         current.save().unwrap();
 
         // The legacy file is retired; both co-tenant id-files survive.
@@ -428,7 +434,7 @@ mod stable_id {
         let sandbox = tempfile::tempdir().unwrap();
         let project = sandbox.path().join("project");
         std::fs::create_dir_all(&project).unwrap();
-        let project = project.canonicalize().unwrap();
+        let project = project.canonical().unwrap();
 
         let dir = get_workspaces_dir().unwrap();
         std::fs::create_dir_all(&dir).unwrap();
@@ -436,7 +442,7 @@ mod stable_id {
 
         for id in ["ws-a", "ws-b"] {
             let mut ws = Workspace::new(project.clone());
-            ws.stable_id = Some(id.to_string());
+            ws.stable_id = Some(fresh_core::WindowId::from_string(id));
             std::fs::write(
                 dir.join(format!("{encoded}.{id}.json")),
                 serde_json::to_vec(&ws).unwrap(),
@@ -445,7 +451,7 @@ mod stable_id {
         }
         assert_eq!(files_for_root(&project).len(), 2);
 
-        Workspace::delete_by_id(&project, "ws-a").unwrap();
+        Workspace::delete_by_id(&project, &fresh_core::WindowId::from_string("ws-a")).unwrap();
 
         let survivors: Vec<Option<String>> = files_for_root(&project)
             .iter()
@@ -457,7 +463,7 @@ mod stable_id {
             "only the named identity is deleted; the co-tenant survives"
         );
         // Deleting an already-absent identity is a no-op success.
-        Workspace::delete_by_id(&project, "ws-a").unwrap();
+        Workspace::delete_by_id(&project, &fresh_core::WindowId::from_string("ws-a")).unwrap();
 
         Workspace::delete(&project).unwrap();
     }
@@ -469,7 +475,7 @@ mod stable_id {
         let sandbox = tempfile::tempdir().unwrap();
         let project = sandbox.path().join("project");
         std::fs::create_dir_all(&project).unwrap();
-        let project = project.canonicalize().unwrap();
+        let project = project.canonical().unwrap();
 
         let dir = get_workspaces_dir().unwrap();
         std::fs::create_dir_all(&dir).unwrap();
@@ -483,7 +489,7 @@ mod stable_id {
         for (name, id, at) in &variants {
             let mut ws = Workspace::new(project.clone());
             ws.saved_at = *at;
-            ws.stable_id = id.map(str::to_string);
+            ws.stable_id = id.map(fresh_core::WindowId::from_string);
             std::fs::write(dir.join(name), serde_json::to_vec(&ws).unwrap()).unwrap();
         }
         assert_eq!(files_for_root(&project).len(), 3);
@@ -504,7 +510,7 @@ mod stable_id {
         let sandbox = tempfile::tempdir().unwrap();
         let project = sandbox.path().join("project");
         std::fs::create_dir_all(&project).unwrap();
-        let project = project.canonicalize().unwrap();
+        let project = project.canonical().unwrap();
 
         let dir = get_workspaces_dir().unwrap();
         std::fs::create_dir_all(&dir).unwrap();
@@ -513,7 +519,7 @@ mod stable_id {
         // Two co-tenants; ws-b is fresher, so plain `load` would pick it.
         for (id, at, label) in [("ws-a", 100u64, "alpha"), ("ws-b", 200, "beta")] {
             let mut ws = Workspace::new(project.clone());
-            ws.stable_id = Some(id.to_string());
+            ws.stable_id = Some(fresh_core::WindowId::from_string(id));
             ws.saved_at = at;
             ws.label = Some(label.to_string());
             std::fs::write(
@@ -530,7 +536,7 @@ mod stable_id {
         );
         // ...but `load_by_id` returns each specific identity.
         assert_eq!(
-            Workspace::load_by_id(&project, "ws-a")
+            Workspace::load_by_id(&project, &fresh_core::WindowId::from_string("ws-a"))
                 .unwrap()
                 .unwrap()
                 .label
@@ -538,7 +544,7 @@ mod stable_id {
             Some("alpha")
         );
         assert_eq!(
-            Workspace::load_by_id(&project, "ws-b")
+            Workspace::load_by_id(&project, &fresh_core::WindowId::from_string("ws-b"))
                 .unwrap()
                 .unwrap()
                 .label
@@ -563,8 +569,8 @@ fn closed_files_roundtrip_relative_inside_absolute_outside() {
     for dir in [&project, &external, &data_home] {
         std::fs::create_dir_all(dir).unwrap();
     }
-    let project = project.canonicalize().unwrap();
-    let external = external.canonicalize().unwrap();
+    let project = project.canonical().unwrap();
+    let external = external.canonical().unwrap();
     std::fs::create_dir_all(project.join("src")).unwrap();
     let inside = project.join("src/main.rs");
     let outside = external.join("notes.txt");

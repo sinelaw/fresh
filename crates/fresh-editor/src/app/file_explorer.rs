@@ -496,7 +496,7 @@ impl Editor {
         };
         self.set_status_message(status_msg);
 
-        let active_id = self.active_window;
+        let active_id = self.active_window.clone();
         // The active backend's filesystem, captured before the mutable
         // window borrow below: `self.authority()` now reads the active
         // window's owned authority, so it can't be read while
@@ -623,8 +623,8 @@ impl Editor {
     ///
     /// The whole tree, not the selected node: a reader reaching for refresh
     /// wants what changed outside the editor, and the explorer only notices
-    /// that on a three-second directory-mtime poll of the directories it has
-    /// open (`poll_file_tree_changes`), which sees nothing in a collapsed
+    /// that through the workspace server's watches of the directories it has
+    /// open (`poll_file_tree_changes`), which see nothing in a collapsed
     /// subtree and nothing on a filesystem with coarse directory mtimes.
     ///
     /// It also used to need a selection — it returned in silence without one,
@@ -693,17 +693,7 @@ impl Editor {
             return;
         };
 
-        let fs = std::sync::Arc::clone(&self.authority().filesystem);
-        // `create_dir_all` covers the directories a relative name asked for,
-        // and is also what makes the directory case a one-liner.
-        let result = match is_dir {
-            true => fs.create_dir_all(path.as_host()),
-            false => path
-                .parent()
-                .map_or(Ok(()), |p| fs.create_dir_all(p.as_host()))
-                .and_then(|()| fs.create_file(path.as_host()).map(|_| ())),
-        };
-        if let Err(e) = result {
+        if let Err(e) = self.create_path(&path, is_dir) {
             let key = match is_dir {
                 true => "explorer.error_creating_dir",
                 false => "explorer.error_creating_file",
@@ -743,7 +733,7 @@ impl Editor {
     /// makes the new entry visible to a walk at all — and then
     /// `expand_and_select_file` walks down to it, loading as it goes.
     fn reveal_created_entry(&mut self, path: &Path) {
-        let active_id = self.active_window;
+        let active_id = self.active_window.clone();
         if let (Some(runtime), Some(explorer)) = (
             self.tokio_runtime.as_ref(),
             self.windows
@@ -873,7 +863,7 @@ impl Editor {
                 self.active_window_mut().closed_files.remove_under(&path);
 
                 // Refresh the parent directory in the file explorer
-                let active_id = self.active_window;
+                let active_id = self.active_window.clone();
                 if let Some(explorer) = self
                     .windows
                     .get_mut(&active_id)
@@ -934,7 +924,6 @@ impl Editor {
         }
     }
 
-    /// Move a file/directory to the remote trash directory (~/.local/share/fresh/trash/)
     /// Remove one side of a cross-filesystem move: the source once its copy
     /// has landed, or a half-written destination being rolled back.
     ///
@@ -956,98 +945,70 @@ impl Editor {
         }
     }
 
-    /// Move a path to the trash — the system trash locally, a trash directory
-    /// under the remote home for a remote authority.
-    ///
-    /// This is the only removal the file explorer performs, and it is why
-    /// there is no recursive delete on the `FileSystem` trait any more. The
-    /// one that existed walked the tree itself, which meant it could be
-    /// pointed at a symlink and walk out of the tree it was asked to remove.
-    /// Nothing here walks anything: the entry is moved, whole, in one
-    /// operation, and the user can get it back.
-    fn trash_path(&self, path: &std::path::Path) -> std::io::Result<()> {
-        if self
-            .authority()
-            .filesystem
-            .remote_connection_info()
-            .is_some()
-        {
-            self.move_to_remote_trash(path)
-        } else {
-            trash::delete(path).map_err(std::io::Error::other)
+    /// Create the empty file (or, `is_dir`, the folder) `path`, with the
+    /// folders a relative name asked for: through the workspace server when
+    /// this window works through one (it tells the language servers), else
+    /// on the filesystem.
+    fn create_path(&self, path: &Path, is_dir: bool) -> std::io::Result<()> {
+        #[cfg(feature = "runtime")]
+        if let Some(docs) = &self.authority().shared_docs {
+            return docs.create_path(path, is_dir);
+        }
+        let fs = &self.authority().filesystem;
+        match is_dir {
+            true => fs.create_dir_all(path.as_host()),
+            false => path
+                .parent()
+                .map_or(Ok(()), |p| fs.create_dir_all(p.as_host()))
+                .and_then(|()| fs.create_file(path.as_host()).map(|_| ())),
         }
     }
 
-    fn move_to_remote_trash(&self, path: &std::path::Path) -> std::io::Result<()> {
-        // Get remote home directory
+    /// Copy the file or folder `src` to the free name `dst`: through the
+    /// workspace server when this window works through one, else on the
+    /// filesystem.
+    fn copy_path(&self, src: &Path, dst: &Path, is_dir: bool) -> std::io::Result<()> {
+        #[cfg(feature = "runtime")]
+        if let Some(docs) = &self.authority().shared_docs {
+            let to = docs.copy(src, dst)?;
+            return match to == dst {
+                true => Ok(()),
+                false => Err(std::io::Error::new(
+                    std::io::ErrorKind::AlreadyExists,
+                    format!("{} exists", dst.display()),
+                )),
+            };
+        }
         let fs = &self.authority().filesystem;
-        let home = fs.home_dir()?;
-        let trash_dir = fs.at(&home).join_rel(".local/share/fresh/trash");
-
-        // Create trash directory if it doesn't exist
-        if !self.authority().filesystem.exists(&trash_dir) {
-            self.authority().filesystem.create_dir_all(&trash_dir)?;
+        match is_dir {
+            true => fs.copy_dir_all(src.as_host(), dst.as_host()),
+            false => fs.copy(src.as_host(), dst.as_host()).map(|_| ()),
         }
+    }
 
-        // Generate unique name with timestamp to avoid collisions
-        let file_name = path
-            .file_name()
-            .unwrap_or_else(|| std::ffi::OsStr::new("unnamed"));
-        let timestamp = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_secs())
-            .unwrap_or(0);
-        let trash_name = format!("{}.{}", file_name.to_string_lossy(), timestamp);
-        let trash_path = fs
-            .at(&trash_dir)
-            .join_name(std::ffi::OsStr::new(&trash_name));
+    /// Move a path to the trash ([`crate::services::trash`]): through the
+    /// workspace server when this window works through one (it closes its
+    /// documents of it and tells the language servers), else on the
+    /// filesystem. This is the only removal the file explorer performs.
+    fn trash_path(&self, path: &std::path::Path) -> std::io::Result<()> {
+        #[cfg(feature = "runtime")]
+        if let Some(docs) = &self.authority().shared_docs {
+            return docs.delete(path);
+        }
+        crate::services::trash::trash(self.authority().filesystem.as_ref(), path)
+    }
 
-        match self
-            .authority()
+    /// Move `from` to `to`: through the workspace server when this window
+    /// works through one (it moves its documents of them too), else on the
+    /// filesystem.
+    fn move_path(&self, from: &Path, to: &Path) -> std::io::Result<()> {
+        #[cfg(feature = "runtime")]
+        if let Some(docs) = &self.authority().shared_docs {
+            return docs.rename(from, to);
+        }
+        self.authority()
             .filesystem
-            .rename(path.as_host(), trash_path.as_host_path())
-        {
-            Ok(()) => Ok(()),
-            Err(e) => {
-                // A trash directory under the remote home only works for
-                // paths on the same filesystem as that home: a rename cannot
-                // cross a mount point. That is not a corner case here — the
-                // cut/paste fallback that calls this only runs *because* a
-                // rename already reported `CrossesDevices`, so a second mount
-                // is known to be in play.
-                //
-                // Fall back to a trash directory beside the entry itself,
-                // which is on its filesystem by construction. This is what
-                // the freedesktop spec does for the same reason, with its
-                // `.Trash-$uid` at the mount root; a sibling is simpler and
-                // has the same property.
-                let Some(parent) = path.parent() else {
-                    return Err(e);
-                };
-                let local_trash = self
-                    .authority()
-                    .filesystem
-                    .at(parent.as_host())
-                    .join_name(std::ffi::OsStr::new(".fresh-trash"));
-                if !self
-                    .authority()
-                    .filesystem
-                    .exists(local_trash.as_host_path())
-                {
-                    self.authority()
-                        .filesystem
-                        .create_dir_all(local_trash.as_host_path())?;
-                }
-                let style = self.authority().filesystem.style();
-                let target = local_trash
-                    .as_host_path()
-                    .under(style)
-                    .join_name(std::ffi::OsStr::new(&trash_name));
-                self.authority()
-                    .filesystem
-                    .rename(path.as_host(), target.as_host_path())
-            }
-        }
+            .rename(from.as_host(), to.as_host())
     }
 
     pub fn file_explorer_rename(&mut self) {
@@ -1183,7 +1144,7 @@ impl Editor {
         let result = new_path
             .parent()
             .map_or(Ok(()), |p| fs.create_dir_all(p.as_host()))
-            .and_then(|()| fs.rename(original_path.as_host(), new_path.as_host()));
+            .and_then(|()| self.move_path(&original_path, &new_path));
         if let Err(e) = result {
             self.set_status_message(
                 t!("explorer.error_renaming", error = e.to_string()).to_string(),
@@ -1539,7 +1500,23 @@ impl Editor {
         let mut clean_moves: Vec<(PathBuf, PathBuf)> = Vec::with_capacity(total);
         let mut first_error: Option<std::io::Error> = None;
         let mut partial_moves: Vec<(PathBuf, std::io::Error)> = Vec::new();
-        for (src, dst) in safe.into_iter().chain(to_overwrite) {
+        let replacing = to_overwrite.into_iter().map(|entry| (entry, true));
+        for ((src, dst), replace) in safe
+            .into_iter()
+            .map(|entry| (entry, false))
+            .chain(replacing)
+        {
+            // What the user chose to overwrite goes to the trash first (its
+            // documents closed, as any removal's): a move or copy never
+            // lands over an existing name.
+            if replace {
+                if let Err(e) = self.trash_path(&dst) {
+                    if first_error.is_none() {
+                        first_error = Some(e);
+                    }
+                    continue;
+                }
+            }
             match self.paste_one_fs_op(&src, &dst, is_cut) {
                 PasteOpOutcome::Ok => {
                     clean_moves.push((src.clone(), dst.clone()));
@@ -1666,24 +1643,10 @@ impl Editor {
             // copy+delete for cross-device errors — any other rename failure
             // (permission denied, etc.) must surface as-is so we don't
             // silently succeed via a different codepath.
-            match self
-                .authority()
-                .filesystem
-                .rename(src.as_host(), dst.as_host())
-            {
+            match self.move_path(src, dst) {
                 Ok(()) => PasteOpOutcome::Ok,
                 Err(e) if e.kind() == std::io::ErrorKind::CrossesDevices => {
-                    let copy_result = if src_is_dir {
-                        self.authority()
-                            .filesystem
-                            .copy_dir_all(src.as_host(), dst.as_host())
-                    } else {
-                        self.authority()
-                            .filesystem
-                            .copy(src.as_host(), dst.as_host())
-                            .map(|_| ())
-                    };
-                    match copy_result {
+                    match self.copy_path(src, dst, src_is_dir) {
                         Ok(()) => {
                             // Copy landed. Now remove the source to complete
                             // the move. If that fails, surface it as a
@@ -1718,22 +1681,9 @@ impl Editor {
                 }
                 Err(e) => PasteOpOutcome::Failed(e),
             }
-        } else if src_is_dir {
-            match self
-                .authority()
-                .filesystem
-                .copy_dir_all(src.as_host(), dst.as_host())
-            {
-                Ok(()) => PasteOpOutcome::Ok,
-                Err(e) => PasteOpOutcome::Failed(e),
-            }
         } else {
-            match self
-                .authority()
-                .filesystem
-                .copy(src.as_host(), dst.as_host())
-            {
-                Ok(_) => PasteOpOutcome::Ok,
+            match self.copy_path(src, dst, src_is_dir) {
+                Ok(()) => PasteOpOutcome::Ok,
                 Err(e) => PasteOpOutcome::Failed(e),
             }
         }
@@ -1744,7 +1694,7 @@ impl Editor {
     /// the cursor to `dst`. Factored out so multi-paste can invoke it
     /// exactly once for a whole batch rather than N times.
     fn refresh_tree_after_paste(&mut self, src: &Path, dst: &Path, is_cut: bool) {
-        let active_id = self.active_window;
+        let active_id = self.active_window.clone();
         // Disjoint borrow on `self.windows` so the body can also read
         // `self.tokio_runtime`.
         let Some(explorer) = self
@@ -2372,7 +2322,7 @@ impl crate::app::window::Window {
         let sender = self.bridge.sender();
         // Tag the result with *this* window so it lands here even if another
         // window is active by the time the async build finishes.
-        let window_id = self.id;
+        let window_id = self.id.clone();
         // Reserve the sidebar column for the duration of the (potentially slow,
         // e.g. remote-SSH) build. Without this the layout only allocates the
         // explorer once `file_explorer` is `Some`, so toggling it on a remote
@@ -2422,6 +2372,11 @@ impl crate::app::window::Window {
         let root_id = view.tree().root_id();
         if let Some(root_path) = view.tree().get_node(root_id).map(|n| n.entry.path.clone()) {
             crate::app::file_operations::load_gitignore_via_fs(
+                self.authority().filesystem.as_ref(),
+                &mut view,
+                root_path.as_path(),
+            );
+            crate::app::file_operations::load_git_exclude_via_fs(
                 self.authority().filesystem.as_ref(),
                 &mut view,
                 root_path.as_path(),
@@ -2565,29 +2520,8 @@ impl crate::app::window::Window {
         namespace: String,
         decorations: Vec<crate::view::file_tree::FileExplorerDecoration>,
     ) {
-        let root = self.root.clone();
-        // One root for the whole batch: its canonical spelling is the same
-        // answer for every path, and resolving it per path was two
-        // `canonicalize` syscalls per decoration.
         let fs = std::sync::Arc::clone(&self.authority().filesystem);
-        let explorer_root = crate::app::ExplorerRoot::new(&*fs, &root);
-        let normalized: Vec<crate::view::file_tree::FileExplorerDecoration> = decorations
-            .into_iter()
-            .filter_map(|mut decoration| {
-                // A plugin's path is the *workspace's*, so the workspace's
-                // filesystem says whether it is rooted and how to join it.
-                let path = if fs.at(decoration.path.as_host()).is_absolute() {
-                    std::mem::take(&mut decoration.path)
-                } else {
-                    fs.at(root.as_host())
-                        .join_rel(&decoration.path.to_string_lossy())
-                        .into_path_buf()
-                };
-                decoration.path = explorer_root.admit(&path)?;
-                Some(decoration)
-            })
-            .collect();
-
+        let normalized = admit_explorer_paths(&*fs, &self.root, decorations, |d| &mut d.path);
         self.file_explorer_decorations.insert(namespace, normalized);
         self.rebuild_file_explorer_decoration_cache();
     }
@@ -2607,26 +2541,8 @@ impl crate::app::window::Window {
         namespace: String,
         slots: Vec<fresh_core::file_explorer::FileExplorerSlotEntry>,
     ) {
-        let root = self.root.clone();
-        // One root for the whole batch, as in the decoration handler above,
-        // and the same filesystem answering for the plugin's paths.
         let fs = std::sync::Arc::clone(&self.authority().filesystem);
-        let explorer_root = crate::app::ExplorerRoot::new(&*fs, &root);
-        let normalized: Vec<fresh_core::file_explorer::FileExplorerSlotEntry> = slots
-            .into_iter()
-            .filter_map(|mut slot| {
-                let path = if fs.at(slot.path.as_host()).is_absolute() {
-                    std::mem::take(&mut slot.path)
-                } else {
-                    fs.at(root.as_host())
-                        .join_rel(&slot.path.to_string_lossy())
-                        .into_path_buf()
-                };
-                slot.path = explorer_root.admit(&path)?;
-                Some(slot)
-            })
-            .collect();
-
+        let normalized = admit_explorer_paths(&*fs, &self.root, slots, |s| &mut s.path);
         self.file_explorer_slot_overrides
             .insert(namespace, normalized);
         self.rebuild_file_explorer_slot_override_cache();
@@ -2924,7 +2840,7 @@ impl crate::app::window::Window {
         );
         let runtime = self.resources.tokio_runtime.clone();
         let sender = self.resources.async_bridge.as_ref().map(|b| b.sender());
-        let window_id = self.id;
+        let window_id = self.id.clone();
         if let (Some(runtime), Some(sender)) = (runtime, sender) {
             // Mark sync as in progress so render knows to keep the layout
             self.file_explorer_sync_in_progress = true;
@@ -3090,6 +3006,38 @@ fn creation_path_is_within_project(
     let canonical_root = fs.canonicalize(project_root.as_host())?;
     let canonical_target = crate::app::path_utils::canonicalize_deepest_existing(fs, target)?;
     Ok(fs.at(&canonical_target).starts_with(&canonical_root))
+}
+
+/// A plugin's file-explorer entries (decorations or slot overrides) under
+/// `root`, each path rewritten into the spelling the file tree stores; an
+/// entry outside `root` is left out. A plugin's path is the workspace's, so
+/// `fs`, the workspace's filesystem, says whether it is rooted (a relative
+/// one is joined to `root`) and canonicalizes it. One root for the whole
+/// batch: its canonical spelling is the same answer for every path.
+/// The window and the workspace server (for a client's explorer) both
+/// admit them here.
+pub fn admit_explorer_paths<T>(
+    fs: &dyn crate::model::filesystem::FileSystem,
+    root: &std::path::Path,
+    entries: Vec<T>,
+    path_of: impl Fn(&mut T) -> &mut std::path::PathBuf,
+) -> Vec<T> {
+    let explorer_root = crate::app::ExplorerRoot::new(fs, root);
+    entries
+        .into_iter()
+        .filter_map(|mut entry| {
+            let given = std::mem::take(path_of(&mut entry));
+            let path = if fs.at(given.as_host()).is_absolute() {
+                given
+            } else {
+                fs.at(root.as_host())
+                    .join_rel(&given.to_string_lossy())
+                    .into_path_buf()
+            };
+            *path_of(&mut entry) = explorer_root.admit(&path)?;
+            Some(entry)
+        })
+        .collect()
 }
 
 #[cfg(test)]

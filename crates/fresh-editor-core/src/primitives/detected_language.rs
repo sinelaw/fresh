@@ -207,6 +207,35 @@ impl DetectedLanguage {
         Some(detected)
     }
 
+    /// The language of id `id` (a `[languages]` key, else a catalog
+    /// language id), for a file at `path` when there is one: highlighted by
+    /// the grammar its config names (else the one of that name or id), as
+    /// detection aligns a file's grammar with its config id. A language the
+    /// catalog has no grammar for keeps its id, unhighlighted.
+    pub fn from_language_id(
+        id: &str,
+        path: Option<&Path>,
+        registry: &GrammarRegistry,
+        languages: &HashMap<String, LanguageConfig>,
+    ) -> Self {
+        let grammar = languages
+            .get(id)
+            .map(|lc| lc.grammar.as_str())
+            .filter(|g| !g.is_empty())
+            .unwrap_or(id);
+        let entry = registry
+            .find_by_name(grammar)
+            .or_else(|| registry.find_by_name(id))
+            .or_else(|| registry.catalog().iter().find(|e| e.language_id == id));
+        let mut detected = match (entry, path) {
+            (Some(entry), Some(path)) => Self::from_entry_for_path(entry, path, registry),
+            (Some(entry), None) => Self::from_entry(entry, registry),
+            (None, _) => Self::plain_text(),
+        };
+        detected.name = id.to_string();
+        detected
+    }
+
     /// Plain text — no highlighting.
     pub fn plain_text() -> Self {
         Self {
@@ -222,17 +251,23 @@ impl DetectedLanguage {
     /// Strips surrounding `*` characters and extracts the filename after any
     /// prefix like "OLD:" or "NEW:".
     pub fn from_virtual_name(name: &str, registry: &GrammarRegistry) -> Self {
-        let cleaned = name.trim_matches('*');
-        let filename = if let Some(pos) = cleaned.rfind(':') {
-            &cleaned[pos + 1..]
-        } else {
-            cleaned
-        };
+        let filename = virtual_name_file(name);
         registry
-            .find_by_path(Path::new(filename), None)
-            .map(|entry| Self::from_entry_for_path(entry, Path::new(filename), registry))
+            .find_by_path(filename, None)
+            .map(|entry| Self::from_entry_for_path(entry, filename, registry))
             .unwrap_or_else(Self::plain_text)
     }
+}
+
+/// The file a virtual buffer's name stands for, whose language the buffer
+/// is detected as (`*OLD:test.ts*`: `test.ts`; `*abc123:src/a.rs*`:
+/// `src/a.rs`): the name without its surrounding `*`, after the last `:`.
+pub fn virtual_name_file(name: &str) -> &Path {
+    let cleaned = name.trim_matches('*');
+    Path::new(match cleaned.rfind(':') {
+        Some(pos) => &cleaned[pos + 1..],
+        None => cleaned,
+    })
 }
 
 /// The language id a catalog entry stands for: the config language whose

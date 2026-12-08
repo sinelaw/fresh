@@ -20,6 +20,7 @@ use crate::common::pty::{pty_available, spawn_on_pty, ChildStdin, PtyChild};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::time::Duration;
+use fresh::model::filesystem::Canonical;
 
 const SESSION: &str = "stale";
 
@@ -31,7 +32,7 @@ struct Sandbox {
 impl Sandbox {
     fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
-        let home = dir.path().canonicalize().unwrap();
+        let home = dir.path().canonical().unwrap();
         std::fs::create_dir_all(home.join("project")).unwrap();
         std::fs::create_dir_all(Self::socket_dir_of(&home)).unwrap();
         Self { _dir: dir, home }

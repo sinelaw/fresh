@@ -11,6 +11,7 @@ use anyhow::{Context, Result as AnyhowResult};
 use clap::{CommandFactory, FromArgMatches, Parser};
 use crossterm::event::{poll as event_poll, read as event_read};
 use fresh::input::key_translator::KeyTranslator;
+use fresh::model::filesystem::Canonical;
 #[cfg(target_os = "linux")]
 use fresh::services::gpm::{gpm_to_crossterm, GpmClient};
 use fresh::services::terminal_modes::{self, KeyboardConfig, TerminalModes};
@@ -19,11 +20,11 @@ use fresh::{
     app::Editor,
     client, config,
     config_io::DirectoryContext,
-    server::{ServerLiveness, SocketPaths},
     services::release_checker,
     services::remote,
     services::signal_handler,
     services::tracing_setup::TracingHandles,
+    session_daemon::{ServerLiveness, SocketPaths},
     workspace,
 };
 use fresh_input_parser::Event as InputEvent;
@@ -184,6 +185,13 @@ struct Cli {
     #[arg(long, hide = true, value_name = "URL")]
     ssh_url: Option<String>,
 
+    /// Open the workspace through a workspace server (the address it
+    /// printed, `http://host:port/?token=…`, e.g. a running `fresh --web`):
+    /// files, processes and language servers on its machine, shared with the
+    /// browsers attached to it.
+    #[arg(long, value_name = "URL")]
+    workspace_server: Option<String>,
+
     // === Deprecated flags from pre-subcommand CLI (hidden, with warnings) ===
     /// [deprecated: use `fresh config show`]
     #[arg(long, hide = true)]
@@ -206,11 +214,10 @@ struct Cli {
     #[arg(long)]
     gui: bool,
 
-    /// Serve the editor to a browser over a local HTTP/WebSocket bridge.
-    /// Optionally give a bind address (default 127.0.0.1:8137). Any FILES are
-    /// opened in the served editor. This also runs the session daemon, so
-    /// `fresh -a` in the same directory attaches a terminal to the very same
-    /// editor.
+    /// Serve the web client: the session daemon on a workspace server, which
+    /// browsers reach over HTTP. Optionally give a bind address (default
+    /// 127.0.0.1:8137). `fresh -a` in the same directory attaches a terminal
+    /// to the same session, sharing its documents with the browsers.
     #[cfg(feature = "web")]
     #[arg(long, value_name = "ADDR", num_args = 0..=1, default_missing_value = "127.0.0.1:8137")]
     web: Option<String>,
@@ -270,6 +277,8 @@ struct Args {
     /// when the client saw an `ssh://` / scp-style remote in
     /// `files`.  Populated only for the daemon side.
     ssh_url: Option<String>,
+    /// The workspace server to work through (`--workspace-server`).
+    workspace_server: Option<String>,
     /// Forwarded to the detached daemon by `spawn_server_detached` when the
     /// client was a bare `fresh` and `auto_attach` was on.  Populated
     /// only for the daemon side.
@@ -284,10 +293,10 @@ struct Args {
     /// Launch in GUI mode
     #[cfg(feature = "gui")]
     gui: bool,
-    /// Serve the web UI on this bind address (`--web [ADDR]`)
+    /// Serve the web client on this bind address (`--web [ADDR]`)
     #[cfg(feature = "web")]
     web: Option<String>,
-    /// `--web [ADDR]` on a build without the web UI — carried only so the
+    /// `--web [ADDR]` on a build without the web client — carried only so the
     /// failure can explain itself.
     #[cfg(not(feature = "web"))]
     web: Option<String>,
@@ -633,6 +642,7 @@ impl From<Cli> for Args {
             init,
             server: cli.server,
             ssh_url: cli.ssh_url,
+            workspace_server: cli.workspace_server,
             orchestrator_mode: cli.orchestrator_mode,
             attach,
             list_sessions,
@@ -702,6 +712,9 @@ struct SetupState {
     file_locations: Vec<FileLocation>,
     show_file_explorer: bool,
     dir_context: DirectoryContext,
+    /// The program's workspace server, on the user's registry: the editor
+    /// is its client, and `real_main` shuts it down at exit.
+    workspace_server: std::sync::Arc<fresh::workspace_server::host::orchestrator::Orchestrator>,
     current_working_dir: Option<PathBuf>,
     /// Stdin streaming state (if --stdin flag or "-" file was used)
     /// Contains temp file path and background thread handle
@@ -716,7 +729,7 @@ struct SetupState {
     /// startup never blocks on a container.
     authority: fresh::services::authority::Authority,
     /// Remote session resources - must be kept alive for remote editing
-    _remote_session: Option<RemoteSession>,
+    _remote_session: Option<Box<dyn std::any::Any + Send>>,
     /// Key translator for input calibration
     key_translator: KeyTranslator,
     #[cfg(target_os = "linux")]
@@ -1137,8 +1150,8 @@ fn handle_first_run_setup(
 fn build_file_requests(
     files: &[String],
     working_dir: &std::path::Path,
-) -> Vec<fresh::server::protocol::FileRequest> {
-    use fresh::server::protocol::FileRequest;
+) -> Vec<fresh::session_daemon::protocol::FileRequest> {
+    use fresh::session_daemon::protocol::FileRequest;
     let mut requests = Vec::new();
     for f in files {
         let loc = parse_file_location(f);
@@ -1147,7 +1160,7 @@ fn build_file_requests(
         } else {
             loc.path.clone()
         };
-        let canonical_path = abs_path.canonicalize().unwrap_or(abs_path);
+        let canonical_path = abs_path.canonical().unwrap_or(abs_path);
         if canonical_path.is_dir() {
             continue;
         }
@@ -1559,6 +1572,19 @@ fn extract_ssh_url_from_files(files: &[String]) -> AnyhowResult<Option<String>> 
     Ok(Some(remote_location_to_ssh_url(first)))
 }
 
+/// The paths of remote `files` (`user@host:path`, `ssh://…`) on their host,
+/// which a daemon whose authority is that host opens. Parse errors were
+/// already surfaced by [`extract_ssh_url_from_files`].
+fn remote_paths(files: &[String]) -> Vec<String> {
+    files
+        .iter()
+        .filter_map(|f| match parse_location(f) {
+            Ok(ParsedLocation::Remote(r)) => Some(r.path),
+            _ => None,
+        })
+        .collect()
+}
+
 /// Parse a standalone `ssh://…` URL passed via the internal
 /// `--ssh-url` flag.  Accepts only the URL form (not scp-style) and
 /// the URL must carry a path; anything else is a hard error because
@@ -1666,7 +1692,9 @@ struct RemoteSession {
 /// connection handle and its reconnect task).
 struct StartupAuthority {
     authority: fresh::services::authority::Authority,
-    remote_session: Option<RemoteSession>,
+    /// What keeps the session's connection alive (SSH, or a workspace
+    /// server).
+    remote_session: Option<Box<dyn std::any::Any + Send>>,
 }
 
 /// Pick the startup authority. Per principle 6, defaults to
@@ -1686,6 +1714,34 @@ fn create_startup_authority(
             remote_session: None,
         })
     }
+}
+
+/// Reach the workspace server at `addr` and open, on its machine, the
+/// folder this launch names: the one directory given, else the current
+/// directory (the server is usually on this machine, so the path means the
+/// same there).
+fn connect_workspace_server(
+    addr: &str,
+    file_locations: &[FileLocation],
+    trust: &std::sync::Arc<fresh::services::workspace_trust::WorkspaceTrust>,
+    env: &std::sync::Arc<fresh::services::env_provider::EnvProvider>,
+) -> AnyhowResult<StartupAuthority> {
+    let cwd = std::env::current_dir().context("no current directory")?;
+    let root = match file_locations {
+        [one] if one.path.is_dir() => cwd.join(&one.path),
+        _ => cwd,
+    };
+    eprintln!(
+        "Connecting to the workspace server at {addr} for {}...",
+        root.display()
+    );
+    let (authority, keepalive) =
+        fresh::workspace_server::editor_client::connect(addr, &root, trust.clone(), env.clone())
+            .with_context(|| format!("cannot use the workspace server at {addr}"))?;
+    Ok(StartupAuthority {
+        authority,
+        remote_session: Some(Box::new(keepalive)),
+    })
 }
 
 /// Establish SSH connection to remote host and return `Authority::ssh`.
@@ -1777,11 +1833,11 @@ fn connect_remote(
             trust.clone(),
             env.clone(),
         ),
-        remote_session: Some(RemoteSession {
+        remote_session: Some(Box::new(RemoteSession {
             _connection: connection,
             _runtime: rt,
             _reconnect_handle: reconnect_handle,
-        }),
+        })),
     })
 }
 
@@ -1974,7 +2030,12 @@ fn initialize_app(args: &Args) -> AnyhowResult<SetupState> {
     let StartupAuthority {
         authority,
         remote_session,
-    } = create_startup_authority(&remote_info, &workspace_trust, &env_provider)?;
+    } = match args.workspace_server.as_deref() {
+        Some(addr) => {
+            connect_workspace_server(addr, &file_locations, &workspace_trust, &env_provider)?
+        }
+        None => create_startup_authority(&remote_info, &workspace_trust, &env_provider)?,
+    };
     tracing::info!("Startup authority ready");
 
     let mut working_dir = None;
@@ -1995,14 +2056,16 @@ fn initialize_app(args: &Args) -> AnyhowResult<SetupState> {
             }
         }
     }
+    let dir_context = fresh::config_io::DirectoryContext::from_system()?;
+    // The program's workspace server, from the start: the launch reads the
+    // registry through it, and the editor is its client.
+    let workspace_server =
+        fresh::workspace_server::editor_client::start_server(&dir_context.data_dir);
     // A bare `fresh` that did not go to the daemon opens where the daemon
     // would have: see `bare_launch_dir`.
     if remote_info.is_none() && is_bare_terminal_launch() {
         let cwd = std::env::current_dir()?;
-        let dir = bare_launch_dir(
-            &fresh::config_io::DirectoryContext::from_system()?,
-            cwd.clone(),
-        );
+        let dir = bare_launch_dir(&dir_context, &workspace_server, cwd.clone());
         if dir != cwd {
             working_dir = Some(dir);
         }
@@ -2019,8 +2082,6 @@ fn initialize_app(args: &Args) -> AnyhowResult<SetupState> {
             .cloned()
             .unwrap_or_else(|| std::env::current_dir().unwrap_or_default())
     };
-
-    let dir_context = fresh::config_io::DirectoryContext::from_system()?;
 
     // Re-anchor trust to this project now that the working dir is known.
     // `store_for_workspace` keys a linked git worktree on the repo that owns
@@ -2041,7 +2102,6 @@ fn initialize_app(args: &Args) -> AnyhowResult<SetupState> {
         )),
         workspace_trust.level() == fresh::services::workspace_trust::TrustLevel::Trusted,
     );
-
     // An explicit `--config` file overrides the layered system, and is then
     // where saves go (#3851): the returned context records it.
     let (mut config, config_dir_context) = match config::Config::load_for_startup(
@@ -2140,6 +2200,7 @@ fn initialize_app(args: &Args) -> AnyhowResult<SetupState> {
         file_locations,
         show_file_explorer,
         dir_context,
+        workspace_server,
         current_working_dir,
         stdin_stream,
         key_translator,
@@ -2675,7 +2736,8 @@ fn add_typescript_dev_dependency(dir: &Path) -> AnyhowResult<()> {
 /// per step for the summary.
 fn set_up_plugin_dev(dir: &Path) -> Vec<String> {
     let mut report = Vec::new();
-    let abs_dir = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+    let abs_dir =
+        fresh::model::filesystem::canonical_path(dir).unwrap_or_else(|_| dir.to_path_buf());
     let dir_context = match fresh::config_io::DirectoryContext::from_system() {
         Ok(d) => d,
         Err(e) => {
@@ -3104,7 +3166,7 @@ fn list_sessions_command() -> AnyhowResult<()> {
             // A directly launched editor's own control socket, not a daemon:
             // `fresh -a` can't attach to it, so it isn't listed. Its files
             // are still removed once that editor is gone.
-            if fresh::server::local_control::is_local_session_id(name) {
+            if fresh::session_daemon::local_control::is_local_session_id(name) {
                 socket_paths.cleanup_if_stale();
                 continue;
             }
@@ -3222,7 +3284,7 @@ fn kill_all_daemons_command() -> AnyhowResult<()> {
                 continue;
             };
             let socket_paths = SocketPaths::for_session_name(name)?;
-            if fresh::server::local_control::is_local_session_id(name) {
+            if fresh::session_daemon::local_control::is_local_session_id(name) {
                 socket_paths.cleanup_if_stale();
                 continue;
             }
@@ -3254,14 +3316,14 @@ fn kill_all_daemons_command() -> AnyhowResult<()> {
 /// Ask the daemon at `socket_paths` to quit, wait for it to close the
 /// connection, and remove any socket files it left behind.
 fn quit_daemon(socket_paths: &SocketPaths) -> AnyhowResult<()> {
-    use fresh::server::ipc::ClientConnection;
-    use fresh::server::protocol::ClientControl;
+    use fresh::session_daemon::ipc::ClientConnection;
+    use fresh::session_daemon::protocol::ClientControl;
 
     // Connect and send quit command
     let conn = ClientConnection::connect(socket_paths)?;
 
     // We need to do a minimal handshake first
-    use fresh::server::protocol::{ClientHello, TermSize};
+    use fresh::session_daemon::protocol::{ClientHello, TermSize};
     conn.send_hello(ClientHello::new(TermSize::new(80, 24)))?;
 
     // Read server response (we don't care about version mismatch here)
@@ -3331,7 +3393,7 @@ fn redirect_stderr_to_server_log() {
 /// here: when another starts for it at the same time, one of the two stands
 /// down, but only once the other has written its pid.
 fn wait_for_spawned_daemon(socket_paths: &SocketPaths, pid: u32) -> AnyhowResult<()> {
-    use fresh::server::daemon::{is_process_running, spawned_daemon_exited};
+    use fresh::session_daemon::daemon::{is_process_running, spawned_daemon_exited};
     const STARTUP_LIMIT: std::time::Duration = std::time::Duration::from_secs(30);
 
     #[cfg(unix)]
@@ -3366,10 +3428,10 @@ fn wait_for_spawned_daemon(socket_paths: &SocketPaths, pid: u32) -> AnyhowResult
 /// daemon's reply.
 fn open_session(
     socket_paths: &SocketPaths,
-    term_size: fresh::server::protocol::TermSize,
-) -> io::Result<(fresh::server::ipc::ClientConnection, String)> {
-    use fresh::server::protocol::ClientHello;
-    let conn = fresh::server::ipc::ClientConnection::connect(socket_paths)?;
+    term_size: fresh::session_daemon::protocol::TermSize,
+) -> io::Result<(fresh::session_daemon::ipc::ClientConnection, String)> {
+    use fresh::session_daemon::protocol::ClientHello;
+    let conn = fresh::session_daemon::ipc::ClientConnection::connect(socket_paths)?;
     conn.send_hello(ClientHello::new(term_size))?;
     let response = conn.read_control()?.ok_or_else(|| {
         io::Error::new(
@@ -3403,9 +3465,9 @@ fn daemon_went_away(e: &io::Error) -> bool {
 /// for longer than a shutdown takes is reported, not replaced.
 fn wait_out_dying_daemon(
     socket_paths: &SocketPaths,
-    term_size: fresh::server::protocol::TermSize,
+    term_size: fresh::session_daemon::protocol::TermSize,
     spawn: impl FnOnce() -> io::Result<u32>,
-) -> AnyhowResult<(fresh::server::ipc::ClientConnection, String, bool)> {
+) -> AnyhowResult<(fresh::session_daemon::ipc::ClientConnection, String, bool)> {
     // A `SIGTERM` takes up to the signal handler's dump deadline (2 s).
     const EXIT_LIMIT: std::time::Duration = std::time::Duration::from_secs(5);
     let deadline = std::time::Instant::now() + EXIT_LIMIT;
@@ -3459,17 +3521,18 @@ fn log_spawned_daemon(pid: u32) {
 ///     when no daemon is live for the working directory. Chatty on stderr,
 ///     which it points at its own log file.
 ///   - `fresh --web [ADDR]` (`web_addr = Some`) — the same daemon in the
-///     foreground, additionally serving the web UI. Same session, same
-///     sockets: `fresh -a` in this working directory attaches a terminal to
-///     the very editor the browser is looking at, and closing either one
-///     leaves the session (and the other) running.
+///     foreground, on a workspace server in the process that it serves to
+///     browsers (the web client). Same session, same sockets: `fresh -a` in
+///     this working directory attaches a terminal whose documents are the
+///     ones the browsers edit, and closing either one leaves the session (and
+///     the other) running.
 ///
 /// `web_addr` also picks the console posture. The detached daemon logs at the
 /// editor's default level into `fresh-server-<PID>.log`; a foreground `--web`
 /// would flood the user's terminal with it, so it logs at `warn` and skips the
 /// boot chatter. `RUST_LOG` still overrides either.
 fn run_server_command(args: &Args, web_addr: Option<String>) -> AnyhowResult<()> {
-    use fresh::server::{EditorServer, EditorServerConfig};
+    use fresh::session_daemon::{EditorServer, EditorServerConfig};
 
     let detached = web_addr.is_none();
     // Boot progress, useful in the daemon's log file but noise in a terminal.
@@ -3512,7 +3575,14 @@ fn run_server_command(args: &Args, web_addr: Option<String>) -> AnyhowResult<()>
     // `spawn_server_detached`.  If present, we connect here — before
     // building any editor config — so config loading can key off the
     // remote working directory.
-    let remote_info = match args.ssh_url.as_deref() {
+    // `fresh --web user@host:path` has no client to forward one: its own
+    // files name the host, as they do for `fresh -a` and a plain `fresh`.
+    let ssh_url = match (&args.ssh_url, &web_addr) {
+        (Some(url), _) => Some(url.clone()),
+        (None, Some(_)) => extract_ssh_url_from_files(&args.files)?,
+        (None, None) => None,
+    };
+    let remote_info = match ssh_url.as_deref() {
         Some(url) => Some(parse_ssh_url_arg(url)?),
         None => None,
     };
@@ -3537,10 +3607,26 @@ fn run_server_command(args: &Args, web_addr: Option<String>) -> AnyhowResult<()>
     // always keyed off the local cwd (the remote host doesn't have
     // our config layout), matching the standalone path.
     let dir_context = fresh::config_io::DirectoryContext::from_system()?;
+    // The daemon on the workspace server: a server in this process holds the
+    // folder's documents, the editor's among them, and `--web` serves it,
+    // with the web client, to browsers. The daemon shuts it down at exit.
+    let workspace_server = std::sync::Arc::new(daemon_workspace_server(
+        &dir_context.data_dir,
+        // Its local host is this editor's (a remote session's server keeps
+        // one of its own).
+        remote_info
+            .is_none()
+            .then(|| fresh::workspace_server::editor_client::host_env_of(&authority, &dir_context)),
+    )?);
+    // Every window of the daemon's editor is a workspace of this server
+    // (`EditorServerConfig::workspace_server`), and the launch reads the
+    // registry through it.
     // A daemon started by a bare `fresh` opens where that `fresh` would.
     let working_dir = match &remote_info {
         Some(remote) => PathBuf::from(&remote.path),
-        None if args.orchestrator_mode => bare_launch_dir(&dir_context, std::env::current_dir()?),
+        None if args.orchestrator_mode => {
+            bare_launch_dir(&dir_context, &workspace_server, std::env::current_dir()?)
+        }
         None => std::env::current_dir()?,
     };
     let config_dir = std::env::current_dir()?;
@@ -3569,7 +3655,7 @@ fn run_server_command(args: &Args, web_addr: Option<String>) -> AnyhowResult<()>
     // Load editor config
     boot!("[server] Loading editor config...");
     // With `--config`, saves must go back to that file (#3851).
-    let (mut editor_config, dir_context) =
+    let (editor_config, dir_context) =
         config::Config::load_for_startup(dir_context, args.config.as_deref(), &config_dir)?;
     boot!("[server] Editor config loaded");
 
@@ -3580,35 +3666,42 @@ fn run_server_command(args: &Args, web_addr: Option<String>) -> AnyhowResult<()>
     // from `config.json` (#3149).
     fresh::i18n::init_with_config(resolve_locale_override(args, &editor_config));
 
-    // Cell-level (TUI) animations would stream to the browser as bursts of
-    // frame diffs, on top of the CSS-level motion the web frontend does for
-    // itself — the same reason the standalone bridge forces them off. One
-    // editor serves both transports here, so the whole session (attached
-    // terminals included) goes without them while `--web` is serving.
-    if web_addr.is_some() {
-        editor_config.editor.animations = false;
-    }
     editor_config.apply_runtime_flags();
 
     // `--web` has no client to send an `OpenFiles` after the handshake, so the
     // files from its own command line ride in on the config and are queued once
     // the editor is up. The detached daemon leaves this empty — its `fresh -a`
     // client sends the list itself, `--wait` and all.
-    let startup_files = if web_addr.is_some() {
-        build_file_requests(&args.files, &working_dir)
-    } else {
-        Vec::new()
+    let startup_files = match (&web_addr, &remote_info) {
+        (Some(_), Some(_)) => build_file_requests(&remote_paths(&args.files), &working_dir),
+        (Some(_), None) => build_file_requests(&args.files, &working_dir),
+        (None, _) => Vec::new(),
     };
 
-    let session_keepalive: Option<Box<dyn std::any::Any + Send>> =
-        remote_session.map(|rs| Box::new(rs) as Box<dyn std::any::Any + Send>);
-    let startup_authority = if remote_info.is_some() {
-        Some(std::sync::Arc::new(
-            fresh::services::authority::Connection::plain(authority),
-        ))
-    } else {
-        None
-    };
+    let session_keepalive: Option<Box<dyn std::any::Any + Send>> = remote_session;
+    // Its first window's workspace is open from the start, not from when a
+    // terminal attaches and the editor is built: `--web` has no terminal,
+    // and its browsers view (and open their files in) this workspace.
+    // It is the workspace kept for the folder that the editor reopens there.
+    let reopened = workspace_server
+        .reopened_at(&working_dir)
+        .unwrap_or_else(fresh_core::WindowId::generate);
+    let startup_authority = fresh::workspace_server::editor_client::serve(
+        std::sync::Arc::new(fresh::services::authority::Connection::plain(authority)),
+        &workspace_server,
+        &working_dir,
+        &reopened,
+        Some(&editor_config),
+    );
+    let startup_authority = Some(startup_authority);
+    #[cfg(feature = "web")]
+    if let Some(addr) = &web_addr {
+        fresh::workspace_server::http::serve_in_background(
+            workspace_server.clone(),
+            addr,
+            &dir_context.data_dir,
+        )?;
+    }
 
     let config = EditorServerConfig {
         working_dir: working_dir.clone(),
@@ -3618,6 +3711,7 @@ fn run_server_command(args: &Args, web_addr: Option<String>) -> AnyhowResult<()>
         idle_timeout: None,
         editor_config,
         dir_context,
+        workspace_server: workspace_server.clone(),
         plugins_enabled: !args.no_plugins,
         init_enabled: !args.no_init,
         orchestrator_mode: args.orchestrator_mode,
@@ -3626,8 +3720,6 @@ fn run_server_command(args: &Args, web_addr: Option<String>) -> AnyhowResult<()>
         env_provider,
         session_keepalive,
         startup_files,
-        #[cfg(feature = "web")]
-        web_addr: web_addr.clone(),
     };
 
     boot!("[server] Creating EditorServer...");
@@ -3648,8 +3740,16 @@ fn run_server_command(args: &Args, web_addr: Option<String>) -> AnyhowResult<()>
     // open, and the `fresh -a` invocation that attaches a terminal to the same
     // session. Sessions are keyed by working directory unless named, which is
     // exactly how `-a` resolves them.
+    // Only a build with the web client serves one (`--web` is refused
+    // without it).
+    #[cfg(feature = "web")]
     if let Some(addr) = &web_addr {
-        eprintln!("fresh web on http://{addr}");
+        // In the foreground, Ctrl+C (or `kill`) quits it as a daemon quits.
+        fresh::workspace_server::http::stop_on_signal(server.shutdown_handle())?;
+        eprintln!(
+            "fresh web on {}",
+            fresh::workspace_server::http::address(addr)
+        );
         match &args.session_name {
             Some(name) => eprintln!("attach a terminal to this session: fresh -a {name}"),
             None => eprintln!(
@@ -3664,32 +3764,68 @@ fn run_server_command(args: &Args, web_addr: Option<String>) -> AnyhowResult<()>
     server.run()?;
 
     boot!("[server] Server shutting down");
+    // What the browsers started on the workspace server (terminals,
+    // processes) ends with the session.
+    workspace_server.shutdown();
     Ok(())
+}
+
+/// The session daemon's workspace server.
+///
+/// Its registry (the workspaces, folders and machines the browsers opened) is
+/// kept per session, by the session's socket name, so the next daemon for the
+/// same directory (or `--session-name`) finds it whatever port it serves on:
+/// Fresh Desktop picks a new one every launch. Its workspaces run the
+/// language servers, one set for the browsers and the daemon's editor alike
+/// (the editor's windows attach to them, its configuration setting up the
+/// languages as it adopts its first). Like every workspace server, it reads
+/// the editor's configuration for a folder when it needs it, so a setting
+/// saved after it started is the browsers' too.
+fn daemon_workspace_server(
+    data_dir: &std::path::Path,
+    host_env: Option<fresh::workspace_server::host::authority::HostEnv>,
+) -> AnyhowResult<fresh::workspace_server::host::orchestrator::Orchestrator> {
+    use fresh::workspace_server::host::orchestrator::Orchestrator;
+    use fresh::workspace_server::host::registry::Registry;
+    // The user's registry: the daemon's workspaces are the editor's.
+    let registry = Registry::at(
+        std::sync::Arc::new(fresh::model::filesystem::StdFileSystem),
+        data_dir.to_path_buf(),
+    );
+    let mut orch = Orchestrator::new(Some(registry));
+    if let Some(host_env) = host_env {
+        orch = orch.with_host_env(host_env);
+    }
+    // The workspaces kept last time; one that cannot be reached again is
+    // listed as failed, not fatal.
+    if let Err(e) = orch.restore() {
+        tracing::warn!("workspace server: the kept registry was not restored: {e:#}");
+    }
+    Ok(orch)
 }
 
 /// `fresh --web [ADDR]` on a build compiled without the `web` feature.
 ///
 /// The web UI is opt-in at compile time (see the `web` feature in Cargo.toml),
-/// so a default build has no bridge to serve. Say that, and say how to get
+/// so a default build has no web client to serve. Say that, and say how to get
 /// one, rather than letting clap reject `--web` as an unknown argument —
 /// nothing in that message hints a build feature is missing. Printed and
 /// exited like the "session already running" case in `run_web_command`: a
 /// user error deserves a clean line, not `real_main`'s backtrace.
 #[cfg(not(feature = "web"))]
 fn web_unavailable() -> ! {
-    eprintln!("this build of fresh was compiled without the web UI");
+    eprintln!("this build of fresh was compiled without the web client");
     eprintln!("rebuild with: cargo build --release --features web");
     eprintln!("(or install a package that ships it)");
     std::process::exit(1);
 }
 
-/// `fresh --web [ADDR] [FILES…]` — run the session daemon in the foreground
-/// with the web UI bridge hosted inside it.
+/// `fresh --web [ADDR] [FILES…]` — run the session daemon in the foreground,
+/// serving its workspace server to browsers.
 ///
-/// The daemon owns the editor; the browser and every `fresh -a` terminal are
-/// transports onto that one editor, so a change made in the browser shows up in
-/// an attached terminal (and the other way round), and closing either leaves the
-/// session running. Because this binds the ordinary session sockets, a session
+/// The browsers and every `fresh -a` terminal share the session's documents,
+/// so a change made in the browser shows up in an attached terminal (and the
+/// other way round), and closing either leaves the session running. Because this binds the ordinary session sockets, a session
 /// that is already live here would be shadowed rather than shared — refuse
 /// instead, and say what to do about it.
 #[cfg(feature = "web")]
@@ -3730,7 +3866,8 @@ fn resolve_session(session_name: Option<&str>) -> anyhow::Result<SocketPaths> {
             if path.is_absolute() || name.contains('/') || name.contains('\\') {
                 // Canonicalize so that e.g. `/home/user/project/` and
                 // `/home/user/project` both match.
-                let canonical = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+                let canonical = fresh::model::filesystem::canonical_path(path)
+                    .unwrap_or_else(|_| path.to_path_buf());
                 let by_dir = SocketPaths::for_working_dir(&canonical)?;
                 if by_dir.is_server_alive() {
                     return Ok(by_dir);
@@ -3751,8 +3888,8 @@ fn run_open_files_command(
     locale: Option<&str>,
     config: Option<&Path>,
 ) -> AnyhowResult<()> {
-    use fresh::server::protocol::{ClientControl, ServerControl};
-    use fresh::server::spawn_server_detached;
+    use fresh::session_daemon::protocol::{ClientControl, ServerControl};
+    use fresh::session_daemon::spawn_server_detached;
 
     if files.is_empty() {
         eprintln!("No files specified.");
@@ -3795,7 +3932,7 @@ fn run_open_files_command(
 
     // Start server if not running (like nvr does by default)
     let server_was_started = if !socket_paths.is_server_alive() {
-        let pid = spawn_server_detached(&fresh::server::DaemonSpawn {
+        let pid = spawn_server_detached(&fresh::session_daemon::DaemonSpawn {
             session_name,
             ssh_url: ssh_url.as_deref(),
             locale,
@@ -3810,7 +3947,7 @@ fn run_open_files_command(
     };
 
     // Connect to server
-    let conn = fresh::server::ipc::ClientConnection::connect(&socket_paths)?;
+    let conn = fresh::session_daemon::ipc::ClientConnection::connect(&socket_paths)?;
 
     // Perform handshake; a version mismatch aborts quietly.
     if !client_handshake(&conn)? {
@@ -3895,7 +4032,7 @@ fn run_open_files_command(
 /// server accepted the handshake, `Ok(false)` on a version mismatch (the
 /// caller should abort quietly — a message has already been printed), and
 /// `Err` on a protocol-level error.
-fn client_handshake(conn: &fresh::server::ipc::ClientConnection) -> AnyhowResult<bool> {
+fn client_handshake(conn: &fresh::session_daemon::ipc::ClientConnection) -> AnyhowResult<bool> {
     client_handshake_reading(conn, || Ok(conn.read_control()?))
 }
 
@@ -3903,13 +4040,13 @@ fn client_handshake(conn: &fresh::server::ipc::ClientConnection) -> AnyhowResult
 /// reader. The command-channel client passes a deadline-bounded one so a server
 /// that accepts the connection and then goes quiet is an error, not a hang.
 fn client_handshake_reading<F>(
-    conn: &fresh::server::ipc::ClientConnection,
+    conn: &fresh::session_daemon::ipc::ClientConnection,
     mut read_reply: F,
 ) -> AnyhowResult<bool>
 where
     F: FnMut() -> AnyhowResult<Option<String>>,
 {
-    use fresh::server::protocol::{ClientHello, ServerControl, TermSize, PROTOCOL_VERSION};
+    use fresh::session_daemon::protocol::{ClientHello, ServerControl, TermSize, PROTOCOL_VERSION};
 
     // Size doesn't matter — these clients never render.
     conn.send_hello(ClientHello::new(TermSize::new(80, 24)))?;
@@ -4128,7 +4265,7 @@ fn already_in_enclosing(session: &str, nested: NestedLaunch) -> Option<AnyhowRes
 /// the requests were sent; `Ok(false)` if the parent isn't reachable (the
 /// caller should open inline instead).
 fn forward_to_session(session: &str, files: &[String]) -> AnyhowResult<bool> {
-    use fresh::server::protocol::{ClientControl, ServerControl};
+    use fresh::session_daemon::protocol::{ClientControl, ServerControl};
 
     let socket_paths = resolve_session(Some(session))?;
     socket_paths.cleanup_if_stale();
@@ -4148,7 +4285,7 @@ fn forward_to_session(session: &str, files: &[String]) -> AnyhowResult<bool> {
         } else {
             loc.path.clone()
         };
-        let canonical = abs.canonicalize().unwrap_or(abs);
+        let canonical = abs.canonical().unwrap_or(abs);
         if canonical.is_dir() {
             dir_paths.push(canonical);
         }
@@ -4158,7 +4295,7 @@ fn forward_to_session(session: &str, files: &[String]) -> AnyhowResult<bool> {
     // Establishing the connection is the commit point: once we're talking
     // to the parent we own the request and never fall back (which would
     // double-open). A failure to connect means "no reachable parent".
-    let conn = match fresh::server::ipc::ClientConnection::connect(&socket_paths) {
+    let conn = match fresh::session_daemon::ipc::ClientConnection::connect(&socket_paths) {
         Ok(c) => c,
         Err(_) => return Ok(false),
     };
@@ -4336,12 +4473,12 @@ fn cmd_read_error(e: std::io::Error) -> anyhow::Error {
 /// one per read would drop anything that arrived in the same chunk as the
 /// previous message.
 struct CmdConnection {
-    conn: fresh::server::ipc::ClientConnection,
-    reader: fresh::server::ipc::ControlReader,
+    conn: fresh::session_daemon::ipc::ClientConnection,
+    reader: fresh::session_daemon::ipc::ControlReader,
 }
 
 impl CmdConnection {
-    fn send(&self, msg: &fresh::server::protocol::ClientControl) -> AnyhowResult<()> {
+    fn send(&self, msg: &fresh::session_daemon::protocol::ClientControl) -> AnyhowResult<()> {
         self.conn.write_control(&serde_json::to_string(msg)?)?;
         Ok(())
     }
@@ -4350,7 +4487,7 @@ impl CmdConnection {
     fn recv_within(
         &mut self,
         timeout: std::time::Duration,
-    ) -> AnyhowResult<Option<fresh::server::protocol::ServerControl>> {
+    ) -> AnyhowResult<Option<fresh::session_daemon::protocol::ServerControl>> {
         let line = self
             .reader
             .read_line_timeout(timeout)
@@ -4369,16 +4506,17 @@ fn connect_cmd(socket_paths: &SocketPaths) -> AnyhowResult<CmdConnection> {
     // A sandbox that leaves the editor's pid visible (Landlock without a PID
     // namespace) passes the liveness probe and is refused here instead, so the
     // denial has to be translated at both sites or it surfaces as a bare EPERM.
-    let conn = fresh::server::ipc::ClientConnection::connect(socket_paths).map_err(|e| {
-        if e.kind() == std::io::ErrorKind::PermissionDenied {
-            socket_denied_error(
-                &std::env::var("FRESH_SESSION").unwrap_or_else(|_| "?".to_string()),
-                socket_paths,
-            )
-        } else {
-            anyhow::Error::from(e)
-        }
-    })?;
+    let conn =
+        fresh::session_daemon::ipc::ClientConnection::connect(socket_paths).map_err(|e| {
+            if e.kind() == std::io::ErrorKind::PermissionDenied {
+                socket_denied_error(
+                    &std::env::var("FRESH_SESSION").unwrap_or_else(|_| "?".to_string()),
+                    socket_paths,
+                )
+            } else {
+                anyhow::Error::from(e)
+            }
+        })?;
     let mut reader = conn.control_reader();
     let accepted = client_handshake_reading(&conn, || {
         reader
@@ -4398,7 +4536,7 @@ fn read_script_result(
     conn: &mut CmdConnection,
     timeout: std::time::Duration,
 ) -> AnyhowResult<(bool, Option<String>, Option<String>)> {
-    use fresh::server::protocol::ServerControl;
+    use fresh::session_daemon::protocol::ServerControl;
     loop {
         match conn.recv_within(timeout)? {
             Some(ServerControl::ScriptResult { ok, error, output }) => {
@@ -4604,7 +4742,7 @@ fn orchestrator_list_command(
         const rows = api.listWorkspaces().filter(function (w) {{ return {agents_only} ? w.kind === "live" : true; }});
         if ({json}) return JSON.stringify(rows, null, 2);
         if (rows.length === 0) return "no workspaces";
-        const id = function (w) {{ return w.workspaceId || String(w.windowId); }};
+        const id = function (w) {{ return w.workspaceId; }};
         const cols = [["ID", id], ["STATE", function (w) {{ return w.agentState; }}], ["NAME", function (w) {{ return (w.active ? "* " : "  ") + w.name; }}], ["BRANCH", function (w) {{ return w.branch || ""; }}], ["ROOT", function (w) {{ return w.root; }}]];
         const wide = function (v) {{ return editor.stringWidth(String(v)); }};
         const widths = cols.map(function (c) {{ return rows.reduce(function (m, w) {{ return Math.max(m, wide(c[1](w))); }}, wide(c[0])); }});
@@ -4627,7 +4765,7 @@ fn orchestrator_get_command(session: Option<&str>, id: &str, flags: &[&str]) -> 
         if ({json}) return JSON.stringify(w, null, 2);
         const out = [];
         const put = function (k, v) {{ if (v !== undefined && v !== null && v !== "") out.push(k.padEnd(12) + String(v)); }};
-        put("id", w.workspaceId || w.windowId); put("window", w.windowId); put("name", w.name); put("kind", w.kind);
+        put("id", w.workspaceId); put("name", w.name); put("kind", w.kind);
         put("active", w.active); put("state", w.agentState); put("branch", w.branch); put("root", w.root);
         put("project", w.projectPath); put("folder", w.folderId); put("title", w.title); put("backend", w.backend);
         if (w.git) put("git", "dirty " + (w.git.dirty || 0) + "  ahead " + (w.git.ahead || 0) + "  behind " + (w.git.behind || 0));
@@ -4703,7 +4841,7 @@ fn orchestrator_wait_command(session: Option<&str>, id: &str, flags: &[&str]) ->
         r#"{prelude}
         const r = await api.waitForState({target}, {{ until: {until_js}, timeoutMs: {timeout_ms} }});
         const body = ({json}) ? JSON.stringify(r, null, 2)
-            : (r.workspaceId || r.windowId) + " " + r.state + (r.timedOut ? " (timed out after " : " (after ") + (r.elapsedMs / 1000).toFixed(1) + "s)";
+            : r.workspaceId + " " + r.state + (r.timedOut ? " (timed out after " : " (after ") + (r.elapsedMs / 1000).toFixed(1) + "s)";
         return body + (r.timedOut ? {sentinel} : "");
         "#,
         sentinel = serde_json::to_string(SENTINEL_TIMED_OUT)?,
@@ -4742,7 +4880,7 @@ fn orchestrator_start_command(
             readyTimeoutMs: {timeout_ms},
         }});
         const body = ({json}) ? JSON.stringify(r, null, 2)
-            : (r.workspaceId || r.windowId) + " " + r.agent + " " + (r.ready ? "ready" : r.error ? "FAILED: " + r.error : "started (not waited for)") + " state=" + r.state;
+            : r.workspaceId + " " + r.agent + " " + (r.ready ? "ready" : r.error ? "FAILED: " + r.error : "started (not waited for)") + " state=" + r.state;
         return body + (r.ready || !r.error ? "" : {sentinel});
         "#,
         sentinel = serde_json::to_string(SENTINEL_START_FAILED)?,
@@ -5087,10 +5225,11 @@ THE RUNTIME, IN FULL
     is *drawn*. `getBufferText()` returns the text unpadded, so column
     alignment can't be verified by reading back. Embed real spaces with
     `padEnd` if you need alignment that survives read-back.
-  - `listWorkspaces()` reports a negative `windowId` for a workspace that
-    exists on disk but has never been activated — there is no window yet.
-    `setActiveWindow` rejects those; use
-    `getPluginApi("orchestrator").focusWorkspace(workspaceId)` instead.
+  - `listWorkspaces()` also lists worktrees that exist on disk but have
+    never been opened — there is no window yet, and `setActiveWindow` does
+    nothing for their `workspaceId`. Use
+    `getPluginApi("orchestrator").focusWorkspace(workspaceId)`, which opens
+    one first.
 
 WORKED EXAMPLE — a live, auto-refreshing, clickable panel
 
@@ -5104,7 +5243,7 @@ WORKED EXAMPLE — a live, auto-refreshing, clickable panel
     let token = 0;                // invalidates results from a previous open
     let inFlight = false;
     let timer = null;             // the one refresh timer, never two
-    let rows = {};                // buffer row -> windowId
+    let rows = {};                // buffer row -> workspaceId
     let last = null;              // last good data, for stale-while-revalidate
 
     registerHandler("panel_render", async function () {
@@ -5130,7 +5269,7 @@ WORKED EXAMPLE — a live, auto-refreshing, clickable panel
       // Entries are *spans*, not lines: nothing inserts newlines for you,
       // and each must be an object — an array of bare strings is rejected.
       editor.setVirtualBufferContent(panelId, last.map(function (w, i) {
-        rows[i] = w.windowId;
+        rows[i] = w.workspaceId;
         // Real spaces: padToChars is render-only, invisible to getBufferText.
         return { text: w.name.padEnd(24) + " " + (w.branch || "") + "\n" };
       }));
@@ -5182,9 +5321,9 @@ WORKED EXAMPLE — a live, auto-refreshing, clickable panel
     registerHandler("panel_click", function (ev) {
       if (ev.bufferId !== panelId) return;
       const target = rows[ev.buffer_row];
-      // Guard the sign: a workspace that has never been activated reports a
-      // negative placeholder windowId, which setActiveWindow refuses.
-      if (target > 0) editor.setActiveWindow(target);
+      // focusWorkspace, not setActiveWindow: a worktree that has never been
+      // opened has no window to switch to yet.
+      if (target !== undefined) getPluginApi("orchestrator").focusWorkspace(target);
     });
     editor.on("mouse_click", "panel_click");
 
@@ -5308,7 +5447,7 @@ fn submit_script_capture(
     read_timeout: std::time::Duration,
     terse_errors: bool,
 ) -> AnyhowResult<String> {
-    use fresh::server::protocol::ClientControl;
+    use fresh::session_daemon::protocol::ClientControl;
 
     let socket = resolve_cmd_socket(session)?;
     let mut conn = connect_cmd(&socket)?;
@@ -5772,7 +5911,8 @@ fn run_attach_command(args: &Args) -> AnyhowResult<()> {
             );
             // Attaching to the enclosing daemon itself is the feedback loop
             // `already_in_enclosing`'s bare hint steers around.
-            let refused = if *name == session || name == fresh::server::ORCHESTRATOR_DAEMON {
+            let refused = if *name == session || name == fresh::session_daemon::ORCHESTRATOR_DAEMON
+            {
                 refused.with_simple_hint()
             } else {
                 refused
@@ -5828,7 +5968,7 @@ fn attaches_elsewhere(files: &[String]) -> bool {
     }
     std::env::current_dir()
         .ok()
-        .and_then(|cwd| fresh::server::ipc::SocketPaths::for_working_dir(&cwd).ok())
+        .and_then(|cwd| fresh::session_daemon::ipc::SocketPaths::for_working_dir(&cwd).ok())
         .is_some_and(|paths| paths.is_server_alive())
 }
 
@@ -5844,7 +5984,7 @@ fn attaches_elsewhere(files: &[String]) -> bool {
 /// The daemon it starts is told `--orchestrator-mode` because it is a
 /// separate process: the shape of *this* command line is the only evidence
 /// that auto-attach was chosen, and it does not survive the spawn on
-/// its own (see [`fresh::server::DaemonSpawn`]).
+/// its own (see [`fresh::session_daemon::DaemonSpawn`]).
 ///
 /// With `open_last_workspace` on, a running daemon is left on the workspace
 /// it shows (the one used last), and one started here opens the workspace
@@ -5859,7 +5999,7 @@ fn run_orchestrator_launch(
     config_path: Option<&Path>,
 ) -> AnyhowResult<()> {
     run_attach(
-        Some(fresh::server::ORCHESTRATOR_DAEMON),
+        Some(fresh::session_daemon::ORCHESTRATOR_DAEMON),
         files,
         locale,
         config_path,
@@ -5925,13 +6065,17 @@ fn is_bare_terminal_launch() -> bool {
 
 /// The directory a bare `fresh` opens: `cwd`, or with `open_last_workspace`
 /// on, the workspace used last, wherever it is
-/// (`Editor::last_used_workspace_root`). Still `cwd` when there is no such
-/// workspace.
-fn bare_launch_dir(dir_context: &fresh::config_io::DirectoryContext, cwd: PathBuf) -> PathBuf {
+/// (the last used of those `workspace_server`'s registry keeps). Still `cwd`
+/// when there is no such workspace.
+fn bare_launch_dir(
+    dir_context: &fresh::config_io::DirectoryContext,
+    workspace_server: &fresh::workspace_server::host::orchestrator::Orchestrator,
+    cwd: PathBuf,
+) -> PathBuf {
     if !config::Config::load_with_layers(dir_context, &cwd).open_last_workspace {
         return cwd;
     }
-    Editor::last_used_workspace_root(dir_context).unwrap_or(cwd)
+    workspace_server.last_used_root().unwrap_or(cwd)
 }
 
 /// Check the two files of `--diff LEFT RIGHT` and return them absolute.
@@ -5988,7 +6132,7 @@ fn check_diff_args(args: &Args, left: PathBuf, right: PathBuf) -> (PathBuf, Path
                 path.display()
             ));
         }
-        std::fs::canonicalize(&path).unwrap_or(path)
+        fresh::model::filesystem::canonical_path(&path).unwrap_or(path)
     };
     let (left, right) = (resolve(left), resolve(right));
     if left == right {
@@ -6037,8 +6181,10 @@ fn run_attach(
     open_cwd: bool,
 ) -> AnyhowResult<()> {
     use crossterm::terminal::enable_raw_mode;
-    use fresh::server::protocol::{ClientControl, ServerControl, TermSize, PROTOCOL_VERSION};
-    use fresh::server::spawn_server_detached;
+    use fresh::session_daemon::protocol::{
+        ClientControl, ServerControl, TermSize, PROTOCOL_VERSION,
+    };
+    use fresh::session_daemon::spawn_server_detached;
 
     #[cfg(windows)]
     require_windows_console();
@@ -6081,7 +6227,7 @@ fn run_attach(
         eprintln!("Starting daemon...");
 
         // Spawn server in background
-        let pid = spawn_server_detached(&fresh::server::DaemonSpawn {
+        let pid = spawn_server_detached(&fresh::session_daemon::DaemonSpawn {
             session_name,
             ssh_url: ssh_url.as_deref(),
             locale,
@@ -6114,7 +6260,7 @@ fn run_attach(
         Err(e) if !server_was_started && daemon_went_away(&e) => {
             tracing::info!("Daemon did not answer ({e}); waiting for it to exit");
             let opened = wait_out_dying_daemon(&socket_paths, term_size, || {
-                spawn_server_detached(&fresh::server::DaemonSpawn {
+                spawn_server_detached(&fresh::session_daemon::DaemonSpawn {
                     session_name,
                     ssh_url: ssh_url.as_deref(),
                     locale,
@@ -6182,15 +6328,7 @@ fn run_attach(
     // daemon opens them through its (SSH) authority.
     if !files.is_empty() {
         let local_files: Vec<String> = if ssh_url.is_some() {
-            files
-                .iter()
-                // Parse errors were already surfaced by
-                // `extract_ssh_url_from_files` above.
-                .filter_map(|f| match parse_location(f) {
-                    Ok(ParsedLocation::Remote(r)) => Some(r.path),
-                    _ => None,
-                })
-                .collect()
+            remote_paths(files)
         } else {
             files.to_vec()
         };
@@ -6555,9 +6693,9 @@ fn run_if_subcommand(
     if args.attach {
         return Some(run_attach_command(args));
     }
-    // `--web` runs the session daemon in the foreground with the web bridge
-    // hosted inside it, so the browser and any `fresh -a` terminal share one
-    // editor. It is NOT a separate editor process: the daemon binds the usual
+    // `--web` runs the session daemon in the foreground, serving its
+    // workspace server to browsers, so the browser and any `fresh -a`
+    // terminal share one session. It is NOT a separate process: the daemon binds the usual
     // session sockets for this working directory (or `--session NAME`) first,
     // so a session that is already live is joined rather than shadowed.
     #[cfg(feature = "web")]
@@ -6981,6 +7119,7 @@ fn real_main() -> AnyhowResult<()> {
         file_locations,
         show_file_explorer,
         dir_context,
+        workspace_server,
         current_working_dir: initial_working_dir,
         mut stdin_stream,
         key_translator,
@@ -7006,9 +7145,7 @@ fn real_main() -> AnyhowResult<()> {
     // The startup session's keepalive travels with its connection.
     let mut current_authority = std::sync::Arc::new(fresh::services::authority::Connection {
         authority: startup_authority,
-        keepalive: std::sync::Mutex::new(
-            remote_session.map(|rs| Box::new(rs) as Box<dyn std::any::Any + Send>),
-        ),
+        keepalive: std::sync::Mutex::new(remote_session),
     });
 
     // The tracing log paths the status bar's and the warning indicator's
@@ -7025,7 +7162,7 @@ fn real_main() -> AnyhowResult<()> {
     // inside an embedded terminal forwards opens back here (see
     // `try_forward_nested` / `server::local_control`). Best-effort: if it
     // fails, the editor runs normally and nested launches just open inline.
-    if let Err(e) = fresh::server::local_control::start() {
+    if let Err(e) = fresh::session_daemon::local_control::start() {
         tracing::warn!("Local control socket unavailable: {}", e);
     }
 
@@ -7084,6 +7221,7 @@ fn real_main() -> AnyhowResult<()> {
             terminal_width,
             terminal_height,
             current_working_dir.clone(),
+            workspace_server.clone(),
             dir_context.clone(),
             !args.no_plugins,
             color_capability,
@@ -7232,6 +7370,9 @@ fn real_main() -> AnyhowResult<()> {
         let loop_result = iteration.loop_result;
 
         drop(editor);
+        // The editor has saved its workspaces: the program's server writes
+        // the registry and stops what its workspaces started.
+        workspace_server.shutdown();
 
         (loop_result, update_result)
     };
@@ -7354,7 +7495,7 @@ fn run_event_loop(
     key_translator: &KeyTranslator,
     terminal_modes: &mut TerminalModes,
 ) -> AnyhowResult<()> {
-    use fresh::server::input_parser::ClientInputParser;
+    use fresh::session_daemon::input_parser::ClientInputParser;
     use fresh_winterm::{VtInputEvent, VtInputReader};
 
     let old_console_mode = fresh_winterm::enable_vt_input()?;
@@ -7585,7 +7726,7 @@ where
         // Apply any nested-forward requests (file/dir opens from a `fresh`
         // run inside an embedded terminal) before housekeeping, so the
         // queued opens are drained by `editor_tick` on this same iteration.
-        if fresh::server::local_control::pump(editor) {
+        if fresh::session_daemon::local_control::pump(editor) {
             needs_render = true;
         }
 

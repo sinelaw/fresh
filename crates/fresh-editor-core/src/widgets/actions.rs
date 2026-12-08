@@ -251,6 +251,28 @@ pub fn set_raw_entries_in_spec(
     false
 }
 
+/// Set a keyed `Divider`'s `title` in place (empty: none). Returns true
+/// when a matching `Divider` was found and updated. Used by
+/// `WidgetMutation::SetTitle`, for the reason `set_raw_entries_in_spec`
+/// is: a heading's count changes while the rest of the panel does not.
+pub fn set_title_in_spec(spec: &mut WidgetSpec, widget_key: &str, new_title: String) -> bool {
+    if widget_key.is_empty() {
+        return false;
+    }
+    if let WidgetSpec::Divider { title, key, .. } = spec {
+        if key.as_deref() == Some(widget_key) {
+            *title = Some(new_title).filter(|t| !t.is_empty());
+            return true;
+        }
+    }
+    for c in spec.children_mut() {
+        if c.contains_key(widget_key) {
+            return set_title_in_spec(c, widget_key, new_title);
+        }
+    }
+    false
+}
+
 /// Stamp `Some(checked)` onto every `TreeNode` whose item-key
 /// appears in `keys`. Used by `WidgetMutation::SetCheckedKeys` —
 /// the host writes the new checkbox state into the spec so the

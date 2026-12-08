@@ -12,9 +12,8 @@
 
 use crate::model::buffer::Buffer;
 use crate::primitives::highlight_types::HighlightSpan;
-use crate::primitives::word_navigation::{
-    char_at, char_before, is_unicode_word_char, is_word_char_at, is_word_char_before,
-};
+use crate::primitives::word_navigation::{is_word_char_at, is_word_char_before};
+use fresh_core::word_navigation::{word_around, MAX_WORD};
 use ratatui::style::Color;
 use std::ops::Range;
 
@@ -116,32 +115,20 @@ pub fn word_occurrences(
 /// ([`is_unicode_word_char`]), so `caf` is not a word inside `café`.
 pub fn word_at(buffer: &Buffer, position: usize) -> Option<Range<usize>> {
     let len = buffer.len();
-    let on_word = if position < len {
-        is_word_char_at(buffer, position)
-    } else {
-        position == len && is_word_char_before(buffer, position)
-    };
-    if !on_word {
+    if position > len {
         return None;
     }
-    // Out from the cursor a character at a time, as far as a long word can
-    // be; a byte that is no valid character just ends the word
-    const MAX_WORD: usize = 1000;
-    let mut start = position;
-    while let Some(c) = char_before(buffer, start).filter(|&c| is_unicode_word_char(c)) {
-        if position - start >= MAX_WORD {
-            break;
-        }
-        start -= c.len_utf8();
-    }
-    let mut end = position;
-    while let Some(c) = char_at(buffer, end).filter(|&c| is_unicode_word_char(c)) {
-        if end - position >= MAX_WORD {
-            break;
-        }
-        end += c.len_utf8();
-    }
-    (start < end).then_some(start..end)
+    // The text either side of the cursor, as far as a long word can be (a
+    // character more: the last one may be 4 bytes); a byte that is no valid
+    // character decodes to U+FFFD and just ends the word.
+    let reach = MAX_WORD + 4;
+    let before = buffer.slice_bytes(position.saturating_sub(reach)..position);
+    let after = buffer.slice_bytes(position..(position + reach).min(len));
+    word_around(
+        &String::from_utf8_lossy(&before),
+        &String::from_utf8_lossy(&after),
+    )
+    .map(|(back, on)| position - back..position + on)
 }
 
 /// The most text a match search covers: beyond it (a huge single-line

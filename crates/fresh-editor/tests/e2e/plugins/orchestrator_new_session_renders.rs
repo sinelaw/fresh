@@ -27,6 +27,7 @@
 #![cfg(feature = "plugins")]
 
 use crate::common::harness::EditorTestHarness;
+use fresh::model::filesystem::Canonical;
 use fresh_core::api::PluginCommand;
 use portable_pty::{native_pty_system, PtySize};
 
@@ -76,7 +77,7 @@ fn new_session_renders_terminal_output_without_keypress() {
         .editor_mut()
         .set_terminal_jump_to_end_on_output(false);
 
-    let project_root = harness.project_dir().unwrap().canonicalize().unwrap();
+    let project_root = harness.project_dir().unwrap().canonical().unwrap();
 
     // Mirror the orchestrator plugin's `window_created` handoff:
     // create a new window, dive into it, then ask the host to
@@ -87,7 +88,7 @@ fn new_session_renders_terminal_output_without_keypress() {
     let new_window = harness
         .editor_mut()
         .create_window_at(project_root.clone(), "agent-session".into());
-    harness.editor_mut().set_active_window(new_window);
+    harness.editor_mut().set_active_window(new_window.clone());
     harness.tick_and_render().unwrap();
 
     harness
@@ -186,7 +187,7 @@ fn new_session_atomic_api_seeds_terminal_as_only_tab() {
     let mut harness = EditorTestHarness::with_temp_project(160, 50).unwrap();
     harness.tick_and_render().unwrap();
 
-    let project_root = harness.project_dir().unwrap().canonicalize().unwrap();
+    let project_root = harness.project_dir().unwrap().canonical().unwrap();
 
     let born_authority = harness.editor().local_session_authority(&project_root);
     let (new_window, _terminal_id, terminal_buffer) = harness

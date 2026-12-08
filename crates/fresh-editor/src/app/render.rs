@@ -1,5 +1,7 @@
 use super::lsp_status::compose_lsp_status;
 use super::*;
+use crate::app::board_motion::BoardMotions as _;
+use crate::app::tree_move_preview::TreeMovePreviews as _;
 use crate::config::FileExplorerSide;
 use crate::view::settings::surface::SettingsSurface as _;
 use fresh_editor_core::model::host_path::{AsHostPath, HostPathBuf};
@@ -346,7 +348,7 @@ impl Editor {
                 .unwrap_or(false)
         });
 
-        let __active_id = self.active_window;
+        let __active_id = self.active_window.clone();
         let __win = self
             .windows
             .get_mut(&__active_id)
@@ -649,15 +651,29 @@ impl Editor {
         let size = frame.area();
         // `terminal.graphics` may have changed since the last frame.
         self.apply_terminal_graphics_setting();
-        // Terminal programs that ask the pane's colors get the theme's.
+        // Terminal panes are drawn in the theme's terminal colors, and
+        // their programs that ask are told them. A host running terminals
+        // (the workspace server) is told them too: every client draws its
+        // terminals in them from then on, and it answers with them.
         {
             let theme = self.theme.read().unwrap();
-            self.terminal_colors.set_from_theme(
+            let changed = self.terminal_colors.set_from_theme(
                 theme.terminal_fg,
                 theme.terminal_bg,
                 theme.editor_fg,
                 theme.editor_bg,
+                self.host_colors,
             );
+            drop(theme);
+            let colors = self.terminal_colors.get();
+            for window in self.windows.values() {
+                if changed {
+                    window.terminal_manager.colors_changed();
+                }
+                if let Some(host) = &window.authority().terminal_wrapper.pty {
+                    host.0.draw_in(colors);
+                }
+            }
         }
 
         {
@@ -667,6 +683,7 @@ impl Editor {
 
         for window in self.windows.values_mut() {
             window.sync_terminal_titles();
+            window.sync_terminal_colors();
             window.enforce_terminal_grid_wrap();
         }
 
@@ -831,8 +848,8 @@ impl Editor {
         // painted into. A window the frame did not draw last time may have had
         // its terminals sized elsewhere (another window's preview of it): the
         // frame forgets what it asked of them before and sizes them afresh.
-        let window = self.active_window;
-        if self.last_framed_window.replace(window) != Some(window) {
+        let window = self.active_window.clone();
+        if self.last_framed_window.replace(window.clone()) != Some(window) {
             self.active_window_mut().frame_fitted_terminals.clear();
         }
         self.active_window_mut().fit_terminals_to_panes();
@@ -887,7 +904,7 @@ impl Editor {
             let _s = tracing::info_span!("reconcile_panes").entered();
             crate::app::shell_host::reconcile_body(
                 self,
-                self.active_window,
+                self.active_window.clone(),
                 body_state,
                 &pane_rects,
                 size.width,
@@ -980,7 +997,7 @@ impl Editor {
             let _s = tracing::info_span!("content_pass").entered();
             crate::app::shell_host::content_body(
                 self,
-                self.active_window,
+                self.active_window.clone(),
                 body_state,
                 size.width,
                 &pane_chrome,
@@ -1023,7 +1040,7 @@ impl Editor {
         // it is the same map the description above already carries.
         let mut body = crate::app::shell_host::BodyPainter::new(
             self,
-            self.active_window,
+            self.active_window.clone(),
             body_state,
             pane_chrome,
             pane_rects,
@@ -1177,7 +1194,7 @@ impl Editor {
                             crate::services::plugins::hooks::HookArgs::ViewportChanged {
                                 split_id: (*split_id).into(),
                                 buffer_id,
-                                window_id: self.active_window.0,
+                                window_id: self.active_window.clone(),
                                 top_byte: view_state.buffer_tab_state().viewport.top_byte(),
                                 top_line,
                                 width: view_state.buffer_tab_state().viewport.width,
@@ -3513,7 +3530,7 @@ impl Editor {
             answered: view.answered_token(),
             caret: focused,
             start: to_window(view.window_top()),
-            owner: win.id.0,
+            owner: win.id.clone(),
             pager: Some(win.file_explorer_pager.clone()),
         })
     }
@@ -3983,7 +4000,7 @@ impl Editor {
             // One retained tree, N windows: without this the two match each
             // other and window B's first pane inherits window A's element
             // state. See `Frame::window`.
-            window: Some(self.active_window.0),
+            window: Some(self.active_window.clone()),
             theme_info,
             browser,
             trust,
@@ -4282,92 +4299,22 @@ impl Editor {
         &self,
         height: u16,
     ) -> Option<crate::view::shell::file_browser::Browser> {
-        use crate::app::file_open::{format_modified, format_size, FileOpenSection, Toggle};
-        use crate::input::keybindings::{Action, KeyContext};
-        use crate::view::shell::file_browser::{
-            Browser, Entries, Entry, Listing, Shortcut, ToggleItem,
-        };
+        use crate::input::keybindings::KeyContext;
         let state = self.active_window().file_open_state.as_ref()?;
-        let shortcut_of = |a: Action| -> Option<String> {
-            self.keybindings
-                .read()
-                .ok()
-                .and_then(|kb| kb.get_keybinding_for_action(&a, KeyContext::Prompt))
-        };
-        // The painter underlined the `E` of `Encoding` by splitting a
-        // hardcoded string. The label is localized; the mnemonic is wherever
-        // that character landed, or nowhere.
-        let detect = fresh_i18n::t!("file_browser.detect_encoding").to_string();
-        let toggles = vec![
-            ToggleItem {
-                id: Toggle::ShowHidden,
-                label: fresh_i18n::t!("file_browser.show_hidden").to_string(),
-                mnemonic: None,
-                shortcut: shortcut_of(Action::FileBrowserToggleHidden),
-                active: state.show_hidden,
-            },
-            ToggleItem {
-                id: Toggle::DetectEncoding,
-                mnemonic: detect.find('E'),
-                label: detect,
-                shortcut: shortcut_of(Action::FileBrowserToggleDetectEncoding),
-                active: state.detect_encoding,
-            },
-        ];
-        let listing = if state.loading {
-            Listing::Loading
-        } else if let Some(e) = &state.error {
-            Listing::Error(e.clone())
-        } else {
-            // A handle on the model's listing: the window's entries are
-            // formatted when the list asks for them, and only those.
-            Listing::Entries(Entries::new(
-                state.entries.clone(),
-                state.entries.len(),
-                |v, i| v[i].fs_entry.path.to_string_lossy().into_owned(),
-                |v, i| {
-                    let e = &v[i];
-                    let meta = e.fs_entry.metadata.as_ref();
-                    Entry {
-                        id: e.fs_entry.path.to_string_lossy().into_owned(),
-                        name: e.fs_entry.name.clone(),
-                        is_dir: e.fs_entry.is_dir(),
-                        is_symlink: e.fs_entry.is_symlink(),
-                        size: (!e.fs_entry.is_dir())
-                            .then(|| meta.map(|m| format_size(m.size)))
-                            .flatten(),
-                        modified: meta.and_then(|m| m.modified).map(format_modified),
-                        matches: e.matches_filter,
-                    }
-                },
-                |v, i| v[i].matches_filter,
-            ))
-        };
-        let files = state.active_section == FileOpenSection::Files;
         let hover = match self.shell_hover {
             Some(crate::app::types::HoverTarget::FileBrowser(part)) => Some(part),
             _ => None,
         };
-        Some(Browser {
+        Some(state.description(
             height,
-            dir: state.current_dir.clone(),
-            toggles,
-            shortcuts: state
-                .shortcuts
-                .iter()
-                .map(|s| Shortcut {
-                    label: s.label.clone(),
-                    description: s.description.clone(),
-                })
-                .collect(),
-            selected_shortcut: (!files).then_some(state.selected_shortcut),
-            sort: state.sort_mode,
-            ascending: state.sort_ascending,
-            listing,
-            selected: files.then_some(state.selected_index()).flatten(),
+            |a| {
+                self.keybindings
+                    .read()
+                    .ok()
+                    .and_then(|kb| kb.get_keybinding_for_action(&a, KeyContext::Prompt))
+            },
             hover,
-            pager: state.pager.clone(),
-        })
+        ))
     }
 
     fn suggestions_description(&self) -> Option<crate::view::shell::prompt::Suggestions> {
@@ -4582,7 +4529,7 @@ impl Editor {
         {
             return None;
         }
-        let active_id = self.active_window;
+        let active_id = self.active_window.clone();
         let window = self.windows.get(&active_id)?;
         let pane = window.buffers.splits().map(|(mgr, _)| {
             crate::model::event::LeafId(fresh_core::SplitId(mgr.active_split().0 .0))
@@ -4597,9 +4544,9 @@ impl Editor {
                     format!("{glyph} {label} — {}", r.detail)
                 })
                 .unwrap_or_else(|| format!("⇅ {label}"));
-            let connecting = self
-                .remote_attach_inflight
-                .contains(&(u64::MAX - active_id.0));
+            let connecting = self.remote_attach_inflight.contains(
+                &crate::app::window_actions::reconnect_request_id(&active_id),
+            );
             let state = if connecting {
                 "Connecting…".to_string()
             } else if let Some(reason) = &window.remote_reconnect_error {
@@ -4779,7 +4726,7 @@ impl Editor {
         let _span = tracing::info_span!("prepare_for_render").entered();
         // Pre-collect targets so we can take a mut borrow on buffers below
         // without holding the immutable read borrow on self.windows.
-        let active_id = self.active_window;
+        let active_id = self.active_window.clone();
         let prep_targets: Vec<(BufferId, usize, u16)> = {
             let win = self
                 .windows
@@ -5079,7 +5026,7 @@ impl Editor {
                     .as_ref()
                     .map(|st| st.loaded_buffers.clone())
                     .unwrap_or_default();
-                let __active_id = self.active_window;
+                let __active_id = self.active_window.clone();
                 let __win = self
                     .windows
                     .get_mut(&__active_id)
@@ -5250,7 +5197,7 @@ impl Editor {
             "overlay-preview-search".to_string(),
         );
 
-        let active_id = self.active_window;
+        let active_id = self.active_window.clone();
         if let Some(win) = self.windows.get_mut(&active_id) {
             // `buffers` and `overlay_preview_state` are distinct fields, so
             // these mutable borrows are disjoint.
@@ -5377,6 +5324,7 @@ impl Editor {
         let theme = self.theme.read().unwrap().clone();
         if let Some(sid) = self
             .preview_window_id
+            .clone()
             .filter(|sid| *sid != self.active_window && self.windows.contains_key(sid))
         {
             // Another window's whole grid, as an embed paints it.
@@ -5589,7 +5537,7 @@ impl Editor {
         };
         if let Some(mut prepared) = crate::app::shell_host::reconcile_body(
             self,
-            self.active_window,
+            self.active_window.clone(),
             body_state,
             &pane_rects,
             size.width,
@@ -5597,7 +5545,7 @@ impl Editor {
         ) {
             crate::app::shell_host::content_body(
                 self,
-                self.active_window,
+                self.active_window.clone(),
                 body_state,
                 size.width,
                 &pane_chrome,
@@ -6004,88 +5952,45 @@ impl Editor {
         }))
     }
 
-    /// The `Interior` for the panel a pane's buffer holds, when it is one the
-    /// adapter covers.
-    ///
-    /// The pane half of [`Self::panel_interior`], and the differences are the
-    /// facts a mounted panel does not have. It reserves no focus-marker
-    /// gutter (`rerender_widget_panel` passes `focus_marker: false` for a
-    /// panel with no slot). It carries no hover memo, because the runtime's
-    /// `update_widget_hover` only ever probed the dock and the floating panel
-    /// — a mounted panel's rows have never lit under the pointer, so nothing
-    /// is lost by not saying so. Its bars are ordinary bars, not the dock's
-    /// overlay pair. And its row budget is layout's, not state's — see
-    /// [`crate::view::shell::panel::Interior::avail_height`].
+    /// The `Interior` for the panel a pane's buffer holds
+    /// ([`crate::app::panel_host::pane_panel_interior`]), with the editor's
+    /// handles and its page reader's facts.
     fn pane_panel_interior(
         &self,
         buffer: fresh_core::BufferId,
     ) -> Option<crate::view::shell::panel::Interior> {
-        use std::rc::Rc;
         let key = self
             .widget_registry
             .panels_for_buffer(buffer)
             .into_iter()
             .next()?;
-        let spec = self.widget_registry.get(&key)?.spec.clone();
-        Some(crate::view::shell::panel::Interior {
-            // A handle on the registry's storage, not a copy of it.
-            spec,
-            states: Rc::new(
-                self.widget_registry
-                    .instance_states(&key)
-                    .cloned()
-                    .unwrap_or_default(),
-            ),
-            h_pan: Rc::new(
-                self.widget_registry
-                    .get(&key)
-                    .map(|p| p.h_pan.clone())
-                    .unwrap_or_default(),
-            ),
-            projections: self.projections_for(&key),
-            focus_key: self
-                .widget_registry
-                .focus_key(&key)
-                .map(|s| s.to_string())
-                .unwrap_or_default(),
-            // A pane-mounted panel holds the keyboard when its pane is the
-            // active one, which the pane knows and this builder does not:
-            // `splits::panel_content` sets it. See `Ctx::keyboard`.
-            keyboard: false,
-            page: self.page_anchors.get(&key).cloned(),
-            reading: self.page_reading.get(&key).copied(),
-            // **The mirror's selection, because nothing else would show it.**
-            // The pane draws this tree and not the buffer under it, so the
-            // painter that washes a selection everywhere else in the editor
-            // never runs here — shift-arrow and drag-to-select made a range
-            // that Copy took and the reader could not see.
-            selection: match self.page_anchors.contains_key(&key) {
-                true => self.page_selection_bands(buffer),
-                // Only a page is described with a window of its own to wash;
-                // every other pane-mounted panel would compute a selection
-                // that `splits::panel_content` never reads.
-                false => Vec::new(),
+        crate::app::panel_host::pane_panel_interior(
+            &self.widget_registry,
+            &key,
+            crate::app::panel_host::PaneInteriorHost {
+                projections: self.projections_for(&key),
+                reveal: self.prose_reveal_for(&key),
+                markdown: self.markdown_ink(),
+                page: self.page_anchors.get(&key).cloned(),
+                reading: self.page_reading.get(&key).copied(),
+                // **The mirror's selection, because nothing else would show
+                // it.** The pane draws this tree and not the buffer under it,
+                // so the painter that washes a selection everywhere else in
+                // the editor never runs here — shift-arrow and drag-to-select
+                // made a range that Copy took and the reader could not see.
+                selection: match self.page_anchors.contains_key(&key) {
+                    true => self.page_selection_bands(buffer),
+                    // Only a page is described with a window of its own to
+                    // wash; every other pane-mounted panel would compute a
+                    // selection that `splits::panel_content` never reads.
+                    false => Vec::new(),
+                },
+                compose: self.buffer_compose_width(buffer),
+                // The panel's keymap: its buffer's mode
+                // (`Editor::panel_keymap`).
+                keymap: self.panel_keymap(&key),
             },
-            compose: self.buffer_compose_width(buffer),
-            // **A mounted panel's rows light under the pointer too.** The memo
-            // is the registry's rather than a `Panel` record's, because a pane
-            // has no slot to hold one — see the `WidgetHover` arm in
-            // `shell_host`.
-            hovered_key: {
-                let (w, _) = self.widget_registry.hover_keys(&key);
-                Some(w).filter(|k| !k.is_empty())
-            },
-            hovered_item_key: self.widget_registry.hover_keys(&key).1,
-            hovered_popup_row: String::new(),
-            reveal: self.prose_reveal_for(&key),
-            marker_gutter: false,
-            label_align: Default::default(),
-            avail_height: None,
-            scrollbar_reveal: None,
-            // The panel's keymap: its buffer's mode (`Editor::panel_keymap`).
-            keymap: self.panel_keymap(&key),
-            markdown: Some(self.markdown_ink()),
-        })
+        )
     }
 
     /// Whether the tree describes this pane's mounted panel, without building
@@ -6378,10 +6283,9 @@ impl Editor {
         // The active window is a remote session whose window-derived
         // connect (dive / retry; see `start_remote_reconnect`'s request-id
         // scheme) is still in flight — its shell shows `Connecting`.
-        let remote_connecting = self
-            .remote_attach_inflight
-            .contains(&(u64::MAX - self.active_window_id().0))
-            && self.active_window().authority_spec.is_remote();
+        let remote_connecting = self.remote_attach_inflight.contains(
+            &crate::app::window_actions::reconnect_request_id(&self.active_window_id()),
+        ) && self.active_window().authority_spec.is_remote();
 
         // Get session label for display (only in session mode). The display
         // name, not `session_name`: an unnamed working-directory daemon has
@@ -6465,7 +6369,7 @@ impl Editor {
         };
         // Single window borrow, split into buffers + cursors so the
         // status-bar context can hold both.
-        let __active_id = self.active_window;
+        let __active_id = self.active_window.clone();
         let __win = self
             .windows
             .get_mut(&__active_id)
@@ -6645,6 +6549,7 @@ mod dock_reservation_tests {
             COLS,
             ROWS,
             None,
+            crate::workspace_server::editor_client::start_server(&dir_context.data_dir),
             dir_context,
             crate::view::color_support::ColorCapability::TrueColor,
             Arc::new(crate::model::filesystem::StdFileSystem),

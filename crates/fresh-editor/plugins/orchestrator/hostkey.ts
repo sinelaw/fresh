@@ -3,8 +3,7 @@
 // Trust on first use: when ssh does not know a host's key, show the
 // fingerprints and ask before adding it to known_hosts.
 
-import { FloatingWidgetPanel, type WidgetEvt, type WidgetSpec, button, col, endRow, label, spacer } from "../lib/widgets.ts";
-import { withAccel } from "./form_widgets.ts";
+import { FloatingWidgetPanel, type WidgetEvt, type WidgetSpec, button, col, endRow, label, row, spacer } from "../lib/widgets.ts";
 import { type HostKeyOffer, hostKeyOffer } from "./ssh.ts";
 
 const editor = getEditor();
@@ -57,16 +56,18 @@ function buildHostKeySpec(offer: HostKeyOffer): WidgetSpec {
   ];
   if (offer.fingerprints.length > 0) {
     for (const fp of offer.fingerprints) {
-      parts.push(label([
-        { text: `  ${editor.t("hostkey.field_key")}    `, style: dim },
-        { text: fp, style: { bold: true } },
-      ], { elide: "tail" }));
+      parts.push(row(
+        spacer(2),
+        label(editor.t("hostkey.field_key"), { style: dim }),
+        spacer(4),
+        label(fp, { style: { bold: true }, elide: "tail" }),
+      ));
     }
   } else {
-    parts.push(label(`  ${editor.t("hostkey.no_fingerprint")}`, {
+    parts.push(row(spacer(2), label(editor.t("hostkey.no_fingerprint"), {
       style: { ...dim, italic: true },
       wrap: true,
-    }));
+    })));
   }
   parts.push(
     spacer(0),
@@ -82,7 +83,7 @@ function buildHostKeySpec(offer: HostKeyOffer): WidgetSpec {
     }),
     spacer(0),
     endRow(
-      withAccel(button(editor.t("hostkey.btn_cancel"), { key: "hostkey-cancel" }), "Esc"),
+      button(editor.t("hostkey.btn_cancel"), { key: "hostkey-cancel", hint: "Esc" }),
       spacer(2),
       button(editor.t("hostkey.btn_trust"), { intent: "primary", key: "hostkey-trust" }),
     ),

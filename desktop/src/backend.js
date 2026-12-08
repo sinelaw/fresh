@@ -2,12 +2,13 @@
 
 // The editor process behind one Fresh Desktop window.
 //
-// Fresh Desktop does not re-implement anything: each window is the web UI that
-// `fresh --web` already serves (crates/fresh-editor/src/webui), loaded from a
-// `fresh` binary bundled inside the app. This module finds that binary, starts
-// it on a free loopback port in the window's project directory, waits until it
-// answers, and shuts it down through the editor's own quit path so hot exit
-// and workspace saving run exactly as they do for a terminal session.
+// Fresh Desktop does not re-implement anything: each window is the web client
+// that `fresh --web` serves (crates/fresh-editor/web-client, over the workspace
+// server in crates/fresh-editor/src/workspace_server), loaded from a `fresh`
+// binary bundled inside the app. This module finds that binary, starts it on a
+// free loopback port in the window's project directory, waits until it
+// answers, and shuts its session down the way `fresh --cmd session kill` does,
+// so the session's own exit path runs.
 
 const { spawn } = require('node:child_process');
 const crypto = require('node:crypto');
@@ -21,7 +22,7 @@ const EXE = process.platform === 'win32' ? 'fresh.exe' : 'fresh';
 
 // How long a starting editor may take to answer before we give up on it.
 const START_TIMEOUT_MS = 60_000;
-// How long a quitting editor gets to save its workspace before it is killed.
+// How long a quitting session gets to save its workspace before it is killed.
 const STOP_TIMEOUT_MS = 8_000;
 // How much of the end of the editor's log an error dialog shows.
 const OUTPUT_TAIL_BYTES = 8 * 1024;
@@ -241,43 +242,6 @@ function request(url, { method = 'GET', body } = {}) {
   });
 }
 
-/**
- * One command to the editor over its API (`/api`, the WebSocket the page
- * uses; see crates/fresh-editor/src/webui/api.rs).
- *
- * Resolves with the reply — or with `null` when the editor closes the
- * connection after the command went out, which is what an editor that quits
- * on it does. Rejects on an error reply, a connection that never opened, or a
- * timeout.
- */
-function apiCall(baseUrl, op, args = {}) {
-  return new Promise((resolve, reject) => {
-    const ws = new WebSocket(baseUrl.replace(/^http/, 'ws') + 'api');
-    let sent = false;
-    let settled = false;
-    const done = (fn, v) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      ws.close();
-      fn(v);
-    };
-    const timer = setTimeout(() => done(reject, new Error('timeout')), 5_000);
-    ws.onopen = () => {
-      ws.send(JSON.stringify({ id: 1, op, ...args }));
-      sent = true;
-    };
-    ws.onmessage = (m) => {
-      const v = JSON.parse(m.data);
-      if (v.re !== 1) return;
-      if (v.error !== undefined) done(reject, new Error(v.error));
-      else done(resolve, v);
-    };
-    ws.onclose = () => (sent ? done(resolve, null) : done(reject, new Error('the editor is not answering')));
-    ws.onerror = () => { if (!sent) done(reject, new Error('the editor is not answering')); };
-  });
-}
-
 function pidAlive(pid) {
   try {
     process.kill(pid, 0);
@@ -310,7 +274,9 @@ class SessionRecord {
     fn(all);
     try {
       fs.mkdirSync(path.dirname(this.file), { recursive: true });
-      fs.writeFileSync(this.file, JSON.stringify(all, null, 2));
+      // Each holds its editor's token: for this user only.
+      fs.writeFileSync(this.file, JSON.stringify(all, null, 2), { mode: 0o600 });
+      fs.chmodSync(this.file, 0o600);
     } catch { /* best effort: without it a crash just costs the re-attach */ }
   }
 }
@@ -369,7 +335,7 @@ class Backend {
     return [tail.trim(), this.spawnError].filter(Boolean).join('\n');
   }
 
-  /** Start the editor (or re-attach to its survivor) and resolve once its web UI answers. */
+  /** Start the editor (or re-attach to its survivor) and resolve once its web client answers. */
   async start() {
     if (!this.binary) throw new Error(missingBinaryHelp());
     this.env = await editorEnv();
@@ -380,7 +346,10 @@ class Backend {
     const port = await freePort();
     this.exited.then(() => claimed.delete(port));
     const addr = `127.0.0.1:${port}`;
-    this.url = `http://${addr}/`;
+    // The server's token, chosen here so a later run of the app can open
+    // its page again (`adopt`); the window's first address carries it.
+    const token = crypto.randomBytes(16).toString('hex');
+    this.url = `http://${addr}/?token=${token}`;
 
     // The editor writes straight into its log file rather than through a pipe
     // to us, so it keeps running (and logging) if this app dies under it.
@@ -388,11 +357,12 @@ class Backend {
     pruneLogs(this.logDir);
     this.logPath = path.join(this.logDir, `fresh-${Date.now()}-${process.pid}.log`);
     const logFd = fs.openSync(this.logPath, 'a');
-    const args = [`--web=${addr}`, ...this.files];
+    // The window opens the files (`window.fresh.open`), once the page is up.
+    const args = [`--web=${addr}`];
     try {
       this.child = spawn(this.binary, args, {
         cwd: this.workingDir,
-        env: this.env,
+        env: { ...this.env, FRESH_WEB_TOKEN: token },
         stdio: ['ignore', logFd, logFd],
         windowsHide: true,
         // Its own process group, so kill() takes the language servers and
@@ -417,7 +387,7 @@ class Backend {
         throw new Error('cancelled');
       }
       try {
-        if ((await request(this.url)) === 200) break;
+        if ((await request(`http://${addr}/`)) === 200) break;
       } catch { /* not listening yet */ }
       if (Date.now() > deadline) {
         this.kill();
@@ -425,14 +395,14 @@ class Backend {
       }
       await Promise.race([new Promise((r) => setTimeout(r, 100)), this.exited]);
     }
-    if (this.pid) this.sessions.update((all) => { all[this.recordKey] = { pid: this.pid, port }; });
+    if (this.pid) this.sessions.update((all) => { all[this.recordKey] = { pid: this.pid, port, token }; });
   }
 
   /** Why the editor exited during startup, as best its output tells. */
   startupFailure() {
     const out = this.output();
-    if (/unexpected argument '--web'|compiled without the web UI|built without the `web` feature/i.test(out)) {
-      return `${this.binary} has no web UI: it is an older release, or was built without ` +
+    if (/unexpected argument '--web'|compiled without the web (UI|client)|built without the `web` feature/i.test(out)) {
+      return `${this.binary} has no web client: it is an older release, or was built without ` +
         'the `web` feature (cargo build --release --features web)';
     }
     return 'the editor exited during startup';
@@ -441,15 +411,15 @@ class Backend {
   /** Re-attach to an editor a previous run of the app left serving this directory. */
   async adopt() {
     const rec = this.sessions.read()[this.recordKey];
-    if (!rec || !pidAlive(rec.pid)) return false;
-    const url = `http://127.0.0.1:${rec.port}/`;
+    // One recorded before the server took a token cannot be opened.
+    if (!rec || !pidAlive(rec.pid) || typeof rec.token !== 'string') return false;
     try {
-      if ((await request(url)) !== 200) return false;
+      if ((await request(`http://127.0.0.1:${rec.port}/`)) !== 200) return false;
     } catch {
       return false;
     }
     this.pid = rec.pid;
-    this.url = url;
+    this.url = `http://127.0.0.1:${rec.port}/?token=${rec.token}`;
     claimed.add(rec.port);
     this.exited.then(() => claimed.delete(rec.port));
     // Not our child, so no exit event: watch for the process going away.
@@ -459,7 +429,6 @@ class Backend {
         this.resolveExited({ code: 0, signal: null });
       }
     }, 500);
-    this.openFiles(this.files);
     return true;
   }
 
@@ -467,59 +436,31 @@ class Backend {
     return this.pid !== null && this.exitInfo === null;
   }
 
-  /** Open more files in this window's session (a second launch, a Finder drop). */
-  openFiles(files) {
-    if (!this.running || files.length === 0) return;
-    // Straight to this window's editor, over the bridge it serves the page
-    // on. Not through the session socket (`fresh --cmd session open-file`):
-    // that client first probes whether the daemon is alive, and an editor
-    // still busy starting can lose the probe — the client then starts a
-    // second, headless daemon and hands *it* the files.
-    // Only the files the API did not take go the other way: those it opened
-    // must not be opened twice.
-    Promise.all(files.map((f) =>
-      apiCall(this.url, 'file.open', { path: path.resolve(this.workingDir, f) }).then(() => null, () => f)))
-      .then((failed) => {
-        const left = failed.filter((f) => f !== null);
-        if (left.length > 0) this.openFilesBySession(left);
+  /** Ask the session to quit (`fresh --cmd session kill`, in its directory);
+   * resolves whether it could be asked. */
+  quitSession() {
+    return new Promise((resolve) => {
+      const child = spawn(this.binary, ['--cmd', 'session', 'kill'], {
+        cwd: this.workingDir,
+        env: this.env,
+        stdio: 'ignore',
+        windowsHide: true,
       });
-  }
-
-  /** The session-socket hand-off, for an editor whose API is not answering. */
-  openFilesBySession(files) {
-    const child = spawn(this.binary, ['--cmd', 'session', 'open-file', '.', ...files], {
-      cwd: this.workingDir,
-      env: this.env,
-      stdio: 'ignore',
-      windowsHide: true,
+      child.on('error', () => resolve(false));
+      child.on('exit', (code) => resolve(code === 0));
     });
-    child.on('error', () => {});
   }
 
   /**
-   * Ask the editor to quit, as closing its window should: whatever unsaved
-   * work hot exit cannot keep is asked about in the window, and the editor
-   * exits (resolving `exited`) once the user has answered — or stays, if they
-   * cancel. Rejects when the editor could not be asked.
-   */
-  async requestQuit() {
-    if (!this.running) return;
-    await apiCall(this.url, 'quit');
-  }
-
-  /**
-   * Quit the editor without asking anything — auto-save, hot exit, workspace
-   * save still run — and kill it if it has not exited within STOP_TIMEOUT_MS.
+   * Quit the session without asking anything — its exit path (hot exit,
+   * workspace save) still runs — and kill it if it has not exited within
+   * STOP_TIMEOUT_MS.
    */
   async stop() {
     this.cancel();
     if (!this.running) return;
-    try {
-      await apiCall(this.url, 'action', { name: 'force_quit' });
-    } catch {
-      // Not listening (yet, or any more) or wedged: nothing will quit it.
-      this.kill();
-    }
+    // Not listening (yet, or any more) or wedged: nothing will quit it.
+    if (!(await this.quitSession())) this.kill();
     const timedOut = await Promise.race([
       this.exited.then(() => false),
       new Promise((r) => setTimeout(() => r(true), STOP_TIMEOUT_MS)),

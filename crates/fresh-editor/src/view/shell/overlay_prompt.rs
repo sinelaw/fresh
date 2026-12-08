@@ -454,6 +454,17 @@ fn toolbar_band(c: &Card) -> Node<UiMsg> {
         .key(region_key(CardRegion::Toolbar))
         .h(Sizing::Cells(c.title_row as u16));
     };
+    toolbar_panel(i)
+        .key(region_key(CardRegion::Toolbar))
+        .h(Sizing::Auto)
+}
+
+/// A plugin's toolbar under a prompt's input (`setPromptToolbar`): its
+/// panel's interior in `Slot::PromptToolbar`, as wide as it is given and as
+/// tall as its controls lay out — wrapped onto as many rows as they need.
+/// The editor's prompt card holds it in its header band; the workspace
+/// server lays a client's toolbar out with it.
+pub(crate) fn toolbar_panel(i: super::panel::Interior) -> Node<UiMsg> {
     // **An open dropdown's list keeps the arrows.** Up/Down on a focused
     // toolbar control step the results, except while that control is a
     // dropdown with its option list up: there they move through the list,
@@ -482,6 +493,7 @@ fn toolbar_band(c: &Card) -> Node<UiMsg> {
                 reveal: i.reveal.clone(),
                 avail_height: None,
                 fill: false,
+                hugs: false,
                 scrollbar_reveal: None,
                 surface: super::widgets::panel_surface(),
                 markdown: i.markdown.as_ref().map(|m| m.ctx()),
@@ -513,8 +525,6 @@ fn toolbar_band(c: &Card) -> Node<UiMsg> {
         false,
         body,
     )
-    .key(region_key(CardRegion::Toolbar))
-    .h(Sizing::Auto)
 }
 
 /// A press anywhere on the card that no band claimed dies here, and so does a

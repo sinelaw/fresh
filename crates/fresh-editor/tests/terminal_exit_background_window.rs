@@ -21,6 +21,7 @@
 
 use crate::common::harness::{EditorTestHarness, HarnessOptions};
 use portable_pty::{native_pty_system, PtySize};
+use fresh::model::filesystem::Canonical;
 
 fn pty_available() -> bool {
     native_pty_system()
@@ -36,7 +37,7 @@ fn pty_available() -> bool {
 fn mk(dir: &std::path::Path, name: &str) -> std::path::PathBuf {
     let p = dir.join(name);
     std::fs::create_dir_all(&p).unwrap();
-    p.canonicalize().unwrap()
+    p.canonical().unwrap()
 }
 
 /// Seed a new window whose only content is a terminal running `sh -c <script>`
@@ -105,13 +106,13 @@ fn background_window_terminal_exit_does_not_kill_active_windows_terminal() {
     );
 
     // The user goes back to A; B keeps running in the background.
-    h.editor_mut().set_active_window(win_a);
+    h.editor_mut().set_active_window(win_a.clone());
     h.process_async_and_render().unwrap();
     assert_eq!(h.editor().active_window().id, win_a);
 
     // B's agent finishes.
     h.editor()
-        .session(win_b)
+        .session(win_b.clone())
         .unwrap()
         .terminal_manager
         .get(term_b)
@@ -123,8 +124,8 @@ fn background_window_terminal_exit_does_not_kill_active_windows_terminal() {
     // way this condition eventually holds, so a regression fails by
     // assertion rather than by hanging.
     h.wait_until(|h| {
-        let a = h.editor().session(win_a).unwrap();
-        let b = h.editor().session(win_b).unwrap();
+        let a = h.editor().session(win_a.clone()).unwrap();
+        let b = h.editor().session(win_b.clone()).unwrap();
         !a.is_terminal_buffer(buf_a) || !b.is_terminal_buffer(buf_b)
     })
     .unwrap();

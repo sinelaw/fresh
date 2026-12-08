@@ -5,6 +5,7 @@
 //! These are separated from config.rs to allow schema-only builds.
 
 use crate::config::{Config, ConfigError};
+use crate::model::filesystem::Canonical;
 use crate::partial_config::{Merge, PartialConfig};
 use serde_json::Value;
 #[cfg(any(target_os = "macos", test))]
@@ -176,6 +177,13 @@ pub fn remove_json_pointer(root: &mut Value, pointer: &str) {
 /// formatting, and untouched inline annotations survive the write. Only when
 /// there is no usable existing file (new file, unparseable, or a non-object
 /// root) do we fall back to pretty-printing from scratch.
+/// Held across each read-merge-write of a config layer's file
+/// ([`ConfigResolver::save_to_layer`], [`ConfigResolver::save_changes_to_layer`]):
+/// a process writing from more than one thread (the workspace server, for
+/// its clients) would otherwise lose one of two writes made together, or
+/// rename away the other's temp file.
+static LAYER_WRITES: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 fn write_clean_value_to_path(path: &Path, value: Value) -> Result<(), ConfigError> {
     if let Some(parent_dir) = path.parent() {
         std::fs::create_dir_all(parent_dir)
@@ -783,6 +791,7 @@ impl ConfigResolver {
 
     /// Save a config to a specific layer, writing only the delta from parent layers.
     pub fn save_to_layer(&self, config: &Config, layer: ConfigLayer) -> Result<(), ConfigError> {
+        let _writing = LAYER_WRITES.lock().unwrap_or_else(|e| e.into_inner());
         let path = self.layer_write_path(layer)?;
 
         let parent_partial = self.resolve_up_to_layer(layer)?;
@@ -830,6 +839,7 @@ impl ConfigResolver {
         deletions: &std::collections::HashSet<String>,
         layer: ConfigLayer,
     ) -> Result<(), ConfigError> {
+        let _writing = LAYER_WRITES.lock().unwrap_or_else(|e| e.into_inner());
         let path = self.layer_write_path(layer)?;
 
         // Brought to the current version first, as it reads on load, so the
@@ -1586,7 +1596,7 @@ impl DirectoryContext {
     // so a project's full state is self-contained in one directory.
     pub fn project_state_dir(&self, working_dir: &std::path::Path) -> std::path::PathBuf {
         let canonical = working_dir
-            .canonicalize()
+            .canonical()
             .unwrap_or_else(|_| working_dir.to_path_buf());
         self.workspaces_dir()
             .join(crate::path_encode::encode_path_for_filename(&canonical))

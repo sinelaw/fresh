@@ -91,7 +91,7 @@ fn panel_mode_does_not_leak_onto_window_switched_away_from() {
     );
 
     // The "dive": switch the active window while the panel is still up.
-    harness.editor_mut().set_active_window(win_b);
+    harness.editor_mut().set_active_window(win_b.clone());
     assert_eq!(
         harness.editor().editor_mode(),
         None,

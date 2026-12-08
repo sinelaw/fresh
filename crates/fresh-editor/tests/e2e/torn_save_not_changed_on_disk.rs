@@ -16,6 +16,7 @@
 use crate::common::harness::{EditorTestHarness, HarnessOptions};
 use crossterm::event::{KeyCode, KeyModifiers};
 use fresh::config::Config;
+use fresh::model::filesystem::Canonical;
 use fresh::model::filesystem::{
     DirEntry, FileMetadata, FilePermissions, FileReader, FileSystem, FileWriter, StdFileSystem,
 };
@@ -41,7 +42,7 @@ impl DiskFullFileSystem {
     /// files by theirs, which differs where the temp dir is behind a
     /// symlink (macOS's /var -> /private/var).
     fn tear_after(&self, file: &Path, bytes: usize) {
-        let file = file.canonicalize().unwrap_or_else(|_| file.to_path_buf());
+        let file = file.canonical().unwrap_or_else(|_| file.to_path_buf());
         *self.tear.lock().unwrap() = Some((file, bytes));
     }
 
@@ -96,7 +97,7 @@ impl FileSystem for DiskFullFileSystem {
         let inner = self.inner.open_file_for_write(path.as_host())?;
         match &*self.tear.lock().unwrap() {
             Some((file, left))
-                if *file == path.canonicalize().unwrap_or_else(|_| path.to_path_buf()) =>
+                if *file == path.canonical().unwrap_or_else(|_| path.to_path_buf()) =>
             {
                 Ok(Box::new(DiskFullWriter { inner, left: *left }))
             }
@@ -299,7 +300,7 @@ fn torn_save() -> (
     .unwrap();
     // Wide enough for the poll's "File <full path> changed on disk (...)"
     // whole, however long the temp dir's path (macOS, Windows).
-    let path_len = file.canonicalize().unwrap().display().to_string().len() as u16;
+    let path_len = file.canonical().unwrap().display().to_string().len() as u16;
     harness.resize(200 + path_len, 30).unwrap();
     harness.open_file(&other).unwrap();
     run_command(&mut harness, "Split Vertical");

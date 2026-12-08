@@ -46,7 +46,6 @@ use std::borrow::Cow;
 use std::path::Path;
 use std::process::ExitStatus;
 use std::sync::Arc;
-use tokio::process::{ChildStderr, ChildStdin, ChildStdout};
 
 /// Resolve a program name to a spawnable form for a *local* child.
 ///
@@ -114,6 +113,76 @@ pub(crate) fn host_command(program: &str, args: &[String]) -> tokio::process::Co
     }
     cmd.args(args);
     cmd
+}
+
+/// Run `program` on this computer to its end, whatever host the workspace
+/// is on: a plugin's `spawnHostProcess`, for either client (the terminal
+/// editor's dispatch and the workspace server's `proc.run` with `host`).
+/// Workspace Trust decides first (`trust`: the window's), since this does
+/// not go through the authority's spawner, whose gate would. Resolves with
+/// its stdout, stderr and exit code: -1 when it could not be started (the
+/// reason in stderr) or a signal ended it. `kill` stops it.
+pub(crate) async fn run_on_host(
+    program: &str,
+    args: &[String],
+    cwd: Option<&str>,
+    trust: &WorkspaceTrust,
+    mut kill: tokio::sync::oneshot::Receiver<()>,
+) -> (String, String, i32) {
+    use tokio::io::{AsyncReadExt, BufReader};
+    if let crate::services::workspace_trust::SpawnDecision::Deny(reason) =
+        trust.decide(program, cwd)
+    {
+        return (String::new(), reason, -1);
+    }
+    // Resolved as the local spawner resolves (`PATH` order and `.cmd` shims
+    // on Windows), not by `CreateProcess`'s own search.
+    let mut cmd = host_command(program, args);
+    // As for `run` (`LocalProcessSpawner`): nothing writes to it, and one
+    // reading the editor's stdin could wait forever.
+    cmd.stdin(std::process::Stdio::null());
+    cmd.stdout(std::process::Stdio::piped());
+    cmd.stderr(std::process::Stdio::piped());
+    cmd.hide_window();
+    if let Some(dir) = cwd {
+        cmd.current_dir(dir);
+    }
+    let mut child = match cmd.spawn() {
+        Ok(c) => c,
+        Err(e) => return (String::new(), e.to_string(), -1),
+    };
+    // The pipes are the reader tasks'; `child.wait()` has the child to
+    // itself for the kill-or-exit select.
+    let stdout_pipe = child.stdout.take();
+    let stderr_pipe = child.stderr.take();
+    let stdout = async {
+        let mut buf = String::new();
+        if let Some(s) = stdout_pipe {
+            #[allow(clippy::let_underscore_must_use)]
+            let _ = BufReader::new(s).read_to_string(&mut buf).await;
+        }
+        buf
+    };
+    let stderr = async {
+        let mut buf = String::new();
+        if let Some(s) = stderr_pipe {
+            #[allow(clippy::let_underscore_must_use)]
+            let _ = BufReader::new(s).read_to_string(&mut buf).await;
+        }
+        buf
+    };
+    let code = async {
+        tokio::select! {
+            status = child.wait() => status.map(|s| s.code().unwrap_or(-1)).unwrap_or(-1),
+            _ = &mut kill => {
+                // SIGKILL and reap; its own children may outlive it.
+                #[allow(clippy::let_underscore_must_use)]
+                let _ = child.start_kill();
+                child.wait().await.map(|s| s.code().unwrap_or(-1)).unwrap_or(-1)
+            }
+        }
+    };
+    tokio::join!(stdout, stderr, code)
 }
 
 /// Whether `program` (a name or a path) is `cmd.exe`.
@@ -224,12 +293,13 @@ pub trait ProcessSpawner: Send + Sync {
     /// receiver. When `stdout_to` is `Some`, stdout streams to the file;
     /// when `None`, it's buffered into `SpawnResult.stdout`.
     ///
-    /// If `kill_rx` fires before the child exits, the child is killed and
-    /// the result reflects the killed exit status.
+    /// If `kill_rx` fires before the child exits, the child is killed with
+    /// everything it started (its process group, on its host) and the result
+    /// reflects the killed exit status. See `process_group`.
     ///
     /// Default impl ignores `kill_rx` (no true cancellation for backends
-    /// that buffer in memory). The local and remote-agent (SSH, Kubernetes)
-    /// overrides implement real kill; a container's `docker exec` runs on.
+    /// that buffer in memory). The local, remote-agent (SSH, Kubernetes) and
+    /// `docker exec` overrides implement real kill.
     async fn spawn_cancellable(
         &self,
         command: String,
@@ -344,6 +414,9 @@ impl ProcessSpawner for LocalProcessSpawner {
             }
         }
 
+        // Its own process group, so a kill stops what it started too.
+        super::lead_group(&mut cmd);
+
         let mut child = cmd
             .spawn()
             .map_err(|e| SpawnError::Process(e.to_string()))?;
@@ -397,6 +470,11 @@ impl ProcessSpawner for LocalProcessSpawner {
                 .map(|s| s.code().unwrap_or(-1))
                 .unwrap_or(-1),
             _ = kill_rx => {
+                // The whole group: what it started holds its pipes too, and
+                // the drains below would wait on them.
+                if let Some(pid) = child.id() {
+                    super::kill_group(pid);
+                }
                 // start_kill fails only when the process has already
                 // exited — and we're about to `wait()` to reap either
                 // way, so the failure path collapses with the success
@@ -752,11 +830,42 @@ impl ProcessSpawner for RemoteProcessSpawner {
 /// a cgroup to the `docker` CLI PID doesn't constrain the container-
 /// side server it exec'd.
 pub struct StdioChild {
-    inner: tokio::process::Child,
-    stdin: Option<ChildStdin>,
-    stdout: Option<ChildStdout>,
-    stderr: Option<ChildStderr>,
+    inner: Proc,
+    stdin: Option<ChildIn>,
+    stdout: Option<ChildOut>,
+    stderr: Option<ChildOut>,
     spawned_locally: bool,
+    /// The child leads a process group here ([`super::lead_group`]), so
+    /// stopping it stops what it started too.
+    leads_group: bool,
+    /// The process on another host, behind a client (`docker exec`, `ssh`,
+    /// `kubectl exec`) whose death does not stop it: stopped with its group
+    /// there. Taken once it was stopped.
+    host_group: Option<super::HostGroup>,
+}
+
+/// A child's standard input, wherever the child runs.
+pub type ChildIn = Box<dyn tokio::io::AsyncWrite + Send + Unpin>;
+/// A child's standard output or error, wherever the child runs.
+pub type ChildOut = Box<dyn tokio::io::AsyncRead + Send + Unpin>;
+
+/// A long-lived process that is not a child of this one: one the workspace
+/// server runs on its host and pipes to us. Stopping it is the server's.
+#[async_trait::async_trait]
+pub trait ExternalChild: Send {
+    /// Its exit status if it has ended, without waiting.
+    fn try_wait(&mut self) -> std::io::Result<Option<ExitStatus>>;
+    /// Wait for it to end.
+    async fn wait(&mut self) -> std::io::Result<ExitStatus>;
+    /// Stop it (with its process group, on its host) and wait for it.
+    async fn kill(&mut self) -> std::io::Result<()>;
+    /// Stop it without waiting: it is being dropped.
+    fn start_kill(&mut self);
+}
+
+enum Proc {
+    Local(tokio::process::Child),
+    External(Box<dyn ExternalChild>),
 }
 
 impl StdioChild {
@@ -771,15 +880,58 @@ impl StdioChild {
     /// by [`ProcessLimits::apply_to_command`] is applied to the child's
     /// PID before the spawner returns.
     pub fn from_tokio_child(mut child: tokio::process::Child, spawned_locally: bool) -> Self {
-        let stdin = child.stdin.take();
-        let stdout = child.stdout.take();
-        let stderr = child.stderr.take();
+        let stdin = child.stdin.take().map(|s| Box::new(s) as ChildIn);
+        let stdout = child.stdout.take().map(|s| Box::new(s) as ChildOut);
+        let stderr = child.stderr.take().map(|s| Box::new(s) as ChildOut);
         Self {
-            inner: child,
+            inner: Proc::Local(child),
             stdin,
             stdout,
             stderr,
             spawned_locally,
+            leads_group: false,
+            host_group: None,
+        }
+    }
+
+    /// A process that is not ours (one the workspace server runs and pipes
+    /// to us), with its streams.
+    pub fn from_external(
+        child: Box<dyn ExternalChild>,
+        stdin: ChildIn,
+        stdout: ChildOut,
+        stderr: Option<ChildOut>,
+    ) -> Self {
+        Self {
+            inner: Proc::External(child),
+            stdin: Some(stdin),
+            stdout: Some(stdout),
+            stderr,
+            spawned_locally: false,
+            leads_group: false,
+            host_group: None,
+        }
+    }
+
+    /// The child leads a process group of its own (it was spawned after
+    /// [`super::lead_group`]): stopping it signals the group.
+    pub(crate) fn leading_group(mut self) -> Self {
+        self.leads_group = true;
+        self
+    }
+
+    /// The child is the local client of `group`, a process on another host:
+    /// stopping it stops that process's group there.
+    pub(crate) fn with_host_group(mut self, group: super::HostGroup) -> Self {
+        self.host_group = Some(group);
+        self
+    }
+
+    /// Whether the child is still running.
+    fn running(&mut self) -> bool {
+        match &mut self.inner {
+            Proc::Local(c) => matches!(c.try_wait(), Ok(None)),
+            Proc::External(c) => matches!(c.try_wait(), Ok(None)),
         }
     }
 
@@ -793,32 +945,36 @@ impl StdioChild {
         post_spawn: PostSpawnAction,
     ) -> Self {
         let out = Self::from_tokio_child(child, true);
-        if let Some(pid) = out.inner.id() {
+        if let Some(pid) = out.id() {
             post_spawn.apply_to_child(pid);
         }
         out
     }
 
     /// Take the stdin stream. Returns `None` after the first call.
-    pub fn take_stdin(&mut self) -> Option<ChildStdin> {
+    pub fn take_stdin(&mut self) -> Option<ChildIn> {
         self.stdin.take()
     }
 
     /// Take the stdout stream. Returns `None` after the first call.
-    pub fn take_stdout(&mut self) -> Option<ChildStdout> {
+    pub fn take_stdout(&mut self) -> Option<ChildOut> {
         self.stdout.take()
     }
 
     /// Take the stderr stream. Returns `None` after the first call.
-    pub fn take_stderr(&mut self) -> Option<ChildStderr> {
+    pub fn take_stderr(&mut self) -> Option<ChildOut> {
         self.stderr.take()
     }
 
     /// PID of the immediate child process. For local spawns this is
-    /// the LSP server itself; for docker/ssh this is the CLI wrapper.
+    /// the LSP server itself; for docker/ssh this is the CLI wrapper; a
+    /// process the workspace server runs has none here.
     /// Use [`Self::spawned_locally`] to tell which.
     pub fn id(&self) -> Option<u32> {
-        self.inner.id()
+        match &self.inner {
+            Proc::Local(c) => c.id(),
+            Proc::External(_) => None,
+        }
     }
 
     /// `true` when the child PID names the real target process. Callers
@@ -828,14 +984,63 @@ impl StdioChild {
         self.spawned_locally
     }
 
-    /// Request termination. Forwards to [`tokio::process::Child::kill`].
+    /// Stop the child and everything it started — its process group here,
+    /// or on the host it reaches — and wait for it. A child that already
+    /// exited is left as it is.
     pub async fn kill(&mut self) -> std::io::Result<()> {
-        self.inner.kill().await
+        if !self.running() {
+            return Ok(());
+        }
+        if self.leads_group {
+            if let Some(pid) = self.id() {
+                super::kill_group(pid);
+            }
+        }
+        if let Some(group) = self.host_group.take() {
+            // A round trip to the host; off the async workers.
+            if let Err(e) = tokio::task::spawn_blocking(move || group.stop()).await {
+                tracing::debug!("StdioChild::kill: stopping the host group: {e}");
+            }
+        }
+        match &mut self.inner {
+            Proc::Local(c) => c.kill().await,
+            Proc::External(c) => c.kill().await,
+        }
     }
 
-    /// Await exit. Forwards to [`tokio::process::Child::wait`].
+    /// Wait for the child to end.
     pub async fn wait(&mut self) -> std::io::Result<ExitStatus> {
-        self.inner.wait().await
+        match &mut self.inner {
+            Proc::Local(c) => c.wait().await,
+            Proc::External(c) => c.wait().await,
+        }
+    }
+}
+
+/// A child dropped while running is stopped with its group, here or on its
+/// host (in the background: that takes a round trip). The local process
+/// itself is the spawner's `kill_on_drop`.
+impl Drop for StdioChild {
+    fn drop(&mut self) {
+        if !self.running() {
+            return;
+        }
+        if self.leads_group {
+            if let Some(pid) = self.id() {
+                super::kill_group(pid);
+            }
+        }
+        if let Proc::External(c) = &mut self.inner {
+            c.start_kill();
+        }
+        if let Some(group) = self.host_group.take() {
+            let spawned = std::thread::Builder::new()
+                .name("stop-host-group".into())
+                .spawn(move || group.stop());
+            if let Err(e) = spawned {
+                tracing::debug!("StdioChild: could not stop the host group: {e}");
+            }
+        }
     }
 }
 
@@ -942,10 +1147,14 @@ impl LongRunningSpawner for LocalLongRunningSpawner {
             None => PostSpawnAction::default(),
         };
 
+        // Its own process group, so stopping the server stops whatever it
+        // started (a language server's workers, a build it runs).
+        super::lead_group(&mut cmd);
+
         let child = cmd
             .spawn()
             .map_err(|e| SpawnError::Process(e.to_string()))?;
-        Ok(StdioChild::from_local_tokio_child(child, post_spawn))
+        Ok(StdioChild::from_local_tokio_child(child, post_spawn).leading_group())
     }
 
     async fn command_exists(&self, command: &str) -> bool {
@@ -964,7 +1173,7 @@ impl LongRunningSpawner for LocalLongRunningSpawner {
 
 /// POSIX shell single-quote: wrap in `'…'`, escaping embedded quotes as
 /// `'\''`. Safe to splice into a remote command string.
-fn shell_quote(s: &str) -> String {
+pub(crate) fn shell_quote(s: &str) -> String {
     let mut out = String::with_capacity(s.len() + 2);
     out.push('\'');
     for c in s.chars() {
@@ -1402,7 +1611,25 @@ impl LongRunningSpawner for RemoteLongRunningSpawner {
         merged.extend(env);
 
         let remote = build_remote_exec(&merged, cwd_str.as_deref(), command, args);
-        let ssh_args = build_ssh_args(&self.params, &remote);
+        // Recorded on the host, so stopping it reaches the server and what it
+        // started: the ssh client's death does not (sshd only closes its
+        // input). The login shell parses only the quoted `exec sh …` line.
+        let params = self.params.clone();
+        let (group, (sh, sh_args)) =
+            super::HostGroup::wrap("sh", &["-c".to_string(), remote], move |script| {
+                let mut a = vec!["ssh".to_string()];
+                a.extend(build_ssh_args(
+                    &params,
+                    &format!("exec sh -c {}", shell_quote(script)),
+                ));
+                a
+            });
+        let mut line = format!("exec {}", shell_quote(&sh));
+        for a in &sh_args {
+            line.push(' ');
+            line.push_str(&shell_quote(a));
+        }
+        let ssh_args = build_ssh_args(&self.params, &line);
 
         let mut cmd = tokio::process::Command::new("ssh");
         cmd.args(&ssh_args)
@@ -1417,7 +1644,7 @@ impl LongRunningSpawner for RemoteLongRunningSpawner {
             .map_err(|e| SpawnError::Process(e.to_string()))?;
         // `spawned_locally = false`: the local PID is the ssh client, not the
         // remote server, so host-only resource controls skip themselves.
-        Ok(StdioChild::from_tokio_child(child, false))
+        Ok(StdioChild::from_tokio_child(child, false).with_host_group(group))
     }
 
     async fn command_exists(&self, command: &str) -> bool {
@@ -1611,6 +1838,128 @@ mod tests {
         tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
         assert!(!marker.exists(), "the process ran on after the kill");
         drop(channel);
+    }
+
+    /// `sh` starting two sleeps marked `a` and `b`, and waiting for them.
+    #[cfg(target_os = "linux")]
+    fn two_sleeps(a: u32, b: u32) -> Vec<String> {
+        vec!["-c".into(), format!("sleep {a} & sleep {b}; wait")]
+    }
+
+    /// Whether both sleeps of [`two_sleeps`] are running.
+    #[cfg(target_os = "linux")]
+    fn sleeping(a: u32, b: u32) -> bool {
+        use super::super::process_group::probe::running;
+        running(&format!("sleep {a}")) && running(&format!("sleep {b}"))
+    }
+
+    /// Whether both sleeps of [`two_sleeps`] are gone.
+    #[cfg(target_os = "linux")]
+    fn gone(a: u32, b: u32) -> bool {
+        use super::super::process_group::probe::running;
+        !running(&format!("sleep {a}")) && !running(&format!("sleep {b}"))
+    }
+
+    /// A kill stops what the process started too, so its output (which
+    /// those hold open) ends and the run returns.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn local_kill_reaches_the_process_group() {
+        use super::super::process_group::probe::wait_until;
+        let spawner = LocalProcessSpawner::new(
+            Arc::new(EnvProvider::inactive()),
+            Arc::new(WorkspaceTrust::permissive()),
+        );
+        let (kill_tx, kill_rx) = tokio::sync::oneshot::channel::<()>();
+        let task = tokio::spawn(async move {
+            spawner
+                .spawn_cancellable("sh".into(), two_sleeps(7341, 7342), None, None, kill_rx)
+                .await
+        });
+        assert!(
+            tokio::task::spawn_blocking(|| wait_until(|| sleeping(7341, 7342)))
+                .await
+                .unwrap()
+        );
+        kill_tx.send(()).unwrap();
+        let result = tokio::time::timeout(std::time::Duration::from_secs(10), task)
+            .await
+            .expect("the run returns once its group is killed")
+            .unwrap()
+            .unwrap();
+        assert_ne!(result.exit_code, 0);
+        assert!(
+            tokio::task::spawn_blocking(|| wait_until(|| gone(7341, 7342)))
+                .await
+                .unwrap()
+        );
+    }
+
+    /// The agent stops a killed process's group on its host.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn remote_kill_reaches_the_process_group() {
+        use super::super::process_group::probe::wait_until;
+        let Ok(channel) = crate::services::remote::spawn_local_agent().await else {
+            eprintln!("Skipping test: could not spawn the agent");
+            return;
+        };
+        let spawner = RemoteProcessSpawner::new(
+            channel.clone(),
+            Arc::new(EnvProvider::inactive()),
+            Arc::new(WorkspaceTrust::permissive()),
+        );
+        let (kill_tx, kill_rx) = tokio::sync::oneshot::channel::<()>();
+        let task = tokio::spawn(async move {
+            spawner
+                .spawn_cancellable("sh".into(), two_sleeps(7351, 7352), None, None, kill_rx)
+                .await
+        });
+        assert!(
+            tokio::task::spawn_blocking(|| wait_until(|| sleeping(7351, 7352)))
+                .await
+                .unwrap()
+        );
+        kill_tx.send(()).unwrap();
+        task.await.unwrap().unwrap();
+        assert!(
+            tokio::task::spawn_blocking(|| wait_until(|| gone(7351, 7352)))
+                .await
+                .unwrap()
+        );
+        drop(channel);
+    }
+
+    /// A long-running child is stopped with its group, by `kill` and when
+    /// dropped while running.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn local_long_running_stops_its_group() {
+        use super::super::process_group::probe::wait_until;
+        let spawner = LocalLongRunningSpawner::new(
+            Arc::new(EnvProvider::inactive()),
+            Arc::new(WorkspaceTrust::permissive()),
+        );
+        let mut killed = spawner
+            .spawn_stdio("sh", &two_sleeps(7361, 7362), Vec::new(), None, None)
+            .await
+            .unwrap();
+        let dropped = spawner
+            .spawn_stdio("sh", &two_sleeps(7363, 7364), Vec::new(), None, None)
+            .await
+            .unwrap();
+        assert!(tokio::task::spawn_blocking(|| wait_until(
+            || sleeping(7361, 7362) && sleeping(7363, 7364)
+        ))
+        .await
+        .unwrap());
+        killed.kill().await.unwrap();
+        drop(dropped);
+        assert!(tokio::task::spawn_blocking(
+            || wait_until(|| gone(7361, 7362) && gone(7363, 7364))
+        )
+        .await
+        .unwrap());
     }
 
     #[tokio::test]
