@@ -52,6 +52,13 @@
    their text under the head's. */
 .skin-compact .panel-sidebar > .panel-body { padding-inline: 0; }
 .skin-compact .ui-list-row { margin: 0 var(--cp-gutter); padding: 0 calc(var(--cp-inset) - var(--cp-gutter)); border-radius: 3px; }
+/* A dialog's list (Settings' pages, the key bindings) fills its column, as
+   the fields above it do; Settings' pages keep clear of their divider. Its
+   head's title starts where the rows' text does (the body's 6px and a row's
+   padding), its close button ends where the body's controls do. */
+.skin-compact .panel-dialog .ui-list-row { margin-inline: 0; }
+.skin-compact .panel-dialog .settings-pages .ui-list-row { margin-right: var(--cp-gutter); }
+.skin-compact .panel-dialog .panel-head { padding-inline: calc(6px + var(--cp-inset) - var(--cp-gutter)) 6px; }
 .skin-compact .ui-list-row.sel { background: var(--sel-inactive-bg); }
 .skin-compact .ui-list:focus :is(.ui-list-row.sel, .ui-list-row.marked) { background: var(--tint); }
 .skin-compact .split > .sash { border-color: var(--hairline); }
