@@ -508,7 +508,17 @@
  *   strike: Boolean,
  * } */
 
-/** type TermOpened = {term: Number} */
+/** type TermOpened = {term: Number, colors: TermPaneColors} */
+
+// The colors a terminal is drawn in, by every client, and what its
+// program is told when it asks (`OSC 10/11/12 ; ?`, `OSC 4 ; n ; ?`), so
+// the answer is what shows: the workspace's, with those the program set
+// itself (OSC 4/10/11) over them. Each `[r, g, b]`.
+/** type TermPaneColors = {
+ *   foreground: [Number, Number, Number],
+ *   background: [Number, Number, Number],
+ *   palette: [Number, Number, Number][],
+ * } */
 
 // The facts of the server's process and its host: a client in another
 // process reads none of them as its own.
