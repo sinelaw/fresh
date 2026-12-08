@@ -1,22 +1,47 @@
-# Quick reproduction loop for Windows dev-container bugs on a real Windows
-# runner. Builds the e2e and unit test binaries once (cached by a hash of the
-# Rust sources), so a push that only edits scripts/windows-repro/ skips the
-# build and goes straight to the scenarios. See scripts/windows-repro/.
-name: Windows dev-container repro
+# Windows dev-container checks on a real Windows runner: the dev-container
+# e2e tests (terminal after attach, rebuild, build log, cancel) and controls,
+# run by scripts/windows-repro/scenarios.ps1. The main CI runs Windows tests
+# only on master, so this runs them for pull requests that touch what they
+# cover. The test binaries are cached by a hash of the Rust sources, so a
+# change that only edits scripts/windows-repro/ skips the build.
+name: Windows dev-container checks
 
 on:
+  # The same paths for both triggers.
+  pull_request:
+    paths:
+      - .github/workflows/windows-devcontainer-checks.yml
+      - scripts/windows-repro/**
+      - Cargo.lock
+      - crates/fresh-editor/plugins/devcontainer*
+      - crates/fresh-editor/src/bin/fake_devcontainer.rs
+      - crates/fresh-editor/src/services/authority/**
+      - crates/fresh-editor/src/services/remote/**
+      - crates/fresh-editor/src/services/terminal/**
+      - crates/fresh-editor/src/workspace_server/editor_client.rs
+      - crates/fresh-editor/src/workspace_server/host/terminal.rs
+      - crates/fresh-editor/tests/common/**
+      - crates/fresh-editor/tests/e2e/plugins/devcontainer*
   push:
     branches:
-      - ccr-4291834f-c4e71y
+      - master
     paths:
-      - .github/workflows/windows-devcontainer-repro.yml
+      - .github/workflows/windows-devcontainer-checks.yml
       - scripts/windows-repro/**
-      - crates/**
       - Cargo.lock
+      - crates/fresh-editor/plugins/devcontainer*
+      - crates/fresh-editor/src/bin/fake_devcontainer.rs
+      - crates/fresh-editor/src/services/authority/**
+      - crates/fresh-editor/src/services/remote/**
+      - crates/fresh-editor/src/services/terminal/**
+      - crates/fresh-editor/src/workspace_server/editor_client.rs
+      - crates/fresh-editor/src/workspace_server/host/terminal.rs
+      - crates/fresh-editor/tests/common/**
+      - crates/fresh-editor/tests/e2e/plugins/devcontainer*
   workflow_dispatch:
 
 concurrency:
-  group: windows-devcontainer-repro-${{ github.ref }}
+  group: windows-devcontainer-checks-${{ github.ref }}
   cancel-in-progress: true
 
 permissions:
@@ -85,5 +110,5 @@ jobs:
           key: ${{ steps.bins.outputs.cache-primary-key }}
 
       - name: Run scenarios
-        timeout-minutes: 15
+        timeout-minutes: 25
         run: scripts/windows-repro/scenarios.ps1 -Bin repro-bin

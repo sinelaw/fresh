@@ -1,5 +1,5 @@
 # Reproduction scenarios for Windows dev-container bugs, run against the test
-# binaries the workflow built (.github/workflows/windows-devcontainer-repro.yml).
+# binaries the workflow built (.github/workflows/windows-devcontainer-checks.yml).
 # Edit this file to try another scenario: a push that changes only scripts
 # reuses the cached binaries and runs in a few minutes.
 param([string]$Bin = 'repro-bin')
@@ -45,11 +45,21 @@ Invoke-Scenario 'unit: terminal wrapper program on the process PATH only' `
 Invoke-Scenario 'e2e: terminal after dev-container attach' `
     all_tests.exe devcontainer_terminal_e2e
 
-# 3. Control: the attach itself, which resolves `docker` on the process PATH.
+# 3-5. Rebuild: a rebuild that skips Docker's build cache, the build log
+#      streaming while `up` runs, and a cancel stopping `up` with what it
+#      started (npm's `devcontainer.cmd` runs Node under `cmd.exe`).
+Invoke-Scenario 'e2e: Rebuild Without Cache passes --build-no-cache' `
+    all_tests.exe rebuild_without_cache_asks_the_cli_not_to_use_the_build_cache
+Invoke-Scenario 'e2e: build log shows progress while up runs' `
+    all_tests.exe build_log_shows_progress_while_up_runs
+Invoke-Scenario 'e2e: cancel stops up and what it started' `
+    all_tests.exe cancel_stops_up_and_what_it_started
+
+# 6. Control: the attach itself, which resolves `docker` on the process PATH.
 Invoke-Scenario 'control: attach only, no terminal' `
     all_tests.exe attach_via_fake_devcontainer_lands_container_authority
 
-# 4. Control for the diagnosis: the same e2e with the fake `docker` also
+# 7. Control for the diagnosis: the same e2e with the fake `docker` also
 #    first on the *registry* PATH. If the cause is the registry rebuild, this
 #    passes even without a fix.
 $saved = Get-MachinePath
