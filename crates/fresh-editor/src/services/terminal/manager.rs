@@ -1636,14 +1636,30 @@ mod tests {
             let mut child = child.unwrap_or_else(|e| {
                 panic!("`{name}` is on this process's PATH, but the terminal could not spawn it: {e:#}")
             });
-            // Drain the PTY so the child never blocks on output.
+            // Be the terminal: drain the output, and answer the cursor-position
+            // query (DSR) ConPTY sends first and holds the child for.
             let mut reader = pair.master.try_clone_reader().unwrap();
-            thread::spawn(move || std::io::copy(&mut reader, &mut std::io::sink()));
-            assert_eq!(
-                child.wait().unwrap().exit_code(),
-                *code,
-                "exit code of `{name}`"
-            );
+            let mut writer = pair.master.take_writer().unwrap();
+            thread::spawn(move || {
+                let mut buf = [0u8; 4096];
+                while let Ok(n) = reader.read(&mut buf) {
+                    if n == 0 {
+                        break;
+                    }
+                    if buf[..n].windows(4).any(|w| w == b"\x1b[6n")
+                        && writer.write_all(b"\x1b[1;1R").is_err()
+                    {
+                        break;
+                    }
+                }
+            });
+            let (tx, rx) = mpsc::channel();
+            thread::spawn(move || tx.send(child.wait()));
+            let status = rx
+                .recv_timeout(std::time::Duration::from_secs(60))
+                .unwrap_or_else(|_| panic!("`{name}` did not exit within 60s"))
+                .unwrap();
+            assert_eq!(status.exit_code(), *code, "exit code of `{name}`");
         }
     }
 }
