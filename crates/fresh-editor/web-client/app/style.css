@@ -564,6 +564,19 @@ body {
 .ui-col.settings-modal { flex: 0 1 auto; width: min(880px, 100%); max-height: 100%; min-height: 0; gap: 8px; padding: 12px 14px; background: var(--panel); border: 1px solid var(--popup-border); border-radius: 10px; box-shadow: 0 12px 32px var(--shadow); }
 .ui-row.settings-entry-head { flex: none; padding: 2px 0 8px; border-bottom: 1px solid var(--border); }
 .ui-col.settings-dual { flex: none; gap: 1px; max-height: 240px; overflow: auto; }
+/* The Settings in a narrow window (a phone's): its pages a strip over the
+   cards, not a column beside them; the bar's search box a line of its own;
+   each card its name and action over its control, over its description; an
+   open entry's dialog no more stepped in than the screen allows. */
+.layout-narrow .ui-row.settings-bar { flex-wrap: wrap; }
+.layout-narrow .settings-bar .ui-input { min-width: 100%; max-width: none; }
+.layout-narrow .ui-row.settings-body { flex-direction: column; gap: 8px; }
+.layout-narrow .ui-list.settings-pages { flex: 0 0 30%; width: auto; border-right: 0; border-bottom: 1px solid var(--border); }
+.layout-narrow .ui-col.settings-items { padding: 2px 2px 12px; }
+.layout-narrow .ui-col.settings-item { grid-template-columns: minmax(0, 1fr) auto; }
+.layout-narrow .ui-row.settings-action { grid-column: 2; grid-row: 1; }
+.layout-narrow :is(.ui-row.settings-control, .ui-prose.settings-desc) { grid-column: 1 / -1; }
+.layout-narrow .ui-col.settings-scrim { padding: 12px 8px; }
 .ui-row { display: flex; gap: 6px; align-items: center; min-width: 0; }
 /* A bar of controls (Settings', the key bindings', Find's): its boxes and
    buttons one height, side by side, whatever each one's frame and type. */
@@ -621,10 +634,39 @@ body {
 .sash.x { cursor: col-resize; } .sash.x::before { top: 0; bottom: 0; left: -4px; right: -4px; }
 .sash.y { cursor: row-resize; } .sash.y::before { left: 0; right: 0; top: -4px; bottom: -4px; }
 .sash:hover::before, .sash.dragging::before { background: color-mix(in srgb, var(--accent) 60%, transparent); }
-/* A panel's sash goes with it: each names the panel it resizes. */
-#left-dock.hidden + .sash[data-sash="left"], #sidebar.hidden + .sash[data-sash="sidebar"],
-.sash[data-sash="right"]:has(+ #right-dock.hidden), .sash[data-sash="dock"]:has(+ #dock.hidden),
+/* A panel's sash goes with it: each names the panel it resizes. A column
+   in the drawer has none (it is over the editor, not beside it), and a
+   narrow window's parts are the stylesheet's size. */
+#left-dock:is(.hidden, .drawer) + .sash[data-sash="left"], #sidebar:is(.hidden, .drawer) + .sash[data-sash="sidebar"],
+.sash[data-sash="right"]:has(+ #right-dock:is(.hidden, .drawer)), .sash[data-sash="dock"]:has(+ #dock.hidden),
+.layout-narrow .sash[data-sash] { display: none; }
 .sash-dragging body { user-select: none; }
+
+/* The drawer (chrome.js): the columns not pinned beside the editor, over
+   it — on a phone every column, on a desktop the sidebar while it is off —
+   behind them a scrim that shuts it, and the top bar's ☰ that opens it.
+   The left dock and the sidebar come from the window's left edge, one above
+   the other when both are in it; the right dock from its right. A column
+   keeps its width, up to most of a phone's; on a phone each is that wide,
+   so two in it make one edge. */
+#main { position: relative; }
+:is(#left-dock, #sidebar, #right-dock).drawer { position: absolute; top: 0; bottom: 0; z-index: 12; max-width: 85vw; box-shadow: 0 8px 24px var(--shadow); }
+:is(#left-dock, #sidebar).drawer { left: 0; }
+#right-dock.drawer { right: 0; }
+#left-dock.drawer:has(~ #sidebar.drawer) { bottom: 50%; }
+#left-dock.drawer ~ #sidebar.drawer { top: 50%; }
+.drawer-scrim { position: absolute; inset: 0; z-index: 11; background: var(--shadow); }
+#drawer-btn { flex: none; background: none; border: 0; color: inherit; font: inherit; font-size: var(--ui-font-lg); line-height: 1; padding: 2px 6px; margin-left: -6px; border-radius: 3px; cursor: pointer; }
+#drawer-btn:hover { background: var(--hover-bg); }
+
+/* A narrow window (narrow.js): the bottom dock a sheet over the lower half
+   of the work; one split at a time, its place among them on its tab bar's
+   end (app.js). */
+.layout-narrow #dock { height: 50%; }
+.layout-narrow :is(#left-dock, #sidebar, #right-dock).drawer { width: 85vw; }
+.pane-switch { position: absolute; top: 0; right: 0; z-index: 2; background: var(--panel); color: var(--muted); border: 0; border-left: 1px solid var(--border);
+  font: inherit; font-size: var(--ui-font-sm); padding: 5px 10px; cursor: pointer; }
+.pane-switch:hover { color: var(--fg); background: var(--hover-bg); }
 #status .click { cursor: pointer; }
 #status .click:hover { background: color-mix(in srgb, var(--status-fg) 16%, transparent); }
 /* The configuration's left and right elements (status_bar.left / right). */

@@ -144,6 +144,12 @@
 .skin-bridge .mtop:nth-child(4n) { background: var(--br-lav); }
 .skin-bridge .mtop:hover { background: var(--br-blue); }
 .skin-bridge .mtop.open { background: var(--br-open); }
+/* The drawer's ☰: a segment of the bar, before the menu bar's, in its
+   gold; in the frame's bar, level with the titles. */
+.skin-bridge #drawer-btn { pointer-events: auto; height: var(--br-bar); margin: 0; padding: 0 12px; border-radius: 0; background: var(--br-gold); color: #000;
+  font: 600 var(--ui-font-sm)/1 var(--ui-font); }
+.skin-bridge #drawer-btn:hover { background: var(--br-blue); }
+.skin-bridge.frame-bezel #drawer-btn { align-self: flex-start; margin: 4px 4px 0 0; }
 /* An open title and its menu are one elbow: the menu's bar runs on down
    from the title, in its colour, curving into the menu's top edge; no
    outline crosses the title. */

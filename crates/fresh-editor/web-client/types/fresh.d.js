@@ -1139,8 +1139,14 @@
  *   | {kind: "tree", key: String, nodes: Branch[], none: (Ev, Point) => Undefined} */
 
 // What the UI kit asks of the editor (ui.js): the keyboard back to it,
-// and its panes redrawn (the dock took or gave room).
-/** type UIKitEditor = {focus: () => Undefined, redraw: () => Undefined} */
+// its panes redrawn (the dock took or gave room), and that a panel was
+// shown at a place (a narrow window's drawer opens for one beside the
+// editor).
+/** type UIKitEditor = {
+ *   focus: () => Undefined,
+ *   redraw: () => Undefined,
+ *   placeShown: (String) => Undefined,
+ * } */
 
 // ---------------------------------------------------------------- buffers
 

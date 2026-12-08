@@ -22,6 +22,7 @@ import { Editing, selectWord, selectLine, setBlock, toggleFoldAt, bracketPair } 
 import { Terminals } from "./terminal.js";
 import { UIKit } from "./ui.js";
 import { Chrome, pageView } from "./chrome.js";
+import { narrowWindow, onNarrowChange } from "./narrow.js";
 import { domBackend, listenWindow } from "../tree/dom.js";
 import { MenuLayer } from "./menu.js";
 import { Host } from "./host.js";
@@ -229,6 +230,10 @@ async function main() {
   const uiEditor = {
     focus: () => { app.focusPane(app.win.activePane); },
     redraw: () => { app.renderAll(); },
+    // A panel shown in a dock beside the editor in a narrow window is in
+    // the drawer: the drawer opens. (The sidebar's opens as the sidebar is
+    // asked to show: app.showSidebar.)
+    placeShown: (place) => { if (narrowWindow() && ["left", "right"].includes(place)) app.setDrawer(true); },
   };
   // A pane: focus, settings and cell size, the editing a click or drag
   // does, the tab, menu, hover and scroll events it passes on, and a
@@ -350,7 +355,7 @@ async function main() {
     },
     activeBufferId: () => editorPlugins.activeBufferId(),
     windowId: () => app.win.id,
-    revealSidebar: () => { if (!app.win.sidebar) app.showSidebar(true); },
+    revealSidebar: () => { if (!app.sidebarOnScreen()) app.showSidebar(true); },
     focusEditor: () => { app.focusPane(app.win.activePane); },
   });
   // The plugins' floating panels (floating.js): over the page, or in the
@@ -366,7 +371,11 @@ async function main() {
     dockWidth: () => { const el = document.querySelector("#left-dock"); return el === null ? 0 : el.getBoundingClientRect().width; },
     // Remembered for the editor's next start, as the editor remembers it
     // when its session ends.
-    dockOpened: (open) => { rpc("chrome.dock_open", { open }).catch((e) => { app.report(`the dock: ${failure(e)}`); }); },
+    dockOpened: (open) => {
+      // Opened in a narrow window, it is in the drawer: the drawer opens.
+      if (open && narrowWindow()) app.setDrawer(true);
+      rpc("chrome.dock_open", { open }).catch((e) => { app.report(`the dock: ${failure(e)}`); });
+    },
   });
   const host = new Host((text) => { app.report(text); });
   const unsavedEditor /*: UnsavedEditor */ = {
@@ -562,7 +571,7 @@ async function main() {
       relayout: () => { if (shown()) app.relayout(); },
       // (Its own: what it remembers is its state, not the page's.)
       sidebarShown: () => self().sidebar,
-      showSidebar: (on) => { self().sidebar = on; if (shown()) app.ui.showSidebar(on); },
+      showSidebar: (on) => { self().sidebar = on; if (shown()) app.sideShown(); },
       loadFile: (path) => app.loadFile(self(), path),
       loadUntitled: (n) => app.loadUntitled(self(), n),
       terminalBuffer: (id) => (terminals.has(id) ? [terminalTabs.buffer(id)] : []),
@@ -665,7 +674,10 @@ async function main() {
       app.ui.dock(b, place);
       if (place === "left") floats.dockView(b);
     },
-    sidebarShown: () => app.ui.sidebarShown,
+    sidebarPinned: () => app.win.sidebar,
+    narrow: () => narrowWindow(),
+    drawerOpen: () => app.drawer,
+    setDrawer: (on) => { app.setDrawer(on); },
     sections: (b) => { sections.view(b); },
     sectionsShown: () => sections.shown().length > 0,
     editorArea: (b) => { app.areaView(b); },
@@ -687,6 +699,11 @@ async function main() {
       chrome.mark();
     },
   };
+  // A narrow window's layout (narrow.js): `<html>` says so for the
+  // stylesheets, and the page is laid out again as the width crosses it.
+  const markNarrow = () => { document.documentElement.classList.toggle("layout-narrow", narrowWindow()); };
+  markNarrow();
+  onNarrowChange(() => { markNarrow(); app.narrowChanged(); });
   chrome.attach(domBackend("app"), (b) => { pageView(b, parts); });
   chrome.flush();
   // A part of the page taking the focus keeps it from a terminal still to
