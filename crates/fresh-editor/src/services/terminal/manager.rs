@@ -1530,4 +1530,68 @@ mod tests {
         let shell = detect_shell();
         assert!(!shell.is_empty());
     }
+
+    /// A re-parenting wrapper (`docker exec …`, `ssh …`) names its program
+    /// bare, and the terminal must find it on the editor's own `PATH`, as
+    /// every other spawn does (the dev-container attach finds `docker` there).
+    ///
+    /// On Windows portable-pty rebuilds the child's environment from the
+    /// registry (`HKLM…\Session Manager\Environment` + `HKCU\Environment`),
+    /// dropping `PATH` entries that only the editor process has, and hands the
+    /// bare name to `CreateProcessW` as `lpApplicationName`, which neither
+    /// searches `PATH` nor appends `.exe` (wezterm/wezterm#4205). The program
+    /// here is on the process `PATH` only, as `docker` is when a shell
+    /// profile or dev shell puts it there.
+    #[test]
+    fn wrapper_program_on_the_process_path_only_is_spawned() {
+        const PROBE: &str = "fresh-pty-path-probe";
+        let dir = tempfile::tempdir().unwrap();
+        #[cfg(windows)]
+        {
+            let root = std::env::var_os("SystemRoot").expect("SystemRoot");
+            let whoami = std::path::Path::new(&root)
+                .join("System32")
+                .join("whoami.exe");
+            std::fs::copy(&whoami, dir.path().join(format!("{PROBE}.exe"))).unwrap();
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let script = dir.path().join(PROBE);
+            std::fs::write(&script, "#!/bin/sh\nexit 0\n").unwrap();
+            std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+
+        // Prepend for the spawn only; other tests never name this program.
+        let saved = std::env::var_os("PATH");
+        let mut dirs = vec![dir.path().to_path_buf()];
+        dirs.extend(std::env::split_paths(saved.as_deref().unwrap_or_default()));
+        std::env::set_var("PATH", std::env::join_paths(dirs).unwrap());
+        let (cmd, _) = build_shell_command(
+            TerminalWrapper {
+                command: PROBE.to_string(),
+                args: Vec::new(),
+                manages_cwd: true,
+            },
+            None,
+            &crate::services::env_provider::EnvDelta::default(),
+            &HashMap::new(),
+        );
+        let pair = open_pty(80, 24, 0, 0).unwrap();
+        let spawned = pair.slave.spawn_command(cmd);
+        match saved {
+            Some(p) => std::env::set_var("PATH", p),
+            None => std::env::remove_var("PATH"),
+        }
+
+        let mut child = spawned.unwrap_or_else(|e| {
+            panic!(
+                "`{PROBE}` is on this process's PATH, but the terminal could not spawn it: {e:#}"
+            )
+        });
+        // Drain the PTY so the child never blocks on output.
+        let mut reader = pair.master.try_clone_reader().unwrap();
+        thread::spawn(move || std::io::copy(&mut reader, &mut std::io::sink()));
+        assert!(child.wait().unwrap().success(), "`{PROBE}` exited non-zero");
+    }
 }
