@@ -1266,6 +1266,12 @@ export function buildDockSpec(dk: DockUi): WidgetSpec {
       ...(editor.getPluginApi("workboard")
         ? [spacer(1), button(editor.t("dock.workboard"), { key: "open-workboard", focusable: false })]
         : []),
+      // The workspace gallery, where the host has one (the web client's:
+      // every workspace's miniature, to see and pick at a glance). Mouse-only
+      // as the Workboard's is: the keyboard has Workspaces: Gallery.
+      ...(editor.getPluginApi("workspace-gallery")
+        ? [spacer(1), button(editor.t("dock.gallery"), { key: "open-gallery", focusable: false })]
+        : []),
       flexSpacer(),
       // `/ search`: the key and the word. Mouse-only — the keyboard has
       // `/` — so the Tab ring stays the title (the Menu), `+ New`, the field,

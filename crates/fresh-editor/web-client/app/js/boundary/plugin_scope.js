@@ -71,3 +71,7 @@ export const parsed = (text) => JSON.parse(text);
 // A JSON value (the editor's configuration, as the server gives it), as a
 // value handed to a plugin: it is one as it is.
 export const fromJson = (v) => v;
+
+// An API the page itself offers the plugins (`getPluginApi`), as a value
+// handed to them: an object of functions, as a plugin's own export is.
+export const hostApi = (api) => api;

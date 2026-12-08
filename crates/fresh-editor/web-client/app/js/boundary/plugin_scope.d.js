@@ -26,3 +26,5 @@ export const viewOf;
 export const parsed;
 /** const fromJson: (Json) => PluginValue */
 export const fromJson;
+/** const hostApi: <E>(E) => PluginValue */
+export const hostApi;
