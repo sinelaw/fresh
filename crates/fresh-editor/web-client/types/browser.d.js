@@ -238,6 +238,7 @@ const innerHeight;
  *   brightMagenta: String,
  *   brightCyan: String,
  *   brightWhite: String,
+ *   extendedAnsi: String[],
  * } */
 // A control sequence xterm.js's parser is told to handle: its final
 // byte, and its prefix and intermediate bytes ("": none).
@@ -261,6 +262,8 @@ const innerHeight;
 /** type XtermFit = {fit: () => Undefined} */
 /** type Xterm<E, K> = {
  *   options: XtermOptions,
+ *   cols: Number,
+ *   rows: Number,
  *   parser: XtermParser,
  *   open: (E) => Undefined,
  *   write: (String | Uint8Array) => Undefined,

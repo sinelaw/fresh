@@ -13,10 +13,12 @@
 //! carries its offset in the stream, and the replay says where it ends, so
 //! nothing is shown twice.
 //!
-//! The colors a workspace's terminals are drawn in are the workspace's
-//! ([`Terms::set_colors`]): its clients say them, from their themes, and
-//! every client draws its terminals in them, so what a program is told of
-//! them is what shows.
+//! The colors a workspace's terminals are drawn in are the workspace's:
+//! each client says its theme's ([`Terms::set_colors`]), and those of the
+//! client in use ([`Terms::in_use`]) are the workspace's. A program may set
+//! its own (OSC 4/10/11), over them, for its terminal. Every client draws
+//! each terminal in its colors ([`Output::recolor`]), so what a program is
+//! told of them is what shows.
 //!
 //! A terminal may run a command instead of an interactive shell: an **agent
 //! session** (a coding agent's CLI, or any long-running program). The server
@@ -220,6 +222,19 @@ struct Output {
     /// The screen, as the program draws it.
     screen: TerminalState,
     activity: Activity,
+    /// The colors its clients were last told it is drawn in.
+    colors: msg::TermPaneColors,
+}
+
+/// The colors `screen` is drawn in, as its clients are told them.
+fn colors_of(screen: &TerminalState) -> msg::TermPaneColors {
+    let rgb = |(r, g, b): (u8, u8, u8)| [r, g, b];
+    let pane = screen.pane_colors();
+    msg::TermPaneColors {
+        foreground: rgb(pane.foreground),
+        background: rgb(pane.background),
+        palette: screen.palette().map(rgb).to_vec(),
+    }
 }
 
 impl Output {
@@ -238,6 +253,16 @@ impl Output {
         // the server's terminals, or the program would read each answer
         // twice, the second as typed input.
         self.screen.drain_pty_write_queue()
+    }
+
+    /// Its colors, where they changed since its clients were last told
+    /// them: the workspace's, or those its program set.
+    fn recolor(&mut self) -> Option<msg::TermPaneColors> {
+        let colors = colors_of(&self.screen);
+        (colors != self.colors).then(|| {
+            self.colors = colors.clone();
+            colors
+        })
     }
 }
 
@@ -393,9 +418,20 @@ pub struct Terms {
     map: Mutex<HashMap<u64, Term>>,
     next: AtomicU64,
     detection: Arc<Detection>,
-    /// The colors every one of them is drawn in, and answers with: one
-    /// value for all, shared by their screens.
+    /// The workspace's colors, which every one of them is drawn in and
+    /// answers with (where its program set none of its own): one value for
+    /// all, shared by their screens.
     colors: TerminalColors,
+    /// Each client's colors, and which client is in use.
+    clients: Mutex<Clients>,
+}
+
+/// The colors each client's theme draws terminals in, and the client in use,
+/// whose are the workspace's.
+#[derive(Default)]
+struct Clients {
+    colors: HashMap<u64, PaneColors>,
+    in_use: Option<u64>,
 }
 
 /// A command line as a terminal's name: itself, cut to 32 characters.
@@ -426,30 +462,76 @@ impl Terms {
             next: AtomicU64::default(),
             detection,
             colors: TerminalColors::new(),
+            clients: Mutex::default(),
         }
     }
 
-    /// The colors they are drawn in.
-    pub fn colors(&self) -> msg::TermPaneColors {
-        self.colors.get().into()
+    /// The colors terminal `id` is drawn in.
+    pub fn colors(&self, id: u64) -> Result<msg::TermPaneColors> {
+        let m = self.map.lock().unwrap();
+        let t = m.get(&id).ok_or_else(|| not_found(id))?;
+        let colors = t.out.lock().unwrap().colors.clone();
+        Ok(colors)
     }
 
-    /// A client draws them in `colors` (its theme's): every client does
-    /// from now on, and their programs are told these. A program that
-    /// asked to be told when they turn light or dark (`CSI ? 2031 h`) is.
-    pub fn set_colors(&self, room: &Room, colors: PaneColors) {
+    /// `client`'s theme draws terminals in `colors`. They become the
+    /// workspace's while it is the client in use, or when none has been.
+    pub fn set_colors(&self, room: &Room, client: u64, colors: PaneColors) {
+        let mut clients = self.clients.lock().unwrap();
+        clients.colors.insert(client, colors);
+        if clients.in_use.is_none_or(|c| c == client) {
+            drop(clients);
+            self.draw_in(room, colors);
+        }
+    }
+
+    /// `client` is the one in use now (it typed in a terminal, or its
+    /// window has the focus): its colors become the workspace's.
+    pub fn in_use(&self, room: &Room, client: u64) {
+        let mut clients = self.clients.lock().unwrap();
+        if clients.in_use == Some(client) {
+            return;
+        }
+        clients.in_use = Some(client);
+        let colors = clients.colors.get(&client).copied();
+        drop(clients);
+        if let Some(colors) = colors {
+            self.draw_in(room, colors);
+        }
+    }
+
+    /// `client` is gone. The colors stay as they are until another client
+    /// is in use or says its own.
+    pub fn drop_client(&self, client: u64) {
+        let mut clients = self.clients.lock().unwrap();
+        clients.colors.remove(&client);
+        if clients.in_use == Some(client) {
+            clients.in_use = None;
+        }
+    }
+
+    /// The workspace's colors are `colors`: every terminal is drawn in them
+    /// (where its program set none of its own), and its program is told.
+    /// A program that asked to be told when they turn light or dark
+    /// (`CSI ? 2031 h`) is.
+    fn draw_in(&self, room: &Room, colors: PaneColors) {
         if !self.colors.set(colors) {
             return;
         }
-        let wire = msg::TermPaneColors::from(colors);
         for (id, t) in self.map.lock().unwrap().iter() {
-            let answers = {
-                let o = t.out.lock().unwrap();
-                o.screen.colors_changed();
-                o.screen.drain_pty_write_queue()
+            let (answers, recolored) = {
+                let mut o = t.out.lock().unwrap();
+                // Unchanged where its program set its own.
+                let recolored = o.recolor();
+                if recolored.is_some() {
+                    o.screen.colors_changed();
+                }
+                (o.screen.drain_pty_write_queue(), recolored)
             };
             answer(&t.writer, &answers);
-            room.broadcast(&json!({"ev": "term.colors", "term": id, "colors": wire}));
+            if let Some(colors) = recolored {
+                room.broadcast(&json!({"ev": "term.colors", "term": id, "colors": colors}));
+            }
         }
     }
 
@@ -506,12 +588,14 @@ impl Terms {
         let mut screen = TerminalState::screen_only(size.cols, size.rows);
         screen.set_colors(self.colors.clone());
         cell_pixels(&screen, size);
+        let colors = colors_of(&screen);
         let out = Arc::new(Mutex::new(Output {
             replay: VecDeque::new(),
             end: 0,
             exited: false,
             screen,
             activity: Activity::new(Instant::now()),
+            colors,
         }));
         {
             let out = out.clone();
@@ -535,6 +619,12 @@ impl Terms {
                             room.broadcast(
                                 &json!({"ev": "term.data", "term": id, "at": at, "data": b64(&buf[..n])}),
                             );
+                            // Its program set its own colors.
+                            if let Some(colors) = o.recolor() {
+                                room.broadcast(
+                                    &json!({"ev": "term.colors", "term": id, "colors": colors}),
+                                );
+                            }
                             drop(o);
                             answer(&writer, &answers);
                         }
@@ -581,7 +671,7 @@ impl Terms {
         v["exited"] = json!(o.exited);
         v["cols"] = json!(t.size.cols);
         v["rows"] = json!(t.size.rows);
-        v["colors"] = json!(self.colors());
+        v["colors"] = json!(o.colors);
         Ok(v)
     }
 
@@ -767,6 +857,7 @@ mod tests {
             replay: VecDeque::new(),
             end: 0,
             exited: false,
+            colors: colors_of(&screen),
             screen,
             activity: Activity::new(Instant::now()),
         };
@@ -787,6 +878,57 @@ mod tests {
         });
         o.screen.colors_changed();
         assert_eq!(o.screen.drain_pty_write_queue(), vec!["\x1b[?997;1n"]);
+        assert_eq!(o.recolor().map(|c| c.background), Some([0, 0, 0]));
+        assert_eq!(o.recolor(), None);
+    }
+
+    /// Colors a program sets for its own terminal are what it is drawn in
+    /// and what it is told, over the workspace's, until it resets them; it
+    /// is told when they turn it light or dark, and its clients are told
+    /// them.
+    #[test]
+    fn a_programs_own_colors_are_its_terminals() {
+        let colors = TerminalColors::new();
+        colors.set(PaneColors {
+            foreground: (250, 250, 250),
+            background: (0, 0, 0),
+        });
+        let mut screen = TerminalState::screen_only(40, 6);
+        screen.set_colors(colors);
+        let mut o = Output {
+            replay: VecDeque::new(),
+            end: 0,
+            exited: false,
+            colors: colors_of(&screen),
+            screen,
+            activity: Activity::new(Instant::now()),
+        };
+        let (now, rules) = (Instant::now(), Rules::builtin());
+        assert!(o.scan(b"\x1b[?2031h", now, &rules).is_empty());
+        // Light background, and red changed, then both asked in one go.
+        let answers = o.scan(
+            b"\x1b]11;rgb:ff/ff/ff\x07\x1b]4;1;rgb:12/34/56\x07\x1b]11;?\x07\x1b]4;1;?\x07",
+            now,
+            &rules,
+        );
+        assert_eq!(answers.len(), 3, "{answers:?}");
+        assert!(
+            answers[0].starts_with("\x1b]11;rgb:ffff/ffff/ffff"),
+            "{answers:?}"
+        );
+        assert!(
+            answers[1].starts_with("\x1b]4;1;rgb:1212/3434/5656"),
+            "{answers:?}"
+        );
+        assert_eq!(answers[2], "\x1b[?997;2n");
+        let told = o.recolor().expect("its clients are told");
+        assert_eq!(
+            (told.background, told.palette[1]),
+            ([255, 255, 255], [0x12, 0x34, 0x56])
+        );
+        // Reset: the workspace's again.
+        assert_eq!(o.scan(b"\x1b]111\x07", now, &rules), vec!["\x1b[?997;1n"]);
+        assert_eq!(o.recolor().map(|c| c.background), Some([0, 0, 0]));
     }
 
     #[test]

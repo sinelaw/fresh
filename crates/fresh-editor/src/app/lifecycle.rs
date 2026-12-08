@@ -442,6 +442,13 @@ impl Editor {
 
     /// Handle terminal focus gained event
     pub fn focus_gained(&mut self) {
+        // The editor is the client in use: the terminals the workspace
+        // server runs for it are drawn in its colors.
+        for window in self.windows.values() {
+            if let Some(host) = &window.authority().terminal_wrapper.pty {
+                host.0.in_use();
+            }
+        }
         self.mark_plugin_snapshot_dirty();
         self.plugin_manager.read().unwrap().run_hook(
             "focus_gained",

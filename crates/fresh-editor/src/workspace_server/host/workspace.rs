@@ -1279,7 +1279,7 @@ impl Workspace {
                 };
                 json!(msg::TermOpened {
                     term,
-                    colors: self.terms.colors(),
+                    colors: self.terms.colors(term)?,
                 })
             }
             msg::TermProcessesGet::OP => self.serve::<msg::TermProcessesGet>(client, m)?,
@@ -1294,6 +1294,8 @@ impl Workspace {
                     None => r.data.into_bytes(),
                 };
                 self.terms.input(r.term, &bytes)?;
+                // Typing in it: this client is the one in use.
+                self.terms.in_use(&self.room, client);
                 json!(msg::Empty {})
             }
             msg::TermResize::OP => {
@@ -1309,11 +1311,16 @@ impl Workspace {
                 let rgb = |[r, g, b]: [u8; 3]| (r, g, b);
                 self.terms.set_colors(
                     &self.room,
+                    client,
                     crate::services::terminal::PaneColors {
                         foreground: rgb(r.foreground),
                         background: rgb(r.background),
                     },
                 );
+                json!(msg::Empty {})
+            }
+            msg::TermFocus::OP => {
+                self.terms.in_use(&self.room, client);
                 json!(msg::Empty {})
             }
             msg::TermAttach::OP => {
@@ -2642,6 +2649,7 @@ impl Workspace {
         self.watches.drop_client(client);
         self.baselines.drop_client(client);
         self.procs.drop_client(client);
+        self.terms.drop_client(client);
         self.fs_calls.drop_client(client);
         self.disk_pacers.lock().unwrap().remove(&client);
         self.recovery_pacers.lock().unwrap().remove(&client);

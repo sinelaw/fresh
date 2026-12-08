@@ -1355,6 +1355,10 @@ impl EditorServer {
                 }
                 Ok(true)
             }
+            Event::FocusGained => {
+                editor.focus_gained();
+                Ok(true)
+            }
             // The client's terminal said its colors (asked in its setup).
             Event::Color(report) => {
                 editor.host_color(report);

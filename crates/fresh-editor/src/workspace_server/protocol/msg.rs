@@ -1068,32 +1068,22 @@ pub struct TermOpened {
     pub colors: TermPaneColors,
 }
 
-/// The colors a workspace's terminals are drawn in, by every client, and
-/// what their programs are told when they ask (`OSC 10/11/12 ; ?`, and
-/// `OSC 4 ; n ; ?` for the 16 ANSI colors), so the answer is what shows.
-/// Each `[r, g, b]`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+/// The colors a terminal is drawn in, by every client, and what its
+/// program is told when it asks (`OSC 10/11/12 ; ?`, `OSC 4 ; n ; ?`), so
+/// the answer is what shows: the workspace's, with those the program set
+/// itself (OSC 4/10/11) over them. Each `[r, g, b]`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct TermPaneColors {
     pub foreground: [u8; 3],
     pub background: [u8; 3],
-    /// The 16 ANSI colors: black, red, green, yellow, blue, magenta, cyan,
-    /// white, then their bright forms.
-    pub palette: [[u8; 3]; 16],
-}
-
-impl From<crate::services::terminal::PaneColors> for TermPaneColors {
-    fn from(c: crate::services::terminal::PaneColors) -> Self {
-        let rgb = |(r, g, b): (u8, u8, u8)| [r, g, b];
-        Self {
-            foreground: rgb(c.foreground),
-            background: rgb(c.background),
-            palette: crate::services::terminal::ANSI_PALETTE.map(rgb),
-        }
-    }
+    /// The 256 indexed colors: the 16 ANSI colors (black, red, green,
+    /// yellow, blue, magenta, cyan, white, then their bright forms), the
+    /// 6x6x6 cube and the 24 grays.
+    pub palette: Vec<[u8; 3]>,
 }
 
 impl TermPaneColors {
-    /// Its foreground and background (its palette is every pane's).
+    /// Its foreground and background.
     pub fn pane(&self) -> crate::services::terminal::PaneColors {
         let rgb = |[r, g, b]: [u8; 3]| (r, g, b);
         crate::services::terminal::PaneColors {
@@ -1103,15 +1093,21 @@ impl TermPaneColors {
     }
 }
 
-/// The colors a client draws its workspace's terminals in, from its theme:
-/// every client draws them in these from now on, and their programs are
-/// told these. With several clients, the last to say wins, as with a
-/// terminal's size.
+/// The colors this client's theme draws terminals in. They are the
+/// workspace's terminals' while this client is the one in use: the last to
+/// type in a terminal or to say it is in use ([`TermFocus`]), or, before
+/// any did, the last to say its colors. Every client draws its terminals in
+/// the workspace's, and their programs are told those.
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct TermColorsSet {
     pub foreground: [u8; 3],
     pub background: [u8; 3],
 }
+
+/// This client is the one in use now (its window has the focus): its
+/// colors ([`TermColorsSet`]) become the workspace's terminals'.
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct TermFocus {}
 
 /// Input for a terminal: `data` as text, or `data64` as base64 bytes.
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
@@ -2435,6 +2431,7 @@ requests! {
     TermInput = "term.input" -> Empty;
     TermResize = "term.resize" -> Empty;
     TermColorsSet = "term.colors" -> Empty;
+    TermFocus = "term.focus" -> Empty;
     TermClose = "term.close" -> Empty;
     TermProcessesGet = "term.processes" -> TermProcesses;
 
@@ -2592,7 +2589,7 @@ pub struct TermData {
     pub data: String,
 }
 
-/// A terminal's colors changed (one event per terminal of the workspace).
+/// A terminal's colors changed: the workspace's, or those its program set.
 #[derive(Debug, Clone, Deserialize, TS)]
 pub struct TermColors {
     pub term: u64,
@@ -2621,7 +2618,7 @@ pub enum Event {
     TermExit {
         term: u64,
     },
-    /// The colors its workspace's terminals are drawn in changed.
+    /// The colors a terminal is drawn in changed.
     TermColors(TermColors),
     SearchFound(SearchFound),
     /// Anything else, as it came.

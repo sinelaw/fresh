@@ -1045,8 +1045,8 @@ pub const SERVER_SHELL: &str = "fresh-workspace-server-shell";
 
 /// Terminals on the workspace server's host (`term.*`): a PTY whose output,
 /// input and size are the server terminal's. The editor's own emulator
-/// draws it, in the colors the server keeps for the workspace's terminals;
-/// the server answers what its program asks of its terminal.
+/// draws it, in the colors the server keeps for it; the server answers what
+/// its program asks of its terminal.
 pub struct ServerPty {
     client: Client,
     /// The editor's trust: what it allows, the server's workspace is
@@ -1079,9 +1079,11 @@ struct TermShared {
     events: std::sync::Mutex<Option<tokio::sync::mpsc::UnboundedReceiver<Event>>>,
     /// Set when its output ended.
     ended: (std::sync::Mutex<bool>, std::sync::Condvar),
-    /// The colors its pane is drawn in: the server's for its workspace's
-    /// terminals, from its start, kept current by its events.
+    /// The colors its pane is drawn in: the server's, from its start, kept
+    /// current by its events.
     colors: TerminalColors,
+    /// Redraws its pane, when they change.
+    redraw: crate::services::authority::Redraw,
 }
 
 impl TermShared {
@@ -1177,6 +1179,7 @@ impl HostPty for ServerPty {
     fn openpty(
         &self,
         size: portable_pty::PtySize,
+        redraw: crate::services::authority::Redraw,
     ) -> anyhow::Result<(portable_pty::PtyPair, TerminalColors)> {
         let colors = TerminalColors::new();
         let shared = Arc::new(TermShared {
@@ -1187,6 +1190,7 @@ impl HostPty for ServerPty {
             events: std::sync::Mutex::new(None),
             ended: (std::sync::Mutex::new(false), std::sync::Condvar::new()),
             colors: colors.clone(),
+            redraw,
         });
         let pair = portable_pty::PtyPair {
             slave: Box::new(ServerSlave(shared.clone())),
@@ -1211,6 +1215,12 @@ impl HostPty for ServerPty {
             },
             |e| tracing::warn!("workspace server: the terminals' colors were not set: {e:#}"),
         );
+    }
+
+    fn in_use(&self) {
+        self.client.send_here(&msg::TermFocus {}, |e| {
+            tracing::warn!("workspace server: the editor was not made the client in use: {e:#}")
+        });
     }
 }
 
@@ -1246,8 +1256,12 @@ impl std::io::Read for ServerReader {
                         self.pending = bytes;
                     }
                 }
+                // Another client's colors, or its program's own: drawn now,
+                // with no output to bring a redraw.
                 Some(Event::TermColors(c)) => {
-                    self.shared.colors.set(c.colors.pane());
+                    if self.shared.colors.set(c.colors.pane()) {
+                        (self.shared.redraw)();
+                    }
                 }
                 Some(Event::TermExit { .. }) | None => {
                     self.shared.end();

@@ -4,9 +4,10 @@
 // emulator to draw it. The server answers what the program asks of its
 // terminal (where the cursor is, what terminal it is, its colours), so
 // xterm.js answers nothing, or the program would read each answer twice.
-// The terminals are drawn in the colours the server keeps for the
-// workspace's terminals (its programs are told those): this client says
-// its theme's when the theme changes, as every client does.
+// Each terminal is drawn in the colours the server says it is (its program
+// is told those): the workspace's, which are the theme's of the client in
+// use, with any its program set itself over them. This client says its
+// theme's, and that it is in use when its page takes the focus.
 //
 // Output chunks carry their offset in the stream. A terminal attached late
 // replays the server's buffer, which ends at a known offset, and then takes
@@ -19,9 +20,9 @@ import { found } from "./maybe.js";
 const cssRgb = (c) => `rgb(${c[0]}, ${c[1]}, ${c[2]})`;
 
 // The terminal's colours (xterm draws on a canvas, so it takes values, not
-// variables): the workspace's, which its programs are told; the selection
-// is the theme's. Its ANSI colours are kept readable on any background by
-// xterm's contrast floor.
+// variables): the server's, which its program is told, its 256 indexed
+// colours among them; the selection is the theme's. Its ANSI colours are
+// kept readable on any background by xterm's contrast floor.
 /** function xtermTheme(c: PaneColors) => XtermTheme */
 const xtermTheme = (c) => {
   const css = getComputedStyle(document.documentElement);
@@ -37,6 +38,7 @@ const xtermTheme = (c) => {
     blue: ansi[4], magenta: ansi[5], cyan: ansi[6], white: ansi[7],
     brightBlack: ansi[8], brightRed: ansi[9], brightGreen: ansi[10], brightYellow: ansi[11],
     brightBlue: ansi[12], brightMagenta: ansi[13], brightCyan: ansi[14], brightWhite: ansi[15],
+    extendedAnsi: ansi.slice(16),
   };
 };
 
@@ -142,6 +144,12 @@ class Term {
     this.state = "";
     this.title = "";
     this.done = false;
+    // The colours it is drawn in, as the server says them.
+    /** this.colors: PaneColors */
+    this.colors = colors;
+    // The size it last said, so it says it again only when it changes.
+    /** this.sizeSaid: String */
+    this.sizeSaid = "";
     // Settles once what was typed before is answered: input goes one
     // request at a time, in the order typed.
     this.typing = Promise.resolve(undefined);
@@ -172,7 +180,6 @@ class Term {
     this.xt.onData((data) => { typed(); this.input(data, ""); });
     // Bytes, one per character (xterm's binary input): sent as bytes.
     this.xt.onBinary((data) => { this.input("", btoa(data)); });
-    this.xt.onResize(({ cols, rows }) => { rpcIn(this.workspace, "term.resize", { term: this.id, cols, rows }).catch(() => {}); });
     // The keys the editor keeps while a terminal has the keyboard.
     this.xt.attachCustomKeyEventHandler((e) => !editorKey(e));
     this.xt.onTitleChange((t) => { this.title = t; this.changed(); });
@@ -216,6 +223,7 @@ class Term {
   // Draw it in `colors`.
   /** method paint(colors: PaneColors) => Undefined */
   paint(colors) {
+    this.colors = colors;
     this.xt.options.theme = xtermTheme(colors);
     this.el.style.background = cssRgb(colors.background);
     const box = this.el.parentElement;
@@ -240,6 +248,21 @@ class Term {
   refit() {
     if (this.el.offsetParent === null) return;
     try { this.fit.fit(); } catch {}
+    this.sized();
+  }
+
+  // Say its size: in cells, and in device pixels, which a program that
+  // lays out images asks (the server answers it).
+  sized() {
+    const screen = this.el.querySelector(".xterm-screen");
+    if (screen === null) return;
+    const r = screen.getBoundingClientRect();
+    const k = window.devicePixelRatio;
+    const size = { term: this.id, cols: this.xt.cols, rows: this.xt.rows, px_width: Math.round(r.width * k), px_height: Math.round(r.height * k) };
+    const key = JSON.stringify(size);
+    if (key === this.sizeSaid) return;
+    this.sizeSaid = key;
+    rpcIn(this.workspace, "term.resize", size).catch((e) => { console.warn(`terminal ${this.id}: its size was not said: ${String(e)}`); });
   }
 }
 
@@ -257,19 +280,14 @@ export class Terminals {
     this.terms = new Map(); // by id
     this.closed = new Set(); // ids closed here: their last output is not a new terminal
     this.wanted = []; // the one to take the keyboard once on screen: a list of at most one id
-    // The colours the workspace's terminals are drawn in: the server says
-    // them when a terminal is opened or attached, and when they change.
-    /** this.colors: PaneColors | Null */
-    this.colors = null;
     // The colours this client last said it draws terminals in (its
     // theme's), so it says them again only when its theme changes them.
     /** this.said: String */
     this.said = "";
   }
 
-  // Say the colours this client's theme draws terminals in: the server's
-  // for the workspace from now on (every client draws its terminals in
-  // them, and their programs are told them), until a client says others.
+  // Say the colours this client's theme draws terminals in: the
+  // workspace's while this client is the one in use.
   say() {
     const css = getComputedStyle(document.documentElement);
     const foreground = rgbOf(css.getPropertyValue("--terminal-fg").trim());
@@ -281,11 +299,11 @@ export class Terminals {
       .catch((e) => { console.warn(`terminals: their colours were not said: ${String(e)}`); });
   }
 
-  // The workspace's terminals' colours are `colors`: each is drawn in them.
-  /** method paint(colors: PaneColors) => Undefined */
-  paint(colors) {
-    this.colors = colors;
-    for (const t of this.terms.values()) t.paint(colors);
+  // This client is the one in use (its page took the focus): the
+  // workspace's terminals are drawn in its colours.
+  inUse() {
+    rpcIn(this.workspace, "term.focus", {})
+      .catch((e) => { console.warn(`terminals: this client was not made the one in use: ${String(e)}`); });
   }
 
   // Element `el` took the page's focus: a terminal still to take the
@@ -329,7 +347,6 @@ export class Terminals {
     // What it is, its screen so far, and the colours it is drawn in.
     const r = await rpcIn(this.workspace, "term.attach", { term: id });
     for (const had of found(this.terms.get(id))) return had;
-    this.paint(r.colors);
     const t = new Term(this.workspace, id, r.colors, () => { ed.changed(id); });
     t.listen((e) => ed.key(e), () => { ed.typed(); });
     this.terms.set(id, t);
@@ -347,7 +364,6 @@ export class Terminals {
   async create(name, command, resume) {
     this.say();
     const opened = await rpcIn(this.workspace, "term.open", { cols: 100, rows: 24, name, command, resume });
-    this.paint(opened.colors);
     await this.add(opened.term);
     return opened.term;
   }
@@ -403,13 +419,12 @@ export class Terminals {
     this.terms.clear();
   }
 
-  // The theme changed: its terminal colours are said (the server answers
-  // with the workspace's, which may be another client's, and every
-  // terminal is drawn in those), and the selection is drawn in its colour.
+  // The theme changed: its terminal colours are said (the server says
+  // each terminal's back, which are another client's while that one is in
+  // use), and the selection is drawn in its colour.
   applyTheme() {
     this.say();
-    const colors = this.colors;
-    if (colors !== null) this.paint(colors);
+    for (const t of this.terms.values()) t.paint(t.colors);
   }
 
   applyFont() {
@@ -428,7 +443,7 @@ export class Terminals {
     } else if (ev.ev === "term.exit") {
       for (const x of found(this.terms.get(ev.term))) x.exited();
     } else if (ev.ev === "term.colors") {
-      this.paint(ev.colors);
+      for (const t of found(this.terms.get(ev.term))) t.paint(ev.colors);
     }
   }
 }
