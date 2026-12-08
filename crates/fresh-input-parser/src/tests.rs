@@ -742,12 +742,16 @@ fn osc_with_payload_in_same_burst_is_not_flushable() {
 fn osc_split_right_after_introducer_still_swallowed_when_payload_follows() {
     // Read boundary lands exactly after `ESC ]` but the payload follows before
     // the stream goes idle (so the caller never invokes `flush`): the reply
-    // must still be swallowed whole. This is the split the idle-flush rule
-    // must not break: flushing is the caller's idle-time decision, and mere
-    // parsing of the two prefix bytes must not emit anything by itself.
+    // must still be read whole, as the color it reports, and none of it as
+    // keys. This is the split the idle-flush rule must not break: flushing
+    // is the caller's idle-time decision, and mere parsing of the two prefix
+    // bytes must not emit anything by itself.
     let mut p = InputParser::new();
     assert!(p.parse(b"\x1b]").is_empty());
-    assert!(p.parse(b"11;rgb:2e2e/3434/3636\x07").is_empty());
+    assert_eq!(
+        p.parse(b"11;rgb:2e2e/3434/3636\x07"),
+        vec![Event::Color(ColorReport::Background((0x2e, 0x34, 0x36)))]
+    );
     assert_eq!(
         keys(&p.parse(b"a")),
         vec![(KeyCode::Char('a'), KeyModifiers::empty())]
