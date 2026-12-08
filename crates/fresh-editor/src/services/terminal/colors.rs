@@ -85,11 +85,11 @@ impl TerminalColors {
         }
     }
 
-    /// The pane colors from a theme's terminal colors, falling back to its
-    /// editor colors where those are the terminal's own default (`Reset`),
-    /// and to `host` (the colors of the terminal the editor runs in, where
-    /// it said them) or [`PaneColors::default`] where neither is a concrete
-    /// color. Whether they changed.
+    /// The pane colors from a theme's terminal colors. Where those are the
+    /// terminal's own default (`Reset`), they are `host`'s (the colors of
+    /// the terminal the editor runs in, where it said them: what `Reset`
+    /// shows), else the theme's editor colors, else
+    /// [`PaneColors::default`]. Whether they changed.
     pub fn set_from_theme(
         &self,
         terminal_fg: ratatui::style::Color,
@@ -105,12 +105,12 @@ impl TerminalColors {
         let default = PaneColors::default();
         self.set(PaneColors {
             foreground: rgb(terminal_fg)
-                .or_else(|| rgb(editor_fg))
                 .or(host.foreground)
+                .or_else(|| rgb(editor_fg))
                 .unwrap_or(default.foreground),
             background: rgb(terminal_bg)
-                .or_else(|| rgb(editor_bg))
                 .or(host.background)
+                .or_else(|| rgb(editor_bg))
                 .unwrap_or(default.background),
         })
     }
@@ -154,7 +154,8 @@ mod tests {
     }
 
     /// A theme's "Default" is the editor's own terminal's color, where that
-    /// terminal said it.
+    /// terminal said it, ahead of the theme's editor colors: it is what the
+    /// terminal shows for it.
     #[test]
     fn default_colors_are_the_host_terminals() {
         let colors = TerminalColors::new();
@@ -162,8 +163,13 @@ mod tests {
             foreground: Some((10, 20, 30)),
             background: Some((250, 250, 240)),
         };
-        let changed =
-            colors.set_from_theme(Color::Reset, Color::Reset, Color::Reset, Color::Reset, host);
+        let changed = colors.set_from_theme(
+            Color::Reset,
+            Color::Reset,
+            Color::Rgb(255, 255, 255),
+            Color::Rgb(0, 0, 0),
+            host,
+        );
         assert!(changed);
         assert_eq!(
             colors.get(),
@@ -174,7 +180,13 @@ mod tests {
         );
         assert!(!colors.get().is_dark());
         assert!(
-            !colors.set_from_theme(Color::Reset, Color::Reset, Color::Reset, Color::Reset, host),
+            !colors.set_from_theme(
+                Color::Reset,
+                Color::Reset,
+                Color::Rgb(255, 255, 255),
+                Color::Rgb(0, 0, 0),
+                host
+            ),
             "the same colors again are no change"
         );
     }

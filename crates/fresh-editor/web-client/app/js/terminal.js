@@ -16,14 +16,14 @@
 import { rpcIn } from "./rpc.js";
 import { found } from "./maybe.js";
 
-/** function cssRgb(c: Number[]) => String */
+/** function cssRgb(c: [Number, Number, Number]) => String */
 const cssRgb = (c) => `rgb(${c[0]}, ${c[1]}, ${c[2]})`;
 
 // The terminal's colours (xterm draws on a canvas, so it takes values, not
 // variables): the server's, which its program is told, its 256 indexed
 // colours among them; the selection is the theme's. Its ANSI colours are
 // kept readable on any background by xterm's contrast floor.
-/** function xtermTheme(c: PaneColors) => XtermTheme */
+/** function xtermTheme(c: TermPaneColors) => XtermTheme */
 const xtermTheme = (c) => {
   const css = getComputedStyle(document.documentElement);
   const ansi = c.palette.map(cssRgb);
@@ -126,7 +126,7 @@ class Term {
   /** method constructor(
    *   workspace: WindowId,
    *   id: Number,
-   *   colors: PaneColors,
+   *   colors: TermPaneColors,
    *   changed: () => Undefined,
    * ) => Undefined */
   constructor(workspace, id, colors, changed) {
@@ -145,7 +145,7 @@ class Term {
     this.title = "";
     this.done = false;
     // The colours it is drawn in, as the server says them.
-    /** this.colors: PaneColors */
+    /** this.colors: TermPaneColors */
     this.colors = colors;
     // The size it last said, so it says it again only when it changes.
     /** this.sizeSaid: String */
@@ -221,7 +221,7 @@ class Term {
   }
 
   // Draw it in `colors`.
-  /** method paint(colors: PaneColors) => Undefined */
+  /** method paint(colors: TermPaneColors) => Undefined */
   paint(colors) {
     this.colors = colors;
     this.xt.options.theme = xtermTheme(colors);

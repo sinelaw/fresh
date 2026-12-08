@@ -390,38 +390,32 @@ fn the_editors_terminals_run_on_the_server() {
         .pty
         .clone()
         .expect("terminals open on the server");
-    let pair = pty
+    let (pair, _colors) = pty
         .0
-        .openpty(portable_pty::PtySize {
-            rows: 24,
-            cols: 80,
-            pixel_width: 0,
-            pixel_height: 0,
-        })
+        .openpty(
+            portable_pty::PtySize {
+                rows: 24,
+                cols: 80,
+                pixel_width: 0,
+                pixel_height: 0,
+            },
+            std::sync::Arc::new(|| {}),
+        )
         .unwrap();
     let mut cmd = portable_pty::CommandBuilder::new("sh");
     cmd.args(["-c", "echo from-the-server; sleep 30"]);
     let mut child = pair.slave.spawn_command(cmd).unwrap();
     let mut reader = pair.master.try_clone_reader().unwrap();
-    // This test is the terminal's client, so it answers what the program
-    // asks of its terminal, as a client's terminal does: Windows' ConPTY
-    // shows nothing until it is told where the cursor is.
-    let mut writer = pair.master.take_writer().unwrap();
-    let mut screen = crate::services::terminal::TerminalState::new(80, 24);
+    // The server answers what the program asks of its terminal (Windows'
+    // ConPTY shows nothing until it is told where the cursor is), so this
+    // test, its client, only reads.
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
-        use std::io::Write;
         let mut seen = String::new();
         let mut buf = [0u8; 4096];
         while let Ok(n) = reader.read(&mut buf) {
             if n == 0 {
                 break;
-            }
-            screen.process_output(&buf[..n]);
-            for answer in screen.drain_pty_write_queue() {
-                if writer.write_all(answer.as_bytes()).is_err() {
-                    return;
-                }
             }
             seen.push_str(&String::from_utf8_lossy(&buf[..n]));
             if seen.contains("from-the-server") {
