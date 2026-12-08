@@ -30,6 +30,12 @@
 use crate::common::fake_lsp::FakeLspServer;
 use crate::common::harness::EditorTestHarness;
 use crossterm::event::{KeyCode, KeyModifiers};
+use ratatui::style::Color;
+
+/// The theme these tests run in, and the popup selection background it
+/// paints (`ui.popup_selection_bg` of the built-in dark theme).
+const THEME: &str = "dark";
+const POPUP_SELECTION_BG: Color = Color::Rgb(58, 79, 120);
 
 /// Screen row showing the popup entry whose import path is `import`.
 fn row_showing(harness: &EditorTestHarness, import: &str) -> u16 {
@@ -44,7 +50,6 @@ fn row_showing(harness: &EditorTestHarness, import: &str) -> u16 {
 /// Whether the popup row at `row` is the highlighted one, judged the way
 /// the user judges it: by the selection background painted across it.
 fn row_is_highlighted(harness: &EditorTestHarness, row: u16) -> bool {
-    let selection_bg = harness.editor().theme().popup_selection_bg;
     let text = harness.screen_row_text(row);
     let column = text
         .find("HashMap")
@@ -53,7 +58,7 @@ fn row_is_highlighted(harness: &EditorTestHarness, row: u16) -> bool {
     harness
         .get_cell_style(column, row)
         .and_then(|style| style.bg)
-        == Some(selection_bg)
+        == Some(POPUP_SELECTION_BG)
 }
 
 /// Start an editor against the duplicate-label fake server in `mode`
@@ -67,7 +72,10 @@ fn open_duplicate_label_popup(
     let test_file = temp_dir.path().join("main.rs");
     std::fs::write(&test_file, "fn main() {\n    let m = HashMa\n}\n")?;
 
-    let mut config = fresh::config::Config::default();
+    let mut config = fresh::config::Config {
+        theme: THEME.into(),
+        ..Default::default()
+    };
     config.lsp.insert(
         "rust".to_string(),
         fresh::types::LspLanguageConfig::Multi(vec![fresh::services::lsp::LspServerConfig {
@@ -101,12 +109,14 @@ fn open_duplicate_label_popup(
     harness.open_file(&test_file)?;
     harness.render()?;
 
-    // Wait for the server to be initialized and the document opened.
-    harness.wait_until(|_| {
-        std::fs::read_to_string(&log_file)
-            .unwrap_or_default()
-            .contains("textDocument/didOpen")
-    })?;
+    // Wait until the editor says the server is ready. Ctrl+Space is a
+    // one-shot: the editor only asks servers whose `initialize` answer it
+    // has handled, and with none it shows the buffer's own words instead
+    // and never asks again. The server having seen `didOpen` is not that
+    // gate — the server is answered before the editor reads the answer —
+    // and "LSP (rust) ready" is drawn by the same step that records the
+    // server's capabilities.
+    harness.wait_until(|h| h.screen_to_string().contains("LSP (rust) ready"))?;
 
     // Put the cursor at the end of "    let m = HashMa" and ask for
     // completions.
@@ -303,7 +313,10 @@ fn open_two_server_popup(temp_dir: &tempfile::TempDir) -> anyhow::Result<EditorT
         except_features: None,
     };
 
-    let mut config = fresh::config::Config::default();
+    let mut config = fresh::config::Config {
+        theme: THEME.into(),
+        ..Default::default()
+    };
     config.lsp.insert(
         "rust".to_string(),
         // `alpha` is first, so it is also the first server advertising
