@@ -497,7 +497,6 @@ body {
 .ui-col.settings { gap: 8px; padding: 4px 2px; }
 .ui-row.settings-bar { flex: none; }
 .settings-bar .ui-input { max-width: 360px; font-family: var(--ui-font); }
-.settings-bar :is(.ui-input, .ui-select, .ui-button) { box-sizing: border-box; height: round(calc(var(--ui-font-sm) * 1.4 + 8px), 1px); padding-block: 0; }
 .ui-row.settings-body { flex: 1; min-height: 0; align-items: stretch; gap: 12px; }
 .ui-list.settings-pages { flex: none; width: 210px; border-right: 1px solid var(--border); }
 .settings-pages .ui-list-row { font-size: var(--ui-font-size); }
@@ -543,6 +542,9 @@ body {
 .ui-row.settings-entry-head { flex: none; padding: 2px 0 8px; border-bottom: 1px solid var(--border); }
 .ui-col.settings-dual { flex: none; gap: 1px; max-height: 240px; overflow: auto; }
 .ui-row { display: flex; gap: 6px; align-items: center; min-width: 0; }
+/* A bar of controls (Settings', the key bindings', Find's): its boxes and
+   buttons one height, side by side, whatever each one's frame and type. */
+.ui-row.ui-bar :is(.ui-input, .ui-select, .ui-button) { box-sizing: border-box; height: round(calc(var(--ui-font-sm) * 1.4 + 8px), 1px); padding-block: 0; }
 .ui-col { display: flex; flex-direction: column; gap: 4px; min-height: 0; flex: 1; }
 .ui-text.dim { color: var(--muted); }
 .ui-text.mono { font-family: var(--mono); font-size: var(--ui-font-sm); }

@@ -305,7 +305,7 @@ export function activate(app) {
     const q = questionIn(buffer());
     const count = !query ? "" : error || (matches.length ? `${current + 1} of ${matches.length}${truncated ? "+" : ""}` : "no results");
     bar.render(ui.col(ui.BOX, [
-      ui.row(ui.BOX, [
+      ui.row({ ...ui.BOX, class: "ui-bar" }, [
         ui.input({
           ...ui.INPUT,
           key: "find",
@@ -324,7 +324,7 @@ export function activate(app) {
         ui.button({ ...ui.BUTTON, title: "Toggle replace", onClick: () => { showReplace = !showReplace; renderBar(); } }, "⇄"),
         ui.button({ ...ui.BUTTON, title: "Close (Esc)", onClick: () => { close(); } }, "×"),
       ]),
-      ...(showReplace ? [ui.row(ui.BOX, [
+      ...(showReplace ? [ui.row({ ...ui.BOX, class: "ui-bar" }, [
         ui.input({
           ...ui.INPUT,
           key: "replace",
@@ -339,7 +339,7 @@ export function activate(app) {
         ui.button({ ...ui.BUTTON, onClick: () => (confirmEach ? startAsking() : replaceOne()), disabled: !!q }, confirmEach ? "Replace…" : "Replace"),
         ui.button({ ...ui.BUTTON, onClick: () => { replaceAll(); }, disabled: !matches.length || !!q }, "Replace All"),
       ])] : []),
-      ...(q ? [ui.row({ ...ui.BOX, class: "search-ask" }, [
+      ...(q ? [ui.row({ ...ui.BOX, class: "search-ask ui-bar" }, [
         ui.text(ui.TEXT, `Replace with “${shown}”?`),
         ui.button({ ...ui.BUTTON, title: "Replace this one (y)", onClick: () => answer("y") }, "Yes  y"),
         ui.button({ ...ui.BUTTON, title: "Skip this one (n)", onClick: () => answer("n") }, "No  n"),

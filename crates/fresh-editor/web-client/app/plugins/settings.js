@@ -390,7 +390,7 @@ export function activate(app) {
   const render = (panel) => {
     const n = unsaved();
     panel.render(ui.col({ ...ui.BOX, class: "settings" }, [
-      ui.row({ ...ui.BOX, class: "settings-bar" }, [
+      ui.row({ ...ui.BOX, class: "settings-bar ui-bar" }, [
         ui.input({ ...ui.INPUT, key: "q", value: query, placeholder: "Search settings", grow: true, onInput: (q) => { query = q; entry = []; refresh(); } }),
         ui.text({ ...ui.TEXT, dim: true }, "Save to"),
         ui.select({

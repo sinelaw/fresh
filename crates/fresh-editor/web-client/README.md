@@ -1057,7 +1057,10 @@ Select Theme… as "<name> (skin)".
 
 A skin is CSS against the client's stable structure. `<html>` carries
 `skin-<id>` for the skin and every skin it extends, and `frame-full` or
-`frame-bezel`. The parts:
+`frame-bezel`: the frame on screen, which is `full` in a window too narrow
+for a bezel (720px or less) whatever the skin asks, so a skin's
+`.frame-bezel` rules (moving parts into its frame) hold only while the
+frame shows. The parts:
 
 | Selector | What it is |
 |---|---|
