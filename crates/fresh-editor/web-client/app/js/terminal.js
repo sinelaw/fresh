@@ -392,11 +392,13 @@ export class Terminals {
     this.place(id, box);
   }
   // Box `box` shows no terminal now: a terminal it showed goes to another
-  // split still showing it.
+  // split still showing it, else its screen stays there, hidden with the
+  // box (taken out of the page, it would lose its scroll); a note it had
+  // goes.
   unmount(box) {
     for (const had of found(this.boxes.get(box))) {
       this.boxes.delete(box);
-      box.replaceChildren();
+      if (box.querySelector(".xterm-host") === null) box.replaceChildren();
       this.place(had.id, box);
     }
   }
@@ -410,7 +412,7 @@ export class Terminals {
       for (const { b: box } of [...showing.filter((x) => x.active), ...showing.filter((x) => x.b === t.el.parentElement), ...showing].slice(0, 1)) {
         for (const { b } of showing.filter((x) => x.b !== box)) b.replaceChildren(elsewhere());
         if (t.el.parentElement !== box) box.replaceChildren(t.el);
-        box.style.background = t.el.style.background;
+        for (const { b } of showing) b.style.background = t.el.style.background;
         requestAnimationFrame(() => {
           t.refit();
           if (this.wanted.includes(id)) { this.wanted = []; t.xt.focus(); }

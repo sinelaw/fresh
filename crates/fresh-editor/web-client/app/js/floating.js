@@ -57,6 +57,11 @@ export class Floats {
     this.host = host;
     /** this.list: Float[] */
     this.list = [];
+    // Where each plugin panel ("plugin\0id") last hung as a popup: kept
+    // while the plugin mounts it again (a menu's confirm stage, then the
+    // menu back), dropped when it is taken down.
+    /** this.anchors: Map<String, Point> */
+    this.anchors = new Map();
   }
 
   // Plugin `plugin`'s floating panel `id` (a list of at most one).
@@ -102,6 +107,7 @@ export class Floats {
   /** method unmount(f: Float) => Undefined */
   unmount(f) {
     const docked = this.docked();
+    this.anchors.delete(`${f.plugin}\0${f.id}`);
     this.drop(f);
     this.dockSaid(docked);
   }
@@ -150,11 +156,15 @@ export class Floats {
       f.place = op === "dock" ? "dock" : "modal";
       f.panel.takeKeyboard();
     } else if (op === "anchor") {
-      // Under what opened it (the control pressed or focused, the
-      // pointer of a context click), not at the cell the plugin names:
-      // the page lays out its own controls.
+      // Under what the user acted on (the control or row pressed, or the
+      // keyboard is on; the pointer of a context click), not at the cell
+      // the plugin names: the page lays out its own controls. Anchored
+      // again by something in it (Cancel in its confirm stage), it stays.
+      const self = `${f.plugin}\0${f.id}`;
+      const { panel, at } = this.host.runtime.opener;
       f.place = "popup";
-      f.at = this.host.runtime.opener;
+      f.at = panel === self ? (this.anchors.get(self) ?? at) : at;
+      this.anchors.set(self, f.at);
       f.fullscreen = false;
       f.fill = false;
       f.panel.takeKeyboard();
@@ -192,8 +202,8 @@ export class Floats {
         b.style("width", `${f.args.width_pct}%`);
         b.style(f.fill ? "height" : "max-height", `${f.args.height_pct}%`);
       } else {
-        b.style("left", `${f.at.x}px`);
-        b.style("top", `${f.at.y}px`);
+        b.style("--at-x", `${f.at.x}px`);
+        b.style("--at-y", `${f.at.y}px`);
       }
       const title = f.args.title;
       if (modal && !f.frameless && (title !== null || f.args.closable)) {

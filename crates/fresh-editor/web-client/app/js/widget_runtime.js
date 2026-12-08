@@ -130,6 +130,8 @@ const PAGE_SCROLL_KEYS = ["Up", "Down", "PageUp", "PageDown", "C-Home", "C-End"]
 // A place on the page, in the window's px.
 /** type Point = {x: Number, y: Number} */
 // Under the element an event is on: at its bottom-left corner.
+// What a popup hangs from: the panel acted in ("plugin\0id"), and where.
+/** type Opener = {panel: String, at: Point} */
 /** function below(e: Ev) => Point */
 function below(e) { return { x: e.targetLeft, y: e.targetTop + e.targetHeight }; }
 
@@ -458,6 +460,16 @@ export class PluginPanel {
 
   // --------------------------------------------------------------- events
 
+  // Row `key` of list or tree `s`'s element id, unique on the page (its
+  // `aria-activedescendant` names the selected row's).
+  /** method rowId(s: WSpec, key: String) => String */
+  rowId(s, key) { return ["wrow", this.plugin, String(this.id), s.key, key].map(encodeURIComponent).join("-"); }
+
+  // The user acted in the panel at `at` (a press, a key): what a popup
+  // the plugin opens on it hangs from.
+  /** method opened(at: Point) => Undefined */
+  opened(at) { this.runtime.openedFrom(`${this.plugin}\0${this.id}`, at); }
+
   // Event `type` of widget `key` to the plugin, `payload` with it.
   /** method emit(key: String, type: String, payload: Dict<Json>) => Undefined */
   emit(key, type, payload) {
@@ -647,10 +659,7 @@ export class PluginPanel {
   /** method focusable(b: Builder, c: Chrome, key: String) => Undefined */
   focusable(b, c, key) {
     b.attr("data-key", key);
-    b.on("focus", (e) => {
-      this.runtime.openedFrom(below(e));
-      if (this.focus !== key) this.focusOn(key, false);
-    });
+    b.on("focus", (_e) => { if (this.focus !== key) this.focusOn(key, false); });
     this.focusing(b, c, key);
   }
 
@@ -809,7 +818,7 @@ export class PluginPanel {
     }
     b.on("click", (e) => {
       if (s.disabled) return;
-      this.runtime.openedFrom(below(e));
+      this.opened(below(e));
       this.emit(s.key, "activate", { via: "click" });
     });
     if (s.hint !== "") b.close();
@@ -1016,11 +1025,13 @@ export class PluginPanel {
     const sel = clamp(this.sel.get(s.key) ?? s.selectedIndex, -1, n - 1);
     b.open("div", id, "wlist" + (this.focus === s.key ? " focused" : ""));
     b.attr("role", "listbox");
+    if (sel >= 0) b.attr("aria-activedescendant", this.rowId(s, s.itemKeys.at(sel) ?? String(sel)));
     if (s.visibleRows > 0) b.style("max-height", `calc(${s.visibleRows} * var(--w-lh))`);
     if (s.key !== "" && s.focusable) { b.attr("tabindex", "0"); this.focusable(b, c, s.key); }
     for (let i = 0; i < n; i++) {
       const key = s.itemKeys.at(i) ?? String(i);
       b.open("div", `i:${key}`, "wlist-row" + (i === sel ? " sel" : ""));
+      b.attr("id", this.rowId(s, key));
       b.attr("role", "option");
       if (i === sel && this.reveal === s.key) { b.prop("reveal", "true"); c.once(); }
       b.on("mousedown", (e) => {
@@ -1054,6 +1065,9 @@ export class PluginPanel {
     b.open("div", id, "wtree" + (this.focus === s.key ? " focused" : "") + (s.cardBorders ? " cards" : "") + (table ? " table" : "") + (drag.length > 0 ? " dragging" : ""));
     b.attr("role", table ? "treegrid" : "tree");
     b.attr("tabindex", "0");
+    const rows = this.treeRows(s);
+    // The keyboard is on the selected row, when it is shown.
+    if (rows.some((x) => x.index === sel)) b.attr("aria-activedescendant", this.rowId(s, s.itemKeys.at(sel) ?? String(sel)));
     if (s.visibleRows > 0) b.style("max-height", `calc(${s.visibleRows * Math.max(1, s.itemHeight)} * var(--w-lh))`);
     if (s.key !== "") this.focusable(b, c, s.key);
     // A table: a grid whose columns are the row's lead (its disclosure and
@@ -1074,11 +1088,12 @@ export class PluginPanel {
         b.close();
       }
     }
-    for (const r of this.treeRows(s)) {
+    for (const r of rows) {
       const node = r.node, i = r.index;
       const key = s.itemKeys.at(i) ?? String(i);
       const lifted = drag.some((d) => d.key === key), over = drag.some((d) => d.target === key && d.key !== key);
       b.open("div", `n:${key}`, "wtree-row" + (i === sel ? " sel" : "") + (node.flush ? " flush" : "") + (lifted ? " lifted" : "") + (over ? " drop-target" : ""));
+      b.attr("id", this.rowId(s, key));
       b.attr("role", "treeitem");
       if (node.hasChildren) b.attr("aria-expanded", String(open.has(key)));
       // Indented a step (the page's) a level, if the tree indents.
@@ -1087,7 +1102,7 @@ export class PluginPanel {
       b.on("mousedown", (e) => {
         if (e.button === 2) {
           this.select(s, i, key, false);
-          this.runtime.openedFrom({ x: e.clientX, y: e.clientY });
+          this.opened({ x: e.clientX, y: e.clientY });
           this.emit(s.key, "context", { index: i, key });
           return;
         }
@@ -1141,6 +1156,7 @@ export class PluginPanel {
           e.stopPropagation();
           e.preventDefault();
           this.select(s, i, key, false);
+          this.opened(below(e));
           this.emit(s.key, "action", { index: i, key, via: "click" });
         });
       }
@@ -1175,7 +1191,7 @@ export class PluginPanel {
       this.emit(s.key, "expand", { index: i, key, expanded: on });
       return;
     }
-    this.runtime.openedFrom(below(e));
+    this.opened(below(e));
     this.emit(s.key, "select", { index: i, key, via: "click" });
   }
 
@@ -1626,6 +1642,9 @@ export class PluginPanel {
   keydown(e) {
     if (["Control", "Shift", "Alt", "Meta"].includes(e.key)) return;
     e.stopPropagation();
+    // What the key opens hangs under what the keyboard is on (a list's
+    // or tree's selected row, else the focused control).
+    this.opened({ x: e.activeLeft, y: e.activeTop + e.activeHeight });
     const { keyName, typed } = this.runtime.host;
     const ch = typed(e);
     const took = this.key(keyName(e), ch);
@@ -1932,16 +1951,18 @@ export class WidgetRuntime {
     // another.
     /** this.owner: PluginPanel[] */
     this.owner = [];
-    // Where on the page (the window's px) a popup a plugin opens now hangs
-    // from: under the control last pressed or focused, at the pointer of a
-    // context click.
-    /** this.opener: Point */
-    this.opener = { x: 0, y: 0 };
+    // What a popup a plugin opens now hangs from: the panel the user
+    // last acted in ("plugin\0id") and where on the page (the window's
+    // px): under the control or row pressed, or the keyboard is on, at
+    // the pointer of a context click.
+    /** this.opener: Opener */
+    this.opener = { panel: "", at: { x: 0, y: 0 } };
   }
 
-  // A popup opened now hangs from `at`.
-  /** method openedFrom(at: Point) => Undefined */
-  openedFrom(at) { this.opener = at; }
+  // The user acted in panel `panel` at `at`: what a popup opened now
+  // hangs from.
+  /** method openedFrom(panel: String, at: Point) => Undefined */
+  openedFrom(panel, at) { this.opener = { panel, at }; }
 
   // The panel holding the keyboard (a list of at most one).
   /** method keyboardOwner() => PluginPanel[] */
