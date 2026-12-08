@@ -30,6 +30,7 @@ pub mod devcontainer_host_attach;
 #[cfg(feature = "test-fakes")]
 pub mod devcontainer_lsp_definition;
 pub mod devcontainer_ports_panel;
+pub mod devcontainer_real_cli;
 pub mod devcontainer_run_lifecycle;
 #[cfg(feature = "test-fakes")]
 pub mod devcontainer_spec_conformance;
