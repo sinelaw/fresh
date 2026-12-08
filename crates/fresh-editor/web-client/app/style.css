@@ -63,6 +63,17 @@ body {
 #topbar .brand { font-weight: 600; color: var(--emphasis); }
 #ws-name { margin-left: 6px; }
 #topbar .hint { margin-left: auto; color: var(--muted); }
+/* The top bar is one line at any width (a phone's too): what has no room
+   gives way in turn — the keys' hint first, then the workspace's name, each
+   cut at its end, then the menu bar, which scrolls sideways; the brand and
+   the skin button keep their size. */
+#topbar > * { flex-shrink: 0; }
+#topbar > :is(.hint, #ws-name, #menubar) { min-width: 0; }
+#topbar > :is(.hint, #ws-name) { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#topbar > .hint { flex-shrink: 10000; }
+#topbar > #ws-name { flex-shrink: 1000; }
+#topbar > #menubar { flex-shrink: 1; overflow-x: auto; scrollbar-width: none; }
+#menubar > .mtop { flex: none; }
 #main { flex: 1; display: flex; min-height: 0; }
 #sidebar { width: 260px; background: var(--panel); border-right: 1px solid var(--border); flex-shrink: 0; display: flex; flex-direction: column; min-height: 0; }
 #sidebar.hidden { display: none; }
