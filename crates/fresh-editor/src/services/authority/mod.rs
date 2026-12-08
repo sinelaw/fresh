@@ -159,19 +159,27 @@ pub struct PtyHost(pub Arc<dyn HostPty>);
 /// what a program is told is what shows.
 pub trait HostPty: Send + Sync {
     /// Open a PTY there: it, and the colors its pane is drawn in, kept
-    /// current as they change.
+    /// current as they change; `redraw` when they do.
     fn openpty(
         &self,
         size: portable_pty::PtySize,
+        redraw: Redraw,
     ) -> anyhow::Result<(
         portable_pty::PtyPair,
         crate::services::terminal::TerminalColors,
     )>;
 
-    /// The editor draws its terminals in `colors`, from its theme: they
-    /// are every pane's from now on (until a client says others).
+    /// The colors the editor's theme draws terminals in: every pane's while
+    /// the editor is the client in use ([`Self::in_use`]).
     fn draw_in(&self, colors: crate::services::terminal::PaneColors);
+
+    /// The editor is the client in use (its window has the focus): its
+    /// colors become every pane's.
+    fn in_use(&self);
 }
+
+/// Redraw a terminal's pane.
+pub type Redraw = Arc<dyn Fn() + Send + Sync>;
 
 impl std::fmt::Debug for PtyHost {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

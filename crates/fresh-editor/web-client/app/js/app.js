@@ -406,6 +406,9 @@ export class App {
     // What every window holds is remembered as the page goes or hides.
     window.addEventListener("pagehide", () => { this.keepWindows(); });
     document.addEventListener("visibilitychange", () => { if (document.hidden) this.keepWindows(); });
+    // This page is the client in use: the terminals are drawn in its
+    // theme's colours.
+    window.addEventListener("focus", () => { for (const w of this.windows.values()) w.terminals.inUse(); });
     this.host.emit("app.ready");
     if (open !== null) await first.files.open(open, { line: null, column: 1, place: "tab", preview: null, focus: true });
     if (first === this.win) this.activate(first.activePane);
@@ -2013,6 +2016,7 @@ export class App {
     if (ev.ev === "term.data") { w.terminals.onEvent(ev); return; }
     if (ev.ev === "term.exit") { w.terminals.onEvent(ev); return; }
     if (ev.ev === "term.size") { w.terminals.onEvent(ev); return; }
+    if (ev.ev === "term.colors") { w.terminals.onEvent(ev); return; }
     if (ev.ev === "proc.exit") {
       const r = procResult(ev.code, ev.stdout, ev.stderr);
       const done = w.waiting.get(ev.proc);

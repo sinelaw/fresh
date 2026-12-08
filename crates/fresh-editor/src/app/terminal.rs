@@ -925,6 +925,25 @@ impl Window {
         format!("{} (n)", desired)
     }
 
+    /// Give each terminal buffer its pane's colours, so its scrollback is
+    /// drawn in the colours its live screen is (see
+    /// [`crate::state::EditorState::base_colors`]).
+    pub fn sync_terminal_colors(&mut self) {
+        for (buffer_id, tb) in self.terminal_buffers.iter() {
+            let Some(colors) = self
+                .terminal_manager
+                .get(tb.terminal_id)
+                .and_then(|h| h.state.lock().ok().map(|s| s.pane_colors()))
+            else {
+                continue;
+            };
+            if let Some(state) = self.buffers.get_mut(buffer_id) {
+                let rgb = |(r, g, b): (u8, u8, u8)| ratatui::style::Color::Rgb(r, g, b);
+                state.base_colors = Some((rgb(colors.foreground), rgb(colors.background)));
+            }
+        }
+    }
+
     /// Refresh terminal buffers' tab titles, tmux-style. Runs every frame,
     /// but the expensive part — reading each terminal's foreground process
     /// group (`tcgetpgrp` + `/proc`) — is throttled to [`FG_POLL_INTERVAL`]

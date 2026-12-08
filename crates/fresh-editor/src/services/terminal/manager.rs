@@ -452,11 +452,26 @@ impl TerminalManager {
         extra_env: HashMap<String, String>,
     ) -> Result<TerminalHandle, String> {
         let (px_width, px_height) = pixel_size(&self.graphics, cols, rows);
+        // Tag output/exit with the owning window so the main loop never has to
+        // guess which session a `Terminal-N` belongs to (ids collide across
+        // windows). See `fresh_core::WindowTerminalId`. Shared (not copied)
+        // with the reader/wait threads so `adopt` can retag a live terminal
+        // when it moves to another window's manager.
+        let wt_id: SharedWtId = Arc::new(Mutex::new(fresh_core::WindowTerminalId::new(
+            self.window_id.clone(),
+            id,
+        )));
         // A host that runs the terminal (the workspace server) answers its
-        // program and gives the colors its pane is drawn in; a terminal on
-        // this machine is answered here, in the editor's colors.
+        // program and gives the colors its pane is drawn in, redrawing it
+        // when they change; a terminal on this machine is answered here, in
+        // the editor's colors.
+        let redraw: crate::services::authority::Redraw = {
+            let bridge = self.async_bridge.clone();
+            let wt_id = wt_id.clone();
+            Arc::new(move || notify_redraw(bridge.as_ref(), &wt_id))
+        };
         let (pty_pair, host_colors) = open_pty(
-            terminal_wrapper.pty.as_ref(),
+            terminal_wrapper.pty.as_ref().map(|host| (host, redraw)),
             cols,
             rows,
             px_width,
@@ -544,16 +559,6 @@ impl TerminalManager {
 
         let log_writer = open_log_writer(log_path.as_deref(), backing_mode);
         let backing_writer = open_backing_writer(backing_path.as_deref(), backing_mode);
-
-        // Tag output/exit with the owning window so the main loop never has to
-        // guess which session a `Terminal-N` belongs to (ids collide across
-        // windows). See `fresh_core::WindowTerminalId`. Shared (not copied)
-        // with the reader/wait threads so `adopt` can retag a live terminal
-        // when it moves to another window's manager.
-        let wt_id: SharedWtId = Arc::new(Mutex::new(fresh_core::WindowTerminalId::new(
-            self.window_id.clone(),
-            id,
-        )));
 
         // Reader thread: drains PTY output, feeds the emulator, streams
         // scrollback / raw log to disk, and pings the main loop to redraw.
@@ -712,7 +717,10 @@ impl TerminalManager {
 /// Open a native PTY of the given size, mapping the platform error into a
 /// human-readable string (with a ConPTY hint on Windows).
 pub(super) fn open_pty(
-    host: Option<&crate::services::authority::PtyHost>,
+    host: Option<(
+        &crate::services::authority::PtyHost,
+        crate::services::authority::Redraw,
+    )>,
     cols: u16,
     rows: u16,
     pixel_width: u16,
@@ -725,7 +733,10 @@ pub(super) fn open_pty(
         pixel_height,
     };
     match host {
-        Some(host) => host.0.openpty(size).map(|(pair, colors)| (pair, Some(colors))),
+        Some((host, redraw)) => host
+            .0
+            .openpty(size, redraw)
+            .map(|(pair, colors)| (pair, Some(colors))),
         None => native_pty_system().openpty(size).map(|pair| (pair, None)),
     }
         .map_err(|e| {
@@ -1195,19 +1206,24 @@ impl ReaderLoop {
 
     /// Notify the main loop that this terminal produced output (redraw).
     fn notify_redraw(&self) {
-        if let Some(bridge) = &self.async_bridge {
-            // Read the tag per send — the terminal may have been adopted by
-            // another window since it was spawned.
-            let Ok(terminal) = self.wt_id.lock().map(|id| id.clone()) else {
-                return;
-            };
-            #[allow(clippy::let_underscore_must_use)]
-            let _ = bridge
-                .sender()
-                .send(crate::services::async_bridge::AsyncMessage::TerminalOutput { terminal });
-            // After the send: the loop that wakes reads the channel next.
-            bridge.wake();
-        }
+        notify_redraw(self.async_bridge.as_ref(), &self.wt_id);
+    }
+}
+
+/// Notify the main loop that terminal `wt_id` is to be redrawn.
+fn notify_redraw(bridge: Option<&AsyncBridge>, wt_id: &SharedWtId) {
+    if let Some(bridge) = bridge {
+        // Read the tag per send — the terminal may have been adopted by
+        // another window since it was spawned.
+        let Ok(terminal) = wt_id.lock().map(|id| id.clone()) else {
+            return;
+        };
+        #[allow(clippy::let_underscore_must_use)]
+        let _ = bridge
+            .sender()
+            .send(crate::services::async_bridge::AsyncMessage::TerminalOutput { terminal });
+        // After the send: the loop that wakes reads the channel next.
+        bridge.wake();
     }
 }
 

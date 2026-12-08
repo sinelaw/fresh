@@ -1640,9 +1640,9 @@
 
 // What the server pushes over the event stream.
 // A terminal's output (from stream offset `at`), its exit, its new size.
-// The colours a workspace's terminals are drawn in (src/workspace_server/
-// protocol/msg.rs: `TermPaneColors`), which their programs are told: each
-// [r, g, b], the 16 ANSI colours in order.
+// The colours a terminal is drawn in (src/workspace_server/protocol/
+// msg.rs: `TermPaneColors`), which its program is told: each [r, g, b],
+// the 256 indexed colours in order.
 /** type PaneColors = {foreground: Number[], background: Number[], palette: Number[][]} */
 // A terminal as `term.attach` answers: what it is, the replay of its
 // output (base64, ending at stream offset `end`), and its colours.
