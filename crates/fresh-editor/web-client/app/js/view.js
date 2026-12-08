@@ -321,7 +321,8 @@ export function copyTab(v, to, index) {
  *   setBlock: (Pane, Corner, Corner) => Undefined,
  *   toggleFold: (Pane, Number) => Undefined,
  *   viewMade: (View) => Undefined,
- *   mountTerminal: (Number, El) => Undefined,
+ *   mountTerminal: (Number, El, Boolean) => Undefined,
+ *   unmountTerminal: (El) => Undefined,
  *   widgetPanel: (Buffer) => PluginPanel[],
  *   viewport: (Pane, View) => Undefined,
  *   offerLines: (Pane, View, Number[]) => Undefined,
@@ -476,6 +477,9 @@ export class Pane {
       this.scheduleRender();
     }).observe(this.surfaceEl);
     this.surfaceEl.addEventListener("mousedown", (e) => this.onMouseDown(e));
+    // A press in a terminal's tab makes this the active split (whose box
+    // its screen is in, terminal.js); the press is the screen's.
+    this.termEl.addEventListener("mousedown", () => { this.editor.focus(this); });
     // The middle button drags a block, and does not paste (as X does).
     this.surfaceEl.addEventListener("mouseup", (e) => { if (e.button === 1) e.preventDefault(); });
     this.surfaceEl.addEventListener("auxclick", (e) => { if (e.button === 1) e.preventDefault(); });
@@ -990,14 +994,15 @@ export class Pane {
   }
 
   render() {
-    if (this.shown.length === 0) { this.clearRows(); return; }
+    if (this.shown.length === 0) { this.editor.unmountTerminal(this.termEl); this.clearRows(); return; }
     const v = this.shown[0];
     const buf = v.buf;
     // One the user may not scroll has no scrollbar.
     setClass(this.surfaceEl, "pinned", !v.opts.scrollable);
     // Where it is scrolled to, and how big: told as it is drawn.
     this.editor.viewport(this, v);
-    for (const id of terminalOf(buf.source)) { this.editor.mountTerminal(id, this.termEl); this.editor.updateStatus(); return; }
+    for (const id of terminalOf(buf.source)) { this.editor.mountTerminal(id, this.termEl, this.active); this.editor.updateStatus(); return; }
+    this.editor.unmountTerminal(this.termEl);
     const panel = this.editor.widgetPanel(buf);
     for (const p of this.panelShown) if (!panel.includes(p)) p.hide(this.panelEl);
     this.panelShown = panel;
