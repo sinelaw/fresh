@@ -2481,7 +2481,11 @@ pub(crate) mod tests {
         assert!(until(|| events(&mut rx2)
             .iter()
             .any(|e| e["ev"] == "term.exit" && e["term"] == t)));
-        assert!(events(&mut rx1)
+        // Everything workspace 1's client hears, kept: its status of
+        // workspace 2 may come before the one asked for below, which then
+        // sends nothing new.
+        let mut heard1 = events(&mut rx1);
+        assert!(heard1
             .iter()
             .all(|e| !e["ev"].as_str().unwrap().starts_with("term.")));
         let attach = orch.ask(&c1, "term.attach", &json!({ "term": t }));
@@ -2495,7 +2499,8 @@ pub(crate) mod tests {
         );
         assert_eq!(w2.status()["terminals"][0]["state"], "exited");
         w2.publish_status();
-        assert!(events(&mut rx1)
+        heard1.extend(events(&mut rx1));
+        assert!(heard1
             .iter()
             .any(|e| e["ev"] == "workspace.status" && e["workspace"] == w2.id.as_str()));
     }
