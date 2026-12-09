@@ -35,6 +35,9 @@ const TERMINAL_COMMANDS = new Set(["terminal.toggle", "view.nextTab", "view.prev
  * ) => String */
 export function keyNamed(key, code, shiftKey, ctrlKey, altKey) {
   let k = found(KEY_NAMES.get(key)).at(0) ?? key;
+  // A letter key with Alt that typed no letter (macOS's Option: Option+Q
+  // types "œ") is the letter on the key, as Alt+Q is elsewhere.
+  if (altKey && /^Key[A-Z]$/.test(code) && !/^[a-zA-Z]$/.test(k)) k = code.slice(3).toLowerCase();
   // A digit is named by its key, shifted or not (Shift+1 is "S-1", not "!").
   if (/^Digit\d$/.test(code)) k = code.slice(5);
   // A capital letter is the shifted letter, Shift held or not (Caps Lock).

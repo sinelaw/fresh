@@ -941,6 +941,19 @@ the dock does (`setActiveWindow`); the arrows move between cards (up and
 down to the nearest card in the row above or below, as the grid laid them
 out), Escape closes it.
 
+**Alt+Q** (Option+Q on macOS) is a window switcher over it: with Alt held,
+the first Q opens the gallery on the workspace after the one shown, each
+Q after moves on (Alt+Shift+Q back), round the list, and letting Alt go
+switches to the one selected (**Workspaces: Switch to Next** / **to
+Previous**; the client's own keys, used where the editor's keymap binds
+none). The page hears Alt's release itself (`keyup`, kept from the browser,
+which would move to its menu bar); if the page loses the keyboard while Alt
+is held (the release goes to another window) the gallery stays open as one
+opened by hand. An Alt+letter that types another character (macOS's
+Option+Q types "œ") is named by its key, so the editor's Alt bindings work
+there too. Cmd+Q cannot be had: the browser quits on it before the page
+sees it.
+
 A miniature is the window's own drawing, not a picture of the page: its
 splits laid out as the editor area lays them out, each the rows its pane
 last drew (`Pane.picture`: the row painter's HTML, in the theme's

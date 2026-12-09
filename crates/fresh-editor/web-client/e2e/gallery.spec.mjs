@@ -31,7 +31,7 @@ test("the gallery shows each workspace's miniature and switches on a click and o
   try {
     const ed = new Editor(page, server());
     await ed.open("gallery.txt");
-    await api(server(), "workspace.open", { root: folder, trusted: true, name: "hive", workspace: null });
+    const hiveId = (await api(server(), "workspace.open", { root: folder, trusted: true, name: "hive", workspace: null })).workspace.id;
 
     // Into the second workspace through the dock, a file opened there,
     // then back: the page has drawn both.
@@ -85,6 +85,50 @@ test("the gallery shows each workspace's miniature and switches on a click and o
     await expect(page.locator(".gallery")).toHaveCount(0);
     await expect(page.locator("#ws-name")).toContainText("project");
     expect(ed.consoleErrors).toEqual([]);
+    await api(server(), "workspace.close", { workspace: hiveId });
+  } finally {
+    rmSync(outside, { recursive: true, force: true });
+  }
+});
+
+test("Alt+Q held steps through the workspaces in the gallery; letting Alt go switches to the one selected", async ({ page }) => {
+  const outside = mkdtempSync(join(tmpdir(), "fresh-web-e2e-switch-"));
+  const names = ["north", "south"];
+  for (const n of names) {
+    mkdirSync(join(outside, n));
+    writeFileSync(join(outside, n, `${n}.txt`), `${n}\n`);
+  }
+  try {
+    const ed = new Editor(page, server());
+    await ed.open("gallery.txt");
+    const opened = [];
+    for (const n of names) opened.push((await api(server(), "workspace.open", { root: join(outside, n), trusted: true, name: n, workspace: null })).workspace.id);
+    // The page knows all three (the dock lists them).
+    await ed.command("Orchestrator: Open");
+    for (const n of names) await expect(page.locator(".wtree-row", { hasText: new RegExp(`^\\s*${n}\\b`) }).first()).toBeVisible();
+    await page.locator("#input").focus();
+    const sel = page.locator(".gallery-card.sel .gallery-name");
+
+    // Alt held: the first Q opens the switcher on the next workspace, the
+    // second moves on; letting Alt go switches there.
+    await page.keyboard.down("Alt");
+    await page.keyboard.press("q");
+    await expect(page.locator(".gallery.held")).toBeVisible();
+    await expect(sel).toHaveText("north");
+    await page.keyboard.press("q");
+    await expect(sel).toHaveText("south");
+    await page.keyboard.up("Alt");
+    await expect(page.locator(".gallery")).toHaveCount(0);
+    await expect(page.locator("#ws-name")).toContainText("south");
+
+    // Alt+Shift+Q steps back, round the list.
+    await page.keyboard.down("Alt");
+    await page.keyboard.press("Shift+q");
+    await expect(sel).toHaveText("north");
+    await page.keyboard.up("Alt");
+    await expect(page.locator("#ws-name")).toContainText("north");
+    expect(ed.consoleErrors).toEqual([]);
+    for (const id of opened) await api(server(), "workspace.close", { workspace: id });
   } finally {
     rmSync(outside, { recursive: true, force: true });
   }

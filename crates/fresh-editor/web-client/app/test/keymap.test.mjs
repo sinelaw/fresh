@@ -189,3 +189,15 @@ test("settings: the editor's and this browser's", () => {
   const active = { ...was, indentation_guide: "active" };
   assert.equal(editorOf(settingsOf(active, local), active).indentation_guide, "active");
 });
+
+test("Alt with a letter is that letter's key even where Alt types another character (macOS's Option), and the switcher is Alt+Q", async () => {
+  const { keyNamed } = await import("../js/keyboard.js");
+  assert.equal(keyNamed("œ", "KeyQ", false, false, true), "M-q");
+  assert.equal(keyNamed("Œ", "KeyQ", true, false, true), "M-S-q");
+  assert.equal(keyNamed("q", "KeyQ", false, false, true), "M-q");
+  // Without Alt a character typed is the character.
+  assert.equal(keyNamed("œ", "KeyQ", false, false, false), "œ");
+  const b = bindingsOf({ bindings: [] }, new Map(), new Map());
+  assert.equal(b.byKey.get("M-q"), "workspace.next");
+  assert.equal(b.byKey.get("M-S-q"), "workspace.previous");
+});

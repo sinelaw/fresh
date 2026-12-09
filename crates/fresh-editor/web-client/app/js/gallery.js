@@ -136,6 +136,9 @@ export class Gallery {
     // keyboard is to be moved to it on the next frame.
     this.sel = 0;
     this.focusWanted = false;
+    // Opened by the switcher with Alt held (`cycle`): releasing Alt
+    // switches to the workspace selected.
+    this.held = false;
     // Each split's miniature, by its key; each card's preview's width and
     // box as laid out, by workspace and by place.
     /** this.shots: Map<String, Shot> */
@@ -150,6 +153,7 @@ export class Gallery {
   show() {
     const list = this.editor.workspaces();
     this.open = true;
+    this.held = false;
     this.sel = Math.max(0, list.findIndex((w) => w.id === this.editor.current()));
     this.focusWanted = true;
     this.editor.mark();
@@ -159,10 +163,43 @@ export class Gallery {
   close() {
     if (!this.open) return;
     this.open = false;
+    this.held = false;
     this.shots.clear();
     this.boxes.clear();
     this.editor.mark();
     this.editor.focusEditor();
+  }
+
+  // Step through the workspaces as a window switcher does (Alt+Q): the
+  // first press opens the gallery on the workspace after the one shown,
+  // each one after moves on (`dir` -1: back), round the list. Pressed with
+  // Alt `held`, letting Alt go switches to the one selected.
+  /** method cycle(dir: Number, held: Boolean) => Undefined */
+  cycle(dir, held) {
+    const n = this.editor.workspaces().length;
+    if (n === 0) return;
+    if (!this.open) {
+      this.show();
+      this.held = held;
+    }
+    this.select((this.sel + dir + n) % n);
+  }
+
+  // Alt was let go: while it was held for the switcher, the workspace
+  // selected is shown. True: it was the switcher's.
+  /** method released() => Boolean */
+  released() {
+    if (!this.open || !this.held) return false;
+    this.pick(this.sel);
+    return true;
+  }
+
+  // The page lost the keyboard with Alt held (its release goes elsewhere):
+  // the gallery stays open, as one opened by hand.
+  holdLost() {
+    if (!this.held) return;
+    this.held = false;
+    this.editor.mark();
   }
 
   // What a window draws changed (a split drew, a terminal was written):
@@ -236,14 +273,14 @@ export class Gallery {
       e.preventDefault();
       this.close();
     });
-    b.open("section", "gallery", "float-box gallery");
+    b.open("section", "gallery", `float-box gallery${this.held ? " held" : ""}`);
     b.attr("role", "dialog");
     b.attr("aria-label", "Workspace gallery");
     b.on("mousedown", (e) => { e.stopPropagation(); });
     b.open("div", "head", "float-head gallery-head");
     b.leaf("span", "title", "float-title", "Workspaces");
     b.leaf("span", "count", "gallery-count", String(list.length));
-    b.leaf("span", "hint", "gallery-hint", "←↑↓→ move · Enter opens · Esc closes");
+    b.leaf("span", "hint", "gallery-hint", this.held ? "Release Alt to switch · Esc cancels" : "←↑↓→ move · Enter opens · Esc closes");
     b.leaf("button", "close", "float-close", "×");
     b.attr("title", "Close");
     b.attr("aria-label", "Close");

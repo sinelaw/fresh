@@ -724,6 +724,21 @@ async function main() {
   const markNarrow = () => { document.documentElement.classList.toggle("layout-narrow", narrowWindow()); };
   markNarrow();
   onNarrowChange(() => { markNarrow(); app.narrowChanged(); });
+  // The switcher's Alt (Alt+Q steps through the gallery): whether it is
+  // held, and its release, which switches to the workspace selected (and
+  // is kept from the browser, which would move to its own menu bar). With
+  // the page's keyboard lost (the release goes elsewhere) the gallery
+  // stays open.
+  let altHeld = false;
+  window.addEventListener("keydown", (e) => { if (e.key === "Alt") altHeld = true; }, true);
+  window.addEventListener("keyup", (e) => {
+    if (e.key !== "Alt") return;
+    altHeld = false;
+    if (gallery.released()) e.preventDefault();
+  }, true);
+  window.addEventListener("blur", () => { altHeld = false; gallery.holdLost(); });
+  app.commands.set("workspace.next", { title: "Workspaces: Switch to Next", source: "core", hidden: () => false, run: async () => { gallery.cycle(1, altHeld); } });
+  app.commands.set("workspace.previous", { title: "Workspaces: Switch to Previous", source: "core", hidden: () => false, run: async () => { gallery.cycle(-1, altHeld); } });
   // The gallery, offered to the plugins (the Orchestrator's dock shows it
   // where the page has one) and as a command.
   editorPlugins.offerApi("workspace-gallery", { open: () => { gallery.show(); } });

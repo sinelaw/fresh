@@ -160,3 +160,42 @@ test("a workspace's state is its agent's, as the server says it", () => {
   assert.equal(agentState(entry("w", "a", "waiting")), "waiting");
   assert.equal(agentState(entry("w", "a", "")), "");
 });
+
+test("Alt+Q steps through the workspaces as a window switcher: each press the next, round the list; letting Alt go switches to the one selected", () => {
+  const list = [entry("ws-1", "a", ""), entry("ws-2", "b", ""), entry("ws-3", "c", "")];
+  const { mem, gallery, picked } = page(list, new Map());
+  const sel = () => mem.nodes().find((n) => n.alive && n.cls.split(" ").includes("sel")).attrs.find((a) => a.key === "data-workspace").value;
+  // The first press opens it on the one after the workspace shown.
+  gallery.cycle(1, true);
+  assert.equal(gallery.open, true);
+  assert.equal(sel(), "ws-2");
+  assert.match(mem.dump(), /section\.float-box\.gallery\.held/);
+  assert.match(mem.dump(), /span\.gallery-hint "Release Alt to switch · Esc cancels"/);
+  gallery.cycle(1, true);
+  assert.equal(sel(), "ws-3");
+  gallery.cycle(1, true);
+  assert.equal(sel(), "ws-1");
+  // Shift steps back, round the list.
+  gallery.cycle(-1, true);
+  assert.equal(sel(), "ws-3");
+  assert.equal(gallery.released(), true);
+  assert.deepEqual(picked, ["ws-3"]);
+  assert.equal(gallery.open, false);
+  // Alt let go with no switcher open is not the gallery's.
+  assert.equal(gallery.released(), false);
+});
+
+test("opened without Alt held, or with the page's keyboard lost, letting Alt go switches to nothing and the gallery stays", () => {
+  const list = [entry("ws-1", "a", ""), entry("ws-2", "b", "")];
+  const { mem, gallery, picked } = page(list, new Map());
+  gallery.cycle(1, false);
+  assert.equal(gallery.released(), false);
+  assert.equal(gallery.open, true);
+  gallery.close();
+  gallery.cycle(1, true);
+  gallery.holdLost();
+  assert.doesNotMatch(mem.dump(), /gallery\.held/);
+  assert.equal(gallery.released(), false);
+  assert.equal(gallery.open, true);
+  assert.deepEqual(picked, []);
+});
