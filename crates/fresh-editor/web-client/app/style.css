@@ -1,3 +1,15 @@
+/* Icons (the explorer's and tabs' file types with editor.nerd_font_icons,
+   a terminal's prompt): Nerd Font glyphs, private-use code points no
+   system font draws. "Symbols Nerd Font Mono" (Nerd Fonts; its glyph sets'
+   licences, MIT, CC BY 4.0, Apache 2.0, OFL, in fonts/SymbolsNerdFont-LICENSES.txt),
+   bundled in its two private-use planes, each fetched only once a glyph of
+   it is shown; heading every font stack (`--symbols`), it draws those
+   code points and nothing else. */
+@font-face { font-family: "Fresh Symbols"; font-display: block;
+  src: url(fonts/symbols-nerd-font-mono-pua.woff2) format("woff2"); unicode-range: U+E000-F8FF; }
+@font-face { font-family: "Fresh Symbols"; font-display: block;
+  src: url(fonts/symbols-nerd-font-mono-pua-supplementary.woff2) format("woff2"); unicode-range: U+F0000-FFFFD; }
+
 /* Every colour of the page is one of these variables; nothing below names a
    colour. These are the dark theme's; a theme (plugins/themes.js) sets every
    one of them from an editor theme. Theme keys plugins use ("syntax.keyword",
@@ -30,13 +42,19 @@
   /* Diagnostics */
   --error: #cd3131; --warning: #e5e510; --info: #2472c8; --hint: #808080;
 
-  --mono: "JetBrains Mono", "Fira Code", "DejaVu Sans Mono", Menlo, Consolas, monospace;
-  --lh: 18px;
+  /* A font stack starts with the icons' (see "Fresh Symbols" above). */
+  --symbols: "Fresh Symbols";
+  --mono: var(--symbols), "JetBrains Mono", "Fira Code", "DejaVu Sans Mono", Menlo, Consolas, monospace;
+  --lh: 18px; --cw: 8px; /* the editor text's line and character (measured: js/app.js) */
   --w-lh: var(--lh);
   /* A row of the client's own lists and trees (the explorer, Settings'
      pages): its height and the step between rows (js/ui.js lays them out
-     by it). A skin sets it on <html> (`.skin-<id>`). */
+     by it), and its text's inset from the row's edge. A plugin's tree in a
+     side column (the Orchestrator's workspaces) has the same rows. A skin
+     sets them on <html> (`.skin-<id>`); and the rows' type size on body
+     (`--ui-row-font`, the chrome's small size unless it says). */
   --ui-row-h: 22px;
+  --ui-row-pad: 6px;
 }
 * { box-sizing: border-box; }
 html, body { margin: 0; height: 100%; background: var(--bg); color: var(--fg); overflow: hidden; }
@@ -45,11 +63,12 @@ html, body { margin: 0; height: 100%; background: var(--bg); color: var(--fg); o
    that sets `--ui-font-size` or `--editor-font-size` scales what is derived
    from them too. */
 body {
-  --ui-font: system-ui, sans-serif;
+  --ui-font: var(--symbols), system-ui, sans-serif;
   --ui-font-size: round(calc(13px * var(--ui-scale, 1)), 1px);
   --ui-font-sm: round(calc(var(--ui-font-size) * 12 / 13), 1px); --ui-font-xs: max(11px, round(calc(var(--ui-font-size) * 11 / 13), 1px));
   --ui-font-lg: round(calc(var(--ui-font-size) * 15 / 13), 1px);
   --editor-font-size: calc(13px * var(--ui-scale, 1) * var(--editor-zoom, 1));
+  --ui-row-font: var(--ui-font-sm);
   font: var(--ui-font-size) var(--ui-font);
 }
 #app { display: flex; flex-direction: column; height: 100vh; position: relative; }
@@ -171,6 +190,8 @@ body {
 .pane.terminal .term-box { display: block; }
 .pane.terminal .surface { display: none; }
 .xterm-host { height: 100%; }
+/* A terminal's tab in a split while its screen is in another (js/terminal.js). */
+.term-elsewhere { height: 100%; display: flex; align-items: center; justify-content: center; padding: 1em; text-align: center; color: var(--muted); font: var(--ui-font-sm) var(--ui-font); cursor: pointer; }
 #status { display: flex; justify-content: space-between; padding: 2px 8px; background: var(--status-bg); color: var(--status-fg); border-top: 1px solid var(--border); font-size: var(--ui-font-sm); white-space: nowrap; overflow: hidden; }
 #prompt { position: fixed; top: 60px; left: 50%; transform: translateX(-50%); width: min(700px, 90vw); background: var(--popup-bg); color: var(--popup-fg); border: 1px solid var(--popup-border); box-shadow: 0 8px 24px var(--shadow); z-index: 25; }
 #prompt.hidden, #popup.hidden { display: none; }
@@ -247,7 +268,10 @@ body {
 .float-layer { position: absolute; inset: 0; z-index: 15; display: flex; align-items: center; justify-content: center; }
 .float-layer.scrim { background: var(--shadow); }
 .float-box { display: flex; flex-direction: column; min-height: 0; background: var(--popup-bg); color: var(--popup-fg); border: 1px solid var(--popup-border); box-shadow: 0 8px 24px var(--shadow); }
-.float-box.popup { position: absolute; max-width: 80vw; max-height: 80vh; }
+/* A popup hangs at (--at-x, --at-y), under what opened it, moved back by
+   as much as it would cross the window's right or bottom edge. */
+.float-box.popup { position: fixed; left: var(--at-x); top: var(--at-y); max-width: 80vw; max-height: 80vh;
+  translate: min(0px, calc(100vw - var(--at-x) - 100% - 4px)) min(0px, calc(100vh - var(--at-y) - 100% - 4px)); }
 .float-box.frameless { border: 0; box-shadow: none; }
 .float-head { display: flex; align-items: center; gap: 8px; padding: 4px 4px 4px 10px; border-bottom: 1px solid var(--border); font-weight: 600; }
 .float-title { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -320,9 +344,10 @@ body {
 :is(.wdivider-title, .wsection legend, .wlabel.heading, .wtree-header, .wboard-head) { color: var(--muted); font-size: var(--w-small); font-weight: 600; letter-spacing: .04em; text-transform: uppercase; }
 .wdivider-title { white-space: pre; }
 /* A plugin's tabs, as the page's: a row of tabs over a rule, the chosen one
-   underlined in the accent; each says its key. */
+   underlined in the accent; each says its key. The underline's room is
+   matched above, so a tab's label is centred as every boxed control's. */
 .wtabs { display: flex; flex: none; align-items: stretch; gap: .25em; border-bottom: 1px solid var(--border); }
-.wtab { background: none; border: 0; border-bottom: 2px solid transparent; margin-bottom: -1px; padding: 0 .8em; color: var(--muted); font: inherit; cursor: pointer; white-space: nowrap; }
+.wtab { background: none; border: 0; border-block: 2px solid transparent; margin-bottom: -1px; padding: 0 .8em; color: var(--muted); font: inherit; cursor: pointer; white-space: nowrap; }
 .wtab:hover { color: var(--fg); background: var(--hover-bg); }
 .wtab.sel { color: var(--fg); border-bottom-color: var(--accent); font-weight: 600; }
 /* The key a control answers to, on the control (a tab, a button): one
@@ -331,6 +356,13 @@ body {
 /* Every boxed control is one height: buttons, tabs, dropdowns, one-line
    fields side by side line up, in every skin. */
 :is(.wbutton:not(.bare), .wtab, .wdropdown-value, input.wfield) { box-sizing: border-box; height: var(--w-ctl-h); padding-block: 0; }
+/* A button's label, and the key it says, centred in its height (a boxed
+   one's line is a panel's row, taller than the box inside its border; a
+   bare one's mixes the label's face and the key's): centred in the row too,
+   its text is on the row's line, as the text beside it. A full-width one's
+   starts at its start. */
+:is(.wbutton, .wtab, .wdropdown-value) { display: inline-flex; align-items: center; justify-content: center; }
+.wbutton.full { justify-content: flex-start; }
 .whints { display: flex; flex-wrap: wrap; gap: 0 2ch; color: var(--muted); }
 /* A key, as a key cap. */
 .whint kbd { font: var(--w-small) var(--w-mono); color: var(--fg); margin-right: .6ch; padding: 0 .5ch; border: 1px solid var(--border); border-bottom-width: 2px; border-radius: 4px; background: var(--control-bg); line-height: 1.3; }
@@ -384,7 +416,7 @@ body {
 .wbutton { background: var(--control-bg); color: var(--control-fg); border: 1px solid var(--border); border-radius: 4px; padding: 0 1ch; font: inherit; cursor: pointer; white-space: pre; outline: none; }
 .wbutton.primary { background: var(--accent); color: var(--on-accent); border-color: var(--accent); }
 .wbutton.danger { border-color: var(--error); color: var(--error); }
-.wbutton.bare { background: none; border: 0; color: inherit; padding: 0; }
+.wbutton.bare { background: none; border: 0; border-radius: 3px; color: inherit; padding: 0; }
 .wbutton.full { align-self: stretch; flex: 1; text-align: left; }
 /* A bare button that fills its row (a menu's item) has room inside its
    band; the page gives it, the label carries none. */
@@ -393,17 +425,24 @@ body {
 .wbutton.primary:hover { background: color-mix(in srgb, var(--accent) 80%, var(--fg)); }
 .wbutton:disabled { opacity: .5; cursor: default; }
 .wbutton:focus-visible, .wbutton.focused:focus { outline: 1px solid var(--accent); outline-offset: 1px; }
+/* A bare button with the keyboard (a menu's item, a link) is lit as a
+   menu's row is, its own band, rather than ringed: an outline round text
+   that has no box fits nothing. */
+.wbutton.bare:is(:focus-visible, .focused:focus) { outline: none; background: var(--sel-bg); color: var(--sel-fg); }
 .wtoggle { display: inline-flex; align-items: center; gap: var(--wgap); cursor: pointer; white-space: pre; }
 .wtoggle.disabled { color: var(--muted); cursor: default; }
 .wtoggle input { margin: 0; accent-color: var(--accent); }
 .wtoggle input:focus-visible { outline: 1px solid var(--accent); outline-offset: 2px; }
 .wradio { display: inline-flex; align-items: center; gap: var(--wgap); outline: none; }
-.wradio-option { cursor: pointer; padding: 0 1ch; border: 1px solid transparent; }
-.wradio-option::before { content: "○ "; }
-.wradio-option.on::before { content: "● "; }
+/* An option's mark is drawn, not a character (one would be set in whichever
+   face has it, on that face's line, off the label's): a ring the text's
+   size, a dot in it when chosen, centred on the label. */
+.wradio-option { display: inline-flex; align-items: center; gap: .6ch; cursor: pointer; padding: 0 1ch; border: 1px solid transparent; }
+.wradio-option::before { content: ""; flex: none; box-sizing: border-box; width: .75em; height: .75em; border: 1px solid currentColor; border-radius: 50%; }
+.wradio-option.on::before { background: radial-gradient(currentColor 0 32%, transparent 38%); }
 .wradio:focus .wradio-option.on { border-color: var(--accent); }
 .wdropdown { position: relative; display: inline-flex; align-items: center; gap: var(--wgap); }
-.wdropdown-value { background: var(--control-bg); color: var(--control-fg); border: 1px solid var(--border); border-radius: 4px; padding: 0 1ch; font: inherit; cursor: pointer; text-align: left; white-space: nowrap; outline: none; }
+.wdropdown-value { background: var(--control-bg); color: var(--control-fg); border: 1px solid var(--border); border-radius: 4px; padding: 0 1ch; font: inherit; cursor: pointer; justify-content: flex-start; white-space: nowrap; outline: none; }
 .wdropdown-value:focus { border-color: var(--accent); }
 .wdropdown-options { position: absolute; top: 100%; right: 0; z-index: 3; min-width: 100%; max-height: calc(8 * var(--w-lh)); overflow: auto; background: var(--popup-bg); border: 1px solid var(--popup-border); box-shadow: 0 4px 12px var(--shadow); }
 .wdropdown-option { padding: 0 1ch; white-space: pre; cursor: pointer; }
@@ -443,6 +482,11 @@ body {
 .wlist, .wtree { display: flex; flex-direction: column; min-height: 0; overflow: auto; outline: none; }
 .wlist-row, .wtree-row { cursor: pointer; min-width: 0; }
 .wtree-row { padding-left: calc(.5ch + var(--depth, 0) * 1.25em); padding-right: .5ch; }
+/* A plugin's tree in a side column (the Orchestrator's workspaces) reads as
+   the column's list (the explorer): its rows the list's height, inset and
+   type, its lines centred in them. (Not its cards or its tables: their own.) */
+:is(#left-dock, #sidebar, #right-dock) .wtree:not(.cards, .table) > .wtree-row { display: flex; flex-direction: column; justify-content: center;
+  min-height: var(--ui-row-h); padding-left: calc(var(--ui-row-pad) + var(--depth, 0) * 1.25em); padding-right: var(--ui-row-pad); font-size: var(--ui-row-font); }
 .wlist-row:hover, .wtree-row:hover { background: var(--hover-bg); }
 .wlist-row.sel, .wtree-row.sel { background: var(--sel-inactive-bg); }
 .wlist:focus .wlist-row.sel, .wtree:focus .wtree-row.sel { background: var(--sel-bg); color: var(--sel-fg); }
@@ -564,6 +608,19 @@ body {
 .ui-col.settings-modal { flex: 0 1 auto; width: min(880px, 100%); max-height: 100%; min-height: 0; gap: 8px; padding: 12px 14px; background: var(--panel); border: 1px solid var(--popup-border); border-radius: 10px; box-shadow: 0 12px 32px var(--shadow); }
 .ui-row.settings-entry-head { flex: none; padding: 2px 0 8px; border-bottom: 1px solid var(--border); }
 .ui-col.settings-dual { flex: none; gap: 1px; max-height: 240px; overflow: auto; }
+/* The Settings in a narrow window (a phone's): its pages a strip over the
+   cards, not a column beside them; the bar's search box a line of its own;
+   each card its name and action over its control, over its description; an
+   open entry's dialog no more stepped in than the screen allows. */
+.layout-narrow .ui-row.settings-bar { flex-wrap: wrap; }
+.layout-narrow .settings-bar .ui-input { min-width: 100%; max-width: none; }
+.layout-narrow .ui-row.settings-body { flex-direction: column; gap: 8px; }
+.layout-narrow .ui-list.settings-pages { flex: 0 0 30%; width: auto; border-right: 0; border-bottom: 1px solid var(--border); }
+.layout-narrow .ui-col.settings-items { padding: 2px 2px 12px; }
+.layout-narrow .ui-col.settings-item { grid-template-columns: minmax(0, 1fr) auto; }
+.layout-narrow .ui-row.settings-action { grid-column: 2; grid-row: 1; }
+.layout-narrow :is(.ui-row.settings-control, .ui-prose.settings-desc) { grid-column: 1 / -1; }
+.layout-narrow .ui-col.settings-scrim { padding: 12px 8px; }
 .ui-row { display: flex; gap: 6px; align-items: center; min-width: 0; }
 /* A bar of controls (Settings', the key bindings', Find's): its boxes and
    buttons one height, side by side, whatever each one's frame and type. */
@@ -587,7 +644,7 @@ body {
 .ui-spacer { flex: 1; }
 .ui-list { position: relative; flex: 1; min-height: 60px; overflow: auto; outline: none; }
 .ui-list-inner { position: relative; }
-.ui-list-row { position: absolute; left: 0; right: 0; height: var(--ui-row-h); line-height: var(--ui-row-h); padding: 0 6px; white-space: pre; overflow: hidden; text-overflow: ellipsis; cursor: pointer; font-size: var(--ui-font-sm); display: flex; gap: 8px; }
+.ui-list-row { position: absolute; left: 0; right: 0; height: var(--ui-row-h); line-height: var(--ui-row-h); padding: 0 var(--ui-row-pad); white-space: pre; overflow: hidden; text-overflow: ellipsis; cursor: pointer; font-size: var(--ui-row-font); display: flex; gap: 8px; }
 .ui-list-row > .ui-row { flex: 1; }
 .ui-list-row:hover { background: var(--hover-bg); }
 .ui-list-row.sel { background: var(--sel-inactive-bg); }
@@ -621,10 +678,39 @@ body {
 .sash.x { cursor: col-resize; } .sash.x::before { top: 0; bottom: 0; left: -4px; right: -4px; }
 .sash.y { cursor: row-resize; } .sash.y::before { left: 0; right: 0; top: -4px; bottom: -4px; }
 .sash:hover::before, .sash.dragging::before { background: color-mix(in srgb, var(--accent) 60%, transparent); }
-/* A panel's sash goes with it: each names the panel it resizes. */
-#left-dock.hidden + .sash[data-sash="left"], #sidebar.hidden + .sash[data-sash="sidebar"],
-.sash[data-sash="right"]:has(+ #right-dock.hidden), .sash[data-sash="dock"]:has(+ #dock.hidden),
+/* A panel's sash goes with it: each names the panel it resizes. A column
+   in the drawer has none (it is over the editor, not beside it), and a
+   narrow window's parts are the stylesheet's size. */
+#left-dock:is(.hidden, .drawer) + .sash[data-sash="left"], #sidebar:is(.hidden, .drawer) + .sash[data-sash="sidebar"],
+.sash[data-sash="right"]:has(+ #right-dock:is(.hidden, .drawer)), .sash[data-sash="dock"]:has(+ #dock.hidden),
+.layout-narrow .sash[data-sash] { display: none; }
 .sash-dragging body { user-select: none; }
+
+/* The drawer (chrome.js): the columns not pinned beside the editor, over
+   it — on a phone every column, on a desktop the sidebar while it is off —
+   behind them a scrim that shuts it, and the top bar's ☰ that opens it.
+   The left dock and the sidebar come from the window's left edge, one above
+   the other when both are in it; the right dock from its right. A column
+   keeps its width, up to most of a phone's; on a phone each is that wide,
+   so two in it make one edge. */
+#main { position: relative; }
+:is(#left-dock, #sidebar, #right-dock).drawer { position: absolute; top: 0; bottom: 0; z-index: 12; max-width: 85vw; box-shadow: 0 8px 24px var(--shadow); }
+:is(#left-dock, #sidebar).drawer { left: 0; }
+#right-dock.drawer { right: 0; }
+#left-dock.drawer:has(~ #sidebar.drawer) { bottom: 50%; }
+#left-dock.drawer ~ #sidebar.drawer { top: 50%; }
+.drawer-scrim { position: absolute; inset: 0; z-index: 11; background: var(--shadow); }
+#drawer-btn { flex: none; background: none; border: 0; color: inherit; font: inherit; font-size: var(--ui-font-lg); line-height: 1; padding: 2px 6px; margin-left: -6px; border-radius: 3px; cursor: pointer; }
+#drawer-btn:hover { background: var(--hover-bg); }
+
+/* A narrow window (narrow.js): the bottom dock a sheet over the lower half
+   of the work; one split at a time, its place among them on its tab bar's
+   end (app.js). */
+.layout-narrow #dock { height: 50%; }
+.layout-narrow :is(#left-dock, #sidebar, #right-dock).drawer { width: 85vw; }
+.pane-switch { position: absolute; top: 0; right: 0; z-index: 2; background: var(--panel); color: var(--muted); border: 0; border-left: 1px solid var(--border);
+  font: inherit; font-size: var(--ui-font-sm); padding: 5px 10px; cursor: pointer; }
+.pane-switch:hover { color: var(--fg); background: var(--hover-bg); }
 #status .click { cursor: pointer; }
 #status .click:hover { background: color-mix(in srgb, var(--status-fg) 16%, transparent); }
 /* The configuration's left and right elements (status_bar.left / right). */
@@ -657,7 +743,7 @@ body {
    declares its document lines (`addDocumentLine`). Its size follows the
    editor's (declared on body, beside it). */
 body {
-  --doc-font: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --doc-font: var(--symbols), system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
   --doc-size: calc(var(--editor-font-size) * 15 / 13);
 }
 .doc { display: none; }

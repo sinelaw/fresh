@@ -49,7 +49,7 @@
   --br-orange: #ff9c1a; --br-open: #fff4e2; --br-gold: #ffcc66; --br-tan: #ffcc99; --br-peach: #ff9966;
   --br-lilac: #cc99cc; --br-lav: #9999ee; --br-blue: #99ccff; --br-red: #dd6666;
   --br-text: #ffe2c4; --br-dim: #a99bd8; --br-line: #2a2240;
-  --ui-font: "Antonio", "Oswald", "Roboto Condensed", "Arial Narrow", sans-serif;
+  --ui-font: var(--symbols), "Antonio", "Oswald", "Roboto Condensed", "Arial Narrow", sans-serif;
   --ui-font-size: round(calc(16px * var(--ui-scale)), 1px);
   background: #000; accent-color: var(--br-orange);
 }
@@ -144,6 +144,12 @@
 .skin-bridge .mtop:nth-child(4n) { background: var(--br-lav); }
 .skin-bridge .mtop:hover { background: var(--br-blue); }
 .skin-bridge .mtop.open { background: var(--br-open); }
+/* The drawer's ☰: a segment of the bar, before the menu bar's, in its
+   gold; in the frame's bar, level with the titles. */
+.skin-bridge #drawer-btn { pointer-events: auto; height: var(--br-bar); margin: 0; padding: 0 12px; border-radius: 0; background: var(--br-gold); color: #000;
+  font: 600 var(--ui-font-sm)/1 var(--ui-font); }
+.skin-bridge #drawer-btn:hover { background: var(--br-blue); }
+.skin-bridge.frame-bezel #drawer-btn { align-self: flex-start; margin: 4px 4px 0 0; }
 /* An open title and its menu are one elbow: the menu's bar runs on down
    from the title, in its colour, curving into the menu's top edge; no
    outline crosses the title. */
@@ -192,7 +198,11 @@
    lilac; pressed under the pointer, they turn lilac on black. */
 .skin-bridge .panel-head :is(.panel-action, .x) { color: #000; font-weight: 700; border-radius: 999px; padding: 1px 6px; }
 .skin-bridge .panel-head :is(.panel-action, .x):hover { background: #000; color: var(--br-lilac); }
-.skin-bridge :is(.ui-list-row, .ui-list-row .ui-text) { font-family: var(--ui-font); font-size: var(--ui-font-size); letter-spacing: .02em; }
+.skin-bridge body { --ui-row-font: var(--ui-font-size); }
+.skin-bridge :is(.ui-list-row, .ui-list-row .ui-text) { font-family: var(--ui-font); font-size: var(--ui-row-font); letter-spacing: .02em; }
+/* A docked panel's rows (the Orchestrator's) start at the column's edge, as
+   the explorer's: square there, rounded at their other end. */
+.skin-bridge #left-dock .wpanel { padding-left: 0; }
 .skin-bridge .ui-list-row:hover { background: rgba(153, 153, 238, .14); }
 .skin-bridge .ui-list-row.sel, .skin-bridge .ui-list:focus .ui-list-row.sel, .skin-bridge .ui-list-row.marked { background: var(--br-lav); color: #000; border-radius: 0 999px 999px 0; }
 .skin-bridge :is(.ui-list-row.sel, .ui-list-row.marked) * { color: #000; }
@@ -281,11 +291,14 @@
 .skin-bridge .float-close { color: #000; background: var(--br-lilac); border-radius: 999px; font-weight: 700; }
 .skin-bridge .float-close:hover { background: var(--br-orange); color: #000; }
 .skin-bridge .wbutton { border: 0; border-radius: 999px; background: var(--br-lilac); color: #000;
-  font: 600 var(--w-small) var(--ui-font); text-transform: uppercase; letter-spacing: .06em; padding: 0 1.6ch; }
+  font: 600 var(--w-small) var(--ui-font); text-transform: uppercase; letter-spacing: .06em; }
+.skin-bridge .wbutton:not(.bare) { padding: 0 1.6ch; }
 .skin-bridge .wbutton:hover { background: var(--br-lilac); filter: brightness(1.12); }
 .skin-bridge .wbutton.primary { background: var(--br-orange); color: #000; }
 .skin-bridge .wbutton.danger { background: var(--br-red); color: #000; }
-.skin-bridge .wbutton.bare { background: none; color: inherit; font: inherit; text-transform: none; letter-spacing: 0; padding: 0; }
+.skin-bridge .wbutton.bare { background: none; color: inherit; font: inherit; text-transform: none; letter-spacing: 0; }
+/* A bare one with the keyboard: lit as a highlighted row, a pill from its start. */
+.skin-bridge .wbutton.bare:is(:focus-visible, .focused:focus) { background: var(--br-lav); color: #000; border-radius: 0 999px 999px 0; }
 .skin-bridge :is(.wfield, .wdropdown-value, .wcombo) { background: #000; color: var(--br-text); border: 2px solid var(--br-lav); border-left-width: 6px;
   border-radius: 0 10px 10px 0; }
 .skin-bridge :is(.wfield, .wdropdown-value):focus { border-color: var(--br-orange); }
@@ -312,7 +325,7 @@
 
 /* ---- the pills: their lettering centred in the pill, however tall the
    face's line ---- */
-.skin-bridge .wbutton:not(.bare) { line-height: 1; display: inline-flex; align-items: center; }
+.skin-bridge .wbutton:not(.bare) { line-height: 1; }
 
 /* ---- the bottom bar: square segments, no line over them ---- */
 .skin-bridge #status { border-top: 0; }

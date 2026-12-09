@@ -23,6 +23,7 @@ import { rpcIn, attemptIn, failure } from "./rpc.js";
 import { $ } from "./dom.js";
 import { listOf, found } from "./maybe.js";
 import { read, write } from "./store.js";
+import { narrowWindow, onNarrowChange } from "./narrow.js";
 
 // The storage key of the skin chosen last (it names its shape: a JSON
 // string; what is kept in another shape is left alone).
@@ -95,12 +96,10 @@ function skinBase(all, ws, id) {
 /** function noSkins() => SkinInfo[] */
 function noSkins() { return []; }
 
-// A bezel needs room: in a window this narrow the client fills it, so the
-// frame on screen is `full` whatever the skin asks.
-const NARROW = "(max-width: 720px)";
-// The frame on screen for a skin asking for `frame`.
+// A bezel needs room: in a narrow window (narrow.js) the client fills it,
+// so the frame on screen is `full` whatever the skin asks.
 /** function frameShown(frame: String) => String */
-function frameShown(frame) { return frame === "bezel" && window.matchMedia(NARROW).matches ? "full" : frame; }
+function frameShown(frame) { return frame === "bezel" && narrowWindow() ? "full" : frame; }
 
 export class Skins {
   // `editor`: what skins ask of the editor (js/main.js).
@@ -127,7 +126,7 @@ export class Skins {
   // the editor's cell is measured in the skin's font.
   async load() {
     // The window crossing the width a bezel needs changes the frame shown.
-    window.matchMedia(NARROW).addEventListener("change", (_e) => { for (const sk of this.current) this.showFrame(sk.frame); });
+    onNarrowChange(() => { for (const sk of this.current) this.showFrame(sk.frame); });
     await this.reread();
     // The skin the URL names, else the one this browser chose; one known.
     const asked = listOf(new URLSearchParams(location.search).get("skin") ?? savedSkin()).filter((id) => skinIn(this.all, id) !== null);

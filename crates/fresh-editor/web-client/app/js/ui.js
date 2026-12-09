@@ -415,6 +415,7 @@ class Panel {
 
   show() {
     if (this.place === "bottom") this.kit.dockShow([this]);
+    this.kit.editor.placeShown(this.place);
     this.kit.chrome.mark();
     this.kit.editor.redraw();
   }

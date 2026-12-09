@@ -26,7 +26,6 @@ function rig(modes = new Map()) {
     keyName: (e) => e.key,
     typed: (e) => (e.key.length === 1 && !e.ctrlKey ? e.key : ""),
     editorKey: (k) => { editorKeys.push(k); },
-    metrics: () => ({ cw: 10, lh: 20 }),
     textWidth: (t) => t.length * 0.6,
   });
   return { runtime, heard, editorKeys };
@@ -185,17 +184,15 @@ test("an update keeps the state of the widgets still there and the spec's values
   assert.equal(p.fields.has("name"), false);
 });
 
-test("a page scrolls with the keys no control takes", () => {
+test("a page leaves the scrolling keys no control takes to the browser, which scrolls it", () => {
   const r = rig();
   const { p, mem } = pane(r, { kind: "col", children: [{ kind: "label", text: "Welcome" }] }, { page: true, autoFocusFirst: false });
-  press(mem, "PageDown");
-  assert.equal(prop(live(mem, "wpanel")[0], "scrollTop"), String(20 * 20));
-  assert.ok(mem.fire("wpanel", "scroll", { ...blankEvent(), scrollTop: 400 }));
-  press(mem, "Up");
-  assert.equal(prop(live(mem, "wpanel")[0], "scrollTop"), "380");
+  /** @type {String[]} */
+  const prevented = [];
+  for (const key of ["PageDown", "Up", "C-End", "a", "C-p"]) press(mem, key, { preventDefault: () => { prevented.push(key); } });
+  assert.deepEqual(prevented, ["a", "C-p"]);
+  assert.equal(prop(live(mem, "wpanel")[0], "scrollTop"), undefined, "the page sets no scroll of its own");
   // A character is the pane's; another key is the editor's.
-  press(mem, "a");
-  press(mem, "C-p");
   assert.deepEqual(r.editorKeys, ["C-p"]);
   assert.equal(p.focus, "");
 });
@@ -346,4 +343,22 @@ test("a character typed before the page's focus has followed the panel's goes to
   press(mem, "w", { preventDefault: () => { prevented = true; } });
   assert.equal(prevented, true);
   assert.deepEqual(p.fields.get("b"), { value: "w", cursor: 1 });
+});
+
+test("a press that opens a popup leaves the page's focus to it; any other press moves it as the browser does", () => {
+  const r = rig();
+  const { mem } = pane(r, form);
+  /** @type {String[]} */
+  const prevented = [];
+  const down = (label) => { assert.ok(mem.fire("wpanel", "mousedown", { ...blankEvent(), preventDefault: () => { prevented.push(label); } })); };
+  down("plain press");
+  // The plugin, hearing the press, mounts its menu as a popup, which takes the keyboard.
+  const menu = r.runtime.mount("plug", 2, {
+    bufferId: null, autoFocusFirst: true, page: false, place: () => "popup", mode: () => "",
+    blurred: () => {}, cancelled: () => {},
+  }, { kind: "col", children: [{ kind: "button", key: "visit", label: "Visit" }] });
+  menu.takeKeyboard();
+  down("press that opened the menu");
+  assert.deepEqual(prevented, ["press that opened the menu"]);
+  assert.deepEqual(r.runtime.keyboardOwner(), [menu]);
 });

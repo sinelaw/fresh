@@ -39,6 +39,10 @@ function isTyping(target) {
  *   targetTop: Number,
  *   targetWidth: Number,
  *   targetHeight: Number,
+ *   activeLeft: Number,
+ *   activeTop: Number,
+ *   activeWidth: Number,
+ *   activeHeight: Number,
  *   scrollLeft: Number,
  *   scrollTop: Number,
  * } */
@@ -47,6 +51,12 @@ function isTyping(target) {
 function extras(current, target) {
   const r = current ? current.getBoundingClientRect() : null;
   const found = typeof target.closest === "function";
+  // The element the keyboard is on: the one the target names its active
+  // descendant (a list's or tree's row, inside it), else the target.
+  const id = found ? target.getAttribute("aria-activedescendant") : null;
+  const named = id ? target.querySelector(`[id="${CSS.escape(id)}"]`) : null;
+  const on = named ?? (found ? target : null);
+  const a = on ? on.getBoundingClientRect() : null;
   return {
     typing: isTyping(target),
     terminal: found && target.closest(TERMINAL) !== null,
@@ -58,6 +68,10 @@ function extras(current, target) {
     targetTop: r ? r.top : 0,
     targetWidth: r ? r.width : 0,
     targetHeight: r ? r.height : 0,
+    activeLeft: a ? a.left : 0,
+    activeTop: a ? a.top : 0,
+    activeWidth: a ? a.width : 0,
+    activeHeight: a ? a.height : 0,
     scrollLeft: current ? current.scrollLeft : 0,
     scrollTop: current ? current.scrollTop : 0,
   };
@@ -116,6 +130,10 @@ function enrich(e) {
     targetTop: x.targetTop,
     targetWidth: x.targetWidth,
     targetHeight: x.targetHeight,
+    activeLeft: x.activeLeft,
+    activeTop: x.activeTop,
+    activeWidth: x.activeWidth,
+    activeHeight: x.activeHeight,
     scrollLeft: x.scrollLeft,
     scrollTop: x.scrollTop,
     preventDefault: () => e.preventDefault(),
@@ -165,6 +183,10 @@ function elementEv(el, first) {
     targetTop: x.targetTop,
     targetWidth: x.targetWidth,
     targetHeight: x.targetHeight,
+    activeLeft: x.activeLeft,
+    activeTop: x.activeTop,
+    activeWidth: x.activeWidth,
+    activeHeight: x.activeHeight,
     scrollLeft: x.scrollLeft,
     scrollTop: x.scrollTop,
     preventDefault: () => undefined,

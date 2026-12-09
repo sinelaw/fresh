@@ -269,6 +269,15 @@ class Term {
 // A workspace's terminals (its window's). Each is shown as a tab (a
 // terminal buffer, buffer.js): `mount` puts its screen in the box of the
 // split showing it.
+// What a split showing a terminal whose screen is in another says.
+/** function elsewhere() => El */
+function elsewhere() {
+  const el = document.createElement("div");
+  el.className = "term-elsewhere";
+  el.textContent = "Shown in another split. Click here to show it in this one.";
+  return el;
+}
+
 export class Terminals {
   // `editor`: what terminals ask of the editor (js/main.js); `workspace`:
   // the workspace they are in.
@@ -280,6 +289,12 @@ export class Terminals {
     this.terms = new Map(); // by id
     this.closed = new Set(); // ids closed here: their last output is not a new terminal
     this.wanted = []; // the one to take the keyboard once on screen: a list of at most one id
+    // The tabs' boxes showing a terminal, each with the terminal's id and
+    // whether its split is the active one. A terminal has one screen: two
+    // splits showing it (a split of it, its tab in another) have it in one,
+    // the active split's, else the one it is in; the others say where it is.
+    /** this.boxes: Map<El, {id: Number, active: Boolean}> */
+    this.boxes = new Map();
     // The colours this client last said it draws terminals in (its
     // theme's), so it says them again only when its theme changes them.
     /** this.said: String */
@@ -368,16 +383,41 @@ export class Terminals {
     return opened.term;
   }
 
-  // Put terminal `id`'s screen in `box` (taking it from wherever it was);
-  // it takes the keyboard if it was asked to.
-  mount(id, box) {
+  // Box `box` (a tab's, in the active split when `active`) shows terminal
+  // `id`: its screen goes there unless another split showing it is the
+  // active one; it takes the keyboard if it was asked to.
+  mount(id, box, active) {
+    if (active) for (const v of this.boxes.values()) v.active = false;
+    this.boxes.set(box, { id, active });
+    this.place(id, box);
+  }
+  // Box `box` shows no terminal now: a terminal it showed goes to another
+  // split still showing it, else its screen stays there, hidden with the
+  // box (taken out of the page, it would lose its scroll); a note it had
+  // goes.
+  unmount(box) {
+    for (const had of found(this.boxes.get(box))) {
+      this.boxes.delete(box);
+      if (box.querySelector(".xterm-host") === null) box.replaceChildren();
+      this.place(had.id, box);
+    }
+  }
+  // Terminal `id`'s screen into one box showing it (a box gone from the
+  // page shows nothing; `kept`, the one just mounted or unmounted, may not
+  // be on it yet); the others say it is in another split.
+  place(id, kept) {
+    for (const b of [...this.boxes.keys()]) if (b !== kept && !b.isConnected) this.boxes.delete(b);
+    const showing = [...this.boxes].filter(([, v]) => v.id === id).map(([b, v]) => ({ b, active: v.active }));
     for (const t of found(this.terms.get(id))) {
-      if (t.el.parentElement !== box) box.replaceChildren(t.el);
-      box.style.background = t.el.style.background;
-      requestAnimationFrame(() => {
-        t.refit();
-        if (this.wanted.includes(id)) { this.wanted = []; t.xt.focus(); }
-      });
+      for (const { b: box } of [...showing.filter((x) => x.active), ...showing.filter((x) => x.b === t.el.parentElement), ...showing].slice(0, 1)) {
+        for (const { b } of showing.filter((x) => x.b !== box)) b.replaceChildren(elsewhere());
+        if (t.el.parentElement !== box) box.replaceChildren(t.el);
+        for (const { b } of showing) b.style.background = t.el.style.background;
+        requestAnimationFrame(() => {
+          t.refit();
+          if (this.wanted.includes(id)) { this.wanted = []; t.xt.focus(); }
+        });
+      }
     }
   }
   // Give terminal `id` the keyboard: now if it is on screen, else when it

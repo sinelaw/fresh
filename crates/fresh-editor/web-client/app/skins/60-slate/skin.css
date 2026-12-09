@@ -43,20 +43,18 @@
   --sl-ink-3: color-mix(in oklab, var(--fg) 52%, var(--bg));
   --sl-ring: 0 0 0 3px color-mix(in srgb, var(--sl-indigo) 28%, transparent);
   --sl-sheet-shadow: 0 0 0 1px rgba(0, 0, 0, .18), 0 16px 48px rgba(0, 0, 0, .38), 0 4px 12px rgba(0, 0, 0, .22);
-  --ui-font: "Inter Skin", "Inter", "Inter Variable", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --ui-font: var(--symbols), "Inter Skin", "Inter", "Inter Variable", system-ui, -apple-system, "Segoe UI", sans-serif;
   --doc-font: var(--ui-font);
   background: var(--sl-frame);
   accent-color: var(--sl-indigo);
   font-feature-settings: "cv11", "ss03";
   -webkit-font-smoothing: antialiased;
-  /* The frame's grid: boxes (the card, rows' pills, buttons) stand
-     --sl-gutter in from an edge, text --sl-inset (a pill's own padding
-     more). */
-  --sl-gutter: 8px;
-  --sl-inset: 16px;
 }
-/* The client's lists step by Slate's taller row (on <html>: js/ui.js reads it there). */
-.skin-slate { --ui-row-h: 28px; }
+/* The frame's grid: boxes (the card, rows' pills, buttons) stand
+   --sl-gutter in from an edge, text --sl-inset (a pill's own padding more).
+   The client's lists step by Slate's taller row, their text a pill's
+   padding in (on <html>: js/ui.js reads the row there). */
+.skin-slate { --sl-gutter: 8px; --sl-inset: 16px; --ui-row-h: 28px; --ui-row-pad: calc(var(--sl-inset) - var(--sl-gutter)); }
 .skin-slate :is(#topbar, #left-dock, #sidebar, #right-dock, #bar, #dock, #status, .tabs, #prompt, #popup, .ctxmenu, .panel-dialog, .float-box) {
   --panel: var(--sl-frame); --border: var(--sl-line); --muted: var(--sl-ink-3); --faint: color-mix(in oklab, var(--fg) 36%, var(--bg));
   --accent: var(--sl-indigo); --on-accent: #fff; --emphasis: var(--fg); --link: var(--sl-indigo-hi);
@@ -96,7 +94,7 @@
 .skin-slate .panel-sidebar > .panel-body { padding-inline: 0; }
 .skin-slate .panel-head { text-transform: none; font-size: var(--ui-font-sm); font-weight: 500; color: var(--sl-ink-3); padding: 6px var(--sl-gutter) 4px var(--sl-inset); letter-spacing: 0; }
 .skin-slate .panel-head .x { border-radius: 5px; }
-.skin-slate .ui-list-row { margin: 0 var(--sl-gutter); padding: 0 calc(var(--sl-inset) - var(--sl-gutter)); border-radius: 6px; color: var(--sl-ink-2); }
+.skin-slate .ui-list-row { margin: 0 var(--sl-gutter); border-radius: 6px; color: var(--sl-ink-2); }
 .skin-slate .ui-list-row:hover { background: var(--sl-hover); color: var(--fg); }
 .skin-slate .ui-list-row.sel { background: var(--sl-chosen); color: var(--fg); }
 .skin-slate .ui-list:focus :is(.ui-list-row.sel, .ui-list-row.marked) { background: var(--sl-chosen); color: var(--fg); box-shadow: inset 0 0 0 1px var(--sl-line-strong); }
@@ -180,7 +178,7 @@
 .skin-slate .wlabel.title { font-weight: 600; letter-spacing: -.01em; }
 .skin-slate .wlabel.heading { font-weight: 500; color: var(--sl-ink-2); }
 .skin-slate .wlabel.note { color: var(--sl-ink-3); }
-.skin-slate :is(.wlist-row, .wtree-row) { border-radius: 6px; }
+.skin-slate :is(.wlist-row, .wtree-row, .wbutton.bare) { border-radius: 6px; }
 .skin-slate :is(.wlist-row, .wtree-row):hover { background: var(--sl-hover); }
 .skin-slate :is(.wlist-row.sel, .wtree-row.sel) { background: var(--sl-chosen); color: inherit; }
 .skin-slate :is(.wlist:focus .wlist-row.sel, .wtree:focus .wtree-row.sel) { background: var(--sl-chosen); color: inherit; box-shadow: inset 0 0 0 1px var(--sl-line-strong); }

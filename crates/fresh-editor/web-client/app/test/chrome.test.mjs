@@ -51,8 +51,8 @@ function page() {
   const heard = new Map();
   const focused = { n: 0 };
   const layer = new MenuLayer(chrome, () => { focused.n += 1; }, (type, fn) => { heard.set(type, fn); });
-  const kit = new UIKit({ focus: () => {}, redraw: () => { redraws.n += 1; } }, chrome, layer);
-  const said = { title: "project · local", hint: "^P files", status: "Ready", sizes: {} };
+  const kit = new UIKit({ focus: () => {}, redraw: () => { redraws.n += 1; }, placeShown: (_place) => {} }, chrome, layer);
+  const said = { title: "project · local", hint: "^P files", status: "Ready", sizes: {}, narrow: false, drawer: false };
   const owned = { area: { owner: "editor" }, input: { owner: "keyboard" } };
   const backTo = { n: 0 };
   const palette = new Palette({ focus: () => { backTo.n += 1; } }, chrome, { owner: "widgets" });
@@ -77,7 +77,10 @@ function page() {
     skin: () => ({ label: "Default", title: "Select Skin…", pick: () => {} }),
     docked: (place) => kit.docked(place),
     dock: (b, place) => { kit.dock(b, place); },
-    sidebarShown: () => kit.sidebarShown,
+    sidebarPinned: () => kit.sidebarShown,
+    narrow: () => said.narrow,
+    drawerOpen: () => said.drawer,
+    setDrawer: (on) => { said.drawer = on; chrome.mark(); },
     sections: (b) => { sections.view(b); },
     sectionsShown: () => sections.shown().length > 0,
     editorArea: (b) => { b.place("editor-area", owned.area); },

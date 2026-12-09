@@ -45,6 +45,7 @@ import { leaf, fork, paneAt, forkAt, panesOf, leavesOf, everyPaneOf, withSplitBy
 import { UnsavedMarks } from "./unsaved.js";
 import { ViewStates } from "./view_state.js";
 import { Chrome } from "./chrome.js";
+import { narrowWindow } from "./narrow.js";
 import { WidgetRuntime } from "./widget_runtime.js";
 import { Composites } from "./composite.js";
 
@@ -216,6 +217,10 @@ export class App {
     // command, key and drawing is about.
     /** this.win: EditorWindow */
     this.win = c.window;
+    // Whether the drawer (chrome.js: the columns not pinned beside the
+    // editor, over it) is open. The page's, not the window's: it is not
+    // remembered, and a window shown or a width crossed shuts it.
+    this.drawer = false;
     /** this.windows: Map<WindowId, EditorWindow> */
     this.windows = new Map([[c.window.id, c.window]]);
     // A window of a workspace, made as main.js makes one (its parts bound
@@ -483,7 +488,8 @@ export class App {
     if (!w.started) await this.startWindow(w, true);
     // Another shown meanwhile: that one is drawn, not this one.
     if (this.win !== w) return;
-    this.ui.showSidebar(w.sidebar);
+    this.drawer = false;
+    this.sideShown();
     this.relayout();
     this.workspaces.renderTitle();
     this.host.emitStatus(w.lspStatus);
@@ -531,13 +537,57 @@ export class App {
     }
   }
 
-  // The window shown's sidebar shown, or hidden: its own (`sidebar`), drawn
-  // and remembered with its layout.
+  // The sidebar shown, or hidden (the explorer's toggle, a section asking
+  // to be seen). In a wide window it is the window shown's own (`sidebar`),
+  // pinned beside the editor, drawn and remembered with its layout; in a
+  // narrow one (narrow.js) it is the drawer, opened or shut, and what the
+  // window remembers for a wide one is left as it is.
   /** method showSidebar(on: Boolean) => Undefined */
   showSidebar(on) {
+    if (narrowWindow()) {
+      this.setDrawer(on);
+      return;
+    }
+    this.drawer = false;
     this.win.sidebar = on;
-    this.ui.showSidebar(on);
     this.win.memory.remember();
+    this.sideShown();
+  }
+
+  // Whether the sidebar is on screen: pinned, or in the open drawer.
+  /** method sidebarOnScreen() => Boolean */
+  sidebarOnScreen() { return narrowWindow() ? this.drawer : this.win.sidebar; }
+
+  // The drawer opened or shut.
+  /** method setDrawer(on: Boolean) => Undefined */
+  setDrawer(on) {
+    if (this.drawer === on) return;
+    this.drawer = on;
+    this.sideShown();
+  }
+
+  // The sidebar's panels are shown (`ui.sidebarShown`) while the sidebar is
+  // pinned or the drawer is open.
+  /** method sideShown() => Undefined */
+  sideShown() { this.ui.showSidebar((!narrowWindow() && this.win.sidebar) || this.drawer); }
+
+  // The window crossed the width a desktop's layout needs (narrow.js): the
+  // drawer starts shut, the sidebar and the splits are laid out again.
+  /** method narrowChanged() => Undefined */
+  narrowChanged() {
+    this.drawer = false;
+    this.sideShown();
+    this.chrome.mark();
+    this.renderAll();
+  }
+
+  // The splits maximized: the window's, or in a narrow window with more
+  // than one split, the active one (one split at a time on a phone; the
+  // window's own is kept for a wide one).
+  /** method maximizedShown() => Pane[] */
+  maximizedShown() {
+    if (narrowWindow() && panesOf(this.win.layoutTree).length > 1) return [this.win.activePane];
+    return this.win.maximized;
   }
 
   // The buffer active in the window shown, announced to the plugins, as
@@ -600,7 +650,10 @@ export class App {
     document.body.appendChild(s);
     const r = s.getBoundingClientRect();
     this.metrics = { cw: r.width / 100, lh: Math.ceil(r.height) };
+    // The editor text's line and character, for what the page sizes in
+    // them (a plugin's fixed split: so many lines of its text).
     document.documentElement.style.setProperty("--lh", `${this.metrics.lh}px`);
+    document.documentElement.style.setProperty("--cw", `${this.metrics.cw}px`);
     s.remove();
   }
 
@@ -644,7 +697,7 @@ export class App {
   // when it changes, draws the panes again.
   /** method areaView(b: Builder) => Undefined */
   areaView(b) {
-    b.open("div", "editor-area", (this.win.maximized.length > 0 ? "maximized" : "") + (this.keyboardIn ? " keyboard" : ""));
+    b.open("div", "editor-area", (this.maximizedShown().length > 0 ? "maximized" : "") + (this.keyboardIn ? " keyboard" : ""));
     b.attr("id", "editor-area");
     b.on("resize", (e) => {
       this.areaBox = boxOf(e);
@@ -681,9 +734,9 @@ export class App {
       // One side a number of rows (or columns): it keeps them, the other
       // takes the rest, and there is no sash.
       for (const fixed of size.fixed) {
-        const px = fixed.cells * (x ? this.metrics.cw : this.metrics.lh);
-        this.layoutView(b, f.a, `${key}a`, fixed.side === "a" ? `0 0 ${px}px` : "1 1 0");
-        this.layoutView(b, f.b, `${key}b`, fixed.side === "a" ? "1 1 0" : `0 0 ${px}px`);
+        const basis = `0 0 calc(${fixed.cells} * var(${x ? "--cw" : "--lh"}))`;
+        this.layoutView(b, f.a, `${key}a`, fixed.side === "a" ? basis : "1 1 0");
+        this.layoutView(b, f.b, `${key}b`, fixed.side === "a" ? "1 1 0" : basis);
         b.close();
         return;
       }
@@ -725,7 +778,7 @@ export class App {
     /** const cls: String[] */
     const cls = ["pane"];
     if (pane === this.win.activePane) cls.push("active");
-    if (this.win.maximized.includes(pane)) cls.push("max");
+    if (this.maximizedShown().includes(pane)) cls.push("max");
     if (pane.panelOf.length > 0) cls.push("panel");
     if (pane.showsTerminal()) cls.push("terminal");
     for (const d of drop.filter((x) => x.tab === -1)) cls.push(`drop-${d.side}`);
@@ -736,6 +789,14 @@ export class App {
     // side; else into it. Not a group's panel: its tabs are the group's.
     b.on("pointermove", (e) => { if (pane.panelOf.length === 0) this.dragOver(e, this.tabDrop(e, pane)); });
     pane.tabsView(b, drop, (e, d) => { this.dragOver(e, [d]); });
+    // One split at a time (a narrow window): which of how many this is,
+    // and a press shows the next.
+    const panes = panesOf(this.win.layoutTree);
+    if (narrowWindow() && panes.length > 1 && pane === this.win.activePane) {
+      b.leaf("button", "pane-switch", "pane-switch", `${panes.indexOf(pane) + 1}/${panes.length} ›`);
+      b.attr("title", "Next split");
+      b.on("mousedown", (e) => { e.preventDefault(); this.focusPane(panes[(panes.indexOf(pane) + 1) % panes.length]); });
+    }
     b.place("surface", pane.surfaceEl);
     b.place("term", pane.termEl);
     b.close();
@@ -1128,6 +1189,9 @@ export class App {
   // The keyboard to what split `p` shows: a terminal's tab gives it to the
   // terminal, any other to the editor.
   giveKeyboard(p) {
+    // The drawer is over the editor: the editor taking the keyboard back
+    // (Escape in a panel in it, which goes back to the editor) shuts it.
+    this.setDrawer(false);
     // A plugin's panel shown in `p` takes it (below); one elsewhere
     // holding it gives it up.
     const panels = p.shown.flatMap((v) => this.runtime.ofBuffer(v.buf.id));
@@ -1197,6 +1261,9 @@ export class App {
       }
       return [];
     }
+    // A file shown from the drawer (the explorer's) is what it was opened
+    // for: the drawer shuts.
+    this.setDrawer(false);
     const v = pane.show(b, preview === true && this.settings.flags.preview_tabs === true);
     // Opened to stay (not as a preview): a preview tab of it is kept.
     if (preview === false) this.keep(v);
@@ -2402,7 +2469,7 @@ export class App {
     cmd("view.zoomIn", "View: Zoom In", () => zoom(this.settings.zoom + 0.1));
     cmd("view.zoomOut", "View: Zoom Out", () => zoom(this.settings.zoom - 0.1));
     cmd("view.zoomReset", "View: Reset Zoom", () => zoom(1));
-    cmd("view.toggleSidebar", "View: Toggle Sidebar", () => { this.showSidebar(!this.win.sidebar); });
+    cmd("view.toggleSidebar", "View: Toggle Sidebar", () => { this.showSidebar(!this.sidebarOnScreen()); });
     hiddenCmd("view.showSidebar", "View: Show Sidebar", () => { this.showSidebar(true); });
     cmd("file.recent", "File: Open Recent…", () => {
       const rel = (p) => shownFrom(this.win.root, p);

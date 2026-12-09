@@ -75,7 +75,10 @@ export class Chrome {
  *   skin: () => SkinButton,
  *   docked: (String) => Boolean,
  *   dock: (Builder, String) => Undefined,
- *   sidebarShown: () => Boolean,
+ *   sidebarPinned: () => Boolean,
+ *   narrow: () => Boolean,
+ *   drawerOpen: () => Boolean,
+ *   setDrawer: (Boolean) => Undefined,
  *   sections: (Builder) => Undefined,
  *   sectionsShown: () => Boolean,
  *   editorArea: (Builder) => Undefined,
@@ -117,19 +120,50 @@ const measured = new Map();
 /** function along(e: Ev, axis: String) => Number */
 function along(e, axis) { return axis === "x" ? e.targetWidth : e.targetHeight; }
 
+// The columns beside the editor (the left dock, the sidebar, the right
+// dock): each pinned in the page's row, beside the editor, or held in the
+// drawer, over it; or neither, with nothing in it. A column with something
+// in it is pinned when the window has room for it (narrow.js) and, the
+// sidebar, while it is on (the explorer's toggle); else it is the drawer's,
+// which the top bar's ☰ opens. So on a phone every column is a drawer, and
+// on a desktop the sidebar is one while it is off.
+/** type Columns = {left: String, sidebar: String, right: String} */
+/** function columnsOf(p: PageParts) => Columns */
+function columnsOf(p) {
+  const wide = !p.narrow();
+  const at = (has, pinned) => (!has ? "hidden" : pinned ? "" : "drawer");
+  return {
+    left: at(p.docked("left"), wide),
+    // It holds a panel or a plugin's section: closing its last one (the
+    // explorer's toggle) leaves nothing to show, as the docks do.
+    sidebar: at(p.docked("sidebar") || p.sectionsShown(), wide && p.sidebarPinned()),
+    right: at(p.docked("right"), wide),
+  };
+}
+
+// Whether the drawer has anything in it (the ☰ shows while it has).
+/** function drawerHolds(c: Columns) => Boolean */
+function drawerHolds(c) { return [c.left, c.sidebar, c.right].includes("drawer"); }
+
+// A column's class: pinned (none), hidden, or the drawer's — shown over the
+// editor while the drawer is open (`open`), hidden while it is shut.
+/** function columnClass(at: String, open: Boolean) => String */
+function columnClass(at, open) { return at !== "drawer" ? at : open ? "drawer" : "hidden"; }
+
 // The page.
 /** function pageView(b: Builder, p: PageParts) => Undefined */
 export function pageView(b, p) {
-  topbar(b, p);
-  b.open("div", "main", "");
+  const c = columnsOf(p);
+  const open = p.drawerOpen() && drawerHolds(c);
+  topbar(b, p, drawerHolds(c));
+  b.open("div", "main", open ? "drawer-open" : "");
   b.attr("id", "main");
   b.on("resize", (e) => { measured.set("main", e.targetWidth); });
-  dockColumn(b, p, LEFT, "left-dock", p.docked("left"), "left");
+  // Escape in the drawer shuts it.
+  if (open) b.on("keydown", (e) => { if (e.key === "Escape") p.setDrawer(false); });
+  dockColumn(b, p, LEFT, "left-dock", columnClass(c.left, open), "left");
   dockSash(b, p, LEFT);
-  // Shown when it is on and holds a panel or a plugin's section: closing
-  // its last one (the explorer's toggle) gives the editor its room, as the
-  // docks do.
-  b.open("aside", "sidebar", p.sidebarShown() && (p.docked("sidebar") || p.sectionsShown()) ? "" : "hidden");
+  b.open("aside", "sidebar", columnClass(c.sidebar, open));
   b.attr("id", "sidebar");
   sized(b, p, SIDEBAR);
   b.open("div", "side-panels", "");
@@ -139,6 +173,11 @@ export function pageView(b, p) {
   b.close();
   b.close();
   dockSash(b, p, SIDEBAR);
+  // Behind the open drawer, over the editor: a press on it shuts the drawer.
+  if (open) {
+    b.leaf("div", "drawer-scrim", "drawer-scrim", "");
+    b.on("mousedown", (e) => { e.preventDefault(); p.setDrawer(false); });
+  }
   b.open("section", "work", "");
   b.attr("id", "work");
   b.on("resize", (e) => { measured.set("work", e.targetHeight); });
@@ -151,7 +190,7 @@ export function pageView(b, p) {
   b.on("resize", (e) => { measured.set("center", e.targetWidth); });
   p.editorArea(b);
   dockSash(b, p, RIGHT);
-  dockColumn(b, p, RIGHT, "right-dock", p.docked("right"), "right");
+  dockColumn(b, p, RIGHT, "right-dock", columnClass(c.right, open), "right");
   b.close();
   dockSash(b, p, DOCK);
   b.open("div", "dock", p.docked("bottom") ? "" : "hidden");
@@ -169,12 +208,19 @@ export function pageView(b, p) {
   b.place("input", p.input);
 }
 
-// The top bar: the name, the menu bar, the workspace's name, what the keys
-// are, and the skin button.
-/** function topbar(b: Builder, p: PageParts) => Undefined */
-function topbar(b, p) {
+// The top bar: the drawer's ☰ (while it has something in it), the name, the
+// menu bar, the workspace's name, what the keys are, and the skin button.
+/** function topbar(b: Builder, p: PageParts, drawer: Boolean) => Undefined */
+function topbar(b, p, drawer) {
   b.open("header", "topbar", "");
   b.attr("id", "topbar");
+  if (drawer) {
+    b.leaf("button", "drawer-btn", "", "☰");
+    b.attr("id", "drawer-btn");
+    b.attr("title", "Explorer and side panels");
+    b.attr("aria-label", "Explorer and side panels");
+    b.on("mousedown", (e) => { e.preventDefault(); p.setDrawer(!p.drawerOpen()); });
+  }
   b.leaf("span", "brand", "brand", "Fresh");
   p.menubar(b);
   const t = p.title();
@@ -197,22 +243,22 @@ function topbar(b, p) {
  *   p: PageParts,
  *   r: Resizable,
  *   id: String,
- *   shown: Boolean,
+ *   cls: String,
  *   place: String,
  * ) => Undefined */
-function dockColumn(b, p, r, id, shown, place) {
-  b.open("aside", id, shown ? "" : "hidden");
+function dockColumn(b, p, r, id, cls, place) {
+  b.open("aside", id, cls);
   b.attr("id", id);
   sized(b, p, r);
   p.dock(b, place);
   b.close();
 }
 
-// A resizable part's remembered size (none: its stylesheet's), and its
-// size as laid out.
+// A resizable part's remembered size (none, or a narrow window: its
+// stylesheet's), and its size as laid out.
 /** function sized(b: Builder, p: PageParts, r: Resizable) => Undefined */
 function sized(b, p, r) {
-  for (const px of found(p.sizes()[r.name])) b.style(r.axis === "x" ? "width" : "height", `${px}px`);
+  for (const px of found(p.sizes()[r.name])) if (!p.narrow()) b.style(r.axis === "x" ? "width" : "height", `${px}px`);
   b.on("resize", (e) => { measured.set(r.name, along(e, r.axis)); });
 }
 

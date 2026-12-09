@@ -17,12 +17,12 @@
   --hairline: color-mix(in srgb, var(--fg) 9%, transparent);
   --hairline-strong: color-mix(in srgb, var(--fg) 16%, transparent);
   --tint: color-mix(in srgb, var(--accent) 26%, transparent);
-  /* The frame's grid: rows' pills stand --cp-gutter in from an edge, text
-     --cp-inset (a pill's own padding more). */
-  --cp-gutter: 4px;
-  --cp-inset: 10px;
   background: var(--shell);
 }
+/* The frame's grid: rows' pills stand --cp-gutter in from an edge, text
+   --cp-inset (a pill's own padding more); a list's row's text is that
+   padding in. */
+.skin-compact { --cp-gutter: 4px; --cp-inset: 10px; --ui-row-pad: calc(var(--cp-inset) - var(--cp-gutter)); }
 .skin-compact :is(#topbar, #left-dock, #sidebar, #right-dock, #bar, #dock, #status, .tabs, #prompt, #popup, .ctxmenu, .panel-dialog, .float-box) {
   --panel: var(--shell); --border: var(--hairline-strong); --muted: color-mix(in srgb, var(--fg) 62%, var(--bg));
   --popup-bg: var(--well); --popup-fg: var(--fg); --popup-border: var(--hairline-strong);
@@ -51,7 +51,9 @@
 /* A side panel's rows inset by their own margin, not the panel body's too:
    their text under the head's. */
 .skin-compact .panel-sidebar > .panel-body { padding-inline: 0; }
-.skin-compact .ui-list-row { margin: 0 var(--cp-gutter); padding: 0 calc(var(--cp-inset) - var(--cp-gutter)); border-radius: 3px; }
+.skin-compact .ui-list-row { margin: 0 var(--cp-gutter); border-radius: 3px; }
+/* A docked panel's rows (the Orchestrator's) stand where the explorer's do. */
+.skin-compact #left-dock .wpanel { padding-inline: var(--cp-gutter); }
 /* A dialog's list (Settings' pages, the key bindings) fills its column, as
    the fields above it do; Settings' pages keep clear of their divider. Its
    head's title starts where the rows' text does (the body's 6px and a row's
