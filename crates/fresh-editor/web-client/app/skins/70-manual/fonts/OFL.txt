@@ -4,6 +4,8 @@ GNU Unifont 15.1.01 is dual-licensed: the SIL Open Font License 1.1, and the
 GNU GPL version 2 or later with the GNU Font Embedding Exception. This copy
 (fonts/unifont.woff2, a subset of its Latin, Greek, Cyrillic, punctuation and
 symbol blocks) is used under the SIL Open Font License 1.1.
+fonts/unifont-bold.woff2 is a Modified Version of it under the same
+licence: each glyph's pixels with themselves one pixel to the right.
 
 This Font Software is licensed under the SIL Open Font License, Version 1.1.
 This license is copied below, and is also available with a FAQ at:

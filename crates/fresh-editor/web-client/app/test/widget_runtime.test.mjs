@@ -311,7 +311,7 @@ test("an entry's plain text around a styled part is all drawn, each piece its ow
   const { mem } = pane(rig(), { kind: "raw", entries: [{ text: "one two three", inline: [{ start: 4, end: 7, style: bold }] }] });
   const [line] = live(mem, "wline");
   assert.equal(textOf(mem, line), "one two three");
-  assert.deepEqual(line.children.map((i) => [mem.nodes()[i].text, mem.nodes()[i].attrs.find((a) => a.key === "style")?.value ?? ""]), [["one ", ""], ["two", "font-weight:var(--bold-weight, bold);text-shadow:var(--bold-shadow);"], [" three", ""]]);
+  assert.deepEqual(line.children.map((i) => [mem.nodes()[i].text, mem.nodes()[i].attrs.find((a) => a.key === "style")?.value ?? ""]), [["one ", ""], ["two", "font-weight:bold;"], [" three", ""]]);
 });
 
 test("setChecked, setCheckedKeys and setRawEntries write into the spec, unheard, as the editor's do", () => {

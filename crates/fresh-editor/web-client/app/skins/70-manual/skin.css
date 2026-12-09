@@ -13,10 +13,15 @@
    bundled as a subset of its Latin, Greek, Cyrillic, punctuation, arrow,
    box-drawing and symbol blocks. Its copyright and licence (SIL Open Font
    License 1.1; it is also GPL-2.0+ with the font embedding exception) are
-   in fonts/OFL.txt. It has one weight and no italic: bold is struck twice
-   (below), and nothing is slanted. */
+   in fonts/OFL.txt. Its bold is made from it the way the period made
+   bold: each glyph struck again one pixel to the right, so it stays on the
+   pixel grid (fonts/unifont-bold.woff2). It has no italic: nothing is
+   slanted. */
 @font-face { font-family: "Unifont Skin"; font-style: normal; font-weight: 400; font-display: block;
   src: url(fonts/unifont.woff2) format("woff2");
+  unicode-range: U+0000-04FF, U+1E00-1EFF, U+2000-22FF, U+2300-243F, U+2460-27BF, U+27C0-27FF, U+2900-297F, U+2B00-2BFF, U+FFFD; }
+@font-face { font-family: "Unifont Skin"; font-style: normal; font-weight: 700; font-display: block;
+  src: url(fonts/unifont-bold.woff2) format("woff2");
   unicode-range: U+0000-04FF, U+1E00-1EFF, U+2000-22FF, U+2300-243F, U+2460-27BF, U+27C0-27FF, U+2900-297F, U+2B00-2BFF, U+FFFD; }
 
 /* System Manual — a page from a 1984 system guide, in 1-bit. White paper
@@ -57,11 +62,12 @@
   --mn-button-default-down: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' shape-rendering='crispEdges'%3E%3Cpath d='M3 3h6v6H3zM3 0h6v1H3zM2 1h8v1H2zM1 2h10v1H1zM1 9h10v1H1zM2 10h8v1H2zM3 11h6v1H3zM0 3h3v6H0zM9 3h3v6H9z'/%3E%3C/svg%3E");
   /* A name tag: a 1-pixel outline with one-pixel corners (2px slices). */
   --mn-tag: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='6' height='6' shape-rendering='crispEdges'%3E%3Cpath fill='%23fff' d='M2 1h2v4H2zM1 2h4v2H1z'/%3E%3Cpath d='M2 0h2v1H2zM1 1h1v1H1zM4 1h1v1H4zM0 2h1v2H0zM5 2h1v2H5zM1 4h1v1H1zM4 4h1v1H4zM2 5h2v1H2z'/%3E%3C/svg%3E");
-  /* A check box and a radio button, drawn in pixels. */
-  --mn-check: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' shape-rendering='crispEdges'%3E%3Cpath fill='%23fff' d='M1 1h10v10H1z'/%3E%3Cpath d='M0 0h12v1H0zM0 11h12v1H0zM0 0h1v12H0zM11 0h1v12H11z'/%3E%3C/svg%3E");
-  --mn-check-on: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' shape-rendering='crispEdges'%3E%3Cpath fill='%23fff' d='M1 1h10v10H1z'/%3E%3Cpath d='M0 0h12v1H0zM0 11h12v1H0zM0 0h1v12H0zM11 0h1v12H11zM2 2h1v1H2zM3 3h1v1H3zM4 4h1v1H4zM5 5h1v1H5zM6 6h1v1H6zM7 7h1v1H7zM8 8h1v1H8zM9 9h1v1H9zM9 2h1v1H9zM8 3h1v1H8zM7 4h1v1H7zM6 5h1v1H6zM5 6h1v1H5zM4 7h1v1H4zM3 8h1v1H3zM2 9h1v1H2z'/%3E%3C/svg%3E");
-  --mn-radio: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' shape-rendering='crispEdges'%3E%3Cpath fill='%23fff' d='M4 1h4v10H4zM2 2h8v8H2zM1 4h10v4H1z'/%3E%3Cpath d='M4 0h4v1H4zM2 1h2v1H2zM8 1h2v1H8zM1 2h1v2H1zM10 2h1v2H10zM0 4h1v4H0zM11 4h1v4H11zM1 8h1v2H1zM10 8h1v2H10zM2 10h2v1H2zM8 10h2v1H8zM4 11h4v1H4z'/%3E%3C/svg%3E");
-  --mn-radio-on: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' shape-rendering='crispEdges'%3E%3Cpath fill='%23fff' d='M4 1h4v10H4zM2 2h8v8H2zM1 4h10v4H1z'/%3E%3Cpath d='M4 0h4v1H4zM2 1h2v1H2zM8 1h2v1H8zM1 2h1v2H1zM10 2h1v2H10zM0 4h1v4H0zM11 4h1v4H11zM1 8h1v2H1zM10 8h1v2H10zM2 10h2v1H2zM8 10h2v1H8zM4 11h4v1H4zM5 3h2v6H5zM3 5h6v2H3zM4 4h4v4H4z'/%3E%3C/svg%3E");
+  /* A check box and a radio button, drawn in pixels, as tall as a capital
+     (10px) so each stands on the label's baseline beside its letters. */
+  --mn-check: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='10' shape-rendering='crispEdges'%3E%3Cpath fill='%23fff' d='M1 1h8v8H1z'/%3E%3Cpath d='M0 0h10v1H0zM0 9h10v1H0zM0 0h1v10H0zM9 0h1v10H9z'/%3E%3C/svg%3E");
+  --mn-check-on: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='10' shape-rendering='crispEdges'%3E%3Cpath fill='%23fff' d='M1 1h8v8H1z'/%3E%3Cpath d='M0 0h10v1H0zM0 9h10v1H0zM0 0h1v10H0zM9 0h1v10H9zM2 2h1v1H2zM3 3h1v1H3zM4 4h1v1H4zM5 5h1v1H5zM6 6h1v1H6zM7 7h1v1H7zM7 2h1v1H7zM6 3h1v1H6zM5 4h1v1H5zM4 5h1v1H4zM3 6h1v1H3zM2 7h1v1H2z'/%3E%3C/svg%3E");
+  --mn-radio: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='10' shape-rendering='crispEdges'%3E%3Cpath fill='%23fff' d='M3 1h4v8H3zM2 2h6v6H2zM1 3h8v4H1z'/%3E%3Cpath d='M3 0h4v1H3zM1 1h2v1H1zM7 1h2v1H7zM1 2h1v1H1zM8 2h1v1H8zM0 3h1v4H0zM9 3h1v4H9zM1 7h1v1H1zM8 7h1v1H8zM1 8h2v1H1zM7 8h2v1H7zM3 9h4v1H3z'/%3E%3C/svg%3E");
+  --mn-radio-on: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='10' shape-rendering='crispEdges'%3E%3Cpath fill='%23fff' d='M3 1h4v8H3zM2 2h6v6H2zM1 3h8v4H1z'/%3E%3Cpath d='M3 0h4v1H3zM1 1h2v1H1zM7 1h2v1H7zM1 2h1v1H1zM8 2h1v1H8zM0 3h1v4H0zM9 3h1v4H9zM1 7h1v1H1zM8 7h1v1H8zM1 8h2v1H1zM7 8h2v1H7zM3 9h4v1H3zM4 3h2v4H4zM3 4h4v2H3z'/%3E%3C/svg%3E");
   /* Marching ants: 2 on, 2 off, round a group's box. */
   --mn-ants: repeating-linear-gradient(90deg, var(--mn-ink) 0 2px, transparent 2px 4px) top left / 100% 1px no-repeat,
     repeating-linear-gradient(90deg, var(--mn-ink) 0 2px, transparent 2px 4px) bottom left / 100% 1px no-repeat,
@@ -69,10 +75,6 @@
     repeating-linear-gradient(180deg, var(--mn-ink) 0 2px, transparent 2px 4px) top right / 1px 100% no-repeat;
   /* A window's shadow: solid, 4px down and right. */
   --mn-shadow: 4px 4px 0 var(--mn-ink);
-  /* Bold: the glyph struck again one pixel to the right (js/paint.js
-     draws the editor's bold with these too). */
-  --bold-weight: normal; --bold-shadow: 1px 0 currentColor;
-  --mn-bold: 1px 0 currentColor;
 
   /* Every face is the bitmap one, at its own size: the chrome, the
      buffers, the documents. The editor's zoom goes by whole steps. */
@@ -112,13 +114,24 @@
 .skin-manual :is(img, canvas, .picture) { image-rendering: pixelated; }
 .skin-manual svg { shape-rendering: crispEdges; }
 
-/* Emphasis is the glyph struck twice, never another face. */
+/* Emphasis is the font's bold. */
 .skin-manual :is(#topbar .brand, .float-title, .panel-dialog .panel-head .t, .wlabel.title, .wlabel.error, .ui-text.bold, .ui-list-row.header,
   .wtab.sel, .wdivider-title, .wsection legend, .wlabel.heading, .wtree-header, .wboard-head, .ui-text.settings-section,
   .md :is(h1, h2, h3, h4, h5, h6, .md-b), .doc-body :is(h1, h2, h3, h4, h5, h6), .doc-table th, .md .md-table th,
   .wbutton.primary, .ui-button.primary, .tab.active, .settings-badge.changed) {
-  font-weight: var(--bold-weight); text-shadow: var(--bold-shadow);
+  font-weight: bold;
 }
+/* Text starts on a whole pixel: the shared stylesheet's fractional gaps
+   and margins (in ch and em) are whole pixels here. */
+.skin-manual .wradio-option { gap: 8px; padding: 0 8px; }
+.skin-manual :is(.wtab, .wbutton) kbd { margin-left: 8px; }
+.skin-manual .whint kbd { margin-right: 8px; }
+.skin-manual .md .md-item { margin: 0; }
+.skin-manual .md .md-code { padding: 4px 8px; }
+.skin-manual .md :is(p, blockquote, .md-table, .md-code), .skin-manual .settings-desc p { margin: 0 0 8px; }
+.skin-manual .doc-li { padding-left: calc(var(--indent) * 8px); }
+.skin-manual .doc-body blockquote { padding-left: calc(var(--depth) * 16px + 4px); }
+.skin-manual .doc-more { margin-left: 8px; padding: 0 4px; }
 /* Headings are the text's size (16px) or twice it, never between. */
 .skin-manual :is(.md, .doc-body) :is(h2, h3, h4, h5, h6) { font-size: 16px; line-height: 24px; }
 .skin-manual :is(.md, .doc-body) h1 { font-size: 32px; line-height: 40px; }
@@ -213,6 +226,8 @@
 .skin-manual :is(.ui-input, .ui-textarea, .wfield, .wdropdown-value, .wcombo, .ui-select, #prompt input):focus {
   border-color: transparent; box-shadow: 0 0 0 1px var(--mn-ink) inset, 0 0 0 2px var(--mn-ink); outline: none; }
 .skin-manual .wfield { line-height: 16px; }
+/* A placeholder in plain ink (the browser's own is translucent grey). */
+.skin-manual ::placeholder { color: var(--mn-ink); opacity: 1; }
 /* A select's arrow: a pixel triangle at its end, not the platform's. */
 .skin-manual :is(.ui-select, .settings-control > .ui-select, .settings-bar .ui-select) { appearance: none; padding-right: 20px;
   background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='8' height='4' shape-rendering='crispEdges'%3E%3Cpath d='M0 0h7v1H0zM1 1h5v1H1zM2 2h3v1H2zM3 3h1v1H3z'/%3E%3C/svg%3E") right 4px center / 8px 4px no-repeat padding-box,
@@ -245,10 +260,11 @@
 .skin-manual .ui-toggle { border-radius: 0; font: 16px/16px var(--mono); color: var(--mn-ink); }
 .skin-manual .ui-toggle.on { background: var(--mn-ink); color: var(--mn-paper); border-color: var(--mn-ink); }
 /* Check boxes and radio buttons in pixels. */
+.skin-manual :is(.wtoggle, .ui-check, .wradio-option) { align-items: baseline; }
 .skin-manual :is(.wtoggle input[type=checkbox], .ui-check input[type=checkbox], .wtree-check) {
-  appearance: none; flex: none; width: 12px; height: 12px; margin: 0; background: var(--mn-check); }
+  appearance: none; flex: none; width: 10px; height: 10px; margin: 0; background: var(--mn-check); }
 .skin-manual :is(.wtoggle input[type=checkbox], .ui-check input[type=checkbox], .wtree-check):checked { background: var(--mn-check-on); }
-.skin-manual .wradio-option::before { width: 12px; height: 12px; border: 0; border-radius: 0; background: var(--mn-radio); }
+.skin-manual .wradio-option::before { width: 10px; height: 10px; border: 0; border-radius: 0; background: var(--mn-radio); }
 .skin-manual .wradio-option.on::before { background: var(--mn-radio-on); }
 .skin-manual .wradio:focus .wradio-option.on { border-color: transparent; outline: 1px dotted var(--mn-ink); }
 /* A key: a small square cap. */
@@ -268,6 +284,9 @@
 .skin-manual :is(.pane, .group-host) .tabs { background: var(--mn-stripes) content-box, var(--mn-paper);
   border-bottom: 1px solid var(--mn-ink); min-height: 24px; padding: 4px 8px; gap: 4px; align-items: center; }
 .skin-manual .dock-tabs { background: var(--mn-stripes) content-box, var(--mn-paper); border-bottom: 1px solid var(--mn-ink); padding: 4px 8px; gap: 4px; }
+/* A tab bar paints as a unit, as the buffer's rows do: its text lands on
+   whole pixels even in a split that starts on a half pixel. */
+.skin-manual :is(.pane .tabs, .group-host .tabs, .dock-tabs) { contain: paint; }
 .skin-manual .tab { padding: 0 8px; border: 0; color: var(--mn-ink); background: var(--mn-paper); line-height: 16px; }
 .skin-manual .tab.active { background: var(--mn-paper); color: var(--mn-ink); box-shadow: 0 0 0 1px var(--mn-ink); }
 .skin-manual .pane.active .tab.active, .skin-manual .group-host:has(.pane.active) > .tabs .tab.active { border-top: 0; background: var(--mn-ink); color: var(--mn-paper); box-shadow: none; }
@@ -398,3 +417,24 @@
 .skin-manual .ui-col.settings-scrim { background: var(--mn-screen); }
 .skin-manual .ui-col.settings-modal { border: 1px solid var(--mn-ink); border-radius: 0; box-shadow: var(--mn-shadow); background: var(--mn-paper); }
 .skin-manual .ui-row.settings-entry-head { border-bottom: 1px solid var(--mn-ink); }
+
+/* ---- whole pixels -------------------------------------------------------------- */
+/* What the shared layout centres or sizes by the window (50% and a
+   translate, vw) can land on a fraction of a pixel, and a 1-bit page then
+   smears; here each such box is placed on whole pixels. */
+.skin-manual .panel-dialog { --mn-w: min(820px, 92vw); --mn-x: round(down, calc((100vw - var(--mn-w)) / 2), 1px);
+  left: var(--mn-x); width: calc(100vw - 2 * var(--mn-x)); transform: none; top: round(down, 12vh, 1px); max-height: round(down, 70vh, 1px); }
+.skin-manual .panel-dialog:has(> .panel-body > .settings) { --mn-w: min(1120px, 94vw); top: round(down, 7vh, 1px);
+  height: round(down, 82vh, 1px); max-height: round(down, 82vh, 1px); }
+.skin-manual #prompt { --mn-w: min(700px, 90vw); --mn-x: round(down, calc((100vw - var(--mn-w)) / 2), 1px);
+  left: var(--mn-x); width: calc(100vw - 2 * var(--mn-x)); transform: none; }
+.skin-manual :is(#left-dock, #sidebar, #right-dock).drawer { max-width: round(down, 85vw, 1px); }
+.skin-manual.layout-narrow :is(#left-dock, #sidebar, #right-dock).drawer { width: round(down, 85vw, 1px); }
+.skin-manual #left-dock.drawer:has(~ #sidebar.drawer) { bottom: auto; height: round(down, 50%, 1px); }
+.skin-manual #left-dock.drawer ~ #sidebar.drawer { top: round(down, 50%, 1px); }
+/* The status bar's facts keep their width (a shrunk one is a fraction
+   wide); what has no room is cut at the bar's end. */
+.skin-manual #status-right, .skin-manual :is(#status-left, #status-right) > span { flex-shrink: 0; }
+/* Text centred or set in a column the layout divides (a title on its
+   plate, a panel's controls) paints on whole pixels. */
+.skin-manual :is(.panel-head .t, .float-title, .wlabel, .wline, .wradio-option, .wtoggle, .wbutton, .wdropdown-value, .wtab, .ui-button, .wdivider-title, .ui-text, .menu-item, .mtop, #ws-name, #topbar .hint, #skin-btn) { contain: paint; }

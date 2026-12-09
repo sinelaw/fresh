@@ -1108,11 +1108,8 @@ the skin sets them. A plugin's panel (`.wpanel`) sets its own from them:
 font), `--w-mono` and `--w-mono-size` for what it lays out in cells or what
 is typed (raw rows, lists, trees, fields); a skin can set either pair on
 `.wpanel`. A font can come with the skin: an `@font-face` whose
-`src` is a file in its folder, as Bridge bundles Antonio. How the buffers' and
-plugins' drawn text shows bold and inline code is the skin's too:
-`--bold-weight` (default `bold`) and `--bold-shadow` (default none: a
-bitmap face can strike its glyph twice, `1px 0 currentColor`), and
-`--code-size` (inline code's size in a document, default `.88em`).
+`src` is a file in its folder, as Bridge bundles Antonio. Inline code's size in a
+document's drawn text is the skin's too: `--code-size` (default `.88em`).
 
 **Rows.** The client's own lists and trees (`.ui-list`: the explorer,
 Settings' pages, the key bindings) are laid out by the page at a fixed
