@@ -7,7 +7,7 @@
 
 import { PluginPanel } from "./widget_runtime.js";
 import { CompositeIn } from "./composite.js";
-import { bindingsOf, keyText, actionOf } from "./keymap.js";
+import { bindingsOf, keyText, actionOf, WEB_KEYS } from "./keymap.js";
 import { rpcIn } from "./rpc.js";
 import { listOf, found, some, none } from "./maybe.js";
 
@@ -21,8 +21,9 @@ const FIELD_KEYS = new Set(["C-a", "C-c", "C-v", "C-x", "C-z", "C-S-z", "C-y", "
 const KEY_NAMES = new Map([["ArrowUp", "Up"], ["ArrowDown", "Down"], ["ArrowLeft", "Left"], ["ArrowRight", "Right"], [" ", "Space"], ["Escape", "Esc"]]);
 
 // The commands a focused terminal leaves to the editor (their keys): its
-// toggle, moving between tabs, and the workspaces'.
-const TERMINAL_COMMANDS = new Set(["terminal.toggle", "view.nextTab", "view.prevTab", "orchestrator.focus"]);
+// toggle, moving between tabs, and the workspaces' (the dock, and the
+// switcher: an agent's terminal is where Alt+Q is pressed most).
+const TERMINAL_COMMANDS = new Set(["terminal.toggle", "view.nextTab", "view.prevTab", "orchestrator.focus", "workspace.next", "workspace.previous"]);
 
 // A key as the keymap names it: its key and code, and whether Shift, Ctrl
 // (or Meta) and Alt were held.
@@ -50,6 +51,26 @@ export function keyNamed(key, code, shiftKey, ctrlKey, altKey) {
 /** function typedBy(key: String, ctrlKey: Boolean, altKey: Boolean) => String */
 export function typedBy(key, ctrlKey, altKey) {
   return [...key].length === 1 && !ctrlKey && !altKey ? key : "";
+}
+// A key as bound (`bound`: whether a binding names a key): its name, but
+// an Alt+letter that typed a character no binding names (macOS's Option:
+// Option+Q types "œ") is the letter's key where the client's own keys
+// bind it (`WEB_KEYS`: Alt+Q, the workspace switcher). Nothing else moves:
+// Option typing a character (Option+L's "@" on a German Mac), a dead key
+// (Option+E's accent) and AltGr (Ctrl with Alt) stay what they type.
+/** function keyBound(
+ *   key: String,
+ *   code: String,
+ *   shiftKey: Boolean,
+ *   ctrlKey: Boolean,
+ *   altKey: Boolean,
+ *   bound: (String) => Boolean,
+ * ) => String */
+export function keyBound(key, code, shiftKey, ctrlKey, altKey, bound) {
+  const k = keyNamed(key, code, shiftKey, ctrlKey, altKey);
+  if (!altKey || ctrlKey || key === "Dead" || !/^Key[A-Z]$/.test(code) || /^[a-zA-Z]$/.test(key) || bound(k)) return k;
+  const at = keyNamed(code.slice(3).toLowerCase(), code, shiftKey, ctrlKey, altKey);
+  return WEB_KEYS[at] !== undefined && bound(at) ? at : k;
 }
 /** function keyName(e: DomEvent<El>) => String */
 function keyName(e) { return keyNamed(e.key, e.code, e.shiftKey, e.ctrlKey || e.metaKey, e.altKey); }
@@ -104,7 +125,7 @@ export class Keyboard {
   panelKey(e) {
     const t = e.target;
     if (t === this.editor.input() || t.closest(".xterm") !== null) return false;
-    const k = keyName(e);
+    const k = this.nameOf(e);
     if (!(e.ctrlKey || e.altKey || e.metaKey || /^F\d+$/.test(e.key))) return false;
     if (t.matches("input, textarea, select, [contenteditable]") && FIELD_KEYS.has(k)) return false;
     for (const cmd of found(this.keymap().get(k))) { this.editor.run(cmd); return true; }
@@ -116,7 +137,7 @@ export class Keyboard {
   // moving between tabs and workspaces; and `terminalKeys`). True: it took
   // the key.
   terminalKey(e) {
-    const k = e.type === "keydown" ? keyName(e) : "";
+    const k = e.type === "keydown" ? this.nameOf(e) : "";
     for (const cmd of found(this.keymap().get(k))) {
       if (!TERMINAL_COMMANDS.has(cmd) && !this.terminalKeys.has(k)) return false;
       e.preventDefault();
@@ -129,10 +150,14 @@ export class Keyboard {
   /** method passKey(key: String) => Undefined */
   passKey(key) { this.terminalKeys.add(key); }
 
+  // Key event `e` as the bindings name it (`keyBound`).
+  /** method nameOf(e: DomEvent<El>) => String */
+  nameOf(e) { return keyBound(e.key, e.code, e.shiftKey, e.ctrlKey || e.metaKey, e.altKey, (k) => this.keymap().has(k) || this.bindings.prefixes.has(k)); }
+
   // A key pressed in the editor.
   onKey(e) {
     if (["Control", "Shift", "Alt", "Meta"].includes(e.key)) return;
-    const k = keyName(e);
+    const k = this.nameOf(e);
     // A chord being typed takes the key, as the editor's does: the chord
     // runs its command, waits for another key, or ends (the key with it).
     for (const held of listOf(this.chord)) {

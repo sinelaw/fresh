@@ -7,7 +7,7 @@ import { setClass, escapeHtml } from "./dom.js";
 import { layoutOf, measuring, layoutKey, rowsFrom, blockRows, blockOf, ignoreMark, applies, active, columnIn, byteAtColumn, rowEndOf } from "./layout.js";
 import { RowIndex, rowStart, settledTop, rowsDown, rowsUp, earlier, textPlace, columnStart, columnOf, fractionOf, topAtFraction, lineRows, rowsAbove, rowsInto } from "./rows.js";
 import { byteLen } from "./utf8.js";
-import { clustersAround, widthFrom, wordCharAt, isPrintable } from "./clusters.js";
+import { clustersAround, widthFrom, wordCharAt, cellHtml } from "./clusters.js";
 import { shiftPos } from "./ot.js";
 import { ENSURE_AFTER, terminalOf, filePath } from "./buffer.js";
 import { color, themed } from "./highlight.js";
@@ -85,7 +85,7 @@ function rowHtml(cls, fill, cells, col0) {
   const runs = [];
   for (const c of cells) {
     const key = c.style === EMPTY ? "" : styleKey(c.style);
-    const html = isPrintable(c.ch) ? escapeHtml(c.ch) : `<span class="cl w${Math.min(c.w, 2)}">${escapeHtml(c.ch)}</span>`;
+    const html = cellHtml(c.ch, c.w);
     const last = runs.at(-1);
     if (last !== undefined && last.key === key) last.html += html;
     else runs.push({ key, style: c.style, html });
@@ -134,6 +134,23 @@ const NO_FRAME = null;
 
 // Pane surfaces made so far for widget panels (each a new id).
 let widgetSurfaces = 0;
+
+// What a split last drew, for a miniature of it (the workspace gallery,
+// gallery.js): its text rows' and gutter rows' HTML as drawn, the
+// gutter's width and where the text starts (in px) and a cell's width; or
+// the terminal it shows (a list of at most one id). A split that drew no
+// rows (nothing shown, a plugin's panel, a document, text still loading)
+// has neither.
+/** type PanePicture = {
+ *   rows: String[],
+ *   gutter: String[],
+ *   gutterW: Number,
+ *   left: Number,
+ *   cw: Number,
+ *   terminal: Number[],
+ * } */
+/** function noPicture() => PanePicture */
+export function noPicture() { return { rows: [], gutter: [], gutterW: 0, left: 0, cw: 0, terminal: [] }; }
 
 // A <div> of class `cls` holding `kids`.
 function div(cls, kids) {
@@ -340,6 +357,7 @@ export function copyTab(v, to, index) {
  *   compositeOf: (Buffer) => CompositeView[],
  *   compositeSyntax: (CompositeView, Number, Number) => Span[],
  *   mouseClick: (Pane, Buffer, Number | Null, MouseAt) => Undefined,
+ *   drawn: (Pane) => Undefined,
  * } */
 
 // A press on a pane: where (the page's coordinates), its button, and
@@ -434,6 +452,9 @@ export class Pane {
     this.rowsDrawn = [];
     this.gutterDrawn = [];
     this.drawn = { rulers: "", carets: "", pictures: "", cw: 0 };
+    // What it drew last, as data (`PanePicture`).
+    /** this.picture: PanePicture */
+    this.picture = noPicture();
     // Sizes come from a ResizeObserver, never read while drawing: reading
     // layout after writing rows would force a synchronous reflow.
     this.size = { w: 0, h: 0, sb: 0 };
@@ -477,6 +498,10 @@ export class Pane {
 
   listen() {
     new ResizeObserver(() => {
+      // Taken off the page (its window hidden: another is shown), it keeps
+      // the size and the rows it was drawn at: what a miniature of its
+      // window shows (gallery.js), and what it is shown at again.
+      if (!this.surfaceEl.isConnected) return;
       this.size = { w: this.surfaceEl.clientWidth, h: this.surfaceEl.clientHeight, sb: this.scrollbarEl.clientHeight };
       this.scheduleRender();
     }).observe(this.surfaceEl);
@@ -997,7 +1022,14 @@ export class Pane {
     this.render();
   }
 
+  // Draw it, then say what it drew (`picture`).
   render() {
+    this.picture = noPicture();
+    this.draw();
+    this.editor.drawn(this);
+  }
+
+  draw() {
     if (this.shown.length === 0) { this.editor.unmountTerminal(this.termEl); this.clearRows(); return; }
     const v = this.shown[0];
     const buf = v.buf;
@@ -1005,7 +1037,12 @@ export class Pane {
     setClass(this.surfaceEl, "pinned", !v.opts.scrollable);
     // Where it is scrolled to, and how big: told as it is drawn.
     this.editor.viewport(this, v);
-    for (const id of terminalOf(buf.source)) { this.editor.mountTerminal(id, this.termEl, this.active); this.editor.updateStatus(); return; }
+    for (const id of terminalOf(buf.source)) {
+      this.picture = { rows: [], gutter: [], gutterW: 0, left: 0, cw: 0, terminal: [id] };
+      this.editor.mountTerminal(id, this.termEl, this.active);
+      this.editor.updateStatus();
+      return;
+    }
     this.editor.unmountTerminal(this.termEl);
     const panel = this.editor.widgetPanel(buf);
     for (const p of this.panelShown) if (!panel.includes(p)) p.hide(this.panelEl);
@@ -1131,6 +1168,7 @@ export class Pane {
     if (!sameDrawn(gutEls, this.gutterDrawn)) this.gutterEl.replaceChildren(...gutEls.map((d) => d.el));
     this.rowsDrawn = textEls;
     this.gutterDrawn = gutEls;
+    this.picture = { rows: textEls.map((d) => d.html), gutter: gutEls.map((d) => d.html), gutterW: g.gutter * cw, left, cw, terminal: [] };
     // Rulers, and indentation guides: a line at each indent level inside a
     // line's leading whitespace (a blank line takes the next line's).
     let guides = "";

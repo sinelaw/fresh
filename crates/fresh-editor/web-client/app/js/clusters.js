@@ -10,6 +10,7 @@
 // text at a time, never a whole long line on the keystroke.
 
 import { listOf } from "./maybe.js";
+import { escapeHtml } from "./dom.js";
 import { isHigh, isLow, pairAt, loneByteAt } from "./utf8.js";
 import { Wasm, withText } from "./wasm.js";
 
@@ -39,6 +40,11 @@ function measuredClusters(words) { return { n: words.length / 3, ascii: false, w
 const PRINTABLE = /^[\x20-\x7e]*$/;
 /** function isPrintable(text: String) => Boolean */
 export function isPrintable(text) { return PRINTABLE.test(text); }
+// A cell's HTML: one printable ASCII character as itself, anything else in
+// a box `width` columns wide (at most two), so a fallback font that draws
+// it wider cannot move the columns after it (style.css `.cl`).
+/** function cellHtml(text: String, width: Number) => String */
+export function cellHtml(text, width) { return isPrintable(text) ? escapeHtml(text) : `<span class="cl w${Math.min(width, 2)}">${escapeHtml(text)}</span>`; }
 
 // The clusters of `text`, the last of which may continue past its end. A
 // unit drawn as its byte (`drawnByteAt`) is a cluster of its own,

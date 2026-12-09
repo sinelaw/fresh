@@ -89,6 +89,7 @@ const TARGETS = new Set(ACTIONS.values());
 /** const WEB_KEYS: Dict<String> */
 export const WEB_KEYS = {
   "C-M-t": "skin.next", "C-S-l": "select.allOccurrences", "C-M-Left": "select.shrink",
+  "M-q": "workspace.next", "M-S-q": "workspace.previous",
   "C-=": "view.zoomIn", "C-+": "view.zoomIn", "C--": "view.zoomOut", "C-0": "view.zoomReset",
 };
 // The clipboard's keys are the browser's own: bound to the clipboard's

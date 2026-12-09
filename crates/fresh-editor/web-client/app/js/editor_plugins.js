@@ -32,7 +32,7 @@ import { PluginPanel, WidgetRuntime } from "./widget_runtime.js";
 import { CompositeView, CompositeIn, Composites } from "./composite.js";
 import { plainStyle } from "./paint.js";
 import { bytesOf } from "./pictures.js";
-import { newScope, setEditor, runIn, handlerOf, callHook, callBare, newHandlerNames, nameHandler, handlerNamed, viewOf, parsed } from "#plugin-scope";
+import { newScope, setEditor, runIn, handlerOf, callHook, callBare, newHandlerNames, nameHandler, handlerNamed, viewOf, parsed, hostApi } from "#plugin-scope";
 
 // Pictures programs drew kept for their handles (the editor's
 // `MAX_CAPTURED`); a placed picture's blank lines come first among its
@@ -849,6 +849,12 @@ export class EditorPlugins {
   // one this page shows.
   /** method activeWindow() => WindowId */
   activeWindow() { return this.front.at(0) ?? windowOf(this.editor); }
+
+  // An API the page offers the plugins under `name` (`getPluginApi`), as
+  // a plugin's export is: the Orchestrator's dock finds the page's
+  // workspace gallery this way, and offers it where the page has one.
+  /** method offerApi(name: String, api: {open: () => Undefined}) => Undefined */
+  offerApi(name, api) { this.pluginApis.set(name, hostApi(api)); }
 
   // Put window `id` in front (`setActiveWindow`): the page shows it once
   // the plugins' work in flight is done; back to the one shown, it stays.

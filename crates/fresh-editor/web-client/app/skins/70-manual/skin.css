@@ -161,6 +161,10 @@
 .skin-manual #main { padding: 8px 12px 12px 8px; gap: 12px; }
 .skin-manual :is(#left-dock, #sidebar, #work) { background: var(--mn-paper); border: 1px solid var(--mn-ink); box-shadow: var(--mn-shadow); }
 .skin-manual :is(#right-dock, #bar, #dock) { background: var(--mn-paper); border-color: var(--mn-ink); }
+/* The Orchestrator's column is as wide as its action row in the bitmap
+   font (+ New, Board, Gallery, / search: 8px a character, each button
+   padded), so none of it is cut off; a width the user drags is kept. */
+.skin-manual #left-dock { width: 336px; }
 /* A column in the drawer is a window over the desk too. */
 .skin-manual :is(#left-dock, #sidebar, #right-dock).drawer { box-shadow: var(--mn-shadow); border: 1px solid var(--mn-ink); }
 .skin-manual .drawer-scrim { background: var(--mn-screen); }

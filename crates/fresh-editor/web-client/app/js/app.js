@@ -41,7 +41,8 @@ import { CopyPaste, copyText, UNHELD_COPY } from "./clipboard.js";
 import { DocFormat } from "./doc_format.js";
 import { FileOpening } from "./file_opening.js";
 import { pickAmong } from "./palette.js";
-import { leaf, fork, paneAt, forkAt, panesOf, leavesOf, everyPaneOf, withSplitBy, without, shownTree } from "./splits.js";
+import { windowPreview } from "./gallery.js";
+import { leaf, fork, paneAt, forkAt, panesOf, leavesOf, everyPaneOf, withSplitBy, without, shownTree, sidesFlex } from "./splits.js";
 import { UnsavedMarks } from "./unsaved.js";
 import { ViewStates } from "./view_state.js";
 import { Chrome } from "./chrome.js";
@@ -463,6 +464,20 @@ export class App {
     return w;
   }
 
+  // Workspace `id`'s miniature for the gallery (gallery.js): its window's
+  // splits as they last drew, at the size they were laid out at (none: the
+  // page has not shown it, so has nothing drawn of it).
+  /** method previewOf(id: WindowId) => Preview[] */
+  previewOf(id) {
+    return found(this.windows.get(id)).filter((w) => w.started).map((w) => windowPreview({
+      id: w.id,
+      layoutTree: w.layoutTree,
+      activePane: w.activePane,
+      maximized: this.maximizedIn(w),
+      screen: (t) => w.terminals.screen(t),
+    }));
+  }
+
   // Show workspace `id`'s window in place of the one shown, the page
   // staying as it is: made and started the first time, else as it was
   // left (its documents, unsaved edits, cursors and scroll, splits and
@@ -585,9 +600,13 @@ export class App {
   // than one split, the active one (one split at a time on a phone; the
   // window's own is kept for a wide one).
   /** method maximizedShown() => Pane[] */
-  maximizedShown() {
-    if (narrowWindow() && panesOf(this.win.layoutTree).length > 1) return [this.win.activePane];
-    return this.win.maximized;
+  maximizedShown() { return this.maximizedIn(this.win); }
+  // The split window `w` shows alone (a list of at most one): its
+  // maximized one, or in a narrow window its active one (one at a time).
+  /** method maximizedIn(w: EditorWindow) => Pane[] */
+  maximizedIn(w) {
+    if (narrowWindow() && panesOf(w.layoutTree).length > 1) return [w.activePane];
+    return w.maximized;
   }
 
   // The buffer active in the window shown, announced to the plugins, as
@@ -731,18 +750,15 @@ export class App {
       b.open("div", key, `split ${f.dir}`);
       b.style("flex", flex);
       b.on("resize", (e) => { this.win.splitSizes.set(key, x ? e.targetWidth : e.targetHeight); });
-      // One side a number of rows (or columns): it keeps them, the other
-      // takes the rest, and there is no sash.
-      for (const fixed of size.fixed) {
-        const basis = `0 0 calc(${fixed.cells} * var(${x ? "--cw" : "--lh"}))`;
-        this.layoutView(b, f.a, `${key}a`, fixed.side === "a" ? basis : "1 1 0");
-        this.layoutView(b, f.b, `${key}b`, fixed.side === "a" ? "1 1 0" : basis);
+      const grow = sidesFlex(f);
+      // One side a number of rows (or columns): there is no sash.
+      if (size.fixed.length > 0) {
+        this.layoutView(b, f.a, `${key}a`, grow.a);
+        this.layoutView(b, f.b, `${key}b`, grow.b);
         b.close();
         return;
       }
-      // Grow factors in thousandths: they sum past one, so a side left
-      // alone (its sibling hidden by a maximized split) fills the split.
-      this.layoutView(b, f.a, `${key}a`, `${size.ratio * 1000} 1 0`);
+      this.layoutView(b, f.a, `${key}a`, grow.a);
       // Its sash moves the line between them; the panes redraw at their
       // new sizes (each observes its own).
       sashView(b, {
@@ -762,7 +778,7 @@ export class App {
           this.win.memory.remember();
         },
       });
-      this.layoutView(b, f.b, `${key}b`, `${(1 - size.ratio) * 1000} 1 0`);
+      this.layoutView(b, f.b, `${key}b`, grow.b);
       b.close();
     }
   }

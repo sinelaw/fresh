@@ -16,7 +16,7 @@ import { rpc, rpcIn, failure } from "./rpc.js";
 import { escapeHtml } from "./dom.js";
 import { themed } from "./highlight.js";
 import { synAt } from "./paint.js";
-import { isPrintable } from "./clusters.js";
+import { cellHtml } from "./clusters.js";
 import { listOf, found, some, none } from "./maybe.js";
 
 // What is done to a composite before its frame is made.
@@ -63,12 +63,6 @@ function runHtml(html, fg, bg) {
 /** function run(text: String, fg: String | Null, bg: String | Null) => String */
 function run(text, fg, bg) { return runHtml(escapeHtml(text), fg, bg); }
 
-// A cell's text as HTML: a printable ASCII character as it is, any other
-// in a box exactly its columns wide (as a row draws a cluster).
-/** function cellHtml(c: CompositeCell) => String */
-function cellHtml(c) {
-  return isPrintable(c.text) ? escapeHtml(c.text) : `<span class="cl w${Math.min(c.width, 2)}">${escapeHtml(c.text)}</span>`;
-}
 
 // Pane `pane` of row `r` as HTML: its line number in the gutter, then its
 // cells, each in its syntax colour on the row's (or the cursor row's)
@@ -116,7 +110,7 @@ function paneCells(f, r, pane, cursorHere, ground, spans) {
     const fg = cursor ? "var(--bg)" : syn.fg;
     const bg = cursor ? "var(--fg)" : c.selected ? selBg : c.changed && hl !== null ? hl : syn.bg ?? ground;
     if (fg !== pfg || bg !== pbg) { flush(); pfg = fg; pbg = bg; }
-    pending += cellHtml(c);
+    pending += cellHtml(c.text, c.width);
   }
   flush();
   // The blank rest of the pane, the cursor in it when it is past the text.

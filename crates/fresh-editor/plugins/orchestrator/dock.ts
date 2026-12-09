@@ -2384,6 +2384,10 @@ export function routeDockEvent(dk: DockUi, e: WidgetEvt): boolean {
     editor.getPluginApi("workboard")?.open();
     return true;
   }
+  if (e.event_type === "activate" && e.widget_key === "open-gallery") {
+    (editor.getPluginApi("workspace-gallery") as { open(): void } | null)?.open();
+    return true;
+  }
   if (e.event_type === "activate" && e.widget_key === "new-session") {
     {
       // `+ New` goes straight to the dialog — a centered modal in its

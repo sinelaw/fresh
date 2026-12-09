@@ -1609,13 +1609,18 @@
 // `commands` (those of the editor's action of that name).
 /** type MenuPlace = {after: Boolean, name: String, commands: String[]} */
 // What terminals ask of the editor (terminal.js): to take a key pressed
-// in a terminal (true: it did), and that a terminal's label changed or a
-// terminal appeared (another client opened it).
+// in a terminal (true: it did), that a terminal's label changed or a
+// terminal appeared (another client opened it), and that its screen
+// changed (what it was written has been drawn into its buffer).
+// A terminal's screen as a miniature draws it (gallery.js): its rows'
+// HTML and the colours it is drawn on and in.
+/** type TermScreen = {rows: String[], background: String, foreground: String} */
 /** type TerminalsEditor = {
  *   key: (DomEvent<El>) => Boolean,
  *   changed: (Number) => Undefined,
  *   appeared: (Number) => Undefined,
  *   typed: () => Undefined,
+ *   wrote: (Number) => Undefined,
  * } */
 // What the palette asks of the editor (palette.js): where the active view
 // is, go to a line (from 0), the commands, buffers, root and recent files
