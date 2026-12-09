@@ -209,6 +209,13 @@ pub const BASH_GRAMMAR: &str = include_str!("../../grammars/bash.sublime-syntax"
 /// catastrophically on interpolated strings such as
 /// `$"{v:F2} {F(v):F2} {G(v):F2}"`, stalling every keystroke (issue #3667).
 pub const CSHARP_GRAMMAR: &str = include_str!("../../grammars/csharp.sublime-syntax");
+/// Embedded Markdown grammar. Like Bash, this is the grammar syntect bundles
+/// (sublimehq/Packages at syntect's pinned commit) with one fix: a fenced code
+/// block's language name was matched as `[\w-]*`, so ```` ```c++ ```` coloured
+/// only the `c`, and `c++`, `c#` and `f#` blocks were highlighted as whatever
+/// `c` or `f` named rather than C++, C# or F# (issue #3885). Added after the
+/// defaults so it shadows them.
+pub const MARKDOWN_GRAMMAR: &str = include_str!("../../grammars/markdown.sublime-syntax");
 /// Embedded C++ grammar. Shadows the one syntect bundles, which predates the
 /// C++11/20 contextual keywords: `final`, `requires`, `concept`, `consteval`
 /// and `co_await`/`co_return`/`co_yield` appear nowhere in it, so no theme
@@ -798,6 +805,17 @@ impl GrammarRegistry {
             }
             Err(e) => {
                 tracing::warn!("Failed to load embedded C# grammar: {}", e);
+            }
+        }
+
+        // Markdown grammar (shadows syntect's bundled one, see MARKDOWN_GRAMMAR)
+        match SyntaxDefinition::load_from_str(MARKDOWN_GRAMMAR, true, Some("Markdown")) {
+            Ok(syntax) => {
+                builder.add(syntax);
+                tracing::debug!("Loaded embedded Markdown grammar");
+            }
+            Err(e) => {
+                tracing::warn!("Failed to load embedded Markdown grammar: {}", e);
             }
         }
 
@@ -2400,6 +2418,37 @@ mod tests {
                      not syntect's bundled one"
                 );
             }
+        }
+    }
+
+    /// Like Bash, Markdown is vendored (`MARKDOWN_GRAMMAR`) to replace
+    /// syntect's bundled grammar (issue #3885). Both are named "Markdown", so
+    /// check that `.md` reaches the vendored one — recognised by its
+    /// `fresh_vendored` marker variable — through both the runtime builder
+    /// (`default`) and the build-time packdump (`defaults_only`), and that the
+    /// catalog lists Markdown once.
+    #[test]
+    fn test_vendored_markdown_grammar_shadows_the_bundled_one() {
+        for (path, registry) in [
+            ("default", Arc::new(GrammarRegistry::default())),
+            ("defaults_only", GrammarRegistry::defaults_only()),
+        ] {
+            let entries = registry
+                .catalog()
+                .iter()
+                .filter(|entry| entry.display_name == "Markdown")
+                .count();
+            assert_eq!(entries, 1, "{path}: the catalog should list Markdown once");
+
+            let syntax_set = registry.syntax_set();
+            let markdown = syntax_set
+                .find_syntax_by_extension("md")
+                .expect("`.md` should resolve to a Markdown grammar");
+            assert!(
+                markdown.variables.contains_key("fresh_vendored"),
+                "{path}: `.md` should resolve to the vendored Markdown grammar, \
+                 not syntect's bundled one"
+            );
         }
     }
 

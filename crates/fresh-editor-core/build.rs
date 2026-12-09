@@ -276,6 +276,10 @@ fn generate_syntax_packdump(
         // Shadows syntect's bundled C# grammar, whose format-spec rule
         // backtracks catastrophically on interpolated strings (issue #3667).
         ("src/grammars/csharp.sublime-syntax", "C#"),
+        // Shadows syntect's bundled Markdown grammar (the same file, vendored
+        // from the revision syntect ships, plus a fence language name that
+        // takes `+` and `#`, so ```c++ and ```c# work, issue #3885).
+        ("src/grammars/markdown.sublime-syntax", "Markdown"),
         // Shadow syntect's bundled C/C++ pair, which predates the C++11/20
         // contextual keywords (`final`, `requires`, `concept`, `co_return`, …).
         // Both come after the defaults so they win syntect's reverse-order
