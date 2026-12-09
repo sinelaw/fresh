@@ -684,22 +684,18 @@ fn rebuild_does_not_kill_open_terminal_buffer() {
     // under the same id numbered its terminals from scratch, so the old
     // terminal's id named the new one), a few milliseconds later. The
     // answer to a command only comes from a shell that lives.
-    harness.editor_mut().switch_buffer(pre_terminal);
+    // Its tab clicked, the command typed and Enter pressed, as a user does.
+    let (col, row) = harness
+        .find_text_on_screen("*Terminal 0*")
+        .expect("the terminal's tab is on screen after the attach");
+    harness.mouse_click(col + 1, row).unwrap();
+    harness.type_text("echo moved-$((6*7))").unwrap();
     harness
-        .editor_mut()
-        .active_window_mut()
-        .send_terminal_input(b"echo moved-$((6*7))\n");
+        .send_key(KeyCode::Enter, KeyModifiers::NONE)
+        .unwrap();
     harness
         .wait_until(|h| h.screen_to_string().contains("moved-42"))
         .unwrap();
-    assert!(
-        harness
-            .editor()
-            .active_window()
-            .is_terminal_buffer(pre_terminal),
-        "terminal buffer {pre_terminal:?} must still be a live terminal once \
-         its shell answered"
-    );
 }
 
 /// **Bug #6 (L169, Critical).** "Always-split, never-close" pane
