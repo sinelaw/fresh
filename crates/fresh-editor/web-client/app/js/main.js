@@ -126,6 +126,8 @@ async function main() {
     retitle: () => { chrome.mark(); },
     terminals: (id, states) => { for (const w of found(app.windows.get(id))) w.terminals.states(states); },
     removed: (id) => {
+      // Its documents went with it: no view's state is written there now.
+      viewStates.gone(id);
       if (id === app.win.id) editorPlugins.viewedClosed().catch((e) => { app.report(`switching workspaces: ${failure(e)}`); });
       else app.forgetWindow(id);
     },
