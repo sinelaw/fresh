@@ -1,5 +1,45 @@
 # Release Notes
 
+## 0.5.11
+
+For live updates on Fresh, [follow me on X](https://x.com/TheNoamLewis).
+
+> Most config options below can be changed in the **Settings UI** - run **Open Settings** from the command palette (`Ctrl+P`).
+
+### Features
+
+* **Alt+Click adds or removes a cursor** (#3925, requested by @erikbjur in #3923)
+* **Workboard: named, Trello-style boards** - cards from any backend, dragged between columns; a quieter look that matches the editor theme; and a confirmation before opening a card outside the editor (#3919, #3918)
+* **Git conflict markers are highlighted** instead of breaking the file's syntax colours, and each side of a conflict gets its own background (#3910, reported by @yairchu; #3912)
+* **Dev containers: Rebuild Without Cache**, with the build log streaming on Windows and Cancel stopping the whole build (#3949)
+* **Folding blocks larger than 800 KB** now works, up to a 2 MB limit that the status bar reports (#3842, reported by @pro-tard; #3936)
+* **Plugins can show a confirmation dialog**, and the `mouse_click` hook reports every modifier and right/middle clicks (#3932, reported by @milanpanic2; #3919, #3943)
+
+### Bug Fixes
+
+* **Mouse clicks no longer freeze while a plugin is busy** (#3922, reported by @elfzweik; #3924)
+* **Dev-container terminal opens on Windows** when `docker` is only on the editor's PATH (#3949)
+* **`--config` saves go to the given file** instead of a config that is never read (#3851, reported by @BrettKinny; #3937)
+* **Keymap, cursor-style and locale pickers save only their own setting** instead of copying the whole config into `config.json` (#3946)
+* **Restarting after the daemon was killed** recovers the session instead of failing with "Connection refused" (#3946)
+* **Git commands work with a terminal tab focused** (#3921, reported by @JKGeovision; #3937)
+* **Quick Open lists project files before gitignored ones** (#3854, reported by @asukaminato0721; #3941)
+* **File browser clears its filter when entering a folder** (#3874, reported by @JKGeovision; #3941)
+* **Highlighting fixes** - Nix indented strings, Racket keywords, and a viewport left uncoloured when the parse window split a character (#3852, #3871, #3872, reported by @asukaminato0721; #3938)
+* **F1/F2/F4 work under the kitty keyboard protocol** (#3915, reported by @jackens; #3940)
+* **Global menu shortcuts no longer override buffer bindings** in Markdown buffers (#3858, reported by @gaojunran; #3940)
+* **Empty-workspace hint shows the active keymap's keys** (#3931, reported by @hossamdash; #3940, #3946)
+* **LSP Rename prompt no longer closes on mouse motion** (#3916, reported by @jackens; #3943)
+* **Markdown dual mode: clicks in the source pane land correctly** (#3877, reported by @WhiteGiverMa; #3943)
+* **Whitespace and wrap fixes** - new virtual buffers honour Show Whitespace, wrap indents aren't drawn as whitespace and use the buffer's tab size, and clicks in a hanging indent land correctly (#3926, reported by @MuellerSeb; #3841, reported by @pro-tard; #3942, #3946)
+* **Fold and cursor fixes** - the caret stays out of collapsed folds, and Up/Down keeps the clicked column on wrapped rows (#3946)
+* **256-colour mode leaves terminal images' colours intact** (#3914)
+* **Workboard fixes** - folded groups stay folded, dropping a card that can't be filed says why, finished agents show ✓ reliably, background Claude sessions aren't listed twice, and each project numbers its worktrees from 1 (#3901, #3939)
+
+### Internals
+
+* **Reworked file and terminal handling under the hood**; serde_json updated for RUSTSEC-2026-0649; test reliability fixes (#3917, #3947, #3953)
+
 ## 0.5.10
 
 For live updates on Fresh, [follow me on X](https://x.com/TheNoamLewis).
@@ -35,7 +75,6 @@ For live updates on Fresh, [follow me on X](https://x.com/TheNoamLewis).
 * **Claude Code agents show the state Claude reports** - a waiting agent shows as waiting within a couple of seconds, with Claude's reason (such as "permission prompt"), instead of reading as working for its first minutes; finished agents no longer flicker; and an agent no longer stays stuck on waiting after Claude Code's first-run screens (#3901, #3902)
 * **Workboard fixes** - a card that can't be opened keeps the board open and says why, `n` reaches finished work, empty dock folders can be dropped into, pins stay visible on narrow cards, the dock and status bar count failed creates alike, and an unknown lens from a script no longer breaks the board (#3901, #3902)
 * **Detach is in the command palette in every Orchestrator workspace**, and an outside tmux session opened from the Workboard shows non-ASCII text without a UTF-8 locale (#3902)
-* **More Workboard fixes** - a folded group stays folded across lens switches and reopening the board, a Claude session moved to the background is no longer listed under Detected when its workspace is on the board, **Not in a folder** comes first as in the dock, dropping a card that can't be filed on a folder says why, a Claude agent whose turn ends while you look elsewhere shows ✓ even when its terminal printed little (as one opened from an outside tmux session), and each project numbers its new worktrees from 1 (#3901)
 * **Markdown list editing** keeps keys in order when typing fast; per-language `auto_indent` takes effect (#3813, #3815)
 * **vi mode fixes** - many commands that did nothing or the wrong thing now work, fast multi-key input no longer breaks, and vi keys apply to Markdown files opened from the command line (#3797, #3796, #3814)
 * **Emacs keymap: `C-g` cancels Open File / Save As**, and `M-w` deactivates the region (#3799)
