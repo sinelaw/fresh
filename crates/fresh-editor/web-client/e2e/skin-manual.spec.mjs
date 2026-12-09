@@ -1,7 +1,8 @@
 // The System Manual skin is 1-bit art: every pixel is ink, paper or one of
-// its few flat colours, never a grey between them. A grey pixel is a soft
-// edge: text or a box on a fraction of a pixel, a smoothed or synthesised
-// glyph, a blur, a translucency. Each scene is taken with the skin picked
+// its few flat colours, never a grey between them (dimmed text is ink on a
+// checkerboard, not grey). A grey pixel is a soft edge: text or a box on a
+// fraction of a pixel, a smoothed or synthesised glyph, a blur, a
+// translucency. Each scene is taken with the skin picked
 // (its editor theme with it), on a desktop at one device pixel to a CSS
 // pixel and on a phone at two, and must have none.
 import { test, expect, useServer, Editor } from "./fixtures.mjs";
@@ -11,6 +12,8 @@ const server = useServer();
 // The greys in a screenshot (r = g = b, neither black nor white): how many,
 // and the box round them. Decoded on a blank page's canvas.
 async function greys(page) {
+  // (A face loads when first used, the dimmed one by a placeholder.)
+  await page.evaluate(() => document.fonts.ready);
   const png = await page.screenshot({ animations: "disabled", caret: "hide" });
   const blank = await page.context().newPage();
   try {

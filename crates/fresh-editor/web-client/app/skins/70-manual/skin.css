@@ -13,15 +13,20 @@
    bundled as a subset of its Latin, Greek, Cyrillic, punctuation, arrow,
    box-drawing and symbol blocks. Its copyright and licence (SIL Open Font
    License 1.1; it is also GPL-2.0+ with the font embedding exception) are
-   in fonts/OFL.txt. Its bold is made from it the way the period made
-   bold: each glyph struck again one pixel to the right, so it stays on the
-   pixel grid (fonts/unifont-bold.woff2). It has no italic: nothing is
-   slanted. */
+   in fonts/OFL.txt. Two faces are made from it the way the period made
+   them, so they stay on the pixel grid: its bold, each glyph struck again
+   one pixel to the right (700), and its dimmed text, each glyph's pixels
+   on a checkerboard (300), for what is disabled or only a placeholder.
+   tools/manual-fonts.py makes all three from Unifont's release. It has no
+   italic: nothing is slanted. */
 @font-face { font-family: "Unifont Skin"; font-style: normal; font-weight: 400; font-display: block;
   src: url(fonts/unifont.woff2) format("woff2");
   unicode-range: U+0000-04FF, U+1E00-1EFF, U+2000-22FF, U+2300-243F, U+2460-27BF, U+27C0-27FF, U+2900-297F, U+2B00-2BFF, U+FFFD; }
 @font-face { font-family: "Unifont Skin"; font-style: normal; font-weight: 700; font-display: block;
   src: url(fonts/unifont-bold.woff2) format("woff2");
+  unicode-range: U+0000-04FF, U+1E00-1EFF, U+2000-22FF, U+2300-243F, U+2460-27BF, U+27C0-27FF, U+2900-297F, U+2B00-2BFF, U+FFFD; }
+@font-face { font-family: "Unifont Skin"; font-style: normal; font-weight: 300; font-display: block;
+  src: url(fonts/unifont-dim.woff2) format("woff2");
   unicode-range: U+0000-04FF, U+1E00-1EFF, U+2000-22FF, U+2300-243F, U+2460-27BF, U+27C0-27FF, U+2900-297F, U+2B00-2BFF, U+FFFD; }
 
 /* System Manual — a page from a 1984 system guide, in 1-bit. White paper
@@ -226,8 +231,9 @@
 .skin-manual :is(.ui-input, .ui-textarea, .wfield, .wdropdown-value, .wcombo, .ui-select, #prompt input):focus {
   border-color: transparent; box-shadow: 0 0 0 1px var(--mn-ink) inset, 0 0 0 2px var(--mn-ink); outline: none; }
 .skin-manual .wfield { line-height: 16px; }
-/* A placeholder in plain ink (the browser's own is translucent grey). */
-.skin-manual ::placeholder { color: var(--mn-ink); opacity: 1; }
+/* A placeholder is dimmed text: ink on a checkerboard (the browser's own
+   is translucent grey). */
+.skin-manual ::placeholder { color: var(--mn-ink); opacity: 1; font-weight: 300; }
 /* A select's arrow: a pixel triangle at its end, not the platform's. */
 .skin-manual :is(.ui-select, .settings-control > .ui-select, .settings-bar .ui-select) { appearance: none; padding-right: 20px;
   background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='8' height='4' shape-rendering='crispEdges'%3E%3Cpath d='M0 0h7v1H0zM1 1h5v1H1zM2 2h3v1H2zM3 3h1v1H3z'/%3E%3C/svg%3E") right 4px center / 8px 4px no-repeat padding-box,
@@ -248,7 +254,9 @@
 .skin-manual :is(.ui-button.primary, .wbutton.primary) { border-width: 4px; border-image: var(--mn-button-default) 4 fill / 4px stretch; padding-inline: 8px; }
 .skin-manual :is(.ui-button.primary, .wbutton.primary):active { border-image-source: var(--mn-button-default-down); color: var(--mn-paper); }
 .skin-manual .wbutton.danger { color: var(--mn-red); }
-.skin-manual :is(.ui-button, .wbutton):disabled { opacity: 1; color: var(--mn-ink); text-decoration: line-through; }
+/* Disabled: dimmed text, as the period dimmed it. */
+.skin-manual :is(.ui-button, .wbutton, #skin-btn):disabled { opacity: 1; color: var(--mn-ink); font-weight: 300; }
+.skin-manual :is(.wtoggle.disabled, .ui-check.disabled) { color: var(--mn-ink); font-weight: 300; }
 .skin-manual :is(.wbutton:focus-visible, .wbutton.focused:focus, .ui-button:focus-visible) { outline: 1px dotted var(--mn-ink); outline-offset: 2px; }
 .skin-manual #skin-btn { padding: 0 8px; min-height: 20px; }
 .skin-manual .ui-row.ui-bar :is(.ui-input, .ui-select, .ui-button) { height: 28px; }
@@ -356,8 +364,7 @@
 .skin-manual .ctxmenu .menu-item { padding: 4px 16px; line-height: 16px; }
 .skin-manual .ctxmenu.checks .menu-item { grid-template-columns: 16px 1fr auto; padding-left: 8px; }
 .skin-manual .ctxmenu .menu-item .keys { color: var(--mn-ink); font-size: 16px; }
-.skin-manual .ctxmenu .menu-item.disabled { opacity: 1; color: var(--mn-ink); background: none; }
-.skin-manual .ctxmenu .menu-item.disabled .label { text-decoration: line-through; }
+.skin-manual .ctxmenu .menu-item.disabled { opacity: 1; color: var(--mn-ink); background: none; font-weight: 300; }
 .skin-manual .ctxmenu hr { border-top: 1px dotted var(--mn-ink); margin: 4px 0; }
 .skin-manual body .ctxmenu.attached { box-shadow: var(--mn-shadow); }
 .skin-manual body .ctxmenu.attached.of-field { font: 16px var(--mono); }
