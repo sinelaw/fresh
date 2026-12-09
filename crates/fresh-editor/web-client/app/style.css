@@ -832,11 +832,7 @@ body .ui-joined > .ui-field-button { border-left: 0; }
    text is the editor's own rows (.surface, .row). */
 .gallery-layer { padding: 24px; }
 .float-box.gallery { width: min(1400px, 100%); max-height: 100%; font: var(--ui-font-size) var(--ui-font); }
-.gallery-head { gap: 8px; }
-.gallery-head .float-title { flex: none; }
-.gallery-head .float-close { margin-left: auto; }
-.gallery-count { color: var(--muted); font-size: var(--ui-font-sm); font-weight: normal; }
-.gallery-hint { flex: 1; min-width: 0; text-align: right; color: var(--muted); font-size: var(--ui-font-xs); font-weight: normal; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.gallery-hint { flex: none; padding: 6px 16px 8px; border-top: 1px solid var(--border); color: var(--muted); font-size: var(--ui-font-xs); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .float-body.gallery-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(260px, 100%), 1fr)); align-content: start; gap: 14px; padding: 16px; outline: none; }
 .wboard-card.gallery-card { display: flex; flex-direction: column; gap: 6px; min-width: 0; padding: 6px; outline: none; overflow: hidden; }
 .gallery-card:not(.sel):hover { background: var(--hover-bg); }

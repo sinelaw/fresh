@@ -62,6 +62,8 @@ test("a card per workspace: its miniature's splits placed, its name, state and d
   gallery.show();
   const dump = mem.dump();
   assert.match(dump, /section\.float-box\.gallery \[role=dialog\]/);
+  // Its head is a dialog's: the title (with the count) and the close.
+  assert.match(dump, /div\.float-head\n\s+span\.float-title "Workspaces \(2\)"\n\s+button\.float-close "×"/);
   assert.equal((dump.match(/div\.wboard-card\.gallery-card/g) ?? []).length, 2);
   // The first card: the split stacked as the editor area stacks it, each
   // side its own placed miniature; its state and name under it.
@@ -170,7 +172,7 @@ test("Alt+Q steps through the workspaces as a window switcher: each press the ne
   assert.equal(gallery.open, true);
   assert.equal(sel(), "ws-2");
   assert.match(mem.dump(), /section\.float-box\.gallery\.held/);
-  assert.match(mem.dump(), /span\.gallery-hint "Release Alt to switch · Esc cancels"/);
+  assert.match(mem.dump(), /div\.gallery-hint "Release Alt to switch · Esc cancels"/);
   gallery.cycle(1, true);
   assert.equal(sel(), "ws-3");
   gallery.cycle(1, true);

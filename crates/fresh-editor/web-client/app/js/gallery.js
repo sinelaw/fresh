@@ -277,10 +277,10 @@ export class Gallery {
     b.attr("role", "dialog");
     b.attr("aria-label", "Workspace gallery");
     b.on("mousedown", (e) => { e.stopPropagation(); });
-    b.open("div", "head", "float-head gallery-head");
-    b.leaf("span", "title", "float-title", "Workspaces");
-    b.leaf("span", "count", "gallery-count", String(list.length));
-    b.leaf("span", "hint", "gallery-hint", this.held ? "Release Alt to switch · Esc cancels" : "←↑↓→ move · Enter opens · Esc closes");
+    // Its head is a dialog's (its title and its close, as a skin dresses
+    // every dialog's); what the keys do is said under the cards.
+    b.open("div", "head", "float-head");
+    b.leaf("span", "title", "float-title", `Workspaces (${list.length})`);
     b.leaf("button", "close", "float-close", "×");
     b.attr("title", "Close");
     b.attr("aria-label", "Close");
@@ -293,6 +293,7 @@ export class Gallery {
     b.on("keydown", (e) => { this.key(e); });
     list.forEach((w, i) => { this.card(b, w, i, w.id === current, kept); });
     b.close();
+    b.leaf("div", "hint", "gallery-hint", this.held ? "Release Alt to switch · Esc cancels" : "←↑↓→ move · Enter opens · Esc closes");
     b.close();
     b.close();
     for (const key of [...this.shots.keys()]) if (!kept.has(key)) this.shots.delete(key);
