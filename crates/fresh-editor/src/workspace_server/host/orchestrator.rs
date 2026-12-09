@@ -483,13 +483,18 @@ impl Orchestrator {
         self
     }
 
-    /// The rules terminals are read by, from the data folder's rules file
-    /// (the registry's data folder: the editor's) once one can be told.
     /// The terminal ids of workspace `id` ([`Self::term_ids`]).
     fn term_ids(&self, id: &WindowId) -> terminal::TermIds {
-        self.term_ids.lock().unwrap().entry(id.clone()).or_default().clone()
+        self.term_ids
+            .lock()
+            .unwrap()
+            .entry(id.clone())
+            .or_default()
+            .clone()
     }
 
+    /// The rules terminals are read by, from the data folder's rules file
+    /// (the registry's data folder: the editor's) once one can be told.
     fn detection(&self) -> Arc<Detection> {
         self.detection.init(|| {
             let data = match &self.store {
