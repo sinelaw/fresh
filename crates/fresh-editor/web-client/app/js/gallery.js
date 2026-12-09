@@ -303,15 +303,18 @@ export class Gallery {
     }
     if (previews.length === 0) b.leaf("div", "unseen", "gallery-unseen", "Not opened in this tab yet");
     b.close();
+    // Under it, two lines, each of one size: the name, its agent's state
+    // at the end; the details, "shown" at the end. The names start at the
+    // card's edge, so they line up from card to card.
     b.open("div", "meta", "gallery-meta");
-    b.open("div", "line", "gallery-line");
-    if (state !== "") {
-      b.leaf("span", "state", `gallery-state state-${state}`, state);
-    }
+    b.open("div", "title", "gallery-line gallery-title");
     b.leaf("span", "name", "gallery-name", displayName(w));
+    if (state !== "") b.leaf("span", "state", `gallery-state state-${state}`, state);
+    b.close();
+    b.open("div", "detail", "gallery-line gallery-sub");
+    b.leaf("span", "detail", "gallery-detail", detailOf(w));
     if (current) b.leaf("span", "here", "gallery-here", "shown");
     b.close();
-    b.leaf("div", "detail", "gallery-detail", detailOf(w));
     b.close();
     b.close();
   }

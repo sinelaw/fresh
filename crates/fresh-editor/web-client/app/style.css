@@ -853,13 +853,18 @@ body .ui-joined > .ui-field-button { border-left: 0; }
 .gallery-surface > .surface { cursor: inherit; }
 .gallery-term { flex: 1; padding: 2px 4px; overflow: hidden; background: var(--terminal-bg); color: var(--terminal-fg); font-family: var(--mono); font-size: var(--editor-font-size); line-height: var(--lh); }
 .gallery-unseen { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; padding: 8px; text-align: center; color: var(--muted); font-size: var(--ui-font-sm); }
-.gallery-meta { display: flex; flex-direction: column; gap: 2px; padding: 0 4px 2px; min-width: 0; }
-.gallery-line { display: flex; align-items: baseline; gap: 6px; min-width: 0; }
-.gallery-name { flex: 0 1 auto; min-width: 0; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.gallery-here { flex: none; margin-left: auto; color: var(--muted); font-size: var(--ui-font-xs); }
-.gallery-detail { color: var(--muted); font-size: var(--ui-font-xs); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.gallery-state { flex: none; display: inline-flex; align-items: center; gap: 4px; color: var(--muted); font-size: var(--ui-font-xs); }
-.gallery-state::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
+/* A card's words: one face (the chrome's), two lines of one size each, a
+   fixed line height so a skin's face sits the same in every card. */
+.gallery-meta { display: flex; flex-direction: column; gap: 3px; padding: 0 4px 2px; min-width: 0; font-family: var(--ui-font); font-weight: normal; font-style: normal; letter-spacing: normal; text-transform: none; }
+.gallery-line { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
+.gallery-title { font-size: var(--ui-font-sm); line-height: 1.35; }
+.gallery-sub { font-size: var(--ui-font-xs); line-height: 1.35; color: var(--muted); }
+.gallery-name { flex: 1 1 auto; min-width: 0; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.gallery-detail { flex: 1 1 auto; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.gallery-here { flex: none; }
+.gallery-state { flex: none; color: var(--muted); }
+/* The dot sits on the word's x-height, so the word keeps the line's baseline. */
+.gallery-state::before { content: ""; display: inline-block; width: .55em; height: .55em; margin-right: .4em; vertical-align: .05em; border-radius: 50%; background: currentColor; }
 .gallery-state.state-working { color: var(--info); }
 .gallery-state.state-waiting { color: var(--warning); }
 .gallery-state.state-done { color: var(--git-added); }

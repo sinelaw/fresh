@@ -66,15 +66,14 @@ test("a card per workspace: its miniature's splits placed, its name, state and d
   // The first card: the split stacked as the editor area stacks it, each
   // side its own placed miniature; its state and name under it.
   assert.match(dump, /div\.gallery-split\.v\n\s+div\.gallery-pane\.active\n\s+placed:shot\n\s+div\.gallery-pane\n\s+placed:shot/);
-  assert.match(dump, /span\.gallery-state\.state-working "working"\n\s+span\.gallery-name "api"\n\s+span\.gallery-here "shown"/);
-  assert.match(dump, /div\.gallery-detail "local · main"/);
+  assert.match(dump, /div\.gallery-line\.gallery-title\n\s+span\.gallery-name "api"\n\s+span\.gallery-state\.state-working "working"\n\s+div\.gallery-line\.gallery-sub\n\s+span\.gallery-detail "local · main"\n\s+span\.gallery-here "shown"/);
   // The split's rows as its pane drew them, in its gutter's and text's
   // places; the terminal's screen as its emulator holds it.
   assert.equal(made.length, 2);
   assert.match(made[0].html, /^<div class="surface" style="--cw:8px"><div class="gutter" style="width:24px">.*<div class="text" style="left:32px"><div class="row"><span style="color:var\(--syntax-keyword\)">fn<\/span> main\(\) \{\}<\/div><\/div><\/div>$/);
   assert.equal(made[1].html, '<div class="gallery-term" style="background:rgb(0, 0, 0)"><div class="row"><span style="color:rgb(13, 188, 121)">$ cargo test</span></div></div>');
   // A workspace with no window here: no miniature, and the card says why.
-  assert.match(dump, /div\.gallery-unseen "Not opened in this tab yet"\n\s+div\.gallery-meta\n\s+div\.gallery-line\n\s+span\.gallery-name "docs"/);
+  assert.match(dump, /div\.gallery-unseen "Not opened in this tab yet"\n\s+div\.gallery-meta\n\s+div\.gallery-line\.gallery-title\n\s+span\.gallery-name "docs"/);
 });
 
 test("a miniature is written again only when what its split drew changed", () => {
