@@ -41,7 +41,7 @@ import { CopyPaste, copyText, UNHELD_COPY } from "./clipboard.js";
 import { DocFormat } from "./doc_format.js";
 import { FileOpening } from "./file_opening.js";
 import { pickAmong } from "./palette.js";
-import { miniLayout } from "./gallery.js";
+import { windowPreview } from "./gallery.js";
 import { leaf, fork, paneAt, forkAt, panesOf, leavesOf, everyPaneOf, withSplitBy, without, shownTree, sidesFlex } from "./splits.js";
 import { UnsavedMarks } from "./unsaved.js";
 import { ViewStates } from "./view_state.js";
@@ -465,14 +465,16 @@ export class App {
   }
 
   // Workspace `id`'s miniature for the gallery (gallery.js): its window's
-  // splits as they last drew, at the editor area's size (none: the page
-  // has not shown it, so has nothing drawn of it).
+  // splits as they last drew, at the size they were laid out at (none: the
+  // page has not shown it, so has nothing drawn of it).
   /** method previewOf(id: WindowId) => Preview[] */
   previewOf(id) {
-    return found(this.windows.get(id)).filter((w) => w.started).map((w) => ({
-      width: this.areaBox.width,
-      height: this.areaBox.height,
-      layout: miniLayout({ id: w.id, layoutTree: w.layoutTree, activePane: w.activePane, screen: (t) => w.terminals.screen(t) }, w.layoutTree),
+    return found(this.windows.get(id)).filter((w) => w.started).map((w) => windowPreview({
+      id: w.id,
+      layoutTree: w.layoutTree,
+      activePane: w.activePane,
+      maximized: this.maximizedIn(w),
+      screen: (t) => w.terminals.screen(t),
     }));
   }
 
@@ -598,9 +600,13 @@ export class App {
   // than one split, the active one (one split at a time on a phone; the
   // window's own is kept for a wide one).
   /** method maximizedShown() => Pane[] */
-  maximizedShown() {
-    if (narrowWindow() && panesOf(this.win.layoutTree).length > 1) return [this.win.activePane];
-    return this.win.maximized;
+  maximizedShown() { return this.maximizedIn(this.win); }
+  // The split window `w` shows alone (a list of at most one): its
+  // maximized one, or in a narrow window its active one (one at a time).
+  /** method maximizedIn(w: EditorWindow) => Pane[] */
+  maximizedIn(w) {
+    if (narrowWindow() && panesOf(w.layoutTree).length > 1) return [w.activePane];
+    return w.maximized;
   }
 
   // The buffer active in the window shown, announced to the plugins, as

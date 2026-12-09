@@ -1612,6 +1612,9 @@
 // in a terminal (true: it did), that a terminal's label changed or a
 // terminal appeared (another client opened it), and that its screen
 // changed (what it was written has been drawn into its buffer).
+// A terminal's screen as a miniature draws it (gallery.js): its rows'
+// HTML and the colours it is drawn on and in.
+/** type TermScreen = {rows: String[], background: String, foreground: String} */
 /** type TerminalsEditor = {
  *   key: (DomEvent<El>) => Boolean,
  *   changed: (Number) => Undefined,

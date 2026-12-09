@@ -7,7 +7,7 @@ import { setClass, escapeHtml } from "./dom.js";
 import { layoutOf, measuring, layoutKey, rowsFrom, blockRows, blockOf, ignoreMark, applies, active, columnIn, byteAtColumn, rowEndOf } from "./layout.js";
 import { RowIndex, rowStart, settledTop, rowsDown, rowsUp, earlier, textPlace, columnStart, columnOf, fractionOf, topAtFraction, lineRows, rowsAbove, rowsInto } from "./rows.js";
 import { byteLen } from "./utf8.js";
-import { clustersAround, widthFrom, wordCharAt, isPrintable } from "./clusters.js";
+import { clustersAround, widthFrom, wordCharAt, cellHtml } from "./clusters.js";
 import { shiftPos } from "./ot.js";
 import { ENSURE_AFTER, terminalOf, filePath } from "./buffer.js";
 import { color, themed } from "./highlight.js";
@@ -85,7 +85,7 @@ function rowHtml(cls, fill, cells, col0) {
   const runs = [];
   for (const c of cells) {
     const key = c.style === EMPTY ? "" : styleKey(c.style);
-    const html = isPrintable(c.ch) ? escapeHtml(c.ch) : `<span class="cl w${Math.min(c.w, 2)}">${escapeHtml(c.ch)}</span>`;
+    const html = cellHtml(c.ch, c.w);
     const last = runs.at(-1);
     if (last !== undefined && last.key === key) last.html += html;
     else runs.push({ key, style: c.style, html });
@@ -502,7 +502,7 @@ export class Pane {
       // the size and the rows it was drawn at: what a miniature of its
       // window shows (gallery.js), and what it is shown at again.
       if (!this.surfaceEl.isConnected) return;
-      this.size ={ w: this.surfaceEl.clientWidth, h: this.surfaceEl.clientHeight, sb: this.scrollbarEl.clientHeight };
+      this.size = { w: this.surfaceEl.clientWidth, h: this.surfaceEl.clientHeight, sb: this.scrollbarEl.clientHeight };
       this.scheduleRender();
     }).observe(this.surfaceEl);
     this.surfaceEl.addEventListener("mousedown", (e) => this.onMouseDown(e));

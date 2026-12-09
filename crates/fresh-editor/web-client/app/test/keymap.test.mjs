@@ -190,14 +190,26 @@ test("settings: the editor's and this browser's", () => {
   assert.equal(editorOf(settingsOf(active, local), active).indentation_guide, "active");
 });
 
-test("Alt with a letter is that letter's key even where Alt types another character (macOS's Option), and the switcher is Alt+Q", async () => {
-  const { keyNamed } = await import("../js/keyboard.js");
-  assert.equal(keyNamed("œ", "KeyQ", false, false, true), "M-q");
-  assert.equal(keyNamed("Œ", "KeyQ", true, false, true), "M-S-q");
-  assert.equal(keyNamed("q", "KeyQ", false, false, true), "M-q");
-  // Without Alt a character typed is the character.
-  assert.equal(keyNamed("œ", "KeyQ", false, false, false), "œ");
-  const b = bindingsOf({ bindings: [] }, new Map(), new Map());
+test("an Alt+letter that typed a character is the letter only where the client binds that key (the switcher); Option's characters, dead keys and AltGr stay as typed", async () => {
+  const { keyBound } = await import("../js/keyboard.js");
+  const b = bindingsOf({ bindings: [
+    { keys: "M-l", action: "to_lower_case", args: {}, when: "normal" },
+    { keys: "M-e", action: "menu_open", args: { name: "Edit" }, when: "normal" },
+    { keys: "C-M-n", action: "tour_next", args: {}, when: "normal" },
+  ] }, new Map(), new Map());
+  const bound = (k) => b.byKey.has(k) || b.prefixes.has(k);
   assert.equal(b.byKey.get("M-q"), "workspace.next");
   assert.equal(b.byKey.get("M-S-q"), "workspace.previous");
+  // macOS's Option+Q types "œ": the switcher's key.
+  assert.equal(keyBound("œ", "KeyQ", false, false, true, bound), "M-q");
+  assert.equal(keyBound("Œ", "KeyQ", true, false, true, bound), "M-S-q");
+  assert.equal(keyBound("q", "KeyQ", false, false, true, bound), "M-q");
+  // A German Mac's Option+L types "@", not Alt+L's lower-casing.
+  assert.equal(keyBound("@", "KeyL", false, false, true, bound), "M-@");
+  // Option+E is a dead key (the accent of é), not the Edit menu.
+  assert.equal(keyBound("Dead", "KeyE", false, false, true, bound), "M-Dead");
+  // AltGr (Ctrl with Alt) on a Polish keyboard types "ń", not Ctrl+Alt+N.
+  assert.equal(keyBound("ń", "KeyN", false, true, true, bound), "C-M-ń");
+  // Without Alt a character typed is the character.
+  assert.equal(keyBound("œ", "KeyQ", false, false, false, bound), "œ");
 });

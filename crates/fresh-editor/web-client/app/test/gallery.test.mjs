@@ -11,7 +11,8 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mount } from "../tree/tree.js";
 import { memoryBackend, blankEvent } from "../tree/memory.js";
-import { Gallery, paneHtml, miniLayout, cardAcross, agentState } from "../js/gallery.js";
+import { Gallery, paneHtml, miniLayout, windowPreview, cardAcross, agentState } from "../js/gallery.js";
+import { cellCss, screenRow } from "../js/terminal.js";
 import { noPicture } from "../js/view.js";
 import { leaf, fork } from "../js/splits.js";
 
@@ -22,11 +23,14 @@ function entry(id, name, state) {
 }
 
 // A split that drew `rows` (text rows' HTML), or showed terminal `term`.
-function pane(id, rows, term = null) {
+// A box as the page laid a split out (its left, top, width, height).
+function box(left, top, width, height) { return { left, top, width, height, right: left + width, bottom: top + height, x: left, y: top }; }
+
+function pane(id, rows, term = null, at = box(0, 0, 1200, 800)) {
   const picture = term === null
     ? { rows, gutter: rows.map((_r, i) => `<div class="row">${i + 1}</div>`), gutterW: 24, left: 32, cw: 8, terminal: [] }
     : { ...noPicture(), terminal: [term] };
-  return { id, picture, groupShown: [] };
+  return { id, picture, groupShown: [], box: at };
 }
 
 // A page drawing the gallery: the workspaces, the windows it has (by id:
@@ -37,11 +41,11 @@ function page(list, windows) {
   const made = [];
   const picked = [];
   const back = { n: 0 };
-  const screens = new Map([[7, { rows: ['<div class="row"><span style="color:rgb(13, 188, 121)">$ cargo test</span></div>'], background: "rgb(0, 0, 0)" }]]);
+  const screens = new Map([[7, { rows: ['<div class="row"><span style="color:rgb(13, 188, 121)">$ cargo test</span></div>'], background: "rgb(0, 0, 0)", foreground: "rgb(229, 229, 229)" }]]);
   const editor = {
     workspaces: () => list,
     current: () => list[0].id,
-    preview: (id) => (windows.has(id) ? [{ width: 1200, height: 800, layout: miniLayout({ id, ...windows.get(id), screen: (t) => (screens.has(t) ? [screens.get(t)] : []) }, windows.get(id).layoutTree) }] : []),
+    preview: (id) => (windows.has(id) ? [windowPreview({ id, maximized: [], ...windows.get(id), screen: (t) => (screens.has(t) ? [screens.get(t)] : []) })] : []),
     surface: () => { const el = { html: "", writes: 0 }; made.push(el); return el; },
     fill: (el, html) => { el.html = html; el.writes += 1; },
     pick: (id) => { picked.push(id); },
@@ -55,8 +59,8 @@ function page(list, windows) {
 }
 
 test("a card per workspace: its miniature's splits placed, its name, state and details; one the page has not shown says so", () => {
-  const code = pane(1, ['<div class="row"><span style="color:var(--syntax-keyword)">fn</span> main() {}</div>']);
-  const term = pane(2, [], 7);
+  const code = pane(1, ['<div class="row"><span style="color:var(--syntax-keyword)">fn</span> main() {}</div>'], null, box(0, 0, 1200, 520));
+  const term = pane(2, [], 7, box(0, 520, 1200, 280));
   const windows = new Map([["ws-1", { layoutTree: fork("v", 0.65, leaf(code), leaf(term)), activePane: code }]]);
   const { mem, gallery, made } = page([entry("ws-1", "api", "working"), entry("ws-2", "docs", "")], windows);
   gallery.show();
@@ -73,7 +77,7 @@ test("a card per workspace: its miniature's splits placed, its name, state and d
   // places; the terminal's screen as its emulator holds it.
   assert.equal(made.length, 2);
   assert.match(made[0].html, /^<div class="surface" style="--cw:8px"><div class="gutter" style="width:24px">.*<div class="text" style="left:32px"><div class="row"><span style="color:var\(--syntax-keyword\)">fn<\/span> main\(\) \{\}<\/div><\/div><\/div>$/);
-  assert.equal(made[1].html, '<div class="gallery-term" style="background:rgb(0, 0, 0)"><div class="row"><span style="color:rgb(13, 188, 121)">$ cargo test</span></div></div>');
+  assert.equal(made[1].html, '<div class="gallery-term" style="background:rgb(0, 0, 0);color:rgb(229, 229, 229)"><div class="row"><span style="color:rgb(13, 188, 121)">$ cargo test</span></div></div>');
   // A workspace with no window here: no miniature, and the card says why.
   assert.match(dump, /div\.gallery-unseen "Not opened in this tab yet"\n\s+div\.gallery-meta\n\s+div\.gallery-line\.gallery-title\n\s+span\.gallery-name "docs"/);
 });
@@ -152,7 +156,7 @@ test("a split that drew no rows is its ground; a split showing a buffer group is
   assert.equal(paneHtml(noPicture(), (_t) => []), '<div class="surface"></div>');
   const a = pane(1, ['<div class="row">a</div>']), b = pane(2, ['<div class="row">b</div>']);
   const host = { id: 3, picture: noPicture(), groupShown: [{ tree: fork("h", 0.5, leaf(a), leaf(b)), hidden: [] }] };
-  const mini = miniLayout({ id: "ws-1", layoutTree: leaf(host), activePane: a, screen: (_t) => [] }, leaf(host));
+  const mini = miniLayout({ id: "ws-1", layoutTree: leaf(host), activePane: a, maximized: [], screen: (_t) => [] }, leaf(host));
   assert.equal(mini.kind, "split");
   assert.deepEqual([mini.a.key, mini.a.active, mini.b.key, mini.b.active], ["ws-1:1", true, "ws-1:2", false]);
   assert.equal(mini.flexA, "500 1 0");
@@ -200,4 +204,63 @@ test("opened without Alt held, or with the page's keyboard lost, letting Alt go 
   assert.equal(gallery.released(), false);
   assert.equal(gallery.open, true);
   assert.deepEqual(picked, []);
+});
+
+test("a window showing one split alone (maximized, or a narrow window's one at a time) is that split alone, at the size it was laid out at", () => {
+  const a = pane(1, ['<div class="row">a</div>'], null, box(10, 40, 600, 700)), b = pane(2, ['<div class="row">b</div>'], null, box(0, 0, 0, 0));
+  const w = { id: "ws-1", layoutTree: fork("h", 0.5, leaf(a), leaf(b)), activePane: a, screen: (_t) => [] };
+  const alone = windowPreview({ ...w, maximized: [a] });
+  assert.equal(alone.layout.kind, "pane");
+  assert.equal(alone.layout.key, "ws-1:1");
+  assert.deepEqual([alone.width, alone.height], [600, 700]);
+  // Both shown: laid out side by side, over the boxes they were drawn in
+  // (one hidden, of no size, counts for none).
+  b.box = box(610, 40, 590, 700);
+  const both = windowPreview({ ...w, maximized: [] });
+  assert.equal(both.layout.kind, "split");
+  assert.deepEqual([both.width, both.height], [1190, 700]);
+});
+
+test("the selection stays on its workspace as the list changes; when it closes, the card in its place is selected and takes the keyboard", () => {
+  const list = [entry("ws-1", "a", ""), entry("ws-2", "b", ""), entry("ws-3", "c", "")];
+  const { mem, gallery, ui } = page(list, new Map());
+  const sel = () => mem.nodes().find((n) => n.alive && n.cls.split(" ").includes("sel"));
+  const focusAsked = () => sel().props.some((p) => p.key === "focus");
+  gallery.show();
+  gallery.select(1);
+  // Another workspace added before it: the selection stays on "b".
+  list.unshift(entry("ws-0", "z", ""));
+  ui.flush();
+  assert.ok(sel().attrs.some((a) => a.key === "data-workspace" && a.value === "ws-2"));
+  // "b" closes: the card now in its place is selected and asks for the keyboard.
+  list.splice(2, 1);
+  ui.flush();
+  assert.ok(sel().attrs.some((a) => a.key === "data-workspace" && a.value === "ws-3"));
+  assert.ok(focusAsked());
+});
+
+// A terminal's cell as xterm.js's buffer gives it: its colour modes and
+// values, and its attributes.
+function cell(o) {
+  const c = { fgRGB: false, fgPal: false, fg: 0, bgRGB: false, bgPal: false, bg: 0, bold: 0, dim: 0, italic: 0, underline: 0, inverse: 0, ...o };
+  return {
+    getChars: () => "x", getWidth: () => 1,
+    isFgRGB: () => c.fgRGB, isFgPalette: () => c.fgPal, getFgColor: () => c.fg,
+    isBgRGB: () => c.bgRGB, isBgPalette: () => c.bgPal, getBgColor: () => c.bg,
+    isBold: () => c.bold, isDim: () => c.dim, isItalic: () => c.italic, isUnderline: () => c.underline, isInverse: () => c.inverse,
+  };
+}
+
+test("a terminal's cells are drawn in their colours (its palette's, or true colour), inverse swapping them, with their attributes", () => {
+  const colors = { foreground: [229, 229, 229], background: [0, 0, 0], palette: [[0, 0, 0], [205, 49, 49], [13, 188, 121]] };
+  // The terminal's own colours, no attributes: no style.
+  assert.equal(cellCss(cell({}), colors), "");
+  assert.equal(cellCss(cell({ fgPal: true, fg: 2, bold: 1 }), colors), "color:rgb(13, 188, 121);font-weight:bold");
+  assert.equal(cellCss(cell({ fgRGB: true, fg: 0x112233, bgPal: true, bg: 1 }), colors), "color:rgb(17, 34, 51);background:rgb(205, 49, 49)");
+  // Inverse of the defaults: the terminal's ground on its ink.
+  assert.equal(cellCss(cell({ inverse: 1 }), colors), "color:rgb(0, 0, 0);background:rgb(229, 229, 229)");
+  assert.equal(cellCss(cell({ dim: 1, italic: 1, underline: 1 }), colors), "opacity:.6;font-style:italic;text-decoration:underline");
+  // A row: runs of one style, the blank end left off; an empty row keeps its height.
+  assert.equal(screenRow([{ html: "$", css: "" }, { html: " ", css: "" }, { html: "o", css: "color:red" }, { html: "k", css: "color:red" }, { html: " ", css: "" }, { html: " ", css: "" }]), '<div class="row">$ <span style="color:red">ok</span></div>');
+  assert.equal(screenRow([{ html: " ", css: "" }]), '<div class="row">\u200b</div>');
 });

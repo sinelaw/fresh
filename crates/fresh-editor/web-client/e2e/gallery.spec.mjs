@@ -133,3 +133,46 @@ test("Alt+Q held steps through the workspaces in the gallery; letting Alt go swi
     rmSync(outside, { recursive: true, force: true });
   }
 });
+
+test("from a terminal, Alt+Q opens the switcher; a terminal's miniature follows what it is written while the gallery is open", async ({ page }) => {
+  const outside = mkdtempSync(join(tmpdir(), "fresh-web-e2e-term-"));
+  mkdirSync(join(outside, "west"));
+  writeFileSync(join(outside, "west", "w.txt"), "west\n");
+  try {
+    const ed = new Editor(page, server());
+    await ed.open("gallery.txt");
+    const ws = new URL(page.url()).searchParams.get("ws");
+    const west = (await api(server(), "workspace.open", { root: join(outside, "west"), trusted: true, name: "west", workspace: null })).workspace.id;
+    await ed.command("Orchestrator: Open");
+    await expect(page.locator(".wtree-row", { hasText: /^\s*west\b/ }).first()).toBeVisible();
+
+    // A terminal, holding the keyboard.
+    await page.locator("#input").focus();
+    await page.keyboard.press("Alt+`");
+    await expect(page.locator(".pane.active.terminal")).toBeVisible();
+    await expect(page.locator(".pane.active .xterm-helper-textarea")).toBeFocused();
+    // Alt+Q there is the switcher's, not the shell's.
+    await page.keyboard.down("Alt");
+    await page.keyboard.press("q");
+    await expect(page.locator(".gallery.held")).toBeVisible();
+    await expect(page.locator(".gallery-card.sel .gallery-name")).toHaveText("west");
+    await page.keyboard.press("Escape");
+    await page.keyboard.up("Alt");
+    await expect(page.locator(".gallery")).toHaveCount(0);
+    await expect(page.locator("#ws-name")).toContainText("project");
+
+    // The gallery open, another client types into the terminal: its
+    // miniature shows what the shell printed.
+    await ed.command("Workspaces: Gallery");
+    const mini = page.locator(".gallery-card", { has: page.locator(".gallery-name", { hasText: /^project$/ }) }).locator(".gallery-term");
+    await expect(mini).toBeVisible();
+    const { terminals } = await api(server(), "workspace.hello", { workspace: ws });
+    await api(server(), "term.input", { workspace: ws, term: terminals[0].id, data: "echo gallery-live-$((6*7))\r" });
+    await expect(mini).toContainText("gallery-live-42");
+    await page.keyboard.press("Escape");
+    expect(ed.consoleErrors).toEqual([]);
+    await api(server(), "workspace.close", { workspace: west });
+  } finally {
+    rmSync(outside, { recursive: true, force: true });
+  }
+});

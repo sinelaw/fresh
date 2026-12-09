@@ -949,18 +949,24 @@ Previous**; the client's own keys, used where the editor's keymap binds
 none). The page hears Alt's release itself (`keyup`, kept from the browser,
 which would move to its menu bar); if the page loses the keyboard while Alt
 is held (the release goes to another window) the gallery stays open as one
-opened by hand. An Alt+letter that types another character (macOS's
-Option+Q types "œ") is named by its key, so the editor's Alt bindings work
-there too. Cmd+Q cannot be had: the browser quits on it before the page
-sees it.
+opened by hand. A focused terminal leaves Alt+Q to the switcher, as it
+leaves the dock's Alt+O. macOS's Option+Q types "œ": an Alt+letter that
+types a character no binding names is that letter's key only where the
+client's own keys bind it (`keyBound`), so Option still types its
+characters (Option+L's "@" on a German Mac), its dead keys still accent, and
+AltGr (Ctrl with Alt) still types. Cmd+Q cannot be had: the browser quits
+on it before the page sees it.
 
 A miniature is the window's own drawing, not a picture of the page: its
 splits laid out as the editor area lays them out, each the rows its pane
 last drew (`Pane.picture`: the row painter's HTML, in the theme's
 colours, with its gutter) or its terminal's screen as the emulator holds it
-(`Terminals.screen`, whose cells' colours are drawn as the terminal draws
-them), at the editor area's size, scaled down to the card by CSS
-(`--gallery-scale`). Nothing is laid out or highlighted again for it: a
+(`Terminals.screen`: each cell's palette or true colour, inverse, bold,
+dim, italic and underline, on the terminal's own ground and ink; read again
+only once the terminal was written), at the size the splits were laid out
+at, scaled down to the card by CSS (`--gallery-scale`). A window showing one
+split alone (maximized, or a narrow window's one at a time) is that split
+alone. Nothing is laid out or highlighted again for it: a
 split's miniature is the strings it already made, written into an element
 of the gallery's own only when they change (while it is open: a pane that
 draws, or a terminal written, marks it). A window not shown keeps the rows

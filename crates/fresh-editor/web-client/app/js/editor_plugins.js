@@ -850,14 +850,14 @@ export class EditorPlugins {
   /** method activeWindow() => WindowId */
   activeWindow() { return this.front.at(0) ?? windowOf(this.editor); }
 
-  // Put window `id` in front (`setActiveWindow`): the page shows it once
-  // the plugins' work in flight is done; back to the one shown, it stays.
   // An API the page offers the plugins under `name` (`getPluginApi`), as
   // a plugin's export is: the Orchestrator's dock finds the page's
   // workspace gallery this way, and offers it where the page has one.
   /** method offerApi(name: String, api: {open: () => Undefined}) => Undefined */
   offerApi(name, api) { this.pluginApis.set(name, hostApi(api)); }
 
+  // Put window `id` in front (`setActiveWindow`): the page shows it once
+  // the plugins' work in flight is done; back to the one shown, it stays.
   /** method setFront(id: WindowId) => Boolean */
   setFront(id) {
     if (!windowsOf(this.editor, this.preparing).some((w) => w.id === id)) return false;

@@ -15,7 +15,7 @@
 // A workspace this page has not shown has no window yet, so nothing
 // drawn to show: its card says so.
 
-import { paneAt, forkAt, shownTree, sidesFlex } from "./splits.js";
+import { leaf, paneAt, forkAt, panesOf, shownTree, sidesFlex } from "./splits.js";
 import { listOf, found } from "./maybe.js";
 import { displayName } from "./workspaces.js";
 import { hostText } from "./hosts.js";
@@ -29,13 +29,15 @@ import { hostText } from "./hosts.js";
 /** type Preview = {width: Number, height: Number, layout: MiniLayout} */
 
 // What a miniature is made from: a window's id, layout and active split,
-// and its terminals' screens (each a list of at most one: none, not one
+// the split it shows alone (a list of at most one: one maximized, or a
+// narrow window's one at a time), and its terminals' screens (each a list of at most one: none, not one
 // of its terminals).
 /** type PreviewWindow = {
  *   id: WindowId,
  *   layoutTree: Layout<Pane>,
  *   activePane: Pane,
- *   screen: (Number) => {rows: String[], background: String}[],
+ *   maximized: Pane[],
+ *   screen: (Number) => TermScreen[],
  * } */
 
 // What the gallery asks of the page: the workspaces and the one shown, a
@@ -63,13 +65,10 @@ import { hostText } from "./hosts.js";
 // A split's miniature, from what it drew (`picture`): its terminal's
 // screen, or its gutter and text rows placed where the pane placed them;
 // a split that drew no rows is its ground.
-/** function paneHtml(
- *   picture: PanePicture,
- *   screen: (Number) => {rows: String[], background: String}[],
- * ) => String */
+/** function paneHtml(picture: PanePicture, screen: (Number) => TermScreen[]) => String */
 export function paneHtml(picture, screen) {
   for (const id of picture.terminal) {
-    for (const s of screen(id)) return `<div class="gallery-term" style="background:${s.background}">${s.rows.join("")}</div>`;
+    for (const s of screen(id)) return `<div class="gallery-term" style="background:${s.background};color:${s.foreground}">${s.rows.join("")}</div>`;
     return `<div class="gallery-term"></div>`;
   }
   if (picture.rows.length === 0) return `<div class="surface"></div>`;
@@ -91,6 +90,20 @@ export function miniLayout(w, n) {
     return { kind: "split", dir: f.dir, flexA: grow.a, flexB: grow.b, a: miniLayout(w, f.a), b: miniLayout(w, f.b) };
   }
   throw new Error("a layout is a split or a pane");
+}
+
+// Window `w`'s miniature: the splits it shows (the one it shows alone, or
+// its layout), at the size they were laid out at (a hidden window's, when
+// it was last shown: its splits keep what they drew then).
+/** function windowPreview(w: PreviewWindow) => Preview */
+export function windowPreview(w) {
+  const tree = w.maximized.length > 0 ? leaf(w.maximized[0]) : w.layoutTree;
+  const boxes = panesOf(tree).map((p) => p.box).filter((r) => r.width > 0 && r.height > 0);
+  const left = boxes.reduce((m, r) => Math.min(m, r.left), Infinity);
+  const top = boxes.reduce((m, r) => Math.min(m, r.top), Infinity);
+  const right = boxes.reduce((m, r) => Math.max(m, r.right), -Infinity);
+  const bottom = boxes.reduce((m, r) => Math.max(m, r.bottom), -Infinity);
+  return { width: boxes.length > 0 ? right - left : 0, height: boxes.length > 0 ? bottom - top : 0, layout: miniLayout(w, tree) };
 }
 
 // What a workspace's agent is doing, as the Orchestrator says it (the
@@ -135,6 +148,10 @@ export class Gallery {
     // The card selected (by its place in the list), and whether the
     // keyboard is to be moved to it on the next frame.
     this.sel = 0;
+    // The workspace selected: the selection stays on it as the list
+    // changes, and when it goes the next one takes the keyboard.
+    /** this.selId: WindowId | Null */
+    this.selId = null;
     this.focusWanted = false;
     // Opened by the switcher with Alt held (`cycle`): releasing Alt
     // switches to the workspace selected.
@@ -155,6 +172,7 @@ export class Gallery {
     this.open = true;
     this.held = false;
     this.sel = Math.max(0, list.findIndex((w) => w.id === this.editor.current()));
+    this.selId = list.slice(this.sel, this.sel + 1).map((w) => w.id).at(0) ?? null;
     this.focusWanted = true;
     this.editor.mark();
   }
@@ -221,6 +239,7 @@ export class Gallery {
     const n = this.editor.workspaces().length;
     if (n === 0) return;
     this.sel = Math.max(0, Math.min(n - 1, i));
+    this.selId = this.editor.workspaces()[this.sel].id;
     this.focusWanted = true;
     this.editor.mark();
   }
@@ -261,7 +280,19 @@ export class Gallery {
     if (!this.open) return;
     const list = this.editor.workspaces();
     const current = this.editor.current();
-    if (this.sel >= list.length) this.sel = Math.max(0, list.length - 1);
+    // The selection follows its workspace; one closed meanwhile leaves it
+    // on the card now in its place, which takes the keyboard (the closed
+    // one's card held it).
+    const at = list.findIndex((w) => w.id === this.selId);
+    if (at >= 0) this.sel = at;
+    else {
+      this.sel = Math.max(0, Math.min(this.sel, list.length - 1));
+      this.selId = list.slice(this.sel, this.sel + 1).map((w) => w.id).at(0) ?? null;
+      this.focusWanted = list.length > 0;
+    }
+    // What is kept of cards no longer listed goes.
+    for (const i of [...this.boxes.keys()]) if (i >= list.length) this.boxes.delete(i);
+    for (const id of [...this.widths.keys()]) if (!list.some((w) => w.id === id)) this.widths.delete(id);
     const kept = new Set();
     // Drawn as the page's dialogs and the Workboard's cards are (a
     // floating box with its head, cards of a board), so a skin that dresses
@@ -322,7 +353,12 @@ export class Gallery {
     if (sel && this.focusWanted) b.prop("focus", "true");
     b.on("resize", (e) => { this.boxes.set(i, { left: e.targetLeft, top: e.targetTop, width: e.targetWidth }); });
     b.on("click", (_e) => { this.pick(i); });
-    b.on("focusin", (_e) => { if (this.sel !== i) { this.sel = i; this.editor.mark(); } });
+    b.on("focusin", (_e) => {
+      if (this.sel === i) return;
+      this.sel = i;
+      this.selId = w.id;
+      this.editor.mark();
+    });
     b.open("div", "shot", "gallery-shot");
     b.on("resize", (e) => {
       if (this.widths.get(w.id) === e.targetWidth) return;
