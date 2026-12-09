@@ -676,6 +676,30 @@ fn rebuild_does_not_kill_open_terminal_buffer() {
         "terminal buffer {pre_terminal:?} must survive the attach round-trip \
          (the rebuild flow uses the same setAuthority path)"
     );
+
+    // 5. And its shell must be alive there, answering what is typed into
+    // it. The check above alone raced the teardown: the attach moves the
+    // terminal into the container, and closing the handle of the shell it
+    // left used to close the new one too (the workspace started again
+    // under the same id numbered its terminals from scratch, so the old
+    // terminal's id named the new one), a few milliseconds later. The
+    // answer to a command only comes from a shell that lives.
+    harness.editor_mut().switch_buffer(pre_terminal);
+    harness
+        .editor_mut()
+        .active_window_mut()
+        .send_terminal_input(b"echo moved-$((6*7))\n");
+    harness
+        .wait_until(|h| h.screen_to_string().contains("moved-42"))
+        .unwrap();
+    assert!(
+        harness
+            .editor()
+            .active_window()
+            .is_terminal_buffer(pre_terminal),
+        "terminal buffer {pre_terminal:?} must still be a live terminal once \
+         its shell answered"
+    );
 }
 
 /// **Bug #6 (L169, Critical).** "Always-split, never-close" pane
