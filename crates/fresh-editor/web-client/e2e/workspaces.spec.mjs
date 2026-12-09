@@ -77,14 +77,34 @@ test("a workspace is switched to in place: its own tabs, the other's unsaved edi
     await expect(page.locator("#ws-name")).toContainText("second");
     await expect(ed.activeTab).toHaveText("b.txt×");
 
-    // The workspace shown closed (by another client): the page shows the
-    // one left, in place.
+    // The workspace shown closed (by another client) while the page is
+    // writing where its view was left (a caret moved; the write held on
+    // its way): the page shows the one left, in place, and the write that
+    // lost the race to the close is no error.
+    /** @type {import("@playwright/test").Route[]} */
+    const held = [];
+    await page.route("**/api", async (route) => {
+      const body = route.request().postDataJSON();
+      if (body.op === "view_state.set" && body.workspace === second) held.push(route);
+      else await route.continue();
+    });
+    await ed.press("End");
+    await expect.poll(() => held.length).toBeGreaterThan(0);
     await api(server(), "workspace.close", { workspace: second });
     await expect(page.locator("#ws-name")).toContainText("project");
     await expect.poll(() => new URL(page.url()).searchParams.get("ws")).toBe(first);
+    for (const route of held.splice(0)) {
+      const answered = page.waitForResponse((r) => r.request() === route.request());
+      await route.continue();
+      await answered;
+    }
+    await page.unroute("**/api");
     expect(await marker()).toBe("kept");
     await expect(ed.activeTab).toHaveText("● switch.txt×");
     await ed.expectLine(0, "Xone");
+    // (A menu opened and closed: what the page did with the answer is done.)
+    await expect(await ed.openMenu("Help")).toBeVisible();
+    await ed.press("Escape");
     expect(ed.consoleErrors).toEqual([]);
   } finally {
     rmSync(outside, { recursive: true, force: true });
