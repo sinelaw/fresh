@@ -11393,6 +11393,42 @@ impl QuickJsBackend {
     /// This removes the plugin's JS context, event handlers, registered actions,
     /// callback contexts, and sends compensating commands to the editor to clear
     /// namespaced visual state (overlays, conceals, virtual text, etc.).
+    /// Queue the removal of every command `plugin_name` registered.
+    ///
+    /// For a plugin whose code threw while loading. Its `registerCommand`
+    /// calls reached the editor as queued messages, which may not have been
+    /// handled yet; the removals go into the same queue behind them, so they
+    /// win. (Removing the commands straight from the editor's registry, as an
+    /// unload does, lands first and is then undone by the queued
+    /// registrations.)
+    pub fn unregister_plugin_commands_queued(&self, plugin_name: &str) {
+        let scope = format!("{plugin_name}:");
+        let names: Vec<String> = {
+            let mut owners = self.registered_command_names.borrow_mut();
+            let keys: Vec<String> = owners
+                .iter()
+                .filter(|(_, owner)| owner.as_str() == plugin_name)
+                .map(|(key, _)| key.clone())
+                .collect();
+            for key in &keys {
+                owners.remove(key);
+            }
+            // A `%`-key is tracked as `plugin:%key` (see `register_command`).
+            keys.into_iter()
+                .map(|key| match key.strip_prefix(&scope) {
+                    Some(rest) if rest.starts_with('%') => rest.to_string(),
+                    _ => key,
+                })
+                .collect()
+        };
+        for name in names {
+            let _ = self.command_sender.send(PluginCommand::UnregisterCommand {
+                name,
+                plugin_name: plugin_name.to_string(),
+            });
+        }
+    }
+
     pub fn cleanup_plugin(&self, plugin_name: &str) {
         // 1. Remove plugin's JS context (CRITICAL — without this, execute_js reuses old context)
         self.plugin_contexts.borrow_mut().remove(plugin_name);

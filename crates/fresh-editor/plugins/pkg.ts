@@ -166,6 +166,7 @@ interface BundleLanguage {
   grammar?: {
     file: string;
     extensions?: string[];
+    filenames?: string[];
     firstLine?: string;
   };
   /** Language configuration */
@@ -237,6 +238,8 @@ interface PackageManifest {
       file: string;
       /** File extensions (e.g., ["rs", "rust"]) */
       extensions?: string[];
+      /** Exact file names or path globs (e.g., ["nginx.conf"]) */
+      filenames?: string[];
       /** Shebang pattern for detection */
       firstLine?: string;
     };
@@ -283,6 +286,8 @@ interface RegistryEntry {
   latest_version?: string;
   fresh_min_version?: string;
   variants?: string[];
+  /** The registry source this entry was read from (set by `loadRegistry`). */
+  registry_source?: string;
 }
 
 interface RegistryData {
@@ -394,7 +399,18 @@ async function gitCommand(args: string[]): Promise<CommandResult> {
  */
 function gitErrorMessage(stderr: string, fallback: string): string {
   if (stderr.includes("Could not resolve host")) return "Network error";
-  if (stderr.includes("not found") || stderr.includes("404")) return "Repository not found";
+  // GitHub answers a clone of a repository that does not exist (or that the
+  // user cannot see) by asking for credentials, which git — with prompts
+  // disabled — reports as "could not read Username". That reads like an
+  // authentication bug; what the user needs to hear is that the URL is wrong
+  // or the repository is private.
+  if (
+    stderr.includes("not found") || stderr.includes("404") ||
+    stderr.includes("could not read Username") ||
+    stderr.includes("terminal prompts disabled")
+  ) {
+    return "Repository not found (check the URL; private repositories are not supported)";
+  }
   if (stderr.includes("Authentication") || stderr.includes("403")) {
     return "Access denied (repository may be private)";
   }
@@ -404,6 +420,61 @@ function gitErrorMessage(stderr: string, fallback: string): string {
     if (match) return match[1];
   }
   return lines[0] || fallback;
+}
+
+/**
+ * Whether `str` is a hosting URL typed without its scheme, such as
+ * `github.com/user/repo` — something people paste all the time, and which
+ * used to be treated as a relative path and fail with "Local path not
+ * found". The first component has to look like a host name (it contains a
+ * dot), and no local directory may exist by that name, so a project folder
+ * that happens to be called `my.plugin/` still installs as a path.
+ */
+function looksLikeSchemelessRemote(str: string): boolean {
+  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(str)) return false;
+  const match = str.match(/^([A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+)\/[^\s]+$/);
+  if (!match) return false;
+  const host = match[1];
+  if (fsLocal.fileExists(resolveLocalPath(host))) return false;
+  return true;
+}
+
+/**
+ * Turn a local path as the user typed it into an absolute one: `~/` is the
+ * home directory, and a relative path is relative to the editor's working
+ * directory. `.` and `..` components are folded here rather than left to
+ * the filesystem, because a path that still has a leading `..` in it did
+ * not resolve consistently (a `../pkg` install reported "no package.json"
+ * for a directory that has one).
+ */
+function resolveLocalPath(path: string): string {
+  let p = path;
+  if (p === "~" || p.startsWith("~/")) {
+    const home = editor.getEnv("HOME") || editor.getEnv("USERPROFILE") || "";
+    p = p === "~" ? home : editor.pathJoin(home, p.slice(2));
+  }
+  if (!editor.pathIsAbsolute(p)) {
+    p = editor.pathJoin(editor.getCwd(), p);
+  }
+  return normalizePathComponents(p);
+}
+
+/** Fold `.` and `..` components out of an absolute path. */
+function normalizePathComponents(path: string): string {
+  const sep = path.includes("\\") && !path.includes("/") ? "\\" : "/";
+  const parts = path.split(/[\\/]+/);
+  // A leading "" (POSIX root) or "C:" (Windows drive) is kept as the root.
+  const root = parts.length > 0 ? parts[0] : "";
+  const out: string[] = [];
+  for (const part of parts.slice(1)) {
+    if (part === "" || part === ".") continue;
+    if (part === "..") {
+      out.pop();
+      continue;
+    }
+    out.push(part);
+  }
+  return root + sep + out.join(sep);
 }
 
 /**
@@ -418,6 +489,9 @@ function isLocalPath(str: string): boolean {
   if (str.startsWith("./") || str.startsWith("../")) return true;
   // Home directory expansion
   if (str.startsWith("~/")) return true;
+  // A scheme-less hosting URL (`github.com/user/repo`) is a remote, unless
+  // there really is a local directory by that name.
+  if (looksLikeSchemelessRemote(str)) return false;
   // Not a URL scheme (http://, https://, git://, ssh://, file://)
   if (!/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(str)) {
     // If it doesn't look like a URL and doesn't contain @, it's probably a path
@@ -476,6 +550,11 @@ function parsePackageUrl(url: string): ParsedPackageUrl {
     }
   } else {
     repoUrl = url;
+  }
+
+  // `github.com/user/repo` means `https://github.com/user/repo`.
+  if (looksLikeSchemelessRemote(repoUrl)) {
+    repoUrl = `https://${repoUrl}`;
   }
 
   // Determine if this is a local path
@@ -579,11 +658,7 @@ async function syncRegistry(): Promise<void> {
       if (result.code === 0) {
         synced++;
       } else {
-        const errorMsg = result.stderr.includes("Could not resolve host")
-          ? "Network error"
-          : result.stderr.includes("Authentication") || result.stderr.includes("403")
-          ? "Authentication failed (check if repo is public)"
-          : result.stderr.split("\n")[0] || "Unknown error";
+        const errorMsg = gitErrorMessage(result.stderr, "Unknown error");
         errors.push(`${source}: ${errorMsg}`);
         editor.warn(`[pkg] Failed to update registry ${source}: ${result.stderr}`);
       }
@@ -594,13 +669,7 @@ async function syncRegistry(): Promise<void> {
       if (result.code === 0) {
         synced++;
       } else {
-        const errorMsg = result.stderr.includes("Could not resolve host")
-          ? "Network error"
-          : result.stderr.includes("not found") || result.stderr.includes("404")
-          ? "Repository not found"
-          : result.stderr.includes("Authentication") || result.stderr.includes("403")
-          ? "Authentication failed (check if repo is public)"
-          : result.stderr.split("\n")[0] || "Unknown error";
+        const errorMsg = gitErrorMessage(result.stderr, "Unknown error");
         errors.push(`${source}: ${errorMsg}`);
         editor.warn(`[pkg] Failed to clone registry ${source}: ${result.stderr}`);
       }
@@ -649,7 +718,15 @@ function loadRegistry(type: "plugins" | "themes" | "languages"): RegistryData {
 
     editor.debug(`[pkg] data loaded: ${data ? 'yes' : 'no'}, packages: ${data?.packages ? Object.keys(data.packages).length : 0}`);
     if (data?.packages) {
-      Object.assign(merged.packages, data.packages);
+      // Earlier sources win. The official registry is listed first by
+      // default, so a second registry cannot shadow one of its packages by
+      // reusing the name — which used to make an installed official package
+      // show an "update" pointing at somebody else's repository.
+      for (const [name, entry] of Object.entries(data.packages)) {
+        if (!(name in merged.packages)) {
+          merged.packages[name] = { ...entry, registry_source: source };
+        }
+      }
     }
   }
 
@@ -826,9 +903,11 @@ function validatePackage(packageDir: string, packageName: string): ValidationRes
 
   // Check package.json exists
   if (!fsLocal.fileExists(manifestPath)) {
+    // Not the path: for a remote install it is a staging directory that is
+    // gone by the time anyone reads this.
     return {
       valid: false,
-      error: `Missing package.json - expected at ${manifestPath}`
+      error: "No package.json at the top of the package"
     };
   }
 
@@ -1008,10 +1087,21 @@ function installedVersion(packageDir: string): string | null {
 async function unloadPluginsUnder(packageDir: string): Promise<void> {
   const loadedPlugins = await editor.listPlugins();
   for (const plugin of loadedPlugins) {
-    if (plugin.path.startsWith(packageDir)) {
+    if (isInsideDir(plugin.path, packageDir)) {
       await editor.unloadPlugin(plugin.name).catch(() => {});
     }
   }
+}
+
+/**
+ * Whether `path` is `dir` or lies under it. A bare `startsWith` also matched
+ * siblings sharing a prefix: removing `calc` unloaded `calculator`.
+ */
+function isInsideDir(path: string, dir: string): boolean {
+  const trimmed = dir.replace(/[\\/]+$/, "");
+  return path === trimmed
+    || path.startsWith(trimmed + "/")
+    || path.startsWith(trimmed + "\\");
 }
 
 /**
@@ -1071,7 +1161,8 @@ function installedStatus(
   if (previousVersion === version) {
     return `Reinstalled ${packageName} v${version}`;
   }
-  return `Upgraded ${packageName} ${previousVersion} → ${version}`;
+  const verb = compareVersions(version, previousVersion) < 0 ? "Downgraded" : "Upgraded";
+  return `${verb} ${packageName} ${previousVersion} → ${version}`;
 }
 
 /**
@@ -1091,7 +1182,202 @@ let lastPackageError: string | null = null;
 function packageFailure(message: string): false {
   lastPackageError = message;
   editor.setStatus(message);
+  // The status bar truncates and is overwritten; the log keeps the whole
+  // message.
+  editor.warn(`[pkg] ${message}`);
   return false;
+}
+
+/**
+ * A normalized identity for an install source, so that two spellings of one
+ * source (`github.com/u/r`, `https://github.com/u/r.git/`; `./pkg`, `pkg`)
+ * compare equal and two different sources do not.
+ */
+function sourceKey(source: string): string {
+  const parsed = parsePackageUrl(source.trim());
+  if (parsed.isLocal) {
+    const base = resolveLocalPath(parsed.repoUrl);
+    return parsed.subpath
+      ? normalizePathComponents(editor.pathJoin(base, parsed.subpath))
+      : base;
+  }
+  const repo = parsed.repoUrl
+    .replace(/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//, "")
+    .replace(/\/+$/, "")
+    .replace(/\.git$/, "")
+    .toLowerCase();
+  return parsed.subpath ? `${repo}#${parsed.subpath}` : repo;
+}
+
+/** What `.fresh-source.json` records about where a package came from. */
+interface FreshSource {
+  local_path?: string;
+  original_url?: string;
+  url?: string;
+  repository?: string;
+  subpath?: string;
+  installed_from?: string;
+}
+
+/**
+ * The source key of the package installed at `packageDir`, or `null` when
+ * it left no record of where it came from.
+ */
+function installedSourceKey(packageDir: string): string | null {
+  const recorded = readJsonFile<FreshSource>(editor.pathJoin(packageDir, ".fresh-source.json"));
+  if (!recorded) return null;
+  // A local install records the resolved directory it copied; older
+  // versions recorded it as typed, so resolve it again.
+  if (recorded.local_path) return resolveLocalPath(recorded.local_path);
+  const from = recorded.installed_from || recorded.original_url || recorded.url
+    || (recorded.repository && recorded.subpath
+      ? `${recorded.repository}#${recorded.subpath}`
+      : recorded.repository);
+  return from ? sourceKey(from) : null;
+}
+
+/**
+ * Refuse to install `packageName` from `source` over a package of the same
+ * name that came from somewhere else.
+ *
+ * Without this a local directory or a second registry that happened to reuse
+ * a name silently replaced the installed package — reported as an "upgrade"
+ * even when it went from 1.0.0 to 0.0.1 — and the next Update quietly put
+ * the original back. Re-installing from the same source (which is all Update
+ * does) is unaffected. Returns the message to show, or `null` to go ahead.
+ */
+function sourceConflict(kind: PackageKind, packageName: string, source: string): string | null {
+  const dir = installedDirFor(kind, packageName);
+  if (!fsLocal.fileExists(dir)) return null;
+  const existing = installedSourceKey(dir);
+  if (existing === null || existing === sourceKey(source)) return null;
+  return `${packageName} is already installed from ${existing}. ` +
+    `Uninstall it first to install ${packageName} from ${source}.`;
+}
+
+/** What `publishPackage` needs to put a validated, staged package in place. */
+interface PublishArgs {
+  staging: Scratch;
+  /** The staged package's directory: `staging.dir`, or a subdirectory of it. */
+  stagedDir: string;
+  /** For a package in a subdirectory of the staging tree; `""` otherwise. */
+  subpath: string;
+  kind: PackageKind;
+  packageName: string;
+  manifest: PackageManifest | undefined;
+  /** The plugin entry, as validated inside `stagedDir`. */
+  stagedEntryPath?: string;
+  previousVersion: string | null;
+}
+
+/**
+ * Load what was just installed: a plugin's entry, a theme reload, a language
+ * pack, a bundle. Answers the error, or `null` when it came up.
+ */
+async function activatePackage(
+  kind: PackageKind,
+  targetDir: string,
+  manifest: PackageManifest | undefined,
+  entryPath: string | undefined,
+): Promise<string | null> {
+  try {
+    if (kind === "plugin" && entryPath) {
+      if (!await editor.loadPlugin(entryPath)) return "the plugin did not load";
+    } else if (kind === "theme") {
+      editor.reloadThemes();
+    } else if (kind === "language" && manifest) {
+      await loadLanguagePack(targetDir, manifest);
+    } else if (kind === "bundle" && manifest) {
+      await loadBundle(targetDir, manifest);
+    }
+  } catch (e) {
+    return String(e).replace(/^Error:\s*/, "");
+  }
+  return null;
+}
+
+/**
+ * Replace any installed copy with the staged package, load it, and report.
+ *
+ * A package that installs but then fails to load (a syntax error in a
+ * plugin, a bundle plugin that throws) is not left behind: it used to stay
+ * on disk, listed with a ✓ and failing again on every start, while the
+ * status bar said "Install failed". The previous copy is kept in a staging
+ * directory until the new one has loaded, so a failed upgrade puts the
+ * working version back instead of leaving nothing.
+ */
+async function publishPackage(a: PublishArgs): Promise<boolean> {
+  const targetDir = installedDirFor(a.kind, a.packageName);
+  const backup = a.previousVersion !== null ? scratchFromDirectory(targetDir) : null;
+
+  if (a.previousVersion !== null) {
+    // Unload before replacing: files deleted under a loaded plugin
+    // leave the old copy running for the rest of the session.
+    await unloadPluginsUnder(targetDir);
+  }
+  if (!installStaged(a.staging, a.kind, a.packageName, a.subpath)) {
+    discardScratch(backup);
+    packageFailure(`Failed to install ${a.packageName}: could not move package to target directory`);
+    return false;
+  }
+
+  const entryPath = a.stagedEntryPath?.replace(a.stagedDir, targetDir);
+  const loadError = await activatePackage(a.kind, targetDir, a.manifest, entryPath);
+  if (loadError !== null) {
+    await unloadPluginsUnder(targetDir);
+    let outcome = "it was not installed";
+    if (backup && installStaged(backup, a.kind, a.packageName, "")) {
+      const restored = readJsonFile<PackageManifest>(editor.pathJoin(targetDir, "package.json"));
+      const restoredEntry = restored?.type === "plugin"
+        ? pluginEntryPath(targetDir, restored)
+        : undefined;
+      await activatePackage(a.kind, targetDir, restored ?? undefined, restoredEntry);
+      outcome = `kept v${a.previousVersion}`;
+    } else {
+      discardScratch(backup);
+      editor.uninstallPackage(a.kind, packageDirName(a.packageName));
+      if (a.kind === "theme") editor.reloadThemes();
+    }
+    packageFailure(`Failed to install ${a.packageName}: ${loadError} (${outcome})`);
+    return false;
+  }
+  discardScratch(backup);
+
+  const newVersion = a.manifest?.version ?? "unknown";
+  const action = a.kind === "plugin" ? "Installed and activated"
+    : a.kind === "theme" ? "Installed theme"
+    : a.kind === "language" ? "Installed language pack"
+    : "Installed bundle";
+  editor.setStatus(installedStatus(action, a.packageName, a.previousVersion, newVersion));
+  return true;
+}
+
+/** The entry file of an installed plugin package, `.js` fallback included. */
+/**
+ * Load an installed package's plugin code again, for one that is not
+ * running: it failed when Fresh started, where the error only reached the
+ * log. A failure now is reported like any other, on screen.
+ */
+async function loadInstalledPackage(pkg: InstalledPackage): Promise<boolean> {
+  const manifest = pkg.manifest;
+  if (!manifest) return packageFailure(`${pkg.name} has no readable package.json`);
+  const kind: PackageKind = pkg.type === "bundle" ? "bundle" : "plugin";
+  const entryPath = kind === "plugin" ? pluginEntryPath(pkg.path, manifest) : undefined;
+  if (kind === "plugin" && !entryPath) {
+    return packageFailure(`${pkg.name} has no entry file (fresh.entry in its package.json)`);
+  }
+  const err = await activatePackage(kind, pkg.path, manifest, entryPath);
+  if (err) return packageFailure(`${pkg.name} did not load: ${err}`);
+  editor.setStatus(`Loaded ${pkg.name}`);
+  return true;
+}
+
+function pluginEntryPath(packageDir: string, manifest: PackageManifest): string | undefined {
+  const entryFile = manifest.fresh?.entry || manifest.fresh?.main || `${manifest.name}.ts`;
+  const entryPath = editor.pathJoin(packageDir, entryFile);
+  if (fsLocal.fileExists(entryPath)) return entryPath;
+  const jsEntryPath = entryPath.replace(/\.ts$/, ".js");
+  return fsLocal.fileExists(jsEntryPath) ? jsEntryPath : undefined;
 }
 
 /**
@@ -1215,6 +1501,12 @@ async function installFromDirectFile(
   // Sanitize for use as a directory name.
   const safeName = packageDirName(packageName);
   const targetDir = installedDirFor("theme", safeName);
+  const conflict = sourceConflict("theme", safeName, url);
+  if (conflict) {
+    packageFailure(conflict);
+    discardScratch(download);
+    return false;
+  }
   // Remembered before anything is replaced so the finished install can
   // report an upgrade; `null` when this is a first install.
   const previousVersion = fsLocal.fileExists(targetDir)
@@ -1320,8 +1612,15 @@ async function installFromRepo(
   // Validate package structure
   const validation = validatePackage(tempDir, packageName);
   if (!validation.valid) {
-    editor.warn(`[pkg] Invalid package '${packageName}': ${validation.error}`);
-    packageFailure(`Failed to install ${packageName}: ${validation.error}`);
+    // Before reading a manifest the name is only a guess from the URL
+    // ("plugins" for `.../fresh-plugins`), so name the URL instead. A repo
+    // with no manifest at its root is usually a collection of packages.
+    const noManifest = !fsLocal.fileExists(editor.pathJoin(tempDir, "package.json"));
+    const message = noManifest
+      ? `${repoUrl} has no package.json at its root. If it holds several packages, ` +
+        `add the package's folder after a #, e.g. ${repoUrl}#my-package`
+      : `Failed to install ${packageName}: ${validation.error}`;
+    packageFailure(message);
     discardScratch(staging);
     return false;
   }
@@ -1334,6 +1633,13 @@ async function installFromRepo(
   // Determine correct target directory based on actual package type
   const kind = packageKind(manifest?.type);
   const correctTargetDir = installedDirFor(kind, packageName);
+
+  const conflict = sourceConflict(kind, packageName, repoUrl);
+  if (conflict) {
+    packageFailure(conflict);
+    discardScratch(staging);
+    return false;
+  }
 
   // An existing installation is an upgrade, not a dead end. The clone
   // above is already fetched and validated, so replacing the old copy
@@ -1351,39 +1657,16 @@ async function installFromRepo(
     installed_at: new Date().toISOString()
   });
 
-  if (previousVersion !== null) {
-    // Unload before replacing: files deleted under a loaded plugin
-    // leave the old copy running for the rest of the session.
-    await unloadPluginsUnder(correctTargetDir);
-  }
-
-  if (!installStaged(staging, kind, packageName)) {
-    packageFailure(`Failed to install ${packageName}: could not move package to target directory`);
-    discardScratch(staging);
-    return false;
-  }
-
-  const newVersion = manifest?.version ?? "unknown";
-
-  // Dynamically load plugins, reload themes, load language packs, or load bundles
-  if (manifest?.type === "plugin" && validation.entryPath) {
-    // Update entry path to new location
-    const newEntryPath = validation.entryPath.replace(tempDir, correctTargetDir);
-    await editor.loadPlugin(newEntryPath);
-    editor.setStatus(installedStatus("Installed and activated", packageName, previousVersion, newVersion));
-  } else if (manifest?.type === "theme") {
-    editor.reloadThemes();
-    editor.setStatus(installedStatus("Installed theme", packageName, previousVersion, newVersion));
-  } else if (manifest?.type === "language") {
-    await loadLanguagePack(correctTargetDir, manifest);
-    editor.setStatus(installedStatus("Installed language pack", packageName, previousVersion, newVersion));
-  } else if (manifest?.type === "bundle") {
-    await loadBundle(correctTargetDir, manifest);
-    editor.setStatus(installedStatus("Installed bundle", packageName, previousVersion, newVersion));
-  } else {
-    editor.setStatus(installedStatus("Installed", packageName, previousVersion, newVersion));
-  }
-  return true;
+  return await publishPackage({
+    staging,
+    stagedDir: tempDir,
+    subpath: "",
+    kind,
+    packageName,
+    manifest,
+    stagedEntryPath: validation.entryPath,
+    previousVersion,
+  });
 }
 
 /**
@@ -1399,18 +1682,14 @@ async function installFromLocalPath(
   parsed: ParsedPackageUrl,
   packageName: string
 ): Promise<boolean> {
-  // Resolve the full source path
-  let sourcePath = parsed.repoUrl;
-
-  // Handle home directory expansion
-  if (sourcePath.startsWith("~/")) {
-    const home = editor.getEnv("HOME") || editor.getEnv("USERPROFILE") || "";
-    sourcePath = editor.pathJoin(home, sourcePath.slice(2));
-  }
+  // Resolve the full source path: `~/`, relative to the working directory,
+  // `.` and `..` folded. A relative path used to reach the filesystem as
+  // typed, and `../pkg` found the directory but not its package.json.
+  let sourcePath = resolveLocalPath(parsed.repoUrl);
 
   // If there's a subpath, append it
   if (parsed.subpath) {
-    sourcePath = editor.pathJoin(sourcePath, parsed.subpath);
+    sourcePath = normalizePathComponents(editor.pathJoin(sourcePath, parsed.subpath));
   }
 
   // Check if source exists
@@ -1433,12 +1712,27 @@ async function installFromLocalPath(
     return false;
   }
 
+  // Validate the source before its name is used for anything: a manifest
+  // without `name` used to reach the install-path code and die there with
+  // "cannot read property 'replace' of undefined".
+  const sourceValidation = validatePackage(sourcePath, manifest.name ?? packageName);
+  if (!sourceValidation.valid) {
+    packageFailure(`Failed to install from ${sourcePath}: ${sourceValidation.error}`);
+    return false;
+  }
+
   // Use manifest name as the authoritative package name
   packageName = manifest.name;
 
   // Determine correct target directory based on actual package type
   const kind = packageKind(manifest.type);
   const correctTargetDir = installedDirFor(kind, packageName);
+
+  const conflict = sourceConflict(kind, packageName, sourcePath);
+  if (conflict) {
+    packageFailure(conflict);
+    return false;
+  }
 
   // An existing installation is an upgrade, not a dead end.
   const previousVersion = fsLocal.fileExists(correctTargetDir)
@@ -1460,53 +1754,31 @@ async function installFromLocalPath(
   // Validate package structure
   const validation = validatePackage(stagingDir, packageName);
   if (!validation.valid) {
-    editor.warn(`[pkg] Invalid package '${packageName}': ${validation.error}`);
     packageFailure(`Failed to install ${packageName}: ${validation.error}`);
     discardScratch(staging);
     return false;
   }
 
-  // Store the source path for reference
+  // Store the source path for reference. Both are the resolved path: the
+  // typed one is relative to whatever the working directory was, which is
+  // not where an Update later runs.
   const sourceInfo = {
     local_path: sourcePath,
-    original_url: parsed.subpath ? `${parsed.repoUrl}#${parsed.subpath}` : parsed.repoUrl,
+    original_url: sourcePath,
     installed_at: new Date().toISOString()
   };
   await writeJsonFile(editor.pathJoin(stagingDir, ".fresh-source.json"), sourceInfo);
 
-  if (previousVersion !== null) {
-    // Unload before replacing: files deleted under a loaded plugin
-    // leave the old copy running for the rest of the session.
-    await unloadPluginsUnder(correctTargetDir);
-  }
-  if (!installStaged(staging, kind, packageName)) {
-    packageFailure(`Failed to install ${packageName}: could not move package to target directory`);
-    discardScratch(staging);
-    return false;
-  }
-
-  const newVersion = manifest.version || "unknown";
-  // The validated entry path points into the staging directory; the
-  // package now lives at its install path.
-  const entryPath = validation.entryPath?.replace(stagingDir, correctTargetDir);
-
-  // Dynamically load plugins, reload themes, load language packs, or load bundles
-  if (manifest.type === "plugin" && entryPath) {
-    await editor.loadPlugin(entryPath);
-    editor.setStatus(installedStatus("Installed and activated", packageName, previousVersion, newVersion));
-  } else if (manifest.type === "theme") {
-    editor.reloadThemes();
-    editor.setStatus(installedStatus("Installed theme", packageName, previousVersion, newVersion));
-  } else if (manifest.type === "language") {
-    await loadLanguagePack(correctTargetDir, manifest);
-    editor.setStatus(installedStatus("Installed language pack", packageName, previousVersion, newVersion));
-  } else if (manifest.type === "bundle") {
-    await loadBundle(correctTargetDir, manifest);
-    editor.setStatus(installedStatus("Installed bundle", packageName, previousVersion, newVersion));
-  } else {
-    editor.setStatus(installedStatus("Installed", packageName, previousVersion, newVersion));
-  }
-  return true;
+  return await publishPackage({
+    staging,
+    stagedDir: stagingDir,
+    subpath: "",
+    kind,
+    packageName,
+    manifest,
+    stagedEntryPath: validation.entryPath,
+    previousVersion,
+  });
 }
 
 /**
@@ -1561,7 +1833,6 @@ async function installFromMonorepo(
     // Validate package structure (validates against subpath dir)
     const validation = validatePackage(subpathDir, packageName);
     if (!validation.valid) {
-      editor.warn(`[pkg] Invalid package '${packageName}': ${validation.error}`);
       packageFailure(`Failed to install ${packageName}: ${validation.error}`);
       return false;
     }
@@ -1574,6 +1845,13 @@ async function installFromMonorepo(
     // Determine correct target directory based on actual package type
     const kind = packageKind(manifest?.type);
     const correctTargetDir = installedDirFor(kind, packageName);
+
+    const installedFrom = `${parsed.repoUrl}#${parsed.subpath}`;
+    const conflict = sourceConflict(kind, packageName, installedFrom);
+    if (conflict) {
+      packageFailure(conflict);
+      return false;
+    }
 
     // An existing installation is an upgrade, not a dead end. The
     // subdirectory in the clone is already fetched and validated, so
@@ -1588,47 +1866,25 @@ async function installFromMonorepo(
     const sourceInfo = {
       repository: parsed.repoUrl,
       subpath: parsed.subpath,
-      installed_from: `${parsed.repoUrl}#${parsed.subpath}`,
+      installed_from: installedFrom,
       installed_at: new Date().toISOString()
     };
     await writeJsonFile(editor.pathJoin(subpathDir, ".fresh-source.json"), sourceInfo);
-
-    if (previousVersion !== null) {
-      // Unload before replacing: files deleted under a loaded plugin
-      // leave the old copy running for the rest of the session.
-      await unloadPluginsUnder(correctTargetDir);
-    }
 
     // Install the subdirectory, leaving the rest of the clone for the
     // `finally` below to drop. A subpath install keeps the staging token
     // live for exactly that reason.
     editor.setStatus(`Installing ${packageName} from ${parsed.subpath}...`);
-    if (!installStaged(staging, kind, packageName, parsed.subpath!)) {
-      packageFailure(`Failed to copy package from ${parsed.subpath}`);
-      return false;
-    }
-
-    const newVersion = manifest?.version ?? "unknown";
-
-    // Dynamically load plugins, reload themes, load language packs, or load bundles
-    if (manifest?.type === "plugin" && validation.entryPath) {
-      // Update entry path to new location
-      const newEntryPath = validation.entryPath.replace(subpathDir, correctTargetDir);
-      await editor.loadPlugin(newEntryPath);
-      editor.setStatus(installedStatus("Installed and activated", packageName, previousVersion, newVersion));
-    } else if (manifest?.type === "theme") {
-      editor.reloadThemes();
-      editor.setStatus(installedStatus("Installed theme", packageName, previousVersion, newVersion));
-    } else if (manifest?.type === "language") {
-      await loadLanguagePack(correctTargetDir, manifest);
-      editor.setStatus(installedStatus("Installed language pack", packageName, previousVersion, newVersion));
-    } else if (manifest?.type === "bundle") {
-      await loadBundle(correctTargetDir, manifest);
-      editor.setStatus(installedStatus("Installed bundle", packageName, previousVersion, newVersion));
-    } else {
-      editor.setStatus(installedStatus("Installed", packageName, previousVersion, newVersion));
-    }
-    return true;
+    return await publishPackage({
+      staging,
+      stagedDir: subpathDir,
+      subpath: parsed.subpath!,
+      kind,
+      packageName,
+      manifest,
+      stagedEntryPath: validation.entryPath,
+      previousVersion,
+    });
   } finally {
     // Drop the clone. After a subpath install this is the repo minus the
     // package, which has already been moved out of it.
@@ -1642,8 +1898,16 @@ async function installFromMonorepo(
  * languages alike. The registered config replaces the language's whole
  * entry, so a field left out here is lost until the next start.
  */
-function languagePackConfig(lang: NonNullable<BundleLanguage["language"]>): LanguagePackConfig {
+function languagePackConfig(
+  lang: BundleLanguage["language"] | undefined,
+  grammar: BundleLanguage["grammar"] | undefined,
+): LanguagePackConfig {
+  lang = lang ?? {};
   return {
+    // The files the grammar claims open in this language, so its settings
+    // and LSP server apply to them (and stay claimed after a reinstall).
+    extensions: grammar?.extensions ?? [],
+    filenames: grammar?.filenames ?? [],
     commentPrefix: lang.commentPrefix ?? null,
     blockCommentStart: lang.blockCommentStart ?? null,
     blockCommentEnd: lang.blockCommentEnd ?? null,
@@ -1672,9 +1936,12 @@ async function loadLanguagePack(packageDir: string, manifest: PackageManifest): 
     editor.registerGrammar(langId, grammarPath, extensions);
   }
 
-  // Register language config if present
-  if (manifest.fresh?.language) {
-    editor.registerLanguageConfig(langId, languagePackConfig(manifest.fresh.language));
+  // Register the language config: its settings, and the files it claims
+  if (manifest.fresh?.language || manifest.fresh?.grammar) {
+    editor.registerLanguageConfig(
+      langId,
+      languagePackConfig(manifest.fresh.language, manifest.fresh.grammar),
+    );
   }
 
   // Register LSP server if present
@@ -1713,9 +1980,9 @@ async function loadBundle(packageDir: string, manifest: PackageManifest): Promis
         editor.registerGrammar(langId, grammarPath, extensions);
       }
 
-      // Register language config if present
-      if (lang.language) {
-        editor.registerLanguageConfig(langId, languagePackConfig(lang.language));
+      // Register the language config: its settings, and the files it claims
+      if (lang.language || lang.grammar) {
+        editor.registerLanguageConfig(langId, languagePackConfig(lang.language, lang.grammar));
       }
 
       // Register LSP server if present
@@ -1873,15 +2140,10 @@ async function updatePackage(pkg: InstalledPackage): Promise<boolean> {
 async function removePackage(pkg: InstalledPackage): Promise<boolean> {
   editor.setStatus(`Removing ${pkg.name}...`);
 
-  // Unload the plugin first (ignore errors - plugin might not be loaded)
-  // Use listPlugins to find the correct runtime plugin name by matching path
-  if (pkg.type === "plugin") {
-    const loadedPlugins = await editor.listPlugins();
-    const plugin = loadedPlugins.find((p: { path: string }) => p.path.startsWith(pkg.path));
-    if (plugin) {
-      await editor.unloadPlugin(plugin.name).catch(() => {});
-    }
-  }
+  // Unload every plugin running out of the package first. A bundle can
+  // carry several; only plain plugins used to be unloaded, so a removed
+  // bundle's commands stayed in the palette and kept working until restart.
+  await unloadPluginsUnder(pkg.path);
 
   // Remove the package. The editor resolves kind + directory name to a path
   // and moves it to the system trash: an uninstall used to unlink the tree
@@ -1891,10 +2153,16 @@ async function removePackage(pkg: InstalledPackage): Promise<boolean> {
   // manifest name that needed sanitising differs from it.
   if (editor.uninstallPackage(pkg.type, editor.pathBasename(pkg.path))) {
     // Reload themes if we removed a theme so Select Theme list is updated
-    if (pkg.type === "theme") {
+    if (pkg.type === "theme" || pkg.type === "bundle") {
       editor.reloadThemes();
     }
-    editor.setStatus(`Removed ${pkg.name}`);
+    // Grammars and language settings cannot be unregistered from a running
+    // editor; say so rather than implying they are gone.
+    const carriesLanguages = pkg.type === "language"
+      || (pkg.type === "bundle" && (pkg.manifest?.fresh?.languages?.length ?? 0) > 0);
+    editor.setStatus(carriesLanguages
+      ? `Removed ${pkg.name} (its languages stay loaded until Fresh restarts)`
+      : `Removed ${pkg.name}`);
     return true;
   } else {
     packageFailure(`Failed to remove ${pkg.name}`);
@@ -2038,6 +2306,9 @@ interface PackageListItem {
   downloads?: number;
   keywords?: string[];
   packageType: "plugin" | "theme" | "language" | "bundle";
+  /** An installed package whose plugin code is not running: it failed to
+   *  load or was disabled. */
+  notLoaded?: boolean;
   // For installed packages
   installedPackage?: InstalledPackage;
   // For available packages
@@ -2220,6 +2491,34 @@ function compareVersions(a: string, b: string): number {
 }
 
 /**
+ * Paths of the plugins currently loaded, refreshed whenever the browser
+ * rebuilds its list (`refreshLoadedPlugins`). `null` until first read, which
+ * reports nothing as "not loaded" rather than everything.
+ */
+let loadedPluginPaths: string[] | null = null;
+
+async function refreshLoadedPlugins(): Promise<void> {
+  try {
+    loadedPluginPaths = (await editor.listPlugins()).map((p) => p.path);
+  } catch {
+    loadedPluginPaths = null;
+  }
+}
+
+/**
+ * Whether an installed package that carries plugin code has none of it
+ * running. The ✓ used to mean only "the files are on disk", so a plugin
+ * that failed to load on every start looked as healthy as one that worked.
+ */
+function packageNotLoaded(pkg: InstalledPackage): boolean {
+  if (loadedPluginPaths === null) return false;
+  const carriesCode = pkg.type === "plugin"
+    || (pkg.type === "bundle" && (pkg.manifest?.fresh?.plugins?.length ?? 0) > 0);
+  if (!carriesCode) return false;
+  return !loadedPluginPaths.some((p) => isInsideDir(p, pkg.path));
+}
+
+/**
  * Build package list from installed and registry data
  */
 function buildPackageList(): PackageListItem[] {
@@ -2250,7 +2549,17 @@ function buildPackageList(): PackageListItem[] {
 
   for (const pkg of [...installedPlugins, ...installedThemes, ...installedLanguages, ...installedBundles]) {
     installedMap.set(pkg.name, pkg);
-    const entry = registryEntries.get(pkg.name);
+    // The registry entry only speaks for this package if it points where
+    // the package was installed from. A same-named entry elsewhere (another
+    // registry, or a local copy of a registry package) used to light up a
+    // permanent "update available" that Update — which re-installs from the
+    // recorded source — could never satisfy.
+    const named = registryEntries.get(pkg.name);
+    const installedKey = installedSourceKey(pkg.path);
+    const entry = named !== undefined && installedKey !== null
+      && installedKey === sourceKey(named.repository)
+      ? named
+      : undefined;
     // An update is "available" when the registry names a version newer
     // than the one on disk. Packages the registry doesn't list have
     // nothing to compare against — they still get an Update action,
@@ -2272,6 +2581,7 @@ function buildPackageList(): PackageListItem[] {
       repository: pkg.source,
       keywords: pkg.manifest?.keywords || entry?.keywords,
       packageType: pkg.type,
+      notLoaded: packageNotLoaded(pkg),
       installedPackage: pkg,
       registryEntry: entry,
     });
@@ -2375,14 +2685,16 @@ function getFilteredItems(): PackageListItem[] {
       break;
   }
 
-  // Apply search (case insensitive)
+  // Apply search (case insensitive). Every word has to match somewhere —
+  // the name, the description or a tag — so "highlight todo" finds
+  // todo-highlighter instead of nothing.
   if (pkgState.searchQuery) {
-    const query = pkgState.searchQuery.toLowerCase();
-    items = items.filter(i =>
-      i.name.toLowerCase().includes(query) ||
-      (i.description && i.description.toLowerCase().includes(query)) ||
-      (i.keywords && i.keywords.some(k => k.toLowerCase().includes(query)))
-    );
+    const terms = pkgState.searchQuery.toLowerCase().split(/\s+/).filter((t) => t.length > 0);
+    items = items.filter(i => terms.every((term) =>
+      i.name.toLowerCase().includes(term) ||
+      (i.description && i.description.toLowerCase().includes(term)) ||
+      (i.keywords && i.keywords.some(k => k.toLowerCase().includes(term)))
+    ));
   }
 
   // Sort: installed first, then by name
@@ -2440,7 +2752,10 @@ function getActionButtons(): string[] {
     // registry lists a version for.
     const canUpdate = item.installedPackage !== undefined
       && updateSource(item.installedPackage) !== null;
-    return canUpdate ? ["Update", "Uninstall"] : ["Uninstall"];
+    const actions = canUpdate ? ["Update", "Uninstall"] : ["Uninstall"];
+    // A package whose code failed to load when Fresh started says so only
+    // in the log; loading it again here puts the error on screen.
+    return item.notLoaded ? ["Load", ...actions] : actions;
   } else {
     return ["Install"];
   }
@@ -2488,16 +2803,33 @@ function utf8ByteLength(str: string): number {
   return bytes;
 }
 
+/** A clickable span in the header or detail panel: buffer row, byte columns
+ *  `[start, end)`, and what a click there focuses and activates. */
+interface ClickTarget {
+  row: number;
+  start: number;
+  end: number;
+  focus: FocusTarget;
+}
+/** Rebuilt with the header; read by the `mouse_click` handler. */
+let headerClickTargets: ClickTarget[] = [];
+/** Rebuilt with the detail panel; read by the `mouse_click` handler. */
+let detailClickTargets: ClickTarget[] = [];
+
 function buildPkgHeaderEntries(): TextPropertyEntry[] {
   const entries: TextPropertyEntry[] = [];
+  const targets: ClickTarget[] = [];
   entries.push({ text: " Packages\n", properties: { type: "header" } });
   // Search bar
   const searchFocused = pkgState.focus.type === "search";
   const searchLeft = searchFocused ? "[" : " ";
   const searchRight = searchFocused ? "]" : " ";
   const searchVal = pkgState.searchQuery || "";
-  entries.push({ text: ` Search: ${searchLeft}${searchVal.padEnd(30)}${searchRight}\n`, properties: { type: "search-input", focused: searchFocused } });
-  // Filter bar
+  const searchLine = ` Search: ${searchLeft}${searchVal.padEnd(30)}${searchRight}`;
+  entries.push({ text: searchLine + "\n", properties: { type: "search-input", focused: searchFocused } });
+  targets.push({ row: 1, start: 0, end: utf8ByteLength(searchLine), focus: { type: "search" } });
+  // Filter bar. The active filter is marked with `•` so it can be told
+  // apart from the focused one (which gets the brackets).
   const filters = ["All", "Installed", "Plugins", "Themes", "Languages", "Bundles"];
   let filterLine = " ";
   for (let i = 0; i < filters.length; i++) {
@@ -2505,14 +2837,30 @@ function buildPkgHeaderEntries(): TextPropertyEntry[] {
     const isFocused = pkgState.focus.type === "filter" && pkgState.focus.index === i;
     const lb = isFocused ? "[" : " ";
     const rb = isFocused ? "]" : " ";
-    filterLine += `${lb} ${filters[i]} ${rb} `;
+    const label = isActive ? `•${filters[i]}` : ` ${filters[i]}`;
+    const start = utf8ByteLength(filterLine);
+    filterLine += `${lb}${label} ${rb}`;
+    targets.push({ row: 2, start, end: utf8ByteLength(filterLine), focus: { type: "filter", index: i } });
+    filterLine += " ";
   }
   const syncFocused = pkgState.focus.type === "sync";
   const sl = syncFocused ? "[" : " ";
   const sr = syncFocused ? "]" : " ";
-  filterLine += `  ${sl} Sync ${sr}`;
+  filterLine += "  ";
+  const syncStart = utf8ByteLength(filterLine);
+  filterLine += `${sl} Sync ${sr}`;
+  targets.push({ row: 2, start: syncStart, end: utf8ByteLength(filterLine), focus: { type: "sync" } });
   entries.push({ text: filterLine + "\n", properties: { type: "filter-bar" } });
+  headerClickTargets = targets;
   return entries;
+}
+
+/** The one-letter kind tag shown on every row. */
+function typeTag(packageType: PackageListItem["packageType"]): string {
+  return packageType === "theme" ? "T"
+    : packageType === "language" ? "L"
+    : packageType === "bundle" ? "B"
+    : "P";
 }
 
 /** Build the per-row item entries for the package List widget.
@@ -2554,7 +2902,10 @@ function buildPkgListRows(): PkgListRow[] {
     });
     let idx = 0;
     for (const item of installedItems) {
-      const status = item.updateAvailable ? "↑" : "✓";
+      // Status and kind lead the row. They used to trail it, and the list
+      // pane is narrower than the row on an 80-column terminal, so the ↑
+      // that says an update is waiting was the first thing cut off.
+      const status = item.notLoaded ? "!" : item.updateAvailable ? "↑" : "✓";
       const ver =
         item.version.length > 7 ? item.version.slice(0, 6) + "…" : item.version;
       const nameW = Math.max(8, LIST_WIDTH - 16);
@@ -2562,7 +2913,7 @@ function buildPkgListRows(): PkgListRow[] {
         item.name.length > nameW ? item.name.slice(0, nameW - 1) + "…" : item.name;
       rows.push({
         entry: {
-          text: `  ${name.padEnd(nameW)} ${ver.padEnd(7)} ${status}`,
+          text: ` ${status} [${typeTag(item.packageType)}] ${name.padEnd(nameW)} ${ver}`,
           properties: { type: "package-row", installed: true },
         },
         // Installed packages come from four directories, so a plugin and
@@ -2592,14 +2943,6 @@ function buildPkgListRows(): PkgListRow[] {
     });
     let idx = installedItems.length;
     for (const item of availableItems) {
-      const typeTag =
-        item.packageType === "theme"
-          ? "T"
-          : item.packageType === "language"
-            ? "L"
-            : item.packageType === "bundle"
-              ? "B"
-              : "P";
       const availNameW = Math.max(8, LIST_WIDTH - 10);
       const name =
         item.name.length > availNameW
@@ -2607,7 +2950,7 @@ function buildPkgListRows(): PkgListRow[] {
           : item.name;
       rows.push({
         entry: {
-          text: `  ${name.padEnd(availNameW)} [${typeTag}]`,
+          text: `   [${typeTag(item.packageType)}] ${name}`,
           properties: { type: "package-row", installed: false },
         },
         // Registries of different kinds can each offer a name. (Installed
@@ -2694,6 +3037,7 @@ function buildPkgDetailEntries(): TextPropertyEntry[] {
   const selectedItem = items.length > 0 && pkgState.selectedIndex < items.length
     ? items[pkgState.selectedIndex] : null;
   const entries: TextPropertyEntry[] = [];
+  const targets: ClickTarget[] = [];
 
   if (selectedItem) {
     entries.push({ text: selectedItem.name + "\n", properties: { type: "detail-title" } });
@@ -2722,8 +3066,30 @@ function buildPkgDetailEntries(): TextPropertyEntry[] {
     }
     if (selectedItem.repository) {
       let displayUrl = selectedItem.repository.replace(/^https?:\/\//, "").replace(/\.git$/, "");
-      if (displayUrl.length > 50) displayUrl = displayUrl.slice(0, 47) + "...";
-      entries.push({ text: displayUrl + "\n", properties: { type: "detail-url" } });
+      // Keep the end: for a path or a monorepo URL that is the part that
+      // says which package it is.
+      if (displayUrl.length > 50) displayUrl = "…" + displayUrl.slice(displayUrl.length - 49);
+      const label = selectedItem.installed ? "From: " : "";
+      entries.push({ text: label + displayUrl + "\n", properties: { type: "detail-url" } });
+      entries.push({ text: "\n", properties: { type: "blank" } });
+    }
+    // A package offered by a registry other than the default says so, so
+    // nobody installs a third party's package thinking it is the official one.
+    const registrySource = selectedItem.registryEntry?.registry_source;
+    if (registrySource && registrySource !== DEFAULT_REGISTRY) {
+      let shown = registrySource.replace(/^https?:\/\//, "");
+      if (shown.length > 40) shown = "…" + shown.slice(shown.length - 39);
+      entries.push({ text: `Registry: ${shown} (third-party)\n`, properties: { type: "detail-registry" } });
+      entries.push({ text: "\n", properties: { type: "blank" } });
+    }
+    if (selectedItem.notLoaded) {
+      for (const line of wrapText("Not running: its plugin code failed to load when Fresh started, or it is disabled. Load tries again and shows any error.", 50)) {
+        entries.push({
+          text: line + "\n",
+          properties: { type: "detail-error" },
+          style: { fg: "diagnostics.warning" },
+        });
+      }
       entries.push({ text: "\n", properties: { type: "blank" } });
     }
     if (pkgState.error) {
@@ -2737,16 +3103,21 @@ function buildPkgDetailEntries(): TextPropertyEntry[] {
       entries.push({ text: "\n", properties: { type: "blank" } });
     }
     const actions = getActionButtons();
+    let row = entries.reduce((n, e) => n + (e.text.match(/\n/g)?.length ?? 0), 0);
     for (let i = 0; i < actions.length; i++) {
       const focused = pkgState.focus.type === "action" && pkgState.focus.index === i;
       const lb = focused ? "[" : " ";
       const rb = focused ? "]" : " ";
-      entries.push({ text: `${lb} ${actions[i]} ${rb}\n`, properties: { type: "action-btn", focused, btnIndex: i } });
+      const text = `${lb} ${actions[i]} ${rb}`;
+      entries.push({ text: text + "\n", properties: { type: "action-btn", focused, btnIndex: i } });
+      targets.push({ row, start: 0, end: utf8ByteLength(text), focus: { type: "action", index: i } });
+      row++;
     }
   } else {
     entries.push({ text: "Select a package\nto view details\n", properties: { type: "empty-state" } });
   }
 
+  detailClickTargets = targets;
   return entries;
 }
 
@@ -2820,6 +3191,7 @@ async function openPackageManager(): Promise<void> {
   pkgState.error = null;
 
   // Build package list immediately with installed packages and cached registry
+  await refreshLoadedPlugins();
   pkgState.items = buildPackageList();
   // With nothing installed and no cached registry the first paint has
   // no rows at all. Say so, rather than claiming "No packages found"
@@ -3102,6 +3474,25 @@ editor.on("widget_event", (data) => {
   }
 });
 
+// Clicks on the header (search, filters, Sync) and on the detail panel's
+// action buttons. Only the list rows were clickable before: the rest is
+// panel text, which the host does not turn into widgets.
+editor.on("mouse_click", (data) => {
+  if (!pkgState.isOpen || data.button !== "left") return;
+  if (data.buffer_id === null || data.buffer_row === null || data.buffer_col === null) return;
+  const targets = data.buffer_id === pkgState.panelBuffers["header"] ? headerClickTargets
+    : data.buffer_id === pkgState.panelBuffers["detail"] ? detailClickTargets
+    : null;
+  if (!targets) return;
+  const hit = targets.find((t) =>
+    t.row === data.buffer_row && data.buffer_col! >= t.start && data.buffer_col! < t.end
+  );
+  if (!hit) return;
+  pkgState.focus = hit.focus;
+  updatePkgManagerView();
+  void pkg_activate();
+});
+
 function pkg_next_button() : void {
   if (!pkgState.isOpen) return;
 
@@ -3139,6 +3530,7 @@ async function runPackageAction(
   if (!ok) {
     pkgState.error = lastPackageError ?? "Action failed";
   }
+  await refreshLoadedPlugins();
   pkgState.items = buildPackageList();
   // Keep the selection on the same package. The list is ordered
   // installed-first, so installing one moves it up past every
@@ -3167,6 +3559,12 @@ function refreshPackageManagerIfOpen(): void {
   if (!pkgState.isOpen) return;
   pkgState.items = buildPackageList();
   updatePkgManagerView();
+  // Then again once the loaded-plugin list is current, for the "!" marks.
+  void refreshLoadedPlugins().then(() => {
+    if (!pkgState.isOpen) return;
+    pkgState.items = buildPackageList();
+    updatePkgManagerView();
+  });
 }
 
 async function pkg_activate() : Promise<void> {
@@ -3226,19 +3624,31 @@ async function pkg_activate() : Promise<void> {
     const actionName = actions[focus.index];
 
     const installedPackage = item.installedPackage;
-    if (actionName === "Update" && installedPackage) {
-      await runPackageAction(() => updatePackage(installedPackage));
+    // After a successful install or update, focus goes back to the list.
+    // It used to stay on the first action button — which, once a package
+    // is installed, is Update — so the next Enter reinstalled it.
+    if (actionName === "Load" && installedPackage) {
+      if (await runPackageAction(() => loadInstalledPackage(installedPackage))) {
+        pkgState.focus = { type: "list" };
+      }
+      updatePkgManagerView();
+    } else if (actionName === "Update" && installedPackage) {
+      if (await runPackageAction(() => updatePackage(installedPackage))) {
+        pkgState.focus = { type: "list" };
+      }
       updatePkgManagerView();
     } else if (actionName === "Uninstall" && installedPackage) {
       // Reached by Tab from the list and run by Enter, so ask first; the
-      // answer arrives as an `action_popup_result`.
+      // answer arrives as a `confirm_result`.
       confirmUninstall(installedPackage);
     } else if (actionName === "Install") {
       const installUrl = item.registryEntry?.repository ?? item.repository;
       if (installUrl) {
-        await runPackageAction(() =>
+        if (await runPackageAction(() =>
           installPackage(installUrl, item.name, item.packageType)
-        );
+        )) {
+          pkgState.focus = { type: "list" };
+        }
       } else {
         pkgState.error = `Cannot install ${item.name}: no source URL`;
       }
@@ -3252,26 +3662,49 @@ const UNINSTALL_POPUP_ID = "pkg-uninstall-confirm";
 /** The package the open uninstall confirmation is about. */
 let pendingUninstall: InstalledPackage | null = null;
 
-/** Ask before uninstalling. "Cancel" is the first action, so the popup's
- *  default answer — what a stray Enter picks — keeps the package. */
+/** Ask before uninstalling, in the editor's own confirmation dialog: a card
+ *  in the middle of the screen. The corner popup this used was easy to
+ *  miss, and a key typed while it was up went to the list instead. The
+ *  dialog opens on Cancel (Uninstall is marked destructive) and Esc picks
+ *  Cancel too, so a stray Enter keeps the package. */
 function confirmUninstall(pkg: InstalledPackage): void {
   pendingUninstall = pkg;
-  editor.showActionPopup({
+  const inUse = pkg.type === "theme" && themeInUse(pkg);
+  editor.showConfirm({
     id: UNINSTALL_POPUP_ID,
     title: `Uninstall ${pkg.name}?`,
-    message: `${pkg.name} will be removed (moved to the system trash).`,
-    actions: [
-      { id: "cancel", label: "Cancel (ESC)" },
-      { id: "uninstall", label: `Uninstall ${pkg.name}` },
+    message: `${pkg.name} will be moved to the system trash.`,
+    detail: inUse
+      ? "It is the current theme: Fresh will use the default theme from the next start."
+      : undefined,
+    buttons: [
+      { id: "uninstall", label: `Uninstall ${pkg.name}`, destructive: true },
+      { id: "cancel", label: "Cancel" },
     ],
   });
 }
 
-editor.on("action_popup_result", async (data) => {
-  if (data.popup_id !== UNINSTALL_POPUP_ID) return;
+/** Whether the configured theme comes from this theme package. */
+function themeInUse(pkg: InstalledPackage): boolean {
+  const config = editor.getConfig() as Record<string, unknown>;
+  const theme = typeof config?.theme === "string" ? config.theme : "";
+  if (!theme) return false;
+  if (theme.startsWith(`pkg/${editor.pathBasename(pkg.path)}/`)) return true;
+  const fromUrl = pkg.installedFrom ? sourceKey(pkg.installedFrom) : null;
+  const themeNames = (pkg.manifest?.fresh?.themes ?? []).map((t) => t.name);
+  // A theme selected by URL, e.g. `https://github.com/u/themes#dark`.
+  const hash = theme.indexOf("#");
+  if (fromUrl && hash > 0 && themeNames.includes(theme.slice(hash + 1))) {
+    return sourceKey(theme.slice(0, hash)) === fromUrl.split("#")[0];
+  }
+  return false;
+}
+
+editor.on("confirm_result", async (data) => {
+  if (data.id !== UNINSTALL_POPUP_ID) return;
   const pkg = pendingUninstall;
   pendingUninstall = null;
-  if (data.action_id !== "uninstall" || !pkg) {
+  if (data.button_id !== "uninstall" || !pkg) {
     editor.setStatus("Uninstall cancelled");
     return;
   }
@@ -3316,8 +3749,12 @@ function pkg_scroll_down() : void {
 }
 registerHandler("pkg_scroll_down", pkg_scroll_down);
 
+/** The query when the search prompt opened, restored if it is cancelled. */
+let searchBeforePrompt = "";
+
 function pkg_search() : void {
   if (!pkgState.isOpen) return;
+  searchBeforePrompt = pkgState.searchQuery;
 
   // Pre-fill with current search query so typing replaces it
   if (pkgState.searchQuery) {
@@ -3329,6 +3766,22 @@ function pkg_search() : void {
 registerHandler("pkg_search", pkg_search);
 
 
+
+// Filter as the query is typed: the list and the header's Search field
+// follow every keystroke instead of waiting for Enter.
+editor.on("prompt_changed", (args) => {
+  if (args.prompt_type !== "pkg-search" || !pkgState.isOpen) return;
+  pkgState.searchQuery = args.input.trim();
+  pkgState.selectedIndex = 0;
+  updatePkgManagerView();
+});
+
+editor.on("prompt_cancelled", (args) => {
+  if (args.prompt_type !== "pkg-search" || !pkgState.isOpen) return;
+  pkgState.searchQuery = searchBeforePrompt;
+  pkgState.selectedIndex = 0;
+  updatePkgManagerView();
+});
 
 editor.on("prompt_confirmed", (args) => {
   if (args.prompt_type !== "pkg-search") return true;
@@ -3444,7 +3897,12 @@ registerHandler("pkg_install_theme", pkg_install_theme);
  * Install from git URL, direct file URL, or local path
  */
 function pkg_install_url() : void {
-  editor.startPrompt("Git URL or local path:", "pkg-install-url");
+  // Say what is accepted: a bare "Git URL or local path" left people
+  // guessing about subdirectories, theme files and `~`.
+  editor.startPrompt(
+    "Install from (git URL, URL#subdir, theme .json URL, or local folder): ",
+    "pkg-install-url",
+  );
 }
 registerHandler("pkg_install_url", pkg_install_url);
 
@@ -3670,6 +4128,9 @@ editor.registerCommand("%cmd.list", "%cmd.list_desc", "pkg_list", null);
 
 // Install from URL - for packages not in registry
 editor.registerCommand("%cmd.install_url", "%cmd.install_url_desc", "pkg_install_url", null);
+
+// Update every installed package from where it came from
+editor.registerCommand("%cmd.update_all", "%cmd.update_all_desc", "pkg_update_all", null);
 
 // Note: Other commands (install_plugin, install_theme, update, remove, sync, etc.)
 // are available via the package manager UI and don't need global command palette entries.

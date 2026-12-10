@@ -3983,6 +3983,18 @@ type LanguagePackConfig = {
   * not compile is refused with an error naming it.
   */
   editRules?: Array<EditRule>;
+  /**
+  * File extensions that open in this language (e.g. `["toml"]`), as a
+  * language pack's grammar claims them. The registered config replaces
+  * the language's whole entry, so a pack passes these again, or its
+  * files stop being detected as this language.
+  */
+  extensions?: Array<string>;
+  /**
+  * Exact file names or path globs that open in this language
+  * (e.g. `["nginx.conf"]`).
+  */
+  filenames?: Array<string>;
 };
 ```
 

@@ -334,6 +334,21 @@ pub fn print_all_paths(dir_context: &crate::config_io::DirectoryContext) {
         config_dir.join("plugins").display()
     )
     .ok();
+    // Where the package manager installs each kind of package.
+    writeln!(handle, "  packages:").ok();
+    for (label, kind) in [
+        ("plugins:  ", "plugins"),
+        ("themes:   ", "themes"),
+        ("languages:", "languages"),
+        ("bundles:  ", "bundles"),
+    ] {
+        writeln!(
+            handle,
+            "    {label}   {}",
+            config_dir.join(kind).join("packages").display()
+        )
+        .ok();
+    }
     writeln!(handle).ok();
 
     writeln!(handle, "Data:       {}", data_dir.display()).ok();

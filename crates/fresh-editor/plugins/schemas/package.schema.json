@@ -263,6 +263,14 @@
           },
           "default": []
         },
+        "filenames": {
+          "description": "Exact file names or path globs this grammar handles, for files an\nextension can't single out (e.g. [\"nginx.conf\"])",
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": []
+        },
         "firstLine": {
           "description": "Regex pattern for shebang/first-line detection",
           "type": [

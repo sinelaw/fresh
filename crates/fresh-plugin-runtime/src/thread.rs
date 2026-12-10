@@ -1465,10 +1465,15 @@ fn execute_prepared_plugin(
         .to_str()
         .ok_or_else(|| anyhow!("Invalid path encoding"))?;
 
+    let already_loaded = plugins.contains_key(&prepared.name);
     let exec_start = std::time::Instant::now();
-    runtime
-        .borrow_mut()
-        .execute_js(&prepared.js_code, path_str)?;
+    let executed = runtime.borrow_mut().execute_js(&prepared.js_code, path_str);
+    if let Err(e) = executed {
+        if !already_loaded {
+            discard_failed_plugin(runtime, &prepared.name);
+        }
+        return Err(e);
+    }
     let exec_elapsed = exec_start.elapsed();
 
     tracing::debug!(
@@ -1530,11 +1535,18 @@ async fn load_plugin_internal(
         }
     }
 
+    let already_loaded = plugins.contains_key(&plugin_name);
     let load_start = std::time::Instant::now();
-    runtime
+    let loaded = runtime
         .borrow_mut()
         .load_module_with_source(path_str, &plugin_name)
-        .await?;
+        .await;
+    if let Err(e) = loaded {
+        if !already_loaded {
+            discard_failed_plugin(&runtime, &plugin_name);
+        }
+        return Err(e);
+    }
     let load_elapsed = load_start.elapsed();
 
     tracing::debug!(
@@ -1661,36 +1673,44 @@ pub fn prepare_dir(dir: &Path, plugin_configs: &HashMap<String, PluginConfig>) -
     // All I/O and CPU-bound work happens here, concurrently across threads.
     let prep_start = std::time::Instant::now();
     let paths: Vec<std::path::PathBuf> = enabled_plugins.iter().map(|(_, p)| p.clone()).collect();
-    let prepared_results: Vec<(String, Result<PreparedPlugin>)> = std::thread::scope(|scope| {
-        let handles: Vec<_> = paths
-            .iter()
-            .map(|path| {
-                let path = path.clone();
-                scope.spawn(move || {
-                    let name = path
-                        .file_stem()
-                        .and_then(|s| s.to_str())
-                        .unwrap_or("unknown")
-                        .to_string();
-                    let result = prepare_plugin(&path);
-                    (name, result)
+    let prepared_results: Vec<(String, std::path::PathBuf, Result<PreparedPlugin>)> =
+        std::thread::scope(|scope| {
+            let handles: Vec<_> = paths
+                .iter()
+                .map(|path| {
+                    let path = path.clone();
+                    scope.spawn(move || {
+                        let name = path
+                            .file_stem()
+                            .and_then(|s| s.to_str())
+                            .unwrap_or("unknown")
+                            .to_string();
+                        let result = prepare_plugin(&path);
+                        (name, path, result)
+                    })
                 })
-            })
-            .collect();
-        handles.into_iter().map(|h| h.join().unwrap()).collect()
-    });
+                .collect();
+            handles.into_iter().map(|h| h.join().unwrap()).collect()
+        });
     let prep_elapsed = prep_start.elapsed();
 
     // Collect successful preparations and errors
     let mut prepared_map: std::collections::HashMap<String, PreparedPlugin> =
         std::collections::HashMap::new();
-    for (name, result) in prepared_results {
+    for (name, path, result) in prepared_results {
         match result {
             Ok(prepared) => {
                 prepared_map.insert(name, prepared);
             }
             Err(e) => {
-                let err = format!("Failed to prepare plugin '{}': {}", name, e);
+                // With its path: a package's entry file is often `main.ts`,
+                // and "plugin 'main'" doesn't say which package failed.
+                let err = format!(
+                    "Failed to prepare plugin '{}' ({}): {}",
+                    name,
+                    path.display(),
+                    e
+                );
                 tracing::error!("{}", err);
                 errors.push(err);
             }
@@ -1762,7 +1782,12 @@ async fn load_plugins_from_dir_with_config_internal(
             prepared.name
         );
         if let Err(e) = execute_prepared_plugin(&runtime, plugins, prepared) {
-            let err = format!("Failed to execute plugin '{}': {}", prepared.name, e);
+            let err = format!(
+                "Failed to execute plugin '{}' ({}): {}",
+                prepared.name,
+                prepared.path.display(),
+                e
+            );
             tracing::error!("{}", err);
             errors.push(err);
         }
@@ -1836,6 +1861,27 @@ fn load_plugin_from_source_internal(
 }
 
 /// Unload a plugin
+/// Undo what a plugin registered before its code threw. Everything up to the
+/// throw has run, so the commands, handlers and strings it set up are live,
+/// but the plugin is not recorded as loaded, so nothing could unload them:
+/// a failed install or upgrade left the broken code's commands in the
+/// palette next to (or in place of) the working version's.
+///
+/// Skipped when a plugin of the same name is already loaded, whose
+/// registrations are indistinguishable from the failed one's.
+fn discard_failed_plugin(runtime: &Rc<RefCell<QuickJsBackend>>, name: &str) {
+    tracing::info!(
+        "Discarding the registrations of plugin '{}', which failed to load",
+        name
+    );
+    runtime
+        .borrow_mut()
+        .services
+        .unregister_plugin_strings(name);
+    runtime.borrow().unregister_plugin_commands_queued(name);
+    runtime.borrow().cleanup_plugin(name);
+}
+
 fn unload_plugin_internal(
     runtime: Rc<RefCell<QuickJsBackend>>,
     plugins: &mut HashMap<String, TsPluginInfo>,

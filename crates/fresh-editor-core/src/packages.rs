@@ -141,6 +141,11 @@ pub struct GrammarManifestConfig {
     #[serde(default)]
     pub extensions: Vec<String>,
 
+    /// Exact file names or path globs this grammar handles, for files an
+    /// extension can't single out (e.g. ["nginx.conf"])
+    #[serde(default)]
+    pub filenames: Vec<String>,
+
     /// Regex pattern for shebang/first-line detection
     #[serde(rename = "firstLine", default)]
     pub first_line: Option<String>,
@@ -311,6 +316,10 @@ impl LanguageManifestConfig {
                     args: f.args.clone(),
                 }),
             edit_rules: Some(self.edit_rules.clone()),
+            // A pack's extensions and file names live on its grammar;
+            // `pack_language_config` adds them.
+            extensions: None,
+            filenames: None,
         }
     }
 
@@ -436,11 +445,19 @@ fn process_language_pack(
     // Grammar (note: the grammar loader already handles languages/packages/ grammars
     // via load_language_pack_grammars, so we don't add them to additional_grammars here)
 
-    // Language config
-    if let Some(lang_config) = &fresh.language {
-        result
-            .language_configs
-            .push((lang_id.clone(), lang_config.to_language_config(&lang_id)));
+    // Language config. The grammar's extensions go into it too: language
+    // detection maps a file to a `[languages]` key by those extensions, and
+    // without them a pack's files were detected by the grammar's display
+    // name instead (`name:` in the .sublime-syntax, "My Language" in the
+    // scaffold) — so the pack's own LSP server and language settings, which
+    // are keyed by the package name, never applied.
+    if let Some(lang_config) = pack_language_config(
+        &lang_id,
+        fresh.language.as_ref(),
+        fresh.grammar.as_ref(),
+        fresh.lsp.is_some(),
+    ) {
+        result.language_configs.push((lang_id.clone(), lang_config));
     }
 
     // LSP config
@@ -501,11 +518,15 @@ fn process_bundle(pkg_dir: &Path, manifest: &PackageManifest, result: &mut Packa
             }
         }
 
-        // Language config
-        if let Some(lang_config) = &lang.language {
-            result
-                .language_configs
-                .push((lang.id.clone(), lang_config.to_language_config(&lang.id)));
+        // Language config (with the grammar's extensions; see
+        // `pack_language_config`)
+        if let Some(lang_config) = pack_language_config(
+            &lang.id,
+            lang.language.as_ref(),
+            lang.grammar.as_ref(),
+            lang.lsp.is_some(),
+        ) {
+            result.language_configs.push((lang.id.clone(), lang_config));
         }
 
         // LSP config
@@ -533,6 +554,50 @@ fn process_bundle(pkg_dir: &Path, manifest: &PackageManifest, result: &mut Packa
     }
 }
 
+/// The `[languages.<id>]` entry a language pack (or a bundle's language)
+/// contributes, or `None` when it contributes nothing a language entry holds.
+///
+/// It carries the pack's `language` settings and the extensions its grammar
+/// claims, so that detection resolves the pack's files to `id` — the key the
+/// pack's LSP server and settings are registered under — whatever the
+/// grammar file happens to call itself. A pack with an LSP server but no
+/// `language` block still gets an entry, so the server has a language to
+/// attach to.
+fn pack_language_config(
+    id: &str,
+    language: Option<&LanguageManifestConfig>,
+    grammar: Option<&GrammarManifestConfig>,
+    has_lsp: bool,
+) -> Option<LanguageConfig> {
+    let extensions: Vec<String> = grammar
+        .map(|g| {
+            g.extensions
+                .iter()
+                .map(|e| e.trim_start_matches('.').to_string())
+                .filter(|e| !e.is_empty())
+                .collect()
+        })
+        .unwrap_or_default();
+    let filenames: Vec<String> = grammar.map(|g| g.filenames.clone()).unwrap_or_default();
+    if language.is_none() && extensions.is_empty() && filenames.is_empty() && !has_lsp {
+        return None;
+    }
+    let mut config = language
+        .map(|l| l.to_language_config(id))
+        .unwrap_or_default();
+    for ext in extensions {
+        if !config.extensions.contains(&ext) {
+            config.extensions.push(ext);
+        }
+    }
+    for name in filenames {
+        if !config.filenames.contains(&name) {
+            config.filenames.push(name);
+        }
+    }
+    Some(config)
+}
+
 /// Read and parse a package.json manifest, returning None on any error.
 fn read_manifest(path: &Path) -> Option<PackageManifest> {
     let content = match std::fs::read_to_string(path) {
@@ -557,6 +622,59 @@ fn read_manifest(path: &Path) -> Option<PackageManifest> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A pack's files must detect as the pack's name, not as whatever the
+    /// grammar file calls itself, or the LSP server registered under the
+    /// pack's name never starts.
+    #[test]
+    fn language_pack_config_claims_grammar_extensions() {
+        let dir = tempfile::tempdir().unwrap();
+        let pkg = dir.path().join("languages/packages/toylang");
+        std::fs::create_dir_all(pkg.join("grammars")).unwrap();
+        std::fs::write(
+            pkg.join("package.json"),
+            r#"{
+                "name": "toylang",
+                "type": "language",
+                "fresh": {
+                    "grammar": { "file": "grammars/syntax.sublime-syntax", "extensions": ["toy", ".tl"], "filenames": ["Toyfile"] },
+                    "lsp": { "command": "toylang-lsp" }
+                }
+            }"#,
+        )
+        .unwrap();
+
+        let result = scan_installed_packages(dir.path());
+        let (id, config) = result
+            .language_configs
+            .iter()
+            .find(|(id, _)| id == "toylang")
+            .expect("a grammar + LSP pack contributes a language entry");
+        assert_eq!(id, "toylang");
+        assert_eq!(config.extensions, vec!["toy".to_string(), "tl".to_string()]);
+        assert!(result.lsp_configs.iter().any(|(id, _)| id == "toylang"));
+
+        let languages: std::collections::HashMap<_, _> =
+            result.language_configs.into_iter().collect();
+        assert_eq!(
+            crate::language_detect::detect_language(
+                Path::new("/tmp/demo.toy"),
+                &languages,
+                &crate::model::filesystem::NoopFileSystem,
+            )
+            .as_deref(),
+            Some("toylang")
+        );
+        assert_eq!(
+            crate::language_detect::detect_language(
+                Path::new("/tmp/Toyfile"),
+                &languages,
+                &crate::model::filesystem::NoopFileSystem,
+            )
+            .as_deref(),
+            Some("toylang")
+        );
+    }
 
     #[test]
     fn test_parse_language_pack_manifest() {

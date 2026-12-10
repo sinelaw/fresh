@@ -2901,6 +2901,14 @@ impl LanguageConfig {
                 timeout_ms: 10000,
             }),
             edit_rules: configured_edit_rules(language, pack.edit_rules.unwrap_or_default()),
+            extensions: pack
+                .extensions
+                .unwrap_or_default()
+                .into_iter()
+                .map(|e| e.trim_start_matches('.').to_string())
+                .filter(|e| !e.is_empty())
+                .collect(),
+            filenames: pack.filenames.unwrap_or_default(),
             ..Default::default()
         }
     }

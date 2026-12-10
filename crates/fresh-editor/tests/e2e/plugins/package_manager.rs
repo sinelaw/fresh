@@ -232,7 +232,7 @@ globalThis.sample_cmd = function() { editor.setStatus("Sample plugin works!"); }
 
     // Wait for the URL prompt to appear
     harness
-        .wait_until(|h| h.screen_to_string().contains("Git URL or local path"))
+        .wait_until(|h| h.screen_to_string().contains("or local folder"))
         .unwrap();
 
     // Enter the local git repo path as the URL
@@ -260,7 +260,7 @@ globalThis.sample_cmd = function() { editor.setStatus("Sample plugin works!"); }
     assert!(
         screen.contains("Install")
             || screen.contains("sample")
-            || screen.contains("Git URL or local path")
+            || screen.contains("or local folder")
             || screen.contains("Failed"),
         "Should show install progress or result. Screen: {}",
         screen
@@ -841,7 +841,7 @@ globalThis.beta_cmd = function() { editor.setStatus("Beta plugin works!"); };
 
     // Wait for the URL prompt
     harness
-        .wait_until(|h| h.screen_to_string().contains("Git URL or local path"))
+        .wait_until(|h| h.screen_to_string().contains("or local folder"))
         .unwrap();
 
     // Enter monorepo URL with subpath fragment (note: # for subpath)
@@ -1194,7 +1194,7 @@ editor.debug("Bundle test plugin 2 loaded!");
 
     // Wait for the URL prompt to appear
     harness
-        .wait_until(|h| h.screen_to_string().contains("Git URL or local path"))
+        .wait_until(|h| h.screen_to_string().contains("or local folder"))
         .unwrap();
 
     // Enter the local bundle directory path (not git, just a local path)
@@ -1902,7 +1902,7 @@ fn run_palette_command(harness: &mut EditorTestHarness, command: &str) {
 fn install_from_url(harness: &mut EditorTestHarness, url: &str) {
     run_palette_command(harness, "Package: Install from URL");
     harness
-        .wait_until(|h| h.screen_to_string().contains("Git URL or local path"))
+        .wait_until(|h| h.screen_to_string().contains("or local folder"))
         .unwrap();
     harness.type_text(url).unwrap();
     harness
@@ -2443,4 +2443,111 @@ contexts:
         .unwrap();
     harness.type_text("two").unwrap();
     assert_eq!(harness.get_buffer_content().unwrap(), "# one\n# two\n");
+}
+
+/// An upgrade whose new code fails to load must leave the working version
+/// installed and running. It used to stay on disk, listed as installed and
+/// failing again on every start, while the status bar said the install
+/// failed.
+#[test]
+fn test_pkg_failed_upgrade_keeps_the_previous_version() {
+    let env = setup_pkg_ui_env("{}");
+    let source = env.repo.path.join("pkg-src").join("plugin-beta");
+    write_plugin_package(&source, "plugin-beta", "1.0.0", "Beta", "Beta Version One");
+
+    let _guard = env.repo.change_to_repo_dir();
+    let mut harness = EditorTestHarness::with_shared_dir_context(
+        120,
+        35,
+        Default::default(),
+        env.repo.path.clone(),
+        env.dir_context.clone(),
+    )
+    .unwrap();
+
+    let path = source.display().to_string();
+    install_from_url(&mut harness, &path);
+    harness
+        .wait_until(|h| h.screen_to_string().contains("Installed and activated"))
+        .unwrap();
+
+    // v2 throws as it loads.
+    write_plugin_package(&source, "plugin-beta", "2.0.0", "Beta", "Beta Version Two");
+    let main = source.join("main.ts");
+    let code = fs::read_to_string(&main).unwrap();
+    fs::write(
+        &main,
+        format!("{code}\nthrow new Error(\"beta v2 is broken\");\n"),
+    )
+    .unwrap();
+
+    install_from_url(&mut harness, &path);
+    harness
+        .wait_until(|h| {
+            h.screen_to_string()
+                .contains("Failed to install plugin-beta")
+        })
+        .unwrap();
+
+    let installed = env.packages_dir.join("plugin-beta").join("package.json");
+    assert!(
+        fs::read_to_string(&installed)
+            .unwrap()
+            .contains("\"1.0.0\""),
+        "the failed upgrade must put v1.0.0 back"
+    );
+
+    // And v1's code is running again.
+    harness
+        .send_key(KeyCode::Char('p'), KeyModifiers::CONTROL)
+        .unwrap();
+    harness.wait_for_prompt().unwrap();
+    harness.type_text("Beta Version").unwrap();
+    harness
+        .wait_until(|h| h.screen_to_string().contains("Beta Version One"))
+        .unwrap();
+    assert!(!harness.screen_to_string().contains("Beta Version Two"));
+}
+
+/// Installing a package from a second source must not silently replace the
+/// same-named package installed from the first; it used to, and reported
+/// the swap as an upgrade.
+#[test]
+fn test_pkg_same_name_from_another_source_is_refused() {
+    let env = setup_pkg_ui_env("{}");
+    let first = env.repo.path.join("pkg-src").join("one").join("gamma");
+    let second = env.repo.path.join("pkg-src").join("two").join("gamma");
+    write_plugin_package(&first, "gamma", "1.0.0", "Gamma", "Gamma From One");
+    write_plugin_package(&second, "gamma", "2.0.0", "Gamma", "Gamma From Two");
+
+    let _guard = env.repo.change_to_repo_dir();
+    let mut harness = EditorTestHarness::with_shared_dir_context(
+        120,
+        35,
+        Default::default(),
+        env.repo.path.clone(),
+        env.dir_context.clone(),
+    )
+    .unwrap();
+
+    install_from_url(&mut harness, &first.display().to_string());
+    harness
+        .wait_until(|h| h.screen_to_string().contains("Installed and activated"))
+        .unwrap();
+
+    install_from_url(&mut harness, &second.display().to_string());
+    harness
+        .wait_until(|h| {
+            h.screen_to_string()
+                .contains("gamma is already installed from")
+        })
+        .unwrap();
+
+    let installed = env.packages_dir.join("gamma").join("package.json");
+    assert!(
+        fs::read_to_string(&installed)
+            .unwrap()
+            .contains("\"1.0.0\""),
+        "the installed package must be left alone"
+    );
 }
