@@ -5772,6 +5772,46 @@ impl JsEditorApi {
         id
     }
 
+    /// Read a PNG file as a picture, to show in a buffer with
+    /// `placeProgramImage`, without running a program to draw it: for a
+    /// tool that writes its drawing as a PNG (a formula typeset by TeX, a
+    /// graph laid out by Graphviz).
+    ///
+    /// Resolves with a handle to the picture, as `captureProgramImage`'s, and
+    /// its size in cells, at most `cols` × `rows`: its own pixel size at the
+    /// cell size of the terminal Fresh runs in when that fits, else scaled
+    /// down to fit, keeping its aspect. It is drawn as kitty graphics, sixel
+    /// or colored half blocks, whichever that terminal can show. Rejects with
+    /// why there is none: the file can't be read, is too large, or is not a
+    /// PNG, or the terminal shows no images (`terminal.graphics`).
+    ///
+    /// @param path - The PNG file, on this computer
+    /// @param cols - Columns of room for the picture
+    /// @param rows - Rows of room for the picture
+    #[plugin_api(
+        async_promise,
+        js_name = "loadImageFile",
+        ts_return = "{ handle: number; cols: number; rows: number }"
+    )]
+    #[qjs(rename = "_loadImageFileStart")]
+    pub fn load_image_file_start(
+        &self,
+        _ctx: fresh_js::Ctx<'_>,
+        path: String,
+        cols: u32,
+        rows: u32,
+    ) -> u64 {
+        let id = self.alloc_request_id();
+        let clamp = |v: u32| v.clamp(1, 1000) as u16;
+        let _ = self.command_sender.send(PluginCommand::LoadImageFile {
+            path,
+            cols: clamp(cols),
+            rows: clamp(rows),
+            callback_id: JsCallbackId::new(id),
+        });
+        id
+    }
+
     /// Let go of a handle from `captureProgramImage` once it will not be
     /// placed again. A picture already shown with it stays shown. Handles not
     /// let go are kept until many newer ones push the least recently used

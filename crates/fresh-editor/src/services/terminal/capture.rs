@@ -11,6 +11,7 @@
 //! them wherever it likes (`app::buffer_images`), by the same means a
 //! terminal pane shows its program's images.
 
+use super::graphics::image::{Fit, ImageData};
 use super::graphics::{GraphicsBackend, GraphicsHost, ImageAdvertising, ImageDraw};
 use super::TerminalState;
 use portable_pty::CommandBuilder;
@@ -27,6 +28,10 @@ pub struct CapturedImage {
     pub draws: Vec<ImageDraw>,
     pub cols: u16,
     pub rows: u16,
+    /// Drawn by a program ([`capture`]), rather than read from a file
+    /// ([`load_png`]): shown only while `editor.external_image_programs`
+    /// lets programs' pictures be shown.
+    pub by_program: bool,
 }
 
 /// A program to run, and the terminal it runs in.
@@ -203,6 +208,96 @@ fn stop(child: &mut Box<dyn portable_pty::Child + Send + Sync>) {
     let _ = child.wait();
 }
 
+/// The largest PNG file [`load_png`] reads.
+const MAX_PNG_BYTES: u64 = 64 << 20;
+
+/// A PNG file as a picture, at most `cols` × `rows` cells of `cell` pixels:
+/// at its own pixel size when it fits, else scaled down to fit, keeping its
+/// aspect. What [`capture`] keeps of a program that shows the file with
+/// `kitten icat --place {cols}x{rows}@0x0`, without running one: a program
+/// that writes its drawing as a PNG (a formula typeset by TeX, a graph laid
+/// out by Graphviz) needs no terminal, and the file goes to the outer
+/// terminal as it is.
+///
+/// An error says why there is no picture: the file can't be read, is too
+/// large, or is not a PNG.
+pub fn load_png(
+    path: &std::path::Path,
+    cols: u16,
+    rows: u16,
+    cell: (u16, u16),
+) -> Result<CapturedImage, String> {
+    let size = std::fs::metadata(path)
+        .map_err(|e| format!("{}: {e}", path.display()))?
+        .len();
+    if size > MAX_PNG_BYTES {
+        return Err(format!(
+            "{}: larger than {MAX_PNG_BYTES} bytes",
+            path.display()
+        ));
+    }
+    let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    png_picture(bytes, cols, rows, cell).map_err(|why| format!("{}: {why}", path.display()))
+}
+
+/// [`load_png`] of the file's bytes.
+pub fn png_picture(
+    bytes: Vec<u8>,
+    cols: u16,
+    rows: u16,
+    cell: (u16, u16),
+) -> Result<CapturedImage, String> {
+    let (width, height) = {
+        let reader = png::Decoder::new(std::io::Cursor::new(&bytes))
+            .read_info()
+            .map_err(|e| format!("not a PNG: {e}"))?;
+        let info = reader.info();
+        (info.width, info.height)
+    };
+    if width == 0 || height == 0 {
+        return Err("an empty PNG".into());
+    }
+    let (cols, rows) = (u32::from(cols.max(1)), u32::from(rows.max(1)));
+    let (cw, ch) = (u32::from(cell.0.max(1)), u32::from(cell.1.max(1)));
+    let natural = (width.div_ceil(cw), height.div_ceil(ch));
+    let (grid, fit) = if natural.0 <= cols && natural.1 <= rows {
+        (natural, Fit::Natural)
+    } else if u64::from(width) * u64::from(rows * ch) >= u64::from(height) * u64::from(cols * cw) {
+        // The width binds: as wide as the room, the height following.
+        let h = (u64::from(height) * u64::from(cols * cw)).div_ceil(u64::from(width));
+        (
+            (cols, (h.div_ceil(u64::from(ch)) as u32).clamp(1, rows)),
+            Fit::Width,
+        )
+    } else {
+        let w = (u64::from(width) * u64::from(rows * ch)).div_ceil(u64::from(height));
+        (
+            ((w.div_ceil(u64::from(cw)) as u32).clamp(1, cols), rows),
+            Fit::Height,
+        )
+    };
+    let grid = (grid.0 as u16, grid.1 as u16);
+    let draw = ImageDraw {
+        image: std::sync::Arc::new(ImageData::new(100, width, height, bytes)),
+        placement: 1,
+        grid,
+        src: [0, 0, width, height],
+        part: [0, 0, grid.0, grid.1],
+        at: (0, 0),
+        z: 0,
+        offset: (0, 0),
+        fit,
+        placeholder: false,
+        laid_out_cell: cell,
+    };
+    Ok(CapturedImage {
+        draws: vec![draw],
+        cols: grid.0,
+        rows: grid.1,
+        by_program: false,
+    })
+}
+
 /// The draws moved to the top-left of the rectangle that holds them all,
 /// and its size.
 fn bounded(mut draws: Vec<ImageDraw>) -> CapturedImage {
@@ -219,6 +314,60 @@ fn bounded(mut draws: Vec<ImageDraw>) -> CapturedImage {
         draws,
         cols: cols.clamp(0, i32::from(u16::MAX)) as u16,
         rows: rows.clamp(0, i32::from(u16::MAX)) as u16,
+        by_program: true,
+    }
+}
+
+#[cfg(test)]
+mod png_tests {
+    use super::*;
+
+    fn png(width: u32, height: u32) -> Vec<u8> {
+        let mut out = Vec::new();
+        let mut enc = png::Encoder::new(&mut out, width, height);
+        enc.set_color(png::ColorType::Rgba);
+        enc.set_depth(png::BitDepth::Eight);
+        let mut w = enc.write_header().unwrap();
+        w.write_image_data(&vec![255; (width * height * 4) as usize])
+            .unwrap();
+        drop(w);
+        out
+    }
+
+    #[test]
+    fn a_png_that_fits_is_shown_at_its_own_size() {
+        let p = png_picture(png(25, 30), 10, 10, (10, 20)).unwrap();
+        assert_eq!((p.cols, p.rows), (3, 2));
+        let d = &p.draws[0];
+        assert_eq!(d.fit, Fit::Natural);
+        assert_eq!(d.image.format, 100);
+        assert_eq!((d.image.width, d.image.height), (25, 30));
+        assert_eq!(d.part, [0, 0, 3, 2]);
+    }
+
+    #[test]
+    fn a_wide_png_is_scaled_to_the_width_it_has() {
+        // 400x40 px in 10 columns of 10x20: 100 px wide, so 10 px tall.
+        let p = png_picture(png(400, 40), 10, 10, (10, 20)).unwrap();
+        assert_eq!((p.cols, p.rows), (10, 1));
+        assert_eq!(p.draws[0].fit, Fit::Width);
+    }
+
+    #[test]
+    fn a_tall_png_is_scaled_to_the_rows_it_has() {
+        // 40x400 px in 5 rows of 10x20: 100 px tall, so 10 px wide.
+        let p = png_picture(png(40, 400), 10, 5, (10, 20)).unwrap();
+        assert_eq!((p.cols, p.rows), (1, 5));
+        assert_eq!(p.draws[0].fit, Fit::Height);
+    }
+
+    #[test]
+    fn what_is_not_a_png_says_so() {
+        assert!(png_picture(b"GIF89a".to_vec(), 10, 10, (10, 20))
+            .unwrap_err()
+            .contains("not a PNG"));
+        let missing = std::path::Path::new("/nonexistent/fresh-test.png");
+        assert!(load_png(missing, 10, 10, (10, 20)).is_err());
     }
 }
 

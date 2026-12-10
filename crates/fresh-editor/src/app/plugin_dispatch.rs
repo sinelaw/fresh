@@ -2395,6 +2395,15 @@ impl Editor {
                 self.handle_capture_program_image(command, args, cwd, cols, rows, callback_id);
             }
 
+            PluginCommand::LoadImageFile {
+                path,
+                cols,
+                rows,
+                callback_id,
+            } => {
+                self.handle_load_image_file(path, cols, rows, callback_id);
+            }
+
             PluginCommand::ReleaseProgramImage { handle } => {
                 self.buffer_images.release(handle);
             }

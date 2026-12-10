@@ -6775,6 +6775,16 @@ pub enum PluginCommand {
         callback_id: JsCallbackId,
     },
 
+    /// Read a PNG file as a picture of at most `cols` × `rows` cells, with
+    /// no program run to show it. Resolves with `{ handle, cols, rows }`,
+    /// a handle as `CaptureProgramImage`'s, rejects with why there is none.
+    LoadImageFile {
+        path: String,
+        cols: u16,
+        rows: u16,
+        callback_id: JsCallbackId,
+    },
+
     /// A plugin is done with a handle from `CaptureProgramImage`; a picture
     /// it placed stays shown.
     ReleaseProgramImage { handle: u64 },

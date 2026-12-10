@@ -579,6 +579,10 @@ Operations:
   `terminal.graphics` and the host's Workspace Trust; what it drew with
   the kitty graphics protocol answers `{cols, rows, width, height,
   png64}`, one PNG of the cells it took at `cell` pixels each)
+- `image.load` (`{path, cols, rows, cell: [w, h]}`: a plugin's
+  `loadImageFile`; a PNG file on the server's own computer, at most
+  `cols` × `rows` cells of `cell` pixels, under `terminal.graphics`;
+  answers as `image.capture` does)
 - `lsp.call` (any request about a document: `{doc, method, params,
   pos}`; or about the workspace, such as `workspace/symbol`: `{language,
   method, params}`, to that language's running server), `lsp.status` (`{language:

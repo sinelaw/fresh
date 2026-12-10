@@ -2216,6 +2216,17 @@ pub struct ImageCapture {
     pub cell: [u16; 2],
 }
 
+/// A PNG file on the server's own computer as a picture (a plugin's
+/// `loadImageFile`): at most `cols` × `rows` cells of `cell` pixels (width,
+/// height), at its own size when it fits there, else scaled down to fit.
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct ImageLoad {
+    pub path: String,
+    pub cols: u16,
+    pub rows: u16,
+    pub cell: [u16; 2],
+}
+
 /// What a program drew: the cells it takes, and the picture of them, a PNG
 /// of `width` × `height` pixels (the cells at the cell size asked).
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
@@ -2520,6 +2531,7 @@ requests! {
     // processes and terminals
     ProcRun = "proc.run" -> PipeOpened, runs;
     ImageCapture = "image.capture" -> CapturedPicture;
+    ImageLoad = "image.load" -> CapturedPicture;
     TermAttach = "term.attach" -> Value;
 
     // language servers
