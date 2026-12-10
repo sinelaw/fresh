@@ -647,11 +647,16 @@ type Picture = { handle: number; cols: number; rows: number };
 /** Pictures by request; "pending" while the program runs, null when it drew none. */
 const pictureCache = new Map<string, Picture | null | "pending">();
 const PICTURE_CACHE_LIMIT = 100;
-/** The picture each drawn block last showed, by buffer, language and the
- * block's place among that language's blocks. While a block's new source is
- * being drawn, or doesn't draw (half typed in the source pane of dual mode,
- * say), it keeps showing this one rather than falling back to its code. */
+/** The picture each drawn block last showed, by buffer, language and where
+ * the block's opening fence starts. While a block's new source is being
+ * drawn, or doesn't draw (half typed in the source pane of dual mode, say),
+ * it keeps showing this one rather than falling back to its code. Keyed by
+ * position, not by counting blocks: the lines come in batches of what
+ * changed, so a block's index among the blocks in a batch isn't its own. */
 const lastBlockPictures = new Map<string, Picture>();
+/** Positions shift as text above a block is edited, leaving entries no
+ * block will look up again: keep the most recent ones. */
+const LAST_BLOCK_PICTURES_LIMIT = 200;
 
 /** Image files the `image` program is run on. Others (an `.svg`, a `.pdf`)
  * keep the line naming them: a document can name any file, and a program
@@ -4812,7 +4817,6 @@ editor.on("lines_changed", (data) => {
     // no tool is started for it: editing a diagram does not run one per
     // keystroke. It is drawn when the cursor leaves.
     const cursorAt = composeCursor(data.buffer_id);
-    const pictureOrdinals = new Map<string, number>();
     const drawnBlocks = specialBlocks.filter((sb) => {
       const innerWidth = codeInnerWidth(Math.max(4, measure - sb.blockIndent));
       const start = sb.openLine.byte_start;
@@ -4826,12 +4830,16 @@ editor.on("lines_changed", (data) => {
           waitingRanges.push({ start, end });
           return false;
         }
-        const ordinal = pictureOrdinals.get(sb.lang) ?? 0;
-        pictureOrdinals.set(sb.lang, ordinal + 1);
-        const place = [data.buffer_id, sb.lang, ordinal].join("\u0000");
+        const place = [data.buffer_id, sb.lang, start].join("\u0000");
         const source = sb.bodyLines.map((l) => l.content.replace(/\r?\n$/, "")).join("\n");
         let drawn = blockPicture(sb.lang, source, Math.max(4, measure - sb.blockIndent), data.buffer_id, place);
-        if (drawn !== null) lastBlockPictures.set(place, drawn);
+        if (drawn !== null) {
+          lastBlockPictures.delete(place);
+          lastBlockPictures.set(place, drawn);
+          if (lastBlockPictures.size > LAST_BLOCK_PICTURES_LIMIT) {
+            lastBlockPictures.delete(lastBlockPictures.keys().next().value!);
+          }
+        }
         else drawn = lastBlockPictures.get(place) ?? null;
         if (drawn === null) return false;
         sb.picture = drawn;
