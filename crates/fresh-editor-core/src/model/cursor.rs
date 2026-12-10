@@ -194,6 +194,53 @@ impl Cursor {
     }
 }
 
+/// Cursors as they were before their buffer's text was read again from its
+/// file (a revert, or the file changed on disk), with the text's length
+/// then. Made by [`Cursors::before_reread`], so the length is the one the
+/// cursors were in, never one measured after the read.
+#[derive(Debug, Clone)]
+pub struct CursorsBeforeReread {
+    cursors: Cursors,
+    len: usize,
+}
+
+/// Where [`CursorsBeforeReread::after`] put the cursors.
+#[must_use = "a cursor that follows the end must be scrolled to"]
+#[derive(Debug, Clone)]
+pub enum AfterReread {
+    /// A lone cursor was at the end of a text that grew: it is at the new
+    /// end, as `tail -f` follows a file (a build log growing on disk shows
+    /// its newest lines). Its view should scroll to it.
+    FollowsEnd(Cursors),
+    /// Each cursor is where it was, clamped to the new text, its selection
+    /// dropped.
+    Stay(Cursors),
+}
+
+impl CursorsBeforeReread {
+    /// The cursors in the text read, `len` long. Moving the cursor off the
+    /// end stops following; returning to the end resumes it.
+    pub fn after(self, len: usize) -> AfterReread {
+        let Self {
+            mut cursors,
+            len: before,
+        } = self;
+        let follows = len > before
+            && cursors.count() == 1
+            && cursors.primary().position == before
+            && cursors.primary().anchor.is_none();
+        cursors.map(|c| {
+            c.position = if follows { len } else { c.position.min(len) };
+            c.clear_selection();
+        });
+        if follows {
+            AfterReread::FollowsEnd(cursors)
+        } else {
+            AfterReread::Stay(cursors)
+        }
+    }
+}
+
 /// Collection of cursors with multi-cursor support
 #[derive(Debug, Clone)]
 pub struct Cursors {
@@ -365,6 +412,16 @@ impl Cursors {
         }
     }
 
+    /// These cursors, and the length of the text they are in, taken before
+    /// that text is read again from its file. [`CursorsBeforeReread::after`]
+    /// places them in the text read.
+    pub fn before_reread(&self, len: usize) -> CursorsBeforeReread {
+        CursorsBeforeReread {
+            cursors: self.clone(),
+            len,
+        }
+    }
+
     /// Adjust all cursors after an edit
     pub fn adjust_for_edit(&mut self, edit_pos: usize, old_len: usize, new_len: usize) {
         for cursor in self.cursors.values_mut() {
@@ -527,5 +584,46 @@ mod tests {
 
         cursors.normalize();
         assert_eq!(cursors.count(), 2); // Duplicates removed
+    }
+}
+
+#[cfg(test)]
+mod reread_tests {
+    use super::*;
+
+    fn one_at(pos: usize) -> Cursors {
+        let mut c = Cursors::new();
+        c.primary_mut().position = pos;
+        c
+    }
+
+    #[test]
+    fn a_lone_cursor_at_the_end_follows_a_text_that_grew() {
+        match one_at(10).before_reread(10).after(25) {
+            AfterReread::FollowsEnd(c) => assert_eq!(c.primary().position, 25),
+            other => panic!("expected FollowsEnd, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_cursor_elsewhere_stays_and_is_clamped() {
+        match one_at(4).before_reread(10).after(25) {
+            AfterReread::Stay(c) => assert_eq!(c.primary().position, 4),
+            other => panic!("expected Stay, got {other:?}"),
+        }
+        match one_at(10).before_reread(10).after(3) {
+            AfterReread::Stay(c) => assert_eq!(c.primary().position, 3),
+            other => panic!("expected Stay, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_selection_at_the_end_does_not_follow() {
+        let mut c = one_at(10);
+        c.primary_mut().anchor = Some(2);
+        assert!(matches!(
+            c.before_reread(10).after(25),
+            AfterReread::Stay(_)
+        ));
     }
 }

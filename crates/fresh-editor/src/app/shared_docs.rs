@@ -32,6 +32,7 @@ use crate::workspace_server::protocol::msg::{self, Event};
 
 use crate::app::window::Window;
 use crate::app::Editor;
+use crate::model::cursor::AfterReread;
 use crate::model::event::{BufferId, EditText};
 use crate::state::EditorState;
 use crate::workspace_server::editor_client::{Current, SharedDocs};
@@ -398,6 +399,27 @@ impl Editor {
             // What came before the server's text is in it.
             remote.clear();
         }
+        // A read of the file leaves the cursors where they were (clamped to
+        // the new text), as a revert does, but for a lone cursor at the end,
+        // which follows it (`CursorsBeforeReread`): each split's, as they are
+        // before anything of it is applied (a restart below reads it too).
+        // Another client's edit moves them along instead.
+        let kept: Vec<(
+            crate::model::event::LeafId,
+            crate::model::cursor::CursorsBeforeReread,
+        )> = match self.windows.get(&window) {
+            Some(w) if reread || refused.is_some() => {
+                let len = w.buffers.get(&buffer).map_or(0, |s| s.buffer.len());
+                w.split_view_states()
+                    .iter()
+                    .filter_map(|(id, vs)| {
+                        vs.buffer_state(buffer)
+                            .map(|bs| (*id, bs.cursors.before_reread(len)))
+                    })
+                    .collect()
+            }
+            _ => Vec::new(),
+        };
         let restarted = match refused {
             None => false,
             Some(why) => {
@@ -434,21 +456,6 @@ impl Editor {
         let changed = reloaded || restarted || !remote.is_empty();
         if changed {
             self.with_window_retargeted(window.clone(), |ed| {
-                // A read of the file leaves the cursors where they were
-                // (clamped to the new text), as a revert does; another
-                // client's edit moves them along.
-                let kept: Vec<(crate::model::event::LeafId, crate::model::cursor::Cursors)> =
-                    if reread || restarted {
-                        ed.active_window()
-                            .split_view_states()
-                            .iter()
-                            .filter_map(|(id, vs)| {
-                                vs.buffer_state(buffer).map(|bs| (*id, bs.cursors.clone()))
-                            })
-                            .collect()
-                    } else {
-                        Vec::new()
-                    };
                 for p in &remote {
                     match p {
                         Prim::Ins { pos, text } => ed.insert_text_in_buffer(
@@ -466,18 +473,32 @@ impl Editor {
                     }
                 }
                 let len = ed.buffers().get(&buffer).map_or(0, |s| s.buffer.len());
-                for (id, mut cursors) in kept {
-                    cursors.map(|c| {
-                        c.position = c.position.min(len);
-                        c.clear_selection();
-                    });
-                    if let Some(bs) = ed
-                        .active_window_mut()
-                        .split_view_states_mut()
-                        .get_mut(&id)
-                        .and_then(|vs| vs.buffer_state_mut(buffer))
-                    {
-                        bs.cursors = cursors;
+                for (id, before) in kept {
+                    let set = |ed: &mut Editor, cursors| {
+                        if let Some(bs) = ed
+                            .active_window_mut()
+                            .split_view_states_mut()
+                            .get_mut(&id)
+                            .and_then(|vs| vs.buffer_state_mut(buffer))
+                        {
+                            bs.cursors = cursors;
+                        }
+                    };
+                    match before.after(len) {
+                        AfterReread::Stay(cursors) => set(ed, cursors),
+                        AfterReread::FollowsEnd(cursors) => {
+                            set(ed, cursors);
+                            ed.active_window_mut().buffers.with_buffer_and_split(
+                                buffer,
+                                id,
+                                |state, view| {
+                                    view.ensure_cursor_visible(
+                                        &mut state.buffer,
+                                        &state.marker_list,
+                                    )
+                                },
+                            );
+                        }
                     }
                 }
             });

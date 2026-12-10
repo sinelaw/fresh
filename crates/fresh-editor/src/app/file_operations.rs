@@ -628,7 +628,9 @@ impl Editor {
         };
 
         let active_split = self.effective_active_split();
-        let old_cursors = self.active_cursors().clone();
+        let before = self
+            .active_cursors()
+            .before_reread(self.active_state().buffer.len());
 
         // The workspace server reverts its document, for every client; a
         // file of the editor's own (its log) the editor reads again itself.
@@ -639,18 +641,24 @@ impl Editor {
             self.reread_buffer(window, buffer)
                 .map_err(|e| anyhow::anyhow!("{}: not read again: {e:#}", path.display()))?;
         }
-        let new_file_size = self.active_state().buffer.len();
-        let mut restored_cursors = old_cursors;
-        restored_cursors.map(|cursor| {
-            cursor.position = cursor.position.min(new_file_size);
-            cursor.clear_selection();
-        });
-        if let Some(view_state) = self
-            .active_window_mut()
-            .split_view_states_mut()
-            .get_mut(&active_split)
-        {
-            view_state.buffer_tab_state_mut().cursors = restored_cursors;
+        let placed = before.after(self.active_state().buffer.len());
+        let set = |ed: &mut Self, cursors| {
+            if let Some(view_state) = ed
+                .active_window_mut()
+                .split_view_states_mut()
+                .get_mut(&active_split)
+            {
+                view_state.buffer_tab_state_mut().cursors = cursors;
+            }
+        };
+        match placed {
+            crate::model::cursor::AfterReread::Stay(cursors) => set(self, cursors),
+            crate::model::cursor::AfterReread::FollowsEnd(cursors) => {
+                set(self, cursors);
+                let buffer = self.active_buffer();
+                self.active_window_mut()
+                    .ensure_cursor_visible_for_navigation(buffer, false);
+            }
         }
         self.active_window_mut().status_message = Some(t!("status.reverted").to_string());
         Ok(true)

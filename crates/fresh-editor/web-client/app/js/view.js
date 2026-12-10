@@ -8,7 +8,7 @@ import { layoutOf, measuring, layoutKey, rowsFrom, blockRows, blockOf, ignoreMar
 import { RowIndex, rowStart, settledTop, rowsDown, rowsUp, earlier, textPlace, columnStart, columnOf, fractionOf, topAtFraction, lineRows, rowsAbove, rowsInto } from "./rows.js";
 import { byteLen } from "./utf8.js";
 import { clustersAround, widthFrom, wordCharAt, cellHtml } from "./clusters.js";
-import { shiftPos } from "./ot.js";
+import { len, shiftPos } from "./ot.js";
 import { ENSURE_AFTER, terminalOf, filePath } from "./buffer.js";
 import { color, themed } from "./highlight.js";
 import { OPEN, balanceOf } from "./brackets.js";
@@ -274,12 +274,22 @@ export class View {
     this.preview = false;
     return was;
   }
+  // Move the cursors and scroll through `op`, applied to the buffer
+  // already. Returns whether a lone cursor at the end of the text followed
+  // text added there, as `tail -f` does (a file growing on disk, a build
+  // log): its view should keep it in sight. As the editor's
+  // `Cursors::place_after_reread`.
+  /** method shift(op: Op) => Boolean */
   shift(op) {
+    const c = this.cursors[0];
+    const follows = op.t === "ins" && this.cursors.length === 1 && c.anchor === null
+      && c.pos === op.pos && op.pos + len(op) === this.buf.len;
     const sp = (p, r) => shiftPos(p, op, r);
     this.cursors = this.cursors.map((c) => shiftCursor(c, sp));
     this._top = sp(this._top, false);
     this.scrolledTo = sp(this.scrolledTo, false);
     this.docIndex.shift(op);
+    return follows;
   }
   selection() { return sel(this.cursors[0]); }
   selections() { return this.cursors.flatMap((c) => listOf(sel(c))); }
@@ -562,8 +572,11 @@ export class Pane {
   // scroll move through them) until it is closed.
   track(v) {
     const offOps = v.buf.follow((op) => {
-      v.shift(op);
-      if (this.shown.includes(v)) this.sinceDrawn.push(op);
+      const follows = v.shift(op);
+      if (this.shown.includes(v)) {
+        this.sinceDrawn.push(op);
+        if (follows) { this.reveal(false); this.scheduleRender(); }
+      }
     });
     const offText = v.buf.followText((c) => { v.index.change(c); v.docIndex.change(c, v.buf); });
     const offDecor = v.buf.decor.watch((s, e) => { for (const L of listOf(v.buf.text)) v.docIndex.touch(L, s, e); });

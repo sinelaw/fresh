@@ -965,45 +965,47 @@ fn goto_definition_to_unreachable_uri_surfaces_error_message() {
     );
 }
 
-/// Reproducer (Discord report, Windows host): the folder Fresh opened is not
-/// the folder mounted at `remoteWorkspaceFolder`. The config mounts a
-/// *subfolder* of it there:
-///
-/// ```json
-/// "workspaceMount": "source=${localWorkspaceFolder}/app,target=/app,type=bind",
-/// "workspaceFolder": "/app"
-/// ```
-///
-/// (a compose file's `- ./app:/app` volume is the same shape). The host's
-/// `<root>/app/main.py` is the container's `/app/main.py`, but the
-/// translation maps the opened folder itself to `/app`, so the language
-/// server is told about `/app/app/main.py` — "file not found" from
-/// rust-analyzer for every pull-diagnostics and inlay-hint request.
-#[test]
-fn lsp_uris_follow_a_workspace_mount_of_a_subfolder() {
+/// What the language server is told a host file is, under a dev container
+/// whose `workspaceMount` is `mount` and whose `remoteWorkspaceFolder` is
+/// `remote` (sinelaw/fresh#3963). `file` is the host file, relative to the
+/// opened folder; `remote` may name the opened folder's basename as
+/// `{name}`. Returns the `didOpen` line the fake server logged.
+fn did_open_under_workspace_mount(
+    mount: &str,
+    remote: &str,
+    file: &str,
+    env: &[(&'static str, &str)],
+) -> String {
     init_tracing_from_env();
     assert_test_infra();
     fresh::i18n::set_locale("en");
 
     let temp = tempfile::tempdir().unwrap();
     let workspace = temp.path().canonical().unwrap();
+    let name = workspace
+        .file_name()
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+    let remote = remote.replace("{name}", &name);
     let dc = workspace.join(".devcontainer");
     fs::create_dir_all(&dc).unwrap();
     fs::write(
         dc.join("devcontainer.json"),
-        r#"{
-            "name": "fake-lsp-subfolder-mount",
-            "image": "mcr.microsoft.com/devcontainers/base:ubuntu",
-            "remoteUser": "vscode",
-            "workspaceMount": "source=${localWorkspaceFolder}/app,target=/app,type=bind",
-            "workspaceFolder": "/app"
-        }"#,
+        format!(
+            r#"{{
+                "name": "fake-lsp-workspace-mount",
+                "image": "mcr.microsoft.com/devcontainers/base:ubuntu",
+                "remoteUser": "vscode",
+                "workspaceMount": "{mount}",
+                "workspaceFolder": "{remote}"
+            }}"#
+        ),
     )
     .unwrap();
-    let app = workspace.join("app");
-    fs::create_dir_all(&app).unwrap();
-    let main_py = app.join("main.py");
-    fs::write(&main_py, "print('hello')\n").unwrap();
+    let host_file = file.split('/').fold(workspace.clone(), |p, s| p.join(s));
+    fs::create_dir_all(host_file.parent().unwrap()).unwrap();
+    fs::write(&host_file, "print('hello')\n").unwrap();
     let plugins_dir = workspace.join("plugins");
     fs::create_dir_all(&plugins_dir).unwrap();
     copy_plugin_lib(&plugins_dir);
@@ -1037,10 +1039,13 @@ fn lsp_uris_follow_a_workspace_mount_of_a_subfolder() {
             .without_empty_plugins_dir(),
     )
     .unwrap();
-    // What the real CLI reports for the config above.
+    // What the real CLI reports for the config.
     harness
         .fake_devcontainer_env()
-        .set_env("FAKE_DC_REMOTE_WORKSPACE", "/app");
+        .set_env("FAKE_DC_REMOTE_WORKSPACE", &remote);
+    for (k, v) in env {
+        harness.fake_devcontainer_env().set_env(k, v);
+    }
     let state = harness
         .fake_devcontainer_state()
         .expect("with_fake_devcontainer was set")
@@ -1065,22 +1070,81 @@ fn lsp_uris_follow_a_workspace_mount_of_a_subfolder() {
         .unwrap();
     wait_for_container_authority(&mut harness);
 
-    harness.open_file(&main_py).unwrap();
-    wait_until_with_dumps(&mut harness, "fake-pylsp didOpen main.py", &state, |_| {
+    let file_name = host_file
+        .file_name()
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+    harness.open_file(&host_file).unwrap();
+    wait_until_with_dumps(&mut harness, "fake-pylsp didOpen", &state, |_| {
         read_uri_log(&state)
             .lines()
-            .any(|l| l.starts_with("didOpen ") && l.contains("main.py"))
+            .any(|l| l.starts_with("didOpen ") && l.contains(&file_name))
     });
-
     let log = read_uri_log(&state);
-    let did_open = log
-        .lines()
-        .find(|l| l.starts_with("didOpen ") && l.contains("main.py"))
-        .unwrap();
+    log.lines()
+        .find(|l| l.starts_with("didOpen ") && l.contains(&file_name))
+        .unwrap()
+        .to_string()
+}
+
+/// Discord report (Windows host): the config mounts a *subfolder* of the
+/// opened folder at `remoteWorkspaceFolder` (a compose file's `- ./app:/app`
+/// volume is the same shape). The host's `<root>/app/main.py` is the
+/// container's `/app/main.py`; the server was told `/app/app/main.py` —
+/// "file not found" from rust-analyzer for every pull-diagnostics and
+/// inlay-hint request.
+#[test]
+fn lsp_uris_follow_a_workspace_mount_of_a_subfolder() {
+    let did_open = did_open_under_workspace_mount(
+        "source=${localWorkspaceFolder}/app,target=/app,type=bind",
+        "/app",
+        "app/main.py",
+        &[],
+    );
     assert!(
         did_open.contains("file:///app/main.py"),
-        "host `<root>/app/main.py` is mounted at `/app/main.py` (workspaceMount \
-         source=${{localWorkspaceFolder}}/app,target=/app), so the server must be \
-         told `file:///app/main.py`; got {did_open:?}.\nFull uri log:\n{log}"
+        "host `<root>/app/main.py` is mounted at `/app/main.py`, so the server \
+         must be told `file:///app/main.py`; got {did_open:?}"
+    );
+}
+
+/// The parent of the opened folder mounted, the folder itself below it (a
+/// monorepo's usual `workspaceMount`).
+#[test]
+fn lsp_uris_follow_a_workspace_mount_of_the_parent_folder() {
+    let did_open = did_open_under_workspace_mount(
+        "source=${localWorkspaceFolder}/..,target=/workspaces,type=bind",
+        "/workspaces/{name}",
+        "main.py",
+        &[],
+    );
+    assert!(
+        did_open.contains("file:///workspaces/") && did_open.ends_with("/main.py"),
+        "host `<root>/main.py` is `/workspaces/<root's name>/main.py` in the \
+         container; got {did_open:?}"
+    );
+    let path = did_open.trim_start_matches("didOpen file://");
+    assert_eq!(
+        path.matches('/').count(),
+        3,
+        "expected `/workspaces/<name>/main.py`; got {did_open:?}"
+    );
+}
+
+/// As Docker Desktop reports a container: the daemon's `Mounts` name each
+/// source by its VM's path (`/run/desktop/mnt/host/c/...`), while
+/// `HostConfig` keeps the client's. The mount is found all the same.
+#[test]
+fn lsp_uris_follow_a_workspace_mount_reported_with_vm_sources() {
+    let did_open = did_open_under_workspace_mount(
+        "source=${localWorkspaceFolder}/app,target=/app,type=bind",
+        "/app",
+        "app/main.py",
+        &[("FAKE_DC_VM_MOUNT_SOURCES", "1")],
+    );
+    assert!(
+        did_open.contains("file:///app/main.py"),
+        "expected `file:///app/main.py`; got {did_open:?}"
     );
 }
