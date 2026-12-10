@@ -104,54 +104,90 @@ try {
     Set-MachinePath $saved
 }
 
-# 8. The terminal-tab report with the REAL docker.exe client (Docker Engine
-#    on the runner) against a real container, in Docker Desktop's layout
-#    (`C:\Program Files\Docker\Docker\resources\bin\docker.exe`, first on
-#    PATH). Only `devcontainer up` is the fake's: it reports this container's
-#    id. The runner runs Windows containers only, so the container is
-#    nanoserver with `cmd.exe` copied to `bash.exe` (the plugin's terminal
-#    runs `docker exec -it -w <dir> <id> bash -l`).
-Write-Host '::group::real docker: set up a container'
-$realImage = 'mcr.microsoft.com/windows/nanoserver:ltsc2025'
-$realName = 'fresh-real-docker-repro'
-$realOk = $false
+# 8. The terminal-tab report with the REAL docker.exe client, in Docker
+#    Desktop's layout (`C:\Program Files\Docker\Docker\resources\bin\docker.exe`,
+#    first on PATH), against real containers. Only `devcontainer up` is the
+#    fake's: it reports the container's id; the plugin's terminal runs
+#    `docker exec -it [-u <user>] -w <dir> <id> bash -l` through the real
+#    client. Every title the tab takes is printed.
+#    a. A Windows container on the runner's own engine (nanoserver, with
+#       `cmd.exe` copied to `bash.exe`).
+#    b. Linux containers on a Docker Engine in WSL 2, the Windows client
+#       reaching it through a context, as Docker Desktop's does (if the
+#       runner can start WSL 2).
 $savedPath = $env:PATH
-try {
-    docker pull $realImage | Select-Object -Last 2 | Out-Host
-    docker rm -f $realName 2>$null | Out-Null
-    $realId = (docker run -dit --name $realName $realImage cmd | Select-Object -Last 1)
-    Write-Host "container: $realId"
-    docker exec -u ContainerAdministrator $realName cmd /c 'copy C:\Windows\System32\cmd.exe C:\Windows\System32\bash.exe && mkdir C:\workspace' | Out-Host
-    Write-Host 'non-tty check of `docker exec -i <id> bash -l`:'
-    'echo REAL-SHELL-OK & exit' | docker exec -i -w 'C:\workspace' $realName bash -l | Out-Host
-    $realOk = ($LASTEXITCODE -eq 0) -and ($realId -match '^[0-9a-f]{64}$')
+$realDocker = (Get-Command docker -CommandType Application | Select-Object -First 1).Source
+$desktopBin = 'C:\Program Files\Docker\Docker\resources\bin'
+New-Item -ItemType Directory -Force $desktopBin | Out-Null
+Copy-Item $realDocker (Join-Path $desktopBin 'docker.exe') -Force
+$env:PATH = "$desktopBin;$env:PATH"
+Write-Host "real docker: $realDocker, copied to $desktopBin; first on PATH now: $((Get-Command docker).Source)"
 
-    $realDocker = (Get-Command docker -CommandType Application | Select-Object -First 1).Source
-    $desktopBin = 'C:\Program Files\Docker\Docker\resources\bin'
-    New-Item -ItemType Directory -Force $desktopBin | Out-Null
-    Copy-Item $realDocker (Join-Path $desktopBin 'docker.exe') -Force
-    $env:PATH = "$desktopBin;$env:PATH"
-    Write-Host "real docker: $realDocker, copied to $desktopBin; first on PATH now: $((Get-Command docker).Source)"
-    docker version --format 'client {{.Client.Version}} / server {{.Server.Version}} {{.Server.Os}}' | Out-Host
-} catch {
-    Write-Host "setup error: $_"
-}
-Write-Host '::endgroup::'
-if ($realOk) {
-    $env:FRESH_REAL_DOCKER_CONTAINER = $realId
-    $env:FRESH_REAL_DOCKER_WORKDIR = 'C:\workspace'
+function Invoke-RealDockerScenario {
+    param([string]$Name, [string]$Id, [string]$Workdir, [string]$User, [string]$Prompt)
+    if ($Id -notmatch '^[0-9a-f]{64}$') {
+        $results.Add([pscustomobject]@{ Scenario = $Name; Result = "SETUP FAILED (container id '$Id')" })
+        return
+    }
+    $env:FRESH_REAL_DOCKER_CONTAINER = $Id
+    $env:FRESH_REAL_DOCKER_WORKDIR = $Workdir
+    $env:FRESH_REAL_DOCKER_USER = $User
+    $env:FRESH_REAL_DOCKER_PROMPT = $Prompt
     try {
-        Invoke-Scenario 'repro (REAL docker.exe): terminal tab not named after the docker client' `
-            all_tests.exe terminal_tab_with_the_real_docker_client_is_not_named_after_it
+        Invoke-Scenario $Name all_tests.exe terminal_tab_with_the_real_docker_client_is_not_named_after_it
     } finally {
-        Remove-Item Env:FRESH_REAL_DOCKER_CONTAINER, Env:FRESH_REAL_DOCKER_WORKDIR
-        $env:PATH = $savedPath
+        Remove-Item Env:FRESH_REAL_DOCKER_* -ErrorAction SilentlyContinue
+    }
+}
+
+# a. Windows container.
+Write-Host '::group::real docker: Windows container'
+$winImage = 'mcr.microsoft.com/windows/nanoserver:ltsc2025'
+docker pull $winImage | Select-Object -Last 2 | Out-Host
+docker rm -f fresh-real-win 2>$null | Out-Null
+$winId = (docker run -dit --name fresh-real-win $winImage cmd | Select-Object -Last 1)
+Write-Host "container: $winId"
+docker exec -u ContainerAdministrator fresh-real-win cmd /c 'copy C:\Windows\System32\cmd.exe C:\Windows\System32\bash.exe && mkdir C:\workspace' | Out-Host
+'echo REAL-SHELL-OK & exit' | docker exec -i -w 'C:\workspace' fresh-real-win bash -l | Out-Host
+Write-Host '::endgroup::'
+Invoke-RealDockerScenario 'repro (REAL docker.exe, Windows container): terminal tab' `
+    $winId 'C:\workspace' '' 'C:\workspace>'
+docker rm -f fresh-real-win 2>$null | Out-Null
+
+# b. Linux containers, engine in WSL 2.
+Write-Host '::group::real docker: Linux engine in WSL 2'
+& (Join-Path $PSScriptRoot 'wsl-docker.ps1')
+$wslOk = $LASTEXITCODE -eq 0
+Write-Host '::endgroup::'
+if ($wslOk) {
+    docker context use wsl-linux | Out-Host
+    try {
+        $linux = @(
+            # Debian's root shell sets no terminal title.
+            @{ Name = 'debian'; Image = 'debian:bookworm'; User = ''; Workdir = '/tmp'; Prompt = 'root@' },
+            # The image dev containers commonly start from, as its user.
+            @{ Name = 'devcontainers-base'; Image = 'mcr.microsoft.com/devcontainers/base:ubuntu'; User = 'vscode'; Workdir = '/home/vscode'; Prompt = 'vscode' }
+        )
+        foreach ($c in $linux) {
+            Write-Host "::group::real docker: Linux container $($c.Image)"
+            docker pull $c.Image | Select-Object -Last 2 | Out-Host
+            docker rm -f "fresh-real-$($c.Name)" 2>$null | Out-Null
+            $id = (docker run -d --name "fresh-real-$($c.Name)" $c.Image sleep infinity | Select-Object -Last 1)
+            Write-Host "container: $id"
+            $u = if ($c.User) { @('-u', $c.User) } else { @() }
+            'echo REAL-SHELL-OK; exit' | docker exec -i @u -w $c.Workdir "fresh-real-$($c.Name)" bash -l | Out-Host
+            Write-Host '::endgroup::'
+            Invoke-RealDockerScenario "repro (REAL docker.exe, Linux container $($c.Name)): terminal tab" `
+                $id $c.Workdir $c.User $c.Prompt
+            docker rm -f "fresh-real-$($c.Name)" 2>$null | Out-Null
+        }
+    } finally {
+        docker context use default | Out-Host
     }
 } else {
-    $env:PATH = $savedPath
-    $results.Add([pscustomobject]@{ Scenario = 'repro (REAL docker.exe): terminal tab'; Result = 'SETUP FAILED' })
+    $results.Add([pscustomobject]@{ Scenario = 'repro (REAL docker.exe, Linux container): terminal tab'; Result = 'SETUP FAILED (no Linux engine in WSL 2)' })
 }
-docker rm -f $realName 2>$null | Out-Null
+$env:PATH = $savedPath
 
 Write-Host "`n===== Results"
 $results | Format-Table -AutoSize | Out-String | Write-Host

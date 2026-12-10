@@ -187,19 +187,23 @@ fn enable_auto_title(harness: &mut EditorTestHarness) {
 }
 
 /// The same report against the *real* `docker.exe` client and a real
-/// (Windows) container, on a Windows host: only `devcontainer up` is the
-/// fake's, reporting the real container's id. The plugin's `docker` probe
-/// and the terminal's `docker exec -it -w <dir> <id> bash -l` run the first
-/// `docker` on `PATH`, which the fake no longer shadows, so the terminal's
-/// ConPTY runs the real client and the tab shows the title that produces.
+/// container, on a Windows host: only `devcontainer up` is the fake's,
+/// reporting the real container's id. The plugin's `docker` probe and the
+/// terminal's `docker exec -it [-u <user>] -w <dir> <id> bash -l` run the
+/// first `docker` on `PATH`, which the fake no longer shadows, so the
+/// terminal's ConPTY runs the real client and the tab shows the titles that
+/// really produces. Every title the tab takes is printed, in order.
 ///
-/// GitHub's Windows runners have Docker Engine for Windows containers only,
-/// so the container is a Windows one (nanoserver, with `cmd.exe` copied to
-/// `bash.exe`), not Linux; what is under test is the host side.
+/// `scripts/windows-repro/scenarios.ps1` runs it against a Windows container
+/// (the runner's own engine) and, where the runner can start one, a Linux
+/// container on a Docker Engine in WSL 2 that the Windows client reaches
+/// through a context, as Docker Desktop's does.
 ///
 /// Opt-in: runs only on Windows with `FRESH_REAL_DOCKER_CONTAINER` naming a
-/// running container (see `scripts/windows-repro/scenarios.ps1`), and
-/// `FRESH_REAL_DOCKER_WORKDIR` an existing directory in it (default `C:\`).
+/// running container. `FRESH_REAL_DOCKER_WORKDIR` is an existing directory
+/// in it (default `C:\`), `FRESH_REAL_DOCKER_USER` the user to exec as
+/// (default none), and `FRESH_REAL_DOCKER_PROMPT` text the shell's prompt
+/// shows (default `<workdir>>`, cmd's).
 #[test]
 fn terminal_tab_with_the_real_docker_client_is_not_named_after_it() {
     let Some(container) = std::env::var("FRESH_REAL_DOCKER_CONTAINER")
@@ -214,9 +218,14 @@ fn terminal_tab_with_the_real_docker_client_is_not_named_after_it() {
         return;
     }
     let workdir = std::env::var("FRESH_REAL_DOCKER_WORKDIR").unwrap_or_else(|_| r"C:\".into());
+    let user = std::env::var("FRESH_REAL_DOCKER_USER").unwrap_or_default();
+    let prompt_text = std::env::var("FRESH_REAL_DOCKER_PROMPT")
+        .ok()
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| format!("{}>", workdir.trim_end_matches('\\')));
 
     let (_temp, workspace) = set_up_workspace_with(
-        r#"{ "name": "terminal-e2e", "image": "mcr.microsoft.com/windows/nanoserver:ltsc2025", "userEnvProbe": "none" }"#,
+        r#"{ "name": "terminal-e2e", "image": "real-container", "userEnvProbe": "none" }"#,
     );
     let mut harness = EditorTestHarness::create(
         160,
@@ -239,7 +248,7 @@ fn terminal_tab_with_the_real_docker_client_is_not_named_after_it() {
     eprintln!("[real docker] {}", real_docker.display());
     let env = harness.fake_devcontainer_env();
     env.set_env("FAKE_DC_CONTAINER_ID", &container);
-    env.set_env("FAKE_DC_REMOTE_USER", "");
+    env.set_env("FAKE_DC_REMOTE_USER", &user);
     env.set_env("FAKE_DC_REMOTE_WORKSPACE", &workdir);
     harness.tick_and_render().unwrap();
 
@@ -275,37 +284,47 @@ fn terminal_tab_with_the_real_docker_client_is_not_named_after_it() {
     harness.editor_mut().open_terminal();
     harness.tick_and_render().unwrap();
     let buffer = harness.editor().active_buffer();
-    // The shell in the container is up once its prompt (`C:\…>`) shows.
-    let prompt_text = format!("{}>", workdir.trim_end_matches('\\'));
+    let started = std::time::Instant::now();
+    let mut titles: Vec<(u128, String)> = Vec::new();
+    let mut step = |harness: &mut EditorTestHarness| {
+        std::thread::sleep(Duration::from_millis(50));
+        harness.advance_time(Duration::from_millis(50));
+        harness.tick_and_render().unwrap();
+        let title = harness.editor().get_buffer_display_name(buffer);
+        if titles.last().is_none_or(|(_, t)| *t != title) {
+            titles.push((started.elapsed().as_millis(), title));
+        }
+    };
+    // The shell in the container is up once its prompt shows.
     let deadline = std::time::Instant::now() + Duration::from_secs(60);
     let mut prompt = false;
     while std::time::Instant::now() < deadline {
-        std::thread::sleep(Duration::from_millis(100));
-        harness.advance_time(Duration::from_millis(100));
-        harness.tick_and_render().unwrap();
+        step(&mut harness);
         if harness.screen_to_string().contains(&prompt_text) {
             prompt = true;
             break;
         }
     }
-    eprintln!("[shell prompt {prompt_text:?} seen] {prompt}");
-    // Then give the title (OSC from ConPTY) time to land and settle.
+    // Then give the title time to land and settle.
     let settle = std::time::Instant::now() + Duration::from_secs(5);
     while std::time::Instant::now() < settle {
-        std::thread::sleep(Duration::from_millis(50));
-        harness.advance_time(Duration::from_millis(50));
-        harness.tick_and_render().unwrap();
+        step(&mut harness);
     }
     let title = harness.editor().get_buffer_display_name(buffer);
     let screen = harness.screen_to_string();
+    eprintln!("[shell prompt {prompt_text:?} seen] {prompt}");
+    for (ms, t) in &titles {
+        eprintln!("[tab title at {ms} ms] {t:?}");
+    }
     eprintln!("[terminal tab, real docker] {title:?}\nScreen:\n{screen}");
-    assert!(
-        prompt,
-        "the terminal never showed the container shell's prompt; tab {title:?}\nScreen:\n{screen}"
-    );
     assert!(
         !title.to_lowercase().contains("docker"),
         "the tab of a shell in the container must not be named after the host's \
          docker client; it is {title:?}\nScreen:\n{screen}"
+    );
+    assert!(
+        prompt,
+        "the terminal never showed the container shell's prompt ({prompt_text:?}); \
+         tab {title:?}\nScreen:\n{screen}"
     );
 }

@@ -55,7 +55,7 @@ env:
 jobs:
   repro:
     runs-on: windows-latest
-    timeout-minutes: 90
+    timeout-minutes: 120
     defaults:
       run:
         shell: pwsh
@@ -110,5 +110,5 @@ jobs:
           key: ${{ steps.bins.outputs.cache-primary-key }}
 
       - name: Run scenarios
-        timeout-minutes: 40
+        timeout-minutes: 60
         run: scripts/windows-repro/scenarios.ps1 -Bin repro-bin
