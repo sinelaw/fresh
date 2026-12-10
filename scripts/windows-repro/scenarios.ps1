@@ -189,10 +189,13 @@ docker rm -f fresh-real-win 2>$null | Out-Null
 $winId = (docker run -dit --name fresh-real-win $winImage cmd | Select-Object -Last 1)
 Write-Host "container: $winId"
 docker exec -u ContainerAdministrator fresh-real-win cmd /c 'copy C:\Windows\System32\cmd.exe C:\Windows\System32\bash.exe && mkdir C:\workspace' | Out-Host
-'echo REAL-SHELL-OK & exit' | docker exec -i -w 'C:\workspace' fresh-real-win bash -l | Out-Host
+# The workspace spelled as the plugin takes `remoteWorkspaceFolder`, a
+# POSIX path (the devcontainer CLI reports no other); Windows resolves
+# `/workspace` on the container's drive, `C:\workspace`.
+'echo REAL-SHELL-OK & exit' | docker exec -i -w '/workspace' fresh-real-win bash -l | Out-Host
 Write-Host '::endgroup::'
 Invoke-RealDockerScenario 'REAL docker.exe, Windows container: terminal tab' `
-    $winId 'C:\workspace' '' 'C:\workspace>'
+    $winId '/workspace' '' 'C:\workspace>'
 docker rm -f fresh-real-win 2>$null | Out-Null
 
 # b. Linux containers, engine in WSL 2.
