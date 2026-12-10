@@ -124,9 +124,10 @@ pub(crate) fn host_command(program: &str, args: &[String]) -> tokio::process::Co
 /// reason in stderr) or a signal ended it. `kill` stops it, with what it
 /// started.
 ///
-/// With `stderr_to`, its stderr is written to that file as it arrives (a
-/// log to watch while it runs) and the stderr returned is empty; if the
-/// file cannot be created, stderr is collected as without it.
+/// With `stderr_to`, its stderr is appended to that file (created if
+/// missing) as it arrives (a log to watch while it runs, after whatever
+/// its caller wrote first) and the stderr returned is empty; if the file
+/// cannot be opened, stderr is collected as without it.
 pub(crate) async fn run_on_host(
     program: &str,
     args: &[String],
@@ -172,7 +173,12 @@ pub(crate) async fn run_on_host(
         buf
     };
     let stderr_file = match stderr_to {
-        Some(path) => match tokio::fs::File::create(path).await {
+        Some(path) => match tokio::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+            .await
+        {
             Ok(f) => Some(f),
             Err(e) => {
                 tracing::warn!("run_on_host: stderr to {path:?}: {e}; collecting it instead");

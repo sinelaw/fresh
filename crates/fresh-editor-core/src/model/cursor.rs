@@ -210,7 +210,9 @@ pub struct CursorsBeforeReread {
 pub enum AfterReread {
     /// A lone cursor was at the end of a text that grew: it is at the new
     /// end, as `tail -f` follows a file (a build log growing on disk shows
-    /// its newest lines). Its view should scroll to it.
+    /// its newest lines). Its view should scroll to it. The text was not
+    /// empty: there the end is also the start, and a cursor put at the top
+    /// of a file still being written (a diff streaming in) must stay there.
     FollowsEnd(Cursors),
     /// Each cursor is where it was, clamped to the new text, its selection
     /// dropped.
@@ -225,7 +227,8 @@ impl CursorsBeforeReread {
             mut cursors,
             len: before,
         } = self;
-        let follows = len > before
+        let follows = before > 0
+            && len > before
             && cursors.count() == 1
             && cursors.primary().position == before
             && cursors.primary().anchor.is_none();
@@ -613,6 +616,14 @@ mod reread_tests {
         }
         match one_at(10).before_reread(10).after(3) {
             AfterReread::Stay(c) => assert_eq!(c.primary().position, 3),
+            other => panic!("expected Stay, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_cursor_in_an_empty_text_stays_at_the_top() {
+        match one_at(0).before_reread(0).after(25) {
+            AfterReread::Stay(c) => assert_eq!(c.primary().position, 0),
             other => panic!("expected Stay, got {other:?}"),
         }
     }

@@ -1,6 +1,6 @@
 // A lone cursor at the end of a text that grows there follows the end, as
 // `tail -f` does (a build log growing on disk), as the editor's
-// `Cursors::place_after_reread` has it: `View.shift` says so, for its split
+// `CursorsBeforeReread::after` has it: `View.shift` says so, for its split
 // to keep the cursor in sight (sinelaw/fresh#3963).
 //
 // Run (after building the WebAssembly module, see support.mjs):
@@ -25,11 +25,11 @@ function bufferOf(text) {
 }
 const viewOf = (b) => new View(/** @type {any} */ ({}), b);
 
-// `op` applied to the buffer, then moved through the view, as the buffer's
-// followers are.
+// `op`, an edit from elsewhere (the file on disk), applied to the buffer,
+// then moved through the view, as the buffer's followers are.
 function apply(b, v, op) {
   b.applyText(op, 0);
-  return v.shift(op);
+  return v.shift(op, true);
 }
 
 test("a lone cursor at the end follows text added at the end", () => {
@@ -63,4 +63,23 @@ test("text added before the end does not make a cursor there follow", () => {
   const v = viewOf(b);
   v.cursors = [cursorAt(2)];
   assert.equal(apply(b, v, insOp(2, "xx")), false);
+});
+
+test("text put into an empty text leaves the cursor at the top, and what follows it does not scroll", () => {
+  const b = bufferOf("");
+  const v = viewOf(b);
+  v.cursors = [cursorAt(0)];
+  assert.equal(apply(b, v, insOp(0, "commit 1\n")), false);
+  assert.deepEqual(v.cursors.map((c) => c.pos), [0]);
+  assert.equal(apply(b, v, insOp(9, "diff\n")), false);
+  assert.deepEqual(v.cursors.map((c) => c.pos), [0]);
+});
+
+test("typed into an empty text, the cursor moves past what it typed", () => {
+  const b = bufferOf("");
+  const v = viewOf(b);
+  v.cursors = [cursorAt(0)];
+  b.applyText(insOp(0, "o"), 0);
+  v.shift(insOp(0, "o"), false);
+  assert.deepEqual(v.cursors.map((c) => c.pos), [1]);
 });

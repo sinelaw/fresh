@@ -655,9 +655,14 @@ impl Editor {
             crate::model::cursor::AfterReread::Stay(cursors) => set(self, cursors),
             crate::model::cursor::AfterReread::FollowsEnd(cursors) => {
                 set(self, cursors);
+                // Scrolled as little as shows it, as the file followed on
+                // disk is (`shared_docs`): the newest line at the bottom.
                 let buffer = self.active_buffer();
-                self.active_window_mut()
-                    .ensure_cursor_visible_for_navigation(buffer, false);
+                self.active_window_mut().buffers.with_buffer_and_split(
+                    buffer,
+                    active_split,
+                    |state, view| view.ensure_cursor_visible(&mut state.buffer, &state.marker_list),
+                );
             }
         }
         self.active_window_mut().status_message = Some(t!("status.reverted").to_string());

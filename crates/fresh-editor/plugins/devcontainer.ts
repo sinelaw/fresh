@@ -2150,32 +2150,41 @@ async function attach(session: AttachSession, extraArgs: string[]): Promise<void
     failAttach(session, editor.t("status.build_log_prepare_failed"));
     return;
   }
+  const upArgs = ["up", "--workspace-folder", host.workspace, ...extraArgs];
+  // The log starts with the command it is the output of, and the CLI's
+  // stderr is appended after it. Opened at its end, the log follows its
+  // newest line as the CLI prints (a view at the end of a file that grows
+  // on disk follows it, `CursorsBeforeReread::after`), until the user
+  // moves off the end.
+  const logHeader = `$ ${["devcontainer", ...upArgs].join(" ")}\n`;
+  if (!editor.replaceFile(editor.localPath(logPath), logHeader)) {
+    failAttach(session, editor.t("status.build_log_prepare_failed"));
+    return;
+  }
   rememberLastBuildLogPath(window.root, logPath);
   inWindow(window, () => {
     // Session-restored logs from earlier runs would sit next to this one
     // with nothing to say which is live.
     closeStaleBuildLogBuffers(window, host);
-    // In a split below, so the user keeps the buffer they were editing.
-    openBuildLogInSplit(logPath);
+    // In a split below, so the user keeps the buffer they were editing;
+    // at its end, the line after the header, as the CLI has not started.
+    openBuildLogInSplit(logPath, logHeader.split("\n").length);
   });
 
-  const upArgs = ["up", "--workspace-folder", host.workspace, ...extraArgs];
   switch (host.shell) {
     case "cmd":
       // No `sh` to redirect stderr with (#3876), and not `cmd.exe` either:
       // its copy of the editor's stderr pipe reaches what the CLI leaves
       // running (hooks after `waitFor`), so `up` would not be seen to end
-      // until they did. The editor writes the CLI's stderr into the log as
-      // it arrives instead. The log is created empty first for the split
-      // to show.
-      editor.writeFile(editor.localPath(logPath), "");
+      // until they did. The editor appends the CLI's stderr to the log as
+      // it arrives instead.
       session.up = host.run(
         { program: devcontainerBin, args: upArgs },
         withoutVerbatimPrefix(logPath.replace(/\//g, "\\")),
       );
       break;
     case "posix":
-      // `sh -c 'exec "$BIN" "$@" 2> "$LOG"' sh <log> <bin> <args...>`:
+      // `sh -c 'exec "$BIN" "$@" 2>> "$LOG"' sh <log> <bin> <args...>`:
       // positional arguments, so the log path, CLI and workspace are never
       // interpolated into the script. On a POSIX host the editor's path is
       // the host's.
@@ -2183,7 +2192,7 @@ async function attach(session: AttachSession, extraArgs: string[]): Promise<void
         program: "sh",
         args: [
           "-c",
-          'LOG="$1"; BIN="$2"; shift 2; exec "$BIN" "$@" 2> "$LOG"',
+          'LOG="$1"; BIN="$2"; shift 2; exec "$BIN" "$@" 2>> "$LOG"',
           "sh",
           logPath,
           devcontainerBin,
@@ -2205,7 +2214,7 @@ async function attach(session: AttachSession, extraArgs: string[]): Promise<void
   // Stderr the editor could not write to the log (it could not open the
   // file) comes back here instead.
   if (host.shell === "cmd" && result.stderr.length > 0) {
-    editor.replaceFile(editor.localPath(logPath), result.stderr);
+    editor.replaceFile(editor.localPath(logPath), logHeader + result.stderr);
   }
 
   if (result.exit_code !== 0) {
@@ -2390,10 +2399,10 @@ async function openVirtualInPanelSlot(opts: {
 /// We also turn line-wrap off — build logs are wide structured
 /// output (docker buildx, lifecycle stdout) that's much more
 /// readable scrolled horizontally than soft-wrapped at column 80.
-function openFileInPanelSlot(path: string): void {
+function openFileInPanelSlot(path: string, line: number | null = null): void {
   const splitId = resolvePanelSplit();
   editor.focusSplit(splitId);
-  editor.openFile(path, null, null);
+  editor.openFile(path, line, line === null ? null : 1);
   // After the file is open, find its buffer id and disable
   // line wrap. The new-buffer case sets this on first open;
   // subsequent invocations are no-ops.
@@ -2404,8 +2413,9 @@ function openFileInPanelSlot(path: string): void {
   }
 }
 
-function openBuildLogInSplit(path: string): void {
-  openFileInPanelSlot(path);
+/// `at`: the line (1-based) to put the cursor on, or null for the top.
+function openBuildLogInSplit(path: string, at: number | null): void {
+  openFileInPanelSlot(path, at);
 }
 
 /// Close the window's open build-log buffers before an attach opens its
@@ -2561,7 +2571,7 @@ async function devcontainer_show_build_logs(): Promise<void> {
     editor.setStatus(editor.t("status.build_log_missing"));
     return;
   }
-  openBuildLogInSplit(path);
+  openBuildLogInSplit(path, null);
 }
 registerHandler("devcontainer_show_build_logs", devcontainer_show_build_logs);
 

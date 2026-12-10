@@ -278,14 +278,20 @@ export class View {
   // already. Returns whether a lone cursor at the end of the text followed
   // text added there, as `tail -f` does (a file growing on disk, a build
   // log): its view should keep it in sight. As the editor's
-  // `Cursors::place_after_reread`.
-  /** method shift(op: Op) => Boolean */
-  shift(op) {
+  // `CursorsBeforeReread::after`: the text was not empty, where the end is
+  // also the start; text put into an empty one from `elsewhere` (another
+  // client, the file on disk) leaves the cursors at the top, as the editor
+  // keeps them through a reread (a diff streaming into a file shows from
+  // its first line). Typed here, a cursor moves past what it typed.
+  /** method shift(op: Op, elsewhere: Boolean) => Boolean */
+  shift(op, elsewhere) {
     const c = this.cursors[0];
-    const follows = op.t === "ins" && this.cursors.length === 1 && c.anchor === null
-      && c.pos === op.pos && op.pos + len(op) === this.buf.len;
+    const atEnd = op.t === "ins" && op.pos + len(op) === this.buf.len;
+    const follows = atEnd && op.pos > 0 && this.cursors.length === 1 && c.anchor === null
+      && c.pos === op.pos;
+    const intoEmpty = elsewhere && atEnd && op.pos === 0;
     const sp = (p, r) => shiftPos(p, op, r);
-    this.cursors = this.cursors.map((c) => shiftCursor(c, sp));
+    this.cursors = this.cursors.map((c) => shiftCursor(c, intoEmpty ? (p) => sp(p, false) : sp));
     this._top = sp(this._top, false);
     this.scrolledTo = sp(this.scrolledTo, false);
     this.docIndex.shift(op);
@@ -571,8 +577,8 @@ export class Pane {
   // A view of this split follows its buffer's edits (its cursors and
   // scroll move through them) until it is closed.
   track(v) {
-    const offOps = v.buf.follow((op) => {
-      const follows = v.shift(op);
+    const offOps = v.buf.follow((op, elsewhere) => {
+      const follows = v.shift(op, elsewhere);
       if (this.shown.includes(v)) {
         this.sinceDrawn.push(op);
         if (follows) { this.reveal(false); this.scheduleRender(); }

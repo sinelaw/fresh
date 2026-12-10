@@ -456,7 +456,7 @@ export const ENSURE_AFTER = 200;
 /** function noFoldRanges() => LspFold[] */
 function noFoldRanges() { return []; }
 
-/** function noFollowers() => Set<(Op) => Undefined> */
+/** function noFollowers() => Set<(Op, Boolean) => Undefined> */
 function noFollowers() { return new Set(); }
 
 // A buffer: its text (all of it, or a window of it), decorations, views,
@@ -597,11 +597,12 @@ export class Buffer {
   }
 
   // Move everything anchored in this buffer through `op`: text, decorations,
-  // cursors in every view, and undo entries.
-  moveThrough(op) {
+  // cursors in every view, and undo entries. `elsewhere`: the edit was not
+  // made here (another client's, or the file's on disk).
+  moveThrough(op, elsewhere) {
     this.version++;
     this.decor.shift(op);
-    for (const f of this.followers) f(op);
+    for (const f of this.followers) f(op, elsewhere);
   }
 
   // Apply a primitive to the held text (`deleted`: the newlines it deleted,
@@ -640,8 +641,9 @@ export class Buffer {
     this.setHeld(none());
     return this.ensure(top, ENSURE_AFTER);
   }
-  // Follow its edits: `shift(op)` for each primitive applied (a view's
-  // cursors and scroll move through it). Returns the unfollow.
+  // Follow its edits: `shift(op, elsewhere)` for each primitive applied (a
+  // view's cursors and scroll move through it; `elsewhere`: not made here).
+  // Returns the unfollow.
   follow(shift) {
     this.followers.add(shift);
     return () => { this.followers.delete(shift); };
@@ -678,7 +680,7 @@ export class Buffer {
     for (const op of ops) {
       const gone = deletedRanges(op).map((r) => this.textRange(r.start, r.end)).at(0) ?? NO_TEXT;
       this.applyText(op, linesGone(gone, 0));
-      this.moveThrough(op);
+      this.moveThrough(op, false);
       const inv = inverseOf(op, gone);
       if (inv.length === 0) invertible = false;
       inverse.unshift(...inv);
@@ -853,7 +855,7 @@ export class Buffer {
         const deleted = remote.length === logged.length ? logged.map(deletedLines) : remote.map(() => 0);
         remote.forEach((op, i) => {
           const gone = this.applyText(op, deleted[i]);
-          this.moveThrough(op);
+          this.moveThrough(op, true);
           this.emit(editNews(op, gone, false));
         });
         f.version = ev.version;
