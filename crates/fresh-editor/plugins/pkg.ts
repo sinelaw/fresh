@@ -313,6 +313,8 @@ interface InstalledPackage {
    * installs don't have) it is written by every install path.
    */
   installedFrom?: string;
+  /** The branch, tag or commit it was installed from, when one was named. */
+  installedRef?: string;
 }
 
 interface LockfileEntry {
@@ -532,6 +534,9 @@ function isDirectFileUrl(url: string): boolean {
  * - `https://github.com/user/repo.git#packages/my-plugin` - with .git suffix
  * - `/path/to/local/repo#subdir` - local path with subpath
  * - `/path/to/local/package` - direct local package path
+ *
+ * GitHub folder links (`.../tree/<ref>/<path>`) are turned into the
+ * `#subpath` form by `resolveSource` before they get here.
  * - `https://example.com/path/to/theme.json` - direct file (downloaded over HTTP)
  *
  * The fragment (after #) specifies a subdirectory within the repo.
@@ -584,6 +589,98 @@ function parsePackageUrl(url: string): ParsedPackageUrl {
   }
 
   return { repoUrl, subpath, name, isLocal, isDirectFile };
+}
+
+/**
+ * A GitHub folder link, `https://github.com/<owner>/<repo>/tree/<ref>/<path>`,
+ * as copied from the browser. The ref and the path are not separable by
+ * looking at the link (a branch can be named `release/1.0`), so this only
+ * splits off the repository; `resolveGithubTreeUrl` asks the repository which
+ * leading part of `rest` is a ref.
+ */
+interface GithubTreeUrl {
+  /** `https://github.com/<owner>/<repo>` */
+  repoUrl: string;
+  /** Everything after `/tree/`, without query, fragment or trailing slash. */
+  rest: string;
+}
+
+function githubTreeUrl(url: string): GithubTreeUrl | null {
+  const m = url.trim().match(
+    /^(?:https?:\/\/)?(?:www\.)?github\.com\/([^\/?#]+)\/([^\/?#]+?)(?:\.git)?\/tree\/([^?#]+?)\/*(?:[?#].*)?$/,
+  );
+  if (!m) return null;
+  return { repoUrl: `https://github.com/${m[1]}/${m[2]}`, rest: m[3] };
+}
+
+/** An install source with the git ref it is pinned to, if any. */
+interface ResolvedSource {
+  /** What `parsePackageUrl` understands: `repo`, `repo#subpath`, a path. */
+  url: string;
+  /** A branch, tag or commit to check out instead of the default branch. */
+  ref?: string;
+}
+
+/**
+ * Turn a GitHub folder link into the `repo#subpath` form plus the ref it
+ * names, by matching the start of the link's path against the repository's
+ * actual branches and tags (`git ls-remote`). Other sources pass through.
+ * Answers `null`, having reported why, when the link names no ref.
+ */
+async function resolveSource(url: string, ref?: string): Promise<ResolvedSource | null> {
+  const tree = githubTreeUrl(url);
+  if (!tree) return { url, ref };
+
+  editor.setStatus(`Looking up ${tree.repoUrl}...`);
+  const listed = await gitCommand(["ls-remote", "--heads", "--tags", tree.repoUrl]);
+  if (listed.code !== 0) {
+    packageFailure(`Could not read ${tree.repoUrl}: ${gitErrorMessage(listed.stderr, "git ls-remote failed")}`);
+    return null;
+  }
+  const refs = new Set<string>();
+  for (const line of listed.stdout.split("\n")) {
+    const name = line.split("\t")[1]?.trim();
+    if (!name) continue;
+    const m = name.match(/^refs\/(?:heads|tags)\/(.+?)(?:\^\{\})?$/);
+    if (m) refs.add(m[1]);
+  }
+
+  const parts = tree.rest.split("/").filter(p => p !== "");
+  const matches: { ref: string; subpath: string }[] = [];
+  for (let i = 1; i <= parts.length; i++) {
+    const candidate = parts.slice(0, i).join("/");
+    if (refs.has(candidate)) matches.push({ ref: candidate, subpath: parts.slice(i).join("/") });
+  }
+  // A commit link (GitHub's permalinks) names the commit itself.
+  if (matches.length === 0 && /^[0-9a-f]{40}$/.test(parts[0] ?? "")) {
+    matches.push({ ref: parts[0], subpath: parts.slice(1).join("/") });
+  }
+  if (matches.length !== 1) {
+    packageFailure(matches.length === 0
+      ? `${tree.repoUrl} has no branch or tag matching the start of "${tree.rest}"`
+      : `"${tree.rest}" is ambiguous in ${tree.repoUrl}: it could start with ` +
+        matches.map(m => `"${m.ref}"`).join(" or ") +
+        `. Use ${tree.repoUrl}#<folder> instead.`);
+    return null;
+  }
+  const { ref: treeRef, subpath } = matches[0];
+  return { url: subpath ? `${tree.repoUrl}#${subpath}` : tree.repoUrl, ref: treeRef };
+}
+
+/**
+ * Check out `ref` (a branch, tag or commit) in a fresh clone. Fetches just
+ * that ref, so it works on the shallow clone the installers make.
+ */
+async function checkoutRef(cloneDir: string, ref: string): Promise<string | null> {
+  const fetched = await gitCommand(["-C", cloneDir, "fetch", "--depth", "1", "origin", ref]);
+  if (fetched.code !== 0) {
+    return `Could not fetch ${ref}: ${gitErrorMessage(fetched.stderr, "git fetch failed")}`;
+  }
+  const checkedOut = await gitCommand(["-C", cloneDir, "checkout", "--detach", "FETCH_HEAD"]);
+  if (checkedOut.code !== 0) {
+    return `Could not check out ${ref}: ${gitErrorMessage(checkedOut.stderr, "git checkout failed")}`;
+  }
+  return null;
 }
 
 /**
@@ -829,6 +926,7 @@ function getInstalledPackages(type: "plugin" | "theme" | "language" | "bundle"):
           repository?: string;
           subpath?: string;
           installed_from?: string;
+          ref?: string;
         }>(freshSourcePath);
         if (freshSource?.local_path) {
           localSource = freshSource.local_path;
@@ -855,6 +953,7 @@ function getInstalledPackages(type: "plugin" | "theme" | "language" | "bundle"):
           manifest: manifest ?? undefined,
           localSource,
           installedFrom,
+          installedRef: freshSource?.ref,
         });
       }
     }
@@ -1411,8 +1510,14 @@ async function installPackage(
   url: string,
   name?: string,
   _type?: "plugin" | "theme" | "language" | "bundle",  // Ignored - type is auto-detected from manifest
-  version?: string
+  version?: string,
+  ref?: string
 ): Promise<boolean> {
+  // A GitHub folder link becomes `repo#subpath` pinned to the link's ref.
+  const resolved = await resolveSource(url, ref);
+  if (!resolved) return false;
+  url = resolved.url;
+  ref = resolved.ref;
   const parsed = parsePackageUrl(url);
   const packageName = name || parsed.name;
 
@@ -1426,10 +1531,10 @@ async function installPackage(
     return await installFromDirectFile(parsed.repoUrl, packageName);
   } else if (parsed.subpath) {
     // Remote monorepo installation: clone to temp, copy subdirectory
-    return await installFromMonorepo(parsed, packageName, version);
+    return await installFromMonorepo(parsed, packageName, version, ref);
   } else {
     // Standard git installation: clone directly
-    return await installFromRepo(parsed.repoUrl, packageName, version);
+    return await installFromRepo(parsed.repoUrl, packageName, version, ref);
   }
 }
 
@@ -1589,7 +1694,8 @@ async function installFromDirectFile(
 async function installFromRepo(
   repoUrl: string,
   packageName: string,
-  version?: string
+  version?: string,
+  ref?: string
 ): Promise<boolean> {
   // Clone into a staging directory first to detect package type. `git clone`
   // is happy with an existing empty directory, which is what the editor hands
@@ -1614,6 +1720,15 @@ async function installFromRepo(
     packageFailure(`Failed to install ${packageName}: ${errorMsg}`);
     discardScratch(staging);
     return false;
+  }
+
+  if (ref) {
+    const refError = await checkoutRef(tempDir, ref);
+    if (refError) {
+      packageFailure(`Failed to install ${packageName}: ${refError}`);
+      discardScratch(staging);
+      return false;
+    }
   }
 
   // Checkout specific version if requested
@@ -1669,6 +1784,7 @@ async function installFromRepo(
   await writeJsonFile(editor.pathJoin(tempDir, ".fresh-source.json"), {
     repository: repoUrl,
     installed_from: repoUrl,
+    ...(ref ? { ref } : {}),
     installed_at: new Date().toISOString()
   });
 
@@ -1808,7 +1924,8 @@ async function installFromLocalPath(
 async function installFromMonorepo(
   parsed: ParsedPackageUrl,
   packageName: string,
-  version?: string
+  version?: string,
+  ref?: string
 ): Promise<boolean> {
   const staging = newScratch("pkg-mono");
   if (!staging) {
@@ -1831,6 +1948,14 @@ async function installFromMonorepo(
       const errorMsg = gitErrorMessage(cloneResult.stderr, "Clone failed");
       packageFailure(`Failed to clone repository: ${errorMsg}`);
       return false;
+    }
+
+    if (ref) {
+      const refError = await checkoutRef(tempDir, ref);
+      if (refError) {
+        packageFailure(`Failed to install ${packageName}: ${refError}`);
+        return false;
+      }
     }
 
     // Checkout specific version if requested
@@ -1882,6 +2007,7 @@ async function installFromMonorepo(
       repository: parsed.repoUrl,
       subpath: parsed.subpath,
       installed_from: installedFrom,
+      ...(ref ? { ref } : {}),
       installed_at: new Date().toISOString()
     };
     await writeJsonFile(editor.pathJoin(subpathDir, ".fresh-source.json"), sourceInfo);
@@ -2147,7 +2273,9 @@ async function updatePackage(pkg: InstalledPackage): Promise<boolean> {
   }
 
   editor.setStatus(`Updating ${pkg.name} from ${source}...`);
-  return await installPackage(source, pkg.name);
+  // Re-install from the ref it was installed from (a branch keeps
+  // following that branch; a tag or commit stays put).
+  return await installPackage(source, pkg.name, undefined, undefined, pkg.installedRef);
 }
 
 /**
@@ -3954,7 +4082,7 @@ function pkg_install_url() : void {
   // Say what is accepted: a bare "Git URL or local path" left people
   // guessing about subdirectories, theme files and `~`.
   editor.startPrompt(
-    "Install from (git URL, URL#subdir, theme .json URL, or local folder): ",
+    "Install from (git URL, GitHub folder URL, theme .json URL, or local folder): ",
     "pkg-install-url",
   );
 }

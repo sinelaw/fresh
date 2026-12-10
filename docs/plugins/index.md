@@ -55,6 +55,7 @@ Installed and updated packages load immediately, without restarting Fresh.
 
 - **A git repository URL**, e.g. `https://github.com/user/fresh-plugin`.
 - **A subdirectory of a repository** (for repositories that hold several packages), using a URL fragment: `https://github.com/user/fresh-plugins#packages/rainbow-brackets`.
+- **A GitHub folder link**, copied from the browser: `https://github.com/sinelaw/fresh-plugins/tree/main/scansion`. Fresh installs that folder from that branch, tag or commit, and **Update** keeps to it.
 - **A single theme file**: a URL ending in `.json`, which is downloaded and installed as a theme.
 - **A local directory** containing a `package.json`, e.g. `~/src/my-plugin` (a `#subdir` fragment works here too). Fresh installs a copy, so run the command again after you change the source.
 
