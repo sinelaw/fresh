@@ -2549,9 +2549,7 @@ fn test_pkg_failed_upgrade_keeps_the_previous_version() {
         })
         .unwrap();
     assert!(harness.screen_to_string().contains("Source: ["));
-    harness
-        .send_key(KeyCode::Esc, KeyModifiers::NONE)
-        .unwrap();
+    harness.send_key(KeyCode::Esc, KeyModifiers::NONE).unwrap();
     harness
         .wait_until(|h| !h.screen_to_string().contains("beta v2 is broken"))
         .unwrap();
