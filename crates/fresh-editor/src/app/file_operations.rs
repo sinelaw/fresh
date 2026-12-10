@@ -701,11 +701,17 @@ impl Editor {
         });
     }
 
-    /// Pace the workspace server's look at its documents' files (called
+    /// Pace the workspace servers' look at their documents' files (called
     /// from the main loop): one look per server each poll interval, once it
     /// has every edit made here (a document it thought unedited would be
     /// reverted under them). What it finds arrives as its events. Returns
     /// whether applying what it sent changed anything (a redraw).
+    ///
+    /// Every server a window here is a client of: each client said it
+    /// paces the server's look (`SharedDocs`), and the server's own poll
+    /// stands aside for it, for its other clients' documents too (a web
+    /// client's, when this is the session daemon's editor) and whichever
+    /// window is shown.
     pub fn poll_file_changes(&mut self) -> bool {
         let poll_interval =
             std::time::Duration::from_millis(self.config.editor.auto_revert_poll_interval_ms);
@@ -717,10 +723,10 @@ impl Editor {
         let changed = self.sync_shared_docs();
         let mut servers: Vec<std::sync::Arc<crate::workspace_server::editor_client::SharedDocs>> =
             Vec::new();
-        for (b, _) in self.active_window().shared_docs.iter() {
-            if let Some((docs, _)) = self.active_window().shared_doc_of_buffer(*b) {
-                if !servers.iter().any(|d| std::sync::Arc::ptr_eq(d, &docs)) {
-                    servers.push(docs);
+        for win in self.windows.values() {
+            for docs in win.workspace_clients() {
+                if !servers.iter().any(|d| std::sync::Arc::ptr_eq(d, docs)) {
+                    servers.push(docs.clone());
                 }
             }
         }

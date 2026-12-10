@@ -209,6 +209,16 @@ impl Window {
             .get(&buffer)
             .map(|sync| (sync.docs.clone(), sync.doc))
     }
+
+    /// The workspace servers this window is a client of: its workspace's,
+    /// and those of the documents open here, one with none open among
+    /// them. A server may come more than once.
+    pub(crate) fn workspace_clients(&self) -> impl Iterator<Item = &Arc<SharedDocs>> {
+        self.authority()
+            .shared_docs
+            .iter()
+            .chain(self.shared_docs.values().map(|sync| &sync.docs))
+    }
 }
 
 impl Editor {
@@ -227,13 +237,11 @@ impl Editor {
         // them (its events would otherwise pile up unread).
         let mut pumped: Vec<Arc<SharedDocs>> = Vec::new();
         for win in self.windows.values() {
-            let clients = win
-                .authority()
-                .shared_docs
-                .iter()
-                .chain(win.shared_docs.values().map(|sync| &sync.docs));
-            for docs in clients {
+            for docs in win.workspace_clients() {
                 if !pumped.iter().any(|d| Arc::ptr_eq(d, docs)) {
+                    // This editor paces its servers' looks at their files
+                    // (`poll_file_changes`), from its first run with each.
+                    docs.pace_disk();
                     docs.pump();
                     pumped.push(Arc::clone(docs));
                 }

@@ -538,6 +538,8 @@ pub struct SharedDocs {
     servers: Option<std::sync::Weak<Workspace>>,
     /// A look at the files is under way ([`Self::check_disk`]).
     checking: Arc<std::sync::atomic::AtomicBool>,
+    /// An editor paces the server's look at the files ([`Self::pace_disk`]).
+    paced: std::sync::atomic::AtomicBool,
     refused: Refusals,
 }
 
@@ -563,19 +565,34 @@ fn refuse(refused: &Refusals, doc: u64, e: &anyhow::Error) {
 
 impl SharedDocs {
     /// The documents of `client`'s workspace (`servers`: its language
-    /// servers, when the server is in this process). The editor's file poll
-    /// paces the server's look at their files from now on
-    /// ([`Self::check_disk`]). Made from a thread that is no runtime's.
+    /// servers, when the server is in this process). The server follows
+    /// their files on its own clock until an editor runs with this client
+    /// ([`Self::pace_disk`]). Made from a thread that is no runtime's.
     fn new(client: Client, servers: Option<std::sync::Weak<Workspace>>) -> Arc<Self> {
-        if let Err(e) = client.call_here(&msg::DiskPace {}) {
-            tracing::warn!("workspace server: it follows its files on its own clock: {e}");
-        }
         Arc::new(SharedDocs {
             client,
             servers,
             checking: Arc::default(),
+            paced: std::sync::atomic::AtomicBool::new(false),
             refused: Refusals::default(),
         })
+    }
+
+    /// The editor running with this client paces the server's look at the
+    /// documents' files from now on, its file poll asking for each look
+    /// ([`Self::check_disk`]); the server's own follower stands aside, for
+    /// its other clients' documents too. Said once, by the editor's loop as
+    /// it first runs with the client: a client made before its editor (the
+    /// session daemon's, which starts its editor for the first terminal to
+    /// attach) leaves the server following its files for the others (a web
+    /// client) until then.
+    pub fn pace_disk(&self) {
+        if self.paced.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            return;
+        }
+        self.client.send_here(&msg::DiskPace {}, |e| {
+            tracing::warn!("workspace server: it follows its files on its own clock: {e}");
+        });
     }
 
     /// This client's id: the one the server names for its own edits.
@@ -1549,6 +1566,65 @@ mod tests {
         .text
         .to_str_lossy()
         .into_owned()
+    }
+
+    /// An editor's client takes over the server's look at the files only
+    /// once the editor runs with it (`pace_disk`): until then (the session
+    /// daemon's client, made before its editor, which starts with the first
+    /// terminal) the server follows them on its own, for a browser's
+    /// documents too; after, the editor's poll asks for each look.
+    #[test]
+    fn the_server_follows_files_until_an_editor_paces_its_look() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonical().unwrap();
+        let path = root.join("a.txt");
+        std::fs::write(&path, "one\n").unwrap();
+        let state_dir = tempfile::tempdir().unwrap();
+        let dirs = crate::config_io::DirectoryContext::for_testing(state_dir.path());
+        let orch = start_server(&dirs.data_dir);
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .unwrap();
+        let workspace = rt
+            .block_on(Client::attach(orch.clone()).call(&msg::WorkspaceOpen {
+                root: root.to_string_lossy().into_owned(),
+                trusted: true,
+                ..Default::default()
+            }))
+            .unwrap()
+            .workspace
+            .id;
+        let browser = Client::attach(orch.clone()).in_workspace(workspace.clone());
+        let doc = rt
+            .block_on(browser.call(&msg::DocOpen {
+                path: Some(path.to_string_lossy().into_owned()),
+                untitled: None,
+            }))
+            .unwrap()
+            .doc;
+        let editors = SharedDocs::new(Client::attach(orch.clone()).in_workspace(workspace), None);
+
+        std::fs::write(&path, "two\n").unwrap();
+        assert!(
+            until(|| rt.block_on(text_of(&browser, doc)) == "two\n"),
+            "with no editor running, the server follows the file itself"
+        );
+
+        editors.pace_disk();
+        std::fs::write(&path, "three\n").unwrap();
+        std::thread::sleep(Duration::from_millis(1500));
+        assert_eq!(
+            rt.block_on(text_of(&browser, doc)),
+            "two\n",
+            "paced by the editor, the server looks only when it asks"
+        );
+        editors.check_disk_blocking();
+        assert!(
+            until(|| rt.block_on(text_of(&browser, doc)) == "three\n"),
+            "the editor's look follows the file"
+        );
     }
 
     /// A window is a client of its workspace server, in process:
