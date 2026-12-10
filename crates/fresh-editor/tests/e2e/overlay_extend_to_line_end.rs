@@ -411,7 +411,7 @@ fn conceal_replacement_keeps_overlay_foreground_and_underline() {
 
 #[test]
 fn inline_plugin_annotation_keeps_collision_fallback() {
-    use fresh::view::virtual_text::VirtualTextPosition;
+    use fresh::view::virtual_text::{MarkerGravity, VirtualTextPosition};
     use fresh_core::api::{OverlayColorSpec, OverlayOptions};
     use ratatui::style::Style;
 
@@ -431,6 +431,7 @@ fn inline_plugin_annotation_keeps_collision_fallback() {
             "compare-eol-note".into(),
             None,
             false,
+            MarkerGravity::Right,
         );
     }
     harness

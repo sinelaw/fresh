@@ -125,6 +125,9 @@ pub struct VirtualText {
     pub pad_to_column: Option<u32>,
     /// Where to render relative to the marker position
     pub position: VirtualTextPosition,
+    /// Whether to pad with spaces when rendering inline text
+    /// (default: true for inlay hints and other annotations)
+    pub pad_with_space: bool,
     /// Priority for ordering multiple items at same position (higher = later)
     pub priority: i32,
     /// Optional string identifier for this virtual text (for plugin use)
@@ -475,6 +478,7 @@ impl VirtualTextManager {
             bg_theme_key: None,
             pad_to_column: None,
             position,
+            pad_with_space: true,
             priority,
             string_id: None,
             namespace: None,
@@ -577,12 +581,13 @@ impl VirtualTextManager {
         string_id: String,
         pad_to_column: Option<u32>,
         compose_only: bool,
+        gravity: MarkerGravity,
     ) -> VirtualTextId {
         debug_assert!(
             vtext_position.is_inline(),
             "add_with_id_and_theme_keys requires BeforeChar or AfterChar"
         );
-        let mut entry = Self::entry(text, style, vtext_position, priority, MarkerGravity::Right);
+        let mut entry = Self::entry(text, style, vtext_position, priority, gravity);
         entry.fg_theme_key = fg_theme_key;
         entry.bg_theme_key = bg_theme_key;
         entry.string_id = Some(string_id);
@@ -662,6 +667,27 @@ impl VirtualTextManager {
         entry.gutter_color = gutter_color;
         entry.text_overlays = text_overlays;
         entry.compose_only = compose_only;
+        self.insert(position, entry)
+    }
+
+    /// Add a virtual text entry with a string identifier and custom padding behavior
+    ///
+    /// This is useful for inline features like ghost text that should not add
+    /// extra spacing around the inserted text.
+    #[allow(clippy::too_many_arguments)]
+    pub fn add_with_id_and_padding(
+        &mut self,
+        position: usize,
+        text: String,
+        style: Style,
+        vtext_position: VirtualTextPosition,
+        priority: i32,
+        string_id: String,
+        pad_with_space: bool,
+    ) -> VirtualTextId {
+        let mut entry = Self::entry(text, style, vtext_position, priority, MarkerGravity::Right);
+        entry.pad_with_space = pad_with_space;
+        entry.string_id = Some(string_id);
         self.insert(position, entry)
     }
 
@@ -1045,7 +1071,7 @@ mod tests {
     #[test]
     fn every_add_path_bumps_the_version() {
         type AddFn = fn(&mut VirtualTextManager);
-        let paths: [(&str, AddFn); 6] = [
+        let paths: [(&str, AddFn); 7] = [
             ("add", |m| {
                 m.add(
                     0,
@@ -1088,6 +1114,18 @@ mod tests {
                     0,
                     "id".into(),
                     None,
+                    false,
+                    MarkerGravity::Right,
+                );
+            }),
+            ("add_with_id_and_padding", |m| {
+                m.add_with_id_and_padding(
+                    0,
+                    "x".into(),
+                    hint_style(),
+                    VirtualTextPosition::AfterChar,
+                    0,
+                    "id".into(),
                     false,
                 );
             }),
