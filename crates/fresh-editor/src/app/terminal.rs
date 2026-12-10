@@ -499,7 +499,7 @@ impl Window {
             (wrapper, env_delta)
         };
         // Where a relaying wrapper's shell runs, as the user knows it.
-        let place_label = self.authority().display_label.clone();
+        let place_label = self.authority().place_name().to_string();
         self.terminal_manager
             .set_program_resume(self.resources.config.terminal.resume_programs);
         match self.terminal_manager.spawn(
@@ -1302,7 +1302,7 @@ impl Window {
         };
 
         // Where a relaying wrapper's shell runs, as the user knows it.
-        let place_label = self.authority().display_label.clone();
+        let place_label = self.authority().place_name().to_string();
         self.terminal_manager
             .set_program_resume(self.resources.config.terminal.resume_programs);
         let new_id = match self.terminal_manager.spawn(

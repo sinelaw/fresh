@@ -1810,11 +1810,13 @@ function parseDevcontainerUpOutput(stdout: string): UpOutcome {
 }
 
 /// The authority for a container `devcontainer up` started, for the window
-/// whose folder is `hostRoot`.
+/// whose folder is `hostRoot`; `name` is the config's (`devcontainer.json`'s
+/// `name`), which its terminals' tabs are named for.
 function buildContainerAuthorityPayload(
   up: UpSuccess,
   baseEnv: Array<[string, string]>,
   hostRoot: HostPath,
+  name: string | undefined,
 ): AuthorityPayload {
   const args: string[] = ["exec", "-it"];
   if (up.remoteUser !== null) {
@@ -1849,6 +1851,8 @@ function buildContainerAuthorityPayload(
       manages_cwd: true,
     },
     display_label: CONTAINER_LABEL_PREFIX + up.containerId.slice(0, 12),
+    // A terminal's tab is named for the dev container (none: the label).
+    ...(name !== undefined && name.trim() !== "" ? { place_name: name } : {}),
     // The host↔container workspace mapping, so LSP URIs carrying a
     // workspace path translate at the boundary: didOpen would otherwise send
     // host paths to the in-container server, and Goto-Definition would come
@@ -2234,7 +2238,7 @@ async function attach(session: AttachSession, extraArgs: string[]): Promise<void
   if (session.cancelled) return;
 
   session.pending = {
-    payload: buildContainerAuthorityPayload(up, baseEnv, hostRoot),
+    payload: buildContainerAuthorityPayload(up, baseEnv, hostRoot, cfg.name),
     remoteWorkspaceFolder: up.remoteWorkspaceFolder,
   };
   installAttach(session);

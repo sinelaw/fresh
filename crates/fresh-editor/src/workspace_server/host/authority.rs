@@ -159,7 +159,7 @@ impl Authority {
             _ => a.terminal_command(&argv),
         };
         let place =
-            crate::services::terminal::ShellPlace::of(w.manages_cwd, &w.command, &a.display_label);
+            crate::services::terminal::ShellPlace::of(w.manages_cwd, &w.command, a.place_name());
         let mut b = portable_pty::CommandBuilder::new(&w.command);
         b.args(&w.args);
         if !w.manages_cwd {
@@ -394,6 +394,7 @@ fn container(id: &str, root: Option<String>) -> AuthorityPayload {
             manages_cwd: true,
         },
         display_label: format!("container {id}"),
+        place_name: None,
         path_translation: None,
     }
 }

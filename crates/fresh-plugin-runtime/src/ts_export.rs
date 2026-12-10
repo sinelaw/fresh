@@ -309,6 +309,11 @@ type AuthorityPayload = {
   terminal_wrapper: AuthorityTerminalWrapper;
   display_label?: string;
   /**
+  * What a terminal's tab calls where this authority's shells run, shorter
+  * than `display_label` (a dev container's `name`). Omitted: the label.
+  */
+  place_name?: string;
+  /**
   * Optional host↔remote workspace path mapping. The dev-container
   * authority sets both roots (editor.getCwd() on host;
   * remoteWorkspaceFolder on container) so LSP URIs translate at the

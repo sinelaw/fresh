@@ -1394,6 +1394,7 @@ mod tests {
             },
             terminal_wrapper: TerminalWrapperSpec::HostShell,
             display_label: "Container:abc123".into(),
+            place_name: None,
             path_translation: None,
         });
         std::fs::write(

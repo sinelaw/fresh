@@ -1498,6 +1498,7 @@ pub fn connect(
             )))),
         },
         display_label: label,
+        place_name: None,
         path_translation: None,
         workspace_trust: trust,
         env_provider: env,

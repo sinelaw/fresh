@@ -105,10 +105,11 @@ fn terminal_after_attach_runs_the_docker_the_attach_used() {
     );
 }
 
-/// A terminal in the container is named for the container, not for the
-/// `docker` client the host runs to reach it (issue #3963: on Windows the
-/// tab read `C:\Program Files\Docker\Docker\resources\bin\docker.exe`, the
-/// client's console title; on Linux, the host's foreground process).
+/// A terminal in the container is named for the dev container (its
+/// `devcontainer.json` `name`), not for the `docker` client the host runs to
+/// reach it (issue #3963: on Windows the tab read
+/// `C:\Program Files\Docker\Docker\resources\bin\docker.exe`, the client's
+/// console title; on Linux, the host's foreground process).
 #[test]
 fn terminal_tab_after_attach_is_named_for_the_container() {
     let (_temp, workspace) = set_up_workspace();
@@ -141,13 +142,12 @@ fn terminal_tab_after_attach_is_named_for_the_container() {
                 .starts_with("Container:")
         })
         .unwrap();
-    let place = harness.editor().authority().display_label.clone();
 
     harness.editor_mut().open_terminal();
     // The shell starts in the container (the fake runs it here); the tab
     // names the container once auto-naming has run.
     harness
-        .wait_until(|h| h.get_tab_bar().contains(&place))
+        .wait_until(|h| h.get_tab_bar().contains("terminal-e2e"))
         .unwrap();
     let tab_bar = harness.get_tab_bar();
     assert!(
@@ -249,8 +249,12 @@ fn terminal_tab_with_the_real_docker_client_is_named_for_the_container() {
                 .starts_with("Container:")
         })
         .unwrap();
-    let place = harness.editor().authority().display_label.clone();
-    eprintln!("[authority] {place:?}");
+    eprintln!(
+        "[authority] {:?}",
+        harness.editor().authority().display_label
+    );
+    // The tab's name: the config's `name`.
+    let place = "terminal-e2e";
 
     enable_auto_title(&mut harness);
     harness.editor_mut().open_terminal();
@@ -296,7 +300,7 @@ fn terminal_tab_with_the_real_docker_client_is_named_for_the_container() {
          tab {title:?}\nScreen:\n{screen}"
     );
     assert!(
-        title.starts_with(&place) && !title.to_lowercase().contains("docker"),
+        title.starts_with(place) && !title.to_lowercase().contains("docker"),
         "the tab of a shell in the container must be named for the container \
          ({place:?}), not the host's docker client; it is {title:?}\nScreen:\n{screen}"
     );
