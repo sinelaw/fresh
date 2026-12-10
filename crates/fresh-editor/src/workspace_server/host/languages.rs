@@ -57,9 +57,9 @@ pub fn grammars() -> Arc<GrammarRegistry> {
 /// The languages from `config` (the editor's, when it hosts the server):
 /// once, before the first document; later calls change nothing.
 pub fn configure(config: &Config) {
-    #[allow(clippy::let_underscore_must_use)]
-    // Set once per process: a second server keeps the first's languages.
-    let _ = TABLE.set(Table::new(config));
+    // Set once per process: a second server keeps the first's languages,
+    // and builds no table only to drop it.
+    TABLE.get_or_init(|| Table::new(config));
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

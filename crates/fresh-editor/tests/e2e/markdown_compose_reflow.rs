@@ -484,10 +484,11 @@ fn a_reflowed_viewport_is_filled_to_its_last_row() {
 /// Walk the caret over every position of a document and report the ones where
 /// the editor drew no caret at all.
 ///
-/// `render_observing_cursor` is the production signal: it parks the terminal
-/// caret at the origin and renders, so `None` means the editor never called
-/// `Frame::set_cursor_position` — which is exactly what it does when no
-/// rendered cell carries the caret's byte. (A caret legitimately at (0, 0)
+/// `send_key_observing_cursor` is the production signal: it parks the
+/// terminal caret at the origin and renders the key's frame, so `None` means
+/// the editor never called `Frame::set_cursor_position` — which is exactly
+/// what it does when no rendered cell carries the caret's byte. (A caret
+/// legitimately at (0, 0)
 /// would read the same, which cannot happen here: a composed buffer's text
 /// starts past the gutter and the page margin.) Returns the buffer offsets the
 /// caret vanished at, with the step index that reached them.
@@ -499,8 +500,9 @@ fn walk_and_collect_hidden(
     let mut hidden = Vec::new();
     let mut last_position = usize::MAX;
     for step in 0..steps {
-        harness.send_key(key, KeyModifiers::NONE).unwrap();
-        let drawn = harness.render_observing_cursor().unwrap();
+        let drawn = harness
+            .send_key_observing_cursor(key, KeyModifiers::NONE)
+            .unwrap();
         let position = harness.cursor_position();
         if position == last_position {
             break; // ran into the end of the buffer

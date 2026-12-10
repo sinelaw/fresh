@@ -44,6 +44,12 @@ pub struct ConcealRange {
     /// End marker, also right gravity: text typed at the conceal's end
     /// extends it.
     pub end_marker: MarkerId,
+    /// Spatial index only, as an overlay's (`Overlay::span_marker`): one
+    /// marker covering the conceal's whole extent, so the marker tree's
+    /// interval query finds it for a viewport it spans, which the two
+    /// endpoint markers cannot answer. Right gravity at both ends, as they
+    /// are, so it stays on their range; never read for positions.
+    pub span_marker: MarkerId,
 
     /// Optional replacement text to show instead of the concealed content.
     /// If None, the range is simply hidden (zero-width).
@@ -157,14 +163,17 @@ impl ConcealManager {
     ) {
         let start_marker = marker_list.create(range.start);
         let end_marker = marker_list.create(range.end);
+        let span_marker = marker_list.create_span(range.start, range.end);
 
         let idx = self.ranges.len();
         self.marker_to_idx.insert(start_marker, idx);
         self.marker_to_idx.insert(end_marker, idx);
+        self.marker_to_idx.insert(span_marker, idx);
         self.ranges.push(ConcealRange {
             namespace,
             start_marker,
             end_marker,
+            span_marker,
             replacement,
             replacement_overlays,
             activation: activation
@@ -211,7 +220,7 @@ impl ConcealManager {
         }
         let mut candidates: Vec<usize> = hits
             .iter()
-            .filter_map(|(mid, _, _)| self.marker_to_idx.get(mid).copied())
+            .filter_map(|(mid, _, _)| self.endpoint_idx(mid))
             .collect();
         candidates.sort_unstable();
         candidates.dedup();
@@ -255,7 +264,7 @@ impl ConcealManager {
         }
         let mut candidates: Vec<usize> = hits
             .iter()
-            .filter_map(|(mid, _, _)| self.marker_to_idx.get(mid).copied())
+            .filter_map(|(mid, _, _)| self.endpoint_idx(mid))
             .collect();
         candidates.sort_unstable();
         candidates.dedup();
@@ -288,6 +297,7 @@ impl ConcealManager {
         for range in &self.ranges {
             marker_list.delete(range.start_marker);
             marker_list.delete(range.end_marker);
+            marker_list.delete(range.span_marker);
             if let Some(a) = &range.activation {
                 a.release(marker_list);
             }
@@ -299,6 +309,14 @@ impl ConcealManager {
         }
     }
 
+    /// The conceal `marker` is a start or end marker of. A span marker
+    /// names none here: removal by range finds conceals by an endpoint in
+    /// the range, as it always has, never one only spanning it.
+    fn endpoint_idx(&self, marker: &MarkerId) -> Option<usize> {
+        let idx = *self.marker_to_idx.get(marker)?;
+        (self.ranges[idx].span_marker != *marker).then_some(idx)
+    }
+
     /// Swap-remove the entry at `idx`, deleting its markers and patching
     /// `marker_to_idx` for whatever entry got swapped in. Does NOT bump
     /// the version — callers do that at batch boundaries.
@@ -306,14 +324,17 @@ impl ConcealManager {
         let removed = self.ranges.swap_remove(idx);
         self.marker_to_idx.remove(&removed.start_marker);
         self.marker_to_idx.remove(&removed.end_marker);
+        self.marker_to_idx.remove(&removed.span_marker);
         marker_list.delete(removed.start_marker);
         marker_list.delete(removed.end_marker);
+        marker_list.delete(removed.span_marker);
         if let Some(a) = &removed.activation {
             a.release(marker_list);
         }
         if let Some(moved) = self.ranges.get(idx) {
             self.marker_to_idx.insert(moved.start_marker, idx);
             self.marker_to_idx.insert(moved.end_marker, idx);
+            self.marker_to_idx.insert(moved.span_marker, idx);
         }
     }
 
@@ -396,26 +417,38 @@ impl ConcealManager {
         composing: bool,
         cursors: &[usize],
     ) -> Vec<StyledConceal<'_>> {
-        let mut results: Vec<StyledConceal<'_>> = self
-            .ranges
+        // The conceals touching the window, from the marker tree: each is
+        // indexed by its span marker, so one spanning the whole window is
+        // found too. This used to resolve every conceal in the buffer, once
+        // per frame — on a long document in compose view, thousands of
+        // them to draw the few on screen. The candidates are a superset;
+        // the real markers decide, as before.
+        let mut candidates: Vec<usize> = marker_list
+            .query_range(start, end)
             .iter()
+            .filter_map(|(id, _, _)| self.marker_to_idx.get(id).copied())
+            .collect();
+        candidates.sort_unstable();
+        candidates.dedup();
+        let mut results: Vec<StyledConceal<'_>> = candidates
+            .into_iter()
+            .map(|idx| &self.ranges[idx])
             .filter(|r| composing || !r.compose_only)
             .filter_map(|r| {
                 let range = r.range(marker_list);
+                if !(range.start < end && start < range.end) {
+                    return None;
+                }
                 if let Some(a) = &r.activation {
                     if !a.is_active(marker_list, cursors) {
                         return None;
                     }
                 }
-                if range.start < end && start < range.end {
-                    Some((
-                        range,
-                        r.replacement.as_deref(),
-                        r.replacement_overlays.as_slice(),
-                    ))
-                } else {
-                    None
-                }
+                Some((
+                    range,
+                    r.replacement.as_deref(),
+                    r.replacement_overlays.as_slice(),
+                ))
             })
             .collect();
 
@@ -472,8 +505,8 @@ impl ConcealManager {
     fn check_invariants(&self) {
         assert_eq!(
             self.marker_to_idx.len(),
-            self.ranges.len() * 2,
-            "marker_to_idx size != 2 * ranges.len()"
+            self.ranges.len() * 3,
+            "marker_to_idx size != 3 * ranges.len() (start, end, span)"
         );
         for (i, r) in self.ranges.iter().enumerate() {
             assert_eq!(
@@ -488,6 +521,13 @@ impl ConcealManager {
                 Some(i),
                 "end_marker {:?} of range {} mismapped",
                 r.end_marker,
+                i,
+            );
+            assert_eq!(
+                self.marker_to_idx.get(&r.span_marker).copied(),
+                Some(i),
+                "span_marker {:?} of range {} mismapped",
+                r.span_marker,
                 i,
             );
         }
@@ -747,6 +787,19 @@ mod tests {
         assert_eq!(still_present, initial);
     }
 
+    /// A conceal spanning the whole window, both its ends outside it, is
+    /// drawn there: the case the span marker indexes, which the endpoint
+    /// markers alone cannot find.
+    #[test]
+    fn test_query_viewport_finds_conceal_spanning_the_window() {
+        let mut marker_list = MarkerList::new();
+        let mut manager = ConcealManager::new();
+        manager.add(&mut marker_list, ns(), 10..90, Some("…".to_string()));
+        manager.add(&mut marker_list, ns(), 95..99, None);
+        let found = manager.query_viewport(40, 50, &marker_list, &[]);
+        assert_eq!(found, vec![(10..90, Some("…"))]);
+    }
+
     mod proptests {
         use super::*;
         use proptest::prelude::*;
@@ -789,6 +842,97 @@ mod tests {
 
         fn nsf(idx: u8) -> OverlayNamespace {
             OverlayNamespace::from_string(format!("ns{idx}"))
+        }
+
+        /// What `query_viewport_styled_in` answered before it used the
+        /// marker tree: every conceal resolved and filtered.
+        fn by_scan(
+            manager: &ConcealManager,
+            start: usize,
+            end: usize,
+            marker_list: &MarkerList,
+            cursors: &[usize],
+        ) -> Vec<(Range<usize>, Option<String>)> {
+            let mut all: Vec<(Range<usize>, Option<String>)> = manager
+                .ranges
+                .iter()
+                .filter_map(|r| {
+                    let range = r.range(marker_list);
+                    if let Some(a) = &r.activation {
+                        if !a.is_active(marker_list, cursors) {
+                            return None;
+                        }
+                    }
+                    (range.start < end && start < range.end).then(|| (range, r.replacement.clone()))
+                })
+                .collect();
+            all.sort_by_key(|(r, _)| r.start);
+            all
+        }
+
+        #[derive(Debug, Clone)]
+        enum Change {
+            Add { start: usize, len: usize },
+            Insert { at: usize, len: usize },
+            Delete { at: usize, len: usize },
+        }
+
+        fn arb_change() -> impl Strategy<Value = Change> {
+            prop_oneof![
+                3 => (0..BUFFER_SIZE, 0..BUFFER_SIZE).prop_map(|(start, len)| Change::Add { start, len }),
+                1 => (0..BUFFER_SIZE, 1..20usize).prop_map(|(at, len)| Change::Insert { at, len }),
+                1 => (0..BUFFER_SIZE, 1..20usize).prop_map(|(at, len)| Change::Delete { at, len }),
+            ]
+        }
+
+        proptest! {
+            /// The viewport query finds exactly the conceals a scan of all
+            /// of them finds, in the same order: conceals of any length
+            /// (spanning the window included), moved by edits, for any
+            /// window.
+            #[test]
+            fn prop_query_viewport_matches_a_scan(
+                changes in prop::collection::vec(arb_change(), 0..40),
+                windows in prop::collection::vec((0..BUFFER_SIZE * 2, 0..BUFFER_SIZE), 1..10),
+            ) {
+                let mut marker_list = MarkerList::new();
+                let mut manager = ConcealManager::new();
+                let mut len = BUFFER_SIZE;
+                for (i, change) in changes.into_iter().enumerate() {
+                    match change {
+                        Change::Add { start, len: n } => {
+                            let start = start.min(len);
+                            let end = (start + n).min(len);
+                            manager.add(&mut marker_list, nsf((i % 3) as u8), start..end, Some(format!("c{i}")));
+                        }
+                        Change::Insert { at, len: n } => {
+                            marker_list.adjust_for_insert(at.min(len), n);
+                            len += n;
+                        }
+                        Change::Delete { at, len: n } => {
+                            let at = at.min(len);
+                            let n = n.min(len - at);
+                            marker_list.adjust_for_delete(at, n);
+                            len -= n;
+                        }
+                    }
+                }
+                for (start, width) in windows {
+                    let end = start + width;
+                    let got: Vec<(Range<usize>, Option<String>)> = manager
+                        .query_viewport_styled_in(start, end, &marker_list, true, &[])
+                        .into_iter()
+                        .map(|(r, rep, _)| (r, rep.map(str::to_string)))
+                        .collect();
+                    let want = by_scan(&manager, start, end, &marker_list, &[]);
+                    // Same set, same start order (ties may come in any order).
+                    let (mut g, mut w) = (got.clone(), want.clone());
+                    g.sort_by(|a, b| (a.0.start, a.0.end, &a.1).cmp(&(b.0.start, b.0.end, &b.1)));
+                    w.sort_by(|a, b| (a.0.start, a.0.end, &a.1).cmp(&(b.0.start, b.0.end, &b.1)));
+                    prop_assert_eq!(g, w, "window {}..{}", start, end);
+                    prop_assert!(got.windows(2).all(|p| p[0].0.start <= p[1].0.start));
+                }
+            }
         }
 
         proptest! {
