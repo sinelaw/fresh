@@ -191,6 +191,7 @@ impl Workspace {
         hub: Arc<Hub>,
         config: &crate::config::Config,
         detection: Arc<crate::workspace_server::host::detection::Detection>,
+        term_ids: terminal::TermIds,
     ) -> Arc<Workspace> {
         let id = meta.stable_id.clone();
         let room = Room::new(hub.clone(), &id);
@@ -247,7 +248,7 @@ impl Workspace {
                 hub,
                 room: room.clone(),
                 docs,
-                terms: terminal::Terms::new(detection),
+                terms: terminal::Terms::new(detection, term_ids),
                 procs: process::Procs::default(),
                 fs_calls: Default::default(),
                 watches: process::Watches::default(),

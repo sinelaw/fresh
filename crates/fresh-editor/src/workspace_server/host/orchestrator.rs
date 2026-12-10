@@ -38,13 +38,14 @@ use crate::workspace_server::host::hub::Hub;
 use crate::workspace_server::host::registry::{self, PersistedWindow, Registry};
 pub use crate::workspace_server::host::registry::{Kept, Worktree};
 use crate::workspace_server::host::root::{self, Fs, Root};
+use crate::workspace_server::host::terminal;
 use crate::workspace_server::host::workspace::{args, Workspace};
 use crate::workspace_server::protocol::msg::{self, Request as _};
 use anyhow::{anyhow, Result};
 use fresh_core::WindowId;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -350,6 +351,13 @@ pub struct Orchestrator {
     /// goes ([`Self::is_held`]); others a window started go back to sleep
     /// with it.
     held: Mutex<HashSet<WindowId>>,
+    /// The last terminal id each workspace gave, kept past the workspace:
+    /// one started again under the same id (a window re-pointed to another
+    /// host, [`Self::adopt_in_place_of`]) goes on from it, so a terminal of
+    /// the one before is never named by an id a new one has. A request
+    /// about one of those (an editor closing the handle it held) then finds
+    /// no terminal, instead of closing the new one.
+    term_ids: Mutex<HashMap<WindowId, terminal::TermIds>>,
     /// The composite buffers laid out for clients that run the editor's
     /// plugins (`composite.*`).
     composites: crate::workspace_server::host::composites::Composites,
@@ -460,6 +468,7 @@ impl Orchestrator {
             joining: Mutex::default(),
             loaded: std::sync::atomic::AtomicBool::new(false),
             held: Mutex::default(),
+            term_ids: Mutex::default(),
             composites: Default::default(),
             scratch: Default::default(),
             explorers: Default::default(),
@@ -472,6 +481,16 @@ impl Orchestrator {
     pub fn with_directories(mut self, dirs: crate::config_io::DirectoryContext) -> Self {
         self.dirs = Some(dirs);
         self
+    }
+
+    /// The terminal ids of workspace `id` ([`Self::term_ids`]).
+    fn term_ids(&self, id: &WindowId) -> terminal::TermIds {
+        self.term_ids
+            .lock()
+            .unwrap()
+            .entry(id.clone())
+            .or_default()
+            .clone()
     }
 
     /// The rules terminals are read by, from the data folder's rules file
@@ -1016,6 +1035,7 @@ impl Orchestrator {
         let ws = Arc::new(Root { root, authority });
         let resume = r.meta.resume.clone();
         let config = self.starting_config(window, &ws.root);
+        let term_ids = self.term_ids(&r.meta.stable_id);
         let s = Workspace::new(
             r.seq,
             ws,
@@ -1024,6 +1044,7 @@ impl Orchestrator {
             self.hub.clone(),
             &config,
             self.detection(),
+            term_ids,
         );
         self.start_recovery(&s, &config);
         self.workspaces
@@ -1160,6 +1181,7 @@ impl Orchestrator {
                 meta.worktree = worktree;
                 let ws = Arc::new(Root { root, authority });
                 let config = self.config_for(&ws.root);
+                let term_ids = self.term_ids(&meta.stable_id);
                 let s = Workspace::new(
                     seq,
                     ws,
@@ -1168,6 +1190,7 @@ impl Orchestrator {
                     self.hub.clone(),
                     &config,
                     self.detection(),
+                    term_ids,
                 );
                 self.start_recovery(&s, &config);
                 if kept.is_none() {
@@ -1278,6 +1301,7 @@ impl Orchestrator {
         };
         // Trusted here: the host's trust, the window's, decides
         // (`Workspace::trusted`).
+        let term_ids = self.term_ids(&meta.stable_id);
         let session = Workspace::new(
             seq,
             ws,
@@ -1286,6 +1310,7 @@ impl Orchestrator {
             self.hub.clone(),
             &config,
             self.detection(),
+            term_ids,
         );
         self.start_recovery(&session, &config);
         let id = session.id.clone();

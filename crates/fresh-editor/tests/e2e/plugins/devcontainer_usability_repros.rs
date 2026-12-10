@@ -676,6 +676,26 @@ fn rebuild_does_not_kill_open_terminal_buffer() {
         "terminal buffer {pre_terminal:?} must survive the attach round-trip \
          (the rebuild flow uses the same setAuthority path)"
     );
+
+    // 5. And its shell must be alive there, answering what is typed into
+    // it. The check above alone raced the teardown: the attach moves the
+    // terminal into the container, and closing the handle of the shell it
+    // left used to close the new one too (the workspace started again
+    // under the same id numbered its terminals from scratch, so the old
+    // terminal's id named the new one), a few milliseconds later. The
+    // answer to a command only comes from a shell that lives.
+    // Its tab clicked, the command typed and Enter pressed, as a user does.
+    let (col, row) = harness
+        .find_text_on_screen("*Terminal 0*")
+        .expect("the terminal's tab is on screen after the attach");
+    harness.mouse_click(col + 1, row).unwrap();
+    harness.type_text("echo moved-$((6*7))").unwrap();
+    harness
+        .send_key(KeyCode::Enter, KeyModifiers::NONE)
+        .unwrap();
+    harness
+        .wait_until(|h| h.screen_to_string().contains("moved-42"))
+        .unwrap();
 }
 
 /// **Bug #6 (L169, Critical).** "Always-split, never-close" pane

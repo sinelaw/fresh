@@ -289,6 +289,10 @@ export class App {
     // saved by (`config.save`, as the editor's `saveSetting` writes one).
     /** this.settingPaths: Dict<String> */
     this.settingPaths = c.settingPaths;
+    // The name the server gives the editor's manual (`help.manual`), once
+    // it was asked for: a manual open already is shown again by it, at once.
+    /** this.manualName: String | Null */
+    this.manualName = none();
     // The keymap and the keys pressed (keyboard.js).
     /** this.keyboard: Keyboard */
     this.keyboard = c.keyboard;
@@ -2572,10 +2576,17 @@ export class App {
     cmd("help.manual", "Help: Show Manual", async () => {
       // (Shown in the window it was asked in, while it is shown.)
       const w = this.win;
+      /** function openManual(name: String) => Buffer[] */
+      const openManual = (name) => [...w.buffers.values()].filter((x) => x.isVirtual && x.name === name).slice(0, 1);
+      // One open already is shown without asking the server again: what
+      // the user does next (`q`) is then done to it, not undone by a late
+      // answer that finds it closed and opens it again.
+      for (const name of listOf(this.manualName)) for (const b of openManual(name)) { this.showInTab(b); return; }
       /** const manual: HelpManual */
       const manual = await rpc("help.manual", {});
+      this.manualName = some(manual.name);
       if (w !== this.win) return;
-      for (const b of [...w.buffers.values()].filter((x) => x.isVirtual && x.name === manual.name).slice(0, 1)) { this.showInTab(b); return; }
+      for (const b of openManual(manual.name)) { this.showInTab(b); return; }
       this.createVirtual(w, {
         name: manual.name, entries: [{ text: manual.text, props: {}, style: null, inline: manual.styles.map(styledPart) }],
         mode: HELP_MODE, readOnly: true, language: null, keep: false, place: "tab", lineNumbers: false,

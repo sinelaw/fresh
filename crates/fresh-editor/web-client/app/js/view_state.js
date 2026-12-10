@@ -14,7 +14,7 @@
 // put on the first view made of it (`restore`), before anything moves it
 // (a file opened at a line goes there after).
 
-import { rpcIn, failure } from "./rpc.js";
+import { rpc, rpcIn, attemptIn, failure } from "./rpc.js";
 import { View } from "./view.js";
 import { Buffer, filePath, untitledNumber } from "./buffer.js";
 import { listOf, found } from "./maybe.js";
@@ -162,10 +162,37 @@ export class ViewStates {
       const text = JSON.stringify(state);
       if (this.written.get(id) === text) break;
       this.written.set(id, text);
-      sent = b.file.map((f) => rpcIn(f.workspace, "view_state.set", { doc: f.doc, state }).then((_x) => undefined).catch((e) => { this.report(`${b.name}: its view state was not kept: ${failure(e)}`); }));
+      sent = b.file.map((f) => attemptIn(f.workspace, "view_state.set", { doc: f.doc, state })
+        .then((o) => (o.kind === "refused" ? this.refused(b, f.workspace, o.code, o.detail) : Promise.resolve(undefined)))
+        .catch((e) => { this.report(`${b.name}: its view state was not kept: ${failure(e)}`); }));
     }
     return Promise.all(sent).then((_x) => undefined);
   }
+
+  // A write of buffer `b`'s state refused by the server, which said why:
+  // reported, unless its workspace is gone (another client closed it while
+  // the write was on its way: then there is nothing to keep the state in,
+  // and nothing went wrong). Whether it is gone, the server says.
+  /** method refused(
+   *   b: Buffer,
+   *   workspace: WindowId,
+   *   code: String,
+   *   detail: String,
+   * ) => Promise<Undefined> */
+  async refused(b, workspace, code, detail) {
+    if (this.closed.has(workspace)) return;
+    if (code === "not_found") {
+      /** const listed: {workspaces: {id: WindowId}[]} */
+      const listed = await rpc("workspace.list", {});
+      if (!listed.workspaces.some((w) => w.id === workspace)) return;
+    }
+    this.report(`${b.name}: its view state was not kept: ${detail}`);
+  }
+
+  // Window `id`'s workspace was closed elsewhere (another client): what
+  // its views were left at is not written any more.
+  /** method gone(id: WindowId) => Undefined */
+  gone(id) { this.closed.add(id); }
 
   // Window `id`'s workspace is about to close: the waiting states of its
   // buffers `bs` are written, the last of them; settles once the server

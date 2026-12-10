@@ -414,9 +414,13 @@ impl Snapshot {
     }
 }
 
+/// The last terminal id a workspace gave: shared by every workspace started
+/// under its id, so an id names one terminal for the server's life.
+pub type TermIds = Arc<AtomicU64>;
+
 pub struct Terms {
     map: Mutex<HashMap<u64, Term>>,
-    next: AtomicU64,
+    next: TermIds,
     detection: Arc<Detection>,
     /// The workspace's colors, which every one of them is drawn in and
     /// answers with (where its program set none of its own): one value for
@@ -456,10 +460,10 @@ fn not_found(id: u64) -> anyhow::Error {
 }
 
 impl Terms {
-    pub fn new(detection: Arc<Detection>) -> Self {
+    pub fn new(detection: Arc<Detection>, next: TermIds) -> Self {
         Terms {
             map: Mutex::default(),
-            next: AtomicU64::default(),
+            next,
             detection,
             colors: TerminalColors::new(),
             clients: Mutex::default(),
