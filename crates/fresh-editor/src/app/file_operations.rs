@@ -627,42 +627,30 @@ impl Editor {
             }
         };
 
-        let active_split = self.effective_active_split();
-        let before = self
-            .active_cursors()
-            .before_reread(self.active_state().buffer.len());
-
-        // The workspace server reverts its document, for every client; a
-        // file of the editor's own (its log) the editor reads again itself.
-        // The cursors stay where they were (clamped to the new text).
+        // The workspace server reverts its document, for every client, and
+        // its edits place the cursors as any read of the file does
+        // (`sync_shared_doc`). A file of the editor's own (its log) the
+        // editor reads again itself, whole: the cursors stay where they were,
+        // clamped to the new text.
         let buffer = self.active_buffer();
         if !self.revert_shared_doc(buffer) {
+            let active_split = self.effective_active_split();
+            let old_cursors = self.active_cursors().clone();
             let window = self.active_window.clone();
             self.reread_buffer(window, buffer)
                 .map_err(|e| anyhow::anyhow!("{}: not read again: {e:#}", path.display()))?;
-        }
-        let placed = before.after(self.active_state().buffer.len());
-        let set = |ed: &mut Self, cursors| {
-            if let Some(view_state) = ed
+            let new_file_size = self.active_state().buffer.len();
+            let mut restored_cursors = old_cursors;
+            restored_cursors.map(|cursor| {
+                cursor.position = cursor.position.min(new_file_size);
+                cursor.clear_selection();
+            });
+            if let Some(view_state) = self
                 .active_window_mut()
                 .split_view_states_mut()
                 .get_mut(&active_split)
             {
-                view_state.buffer_tab_state_mut().cursors = cursors;
-            }
-        };
-        match placed {
-            crate::model::cursor::AfterReread::Stay(cursors) => set(self, cursors),
-            crate::model::cursor::AfterReread::FollowsEnd(cursors) => {
-                set(self, cursors);
-                // Scrolled as little as shows it, as the file followed on
-                // disk is (`shared_docs`): the newest line at the bottom.
-                let buffer = self.active_buffer();
-                self.active_window_mut().buffers.with_buffer_and_split(
-                    buffer,
-                    active_split,
-                    |state, view| view.ensure_cursor_visible(&mut state.buffer, &state.marker_list),
-                );
+                view_state.buffer_tab_state_mut().cursors = restored_cursors;
             }
         }
         self.active_window_mut().status_message = Some(t!("status.reverted").to_string());

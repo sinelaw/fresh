@@ -32,7 +32,7 @@ use crate::workspace_server::protocol::msg::{self, Event};
 
 use crate::app::window::Window;
 use crate::app::Editor;
-use crate::model::cursor::AfterReread;
+use crate::model::cursor::{AfterReread, Reread};
 use crate::model::event::{BufferId, EditText};
 use crate::state::EditorState;
 use crate::workspace_server::editor_client::{Current, SharedDocs};
@@ -408,10 +408,10 @@ impl Editor {
             remote.clear();
         }
         // A read of the file leaves the cursors where they were (clamped to
-        // the new text), as a revert does, but for a lone cursor at the end,
-        // which follows it (`CursorsBeforeReread`): each split's, as they are
-        // before anything of it is applied (a restart below reads it too).
-        // Another client's edit moves them along instead.
+        // the new text), but for a lone cursor at the end of a text that grew
+        // there, which follows it (`CursorsBeforeReread`): each split's, as
+        // they are before anything of it is applied (a restart below reads it
+        // too). Another client's edit moves them along instead.
         let kept: Vec<(
             crate::model::event::LeafId,
             crate::model::cursor::CursorsBeforeReread,
@@ -464,7 +464,13 @@ impl Editor {
         let changed = reloaded || restarted || !remote.is_empty();
         if changed {
             self.with_window_retargeted(window.clone(), |ed| {
+                // The server's edits are the least that make the file's text:
+                // only insertions at the end each time leave all that was
+                // there at its start. Read whole, it is not known.
+                let mut grown = !reloaded && !restarted;
                 for p in &remote {
+                    let end = ed.buffers().get(&buffer).map_or(0, |s| s.buffer.len());
+                    grown &= matches!(p, Prim::Ins { pos, .. } if *pos == end);
                     match p {
                         Prim::Ins { pos, text } => ed.insert_text_in_buffer(
                             buffer,
@@ -481,6 +487,11 @@ impl Editor {
                     }
                 }
                 let len = ed.buffers().get(&buffer).map_or(0, |s| s.buffer.len());
+                let read = if grown {
+                    Reread::Grown { len }
+                } else {
+                    Reread::Rewritten { len }
+                };
                 for (id, before) in kept {
                     let set = |ed: &mut Editor, cursors| {
                         if let Some(bs) = ed
@@ -492,7 +503,7 @@ impl Editor {
                             bs.cursors = cursors;
                         }
                     };
-                    match before.after(len) {
+                    match before.after(read) {
                         AfterReread::Stay(cursors) => set(ed, cursors),
                         AfterReread::FollowsEnd(cursors) => {
                             set(ed, cursors);

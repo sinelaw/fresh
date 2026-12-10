@@ -204,15 +204,36 @@ pub struct CursorsBeforeReread {
     len: usize,
 }
 
+/// What reading a text again from its file made of it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reread {
+    /// The text that was there is all still there, at its start, with text
+    /// added after it (or none): a file written to at its end, as a log is.
+    /// `len` long now.
+    Grown { len: usize },
+    /// Anything else (text changed or removed, or not known), `len` long
+    /// now.
+    Rewritten { len: usize },
+}
+
+impl Reread {
+    pub fn text_len(self) -> usize {
+        match self {
+            Reread::Grown { len } | Reread::Rewritten { len } => len,
+        }
+    }
+}
+
 /// Where [`CursorsBeforeReread::after`] put the cursors.
 #[must_use = "a cursor that follows the end must be scrolled to"]
 #[derive(Debug, Clone)]
 pub enum AfterReread {
-    /// A lone cursor was at the end of a text that grew: it is at the new
-    /// end, as `tail -f` follows a file (a build log growing on disk shows
-    /// its newest lines). Its view should scroll to it. The text was not
-    /// empty: there the end is also the start, and a cursor put at the top
-    /// of a file still being written (a diff streaming in) must stay there.
+    /// A lone cursor was at the end of a text that grew there
+    /// ([`Reread::Grown`]): it is at the new end, as `tail -f` follows a
+    /// file (a build log growing on disk shows its newest lines). Its view
+    /// should scroll to it. The text was not empty: there the end is also
+    /// the start, and a cursor put at the top of a file still being written
+    /// (a diff streaming in) must stay there.
     FollowsEnd(Cursors),
     /// Each cursor is where it was, clamped to the new text, its selection
     /// dropped.
@@ -220,14 +241,16 @@ pub enum AfterReread {
 }
 
 impl CursorsBeforeReread {
-    /// The cursors in the text read, `len` long. Moving the cursor off the
-    /// end stops following; returning to the end resumes it.
-    pub fn after(self, len: usize) -> AfterReread {
+    /// The cursors in the text `read` made. Moving the cursor off the end
+    /// stops following; returning to the end resumes it.
+    pub fn after(self, read: Reread) -> AfterReread {
         let Self {
             mut cursors,
             len: before,
         } = self;
-        let follows = before > 0
+        let len = read.text_len();
+        let follows = matches!(read, Reread::Grown { .. })
+            && before > 0
             && len > before
             && cursors.count() == 1
             && cursors.primary().position == before
@@ -602,7 +625,10 @@ mod reread_tests {
 
     #[test]
     fn a_lone_cursor_at_the_end_follows_a_text_that_grew() {
-        match one_at(10).before_reread(10).after(25) {
+        match one_at(10)
+            .before_reread(10)
+            .after(Reread::Grown { len: 25 })
+        {
             AfterReread::FollowsEnd(c) => assert_eq!(c.primary().position, 25),
             other => panic!("expected FollowsEnd, got {other:?}"),
         }
@@ -610,11 +636,25 @@ mod reread_tests {
 
     #[test]
     fn a_cursor_elsewhere_stays_and_is_clamped() {
-        match one_at(4).before_reread(10).after(25) {
+        match one_at(4).before_reread(10).after(Reread::Grown { len: 25 }) {
             AfterReread::Stay(c) => assert_eq!(c.primary().position, 4),
             other => panic!("expected Stay, got {other:?}"),
         }
-        match one_at(10).before_reread(10).after(3) {
+        match one_at(10)
+            .before_reread(10)
+            .after(Reread::Rewritten { len: 3 })
+        {
+            AfterReread::Stay(c) => assert_eq!(c.primary().position, 3),
+            other => panic!("expected Stay, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_cursor_at_the_end_of_a_rewritten_text_stays() {
+        match one_at(3)
+            .before_reread(3)
+            .after(Reread::Rewritten { len: 8 })
+        {
             AfterReread::Stay(c) => assert_eq!(c.primary().position, 3),
             other => panic!("expected Stay, got {other:?}"),
         }
@@ -622,7 +662,7 @@ mod reread_tests {
 
     #[test]
     fn a_cursor_in_an_empty_text_stays_at_the_top() {
-        match one_at(0).before_reread(0).after(25) {
+        match one_at(0).before_reread(0).after(Reread::Grown { len: 25 }) {
             AfterReread::Stay(c) => assert_eq!(c.primary().position, 0),
             other => panic!("expected Stay, got {other:?}"),
         }
@@ -633,7 +673,7 @@ mod reread_tests {
         let mut c = one_at(10);
         c.primary_mut().anchor = Some(2);
         assert!(matches!(
-            c.before_reread(10).after(25),
+            c.before_reread(10).after(Reread::Grown { len: 25 }),
             AfterReread::Stay(_)
         ));
     }

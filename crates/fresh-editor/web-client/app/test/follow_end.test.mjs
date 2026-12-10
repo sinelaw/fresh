@@ -25,11 +25,12 @@ function bufferOf(text) {
 }
 const viewOf = (b) => new View(/** @type {any} */ ({}), b);
 
-// `op`, an edit from elsewhere (the file on disk), applied to the buffer,
-// then moved through the view, as the buffer's followers are.
-function apply(b, v, op) {
+// `op`, made `from` where it was (buffer.js `EditFrom`: by default
+// appended to the file on disk), applied to the buffer, then moved through
+// the view, as the buffer's followers are.
+function apply(b, v, op, from = "appended") {
   b.applyText(op, 0);
-  return v.shift(op, true);
+  return v.shift(op, from);
 }
 
 test("a lone cursor at the end follows text added at the end", () => {
@@ -80,6 +81,13 @@ test("typed into an empty text, the cursor moves past what it typed", () => {
   const v = viewOf(b);
   v.cursors = [cursorAt(0)];
   b.applyText(insOp(0, "o"), 0);
-  v.shift(insOp(0, "o"), false);
+  v.shift(insOp(0, "o"), "here");
   assert.deepEqual(v.cursors.map((c) => c.pos), [1]);
+});
+
+test("text from elsewhere that is not only appended does not make a cursor at the end follow", () => {
+  const b = bufferOf("one\n");
+  const v = viewOf(b);
+  v.cursors = [cursorAt(4)];
+  assert.equal(apply(b, v, insOp(4, "two\n"), "elsewhere"), false);
 });

@@ -13,7 +13,7 @@
 
 import { rpcIn, attemptIn, failure } from "./rpc.js";
 import { some, none, listOf } from "./maybe.js";
-import { insOp, delOp, wireOp, loggedOp } from "./ot.js";
+import { insOp, delOp, wireOp, loggedOp, len } from "./ot.js";
 import { byteLen, charBytes, charUnits, pairAt, fromWire } from "./utf8.js";
 import { baseName } from "./paths.js";
 import { Decor } from "./decor.js";
@@ -456,7 +456,12 @@ export const ENSURE_AFTER = 200;
 /** function noFoldRanges() => LspFold[] */
 function noFoldRanges() { return []; }
 
-/** function noFollowers() => Set<(Op, Boolean) => Undefined> */
+// Where an edit came from, for what moves through it (a view's cursors):
+// "here" (typed here); "appended" (from elsewhere, another client or the
+// file on disk, adding text after all that was there, as a log is written);
+// "elsewhere" (any other from elsewhere).
+/** type EditFrom = String */
+/** function noFollowers() => Set<(Op, EditFrom) => Undefined> */
 function noFollowers() { return new Set(); }
 
 // A buffer: its text (all of it, or a window of it), decorations, views,
@@ -597,12 +602,12 @@ export class Buffer {
   }
 
   // Move everything anchored in this buffer through `op`: text, decorations,
-  // cursors in every view, and undo entries. `elsewhere`: the edit was not
-  // made here (another client's, or the file's on disk).
-  moveThrough(op, elsewhere) {
+  // cursors in every view, and undo entries. `from`: where it came from.
+  /** method moveThrough(op: Op, from: EditFrom) => Undefined */
+  moveThrough(op, from) {
     this.version++;
     this.decor.shift(op);
-    for (const f of this.followers) f(op, elsewhere);
+    for (const f of this.followers) f(op, from);
   }
 
   // Apply a primitive to the held text (`deleted`: the newlines it deleted,
@@ -641,9 +646,8 @@ export class Buffer {
     this.setHeld(none());
     return this.ensure(top, ENSURE_AFTER);
   }
-  // Follow its edits: `shift(op, elsewhere)` for each primitive applied (a
-  // view's cursors and scroll move through it; `elsewhere`: not made here).
-  // Returns the unfollow.
+  // Follow its edits: `shift(op, from)` for each primitive applied (a
+  // view's cursors and scroll move through it). Returns the unfollow.
   follow(shift) {
     this.followers.add(shift);
     return () => { this.followers.delete(shift); };
@@ -680,7 +684,7 @@ export class Buffer {
     for (const op of ops) {
       const gone = deletedRanges(op).map((r) => this.textRange(r.start, r.end)).at(0) ?? NO_TEXT;
       this.applyText(op, linesGone(gone, 0));
-      this.moveThrough(op, false);
+      this.moveThrough(op, "here");
       const inv = inverseOf(op, gone);
       if (inv.length === 0) invertible = false;
       inverse.unshift(...inv);
@@ -853,9 +857,17 @@ export class Buffer {
         // The newlines each deleted, as the log says (moved through ours,
         // a deletion split by our insertion is counted from its text alone).
         const deleted = remote.length === logged.length ? logged.map(deletedLines) : remote.map(() => 0);
+        // Only insertions, each at the end: all that was there is still at
+        // the start (as the editor's `Reread::Grown`).
+        let end = this.len;
+        const appended = remote.every((op) => {
+          const at = op.t === "ins" && op.pos === end;
+          if (at) end += len(op);
+          return at;
+        });
         remote.forEach((op, i) => {
           const gone = this.applyText(op, deleted[i]);
-          this.moveThrough(op, true);
+          this.moveThrough(op, appended ? "appended" : "elsewhere");
           this.emit(editNews(op, gone, false));
         });
         f.version = ev.version;
