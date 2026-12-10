@@ -1057,22 +1057,14 @@ function validatePackage(packageDir: string, packageName: string): ValidationRes
 
   // For plugins, validate entry file exists
   if (manifest.type === "plugin") {
-    const entryFile = manifest.fresh?.entry || manifest.fresh?.main || `${manifest.name}.ts`;
-    const entryPath = editor.pathJoin(packageDir, entryFile);
-
-    if (!fsLocal.fileExists(entryPath)) {
-      // Try .js as fallback
-      const jsEntryPath = entryPath.replace(/\.ts$/, ".js");
-      if (fsLocal.fileExists(jsEntryPath)) {
-        return { valid: true, manifest, entryPath: jsEntryPath };
-      }
-
+    const entryPath = pluginEntryPath(packageDir, manifest);
+    if (!entryPath) {
+      const entryFile = manifest.fresh?.entry || manifest.fresh?.main || `${manifest.name}.ts`;
       return {
         valid: false,
         error: `Missing entry file '${entryFile}' - check fresh.entry in package.json`
       };
     }
-
     return { valid: true, manifest, entryPath };
   }
 
@@ -1363,15 +1355,11 @@ function sourceConflict(kind: PackageKind, packageName: string, source: string):
 /** What `publishPackage` needs to put a validated, staged package in place. */
 interface PublishArgs {
   staging: Scratch;
-  /** The staged package's directory: `staging.dir`, or a subdirectory of it. */
-  stagedDir: string;
   /** For a package in a subdirectory of the staging tree; `""` otherwise. */
   subpath: string;
   kind: PackageKind;
   packageName: string;
   manifest: PackageManifest | undefined;
-  /** The plugin entry, as validated inside `stagedDir`. */
-  stagedEntryPath?: string;
   previousVersion: string | null;
 }
 
@@ -1430,7 +1418,13 @@ async function publishPackage(a: PublishArgs): Promise<boolean> {
     return false;
   }
 
-  const entryPath = a.stagedEntryPath?.replace(a.stagedDir, targetDir);
+  // The entry is looked up again in the installed copy, by the rule
+  // validation used on the staged one. Rewriting the staged path's prefix
+  // instead missed on Windows, where the two directories can be spelled
+  // differently (separators, 8.3 short names), and loaded the staged copy.
+  const entryPath = a.kind === "plugin" && a.manifest
+    ? pluginEntryPath(targetDir, a.manifest)
+    : undefined;
   const loadError = await activatePackage(a.kind, targetDir, a.manifest, entryPath);
   if (loadError !== null) {
     await unloadPluginsUnder(targetDir);
@@ -1790,12 +1784,10 @@ async function installFromRepo(
 
   return await publishPackage({
     staging,
-    stagedDir: tempDir,
     subpath: "",
     kind,
     packageName,
     manifest,
-    stagedEntryPath: validation.entryPath,
     previousVersion,
   });
 }
@@ -1902,12 +1894,10 @@ async function installFromLocalPath(
 
   return await publishPackage({
     staging,
-    stagedDir: stagingDir,
     subpath: "",
     kind,
     packageName,
     manifest,
-    stagedEntryPath: validation.entryPath,
     previousVersion,
   });
 }
@@ -2018,13 +2008,11 @@ async function installFromMonorepo(
     editor.setStatus(`Installing ${packageName} from ${parsed.subpath}...`);
     return await publishPackage({
       staging,
-      stagedDir: subpathDir,
       subpath: parsed.subpath!,
       kind,
       packageName,
       manifest,
-      stagedEntryPath: validation.entryPath,
-      previousVersion,
+        previousVersion,
     });
   } finally {
     // Drop the clone. After a subpath install this is the repo minus the
