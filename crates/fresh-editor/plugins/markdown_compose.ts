@@ -859,13 +859,11 @@ async function outputFile(): Promise<string> {
   return file;
 }
 
-/** How long a block's source must stay unchanged before its picture is
- * drawn: typing in dual mode's source pane changes it with every key, and a
- * TeX run takes about half a second. */
-const PICTURE_SETTLE_MS = 200;
 /** Per block place (see `lastBlockPictures`): the drawing wanted next, and
- * whether a drawing is running. One runs at a time per block, and only the
- * latest source is drawn; the ones typed past in between never are. */
+ * whether a drawing is running. A change is drawn at once when the block has
+ * none running; while one runs, only the latest source waits, so typing in
+ * dual mode's source pane keeps one renderer busy rather than starting one
+ * per key, and the sources typed past in between are never drawn. */
 const pictureQueues = new Map<string, { next: { key: string; run: () => Promise<void> } | null; running: boolean }>();
 
 async function drainPictureQueue(place: string): Promise<void> {
@@ -875,8 +873,6 @@ async function drainPictureQueue(place: string): Promise<void> {
   try {
     while (queue.next) {
       const job = queue.next;
-      await editor.delay(PICTURE_SETTLE_MS);
-      if (queue.next !== job) continue; // changed again: wait for it to settle
       queue.next = null;
       if (pictureCache.has(job.key)) continue;
       if (pictureCache.size >= PICTURE_CACHE_LIMIT) forgetPictures();
@@ -893,8 +889,8 @@ async function drainPictureQueue(place: string): Promise<void> {
  * block's `source`, at most `width` columns wide, or null while there is
  * none: it failed, or it is being drawn (then `bufferId`'s lines are redrawn
  * when it is done). With no `bufferId` only a picture already drawn is used.
- * `place` names the block; a drawing starts once its source has settled, one
- * at a time per block. The tool runs as a text renderer does, with `{out}`
+ * `place` names the block; its drawings run one at a time, the latest
+ * source next. The tool runs as a text renderer does, with `{out}`
  * the PNG it writes; the file is read into a picture with no program in a
  * terminal. */
 function blockPicture(
