@@ -119,8 +119,9 @@ terminal whose wrapper reaches another host (`manages_cwd`: `docker exec -w`,
 this machine reads of it describes the shell — not its `/proc` folder, not its
 foreground process (the client), not the console title Windows gives it (the
 path of the program it started, e.g. `C:\…\docker.exe`, until a program sets
-another). Its tab is named for the place (the authority's label, e.g.
-`Container:0123456789ab`), then any title the shell in the container sets; a
+another). Its tab is named for the place (`Authority::place_name`: the
+payload's `place_name`, a dev container's `name`, else the authority's label,
+e.g. `Container:0123456789ab`), then any title the shell in the container sets; a
 title that only names the client is dropped. The workspace server keeps the
 same `ShellPlace` per terminal (the editor sends `place` with `term.open`) for
 the titles it reports, and tells clients `relay: {place, client}` in
