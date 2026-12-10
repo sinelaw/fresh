@@ -231,3 +231,69 @@ fn cancel_stops_up_and_what_it_started() {
         );
     }
 }
+
+/// Discord report: the build log does not follow the output. It is opened
+/// while `up` runs and grows as the CLI prints, but the view stays where it
+/// was (the top), so a build longer than the split shows its first lines
+/// only and the user has to scroll to see progress. There is no toggle to
+/// follow the end either.
+#[test]
+fn build_log_follows_the_end_as_up_prints() {
+    let (_temp, workspace) = set_up_workspace();
+    let mut harness = harness_for(&workspace);
+    let _stop = StopHangingUp(harness.fake_devcontainer_state().unwrap().to_path_buf());
+
+    // Far more lines than the log's split shows, then hang (so the build
+    // log stays up, as in a long real build).
+    harness
+        .fake_devcontainer_env()
+        .set_env("FAKE_DC_UP_LINES", "80");
+    harness
+        .fake_devcontainer_env()
+        .set_env("FAKE_DC_UP_DELAY_MS", "10");
+    harness
+        .fake_devcontainer_env()
+        .set_env("FAKE_DC_UP_HANG_AFTER_LINES", "1");
+    start_hanging_attach(&mut harness);
+    pump_until(
+        &mut harness,
+        Duration::from_secs(30),
+        "the fake never printed its last line to the build log",
+        |_| build_log(&workspace).contains("Hanging on purpose"),
+    );
+
+    // The log buffer has caught up with the file (auto-revert), and its view
+    // shows the newest line.
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        harness.advance_time(Duration::from_millis(100));
+        harness.tick_and_render().unwrap();
+        let screen = harness.screen_to_string();
+        let caught_up = harness
+            .get_buffer_content()
+            .is_some_and(|t| t.contains("Hanging on purpose"));
+        if caught_up || Instant::now() >= deadline {
+            // Give the view a few frames after the text arrived.
+            for _ in 0..10 {
+                harness.advance_time(Duration::from_millis(100));
+                harness.tick_and_render().unwrap();
+            }
+            let screen_after = harness.screen_to_string();
+            assert!(
+                caught_up,
+                "the build log buffer never showed the file's newest line.\nScreen:\n{screen}"
+            );
+            assert!(
+                screen_after.contains("Hanging on purpose"),
+                "the build log must follow its newest line while `up` prints \
+                 (like `tail -f`); the view stayed put.\nScreen:\n{screen_after}"
+            );
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+
+    harness
+        .run_palette_command("Dev Container: Cancel Startup")
+        .unwrap();
+}

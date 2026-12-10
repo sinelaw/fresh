@@ -70,6 +70,21 @@ Invoke-Scenario 'e2e: cancel stops up and what it started' `
 Invoke-Scenario 'e2e: up ends before hooks after waitFor' `
     all_tests.exe devcontainer_spec_conformance::wait_for_
 
+# Discord reports (Windows host, Linux container):
+#  - LSP URIs when the folder mounted at remoteWorkspaceFolder is a
+#    subfolder of the one opened (`/app/app/src/lib.rs` "file not found");
+#  - the plain layout, as a control for the same path translation;
+#  - the terminal tab named after the host's `docker.exe`;
+#  - the build log not following its newest line.
+Invoke-Scenario 'repro: LSP URIs under a workspaceMount of a subfolder' `
+    all_tests.exe lsp_uris_follow_a_workspace_mount_of_a_subfolder
+Invoke-Scenario 'control: LSP URIs, workspace root mounted' `
+    all_tests.exe goto_definition_translates_uris_between_host_and_container
+Invoke-Scenario 'repro: terminal tab not named after the docker client' `
+    all_tests.exe terminal_tab_after_attach_is_not_named_after_the_docker_client
+Invoke-Scenario 'repro: build log follows its newest line' `
+    all_tests.exe build_log_follows_the_end_as_up_prints
+
 # 6. Control: the attach itself, which resolves `docker` on the process PATH.
 Invoke-Scenario 'control: attach only, no terminal' `
     all_tests.exe attach_via_fake_devcontainer_lands_container_authority

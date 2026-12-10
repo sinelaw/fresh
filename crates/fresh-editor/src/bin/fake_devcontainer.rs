@@ -34,6 +34,7 @@
 //! | `FAKE_DC_UP_FAIL=1` | Fail with `error: <reason>` on stderr. |
 //! | `FAKE_DC_UP_FAIL_REASON` | The reason (default `image not found: ubuntu:bogus`). |
 //! | `FAKE_DC_UP_HANG=1` | Never finish (for cancel tests), counting in `up_heartbeat`. |
+//! | `FAKE_DC_UP_HANG_AFTER_LINES=1` | With `FAKE_DC_UP_HANG`, print the layer lines first. |
 //! | `FAKE_DC_UP_BAD_JSON=1` | Print a result line that is not JSON. |
 //! | `FAKE_DC_UP_NO_CONTAINER_ID=1` | Leave `containerId` out of the result. |
 //! | `FAKE_DC_REMOTE_USER` | `remoteUser` (empty for none); default from the config. |
@@ -455,6 +456,15 @@ fn cmd_up(args: &[String]) -> Result<ExitCode, String> {
     progress.pause();
 
     if env_flag("FAKE_DC_UP_HANG") {
+        if env_flag("FAKE_DC_UP_HANG_AFTER_LINES") {
+            for n in 1..=lines {
+                progress.emit(&format!(
+                    "[+] Building {:.1}s ...   pulling layers ({n}/{lines})",
+                    f64::from(n) * 0.7 + 1.0
+                ));
+                progress.pause();
+            }
+        }
         progress.emit("[+] Hanging on purpose for cancel test (FAKE_DC_UP_HANG=1)");
         // A count that goes on rising while this process lives, so a test
         // can tell a stopped `up` from one still running.

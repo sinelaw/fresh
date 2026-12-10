@@ -964,3 +964,123 @@ fn goto_definition_to_unreachable_uri_surfaces_error_message() {
          buffer at that path. Got: {active_path:?}"
     );
 }
+
+/// Reproducer (Discord report, Windows host): the folder Fresh opened is not
+/// the folder mounted at `remoteWorkspaceFolder`. The config mounts a
+/// *subfolder* of it there:
+///
+/// ```json
+/// "workspaceMount": "source=${localWorkspaceFolder}/app,target=/app,type=bind",
+/// "workspaceFolder": "/app"
+/// ```
+///
+/// (a compose file's `- ./app:/app` volume is the same shape). The host's
+/// `<root>/app/main.py` is the container's `/app/main.py`, but the
+/// translation maps the opened folder itself to `/app`, so the language
+/// server is told about `/app/app/main.py` — "file not found" from
+/// rust-analyzer for every pull-diagnostics and inlay-hint request.
+#[test]
+fn lsp_uris_follow_a_workspace_mount_of_a_subfolder() {
+    init_tracing_from_env();
+    assert_test_infra();
+    fresh::i18n::set_locale("en");
+
+    let temp = tempfile::tempdir().unwrap();
+    let workspace = temp.path().canonical().unwrap();
+    let dc = workspace.join(".devcontainer");
+    fs::create_dir_all(&dc).unwrap();
+    fs::write(
+        dc.join("devcontainer.json"),
+        r#"{
+            "name": "fake-lsp-subfolder-mount",
+            "image": "mcr.microsoft.com/devcontainers/base:ubuntu",
+            "remoteUser": "vscode",
+            "workspaceMount": "source=${localWorkspaceFolder}/app,target=/app,type=bind",
+            "workspaceFolder": "/app"
+        }"#,
+    )
+    .unwrap();
+    let app = workspace.join("app");
+    fs::create_dir_all(&app).unwrap();
+    let main_py = app.join("main.py");
+    fs::write(&main_py, "print('hello')\n").unwrap();
+    let plugins_dir = workspace.join("plugins");
+    fs::create_dir_all(&plugins_dir).unwrap();
+    copy_plugin_lib(&plugins_dir);
+    copy_plugin(&plugins_dir, "devcontainer");
+
+    let mut config = fresh::config::Config::default();
+    config.lsp.insert(
+        "python".to_string(),
+        fresh::types::LspLanguageConfig::Multi(vec![fresh::services::lsp::LspServerConfig {
+            command: "fake-pylsp".to_string(),
+            args: Some(vec![]),
+            enabled: true,
+            auto_start: true,
+            process_limits: fresh::services::process_limits::ProcessLimits::default(),
+            initialization_options: None,
+            env: Default::default(),
+            language_id_overrides: Default::default(),
+            root_markers: vec![".devcontainer".to_string(), ".git".to_string()],
+            name: None,
+            only_features: None,
+            except_features: None,
+        }]),
+    );
+    let mut harness = EditorTestHarness::create(
+        160,
+        40,
+        HarnessOptions::new()
+            .with_working_dir(workspace.clone())
+            .with_config(config)
+            .with_fake_devcontainer()
+            .without_empty_plugins_dir(),
+    )
+    .unwrap();
+    // What the real CLI reports for the config above.
+    harness
+        .fake_devcontainer_env()
+        .set_env("FAKE_DC_REMOTE_WORKSPACE", "/app");
+    let state = harness
+        .fake_devcontainer_state()
+        .expect("with_fake_devcontainer was set")
+        .to_path_buf();
+    let fake_lsp_bin = fake_lsp_bin_dir();
+    harness.fake_devcontainer_env().prepend_dir(&fake_lsp_bin);
+    fs::write(
+        state.join("probe_response"),
+        format!(
+            "PATH=/home/vscode/.local/bin:/usr/local/bin:/usr/bin:/usr/sbin:/bin:/sbin:{}\n\
+             HOME=/home/vscode\n\
+             LANG=C.UTF-8\n",
+            fake_lsp_bin.display()
+        ),
+    )
+    .expect("write probe_response");
+    harness.tick_and_render().unwrap();
+
+    wait_for_attach_popup(&mut harness);
+    harness
+        .send_key(KeyCode::Enter, KeyModifiers::NONE)
+        .unwrap();
+    wait_for_container_authority(&mut harness);
+
+    harness.open_file(&main_py).unwrap();
+    wait_until_with_dumps(&mut harness, "fake-pylsp didOpen main.py", &state, |_| {
+        read_uri_log(&state)
+            .lines()
+            .any(|l| l.starts_with("didOpen ") && l.contains("main.py"))
+    });
+
+    let log = read_uri_log(&state);
+    let did_open = log
+        .lines()
+        .find(|l| l.starts_with("didOpen ") && l.contains("main.py"))
+        .unwrap();
+    assert!(
+        did_open.contains("file:///app/main.py"),
+        "host `<root>/app/main.py` is mounted at `/app/main.py` (workspaceMount \
+         source=${{localWorkspaceFolder}}/app,target=/app), so the server must be \
+         told `file:///app/main.py`; got {did_open:?}.\nFull uri log:\n{log}"
+    );
+}
