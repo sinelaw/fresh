@@ -859,21 +859,56 @@ async function outputFile(): Promise<string> {
   return file;
 }
 
+/** How long a block's source must stay unchanged before its picture is
+ * drawn: typing in dual mode's source pane changes it with every key, and a
+ * TeX run takes about half a second. */
+const PICTURE_SETTLE_MS = 200;
+/** Per block place (see `lastBlockPictures`): the drawing wanted next, and
+ * whether a drawing is running. One runs at a time per block, and only the
+ * latest source is drawn; the ones typed past in between never are. */
+const pictureQueues = new Map<string, { next: { key: string; run: () => Promise<void> } | null; running: boolean }>();
+
+async function drainPictureQueue(place: string): Promise<void> {
+  const queue = pictureQueues.get(place);
+  if (!queue || queue.running) return;
+  queue.running = true;
+  try {
+    while (queue.next) {
+      const job = queue.next;
+      await editor.delay(PICTURE_SETTLE_MS);
+      if (queue.next !== job) continue; // changed again: wait for it to settle
+      queue.next = null;
+      if (pictureCache.has(job.key)) continue;
+      if (pictureCache.size >= PICTURE_CACHE_LIMIT) forgetPictures();
+      pictureCache.set(job.key, "pending");
+      await job.run();
+    }
+  } finally {
+    queue.running = false;
+    pictureQueues.delete(place);
+  }
+}
+
 /** The picture the `output: "png"` tool for `lang` draws of a fenced
  * block's `source`, at most `width` columns wide, or null while there is
- * none: it failed, or it is still running (then `bufferId`'s lines are
- * redrawn when it is done). With no `bufferId` only a picture already drawn
- * is used. The tool runs as a text renderer does, with `{out}` the PNG it
- * writes; the file is read into a picture with no program in a terminal. */
-function blockPicture(lang: string, source: string, width: number, bufferId: number | null): Picture | null {
+ * none: it failed, or it is being drawn (then `bufferId`'s lines are redrawn
+ * when it is done). With no `bufferId` only a picture already drawn is used.
+ * `place` names the block; a drawing starts once its source has settled, one
+ * at a time per block. The tool runs as a text renderer does, with `{out}`
+ * the PNG it writes; the file is read into a picture with no program in a
+ * terminal. */
+function blockPicture(
+  lang: string, source: string, width: number, bufferId: number | null, place: string,
+): Picture | null {
   const tool = rendererFor(lang);
   if (tool?.output !== "png") return null;
   const key = ["block", lang, tool.command, tool.args.join("\u0001"), String(width), source].join("\u0000");
   const hit = pictureCache.get(key);
   if (hit !== undefined) return hit === "pending" ? null : hit;
   if (bufferId === null) return null;
-  if (pictureCache.size >= PICTURE_CACHE_LIMIT) forgetPictures();
-  pictureCache.set(key, "pending");
+  const queue = pictureQueues.get(place) ?? { next: null, running: false };
+  pictureQueues.set(place, queue);
+  if (queue.next?.key === key) return null;
   const draw = async (): Promise<Picture | null> => {
     const values: Record<string, string> = { source, lang, width: String(width), out: await outputFile() };
     if (tool.args.some((a) => a.includes("{file}"))) {
@@ -904,16 +939,20 @@ function blockPicture(lang: string, source: string, width: number, bufferId: num
     if (result.exit_code !== 0) throw new Error(result.stderr.trim() || `exit code ${result.exit_code}`);
     return await editor.loadImageFile(values.out, width, BLOCK_PICTURE_MAX_ROWS);
   };
-  draw().then(
-    (drawn) => {
-      pictureCache.set(key, drawn);
-      editor.refreshLines(bufferId);
-    },
-    (e) => {
-      pictureCache.set(key, null);
-      editor.debug(`markdown_compose: ${tool.command} drew no picture of a ${lang} block: ${String(e)}`);
-    },
-  );
+  queue.next = {
+    key,
+    run: () => draw().then(
+      (drawn) => {
+        pictureCache.set(key, drawn);
+        editor.refreshLines(bufferId);
+      },
+      (e) => {
+        pictureCache.set(key, null);
+        editor.debug(`markdown_compose: ${tool.command} drew no picture of a ${lang} block: ${String(e)}`);
+      },
+    ),
+  };
+  void drainPictureQueue(place);
   return null;
 }
 
@@ -4795,7 +4834,7 @@ editor.on("lines_changed", (data) => {
         pictureOrdinals.set(sb.lang, ordinal + 1);
         const place = [data.buffer_id, sb.lang, ordinal].join("\u0000");
         const source = sb.bodyLines.map((l) => l.content.replace(/\r?\n$/, "")).join("\n");
-        let drawn = blockPicture(sb.lang, source, Math.max(4, measure - sb.blockIndent), data.buffer_id);
+        let drawn = blockPicture(sb.lang, source, Math.max(4, measure - sb.blockIndent), data.buffer_id, place);
         if (drawn !== null) lastBlockPictures.set(place, drawn);
         else drawn = lastBlockPictures.get(place) ?? null;
         if (drawn === null) return false;
