@@ -1101,6 +1101,9 @@ struct TermShared {
     colors: TerminalColors,
     /// Redraws its pane, when they change.
     redraw: crate::services::authority::Redraw,
+    /// Where its shell runs, when the program it starts is a client
+    /// reaching it there (`docker exec`, `ssh`).
+    place: Option<String>,
 }
 
 impl TermShared {
@@ -1133,6 +1136,7 @@ impl TermShared {
                 .filter(|k| cmd.get_env(k).is_none())
                 .collect();
             req.argv = Some(argv);
+            req.place = self.place.clone();
         }
         let opened = match self.client.call_here(&req) {
             // The editor's trust allows a terminal: so does the server's
@@ -1197,6 +1201,7 @@ impl HostPty for ServerPty {
         &self,
         size: portable_pty::PtySize,
         redraw: crate::services::authority::Redraw,
+        place: &crate::services::terminal::ShellPlace,
     ) -> anyhow::Result<(portable_pty::PtyPair, TerminalColors)> {
         let colors = TerminalColors::new();
         let shared = Arc::new(TermShared {
@@ -1208,6 +1213,7 @@ impl HostPty for ServerPty {
             ended: (std::sync::Mutex::new(false), std::sync::Condvar::new()),
             colors: colors.clone(),
             redraw,
+            place: place.relay().map(|r| r.place.clone()),
         });
         let pair = portable_pty::PtyPair {
             slave: Box::new(ServerSlave(shared.clone())),

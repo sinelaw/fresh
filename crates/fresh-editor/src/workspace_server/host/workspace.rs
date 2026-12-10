@@ -1250,6 +1250,14 @@ impl Workspace {
                 let size = msg::pty_size(r.cols, r.rows, r.px_width, r.px_height);
                 let term = match r.argv.filter(|a| !a.is_empty()) {
                     Some(argv) => {
+                        // A client (`docker exec`, `ssh`) where the editor
+                        // said its shell runs elsewhere.
+                        let place = match &r.place {
+                            Some(place) => {
+                                crate::services::terminal::ShellPlace::of(true, &argv[0], place)
+                            }
+                            None => crate::services::terminal::ShellPlace::Here,
+                        };
                         let mut builder = portable_pty::CommandBuilder::from_argv(
                             argv.into_iter().map(Into::into).collect(),
                         );
@@ -1265,6 +1273,7 @@ impl Workspace {
                         }
                         self.open_terminal_as(
                             builder,
+                            place,
                             size,
                             r.name.as_deref(),
                             command.as_deref(),
@@ -1451,17 +1460,18 @@ impl Workspace {
         command: Option<&str>,
         resume: Option<&str>,
     ) -> Result<u64> {
-        let builder = self.ws.authority.terminal(&self.ws.root, command);
-        self.open_terminal_as(builder, size, name, command, resume)
+        let (builder, place) = self.ws.authority.terminal(&self.ws.root, command);
+        self.open_terminal_as(builder, place, size, name, command, resume)
     }
 
     /// A terminal running `builder` (its program, arguments, folder and
-    /// environment); `command` and `resume` as [`Self::open_terminal`]
-    /// records them. Refused while the workspace is not trusted
-    /// ([`Self::runs_terminals`]).
+    /// environment), its shell at `place`; `command` and `resume` as
+    /// [`Self::open_terminal`] records them. Refused while the workspace is
+    /// not trusted ([`Self::runs_terminals`]).
     fn open_terminal_as(
         &self,
         builder: portable_pty::CommandBuilder,
+        place: crate::services::terminal::ShellPlace,
         size: portable_pty::PtySize,
         name: Option<&str>,
         command: Option<&str>,
@@ -1473,9 +1483,15 @@ impl Workspace {
                 "workspace is not trusted: no terminals run in it"
             );
         }
-        let id =
-            self.terms
-                .open_command(self.room.clone(), builder, size, name, command, resume)?;
+        let id = self.terms.open_command(
+            self.room.clone(),
+            builder,
+            place,
+            size,
+            name,
+            command,
+            resume,
+        )?;
         self.publish_status();
         Ok(id)
     }

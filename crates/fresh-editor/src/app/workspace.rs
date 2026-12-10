@@ -1295,6 +1295,7 @@ impl crate::app::window::Window {
         };
         let wrapper = self.apply_remote_terminal_env(wrapper);
         let env_delta = self.terminal_env_delta(&wrapper);
+        let place_label = self.authority().display_label.clone();
         self.terminal_manager
             .set_program_resume(self.resources.config.terminal.resume_programs);
         self.terminal_manager.spawn(
@@ -1307,6 +1308,7 @@ impl crate::app::window::Window {
             // into it so the restored buffer keeps its scrollback.
             crate::services::terminal::BackingMode::Continue,
             wrapper,
+            &place_label,
             env_delta,
             extra_env,
         )

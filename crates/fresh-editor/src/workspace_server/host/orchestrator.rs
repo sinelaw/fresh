@@ -2516,6 +2516,70 @@ pub(crate) mod tests {
         false
     }
 
+    /// A terminal whose program is a client reaching a shell elsewhere
+    /// (`docker exec`, `ssh`: the editor says where, `place`) is named for
+    /// that place: every client is told the place and the client, and the
+    /// title the server gives names the place, never the client's own
+    /// console title (Windows titles a console with the path of the program
+    /// it started; issue #3963). A terminal here keeps its program's title.
+    #[test]
+    fn a_relayed_terminal_is_named_for_its_place_not_its_client() {
+        let dir = tempfile::tempdir().unwrap();
+        let orch = Orchestrator::new(None);
+        let w = open(&orch, dir.path(), true);
+        let (c, mut rx) = client(&orch, &w.id);
+        // The program titles its console with its own path, as a Windows
+        // console is titled until its program sets another, then says it
+        // is done and waits.
+        let argv = json!([
+            "sh",
+            "-c",
+            "printf '\\033]0;/bin/sh\\007'; printf ready; read x"
+        ]);
+        let open_term = |place: Value| {
+            orch.ask(&c, "term.open", &json!({"argv": argv, "place": place}))
+                .unwrap()["term"]
+                .as_u64()
+                .unwrap()
+        };
+        let (relayed, here) = (open_term(json!("Container: c1")), open_term(Value::Null));
+        let mut ready = std::collections::HashSet::new();
+        assert!(until(|| {
+            for e in events(&mut rx) {
+                let data = e["data"].as_str().unwrap_or_default();
+                let bytes =
+                    base64::Engine::decode(&base64::engine::general_purpose::STANDARD, data)
+                        .unwrap_or_default();
+                if e["ev"] == "term.data" && String::from_utf8_lossy(&bytes).contains("ready") {
+                    ready.insert(e["term"].as_u64().unwrap());
+                }
+            }
+            ready.len() == 2
+        }));
+
+        let attach = |t: u64| orch.ask(&c, "term.attach", &json!({ "term": t })).unwrap();
+        assert_eq!(
+            attach(relayed)["relay"],
+            json!({"place": "Container: c1", "client": "sh"})
+        );
+        assert_eq!(attach(here)["relay"], Value::Null);
+        let title = |t: u64| {
+            w.status()["terminals"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|x| x["id"] == t)
+                .unwrap()["title"]
+                .clone()
+        };
+        assert_eq!(title(relayed), json!("Container: c1"));
+        assert!(
+            title(here).as_str().unwrap().contains("/bin/sh"),
+            "{}",
+            title(here)
+        );
+    }
+
     #[test]
     fn workspaces_are_isolated_from_each_other() {
         let (d1, d2) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());

@@ -74,15 +74,17 @@ Invoke-Scenario 'e2e: up ends before hooks after waitFor' `
 #  - LSP URIs when the folder mounted at remoteWorkspaceFolder is a
 #    subfolder of the one opened (`/app/app/src/lib.rs` "file not found");
 #  - the plain layout, as a control for the same path translation;
-#  - the build log not following its newest line.
-# (The terminal tab named after the host's `docker.exe` needs a real
-# Docker's console title: the fake sets none, so it is not checked here.)
+#  - the build log not following its newest line;
+#  - the terminal tab named after the host's `docker.exe` (here with the
+#    fake; with the real client and its console title in 8 below).
 Invoke-Scenario 'LSP URIs under a workspaceMount (subfolder, parent, VM sources)' `
     all_tests.exe lsp_uris_follow_a_workspace_mount
 Invoke-Scenario 'control: LSP URIs, workspace root mounted' `
     all_tests.exe goto_definition_translates_uris_between_host_and_container
 Invoke-Scenario 'build log follows its newest line' `
     all_tests.exe build_log_follows_the_end_as_up_prints
+Invoke-Scenario 'terminal tab named for the container' `
+    all_tests.exe terminal_tab_after_attach_is_named_for_the_container
 
 # The editor itself at a keyboard, in a ConPTY (interactive.py): what the
 # e2e tests above check, seen on its screen.
@@ -109,6 +111,7 @@ function Invoke-Interactive {
 Invoke-Interactive 'interactive: LSP paths under a subfolder workspaceMount' lsp-subfolder
 Invoke-Interactive 'interactive: build log follows up' build-log
 Invoke-Interactive 'interactive: a growing file followed, left, followed again' follow-file
+Invoke-Interactive 'interactive: terminal tab named for the container' terminal-tab
 
 # 6. Control: the attach itself, which resolves `docker` on the process PATH.
 Invoke-Scenario 'control: attach only, no terminal' `
@@ -128,6 +131,93 @@ try {
 } finally {
     Set-MachinePath $saved
 }
+
+# 8. The terminal tab with the REAL docker.exe client, in Docker Desktop's
+#    layout (`C:\Program Files\Docker\Docker\resources\bin\docker.exe`,
+#    first on PATH), against real containers: the console title the client
+#    really gives. Only `devcontainer up` is the fake's: it reports the
+#    container's id; the plugin's terminal runs `docker exec -it [-u <user>]
+#    -w <dir> <id> bash -l` through the real client. Every title the tab
+#    takes is printed.
+#    a. A Windows container on the runner's own engine (nanoserver, with
+#       `cmd.exe` copied to `bash.exe`).
+#    b. Linux containers on a Docker Engine in WSL 2, the Windows client
+#       reaching it through a context, as Docker Desktop's does (if the
+#       runner can start WSL 2).
+$savedPath = $env:PATH
+$realDocker = (Get-Command docker -CommandType Application | Select-Object -First 1).Source
+$desktopBin = 'C:\Program Files\Docker\Docker\resources\bin'
+New-Item -ItemType Directory -Force $desktopBin | Out-Null
+Copy-Item $realDocker (Join-Path $desktopBin 'docker.exe') -Force
+$env:PATH = "$desktopBin;$env:PATH"
+Write-Host "real docker: $realDocker, copied to $desktopBin; first on PATH now: $((Get-Command docker).Source)"
+
+function Invoke-RealDockerScenario {
+    param([string]$Name, [string]$Id, [string]$Workdir, [string]$User, [string]$Prompt)
+    if ($Id -notmatch '^[0-9a-f]{64}$') {
+        $results.Add([pscustomobject]@{ Scenario = $Name; Result = "SETUP FAILED (container id '$Id')" })
+        return
+    }
+    $env:FRESH_REAL_DOCKER_CONTAINER = $Id
+    $env:FRESH_REAL_DOCKER_WORKDIR = $Workdir
+    $env:FRESH_REAL_DOCKER_USER = $User
+    $env:FRESH_REAL_DOCKER_PROMPT = $Prompt
+    try {
+        Invoke-Scenario $Name all_tests.exe terminal_tab_with_the_real_docker_client_is_named_for_the_container
+    } finally {
+        Remove-Item Env:FRESH_REAL_DOCKER_* -ErrorAction SilentlyContinue
+    }
+}
+
+# a. Windows container.
+Write-Host '::group::real docker: Windows container'
+$winImage = 'mcr.microsoft.com/windows/nanoserver:ltsc2025'
+docker pull $winImage | Select-Object -Last 2 | Out-Host
+docker rm -f fresh-real-win 2>$null | Out-Null
+$winId = (docker run -dit --name fresh-real-win $winImage cmd | Select-Object -Last 1)
+Write-Host "container: $winId"
+docker exec -u ContainerAdministrator fresh-real-win cmd /c 'copy C:\Windows\System32\cmd.exe C:\Windows\System32\bash.exe && mkdir C:\workspace' | Out-Host
+'echo REAL-SHELL-OK & exit' | docker exec -i -w 'C:\workspace' fresh-real-win bash -l | Out-Host
+Write-Host '::endgroup::'
+Invoke-RealDockerScenario 'REAL docker.exe, Windows container: terminal tab' `
+    $winId 'C:\workspace' '' 'C:\workspace>'
+docker rm -f fresh-real-win 2>$null | Out-Null
+
+# b. Linux containers, engine in WSL 2.
+Write-Host '::group::real docker: Linux engine in WSL 2'
+& (Join-Path $PSScriptRoot 'wsl-docker.ps1')
+$wslOk = $LASTEXITCODE -eq 0
+Write-Host '::endgroup::'
+if ($wslOk) {
+    docker context use wsl-linux | Out-Host
+    try {
+        $linux = @(
+            # Debian's root shell sets no terminal title: the console's
+            # own (the client's path) is the only one.
+            @{ Name = 'debian'; Image = 'debian:bookworm'; User = ''; Workdir = '/tmp'; Prompt = 'root@' },
+            # The image dev containers commonly start from, as its user.
+            @{ Name = 'devcontainers-base'; Image = 'mcr.microsoft.com/devcontainers/base:ubuntu'; User = 'vscode'; Workdir = '/home/vscode'; Prompt = 'vscode' }
+        )
+        foreach ($c in $linux) {
+            Write-Host "::group::real docker: Linux container $($c.Image)"
+            docker pull $c.Image | Select-Object -Last 2 | Out-Host
+            docker rm -f "fresh-real-$($c.Name)" 2>$null | Out-Null
+            $id = (docker run -d --name "fresh-real-$($c.Name)" $c.Image sleep infinity | Select-Object -Last 1)
+            Write-Host "container: $id"
+            $u = if ($c.User) { @('-u', $c.User) } else { @() }
+            'echo REAL-SHELL-OK; exit' | docker exec -i @u -w $c.Workdir "fresh-real-$($c.Name)" bash -l | Out-Host
+            Write-Host '::endgroup::'
+            Invoke-RealDockerScenario "REAL docker.exe, Linux container $($c.Name): terminal tab" `
+                $id $c.Workdir $c.User $c.Prompt
+            docker rm -f "fresh-real-$($c.Name)" 2>$null | Out-Null
+        }
+    } finally {
+        docker context use default | Out-Host
+    }
+} else {
+    $results.Add([pscustomobject]@{ Scenario = 'REAL docker.exe, Linux container: terminal tab'; Result = 'SETUP FAILED (no Linux engine in WSL 2)' })
+}
+$env:PATH = $savedPath
 
 Write-Host "`n===== Results"
 $results | Format-Table -AutoSize | Out-String | Write-Host

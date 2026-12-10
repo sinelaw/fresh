@@ -20,6 +20,7 @@
 
 use super::colors::TerminalColors;
 use super::graphics::GraphicsHost;
+use super::place::ShellPlace;
 use super::term::TerminalState;
 use crate::services::async_bridge::AsyncBridge;
 use crate::services::authority::TerminalWrapper;
@@ -110,11 +111,11 @@ pub struct TerminalHandle {
     rows: u16,
     /// Working directory used for the terminal
     cwd: Option<std::path::PathBuf>,
-    /// Whether the PTY child runs on this host in `cwd` (the local
-    /// authority). `false` for `manages_cwd` wrappers (docker/ssh): their
-    /// child is the local `docker`/`ssh` client, so its `/proc` cwd and any
-    /// cwd it reports say nothing about the shell on the other side.
-    cwd_is_local: bool,
+    /// Where its shell runs: here, as the PTY's child, or elsewhere through
+    /// a `manages_cwd` wrapper (docker/ssh), whose child is the local
+    /// `docker`/`ssh` client, so its `/proc` cwd, foreground process and
+    /// console title say nothing about the shell on the other side.
+    place: ShellPlace,
     /// Shell executable used to spawn the terminal
     shell: String,
     /// PID of the shell child process at the head of the pty's
@@ -213,9 +214,18 @@ impl TerminalHandle {
     /// even though `python3` never emits an OSC title sequence.
     ///
     /// Only implemented on Linux (via `/proc/<pgid>/comm`); returns `None`
-    /// elsewhere so callers fall back to the OSC title or default name.
+    /// elsewhere so callers fall back to the OSC title or default name, and
+    /// for a shell elsewhere, whose foreground here is only its client.
     pub fn foreground_process_name(&self) -> Option<String> {
+        if !self.place.is_here() {
+            return None;
+        }
         foreground_process_name(self.master_fd?)
+    }
+
+    /// Where its shell runs.
+    pub fn place(&self) -> &ShellPlace {
+        &self.place
     }
 
     /// Get current dimensions
@@ -235,7 +245,7 @@ impl TerminalHandle {
     /// `manages_cwd` wrapper (docker/ssh), whose child is a local client
     /// and not the shell.
     pub fn current_working_dir(&self) -> Option<std::path::PathBuf> {
-        if !self.cwd_is_local {
+        if !self.place.is_here() {
             return self.cwd.clone();
         }
         #[cfg(target_os = "linux")]
@@ -408,6 +418,7 @@ impl TerminalManager {
         backing_path: Option<std::path::PathBuf>,
         backing_mode: BackingMode,
         terminal_wrapper: crate::services::authority::TerminalWrapper,
+        place_label: &str,
         env_delta: crate::services::env_provider::EnvDelta,
         extra_env: HashMap<String, String>,
     ) -> Result<TerminalId, String> {
@@ -422,6 +433,7 @@ impl TerminalManager {
             backing_path,
             backing_mode,
             terminal_wrapper,
+            place_label,
             env_delta,
             extra_env,
         )?;
@@ -448,6 +460,7 @@ impl TerminalManager {
         backing_path: Option<std::path::PathBuf>,
         backing_mode: BackingMode,
         terminal_wrapper: TerminalWrapper,
+        place_label: &str,
         env_delta: crate::services::env_provider::EnvDelta,
         extra_env: HashMap<String, String>,
     ) -> Result<TerminalHandle, String> {
@@ -470,19 +483,28 @@ impl TerminalManager {
             let wt_id = wt_id.clone();
             Arc::new(move || notify_redraw(bridge.as_ref(), &wt_id))
         };
+        // `place_label` names where a relaying wrapper's shell runs (the
+        // authority's label).
+        let place = ShellPlace::of(
+            terminal_wrapper.manages_cwd,
+            &terminal_wrapper.command,
+            place_label,
+        );
         let (pty_pair, host_colors) = open_pty(
-            terminal_wrapper.pty.as_ref().map(|host| (host, redraw)),
+            terminal_wrapper
+                .pty
+                .as_ref()
+                .map(|host| (host, redraw, &place)),
             cols,
             rows,
             px_width,
             px_height,
         )?;
-        let cwd_is_local = !terminal_wrapper.manages_cwd;
 
         // OSC 7577: the token must stay on this machine, with this user.
         // Not on Windows, where pids can't be checked against the pane.
         let program_resume_token = (self.program_resume
-            && cwd_is_local
+            && place.is_here()
             && cfg!(not(windows))
             && !crate::services::program_resume::crosses_boundary(
                 &terminal_wrapper.command,
@@ -520,7 +542,7 @@ impl TerminalManager {
         terminal_state.set_graphics_host(self.graphics.clone());
         let answered_here = host_colors.is_none();
         terminal_state.set_colors(host_colors.unwrap_or_else(|| self.colors.clone()));
-        terminal_state.set_remote_program(!cwd_is_local);
+        terminal_state.set_remote_program(!place.is_here());
         if let Some(token) = program_resume_token {
             let mut tracker = crate::services::program_resume::ResumeTracker::new(token);
             // portable-pty runs the child under `setsid`.
@@ -628,7 +650,7 @@ impl TerminalManager {
             cols,
             rows,
             cwd,
-            cwd_is_local,
+            place,
             shell,
             pid: child_pid,
             master_fd,
@@ -720,6 +742,7 @@ pub(super) fn open_pty(
     host: Option<(
         &crate::services::authority::PtyHost,
         crate::services::authority::Redraw,
+        &ShellPlace,
     )>,
     cols: u16,
     rows: u16,
@@ -733,9 +756,9 @@ pub(super) fn open_pty(
         pixel_height,
     };
     match host {
-        Some((host, redraw)) => host
+        Some((host, redraw, place)) => host
             .0
-            .openpty(size, redraw)
+            .openpty(size, redraw, place)
             .map(|(pair, colors)| (pair, Some(colors))),
         None => native_pty_system().openpty(size).map(|pair| (pair, None)),
     }

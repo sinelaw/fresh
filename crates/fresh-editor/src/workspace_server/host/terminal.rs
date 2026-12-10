@@ -28,7 +28,7 @@
 //! terminal's state is read ([`State`]) by the process's rules
 //! ([`Detection`]). Every client shows that one reading.
 
-use crate::services::terminal::{PaneColors, TerminalColors, TerminalState};
+use crate::services::terminal::{PaneColors, Relay, ShellPlace, TerminalColors, TerminalState};
 use crate::workspace_server::host::detection::{Detection, Question, Rules};
 use crate::workspace_server::host::hub::Room;
 use crate::workspace_server::protocol::msg;
@@ -328,6 +328,8 @@ struct Term {
     /// The command that takes an agent up again where it left off (its
     /// conversation), to run when the server starts again.
     resume: Option<String>,
+    /// Where its shell runs: its program, or a client reaching it.
+    place: ShellPlace,
 }
 
 impl Term {
@@ -339,6 +341,7 @@ impl Term {
             name: self.name.clone(),
             command: self.command.clone(),
             resume: self.resume.clone(),
+            relay: self.place.relay().cloned(),
             title: self.title(&o.screen),
             state: r.state,
             bells: o.screen.bells(),
@@ -350,24 +353,31 @@ impl Term {
         }
     }
 
-    /// What runs, as its tab reads: the program in the foreground, and the
-    /// title it set (the editor's terminal tabs read the same).
+    /// What runs, as its tab reads: the program in the foreground (for a
+    /// shell elsewhere, its place), and the title it set (the editor's
+    /// terminal tabs read the same, [`ShellPlace::tab_title`]).
     fn title(&self, screen: &TerminalState) -> String {
         use crate::services::terminal_title::sanitize_title;
         #[cfg(unix)]
         let program = self
-            .master
-            .lock()
-            .unwrap()
-            .as_ref()
-            .and_then(|m| m.as_raw_fd())
+            .place
+            .is_here()
+            .then(|| {
+                self.master
+                    .lock()
+                    .unwrap()
+                    .as_ref()
+                    .and_then(|m| m.as_raw_fd())
+            })
+            .flatten()
             .and_then(crate::services::terminal::manager::foreground_process_name)
             .map(|n| sanitize_title(&n))
             .filter(|n| !n.is_empty());
         #[cfg(not(unix))]
         let program: Option<String> = None;
         let osc = Some(sanitize_title(screen.title())).filter(|t| !t.is_empty());
-        crate::app::terminal::combine_terminal_title(program.as_deref(), osc.as_deref())
+        self.place
+            .tab_title(program.as_deref(), osc.as_deref())
             .unwrap_or_default()
     }
 }
@@ -380,6 +390,8 @@ pub struct Snapshot {
     pub name: String,
     pub command: Option<String>,
     pub resume: Option<String>,
+    /// Where its shell runs, when its program is a client reaching it.
+    pub relay: Option<Relay>,
     pub title: String,
     pub state: State,
     pub bells: u64,
@@ -405,7 +417,7 @@ impl Snapshot {
     pub fn json(&self) -> Value {
         json!({
             "id": self.id, "name": self.name, "command": self.command, "agent": self.agent(),
-            "resume": self.resume,
+            "resume": self.resume, "relay": self.relay,
             "title": self.title, "state": self.state.as_str(), "bells": self.bells,
             "question": self.question.as_ref().map(Question::json),
             "lines": self.lines, "output_at": self.output_at, "osc": self.osc,
@@ -548,11 +560,13 @@ impl Terms {
     /// environment): `command`, a command line it runs in the user's shell
     /// (none: the shell, or a program run as it is), with `resume`, the
     /// command that takes it up again later. `name` labels it (default: the
-    /// command, or "Terminal").
+    /// command, or "Terminal"); `place`, where its shell runs.
+    #[allow(clippy::too_many_arguments)]
     pub fn open_command(
         &self,
         room: Room,
         builder: portable_pty::CommandBuilder,
+        place: ShellPlace,
         size: PtySize,
         name: Option<&str>,
         command: Option<&str>,
@@ -659,6 +673,7 @@ impl Terms {
                 name,
                 command: command.map(str::to_string),
                 resume: resume.map(str::to_string),
+                place,
             },
         );
         Ok(id)

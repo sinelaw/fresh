@@ -126,8 +126,17 @@ impl Authority {
     /// The user's shell in `cwd` on the host, to be started on a PTY:
     /// interactive, or running `command` (a shell command line) and ending
     /// with it. The editor's terminal wrapper; over SSH, rooted at `cwd`
-    /// (one connection serves every folder on the host).
-    pub fn terminal(&self, cwd: &Path, command: Option<&str>) -> portable_pty::CommandBuilder {
+    /// (one connection serves every folder on the host). With it, where its
+    /// shell runs: a client the builder starts (`docker exec`, `ssh`)
+    /// reaches a place the authority's label names.
+    pub fn terminal(
+        &self,
+        cwd: &Path,
+        command: Option<&str>,
+    ) -> (
+        portable_pty::CommandBuilder,
+        crate::services::terminal::ShellPlace,
+    ) {
         let a = &self.conn.authority;
         let argv: Vec<String> = command
             .map(|c| vec!["sh".into(), "-c".into(), c.into()])
@@ -149,6 +158,8 @@ impl Authority {
             // No command: the authority's own shell.
             _ => a.terminal_command(&argv),
         };
+        let place =
+            crate::services::terminal::ShellPlace::of(w.manages_cwd, &w.command, &a.display_label);
         let mut b = portable_pty::CommandBuilder::new(&w.command);
         b.args(&w.args);
         if !w.manages_cwd {
@@ -156,7 +167,7 @@ impl Authority {
         }
         b.env("TERM", "xterm-256color");
         b.env("COLORTERM", "truecolor");
-        b
+        (b, place)
     }
 }
 
@@ -492,10 +503,16 @@ mod tests {
             &HostEnv::default(),
         )
         .unwrap();
-        let shell = argv(&a.terminal(Path::new("/w"), None));
+        let (shell, place) = a.terminal(Path::new("/w"), None);
+        let shell = argv(&shell);
         assert_eq!(shell[0], "docker", "{shell:?}");
+        // Its tab is named for the container, not for `docker`.
+        assert_eq!(
+            place.relay().map(|r| (r.place.as_str(), r.client.as_str())),
+            Some(("container dev-1", "docker"))
+        );
         assert!(shell.windows(2).any(|w| w == ["-w", "/w"]), "{shell:?}");
-        let agent = argv(&a.terminal(Path::new("/w"), Some("claude --resume")));
+        let agent = argv(&a.terminal(Path::new("/w"), Some("claude --resume")).0);
         assert_eq!(
             agent[agent.len() - 4..],
             ["dev-1", "sh", "-c", "claude --resume"],
@@ -528,8 +545,9 @@ mod tests {
     #[test]
     fn a_local_terminal_starts_in_the_workspace() {
         let a = Authority::local();
-        let b = a.terminal(Path::new("/w"), Some("echo hi"));
+        let (b, place) = a.terminal(Path::new("/w"), Some("echo hi"));
         assert_eq!(argv(&b), ["sh", "-c", "echo hi"]);
+        assert!(place.is_here());
         assert_eq!(
             b.get_cwd().map(|c| c.to_string_lossy().into_owned()),
             Some("/w".into())

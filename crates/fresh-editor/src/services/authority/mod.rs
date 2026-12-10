@@ -158,12 +158,13 @@ pub struct PtyHost(pub Arc<dyn HostPty>);
 /// the colors their panes are drawn in, which the editor draws them in, so
 /// what a program is told is what shows.
 pub trait HostPty: Send + Sync {
-    /// Open a PTY there: it, and the colors its pane is drawn in, kept
-    /// current as they change; `redraw` when they do.
+    /// Open a PTY there for a shell at `place`: it, and the colors its
+    /// pane is drawn in, kept current as they change; `redraw` when they do.
     fn openpty(
         &self,
         size: portable_pty::PtySize,
         redraw: Redraw,
+        place: &crate::services::terminal::ShellPlace,
     ) -> anyhow::Result<(
         portable_pty::PtyPair,
         crate::services::terminal::TerminalColors,
