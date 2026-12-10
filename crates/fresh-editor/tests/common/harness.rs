@@ -2987,6 +2987,27 @@ impl EditorTestHarness {
         self.terminal
             .set_cursor_position(ratatui::layout::Position::new(0, 0))?;
         self.render()?;
+        self.observed_cursor()
+    }
+
+    /// [`Self::send_key`], and where the frame it renders drew the caret, as
+    /// [`Self::render_observing_cursor`] reads it: the same signal, from the
+    /// key's own frame, without a second render of the same state. A walk
+    /// over every byte of a document pays one frame per step, not two.
+    pub fn send_key_observing_cursor(
+        &mut self,
+        code: KeyCode,
+        modifiers: KeyModifiers,
+    ) -> anyhow::Result<Option<(u16, u16)>> {
+        self.terminal
+            .set_cursor_position(ratatui::layout::Position::new(0, 0))?;
+        self.send_key(code, modifiers)?;
+        self.observed_cursor()
+    }
+
+    /// Where the last frame drew the caret (see
+    /// [`Self::render_observing_cursor`]), the sentinel set before it.
+    fn observed_cursor(&mut self) -> anyhow::Result<Option<(u16, u16)>> {
         if self.editor.hidden_caret().is_some() {
             // Parked at the caret by `render`, but hidden.
             return Ok(None);
