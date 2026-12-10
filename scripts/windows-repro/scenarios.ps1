@@ -85,6 +85,32 @@ Invoke-Scenario 'repro: terminal tab not named after the docker client' `
 Invoke-Scenario 'build log follows its newest line' `
     all_tests.exe build_log_follows_the_end_as_up_prints
 
+# The editor itself at a keyboard, in a ConPTY (interactive.py): what the
+# e2e tests above check, seen on its screen.
+python -m pip install --quiet --disable-pip-version-check pywinpty pyte | Out-Host
+function Invoke-Interactive {
+    param([string]$Name, [string]$Scenario)
+    Write-Host "::group::$Name"
+    $p = Start-Process -FilePath python -WorkingDirectory $repo -NoNewWindow -PassThru -ArgumentList @(
+        (Join-Path $PSScriptRoot 'interactive.py'),
+        '--fresh', (Join-Path $Bin 'fresh.exe'),
+        '--fake', (Join-Path $repo 'target\debug\fake-devcontainer.exe'),
+        '--lsp-bin', (Join-Path $repo 'scripts\fake-lsp\bin'),
+        $Scenario)
+    $null = $p.Handle
+    if ($p.WaitForExit($scenarioTimeoutMs)) {
+        $got = if ($p.ExitCode -eq 0) { 'PASS' } else { 'FAIL' }
+    } else {
+        taskkill /T /F /PID $p.Id | Out-Host
+        $got = 'FAIL (timed out)'
+    }
+    Write-Host '::endgroup::'
+    $results.Add([pscustomobject]@{ Scenario = $Name; Result = $got })
+}
+Invoke-Interactive 'interactive: LSP paths under a subfolder workspaceMount' lsp-subfolder
+Invoke-Interactive 'interactive: build log follows up' build-log
+Invoke-Interactive 'interactive: a growing file followed, left, followed again' follow-file
+
 # 6. Control: the attach itself, which resolves `docker` on the process PATH.
 Invoke-Scenario 'control: attach only, no terminal' `
     all_tests.exe attach_via_fake_devcontainer_lands_container_authority

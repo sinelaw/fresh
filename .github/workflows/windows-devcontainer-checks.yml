@@ -1,8 +1,9 @@
 # Windows dev-container checks on a real Windows runner: the dev-container
 # e2e tests (terminal after attach, rebuild, build log, cancel) and controls,
-# run by scripts/windows-repro/scenarios.ps1. The main CI runs Windows tests
+# and the editor driven at a keyboard in a ConPTY (interactive.py), run by
+# scripts/windows-repro/scenarios.ps1. The main CI runs Windows tests
 # only on master, so this runs them for pull requests that touch what they
-# cover. The test binaries are cached by a hash of the Rust sources, so a
+# cover. The test binaries are cached by a hash of the Rust sources and this file, so a
 # change that only edits scripts/windows-repro/ skips the build.
 name: Windows dev-container checks
 
@@ -76,7 +77,7 @@ jobs:
           path: |
             repro-bin
             target/debug/fake-devcontainer.exe
-          key: win-repro-bins-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'crates/**') }}
+          key: win-repro-bins-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'crates/**', '.github/workflows/windows-devcontainer-checks.yml') }}
 
       - name: Cache Cargo build
         if: steps.bins.outputs.cache-hit != 'true'
@@ -98,6 +99,10 @@ jobs:
             if ($m.target.name -eq 'all_tests') { Copy-Item $m.executable repro-bin\all_tests.exe }
             if ($m.target.name -eq 'fresh' -and $m.target.kind -contains 'lib') { Copy-Item $m.executable repro-bin\lib_tests.exe }
           }
+          # The editor itself, for the interactive scenarios (interactive.py).
+          cargo build --locked -p fresh-editor --features test-fakes --bin fresh
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Copy-Item target\debug\fresh.exe repro-bin\fresh.exe
           Get-ChildItem repro-bin, target\debug\fake-devcontainer.exe | Format-Table Name, Length
 
       - name: Save test binaries
