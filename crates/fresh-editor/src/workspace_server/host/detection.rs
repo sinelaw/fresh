@@ -82,8 +82,17 @@ impl Question {
 
 impl Rules {
     pub(crate) fn builtin() -> Self {
-        let blocked: Vec<String> = BUILTIN.iter().map(|s| s.to_string()).collect();
-        let (blocked, compiled, _) = compile(blocked);
+        // Compiled once for the process: they never change, and compiling
+        // them was most of what starting a workspace server cost (every
+        // editor, every test harness). A compiled `Regex` is shared, not
+        // copied, by `clone`.
+        static COMPILED: std::sync::LazyLock<(Vec<String>, Vec<Regex>)> =
+            std::sync::LazyLock::new(|| {
+                let (blocked, compiled, _) =
+                    compile(BUILTIN.iter().map(|s| s.to_string()).collect());
+                (blocked, compiled)
+            });
+        let (blocked, compiled) = COMPILED.clone();
         Rules {
             version: BUILTIN_VERSION,
             source: "built-in",

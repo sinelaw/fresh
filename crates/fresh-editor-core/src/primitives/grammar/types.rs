@@ -530,18 +530,27 @@ impl GrammarRegistry {
         // Load pre-compiled syntax set (defaults + embedded grammars) from
         // build-time packdump. This avoids the expensive into_builder() + build()
         // cycle at runtime (~12s → ~300ms).
-        tracing::info!("defaults_only: loading pre-compiled syntax packdump...");
-        let syntax_set: SyntaxSet = syntect::dumps::from_uncompressed_data(default_packdump())
-            .expect("Failed to load pre-compiled syntax packdump");
-        tracing::info!(
-            "defaults_only: loaded ({} syntaxes)",
-            syntax_set.syntaxes().len()
-        );
+        //
+        // Read once for the process and shared: it never changes, a set is
+        // never changed in place (a rebuild clones it into a builder), and
+        // reading it was most of what each editor and workspace server cost
+        // to start.
+        static PACKDUMP: std::sync::LazyLock<Arc<SyntaxSet>> = std::sync::LazyLock::new(|| {
+            tracing::info!("defaults_only: loading pre-compiled syntax packdump...");
+            let syntax_set: SyntaxSet = syntect::dumps::from_uncompressed_data(default_packdump())
+                .expect("Failed to load pre-compiled syntax packdump");
+            tracing::info!(
+                "defaults_only: loaded ({} syntaxes)",
+                syntax_set.syntaxes().len()
+            );
+            Arc::new(syntax_set)
+        });
+        let syntax_set = Arc::clone(&PACKDUMP);
         let grammar_sources = Self::build_grammar_sources_from_syntax_set(&syntax_set);
         let filename_scopes = Self::build_filename_scopes();
         let extra_extensions = Self::build_extra_extensions();
         let mut registry = Self {
-            syntax_set: Arc::new(syntax_set),
+            syntax_set,
             user_extensions: extra_extensions,
             filename_scopes,
             loaded_grammar_paths: Vec::new(),
