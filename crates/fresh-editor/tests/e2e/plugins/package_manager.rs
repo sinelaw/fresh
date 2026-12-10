@@ -230,9 +230,9 @@ globalThis.sample_cmd = function() { editor.setStatus("Sample plugin works!"); }
         .send_key(KeyCode::Enter, KeyModifiers::NONE)
         .unwrap();
 
-    // Wait for the URL prompt to appear
+    // Wait for the install dialog's field
     harness
-        .wait_until(|h| h.screen_to_string().contains("or local folder"))
+        .wait_until(|h| h.screen_to_string().contains("Source: ["))
         .unwrap();
 
     // Enter the local git repo path as the URL
@@ -260,7 +260,7 @@ globalThis.sample_cmd = function() { editor.setStatus("Sample plugin works!"); }
     assert!(
         screen.contains("Install")
             || screen.contains("sample")
-            || screen.contains("or local folder")
+            || screen.contains("Source: [")
             || screen.contains("Failed"),
         "Should show install progress or result. Screen: {}",
         screen
@@ -839,9 +839,9 @@ globalThis.beta_cmd = function() { editor.setStatus("Beta plugin works!"); };
         .send_key(KeyCode::Enter, KeyModifiers::NONE)
         .unwrap();
 
-    // Wait for the URL prompt
+    // Wait for the install dialog's field
     harness
-        .wait_until(|h| h.screen_to_string().contains("or local folder"))
+        .wait_until(|h| h.screen_to_string().contains("Source: ["))
         .unwrap();
 
     // Enter monorepo URL with subpath fragment (note: # for subpath)
@@ -1192,9 +1192,9 @@ editor.debug("Bundle test plugin 2 loaded!");
         .send_key(KeyCode::Enter, KeyModifiers::NONE)
         .unwrap();
 
-    // Wait for the URL prompt to appear
+    // Wait for the install dialog's field
     harness
-        .wait_until(|h| h.screen_to_string().contains("or local folder"))
+        .wait_until(|h| h.screen_to_string().contains("Source: ["))
         .unwrap();
 
     // Enter the local bundle directory path (not git, just a local path)
