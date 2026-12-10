@@ -1964,6 +1964,66 @@ fn test_pkg_install_url_dialog_fits_the_terminal() {
 /// Text unique to the package browser being on screen (the filter bar).
 const PKG_BROWSER_MARKER: &str = "Bundles";
 
+/// The package browser's header is made of widgets: its **Install from
+/// URL…** button opens the Install from URL dialog from the keyboard (it is
+/// in the browser's Tab order, after Sync), and a click on a filter button
+/// applies that filter.
+#[test]
+fn test_pkg_browser_header_buttons_work_by_key_and_click() {
+    let env = setup_pkg_ui_env(
+        r#"{
+            "plugin-alpha": {"description": "Alpha plugin", "repository": "https://example.com/alpha", "keywords": []}
+        }"#,
+    );
+    let _guard = env.repo.change_to_repo_dir();
+
+    let mut harness = EditorTestHarness::with_shared_dir_context(
+        120,
+        35,
+        Default::default(),
+        env.repo.path.clone(),
+        env.dir_context.clone(),
+    )
+    .unwrap();
+
+    run_palette_command(&mut harness, "Package: Packages");
+    harness
+        .wait_until(|h| {
+            let s = h.screen_to_string();
+            s.contains(PKG_BROWSER_MARKER) && s.contains("plugin-alpha")
+        })
+        .unwrap();
+    assert!(
+        harness.screen_to_string().contains("Install from URL…"),
+        "the header offers Install from URL. Screen:\n{}",
+        harness.screen_to_string()
+    );
+
+    // A click on Installed filters the list down to what is installed:
+    // nothing, so the registry's package goes away.
+    let (col, row) = harness
+        .find_text_on_screen("[ Installed ]")
+        .expect("the Installed filter button is on screen");
+    harness.mouse_click(col + 2, row).unwrap();
+    harness
+        .wait_until(|h| !h.screen_to_string().contains("plugin-alpha"))
+        .unwrap();
+
+    // From the list, Tab reaches Sync and then Install from URL… (the
+    // filtered list has no package, so no action buttons come first).
+    harness.send_key(KeyCode::Tab, KeyModifiers::NONE).unwrap();
+    harness.send_key(KeyCode::Tab, KeyModifiers::NONE).unwrap();
+    harness
+        .wait_until(|h| h.screen_to_string().contains("Enter Install from URL"))
+        .unwrap();
+    harness
+        .send_key(KeyCode::Enter, KeyModifiers::NONE)
+        .unwrap();
+    harness
+        .wait_until(|h| h.screen_to_string().contains("Source: ["))
+        .unwrap();
+}
+
 /// `Package: Install from URL` must upgrade a package that is already
 /// installed, rather than refusing with "already installed", and the running
 /// session must pick up the new code — not just the files on disk.

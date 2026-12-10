@@ -1297,7 +1297,7 @@ impl Editor {
             .panels_for_buffer(buffer_id)
             .into_iter()
             .filter_map(|pk| self.widget_registry.get(&pk))
-            .find_map(|p| crate::widgets::find_widget_by_key(&p.spec, key))
+            .find_map(|p| find_keyed_widget(&p.spec, key))
             .and_then(crate::view::shell::widgets::node_key_of)
         else {
             tracing::debug!("ScrollToWidget: no widget {key:?} in buffer {buffer_id:?}");
@@ -4545,5 +4545,57 @@ mod tests {
             active_state.compose_width, None,
             "compose_width must NOT land on the (different) active buffer",
         );
+    }
+}
+
+/// The widget in `spec` whose `key` is `target`, of any kind.
+///
+/// `scrollToWidget` names a place on the page, and a place need not be a
+/// control: a card's frame, a section's rule or a heading's row are where a
+/// page is scrolled *to* as often as a button is. `find_widget_by_key` only
+/// matches the focusable leaves (it answers "which control does this action
+/// go to"), so a keyed divider or spacer was silently not found.
+fn find_keyed_widget<'a>(
+    spec: &'a fresh_core::api::WidgetSpec,
+    target: &str,
+) -> Option<&'a fresh_core::api::WidgetSpec> {
+    if target.is_empty() {
+        return None;
+    }
+    if spec.key() == Some(target) {
+        return Some(spec);
+    }
+    spec.children().find_map(|c| find_keyed_widget(c, target))
+}
+
+#[cfg(test)]
+mod find_keyed_widget_tests {
+    use super::find_keyed_widget;
+    use fresh_core::api::WidgetSpec;
+
+    fn spec(v: serde_json::Value) -> WidgetSpec {
+        serde_json::from_value(v).expect("a valid widget spec")
+    }
+
+    /// A page is scrolled to places that are not controls — here the row
+    /// a heading sits on, marked by a keyed spacer — as well as to buttons.
+    #[test]
+    fn finds_a_keyed_widget_that_is_not_a_control() {
+        let page = spec(serde_json::json!({
+            "kind": "col",
+            "children": [
+                { "kind": "row", "children": [
+                    { "kind": "spacer", "cols": 1, "key": "top" }
+                ] },
+                { "kind": "divider", "ch": "─", "key": "rule" },
+                { "kind": "button", "label": "Go", "key": "go" }
+            ]
+        }));
+        for key in ["top", "rule", "go"] {
+            let found = find_keyed_widget(&page, key).map(|w| w.key());
+            assert_eq!(found, Some(Some(key)), "{key} is found");
+        }
+        assert!(find_keyed_widget(&page, "missing").is_none());
+        assert!(find_keyed_widget(&page, "").is_none());
     }
 }

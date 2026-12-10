@@ -11,10 +11,13 @@ import {
   col,
   divider,
   endRow,
+  flexSpacer,
   FloatingWidgetPanel,
   label,
+  row,
   spacer,
   text,
+  wrappingRow,
 } from "./lib/widgets.ts";
 
 /**
@@ -2462,6 +2465,7 @@ type FocusTarget =
   | { type: "filter"; index: number }  // 0=All, 1=Installed, 2=Plugins, 3=Themes, 4=Languages, 5=Bundles
   | { type: "sync" }
   | { type: "search" }
+  | { type: "install-url" }  // Install from URL… in the header
   | { type: "list" }  // Package list (use arrows to navigate)
   | { type: "action"; index: number };  // Action buttons for selected package
 
@@ -2483,15 +2487,23 @@ interface PkgManagerState {
   // Buffer group fields
   groupId: number | null;
   panelBuffers: Record<string, number>;
-  /** Widget panels owned by the pkg manager. The list panel hosts a
-   * `List` widget (one row per package) so the host owns selection
-   * highlight, scroll, click-to-select, mouse wheel, and PageUp/Down.
-   * The footer panel hosts a `HintBar` widget (the Navigate / Tab /
-   * Search / Esc cheat-sheet). Header and detail panels still use
-   * `setPanelContent` since their UI shape spans cross-panel focus
-   * (filter / sync / search / action buttons) which is a larger
-   * redesign. */
+  /** Widget panels owned by the pkg manager, one per pane of the
+   * buffer group:
+   * - header: the title with Sync and Install from URL…, the search
+   *   field and the filter buttons;
+   * - list: a `List` widget (one row per package), so the host owns
+   *   selection highlight, scroll, click-to-select, wheel and PageUp/Down;
+   * - detail: the selected package, as labels and its action buttons;
+   * - footer: a `HintBar` (the Navigate / Tab / Search / Esc cheat-sheet).
+   *
+   * Tab order runs across the panes in reading order (Sync → Install
+   * from URL… → search → filters → list → actions), so focus is the
+   * plugin's: `pkgState.focus` says which control has it, and every
+   * render hands the header and detail panels the matching widget key
+   * (`syncPanelFocus`). */
+  headerPanel: WidgetPanel | null;
   listPanel: WidgetPanel | null;
+  detailPanel: WidgetPanel | null;
   footerPanel: WidgetPanel | null;
 }
 
@@ -2509,77 +2521,10 @@ const pkgState: PkgManagerState = {
   viewportHeight: 24,
   groupId: null,
   panelBuffers: {},
+  headerPanel: null,
   listPanel: null,
+  detailPanel: null,
   footerPanel: null,
-};
-
-// Theme-aware color configuration
-// Maps UI elements to theme keys with RGB fallbacks
-interface ThemeColor {
-  fg?: { theme?: string; rgb: [number, number, number] };
-  bg?: { theme?: string; rgb: [number, number, number] };
-}
-
-const pkgTheme: Record<string, ThemeColor> = {
-  // Headers and titles
-  header: { fg: { theme: "syntax.keyword", rgb: [100, 180, 255] } },
-  sectionTitle: { fg: { theme: "syntax.function", rgb: [180, 140, 80] } },
-
-  // Package items
-  installed: { fg: { theme: "syntax.string", rgb: [100, 200, 120] } },
-  available: { fg: { theme: "editor.fg", rgb: [200, 200, 210] } },
-  selected: {
-    fg: { theme: "ui.menu_active_fg", rgb: [255, 255, 255] },
-    bg: { theme: "ui.menu_active_bg", rgb: [50, 80, 120] }
-  },
-
-  // Descriptions and details
-  description: { fg: { theme: "syntax.comment", rgb: [140, 140, 150] } },
-  infoRow: { fg: { theme: "editor.fg", rgb: [180, 180, 190] } },
-  infoLabel: { fg: { theme: "syntax.comment", rgb: [120, 120, 130] } },
-  infoValue: { fg: { theme: "editor.fg", rgb: [200, 200, 210] } },
-
-  // UI elements
-  separator: { fg: { rgb: [60, 60, 65] } },
-  divider: { fg: { rgb: [50, 50, 55] } },
-  help: { fg: { theme: "syntax.comment", rgb: [100, 100, 110] } },
-  emptyState: { fg: { theme: "syntax.comment", rgb: [120, 120, 130] } },
-
-  // Filter buttons
-  filterActive: {
-    fg: { rgb: [255, 255, 255] },
-    bg: { theme: "syntax.keyword", rgb: [60, 100, 160] }
-  },
-  filterInactive: {
-    fg: { rgb: [160, 160, 170] },
-  },
-  filterFocused: {
-    fg: { rgb: [255, 255, 255] },
-    bg: { rgb: [80, 80, 90] }
-  },
-
-  // Action buttons
-  button: {
-    fg: { rgb: [180, 180, 190] },
-  },
-  buttonFocused: {
-    fg: { rgb: [255, 255, 255] },
-    bg: { theme: "syntax.keyword", rgb: [60, 110, 180] }
-  },
-
-  // Search box - distinct input field appearance
-  searchBox: {
-    fg: { rgb: [200, 200, 210] },
-    bg: { rgb: [40, 42, 48] }
-  },
-  searchBoxFocused: {
-    fg: { rgb: [255, 255, 255] },
-    bg: { theme: "syntax.keyword", rgb: [60, 110, 180] }
-  },
-
-  // Status indicators
-  statusOk: { fg: { rgb: [100, 200, 120] } },
-  statusUpdate: { fg: { rgb: [220, 180, 80] } },
 };
 
 // Define pkg-manager mode with arrow key navigation. ↑/↓ step over the
@@ -2596,20 +2541,6 @@ editor.defineMode(
     ["S-Tab", "pkg_prev_button"],
     ["Escape", "pkg_back_or_close"],
     ["/", "pkg_search"],
-  ],
-  true // read-only
-);
-
-// Define pkg-detail mode for package details view
-editor.defineMode(
-  "pkg-detail",
-  [
-    ["Up", "pkg_scroll_up"],
-    ["Down", "pkg_scroll_down"],
-    ["Return", "pkg_activate"],
-    ["Tab", "pkg_next_button"],
-    ["S-Tab", "pkg_prev_button"],
-    ["Escape", "pkg_back_or_close"],
   ],
   true // read-only
 );
@@ -2866,7 +2797,6 @@ function formatNumber(n: number | undefined): string {
 
 // Layout constants
 const LIST_WIDTH = 36;
-const DETAIL_WIDTH = 50;
 
 /** The list pane's width: 40% of the screen (the layout's split), at most
  *  `LIST_WIDTH`. The rows used to be laid out for `LIST_WIDTH` whatever the
@@ -2876,22 +2806,40 @@ function listWidth(): number {
   return Math.max(20, Math.min(LIST_WIDTH, Math.floor(screen * 0.4)));
 }
 
-/** The width detail text wraps at: the rest of the screen, at most
- *  `DETAIL_WIDTH`. Lines longer than the pane were cut off, not wrapped. */
-function detailWidth(): number {
-  const screen = editor.getScreenSize()?.width ?? 88;
-  return Math.max(24, Math.min(DETAIL_WIDTH, screen - listWidth() - 3));
+/** The browser's filters, in the order their buttons show. */
+const PKG_FILTERS = [
+  ["all", "All"],
+  ["installed", "Installed"],
+  ["plugins", "Plugins"],
+  ["themes", "Themes"],
+  ["languages", "Languages"],
+  ["bundles", "Bundles"],
+] as const;
+
+/** The widget key of the control a focus target names; `""` for the list,
+ *  which lives in a panel of its own and has no key in the others. */
+function pkgFocusKey(target: FocusTarget): string {
+  switch (target.type) {
+    case "search": return "pkg-search";
+    case "filter": return `pkg-filter-${target.index}`;
+    case "sync": return "pkg-sync";
+    case "install-url": return "pkg-install-url";
+    case "action": return `pkg-action-${target.index}`;
+    case "list": return "";
+  }
 }
 
-/**
- * Helper to check if a button is focused
- */
-function isButtonFocused(type: FocusTarget["type"], index?: number): boolean {
-  if (pkgState.focus.type !== type) return false;
-  if (index !== undefined && "index" in pkgState.focus) {
-    return pkgState.focus.index === index;
-  }
-  return true;
+/** The focus target a header or detail widget key names, the inverse of
+ *  `pkgFocusKey`; null for a key that is none of the browser's controls. */
+function pkgFocusTargetOf(key: string): FocusTarget | null {
+  if (key === "pkg-search") return { type: "search" };
+  if (key === "pkg-sync") return { type: "sync" };
+  if (key === "pkg-install-url") return { type: "install-url" };
+  const filter = /^pkg-filter-(\d+)$/.exec(key);
+  if (filter) return { type: "filter", index: Number(filter[1]) };
+  const action = /^pkg-action-(\d+)$/.exec(key);
+  if (action) return { type: "action", index: Number(action[1]) };
+  return null;
 }
 
 /**
@@ -2921,98 +2869,40 @@ function getActionButtons(): string[] {
   }
 }
 
-/**
- * Word-wrap text to fit within a given width
- */
-function wrapText(text: string, maxWidth: number): string[] {
-  const words = text.split(/\s+/);
-  const lines: string[] = [];
-  let currentLine = "";
-
-  for (const word of words) {
-    if (currentLine.length + word.length + 1 <= maxWidth) {
-      currentLine += (currentLine ? " " : "") + word;
-    } else {
-      if (currentLine) lines.push(currentLine);
-      currentLine = word.length > maxWidth ? word.slice(0, maxWidth - 1) + "…" : word;
-    }
-  }
-  if (currentLine) lines.push(currentLine);
-  return lines.length > 0 ? lines : [""];
-}
-
-/**
- * Build virtual buffer entries for the package manager (split-view layout)
- */
-function utf8ByteLength(str: string): number {
-  let bytes = 0;
-  for (let i = 0; i < str.length; i++) {
-    const code = str.charCodeAt(i);
-    if (code < 0x80) {
-      bytes += 1;
-    } else if (code < 0x800) {
-      bytes += 2;
-    } else if (code >= 0xD800 && code <= 0xDBFF) {
-      // Surrogate pair = 4 bytes, skip low surrogate
-      bytes += 4;
-      i++;
-    } else {
-      bytes += 3;
-    }
-  }
-  return bytes;
-}
-
-/** A clickable span in the header or detail panel: buffer row, byte columns
- *  `[start, end)`, and what a click there focuses and activates. */
-interface ClickTarget {
-  row: number;
-  start: number;
-  end: number;
-  focus: FocusTarget;
-}
-/** Rebuilt with the header; read by the `mouse_click` handler. */
-let headerClickTargets: ClickTarget[] = [];
-/** Rebuilt with the detail panel; read by the `mouse_click` handler. */
-let detailClickTargets: ClickTarget[] = [];
-
-function buildPkgHeaderEntries(): TextPropertyEntry[] {
-  const entries: TextPropertyEntry[] = [];
-  const targets: ClickTarget[] = [];
-  entries.push({ text: " Packages\n", properties: { type: "header" } });
-  // Search bar
-  const searchFocused = pkgState.focus.type === "search";
-  const searchLeft = searchFocused ? "[" : " ";
-  const searchRight = searchFocused ? "]" : " ";
-  const searchVal = pkgState.searchQuery || "";
-  const searchLine = ` Search: ${searchLeft}${searchVal.padEnd(30)}${searchRight}`;
-  entries.push({ text: searchLine + "\n", properties: { type: "search-input", focused: searchFocused } });
-  targets.push({ row: 1, start: 0, end: utf8ByteLength(searchLine), focus: { type: "search" } });
-  // Filter bar. The active filter is marked with `•` so it can be told
-  // apart from the focused one (which gets the brackets).
-  const filters = ["All", "Installed", "Plugins", "Themes", "Languages", "Bundles"];
-  let filterLine = " ";
-  for (let i = 0; i < filters.length; i++) {
-    const isActive = pkgState.filter === filters[i].toLowerCase();
-    const isFocused = pkgState.focus.type === "filter" && pkgState.focus.index === i;
-    const lb = isFocused ? "[" : " ";
-    const rb = isFocused ? "]" : " ";
-    const label = isActive ? `•${filters[i]}` : ` ${filters[i]}`;
-    const start = utf8ByteLength(filterLine);
-    filterLine += `${lb}${label} ${rb}`;
-    targets.push({ row: 2, start, end: utf8ByteLength(filterLine), focus: { type: "filter", index: i } });
-    filterLine += " ";
-  }
-  const syncFocused = pkgState.focus.type === "sync";
-  const sl = syncFocused ? "[" : " ";
-  const sr = syncFocused ? "]" : " ";
-  filterLine += "  ";
-  const syncStart = utf8ByteLength(filterLine);
-  filterLine += `${sl} Sync ${sr}`;
-  targets.push({ row: 2, start: syncStart, end: utf8ByteLength(filterLine), focus: { type: "sync" } });
-  entries.push({ text: filterLine + "\n", properties: { type: "filter-bar" } });
-  headerClickTargets = targets;
-  return entries;
+/** The header pane: the title with Sync and Install from URL…, the search
+ *  field, and the filter buttons. The filters wrap onto the header's last
+ *  row when the terminal is too narrow for them on one. Focus is not part
+ *  of the spec: it is handed over by key afterwards (`syncPanelFocus`). */
+function pkgHeaderSpec(): WidgetSpec {
+  const filters: WidgetSpec[] = [];
+  PKG_FILTERS.forEach(([id, name], i) => {
+    if (i > 0) filters.push(spacer(1));
+    // The filter in force reads as chosen whether or not it has focus.
+    filters.push(button(name, {
+      key: pkgFocusKey({ type: "filter", index: i }),
+      intent: pkgState.filter === id ? "primary" : "normal",
+    }));
+  });
+  return col(
+    row(
+      label("Packages", { role: "title" }),
+      flexSpacer(),
+      button("Sync", { key: pkgFocusKey({ type: "sync" }) }),
+      spacer(1),
+      button("Install from URL…", { key: pkgFocusKey({ type: "install-url" }) }),
+    ),
+    // Read-only: typing goes to the search prompt (`/` or Enter here),
+    // which filters as it is typed and writes the query back to this field.
+    text({
+      key: pkgFocusKey({ type: "search" }),
+      label: "Search",
+      value: pkgState.searchQuery,
+      placeholder: "press / to search",
+      readOnly: true,
+      fullWidth: true,
+    }),
+    wrappingRow(...filters),
+  );
 }
 
 /** The one-letter kind tag shown on every row. */
@@ -3192,97 +3082,121 @@ function renderPkgList(): void {
   }
 }
 
-function buildPkgDetailEntries(): TextPropertyEntry[] {
+/** The detail pane: the selected package's name, facts and description,
+ *  any warning or error about it, and its action buttons. */
+function pkgDetailSpec(): WidgetSpec {
   const items = getFilteredItems();
-  const selectedItem = items.length > 0 && pkgState.selectedIndex < items.length
+  const item = items.length > 0 && pkgState.selectedIndex < items.length
     ? items[pkgState.selectedIndex] : null;
-  const entries: TextPropertyEntry[] = [];
-  const targets: ClickTarget[] = [];
+  if (!item) {
+    return col(label(
+      pkgState.isLoading ? "Loading packages…" : "Select a package to see its details.",
+      { role: "note", wrap: true },
+    ));
+  }
+  const blank = () => label("");
+  // A heading over its value, rather than a caption beside it: a source is
+  // one long word, which neither fits beside a caption on a narrow pane
+  // nor wraps under one. Elided at the head, since for a path or a
+  // monorepo URL the end is the part that names the package.
+  const fact = (heading: string, value: string, role: LabelRole = "plain"): WidgetSpec[] => [
+    label(heading, { role: "heading" }),
+    label(value, { role, elide: "head" }),
+  ];
 
-  if (selectedItem) {
-    entries.push({ text: selectedItem.name + "\n", properties: { type: "detail-title" } });
-    entries.push({ text: "─".repeat(Math.min(selectedItem.name.length + 2, detailWidth())) + "\n", properties: { type: "detail-sep" } });
-    // The kind is on the row for available packages (the `[P]`/`[T]`
-    // tag) but nowhere for installed ones, so state it here — it is
-    // read straight off the manifest, which every installed package
-    // has whether or not a registry lists it.
-    let metaLine = `${selectedItem.packageType} • v${selectedItem.version}`;
-    if (selectedItem.updateAvailable && selectedItem.latestVersion) {
-      metaLine += ` → v${selectedItem.latestVersion}`;
-    }
-    if (selectedItem.author) metaLine += ` • ${selectedItem.author}`;
-    if (selectedItem.license) metaLine += ` • ${selectedItem.license}`;
-    for (const line of wrapText(metaLine, detailWidth())) {
-      entries.push({ text: line + "\n", properties: { type: "detail-meta" } });
-    }
-    entries.push({ text: "\n", properties: { type: "blank" } });
-    const descText = selectedItem.description || "No description available";
-    const descLines = wrapText(descText, detailWidth());
-    for (const line of descLines) {
-      entries.push({ text: line + "\n", properties: { type: "detail-desc" } });
-    }
-    entries.push({ text: "\n", properties: { type: "blank" } });
-    if (selectedItem.keywords && selectedItem.keywords.length > 0) {
-      entries.push({ text: `Tags: ${selectedItem.keywords.slice(0, 4).join(", ")}\n`, properties: { type: "detail-tags" } });
-      entries.push({ text: "\n", properties: { type: "blank" } });
-    }
-    if (selectedItem.repository) {
-      let displayUrl = selectedItem.repository.replace(/^https?:\/\//, "").replace(/\.git$/, "");
-      // Keep the end: for a path or a monorepo URL that is the part that
-      // says which package it is.
-      const label = selectedItem.installed ? "From: " : "";
-      const room = detailWidth() - label.length;
-      if (displayUrl.length > room) displayUrl = "…" + displayUrl.slice(displayUrl.length - room + 1);
-      entries.push({ text: label + displayUrl + "\n", properties: { type: "detail-url" } });
-      entries.push({ text: "\n", properties: { type: "blank" } });
-    }
-    // A package offered by a registry other than the default says so, so
-    // nobody installs a third party's package thinking it is the official one.
-    const registrySource = selectedItem.registryEntry?.registry_source;
-    if (registrySource && registrySource !== DEFAULT_REGISTRY) {
-      let shown = registrySource.replace(/^https?:\/\//, "");
-      const room = detailWidth() - "Registry:  (third-party)".length;
-      if (shown.length > room) shown = "…" + shown.slice(shown.length - room + 1);
-      entries.push({ text: `Registry: ${shown} (third-party)\n`, properties: { type: "detail-registry" } });
-      entries.push({ text: "\n", properties: { type: "blank" } });
-    }
-    if (selectedItem.notLoaded) {
-      for (const line of wrapText("Not running: its plugin code failed to load when Fresh started, or it is disabled. Load tries again and shows any error.", detailWidth())) {
-        entries.push({
-          text: line + "\n",
-          properties: { type: "detail-error" },
-          style: { fg: "diagnostics.warning" },
-        });
-      }
-      entries.push({ text: "\n", properties: { type: "blank" } });
-    }
-    if (pkgState.error) {
-      for (const line of wrapText(pkgState.error, detailWidth())) {
-        entries.push({
-          text: line + "\n",
-          properties: { type: "detail-error" },
-          style: { fg: "diagnostics.error" },
-        });
-      }
-      entries.push({ text: "\n", properties: { type: "blank" } });
-    }
-    const actions = getActionButtons();
-    let row = entries.reduce((n, e) => n + (e.text.match(/\n/g)?.length ?? 0), 0);
-    for (let i = 0; i < actions.length; i++) {
-      const focused = pkgState.focus.type === "action" && pkgState.focus.index === i;
-      const lb = focused ? "[" : " ";
-      const rb = focused ? "]" : " ";
-      const text = `${lb} ${actions[i]} ${rb}`;
-      entries.push({ text: text + "\n", properties: { type: "action-btn", focused, btnIndex: i } });
-      targets.push({ row, start: 0, end: utf8ByteLength(text), focus: { type: "action", index: i } });
-      row++;
-    }
-  } else {
-    entries.push({ text: "Select a package\nto view details\n", properties: { type: "empty-state" } });
+  // The keyed spacer marks the title row, so a newly selected package can
+  // scroll the page to its top (a label takes no key).
+  const title = row(label(item.name, { role: "title" }), spacer(1, PKG_DETAIL_TITLE));
+  const rows: WidgetSpec[] = [title, divider()];
+  // The kind is on the row for available packages (the `[P]`/`[T]` tag)
+  // but nowhere for installed ones, so state it here — it is read straight
+  // off the manifest, which every installed package has whether or not a
+  // registry lists it.
+  let meta = `${item.packageType} • v${item.version}`;
+  if (item.updateAvailable && item.latestVersion) meta += ` → v${item.latestVersion}`;
+  if (item.author) meta += ` • ${item.author}`;
+  if (item.license) meta += ` • ${item.license}`;
+  rows.push(label(meta, { role: "note", wrap: true }), blank());
+  rows.push(label(item.description || "No description available", { wrap: true }), blank());
+
+  if (item.keywords && item.keywords.length > 0) {
+    rows.push(label(`Tags: ${item.keywords.slice(0, 4).join(", ")}`, { role: "note", wrap: true }), blank());
+  }
+  if (item.repository) {
+    rows.push(...fact("Source", item.repository.replace(/^https?:\/\//, "").replace(/\.git$/, "")), blank());
+  }
+  // A package offered by a registry other than the default says so, so
+  // nobody installs a third party's package thinking it is the official one.
+  const registrySource = item.registryEntry?.registry_source;
+  if (registrySource && registrySource !== DEFAULT_REGISTRY) {
+    rows.push(...fact("Registry (third-party)", registrySource.replace(/^https?:\/\//, ""), "warning"), blank());
   }
 
-  detailClickTargets = targets;
-  return entries;
+  if (item.notLoaded) {
+    rows.push(label(
+      "Not running: its plugin code failed to load when Fresh started, or it is disabled. Load tries again and shows any error.",
+      { role: "warning", wrap: true },
+    ), blank());
+  }
+  if (pkgState.error) {
+    rows.push(label(pkgState.error, { role: "error", wrap: true }), blank());
+  }
+
+  const actions: WidgetSpec[] = [];
+  getActionButtons().forEach((name, i) => {
+    if (i > 0) actions.push(spacer(1));
+    actions.push(button(name, {
+      key: pkgFocusKey({ type: "action", index: i }),
+      intent: name === "Uninstall" ? "danger" : i === 0 ? "primary" : "normal",
+    }));
+  });
+  if (actions.length > 0) rows.push(row(...actions));
+  return col(...rows);
+}
+
+/** Hand the header and detail panels the widget `pkgState.focus` names, and
+ *  nothing to the panel it is not in. Focus moves across the panes (Tab goes
+ *  from Sync to the list to the action buttons), so it is the plugin's to
+ *  say; each panel only draws it. */
+function syncPanelFocus(): void {
+  const key = pkgFocusKey(pkgState.focus);
+  const inDetail = pkgState.focus.type === "action";
+  pkgState.headerPanel?.setFocusKey(inDetail ? "" : key);
+  pkgState.detailPanel?.setFocusKey(inDetail ? key : "");
+  // The detail pane is a page the host scrolls; on a short terminal the
+  // buttons sit below its window, so bring the focused one into view.
+  const detailBufferId = pkgState.panelBuffers["detail"];
+  if (inDetail && typeof detailBufferId === "number") {
+    editor.scrollToWidget(detailBufferId, key, "minimal");
+  }
+}
+
+/** The detail page's title row, the top of the page. */
+const PKG_DETAIL_TITLE = "pkg-detail-title";
+/** The package the detail page shows, so a new one starts at its top. */
+let pkgDetailShown: string | null = null;
+
+/** Render the header and detail panels from the current state. */
+function renderPkgHeaderAndDetail(): void {
+  if (pkgState.headerPanel !== null) {
+    pkgState.headerPanel.set(pkgHeaderSpec());
+    // A field's value is the host's once it is mounted; the query is ours.
+    pkgState.headerPanel.setValue(pkgFocusKey({ type: "search" }), pkgState.searchQuery);
+  }
+  if (pkgState.detailPanel !== null) {
+    pkgState.detailPanel.set(pkgDetailSpec());
+    // The page keeps its scroll across renders, which is right while one
+    // package is shown (an error appearing, focus on its buttons) and wrong
+    // for the next one: it would open partway down, its name out of view.
+    const item = getFilteredItems()[pkgState.selectedIndex];
+    const shown = item ? `${item.packageType}.${item.name}` : null;
+    const detailBufferId = pkgState.panelBuffers["detail"];
+    if (shown !== pkgDetailShown && typeof detailBufferId === "number") {
+      editor.scrollToWidget(detailBufferId, PKG_DETAIL_TITLE, "top");
+    }
+    pkgDetailShown = shown;
+  }
+  syncPanelFocus();
 }
 
 function renderPkgFooter(): void {
@@ -3292,6 +3206,7 @@ function renderPkgFooter(): void {
   else if (pkgState.focus.type === "filter") actionLabel = "Filter";
   else if (pkgState.focus.type === "sync") actionLabel = "Sync";
   else if (pkgState.focus.type === "search") actionLabel = "Search";
+  else if (pkgState.focus.type === "install-url") actionLabel = "Install from URL";
   // The hint string follows the existing `parseHintString` shape:
   // tokens separated by two spaces, each token is `<keys>:<label>`
   // or `<keys> <label>`. The host's HintBar styles the keys portion
@@ -3309,15 +3224,8 @@ function updatePkgManagerView(): void {
   pkgState.selectedIndex = itemCount === 0
     ? 0
     : Math.min(pkgState.selectedIndex, itemCount - 1);
-  // Header + detail still flow through the legacy `setPanelContent`
-  // path — their UI shape (filter/sync/search inputs in the header,
-  // action buttons in the detail) spans cross-panel focus, which
-  // is a larger redesign best done together with the §4.1
-  // Compositor work. List and footer migrate independently because
-  // they don't participate in cross-panel focus.
-  editor.setPanelContent(pkgState.groupId, "header", buildPkgHeaderEntries());
   renderPkgList();
-  editor.setPanelContent(pkgState.groupId, "detail", buildPkgDetailEntries());
+  renderPkgHeaderAndDetail();
   renderPkgFooter();
 }
 
@@ -3368,8 +3276,9 @@ async function openPackageManager(): Promise<void> {
     type: "split",
     direction: "v",
     ratio: 0.1,
-    first: { type: "fixed", id: "header", height: 3 },
-    // ^ 3 rows: title, search, filter bar
+    // Title with Sync and Install from URL…, search, and the filters, with
+    // a row for them to wrap onto in a narrow terminal (blank otherwise).
+    first: { type: "fixed", id: "header", height: 4 },
     second: {
       type: "split",
       direction: "v",
@@ -3380,10 +3289,11 @@ async function openPackageManager(): Promise<void> {
         ratio: 0.4,
         // The list is a List widget that windows itself to the pane;
         // the buffer under it does not scroll (`scrollable: false` is
-        // what makes the pane's panel a described one). The detail is
-        // plain panel content and scrolls as a buffer.
+        // what makes the pane's panel a described one). The detail is a
+        // widget page: the host scrolls it as one document when it runs
+        // past the pane.
         first: { type: "scrollable", id: "list", scrollable: false },
-        second: { type: "scrollable", id: "detail" },
+        second: { type: "scrollable", id: "detail", scrollable: false },
       },
       second: { type: "fixed", id: "footer", height: 1 },
     },
@@ -3394,11 +3304,20 @@ async function openPackageManager(): Promise<void> {
   pkgState.panelBuffers = groupResult.panels;
   pkgState.isOpen = true;
 
-  // Mount widget panels for the list and footer. Header / detail
-  // still use `setPanelContent` (see `updatePkgManagerView`).
+  // One widget panel per pane. The header and detail panels rest with
+  // nothing focused whenever focus is in another pane, so they must not
+  // re-seed it onto their first control (`autoFocusFirst: false`).
+  const headerBufferId = pkgState.panelBuffers["header"];
+  if (typeof headerBufferId === "number") {
+    pkgState.headerPanel = new WidgetPanel(headerBufferId, undefined, { autoFocusFirst: false });
+  }
   const listBufferId = pkgState.panelBuffers["list"];
   if (typeof listBufferId === "number") {
     pkgState.listPanel = new WidgetPanel(listBufferId);
+  }
+  const detailBufferId = pkgState.panelBuffers["detail"];
+  if (typeof detailBufferId === "number") {
+    pkgState.detailPanel = new WidgetPanel(detailBufferId, undefined, { autoFocusFirst: false, page: true });
   }
   const footerBufferId = pkgState.panelBuffers["footer"];
   if (typeof footerBufferId === "number") {
@@ -3445,11 +3364,16 @@ function bufferExists(bufferId: number): boolean {
  * is.
  */
 function unmountPkgPanels(): void {
+  pkgState.headerPanel?.unmount();
   pkgState.listPanel?.unmount();
+  pkgState.detailPanel?.unmount();
   pkgState.footerPanel?.unmount();
+  pkgState.headerPanel = null;
   pkgState.listPanel = null;
+  pkgState.detailPanel = null;
   pkgState.footerPanel = null;
   pkgListRowCache = [];
+  pkgDetailShown = null;
 }
 
 /** Drop every handle into a package-manager UI that no longer exists. */
@@ -3515,6 +3439,8 @@ editor.on("buffer_closed", "pkg_buffer_closed");
  */
 function getFocusOrder(): FocusTarget[] {
   const order: FocusTarget[] = [
+    { type: "sync" },
+    { type: "install-url" },
     { type: "search" },
     { type: "filter", index: 0 },  // All
     { type: "filter", index: 1 },  // Installed
@@ -3522,7 +3448,6 @@ function getFocusOrder(): FocusTarget[] {
     { type: "filter", index: 3 },  // Themes
     { type: "filter", index: 4 },  // Languages
     { type: "filter", index: 5 },  // Bundles
-    { type: "sync" },
     { type: "list" },
   ];
 
@@ -3550,7 +3475,7 @@ function getCurrentFocusIndex(): number {
       }
     }
   }
-  return 6; // Default to list
+  return order.findIndex((t) => t.type === "list");
 }
 
 // Navigation commands
@@ -3594,6 +3519,39 @@ function pkg_nav_down(): void {
 }
 registerHandler("pkg_nav_down", pkg_nav_down);
 
+/** A click on a header or detail control: focus it, as Tab would have,
+ *  and run it. Keys stay with the list pane, where the browser's keymap
+ *  expects them, rather than with the pane that was clicked. */
+function pkgControlClicked(target: FocusTarget): void {
+  pkgState.focus = target;
+  updatePkgManagerView();
+  if (pkgState.groupId !== null) editor.focusBufferGroupPanel(pkgState.groupId, "list");
+  // Detached from the event, so it carries its own catch: an unhandled
+  // rejection is fatal to the plugin runtime.
+  pkg_activate().catch((e) => packageFailure(`Package action failed: ${e}`));
+}
+
+// The header and detail panels: a button fires `activate` (a click, or
+// Enter while that pane has the keyboard); the read-only search field has
+// no action of its own, so its taking focus from a click opens the search
+// prompt. A focus event for the control `pkgState.focus` already names is
+// the echo of `syncPanelFocus` and changes nothing.
+editor.on("widget_event", (data) => {
+  const panels = [pkgState.headerPanel, pkgState.detailPanel];
+  if (!panels.some((p) => p !== null && p.id() === data.panel_id)) return;
+  const target = pkgFocusTargetOf(data.widget_key);
+  if (target === null) return;
+  if (data.event_type === "activate") {
+    pkgControlClicked(target);
+  } else if (
+    data.event_type === "focus" &&
+    target.type === "search" &&
+    pkgState.focus.type !== "search"
+  ) {
+    pkgControlClicked(target);
+  }
+});
+
 editor.on("widget_event", (data) => {
   if (
     pkgState.listPanel === null ||
@@ -3625,10 +3583,7 @@ editor.on("widget_event", (data) => {
     // Re-render header/detail to reflect the new selection;
     // the list itself is already updated by the host (we don't
     // need to call renderPkgList again).
-    if (pkgState.groupId !== null) {
-      editor.setPanelContent(pkgState.groupId, "header", buildPkgHeaderEntries());
-      editor.setPanelContent(pkgState.groupId, "detail", buildPkgDetailEntries());
-    }
+    renderPkgHeaderAndDetail();
     renderPkgFooter();
     return;
   }
@@ -3636,27 +3591,6 @@ editor.on("widget_event", (data) => {
     pkg_activate().catch((e) => packageFailure(`Package action failed: ${e}`));
     return;
   }
-});
-
-// Clicks on the header (search, filters, Sync) and on the detail panel's
-// action buttons. Only the list rows were clickable before: the rest is
-// panel text, which the host does not turn into widgets.
-editor.on("mouse_click", (data) => {
-  if (!pkgState.isOpen || data.button !== "left") return;
-  if (data.buffer_id === null || data.buffer_row === null || data.buffer_col === null) return;
-  const targets = data.buffer_id === pkgState.panelBuffers["header"] ? headerClickTargets
-    : data.buffer_id === pkgState.panelBuffers["detail"] ? detailClickTargets
-    : null;
-  if (!targets) return;
-  const hit = targets.find((t) =>
-    t.row === data.buffer_row && data.buffer_col! >= t.start && data.buffer_col! < t.end
-  );
-  if (!hit) return;
-  pkgState.focus = hit.focus;
-  updatePkgManagerView();
-  // Detached from the event, so it carries its own catch: an unhandled
-  // rejection is fatal to the plugin runtime.
-  pkg_activate().catch((e) => packageFailure(`Package action failed: ${e}`));
 });
 
 function pkg_next_button() : void {
@@ -3740,8 +3674,7 @@ async function pkg_activate() : Promise<void> {
 
   // Handle filter button activation
   if (focus.type === "filter") {
-    const filters = ["all", "installed", "plugins", "themes", "languages", "bundles"] as const;
-    pkgState.filter = filters[focus.index];
+    pkgState.filter = PKG_FILTERS[focus.index][0];
     pkgState.selectedIndex = 0;
     pkgState.error = null;
     pkgState.items = buildPackageList();
@@ -3760,6 +3693,11 @@ async function pkg_activate() : Promise<void> {
   // Handle search button - open search prompt with current query
   if (focus.type === "search") {
     pkg_search();
+    return;
+  }
+
+  if (focus.type === "install-url") {
+    pkg_install_url();
     return;
   }
 
@@ -3916,18 +3854,6 @@ function pkg_back_or_close() : void {
   closePackageManager();
 }
 registerHandler("pkg_back_or_close", pkg_back_or_close);
-
-function pkg_scroll_up() : void {
-  // Just move cursor up in detail view
-  editor.executeAction("move_up");
-}
-registerHandler("pkg_scroll_up", pkg_scroll_up);
-
-function pkg_scroll_down() : void {
-  // Just move cursor down in detail view
-  editor.executeAction("move_down");
-}
-registerHandler("pkg_scroll_down", pkg_scroll_down);
 
 /** The query when the search prompt opened, restored if it is cancelled. */
 let searchBeforePrompt = "";
