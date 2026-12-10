@@ -104,6 +104,55 @@ try {
     Set-MachinePath $saved
 }
 
+# 8. The terminal-tab report with the REAL docker.exe client (Docker Engine
+#    on the runner) against a real container, in Docker Desktop's layout
+#    (`C:\Program Files\Docker\Docker\resources\bin\docker.exe`, first on
+#    PATH). Only `devcontainer up` is the fake's: it reports this container's
+#    id. The runner runs Windows containers only, so the container is
+#    nanoserver with `cmd.exe` copied to `bash.exe` (the plugin's terminal
+#    runs `docker exec -it -w <dir> <id> bash -l`).
+Write-Host '::group::real docker: set up a container'
+$realImage = 'mcr.microsoft.com/windows/nanoserver:ltsc2025'
+$realName = 'fresh-real-docker-repro'
+$realOk = $false
+$savedPath = $env:PATH
+try {
+    docker pull $realImage | Select-Object -Last 2 | Out-Host
+    docker rm -f $realName 2>$null | Out-Null
+    $realId = (docker run -dit --name $realName $realImage cmd | Select-Object -Last 1)
+    Write-Host "container: $realId"
+    docker exec -u ContainerAdministrator $realName cmd /c 'copy C:\Windows\System32\cmd.exe C:\Windows\System32\bash.exe && mkdir C:\workspace' | Out-Host
+    Write-Host 'non-tty check of `docker exec -i <id> bash -l`:'
+    'echo REAL-SHELL-OK & exit' | docker exec -i -w 'C:\workspace' $realName bash -l | Out-Host
+    $realOk = ($LASTEXITCODE -eq 0) -and ($realId -match '^[0-9a-f]{64}$')
+
+    $realDocker = (Get-Command docker -CommandType Application | Select-Object -First 1).Source
+    $desktopBin = 'C:\Program Files\Docker\Docker\resources\bin'
+    New-Item -ItemType Directory -Force $desktopBin | Out-Null
+    Copy-Item $realDocker (Join-Path $desktopBin 'docker.exe') -Force
+    $env:PATH = "$desktopBin;$env:PATH"
+    Write-Host "real docker: $realDocker, copied to $desktopBin; first on PATH now: $((Get-Command docker).Source)"
+    docker version --format 'client {{.Client.Version}} / server {{.Server.Version}} {{.Server.Os}}' | Out-Host
+} catch {
+    Write-Host "setup error: $_"
+}
+Write-Host '::endgroup::'
+if ($realOk) {
+    $env:FRESH_REAL_DOCKER_CONTAINER = $realId
+    $env:FRESH_REAL_DOCKER_WORKDIR = 'C:\workspace'
+    try {
+        Invoke-Scenario 'repro (REAL docker.exe): terminal tab not named after the docker client' `
+            all_tests.exe terminal_tab_with_the_real_docker_client_is_not_named_after_it
+    } finally {
+        Remove-Item Env:FRESH_REAL_DOCKER_CONTAINER, Env:FRESH_REAL_DOCKER_WORKDIR
+        $env:PATH = $savedPath
+    }
+} else {
+    $env:PATH = $savedPath
+    $results.Add([pscustomobject]@{ Scenario = 'repro (REAL docker.exe): terminal tab'; Result = 'SETUP FAILED' })
+}
+docker rm -f $realName 2>$null | Out-Null
+
 Write-Host "`n===== Results"
 $results | Format-Table -AutoSize | Out-String | Write-Host
 if ($env:GITHUB_STEP_SUMMARY) {

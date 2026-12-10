@@ -41,6 +41,7 @@
 //! | `FAKE_DC_REMOTE_WORKSPACE` | `remoteWorkspaceFolder` (default `/workspaces/<name>`). |
 //! | `FAKE_DC_CONTAINER_ENV` | Extra `K=V;K=V` container env. |
 //! | `FAKE_DC_PORTS` | Comma-separated ports `docker port` reports. |
+//! | `FAKE_DC_CONTAINER_ID` | The `containerId` to report, e.g. a real container's, for a test that runs the real `docker` against it. |
 //!
 //! And for `docker exec`: `FAKE_DC_STRICT_CWD=1` fails an exec whose `-w`
 //! does not exist, as real Docker does. The exec'd command sees
@@ -363,13 +364,14 @@ fn cmd_up(args: &[String]) -> Result<ExitCode, String> {
     } else {
         find_running_container(&state, &workspace)
     };
-    let container_id = match &reused {
-        Some(id) => {
+    let container_id = match (std::env::var("FAKE_DC_CONTAINER_ID"), &reused) {
+        (Ok(id), _) if !id.is_empty() => id,
+        (_, Some(id)) => {
             eprintln!("reusing container {id}");
             sleep_ms(delay_ms);
             id.clone()
         }
-        None => uuid::Uuid::new_v4().simple().to_string()[..12].to_string(),
+        (_, None) => uuid::Uuid::new_v4().simple().to_string()[..12].to_string(),
     };
 
     let cdir = containers_dir(&state).join(&container_id);

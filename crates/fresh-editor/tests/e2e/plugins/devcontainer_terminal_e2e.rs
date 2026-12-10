@@ -21,16 +21,18 @@ use std::fs;
 use std::time::Duration;
 
 fn set_up_workspace() -> (tempfile::TempDir, std::path::PathBuf) {
+    set_up_workspace_with(
+        r#"{ "name": "terminal-e2e", "image": "mcr.microsoft.com/devcontainers/base:ubuntu", "remoteUser": "vscode" }"#,
+    )
+}
+
+fn set_up_workspace_with(devcontainer_json: &str) -> (tempfile::TempDir, std::path::PathBuf) {
     fresh::i18n::set_locale("en");
     let temp = tempfile::tempdir().unwrap();
     let workspace = temp.path().canonicalize().unwrap();
     let dc = workspace.join(".devcontainer");
     fs::create_dir_all(&dc).unwrap();
-    fs::write(
-        dc.join("devcontainer.json"),
-        r#"{ "name": "terminal-e2e", "image": "mcr.microsoft.com/devcontainers/base:ubuntu", "remoteUser": "vscode" }"#,
-    )
-    .unwrap();
+    fs::write(dc.join("devcontainer.json"), devcontainer_json).unwrap();
     let plugins_dir = workspace.join("plugins");
     fs::create_dir_all(&plugins_dir).unwrap();
     copy_plugin_lib(&plugins_dir);
@@ -142,6 +144,8 @@ fn terminal_tab_after_attach_is_not_named_after_the_docker_client() {
         })
         .unwrap();
 
+    // Users have tab auto-naming on (the default); the harness turns it off.
+    enable_auto_title(&mut harness);
     harness.editor_mut().open_terminal();
     harness.tick_and_render().unwrap();
     let buffer = harness.editor().active_buffer();
@@ -170,5 +174,138 @@ fn terminal_tab_after_attach_is_not_named_after_the_docker_client() {
         "the tab of a shell in the container must not be named after the host's \
          docker client; it is {title:?}\nScreen:\n{}",
         harness.screen_to_string()
+    );
+}
+
+/// Tab auto-naming, on by default for users. It has to be turned on after
+/// construction: the harness turns it off on the config it builds so tabs
+/// elsewhere keep their static `*Terminal N*` names.
+fn enable_auto_title(harness: &mut EditorTestHarness) {
+    let mut config = harness.editor().config().clone();
+    config.editor.terminal_auto_title = true;
+    harness.editor_mut().set_config(config);
+}
+
+/// The same report against the *real* `docker.exe` client and a real
+/// (Windows) container, on a Windows host: only `devcontainer up` is the
+/// fake's, reporting the real container's id. The plugin's `docker` probe
+/// and the terminal's `docker exec -it -w <dir> <id> bash -l` run the first
+/// `docker` on `PATH`, which the fake no longer shadows, so the terminal's
+/// ConPTY runs the real client and the tab shows the title that produces.
+///
+/// GitHub's Windows runners have Docker Engine for Windows containers only,
+/// so the container is a Windows one (nanoserver, with `cmd.exe` copied to
+/// `bash.exe`), not Linux; what is under test is the host side.
+///
+/// Opt-in: runs only on Windows with `FRESH_REAL_DOCKER_CONTAINER` naming a
+/// running container (see `scripts/windows-repro/scenarios.ps1`), and
+/// `FRESH_REAL_DOCKER_WORKDIR` an existing directory in it (default `C:\`).
+#[test]
+fn terminal_tab_with_the_real_docker_client_is_not_named_after_it() {
+    let Some(container) = std::env::var("FRESH_REAL_DOCKER_CONTAINER")
+        .ok()
+        .filter(|v| !v.is_empty())
+    else {
+        eprintln!("skipped: FRESH_REAL_DOCKER_CONTAINER is not set");
+        return;
+    };
+    if !cfg!(windows) {
+        eprintln!("skipped: the real-docker repro is for Windows hosts");
+        return;
+    }
+    let workdir = std::env::var("FRESH_REAL_DOCKER_WORKDIR").unwrap_or_else(|_| r"C:\".into());
+
+    let (_temp, workspace) = set_up_workspace_with(
+        r#"{ "name": "terminal-e2e", "image": "mcr.microsoft.com/windows/nanoserver:ltsc2025", "userEnvProbe": "none" }"#,
+    );
+    let mut harness = EditorTestHarness::create(
+        160,
+        40,
+        HarnessOptions::new()
+            .with_working_dir(workspace)
+            .with_fake_devcontainer(),
+    )
+    .unwrap();
+    // The fake's `docker` goes; its `devcontainer` stays, reporting the
+    // real container.
+    let fake_bin = harness
+        .fake_devcontainer_state()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .join("bin");
+    fs::remove_file(fake_bin.join(format!("docker{}", std::env::consts::EXE_SUFFIX))).unwrap();
+    let real_docker = which::which("docker").expect("a real docker on PATH");
+    eprintln!("[real docker] {}", real_docker.display());
+    let env = harness.fake_devcontainer_env();
+    env.set_env("FAKE_DC_CONTAINER_ID", &container);
+    env.set_env("FAKE_DC_REMOTE_USER", "");
+    env.set_env("FAKE_DC_REMOTE_WORKSPACE", &workdir);
+    harness.tick_and_render().unwrap();
+
+    harness
+        .wait_until(|h| h.screen_to_string().contains("Dev Container: terminal-e2e"))
+        .unwrap();
+    harness.editor().fire_plugins_loaded_hook();
+    harness
+        .wait_until(|h| h.screen_to_string().contains("Reopen in Container"))
+        .unwrap();
+    harness
+        .send_key(KeyCode::Enter, KeyModifiers::NONE)
+        .unwrap();
+    harness
+        .wait_until(|h| {
+            h.editor()
+                .authority()
+                .display_label
+                .starts_with("Container:")
+        })
+        .unwrap();
+    {
+        let authority = harness.editor().authority();
+        eprintln!(
+            "[authority] {:?}; terminal: {} {:?}",
+            authority.display_label,
+            authority.terminal_wrapper.command,
+            authority.terminal_wrapper.args,
+        );
+    }
+
+    enable_auto_title(&mut harness);
+    harness.editor_mut().open_terminal();
+    harness.tick_and_render().unwrap();
+    let buffer = harness.editor().active_buffer();
+    // The shell in the container is up once its prompt (`C:\…>`) shows.
+    let prompt_text = format!("{}>", workdir.trim_end_matches('\\'));
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
+    let mut prompt = false;
+    while std::time::Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(100));
+        harness.advance_time(Duration::from_millis(100));
+        harness.tick_and_render().unwrap();
+        if harness.screen_to_string().contains(&prompt_text) {
+            prompt = true;
+            break;
+        }
+    }
+    eprintln!("[shell prompt {prompt_text:?} seen] {prompt}");
+    // Then give the title (OSC from ConPTY) time to land and settle.
+    let settle = std::time::Instant::now() + Duration::from_secs(5);
+    while std::time::Instant::now() < settle {
+        std::thread::sleep(Duration::from_millis(50));
+        harness.advance_time(Duration::from_millis(50));
+        harness.tick_and_render().unwrap();
+    }
+    let title = harness.editor().get_buffer_display_name(buffer);
+    let screen = harness.screen_to_string();
+    eprintln!("[terminal tab, real docker] {title:?}\nScreen:\n{screen}");
+    assert!(
+        prompt,
+        "the terminal never showed the container shell's prompt; tab {title:?}\nScreen:\n{screen}"
+    );
+    assert!(
+        !title.to_lowercase().contains("docker"),
+        "the tab of a shell in the container must not be named after the host's \
+         docker client; it is {title:?}\nScreen:\n{screen}"
     );
 }
