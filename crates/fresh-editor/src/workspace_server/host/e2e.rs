@@ -400,6 +400,7 @@ fn the_editors_terminals_run_on_the_server() {
                 pixel_height: 0,
             },
             std::sync::Arc::new(|| {}),
+            &crate::services::terminal::ShellPlace::Here,
         )
         .unwrap();
     let mut cmd = portable_pty::CommandBuilder::new("sh");
