@@ -2795,16 +2795,6 @@ function formatNumber(n: number | undefined): string {
   return n.toString();
 }
 
-// Layout constants
-const LIST_WIDTH = 36;
-
-/** The list pane's width: 40% of the screen (the layout's split), at most
- *  `LIST_WIDTH`. The rows used to be laid out for `LIST_WIDTH` whatever the
- *  screen, so at 80 columns the version was cut off. */
-function listWidth(): number {
-  const screen = editor.getScreenSize()?.width ?? 88;
-  return Math.max(20, Math.min(LIST_WIDTH, Math.floor(screen * 0.4)));
-}
 
 /** The browser's filters, in the order their buttons show. */
 const PKG_FILTERS = [
@@ -2913,18 +2903,18 @@ function typeTag(packageType: PackageListItem["packageType"]): string {
     : "P";
 }
 
-/** Build the per-row item entries for the package List widget.
+/** The package list's rows, as widget cards.
  * The list iterates "installed first, then available" to match the
- * existing buffer-render order, so the row's index in this array
- * matches `pkgState.selectedIndex`. The leading `▸` arrow that the
- * old hand-rolled renderer used on the focused row is gone — the
- * List widget paints the selection highlight via `ui.menu_active_bg`
- * which carries the same "this row is selected" signal. Section
- * headers (`INSTALLED (n)` / `AVAILABLE (n)`) are kept as
- * non-selectable rows; selecting them would be a no-op so the list
- * navigation skips them implicitly via the index math. */
+ * order `getFilteredItems()` gives, so a package row's `itemIndex`
+ * matches `pkgState.selectedIndex`. Each row is a card of labels —
+ * status, kind, name, version — laid out by the host: the name gives
+ * way (elided at its tail) when the pane is narrow, the version stays
+ * flush right, and the selected row wears the list's selection band.
+ * Section headers (`INSTALLED (n)` / `AVAILABLE (n)`) and the blank
+ * between them are rows too; a click on one is bounced back to the
+ * selected package by the list's `select` handler. */
 interface PkgListRow {
-  entry: TextPropertyEntry;
+  spec: WidgetSpec;
   /** The row's List item key: what the row is, unique in the list.
    * Header and filler rows have fixed keys of their own. */
   key: string;
@@ -2935,89 +2925,72 @@ interface PkgListRow {
   itemIndex: number;
 }
 
+/** One package's row: status, kind and name lead, the version trails.
+ *  Status and kind lead because the pane is narrower than the row on an
+ *  80-column terminal, and the ↑ that says an update is waiting must not
+ *  be what gets cut; the name is what gives way instead. */
+function pkgRowSpec(item: PackageListItem): WidgetSpec {
+  const kind = label(`[${typeTag(item.packageType)}]`, { role: "note" });
+  const name = label(item.name, { elide: "tail" });
+  if (!item.installed) {
+    return row(spacer(3), kind, spacer(1), name);
+  }
+  const status = item.notLoaded
+    ? label("!", { role: "error" })
+    : item.updateAvailable
+      ? label("↑", { role: "warning" })
+      : label("✓", { role: "note" });
+  return row(
+    spacer(1),
+    status,
+    spacer(1),
+    kind,
+    spacer(1),
+    // An eliding label takes the room the row's other pieces leave, so
+    // the version after it sits flush right with no spacer to push it.
+    name,
+    spacer(1),
+    label(item.version, { role: "count" }),
+    spacer(1),
+  );
+}
+
 function buildPkgListRows(): PkgListRow[] {
   const items = getFilteredItems();
   const installedItems = items.filter((i) => i.installed);
   const availableItems = items.filter((i) => !i.installed);
   const rows: PkgListRow[] = [];
+  const section = (title: string, key: string) =>
+    rows.push({ spec: label(title, { role: "heading" }), key, itemIndex: -1 });
+  // Installed packages come from four directories, so a plugin and a theme
+  // can share a name; the type tells them apart. Registries of different
+  // kinds can each offer a name too. (Installed names are not offered
+  // again, so no available row repeats an installed one.)
+  const pkgRow = (item: PackageListItem, itemIndex: number) =>
+    rows.push({
+      spec: pkgRowSpec(item),
+      key: `pkg.${item.packageType}.${item.name}`,
+      itemIndex,
+    });
 
   if (installedItems.length > 0) {
-    rows.push({
-      entry: {
-        text: `INSTALLED (${installedItems.length})`,
-        properties: { type: "section-title" },
-      },
-      key: "section.installed",
-      itemIndex: -1,
-    });
-    let idx = 0;
-    for (const item of installedItems) {
-      // Status and kind lead the row. They used to trail it, and the list
-      // pane is narrower than the row on an 80-column terminal, so the ↑
-      // that says an update is waiting was the first thing cut off.
-      const status = item.notLoaded ? "!" : item.updateAvailable ? "↑" : "✓";
-      const ver =
-        item.version.length > 7 ? item.version.slice(0, 6) + "…" : item.version;
-      const nameW = Math.max(8, listWidth() - 16);
-      const name =
-        item.name.length > nameW ? item.name.slice(0, nameW - 1) + "…" : item.name;
-      rows.push({
-        entry: {
-          text: ` ${status} [${typeTag(item.packageType)}] ${name.padEnd(nameW)} ${ver}`,
-          properties: { type: "package-row", installed: true },
-        },
-        // Installed packages come from four directories, so a plugin and
-        // a theme can share a name; the type tells them apart.
-        key: `pkg.${item.packageType}.${item.name}`,
-        itemIndex: idx,
-      });
-      idx++;
-    }
+    section(`INSTALLED (${installedItems.length})`, "section.installed");
+    installedItems.forEach((item, i) => pkgRow(item, i));
   }
 
   if (availableItems.length > 0) {
     if (rows.length > 0) {
-      rows.push({
-        entry: { text: "", properties: { type: "blank" } },
-        key: "blank",
-        itemIndex: -1,
-      });
+      rows.push({ spec: label(""), key: "blank", itemIndex: -1 });
     }
-    rows.push({
-      entry: {
-        text: `AVAILABLE (${availableItems.length})`,
-        properties: { type: "section-title" },
-      },
-      key: "section.available",
-      itemIndex: -1,
-    });
-    let idx = installedItems.length;
-    for (const item of availableItems) {
-      const availNameW = Math.max(8, listWidth() - 10);
-      const name =
-        item.name.length > availNameW
-          ? item.name.slice(0, availNameW - 1) + "…"
-          : item.name;
-      rows.push({
-        entry: {
-          text: `   [${typeTag(item.packageType)}] ${name}`,
-          properties: { type: "package-row", installed: false },
-        },
-        // Registries of different kinds can each offer a name. (Installed
-        // names are not offered again, so no row here repeats one above.)
-        key: `pkg.${item.packageType}.${item.name}`,
-        itemIndex: idx,
-      });
-      idx++;
-    }
+    section(`AVAILABLE (${availableItems.length})`, "section.available");
+    availableItems.forEach((item, i) => pkgRow(item, installedItems.length + i));
   }
 
   if (items.length === 0) {
     rows.push({
-      entry: {
-        text: pkgState.isLoading ? "Loading..." : "No packages found",
-        properties: { type: "empty-state" },
-      },
+      spec: label(pkgState.isLoading ? "Loading..." : "No packages found", {
+        role: "note",
+      }),
       key: "empty",
       itemIndex: -1,
     });
@@ -3061,7 +3034,8 @@ function renderPkgList(): void {
   }
   pkgState.listPanel.set(
     list({
-      items: rows.map((r) => r.entry),
+      items: [],
+      itemSpecs: rows.map((r) => r.spec),
       itemKeys: rows.map((r) => r.key),
       selectedIndex: rowSel,
       // No `visibleRows`: the List windows itself to the pane's height
