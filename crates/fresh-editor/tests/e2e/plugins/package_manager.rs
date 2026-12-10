@@ -851,14 +851,13 @@ globalThis.beta_cmd = function() { editor.setStatus("Beta plugin works!"); };
         .send_key(KeyCode::Enter, KeyModifiers::NONE)
         .unwrap();
 
-    // Wait for installation to complete
+    // Wait for installation to complete: the dialog closes on success and
+    // says "Install failed" otherwise. (The status message comes before the
+    // dialog closes, and a palette opened in between would lose its keys.)
     harness
         .wait_until(|h| {
             let screen = h.screen_to_string();
-            screen.contains("Installed")
-                || screen.contains("Failed")
-                || screen.contains("already")
-                || screen.contains("activated")
+            !screen.contains("Source: [") || screen.contains("Install failed")
         })
         .unwrap();
 
@@ -1204,13 +1203,13 @@ editor.debug("Bundle test plugin 2 loaded!");
         .send_key(KeyCode::Enter, KeyModifiers::NONE)
         .unwrap();
 
-    // Wait for installation to complete
+    // Wait for installation to complete: the dialog closes on success and
+    // says "Install failed" otherwise. (The status message comes before the
+    // dialog closes, and a palette opened in between would lose its keys.)
     harness
         .wait_until(|h| {
             let screen = h.screen_to_string();
-            screen.contains("Installed bundle")
-                || screen.contains("Failed")
-                || screen.contains("already")
+            !screen.contains("Source: [") || screen.contains("Install failed")
         })
         .unwrap();
 
@@ -1898,7 +1897,12 @@ fn run_palette_command(harness: &mut EditorTestHarness, command: &str) {
         .unwrap();
 }
 
-/// Drive `Package: Install from URL` with `url`.
+/// Drive `Package: Install from URL` with `url`, and wait for the install
+/// to finish: the dialog closes when it succeeds and says "Install failed"
+/// when it does not.
+///
+/// The status bar's "Installed and activated" is not the end: the dialog
+/// closes after it, and a palette opened in between loses its keys.
 fn install_from_url(harness: &mut EditorTestHarness, url: &str) {
     run_palette_command(harness, "Package: Install from URL");
     // The dialog opens with its field focused.
@@ -1908,6 +1912,12 @@ fn install_from_url(harness: &mut EditorTestHarness, url: &str) {
     harness.type_text(url).unwrap();
     harness
         .send_key(KeyCode::Enter, KeyModifiers::NONE)
+        .unwrap();
+    harness
+        .wait_until(|h| {
+            let s = h.screen_to_string();
+            !s.contains("Source: [") || s.contains("Install failed")
+        })
         .unwrap();
 }
 
@@ -1936,7 +1946,7 @@ fn test_pkg_install_url_dialog_fits_the_terminal() {
     assert!(screen.contains("GitHub folder:"), "{screen}");
     // Nothing was tried, so it says what to enter rather than "failed".
     wide.send_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
-    wide.wait_until(|h| h.screen_to_string().contains("or type a folder path"))
+    wide.wait_until(|h| h.screen_to_string().contains("Paste a git URL"))
         .unwrap();
     let screen = wide.screen_to_string();
     assert!(!screen.contains("Install failed"), "{screen}");
@@ -2605,13 +2615,14 @@ fn test_pkg_failed_upgrade_keeps_the_previous_version() {
     harness
         .wait_until(|h| {
             let s = h.screen_to_string();
-            s.contains("Install failed") && s.contains("beta v2 is broken")
+            // The reason wraps at the dialog's width; its start is on one row.
+            s.contains("Install failed") && s.contains("beta v2 is")
         })
         .unwrap();
     assert!(harness.screen_to_string().contains("Source: ["));
     harness.send_key(KeyCode::Esc, KeyModifiers::NONE).unwrap();
     harness
-        .wait_until(|h| !h.screen_to_string().contains("beta v2 is broken"))
+        .wait_until(|h| !h.screen_to_string().contains("Install failed"))
         .unwrap();
 
     let installed = env.packages_dir.join("plugin-beta").join("package.json");

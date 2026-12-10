@@ -3139,7 +3139,11 @@ function pkgDetailSpec(): WidgetSpec {
     ), blank());
   }
   if (pkgState.error) {
-    rows.push(label(pkgState.error, { role: "error", wrap: true }), blank());
+    // One label per line: a label wraps but does not lay out newlines.
+    for (const line of pkgState.error.split("\n")) {
+      rows.push(label(line, { role: "error", wrap: true }));
+    }
+    rows.push(blank());
   }
 
   const actions: WidgetSpec[] = [];
@@ -4106,7 +4110,9 @@ function installUrlSpec(d: InstallUrlDialog, compact: boolean): WidgetSpec {
     children.push(
       spacer(0),
       label("Install failed", { role: "error" }),
-      label(d.error, { wrap: true }),
+      // One label per line: a label wraps its text but does not lay out
+      // newlines, so a stack trace's later lines lost the dialog's margin.
+      ...d.error.split("\n").map((line) => label(line, { wrap: true })),
     );
   } else if (d.hint) {
     children.push(spacer(0), label(d.hint, { role: "warning", wrap: true }));
