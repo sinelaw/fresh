@@ -83,6 +83,7 @@ pub mod plugin_snapshot_idle;
 pub mod plugin_snapshot_scaling;
 pub mod plugin_text_property_freshness;
 pub mod plugins_dir_in_working_dir;
+pub mod rendered_rows;
 pub mod review_and_git_log_commands;
 pub mod review_diff_collapsed_paging;
 pub mod review_diff_cursor_and_layout;

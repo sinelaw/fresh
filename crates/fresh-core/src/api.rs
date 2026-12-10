@@ -267,6 +267,12 @@ pub enum PluginResponse {
         request_id: u64,
         spans: Vec<TsHighlightSpan>,
     },
+    /// Response to RequestRenderedRows: `None` when the split is not on
+    /// screen in the active window.
+    RenderedRows {
+        request_id: u64,
+        pane: Option<RenderedPane>,
+    },
     /// Response to GetBufferText with the text content
     BufferText {
         request_id: u64,
@@ -333,6 +339,7 @@ impl PluginResponse {
             | Self::TerminalCreated { request_id, .. }
             | Self::LspRequest { request_id, .. }
             | Self::HighlightsComputed { request_id, .. }
+            | Self::RenderedRows { request_id, .. }
             | Self::BufferText { request_id, .. }
             | Self::LineStartPosition { request_id, .. }
             | Self::LineEndPosition { request_id, .. }
@@ -790,6 +797,62 @@ pub struct ViewportInfo {
     pub width: u16,
     /// Viewport height in rows
     pub height: u16,
+}
+
+/// One screen cell of a split, as the editor drew it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, rename_all = "camelCase")]
+pub struct RenderedCell {
+    /// The character drawn in the cell. A double-width character is in the
+    /// first of its two cells; the second cell's `ch` is `""`.
+    pub ch: String,
+    /// Foreground colour, or `null` for the terminal's default.
+    #[ts(type = "[number, number, number] | null")]
+    pub fg: Option<(u8, u8, u8)>,
+    /// Background colour, or `null` for the terminal's default.
+    #[ts(type = "[number, number, number] | null")]
+    pub bg: Option<(u8, u8, u8)>,
+    pub bold: bool,
+    pub italic: bool,
+    pub underline: bool,
+}
+
+/// One screen row of a split, as the editor drew it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, rename_all = "camelCase")]
+pub struct RenderedRow {
+    /// The row's cells, left to right, gutter included: always `width` of
+    /// them.
+    pub cells: Vec<RenderedCell>,
+    /// Byte offset of the first buffer character drawn on this row, or
+    /// `null` when the row shows no buffer text (past the end of the
+    /// buffer, an empty line's filler, or a line a plugin inserted).
+    pub source_byte: Option<usize>,
+}
+
+/// A split's text area exactly as it is on screen: the gutter and the rows
+/// the editor drew, after line wrapping, folding, tab expansion,
+/// horizontal scrolling, concealment and theming. Returned by
+/// `editor.getRenderedRows()`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, rename_all = "camelCase")]
+pub struct RenderedPane {
+    /// The split these rows belong to.
+    pub split_id: usize,
+    /// The buffer the split was showing.
+    pub buffer_id: usize,
+    /// Width of the text area in cells, gutter included (scrollbars are not).
+    pub width: u16,
+    /// Height of the text area in rows.
+    pub height: u16,
+    /// How many cells at the left of each row are gutter (line numbers,
+    /// fold and diagnostic markers, separator).
+    pub gutter_width: u16,
+    /// The rows, top to bottom: always `height` of them.
+    pub rows: Vec<RenderedRow>,
 }
 
 /// Per-split state surfaced to plugins via `editor.listSplits()`.
@@ -5975,6 +6038,13 @@ pub enum PluginCommand {
         request_id: u64,
     },
 
+    /// Request a split's rows as they appear on screen. Answered after the
+    /// next frame is drawn (`None` split: the active one).
+    RequestRenderedRows {
+        split_id: Option<SplitId>,
+        request_id: u64,
+    },
+
     /// Close a split (if not the last one)
     CloseSplit { split_id: SplitId },
 
@@ -9505,6 +9575,18 @@ impl PluginApi {
         })
     }
 
+    /// Request a split's rows as drawn on screen (`None`: the active split)
+    pub fn get_rendered_rows(
+        &self,
+        split_id: Option<usize>,
+        request_id: u64,
+    ) -> Result<(), String> {
+        self.send_command(PluginCommand::RequestRenderedRows {
+            split_id: split_id.map(SplitId),
+            request_id,
+        })
+    }
+
     // === Query Methods ===
 
     /// Get the currently active buffer ID
@@ -10653,6 +10735,20 @@ mod tests {
             |a: &PluginApi| a.get_highlights(BufferId(1), 0..10, 7),
             PluginCommand::RequestHighlights { buffer_id, range, request_id }
                 if buffer_id == BufferId(1) && range == (0..10) && request_id == 7
+        );
+
+        // get_rendered_rows
+        assert_dispatches!(
+            |a: &PluginApi| a.get_rendered_rows(Some(3), 9),
+            PluginCommand::RequestRenderedRows { split_id, request_id }
+                if split_id == Some(SplitId(3)) && request_id == 9
+        );
+        assert_dispatches!(
+            |a: &PluginApi| a.get_rendered_rows(None, 10),
+            PluginCommand::RequestRenderedRows {
+                split_id: None,
+                request_id: 10
+            }
         );
     }
 

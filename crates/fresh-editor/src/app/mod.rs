@@ -90,6 +90,8 @@ mod prompt_actions;
 mod prompt_lifecycle;
 mod recovery_actions;
 pub(crate) mod render;
+#[cfg(feature = "plugins")]
+mod rendered_rows;
 mod scan_orchestrators;
 mod scroll_sync;
 mod scrollbar_facts;
@@ -1365,6 +1367,11 @@ pub struct Editor {
     /// across frames without reordering.
     #[cfg(feature = "plugins")]
     plugin_command_backlog: std::collections::VecDeque<fresh_core::api::PluginCommand>,
+
+    /// `editor.getRenderedRows()` requests (split, request id) waiting
+    /// for the next frame, which answers them from what it drew.
+    #[cfg(feature = "plugins")]
+    pending_rendered_rows: Vec<(Option<fresh_core::SplitId>, u64)>,
 
     /// Cancellation flag for the in-flight `grepProject`, if any. A new
     /// request supersedes the old one rather than queueing behind it.

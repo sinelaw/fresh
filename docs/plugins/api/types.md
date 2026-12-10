@@ -4554,6 +4554,88 @@ type RemoteIndicatorStatePayload = {
 };
 ```
 
+### `RenderedCell`
+
+One screen cell of a split, as the editor drew it.
+
+```typescript
+type RenderedCell = {
+  /**
+  * The character drawn in the cell. A double-width character is in the
+  * first of its two cells; the second cell's `ch` is `""`.
+  */
+  ch: string;
+  /**
+  * Foreground colour, or `null` for the terminal's default.
+  */
+  fg: [number, number, number] | null;
+  /**
+  * Background colour, or `null` for the terminal's default.
+  */
+  bg: [number, number, number] | null;
+  bold: boolean;
+  italic: boolean;
+  underline: boolean;
+};
+```
+
+### `RenderedPane`
+
+A split's text area exactly as it is on screen: the gutter and the rows
+the editor drew, after line wrapping, folding, tab expansion,
+horizontal scrolling, concealment and theming. Returned by
+`editor.getRenderedRows()`.
+
+```typescript
+type RenderedPane = {
+  /**
+  * The split these rows belong to.
+  */
+  splitId: number;
+  /**
+  * The buffer the split was showing.
+  */
+  bufferId: number;
+  /**
+  * Width of the text area in cells, gutter included (scrollbars are not).
+  */
+  width: number;
+  /**
+  * Height of the text area in rows.
+  */
+  height: number;
+  /**
+  * How many cells at the left of each row are gutter (line numbers,
+  * fold and diagnostic markers, separator).
+  */
+  gutterWidth: number;
+  /**
+  * The rows, top to bottom: always `height` of them.
+  */
+  rows: Array<RenderedRow>;
+};
+```
+
+### `RenderedRow`
+
+One screen row of a split, as the editor drew it.
+
+```typescript
+type RenderedRow = {
+  /**
+  * The row's cells, left to right, gutter included: always `width` of
+  * them.
+  */
+  cells: Array<RenderedCell>;
+  /**
+  * Byte offset of the first buffer character drawn on this row, or
+  * `null` when the row shows no buffer text (past the end of the
+  * buffer, an empty line's filler, or a line a plugin inserted).
+  */
+  sourceByte: number | null;
+};
+```
+
 ### `ReplaceResult`
 
 Result from replacing matches in a buffer

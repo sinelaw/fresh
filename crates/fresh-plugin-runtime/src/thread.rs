@@ -458,6 +458,9 @@ impl PluginThreadHandle {
             PluginResponse::HighlightsComputed { request_id, spans } => {
                 self.resolve_json_callback(request_id, &spans, "[]");
             }
+            PluginResponse::RenderedRows { request_id, pane } => {
+                self.resolve_json_callback(request_id, &pane, "null");
+            }
             PluginResponse::BufferText { request_id, text } => match text {
                 Ok(content) => {
                     // JSON stringify the content string

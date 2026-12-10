@@ -1807,6 +1807,43 @@ impl JsEditorApi {
             .map_err(|e| fresh_js::Error::new_from_js_message("serialize", "", &e.to_string()))
     }
 
+    /// A split's text area exactly as it is on screen: every cell of every
+    /// row, gutter included, with its character and colours, plus the
+    /// buffer byte each row starts at.
+    ///
+    /// This is the editor's own drawing, after line wrapping, folding, tab
+    /// expansion, horizontal scrolling, concealment and the theme, so a
+    /// plugin that wants to copy or animate what the user sees never has to
+    /// re-create any of that. The promise resolves after the next frame is
+    /// drawn, so a command run from the command palette gets the pane
+    /// without the palette over it. Anything else on top of the split at
+    /// that moment (a popup, a hover) is part of what is returned.
+    ///
+    /// Resolves to `null` when the split is not visible in the active window.
+    ///
+    /// @param splitId - The split to read; omitted or `null` reads the active split
+    #[plugin_api(
+        async_promise,
+        js_name = "getRenderedRows",
+        ts_return = "RenderedPane | null"
+    )]
+    #[qjs(rename = "_getRenderedRowsStart")]
+    pub fn get_rendered_rows_start<'js>(
+        &self,
+        _ctx: fresh_js::Ctx<'js>,
+        split_id: fresh_js::function::Opt<Option<u32>>,
+    ) -> fresh_js::Result<u64> {
+        let id = self.alloc_request_id();
+        let split_id = split_id.0.flatten().map(|s| SplitId(s as usize));
+        let _ = self
+            .command_sender
+            .send(PluginCommand::RequestRenderedRows {
+                split_id,
+                request_id: id,
+            });
+        Ok(id)
+    }
+
     #[plugin_api(section = "Windows")]
     /// Total terminal dimensions in cells. Unlike `getViewport()`
     /// (which reports the active split, shrunk by any vertical
