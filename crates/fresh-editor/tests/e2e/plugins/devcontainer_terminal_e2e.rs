@@ -145,15 +145,59 @@ fn terminal_tab_after_attach_is_named_for_the_container() {
 
     harness.editor_mut().open_terminal();
     // The shell starts in the container (the fake runs it here); the tab
-    // names the container once auto-naming has run.
+    // names the container, in brackets, once auto-naming has run.
     harness
-        .wait_until(|h| h.get_tab_bar().contains("terminal-e2e"))
+        .wait_until(|h| h.get_tab_bar().contains("[terminal-e2e]"))
         .unwrap();
     let tab_bar = harness.get_tab_bar();
     assert!(
         !tab_bar.to_lowercase().contains("docker"),
         "the tab must not be named for the host's `docker` client: {tab_bar:?}"
     );
+}
+
+/// A dev container with no `name` is named for its container's short id,
+/// in brackets.
+#[test]
+fn terminal_tab_of_an_unnamed_dev_container_is_its_short_id() {
+    let (_temp, workspace) = set_up_workspace_with(
+        r#"{ "image": "mcr.microsoft.com/devcontainers/base:ubuntu", "remoteUser": "vscode" }"#,
+    );
+    let mut harness = EditorTestHarness::create(
+        160,
+        40,
+        HarnessOptions::new()
+            .with_working_dir(workspace)
+            .with_fake_devcontainer(),
+    )
+    .unwrap();
+    enable_auto_title(&mut harness);
+    harness.tick_and_render().unwrap();
+    harness
+        .wait_until(|h| h.screen_to_string().contains("Dev Container:"))
+        .unwrap();
+    harness.editor().fire_plugins_loaded_hook();
+    harness
+        .wait_until(|h| h.screen_to_string().contains("Reopen in Container"))
+        .unwrap();
+    harness
+        .send_key(KeyCode::Enter, KeyModifiers::NONE)
+        .unwrap();
+    harness
+        .wait_until(|h| {
+            h.editor()
+                .authority()
+                .display_label
+                .starts_with("Container:")
+        })
+        .unwrap();
+    // The label is `Container:<short id>`; the tab, `[<short id>]`.
+    let id = harness.editor().authority().display_label["Container:".len()..].to_string();
+
+    harness.editor_mut().open_terminal();
+    harness
+        .wait_until(|h| h.get_tab_bar().contains(&format!("[{id}]")))
+        .unwrap();
 }
 
 /// Tab auto-naming, on by default for users. It has to be turned on after
@@ -253,8 +297,8 @@ fn terminal_tab_with_the_real_docker_client_is_named_for_the_container() {
         "[authority] {:?}",
         harness.editor().authority().display_label
     );
-    // The tab's name: the config's `name`.
-    let place = "terminal-e2e";
+    // The tab's name: the config's `name`, in brackets.
+    let place = "[terminal-e2e]";
 
     enable_auto_title(&mut harness);
     harness.editor_mut().open_terminal();

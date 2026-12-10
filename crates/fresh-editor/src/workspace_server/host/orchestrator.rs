@@ -2572,7 +2572,7 @@ pub(crate) mod tests {
                 .unwrap()["title"]
                 .clone()
         };
-        assert_eq!(title(relayed), json!("Container: c1"));
+        assert_eq!(title(relayed), json!("[Container: c1]"));
         assert!(
             title(here).as_str().unwrap().contains("/bin/sh"),
             "{}",

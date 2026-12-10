@@ -24,8 +24,9 @@ pub enum ShellPlace {
 /// A shell elsewhere and the client on this machine that reaches it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Relay {
-    /// Where the shell runs, as the user knows it (the authority's label,
-    /// e.g. `Container: 0123456789ab`).
+    /// Where the shell runs, as the user knows it (the authority's
+    /// [`place_name`](crate::services::authority::Authority::place_name),
+    /// e.g. a dev container's name or its short id).
     pub place: String,
     /// The client program the PTY runs, as it was named (e.g. `docker`).
     pub client: String,
@@ -93,17 +94,25 @@ impl ShellPlace {
         }
     }
 
-    /// The terminal's tab title: what runs, then the title its program set
-    /// (`osc`, sanitized), e.g. `python3 — root@host: ~/proj`; `None` when
-    /// neither is known. What runs is the program in the PTY's foreground
-    /// (`foreground`, read only for a shell here) or, for a shell
-    /// elsewhere, its place, as this machine knows nothing of what runs
-    /// there; a title that is only the client's console title is dropped.
+    /// The terminal's tab title (`None` when nothing is known).
+    ///
+    /// For a shell here: what runs, the program in the PTY's foreground
+    /// (`foreground`), then the title its program set (`osc`, sanitized),
+    /// e.g. `python3 — root@host: ~/proj`.
+    ///
+    /// For a shell elsewhere: its place in brackets, then the title its
+    /// program set, e.g. `[my-app] vscode@4b7bc0bf6396: /bin/bash`. This
+    /// machine knows nothing of what runs there (`foreground` is not read),
+    /// and a title that is only the client's console title is dropped.
     pub fn tab_title(&self, foreground: Option<&str>, osc: Option<&str>) -> Option<String> {
         match self {
             ShellPlace::Here => combine_terminal_title(foreground, osc),
             ShellPlace::Relayed(r) => {
-                combine_terminal_title(Some(&r.place), osc.filter(|t| !r.is_client_title(t)))
+                let place = format!("[{}]", r.place);
+                Some(match osc.filter(|t| !r.is_client_title(t)) {
+                    Some(title) => format!("{place} {title}"),
+                    None => place,
+                })
             }
         }
     }
@@ -167,13 +176,13 @@ mod tests {
         // The client in the foreground (`docker` on Linux) is not what runs.
         assert_eq!(
             container().tab_title(Some("docker"), None).as_deref(),
-            Some("Container: 0123456789ab")
+            Some("[Container: 0123456789ab]")
         );
         assert_eq!(
             container()
                 .tab_title(Some("docker"), Some("vscode@28581b0e6b44: /bin/bash"))
                 .as_deref(),
-            Some("Container: 0123456789ab \u{2014} vscode@28581b0e6b44: /bin/bash")
+            Some("[Container: 0123456789ab] vscode@28581b0e6b44: /bin/bash")
         );
     }
 
@@ -187,7 +196,7 @@ mod tests {
         ] {
             assert_eq!(
                 container().tab_title(None, Some(title)).as_deref(),
-                Some("Container: 0123456789ab"),
+                Some("[Container: 0123456789ab]"),
                 "{title}"
             );
         }
@@ -196,14 +205,14 @@ mod tests {
             container()
                 .tab_title(None, Some(r"C:\Windows\system32\bash.exe"))
                 .as_deref(),
-            Some("Container: 0123456789ab \u{2014} C:\\Windows\\system32\\bash.exe")
+            Some("[Container: 0123456789ab] C:\\Windows\\system32\\bash.exe")
         );
         // The client named by its path is matched by its name.
         let ssh = ShellPlace::of(true, r"C:\Windows\System32\OpenSSH\ssh.exe", "me@box");
         assert_eq!(
             ssh.tab_title(None, Some(r"C:\WINDOWS\System32\OpenSSH\ssh.exe"))
                 .as_deref(),
-            Some("me@box")
+            Some("[me@box]")
         );
     }
 
@@ -213,7 +222,7 @@ mod tests {
             ShellPlace::of(true, "/usr/bin/ssh", " ")
                 .tab_title(None, None)
                 .as_deref(),
-            Some("ssh")
+            Some("[ssh]")
         );
     }
 

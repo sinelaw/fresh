@@ -387,8 +387,8 @@ def scenario_terminal_tab(s):
         # `Dev Container: <name>` shown before the attach).
         label = re.compile(r"Container:[0-9a-f]{12}")
         term.wait("the container authority", lambda t: label.search(t.splitlines()[-1]), each=trust)
-        # The tab is named for the config's `name`.
-        place = "terminal-tab"
+        # The tab is named for the config's `name`, in brackets.
+        place = "[terminal-tab]"
         time.sleep(2)
         trust(term.text())
         term.send("Esc", "Ctrl+P", "Open Terminal")
