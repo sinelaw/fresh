@@ -1974,10 +1974,9 @@ fn test_pkg_install_url_dialog_fits_the_terminal() {
 /// Text unique to the package browser being on screen (the filter bar).
 const PKG_BROWSER_MARKER: &str = "Bundles";
 
-/// The package browser's header is made of widgets: its **Install from
-/// URL…** button opens the Install from URL dialog from the keyboard (it is
-/// in the browser's Tab order, after Sync), and a click on a filter button
-/// applies that filter.
+/// The package browser's header is made of widgets: a click on a filter
+/// button applies that filter and focuses it, and the **Install from URL…**
+/// button, in the browser's Tab order, opens the Install from URL dialog.
 #[test]
 fn test_pkg_browser_header_buttons_work_by_key_and_click() {
     let env = setup_pkg_ui_env(
@@ -2019,10 +2018,18 @@ fn test_pkg_browser_header_buttons_work_by_key_and_click() {
         .wait_until(|h| !h.screen_to_string().contains("plugin-alpha"))
         .unwrap();
 
-    // From the list, Tab reaches Sync and then Install from URL… (the
-    // filtered list has no package, so no action buttons come first).
-    harness.send_key(KeyCode::Tab, KeyModifiers::NONE).unwrap();
-    harness.send_key(KeyCode::Tab, KeyModifiers::NONE).unwrap();
+    // The click focused the filter it ran, as Tab would have. Back from
+    // Installed: All, the search field, then Install from URL….
+    assert!(
+        harness.screen_to_string().contains("Enter Filter"),
+        "the clicked filter has focus. Screen:\n{}",
+        harness.screen_to_string()
+    );
+    for _ in 0..3 {
+        harness
+            .send_key(KeyCode::BackTab, KeyModifiers::SHIFT)
+            .unwrap();
+    }
     harness
         .wait_until(|h| h.screen_to_string().contains("Enter Install from URL"))
         .unwrap();

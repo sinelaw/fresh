@@ -3497,14 +3497,19 @@ function getCurrentFocusIndex(): number {
  * press move the selection by exactly one package, every time.
  */
 function moveSelection(delta: number): void {
+  const focusMoved = pkgState.focus.type !== "list";
   pkgState.focus = { type: "list" };
   const items = getFilteredItems();
-  if (items.length === 0) return;
-  const next = Math.min(
+  const next = items.length === 0 ? pkgState.selectedIndex : Math.min(
     items.length - 1,
     Math.max(0, pkgState.selectedIndex + delta),
   );
-  if (next === pkgState.selectedIndex) return;
+  if (next === pkgState.selectedIndex) {
+    // Nothing to move to, but focus came back to the list: draw that, or
+    // the header keeps showing the control that no longer has it.
+    if (focusMoved) updatePkgManagerView();
+    return;
+  }
   pkgState.selectedIndex = next;
   // The error belongs to the package it happened on.
   pkgState.error = null;
