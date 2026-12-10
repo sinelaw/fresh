@@ -647,6 +647,11 @@ type Picture = { handle: number; cols: number; rows: number };
 /** Pictures by request; "pending" while the program runs, null when it drew none. */
 const pictureCache = new Map<string, Picture | null | "pending">();
 const PICTURE_CACHE_LIMIT = 100;
+/** The picture each drawn block last showed, by buffer, language and the
+ * block's place among that language's blocks. While a block's new source is
+ * being drawn, or doesn't draw (half typed in the source pane of dual mode,
+ * say), it keeps showing this one rather than falling back to its code. */
+const lastBlockPictures = new Map<string, Picture>();
 
 /** Image files the `image` program is run on. Others (an `.svg`, a `.pdf`)
  * keep the line naming them: a document can name any file, and a program
@@ -676,6 +681,7 @@ function forgetPictures(): void {
     if (entry !== null && entry !== "pending") editor.releaseProgramImage(entry.handle);
   }
   pictureCache.clear();
+  lastBlockPictures.clear();
 }
 
 /** The pictures of image file `path` let go of, so the next drawing of
@@ -4771,6 +4777,7 @@ editor.on("lines_changed", (data) => {
     // no tool is started for it: editing a diagram does not run one per
     // keystroke. It is drawn when the cursor leaves.
     const cursorAt = composeCursor(data.buffer_id);
+    const pictureOrdinals = new Map<string, number>();
     const drawnBlocks = specialBlocks.filter((sb) => {
       const innerWidth = codeInnerWidth(Math.max(4, measure - sb.blockIndent));
       const start = sb.openLine.byte_start;
@@ -4784,8 +4791,13 @@ editor.on("lines_changed", (data) => {
           waitingRanges.push({ start, end });
           return false;
         }
+        const ordinal = pictureOrdinals.get(sb.lang) ?? 0;
+        pictureOrdinals.set(sb.lang, ordinal + 1);
+        const place = [data.buffer_id, sb.lang, ordinal].join("\u0000");
         const source = sb.bodyLines.map((l) => l.content.replace(/\r?\n$/, "")).join("\n");
-        const drawn = blockPicture(sb.lang, source, Math.max(4, measure - sb.blockIndent), data.buffer_id);
+        let drawn = blockPicture(sb.lang, source, Math.max(4, measure - sb.blockIndent), data.buffer_id);
+        if (drawn !== null) lastBlockPictures.set(place, drawn);
+        else drawn = lastBlockPictures.get(place) ?? null;
         if (drawn === null) return false;
         sb.picture = drawn;
         sb.rows = [];
