@@ -13,7 +13,7 @@
 
 import { rpcIn, attemptIn, failure } from "./rpc.js";
 import { some, none, listOf } from "./maybe.js";
-import { insOp, delOp, wireOp, loggedOp, len } from "./ot.js";
+import { insOp, delOp, wireOp, loggedOp } from "./ot.js";
 import { byteLen, charBytes, charUnits, pairAt, fromWire } from "./utf8.js";
 import { baseName } from "./paths.js";
 import { Decor } from "./decor.js";
@@ -456,13 +456,21 @@ export const ENSURE_AFTER = 200;
 /** function noFoldRanges() => LspFold[] */
 function noFoldRanges() { return []; }
 
-// Where an edit came from, for what moves through it (a view's cursors):
-// "here" (typed here); "appended" (from elsewhere, another client or the
-// file on disk, adding text after all that was there, as a log is written);
-// "elsewhere" (any other from elsewhere).
-/** type EditFrom = String */
+// What an edit is to a view's cursors: an edit, typed here or another
+// client's, moves them along ("edit"); a read of the file on disk (the
+// server's own edit) leaves them where they are, for the read's end to
+// place them (`Reread`), as the editor's `CursorsBeforeReread` does.
+/** type EditFrom = "edit" | "read" */
 /** function noFollowers() => Set<(Op, EditFrom) => Undefined> */
 function noFollowers() { return new Set(); }
+
+// What a read of the file on disk made of the text, as the editor's
+// `Reread`: "grown", all that was there (`from` bytes) still there at its
+// start, text added after it, `len` bytes now (a file written to at its end,
+// as a log is); "rewritten", anything else, `len` bytes now.
+/** type Reread = {kind: "grown", from: Number, len: Number} | {kind: "rewritten", len: Number} */
+/** function noRereaders() => Set<(Reread) => Undefined> */
+function noRereaders() { return new Set(); }
 
 // A buffer: its text (all of it, or a window of it), decorations, views,
 // undo and listeners, whatever its kind. What differs by kind is its
@@ -517,6 +525,7 @@ export class Buffer {
     /** this.lspUri: String | Null */
     this.lspUri = null;
     this.followers = noFollowers(); // what moves through its edits (views' cursors and scroll)
+    this.rereaders = noRereaders(); // told the end of each read of its file (views' cursors)
     this.undo = [];
     this.redo = [];
     this.lastEdit = 0;
@@ -602,7 +611,7 @@ export class Buffer {
   }
 
   // Move everything anchored in this buffer through `op`: text, decorations,
-  // cursors in every view, and undo entries. `from`: where it came from.
+  // cursors in every view, and undo entries. `from`: what it is to them.
   /** method moveThrough(op: Op, from: EditFrom) => Undefined */
   moveThrough(op, from) {
     this.version++;
@@ -647,10 +656,16 @@ export class Buffer {
     return this.ensure(top, ENSURE_AFTER);
   }
   // Follow its edits: `shift(op, from)` for each primitive applied (a
-  // view's cursors and scroll move through it). Returns the unfollow.
-  follow(shift) {
+  // view's cursors and scroll move through it), and `reread(read)` at the
+  // end of each read of its file. Returns the unfollow.
+  /** method follow(
+   *   shift: (Op, EditFrom) => Undefined,
+   *   reread: (Reread) => Undefined,
+   * ) => () => Undefined */
+  follow(shift, reread) {
     this.followers.add(shift);
-    return () => { this.followers.delete(shift); };
+    this.rereaders.add(reread);
+    return () => { this.followers.delete(shift); this.rereaders.delete(reread); };
   }
   textRange(s, e) { return listOf(this.text).map((L) => L.text(s, Math.min(e, this.len))).at(0) ?? NO_TEXT; }
   // Text for a plugin's getBufferText: local when held, else the source's.
@@ -684,7 +699,7 @@ export class Buffer {
     for (const op of ops) {
       const gone = deletedRanges(op).map((r) => this.textRange(r.start, r.end)).at(0) ?? NO_TEXT;
       this.applyText(op, linesGone(gone, 0));
-      this.moveThrough(op, "here");
+      this.moveThrough(op, "edit");
       const inv = inverseOf(op, gone);
       if (inv.length === 0) invertible = false;
       inverse.unshift(...inv);
@@ -857,19 +872,23 @@ export class Buffer {
         // The newlines each deleted, as the log says (moved through ours,
         // a deletion split by our insertion is counted from its text alone).
         const deleted = remote.length === logged.length ? logged.map(deletedLines) : remote.map(() => 0);
-        // Only insertions, each at the end: all that was there is still at
-        // the start (as the editor's `Reread::Grown`).
-        let end = this.len;
-        const appended = remote.every((op) => {
-          const at = op.t === "ins" && op.pos === end;
-          if (at) end += len(op);
-          return at;
-        });
+        // The server's own (client 0): a read of the file on disk, as the
+        // editor takes it. Only insertions, each at the end, leave all that
+        // was there at its start (`Reread`).
+        const read = ev.client === 0;
+        const from = this.len;
+        let grown = true;
         remote.forEach((op, i) => {
+          grown &&= op.t === "ins" && op.pos === this.len;
           const gone = this.applyText(op, deleted[i]);
-          this.moveThrough(op, appended ? "appended" : "elsewhere");
+          this.moveThrough(op, read ? "read" : "edit");
           this.emit(editNews(op, gone, false));
         });
+        if (read) {
+          /** const r: Reread */
+          const r = grown ? { kind: "grown", from, len: this.len } : { kind: "rewritten", len: this.len };
+          for (const f of this.rereaders) f(r);
+        }
         f.version = ev.version;
         f.recent.push({ version: ev.version, ops: logged });
         this.modified = ev.modified;

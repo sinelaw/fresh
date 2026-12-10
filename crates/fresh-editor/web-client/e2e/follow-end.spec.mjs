@@ -1,6 +1,7 @@
 // A file growing on disk (a build log), its view's lone cursor at the end:
 // the cursor follows the end and the view keeps it in sight, as `tail -f`
-// does; moving off the end stops following, and coming back resumes it
+// does; moving off the end stops following, and coming back resumes it; a
+// view scrolled away from the cursor stays where it was scrolled to
 // (sinelaw/fresh#3963; the editor's `CursorsBeforeReread`).
 import { appendFileSync } from "node:fs";
 import { join } from "node:path";
@@ -37,4 +38,14 @@ test("a view at the end of a file follows it as it grows on disk, until the curs
   grow(lines(401, 600, "again"));
   await expect.poll(async () => (await ed.lines()).includes("again 600"), { timeout: 20_000 }).toBe(true);
   await expect(ed.facts).toContainText("Ln 601");
+
+  // Scrolled up with the wheel to read what came earlier: the view stays
+  // there as the file grows.
+  await page.locator(".surface").first().hover();
+  for (let i = 0; i < 5; i++) await page.mouse.wheel(0, -100);
+  await expect.poll(async () => (await ed.lines()).includes("again 600")).toBe(false);
+  const scrolled = await ed.lines();
+  grow(lines(601, 800, "last"));
+  await page.waitForTimeout(3_000);
+  expect(await ed.lines()).toEqual(scrolled);
 });

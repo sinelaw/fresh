@@ -46,6 +46,8 @@ KEYS = {
     "Ctrl+End": "\x1b[1;5F",
     "Ctrl+P": "\x10",
     "F12": "\x1b[24~",
+    # The wheel turned up over the text (SGR mouse report, column 40, row 10).
+    "WheelUp": "\x1b[<64;40;10M",
 }
 
 
@@ -335,7 +337,8 @@ def scenario_follow_file(s):
         grow(6, 200, "line")
         t = term.wait("the newest line on screen", lambda t: "line 200" in t, timeout=30)
         print(f"  following: {t.splitlines()[-1].strip()[:40]}")
-        if "line 1\n" in t + "\n" or ln(t.splitlines()[-1]) != 201:
+        # (pyte pads every row to the screen's width.)
+        if any(r.rstrip().endswith(" line 1") for r in t.splitlines()) or ln(t.splitlines()[-1]) != 201:
             raise Failed("the view did not follow the end")
         term.send("Up")
         term.wait("the cursor off the end", lambda t: ln(t.splitlines()[-1]) == 200)
@@ -349,6 +352,16 @@ def scenario_follow_file(s):
         grow(401, 600, "again")
         t = term.wait("following again", lambda t: "again 600" in t, timeout=30)
         print(f"  back at the end: {t.splitlines()[-1].strip()[:40]}")
+        # Scrolled up with the wheel to read what came earlier: the view
+        # stays there as the file grows.
+        term.send(*["WheelUp"] * 5)
+        term.wait("the view scrolled up", lambda t: "again 600" not in t)
+        grow(601, 800, "last")
+        time.sleep(5)
+        t = term.text()
+        print(f"  scrolled up:  {t.splitlines()[1].strip()[:40]}")
+        if "last 800" in t:
+            raise Failed("the view scrolled away from the end was pulled back to it")
     except Failed:
         print(term.text())
         raise

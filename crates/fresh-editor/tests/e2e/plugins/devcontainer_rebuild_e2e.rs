@@ -128,6 +128,76 @@ impl Drop for StopHangingUp {
     }
 }
 
+/// An attach whose window is in the background when `up` starts: its build
+/// log opens when the user comes back to the window (`inWindow`), by which
+/// time the CLI has printed to it. It opens at its end, the newest line in
+/// sight, where it follows what the CLI prints next; not at the line the
+/// log's header ends on, which would be its end only had nothing come yet.
+#[cfg(unix)]
+#[test]
+fn build_log_opened_late_opens_at_its_end() {
+    let (_temp, workspace) = set_up_workspace();
+    // The window is left once `initializeCommand` runs, and `up` starts once
+    // it has been: `initializeCommand` waits for the test's word.
+    let gate = workspace.join("gate");
+    fs::create_dir_all(&gate).unwrap();
+    fs::write(
+        workspace.join(".devcontainer").join("devcontainer.json"),
+        format!(
+            r#"{{ "name": "rebuild-e2e", "image": "mcr.microsoft.com/devcontainers/base:ubuntu",
+                 "initializeCommand": "touch '{g}/waiting'; while [ ! -e '{g}/go' ]; do sleep 0.05; done" }}"#,
+            g = gate.display()
+        ),
+    )
+    .unwrap();
+    let mut harness = harness_for(&workspace);
+    let _stop = StopHangingUp(harness.fake_devcontainer_state().unwrap().to_path_buf());
+    harness
+        .fake_devcontainer_env()
+        .set_env("FAKE_DC_UP_LINES", "80");
+    harness
+        .fake_devcontainer_env()
+        .set_env("FAKE_DC_UP_DELAY_MS", "1");
+    harness
+        .fake_devcontainer_env()
+        .set_env("FAKE_DC_UP_HANG_AFTER_LINES", "1");
+    harness
+        .fake_devcontainer_env()
+        .set_env("FAKE_DC_UP_HANG", "1");
+    let home = harness.editor().active_window_id();
+    harness
+        .run_palette_command("Dev Container: Attach")
+        .unwrap();
+    harness
+        .wait_until(|_| gate.join("waiting").exists())
+        .unwrap();
+
+    // Away in another window while `up` prints all it will.
+    let elsewhere = tempfile::tempdir().unwrap();
+    let editor = harness.editor_mut();
+    let other = editor.create_window_at(elsewhere.path().to_path_buf(), "elsewhere".to_string());
+    editor.set_active_window(other);
+    fs::write(gate.join("go"), "").unwrap();
+    harness
+        .wait_until(|_| build_log(&workspace).contains("Hanging on purpose"))
+        .unwrap();
+
+    // Back: the log opens, at its end.
+    harness.editor_mut().set_active_window(home);
+    harness
+        .wait_until(|h| {
+            h.get_buffer_content()
+                .is_some_and(|t| t.contains("Hanging on purpose"))
+        })
+        .unwrap();
+    harness.render().unwrap();
+    let screen = harness.screen_to_string();
+    assert!(
+        screen.contains("Hanging on purpose") && !screen.contains("$ devcontainer up"),
+        "the build log must open at its end, its newest line in sight:\n{screen}"
+    );
+}
+
 /// "Rebuild Without Cache" asks the CLI for a build without Docker's cache
 /// (and so with the base image pulled again), replacing the container.
 #[test]
@@ -262,36 +332,22 @@ fn build_log_follows_the_end_as_up_prints() {
         |_| build_log(&workspace).contains("Hanging on purpose"),
     );
 
-    // The log buffer has caught up with the file (auto-revert), and its view
-    // shows the newest line.
-    let deadline = Instant::now() + Duration::from_secs(30);
-    loop {
-        harness.advance_time(Duration::from_millis(100));
-        harness.tick_and_render().unwrap();
-        let screen = harness.screen_to_string();
-        let caught_up = harness
-            .get_buffer_content()
-            .is_some_and(|t| t.contains("Hanging on purpose"));
-        if caught_up || Instant::now() >= deadline {
-            // Give the view a few frames after the text arrived.
-            for _ in 0..10 {
-                harness.advance_time(Duration::from_millis(100));
-                harness.tick_and_render().unwrap();
-            }
-            let screen_after = harness.screen_to_string();
-            assert!(
-                caught_up,
-                "the build log buffer never showed the file's newest line.\nScreen:\n{screen}"
-            );
-            assert!(
-                screen_after.contains("Hanging on purpose"),
-                "the build log must follow its newest line while `up` prints \
-                 (like `tail -f`); the view stayed put.\nScreen:\n{screen_after}"
-            );
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    }
+    // The log buffer catches up with the file (auto-revert looks at it on
+    // the editor's clock), and its view shows the newest line.
+    harness.advance_time(Duration::from_millis(2100));
+    harness
+        .wait_until(|h| {
+            h.get_buffer_content()
+                .is_some_and(|t| t.contains("Hanging on purpose"))
+        })
+        .unwrap();
+    harness.render().unwrap();
+    let screen = harness.screen_to_string();
+    assert!(
+        screen.contains("Hanging on purpose"),
+        "the build log must follow its newest line while `up` prints \
+         (like `tail -f`); the view stayed put.\nScreen:\n{screen}"
+    );
 
     harness
         .run_palette_command("Dev Container: Cancel Startup")

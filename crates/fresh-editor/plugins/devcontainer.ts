@@ -1934,28 +1934,11 @@ async function mountedHostFolder(
   if (best === null) return root;
   for (const source of best.mount.sources) {
     const checked = hostPath(source);
-    if (checked !== null) return underRoot(host, root, hostJoin(checked, best.below));
+    // As Docker spells it (`<folder>/..` for a mount of the folder's
+    // parent): the editor names it as it names files (`setAuthority`).
+    if (checked !== null) return hostJoin(checked, best.below);
   }
   return root;
-}
-
-/// `path` spelled from `root` when it lies under the opened folder as this
-/// computer's programs spell it (`host.workspace`), so it names the folder
-/// the way the editor does (on Windows, its verbatim `\\?\C:\...`);
-/// otherwise as it is.
-function underRoot(host: Host, root: HostPath, path: HostPath): HostPath {
-  const parts = (p: string) => p.split(/[\\/]/).filter((x) => x !== "" && x !== ".");
-  const same = (a: string, b: string) =>
-    host.shell === "cmd" ? a.toLowerCase() === b.toLowerCase() : a === b;
-  const base = parts(host.workspace);
-  // `..` resolved: a mount of `${localWorkspaceFolder}/..` is given so.
-  const mine: string[] = [];
-  for (const p of parts(path)) {
-    if (p !== "..") mine.push(p);
-    else if (mine.length > 0) mine.pop();
-  }
-  if (mine.length < base.length || !base.every((p, i) => same(p, mine[i]))) return path;
-  return hostJoin(root, mine.slice(base.length));
 }
 
 /// A container's bind mounts, from `docker inspect <id>`, with each source
@@ -2152,10 +2135,9 @@ async function attach(session: AttachSession, extraArgs: string[]): Promise<void
   }
   const upArgs = ["up", "--workspace-folder", host.workspace, ...extraArgs];
   // The log starts with the command it is the output of, and the CLI's
-  // stderr is appended after it. Opened at its end, the log follows its
-  // newest line as the CLI prints (a view at the end of a file that grows
-  // on disk follows it, `CursorsBeforeReread::after`), until the user
-  // moves off the end.
+  // stderr is appended after it: a text not empty, so a cursor at its end
+  // is not also at its start, and follows what the CLI prints
+  // (`openBuildLogInSplit`).
   const logHeader = `$ ${["devcontainer", ...upArgs].join(" ")}\n`;
   if (!editor.replaceFile(editor.localPath(logPath), logHeader)) {
     failAttach(session, editor.t("status.build_log_prepare_failed"));
@@ -2166,9 +2148,8 @@ async function attach(session: AttachSession, extraArgs: string[]): Promise<void
     // Session-restored logs from earlier runs would sit next to this one
     // with nothing to say which is live.
     closeStaleBuildLogBuffers(window, host);
-    // In a split below, so the user keeps the buffer they were editing;
-    // at its end, the line after the header, as the CLI has not started.
-    openBuildLogInSplit(logPath, logHeader.split("\n").length);
+    // In a split below, so the user keeps the buffer they were editing.
+    openBuildLogInSplit(logPath);
   });
 
   switch (host.shell) {
@@ -2218,10 +2199,14 @@ async function attach(session: AttachSession, extraArgs: string[]): Promise<void
   }
 
   if (result.exit_code !== 0) {
-    // The log's last line is the CLI's error; the exit code drove the
-    // branch, this only words it.
+    // The last line the CLI wrote to the log (after the header) is its
+    // error; the exit code drove the branch, this only words it.
     const logText = editor.readFile(editor.localPath(logPath));
-    const lastLine = typeof logText === "string" ? extractLastNonEmptyLine(logText) : null;
+    const printed =
+      typeof logText === "string" && logText.startsWith(logHeader)
+        ? logText.slice(logHeader.length)
+        : null;
+    const lastLine = printed === null ? null : extractLastNonEmptyLine(printed);
     failAttach(session, lastLine ?? `exit ${result.exit_code}`);
     return;
   }
@@ -2399,10 +2384,10 @@ async function openVirtualInPanelSlot(opts: {
 /// We also turn line-wrap off — build logs are wide structured
 /// output (docker buildx, lifecycle stdout) that's much more
 /// readable scrolled horizontally than soft-wrapped at column 80.
-function openFileInPanelSlot(path: string, line: number | null = null): void {
+function openFileInPanelSlot(path: string): void {
   const splitId = resolvePanelSplit();
   editor.focusSplit(splitId);
-  editor.openFile(path, line, line === null ? null : 1);
+  editor.openFile(path, null, null);
   // After the file is open, find its buffer id and disable
   // line wrap. The new-buffer case sets this on first open;
   // subsequent invocations are no-ops.
@@ -2413,9 +2398,16 @@ function openFileInPanelSlot(path: string, line: number | null = null): void {
   }
 }
 
-/// `at`: the line (1-based) to put the cursor on, or null for the top.
-function openBuildLogInSplit(path: string, at: number | null): void {
-  openFileInPanelSlot(path, at);
+/// Open a build log in the panel slot, its cursor at its end as it is when
+/// it opens: a view at the end of a file that grows on disk follows it
+/// (`CursorsBeforeReread::after`), so the newest line the CLI printed stays
+/// in sight until the user moves off the end. The end whatever the CLI has
+/// printed by then: an attach started from a window in the background opens
+/// it only once the user comes back (`inWindow`).
+function openBuildLogInSplit(path: string): void {
+  openFileInPanelSlot(path);
+  // After the open, in order: the log is the active buffer.
+  editor.executeAction("move_document_end");
 }
 
 /// Close the window's open build-log buffers before an attach opens its
@@ -2571,7 +2563,7 @@ async function devcontainer_show_build_logs(): Promise<void> {
     editor.setStatus(editor.t("status.build_log_missing"));
     return;
   }
-  openBuildLogInSplit(path, null);
+  openBuildLogInSplit(path);
 }
 registerHandler("devcontainer_show_build_logs", devcontainer_show_build_logs);
 

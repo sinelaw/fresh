@@ -1,6 +1,6 @@
 # Windows dev-container checks on a real Windows runner: the dev-container
-# e2e tests (terminal after attach, rebuild, build log, cancel) and controls,
-# and the editor driven at a keyboard in a ConPTY (interactive.py), run by
+# e2e tests (terminal after attach, rebuild, build log, cancel, LSP paths
+# under a mount) and controls, and the editor driven at a keyboard in a ConPTY (interactive.py), run by
 # scripts/windows-repro/scenarios.ps1. The main CI runs Windows tests
 # only on master, so this runs them for pull requests that touch what they
 # cover. The test binaries are cached by a hash of the Rust sources and this file, so a
@@ -16,13 +16,18 @@ on:
       - Cargo.lock
       - crates/fresh-editor/plugins/devcontainer*
       - crates/fresh-editor/src/bin/fake_devcontainer.rs
+      - crates/fresh-editor-core/src/model/cursor.rs
+      - crates/fresh-editor/src/app/file_operations.rs
+      - crates/fresh-editor/src/app/shared_docs.rs
       - crates/fresh-editor/src/services/authority/**
       - crates/fresh-editor/src/services/remote/**
       - crates/fresh-editor/src/services/terminal/**
       - crates/fresh-editor/src/workspace_server/editor_client.rs
+      - crates/fresh-editor/src/workspace_server/host/lsp.rs
       - crates/fresh-editor/src/workspace_server/host/terminal.rs
       - crates/fresh-editor/tests/common/**
       - crates/fresh-editor/tests/e2e/plugins/devcontainer*
+      - scripts/fake-lsp/**
   push:
     branches:
       - master
@@ -32,13 +37,18 @@ on:
       - Cargo.lock
       - crates/fresh-editor/plugins/devcontainer*
       - crates/fresh-editor/src/bin/fake_devcontainer.rs
+      - crates/fresh-editor-core/src/model/cursor.rs
+      - crates/fresh-editor/src/app/file_operations.rs
+      - crates/fresh-editor/src/app/shared_docs.rs
       - crates/fresh-editor/src/services/authority/**
       - crates/fresh-editor/src/services/remote/**
       - crates/fresh-editor/src/services/terminal/**
       - crates/fresh-editor/src/workspace_server/editor_client.rs
+      - crates/fresh-editor/src/workspace_server/host/lsp.rs
       - crates/fresh-editor/src/workspace_server/host/terminal.rs
       - crates/fresh-editor/tests/common/**
       - crates/fresh-editor/tests/e2e/plugins/devcontainer*
+      - scripts/fake-lsp/**
   workflow_dispatch:
 
 concurrency:

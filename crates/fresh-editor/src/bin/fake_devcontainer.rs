@@ -34,6 +34,7 @@
 //! | `FAKE_DC_UP_LINES` | Number of "pulling layers" lines (default 6). |
 //! | `FAKE_DC_UP_FAIL=1` | Fail with `error: <reason>` on stderr. |
 //! | `FAKE_DC_UP_FAIL_REASON` | The reason (default `image not found: ubuntu:bogus`). |
+//! | `FAKE_DC_UP_FAIL_SILENT=1` | Fail at once, printing nothing (as a CLI killed does). |
 //! | `FAKE_DC_UP_HANG=1` | Never finish (for cancel tests), counting in `up_heartbeat`. |
 //! | `FAKE_DC_UP_HANG_AFTER_LINES=1` | With `FAKE_DC_UP_HANG`, print the layer lines first. |
 //! | `FAKE_DC_UP_BAD_JSON=1` | Print a result line that is not JSON. |
@@ -474,6 +475,10 @@ fn cmd_up(args: &[String]) -> Result<ExitCode, String> {
     io(fs::write(cdir.join("ports"), ports))?;
 
     io(fs::write(cdir.join("logs"), ""))?;
+    if env_flag("FAKE_DC_UP_FAIL_SILENT") {
+        let _ = write_line(&cdir.join("status"), "stopped");
+        return Ok(ExitCode::from(1));
+    }
     let progress = Progress {
         logs: cdir.join("logs"),
         delay_ms,

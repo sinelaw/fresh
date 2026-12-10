@@ -1132,6 +1132,27 @@ fn lsp_uris_follow_a_workspace_mount_of_the_parent_folder() {
     );
 }
 
+/// The container's workspace is a folder *above* the opened one (the
+/// parent mounted, and `workspaceFolder` the mount itself): the opened
+/// folder is a subfolder of it in the container too.
+#[test]
+fn lsp_uris_follow_a_workspace_mount_above_the_opened_folder() {
+    let did_open = did_open_under_workspace_mount(
+        "source=${localWorkspaceFolder}/..,target=/workspaces,type=bind",
+        "/workspaces",
+        "main.py",
+        &[],
+    );
+    let path = did_open.trim_start_matches("didOpen file://");
+    assert!(
+        path.starts_with("/workspaces/")
+            && path.ends_with("/main.py")
+            && path.matches('/').count() == 3,
+        "host `<root>/main.py` is `/workspaces/<root's name>/main.py` in the \
+         container; got {did_open:?}"
+    );
+}
+
 /// As Docker Desktop reports a container: the daemon's `Mounts` name each
 /// source by its VM's path (`/run/desktop/mnt/host/c/...`), while
 /// `HostConfig` keeps the client's. The mount is found all the same.

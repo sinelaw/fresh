@@ -8,7 +8,7 @@ import { layoutOf, measuring, layoutKey, rowsFrom, blockRows, blockOf, ignoreMar
 import { RowIndex, rowStart, settledTop, rowsDown, rowsUp, earlier, textPlace, columnStart, columnOf, fractionOf, topAtFraction, lineRows, rowsAbove, rowsInto } from "./rows.js";
 import { byteLen } from "./utf8.js";
 import { clustersAround, widthFrom, wordCharAt, cellHtml } from "./clusters.js";
-import { len, shiftPos } from "./ot.js";
+import { shiftPos } from "./ot.js";
 import { ENSURE_AFTER, terminalOf, filePath } from "./buffer.js";
 import { color, themed } from "./highlight.js";
 import { OPEN, balanceOf } from "./brackets.js";
@@ -275,27 +275,32 @@ export class View {
     return was;
   }
   // Move the cursors and scroll through `op`, applied to the buffer
-  // already, made `from` where it was (buffer.js `EditFrom`). Returns whether a lone cursor at the
-  // end of the text followed text appended there from elsewhere, as
-  // `tail -f` does (a file growing on disk, a build log): its view should
-  // keep it in sight. As the editor's `CursorsBeforeReread::after`: the
-  // text was not empty, where the end is also the start; text put into an
-  // empty one from elsewhere (another client, the file on disk) leaves the
-  // cursors at the top, as the editor keeps them through a reread (a diff
-  // streaming into a file shows from its first line). Typed here, a cursor
-  // moves past what it typed.
-  /** method shift(op: Op, from: String) => Boolean */
+  // already. An edit (typed here, another client's) moves the cursors along;
+  // a read of the file on disk leaves them where they are, for `reread` to
+  // place them once all of it is applied.
+  /** method shift(op: Op, from: EditFrom) => Undefined */
   shift(op, from) {
-    const c = this.cursors[0];
-    const atEnd = op.t === "ins" && op.pos + len(op) === this.buf.len;
-    const follows = from === "appended" && atEnd && op.pos > 0 && this.cursors.length === 1
-      && c.anchor === null && c.pos === op.pos;
-    const intoEmpty = from !== "here" && atEnd && op.pos === 0;
     const sp = (p, r) => shiftPos(p, op, r);
-    this.cursors = this.cursors.map((c) => shiftCursor(c, intoEmpty ? (p) => sp(p, false) : sp));
+    if (from === "edit") this.cursors = this.cursors.map((c) => shiftCursor(c, sp));
     this._top = sp(this._top, false);
     this.scrolledTo = sp(this.scrolledTo, false);
     this.docIndex.shift(op);
+  }
+  // The cursors in the text a read of the file on disk made, as the
+  // editor's `CursorsBeforeReread::after` places them. A lone cursor at the
+  // end of a text that grew there follows it to the new end, as `tail -f`
+  // does (a build log growing on disk); not in a text that was empty, where
+  // the end is also the start (a diff streaming into a file shows from its
+  // first line). Any other stays where it was, clamped to the text, its
+  // selection dropped. Moving off the end stops following; returning to it
+  // resumes. Returns whether it followed.
+  /** method reread(read: Reread) => Boolean */
+  reread(read) {
+    const c = this.cursors[0];
+    const follows = read.kind === "grown" && read.from > 0 && read.len > read.from
+      && this.cursors.length === 1 && c.anchor === null && c.pos === read.from;
+    this.cursors = this.cursors.map((c) => cursorAt(follows ? read.len : Math.min(c.pos, read.len)));
+    this.normalize();
     return follows;
   }
   selection() { return sel(this.cursors[0]); }
@@ -579,11 +584,15 @@ export class Pane {
   // scroll move through them) until it is closed.
   track(v) {
     const offOps = v.buf.follow((op, from) => {
-      const follows = v.shift(op, from);
-      if (this.shown.includes(v)) {
-        this.sinceDrawn.push(op);
-        if (follows) { this.reveal(false); this.scheduleRender(); }
-      }
+      v.shift(op, from);
+      if (this.shown.includes(v)) this.sinceDrawn.push(op);
+    }, (read) => {
+      // A cursor that follows the end stays in sight, unless the view was
+      // scrolled away from it (reading what came earlier), as the editor's
+      // view holds where a scroll left it.
+      const inSight = this.shown.includes(v) && this.caretInSight(v);
+      if (v.reread(read) && inSight) this.reveal(false);
+      if (this.shown.includes(v)) this.scheduleRender();
     });
     const offText = v.buf.followText((c) => { v.index.change(c); v.docIndex.change(c, v.buf); });
     const offDecor = v.buf.decor.watch((s, e) => { for (const L of listOf(v.buf.text)) v.docIndex.touch(L, s, e); });
@@ -1554,25 +1563,49 @@ export class Pane {
     this.wantX = true;
     // A document keeps the cursor in view as it draws (it measures there).
     if (drawsDocument(v)) { this.doc.want = center ? "center" : this.doc.want === "none" ? "keep" : this.doc.want; this.scheduleRender(); return; }
-    const L = v.buf.held;
-    if (L.indexOf(v.primary.pos) < 0) return;
-    const x = measuring(this.layoutFor(v));
+    if (v.buf.held.indexOf(v.primary.pos) < 0) return;
+    const at = this.caretPlace(v);
     const rows = this.metrics().rows;
-    const caret = this.rowOf(v, x, v.primary.pos);
-    // (The caret's row's place: after the virtual rows above its block.)
-    const skip = textPlace(x, caret);
     const to = (n) => {
-      const at = rowsUp(x, v.index, caret, skip, n, false);
-      v.setRowTop(at.top, at.skip);
+      const top = rowsUp(at.x, v.index, at.caret, at.skip, n, false);
+      v.setRowTop(top.top, top.skip);
     };
     // Mid-screen, as asked or from a top no longer held (a jump far into a
     // huge file).
-    if (center || L.indexOf(v.top) < 0) { to(Math.floor(rows / 2)); return; }
-    if (earlier(caret, skip, v.top, v.topSkip)) { v.setTop(caret); return; }
+    if (center || at.where === "unheld") to(Math.floor(rows / 2));
+    else if (at.where === "above") v.setTop(at.caret);
+    else if (at.where === "below") to(rows - 1);
+  }
+
+  // Where the primary cursor of `v` (shown here, its text held there) is
+  // against the screen: on it, above or below it, or "unheld" (the top is not
+  // held: a jump far into a huge file).
+  /** method caretPlace(v: View) => {
+   *   x: TextLayout,
+   *   caret: Number,
+   *   skip: Number,
+   *   where: "on" | "above" | "below" | "unheld",
+   * } */
+  caretPlace(v) {
+    const x = measuring(this.layoutFor(v));
+    const caret = this.rowOf(v, x, v.primary.pos);
+    // (The caret's row's place: after the virtual rows above its block.)
+    const skip = textPlace(x, caret);
+    if (v.buf.held.indexOf(v.top) < 0) return { x, caret, skip, where: "unheld" };
+    if (earlier(caret, skip, v.top, v.topSkip)) return { x, caret, skip, where: "above" };
     // On screen: at or before the last row drawn from the top.
-    const end = rowsDown(x, v.index, v.top, v.topSkip, rows - 1, false);
-    if (!earlier(end.top, end.skip, caret, skip)) return;
-    to(rows - 1);
+    const end = rowsDown(x, v.index, v.top, v.topSkip, this.metrics().rows - 1, false);
+    return { x, caret, skip, where: earlier(end.top, end.skip, caret, skip) ? "below" : "on" };
+  }
+
+  // Whether the primary cursor of `v`, shown here, is on screen.
+  /** method caretInSight(v: View) => Boolean */
+  caretInSight(v) {
+    if (v.buf.text === null) return false;
+    // A document keeps its cursor in view as it draws.
+    if (drawsDocument(v)) return true;
+    if (v.buf.held.indexOf(v.primary.pos) < 0) return false;
+    return this.caretPlace(v).where === "on";
   }
 
   // Scroll so byte `p` is mid-screen; the cursor stays where it is (a

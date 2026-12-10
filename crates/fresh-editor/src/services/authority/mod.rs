@@ -933,7 +933,7 @@ impl Authority {
         };
 
         let path_translation = payload.path_translation.map(|spec| PathTranslation {
-            host_root: PathBuf::from(spec.host_root),
+            host_root: host_root_named_as_files_are(filesystem.as_ref(), spec.host_root),
             // The host root is on this machine, so the local rules are a fact
             // about it; the remote root is inside the container, so its
             // filesystem is asked.
@@ -954,6 +954,24 @@ impl Authority {
             shared_docs: None,
             command_wrap,
         })
+    }
+}
+
+/// A translation's host root, named as the editor and the workspace server
+/// name this machine's files (canonical: `..` resolved, on Windows the long
+/// form of a short `RUNNER~1` and no verbatim prefix), so a file under it is
+/// found to be. A plugin may spell it any way: a dev container's
+/// `workspaceMount` of `${localWorkspaceFolder}/..` gives `<folder>/..`.
+/// Lexically resolved when the folder cannot be read.
+fn host_root_named_as_files_are(filesystem: &dyn FileSystem, given: String) -> PathBuf {
+    let given = PathBuf::from(given);
+    match filesystem.canonicalize(given.as_host()) {
+        Ok(root) => root.into_path_buf(),
+        Err(_) => given
+            .as_host()
+            .under(PathStyle::host())
+            .normalize()
+            .into_path_buf(),
     }
 }
 
@@ -2050,5 +2068,41 @@ mod tests {
             .expect("authority carries the translation");
         assert_eq!(pt.host_root, PathBuf::from("/tmp/.tmpA1B2"));
         assert_eq!(pt.remote_root, PathBuf::from("/workspaces/proj"));
+    }
+
+    /// A host root spelled through `..` (a dev container's `workspaceMount`
+    /// of `${localWorkspaceFolder}/..`) is held as the editor names the
+    /// files under it, so a file there translates (sinelaw/fresh#3963).
+    #[test]
+    fn a_host_root_spelled_through_dot_dot_names_the_folder_as_files_are() {
+        use crate::model::filesystem::Canonical;
+        let temp = tempfile::tempdir().unwrap();
+        let parent = temp.path().canonical().unwrap();
+        let proj = parent.join("proj");
+        std::fs::create_dir_all(&proj).unwrap();
+        let given = proj.join("..");
+        let json = serde_json::json!({
+            "filesystem": { "kind": "local" },
+            "spawner": { "kind": "local" },
+            "terminal_wrapper": { "kind": "host-shell" },
+            "path_translation": {
+                "host_root": given.to_string_lossy(),
+                "remote_root": "/workspaces"
+            }
+        });
+        let payload: AuthorityPayload = serde_json::from_value(json).unwrap();
+        let auth = Authority::from_plugin_payload(
+            payload,
+            Arc::new(WorkspaceTrust::permissive()),
+            Arc::new(crate::services::env_provider::EnvProvider::inactive()),
+        )
+        .unwrap();
+        let pt = auth.path_translation.unwrap();
+        assert_eq!(pt.host_root, parent);
+        let file = proj.join("main.py");
+        let remote = pt
+            .host_to_remote(&file)
+            .expect("the file is under the root");
+        assert_eq!(remote, PathBuf::from("/workspaces/proj/main.py"));
     }
 }
