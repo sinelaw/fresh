@@ -916,6 +916,38 @@ impl EditorState {
         }
     }
 
+    /// The wrap index for `geometry`, made current for `inputs`.
+    ///
+    /// The decorations it is built from are resolved only when it is not
+    /// current already: resolving them walks every decoration in the buffer
+    /// (`index_decorations`), and an index that is current never reads
+    /// them (`WrapIndex::ensure_built` returns at once). The callers that
+    /// resolved them first did that walk on every frame — on a long
+    /// document in compose view, most of what drawing a frame cost.
+    pub fn current_wrap_index(
+        &mut self,
+        geometry: crate::view::wrap_index::WrapIndexGeometry,
+        inputs: crate::view::line_wrap_cache::PipelineInputs,
+        fold_ranges: Vec<std::ops::Range<usize>>,
+    ) -> &mut crate::view::wrap_index::WrapIndex {
+        if !self
+            .wrap_indices
+            .entry(geometry)
+            .is_built_for(&geometry, inputs)
+        {
+            let line_ending = self.buffer.line_ending();
+            let decorations = self.index_decorations(geometry.view_mode, fold_ranges, &[]);
+            self.wrap_indices.entry(geometry).ensure_built(
+                &mut self.buffer,
+                geometry,
+                inputs,
+                line_ending,
+                &decorations,
+            );
+        }
+        self.wrap_indices.entry(geometry)
+    }
+
     /// The versions of everything that feeds line layout, as one value — the
     /// currency `WrapIndex` and its callers trade in.
     pub fn pipeline_inputs(&self) -> crate::view::line_wrap_cache::PipelineInputs {

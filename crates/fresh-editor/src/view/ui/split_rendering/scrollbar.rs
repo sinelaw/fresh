@@ -281,18 +281,8 @@ pub(super) fn scrollbar_visual_row_counts(
     // Fenwick tree and `row_of_byte` is a binary search. The path this replaced
     // re-wrapped every logical line on every keystroke, because its key folded in
     // the buffer version — 16.9% of a frame on a single-line file.
-    let line_ending = state.buffer.line_ending();
-    // Decorations — virtual-line anchors included — resolved into one owned
-    // snapshot before `entry` takes `&mut state`.
-    let decorations = state.index_decorations(geometry.view_mode, fold_ranges, &[]);
+    state.current_wrap_index(geometry, inputs, fold_ranges);
     let index = state.wrap_indices.entry(geometry);
-    index.ensure_built(
-        &mut state.buffer,
-        geometry,
-        inputs,
-        line_ending,
-        &decorations,
-    );
 
     let total_visual_rows = index.total_rows() as usize;
     let top_visual_row = index.row_of_byte(&state.buffer, viewport.top_byte()) as usize

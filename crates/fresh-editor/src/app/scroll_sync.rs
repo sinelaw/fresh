@@ -477,16 +477,8 @@ impl crate::app::window::Window {
                     crate::view::wrap_index::fold_signature(&fold_ranges),
                 );
                 let inputs = state.pipeline_inputs();
-                let line_ending = state.buffer.line_ending();
-                let decorations = state.index_decorations(geometry.view_mode, fold_ranges, &[]);
+                state.current_wrap_index(geometry, inputs, fold_ranges);
                 let index = state.wrap_indices.entry(geometry);
-                index.ensure_built(
-                    &mut state.buffer,
-                    geometry,
-                    inputs,
-                    line_ending,
-                    &decorations,
-                );
                 let top_line = state.buffer.get_line_number(vs.viewport.top_byte());
                 let max_top = index.total_rows().saturating_sub(height);
                 let top = (index.line_first_row(top_line)
