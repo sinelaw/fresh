@@ -227,17 +227,24 @@ pub fn load_png(
     rows: u16,
     cell: (u16, u16),
 ) -> Result<CapturedImage, String> {
-    let size = std::fs::metadata(path)
-        .map_err(|e| format!("{}: {e}", path.display()))?
-        .len();
-    if size > MAX_PNG_BYTES {
-        return Err(format!(
-            "{}: larger than {MAX_PNG_BYTES} bytes",
-            path.display()
-        ));
+    use std::io::Read;
+    let fail = |why: String| format!("{}: {why}", path.display());
+    // A regular file only: a FIFO would block the read forever, and a device
+    // or a /proc file reports no length and never ends. The size is checked by
+    // reading at most one byte past the limit, not by trusting the metadata,
+    // so a file that grows after the check is still refused.
+    let meta = std::fs::metadata(path).map_err(|e| fail(e.to_string()))?;
+    if !meta.is_file() {
+        return Err(fail("not a regular file".into()));
     }
-    let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    png_picture(bytes, cols, rows, cell).map_err(|why| format!("{}: {why}", path.display()))
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)
+        .and_then(|f| f.take(MAX_PNG_BYTES + 1).read_to_end(&mut bytes))
+        .map_err(|e| fail(e.to_string()))?;
+    if bytes.len() as u64 > MAX_PNG_BYTES {
+        return Err(fail(format!("larger than {MAX_PNG_BYTES} bytes")));
+    }
+    png_picture(bytes, cols, rows, cell).map_err(fail)
 }
 
 /// [`load_png`] of the file's bytes.
@@ -256,6 +263,11 @@ pub fn png_picture(
     };
     if width == 0 || height == 0 {
         return Err("an empty PNG".into());
+    }
+    // Over the decode limit a sixel or half-block terminal could draw nothing
+    // in the rows the picture holds, and the workspace server refuses it.
+    if u64::from(width) * u64::from(height) > super::graphics::render::MAX_DECODED_PIXELS {
+        return Err(format!("{width}x{height} is too large to draw"));
     }
     let (cols, rows) = (u32::from(cols.max(1)), u32::from(rows.max(1)));
     let (cw, ch) = (u32::from(cell.0.max(1)), u32::from(cell.1.max(1)));
@@ -368,6 +380,25 @@ mod png_tests {
             .contains("not a PNG"));
         let missing = std::path::Path::new("/nonexistent/fresh-test.png");
         assert!(load_png(missing, 10, 10, (10, 20)).is_err());
+    }
+
+    #[test]
+    fn a_png_file_is_read_and_anything_but_a_regular_file_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("p.png");
+        std::fs::write(&file, png(25, 30)).unwrap();
+        let p = load_png(&file, 10, 10, (10, 20)).unwrap();
+        assert_eq!((p.cols, p.rows), (3, 2));
+        assert!(!p.by_program);
+
+        let why = load_png(dir.path(), 10, 10, (10, 20)).unwrap_err();
+        assert!(why.contains("not a regular file"), "{why}");
+        #[cfg(unix)]
+        {
+            // A device reports no length and never ends.
+            let why = load_png(std::path::Path::new("/dev/zero"), 10, 10, (10, 20)).unwrap_err();
+            assert!(why.contains("not a regular file"), "{why}");
+        }
     }
 }
 

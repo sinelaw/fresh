@@ -605,7 +605,10 @@ function toolName(lang: string): string {
  */
 function externalRows(lang: string, source: string, width: number, bufferId: number | null): ToolRow[] | null {
   const tool = rendererFor(lang);
-  if (!tool) return null;
+  // A picture tool prints nothing to read rows from, and `{out}` is filled
+  // only for fenced blocks: `$…$` and `$$` math under a "png" math renderer
+  // are left as written.
+  if (!tool || tool.output === "png") return null;
   const key = [lang, tool.command, tool.args.join("\u0001"), String(width), source].join("\u0000");
   const hit = externalCache.get(key);
   if (hit !== undefined) return hit === "pending" ? null : hit;
@@ -846,43 +849,61 @@ function picture(bufferId: number, path: string, width: number): Picture | null 
 /** The tallest a block drawn as a picture is, in rows. */
 const BLOCK_PICTURE_MAX_ROWS = 24;
 
-/** The PNG files `output: "png"` tools write (`{out}`), a few reused in
- * turn, as the input files are: a file is read into a picture as soon as
- * its tool is done with it. */
+/** The PNG files `output: "png"` tools write (`{out}`). Each drawing holds
+ * one from before its tool starts until its picture is read, so no other
+ * drawing writes it meanwhile; at most `MAX_RUNNING` tools run, so one is
+ * always free. */
 const OUTPUT_FILE_SLOTS = 16;
-let nextOutputSlot = 0;
+const freeOutputSlots = Array.from({ length: OUTPUT_FILE_SLOTS }, (_, i) => i);
 let outputDirReady = false;
 
-async function outputFile(): Promise<string> {
+async function outputFile(slot: number): Promise<string> {
   const dir = editor.pathJoin(editor.getDataDir(), "markdown_compose", "renderer-output");
   if (!outputDirReady) {
     await editor.createDir(editor.localPath(dir));
     outputDirReady = true;
   }
-  const file = editor.pathJoin(dir, `output-${nextOutputSlot}.png`);
-  nextOutputSlot = (nextOutputSlot + 1) % OUTPUT_FILE_SLOTS;
-  return file;
+  return editor.pathJoin(dir, `output-${slot}.png`);
 }
+
+/** A tool that could not be run at all (missing, or refused by Workspace
+ * Trust): its blocks are tried again when `retryUnavailableCommands` lets it. */
+class ToolNotRun extends Error {}
 
 /** Per block place (see `lastBlockPictures`): the drawing wanted next, and
  * whether a drawing is running. A change is drawn at once when the block has
  * none running; while one runs, only the latest source waits, so typing in
  * dual mode's source pane keeps one renderer busy rather than starting one
  * per key, and the sources typed past in between are never drawn. */
-const pictureQueues = new Map<string, { next: { key: string; run: () => Promise<void> } | null; running: boolean }>();
+type PictureJob = { key: string; bufferId: number; run: () => Promise<void> };
+const pictureQueues = new Map<string, { next: PictureJob | null; running: boolean }>();
 
+/** Run a block's waiting drawing, and any that arrives meanwhile. Drawings
+ * share the text renderers' `MAX_RUNNING` slots, so many blocks drawn at
+ * once (opening a long document) wait their turn instead of starting a tool
+ * each. */
 async function drainPictureQueue(place: string): Promise<void> {
   const queue = pictureQueues.get(place);
   if (!queue || queue.running) return;
   queue.running = true;
   try {
     while (queue.next) {
+      while (running >= MAX_RUNNING) await editor.delay(50);
       const job = queue.next;
       queue.next = null;
-      if (pictureCache.has(job.key)) continue;
+      if (!job || pictureCache.has(job.key)) continue;
       if (pictureCache.size >= PICTURE_CACHE_LIMIT) forgetPictures();
       pictureCache.set(job.key, "pending");
-      await job.run();
+      running++;
+      try {
+        await job.run();
+      } finally {
+        running--;
+        if (deferred) {
+          deferred = false;
+          editor.refreshLines(job.bufferId);
+        }
+      }
     }
   } finally {
     queue.running = false;
@@ -910,8 +931,12 @@ function blockPicture(
   const queue = pictureQueues.get(place) ?? { next: null, running: false };
   pictureQueues.set(place, queue);
   if (queue.next?.key === key) return null;
-  const draw = async (): Promise<Picture | null> => {
-    const values: Record<string, string> = { source, lang, width: String(width), out: await outputFile() };
+  const draw = async (slot: number): Promise<Picture | null> => {
+    const out = await outputFile(slot);
+    // Emptied first: a tool that exits 0 without writing it must not show the
+    // picture an earlier drawing left in this file.
+    if (!(await editor.replaceFile(editor.localPath(out), ""))) throw new Error(`cannot write ${out}`);
+    const values: Record<string, string> = { source, lang, width: String(width), out };
     if (tool.args.some((a) => a.includes("{file}"))) {
       const file = await writeInputFile(lang, source);
       if (file === null) return null;
@@ -926,8 +951,9 @@ function blockPicture(
       throw new Error(`took over ${TOOL_TIMEOUT_MS} ms; stopped`);
     }
     if (result.exit_code === -1) {
-      // Not run at all: as for a text renderer, said once and not retried
-      // until a buffer enters preview again.
+      // Not run at all: as for a text renderer, said once, and tried again
+      // when `retryUnavailableCommands` clears it (settings change, or a
+      // buffer composed again).
       unavailableCommands.add(tool.command);
       const reason = result.stderr.trim();
       editor.setStatus(
@@ -935,23 +961,34 @@ function blockPicture(
           ? editor.t("status.no_renderer", { command: toolName(lang), lang })
           : `${toolName(lang)}: ${reason}`,
       );
-      throw new Error(`not run (${reason})`);
+      throw new ToolNotRun(reason);
     }
     if (result.exit_code !== 0) throw new Error(result.stderr.trim() || `exit code ${result.exit_code}`);
     return await editor.loadImageFile(values.out, width, BLOCK_PICTURE_MAX_ROWS);
   };
   queue.next = {
     key,
-    run: () => draw().then(
-      (drawn) => {
+    bufferId,
+    run: async () => {
+      const slot = freeOutputSlots.shift();
+      if (slot === undefined) {
+        pictureCache.delete(key);
+        return;
+      }
+      try {
+        const drawn = await draw(slot);
         pictureCache.set(key, drawn);
         editor.refreshLines(bufferId);
-      },
-      (e) => {
-        pictureCache.set(key, null);
+      } catch (e) {
+        // Not run at all: forgotten, so it is asked for again once the
+        // command may be run; any other failure is remembered.
+        if (e instanceof ToolNotRun) pictureCache.delete(key);
+        else pictureCache.set(key, null);
         editor.debug(`markdown_compose: ${tool.command} drew no picture of a ${lang} block: ${String(e)}`);
-      },
-    ),
+      } finally {
+        freeOutputSlots.push(slot);
+      }
+    },
   };
   void drainPictureQueue(place);
   return null;
@@ -5006,6 +5043,10 @@ editor.on("lines_changed", (data) => {
   // A block its program drew is a code block whose drawing takes its place
   // (the source shows while a cursor is in it), as the cells draw it.
   for (const sb of [...specialBlocks, ...oneLineMath]) {
+    // A picture is placed in the cells only; the document model has no way to
+    // carry it, so a client drawing from that model (the web client) shows
+    // the block as the code block it is rather than an empty frame.
+    if (sb.picture) continue;
     const lines = sb.openLine === sb.closeLine ? [sb.openLine] : [sb.openLine, ...sb.bodyLines, sb.closeLine];
     const label = sb.kind === "fence" ? sb.lang : "math";
     lines.forEach((line, i) => {
