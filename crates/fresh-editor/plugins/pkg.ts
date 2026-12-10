@@ -1288,7 +1288,7 @@ async function activatePackage(
 ): Promise<string | null> {
   try {
     if (kind === "plugin" && entryPath) {
-      if (!await editor.loadPlugin(entryPath)) return "the plugin did not load";
+      if (!await editor.loadPlugin(entryPath, targetDir)) return "the plugin did not load";
     } else if (kind === "theme") {
       editor.reloadThemes();
     } else if (kind === "language" && manifest) {
@@ -2039,7 +2039,8 @@ async function loadBundle(packageDir: string, manifest: PackageManifest): Promis
 
       if (fsLocal.fileExists(entryPath)) {
         editor.debug(`[pkg] Loading bundle plugin: ${plugin.entry}`);
-        await editor.loadPlugin(entryPath);
+        // The bundle's folder, which its plugin's getPluginDir() answers with.
+        await editor.loadPlugin(entryPath, packageDir);
       } else {
         editor.warn(`[pkg] Bundle plugin not found: ${plugin.entry}`);
       }

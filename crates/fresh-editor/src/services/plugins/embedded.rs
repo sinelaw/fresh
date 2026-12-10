@@ -271,8 +271,10 @@ mod tests {
             .write()
             .unwrap()
             .active_window_id = Some(fresh_core::WindowId::from_string("1"));
-        let (errors, discovered) =
-            handle.load_plugins_from_dir_with_config(dir, &std::collections::HashMap::new());
+        let (errors, discovered) = handle.load_plugins_from_dir_with_config(
+            &fresh_core::plugin_source::PluginSource::Folder(dir.to_path_buf()),
+            &std::collections::HashMap::new(),
+        );
         assert!(errors.is_empty(), "{errors:?}");
 
         let mut expected: Vec<String> = PRECOMPILED

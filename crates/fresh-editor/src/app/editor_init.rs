@@ -292,7 +292,7 @@ pub(crate) fn pointer_is_a_real_setting(
 fn load_startup_plugins(
     plugin_manager: &std::rc::Rc<RwLock<PluginManager>>,
     dir_context: &DirectoryContext,
-    bundle_plugin_dirs: &[std::path::PathBuf],
+    plugin_packages: &[fresh_core::plugin_source::PluginSource],
     config: &mut Config,
     #[cfg_attr(not(feature = "plugins"), allow(unused_variables))] async_bridge: &AsyncBridge,
     working_dir: &std::path::Path,
@@ -302,13 +302,13 @@ fn load_startup_plugins(
     if !plugin_manager.read().unwrap().is_active() {
         return HashMap::new();
     }
-    let plugin_dirs = crate::services::plugins::dirs::plugin_dirs(
+    let plugin_sources = crate::services::plugins::dirs::plugin_sources(
         &dir_context.config_dir,
-        bundle_plugin_dirs,
+        plugin_packages,
         enable_embedded_plugins,
     );
 
-    if plugin_dirs.is_empty() {
+    if plugin_sources.is_empty() {
         tracing::debug!(
             "No plugins directory found next to executable or in working dir: {:?}",
             working_dir
@@ -320,7 +320,7 @@ fn load_startup_plugins(
     crate::init_script::ensure_plugin_declarations(&dir_context.config_dir);
 
     let manifests =
-        crate::services::plugins::manifest::read_manifests(&plugin_dirs, &config.plugins);
+        crate::services::plugins::manifest::read_manifests(&plugin_sources, &config.plugins);
 
     if defer_plugin_load {
         // Async startup path: hand each dir + a trailing
@@ -341,18 +341,15 @@ fn load_startup_plugins(
                 fresh_plugin_runtime::thread::oneshot::Receiver<
                     fresh_plugin_runtime::thread::PluginsDirLoadResult,
                 >,
-            )> = Vec::with_capacity(plugin_dirs.len());
-            for plugin_dir in &plugin_dirs {
-                tracing::info!(
-                    "Submitting async TypeScript plugin load for: {:?}",
-                    plugin_dir
-                );
+            )> = Vec::with_capacity(plugin_sources.len());
+            for source in &plugin_sources {
+                tracing::info!("Submitting async TypeScript plugin load for: {:?}", source);
                 if let Some(rx) = plugin_manager
                     .read()
                     .unwrap()
-                    .load_plugins_from_dir_with_config_request(plugin_dir, &config.plugins)
+                    .load_plugins_from_dir_with_config_request(source, &config.plugins)
                 {
-                    dir_receivers.push((plugin_dir.clone(), rx));
+                    dir_receivers.push((source.dir().to_path_buf(), rx));
                 }
             }
             let declarations_rx = if !dir_receivers.is_empty() {
@@ -423,16 +420,16 @@ fn load_startup_plugins(
         // server, GUI: every other code path that wants the
         // editor fully constructed before the constructor
         // returns.
-        for plugin_dir in plugin_dirs {
-            tracing::info!("Loading TypeScript plugins from: {:?}", plugin_dir);
+        for source in plugin_sources {
+            tracing::info!("Loading TypeScript plugins from: {:?}", source);
             let load_start = std::time::Instant::now();
             let (errors, discovered_plugins) = plugin_manager
                 .read()
                 .unwrap()
-                .load_plugins_from_dir_with_config(&plugin_dir, &config.plugins);
+                .load_plugins_from_dir_with_config(&source, &config.plugins);
             tracing::info!(
                 "Loaded TypeScript plugins from {:?} in {:?}",
-                plugin_dir,
+                source,
                 load_start.elapsed()
             );
 
@@ -1530,7 +1527,7 @@ impl Editor {
         let plugin_manifests = load_startup_plugins(
             &plugin_manager,
             &dir_context,
-            &scan_result.bundle_plugin_dirs,
+            &scan_result.plugin_packages,
             &mut config,
             &async_bridge,
             &working_dir,

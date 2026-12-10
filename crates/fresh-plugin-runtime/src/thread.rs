@@ -14,6 +14,7 @@ use crate::backend::QuickJsBackend;
 use anyhow::{anyhow, Result};
 use fresh_core::api::{EditorStateSnapshot, JsCallbackId, PluginCommand, SearchHandleRegistry};
 use fresh_core::hooks::HookArgs;
+pub use fresh_core::plugin_source::PluginSource;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -43,9 +44,11 @@ pub type PluginsDirLoadResult = (Vec<String>, HashMap<String, PluginConfig>);
 /// Request messages sent to the plugin thread
 #[derive(Debug)]
 pub enum PluginRequest {
-    /// Load a plugin from a file
+    /// Load a plugin from a file; `package_dir` is the folder of the
+    /// installed package it is an entry of, if it is one.
     LoadPlugin {
         path: PathBuf,
+        package_dir: Option<PathBuf>,
         response: oneshot::Sender<Result<()>>,
     },
 
@@ -61,11 +64,12 @@ pub enum PluginRequest {
         error: String,
     },
 
-    /// Load all plugins from a directory with config support
+    /// Load the plugins of a source (a folder of loose plugins, or an
+    /// installed package's entries) with config support.
     /// Returns (errors, discovered_plugins) where discovered_plugins contains
     /// all found plugins with their paths and enabled status
     LoadPluginsFromDirWithConfig {
-        dir: PathBuf,
+        source: PluginSource,
         plugin_configs: HashMap<String, PluginConfig>,
         response: oneshot::Sender<(Vec<String>, HashMap<String, PluginConfig>)>,
     },
@@ -578,14 +582,16 @@ impl PluginThreadHandle {
         }
     }
 
-    /// Load a plugin from a file (blocking)
-    pub fn load_plugin(&self, path: &Path) -> Result<()> {
+    /// Load a plugin from a file (blocking); `package_dir` is the folder of
+    /// the installed package it is an entry of, if it is one.
+    pub fn load_plugin(&self, path: &Path, package_dir: Option<&Path>) -> Result<()> {
         let (tx, rx) = oneshot::channel();
         self.request_sender
             .as_ref()
             .ok_or_else(|| anyhow!("Plugin thread shut down"))?
             .send(PluginRequest::LoadPlugin {
                 path: path.to_path_buf(),
+                package_dir: package_dir.map(Path::to_path_buf),
                 response: tx,
             })
             .map_err(|_| anyhow!("Plugin thread not responding"))?;
@@ -598,7 +604,7 @@ impl PluginThreadHandle {
     /// plugin name -> PluginConfig with paths populated.
     pub fn load_plugins_from_dir_with_config(
         &self,
-        dir: &Path,
+        source: &PluginSource,
         plugin_configs: &HashMap<String, PluginConfig>,
     ) -> (Vec<String>, HashMap<String, PluginConfig>) {
         let (tx, rx) = oneshot::channel();
@@ -607,7 +613,7 @@ impl PluginThreadHandle {
         };
         if sender
             .send(PluginRequest::LoadPluginsFromDirWithConfig {
-                dir: dir.to_path_buf(),
+                source: source.clone(),
                 plugin_configs: plugin_configs.clone(),
                 response: tx,
             })
@@ -790,7 +796,7 @@ impl PluginThreadHandle {
     /// (typically a forwarder thread that bridges to `AsyncBridge`).
     pub fn load_plugins_from_dir_with_config_request(
         &self,
-        dir: &Path,
+        source: &PluginSource,
         plugin_configs: &HashMap<String, PluginConfig>,
     ) -> Result<oneshot::Receiver<PluginsDirLoadResult>> {
         let (tx, rx) = oneshot::channel();
@@ -798,7 +804,7 @@ impl PluginThreadHandle {
             .as_ref()
             .ok_or_else(|| anyhow!("Plugin thread shut down"))?
             .send(PluginRequest::LoadPluginsFromDirWithConfig {
-                dir: dir.to_path_buf(),
+                source: source.clone(),
                 plugin_configs: plugin_configs.clone(),
                 response: tx,
             })
@@ -1143,20 +1149,26 @@ async fn handle_request(
     plugins: &mut HashMap<String, TsPluginInfo>,
 ) -> bool {
     match request {
-        PluginRequest::LoadPlugin { path, response } => {
-            let result = load_plugin_internal(Rc::clone(&runtime), plugins, &path).await;
+        PluginRequest::LoadPlugin {
+            path,
+            package_dir,
+            response,
+        } => {
+            let result =
+                load_plugin_internal(Rc::clone(&runtime), plugins, &path, package_dir.as_deref())
+                    .await;
             fire_and_forget(response.send(result));
         }
 
         PluginRequest::LoadPluginsFromDirWithConfig {
-            dir,
+            source,
             plugin_configs,
             response,
         } => {
             let (errors, discovered) = load_plugins_from_dir_with_config_internal(
                 Rc::clone(&runtime),
                 plugins,
-                &dir,
+                &source,
                 &plugin_configs,
             )
             .await;
@@ -1335,6 +1347,9 @@ async fn handle_request(
 pub struct PreparedPlugin {
     pub name: String,
     pub path: PathBuf,
+    /// The folder of the installed package the plugin is an entry of, if
+    /// it is one.
+    pub package_dir: Option<PathBuf>,
     /// The plugin compiled to one script (its imports bundled in).
     pub js_code: String,
     /// Its strings, `{ locale: { key: template } }`.
@@ -1437,6 +1452,7 @@ fn prepare_plugin(path: &Path) -> Result<PreparedPlugin> {
     Ok(PreparedPlugin {
         name: plugin_name,
         path: path.to_path_buf(),
+        package_dir: None,
         js_code,
         i18n,
         dependencies,
@@ -1446,6 +1462,12 @@ fn prepare_plugin(path: &Path) -> Result<PreparedPlugin> {
 
 /// Execute a pre-prepared plugin in QuickJS. This is the serial phase —
 /// must run on the plugin thread.
+/// What a plugin's `getPluginDir()` answers: the folder of the package it
+/// is an entry of, else the folder its file is in.
+fn plugin_dir(path: &Path, package_dir: Option<&Path>) -> Option<PathBuf> {
+    package_dir.or_else(|| path.parent()).map(Path::to_path_buf)
+}
+
 fn execute_prepared_plugin(
     runtime: &Rc<RefCell<QuickJsBackend>>,
     plugins: &mut HashMap<String, TsPluginInfo>,
@@ -1466,6 +1488,10 @@ fn execute_prepared_plugin(
         .ok_or_else(|| anyhow!("Invalid path encoding"))?;
 
     let already_loaded = plugins.contains_key(&prepared.name);
+    runtime.borrow().set_plugin_dir(
+        &prepared.name,
+        plugin_dir(&prepared.path, prepared.package_dir.as_deref()),
+    );
     let exec_start = std::time::Instant::now();
     let executed = runtime.borrow_mut().execute_js(&prepared.js_code, path_str);
     if let Err(e) = executed {
@@ -1487,6 +1513,7 @@ fn execute_prepared_plugin(
         TsPluginInfo {
             name: prepared.name.clone(),
             path: prepared.path.clone(),
+            package_dir: prepared.package_dir.clone(),
             enabled: true,
             declarations: prepared.declarations.clone(),
         },
@@ -1500,6 +1527,7 @@ async fn load_plugin_internal(
     runtime: Rc<RefCell<QuickJsBackend>>,
     plugins: &mut HashMap<String, TsPluginInfo>,
     path: &Path,
+    package_dir: Option<&Path>,
 ) -> Result<()> {
     let plugin_name = path
         .file_stem()
@@ -1536,6 +1564,9 @@ async fn load_plugin_internal(
     }
 
     let already_loaded = plugins.contains_key(&plugin_name);
+    runtime
+        .borrow()
+        .set_plugin_dir(&plugin_name, plugin_dir(path, package_dir));
     let load_start = std::time::Instant::now();
     let loaded = runtime
         .borrow_mut()
@@ -1561,6 +1592,7 @@ async fn load_plugin_internal(
         TsPluginInfo {
             name: plugin_name.clone(),
             path: path.to_path_buf(),
+            package_dir: package_dir.map(Path::to_path_buf),
             enabled: true,
             // `load_plugin_internal` is the hot-reload path (single
             // file, no prepare-then-execute split). Skip the emit
@@ -1593,19 +1625,45 @@ pub struct PreparedDir {
     pub discovered: HashMap<String, PluginConfig>,
 }
 
-/// Prepare `dir`'s plugins (see [`PreparedDir`]); `plugin_configs` says which
-/// are disabled. Reading and compiling run in parallel, one thread a plugin.
+/// Prepare a source's plugins (see [`PreparedDir`]): every script in a
+/// folder of loose plugins, or the entries of an installed package.
+/// `plugin_configs` says which are disabled. Reading and compiling run in
+/// parallel, one thread a plugin.
+pub fn prepare_source(
+    source: &PluginSource,
+    plugin_configs: &HashMap<String, PluginConfig>,
+) -> PreparedDir {
+    match source {
+        PluginSource::Folder(dir) => prepare_dir(dir, plugin_configs),
+        PluginSource::Package { dir, entries } => {
+            let files = entries
+                .iter()
+                .map(|path| (plugin_name_of(path), path.clone()))
+                .collect();
+            prepare_files(files, Some(dir), plugin_configs, Vec::new())
+        }
+    }
+}
+
+/// A plugin's name: its file's name without the extension.
+fn plugin_name_of(path: &Path) -> String {
+    path.file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("unknown")
+        .to_string()
+}
+
+/// Prepare every plugin in the folder `dir` (see [`prepare_source`]).
 pub fn prepare_dir(dir: &Path, plugin_configs: &HashMap<String, PluginConfig>) -> PreparedDir {
     tracing::debug!("prepare_dir: scanning directory {:?}", dir);
     let mut errors = Vec::new();
-    let mut discovered_plugins: HashMap<String, PluginConfig> = HashMap::new();
 
     if !dir.exists() {
         tracing::warn!("Plugin directory does not exist: {:?}", dir);
         return PreparedDir {
             plugins: Vec::new(),
             errors,
-            discovered: discovered_plugins,
+            discovered: HashMap::new(),
         };
     }
 
@@ -1621,13 +1679,7 @@ pub fn prepare_dir(dir: &Path, plugin_configs: &HashMap<String, PluginConfig>) -
                     if path.to_string_lossy().contains(".i18n.") {
                         continue;
                     }
-                    // Get plugin name from filename (without extension)
-                    let plugin_name = path
-                        .file_stem()
-                        .and_then(|s| s.to_str())
-                        .unwrap_or("unknown")
-                        .to_string();
-                    plugin_files.push((plugin_name, path));
+                    plugin_files.push((plugin_name_of(&path), path));
                 }
             }
         }
@@ -1638,10 +1690,22 @@ pub fn prepare_dir(dir: &Path, plugin_configs: &HashMap<String, PluginConfig>) -
             return PreparedDir {
                 plugins: Vec::new(),
                 errors,
-                discovered: discovered_plugins,
+                discovered: HashMap::new(),
             };
         }
     }
+    prepare_files(plugin_files, None, plugin_configs, errors)
+}
+
+/// Prepare the plugin files `plugin_files` (name, path), of the installed
+/// package `package_dir` if they are one's; `errors` are those found so far.
+fn prepare_files(
+    plugin_files: Vec<(String, PathBuf)>,
+    package_dir: Option<&Path>,
+    plugin_configs: &HashMap<String, PluginConfig>,
+    mut errors: Vec<String>,
+) -> PreparedDir {
+    let mut discovered_plugins: HashMap<String, PluginConfig> = HashMap::new();
 
     // Second pass: build discovered_plugins map, collect enabled plugins with paths
     let mut enabled_plugins: Vec<(String, std::path::PathBuf)> = Vec::new();
@@ -1699,7 +1763,8 @@ pub fn prepare_dir(dir: &Path, plugin_configs: &HashMap<String, PluginConfig>) -
         std::collections::HashMap::new();
     for (name, path, result) in prepared_results {
         match result {
-            Ok(prepared) => {
+            Ok(mut prepared) => {
+                prepared.package_dir = package_dir.map(Path::to_path_buf);
                 prepared_map.insert(name, prepared);
             }
             Err(e) => {
@@ -1767,10 +1832,10 @@ pub fn prepare_dir(dir: &Path, plugin_configs: &HashMap<String, PluginConfig>) -
 async fn load_plugins_from_dir_with_config_internal(
     runtime: Rc<RefCell<QuickJsBackend>>,
     plugins: &mut HashMap<String, TsPluginInfo>,
-    dir: &Path,
+    source: &PluginSource,
     plugin_configs: &HashMap<String, PluginConfig>,
 ) -> (Vec<String>, HashMap<String, PluginConfig>) {
-    let prepared = prepare_dir(dir, plugin_configs);
+    let prepared = prepare_source(source, plugin_configs);
     let mut errors = prepared.errors;
     let discovered_plugins = prepared.discovered;
 
@@ -1832,6 +1897,7 @@ fn load_plugin_from_source_internal(
 
     tracing::info!("Loading plugin from source: {}", name);
 
+    runtime.borrow().set_plugin_dir(name, None);
     runtime
         .borrow_mut()
         .execute_source(source, name, is_typescript)?;
@@ -1842,6 +1908,7 @@ fn load_plugin_from_source_internal(
         TsPluginInfo {
             name: name.to_string(),
             path: PathBuf::from(format!("<buffer:{}>", name)),
+            package_dir: None,
             enabled: true,
             // "Load from buffer" is a developer convenience — the
             // source doesn't live on disk, so we skip isolated-
@@ -1917,14 +1984,13 @@ async fn reload_plugin_internal(
     plugins: &mut HashMap<String, TsPluginInfo>,
     name: &str,
 ) -> Result<()> {
-    let path = plugins
+    let info = plugins
         .get(name)
-        .ok_or_else(|| anyhow!("Plugin '{}' not found", name))?
-        .path
-        .clone();
+        .ok_or_else(|| anyhow!("Plugin '{}' not found", name))?;
+    let (path, package_dir) = (info.path.clone(), info.package_dir.clone());
 
     unload_plugin_internal(Rc::clone(&runtime), plugins, name)?;
-    load_plugin_internal(runtime, plugins, &path).await?;
+    load_plugin_internal(runtime, plugins, &path, package_dir.as_deref()).await?;
 
     Ok(())
 }
@@ -1933,6 +1999,34 @@ async fn reload_plugin_internal(
 mod tests {
     use super::*;
     use fresh_core::hooks::hook_args_to_json;
+
+    /// A package's plugins are its entries, each knowing the package's
+    /// folder; another script beside them is not prepared.
+    #[test]
+    fn test_prepare_source_package_prepares_its_entries_only() {
+        let root =
+            std::env::temp_dir().join(format!("fresh-prepare-source-test-{}", std::process::id()));
+        let plugins = root.join("plugins");
+        std::fs::create_dir_all(&plugins).unwrap();
+        std::fs::write(plugins.join("entry.js"), "const a = 1;").unwrap();
+        std::fs::write(plugins.join("helper.js"), "#!/usr/bin/env node\n#private").unwrap();
+
+        let source = PluginSource::Package {
+            dir: root.clone(),
+            entries: vec![plugins.join("entry.js")],
+        };
+        let prepared = prepare_source(&source, &HashMap::new());
+        std::fs::remove_dir_all(&root).ok();
+
+        assert!(prepared.errors.is_empty(), "{:?}", prepared.errors);
+        let names: Vec<_> = prepared.plugins.iter().map(|p| p.name.as_str()).collect();
+        assert_eq!(names, ["entry"]);
+        assert_eq!(
+            prepared.plugins[0].package_dir.as_deref(),
+            Some(root.as_path())
+        );
+        assert_eq!(prepared.discovered.keys().collect::<Vec<_>>(), ["entry"]);
+    }
 
     #[test]
     fn test_oneshot_channel() {

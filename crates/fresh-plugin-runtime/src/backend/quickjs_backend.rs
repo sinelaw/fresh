@@ -609,6 +609,9 @@ pub type PendingResponses =
 pub struct TsPluginInfo {
     pub name: String,
     pub path: PathBuf,
+    /// The folder of the installed package the plugin is an entry of, if
+    /// it is one.
+    pub package_dir: Option<PathBuf>,
     pub enabled: bool,
     /// `.d.ts` emit for this plugin's source, produced by oxc's
     /// isolated-declarations transformer at load time. Used to build
@@ -857,6 +860,10 @@ pub struct JsEditorApi {
     #[qjs(skip_trace)]
     search_handles: SearchHandleRegistry,
     pub plugin_name: String,
+    /// What each plugin's `getPluginDir()` answers, set as it loads (see
+    /// [`QuickJsBackend::set_plugin_dir`]).
+    #[qjs(skip_trace)]
+    plugin_dirs: Rc<RefCell<HashMap<String, PathBuf>>>,
 }
 
 // ─── Helpers for the options-taking methods ───────────────────────────
@@ -3928,15 +3935,21 @@ impl JsEditorApi {
     }
 
     #[plugin_api(section = "Directories")]
-    /// Get the directory where this plugin's files are stored.
-    /// For package plugins this is `<plugins_dir>/packages/<plugin_name>/`.
+    /// Get the directory where this plugin's files are stored: for an
+    /// installed package's plugin, the package's folder (a bundle's, for a
+    /// plugin in a bundle); for a plugin file outside any package, the
+    /// folder it is in. A plugin not loaded from a file (from a buffer)
+    /// gets `<plugins_dir>/packages/<plugin_name>/`.
     pub fn get_plugin_dir(&self) -> String {
-        self.services
-            .plugins_dir()
-            .join("packages")
-            .join(&self.plugin_name)
-            .to_string_lossy()
-            .to_string()
+        let dir = self.plugin_dirs.borrow().get(&self.plugin_name).cloned();
+        dir.unwrap_or_else(|| {
+            self.services
+                .plugins_dir()
+                .join("packages")
+                .join(&self.plugin_name)
+        })
+        .to_string_lossy()
+        .to_string()
     }
 
     /// Get config directory path
@@ -10305,13 +10318,22 @@ impl JsEditorApi {
     }
 
     #[plugin_api(section = "Plugin Management")]
-    /// Load a plugin from a file path (async)
+    /// Load a plugin from a file path (async). `packageDir` is the folder
+    /// of the installed package the file is an entry of, which the
+    /// plugin's `getPluginDir()` then answers with; without it, the folder
+    /// the file is in.
     #[plugin_api(async_promise, js_name = "loadPlugin", ts_return = "boolean")]
     #[qjs(rename = "_loadPluginStart")]
-    pub fn load_plugin_start(&self, _ctx: fresh_js::Ctx<'_>, path: String) -> u64 {
+    pub fn load_plugin_start(
+        &self,
+        _ctx: fresh_js::Ctx<'_>,
+        path: String,
+        package_dir: fresh_js::function::Opt<String>,
+    ) -> u64 {
         let id = self.alloc_request_id();
         let _ = self.command_sender.send(PluginCommand::LoadPlugin {
             path: std::path::PathBuf::from(path),
+            package_dir: package_dir.0.map(std::path::PathBuf::from),
             callback_id: JsCallbackId::new(id),
         });
         id
@@ -10508,6 +10530,8 @@ pub struct QuickJsBackend {
     registered_language_configs: Rc<RefCell<HashMap<String, String>>>,
     /// Tracks LSP server language → owning plugin name (first-writer-wins)
     registered_lsp_servers: Rc<RefCell<HashMap<String, String>>>,
+    /// Plugin name → what its `getPluginDir()` answers.
+    plugin_dirs: Rc<RefCell<HashMap<String, PathBuf>>>,
     /// Plugin-configuration plane (design M3): name → (exporter, persistent
     /// JS Object). Shared across every JsEditorApi instance on this
     /// Runtime.
@@ -11169,6 +11193,7 @@ impl QuickJsBackend {
             registered_grammar_languages,
             registered_language_configs,
             registered_lsp_servers,
+            plugin_dirs: Rc::new(RefCell::new(HashMap::new())),
             plugin_api_exports,
             search_handles,
         };
@@ -11202,6 +11227,7 @@ impl QuickJsBackend {
             plugin_api_exports: Rc::clone(&self.plugin_api_exports),
             search_handles: Arc::clone(&self.search_handles),
             plugin_name: plugin_name.to_string(),
+            plugin_dirs: Rc::clone(&self.plugin_dirs),
         }
     }
 
@@ -11236,6 +11262,21 @@ impl QuickJsBackend {
             .map_err(|e| anyhow!("Failed to set up global API: {}", e))?;
 
         Ok(())
+    }
+
+    /// Record what `plugin_name`'s `getPluginDir()` answers, as it loads:
+    /// `Some` folder for a plugin loaded from a file, `None` for one that
+    /// is not.
+    pub fn set_plugin_dir(&self, plugin_name: &str, dir: Option<PathBuf>) {
+        let mut dirs = self.plugin_dirs.borrow_mut();
+        match dir {
+            Some(dir) => {
+                dirs.insert(plugin_name.to_string(), dir);
+            }
+            None => {
+                dirs.remove(plugin_name);
+            }
+        }
     }
 
     /// Load and execute a TypeScript/JavaScript plugin from a file path
@@ -12514,6 +12555,33 @@ mod tests {
             }
             _ => panic!("Expected SetStatus command, got {:?}", cmd),
         }
+    }
+
+    /// `getPluginDir()` answers with the folder recorded as the plugin
+    /// loaded. It used to be built from the plugin's name,
+    /// `<plugins>/packages/<name>`, which for a bundle's plugin (in
+    /// `<bundle>/plugins/`) does not exist.
+    #[test]
+    fn test_api_get_plugin_dir_is_the_recorded_folder() {
+        let (mut backend, rx) = create_test_backend();
+        let report = "getEditor().setStatus(getEditor().getPluginDir());";
+        let answer = |backend: &mut QuickJsBackend| {
+            backend.execute_js(report, "/x/helper.js").unwrap();
+            match rx.try_recv().unwrap() {
+                PluginCommand::SetStatus { message } => PathBuf::from(message),
+                cmd => panic!("Expected SetStatus command, got {:?}", cmd),
+            }
+        };
+
+        backend.set_plugin_dir("helper", Some(PathBuf::from("/config/bundles/packages/b")));
+        assert_eq!(
+            answer(&mut backend),
+            PathBuf::from("/config/bundles/packages/b")
+        );
+
+        // Not loaded from a file: the name-based folder, as before.
+        backend.set_plugin_dir("helper", None);
+        assert!(answer(&mut backend).ends_with("packages/helper"));
     }
 
     /// `handle.kill()` on a `spawnProcess` / `spawnHostProcess` handle asks
@@ -15344,8 +15412,13 @@ mod tests {
         // Verify the LoadPlugin command was sent
         let cmd = rx.try_recv().unwrap();
         match cmd {
-            PluginCommand::LoadPlugin { path, callback_id } => {
+            PluginCommand::LoadPlugin {
+                path,
+                package_dir,
+                callback_id,
+            } => {
                 assert_eq!(path.to_str().unwrap(), "/path/to/plugin.ts");
+                assert_eq!(package_dir, None);
                 assert!(callback_id.0 > 0); // Should have a valid callback ID
             }
             _ => panic!("Expected LoadPlugin, got {:?}", cmd),

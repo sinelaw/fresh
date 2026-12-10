@@ -200,6 +200,7 @@ pub mod menu;
 pub mod ot;
 pub mod overlay;
 pub mod plugin_schemas;
+pub mod plugin_source;
 pub mod scroll_sync;
 pub mod services;
 /// Where Home goes on a row: the line's indentation, then its start.

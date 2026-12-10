@@ -1,9 +1,9 @@
 //! `plugins.list`: the editor's plugins, for a client that runs them
 //! itself (the web client). They are the plugins the editor loads, from the
-//! same folders ([`crate::services::plugins::dirs::plugin_dirs`]), enabled
+//! same places ([`crate::services::plugins::dirs::plugin_sources`]), enabled
 //! and ordered as the editor's configuration has them, each compiled to one
 //! script by the editor's own preparation
-//! ([`fresh_plugin_runtime::thread::prepare_dir`]), with its strings in the
+//! ([`fresh_plugin_runtime::thread::prepare_source`]), with its strings in the
 //! editor's locale.
 
 use crate::config::Config;
@@ -14,19 +14,19 @@ use crate::workspace_server::protocol::msg;
 /// could not be prepared.
 #[cfg(feature = "plugins")]
 pub fn list(dirs: &DirectoryContext, config: &Config, file_launch: bool) -> msg::Plugins {
-    use fresh_plugin_runtime::thread::prepare_dir;
+    use fresh_plugin_runtime::thread::prepare_source;
 
-    let bundles = crate::services::packages::scan_installed_packages(&dirs.config_dir);
+    let packages = crate::services::packages::scan_installed_packages(&dirs.config_dir);
     let locale = fresh_i18n::locale();
     let mut plugins = Vec::new();
     let mut errors = Vec::new();
-    let plugin_dirs = crate::services::plugins::dirs::plugin_dirs(
+    let plugin_sources = crate::services::plugins::dirs::plugin_sources(
         &dirs.config_dir,
-        &bundles.bundle_plugin_dirs,
+        &packages.plugin_packages,
         true,
     );
     let manifests =
-        crate::services::plugins::manifest::read_manifests(&plugin_dirs, &config.plugins);
+        crate::services::plugins::manifest::read_manifests(&plugin_sources, &config.plugins);
     let remembered = crate::app::chrome::dock::read_dock_chrome_state(
         &fresh_editor_core::model::filesystem::StdFileSystem,
         &dirs.data_dir,
@@ -38,8 +38,8 @@ pub fn list(dirs: &DirectoryContext, config: &Config, file_launch: bool) -> msg:
         file_launch,
     )
     .is_some_and(|d| d.open);
-    for dir in plugin_dirs {
-        let prepared = prepare_dir(&dir, &config.plugins);
+    for source in &plugin_sources {
+        let prepared = prepare_source(source, &config.plugins);
         errors.extend(prepared.errors);
         plugins.extend(prepared.plugins.into_iter().map(|p| {
             let strings = p

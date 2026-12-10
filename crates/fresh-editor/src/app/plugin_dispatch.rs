@@ -2142,8 +2142,12 @@ impl Editor {
 
             // ==================== Plugin Management ====================
             #[cfg(feature = "plugins")]
-            PluginCommand::LoadPlugin { path, callback_id } => {
-                self.handle_load_plugin(path, callback_id);
+            PluginCommand::LoadPlugin {
+                path,
+                package_dir,
+                callback_id,
+            } => {
+                self.handle_load_plugin(path, package_dir, callback_id);
             }
             #[cfg(feature = "plugins")]
             PluginCommand::UnloadPlugin { name, callback_id } => {
@@ -3116,8 +3120,17 @@ impl Editor {
 
     /// Load a plugin from a file path
     #[cfg(feature = "plugins")]
-    fn handle_load_plugin(&mut self, path: std::path::PathBuf, callback_id: JsCallbackId) {
-        let load_result = self.plugin_manager.read().unwrap().load_plugin(&path);
+    fn handle_load_plugin(
+        &mut self,
+        path: std::path::PathBuf,
+        package_dir: Option<std::path::PathBuf>,
+        callback_id: JsCallbackId,
+    ) {
+        let load_result = self
+            .plugin_manager
+            .read()
+            .unwrap()
+            .load_plugin(&path, package_dir.as_deref());
         match load_result {
             Ok(()) => {
                 tracing::info!("Loaded plugin from {:?}", path);

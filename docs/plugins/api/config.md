@@ -223,8 +223,11 @@ getTempDir(): string;
 
 ### `getPluginDir`
 
-Get the directory where this plugin's files are stored.
-For package plugins this is `<plugins_dir>/packages/<plugin_name>/`.
+Get the directory where this plugin's files are stored: for an
+installed package's plugin, the package's folder (a bundle's, for a
+plugin in a bundle); for a plugin file outside any package, the
+folder it is in. A plugin not loaded from a file (from a buffer)
+gets `<plugins_dir>/packages/<plugin_name>/`.
 
 ```typescript
 getPluginDir(): string;

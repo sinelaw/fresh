@@ -7298,8 +7298,11 @@ interface EditorAPI {
 	*/
 	reloadGrammars(): Promise<void>;
 	/**
-	* Get the directory where this plugin's files are stored.
-	* For package plugins this is `<plugins_dir>/packages/<plugin_name>/`.
+	* Get the directory where this plugin's files are stored: for an
+	* installed package's plugin, the package's folder (a bundle's, for a
+	* plugin in a bundle); for a plugin file outside any package, the
+	* folder it is in. A plugin not loaded from a file (from a buffer)
+	* gets `<plugins_dir>/packages/<plugin_name>/`.
 	*/
 	getPluginDir(): string;
 	/**
@@ -9822,9 +9825,12 @@ interface EditorAPI {
 	*/
 	getCurrentLocale(): string;
 	/**
-	* Load a plugin from a file path (async)
+	* Load a plugin from a file path (async). `packageDir` is the folder
+	* of the installed package the file is an entry of, which the
+	* plugin's `getPluginDir()` then answers with; without it, the folder
+	* the file is in.
 	*/
-	loadPlugin(path: string): Promise<boolean>;
+	loadPlugin(path: string, packageDir?: string): Promise<boolean>;
 	/**
 	* Unload a plugin by name (async)
 	*/

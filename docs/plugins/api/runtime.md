@@ -105,10 +105,13 @@ getPluginApi<K extends keyof FreshPluginRegistry>(name: K): FreshPluginRegistry[
 
 ### `loadPlugin`
 
-Load a plugin from a file path (async)
+Load a plugin from a file path (async). `packageDir` is the folder
+of the installed package the file is an entry of, which the
+plugin's `getPluginDir()` then answers with; without it, the folder
+the file is in.
 
 ```typescript
-loadPlugin(path: string): Promise<boolean>;
+loadPlugin(path: string, packageDir?: string): Promise<boolean>;
 ```
 
 ### `unloadPlugin`

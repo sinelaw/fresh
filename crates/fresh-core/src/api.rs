@@ -6399,6 +6399,9 @@ pub enum PluginCommand {
     LoadPlugin {
         /// Path to the plugin file (.ts or .js)
         path: PathBuf,
+        /// The folder of the installed package the file is an entry of, if
+        /// it is one: what the plugin's `getPluginDir()` answers.
+        package_dir: Option<PathBuf>,
         /// Callback ID for async response (success/failure)
         callback_id: JsCallbackId,
     },

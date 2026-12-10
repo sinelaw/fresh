@@ -622,7 +622,15 @@ impl Editor {
                 // Plugin was disabled, now enabled - load it
                 if let Some(ref path) = path {
                     tracing::info!("Loading newly enabled plugin: {}", name);
-                    let load_result = self.plugin_manager.read().unwrap().load_plugin(path);
+                    let package_dir = crate::services::plugins::dirs::package_dir_of_entry(
+                        &self.dir_context.config_dir,
+                        path,
+                    );
+                    let load_result = self
+                        .plugin_manager
+                        .read()
+                        .unwrap()
+                        .load_plugin(path, package_dir.as_deref());
                     if let Err(e) = load_result {
                         tracing::error!("Failed to load plugin '{}': {}", name, e);
                         self.set_status_message(format!("Failed to load plugin '{}': {}", name, e));

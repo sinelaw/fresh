@@ -2580,7 +2580,7 @@ fn test_pkg_install_bundle_with_only_plugins_finishes() {
         plugins.join("main.ts"),
         r#"
 const editor = getEditor();
-globalThis.only_plugins_cmd = function() { editor.setStatus("only-plugins ran"); };
+globalThis.only_plugins_cmd = function() { editor.setStatus("DIR " + editor.getPluginDir()); };
 editor.registerCommand("Only Plugins: Probe", "e2e probe command", "only_plugins_cmd", null);
 "#,
     )
@@ -2599,7 +2599,7 @@ editor.registerCommand("Only Plugins: Probe", "e2e probe command", "only_plugins
 
     let _guard = env.repo.change_to_repo_dir();
     let mut harness = EditorTestHarness::with_shared_dir_context(
-        120,
+        200,
         35,
         Default::default(),
         env.repo.path.clone(),
@@ -2612,12 +2612,82 @@ editor.registerCommand("Only Plugins: Probe", "e2e probe command", "only_plugins
         .wait_until(|h| h.screen_to_string().contains("Installed bundle"))
         .unwrap();
 
+    // Its plugin runs, and knows the installed bundle's folder.
+    run_palette_command(&mut harness, "Only Plugins: Probe");
+    let installed = env
+        .dir_context
+        .config_dir
+        .join("bundles")
+        .join("packages")
+        .join("only-plugins");
+    let expected = format!("DIR {}", installed.display());
     harness
-        .send_key(KeyCode::Char('p'), KeyModifiers::CONTROL)
+        .wait_until(|h| h.screen_to_string().contains(&expected))
         .unwrap();
-    harness.wait_for_prompt().unwrap();
-    harness.type_text("Only Plugins").unwrap();
-    harness
-        .wait_until(|h| h.screen_to_string().contains("Only Plugins: Probe"))
-        .unwrap();
+}
+
+/// At startup, an installed package's plugins are the entries its manifest
+/// names, not every script in their folders: a bundle's Node helper beside
+/// its plugin was run as a plugin, and failed. And a package's plugin knows
+/// its package's folder: `getPluginDir()` named `plugins/packages/<name>`,
+/// which a bundle is not installed in.
+#[test]
+fn test_installed_packages_load_their_entries_only_and_know_their_folder() {
+    let env = setup_pkg_ui_env("{}");
+    // A script that throws if it is ever run as a plugin.
+    let not_a_plugin = "throw new Error(\"this helper is not a plugin\");\n";
+    let reporter = |cmd: &str| {
+        format!(
+            r#"
+const editor = getEditor();
+globalThis.report_dir_{cmd} = function() {{ editor.setStatus("DIR " + editor.getPluginDir()); }};
+editor.registerCommand("Report Dir: {cmd}", "e2e probe command", "report_dir_{cmd}", null);
+"#
+        )
+    };
+
+    let bundle = env
+        .dir_context
+        .config_dir
+        .join("bundles")
+        .join("packages")
+        .join("probe-bundle");
+    fs::create_dir_all(bundle.join("plugins")).unwrap();
+    fs::write(bundle.join("plugins").join("probe.ts"), reporter("bundle")).unwrap();
+    fs::write(bundle.join("plugins").join("helper.js"), not_a_plugin).unwrap();
+    fs::write(
+        bundle.join("package.json"),
+        r#"{"name": "probe-bundle", "type": "bundle",
+            "fresh": {"plugins": [{"entry": "plugins/probe.ts"}]}}"#,
+    )
+    .unwrap();
+
+    let plugin = env.packages_dir.join("probe-plugin");
+    fs::create_dir_all(&plugin).unwrap();
+    fs::write(plugin.join("main.ts"), reporter("plugin")).unwrap();
+    fs::write(plugin.join("build.js"), not_a_plugin).unwrap();
+    fs::write(
+        plugin.join("package.json"),
+        r#"{"name": "probe-plugin", "type": "plugin", "fresh": {"entry": "main.ts"}}"#,
+    )
+    .unwrap();
+
+    let _guard = env.repo.change_to_repo_dir();
+    // A debug build fails startup on a plugin that throws as it loads.
+    let mut harness = EditorTestHarness::with_shared_dir_context(
+        200,
+        35,
+        Default::default(),
+        env.repo.path.clone(),
+        env.dir_context.clone(),
+    )
+    .unwrap();
+
+    for (cmd, dir) in [("bundle", &bundle), ("plugin", &plugin)] {
+        run_palette_command(&mut harness, &format!("Report Dir: {cmd}"));
+        let expected = format!("DIR {}", dir.display());
+        harness
+            .wait_until(|h| h.screen_to_string().contains(&expected))
+            .unwrap();
+    }
 }
