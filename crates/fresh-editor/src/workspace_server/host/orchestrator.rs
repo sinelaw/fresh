@@ -1924,6 +1924,14 @@ impl Orchestrator {
                     &viewed, &config, r
                 )?)
             }
+            // A PNG file as a picture (a plugin's `loadImageFile`), under the
+            // editor's configuration for the client's workspace.
+            msg::ImageLoad::OP => {
+                let r: msg::ImageLoad = args(op, m)?;
+                let viewed = self.named(client, m)?;
+                let config = self.config_for(&viewed.ws.root);
+                json!(crate::workspace_server::host::images::load(&config, r)?)
+            }
             // The plugins' window state, kept with the client's workspace
             // in its file, where the editor's windows keep theirs.
             msg::WindowStateGet::OP => {

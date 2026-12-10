@@ -101,6 +101,7 @@ A row opens to edit the command and its arguments. The help under the fields lis
 | `{width}` | the number of columns available inside the frame |
 | `{lang}` | the block's language, as written after the fence |
 | `{height}` | for the `image` entry: the rows the picture may take (`{file}` is then the image itself) |
+| `{out}` | for an entry with `"output": "png"`: the PNG file the command writes its drawing to ([below](#pictures-from-a-renderer)) |
 
 To add a language, use **[+] Add new** under Renderers and give it the language name as written after the fence (for example `dot`); to stop drawing one, delete its row or clear its command.
 
@@ -150,6 +151,21 @@ Use [`mmaid`](https://github.com/aaronsb/mmaid-go) for Mermaid instead, and stop
 A command not on your `PATH` can be given by its full path, e.g. `"command": "/opt/tools/bin/utftex"`. Put `--` before `{source}` when the tool takes options, as the defaults do, so a formula starting with `-` is not read as one.
 
 Any program that prints its drawing as text works, in colour too: the colours a command prints with ANSI escape codes (`delta`, `bat --color=always`, `chafa`) are drawn, and its other escape codes are dropped. A row of a drawing that falls on a blank line inside the block is drawn in the frame's colour. `mmaid` covers 31 Mermaid diagram types, but has no width option, so a pie chart can run wider than the page.
+
+### Pictures from a renderer
+
+A renderer can draw a fenced code block as a picture instead of text: give its entry `"output": "png"` and have the command write a PNG to `{out}`. Only fenced blocks are drawn this way; `$…$` and `$$` math stay as written under a `math` renderer set to `"png"`. The picture takes the block's place, at its own size when it fits the page and scaled down when it doesn't (at most 24 rows tall); put the cursor in the block to edit its source, and the picture comes back when the cursor leaves. Fresh reads the file itself, so no image program is involved (**External Image Programs** can stay off), and it is shown as kitty graphics, sixel or colored half blocks, whichever your terminal can display. When a block changes it is drawn again, one run at a time per block with the latest source next (so typing doesn't start a run per key), and its previous picture stays up until the new one is drawn, and stays if the command fails on the new source (as it will on a half-typed line in dual mode's source pane); a block the command has never drawn is shown as code. The web client shows these blocks as code blocks.
+
+For example, typeset ` ```latex ` blocks with TeX and ` ```tikz ` blocks as TikZ pictures, with a script that runs `pdflatex` and converts the page with `pdftocairo -png -transp`:
+
+```json
+"renderers": {
+  "latex": { "command": "texpic", "args": ["math", "{file}", "{out}"], "output": "png" },
+  "tikz":  { "command": "texpic", "args": ["tikz", "{file}", "{out}"], "output": "png" }
+}
+```
+
+The PNG's pixels are drawn one for one at your terminal's cell size, so a drawing made for a larger font looks larger: size its output (a TeX `-r` resolution, Graphviz `-Gdpi`) to the text around it.
 
 ## Contents Panel
 

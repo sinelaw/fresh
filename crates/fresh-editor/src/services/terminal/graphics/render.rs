@@ -12,7 +12,7 @@ use std::sync::Arc;
 
 /// Largest image (in pixels) decoded; bigger ones are not drawn. 16 M
 /// pixels is 64 MiB of RGBA, held while the image lives.
-pub(super) const MAX_DECODED_PIXELS: u64 = 16 << 20;
+pub(crate) const MAX_DECODED_PIXELS: u64 = 16 << 20;
 /// Renditions kept per image.
 const MAX_RENDITIONS: usize = 6;
 

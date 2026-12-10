@@ -2726,6 +2726,27 @@ export class EditorPlugins {
             return { handle, cols: r.cols, rows: r.rows };
           });
       },
+      // A PNG file on the server's computer, as the editor reads one
+      // (`image.load`), kept by a handle as a program's picture is.
+      loadImageFile: (path, cols, rows) => {
+        const { cw, lh } = ed.metrics();
+        const dpr = window.devicePixelRatio > 0 ? window.devicePixelRatio : 1;
+        const cell = [Math.max(1, Math.round(cw * dpr)), Math.max(1, Math.round(lh * dpr))];
+        const win = windowOf(ed);
+        return this.tail
+          .then(() => rpcIn(win, "image.load", { path, cols, rows, cell }))
+          .then((r) => {
+            const handle = ++this.nextImage;
+            const url = URL.createObjectURL(new Blob([bytesOf(r.png64)], { type: "image/png" }));
+            this.programImages.set(handle, { url, cols: r.cols, rows: r.rows, placed: false });
+            for (const [old, img] of this.programImages) {
+              if (this.programImages.size <= PROGRAM_IMAGES) break;
+              this.programImages.delete(old);
+              if (!img.placed) URL.revokeObjectURL(img.url);
+            }
+            return { handle, cols: r.cols, rows: r.rows };
+          });
+      },
       // As the editor shows one: blank virtual lines under the line at
       // `position` (one fewer when it covers the line's own row, at least
       // one), first among the line's lines below, and the picture over

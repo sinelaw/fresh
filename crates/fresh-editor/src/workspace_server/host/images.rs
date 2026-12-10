@@ -80,6 +80,29 @@ pub fn capture(
     picture(&image, cell).ok_or_else(|| err(Code::Failed, "the picture drawn does not decode"))
 }
 
+/// `image.load`: a PNG file on this computer, sent as a picture of its
+/// cells, as `image.capture` sends what a program drew. No program runs, so
+/// only the switch for showing programs' images has a say.
+pub fn load(config: &Config, r: msg::ImageLoad) -> Result<msg::CapturedPicture> {
+    if !config.terminal.kitty_graphics {
+        return Err(err(
+            Code::Failed,
+            "images are turned off (terminal.graphics)",
+        ));
+    }
+    let cell = (r.cell[0].max(1), r.cell[1].max(1));
+    let (cols, rows) = (r.cols.max(1), r.rows.max(1));
+    if u64::from(cols) * u64::from(cell.0) * u64::from(rows) * u64::from(cell.1) > MAX_PIXELS {
+        return Err(err(
+            Code::TooLarge,
+            "image.load: the cells asked for are too large a picture",
+        ));
+    }
+    let image = capture::load_png(std::path::Path::new(&r.path), cols, rows, cell)
+        .map_err(|why| err(Code::Failed, why))?;
+    picture(&image, cell).ok_or_else(|| err(Code::Failed, "the PNG does not decode"))
+}
+
 /// The captured image's cells painted into one picture, `cell` pixels a
 /// cell, each draw over those under it (by its stacking), as a PNG. None
 /// when nothing in it decodes.

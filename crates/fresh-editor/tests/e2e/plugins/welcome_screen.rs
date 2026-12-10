@@ -635,8 +635,15 @@ fn whats_new_shows_the_changelogs_latest_release_as_written() {
         );
         last = at;
     }
-    row_of(&latest.first_lead);
-    row_of(&latest.first_credit);
+    // A bullet wraps at the page's width, so its lead and its credit can
+    // each span rows: look for them in the page's text run together.
+    let flowed = rows.join(" ");
+    for needle in [&latest.first_lead, &latest.first_credit] {
+        assert!(
+            flowed.contains(needle.as_str()),
+            "{needle:?} is not on the page:\n{page}"
+        );
+    }
     assert!(!page.contains("…and "), "the notes are cut short:\n{page}");
     // The preamble ("follow me on X", where settings live) is the
     // changelog's, not news: the notes start at their first heading.

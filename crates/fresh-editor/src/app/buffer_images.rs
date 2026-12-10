@@ -183,6 +183,52 @@ impl Editor {
         });
     }
 
+    /// `loadImageFile`: read the PNG off the editor thread and keep it as a
+    /// capture is kept. No program runs, so neither the switch for image
+    /// programs nor Workspace Trust has a say; the terminal must show images.
+    pub(super) fn handle_load_image_file(
+        &mut self,
+        path: String,
+        cols: u16,
+        rows: u16,
+        callback_id: fresh_core::api::JsCallbackId,
+    ) {
+        let host = self.active_window().resources.graphics_host.clone();
+        if !host.accepts_images() {
+            self.plugin_manager.read().unwrap().reject_callback(
+                callback_id,
+                "images are turned off (terminal.graphics)".into(),
+            );
+            return;
+        }
+        let (Some(runtime), Some(bridge)) = (&self.tokio_runtime, &self.async_bridge) else {
+            self.plugin_manager
+                .read()
+                .unwrap()
+                .reject_callback(callback_id, "no runtime to read the file on".into());
+            return;
+        };
+        let sender = bridge.sender();
+        let cell = host.layout_cell_size();
+        runtime.spawn_blocking(move || {
+            let result = crate::services::terminal::capture::load_png(
+                std::path::Path::new(&path),
+                cols,
+                rows,
+                cell,
+            );
+            #[allow(clippy::let_underscore_must_use)] // the editor is gone
+            let _ = sender.send(
+                crate::services::async_bridge::AsyncMessage::ProgramImageCaptured(
+                    ProgramImageCaptured {
+                        callback_id,
+                        result,
+                    },
+                ),
+            );
+        });
+    }
+
     /// A capture finished: keep the picture and settle the promise.
     pub(super) fn handle_program_image_captured(&mut self, done: ProgramImageCaptured) {
         let plugins = self.plugin_manager.read().unwrap();
@@ -289,10 +335,9 @@ impl crate::app::window::Window {
         view: &crate::view::shell::buffer_host::PaneView,
         to_screen: bool,
     ) {
-        // Turned off: pictures already placed go too, not only new ones.
-        if !self.resources.config.editor.external_image_programs {
-            return;
-        }
+        // Turned off: programs' pictures already placed go too, not only new
+        // ones. A picture read from a file ran no program, and stays.
+        let programs_shown = self.resources.config.editor.external_image_programs;
         let Some(placed) = images.placed.get(&buffer_id) else {
             return;
         };
@@ -322,6 +367,9 @@ impl crate::app::window::Window {
         let mut draws = Vec::new();
         let composing = pane_state.is_some_and(|v| v.is_page_view());
         for p in placed {
+            if p.image.by_program && !programs_shown {
+                continue;
+            }
             // A pane that doesn't draw its blank lines doesn't draw it: rows
             // can't say whether they were left out or are below the pane.
             if p.compose_only && !composing {

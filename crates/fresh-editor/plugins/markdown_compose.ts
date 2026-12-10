@@ -466,6 +466,13 @@ function displayMathBlocks(lines: LineInfoLike[]): Array<[number, number]> {
 //     Its arguments take `{file}` (the image), `{width}` and `{height}` (the
 //     cells it may fill). `chafa -f kitty` or `timg -pk` work as well.
 //
+//   * any language whose entry sets `"output": "png"` → a program that
+//     writes its drawing as a PNG file, `{out}`, instead of printing text: a
+//     formula typeset by TeX, a figure drawn by TikZ or Graphviz. It is run
+//     as the text renderers are, and the file is read straight into a
+//     picture (`loadImageFile`) — no terminal, no `kitten icat` — which
+//     takes the block's place; the cursor in the block shows the source.
+//
 // Any program that prints a drawing as text can be added for any language
 // (`dot` → `graph-easy --as=boxart {file}`), and an entry with an empty
 // command turns one off. Without a command — none set, not installed, or failing on a
@@ -479,7 +486,10 @@ function displayMathBlocks(lines: LineInfoLike[]): Array<[number, number]> {
 // command that cannot be started is noted once (with a status message saying
 // what to install) and not retried this session.
 
-type Renderer = { command: string; args: string[] };
+/** `output: "png"`: the command writes its drawing to a PNG file (`{out}`)
+ * rather than printing text, and a fenced block in its language is shown as
+ * that picture (see `blockPicture`). */
+type Renderer = { command: string; args: string[]; output?: "png" };
 
 /** The `renderers` entry that draws images (`![alt](path)`), not code. */
 const IMAGE_RENDERER = "image";
@@ -499,7 +509,8 @@ const DEFAULT_RENDERERS: Record<string, Renderer> = {
 const PLACEHOLDER_HELP =
   "Arguments for the command. Placeholders: {file} is a temporary file holding the block's text, " +
   "{source} the text itself, {width} the number of columns available, {lang} the block's language. " +
-  "For the `image` entry, {file} is the image and {height} the rows available.";
+  "For the `image` entry, {file} is the image and {height} the rows available; " +
+  "for an entry whose output is png, {out} is the PNG file to write.";
 
 editor.defineConfigMap("renderers", {
   default: DEFAULT_RENDERERS,
@@ -509,6 +520,12 @@ editor.defineConfigMap("renderers", {
       description: "The program that draws the block, found on PATH. Leave empty to show this language as code.",
     },
     args: { type: "string[]", description: PLACEHOLDER_HELP },
+    output: {
+      type: "string",
+      description:
+        "Empty: the command prints the drawing as text. \"png\": it writes the drawing to the " +
+        "PNG file {out}, and the block is shown as that picture.",
+    },
   },
   displayField: "command",
   description:
@@ -530,7 +547,7 @@ function renderers(): Map<string, Renderer> {
     const command = typeof entry?.command === "string" ? entry.command.trim() : "";
     if (!command) continue;
     const args = Array.isArray(entry.args) ? entry.args.filter((a): a is string => typeof a === "string") : [];
-    table.set(lang.toLowerCase(), { command, args });
+    table.set(lang.toLowerCase(), { command, args, ...(entry.output === "png" ? { output: "png" as const } : {}) });
   }
   return table;
 }
@@ -588,7 +605,10 @@ function toolName(lang: string): string {
  */
 function externalRows(lang: string, source: string, width: number, bufferId: number | null): ToolRow[] | null {
   const tool = rendererFor(lang);
-  if (!tool) return null;
+  // A picture tool prints nothing to read rows from, and `{out}` is filled
+  // only for fenced blocks: `$…$` and `$$` math under a "png" math renderer
+  // are left as written.
+  if (!tool || tool.output === "png") return null;
   const key = [lang, tool.command, tool.args.join("\u0001"), String(width), source].join("\u0000");
   const hit = externalCache.get(key);
   if (hit !== undefined) return hit === "pending" ? null : hit;
@@ -630,6 +650,16 @@ type Picture = { handle: number; cols: number; rows: number };
 /** Pictures by request; "pending" while the program runs, null when it drew none. */
 const pictureCache = new Map<string, Picture | null | "pending">();
 const PICTURE_CACHE_LIMIT = 100;
+/** The picture each drawn block last showed, by buffer, language and where
+ * the block's opening fence starts. While a block's new source is being
+ * drawn, or doesn't draw (half typed in the source pane of dual mode, say),
+ * it keeps showing this one rather than falling back to its code. Keyed by
+ * position, not by counting blocks: the lines come in batches of what
+ * changed, so a block's index among the blocks in a batch isn't its own. */
+const lastBlockPictures = new Map<string, Picture>();
+/** Positions shift as text above a block is edited, leaving entries no
+ * block will look up again: keep the most recent ones. */
+const LAST_BLOCK_PICTURES_LIMIT = 200;
 
 /** Image files the `image` program is run on. Others (an `.svg`, a `.pdf`)
  * keep the line naming them: a document can name any file, and a program
@@ -659,6 +689,7 @@ function forgetPictures(): void {
     if (entry !== null && entry !== "pending") editor.releaseProgramImage(entry.handle);
   }
   pictureCache.clear();
+  lastBlockPictures.clear();
 }
 
 /** The pictures of image file `path` let go of, so the next drawing of
@@ -812,6 +843,154 @@ function picture(bufferId: number, path: string, width: number): Picture | null 
       }
     },
   );
+  return null;
+}
+
+/** The tallest a block drawn as a picture is, in rows. */
+const BLOCK_PICTURE_MAX_ROWS = 24;
+
+/** The PNG files `output: "png"` tools write (`{out}`). Each drawing holds
+ * one from before its tool starts until its picture is read, so no other
+ * drawing writes it meanwhile; at most `MAX_RUNNING` tools run, so one is
+ * always free. */
+const OUTPUT_FILE_SLOTS = 16;
+const freeOutputSlots = Array.from({ length: OUTPUT_FILE_SLOTS }, (_, i) => i);
+let outputDirReady = false;
+
+async function outputFile(slot: number): Promise<string> {
+  const dir = editor.pathJoin(editor.getDataDir(), "markdown_compose", "renderer-output");
+  if (!outputDirReady) {
+    await editor.createDir(editor.localPath(dir));
+    outputDirReady = true;
+  }
+  return editor.pathJoin(dir, `output-${slot}.png`);
+}
+
+/** A tool that could not be run at all (missing, or refused by Workspace
+ * Trust): its blocks are tried again when `retryUnavailableCommands` lets it. */
+class ToolNotRun extends Error {}
+
+/** Per block place (see `lastBlockPictures`): the drawing wanted next, and
+ * whether a drawing is running. A change is drawn at once when the block has
+ * none running; while one runs, only the latest source waits, so typing in
+ * dual mode's source pane keeps one renderer busy rather than starting one
+ * per key, and the sources typed past in between are never drawn. */
+type PictureJob = { key: string; bufferId: number; run: () => Promise<void> };
+const pictureQueues = new Map<string, { next: PictureJob | null; running: boolean }>();
+
+/** Run a block's waiting drawing, and any that arrives meanwhile. Drawings
+ * share the text renderers' `MAX_RUNNING` slots, so many blocks drawn at
+ * once (opening a long document) wait their turn instead of starting a tool
+ * each. */
+async function drainPictureQueue(place: string): Promise<void> {
+  const queue = pictureQueues.get(place);
+  if (!queue || queue.running) return;
+  queue.running = true;
+  try {
+    while (queue.next) {
+      while (running >= MAX_RUNNING) await editor.delay(50);
+      const job = queue.next;
+      queue.next = null;
+      if (!job || pictureCache.has(job.key)) continue;
+      if (pictureCache.size >= PICTURE_CACHE_LIMIT) forgetPictures();
+      pictureCache.set(job.key, "pending");
+      running++;
+      try {
+        await job.run();
+      } finally {
+        running--;
+        if (deferred) {
+          deferred = false;
+          editor.refreshLines(job.bufferId);
+        }
+      }
+    }
+  } finally {
+    queue.running = false;
+    pictureQueues.delete(place);
+  }
+}
+
+/** The picture the `output: "png"` tool for `lang` draws of a fenced
+ * block's `source`, at most `width` columns wide, or null while there is
+ * none: it failed, or it is being drawn (then `bufferId`'s lines are redrawn
+ * when it is done). With no `bufferId` only a picture already drawn is used.
+ * `place` names the block; its drawings run one at a time, the latest
+ * source next. The tool runs as a text renderer does, with `{out}`
+ * the PNG it writes; the file is read into a picture with no program in a
+ * terminal. */
+function blockPicture(
+  lang: string, source: string, width: number, bufferId: number | null, place: string,
+): Picture | null {
+  const tool = rendererFor(lang);
+  if (tool?.output !== "png") return null;
+  const key = ["block", lang, tool.command, tool.args.join("\u0001"), String(width), source].join("\u0000");
+  const hit = pictureCache.get(key);
+  if (hit !== undefined) return hit === "pending" ? null : hit;
+  if (bufferId === null) return null;
+  const queue = pictureQueues.get(place) ?? { next: null, running: false };
+  pictureQueues.set(place, queue);
+  if (queue.next?.key === key) return null;
+  const draw = async (slot: number): Promise<Picture | null> => {
+    const out = await outputFile(slot);
+    // Emptied first: a tool that exits 0 without writing it must not show the
+    // picture an earlier drawing left in this file.
+    if (!(await editor.replaceFile(editor.localPath(out), ""))) throw new Error(`cannot write ${out}`);
+    const values: Record<string, string> = { source, lang, width: String(width), out };
+    if (tool.args.some((a) => a.includes("{file}"))) {
+      const file = await writeInputFile(lang, source);
+      if (file === null) return null;
+      values.file = file;
+    }
+    const args = tool.args.map((a) =>
+      a.replace(/\{(file|source|width|lang|out)\}/g, (_m, name: string) => values[name] ?? ""));
+    const handle = editor.spawnHostProcess(tool.command, args);
+    const result = await Promise.race([handle.result, editor.delay(TOOL_TIMEOUT_MS).then(() => null)]);
+    if (result === null) {
+      void handle.kill();
+      throw new Error(`took over ${TOOL_TIMEOUT_MS} ms; stopped`);
+    }
+    if (result.exit_code === -1) {
+      // Not run at all: as for a text renderer, said once, and tried again
+      // when `retryUnavailableCommands` clears it (settings change, or a
+      // buffer composed again).
+      unavailableCommands.add(tool.command);
+      const reason = result.stderr.trim();
+      editor.setStatus(
+        /os error 2\b|not found|cannot find/i.test(reason)
+          ? editor.t("status.no_renderer", { command: toolName(lang), lang })
+          : `${toolName(lang)}: ${reason}`,
+      );
+      throw new ToolNotRun(reason);
+    }
+    if (result.exit_code !== 0) throw new Error(result.stderr.trim() || `exit code ${result.exit_code}`);
+    return await editor.loadImageFile(values.out, width, BLOCK_PICTURE_MAX_ROWS);
+  };
+  queue.next = {
+    key,
+    bufferId,
+    run: async () => {
+      const slot = freeOutputSlots.shift();
+      if (slot === undefined) {
+        pictureCache.delete(key);
+        return;
+      }
+      try {
+        const drawn = await draw(slot);
+        pictureCache.set(key, drawn);
+        editor.refreshLines(bufferId);
+      } catch (e) {
+        // Not run at all: forgotten, so it is asked for again once the
+        // command may be run; any other failure is remembered.
+        if (e instanceof ToolNotRun) pictureCache.delete(key);
+        else pictureCache.set(key, null);
+        editor.debug(`markdown_compose: ${tool.command} drew no picture of a ${lang} block: ${String(e)}`);
+      } finally {
+        freeOutputSlots.push(slot);
+      }
+    },
+  };
+  void drainPictureQueue(place);
   return null;
 }
 
@@ -4590,6 +4769,8 @@ editor.on("lines_changed", (data) => {
     closeFormula?: string;
     // The tool's drawing of the block.
     rows?: ToolRow[];
+    // Or, from an `output: "png"` tool, its picture: shown in the block's place.
+    picture?: Picture;
   }
 
   const specialBlocks: SpecialBlock[] = [];
@@ -4679,7 +4860,29 @@ editor.on("lines_changed", (data) => {
       const end = blockScopeEnd(sb.closeLine);
       const cursorIn = cursorAt !== null && cursorAt >= start && cursorAt < end;
       const redraw = cursorIn ? null : data.buffer_id;
-      if (sb.kind === "fence") {
+      if (sb.kind === "fence" && rendererFor(sb.lang)?.output === "png") {
+        // A picture can't show the source over it, so a block the cursor is
+        // in is left as code, and drawn again when the cursor leaves.
+        if (cursorIn) {
+          waitingRanges.push({ start, end });
+          return false;
+        }
+        const place = [data.buffer_id, sb.lang, start].join("\u0000");
+        const source = sb.bodyLines.map((l) => l.content.replace(/\r?\n$/, "")).join("\n");
+        let drawn = blockPicture(sb.lang, source, Math.max(4, measure - sb.blockIndent), data.buffer_id, place);
+        if (drawn !== null) {
+          lastBlockPictures.delete(place);
+          lastBlockPictures.set(place, drawn);
+          if (lastBlockPictures.size > LAST_BLOCK_PICTURES_LIMIT) {
+            lastBlockPictures.delete(lastBlockPictures.keys().next().value!);
+          }
+        }
+        else drawn = lastBlockPictures.get(place) ?? null;
+        if (drawn === null) return false;
+        sb.picture = drawn;
+        sb.rows = [];
+        return true;
+      } else if (sb.kind === "fence") {
         const source = sb.bodyLines.map((l) => l.content.replace(/\r?\n$/, "")).join("\n");
         sb.rows = externalRows(sb.lang, source, innerWidth, redraw) ?? undefined;
       } else {
@@ -4840,6 +5043,10 @@ editor.on("lines_changed", (data) => {
   // A block its program drew is a code block whose drawing takes its place
   // (the source shows while a cursor is in it), as the cells draw it.
   for (const sb of [...specialBlocks, ...oneLineMath]) {
+    // A picture is placed in the cells only; the document model has no way to
+    // carry it, so a client drawing from that model (the web client) shows
+    // the block as the code block it is rather than an empty frame.
+    if (sb.picture) continue;
     const lines = sb.openLine === sb.closeLine ? [sb.openLine] : [sb.openLine, ...sb.bodyLines, sb.closeLine];
     const label = sb.kind === "fence" ? sb.lang : "math";
     lines.forEach((line, i) => {
@@ -4885,7 +5092,24 @@ editor.on("lines_changed", (data) => {
     // next line is outside the block.
     const cursorInBlock = cursorPos !== null && cursorPos >= scopeStart && cursorPos < scopeEnd;
 
-    if (sb.kind === "fence") {
+    if (sb.kind === "fence" && sb.picture) {
+      // The picture takes the block's place, as an image takes its line's:
+      // its top row is the opening fence's (a space, not nothing, keeps that
+      // row), and the other lines of the block are hidden, taking no rows.
+      const openEnd = lineContentEndByte(sb.openLine.content, sb.openLine.byte_start);
+      addComposeConceal(
+        data.buffer_id, "md-syntax", sb.openLine.byte_start, openEnd, " ",
+        "unless-cursor-in", scopeStart, scopeEnd,
+      );
+      for (const line of [...sb.bodyLines, sb.closeLine]) {
+        const end = lineContentEndByte(line.content, line.byte_start);
+        addComposeConceal(
+          data.buffer_id, "md-syntax", line.byte_start, Math.max(end, line.byte_end), null,
+          "unless-cursor-in", scopeStart, scopeEnd,
+        );
+      }
+      editor.placeProgramImage(data.buffer_id, sb.openLine.byte_start, sb.picture.handle, IMAGE_NS, true, true);
+    } else if (sb.kind === "fence") {
       const rendered = { title: `${sb.lang} · ${toolName(sb.lang)}`, lines: sb.rows! };
 
       // Open fence
