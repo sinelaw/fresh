@@ -466,6 +466,13 @@ function displayMathBlocks(lines: LineInfoLike[]): Array<[number, number]> {
 //     Its arguments take `{file}` (the image), `{width}` and `{height}` (the
 //     cells it may fill). `chafa -f kitty` or `timg -pk` work as well.
 //
+//   * any language whose entry sets `graphics` → a program that draws the
+//     block as a picture with the kitty graphics protocol instead of
+//     printing text: a formula typeset by TeX, a diagram drawn by Graphviz,
+//     handed to `kitten icat`. It is run as the `image` program is, and its
+//     picture takes the block's place; the cursor in the block shows the
+//     source. Its arguments also take `{height}`, the rows it may fill.
+//
 // Any program that prints a drawing as text can be added for any language
 // (`dot` → `graph-easy --as=boxart {file}`), and an entry with an empty
 // command turns one off. Without a command — none set, not installed, or failing on a
@@ -479,7 +486,10 @@ function displayMathBlocks(lines: LineInfoLike[]): Array<[number, number]> {
 // command that cannot be started is noted once (with a status message saying
 // what to install) and not retried this session.
 
-type Renderer = { command: string; args: string[] };
+/** `graphics`: the command draws a picture with the kitty graphics protocol
+ * rather than printing text, and a fenced block in its language is shown as
+ * that picture (see `blockPicture`). */
+type Renderer = { command: string; args: string[]; graphics?: boolean };
 
 /** The `renderers` entry that draws images (`![alt](path)`), not code. */
 const IMAGE_RENDERER = "image";
@@ -499,7 +509,8 @@ const DEFAULT_RENDERERS: Record<string, Renderer> = {
 const PLACEHOLDER_HELP =
   "Arguments for the command. Placeholders: {file} is a temporary file holding the block's text, " +
   "{source} the text itself, {width} the number of columns available, {lang} the block's language. " +
-  "For the `image` entry, {file} is the image and {height} the rows available.";
+  "For the `image` entry, {file} is the image and {height} the rows available; " +
+  "for an entry that draws pictures (`graphics`), {height} is the rows available.";
 
 editor.defineConfigMap("renderers", {
   default: DEFAULT_RENDERERS,
@@ -509,6 +520,12 @@ editor.defineConfigMap("renderers", {
       description: "The program that draws the block, found on PATH. Leave empty to show this language as code.",
     },
     args: { type: "string[]", description: PLACEHOLDER_HELP },
+    graphics: {
+      type: "boolean",
+      description:
+        "The command draws a picture with the kitty graphics protocol (as `kitten icat` does) " +
+        "instead of printing text; the block is shown as that picture.",
+    },
   },
   displayField: "command",
   description:
@@ -530,7 +547,7 @@ function renderers(): Map<string, Renderer> {
     const command = typeof entry?.command === "string" ? entry.command.trim() : "";
     if (!command) continue;
     const args = Array.isArray(entry.args) ? entry.args.filter((a): a is string => typeof a === "string") : [];
-    table.set(lang.toLowerCase(), { command, args });
+    table.set(lang.toLowerCase(), { command, args, ...(entry.graphics === true ? { graphics: true } : {}) });
   }
   return table;
 }
@@ -809,6 +826,55 @@ function picture(bufferId: number, path: string, width: number): Picture | null 
         // tried again until a buffer enters preview.
         unavailableCommands.add(tool.command);
         editor.setStatus(editor.t("status.no_renderer", { command: toolName(IMAGE_RENDERER), lang: IMAGE_RENDERER }));
+      }
+    },
+  );
+  return null;
+}
+
+/** The tallest a block drawn as a picture is, in rows. */
+const BLOCK_PICTURE_MAX_ROWS = 24;
+
+/** The picture the `graphics` program for `lang` draws of a fenced block's
+ * `source`, at most `width` columns wide, or null while there is none: it
+ * failed, or it is still running (then `bufferId`'s lines are redrawn when it
+ * is done). With no `bufferId` only a picture already drawn is used. Its
+ * arguments take the placeholders a text renderer's do, and `{height}`. */
+function blockPicture(lang: string, source: string, width: number, bufferId: number | null): Picture | null {
+  if (!externalImageProgramsOn()) return null;
+  const tool = rendererFor(lang);
+  if (!tool?.graphics) return null;
+  const key = ["block", lang, tool.command, tool.args.join("\u0001"), String(width), source].join("\u0000");
+  const hit = pictureCache.get(key);
+  if (hit !== undefined) return hit === "pending" ? null : hit;
+  if (bufferId === null) return null;
+  if (pictureCache.size >= PICTURE_CACHE_LIMIT) forgetPictures();
+  pictureCache.set(key, "pending");
+  const draw = async (): Promise<Picture | null> => {
+    const values: Record<string, string> = {
+      source, lang, width: String(width), height: String(BLOCK_PICTURE_MAX_ROWS),
+    };
+    if (tool.args.some((a) => a.includes("{file}"))) {
+      const file = await writeInputFile(lang, source);
+      if (file === null) return null;
+      values.file = file;
+    }
+    const args = tool.args.map((a) =>
+      a.replace(/\{(file|source|width|height|lang)\}/g, (_m, name: string) => values[name] ?? ""));
+    return await editor.captureProgramImage(tool.command, args, width, BLOCK_PICTURE_MAX_ROWS);
+  };
+  draw().then(
+    (drawn) => {
+      pictureCache.set(key, drawn);
+      editor.refreshLines(bufferId);
+    },
+    (e) => {
+      pictureCache.set(key, null);
+      const reason = String(e);
+      editor.debug(`markdown_compose: ${tool.command} drew no picture of a ${lang} block: ${reason}`);
+      if (/not found|doesn't exist|no such file|os error 2/i.test(reason)) {
+        unavailableCommands.add(tool.command);
+        editor.setStatus(editor.t("status.no_renderer", { command: toolName(lang), lang }));
       }
     },
   );
@@ -4590,6 +4656,8 @@ editor.on("lines_changed", (data) => {
     closeFormula?: string;
     // The tool's drawing of the block.
     rows?: ToolRow[];
+    // Or, from a `graphics` tool, its picture: shown in the block's place.
+    picture?: Picture;
   }
 
   const specialBlocks: SpecialBlock[] = [];
@@ -4679,7 +4747,20 @@ editor.on("lines_changed", (data) => {
       const end = blockScopeEnd(sb.closeLine);
       const cursorIn = cursorAt !== null && cursorAt >= start && cursorAt < end;
       const redraw = cursorIn ? null : data.buffer_id;
-      if (sb.kind === "fence") {
+      if (sb.kind === "fence" && rendererFor(sb.lang)?.graphics) {
+        // A picture can't show the source over it, so a block the cursor is
+        // in is left as code, and drawn again when the cursor leaves.
+        if (cursorIn) {
+          waitingRanges.push({ start, end });
+          return false;
+        }
+        const source = sb.bodyLines.map((l) => l.content.replace(/\r?\n$/, "")).join("\n");
+        const drawn = blockPicture(sb.lang, source, Math.max(4, measure - sb.blockIndent), data.buffer_id);
+        if (drawn === null) return false;
+        sb.picture = drawn;
+        sb.rows = [];
+        return true;
+      } else if (sb.kind === "fence") {
         const source = sb.bodyLines.map((l) => l.content.replace(/\r?\n$/, "")).join("\n");
         sb.rows = externalRows(sb.lang, source, innerWidth, redraw) ?? undefined;
       } else {
@@ -4885,7 +4966,24 @@ editor.on("lines_changed", (data) => {
     // next line is outside the block.
     const cursorInBlock = cursorPos !== null && cursorPos >= scopeStart && cursorPos < scopeEnd;
 
-    if (sb.kind === "fence") {
+    if (sb.kind === "fence" && sb.picture) {
+      // The picture takes the block's place, as an image takes its line's:
+      // its top row is the opening fence's (a space, not nothing, keeps that
+      // row), and the other lines of the block are hidden, taking no rows.
+      const openEnd = lineContentEndByte(sb.openLine.content, sb.openLine.byte_start);
+      addComposeConceal(
+        data.buffer_id, "md-syntax", sb.openLine.byte_start, openEnd, " ",
+        "unless-cursor-in", scopeStart, scopeEnd,
+      );
+      for (const line of [...sb.bodyLines, sb.closeLine]) {
+        const end = lineContentEndByte(line.content, line.byte_start);
+        addComposeConceal(
+          data.buffer_id, "md-syntax", line.byte_start, Math.max(end, line.byte_end), null,
+          "unless-cursor-in", scopeStart, scopeEnd,
+        );
+      }
+      editor.placeProgramImage(data.buffer_id, sb.openLine.byte_start, sb.picture.handle, IMAGE_NS, true, true);
+    } else if (sb.kind === "fence") {
       const rendered = { title: `${sb.lang} · ${toolName(sb.lang)}`, lines: sb.rows! };
 
       // Open fence
