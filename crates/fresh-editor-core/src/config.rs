@@ -2887,6 +2887,37 @@ impl LanguageConfig {
     /// The settings a language pack gives `language`: a plugin's
     /// `registerLanguageConfig`, or a package manifest's `language` section.
     /// Its formatter reads from stdin with a 10-second timeout.
+    /// Drop the extensions and file names that a language other than `id`
+    /// already claims.
+    ///
+    /// For a language a package adds: detection takes the first language
+    /// claiming a file, in hash-map order, so two claims on one extension
+    /// resolve differently from run to run. The language that was there
+    /// first (built in, configured by the user, or an earlier package) keeps
+    /// the file, which is how it detected before the package claimed it.
+    pub fn without_claims_of_others(
+        mut self,
+        id: &str,
+        languages: &HashMap<String, LanguageConfig>,
+    ) -> Self {
+        let others = || languages.iter().filter(|(other, _)| other.as_str() != id);
+        self.extensions.retain(|ext| {
+            let taken = others().any(|(_, l)| l.extensions.iter().any(|e| e == ext));
+            if taken {
+                tracing::info!("language {id:?}: .{ext} already belongs to another language");
+            }
+            !taken
+        });
+        self.filenames.retain(|name| {
+            let taken = others().any(|(_, l)| l.filenames.iter().any(|f| f == name));
+            if taken {
+                tracing::info!("language {id:?}: {name} already belongs to another language");
+            }
+            !taken
+        });
+        self
+    }
+
     pub fn from_pack(language: &str, pack: fresh_core::api::LanguagePackConfig) -> Self {
         Self {
             comment_prefix: pack.comment_prefix,

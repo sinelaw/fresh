@@ -462,9 +462,11 @@ function resolveLocalPath(path: string): string {
 /** Fold `.` and `..` components out of an absolute path. */
 function normalizePathComponents(path: string): string {
   const sep = path.includes("\\") && !path.includes("/") ? "\\" : "/";
-  const parts = path.split(/[\\/]+/);
+  // A UNC path (`\\server\share\pkg`) keeps both leading separators.
+  const unc = /^[\\/]{2}[^\\/]/.test(path) ? sep : "";
+  const parts = path.slice(unc.length).split(/[\\/]+/);
   // A leading "" (POSIX root) or "C:" (Windows drive) is kept as the root.
-  const root = parts.length > 0 ? parts[0] : "";
+  const root = unc + (parts.length > 0 ? parts[0] : "");
   const out: string[] = [];
   for (const part of parts.slice(1)) {
     if (part === "" || part === ".") continue;
@@ -1203,6 +1205,10 @@ function sourceKey(source: string): string {
   }
   const repo = parsed.repoUrl
     .replace(/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//, "")
+    // `git@github.com:u/r` and `ssh://git@github.com/u/r` name the same
+    // repository as `https://github.com/u/r`.
+    .replace(/^[^@/]+@/, "")
+    .replace(/^([^/:]+):(?!\d+\/)/, "$1/")
     .replace(/\/+$/, "")
     .replace(/\.git$/, "")
     .toLowerCase();
@@ -1308,15 +1314,19 @@ async function activatePackage(
  */
 async function publishPackage(a: PublishArgs): Promise<boolean> {
   const targetDir = installedDirFor(a.kind, a.packageName);
-  const backup = a.previousVersion !== null ? scratchFromDirectory(targetDir) : null;
+  // Whether a copy is installed, not whether it has a version: a manifest
+  // without `version` is still a working install to keep.
+  const replacing = fsLocal.fileExists(targetDir);
+  const backup = replacing ? scratchFromDirectory(targetDir) : null;
 
-  if (a.previousVersion !== null) {
+  if (replacing) {
     // Unload before replacing: files deleted under a loaded plugin
     // leave the old copy running for the rest of the session.
     await unloadPluginsUnder(targetDir);
   }
   if (!installStaged(a.staging, a.kind, a.packageName, a.subpath)) {
-    discardScratch(backup);
+    // The staging token is only spent by a successful install.
+    discardScratch(backup, a.staging);
     packageFailure(`Failed to install ${a.packageName}: could not move package to target directory`);
     return false;
   }
@@ -1332,10 +1342,15 @@ async function publishPackage(a: PublishArgs): Promise<boolean> {
         ? pluginEntryPath(targetDir, restored)
         : undefined;
       await activatePackage(a.kind, targetDir, restored ?? undefined, restoredEntry);
-      outcome = `kept v${a.previousVersion}`;
+      outcome = a.previousVersion !== null ? `kept v${a.previousVersion}` : "kept the previous copy";
     } else {
       discardScratch(backup);
-      editor.uninstallPackage(a.kind, packageDirName(a.packageName));
+      if (editor.uninstallPackage(a.kind, packageDirName(a.packageName))) {
+        outcome = "it was not installed";
+      } else {
+        // Removal goes through the system trash, which may not exist.
+        outcome = `it could not be removed; uninstall it or delete ${targetDir}`;
+      }
       if (a.kind === "theme") editor.reloadThemes();
     }
     packageFailure(`Failed to install ${a.packageName}: ${loadError} (${outcome})`);
@@ -1352,7 +1367,6 @@ async function publishPackage(a: PublishArgs): Promise<boolean> {
   return true;
 }
 
-/** The entry file of an installed plugin package, `.js` fallback included. */
 /**
  * Load an installed package's plugin code again, for one that is not
  * running: it failed when Fresh started, where the error only reached the
@@ -1372,6 +1386,7 @@ async function loadInstalledPackage(pkg: InstalledPackage): Promise<boolean> {
   return true;
 }
 
+/** The entry file of an installed plugin package, `.js` fallback included. */
 function pluginEntryPath(packageDir: string, manifest: PackageManifest): string | undefined {
   const entryFile = manifest.fresh?.entry || manifest.fresh?.main || `${manifest.name}.ts`;
   const entryPath = editor.pathJoin(packageDir, entryFile);
@@ -2555,8 +2570,12 @@ function buildPackageList(): PackageListItem[] {
     // permanent "update available" that Update — which re-installs from the
     // recorded source — could never satisfy.
     const named = registryEntries.get(pkg.name);
-    const installedKey = installedSourceKey(pkg.path);
+    // Installs made before `.fresh-source.json` existed are plain clones:
+    // their git remote is the record.
+    const installedKey = installedSourceKey(pkg.path)
+      ?? (pkg.source ? sourceKey(pkg.source) : null);
     const entry = named !== undefined && installedKey !== null
+      && typeof named.repository === "string"
       && installedKey === sourceKey(named.repository)
       ? named
       : undefined;
@@ -3469,7 +3488,7 @@ editor.on("widget_event", (data) => {
     return;
   }
   if (data.event_type === "activate") {
-    void pkg_activate();
+    pkg_activate().catch((e) => packageFailure(`Package action failed: ${e}`));
     return;
   }
 });
@@ -3490,7 +3509,9 @@ editor.on("mouse_click", (data) => {
   if (!hit) return;
   pkgState.focus = hit.focus;
   updatePkgManagerView();
-  void pkg_activate();
+  // Detached from the event, so it carries its own catch: an unhandled
+  // rejection is fatal to the plugin runtime.
+  pkg_activate().catch((e) => packageFailure(`Package action failed: ${e}`));
 });
 
 function pkg_next_button() : void {

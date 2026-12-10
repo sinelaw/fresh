@@ -2960,7 +2960,7 @@ fn create_language_package(
 ---
 # Sublime syntax file for your language
 # Documentation: https://www.sublimetext.com/docs/syntax.html
-name: __NAME__
+name: "__NAME__"
 scope: source.__NAME__
 file_extensions: [ext]
 

@@ -11388,11 +11388,6 @@ impl QuickJsBackend {
         self.execute_js_as(&js_code, &source_name, context_name)
     }
 
-    /// Clean up all runtime state owned by a plugin.
-    ///
-    /// This removes the plugin's JS context, event handlers, registered actions,
-    /// callback contexts, and sends compensating commands to the editor to clear
-    /// namespaced visual state (overlays, conceals, virtual text, etc.).
     /// Queue the removal of every command `plugin_name` registered.
     ///
     /// For a plugin whose code threw while loading. Its `registerCommand`
@@ -11429,6 +11424,11 @@ impl QuickJsBackend {
         }
     }
 
+    /// Clean up all runtime state owned by a plugin.
+    ///
+    /// This removes the plugin's JS context, event handlers, registered actions,
+    /// callback contexts, and sends compensating commands to the editor to clear
+    /// namespaced visual state (overlays, conceals, virtual text, etc.).
     pub fn cleanup_plugin(&self, plugin_name: &str) {
         // 1. Remove plugin's JS context (CRITICAL — without this, execute_js reuses old context)
         self.plugin_contexts.borrow_mut().remove(plugin_name);

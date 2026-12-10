@@ -1860,7 +1860,6 @@ fn load_plugin_from_source_internal(
     Ok(())
 }
 
-/// Unload a plugin
 /// Undo what a plugin registered before its code threw. Everything up to the
 /// throw has run, so the commands, handlers and strings it set up are live,
 /// but the plugin is not recorded as loaded, so nothing could unload them:
@@ -1882,6 +1881,7 @@ fn discard_failed_plugin(runtime: &Rc<RefCell<QuickJsBackend>>, name: &str) {
     runtime.borrow().cleanup_plugin(name);
 }
 
+/// Unload a plugin
 fn unload_plugin_internal(
     runtime: Rc<RefCell<QuickJsBackend>>,
     plugins: &mut HashMap<String, TsPluginInfo>,
