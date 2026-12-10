@@ -6,6 +6,16 @@ import {
   parseHintString,
   WidgetPanel,
 } from "./lib/index.ts";
+import {
+  button,
+  col,
+  divider,
+  endRow,
+  FloatingWidgetPanel,
+  label,
+  spacer,
+  text,
+} from "./lib/widgets.ts";
 
 /**
  * Fresh Package Manager Plugin
@@ -4063,46 +4073,188 @@ async function pkg_install_theme() : Promise<void> {
 }
 registerHandler("pkg_install_theme", pkg_install_theme);
 
+// =============================================================================
+// Install from URL dialog
+// =============================================================================
+
 /**
- * Install from git URL, direct file URL, or local path
+ * `Package: Install from URL` opens a dialog rather than a one-line prompt:
+ * the prompt had room to name what it accepts but not to show it, and an
+ * error came back in a second dialog that hid the URL it was about. Here the
+ * field, the forms it accepts, the progress and the error share one frame,
+ * so a failed install can be corrected and retried in place.
+ *
+ * It is built from the widget toolkit's own parts — a native modal frame, a
+ * form field, captioned rows on the form's grid, label roles for the note
+ * and the error — so the host lays it out, styles it from the theme and
+ * sizes it to its rows. A small terminal gets a compact form without the
+ * examples, and a resize lays it out again.
  */
-function pkg_install_url() : void {
-  // Say what is accepted: a bare "Git URL or local path" left people
-  // guessing about subdirectories, theme files and `~`.
-  editor.startPrompt(
-    "Install from (git URL, GitHub folder URL, theme .json URL, or local folder): ",
-    "pkg-install-url",
+const INSTALL_URL_PANEL = 0x706b6775; // "pkgu"
+const INSTALL_URL_MODE = "pkg-install-url-dialog";
+const INSTALL_URL_FIELD = "pkg-install-url-field";
+
+/** What each accepted form looks like. Shown, not filled in: only real
+ *  sources would make sense to click, and most of these are patterns. */
+const INSTALL_URL_EXAMPLES: Array<[string, string]> = [
+  ["Git repository", "https://github.com/user/fresh-plugin"],
+  ["GitHub folder", "https://github.com/sinelaw/fresh-plugins/tree/main/scansion"],
+  ["Folder in a repo", "https://github.com/user/repo#path/to/package"],
+  ["Theme file", "https://example.com/my-theme.json"],
+  ["Local folder", "~/src/my-plugin"],
+];
+const INSTALL_URL_INTRO =
+  "Install a plugin, theme, language pack or bundle that isn't in the registry.";
+
+interface InstallUrlDialog {
+  panel: FloatingWidgetPanel;
+  url: string;
+  busy: boolean;
+  error: string | null;
+  compact: boolean;
+}
+let installUrlDialog: InstallUrlDialog | null = null;
+
+/** The width the dialog asks for: up to 84 columns, less on a narrow
+ *  terminal. Its height is the host's: a centred panel is as tall as its
+ *  rows (`heightPct` only caps it). Small terminals get the compact form,
+ *  without the examples. */
+function installUrlLayout(): { widthPct: number; compact: boolean } {
+  const screen = editor.getScreenSize();
+  const sw = Math.max(1, screen?.width ?? 100);
+  const sh = Math.max(1, screen?.height ?? 30);
+  const width = Math.max(Math.min(sw, 36), Math.min(84, sw - 4));
+  return {
+    widthPct: Math.min(100, Math.ceil((width * 100) / sw)),
+    compact: sh < 24 || width < 60,
+  };
+}
+
+/** The form's label column: the field and the examples share it, so their
+ *  values line up under one another. */
+const INSTALL_URL_LABEL_WIDTH = Math.max(
+  "Source".length,
+  ...INSTALL_URL_EXAMPLES.map(([kind]) => kind.length),
+);
+
+function installUrlSpec(d: InstallUrlDialog, compact: boolean): WidgetSpec {
+  const children: WidgetSpec[] = [
+    label(INSTALL_URL_INTRO, { wrap: true }),
+    spacer(0),
+    text({
+      key: INSTALL_URL_FIELD,
+      label: "Source",
+      // The wide column is for lining up with the examples; without them
+      // it would only take room from the field.
+      labelWidth: compact ? "Source".length : INSTALL_URL_LABEL_WIDTH,
+      value: d.url,
+      cursorByte: d.url.length,
+      placeholder: "a URL or a folder path",
+      fullWidth: true,
+      readOnly: d.busy,
+    }),
+  ];
+  if (compact) {
+    children.push(label(
+      "e.g. github.com/user/repo or ~/my-plugin",
+      { role: "note", wrap: true },
+    ));
+  } else {
+    children.push(spacer(0), divider({ title: "Examples" }));
+    for (const [kind, example] of INSTALL_URL_EXAMPLES) {
+      children.push(label(example, {
+        caption: kind,
+        labelWidth: INSTALL_URL_LABEL_WIDTH,
+        role: "note",
+        elide: "tail",
+      }));
+    }
+  }
+  if (d.busy) {
+    children.push(spacer(0), label("Installing…", { role: "note" }));
+  } else if (d.error) {
+    children.push(
+      spacer(0),
+      label("Install failed", { role: "error" }),
+      label(d.error, { wrap: true }),
+    );
+  }
+  children.push(
+    spacer(0),
+    endRow(
+      button("Cancel", { key: "pkg-install-url-cancel", hint: "Esc" }),
+      button(d.busy ? "Installing…" : "Install", {
+        key: "pkg-install-url-ok",
+        intent: "primary",
+        hint: "Enter",
+        disabled: d.busy,
+      }),
+    ),
   );
+  return col(...children);
+}
+
+/** Mount the dialog for the current terminal: on open, and again on a
+ *  resize, which changes its width and may switch its layout. */
+function mountInstallUrlDialog(d: InstallUrlDialog): void {
+  const layout = installUrlLayout();
+  d.compact = layout.compact;
+  const focus = d.panel.focusKey() || INSTALL_URL_FIELD;
+  d.panel.mount(installUrlSpec(d, layout.compact), {
+    widthPct: layout.widthPct,
+    heightPct: 90,
+    focusMarker: true,
+    labelAlign: "right",
+    title: "Install from URL",
+    closable: true,
+    mode: INSTALL_URL_MODE,
+  });
+  editor.floatingPanelControl(d.panel.id(), "fullscreen", 1);
+  d.panel.setFocusKey(focus);
+}
+
+/** Show a change of state. An update keeps what was typed and where focus
+ *  is; the panel grows or shrinks to its rows by itself. */
+function renderInstallUrlDialog(d: InstallUrlDialog): void {
+  d.panel.update(installUrlSpec(d, d.compact));
+}
+
+function pkg_install_url(): void {
+  if (installUrlDialog) {
+    installUrlDialog.panel.setFocusKey(INSTALL_URL_FIELD);
+    return;
+  }
+  installUrlDialog = {
+    panel: new FloatingWidgetPanel(INSTALL_URL_PANEL),
+    url: "",
+    busy: false,
+    error: null,
+    compact: false,
+  };
+  mountInstallUrlDialog(installUrlDialog);
+  installUrlDialog.panel.setFocusKey(INSTALL_URL_FIELD);
 }
 registerHandler("pkg_install_url", pkg_install_url);
 
-
-
-/** Show why an Install from URL failed in a dialog. The status bar has
- *  room for a few words of it on a narrow screen, and in the default
- *  (daemon) mode no log keeps the rest. */
-function showInstallError(url: string): void {
-  if (!lastPackageError) return;
-  editor.showConfirm({
-    id: "pkg-install-error",
-    title: "Install failed",
-    message: lastPackageError,
-    detail: lastPackageError.includes(url) ? undefined : `From:\n  ${url}`,
-    buttons: [{ id: "ok", label: "OK" }],
-  });
+function closeInstallUrlDialog(): void {
+  installUrlDialog?.panel.unmount();
+  installUrlDialog = null;
 }
 
-editor.on("prompt_confirmed", async (args) => {
-  if (args.prompt_type !== "pkg-install-url") return true;
-
-  const url = args.input.trim();
+async function submitInstallUrl(): Promise<void> {
+  const d = installUrlDialog;
+  if (!d || d.busy) return;
+  const url = d.url.trim();
   if (!url) {
-    editor.setStatus("No URL or path provided");
-    return true;
+    d.error = "Paste a git URL, a GitHub folder link or a theme file URL, or type a folder path.";
+    renderInstallUrlDialog(d);
+    return;
   }
+  d.busy = true;
+  d.error = null;
+  renderInstallUrlDialog(d);
+  d.panel.setFocusKey("pkg-install-url-cancel");
 
-  // The handler's promise is detached from here on, so it carries its
-  // own catch: an unhandled rejection is fatal to the plugin runtime.
   lastPackageError = null;
   let ok = false;
   try {
@@ -4110,14 +4262,59 @@ editor.on("prompt_confirmed", async (args) => {
   } catch (e) {
     packageFailure(`Install failed: ${e}`);
   }
-  if (!ok) showInstallError(url);
   // A package installed from a URL is an installed package like any
   // other; if the browser is open it belongs in the list now, not
   // after a close and reopen.
   refreshPackageManagerIfOpen();
 
-  return true;
+  // Closed while it ran: the status bar has the outcome.
+  if (installUrlDialog !== d) return;
+  if (ok) {
+    closeInstallUrlDialog();
+    return;
+  }
+  d.busy = false;
+  d.error = lastPackageError ?? "The package could not be installed.";
+  renderInstallUrlDialog(d);
+  d.panel.setFocusKey(INSTALL_URL_FIELD);
+}
+
+registerHandler("pkg_install_url_submit", () => {
+  // Detached from the key, so it carries its own catch: an unhandled
+  // rejection is fatal to the plugin runtime.
+  submitInstallUrl().catch((e) => packageFailure(`Install failed: ${e}`));
 });
+editor.defineMode(INSTALL_URL_MODE, [["Enter", "pkg_install_url_submit"]], true, true);
+
+editor.on("widget_event", (e) => {
+  const d = installUrlDialog;
+  if (!d || e.panel_id !== d.panel.id()) return;
+  if (e.event_type === "cancel") {
+    // Esc or [×]: the host has already taken the panel down.
+    installUrlDialog = null;
+    return;
+  }
+  if (e.event_type === "change" && e.widget_key === INSTALL_URL_FIELD) {
+    d.url = String(e.payload?.value ?? "");
+    if (d.error) {
+      // Editing answers the error.
+      d.error = null;
+      renderInstallUrlDialog(d);
+    }
+    return;
+  }
+  if (e.event_type === "activate" && e.widget_key === "pkg-install-url-ok") {
+    submitInstallUrl().catch((err) => packageFailure(`Install failed: ${err}`));
+  } else if (e.event_type === "activate" && e.widget_key === "pkg-install-url-cancel") {
+    closeInstallUrlDialog();
+  }
+});
+
+editor.on("resize", () => {
+  if (installUrlDialog) mountInstallUrlDialog(installUrlDialog);
+});
+
+
 
 /**
  * Open the package manager UI

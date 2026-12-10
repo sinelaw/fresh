@@ -1901,13 +1901,61 @@ fn run_palette_command(harness: &mut EditorTestHarness, command: &str) {
 /// Drive `Package: Install from URL` with `url`.
 fn install_from_url(harness: &mut EditorTestHarness, url: &str) {
     run_palette_command(harness, "Package: Install from URL");
+    // The dialog opens with its field focused.
     harness
-        .wait_until(|h| h.screen_to_string().contains("or local folder"))
+        .wait_until(|h| h.screen_to_string().contains("Source: ["))
         .unwrap();
     harness.type_text(url).unwrap();
     harness
         .send_key(KeyCode::Enter, KeyModifiers::NONE)
         .unwrap();
+}
+
+/// `Package: Install from URL` is a dialog: on a roomy terminal it shows the
+/// accepted forms as examples; on a small one it drops them for a one-line
+/// hint and still fits. Submitting nothing explains what to enter instead
+/// of closing.
+#[test]
+fn test_pkg_install_url_dialog_fits_the_terminal() {
+    let env = setup_pkg_ui_env("{}");
+    let _guard = env.repo.change_to_repo_dir();
+
+    let mut wide = EditorTestHarness::with_shared_dir_context(
+        120,
+        35,
+        Default::default(),
+        env.repo.path.clone(),
+        env.dir_context.clone(),
+    )
+    .unwrap();
+    run_palette_command(&mut wide, "Package: Install from URL");
+    wide.wait_until(|h| h.screen_to_string().contains("Source: ["))
+        .unwrap();
+    let screen = wide.screen_to_string();
+    assert!(screen.contains("Examples"), "{screen}");
+    assert!(screen.contains("GitHub folder:"), "{screen}");
+    wide.send_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
+    wide.wait_until(|h| h.screen_to_string().contains("Install failed"))
+        .unwrap();
+    assert!(wide.screen_to_string().contains("Source: ["), "the dialog stays open");
+    drop(wide);
+
+    let mut small = EditorTestHarness::with_shared_dir_context(
+        50,
+        16,
+        Default::default(),
+        env.repo.path.clone(),
+        env.dir_context.clone(),
+    )
+    .unwrap();
+    run_palette_command(&mut small, "Package: Install from URL");
+    small
+        .wait_until(|h| h.screen_to_string().contains("Source: ["))
+        .unwrap();
+    let screen = small.screen_to_string();
+    assert!(!screen.contains("Examples"), "{screen}");
+    assert!(screen.contains("e.g. github.com/user/repo"), "{screen}");
+    assert!(screen.contains("[ Install ]"), "the buttons fit: {screen}");
 }
 
 /// Text unique to the package browser being on screen (the filter bar).
@@ -2488,16 +2536,18 @@ fn test_pkg_failed_upgrade_keeps_the_previous_version() {
                 .contains("Failed to install plugin-beta")
         })
         .unwrap();
-    // The reason is shown whole in a dialog, not only in the status bar
-    // (which has room for a few words of it on a narrow screen).
+    // The reason is shown whole in the install dialog, not only in the
+    // status bar (which has room for a few words of it on a narrow screen),
+    // and the dialog stays open so the source can be corrected.
     harness
         .wait_until(|h| {
             let s = h.screen_to_string();
             s.contains("Install failed") && s.contains("beta v2 is broken")
         })
         .unwrap();
+    assert!(harness.screen_to_string().contains("Source: ["));
     harness
-        .send_key(KeyCode::Enter, KeyModifiers::NONE)
+        .send_key(KeyCode::Esc, KeyModifiers::NONE)
         .unwrap();
     harness
         .wait_until(|h| !h.screen_to_string().contains("beta v2 is broken"))
