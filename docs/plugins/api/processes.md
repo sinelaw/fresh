@@ -89,11 +89,12 @@ as `spawnProcess`. With no `cwd`, it runs in the active window's
 folder — or, when that folder no longer exists, in the folder
 the editor itself was started in.
 
-Optional 4th argument `stderrTo: string` writes the child's stderr
-into the named file on this computer as it arrives, instead of
-collecting it: a log the user can watch while the process runs.
+Optional 4th argument `stderrTo: string` appends the child's stderr
+to the named file on this computer (created if missing) as it
+arrives, instead of collecting it: a log the user can watch while
+the process runs, after anything the plugin wrote there first.
 The resolved `SpawnResult.stderr` is empty in that case, unless the
-file could not be created.
+file could not be opened.
 
 ```typescript
 spawnHostProcess(command: string, args: string[], cwd?: string, stderrTo?: string): ProcessHandle<SpawnResult>;

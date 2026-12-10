@@ -534,3 +534,83 @@ fn test_auto_revert_forced_off_for_terminal_buffers() {
         "terminal-backed buffers must have auto-revert forced off"
     );
 }
+
+/// A file growing on disk (a log), its view's lone cursor at the end: the
+/// view follows the newest line, as `tail -f` does; the cursor moved off the
+/// end stops it, and back at the end it follows again. A view scrolled away
+/// from the cursor (reading what came earlier) stays where it was scrolled
+/// to (sinelaw/fresh#3963).
+#[test]
+#[cfg_attr(target_os = "macos", ignore)] // FSEvents coalescing can cause flaky timing
+fn test_auto_revert_a_view_at_the_end_follows_a_growing_file() {
+    use crossterm::event::{KeyCode, KeyModifiers};
+    let mut harness = EditorTestHarness::with_temp_project(80, 24).unwrap();
+    let project_dir = harness.project_dir().unwrap();
+    let path = project_dir.join("grow.log");
+    let lines = |from: usize, to: usize, tag: &str| -> String {
+        (from..=to).map(|i| format!("{tag} {i}\n")).collect()
+    };
+    let mut text = lines(1, 5, "line");
+    write_and_sync(&path, &text);
+    harness.open_file(&path).unwrap();
+    harness
+        .send_key(KeyCode::End, KeyModifiers::CONTROL)
+        .unwrap();
+    harness.assert_screen_contains("Ln 6");
+
+    // The file grows by `more`: the editor's next look at it reads it.
+    let mut grow = |harness: &mut EditorTestHarness, more: String| {
+        harness.sleep(FILE_CHANGE_DELAY);
+        text.push_str(&more);
+        write_and_sync(&path, &text);
+        let expected = text.clone();
+        harness
+            .wait_until(|h| h.get_buffer_content().unwrap() == expected)
+            .unwrap();
+        harness.render().unwrap();
+        harness.screen_to_string()
+    };
+
+    // Far more than the screen holds: the newest line is on screen.
+    let screen = grow(&mut harness, lines(6, 200, "line"));
+    assert!(
+        screen.contains("line 200") && screen.contains("Ln 201"),
+        "a view at the end follows the file:\n{screen}"
+    );
+
+    // Off the end: the view stays where it is.
+    harness.send_key(KeyCode::Up, KeyModifiers::NONE).unwrap();
+    harness.assert_screen_contains("Ln 200");
+    let screen = grow(&mut harness, lines(201, 400, "more"));
+    assert!(
+        screen.contains("line 200") && !screen.contains("more 400") && screen.contains("Ln 200"),
+        "the cursor off the end stays, and so does the view:\n{screen}"
+    );
+
+    // Back at the end: following again.
+    harness
+        .send_key(KeyCode::End, KeyModifiers::CONTROL)
+        .unwrap();
+    let screen = grow(&mut harness, lines(401, 600, "again"));
+    assert!(
+        screen.contains("again 600") && screen.contains("Ln 601"),
+        "back at the end, the view follows again:\n{screen}"
+    );
+
+    // Scrolled up with the wheel, reading what came earlier: the view stays
+    // there as the file grows.
+    for _ in 0..5 {
+        harness.mouse_scroll_up(20, 10).unwrap();
+    }
+    harness.render().unwrap();
+    let scrolled = harness.screen_to_string();
+    assert!(
+        !scrolled.contains("again 600"),
+        "the wheel scrolled up:\n{scrolled}"
+    );
+    let screen = grow(&mut harness, lines(601, 800, "last"));
+    assert!(
+        !screen.contains("last 800"),
+        "a view scrolled away from the end stays where it was scrolled to:\n{screen}"
+    );
+}

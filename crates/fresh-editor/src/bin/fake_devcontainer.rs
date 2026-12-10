@@ -23,6 +23,7 @@
 //!                 status     running | stopped
 //!                 created_at seconds since the epoch
 //!                 remote_user, remote_workspace, container_env, ports, logs
+//!                 mounts     the workspace's bind mount: source \t target
 //! ```
 //!
 //! Knobs for `devcontainer up` (environment variables):
@@ -33,13 +34,16 @@
 //! | `FAKE_DC_UP_LINES` | Number of "pulling layers" lines (default 6). |
 //! | `FAKE_DC_UP_FAIL=1` | Fail with `error: <reason>` on stderr. |
 //! | `FAKE_DC_UP_FAIL_REASON` | The reason (default `image not found: ubuntu:bogus`). |
+//! | `FAKE_DC_UP_FAIL_SILENT=1` | Fail at once, printing nothing (as a CLI killed does). |
 //! | `FAKE_DC_UP_HANG=1` | Never finish (for cancel tests), counting in `up_heartbeat`. |
+//! | `FAKE_DC_UP_HANG_AFTER_LINES=1` | With `FAKE_DC_UP_HANG`, print the layer lines first. |
 //! | `FAKE_DC_UP_BAD_JSON=1` | Print a result line that is not JSON. |
 //! | `FAKE_DC_UP_NO_CONTAINER_ID=1` | Leave `containerId` out of the result. |
 //! | `FAKE_DC_REMOTE_USER` | `remoteUser` (empty for none); default from the config. |
 //! | `FAKE_DC_REMOTE_WORKSPACE` | `remoteWorkspaceFolder` (default `/workspaces/<name>`). |
 //! | `FAKE_DC_CONTAINER_ENV` | Extra `K=V;K=V` container env. |
 //! | `FAKE_DC_PORTS` | Comma-separated ports `docker port` reports. |
+//! | `FAKE_DC_VM_MOUNT_SOURCES=1` | `docker inspect` reports each mount's source in `Mounts` as Docker Desktop's VM path (`/run/desktop/mnt/host/...`); `HostConfig` keeps the client's. |
 //!
 //! And for `docker exec`: `FAKE_DC_STRICT_CWD=1` fails an exec whose `-w`
 //! does not exist, as real Docker does. The exec'd command sees
@@ -410,6 +414,32 @@ fn cmd_up(args: &[String]) -> Result<ExitCode, String> {
         &remote_workspace,
     ))?;
 
+    // The workspace's bind mount, as the CLI makes it: the config's
+    // `workspaceMount` (its `${localWorkspaceFolder}` filled in), else the
+    // folder at `remoteWorkspaceFolder`. `docker inspect` reports it.
+    let basename = workspace_path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let (mount_source, mount_target) = config_string(config.as_ref(), "workspaceMount")
+        .and_then(|spec| {
+            let field = |names: &[&str]| {
+                spec.split(',').find_map(|kv| {
+                    let (k, v) = kv.split_once('=')?;
+                    names.contains(&k.trim()).then(|| v.trim().to_string())
+                })
+            };
+            let source = field(&["source", "src"])?
+                .replace("${localWorkspaceFolderBasename}", &basename)
+                .replace("${localWorkspaceFolder}", &workspace);
+            Some((source, field(&["target", "destination", "dst"])?))
+        })
+        .unwrap_or_else(|| (workspace.clone(), remote_workspace.clone()));
+    io(fs::write(
+        cdir.join("mounts"),
+        format!("{mount_source}\t{mount_target}\n"),
+    ))?;
+
     // `containerEnv`, replayed into every `docker exec` and lifecycle hook.
     let mut container_env: Vec<(String, String)> = Vec::new();
     if let Some(obj) = config
@@ -445,6 +475,10 @@ fn cmd_up(args: &[String]) -> Result<ExitCode, String> {
     io(fs::write(cdir.join("ports"), ports))?;
 
     io(fs::write(cdir.join("logs"), ""))?;
+    if env_flag("FAKE_DC_UP_FAIL_SILENT") {
+        let _ = write_line(&cdir.join("status"), "stopped");
+        return Ok(ExitCode::from(1));
+    }
     let progress = Progress {
         logs: cdir.join("logs"),
         delay_ms,
@@ -455,6 +489,15 @@ fn cmd_up(args: &[String]) -> Result<ExitCode, String> {
     progress.pause();
 
     if env_flag("FAKE_DC_UP_HANG") {
+        if env_flag("FAKE_DC_UP_HANG_AFTER_LINES") {
+            for n in 1..=lines {
+                progress.emit(&format!(
+                    "[+] Building {:.1}s ...   pulling layers ({n}/{lines})",
+                    f64::from(n) * 0.7 + 1.0
+                ));
+                progress.pause();
+            }
+        }
         progress.emit("[+] Hanging on purpose for cancel test (FAKE_DC_UP_HANG=1)");
         // A count that goes on rising while this process lives, so a test
         // can tell a stopped `up` from one still running.
@@ -567,13 +610,17 @@ fn cmd_up(args: &[String]) -> Result<ExitCode, String> {
 
 fn docker(args: &[String]) -> ExitCode {
     let Some(sub) = args.first() else {
-        return fail(64, "usage: docker exec|logs|port|stop|info|version|ps");
+        return fail(
+            64,
+            "usage: docker exec|logs|port|inspect|stop|info|version|ps",
+        );
     };
     let rest = &args[1..];
     let result = match sub.as_str() {
         "exec" => cmd_exec(rest),
         "logs" => cmd_logs(rest),
         "port" => cmd_port(rest),
+        "inspect" => cmd_inspect(rest),
         "stop" => cmd_stop(rest),
         "info" => {
             println!("Client: fake-docker\n Version: 0.0.0\nServer: fake-docker");
@@ -809,6 +856,43 @@ fn cmd_port(args: &[String]) -> Result<ExitCode, String> {
         }
         Err(_) => Ok(ExitCode::from(1)),
     }
+}
+
+/// `docker inspect <id>`: the container's bind mounts, in the shape Docker
+/// reports them — what the client gave (`HostConfig.Mounts`) and what the
+/// daemon made (`Mounts`).
+fn cmd_inspect(args: &[String]) -> Result<ExitCode, String> {
+    let Some(id) = args.iter().find(|a| !a.starts_with('-')) else {
+        return Err("fake-docker inspect: missing container id".to_string());
+    };
+    let Ok(text) = fs::read_to_string(containers_dir(&state_dir()?).join(id).join("mounts")) else {
+        eprintln!("Error: No such object: {id}");
+        return Ok(ExitCode::from(1));
+    };
+    let vm = env_flag("FAKE_DC_VM_MOUNT_SOURCES");
+    let mut client = Vec::new();
+    let mut daemon = Vec::new();
+    for line in text.lines() {
+        let Some((source, target)) = line.split_once('\t') else {
+            continue;
+        };
+        client.push(serde_json::json!({ "Type": "bind", "Source": source, "Target": target }));
+        let reported = if vm {
+            let s = source.replace('\\', "/").replacen(':', "", 1);
+            format!("/run/desktop/mnt/host/{}", s.trim_start_matches('/'))
+        } else {
+            source.to_string()
+        };
+        daemon
+            .push(serde_json::json!({ "Type": "bind", "Source": reported, "Destination": target }));
+    }
+    let out = serde_json::json!([{
+        "Id": id,
+        "Mounts": daemon,
+        "HostConfig": { "Binds": null, "Mounts": client },
+    }]);
+    println!("{out}");
+    Ok(ExitCode::SUCCESS)
 }
 
 fn cmd_stop(args: &[String]) -> Result<ExitCode, String> {

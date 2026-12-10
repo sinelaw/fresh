@@ -964,3 +964,208 @@ fn goto_definition_to_unreachable_uri_surfaces_error_message() {
          buffer at that path. Got: {active_path:?}"
     );
 }
+
+/// What the language server is told a host file is, under a dev container
+/// whose `workspaceMount` is `mount` and whose `remoteWorkspaceFolder` is
+/// `remote` (sinelaw/fresh#3963). `file` is the host file, relative to the
+/// opened folder; `remote` may name the opened folder's basename as
+/// `{name}`. Returns the `didOpen` line the fake server logged.
+fn did_open_under_workspace_mount(
+    mount: &str,
+    remote: &str,
+    file: &str,
+    env: &[(&'static str, &str)],
+) -> String {
+    init_tracing_from_env();
+    assert_test_infra();
+    fresh::i18n::set_locale("en");
+
+    let temp = tempfile::tempdir().unwrap();
+    let workspace = temp.path().canonical().unwrap();
+    let name = workspace
+        .file_name()
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+    let remote = remote.replace("{name}", &name);
+    let dc = workspace.join(".devcontainer");
+    fs::create_dir_all(&dc).unwrap();
+    fs::write(
+        dc.join("devcontainer.json"),
+        format!(
+            r#"{{
+                "name": "fake-lsp-workspace-mount",
+                "image": "mcr.microsoft.com/devcontainers/base:ubuntu",
+                "remoteUser": "vscode",
+                "workspaceMount": "{mount}",
+                "workspaceFolder": "{remote}"
+            }}"#
+        ),
+    )
+    .unwrap();
+    let host_file = file.split('/').fold(workspace.clone(), |p, s| p.join(s));
+    fs::create_dir_all(host_file.parent().unwrap()).unwrap();
+    fs::write(&host_file, "print('hello')\n").unwrap();
+    let plugins_dir = workspace.join("plugins");
+    fs::create_dir_all(&plugins_dir).unwrap();
+    copy_plugin_lib(&plugins_dir);
+    copy_plugin(&plugins_dir, "devcontainer");
+
+    let mut config = fresh::config::Config::default();
+    config.lsp.insert(
+        "python".to_string(),
+        fresh::types::LspLanguageConfig::Multi(vec![fresh::services::lsp::LspServerConfig {
+            command: "fake-pylsp".to_string(),
+            args: Some(vec![]),
+            enabled: true,
+            auto_start: true,
+            process_limits: fresh::services::process_limits::ProcessLimits::default(),
+            initialization_options: None,
+            env: Default::default(),
+            language_id_overrides: Default::default(),
+            root_markers: vec![".devcontainer".to_string(), ".git".to_string()],
+            name: None,
+            only_features: None,
+            except_features: None,
+        }]),
+    );
+    let mut harness = EditorTestHarness::create(
+        160,
+        40,
+        HarnessOptions::new()
+            .with_working_dir(workspace.clone())
+            .with_config(config)
+            .with_fake_devcontainer()
+            .without_empty_plugins_dir(),
+    )
+    .unwrap();
+    // What the real CLI reports for the config.
+    harness
+        .fake_devcontainer_env()
+        .set_env("FAKE_DC_REMOTE_WORKSPACE", &remote);
+    for (k, v) in env {
+        harness.fake_devcontainer_env().set_env(k, v);
+    }
+    let state = harness
+        .fake_devcontainer_state()
+        .expect("with_fake_devcontainer was set")
+        .to_path_buf();
+    let fake_lsp_bin = fake_lsp_bin_dir();
+    harness.fake_devcontainer_env().prepend_dir(&fake_lsp_bin);
+    fs::write(
+        state.join("probe_response"),
+        format!(
+            "PATH=/home/vscode/.local/bin:/usr/local/bin:/usr/bin:/usr/sbin:/bin:/sbin:{}\n\
+             HOME=/home/vscode\n\
+             LANG=C.UTF-8\n",
+            fake_lsp_bin.display()
+        ),
+    )
+    .expect("write probe_response");
+    harness.tick_and_render().unwrap();
+
+    wait_for_attach_popup(&mut harness);
+    harness
+        .send_key(KeyCode::Enter, KeyModifiers::NONE)
+        .unwrap();
+    wait_for_container_authority(&mut harness);
+
+    let file_name = host_file
+        .file_name()
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+    harness.open_file(&host_file).unwrap();
+    wait_until_with_dumps(&mut harness, "fake-pylsp didOpen", &state, |_| {
+        read_uri_log(&state)
+            .lines()
+            .any(|l| l.starts_with("didOpen ") && l.contains(&file_name))
+    });
+    let log = read_uri_log(&state);
+    log.lines()
+        .find(|l| l.starts_with("didOpen ") && l.contains(&file_name))
+        .unwrap()
+        .to_string()
+}
+
+/// Discord report (Windows host): the config mounts a *subfolder* of the
+/// opened folder at `remoteWorkspaceFolder` (a compose file's `- ./app:/app`
+/// volume is the same shape). The host's `<root>/app/main.py` is the
+/// container's `/app/main.py`; the server was told `/app/app/main.py` —
+/// "file not found" from rust-analyzer for every pull-diagnostics and
+/// inlay-hint request.
+#[test]
+fn lsp_uris_follow_a_workspace_mount_of_a_subfolder() {
+    let did_open = did_open_under_workspace_mount(
+        "source=${localWorkspaceFolder}/app,target=/app,type=bind",
+        "/app",
+        "app/main.py",
+        &[],
+    );
+    assert!(
+        did_open.contains("file:///app/main.py"),
+        "host `<root>/app/main.py` is mounted at `/app/main.py`, so the server \
+         must be told `file:///app/main.py`; got {did_open:?}"
+    );
+}
+
+/// The parent of the opened folder mounted, the folder itself below it (a
+/// monorepo's usual `workspaceMount`).
+#[test]
+fn lsp_uris_follow_a_workspace_mount_of_the_parent_folder() {
+    let did_open = did_open_under_workspace_mount(
+        "source=${localWorkspaceFolder}/..,target=/workspaces,type=bind",
+        "/workspaces/{name}",
+        "main.py",
+        &[],
+    );
+    assert!(
+        did_open.contains("file:///workspaces/") && did_open.ends_with("/main.py"),
+        "host `<root>/main.py` is `/workspaces/<root's name>/main.py` in the \
+         container; got {did_open:?}"
+    );
+    let path = did_open.trim_start_matches("didOpen file://");
+    assert_eq!(
+        path.matches('/').count(),
+        3,
+        "expected `/workspaces/<name>/main.py`; got {did_open:?}"
+    );
+}
+
+/// The container's workspace is a folder *above* the opened one (the
+/// parent mounted, and `workspaceFolder` the mount itself): the opened
+/// folder is a subfolder of it in the container too.
+#[test]
+fn lsp_uris_follow_a_workspace_mount_above_the_opened_folder() {
+    let did_open = did_open_under_workspace_mount(
+        "source=${localWorkspaceFolder}/..,target=/workspaces,type=bind",
+        "/workspaces",
+        "main.py",
+        &[],
+    );
+    let path = did_open.trim_start_matches("didOpen file://");
+    assert!(
+        path.starts_with("/workspaces/")
+            && path.ends_with("/main.py")
+            && path.matches('/').count() == 3,
+        "host `<root>/main.py` is `/workspaces/<root's name>/main.py` in the \
+         container; got {did_open:?}"
+    );
+}
+
+/// As Docker Desktop reports a container: the daemon's `Mounts` name each
+/// source by its VM's path (`/run/desktop/mnt/host/c/...`), while
+/// `HostConfig` keeps the client's. The mount is found all the same.
+#[test]
+fn lsp_uris_follow_a_workspace_mount_reported_with_vm_sources() {
+    let did_open = did_open_under_workspace_mount(
+        "source=${localWorkspaceFolder}/app,target=/app,type=bind",
+        "/app",
+        "app/main.py",
+        &[("FAKE_DC_VM_MOUNT_SOURCES", "1")],
+    );
+    assert!(
+        did_open.contains("file:///app/main.py"),
+        "expected `file:///app/main.py`; got {did_open:?}"
+    );
+}

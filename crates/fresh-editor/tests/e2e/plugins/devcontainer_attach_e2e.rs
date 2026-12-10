@@ -420,6 +420,42 @@ fn attach_failure_surfaces_failed_attach_popup() {
     drop_workspace_temp(&workspace);
 }
 
+/// `up` fails having printed nothing (killed, or its error only in its
+/// stdout's JSON): the build log holds only the command line it starts with,
+/// and the failure is worded by the exit code, not by that line.
+#[test]
+fn attach_failure_with_nothing_printed_names_the_exit_code() {
+    let (_workspace_temp, workspace) = set_up_workspace();
+
+    let mut harness = EditorTestHarness::create(
+        160,
+        40,
+        HarnessOptions::new()
+            .with_working_dir(workspace.clone())
+            .with_fake_devcontainer(),
+    )
+    .unwrap();
+    // Through the harness's pin — see
+    // `attach_failure_surfaces_failed_attach_popup`.
+    harness
+        .fake_devcontainer_env()
+        .set_env("FAKE_DC_UP_FAIL_SILENT", "1");
+    harness.tick_and_render().unwrap();
+
+    accept_attach(&mut harness);
+    wait_for_failed_attach_popup(&mut harness);
+    // The popup words it (the log, open below, shows the command line).
+    let screen = harness.screen_to_string();
+    assert!(
+        screen.contains("attach failed: exit 1"),
+        "the failure must be worded by the exit code, not the log's command \
+         line:\n{screen}"
+    );
+
+    drop(harness);
+    drop_workspace_temp(&workspace);
+}
+
 /// `FAKE_DC_UP_BAD_JSON=1` → fake exits 0 but stdout has no parseable
 /// JSON line → plugin's `parseDevcontainerUpOutput` returns null →
 /// `enterFailedAttach("rebuild_parse_failed")`.

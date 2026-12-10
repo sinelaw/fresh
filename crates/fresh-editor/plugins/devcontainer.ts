@@ -1761,7 +1761,7 @@ interface UpSuccess {
   containerId: string;
   /// The user to exec as; null means the container's own default.
   remoteUser: string | null;
-  remoteWorkspaceFolder: string;
+  remoteWorkspaceFolder: ContainerPath;
 }
 
 type UpOutcome =
@@ -1801,7 +1801,11 @@ function parseDevcontainerUpOutput(stdout: string): UpOutcome {
   }
   return {
     kind: "success",
-    up: { containerId, remoteUser: nonEmptyString(json.remoteUser), remoteWorkspaceFolder },
+    up: {
+      containerId,
+      remoteUser: nonEmptyString(json.remoteUser),
+      remoteWorkspaceFolder: containerPath(remoteWorkspaceFolder),
+    },
   };
 }
 
@@ -1810,7 +1814,7 @@ function parseDevcontainerUpOutput(stdout: string): UpOutcome {
 function buildContainerAuthorityPayload(
   up: UpSuccess,
   baseEnv: Array<[string, string]>,
-  hostRoot: string,
+  hostRoot: HostPath,
 ): AuthorityPayload {
   const args: string[] = ["exec", "-it"];
   if (up.remoteUser !== null) {
@@ -1851,6 +1855,144 @@ function buildContainerAuthorityPayload(
     // back with container paths the editor opens on the host.
     path_translation: { host_root: hostRoot, remote_root: up.remoteWorkspaceFolder },
   };
+}
+
+/// A path on this computer, as its programs take it. Made only by
+/// [`hostPath`], which checks that it is absolute here, and
+/// [`openedFolder`]: a path Docker reports from its VM
+/// (`/run/desktop/mnt/host/...` on Docker Desktop) is never one.
+type HostPath = string & { readonly __brand: "HostPath" };
+
+/// A path inside the container: POSIX, absolute.
+type ContainerPath = string & { readonly __brand: "ContainerPath" };
+
+function hostPath(path: string): HostPath | null {
+  return editor.pathIsAbsolute(path) ? (path as HostPath) : null;
+}
+
+/// The window's folder: a path on this computer by the editor's word.
+function openedFolder(window: WindowRef): HostPath {
+  return window.root as HostPath;
+}
+
+/// `path` with its `.`s and empty parts dropped, as a container path.
+function containerPath(path: string): ContainerPath {
+  return ("/" + posixParts(path).join("/")) as ContainerPath;
+}
+
+function posixParts(path: string): string[] {
+  return path.split("/").filter((p) => p !== "" && p !== ".");
+}
+
+/// `base` with `parts` below it: a path on this computer still.
+function hostJoin(base: HostPath, parts: string[]): HostPath {
+  return (parts.length === 0 ? base : editor.pathJoin(base, ...parts)) as HostPath;
+}
+
+/// One of a container's bind mounts: where it is in the container, and its
+/// source as Docker spelled it — the client's, then the daemon's (which
+/// need not be a path on this computer).
+interface BindMount {
+  target: ContainerPath;
+  sources: string[];
+}
+
+/// The host folder that is `remoteWorkspaceFolder` in the container: what
+/// LSP URIs translate between (sinelaw/fresh#3963).
+///
+/// Docker says, not the config: the container's bind mounts as
+/// `docker inspect` reports them cover a `workspaceMount`, a compose file's
+/// volumes and the CLI's default alike. The mount whose target holds
+/// `remoteWorkspaceFolder` (the deepest, when several do) gives the folder:
+/// its source, and the rest of the path below it. A mount of a subfolder
+/// (`source=${localWorkspaceFolder}/app,target=/app`) makes the container's
+/// `/app` the host's `<root>/app`.
+///
+/// A mount's source is taken as the client gave it (`HostConfig`) or as the
+/// daemon reports it (`Mounts`) — the first that is a path on this computer.
+/// With no such mount (a workspace in a volume) or no answer, the opened
+/// folder.
+async function mountedHostFolder(
+  host: Host,
+  root: HostPath,
+  containerId: string,
+  remoteWorkspaceFolder: ContainerPath,
+): Promise<HostPath> {
+  const res = await host.run({ program: "docker", args: ["inspect", containerId] });
+  if (res.exit_code !== 0) {
+    editor.debug(`devcontainer: docker inspect exited ${res.exit_code}: ${res.stderr.trim()}`);
+    return root;
+  }
+  const remote = posixParts(remoteWorkspaceFolder);
+  let best: { mount: BindMount; below: string[] } | null = null;
+  for (const mount of parseBindMounts(res.stdout)) {
+    const target = posixParts(mount.target);
+    if (target.length > remote.length || !target.every((p, i) => remote[i] === p)) continue;
+    if (best !== null && posixParts(best.mount.target).length >= target.length) continue;
+    best = { mount, below: remote.slice(target.length) };
+  }
+  if (best === null) return root;
+  for (const source of best.mount.sources) {
+    const checked = hostPath(source);
+    // As Docker spells it (`<folder>/..` for a mount of the folder's
+    // parent): the editor names it as it names files (`setAuthority`).
+    if (checked !== null) return hostJoin(checked, best.below);
+  }
+  return root;
+}
+
+/// A container's bind mounts, from `docker inspect <id>`, with each source
+/// as the client gave it (`HostConfig.Mounts`, `HostConfig.Binds`), then as
+/// the daemon reports it (`Mounts`). Empty for output that is not
+/// `docker inspect`'s.
+function parseBindMounts(stdout: string): BindMount[] {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(stdout);
+  } catch {
+    return [];
+  }
+  const c = Array.isArray(parsed) ? parsed[0] : null;
+  if (c === null || typeof c !== "object") return [];
+  const byTarget = new Map<ContainerPath, string[]>();
+  const add = (target: unknown, source: unknown) => {
+    if (typeof target !== "string" || typeof source !== "string" || source === "") return;
+    const t = containerPath(target);
+    const list = byTarget.get(t) ?? [];
+    if (!list.includes(source)) list.push(source);
+    byTarget.set(t, list);
+  };
+  const hostConfig = (c as Record<string, unknown>).HostConfig as Record<string, unknown> | undefined;
+  for (const m of asArray(hostConfig?.Mounts)) {
+    if (m.Type === "bind") add(m.Target, m.Source);
+  }
+  for (const b of asStringArray(hostConfig?.Binds)) {
+    const bind = parseBind(b);
+    if (bind !== null) add(bind.target, bind.source);
+  }
+  for (const m of asArray((c as Record<string, unknown>).Mounts)) {
+    if (m.Type === "bind") add(m.Destination, m.Source);
+  }
+  return [...byTarget].map(([target, sources]) => ({ target, sources }));
+}
+
+function asArray(v: unknown): Record<string, unknown>[] {
+  return Array.isArray(v) ? v.filter((x) => x !== null && typeof x === "object") : [];
+}
+
+function asStringArray(v: unknown): string[] {
+  return Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : [];
+}
+
+/// A `HostConfig.Binds` entry, `source:target[:options]`. The target is a
+/// path in a Linux container, so it starts at the last `:/`; a Windows
+/// source's drive (`C:\...`, `C:/...`) comes before it.
+function parseBind(bind: string): { source: string; target: string } | null {
+  const at = bind.lastIndexOf(":/");
+  if (at <= 0) return null;
+  const rest = bind.slice(at + 1);
+  const colon = rest.indexOf(":");
+  return { source: bind.slice(0, at), target: colon < 0 ? rest : rest.slice(0, colon) };
 }
 
 /// Run `initializeCommand` on the host before `devcontainer up`. Per the
@@ -1991,6 +2133,16 @@ async function attach(session: AttachSession, extraArgs: string[]): Promise<void
     failAttach(session, editor.t("status.build_log_prepare_failed"));
     return;
   }
+  const upArgs = ["up", "--workspace-folder", host.workspace, ...extraArgs];
+  // The log starts with the command it is the output of, and the CLI's
+  // stderr is appended after it: a text not empty, so a cursor at its end
+  // is not also at its start, and follows what the CLI prints
+  // (`openBuildLogInSplit`).
+  const logHeader = `$ ${["devcontainer", ...upArgs].join(" ")}\n`;
+  if (!editor.replaceFile(editor.localPath(logPath), logHeader)) {
+    failAttach(session, editor.t("status.build_log_prepare_failed"));
+    return;
+  }
   rememberLastBuildLogPath(window.root, logPath);
   inWindow(window, () => {
     // Session-restored logs from earlier runs would sit next to this one
@@ -2000,23 +2152,20 @@ async function attach(session: AttachSession, extraArgs: string[]): Promise<void
     openBuildLogInSplit(logPath);
   });
 
-  const upArgs = ["up", "--workspace-folder", host.workspace, ...extraArgs];
   switch (host.shell) {
     case "cmd":
       // No `sh` to redirect stderr with (#3876), and not `cmd.exe` either:
       // its copy of the editor's stderr pipe reaches what the CLI leaves
       // running (hooks after `waitFor`), so `up` would not be seen to end
-      // until they did. The editor writes the CLI's stderr into the log as
-      // it arrives instead. The log is created empty first for the split
-      // to show.
-      editor.writeFile(editor.localPath(logPath), "");
+      // until they did. The editor appends the CLI's stderr to the log as
+      // it arrives instead.
       session.up = host.run(
         { program: devcontainerBin, args: upArgs },
         withoutVerbatimPrefix(logPath.replace(/\//g, "\\")),
       );
       break;
     case "posix":
-      // `sh -c 'exec "$BIN" "$@" 2> "$LOG"' sh <log> <bin> <args...>`:
+      // `sh -c 'exec "$BIN" "$@" 2>> "$LOG"' sh <log> <bin> <args...>`:
       // positional arguments, so the log path, CLI and workspace are never
       // interpolated into the script. On a POSIX host the editor's path is
       // the host's.
@@ -2024,7 +2173,7 @@ async function attach(session: AttachSession, extraArgs: string[]): Promise<void
         program: "sh",
         args: [
           "-c",
-          'LOG="$1"; BIN="$2"; shift 2; exec "$BIN" "$@" 2> "$LOG"',
+          'LOG="$1"; BIN="$2"; shift 2; exec "$BIN" "$@" 2>> "$LOG"',
           "sh",
           logPath,
           devcontainerBin,
@@ -2046,14 +2195,18 @@ async function attach(session: AttachSession, extraArgs: string[]): Promise<void
   // Stderr the editor could not write to the log (it could not open the
   // file) comes back here instead.
   if (host.shell === "cmd" && result.stderr.length > 0) {
-    editor.replaceFile(editor.localPath(logPath), result.stderr);
+    editor.replaceFile(editor.localPath(logPath), logHeader + result.stderr);
   }
 
   if (result.exit_code !== 0) {
-    // The log's last line is the CLI's error; the exit code drove the
-    // branch, this only words it.
+    // The last line the CLI wrote to the log (after the header) is its
+    // error; the exit code drove the branch, this only words it.
     const logText = editor.readFile(editor.localPath(logPath));
-    const lastLine = typeof logText === "string" ? extractLastNonEmptyLine(logText) : null;
+    const printed =
+      typeof logText === "string" && logText.startsWith(logHeader)
+        ? logText.slice(logHeader.length)
+        : null;
+    const lastLine = printed === null ? null : extractLastNonEmptyLine(printed);
     failAttach(session, lastLine ?? `exit ${result.exit_code}`);
     return;
   }
@@ -2072,8 +2225,16 @@ async function attach(session: AttachSession, extraArgs: string[]): Promise<void
   const baseEnv = await captureContainerLoginEnv(cfg, host, up);
   if (session.cancelled) return;
 
+  const hostRoot = await mountedHostFolder(
+    host,
+    openedFolder(window),
+    up.containerId,
+    up.remoteWorkspaceFolder,
+  );
+  if (session.cancelled) return;
+
   session.pending = {
-    payload: buildContainerAuthorityPayload(up, baseEnv, window.root),
+    payload: buildContainerAuthorityPayload(up, baseEnv, hostRoot),
     remoteWorkspaceFolder: up.remoteWorkspaceFolder,
   };
   installAttach(session);
@@ -2237,8 +2398,16 @@ function openFileInPanelSlot(path: string): void {
   }
 }
 
+/// Open a build log in the panel slot, its cursor at its end as it is when
+/// it opens: a view at the end of a file that grows on disk follows it
+/// (`CursorsBeforeReread::after`), so the newest line the CLI printed stays
+/// in sight until the user moves off the end. The end whatever the CLI has
+/// printed by then: an attach started from a window in the background opens
+/// it only once the user comes back (`inWindow`).
 function openBuildLogInSplit(path: string): void {
   openFileInPanelSlot(path);
+  // After the open, in order: the log is the active buffer.
+  editor.executeAction("move_document_end");
 }
 
 /// Close the window's open build-log buffers before an attach opens its

@@ -32,6 +32,7 @@ use crate::workspace_server::protocol::msg::{self, Event};
 
 use crate::app::window::Window;
 use crate::app::Editor;
+use crate::model::cursor::{AfterReread, Reread};
 use crate::model::event::{BufferId, EditText};
 use crate::state::EditorState;
 use crate::workspace_server::editor_client::{Current, SharedDocs};
@@ -208,6 +209,16 @@ impl Window {
             .get(&buffer)
             .map(|sync| (sync.docs.clone(), sync.doc))
     }
+
+    /// The workspace servers this window is a client of: its workspace's,
+    /// and those of the documents open here, one with none open among
+    /// them. A server may come more than once.
+    pub(crate) fn workspace_clients(&self) -> impl Iterator<Item = &Arc<SharedDocs>> {
+        self.authority()
+            .shared_docs
+            .iter()
+            .chain(self.shared_docs.values().map(|sync| &sync.docs))
+    }
 }
 
 impl Editor {
@@ -226,13 +237,11 @@ impl Editor {
         // them (its events would otherwise pile up unread).
         let mut pumped: Vec<Arc<SharedDocs>> = Vec::new();
         for win in self.windows.values() {
-            let clients = win
-                .authority()
-                .shared_docs
-                .iter()
-                .chain(win.shared_docs.values().map(|sync| &sync.docs));
-            for docs in clients {
+            for docs in win.workspace_clients() {
                 if !pumped.iter().any(|d| Arc::ptr_eq(d, docs)) {
+                    // This editor paces its servers' looks at their files
+                    // (`poll_file_changes`), from its first run with each.
+                    docs.pace_disk();
                     docs.pump();
                     pumped.push(Arc::clone(docs));
                 }
@@ -398,6 +407,27 @@ impl Editor {
             // What came before the server's text is in it.
             remote.clear();
         }
+        // A read of the file leaves the cursors where they were (clamped to
+        // the new text), but for a lone cursor at the end of a text that grew
+        // there, which follows it (`CursorsBeforeReread`): each split's, as
+        // they are before anything of it is applied (a restart below reads it
+        // too). Another client's edit moves them along instead.
+        let kept: Vec<(
+            crate::model::event::LeafId,
+            crate::model::cursor::CursorsBeforeReread,
+        )> = match self.windows.get(&window) {
+            Some(w) if reread || refused.is_some() => {
+                let len = w.buffers.get(&buffer).map_or(0, |s| s.buffer.len());
+                w.split_view_states()
+                    .iter()
+                    .filter_map(|(id, vs)| {
+                        vs.buffer_state(buffer)
+                            .map(|bs| (*id, bs.cursors.before_reread(len)))
+                    })
+                    .collect()
+            }
+            _ => Vec::new(),
+        };
         let restarted = match refused {
             None => false,
             Some(why) => {
@@ -434,22 +464,13 @@ impl Editor {
         let changed = reloaded || restarted || !remote.is_empty();
         if changed {
             self.with_window_retargeted(window.clone(), |ed| {
-                // A read of the file leaves the cursors where they were
-                // (clamped to the new text), as a revert does; another
-                // client's edit moves them along.
-                let kept: Vec<(crate::model::event::LeafId, crate::model::cursor::Cursors)> =
-                    if reread || restarted {
-                        ed.active_window()
-                            .split_view_states()
-                            .iter()
-                            .filter_map(|(id, vs)| {
-                                vs.buffer_state(buffer).map(|bs| (*id, bs.cursors.clone()))
-                            })
-                            .collect()
-                    } else {
-                        Vec::new()
-                    };
+                // The server's edits are the least that make the file's text:
+                // only insertions at the end each time leave all that was
+                // there at its start. Read whole, it is not known.
+                let mut grown = !reloaded && !restarted;
                 for p in &remote {
+                    let end = ed.buffers().get(&buffer).map_or(0, |s| s.buffer.len());
+                    grown &= matches!(p, Prim::Ins { pos, .. } if *pos == end);
                     match p {
                         Prim::Ins { pos, text } => ed.insert_text_in_buffer(
                             buffer,
@@ -466,18 +487,37 @@ impl Editor {
                     }
                 }
                 let len = ed.buffers().get(&buffer).map_or(0, |s| s.buffer.len());
-                for (id, mut cursors) in kept {
-                    cursors.map(|c| {
-                        c.position = c.position.min(len);
-                        c.clear_selection();
-                    });
-                    if let Some(bs) = ed
-                        .active_window_mut()
-                        .split_view_states_mut()
-                        .get_mut(&id)
-                        .and_then(|vs| vs.buffer_state_mut(buffer))
-                    {
-                        bs.cursors = cursors;
+                let read = if grown {
+                    Reread::Grown { len }
+                } else {
+                    Reread::Rewritten { len }
+                };
+                for (id, before) in kept {
+                    let set = |ed: &mut Editor, cursors| {
+                        if let Some(bs) = ed
+                            .active_window_mut()
+                            .split_view_states_mut()
+                            .get_mut(&id)
+                            .and_then(|vs| vs.buffer_state_mut(buffer))
+                        {
+                            bs.cursors = cursors;
+                        }
+                    };
+                    match before.after(read) {
+                        AfterReread::Stay(cursors) => set(ed, cursors),
+                        AfterReread::FollowsEnd(cursors) => {
+                            set(ed, cursors);
+                            ed.active_window_mut().buffers.with_buffer_and_split(
+                                buffer,
+                                id,
+                                |state, view| {
+                                    view.ensure_cursor_visible(
+                                        &mut state.buffer,
+                                        &state.marker_list,
+                                    )
+                                },
+                            );
+                        }
                     }
                 }
             });

@@ -1,8 +1,9 @@
 # Windows dev-container checks on a real Windows runner: the dev-container
-# e2e tests (terminal after attach, rebuild, build log, cancel) and controls,
-# run by scripts/windows-repro/scenarios.ps1. The main CI runs Windows tests
+# e2e tests (terminal after attach, rebuild, build log, cancel, LSP paths
+# under a mount) and controls, and the editor driven at a keyboard in a ConPTY (interactive.py), run by
+# scripts/windows-repro/scenarios.ps1. The main CI runs Windows tests
 # only on master, so this runs them for pull requests that touch what they
-# cover. The test binaries are cached by a hash of the Rust sources, so a
+# cover. The test binaries are cached by a hash of the Rust sources and this file, so a
 # change that only edits scripts/windows-repro/ skips the build.
 name: Windows dev-container checks
 
@@ -15,13 +16,18 @@ on:
       - Cargo.lock
       - crates/fresh-editor/plugins/devcontainer*
       - crates/fresh-editor/src/bin/fake_devcontainer.rs
+      - crates/fresh-editor-core/src/model/cursor.rs
+      - crates/fresh-editor/src/app/file_operations.rs
+      - crates/fresh-editor/src/app/shared_docs.rs
       - crates/fresh-editor/src/services/authority/**
       - crates/fresh-editor/src/services/remote/**
       - crates/fresh-editor/src/services/terminal/**
       - crates/fresh-editor/src/workspace_server/editor_client.rs
+      - crates/fresh-editor/src/workspace_server/host/lsp.rs
       - crates/fresh-editor/src/workspace_server/host/terminal.rs
       - crates/fresh-editor/tests/common/**
       - crates/fresh-editor/tests/e2e/plugins/devcontainer*
+      - scripts/fake-lsp/**
   push:
     branches:
       - master
@@ -31,13 +37,18 @@ on:
       - Cargo.lock
       - crates/fresh-editor/plugins/devcontainer*
       - crates/fresh-editor/src/bin/fake_devcontainer.rs
+      - crates/fresh-editor-core/src/model/cursor.rs
+      - crates/fresh-editor/src/app/file_operations.rs
+      - crates/fresh-editor/src/app/shared_docs.rs
       - crates/fresh-editor/src/services/authority/**
       - crates/fresh-editor/src/services/remote/**
       - crates/fresh-editor/src/services/terminal/**
       - crates/fresh-editor/src/workspace_server/editor_client.rs
+      - crates/fresh-editor/src/workspace_server/host/lsp.rs
       - crates/fresh-editor/src/workspace_server/host/terminal.rs
       - crates/fresh-editor/tests/common/**
       - crates/fresh-editor/tests/e2e/plugins/devcontainer*
+      - scripts/fake-lsp/**
   workflow_dispatch:
 
 concurrency:
@@ -76,7 +87,7 @@ jobs:
           path: |
             repro-bin
             target/debug/fake-devcontainer.exe
-          key: win-repro-bins-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'crates/**') }}
+          key: win-repro-bins-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'crates/**', '.github/workflows/windows-devcontainer-checks.yml') }}
 
       - name: Cache Cargo build
         if: steps.bins.outputs.cache-hit != 'true'
@@ -98,6 +109,10 @@ jobs:
             if ($m.target.name -eq 'all_tests') { Copy-Item $m.executable repro-bin\all_tests.exe }
             if ($m.target.name -eq 'fresh' -and $m.target.kind -contains 'lib') { Copy-Item $m.executable repro-bin\lib_tests.exe }
           }
+          # The editor itself, for the interactive scenarios (interactive.py).
+          cargo build --locked -p fresh-editor --features test-fakes --bin fresh
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Copy-Item target\debug\fresh.exe repro-bin\fresh.exe
           Get-ChildItem repro-bin, target\debug\fake-devcontainer.exe | Format-Table Name, Length
 
       - name: Save test binaries

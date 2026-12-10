@@ -70,6 +70,46 @@ Invoke-Scenario 'e2e: cancel stops up and what it started' `
 Invoke-Scenario 'e2e: up ends before hooks after waitFor' `
     all_tests.exe devcontainer_spec_conformance::wait_for_
 
+# Discord reports (Windows host, Linux container):
+#  - LSP URIs when the folder mounted at remoteWorkspaceFolder is a
+#    subfolder of the one opened (`/app/app/src/lib.rs` "file not found");
+#  - the plain layout, as a control for the same path translation;
+#  - the build log not following its newest line.
+# (The terminal tab named after the host's `docker.exe` needs a real
+# Docker's console title: the fake sets none, so it is not checked here.)
+Invoke-Scenario 'LSP URIs under a workspaceMount (subfolder, parent, VM sources)' `
+    all_tests.exe lsp_uris_follow_a_workspace_mount
+Invoke-Scenario 'control: LSP URIs, workspace root mounted' `
+    all_tests.exe goto_definition_translates_uris_between_host_and_container
+Invoke-Scenario 'build log follows its newest line' `
+    all_tests.exe build_log_follows_the_end_as_up_prints
+
+# The editor itself at a keyboard, in a ConPTY (interactive.py): what the
+# e2e tests above check, seen on its screen.
+python -m pip install --quiet --disable-pip-version-check pywinpty pyte | Out-Host
+function Invoke-Interactive {
+    param([string]$Name, [string]$Scenario)
+    Write-Host "::group::$Name"
+    $p = Start-Process -FilePath python -WorkingDirectory $repo -NoNewWindow -PassThru -ArgumentList @(
+        (Join-Path $PSScriptRoot 'interactive.py'),
+        '--fresh', (Join-Path $Bin 'fresh.exe'),
+        '--fake', (Join-Path $repo 'target\debug\fake-devcontainer.exe'),
+        '--lsp-bin', (Join-Path $repo 'scripts\fake-lsp\bin'),
+        $Scenario)
+    $null = $p.Handle
+    if ($p.WaitForExit($scenarioTimeoutMs)) {
+        $got = if ($p.ExitCode -eq 0) { 'PASS' } else { 'FAIL' }
+    } else {
+        taskkill /T /F /PID $p.Id | Out-Host
+        $got = 'FAIL (timed out)'
+    }
+    Write-Host '::endgroup::'
+    $results.Add([pscustomobject]@{ Scenario = $Name; Result = $got })
+}
+Invoke-Interactive 'interactive: LSP paths under a subfolder workspaceMount' lsp-subfolder
+Invoke-Interactive 'interactive: build log follows up' build-log
+Invoke-Interactive 'interactive: a growing file followed, left, followed again' follow-file
+
 # 6. Control: the attach itself, which resolves `docker` on the process PATH.
 Invoke-Scenario 'control: attach only, no terminal' `
     all_tests.exe attach_via_fake_devcontainer_lands_container_authority

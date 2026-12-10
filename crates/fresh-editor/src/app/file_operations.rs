@@ -627,30 +627,31 @@ impl Editor {
             }
         };
 
-        let active_split = self.effective_active_split();
-        let old_cursors = self.active_cursors().clone();
-
-        // The workspace server reverts its document, for every client; a
-        // file of the editor's own (its log) the editor reads again itself.
-        // The cursors stay where they were (clamped to the new text).
+        // The workspace server reverts its document, for every client, and
+        // its edits place the cursors as any read of the file does
+        // (`sync_shared_doc`). A file of the editor's own (its log) the
+        // editor reads again itself, whole: the cursors stay where they were,
+        // clamped to the new text.
         let buffer = self.active_buffer();
         if !self.revert_shared_doc(buffer) {
+            let active_split = self.effective_active_split();
+            let old_cursors = self.active_cursors().clone();
             let window = self.active_window.clone();
             self.reread_buffer(window, buffer)
                 .map_err(|e| anyhow::anyhow!("{}: not read again: {e:#}", path.display()))?;
-        }
-        let new_file_size = self.active_state().buffer.len();
-        let mut restored_cursors = old_cursors;
-        restored_cursors.map(|cursor| {
-            cursor.position = cursor.position.min(new_file_size);
-            cursor.clear_selection();
-        });
-        if let Some(view_state) = self
-            .active_window_mut()
-            .split_view_states_mut()
-            .get_mut(&active_split)
-        {
-            view_state.buffer_tab_state_mut().cursors = restored_cursors;
+            let new_file_size = self.active_state().buffer.len();
+            let mut restored_cursors = old_cursors;
+            restored_cursors.map(|cursor| {
+                cursor.position = cursor.position.min(new_file_size);
+                cursor.clear_selection();
+            });
+            if let Some(view_state) = self
+                .active_window_mut()
+                .split_view_states_mut()
+                .get_mut(&active_split)
+            {
+                view_state.buffer_tab_state_mut().cursors = restored_cursors;
+            }
         }
         self.active_window_mut().status_message = Some(t!("status.reverted").to_string());
         Ok(true)
@@ -688,11 +689,17 @@ impl Editor {
         });
     }
 
-    /// Pace the workspace server's look at its documents' files (called
+    /// Pace the workspace servers' look at their documents' files (called
     /// from the main loop): one look per server each poll interval, once it
     /// has every edit made here (a document it thought unedited would be
     /// reverted under them). What it finds arrives as its events. Returns
     /// whether applying what it sent changed anything (a redraw).
+    ///
+    /// Every server a window here is a client of: each client said it
+    /// paces the server's look (`SharedDocs`), and the server's own poll
+    /// stands aside for it, for its other clients' documents too (a web
+    /// client's, when this is the session daemon's editor) and whichever
+    /// window is shown.
     pub fn poll_file_changes(&mut self) -> bool {
         let poll_interval =
             std::time::Duration::from_millis(self.config.editor.auto_revert_poll_interval_ms);
@@ -704,10 +711,10 @@ impl Editor {
         let changed = self.sync_shared_docs();
         let mut servers: Vec<std::sync::Arc<crate::workspace_server::editor_client::SharedDocs>> =
             Vec::new();
-        for (b, _) in self.active_window().shared_docs.iter() {
-            if let Some((docs, _)) = self.active_window().shared_doc_of_buffer(*b) {
-                if !servers.iter().any(|d| std::sync::Arc::ptr_eq(d, &docs)) {
-                    servers.push(docs);
+        for win in self.windows.values() {
+            for docs in win.workspace_clients() {
+                if !servers.iter().any(|d| std::sync::Arc::ptr_eq(d, docs)) {
+                    servers.push(docs.clone());
                 }
             }
         }

@@ -31,7 +31,7 @@ use crate::services::lsp::manager::{
 };
 use crate::types::LspServerConfig;
 use crate::workspace_server::host::authority::runtime;
-use crate::workspace_server::host::root::{host, Root};
+use crate::workspace_server::host::root::Root;
 use anyhow::Result;
 use fresh_core::file_uri::{file_uri_to_path, path_to_file_uri};
 use serde_json::{json, Value};
@@ -1247,18 +1247,9 @@ impl Lsp {
         manager.set_long_running_spawner(editor.long_running_spawner.clone());
         manager.set_filesystem(editor.filesystem.clone());
         manager.set_workspace_trust(editor.workspace_trust.clone());
-        // Documents are named here by their canonical paths, so the
-        // root they are translated under is too (on Windows a root as it
-        // was given can be the short `RUNNER~1` form of the same folder).
-        let translation = editor.path_translation.clone().map(|mut t| {
-            if let Ok(root) = editor
-                .filesystem
-                .canonicalize(host(&t.host_root).as_host_path())
-            {
-                t.host_root = root.into_path_buf();
-            }
-            t
-        });
+        // Documents are named here by their canonical paths, as the
+        // translation's root is (`host_root_named_as_files_are`).
+        let translation = editor.path_translation.clone();
         manager.set_path_translation(translation.clone());
         configure_lsp_servers(&mut manager, config);
         // A document goes to its language's server: no server serves all
