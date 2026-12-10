@@ -2738,9 +2738,23 @@ function formatNumber(n: number | undefined): string {
 }
 
 // Layout constants
-const TOTAL_WIDTH = 88;
 const LIST_WIDTH = 36;
-function DETAIL_WIDTH(): number { return TOTAL_WIDTH - LIST_WIDTH - 3; }
+const DETAIL_WIDTH = 50;
+
+/** The list pane's width: 40% of the screen (the layout's split), at most
+ *  `LIST_WIDTH`. The rows used to be laid out for `LIST_WIDTH` whatever the
+ *  screen, so at 80 columns the version was cut off. */
+function listWidth(): number {
+  const screen = editor.getScreenSize()?.width ?? 88;
+  return Math.max(20, Math.min(LIST_WIDTH, Math.floor(screen * 0.4)));
+}
+
+/** The width detail text wraps at: the rest of the screen, at most
+ *  `DETAIL_WIDTH`. Lines longer than the pane were cut off, not wrapped. */
+function detailWidth(): number {
+  const screen = editor.getScreenSize()?.width ?? 88;
+  return Math.max(24, Math.min(DETAIL_WIDTH, screen - listWidth() - 3));
+}
 
 /**
  * Helper to check if a button is focused
@@ -2927,7 +2941,7 @@ function buildPkgListRows(): PkgListRow[] {
       const status = item.notLoaded ? "!" : item.updateAvailable ? "↑" : "✓";
       const ver =
         item.version.length > 7 ? item.version.slice(0, 6) + "…" : item.version;
-      const nameW = Math.max(8, LIST_WIDTH - 16);
+      const nameW = Math.max(8, listWidth() - 16);
       const name =
         item.name.length > nameW ? item.name.slice(0, nameW - 1) + "…" : item.name;
       rows.push({
@@ -2962,7 +2976,7 @@ function buildPkgListRows(): PkgListRow[] {
     });
     let idx = installedItems.length;
     for (const item of availableItems) {
-      const availNameW = Math.max(8, LIST_WIDTH - 10);
+      const availNameW = Math.max(8, listWidth() - 10);
       const name =
         item.name.length > availNameW
           ? item.name.slice(0, availNameW - 1) + "…"
@@ -3060,7 +3074,7 @@ function buildPkgDetailEntries(): TextPropertyEntry[] {
 
   if (selectedItem) {
     entries.push({ text: selectedItem.name + "\n", properties: { type: "detail-title" } });
-    entries.push({ text: "─".repeat(Math.min(selectedItem.name.length + 2, 50)) + "\n", properties: { type: "detail-sep" } });
+    entries.push({ text: "─".repeat(Math.min(selectedItem.name.length + 2, detailWidth())) + "\n", properties: { type: "detail-sep" } });
     // The kind is on the row for available packages (the `[P]`/`[T]`
     // tag) but nowhere for installed ones, so state it here — it is
     // read straight off the manifest, which every installed package
@@ -3071,10 +3085,12 @@ function buildPkgDetailEntries(): TextPropertyEntry[] {
     }
     if (selectedItem.author) metaLine += ` • ${selectedItem.author}`;
     if (selectedItem.license) metaLine += ` • ${selectedItem.license}`;
-    entries.push({ text: metaLine + "\n", properties: { type: "detail-meta" } });
+    for (const line of wrapText(metaLine, detailWidth())) {
+      entries.push({ text: line + "\n", properties: { type: "detail-meta" } });
+    }
     entries.push({ text: "\n", properties: { type: "blank" } });
     const descText = selectedItem.description || "No description available";
-    const descLines = wrapText(descText, 50);
+    const descLines = wrapText(descText, detailWidth());
     for (const line of descLines) {
       entries.push({ text: line + "\n", properties: { type: "detail-desc" } });
     }
@@ -3087,8 +3103,9 @@ function buildPkgDetailEntries(): TextPropertyEntry[] {
       let displayUrl = selectedItem.repository.replace(/^https?:\/\//, "").replace(/\.git$/, "");
       // Keep the end: for a path or a monorepo URL that is the part that
       // says which package it is.
-      if (displayUrl.length > 50) displayUrl = "…" + displayUrl.slice(displayUrl.length - 49);
       const label = selectedItem.installed ? "From: " : "";
+      const room = detailWidth() - label.length;
+      if (displayUrl.length > room) displayUrl = "…" + displayUrl.slice(displayUrl.length - room + 1);
       entries.push({ text: label + displayUrl + "\n", properties: { type: "detail-url" } });
       entries.push({ text: "\n", properties: { type: "blank" } });
     }
@@ -3097,12 +3114,13 @@ function buildPkgDetailEntries(): TextPropertyEntry[] {
     const registrySource = selectedItem.registryEntry?.registry_source;
     if (registrySource && registrySource !== DEFAULT_REGISTRY) {
       let shown = registrySource.replace(/^https?:\/\//, "");
-      if (shown.length > 40) shown = "…" + shown.slice(shown.length - 39);
+      const room = detailWidth() - "Registry:  (third-party)".length;
+      if (shown.length > room) shown = "…" + shown.slice(shown.length - room + 1);
       entries.push({ text: `Registry: ${shown} (third-party)\n`, properties: { type: "detail-registry" } });
       entries.push({ text: "\n", properties: { type: "blank" } });
     }
     if (selectedItem.notLoaded) {
-      for (const line of wrapText("Not running: its plugin code failed to load when Fresh started, or it is disabled. Load tries again and shows any error.", 50)) {
+      for (const line of wrapText("Not running: its plugin code failed to load when Fresh started, or it is disabled. Load tries again and shows any error.", detailWidth())) {
         entries.push({
           text: line + "\n",
           properties: { type: "detail-error" },
@@ -3112,7 +3130,7 @@ function buildPkgDetailEntries(): TextPropertyEntry[] {
       entries.push({ text: "\n", properties: { type: "blank" } });
     }
     if (pkgState.error) {
-      for (const line of wrapText(pkgState.error, 50)) {
+      for (const line of wrapText(pkgState.error, detailWidth())) {
         entries.push({
           text: line + "\n",
           properties: { type: "detail-error" },
@@ -3705,6 +3723,20 @@ function confirmUninstall(pkg: InstalledPackage): void {
   });
 }
 
+/** The names a theme package's themes are selected by: those its manifest
+ *  lists, and those of the theme files in it (a package may list none and
+ *  leave Fresh to find them). */
+function packageThemeNames(pkg: InstalledPackage): string[] {
+  const names = (pkg.manifest?.fresh?.themes ?? []).map((t) => t.name);
+  for (const entry of fsLocal.readDir(pkg.path)) {
+    if (!entry.is_file || !entry.name.endsWith(".json")) continue;
+    if (entry.name === "package.json" || entry.name.startsWith(".")) continue;
+    const theme = readJsonFile<{ name?: unknown }>(editor.pathJoin(pkg.path, entry.name));
+    if (typeof theme?.name === "string") names.push(theme.name);
+  }
+  return names;
+}
+
 /** Whether the configured theme comes from this theme package. */
 function themeInUse(pkg: InstalledPackage): boolean {
   const config = editor.getConfig() as Record<string, unknown>;
@@ -3712,7 +3744,7 @@ function themeInUse(pkg: InstalledPackage): boolean {
   if (!theme) return false;
   if (theme.startsWith(`pkg/${editor.pathBasename(pkg.path)}/`)) return true;
   const fromUrl = pkg.installedFrom ? sourceKey(pkg.installedFrom) : null;
-  const themeNames = (pkg.manifest?.fresh?.themes ?? []).map((t) => t.name);
+  const themeNames = packageThemeNames(pkg);
   // A theme selected by URL, e.g. `https://github.com/u/themes#dark`.
   const hash = theme.indexOf("#");
   if (fromUrl && hash > 0 && themeNames.includes(theme.slice(hash + 1))) {
@@ -3929,6 +3961,20 @@ registerHandler("pkg_install_url", pkg_install_url);
 
 
 
+/** Show why an Install from URL failed in a dialog. The status bar has
+ *  room for a few words of it on a narrow screen, and in the default
+ *  (daemon) mode no log keeps the rest. */
+function showInstallError(url: string): void {
+  if (!lastPackageError) return;
+  editor.showConfirm({
+    id: "pkg-install-error",
+    title: "Install failed",
+    message: lastPackageError,
+    detail: lastPackageError.includes(url) ? undefined : `From:\n  ${url}`,
+    buttons: [{ id: "ok", label: "OK" }],
+  });
+}
+
 editor.on("prompt_confirmed", async (args) => {
   if (args.prompt_type !== "pkg-install-url") return true;
 
@@ -3940,11 +3986,14 @@ editor.on("prompt_confirmed", async (args) => {
 
   // The handler's promise is detached from here on, so it carries its
   // own catch: an unhandled rejection is fatal to the plugin runtime.
+  lastPackageError = null;
+  let ok = false;
   try {
-    await installPackage(url);
+    ok = await installPackage(url);
   } catch (e) {
     packageFailure(`Install failed: ${e}`);
   }
+  if (!ok) showInstallError(url);
   // A package installed from a URL is an installed package like any
   // other; if the browser is open it belongs in the list now, not
   // after a close and reopen.

@@ -2488,6 +2488,20 @@ fn test_pkg_failed_upgrade_keeps_the_previous_version() {
                 .contains("Failed to install plugin-beta")
         })
         .unwrap();
+    // The reason is shown whole in a dialog, not only in the status bar
+    // (which has room for a few words of it on a narrow screen).
+    harness
+        .wait_until(|h| {
+            let s = h.screen_to_string();
+            s.contains("Install failed") && s.contains("beta v2 is broken")
+        })
+        .unwrap();
+    harness
+        .send_key(KeyCode::Enter, KeyModifiers::NONE)
+        .unwrap();
+    harness
+        .wait_until(|h| !h.screen_to_string().contains("beta v2 is broken"))
+        .unwrap();
 
     let installed = env.packages_dir.join("plugin-beta").join("package.json");
     assert!(
@@ -2550,4 +2564,60 @@ fn test_pkg_same_name_from_another_source_is_refused() {
             .contains("\"1.0.0\""),
         "the installed package must be left alone"
     );
+}
+
+/// A bundle of plugins alone (no languages, so no grammars to build) must
+/// finish installing. The install waits for the grammar reload, which was
+/// never answered when there was nothing to build: the status stayed at
+/// "Copying from …" and the plugin never loaded.
+#[test]
+fn test_pkg_install_bundle_with_only_plugins_finishes() {
+    let env = setup_pkg_ui_env("{}");
+    let source = env.repo.path.join("pkg-src").join("only-plugins");
+    let plugins = source.join("plugins");
+    fs::create_dir_all(&plugins).unwrap();
+    fs::write(
+        plugins.join("main.ts"),
+        r#"
+const editor = getEditor();
+globalThis.only_plugins_cmd = function() { editor.setStatus("only-plugins ran"); };
+editor.registerCommand("Only Plugins: Probe", "e2e probe command", "only_plugins_cmd", null);
+"#,
+    )
+    .unwrap();
+    fs::write(
+        source.join("package.json"),
+        r#"{
+    "name": "only-plugins",
+    "version": "1.0.0",
+    "description": "A bundle with a plugin and nothing else",
+    "type": "bundle",
+    "fresh": { "plugins": [{ "entry": "plugins/main.ts" }] }
+}"#,
+    )
+    .unwrap();
+
+    let _guard = env.repo.change_to_repo_dir();
+    let mut harness = EditorTestHarness::with_shared_dir_context(
+        120,
+        35,
+        Default::default(),
+        env.repo.path.clone(),
+        env.dir_context.clone(),
+    )
+    .unwrap();
+
+    install_from_url(&mut harness, &source.display().to_string());
+    harness
+        .wait_until(|h| h.screen_to_string().contains("Installed bundle"))
+        .unwrap();
+
+    harness
+        .send_key(KeyCode::Char('p'), KeyModifiers::CONTROL)
+        .unwrap();
+    harness.wait_for_prompt().unwrap();
+    harness.type_text("Only Plugins").unwrap();
+    harness
+        .wait_until(|h| h.screen_to_string().contains("Only Plugins: Probe"))
+        .unwrap();
 }

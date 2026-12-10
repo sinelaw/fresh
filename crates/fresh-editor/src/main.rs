@@ -2372,6 +2372,13 @@ fn init_package_command(package_type: Option<String>) -> AnyhowResult<()> {
         }
     };
 
+    if matches!(package_type.as_deref(), Some("-h" | "--help" | "help")) {
+        println!("Usage: fresh --cmd init [plugin|theme|language]\n");
+        println!("Creates a new package folder in the current directory, asking for");
+        println!("its name and details. Without a type, asks which kind to create.");
+        return Ok(());
+    }
+
     println!("Fresh Package Initializer");
     println!("=========================\n");
 
@@ -2483,6 +2490,7 @@ fn init_package_command(package_type: Option<String>) -> AnyhowResult<()> {
         "language" => {
             println!("  2. Edit grammars/syntax.sublime-syntax (YAML format)");
             println!("  3. Update package.json with file extensions and LSP command");
+            println!("     (then set lsp.autoStart to true)");
             println!("  4. Validate manifest: ./validate.sh");
             println!("  5. Test it: in Fresh, Ctrl+P, run \"Package: Install from URL\" and enter");
             println!("     this directory's full path (or copy it to");
@@ -2946,7 +2954,7 @@ fn create_language_package(
     "lsp": {
       "command": "language-server",
       "args": ["--stdio"],
-      "autoStart": true
+      "autoStart": false
     }
   }"#,
     )?;
@@ -3030,8 +3038,9 @@ This language pack provides:
 - Auto-indent: enabled
 
 ### LSP Server
-- Command: `language-server --stdio`
-- Auto-start: enabled
+- Command: `language-server --stdio` (a placeholder: put your server here)
+- Auto-start: off. Set `autoStart` to `true` once `command` names a real
+  server; until then Fresh doesn't try to start it.
 
 Update `package.json` to match your language's requirements.
 
