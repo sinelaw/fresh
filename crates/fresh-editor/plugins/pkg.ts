@@ -4110,7 +4110,11 @@ interface InstallUrlDialog {
   panel: FloatingWidgetPanel;
   url: string;
   busy: boolean;
+  /** Why the last install failed. */
   error: string | null;
+  /** What to enter, after Install with nothing in the field. Nothing was
+   *  tried, so it is not an install failure. */
+  hint: string | null;
   compact: boolean;
 }
 let installUrlDialog: InstallUrlDialog | null = null;
@@ -4178,11 +4182,14 @@ function installUrlSpec(d: InstallUrlDialog, compact: boolean): WidgetSpec {
       label("Install failed", { role: "error" }),
       label(d.error, { wrap: true }),
     );
+  } else if (d.hint) {
+    children.push(spacer(0), label(d.hint, { role: "warning", wrap: true }));
   }
   children.push(
     spacer(0),
     endRow(
       button("Cancel", { key: "pkg-install-url-cancel", hint: "Esc" }),
+      spacer(1),
       button(d.busy ? "Installing…" : "Install", {
         key: "pkg-install-url-ok",
         intent: "primary",
@@ -4229,6 +4236,7 @@ function pkg_install_url(): void {
     url: "",
     busy: false,
     error: null,
+    hint: null,
     compact: false,
   };
   mountInstallUrlDialog(installUrlDialog);
@@ -4246,12 +4254,15 @@ async function submitInstallUrl(): Promise<void> {
   if (!d || d.busy) return;
   const url = d.url.trim();
   if (!url) {
-    d.error = "Paste a git URL, a GitHub folder link or a theme file URL, or type a folder path.";
+    d.error = null;
+    d.hint = "Paste a git URL, a GitHub folder link or a theme file URL, or type a folder path.";
     renderInstallUrlDialog(d);
+    d.panel.setFocusKey(INSTALL_URL_FIELD);
     return;
   }
   d.busy = true;
   d.error = null;
+  d.hint = null;
   renderInstallUrlDialog(d);
   d.panel.setFocusKey("pkg-install-url-cancel");
 
@@ -4296,9 +4307,10 @@ editor.on("widget_event", (e) => {
   }
   if (e.event_type === "change" && e.widget_key === INSTALL_URL_FIELD) {
     d.url = String(e.payload?.value ?? "");
-    if (d.error) {
+    if (d.error || d.hint) {
       // Editing answers the error.
       d.error = null;
+      d.hint = null;
       renderInstallUrlDialog(d);
     }
     return;

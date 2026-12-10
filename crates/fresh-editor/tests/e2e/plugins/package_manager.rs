@@ -1934,10 +1934,13 @@ fn test_pkg_install_url_dialog_fits_the_terminal() {
     let screen = wide.screen_to_string();
     assert!(screen.contains("Examples"), "{screen}");
     assert!(screen.contains("GitHub folder:"), "{screen}");
+    // Nothing was tried, so it says what to enter rather than "failed".
     wide.send_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
-    wide.wait_until(|h| h.screen_to_string().contains("Install failed"))
+    wide.wait_until(|h| h.screen_to_string().contains("or type a folder path"))
         .unwrap();
-    assert!(wide.screen_to_string().contains("Source: ["), "the dialog stays open");
+    let screen = wide.screen_to_string();
+    assert!(!screen.contains("Install failed"), "{screen}");
+    assert!(screen.contains("Source: ["), "the dialog stays open");
     drop(wide);
 
     let mut small = EditorTestHarness::with_shared_dir_context(
