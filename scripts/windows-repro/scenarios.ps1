@@ -169,8 +169,20 @@ function Invoke-RealDockerScenario {
     }
 }
 
-# a. Windows container.
+# a. Windows container. The runner's engine is a service that some
+#    runner images leave stopped.
 Write-Host '::group::real docker: Windows container'
+$engine = Get-Service docker -ErrorAction SilentlyContinue
+Write-Host "Windows Docker engine service: $(if ($engine) { $engine.Status } else { 'absent' })"
+if ($engine -and $engine.Status -ne 'Running') {
+    Start-Service docker -ErrorAction Continue
+    for ($i = 0; $i -lt 30; $i++) {
+        docker version --format '{{.Server.Os}}' 2>$null | Out-Null
+        if ($LASTEXITCODE -eq 0) { break }
+        Start-Sleep 2
+    }
+    Write-Host "after starting it: $((Get-Service docker).Status)"
+}
 $winImage = 'mcr.microsoft.com/windows/nanoserver:ltsc2025'
 docker pull $winImage | Select-Object -Last 2 | Out-Host
 docker rm -f fresh-real-win 2>$null | Out-Null
