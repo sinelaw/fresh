@@ -1816,10 +1816,18 @@ impl JsEditorApi {
     /// plugin that wants to copy or animate what the user sees never has to
     /// re-create any of that. The promise resolves after the next frame is
     /// drawn, so a command run from the command palette gets the pane
-    /// without the palette over it. Anything else on top of the split at
-    /// that moment (a popup, a hover) is part of what is returned.
+    /// without the palette over it; it waits for as long as the editor does
+    /// not draw. It is the whole picture on screen at that moment: a popup
+    /// or hover on top of the split, the dimming of other splits while a
+    /// terminal has the keyboard, and the frames of a tab-switch slide are
+    /// all part of it.
     ///
-    /// Resolves to `null` when the split is not visible in the active window.
+    /// Meant for an occasional snapshot (when a command starts), not for
+    /// every frame: each call describes every cell of the split.
+    ///
+    /// Resolves to `null` when the split is not drawn in the active window
+    /// (hidden behind a maximized split), or not drawn as buffer text (a
+    /// side-by-side diff view, or a panel a plugin draws).
     ///
     /// @param splitId - The split to read; omitted or `null` reads the active split
     #[plugin_api(

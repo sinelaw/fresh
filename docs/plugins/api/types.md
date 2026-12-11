@@ -4566,11 +4566,15 @@ type RenderedCell = {
   */
   ch: string;
   /**
-  * Foreground colour, or `null` for the terminal's default.
+  * The colour the character is shown in, or `null` for the terminal's
+  * default. Reverse video is already applied (this is the colour on
+  * screen). Palette colours are given as the standard xterm values; a
+  * terminal with its own palette may show them differently.
   */
   fg: [number, number, number] | null;
   /**
-  * Background colour, or `null` for the terminal's default.
+  * The cell's background colour, or `null` for the terminal's default;
+  * the same rules as `fg`.
   */
   bg: [number, number, number] | null;
   bold: boolean;
@@ -4585,6 +4589,10 @@ A split's text area exactly as it is on screen: the gutter and the rows
 the editor drew, after line wrapping, folding, tab expansion,
 horizontal scrolling, concealment and theming. Returned by
 `editor.getRenderedRows()`.
+
+Each row is laid out as `gutterStart` cells of blank page margin (only
+in compose mode, where the page is centred), then `gutterWidth` cells
+of gutter, then the text.
 
 ```typescript
 type RenderedPane = {
@@ -4605,8 +4613,13 @@ type RenderedPane = {
   */
   height: number;
   /**
-  * How many cells at the left of each row are gutter (line numbers,
-  * fold and diagnostic markers, separator).
+  * Where the gutter starts in each row: `0`, except in compose mode,
+  * where the cells before it are the blank margin around the page.
+  */
+  gutterStart: number;
+  /**
+  * How many cells the gutter takes (line numbers, fold and diagnostic
+  * markers, separator). The text starts at `gutterStart + gutterWidth`.
   */
   gutterWidth: number;
   /**

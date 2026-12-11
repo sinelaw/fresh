@@ -1371,7 +1371,15 @@ pub struct Editor {
     /// `editor.getRenderedRows()` requests (split, request id) waiting
     /// for the next frame, which answers them from what it drew.
     #[cfg(feature = "plugins")]
-    pending_rendered_rows: Vec<(Option<fresh_core::SplitId>, u64)>,
+    pending_rendered_rows: Vec<(fresh_core::WindowId, fresh_core::LeafId, u64)>,
+
+    /// The window the frame being drawn belongs to, and the text panes it
+    /// laid out (`shell_host::settle_views`). Cleared at the start of every
+    /// frame, so `getRenderedRows` answers only for a pane that frame drew:
+    /// a pane it skipped keeps an old view, whose rectangle now holds other
+    /// cells.
+    #[cfg(feature = "plugins")]
+    drawn_text_panes: Option<(fresh_core::WindowId, Vec<fresh_core::LeafId>)>,
 
     /// Cancellation flag for the in-flight `grepProject`, if any. A new
     /// request supersedes the old one rather than queueing behind it.

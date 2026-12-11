@@ -807,10 +807,14 @@ pub struct RenderedCell {
     /// The character drawn in the cell. A double-width character is in the
     /// first of its two cells; the second cell's `ch` is `""`.
     pub ch: String,
-    /// Foreground colour, or `null` for the terminal's default.
+    /// The colour the character is shown in, or `null` for the terminal's
+    /// default. Reverse video is already applied (this is the colour on
+    /// screen). Palette colours are given as the standard xterm values; a
+    /// terminal with its own palette may show them differently.
     #[ts(type = "[number, number, number] | null")]
     pub fg: Option<(u8, u8, u8)>,
-    /// Background colour, or `null` for the terminal's default.
+    /// The cell's background colour, or `null` for the terminal's default;
+    /// the same rules as `fg`.
     #[ts(type = "[number, number, number] | null")]
     pub bg: Option<(u8, u8, u8)>,
     pub bold: bool,
@@ -836,6 +840,10 @@ pub struct RenderedRow {
 /// the editor drew, after line wrapping, folding, tab expansion,
 /// horizontal scrolling, concealment and theming. Returned by
 /// `editor.getRenderedRows()`.
+///
+/// Each row is laid out as `gutterStart` cells of blank page margin (only
+/// in compose mode, where the page is centred), then `gutterWidth` cells
+/// of gutter, then the text.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(export, rename_all = "camelCase")]
@@ -848,8 +856,11 @@ pub struct RenderedPane {
     pub width: u16,
     /// Height of the text area in rows.
     pub height: u16,
-    /// How many cells at the left of each row are gutter (line numbers,
-    /// fold and diagnostic markers, separator).
+    /// Where the gutter starts in each row: `0`, except in compose mode,
+    /// where the cells before it are the blank margin around the page.
+    pub gutter_start: u16,
+    /// How many cells the gutter takes (line numbers, fold and diagnostic
+    /// markers, separator). The text starts at `gutterStart + gutterWidth`.
     pub gutter_width: u16,
     /// The rows, top to bottom: always `height` of them.
     pub rows: Vec<RenderedRow>,
@@ -6039,7 +6050,8 @@ pub enum PluginCommand {
     },
 
     /// Request a split's rows as they appear on screen. Answered after the
-    /// next frame is drawn (`None` split: the active one).
+    /// next frame is drawn (`None` split: the split active when the request
+    /// arrives).
     RequestRenderedRows {
         split_id: Option<SplitId>,
         request_id: u64,

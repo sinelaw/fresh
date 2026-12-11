@@ -12,26 +12,40 @@
 //! before them. A command run from the palette sends its request while the
 //! palette is still in the last frame, painted over the pane; one frame
 //! later the palette is gone.
+//!
+//! Only a pane that frame actually drew is answered. A pane's view keeps
+//! the rectangle and rows it last drew when a frame skips it (the hidden
+//! sibling of a maximized split), and reading the frame under that stale
+//! rectangle would hand back another pane's cells.
 
 use fresh_core::api::{PluginResponse, RenderedCell, RenderedPane, RenderedRow};
-use fresh_core::{LeafId, SplitId};
+use fresh_core::{LeafId, SplitId, WindowId};
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::Modifier;
 
 use super::Editor;
 use crate::primitives::display_width::str_width;
-use crate::view::theme::color_to_rgb;
+use crate::view::color_support::color_to_rgb;
 
 impl Editor {
     /// Queue a request; [`Self::answer_rendered_rows_requests`] answers it
     /// once the next frame has been drawn.
+    ///
+    /// The window, and the split when none is named, are the ones active
+    /// now: the request is about what the plugin is looking at, not whatever
+    /// has focus when the frame is drawn.
     pub(super) fn handle_request_rendered_rows(
         &mut self,
         split_id: Option<SplitId>,
         request_id: u64,
     ) {
-        self.pending_rendered_rows.push((split_id, request_id));
+        let window = self.active_window.clone();
+        let leaf = match split_id {
+            Some(id) => LeafId(id),
+            None => self.active_window().split_manager().active_split(),
+        };
+        self.pending_rendered_rows.push((window, leaf, request_id));
         self.frame_requested = true;
     }
 
@@ -41,29 +55,32 @@ impl Editor {
         if self.pending_rendered_rows.is_empty() {
             return;
         }
-        for (split_id, request_id) in std::mem::take(&mut self.pending_rendered_rows) {
-            let pane = self.rendered_pane(split_id);
+        for (window, leaf, request_id) in std::mem::take(&mut self.pending_rendered_rows) {
+            let pane = self.rendered_pane(&window, leaf);
             self.send_plugin_response(PluginResponse::RenderedRows { request_id, pane });
         }
     }
 
     /// The split's content rectangle as it stands in the last drawn frame,
-    /// or `None` when the split isn't visible in the active window.
-    fn rendered_pane(&self, split_id: Option<SplitId>) -> Option<RenderedPane> {
+    /// or `None` when that frame did not draw it as a text pane.
+    fn rendered_pane(&self, window_id: &WindowId, leaf: LeafId) -> Option<RenderedPane> {
         let frame = self.last_rendered_frame.as_ref()?;
+        let (drawn_window, drawn) = self.drawn_text_panes.as_ref()?;
+        if drawn_window != window_id || *window_id != self.active_window || !drawn.contains(&leaf) {
+            return None;
+        }
         let window = self.active_window();
-        let leaf = match split_id {
-            Some(id) => LeafId(id),
-            None => window.split_manager().active_split(),
-        };
         let buffer_id = window.split_manager().buffer_for_split(leaf)?;
         let view = window.pane_view(leaf)?;
-        // A pane laid out but not drawn this frame (hidden behind a
-        // maximized split) has no rectangle on screen.
         let rect = view.rect.intersection(frame.area);
         if rect.width == 0 || rect.height == 0 {
             return None;
         }
+        // In compose mode the page is centred and the gutter is drawn in
+        // the margin just left of it, not at the pane's left edge.
+        let rows_at =
+            crate::app::click_geometry::rows_rect(view.rect, view.gutter_width, view.compose_width);
+        let gutter_start = rows_at.x.saturating_sub(rect.x).min(rect.width);
         let rows = (0..rect.height)
             .map(|dy| {
                 let source_byte = view
@@ -81,7 +98,8 @@ impl Editor {
             buffer_id: buffer_id.0,
             width: rect.width,
             height: rect.height,
-            gutter_width: view.gutter_width.min(rect.width),
+            gutter_start,
+            gutter_width: view.gutter_width.min(rect.width - gutter_start),
             rows,
         })
     }
@@ -91,7 +109,10 @@ impl Editor {
 ///
 /// The terminal backend gives the second column of a double-width
 /// character a cell of its own (a blank); it is reported as `""`, so
-/// joining the `ch` of a row gives back the text as drawn.
+/// joining the `ch` of a row gives back the text as drawn. Reverse video
+/// is applied, so `fg` and `bg` are the colours on screen (an
+/// editor-painted cursor block, a reversed selection, reverse video in a
+/// terminal).
 fn row_cells(frame: &Buffer, rect: Rect, y: u16) -> Vec<RenderedCell> {
     let mut cells = Vec::with_capacity(rect.width as usize);
     let mut covered = 0usize; // columns still covered by a wide character
@@ -106,10 +127,15 @@ fn row_cells(frame: &Buffer, rect: Rect, y: u16) -> Vec<RenderedCell> {
             symbol.to_string()
         };
         let modifier = cell.modifier;
+        let (fg, bg) = if modifier.contains(Modifier::REVERSED) {
+            (cell.bg, cell.fg)
+        } else {
+            (cell.fg, cell.bg)
+        };
         cells.push(RenderedCell {
             ch,
-            fg: color_to_rgb(cell.fg),
-            bg: color_to_rgb(cell.bg),
+            fg: color_to_rgb(fg),
+            bg: color_to_rgb(bg),
             bold: modifier.contains(Modifier::BOLD),
             italic: modifier.contains(Modifier::ITALIC),
             underline: modifier.contains(Modifier::UNDERLINED),
@@ -145,6 +171,37 @@ mod tests {
             cells[2].fg, None,
             "an unpainted cell has the default colour"
         );
+    }
+
+    #[test]
+    fn row_cells_reports_reverse_video_as_shown() {
+        let mut buf = Buffer::empty(Rect::new(0, 0, 1, 1));
+        buf.set_string(
+            0,
+            0,
+            "r",
+            Style::default()
+                .fg(Color::Rgb(10, 20, 30))
+                .bg(Color::Rgb(200, 210, 220))
+                .add_modifier(Modifier::REVERSED),
+        );
+        let cells = row_cells(&buf, Rect::new(0, 0, 1, 1), 0);
+        assert_eq!(
+            cells[0].fg,
+            Some((200, 210, 220)),
+            "shown fg is the cell's bg"
+        );
+        assert_eq!(cells[0].bg, Some((10, 20, 30)), "shown bg is the cell's fg");
+    }
+
+    #[test]
+    fn row_cells_reports_palette_colours_as_colours() {
+        let mut buf = Buffer::empty(Rect::new(0, 0, 2, 1));
+        buf.set_string(0, 0, "i", Style::default().fg(Color::Indexed(196)));
+        buf.set_string(1, 0, "n", Style::default().fg(Color::Blue));
+        let cells = row_cells(&buf, Rect::new(0, 0, 2, 1), 0);
+        assert_eq!(cells[0].fg, Some((255, 0, 0)), "xterm 196 is pure red");
+        assert!(cells[1].fg.is_some(), "a named colour is not the default");
     }
 
     #[test]
