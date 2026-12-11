@@ -392,7 +392,8 @@ pub fn effective_text_field_width(
     let label_overhead = if label.is_empty() {
         0u32
     } else {
-        label.chars().count() as u32 + 1
+        // Display columns, not chars: a CJK label takes two columns a char.
+        crate::primitives::display_width::str_width(label) as u32 + 1
     };
     let marker_reserve = if marker_gutter { 2 } else { 0 };
     panel_width
@@ -1656,5 +1657,21 @@ mod key_contract_tests {
         let md = field(4, false, true);
         let mut panel = WidgetPanelState::surface(md.clone());
         assert_eq!(key(&md, &mut panel, "Enter"), KeyDisposition::Consumed);
+    }
+}
+
+#[cfg(test)]
+mod field_width_tests {
+    use super::effective_text_field_width;
+
+    /// **A label is measured in columns.** A full-width field gives the label
+    /// the columns it draws in, so a two-character CJK label (four columns)
+    /// leaves the box as wide as a four-letter ASCII one does; counted in
+    /// chars it left the box two columns too wide, past the panel's edge.
+    #[test]
+    fn full_width_field_reserves_a_cjk_label_by_its_columns() {
+        let ascii = effective_text_field_width(true, false, "Name", 40, 0, false);
+        let cjk = effective_text_field_width(true, false, "名前", 40, 0, false);
+        assert_eq!(cjk, ascii);
     }
 }

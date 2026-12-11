@@ -3509,7 +3509,9 @@ fn render_tree_card(node: &TreeNode, item_height: u32, panel_width: u32) -> Rend
         if let Some(fitted) = fitted {
             src = fitted;
         } else if let Some(at) = pad_at {
-            let width = src.text.chars().count();
+            // Display columns, not chars, or a row with wide text is padded
+            // past the card's edge.
+            let width = crate::primitives::display_width::str_width(&src.text);
             // A "between" row always keeps at least one space between
             // the groups so they can't run together when the card is too
             // narrow to hold both.
@@ -5415,6 +5417,26 @@ pub mod tests {
             row.find("clean").map(|b| row[..b].chars().count()),
             short.find("clean").map(|b| short[..b].chars().count())
         );
+    }
+
+    /// **A right-aligned row is padded by columns.** The pad that pushes the
+    /// row against the border is the card's width less the row's *columns*:
+    /// a CJK row counted in chars got twice the pad it had room for and ran
+    /// past the border.
+    #[test]
+    fn card_right_row_pads_wide_text_by_its_columns() {
+        use crate::primitives::display_width::str_width;
+        let mut node = tnode("", 0, false);
+        let mut right = TextPropertyEntry::text("日本語");
+        right
+            .properties
+            .insert("align".into(), serde_json::json!("right"));
+        node.text = right;
+        node.extra_lines = vec![TextPropertyEntry::text("x")];
+        let r = render_tree_row(&node, false, false, 2, true, 20, 2, 0);
+        let row = r.extra_entries[0].text.clone();
+        assert_eq!(str_width(&row), 20, "row {row:?}");
+        assert!(row.ends_with("日本語│"), "row {row:?}");
     }
 
     /// Below the readable minimum the name wins: the row falls back to the

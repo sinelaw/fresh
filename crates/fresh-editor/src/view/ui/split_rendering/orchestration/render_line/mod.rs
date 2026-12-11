@@ -1548,15 +1548,25 @@ fn append_inline_diagnostic(
         return;
     }
 
-    // Truncate message to fit
-    let max_chars = available - gap;
-    let display: String = if message.chars().count() > max_chars {
-        let truncated: String = message.chars().take(max_chars.saturating_sub(1)).collect();
+    // Truncate message to fit, by display columns: a CJK message takes two
+    // columns a char, so counting chars pushed it past the edge.
+    use crate::primitives::display_width::{char_width, str_width};
+    let max_cols = available - gap;
+    let display: String = if str_width(message) > max_cols {
+        let budget = max_cols.saturating_sub(1);
+        let mut cols = 0;
+        let truncated: String = message
+            .chars()
+            .take_while(|&ch| {
+                cols += char_width(ch);
+                cols <= budget
+            })
+            .collect();
         format!("{}…", truncated)
     } else {
         message.to_string()
     };
-    let display_width = display.chars().count();
+    let display_width = str_width(&display);
 
     // Right-align: fill gap between code and diagnostic text
     let padding = available.saturating_sub(display_width);
