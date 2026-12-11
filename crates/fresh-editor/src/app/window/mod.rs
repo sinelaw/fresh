@@ -3790,7 +3790,7 @@ impl Window {
     /// terminal buffer in this window owns that id.
     ///
     /// Computed live from the foreground-name cache + the terminal's current
-    /// OSC title (via the shared [`combine_terminal_title`]), rather than the
+    /// OSC title (via [`Self::auto_terminal_title`]), rather than the
     /// buffer's `display_name`, because `display_name` is only refreshed
     /// during render — so at `terminal_output` time it can lag a frame behind
     /// a title the program just set. An explicitly-titled tab (plugin/command
@@ -3814,13 +3814,7 @@ impl Window {
                 .get(&buffer_id)
                 .map(|meta| meta.display_name.clone());
         }
-        let pty = self.terminal_fg_cache.get(&buffer_id).cloned();
-        let osc = self.terminal_manager.get(terminal_id).and_then(|handle| {
-            let raw = handle.state.lock().ok()?.title().to_string();
-            let sanitized = crate::services::terminal_title::sanitize_title(&raw);
-            (!sanitized.is_empty()).then_some(sanitized)
-        });
-        crate::app::terminal::combine_terminal_title(pty.as_deref(), osc.as_deref())
+        self.auto_terminal_title(buffer_id, terminal_id)
     }
 
     /// The buffer a pane is showing — the main tree's leaves and a buffer

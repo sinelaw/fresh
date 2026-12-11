@@ -24,7 +24,7 @@ During build or attach, the **build log** streams into a workspace split. It ope
 
 While attached:
 
-- The embedded terminal drops you into a shell inside the container.
+- The embedded terminal drops you into a shell inside the container. Its tab is named for the dev container in brackets — `[my-app]` from the `name` in `devcontainer.json`, or the container's short id (`[4b7bc0bf6396]`) when there is none — then any title the shell sets, not for the `docker` client that reaches it from the host.
 - Opening files through the file explorer or `Ctrl+P` pulls them from the container's filesystem.
 - LSP servers that Fresh spawns run in the container (install them there, not on your host). The LSP indicator marks servers whose binary isn't on the *container's* `PATH`.
 - **Dev Container: Show Ports** opens a picker that merges configured `forwardPorts` with live `docker port` output.

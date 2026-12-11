@@ -113,6 +113,22 @@ master's foreground process group (via `tcgetpgrp` + `/proc/<pgid>/comm`) — th
 same signal tmux's `#{pane_current_command}` uses — so a tab can show `python3`
 even with no OSC title.
 
+**Where the shell runs (`ShellPlace`, `services/terminal/place.rs`).** A
+terminal whose wrapper reaches another host (`manages_cwd`: `docker exec -w`,
+`ssh`) is `Relayed`: the PTY's program is a client on this machine, so nothing
+this machine reads of it describes the shell — not its `/proc` folder, not its
+foreground process (the client), not the console title Windows gives it (the
+path of the program it started, e.g. `C:\…\docker.exe`, until a program sets
+another). Its tab is named for the place, in brackets (`Authority::place_name`:
+the payload's `place_name` — a dev container's `name`, else its short id — or
+the authority's label), then any title the shell in the container sets, e.g.
+`[my-app] vscode@4b7bc0bf6396: /bin/bash`; a
+title that only names the client is dropped. The workspace server keeps the
+same `ShellPlace` per terminal (the editor sends `place` with `term.open`) for
+the titles it reports, and tells clients `relay: {place, client}` in
+`term.attach`, from which the web client names its tab the same way
+(`web-client/app/js/term_title.js`).
+
 ---
 
 ## 4. Key encoding

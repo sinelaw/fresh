@@ -558,6 +558,7 @@ fn test_remote_indicator_popup_connected_container_offers_show_build_logs() -> a
             spawner: SpawnerSpec::Local,
             terminal_wrapper: TerminalWrapperSpec::HostShell,
             display_label: "Container:deadbeef".to_string(),
+            place_name: None,
             path_translation: None,
         },
         std::sync::Arc::new(fresh::services::workspace_trust::WorkspaceTrust::permissive()),

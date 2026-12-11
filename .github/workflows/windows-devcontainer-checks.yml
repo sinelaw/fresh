@@ -1,6 +1,8 @@
 # Windows dev-container checks on a real Windows runner: the dev-container
 # e2e tests (terminal after attach, rebuild, build log, cancel, LSP paths
-# under a mount) and controls, and the editor driven at a keyboard in a ConPTY (interactive.py), run by
+# under a mount, the terminal tab with the fake and the real docker.exe
+# client against Windows and Linux containers) and controls, and the editor
+# driven at a keyboard in a ConPTY (interactive.py), run by
 # scripts/windows-repro/scenarios.ps1. The main CI runs Windows tests
 # only on master, so this runs them for pull requests that touch what they
 # cover. The test binaries are cached by a hash of the Rust sources and this file, so a
@@ -25,6 +27,7 @@ on:
       - crates/fresh-editor/src/workspace_server/editor_client.rs
       - crates/fresh-editor/src/workspace_server/host/lsp.rs
       - crates/fresh-editor/src/workspace_server/host/terminal.rs
+      - crates/fresh-editor/src/app/terminal.rs
       - crates/fresh-editor/tests/common/**
       - crates/fresh-editor/tests/e2e/plugins/devcontainer*
       - scripts/fake-lsp/**
@@ -46,6 +49,7 @@ on:
       - crates/fresh-editor/src/workspace_server/editor_client.rs
       - crates/fresh-editor/src/workspace_server/host/lsp.rs
       - crates/fresh-editor/src/workspace_server/host/terminal.rs
+      - crates/fresh-editor/src/app/terminal.rs
       - crates/fresh-editor/tests/common/**
       - crates/fresh-editor/tests/e2e/plugins/devcontainer*
       - scripts/fake-lsp/**
@@ -66,7 +70,7 @@ env:
 jobs:
   repro:
     runs-on: windows-latest
-    timeout-minutes: 90
+    timeout-minutes: 120
     defaults:
       run:
         shell: pwsh
@@ -125,5 +129,5 @@ jobs:
           key: ${{ steps.bins.outputs.cache-primary-key }}
 
       - name: Run scenarios
-        timeout-minutes: 40
+        timeout-minutes: 60
         run: scripts/windows-repro/scenarios.ps1 -Bin repro-bin

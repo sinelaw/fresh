@@ -1463,6 +1463,7 @@
  *   command: String | Null,
  *   agent: Boolean,
  *   resume: String | Null,
+ *   relay: TermRelay | Null,
  *   title: String,
  *   state: String,
  *   bells: Number,
@@ -1651,11 +1652,15 @@
 
 // What the server pushes over the event stream.
 // A terminal's output (from stream offset `at`), its exit, its new size.
-// A terminal as `term.attach` answers: what it is, the replay of its
-// output (base64, ending at stream offset `end`), and its colours.
+// A terminal as `term.attach` answers: what it is (`relay`: the place its
+// shell runs and the client on the host that reaches it, when its program
+// is that client), the replay of its output (base64, ending at stream
+// offset `end`), and its colours.
+/** type TermRelay = {place: String, client: String} */
 /** type TermAttached = {
  *   name: String,
  *   agent: Boolean,
+ *   relay: TermRelay | Null,
  *   state: String,
  *   data: String,
  *   end: Number,

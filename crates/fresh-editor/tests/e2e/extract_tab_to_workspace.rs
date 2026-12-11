@@ -245,6 +245,7 @@ fn extract_inherits_source_workspace_authority_spec() {
         spawner: SpawnerSpec::Local,
         terminal_wrapper: TerminalWrapperSpec::HostShell,
         display_label: "test-container".to_string(),
+        place_name: None,
         path_translation: None,
     });
     let source_id = harness.editor().active_window_id();

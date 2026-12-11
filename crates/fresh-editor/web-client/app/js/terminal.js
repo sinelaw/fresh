@@ -16,6 +16,7 @@
 import { rpcIn } from "./rpc.js";
 import { found } from "./maybe.js";
 import { cellHtml } from "./clusters.js";
+import { tabTitle } from "./term_title.js";
 
 /** function cssRgb(c: [Number, Number, Number]) => String */
 const cssRgb = (c) => `rgb(${c[0]}, ${c[1]}, ${c[2]})`;
@@ -195,10 +196,13 @@ class Term {
     this.stream = streamAt(NOT_ATTACHED); // the stream offset written so far
     this.queue = []; // chunks that arrived before the replay
     // What it is (the server says when it is attached): its name, whether
-    // it runs an agent's command, the agent's state; the title its program
-    // set; whether it has exited.
+    // it runs an agent's command, the agent's state, where its shell runs
+    // when its program is a client reaching it; the title its program set;
+    // whether it has exited.
     this.name = "";
     this.agent = false;
+    /** this.relay: TermRelay | Null */
+    this.relay = null;
     this.state = "";
     this.title = "";
     this.done = false;
@@ -263,6 +267,7 @@ class Term {
     // What it is: its name, and whether it runs an agent's command.
     this.name = r.name;
     this.agent = r.agent;
+    this.relay = r.relay;
     this.state = r.state;
     this.xt.write(decode(r.data));
     this.stream = streamAt(r.end);
@@ -330,11 +335,12 @@ class Term {
   }
 
   // What its tab says: the agent's state or that it exited, then the
-  // title its program set (else its name).
+  // title its program set, after the place its shell runs when that is
+  // elsewhere (`tabTitle`; else its name).
   get label() {
     const state = this.done ? ["exited"] : this.agent ? [this.state] : [];
     const mark = state.flatMap((x) => found(TERM_MARKS.get(x))).map((m) => `${m} `).join("");
-    return `${mark}${this.title || (this.agent ? this.name : `Terminal ${this.id}`)}`;
+    return `${mark}${tabTitle(this.relay, this.title) || (this.agent ? this.name : `Terminal ${this.id}`)}`;
   }
 
   // Fit it to its box, while it is on screen.

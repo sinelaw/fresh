@@ -1051,6 +1051,12 @@ pub struct TermOpen {
     /// With `argv`: variables taken out of it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub env_remove: Vec<String>,
+    /// With `argv`: where its shell runs, when the program is a client on
+    /// the host that reaches it there (`docker exec`, `ssh`), as the user
+    /// knows the place (e.g. `Container: 0123456789ab`). Its tab is named
+    /// for the place, not for the client.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub place: Option<String>,
 }
 
 fn default_cols() -> u16 {

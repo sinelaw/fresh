@@ -27,6 +27,7 @@ fn container_authority(label: &str) -> Authority {
             spawner: SpawnerSpec::Local,
             terminal_wrapper: TerminalWrapperSpec::HostShell,
             display_label: label.to_string(),
+            place_name: None,
             path_translation: None,
         },
         std::sync::Arc::new(fresh::services::workspace_trust::WorkspaceTrust::permissive()),

@@ -35,6 +35,7 @@ fn devcontainer_authority_payload(label: &str) -> AuthorityPayload {
         spawner: SpawnerSpec::Local,
         terminal_wrapper: TerminalWrapperSpec::HostShell,
         display_label: label.to_string(),
+        place_name: None,
         path_translation: None,
     }
 }

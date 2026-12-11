@@ -72,28 +72,6 @@ const PASTE_END: &str = "\x1b[201~";
 /// the editor's periodic-redraw deadline so the tab refreshes while idle.
 pub(crate) const FG_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(1000);
 
-/// Combine the foreground process name with the program's OSC title into one
-/// tab label. The command leads (short, answers "what's running"); the OSC
-/// title follows as context, e.g. `python3 — root@host: ~/proj`.
-///
-/// Returns `None` only when both are absent, so the caller falls back to the
-/// default name. When the OSC title already names the command (e.g. vim's
-/// `file - VIM`), the command isn't prepended again to avoid `vim — … VIM`.
-pub(crate) fn combine_terminal_title(pty: Option<&str>, osc: Option<&str>) -> Option<String> {
-    match (pty, osc) {
-        (Some(p), Some(o)) => {
-            if o.to_lowercase().contains(&p.to_lowercase()) {
-                Some(o.to_string())
-            } else {
-                Some(format!("{p} \u{2014} {o}"))
-            }
-        }
-        (Some(p), None) => Some(p.to_string()),
-        (None, Some(o)) => Some(o.to_string()),
-        (None, None) => None,
-    }
-}
-
 /// Spawn options for [`Window::create_plugin_terminal`], grouped so the
 /// call takes one argument instead of seven.
 pub struct PluginTerminalSpec {
@@ -520,6 +498,8 @@ impl Window {
             let env_delta = self.terminal_env_delta(&wrapper);
             (wrapper, env_delta)
         };
+        // Where a relaying wrapper's shell runs, as the user knows it.
+        let place_label = self.authority().place_name().to_string();
         self.terminal_manager
             .set_program_resume(self.resources.config.terminal.resume_programs);
         match self.terminal_manager.spawn(
@@ -532,6 +512,7 @@ impl Window {
             // earlier run left files on these paths.
             crate::services::terminal::BackingMode::Fresh,
             wrapper,
+            &place_label,
             env_delta,
             extra_env,
         ) {
@@ -950,7 +931,7 @@ impl Window {
     /// and cached; the cached name is re-applied to the tab on every frame
     /// so the title is responsive to renders without re-running the syscall.
     ///
-    /// The tab label **combines** two sources (see [`combine_terminal_title`]):
+    /// The tab label **combines** two sources (see [`ShellPlace::tab_title`]):
     ///
     /// - **Foreground process name** — the command currently in the
     ///   terminal's foreground process group (e.g. `python3` while a REPL
@@ -960,7 +941,11 @@ impl Window {
     ///   `user@host: ~/dir` prompt title, or vim's `file - VIM`).
     ///
     /// e.g. `python3 — root@host: ~/proj`. When only one is present that one
-    /// is used; when neither is, the default `*Terminal N*` stands.
+    /// is used; when neither is, the default `*Terminal N*` stands. A shell
+    /// elsewhere (a container's, an SSH host's) is named for its place in
+    /// the process's stead: here, only its client (`docker`, `ssh`) runs.
+    ///
+    /// [`ShellPlace::tab_title`]: crate::services::terminal::ShellPlace::tab_title
     ///
     /// Terminals with an explicit (plugin-/command-derived) title are left
     /// untouched — like a tmux manual rename, an intentional name opts out
@@ -1022,16 +1007,8 @@ impl Window {
             if self.terminal_explicit_titles.contains(buffer_id) {
                 continue;
             }
-            let pty = self.terminal_fg_cache.get(buffer_id).cloned();
-            let osc = self
-                .terminal_manager
-                .get(tb.terminal_id)
-                .and_then(|handle| {
-                    let osc = handle.state.lock().ok()?.title().to_string();
-                    let sanitized = crate::services::terminal_title::sanitize_title(&osc);
-                    (!sanitized.is_empty()).then_some(sanitized)
-                });
-            let name = combine_terminal_title(pty.as_deref(), osc.as_deref())
+            let name = self
+                .auto_terminal_title(*buffer_id, tb.terminal_id)
                 .unwrap_or_else(|| format!("*Terminal {}*", tb.terminal_id.0));
             updates.push((*buffer_id, name));
         }
@@ -1043,6 +1020,27 @@ impl Window {
                 }
             }
         }
+    }
+
+    /// The automatic tab title of the terminal `terminal_id` in buffer
+    /// `buffer_id`: what runs (its cached foreground process, or its shell's
+    /// place) with the title its program set, as
+    /// [`crate::services::terminal::ShellPlace::tab_title`] combines them;
+    /// `None` when nothing is known.
+    pub(crate) fn auto_terminal_title(
+        &self,
+        buffer_id: BufferId,
+        terminal_id: TerminalId,
+    ) -> Option<String> {
+        let handle = self.terminal_manager.get(terminal_id)?;
+        let osc = handle.state.lock().ok().and_then(|state| {
+            let sanitized = crate::services::terminal_title::sanitize_title(state.title());
+            (!sanitized.is_empty()).then_some(sanitized)
+        });
+        handle.place().tab_title(
+            self.terminal_fg_cache.get(&buffer_id).map(String::as_str),
+            osc.as_deref(),
+        )
     }
 
     /// Open a new terminal in this window: spawn the PTY, create
@@ -1303,6 +1301,8 @@ impl Window {
             HashMap::new()
         };
 
+        // Where a relaying wrapper's shell runs, as the user knows it.
+        let place_label = self.authority().place_name().to_string();
         self.terminal_manager
             .set_program_resume(self.resources.config.terminal.resume_programs);
         let new_id = match self.terminal_manager.spawn(
@@ -1315,6 +1315,7 @@ impl Window {
             // than blanking the scrollback the user still has on screen.
             crate::services::terminal::BackingMode::Continue,
             wrapper,
+            &place_label,
             env_delta,
             extra_env,
         ) {
@@ -3370,45 +3371,6 @@ fn encode_x10_mouse(
     let cb = cb + 32;
 
     Some(vec![0x1b, b'[', b'M', cb, cx, cy])
-}
-
-#[cfg(test)]
-mod title_tests {
-    use super::combine_terminal_title;
-
-    #[test]
-    fn combines_command_and_osc_title() {
-        assert_eq!(
-            combine_terminal_title(Some("python3"), Some("root@host: ~/proj")).as_deref(),
-            Some("python3 \u{2014} root@host: ~/proj")
-        );
-    }
-
-    #[test]
-    fn uses_single_source_when_only_one_present() {
-        assert_eq!(
-            combine_terminal_title(Some("bash"), None).as_deref(),
-            Some("bash")
-        );
-        assert_eq!(
-            combine_terminal_title(None, Some("root@host: ~/proj")).as_deref(),
-            Some("root@host: ~/proj")
-        );
-    }
-
-    #[test]
-    fn does_not_duplicate_command_already_in_osc_title() {
-        // vim sets its own OSC title; don't prepend "vim — … VIM".
-        assert_eq!(
-            combine_terminal_title(Some("vim"), Some("README.md (~/proj) - VIM")).as_deref(),
-            Some("README.md (~/proj) - VIM")
-        );
-    }
-
-    #[test]
-    fn none_when_neither_present() {
-        assert_eq!(combine_terminal_title(None, None), None);
-    }
 }
 
 #[cfg(test)]

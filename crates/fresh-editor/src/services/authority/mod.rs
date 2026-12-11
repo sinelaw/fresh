@@ -158,12 +158,13 @@ pub struct PtyHost(pub Arc<dyn HostPty>);
 /// the colors their panes are drawn in, which the editor draws them in, so
 /// what a program is told is what shows.
 pub trait HostPty: Send + Sync {
-    /// Open a PTY there: it, and the colors its pane is drawn in, kept
-    /// current as they change; `redraw` when they do.
+    /// Open a PTY there for a shell at `place`: it, and the colors its
+    /// pane is drawn in, kept current as they change; `redraw` when they do.
     fn openpty(
         &self,
         size: portable_pty::PtySize,
         redraw: Redraw,
+        place: &crate::services::terminal::ShellPlace,
     ) -> anyhow::Result<(
         portable_pty::PtyPair,
         crate::services::terminal::TerminalColors,
@@ -267,6 +268,10 @@ pub struct AuthorityPayload {
     /// Status-bar / explorer label. Empty = no label rendered.
     #[serde(default)]
     pub display_label: String,
+    /// What a terminal's tab calls where this authority's shells run,
+    /// shorter than the label (a dev container's `name`). None: the label.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub place_name: Option<String>,
     /// Optional host↔remote workspace path mapping. Devcontainer-style
     /// authorities supply both the host workspace path (the editor's
     /// `cwd` at attach time) and the in-container `remoteWorkspaceFolder`
@@ -390,6 +395,9 @@ pub struct Authority {
     /// filesystem's `remote_connection_info()` so disconnect annotations
     /// stay in one place.
     pub display_label: String,
+    /// What a terminal's tab calls where this authority's shells run, when
+    /// they run elsewhere (see [`Self::place_name`]). None: the label.
+    pub place_name: Option<String>,
     /// Host↔remote workspace path mapping for backends where the
     /// workspace is mounted at a different path than its on-host
     /// location. The dev-container authority populates this so LSP
@@ -516,6 +524,16 @@ impl SessionScope {
 }
 
 impl Authority {
+    /// What a terminal's tab calls where this authority's shells run, when
+    /// they run elsewhere: its `place_name` (a dev container's `name`), else
+    /// its label.
+    pub fn place_name(&self) -> &str {
+        self.place_name
+            .as_deref()
+            .filter(|n| !n.trim().is_empty())
+            .unwrap_or(&self.display_label)
+    }
+
     /// Another handle onto this same backend: the same filesystem, spawners,
     /// trust and environment objects (not copies of them). For the editor on
     /// a workspace server in its own process, whose authority is the
@@ -527,6 +545,7 @@ impl Authority {
             long_running_spawner: self.long_running_spawner.clone(),
             terminal_wrapper: self.terminal_wrapper.clone(),
             display_label: self.display_label.clone(),
+            place_name: self.place_name.clone(),
             path_translation: self.path_translation.clone(),
             workspace_trust: self.workspace_trust.clone(),
             env_provider: self.env_provider.clone(),
@@ -705,6 +724,7 @@ impl Authority {
             )),
             terminal_wrapper: TerminalWrapper::host_shell(),
             display_label: String::new(),
+            place_name: None,
             path_translation: None,
             workspace_trust: trust,
             env_provider: env,
@@ -744,6 +764,7 @@ impl Authority {
             long_running_spawner,
             terminal_wrapper: TerminalWrapper::ssh(params, remote_dir),
             display_label: String::new(),
+            place_name: None,
             path_translation: None,
             workspace_trust: trust,
             env_provider: env,
@@ -784,6 +805,7 @@ impl Authority {
             long_running_spawner,
             terminal_wrapper: TerminalWrapper::kube(target, base_env),
             display_label: target.display(),
+            place_name: None,
             path_translation: None,
             workspace_trust: trust,
             env_provider: env,
@@ -948,6 +970,7 @@ impl Authority {
             long_running_spawner,
             terminal_wrapper,
             display_label: payload.display_label,
+            place_name: payload.place_name,
             path_translation,
             workspace_trust: trust,
             env_provider: env,
@@ -1573,6 +1596,7 @@ mod tests {
             spawner: SpawnerSpec::Local,
             terminal_wrapper: TerminalWrapperSpec::HostShell,
             display_label: String::new(),
+            place_name: None,
             path_translation: None,
         };
         let auth = Authority::from_plugin_payload(
@@ -1798,6 +1822,7 @@ mod tests {
                 manages_cwd: true,
             },
             display_label: "Container:abc123".into(),
+            place_name: None,
             path_translation: None,
         };
         let auth = Authority::from_plugin_payload(
@@ -1809,6 +1834,37 @@ mod tests {
         assert_eq!(auth.terminal_wrapper.command, "docker");
         assert!(auth.terminal_wrapper.manages_cwd);
         assert_eq!(auth.display_label, "Container:abc123");
+        // No name of its own: its terminals' tabs read the label.
+        assert_eq!(auth.place_name(), "Container:abc123");
+    }
+
+    /// A payload's `place_name` (a dev container's `name`) is what its
+    /// terminals' tabs call where they run; a blank one is no name.
+    #[test]
+    fn from_plugin_payload_names_its_place() {
+        let payload = |name: Option<&str>| {
+            serde_json::from_value::<AuthorityPayload>(serde_json::json!({
+                "filesystem": {"kind": "local"},
+                "spawner": {"kind": "local"},
+                "terminal_wrapper": {"kind": "host-shell"},
+                "display_label": "Container:abc123",
+                "place_name": name,
+            }))
+            .unwrap()
+        };
+        let place = |name: Option<&str>| {
+            Authority::from_plugin_payload(
+                payload(name),
+                Arc::new(WorkspaceTrust::permissive()),
+                Arc::new(crate::services::env_provider::EnvProvider::inactive()),
+            )
+            .unwrap()
+            .place_name()
+            .to_string()
+        };
+        assert_eq!(place(Some("my-app")), "my-app");
+        assert_eq!(place(Some(" ")), "Container:abc123");
+        assert_eq!(place(None), "Container:abc123");
     }
 
     #[test]
@@ -1844,6 +1900,7 @@ mod tests {
             },
             terminal_wrapper: TerminalWrapperSpec::HostShell,
             display_label: "Container:abc123".into(),
+            place_name: None,
             path_translation: None,
         };
         let auth = Authority::from_plugin_payload(

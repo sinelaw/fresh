@@ -1603,6 +1603,7 @@ mod integration_tests {
                 manages_cwd: true,
             },
             display_label: "Container:cafef00d".into(),
+            place_name: None,
             path_translation: None,
         };
         let startup_auth = Authority::from_plugin_payload(

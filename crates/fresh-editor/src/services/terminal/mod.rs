@@ -81,6 +81,7 @@ pub mod colors;
 pub mod graphics;
 pub mod manager;
 pub mod path_link;
+pub mod place;
 pub mod pty;
 pub mod term;
 #[cfg(windows)]
@@ -89,6 +90,7 @@ pub mod windows_shell;
 pub use colors::{HostColors, PaneColors, TerminalColors, ANSI_PALETTE};
 pub use graphics::{GraphicsBackend, GraphicsHost, ImageAdvertising, ImageDraw, PaintedImage};
 pub use manager::{detect_shell, BackingMode, TerminalId, TerminalIdAllocator, TerminalManager};
+pub use place::{Relay, ShellPlace};
 pub use term::{BackingFile, BackingFileAt, PrependedHead, TerminalCell, TerminalState};
 #[cfg(windows)]
 pub use windows_shell::set_skip_app_execution_alias;

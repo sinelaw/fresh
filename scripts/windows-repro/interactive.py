@@ -15,6 +15,9 @@ and `devcontainer`. Scenarios (sinelaw/fresh#3963):
   build-log       The build log follows its newest line while `up` prints.
   follow-file     A file growing on disk: the view follows the end with the
                   cursor there, stops when it moves off, resumes at the end.
+  terminal-tab    A terminal opened in the container: its tab is named for
+                  the dev container (its `name`), not for the host's
+                  `docker` client.
 
 Usage:
   interactive.py --fresh PATH --fake PATH --lsp-bin DIR [SCENARIO...]
@@ -24,6 +27,7 @@ Exits non-zero when a scenario fails; each failure prints the screen.
 
 import argparse
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -369,10 +373,50 @@ def scenario_follow_file(s):
         term.close()
 
 
+def scenario_terminal_tab(s):
+    ws = s.workspace(
+        "ws-term",
+        '{ "name": "terminal-tab", "image": "mcr.microsoft.com/devcontainers/base:ubuntu" }\n',
+        {},
+    )
+    term = s.launch(ws)
+    try:
+        reopen_in_container(term)
+        trust = trust_if_asked(term)
+        # Attached: the authority's label on the status bar (not the
+        # `Dev Container: <name>` shown before the attach).
+        label = re.compile(r"Container:[0-9a-f]{12}")
+        term.wait("the container authority", lambda t: label.search(t.splitlines()[-1]), each=trust)
+        # The tab is named for the config's `name`, in brackets.
+        place = "[terminal-tab]"
+        time.sleep(2)
+        trust(term.text())
+        term.send("Esc", "Ctrl+P", "Open Terminal")
+        term.wait("Open Terminal in the palette", lambda t: "Open Terminal" in t)
+        term.send("Enter")
+        # The tab bar is the screen's second row (the menu bar is the first;
+        # the shell's prompt, below, holds the workspace's path).
+        def tab_bar(t):
+            return t.splitlines()[1]
+
+        t = term.wait(
+            f"a tab named for the container ({place})",
+            lambda t: place in tab_bar(t) and "docker" not in tab_bar(t).lower(),
+            timeout=60,
+        )
+        print(f"  tab bar: {tab_bar(t).strip()[:120]}")
+    except Failed:
+        print(term.text())
+        raise
+    finally:
+        term.close()
+
+
 SCENARIOS = {
     "lsp-subfolder": scenario_lsp_subfolder,
     "build-log": scenario_build_log,
     "follow-file": scenario_follow_file,
+    "terminal-tab": scenario_terminal_tab,
 }
 
 
