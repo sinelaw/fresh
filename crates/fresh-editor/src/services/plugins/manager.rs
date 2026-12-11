@@ -8,6 +8,7 @@
 use crate::config_io::DirectoryContext;
 use crate::input::command_registry::CommandRegistry;
 use fresh_core::config::PluginConfig;
+use fresh_core::plugin_source::PluginSource;
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{Arc, RwLock};
@@ -183,29 +184,30 @@ impl PluginManager {
         }
     }
 
-    /// Load plugins from a directory with config support.
+    /// Load a source's plugins (a folder of loose plugins, or an installed
+    /// package's entries) with config support.
     /// Returns (errors, discovered_plugins) where discovered_plugins is a map of
     /// plugin name -> PluginConfig with paths populated.
     #[cfg(feature = "plugins")]
     pub fn load_plugins_from_dir_with_config(
         &self,
-        dir: &Path,
+        source: &PluginSource,
         plugin_configs: &HashMap<String, PluginConfig>,
     ) -> (Vec<String>, HashMap<String, PluginConfig>) {
         if let Some(ref manager) = self.inner {
-            return manager.load_plugins_from_dir_with_config(dir, plugin_configs);
+            return manager.load_plugins_from_dir_with_config(source, plugin_configs);
         }
         (Vec::new(), HashMap::new())
     }
 
-    /// Load plugins from a directory with config support (no-op when plugins disabled).
+    /// Load a source's plugins with config support (no-op when plugins disabled).
     #[cfg(not(feature = "plugins"))]
     pub fn load_plugins_from_dir_with_config(
         &self,
-        dir: &Path,
+        source: &PluginSource,
         plugin_configs: &HashMap<String, PluginConfig>,
     ) -> (Vec<String>, HashMap<String, PluginConfig>) {
-        let _ = (dir, plugin_configs);
+        let _ = (source, plugin_configs);
         (Vec::new(), HashMap::new())
     }
 
@@ -225,18 +227,19 @@ impl PluginManager {
         }
     }
 
-    /// Load a single plugin by path.
-    pub fn load_plugin(&self, path: &Path) -> anyhow::Result<()> {
+    /// Load a single plugin by path; `package_dir` is the folder of the
+    /// installed package it is an entry of, if it is one.
+    pub fn load_plugin(&self, path: &Path, package_dir: Option<&Path>) -> anyhow::Result<()> {
         #[cfg(feature = "plugins")]
         {
             self.inner
                 .as_ref()
                 .ok_or_else(|| anyhow::anyhow!("Plugin system not active"))?
-                .load_plugin(path)
+                .load_plugin(path, package_dir)
         }
         #[cfg(not(feature = "plugins"))]
         {
-            let _ = path;
+            let _ = (path, package_dir);
             Ok(())
         }
     }
@@ -435,7 +438,7 @@ impl PluginManager {
     #[cfg(feature = "plugins")]
     pub fn load_plugins_from_dir_with_config_request(
         &self,
-        dir: &Path,
+        source: &PluginSource,
         plugin_configs: &HashMap<String, PluginConfig>,
     ) -> Option<
         fresh_plugin_runtime::thread::oneshot::Receiver<
@@ -443,7 +446,7 @@ impl PluginManager {
         >,
     > {
         self.inner.as_ref().and_then(|m| {
-            m.load_plugins_from_dir_with_config_request(dir, plugin_configs)
+            m.load_plugins_from_dir_with_config_request(source, plugin_configs)
                 .ok()
         })
     }

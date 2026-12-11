@@ -13,6 +13,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use fresh_core::config::PluginConfig;
+use fresh_core::plugin_source::PluginSource;
 
 use crate::view::shell::frame::DockWidthRule;
 
@@ -60,21 +61,33 @@ fn default_true() -> bool {
     true
 }
 
-/// The manifests of every *enabled* plugin found in `dirs`, keyed by plugin
+/// The manifests of every *enabled* plugin found in `sources`, keyed by plugin
 /// name (the stem before `.manifest.json`, as `plugins.<name>` addresses it).
-/// The first directory to name a plugin wins, as with plugin loading; a file
+/// The first source to name a plugin wins, as with plugin loading; a file
 /// that does not parse is logged and skipped.
 pub fn read_manifests(
-    dirs: &[PathBuf],
+    sources: &[PluginSource],
     plugins: &HashMap<String, PluginConfig>,
 ) -> HashMap<String, PluginManifest> {
     let mut out: HashMap<String, PluginManifest> = HashMap::new();
-    for dir in dirs {
-        let Ok(entries) = std::fs::read_dir(dir) else {
-            continue;
+    for source in sources {
+        // A folder's manifests are every one in it; a package's are its
+        // entries' (`main.ts` → `main.manifest.json` beside it).
+        let candidates: Vec<PathBuf> = match source {
+            PluginSource::Folder(dir) => match std::fs::read_dir(dir) {
+                Ok(entries) => entries.flatten().map(|e| e.path()).collect(),
+                Err(_) => continue,
+            },
+            PluginSource::Package { entries, .. } => entries
+                .iter()
+                .filter_map(|entry| {
+                    let stem = entry.file_stem()?.to_str()?;
+                    Some(entry.with_file_name(format!("{stem}{MANIFEST_SUFFIX}")))
+                })
+                .filter(|p| p.is_file())
+                .collect(),
         };
-        for entry in entries.flatten() {
-            let path = entry.path();
+        for path in candidates {
             let Some(name) = manifest_plugin_name(&path) else {
                 continue;
             };
@@ -123,7 +136,10 @@ mod tests {
     #[test]
     fn a_dock_declaration_reads_with_its_defaults() {
         let dir = dir_with(&[("orchestrator.manifest.json", r#"{"chrome":{"dock":{}}}"#)]);
-        let found = read_manifests(&[dir.path().to_path_buf()], &HashMap::new());
+        let found = read_manifests(
+            &[PluginSource::Folder(dir.path().to_path_buf())],
+            &HashMap::new(),
+        );
         let dock = found["orchestrator"].chrome.dock.as_ref().expect("a dock");
         assert!(dock.open, "open by default");
         assert_eq!(dock.open_setting, None);
@@ -151,7 +167,7 @@ mod tests {
                 settings: serde_json::Value::Null,
             },
         );
-        let found = read_manifests(&[dir.path().to_path_buf()], &plugins);
+        let found = read_manifests(&[PluginSource::Folder(dir.path().to_path_buf())], &plugins);
         assert_eq!(found.len(), 1, "{found:?}");
         assert!(!found["orchestrator"].chrome.dock.as_ref().unwrap().open);
     }
@@ -163,7 +179,10 @@ mod tests {
             ("typo.manifest.json", r#"{"chrome":{"dokc":{}}}"#),
             ("good.manifest.json", r#"{}"#),
         ]);
-        let found = read_manifests(&[dir.path().to_path_buf()], &HashMap::new());
+        let found = read_manifests(
+            &[PluginSource::Folder(dir.path().to_path_buf())],
+            &HashMap::new(),
+        );
         assert_eq!(found.keys().collect::<Vec<_>>(), vec!["good"]);
         assert_eq!(found["good"].chrome.dock, None);
     }
@@ -173,7 +192,10 @@ mod tests {
         let a = dir_with(&[("p.manifest.json", r#"{"chrome":{"dock":{"open":false}}}"#)]);
         let b = dir_with(&[("p.manifest.json", r#"{"chrome":{"dock":{"open":true}}}"#)]);
         let found = read_manifests(
-            &[a.path().to_path_buf(), b.path().to_path_buf()],
+            &[
+                PluginSource::Folder(a.path().to_path_buf()),
+                PluginSource::Folder(b.path().to_path_buf()),
+            ],
             &HashMap::new(),
         );
         assert!(!found["p"].chrome.dock.as_ref().unwrap().open);

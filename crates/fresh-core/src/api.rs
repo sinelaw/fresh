@@ -6399,6 +6399,9 @@ pub enum PluginCommand {
     LoadPlugin {
         /// Path to the plugin file (.ts or .js)
         path: PathBuf,
+        /// The folder of the installed package the file is an entry of, if
+        /// it is one: what the plugin's `getPluginDir()` answers.
+        package_dir: Option<PathBuf>,
         /// Callback ID for async response (success/failure)
         callback_id: JsCallbackId,
     },
@@ -7418,6 +7421,20 @@ pub struct LanguagePackConfig {
     #[serde(default)]
     #[ts(optional)]
     pub edit_rules: Option<Vec<EditRule>>,
+
+    /// File extensions that open in this language (e.g. `["toml"]`), as a
+    /// language pack's grammar claims them. The registered config replaces
+    /// the language's whole entry, so a pack passes these again, or its
+    /// files stop being detected as this language.
+    #[serde(default)]
+    #[ts(optional)]
+    pub extensions: Option<Vec<String>>,
+
+    /// Exact file names or path globs that open in this language
+    /// (e.g. `["nginx.conf"]`).
+    #[serde(default)]
+    #[ts(optional)]
+    pub filenames: Option<Vec<String>>,
 }
 
 /// Formatter configuration for language packs

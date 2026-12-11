@@ -12,6 +12,7 @@ use serde::Deserialize;
 use crate::config::LanguageConfig;
 use crate::primitives::grammar::GrammarSpec;
 use crate::types::{LspServerConfig, ProcessLimits};
+pub use fresh_core::plugin_source::PluginSource;
 
 // ── Manifest types ──────────────────────────────────────────────────────
 
@@ -140,6 +141,11 @@ pub struct GrammarManifestConfig {
     /// File extensions this grammar handles (e.g., ["rs", "rust"])
     #[serde(default)]
     pub extensions: Vec<String>,
+
+    /// Exact file names or path globs this grammar handles, for files an
+    /// extension can't single out (e.g. ["nginx.conf"])
+    #[serde(default)]
+    pub filenames: Vec<String>,
 
     /// Regex pattern for shebang/first-line detection
     #[serde(rename = "firstLine", default)]
@@ -311,6 +317,10 @@ impl LanguageManifestConfig {
                     args: f.args.clone(),
                 }),
             edit_rules: Some(self.edit_rules.clone()),
+            // A pack's extensions and file names live on its grammar;
+            // `pack_language_config` adds them.
+            extensions: None,
+            filenames: None,
         }
     }
 
@@ -359,39 +369,47 @@ pub struct PackageScanResult {
     pub lsp_configs: Vec<(String, LspServerConfig)>,
     /// Additional grammar files for the background build
     pub additional_grammars: Vec<GrammarSpec>,
-    /// Bundle plugin directories to add to the plugin loading list
-    pub bundle_plugin_dirs: Vec<PathBuf>,
+    /// The installed packages' plugins, in load order: each plugin
+    /// package (`plugins/packages/*`), then each bundle's plugins. A
+    /// package's plugins are the entry files its manifest names.
+    pub plugin_packages: Vec<PluginSource>,
     /// Bundle theme directories (for theme loader to scan)
     pub bundle_theme_dirs: Vec<PathBuf>,
 }
 
-/// Scan all installed packages and collect configs, grammars, plugin dirs, and theme dirs.
+/// Scan all installed packages and collect configs, grammars, plugins, and theme dirs.
 ///
 /// This replaces the JS `loadInstalledPackages()` function, running synchronously
 /// during editor startup before plugin loading. The scan covers:
+/// - `plugins/packages/` — plugin packages
 /// - `languages/packages/` — language packs with grammar, language config, LSP config
 /// - `bundles/packages/` — bundles with multiple languages, plugins, and themes
 pub fn scan_installed_packages(config_dir: &Path) -> PackageScanResult {
     let mut result = PackageScanResult::default();
 
+    let plugins_dir = config_dir.join("plugins").join("packages");
+    if plugins_dir.is_dir() {
+        scan_plugin_packages(&plugins_dir, &mut result);
+    }
+
     // Scan language packs
-    let languages_dir = config_dir.join("languages/packages");
+    let languages_dir = config_dir.join("languages").join("packages");
     if languages_dir.is_dir() {
         scan_language_packs(&languages_dir, &mut result);
     }
 
     // Scan bundles
-    let bundles_dir = config_dir.join("bundles/packages");
+    let bundles_dir = config_dir.join("bundles").join("packages");
     if bundles_dir.is_dir() {
         scan_bundles(&bundles_dir, &mut result);
     }
 
     tracing::info!(
-        "[package-scan] Found {} language configs, {} LSP configs, {} grammars, {} bundle plugin dirs, {} bundle theme dirs",
+        "[package-scan] Found {} language configs, {} LSP configs, {} grammars, {} plugin packages, {} bundle theme dirs",
         result.language_configs.len(),
         result.lsp_configs.len(),
         result.additional_grammars.len(),
-        result.bundle_plugin_dirs.len(),
+        result.plugin_packages.len(),
         result.bundle_theme_dirs.len(),
     );
 
@@ -436,11 +454,19 @@ fn process_language_pack(
     // Grammar (note: the grammar loader already handles languages/packages/ grammars
     // via load_language_pack_grammars, so we don't add them to additional_grammars here)
 
-    // Language config
-    if let Some(lang_config) = &fresh.language {
-        result
-            .language_configs
-            .push((lang_id.clone(), lang_config.to_language_config(&lang_id)));
+    // Language config. The grammar's extensions go into it too: language
+    // detection maps a file to a `[languages]` key by those extensions, and
+    // without them a pack's files were detected by the grammar's display
+    // name instead (`name:` in the .sublime-syntax, "My Language" in the
+    // scaffold) — so the pack's own LSP server and language settings, which
+    // are keyed by the package name, never applied.
+    if let Some(lang_config) = pack_language_config(
+        &lang_id,
+        fresh.language.as_ref(),
+        fresh.grammar.as_ref(),
+        fresh.lsp.is_some(),
+    ) {
+        result.language_configs.push((lang_id.clone(), lang_config));
     }
 
     // LSP config
@@ -451,21 +477,76 @@ fn process_language_pack(
     }
 }
 
-/// Scan bundles from `bundles/packages/`.
-fn scan_bundles(dir: &Path, result: &mut PackageScanResult) {
-    let entries = match std::fs::read_dir(dir) {
-        Ok(e) => e,
-        Err(e) => {
-            tracing::debug!("[package-scan] Failed to read {:?}: {}", dir, e);
-            return;
-        }
+/// The package folders in `dir`, by name; hidden ones (the registry
+/// index, `.index`) left out.
+fn package_folders(dir: &Path) -> Vec<PathBuf> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        tracing::debug!("[package-scan] Failed to read {:?}", dir);
+        return Vec::new();
     };
+    let mut folders: Vec<PathBuf> = entries
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| {
+            p.is_dir()
+                && p.file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| !n.starts_with('.'))
+        })
+        .collect();
+    folders.sort();
+    folders
+}
 
-    for entry in entries.flatten() {
-        let pkg_dir = entry.path();
-        if !pkg_dir.is_dir() {
+/// Scan plugin packages from `plugins/packages/`. A package's plugin is
+/// the entry file its manifest names; a folder with no `package.json`
+/// (put there by hand) is a folder of loose plugins, as `<config>/plugins`
+/// is.
+fn scan_plugin_packages(dir: &Path, result: &mut PackageScanResult) {
+    for pkg_dir in package_folders(dir) {
+        let manifest_path = pkg_dir.join("package.json");
+        if !manifest_path.is_file() {
+            result.plugin_packages.push(PluginSource::Folder(pkg_dir));
             continue;
         }
+        // An unreadable manifest names no entry; loading every script in
+        // the folder instead could run one that is not a plugin.
+        let Some(manifest) = read_manifest(&manifest_path) else {
+            tracing::warn!(
+                "[package-scan] Not loading the plugin package {:?}: its package.json could not be read",
+                pkg_dir
+            );
+            continue;
+        };
+        let fresh = manifest.fresh.as_ref();
+        let entry = fresh
+            .and_then(|f| f.entry.clone().or_else(|| f.main.clone()))
+            .unwrap_or_else(|| format!("{}.ts", manifest.name));
+        let entries = vec![entry_file(&pkg_dir, &entry)];
+        result.plugin_packages.push(PluginSource::Package {
+            dir: pkg_dir,
+            entries,
+        });
+    }
+}
+
+/// A manifest's plugin entry, as a path: `entry` in the package, or the
+/// `.js` file of that name when a `.ts` entry is absent (a package that
+/// ships its plugin compiled), as the package manager resolves it.
+fn entry_file(pkg_dir: &Path, entry: &str) -> PathBuf {
+    let path = pkg_dir.join(entry);
+    if !path.exists() && path.extension().is_some_and(|e| e == "ts") {
+        let js = path.with_extension("js");
+        if js.exists() {
+            return js;
+        }
+    }
+    path
+}
+
+/// Scan bundles from `bundles/packages/`.
+fn scan_bundles(dir: &Path, result: &mut PackageScanResult) {
+    for pkg_dir in package_folders(dir) {
         let manifest_path = pkg_dir.join("package.json");
         if let Some(manifest) = read_manifest(&manifest_path) {
             process_bundle(&pkg_dir, &manifest, result);
@@ -501,11 +582,15 @@ fn process_bundle(pkg_dir: &Path, manifest: &PackageManifest, result: &mut Packa
             }
         }
 
-        // Language config
-        if let Some(lang_config) = &lang.language {
-            result
-                .language_configs
-                .push((lang.id.clone(), lang_config.to_language_config(&lang.id)));
+        // Language config (with the grammar's extensions; see
+        // `pack_language_config`)
+        if let Some(lang_config) = pack_language_config(
+            &lang.id,
+            lang.language.as_ref(),
+            lang.grammar.as_ref(),
+            lang.lsp.is_some(),
+        ) {
+            result.language_configs.push((lang.id.clone(), lang_config));
         }
 
         // LSP config
@@ -516,21 +601,67 @@ fn process_bundle(pkg_dir: &Path, manifest: &PackageManifest, result: &mut Packa
         }
     }
 
-    // Bundle plugins
-    for plugin in &fresh.plugins {
-        let entry_path = pkg_dir.join(&plugin.entry);
-        // The plugin loader expects the directory, not the entry file
-        if let Some(plugin_dir) = entry_path.parent() {
-            if plugin_dir.is_dir() {
-                result.bundle_plugin_dirs.push(plugin_dir.to_path_buf());
-            }
-        }
+    // Bundle plugins: the entry files the manifest lists, and no other
+    // script in their folders.
+    if !fresh.plugins.is_empty() {
+        result.plugin_packages.push(PluginSource::Package {
+            dir: pkg_dir.to_path_buf(),
+            entries: fresh
+                .plugins
+                .iter()
+                .map(|p| entry_file(pkg_dir, &p.entry))
+                .collect(),
+        });
     }
 
     // Bundle themes — record the bundle directory for the theme loader to scan
     if !fresh.themes.is_empty() {
         result.bundle_theme_dirs.push(pkg_dir.to_path_buf());
     }
+}
+
+/// The `[languages.<id>]` entry a language pack (or a bundle's language)
+/// contributes, or `None` when it contributes nothing a language entry holds.
+///
+/// It carries the pack's `language` settings and the extensions its grammar
+/// claims, so that detection resolves the pack's files to `id` — the key the
+/// pack's LSP server and settings are registered under — whatever the
+/// grammar file happens to call itself. A pack with an LSP server but no
+/// `language` block still gets an entry, so the server has a language to
+/// attach to.
+fn pack_language_config(
+    id: &str,
+    language: Option<&LanguageManifestConfig>,
+    grammar: Option<&GrammarManifestConfig>,
+    has_lsp: bool,
+) -> Option<LanguageConfig> {
+    let extensions: Vec<String> = grammar
+        .map(|g| {
+            g.extensions
+                .iter()
+                .map(|e| e.trim_start_matches('.').to_string())
+                .filter(|e| !e.is_empty())
+                .collect()
+        })
+        .unwrap_or_default();
+    let filenames: Vec<String> = grammar.map(|g| g.filenames.clone()).unwrap_or_default();
+    if language.is_none() && extensions.is_empty() && filenames.is_empty() && !has_lsp {
+        return None;
+    }
+    let mut config = language
+        .map(|l| l.to_language_config(id))
+        .unwrap_or_default();
+    for ext in extensions {
+        if !config.extensions.contains(&ext) {
+            config.extensions.push(ext);
+        }
+    }
+    for name in filenames {
+        if !config.filenames.contains(&name) {
+            config.filenames.push(name);
+        }
+    }
+    Some(config)
 }
 
 /// Read and parse a package.json manifest, returning None on any error.
@@ -557,6 +688,59 @@ fn read_manifest(path: &Path) -> Option<PackageManifest> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A pack's files must detect as the pack's name, not as whatever the
+    /// grammar file calls itself, or the LSP server registered under the
+    /// pack's name never starts.
+    #[test]
+    fn language_pack_config_claims_grammar_extensions() {
+        let dir = tempfile::tempdir().unwrap();
+        let pkg = dir.path().join("languages/packages/toylang");
+        std::fs::create_dir_all(pkg.join("grammars")).unwrap();
+        std::fs::write(
+            pkg.join("package.json"),
+            r#"{
+                "name": "toylang",
+                "type": "language",
+                "fresh": {
+                    "grammar": { "file": "grammars/syntax.sublime-syntax", "extensions": ["toy", ".tl"], "filenames": ["Toyfile"] },
+                    "lsp": { "command": "toylang-lsp" }
+                }
+            }"#,
+        )
+        .unwrap();
+
+        let result = scan_installed_packages(dir.path());
+        let (id, config) = result
+            .language_configs
+            .iter()
+            .find(|(id, _)| id == "toylang")
+            .expect("a grammar + LSP pack contributes a language entry");
+        assert_eq!(id, "toylang");
+        assert_eq!(config.extensions, vec!["toy".to_string(), "tl".to_string()]);
+        assert!(result.lsp_configs.iter().any(|(id, _)| id == "toylang"));
+
+        let languages: std::collections::HashMap<_, _> =
+            result.language_configs.into_iter().collect();
+        assert_eq!(
+            crate::language_detect::detect_language(
+                Path::new("/tmp/demo.toy"),
+                &languages,
+                &crate::model::filesystem::NoopFileSystem,
+            )
+            .as_deref(),
+            Some("toylang")
+        );
+        assert_eq!(
+            crate::language_detect::detect_language(
+                Path::new("/tmp/Toyfile"),
+                &languages,
+                &crate::model::filesystem::NoopFileSystem,
+            )
+            .as_deref(),
+            Some("toylang")
+        );
+    }
 
     #[test]
     fn test_parse_language_pack_manifest() {
@@ -720,7 +904,7 @@ mod tests {
         assert!(result.language_configs.is_empty());
         assert!(result.lsp_configs.is_empty());
         assert!(result.additional_grammars.is_empty());
-        assert!(result.bundle_plugin_dirs.is_empty());
+        assert!(result.plugin_packages.is_empty());
         assert!(result.bundle_theme_dirs.is_empty());
     }
 
@@ -777,6 +961,58 @@ mod tests {
         assert!(result.additional_grammars.is_empty());
     }
 
+    /// A plugin package's plugin is the entry its manifest names (`.js`
+    /// when the `.ts` named is absent), not every script in its folder; a
+    /// folder without a manifest is loose plugins; the registry index is
+    /// not a package.
+    #[test]
+    fn test_scan_plugin_packages() {
+        let temp_dir = tempfile::tempdir().unwrap();
+        let packages = temp_dir.path().join("plugins/packages");
+
+        let named = packages.join("named");
+        std::fs::create_dir_all(&named).unwrap();
+        std::fs::write(
+            named.join("package.json"),
+            r#"{"name": "named", "type": "plugin", "fresh": {"entry": "src/main.ts"}}"#,
+        )
+        .unwrap();
+        std::fs::create_dir_all(named.join("src")).unwrap();
+        std::fs::write(named.join("src/main.ts"), "").unwrap();
+        std::fs::write(named.join("build.js"), "").unwrap();
+
+        let compiled = packages.join("compiled");
+        std::fs::create_dir_all(&compiled).unwrap();
+        std::fs::write(
+            compiled.join("package.json"),
+            r#"{"name": "compiled", "type": "plugin"}"#,
+        )
+        .unwrap();
+        std::fs::write(compiled.join("compiled.js"), "").unwrap();
+
+        let loose = packages.join("loose");
+        std::fs::create_dir_all(&loose).unwrap();
+        std::fs::write(loose.join("loose.ts"), "").unwrap();
+
+        std::fs::create_dir_all(packages.join(".index")).unwrap();
+
+        let result = scan_installed_packages(temp_dir.path());
+        assert_eq!(
+            result.plugin_packages,
+            vec![
+                PluginSource::Package {
+                    dir: compiled.clone(),
+                    entries: vec![compiled.join("compiled.js")],
+                },
+                PluginSource::Folder(loose.clone()),
+                PluginSource::Package {
+                    dir: named.clone(),
+                    entries: vec![named.join("src/main.ts")],
+                },
+            ]
+        );
+    }
+
     #[test]
     fn test_scan_bundle() {
         let temp_dir = tempfile::tempdir().unwrap();
@@ -796,8 +1032,10 @@ mod tests {
         )
         .unwrap();
 
-        // Create a dummy plugin entry
+        // Create a dummy plugin entry, and a script beside it that is not
+        // one (a helper the plugin runs)
         std::fs::write(plugins_dir.join("elixir-plugin.ts"), "// dummy plugin").unwrap();
+        std::fs::write(plugins_dir.join("helper.js"), "// run by node").unwrap();
 
         std::fs::write(
             bundle_dir.join("package.json"),
@@ -850,9 +1088,14 @@ mod tests {
         assert_eq!(result.lsp_configs.len(), 1);
         assert_eq!(result.lsp_configs[0].1.command, "elixir-ls");
 
-        // Bundle plugin directory
-        assert_eq!(result.bundle_plugin_dirs.len(), 1);
-        assert_eq!(result.bundle_plugin_dirs[0], plugins_dir);
+        // Bundle plugins: the listed entry alone, with the bundle's folder
+        assert_eq!(
+            result.plugin_packages,
+            vec![PluginSource::Package {
+                dir: bundle_dir.clone(),
+                entries: vec![plugins_dir.join("elixir-plugin.ts")],
+            }]
+        );
 
         // Bundle theme directory
         assert_eq!(result.bundle_theme_dirs.len(), 1);

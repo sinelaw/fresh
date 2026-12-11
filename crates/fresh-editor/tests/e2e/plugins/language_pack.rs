@@ -455,3 +455,120 @@ const editor = getEditor();
     assert_eq!(harness.editor().active_state().language, "tpack");
     assert_language_settings_apply(&mut harness, "tpack", 3, "pack, after the reload");
 }
+
+/// Write `manifest` (and a one-keyword grammar named `grammar_name` claiming
+/// `ext`) as an installed package under `<config>/<kind>/packages/<name>`.
+fn install_pack_on_disk(
+    config_dir: &std::path::Path,
+    kind: &str,
+    name: &str,
+    grammar_name: &str,
+    ext: &str,
+    manifest: &str,
+) {
+    let dir = config_dir.join(kind).join("packages").join(name);
+    fs::create_dir_all(dir.join("grammars")).unwrap();
+    fs::write(
+        dir.join("grammars/syntax.sublime-syntax"),
+        format!(
+            "%YAML 1.2\n---\nname: {grammar_name}\nscope: source.{name}\nfile_extensions: [{ext}]\n\ncontexts:\n  main:\n    - match: \\b(fn|let)\\b\n      scope: keyword.control.{name}\n"
+        ),
+    )
+    .unwrap();
+    fs::write(dir.join("package.json"), manifest).unwrap();
+}
+
+/// A bundle language whose grammar `name:` differs from the language id
+/// highlights its files after a start. Its grammar is recorded under the
+/// bundle's name, so the language config claiming the extension must still
+/// find it rather than mapping the extension to an empty entry.
+#[test]
+fn test_bundle_language_with_differently_named_grammar_highlights_at_start() {
+    let temp_dir = tempfile::TempDir::new().unwrap();
+    let dir_context = fresh::config_io::DirectoryContext::for_testing(temp_dir.path());
+    install_pack_on_disk(
+        &dir_context.config_dir,
+        "bundles",
+        "xbundle",
+        "JavaScript X",
+        "jx",
+        r#"{
+            "name": "xbundle", "version": "1.0.0", "type": "bundle",
+            "fresh": { "languages": [ {
+                "id": "jsx2",
+                "grammar": { "file": "grammars/syntax.sublime-syntax", "extensions": ["jx"] }
+            } ] }
+        }"#,
+    );
+    let project_root = temp_dir.path().join("project");
+    fs::create_dir_all(&project_root).unwrap();
+    let test_file = project_root.join("demo.jx");
+    fs::write(&test_file, "fn main\nlet x\n").unwrap();
+
+    // The full registry: the default test one has no grammars to load.
+    let mut harness = EditorTestHarness::create(
+        80,
+        24,
+        crate::common::harness::HarnessOptions::new()
+            .with_working_dir(project_root)
+            .with_shared_dir_context(dir_context)
+            .without_empty_plugins_dir()
+            .with_full_grammar_registry(),
+    )
+    .unwrap();
+    harness.open_file(&test_file).unwrap();
+    harness
+        .wait_until(|h| {
+            h.editor().active_state().language == "jsx2"
+                && h.editor().active_state().highlighter.has_highlighting()
+        })
+        .unwrap();
+}
+
+/// A language pack whose grammar also claims a built-in language's
+/// extension does not take that extension's files: they keep the built-in
+/// language (its settings and LSP server). Detection takes the first
+/// language claiming a file in hash-map order, so a shared claim would
+/// otherwise flip between runs.
+#[test]
+fn test_language_pack_does_not_take_a_built_in_extension() {
+    let temp_dir = tempfile::TempDir::new().unwrap();
+    let dir_context = fresh::config_io::DirectoryContext::for_testing(temp_dir.path());
+    install_pack_on_disk(
+        &dir_context.config_dir,
+        "languages",
+        "toml-plus",
+        "toml-plus",
+        "toml",
+        r#"{
+            "name": "toml-plus", "version": "1.0.0", "type": "language",
+            "fresh": { "grammar": { "file": "grammars/syntax.sublime-syntax", "extensions": ["toml", "tomlp"] } }
+        }"#,
+    );
+    let project_root = temp_dir.path().join("project");
+    fs::create_dir_all(&project_root).unwrap();
+    let toml = project_root.join("Cargo.toml");
+    fs::write(&toml, "[package]\n").unwrap();
+    let tomlp = project_root.join("demo.tomlp");
+    fs::write(&tomlp, "fn x\n").unwrap();
+
+    let mut harness = EditorTestHarness::with_shared_dir_context(
+        80,
+        24,
+        Default::default(),
+        project_root,
+        dir_context,
+    )
+    .unwrap();
+    let pack = &harness.config().languages["toml-plus"];
+    assert_eq!(pack.extensions, vec!["tomlp".to_string()]);
+
+    harness.open_file(&toml).unwrap();
+    harness
+        .wait_until(|h| h.editor().active_state().language == "toml")
+        .unwrap();
+    harness.open_file(&tomlp).unwrap();
+    harness
+        .wait_until(|h| h.editor().active_state().language == "toml-plus")
+        .unwrap();
+}

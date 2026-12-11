@@ -77,7 +77,7 @@
     "cmd.install_theme": "Package: Install Theme",
     "cmd.install_theme_desc": "Browse and install themes from the registry",
     "cmd.install_url": "Package: Install from URL",
-    "cmd.install_url_desc": "Install a plugin or theme from a git repository URL",
+    "cmd.install_url_desc": "Install a package from a git URL, a theme file URL or a local folder",
     "cmd.list": "Package: Packages",
     "cmd.list_desc": "Browse and manage installed and available packages",
     "cmd.update_all": "Package: Update All",

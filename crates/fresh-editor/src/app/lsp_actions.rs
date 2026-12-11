@@ -1473,7 +1473,14 @@ impl Editor {
         let running_was_some = running.is_some();
         let result = match &running {
             Some(name) => manager.reload_plugin(name),
-            None => manager.load_plugin(path),
+            None => manager.load_plugin(
+                path,
+                crate::services::plugins::dirs::package_dir_of_entry(
+                    &self.dir_context.config_dir,
+                    path,
+                )
+                .as_deref(),
+            ),
         };
         drop(manager);
 

@@ -43,18 +43,24 @@ Installed and updated packages load immediately, without restarting Fresh.
 
 **Package: Packages** opens the package browser. It lists your installed packages first, then what the registry offers. Packages with a newer version in the registry are marked `↑`.
 
-![The package browser: filter buttons across the top, the registry's packages on the left, and the selected theme's details with an Install action on the right](/images/packages-browser.png)
+![The package browser: Sync and Install from URL at the top right, the search field and filter buttons below them with Themes chosen, the registry's themes on the left, and the selected theme's details with an Install button on the right](/images/packages-browser.png)
 
-- Press `/`, type, and press `Enter` to search. `Tab` moves from the list to the selected package's actions, then the search field, then the filter buttons (**All**, **Installed**, **Plugins**, **Themes**, **Languages**, **Bundles**).
+- Press `/`, type, and press `Enter` to search. `Tab` moves from the list to the selected package's actions, then **Sync**, **Install from URL…**, the search field and the filter buttons (**All**, **Installed**, **Plugins**, **Themes**, **Languages**, **Bundles**). Every button can be clicked too.
 - Press `Enter` on a package to reach its actions: **Install**, **Update** or **Uninstall**.
 - The registry syncs in the background when the browser opens. The **Sync** button fetches the latest package lists on demand.
+- **Install from URL…** installs a package the registry doesn't list (see below).
 
 ### Installing from a URL or Local Directory
 
-**Package: Install from URL** installs a package that isn't in the registry. It accepts:
+**Package: Install from URL**, or the **Install from URL…** button in the package browser, installs a package that isn't in the registry. Paste a URL or type a folder path and press `Enter`:
+
+![The Install from URL dialog: a Source field, examples of each kind of source, and Cancel and Install buttons](/images/packages-install-url.png)
+
+It accepts:
 
 - **A git repository URL**, e.g. `https://github.com/user/fresh-plugin`.
 - **A subdirectory of a repository** (for repositories that hold several packages), using a URL fragment: `https://github.com/user/fresh-plugins#packages/rainbow-brackets`.
+- **A GitHub folder link**, copied from the browser: `https://github.com/sinelaw/fresh-plugins/tree/main/scansion`. Fresh installs that folder from that branch, tag or commit, and **Update** keeps to it.
 - **A single theme file**: a URL ending in `.json`, which is downloaded and installed as a theme.
 - **A local directory** containing a `package.json`, e.g. `~/src/my-plugin` (a `#subdir` fragment works here too). Fresh installs a copy, so run the command again after you change the source.
 

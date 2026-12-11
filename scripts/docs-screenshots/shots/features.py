@@ -35,9 +35,16 @@ SHOTS = [
                                                ("shot", "code-tour-panel"),
                                                # the dock alone: its tab bar down to the status bar
                                                ("crop", (0, 26, 120, TOUR_ROWS - 26)), ("shot", "code-tour-steps")]},
-    # plugins/index.md: the package browser on a theme (needs network to the GitHub registry).
+    # plugins/index.md: the package browser on a theme (needs network to the GitHub registry),
+    # then the Install from URL dialog its header button opens.
     {"id": "packages-browser", "args": ["invoicing/models.py"],
      "steps": [("wait", "class Client")] + palette("Packages")
-     + [("wait", "Registry synced", 90), ("wait", "catppuccin"), ("key", "Down", "Down", "Down"),
-        ("wait", "Catppuccin theme"), ("shot", "packages-browser")]},
+     + [("wait", "Registry synced", 90), ("wait", "catppuccin"),
+        # Tab from the list: the package's action, Sync, Install from URL…,
+        # Search, then the filters All, Installed, Plugins, Themes.
+        ("key", *["Tab"] * 8), ("settle",), ("key", "Return"), ("wait", "Adwaita theme"),
+        ("key", "Down", "Down"), ("wait", "Catppuccin theme"), ("shot", "packages-browser"),
+        # Install from URL… is two stops past the package's action.
+        ("key", "Tab", "Tab", "Tab"), ("settle",), ("key", "Return"), ("wait", "Examples"),
+        ("shot", "packages-install-url")]},
 ]

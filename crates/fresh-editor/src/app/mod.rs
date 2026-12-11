@@ -4923,10 +4923,13 @@ impl SessionLanguages {
     /// Lay these languages under `config`, freshly resolved from disk.
     pub(crate) fn reapply(&self, config: &mut crate::config::Config) {
         for (id, language) in &self.packs {
-            config
-                .languages
-                .entry(id.clone())
-                .or_insert_with(|| language.clone());
+            if config.languages.contains_key(id) {
+                continue;
+            }
+            let language = language
+                .clone()
+                .without_claims_of_others(id, &config.languages);
+            config.languages.insert(id.clone(), language);
         }
         for (id, server) in &self.pack_lsp {
             config

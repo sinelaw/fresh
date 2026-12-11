@@ -230,9 +230,9 @@ globalThis.sample_cmd = function() { editor.setStatus("Sample plugin works!"); }
         .send_key(KeyCode::Enter, KeyModifiers::NONE)
         .unwrap();
 
-    // Wait for the URL prompt to appear
+    // Wait for the install dialog's field
     harness
-        .wait_until(|h| h.screen_to_string().contains("Git URL or local path"))
+        .wait_until(|h| h.screen_to_string().contains("Source: ["))
         .unwrap();
 
     // Enter the local git repo path as the URL
@@ -260,7 +260,7 @@ globalThis.sample_cmd = function() { editor.setStatus("Sample plugin works!"); }
     assert!(
         screen.contains("Install")
             || screen.contains("sample")
-            || screen.contains("Git URL or local path")
+            || screen.contains("Source: [")
             || screen.contains("Failed"),
         "Should show install progress or result. Screen: {}",
         screen
@@ -839,9 +839,9 @@ globalThis.beta_cmd = function() { editor.setStatus("Beta plugin works!"); };
         .send_key(KeyCode::Enter, KeyModifiers::NONE)
         .unwrap();
 
-    // Wait for the URL prompt
+    // Wait for the install dialog's field
     harness
-        .wait_until(|h| h.screen_to_string().contains("Git URL or local path"))
+        .wait_until(|h| h.screen_to_string().contains("Source: ["))
         .unwrap();
 
     // Enter monorepo URL with subpath fragment (note: # for subpath)
@@ -851,14 +851,13 @@ globalThis.beta_cmd = function() { editor.setStatus("Beta plugin works!"); };
         .send_key(KeyCode::Enter, KeyModifiers::NONE)
         .unwrap();
 
-    // Wait for installation to complete
+    // Wait for installation to complete: the dialog closes on success and
+    // says "Install failed" otherwise. (The status message comes before the
+    // dialog closes, and a palette opened in between would lose its keys.)
     harness
         .wait_until(|h| {
             let screen = h.screen_to_string();
-            screen.contains("Installed")
-                || screen.contains("Failed")
-                || screen.contains("already")
-                || screen.contains("activated")
+            !screen.contains("Source: [") || screen.contains("Install failed")
         })
         .unwrap();
 
@@ -1192,9 +1191,9 @@ editor.debug("Bundle test plugin 2 loaded!");
         .send_key(KeyCode::Enter, KeyModifiers::NONE)
         .unwrap();
 
-    // Wait for the URL prompt to appear
+    // Wait for the install dialog's field
     harness
-        .wait_until(|h| h.screen_to_string().contains("Git URL or local path"))
+        .wait_until(|h| h.screen_to_string().contains("Source: ["))
         .unwrap();
 
     // Enter the local bundle directory path (not git, just a local path)
@@ -1204,13 +1203,13 @@ editor.debug("Bundle test plugin 2 loaded!");
         .send_key(KeyCode::Enter, KeyModifiers::NONE)
         .unwrap();
 
-    // Wait for installation to complete
+    // Wait for installation to complete: the dialog closes on success and
+    // says "Install failed" otherwise. (The status message comes before the
+    // dialog closes, and a palette opened in between would lose its keys.)
     harness
         .wait_until(|h| {
             let screen = h.screen_to_string();
-            screen.contains("Installed bundle")
-                || screen.contains("Failed")
-                || screen.contains("already")
+            !screen.contains("Source: [") || screen.contains("Install failed")
         })
         .unwrap();
 
@@ -1898,20 +1897,149 @@ fn run_palette_command(harness: &mut EditorTestHarness, command: &str) {
         .unwrap();
 }
 
-/// Drive `Package: Install from URL` with `url`.
+/// Drive `Package: Install from URL` with `url`, and wait for the install
+/// to finish: the dialog closes when it succeeds and says "Install failed"
+/// when it does not.
+///
+/// The status bar's "Installed and activated" is not the end: the dialog
+/// closes after it, and a palette opened in between loses its keys.
 fn install_from_url(harness: &mut EditorTestHarness, url: &str) {
     run_palette_command(harness, "Package: Install from URL");
+    // The dialog opens with its field focused.
     harness
-        .wait_until(|h| h.screen_to_string().contains("Git URL or local path"))
+        .wait_until(|h| h.screen_to_string().contains("Source: ["))
         .unwrap();
     harness.type_text(url).unwrap();
     harness
         .send_key(KeyCode::Enter, KeyModifiers::NONE)
         .unwrap();
+    harness
+        .wait_until(|h| {
+            let s = h.screen_to_string();
+            !s.contains("Source: [") || s.contains("Install failed")
+        })
+        .unwrap();
+}
+
+/// `Package: Install from URL` is a dialog: on a roomy terminal it shows the
+/// accepted forms as examples; on a small one it drops them for a one-line
+/// hint and still fits. Submitting nothing explains what to enter instead
+/// of closing.
+#[test]
+fn test_pkg_install_url_dialog_fits_the_terminal() {
+    let env = setup_pkg_ui_env("{}");
+    let _guard = env.repo.change_to_repo_dir();
+
+    let mut wide = EditorTestHarness::with_shared_dir_context(
+        120,
+        35,
+        Default::default(),
+        env.repo.path.clone(),
+        env.dir_context.clone(),
+    )
+    .unwrap();
+    run_palette_command(&mut wide, "Package: Install from URL");
+    wide.wait_until(|h| h.screen_to_string().contains("Source: ["))
+        .unwrap();
+    let screen = wide.screen_to_string();
+    assert!(screen.contains("Examples"), "{screen}");
+    assert!(screen.contains("GitHub folder:"), "{screen}");
+    // Nothing was tried, so it says what to enter rather than "failed".
+    wide.send_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
+    wide.wait_until(|h| h.screen_to_string().contains("Paste a git URL"))
+        .unwrap();
+    let screen = wide.screen_to_string();
+    assert!(!screen.contains("Install failed"), "{screen}");
+    assert!(screen.contains("Source: ["), "the dialog stays open");
+    drop(wide);
+
+    let mut small = EditorTestHarness::with_shared_dir_context(
+        50,
+        16,
+        Default::default(),
+        env.repo.path.clone(),
+        env.dir_context.clone(),
+    )
+    .unwrap();
+    run_palette_command(&mut small, "Package: Install from URL");
+    small
+        .wait_until(|h| h.screen_to_string().contains("Source: ["))
+        .unwrap();
+    let screen = small.screen_to_string();
+    assert!(!screen.contains("Examples"), "{screen}");
+    assert!(screen.contains("e.g. github.com/user/repo"), "{screen}");
+    assert!(screen.contains("[ Install ]"), "the buttons fit: {screen}");
 }
 
 /// Text unique to the package browser being on screen (the filter bar).
 const PKG_BROWSER_MARKER: &str = "Bundles";
+
+/// The package browser's header is made of widgets: a click on a filter
+/// button applies that filter and focuses it, and the **Install from URL…**
+/// button, in the browser's Tab order, opens the Install from URL dialog.
+#[test]
+fn test_pkg_browser_header_buttons_work_by_key_and_click() {
+    let env = setup_pkg_ui_env(
+        r#"{
+            "plugin-alpha": {"description": "Alpha plugin", "repository": "https://example.com/alpha", "keywords": []}
+        }"#,
+    );
+    let _guard = env.repo.change_to_repo_dir();
+
+    let mut harness = EditorTestHarness::with_shared_dir_context(
+        120,
+        35,
+        Default::default(),
+        env.repo.path.clone(),
+        env.dir_context.clone(),
+    )
+    .unwrap();
+
+    run_palette_command(&mut harness, "Package: Packages");
+    harness
+        .wait_until(|h| {
+            let s = h.screen_to_string();
+            s.contains(PKG_BROWSER_MARKER) && s.contains("plugin-alpha")
+        })
+        .unwrap();
+    assert!(
+        harness.screen_to_string().contains("Install from URL…"),
+        "the header offers Install from URL. Screen:\n{}",
+        harness.screen_to_string()
+    );
+
+    // A click on Installed filters the list down to what is installed:
+    // nothing, so the registry's package goes away.
+    let (col, row) = harness
+        .find_text_on_screen("[ Installed ]")
+        .expect("the Installed filter button is on screen");
+    harness.mouse_click(col + 2, row).unwrap();
+    harness
+        .wait_until(|h| !h.screen_to_string().contains("plugin-alpha"))
+        .unwrap();
+
+    // The click focused the filter it ran, as Tab would have. Back from
+    // Installed: All, the search field, then Install from URL….
+    assert!(
+        harness.screen_to_string().contains("Enter Filter"),
+        "the clicked filter has focus. Screen:\n{}",
+        harness.screen_to_string()
+    );
+    for _ in 0..3 {
+        harness
+            .send_key(KeyCode::BackTab, KeyModifiers::SHIFT)
+            .unwrap();
+    }
+    harness
+        .wait_until(|h| h.screen_to_string().contains("Enter Install from URL"))
+        .unwrap();
+    harness
+        .send_key(KeyCode::Enter, KeyModifiers::NONE)
+        .unwrap();
+    harness
+        .wait_until(|h| h.screen_to_string().contains("Source: ["))
+        .unwrap();
+}
 
 /// `Package: Install from URL` must upgrade a package that is already
 /// installed, rather than refusing with "already installed", and the running
@@ -2443,4 +2571,252 @@ contexts:
         .unwrap();
     harness.type_text("two").unwrap();
     assert_eq!(harness.get_buffer_content().unwrap(), "# one\n# two\n");
+}
+
+/// An upgrade whose new code fails to load must leave the working version
+/// installed and running. It used to stay on disk, listed as installed and
+/// failing again on every start, while the status bar said the install
+/// failed.
+#[test]
+fn test_pkg_failed_upgrade_keeps_the_previous_version() {
+    let env = setup_pkg_ui_env("{}");
+    let source = env.repo.path.join("pkg-src").join("plugin-beta");
+    write_plugin_package(&source, "plugin-beta", "1.0.0", "Beta", "Beta Version One");
+
+    let _guard = env.repo.change_to_repo_dir();
+    let mut harness = EditorTestHarness::with_shared_dir_context(
+        120,
+        35,
+        Default::default(),
+        env.repo.path.clone(),
+        env.dir_context.clone(),
+    )
+    .unwrap();
+
+    let path = source.display().to_string();
+    install_from_url(&mut harness, &path);
+    harness
+        .wait_until(|h| h.screen_to_string().contains("Installed and activated"))
+        .unwrap();
+
+    // v2 throws as it loads.
+    write_plugin_package(&source, "plugin-beta", "2.0.0", "Beta", "Beta Version Two");
+    let main = source.join("main.ts");
+    let code = fs::read_to_string(&main).unwrap();
+    fs::write(
+        &main,
+        format!("{code}\nthrow new Error(\"beta v2 is broken\");\n"),
+    )
+    .unwrap();
+
+    install_from_url(&mut harness, &path);
+    harness
+        .wait_until(|h| {
+            h.screen_to_string()
+                .contains("Failed to install plugin-beta")
+        })
+        .unwrap();
+    // The reason is shown whole in the install dialog, not only in the
+    // status bar (which has room for a few words of it on a narrow screen),
+    // and the dialog stays open so the source can be corrected.
+    harness
+        .wait_until(|h| {
+            let s = h.screen_to_string();
+            // The reason wraps at the dialog's width; its start is on one row.
+            s.contains("Install failed") && s.contains("beta v2 is")
+        })
+        .unwrap();
+    assert!(harness.screen_to_string().contains("Source: ["));
+    harness.send_key(KeyCode::Esc, KeyModifiers::NONE).unwrap();
+    harness
+        .wait_until(|h| !h.screen_to_string().contains("Install failed"))
+        .unwrap();
+
+    let installed = env.packages_dir.join("plugin-beta").join("package.json");
+    assert!(
+        fs::read_to_string(&installed)
+            .unwrap()
+            .contains("\"1.0.0\""),
+        "the failed upgrade must put v1.0.0 back"
+    );
+
+    // And v1's code is running again.
+    harness
+        .send_key(KeyCode::Char('p'), KeyModifiers::CONTROL)
+        .unwrap();
+    harness.wait_for_prompt().unwrap();
+    harness.type_text("Beta Version").unwrap();
+    harness
+        .wait_until(|h| h.screen_to_string().contains("Beta Version One"))
+        .unwrap();
+    assert!(!harness.screen_to_string().contains("Beta Version Two"));
+}
+
+/// Installing a package from a second source must not silently replace the
+/// same-named package installed from the first; it used to, and reported
+/// the swap as an upgrade.
+#[test]
+fn test_pkg_same_name_from_another_source_is_refused() {
+    let env = setup_pkg_ui_env("{}");
+    let first = env.repo.path.join("pkg-src").join("one").join("gamma");
+    let second = env.repo.path.join("pkg-src").join("two").join("gamma");
+    write_plugin_package(&first, "gamma", "1.0.0", "Gamma", "Gamma From One");
+    write_plugin_package(&second, "gamma", "2.0.0", "Gamma", "Gamma From Two");
+
+    let _guard = env.repo.change_to_repo_dir();
+    let mut harness = EditorTestHarness::with_shared_dir_context(
+        120,
+        35,
+        Default::default(),
+        env.repo.path.clone(),
+        env.dir_context.clone(),
+    )
+    .unwrap();
+
+    install_from_url(&mut harness, &first.display().to_string());
+    harness
+        .wait_until(|h| h.screen_to_string().contains("Installed and activated"))
+        .unwrap();
+
+    install_from_url(&mut harness, &second.display().to_string());
+    harness
+        .wait_until(|h| {
+            h.screen_to_string()
+                .contains("gamma is already installed from")
+        })
+        .unwrap();
+
+    let installed = env.packages_dir.join("gamma").join("package.json");
+    assert!(
+        fs::read_to_string(&installed)
+            .unwrap()
+            .contains("\"1.0.0\""),
+        "the installed package must be left alone"
+    );
+}
+
+/// A bundle of plugins alone (no languages, so no grammars to build) must
+/// finish installing. The install waits for the grammar reload, which was
+/// never answered when there was nothing to build: the status stayed at
+/// "Copying from …" and the plugin never loaded.
+#[test]
+fn test_pkg_install_bundle_with_only_plugins_finishes() {
+    let env = setup_pkg_ui_env("{}");
+    let source = env.repo.path.join("pkg-src").join("only-plugins");
+    let plugins = source.join("plugins");
+    fs::create_dir_all(&plugins).unwrap();
+    fs::write(
+        plugins.join("main.ts"),
+        r#"
+const editor = getEditor();
+globalThis.only_plugins_cmd = function() { editor.setStatus("DIR " + editor.getPluginDir()); };
+editor.registerCommand("Only Plugins: Probe", "e2e probe command", "only_plugins_cmd", null);
+"#,
+    )
+    .unwrap();
+    fs::write(
+        source.join("package.json"),
+        r#"{
+    "name": "only-plugins",
+    "version": "1.0.0",
+    "description": "A bundle with a plugin and nothing else",
+    "type": "bundle",
+    "fresh": { "plugins": [{ "entry": "plugins/main.ts" }] }
+}"#,
+    )
+    .unwrap();
+
+    let _guard = env.repo.change_to_repo_dir();
+    let mut harness = EditorTestHarness::with_shared_dir_context(
+        200,
+        35,
+        Default::default(),
+        env.repo.path.clone(),
+        env.dir_context.clone(),
+    )
+    .unwrap();
+
+    install_from_url(&mut harness, &source.display().to_string());
+    harness
+        .wait_until(|h| h.screen_to_string().contains("Installed bundle"))
+        .unwrap();
+
+    // Its plugin runs, and knows the installed bundle's folder.
+    run_palette_command(&mut harness, "Only Plugins: Probe");
+    let installed = env
+        .dir_context
+        .config_dir
+        .join("bundles")
+        .join("packages")
+        .join("only-plugins");
+    let expected = format!("DIR {}", installed.display());
+    harness
+        .wait_until(|h| h.screen_to_string().contains(&expected))
+        .unwrap();
+}
+
+/// At startup, an installed package's plugins are the entries its manifest
+/// names, not every script in their folders: a bundle's Node helper beside
+/// its plugin was run as a plugin, and failed. And a package's plugin knows
+/// its package's folder: `getPluginDir()` named `plugins/packages/<name>`,
+/// which a bundle is not installed in.
+#[test]
+fn test_installed_packages_load_their_entries_only_and_know_their_folder() {
+    let env = setup_pkg_ui_env("{}");
+    // A script that throws if it is ever run as a plugin.
+    let not_a_plugin = "throw new Error(\"this helper is not a plugin\");\n";
+    let reporter = |cmd: &str| {
+        format!(
+            r#"
+const editor = getEditor();
+globalThis.report_dir_{cmd} = function() {{ editor.setStatus("DIR " + editor.getPluginDir()); }};
+editor.registerCommand("Report Dir: {cmd}", "e2e probe command", "report_dir_{cmd}", null);
+"#
+        )
+    };
+
+    let bundle = env
+        .dir_context
+        .config_dir
+        .join("bundles")
+        .join("packages")
+        .join("probe-bundle");
+    fs::create_dir_all(bundle.join("plugins")).unwrap();
+    fs::write(bundle.join("plugins").join("probe.ts"), reporter("bundle")).unwrap();
+    fs::write(bundle.join("plugins").join("helper.js"), not_a_plugin).unwrap();
+    fs::write(
+        bundle.join("package.json"),
+        r#"{"name": "probe-bundle", "type": "bundle",
+            "fresh": {"plugins": [{"entry": "plugins/probe.ts"}]}}"#,
+    )
+    .unwrap();
+
+    let plugin = env.packages_dir.join("probe-plugin");
+    fs::create_dir_all(&plugin).unwrap();
+    fs::write(plugin.join("main.ts"), reporter("plugin")).unwrap();
+    fs::write(plugin.join("build.js"), not_a_plugin).unwrap();
+    fs::write(
+        plugin.join("package.json"),
+        r#"{"name": "probe-plugin", "type": "plugin", "fresh": {"entry": "main.ts"}}"#,
+    )
+    .unwrap();
+
+    let _guard = env.repo.change_to_repo_dir();
+    // A debug build fails startup on a plugin that throws as it loads.
+    let mut harness = EditorTestHarness::with_shared_dir_context(
+        200,
+        35,
+        Default::default(),
+        env.repo.path.clone(),
+        env.dir_context.clone(),
+    )
+    .unwrap();
+
+    for (cmd, dir) in [("bundle", &bundle), ("plugin", &plugin)] {
+        run_palette_command(&mut harness, &format!("Report Dir: {cmd}"));
+        let expected = format!("DIR {}", dir.display());
+        harness
+            .wait_until(|h| h.screen_to_string().contains(&expected))
+            .unwrap();
+    }
 }

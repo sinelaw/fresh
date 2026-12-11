@@ -803,6 +803,20 @@ impl Editor {
         }
     }
 
+    /// Answer every waiting `reloadGrammars()` call with the registry as it
+    /// is, for a reload that needs no rebuild.
+    fn resolve_grammar_callbacks(&mut self) {
+        #[cfg(feature = "plugins")]
+        for cb_id in self.pending_grammar_callbacks.drain(..) {
+            self.plugin_manager
+                .read()
+                .unwrap()
+                .resolve_callback(cb_id, "null".to_string());
+        }
+        #[cfg(not(feature = "plugins"))]
+        self.pending_grammar_callbacks.clear();
+    }
+
     /// Flush pending grammars: spawn a background rebuild if any ReloadGrammars
     /// commands were received during this command batch.
     ///
@@ -874,6 +888,10 @@ impl Editor {
 
         if self.pending_grammars.is_empty() {
             tracing::debug!("Grammar reload requested but no pending grammars");
+            // Nothing to build, so answer the `reloadGrammars()` calls now:
+            // left pending, a plugin awaiting one waited forever (installing
+            // a bundle with no languages never finished).
+            self.resolve_grammar_callbacks();
             return;
         }
 
@@ -911,15 +929,7 @@ impl Editor {
                 "All pending grammars already loaded, resolving callbacks without rebuild"
             );
             // Resolve callbacks immediately — no rebuild needed
-            #[cfg(feature = "plugins")]
-            for cb_id in self.pending_grammar_callbacks.drain(..) {
-                self.plugin_manager
-                    .read()
-                    .unwrap()
-                    .resolve_callback(cb_id, "null".to_string());
-            }
-            #[cfg(not(feature = "plugins"))]
-            self.pending_grammar_callbacks.clear();
+            self.resolve_grammar_callbacks();
             return;
         }
 

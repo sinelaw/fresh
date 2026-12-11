@@ -2372,6 +2372,13 @@ fn init_package_command(package_type: Option<String>) -> AnyhowResult<()> {
         }
     };
 
+    if matches!(package_type.as_deref(), Some("-h" | "--help" | "help")) {
+        println!("Usage: fresh --cmd init [plugin|theme|language]\n");
+        println!("Creates a new package folder in the current directory, asking for");
+        println!("its name and details. Without a type, asks which kind to create.");
+        return Ok(());
+    }
+
     println!("Fresh Package Initializer");
     println!("=========================\n");
 
@@ -2476,10 +2483,14 @@ fn init_package_command(package_type: Option<String>) -> AnyhowResult<()> {
         "theme" => {
             println!("  2. Edit theme.json to customize colors");
             println!("  3. Validate theme: ./validate.sh (requires: pip install jsonschema)");
+            println!("  4. Try it: in Fresh, Ctrl+P, run \"Package: Install from URL\" and enter");
+            println!("     this directory's full path, then run \"Select Theme\" and pick {name}");
+            println!("     (reinstall from the same path to reload after an edit)");
         }
         "language" => {
             println!("  2. Edit grammars/syntax.sublime-syntax (YAML format)");
             println!("  3. Update package.json with file extensions and LSP command");
+            println!("     (then set lsp.autoStart to true)");
             println!("  4. Validate manifest: ./validate.sh");
             println!("  5. Test it: in Fresh, Ctrl+P, run \"Package: Install from URL\" and enter");
             println!("     this directory's full path (or copy it to");
@@ -2536,6 +2547,13 @@ try:
     with urllib.request.urlopen(schema_url, timeout=5) as resp:
         schema = json.load(resp)
     jsonschema.validate(data, schema)
+    # Fresh ignores a key it doesn't know, so a misspelled or made-up section
+    # would otherwise pass: its colors just never show.
+    unknown = sorted(set(data) - set(schema.get('properties', {})) - {'\$schema'})
+    if unknown:
+        print('✗ theme.json has keys Fresh ignores: ' + ', '.join(unknown))
+        print('  Colors go in the editor, ui, search, diagnostic and syntax sections.')
+        sys.exit(1)
     print('✓ theme.json is valid')
 except urllib.error.URLError:
     print('⚠ Could not fetch schema (URL may not exist yet)')
@@ -2658,15 +2676,8 @@ editor.on("buffer_activated", (args) => {{
 
 ## Installation
 
-Install via Fresh's package manager:
-```
-:pkg install {}
-```
-
-Or install from this repository:
-```
-:pkg install https://github.com/YOUR_USERNAME/{}
-```
+In Fresh, open the command palette (Ctrl+P), run **Package: Install from URL**
+and enter this repository's URL, e.g. `https://github.com/YOUR_USERNAME/{}`.
 
 ## Usage
 
@@ -2683,7 +2694,6 @@ MIT
         } else {
             description
         },
-        name,
         name,
         name
     );
@@ -2835,61 +2845,65 @@ fn create_theme_package(
     // validate.sh - validates both package.json and theme.json
     write_theme_validate_script(dir)?;
 
-    // theme.json - minimal theme with essential colors
+    // theme.json - a dark theme that overrides a few colors of the built-in
+    // one and inherits the rest. Colors live in the `editor`, `ui` and
+    // `syntax` sections (see theme.schema.json); a key Fresh doesn't know is
+    // ignored, so the scaffold must use the real ones. Its `name` is the
+    // package name, which is what Select Theme lists.
     let theme_json = r##"{
-  "name": "My Theme",
-  "colors": {
-    "background": "#1e1e2e",
-    "foreground": "#cdd6f4",
+  "$schema": "https://raw.githubusercontent.com/sinelaw/fresh/main/crates/fresh-editor/plugins/schemas/theme.schema.json",
+  "name": "__NAME__",
+  "extends": "builtin://dark",
+  "editor": {
+    "bg": "#1e1e2e",
+    "fg": "#cdd6f4",
     "cursor": "#f5e0dc",
-    "selection": "#45475a",
-    "line_numbers": "#6c7086",
-    "current_line": "#313244",
-    "status_bar": {
-      "background": "#181825",
-      "foreground": "#cdd6f4"
-    },
-    "syntax": {
-      "keyword": "#cba6f7",
-      "string": "#a6e3a1",
-      "number": "#fab387",
-      "comment": "#6c7086",
-      "function": "#89b4fa",
-      "type": "#f9e2af",
-      "variable": "#cdd6f4",
-      "operator": "#89dceb"
-    }
+    "selection_bg": "#45475a",
+    "current_line_bg": "#313244",
+    "line_number_fg": "#6c7086",
+    "line_number_bg": "#1e1e2e"
+  },
+  "ui": {
+    "status_bar_bg": "#181825",
+    "status_bar_fg": "#cdd6f4"
+  },
+  "syntax": {
+    "keyword": "#cba6f7",
+    "string": "#a6e3a1",
+    "number": "#fab387",
+    "comment": "#6c7086",
+    "function": "#89b4fa",
+    "type": "#f9e2af",
+    "variable": "#cdd6f4",
+    "operator": "#89dceb"
   }
 }
-"##;
+"##
+    .replace("__NAME__", name);
     std::fs::write(dir.join("theme.json"), theme_json)?;
 
     // README.md
     let readme = format!(
-        r#"# {}
+        r#"# {name}
 
-{}
+{description}
 
 ## Installation
 
-Install via Fresh's package manager:
-```
-:pkg install {}
-```
+In Fresh, open the command palette (Ctrl+P), run **Package: Install from URL**
+and enter this package's Git URL, or the full path of this directory while
+you work on it. Reinstall from the same path to reload after an edit.
 
 ## Activation
 
-After installation, activate the theme:
-```
-:theme {}
-```
+Run **Select Theme** from the command palette and pick `{name}`.
 
-Or add to your Fresh config:
-```json
-{{
-  "theme": "{}"
-}}
-```
+## Customizing
+
+`theme.json` extends the built-in dark theme: it sets a few colors in the
+`editor`, `ui` and `syntax` sections and inherits everything else. The
+`$schema` link at its top lists every key, and `./validate.sh` checks the
+file against it.
 
 ## Preview
 
@@ -2899,15 +2913,12 @@ Or add to your Fresh config:
 
 MIT
 "#,
-        name,
-        if description.is_empty() {
+        name = name,
+        description = if description.is_empty() {
             "A Fresh theme."
         } else {
             description
         },
-        name,
-        name,
-        name
     );
     std::fs::write(dir.join("README.md"), readme)?;
 
@@ -2943,7 +2954,7 @@ fn create_language_package(
     "lsp": {
       "command": "language-server",
       "args": ["--stdio"],
-      "autoStart": true
+      "autoStart": false
     }
   }"#,
     )?;
@@ -2951,13 +2962,14 @@ fn create_language_package(
     // validate.sh
     write_validate_script(dir)?;
 
-    // Sublime syntax grammar template (YAML format)
+    // Sublime syntax grammar template (YAML format). Its `name` is the
+    // package name, which Set Language lists.
     let grammar = r#"%YAML 1.2
 ---
 # Sublime syntax file for your language
 # Documentation: https://www.sublimetext.com/docs/syntax.html
-name: My Language
-scope: source.mylang
+name: "__NAME__"
+scope: source.__NAME__
 file_extensions: [ext]
 
 contexts:
@@ -2991,7 +3003,8 @@ contexts:
   numbers:
     - match: \b[0-9]+(\.[0-9]+)?\b
       scope: constant.numeric
-"#;
+"#
+    .replace("__NAME__", name);
     std::fs::write(dir.join("grammars/syntax.sublime-syntax"), grammar)?;
 
     // README.md
@@ -3008,10 +3021,8 @@ contexts:
 
 ## Installation
 
-Install via Fresh's package manager:
-```
-:pkg install {}
-```
+In Fresh, open the command palette (Ctrl+P), run **Package: Install from URL**
+and enter this package's Git URL.
 
 ## Configuration
 
@@ -3027,8 +3038,9 @@ This language pack provides:
 - Auto-indent: enabled
 
 ### LSP Server
-- Command: `language-server --stdio`
-- Auto-start: enabled
+- Command: `language-server --stdio` (a placeholder: put your server here)
+- Auto-start: off. Set `autoStart` to `true` once `command` names a real
+  server; until then Fresh doesn't try to start it.
 
 Update `package.json` to match your language's requirements.
 
@@ -3066,7 +3078,6 @@ MIT
         } else {
             description
         },
-        name
     );
     std::fs::write(dir.join("README.md"), readme)?;
 

@@ -6,6 +6,19 @@ import {
   parseHintString,
   WidgetPanel,
 } from "./lib/index.ts";
+import {
+  button,
+  col,
+  divider,
+  endRow,
+  flexSpacer,
+  FloatingWidgetPanel,
+  label,
+  row,
+  spacer,
+  text,
+  wrappingRow,
+} from "./lib/widgets.ts";
 
 /**
  * Fresh Package Manager Plugin
@@ -166,6 +179,7 @@ interface BundleLanguage {
   grammar?: {
     file: string;
     extensions?: string[];
+    filenames?: string[];
     firstLine?: string;
   };
   /** Language configuration */
@@ -237,6 +251,8 @@ interface PackageManifest {
       file: string;
       /** File extensions (e.g., ["rs", "rust"]) */
       extensions?: string[];
+      /** Exact file names or path globs (e.g., ["nginx.conf"]) */
+      filenames?: string[];
       /** Shebang pattern for detection */
       firstLine?: string;
     };
@@ -283,6 +299,8 @@ interface RegistryEntry {
   latest_version?: string;
   fresh_min_version?: string;
   variants?: string[];
+  /** The registry source this entry was read from (set by `loadRegistry`). */
+  registry_source?: string;
 }
 
 interface RegistryData {
@@ -308,6 +326,8 @@ interface InstalledPackage {
    * installs don't have) it is written by every install path.
    */
   installedFrom?: string;
+  /** The branch, tag or commit it was installed from, when one was named. */
+  installedRef?: string;
 }
 
 interface LockfileEntry {
@@ -394,7 +414,18 @@ async function gitCommand(args: string[]): Promise<CommandResult> {
  */
 function gitErrorMessage(stderr: string, fallback: string): string {
   if (stderr.includes("Could not resolve host")) return "Network error";
-  if (stderr.includes("not found") || stderr.includes("404")) return "Repository not found";
+  // GitHub answers a clone of a repository that does not exist (or that the
+  // user cannot see) by asking for credentials, which git — with prompts
+  // disabled — reports as "could not read Username". That reads like an
+  // authentication bug; what the user needs to hear is that the URL is wrong
+  // or the repository is private.
+  if (
+    stderr.includes("not found") || stderr.includes("404") ||
+    stderr.includes("could not read Username") ||
+    stderr.includes("terminal prompts disabled")
+  ) {
+    return "Repository not found (check the URL; private repositories are not supported)";
+  }
   if (stderr.includes("Authentication") || stderr.includes("403")) {
     return "Access denied (repository may be private)";
   }
@@ -404,6 +435,63 @@ function gitErrorMessage(stderr: string, fallback: string): string {
     if (match) return match[1];
   }
   return lines[0] || fallback;
+}
+
+/**
+ * Whether `str` is a hosting URL typed without its scheme, such as
+ * `github.com/user/repo` — something people paste all the time, and which
+ * used to be treated as a relative path and fail with "Local path not
+ * found". The first component has to look like a host name (it contains a
+ * dot), and no local directory may exist by that name, so a project folder
+ * that happens to be called `my.plugin/` still installs as a path.
+ */
+function looksLikeSchemelessRemote(str: string): boolean {
+  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(str)) return false;
+  const match = str.match(/^([A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+)\/[^\s]+$/);
+  if (!match) return false;
+  const host = match[1];
+  if (fsLocal.fileExists(resolveLocalPath(host))) return false;
+  return true;
+}
+
+/**
+ * Turn a local path as the user typed it into an absolute one: `~/` is the
+ * home directory, and a relative path is relative to the editor's working
+ * directory. `.` and `..` components are folded here rather than left to
+ * the filesystem, because a path that still has a leading `..` in it did
+ * not resolve consistently (a `../pkg` install reported "no package.json"
+ * for a directory that has one).
+ */
+function resolveLocalPath(path: string): string {
+  let p = path;
+  if (p === "~" || p.startsWith("~/")) {
+    const home = editor.getEnv("HOME") || editor.getEnv("USERPROFILE") || "";
+    p = p === "~" ? home : editor.pathJoin(home, p.slice(2));
+  }
+  if (!editor.pathIsAbsolute(p)) {
+    p = editor.pathJoin(editor.getCwd(), p);
+  }
+  return normalizePathComponents(p);
+}
+
+/** Fold `.` and `..` components out of an absolute path. */
+function normalizePathComponents(path: string): string {
+  const sep = path.includes("\\") && !path.includes("/") ? "\\" : "/";
+  // A UNC path (`\\server\share\pkg`) keeps both leading separators.
+  const unc = /^[\\/]{2}[^\\/]/.test(path) ? sep : "";
+  const parts = path.slice(unc.length).split(/[\\/]+/);
+  // A leading "" (POSIX root) or "C:" (Windows drive) is kept as the root.
+  const root = unc + (parts.length > 0 ? parts[0] : "");
+  const out: string[] = [];
+  for (const part of parts.slice(1)) {
+    if (part === "" || part === ".") continue;
+    if (part === "..") {
+      out.pop();
+      continue;
+    }
+    out.push(part);
+  }
+  return root + sep + out.join(sep);
 }
 
 /**
@@ -418,6 +506,9 @@ function isLocalPath(str: string): boolean {
   if (str.startsWith("./") || str.startsWith("../")) return true;
   // Home directory expansion
   if (str.startsWith("~/")) return true;
+  // A scheme-less hosting URL (`github.com/user/repo`) is a remote, unless
+  // there really is a local directory by that name.
+  if (looksLikeSchemelessRemote(str)) return false;
   // Not a URL scheme (http://, https://, git://, ssh://, file://)
   if (!/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(str)) {
     // If it doesn't look like a URL and doesn't contain @, it's probably a path
@@ -456,6 +547,9 @@ function isDirectFileUrl(url: string): boolean {
  * - `https://github.com/user/repo.git#packages/my-plugin` - with .git suffix
  * - `/path/to/local/repo#subdir` - local path with subpath
  * - `/path/to/local/package` - direct local package path
+ *
+ * GitHub folder links (`.../tree/<ref>/<path>`) are turned into the
+ * `#subpath` form by `resolveSource` before they get here.
  * - `https://example.com/path/to/theme.json` - direct file (downloaded over HTTP)
  *
  * The fragment (after #) specifies a subdirectory within the repo.
@@ -476,6 +570,11 @@ function parsePackageUrl(url: string): ParsedPackageUrl {
     }
   } else {
     repoUrl = url;
+  }
+
+  // `github.com/user/repo` means `https://github.com/user/repo`.
+  if (looksLikeSchemelessRemote(repoUrl)) {
+    repoUrl = `https://${repoUrl}`;
   }
 
   // Determine if this is a local path
@@ -503,6 +602,98 @@ function parsePackageUrl(url: string): ParsedPackageUrl {
   }
 
   return { repoUrl, subpath, name, isLocal, isDirectFile };
+}
+
+/**
+ * A GitHub folder link, `https://github.com/<owner>/<repo>/tree/<ref>/<path>`,
+ * as copied from the browser. The ref and the path are not separable by
+ * looking at the link (a branch can be named `release/1.0`), so this only
+ * splits off the repository; `resolveGithubTreeUrl` asks the repository which
+ * leading part of `rest` is a ref.
+ */
+interface GithubTreeUrl {
+  /** `https://github.com/<owner>/<repo>` */
+  repoUrl: string;
+  /** Everything after `/tree/`, without query, fragment or trailing slash. */
+  rest: string;
+}
+
+function githubTreeUrl(url: string): GithubTreeUrl | null {
+  const m = url.trim().match(
+    /^(?:https?:\/\/)?(?:www\.)?github\.com\/([^\/?#]+)\/([^\/?#]+?)(?:\.git)?\/tree\/([^?#]+?)\/*(?:[?#].*)?$/,
+  );
+  if (!m) return null;
+  return { repoUrl: `https://github.com/${m[1]}/${m[2]}`, rest: m[3] };
+}
+
+/** An install source with the git ref it is pinned to, if any. */
+interface ResolvedSource {
+  /** What `parsePackageUrl` understands: `repo`, `repo#subpath`, a path. */
+  url: string;
+  /** A branch, tag or commit to check out instead of the default branch. */
+  ref?: string;
+}
+
+/**
+ * Turn a GitHub folder link into the `repo#subpath` form plus the ref it
+ * names, by matching the start of the link's path against the repository's
+ * actual branches and tags (`git ls-remote`). Other sources pass through.
+ * Answers `null`, having reported why, when the link names no ref.
+ */
+async function resolveSource(url: string, ref?: string): Promise<ResolvedSource | null> {
+  const tree = githubTreeUrl(url);
+  if (!tree) return { url, ref };
+
+  editor.setStatus(`Looking up ${tree.repoUrl}...`);
+  const listed = await gitCommand(["ls-remote", "--heads", "--tags", tree.repoUrl]);
+  if (listed.code !== 0) {
+    packageFailure(`Could not read ${tree.repoUrl}: ${gitErrorMessage(listed.stderr, "git ls-remote failed")}`);
+    return null;
+  }
+  const refs = new Set<string>();
+  for (const line of listed.stdout.split("\n")) {
+    const name = line.split("\t")[1]?.trim();
+    if (!name) continue;
+    const m = name.match(/^refs\/(?:heads|tags)\/(.+?)(?:\^\{\})?$/);
+    if (m) refs.add(m[1]);
+  }
+
+  const parts = tree.rest.split("/").filter(p => p !== "");
+  const matches: { ref: string; subpath: string }[] = [];
+  for (let i = 1; i <= parts.length; i++) {
+    const candidate = parts.slice(0, i).join("/");
+    if (refs.has(candidate)) matches.push({ ref: candidate, subpath: parts.slice(i).join("/") });
+  }
+  // A commit link (GitHub's permalinks) names the commit itself.
+  if (matches.length === 0 && /^[0-9a-f]{40}$/.test(parts[0] ?? "")) {
+    matches.push({ ref: parts[0], subpath: parts.slice(1).join("/") });
+  }
+  if (matches.length !== 1) {
+    packageFailure(matches.length === 0
+      ? `${tree.repoUrl} has no branch or tag matching the start of "${tree.rest}"`
+      : `"${tree.rest}" is ambiguous in ${tree.repoUrl}: it could start with ` +
+        matches.map(m => `"${m.ref}"`).join(" or ") +
+        `. Use ${tree.repoUrl}#<folder> instead.`);
+    return null;
+  }
+  const { ref: treeRef, subpath } = matches[0];
+  return { url: subpath ? `${tree.repoUrl}#${subpath}` : tree.repoUrl, ref: treeRef };
+}
+
+/**
+ * Check out `ref` (a branch, tag or commit) in a fresh clone. Fetches just
+ * that ref, so it works on the shallow clone the installers make.
+ */
+async function checkoutRef(cloneDir: string, ref: string): Promise<string | null> {
+  const fetched = await gitCommand(["-C", cloneDir, "fetch", "--depth", "1", "origin", ref]);
+  if (fetched.code !== 0) {
+    return `Could not fetch ${ref}: ${gitErrorMessage(fetched.stderr, "git fetch failed")}`;
+  }
+  const checkedOut = await gitCommand(["-C", cloneDir, "checkout", "--detach", "FETCH_HEAD"]);
+  if (checkedOut.code !== 0) {
+    return `Could not check out ${ref}: ${gitErrorMessage(checkedOut.stderr, "git checkout failed")}`;
+  }
+  return null;
 }
 
 /**
@@ -579,11 +770,7 @@ async function syncRegistry(): Promise<void> {
       if (result.code === 0) {
         synced++;
       } else {
-        const errorMsg = result.stderr.includes("Could not resolve host")
-          ? "Network error"
-          : result.stderr.includes("Authentication") || result.stderr.includes("403")
-          ? "Authentication failed (check if repo is public)"
-          : result.stderr.split("\n")[0] || "Unknown error";
+        const errorMsg = gitErrorMessage(result.stderr, "Unknown error");
         errors.push(`${source}: ${errorMsg}`);
         editor.warn(`[pkg] Failed to update registry ${source}: ${result.stderr}`);
       }
@@ -594,13 +781,7 @@ async function syncRegistry(): Promise<void> {
       if (result.code === 0) {
         synced++;
       } else {
-        const errorMsg = result.stderr.includes("Could not resolve host")
-          ? "Network error"
-          : result.stderr.includes("not found") || result.stderr.includes("404")
-          ? "Repository not found"
-          : result.stderr.includes("Authentication") || result.stderr.includes("403")
-          ? "Authentication failed (check if repo is public)"
-          : result.stderr.split("\n")[0] || "Unknown error";
+        const errorMsg = gitErrorMessage(result.stderr, "Unknown error");
         errors.push(`${source}: ${errorMsg}`);
         editor.warn(`[pkg] Failed to clone registry ${source}: ${result.stderr}`);
       }
@@ -649,7 +830,15 @@ function loadRegistry(type: "plugins" | "themes" | "languages"): RegistryData {
 
     editor.debug(`[pkg] data loaded: ${data ? 'yes' : 'no'}, packages: ${data?.packages ? Object.keys(data.packages).length : 0}`);
     if (data?.packages) {
-      Object.assign(merged.packages, data.packages);
+      // Earlier sources win. The official registry is listed first by
+      // default, so a second registry cannot shadow one of its packages by
+      // reusing the name — which used to make an installed official package
+      // show an "update" pointing at somebody else's repository.
+      for (const [name, entry] of Object.entries(data.packages)) {
+        if (!(name in merged.packages)) {
+          merged.packages[name] = { ...entry, registry_source: source };
+        }
+      }
     }
   }
 
@@ -750,6 +939,7 @@ function getInstalledPackages(type: "plugin" | "theme" | "language" | "bundle"):
           repository?: string;
           subpath?: string;
           installed_from?: string;
+          ref?: string;
         }>(freshSourcePath);
         if (freshSource?.local_path) {
           localSource = freshSource.local_path;
@@ -776,6 +966,7 @@ function getInstalledPackages(type: "plugin" | "theme" | "language" | "bundle"):
           manifest: manifest ?? undefined,
           localSource,
           installedFrom,
+          installedRef: freshSource?.ref,
         });
       }
     }
@@ -826,9 +1017,11 @@ function validatePackage(packageDir: string, packageName: string): ValidationRes
 
   // Check package.json exists
   if (!fsLocal.fileExists(manifestPath)) {
+    // Not the path: for a remote install it is a staging directory that is
+    // gone by the time anyone reads this.
     return {
       valid: false,
-      error: `Missing package.json - expected at ${manifestPath}`
+      error: "No package.json at the top of the package"
     };
   }
 
@@ -877,22 +1070,14 @@ function validatePackage(packageDir: string, packageName: string): ValidationRes
 
   // For plugins, validate entry file exists
   if (manifest.type === "plugin") {
-    const entryFile = manifest.fresh?.entry || manifest.fresh?.main || `${manifest.name}.ts`;
-    const entryPath = editor.pathJoin(packageDir, entryFile);
-
-    if (!fsLocal.fileExists(entryPath)) {
-      // Try .js as fallback
-      const jsEntryPath = entryPath.replace(/\.ts$/, ".js");
-      if (fsLocal.fileExists(jsEntryPath)) {
-        return { valid: true, manifest, entryPath: jsEntryPath };
-      }
-
+    const entryPath = pluginEntryPath(packageDir, manifest);
+    if (!entryPath) {
+      const entryFile = manifest.fresh?.entry || manifest.fresh?.main || `${manifest.name}.ts`;
       return {
         valid: false,
         error: `Missing entry file '${entryFile}' - check fresh.entry in package.json`
       };
     }
-
     return { valid: true, manifest, entryPath };
   }
 
@@ -1008,10 +1193,21 @@ function installedVersion(packageDir: string): string | null {
 async function unloadPluginsUnder(packageDir: string): Promise<void> {
   const loadedPlugins = await editor.listPlugins();
   for (const plugin of loadedPlugins) {
-    if (plugin.path.startsWith(packageDir)) {
+    if (isInsideDir(plugin.path, packageDir)) {
       await editor.unloadPlugin(plugin.name).catch(() => {});
     }
   }
+}
+
+/**
+ * Whether `path` is `dir` or lies under it. A bare `startsWith` also matched
+ * siblings sharing a prefix: removing `calc` unloaded `calculator`.
+ */
+function isInsideDir(path: string, dir: string): boolean {
+  const trimmed = dir.replace(/[\\/]+$/, "");
+  return path === trimmed
+    || path.startsWith(trimmed + "/")
+    || path.startsWith(trimmed + "\\");
 }
 
 /**
@@ -1071,7 +1267,8 @@ function installedStatus(
   if (previousVersion === version) {
     return `Reinstalled ${packageName} v${version}`;
   }
-  return `Upgraded ${packageName} ${previousVersion} → ${version}`;
+  const verb = compareVersions(version, previousVersion) < 0 ? "Downgraded" : "Upgraded";
+  return `${verb} ${packageName} ${previousVersion} → ${version}`;
 }
 
 /**
@@ -1091,7 +1288,217 @@ let lastPackageError: string | null = null;
 function packageFailure(message: string): false {
   lastPackageError = message;
   editor.setStatus(message);
+  // The status bar truncates and is overwritten; the log keeps the whole
+  // message.
+  editor.warn(`[pkg] ${message}`);
   return false;
+}
+
+/**
+ * A normalized identity for an install source, so that two spellings of one
+ * source (`github.com/u/r`, `https://github.com/u/r.git/`; `./pkg`, `pkg`)
+ * compare equal and two different sources do not.
+ */
+function sourceKey(source: string): string {
+  const parsed = parsePackageUrl(source.trim());
+  if (parsed.isLocal) {
+    const base = resolveLocalPath(parsed.repoUrl);
+    return parsed.subpath
+      ? normalizePathComponents(editor.pathJoin(base, parsed.subpath))
+      : base;
+  }
+  const repo = parsed.repoUrl
+    .replace(/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//, "")
+    // `git@github.com:u/r` and `ssh://git@github.com/u/r` name the same
+    // repository as `https://github.com/u/r`.
+    .replace(/^[^@/]+@/, "")
+    .replace(/^([^/:]+):(?!\d+\/)/, "$1/")
+    .replace(/\/+$/, "")
+    .replace(/\.git$/, "")
+    .toLowerCase();
+  return parsed.subpath ? `${repo}#${parsed.subpath}` : repo;
+}
+
+/** What `.fresh-source.json` records about where a package came from. */
+interface FreshSource {
+  local_path?: string;
+  original_url?: string;
+  url?: string;
+  repository?: string;
+  subpath?: string;
+  installed_from?: string;
+}
+
+/**
+ * The source key of the package installed at `packageDir`, or `null` when
+ * it left no record of where it came from.
+ */
+function installedSourceKey(packageDir: string): string | null {
+  const recorded = readJsonFile<FreshSource>(editor.pathJoin(packageDir, ".fresh-source.json"));
+  if (!recorded) return null;
+  // A local install records the resolved directory it copied; older
+  // versions recorded it as typed, so resolve it again.
+  if (recorded.local_path) return resolveLocalPath(recorded.local_path);
+  const from = recorded.installed_from || recorded.original_url || recorded.url
+    || (recorded.repository && recorded.subpath
+      ? `${recorded.repository}#${recorded.subpath}`
+      : recorded.repository);
+  return from ? sourceKey(from) : null;
+}
+
+/**
+ * Refuse to install `packageName` from `source` over a package of the same
+ * name that came from somewhere else.
+ *
+ * Without this a local directory or a second registry that happened to reuse
+ * a name silently replaced the installed package — reported as an "upgrade"
+ * even when it went from 1.0.0 to 0.0.1 — and the next Update quietly put
+ * the original back. Re-installing from the same source (which is all Update
+ * does) is unaffected. Returns the message to show, or `null` to go ahead.
+ */
+function sourceConflict(kind: PackageKind, packageName: string, source: string): string | null {
+  const dir = installedDirFor(kind, packageName);
+  if (!fsLocal.fileExists(dir)) return null;
+  const existing = installedSourceKey(dir);
+  if (existing === null || existing === sourceKey(source)) return null;
+  return `${packageName} is already installed from ${existing}. ` +
+    `Uninstall it first to install ${packageName} from ${source}.`;
+}
+
+/** What `publishPackage` needs to put a validated, staged package in place. */
+interface PublishArgs {
+  staging: Scratch;
+  /** For a package in a subdirectory of the staging tree; `""` otherwise. */
+  subpath: string;
+  kind: PackageKind;
+  packageName: string;
+  manifest: PackageManifest | undefined;
+  previousVersion: string | null;
+}
+
+/**
+ * Load what was just installed: a plugin's entry, a theme reload, a language
+ * pack, a bundle. Answers the error, or `null` when it came up.
+ */
+async function activatePackage(
+  kind: PackageKind,
+  targetDir: string,
+  manifest: PackageManifest | undefined,
+  entryPath: string | undefined,
+): Promise<string | null> {
+  try {
+    if (kind === "plugin" && entryPath) {
+      if (!await editor.loadPlugin(entryPath, targetDir)) return "the plugin did not load";
+    } else if (kind === "theme") {
+      editor.reloadThemes();
+    } else if (kind === "language" && manifest) {
+      await loadLanguagePack(targetDir, manifest);
+    } else if (kind === "bundle" && manifest) {
+      await loadBundle(targetDir, manifest);
+    }
+  } catch (e) {
+    return String(e).replace(/^Error:\s*/, "");
+  }
+  return null;
+}
+
+/**
+ * Replace any installed copy with the staged package, load it, and report.
+ *
+ * A package that installs but then fails to load (a syntax error in a
+ * plugin, a bundle plugin that throws) is not left behind: it used to stay
+ * on disk, listed with a ✓ and failing again on every start, while the
+ * status bar said "Install failed". The previous copy is kept in a staging
+ * directory until the new one has loaded, so a failed upgrade puts the
+ * working version back instead of leaving nothing.
+ */
+async function publishPackage(a: PublishArgs): Promise<boolean> {
+  const targetDir = installedDirFor(a.kind, a.packageName);
+  // Whether a copy is installed, not whether it has a version: a manifest
+  // without `version` is still a working install to keep.
+  const replacing = fsLocal.fileExists(targetDir);
+  const backup = replacing ? scratchFromDirectory(targetDir) : null;
+
+  if (replacing) {
+    // Unload before replacing: files deleted under a loaded plugin
+    // leave the old copy running for the rest of the session.
+    await unloadPluginsUnder(targetDir);
+  }
+  if (!installStaged(a.staging, a.kind, a.packageName, a.subpath)) {
+    // The staging token is only spent by a successful install.
+    discardScratch(backup, a.staging);
+    packageFailure(`Failed to install ${a.packageName}: could not move package to target directory`);
+    return false;
+  }
+
+  // The entry is looked up again in the installed copy, by the rule
+  // validation used on the staged one. Rewriting the staged path's prefix
+  // instead missed on Windows, where the two directories can be spelled
+  // differently (separators, 8.3 short names), and loaded the staged copy.
+  const entryPath = a.kind === "plugin" && a.manifest
+    ? pluginEntryPath(targetDir, a.manifest)
+    : undefined;
+  const loadError = await activatePackage(a.kind, targetDir, a.manifest, entryPath);
+  if (loadError !== null) {
+    await unloadPluginsUnder(targetDir);
+    let outcome = "it was not installed";
+    if (backup && installStaged(backup, a.kind, a.packageName, "")) {
+      const restored = readJsonFile<PackageManifest>(editor.pathJoin(targetDir, "package.json"));
+      const restoredEntry = restored?.type === "plugin"
+        ? pluginEntryPath(targetDir, restored)
+        : undefined;
+      await activatePackage(a.kind, targetDir, restored ?? undefined, restoredEntry);
+      outcome = a.previousVersion !== null ? `kept v${a.previousVersion}` : "kept the previous copy";
+    } else {
+      discardScratch(backup);
+      if (editor.uninstallPackage(a.kind, packageDirName(a.packageName))) {
+        outcome = "it was not installed";
+      } else {
+        // Removal goes through the system trash, which may not exist.
+        outcome = `it could not be removed; uninstall it or delete ${targetDir}`;
+      }
+      if (a.kind === "theme") editor.reloadThemes();
+    }
+    packageFailure(`Failed to install ${a.packageName}: ${loadError} (${outcome})`);
+    return false;
+  }
+  discardScratch(backup);
+
+  const newVersion = a.manifest?.version ?? "unknown";
+  const action = a.kind === "plugin" ? "Installed and activated"
+    : a.kind === "theme" ? "Installed theme"
+    : a.kind === "language" ? "Installed language pack"
+    : "Installed bundle";
+  editor.setStatus(installedStatus(action, a.packageName, a.previousVersion, newVersion));
+  return true;
+}
+
+/**
+ * Load an installed package's plugin code again, for one that is not
+ * running: it failed when Fresh started, where the error only reached the
+ * log. A failure now is reported like any other, on screen.
+ */
+async function loadInstalledPackage(pkg: InstalledPackage): Promise<boolean> {
+  const manifest = pkg.manifest;
+  if (!manifest) return packageFailure(`${pkg.name} has no readable package.json`);
+  const kind: PackageKind = pkg.type === "bundle" ? "bundle" : "plugin";
+  const entryPath = kind === "plugin" ? pluginEntryPath(pkg.path, manifest) : undefined;
+  if (kind === "plugin" && !entryPath) {
+    return packageFailure(`${pkg.name} has no entry file (fresh.entry in its package.json)`);
+  }
+  const err = await activatePackage(kind, pkg.path, manifest, entryPath);
+  if (err) return packageFailure(`${pkg.name} did not load: ${err}`);
+  editor.setStatus(`Loaded ${pkg.name}`);
+  return true;
+}
+
+/** The entry file of an installed plugin package, `.js` fallback included. */
+function pluginEntryPath(packageDir: string, manifest: PackageManifest): string | undefined {
+  const entryFile = manifest.fresh?.entry || manifest.fresh?.main || `${manifest.name}.ts`;
+  const entryPath = editor.pathJoin(packageDir, entryFile);
+  if (fsLocal.fileExists(entryPath)) return entryPath;
+  const jsEntryPath = entryPath.replace(/\.ts$/, ".js");
+  return fsLocal.fileExists(jsEntryPath) ? jsEntryPath : undefined;
 }
 
 /**
@@ -1110,8 +1517,14 @@ async function installPackage(
   url: string,
   name?: string,
   _type?: "plugin" | "theme" | "language" | "bundle",  // Ignored - type is auto-detected from manifest
-  version?: string
+  version?: string,
+  ref?: string
 ): Promise<boolean> {
+  // A GitHub folder link becomes `repo#subpath` pinned to the link's ref.
+  const resolved = await resolveSource(url, ref);
+  if (!resolved) return false;
+  url = resolved.url;
+  ref = resolved.ref;
   const parsed = parsePackageUrl(url);
   const packageName = name || parsed.name;
 
@@ -1125,10 +1538,10 @@ async function installPackage(
     return await installFromDirectFile(parsed.repoUrl, packageName);
   } else if (parsed.subpath) {
     // Remote monorepo installation: clone to temp, copy subdirectory
-    return await installFromMonorepo(parsed, packageName, version);
+    return await installFromMonorepo(parsed, packageName, version, ref);
   } else {
     // Standard git installation: clone directly
-    return await installFromRepo(parsed.repoUrl, packageName, version);
+    return await installFromRepo(parsed.repoUrl, packageName, version, ref);
   }
 }
 
@@ -1215,6 +1628,12 @@ async function installFromDirectFile(
   // Sanitize for use as a directory name.
   const safeName = packageDirName(packageName);
   const targetDir = installedDirFor("theme", safeName);
+  const conflict = sourceConflict("theme", safeName, url);
+  if (conflict) {
+    packageFailure(conflict);
+    discardScratch(download);
+    return false;
+  }
   // Remembered before anything is replaced so the finished install can
   // report an upgrade; `null` when this is a first install.
   const previousVersion = fsLocal.fileExists(targetDir)
@@ -1282,7 +1701,8 @@ async function installFromDirectFile(
 async function installFromRepo(
   repoUrl: string,
   packageName: string,
-  version?: string
+  version?: string,
+  ref?: string
 ): Promise<boolean> {
   // Clone into a staging directory first to detect package type. `git clone`
   // is happy with an existing empty directory, which is what the editor hands
@@ -1309,6 +1729,15 @@ async function installFromRepo(
     return false;
   }
 
+  if (ref) {
+    const refError = await checkoutRef(tempDir, ref);
+    if (refError) {
+      packageFailure(`Failed to install ${packageName}: ${refError}`);
+      discardScratch(staging);
+      return false;
+    }
+  }
+
   // Checkout specific version if requested
   if (version && version !== "latest") {
     const checkoutResult = await checkoutVersion(tempDir, version);
@@ -1320,8 +1749,15 @@ async function installFromRepo(
   // Validate package structure
   const validation = validatePackage(tempDir, packageName);
   if (!validation.valid) {
-    editor.warn(`[pkg] Invalid package '${packageName}': ${validation.error}`);
-    packageFailure(`Failed to install ${packageName}: ${validation.error}`);
+    // Before reading a manifest the name is only a guess from the URL
+    // ("plugins" for `.../fresh-plugins`), so name the URL instead. A repo
+    // with no manifest at its root is usually a collection of packages.
+    const noManifest = !fsLocal.fileExists(editor.pathJoin(tempDir, "package.json"));
+    const message = noManifest
+      ? `${repoUrl} has no package.json at its root. If it holds several packages, ` +
+        `add the package's folder after a #, e.g. ${repoUrl}#my-package`
+      : `Failed to install ${packageName}: ${validation.error}`;
+    packageFailure(message);
     discardScratch(staging);
     return false;
   }
@@ -1334,6 +1770,13 @@ async function installFromRepo(
   // Determine correct target directory based on actual package type
   const kind = packageKind(manifest?.type);
   const correctTargetDir = installedDirFor(kind, packageName);
+
+  const conflict = sourceConflict(kind, packageName, repoUrl);
+  if (conflict) {
+    packageFailure(conflict);
+    discardScratch(staging);
+    return false;
+  }
 
   // An existing installation is an upgrade, not a dead end. The clone
   // above is already fetched and validated, so replacing the old copy
@@ -1348,42 +1791,18 @@ async function installFromRepo(
   await writeJsonFile(editor.pathJoin(tempDir, ".fresh-source.json"), {
     repository: repoUrl,
     installed_from: repoUrl,
+    ...(ref ? { ref } : {}),
     installed_at: new Date().toISOString()
   });
 
-  if (previousVersion !== null) {
-    // Unload before replacing: files deleted under a loaded plugin
-    // leave the old copy running for the rest of the session.
-    await unloadPluginsUnder(correctTargetDir);
-  }
-
-  if (!installStaged(staging, kind, packageName)) {
-    packageFailure(`Failed to install ${packageName}: could not move package to target directory`);
-    discardScratch(staging);
-    return false;
-  }
-
-  const newVersion = manifest?.version ?? "unknown";
-
-  // Dynamically load plugins, reload themes, load language packs, or load bundles
-  if (manifest?.type === "plugin" && validation.entryPath) {
-    // Update entry path to new location
-    const newEntryPath = validation.entryPath.replace(tempDir, correctTargetDir);
-    await editor.loadPlugin(newEntryPath);
-    editor.setStatus(installedStatus("Installed and activated", packageName, previousVersion, newVersion));
-  } else if (manifest?.type === "theme") {
-    editor.reloadThemes();
-    editor.setStatus(installedStatus("Installed theme", packageName, previousVersion, newVersion));
-  } else if (manifest?.type === "language") {
-    await loadLanguagePack(correctTargetDir, manifest);
-    editor.setStatus(installedStatus("Installed language pack", packageName, previousVersion, newVersion));
-  } else if (manifest?.type === "bundle") {
-    await loadBundle(correctTargetDir, manifest);
-    editor.setStatus(installedStatus("Installed bundle", packageName, previousVersion, newVersion));
-  } else {
-    editor.setStatus(installedStatus("Installed", packageName, previousVersion, newVersion));
-  }
-  return true;
+  return await publishPackage({
+    staging,
+    subpath: "",
+    kind,
+    packageName,
+    manifest,
+    previousVersion,
+  });
 }
 
 /**
@@ -1399,18 +1818,14 @@ async function installFromLocalPath(
   parsed: ParsedPackageUrl,
   packageName: string
 ): Promise<boolean> {
-  // Resolve the full source path
-  let sourcePath = parsed.repoUrl;
-
-  // Handle home directory expansion
-  if (sourcePath.startsWith("~/")) {
-    const home = editor.getEnv("HOME") || editor.getEnv("USERPROFILE") || "";
-    sourcePath = editor.pathJoin(home, sourcePath.slice(2));
-  }
+  // Resolve the full source path: `~/`, relative to the working directory,
+  // `.` and `..` folded. A relative path used to reach the filesystem as
+  // typed, and `../pkg` found the directory but not its package.json.
+  let sourcePath = resolveLocalPath(parsed.repoUrl);
 
   // If there's a subpath, append it
   if (parsed.subpath) {
-    sourcePath = editor.pathJoin(sourcePath, parsed.subpath);
+    sourcePath = normalizePathComponents(editor.pathJoin(sourcePath, parsed.subpath));
   }
 
   // Check if source exists
@@ -1433,12 +1848,27 @@ async function installFromLocalPath(
     return false;
   }
 
+  // Validate the source before its name is used for anything: a manifest
+  // without `name` used to reach the install-path code and die there with
+  // "cannot read property 'replace' of undefined".
+  const sourceValidation = validatePackage(sourcePath, manifest.name ?? packageName);
+  if (!sourceValidation.valid) {
+    packageFailure(`Failed to install from ${sourcePath}: ${sourceValidation.error}`);
+    return false;
+  }
+
   // Use manifest name as the authoritative package name
   packageName = manifest.name;
 
   // Determine correct target directory based on actual package type
   const kind = packageKind(manifest.type);
   const correctTargetDir = installedDirFor(kind, packageName);
+
+  const conflict = sourceConflict(kind, packageName, sourcePath);
+  if (conflict) {
+    packageFailure(conflict);
+    return false;
+  }
 
   // An existing installation is an upgrade, not a dead end.
   const previousVersion = fsLocal.fileExists(correctTargetDir)
@@ -1460,53 +1890,29 @@ async function installFromLocalPath(
   // Validate package structure
   const validation = validatePackage(stagingDir, packageName);
   if (!validation.valid) {
-    editor.warn(`[pkg] Invalid package '${packageName}': ${validation.error}`);
     packageFailure(`Failed to install ${packageName}: ${validation.error}`);
     discardScratch(staging);
     return false;
   }
 
-  // Store the source path for reference
+  // Store the source path for reference. Both are the resolved path: the
+  // typed one is relative to whatever the working directory was, which is
+  // not where an Update later runs.
   const sourceInfo = {
     local_path: sourcePath,
-    original_url: parsed.subpath ? `${parsed.repoUrl}#${parsed.subpath}` : parsed.repoUrl,
+    original_url: sourcePath,
     installed_at: new Date().toISOString()
   };
   await writeJsonFile(editor.pathJoin(stagingDir, ".fresh-source.json"), sourceInfo);
 
-  if (previousVersion !== null) {
-    // Unload before replacing: files deleted under a loaded plugin
-    // leave the old copy running for the rest of the session.
-    await unloadPluginsUnder(correctTargetDir);
-  }
-  if (!installStaged(staging, kind, packageName)) {
-    packageFailure(`Failed to install ${packageName}: could not move package to target directory`);
-    discardScratch(staging);
-    return false;
-  }
-
-  const newVersion = manifest.version || "unknown";
-  // The validated entry path points into the staging directory; the
-  // package now lives at its install path.
-  const entryPath = validation.entryPath?.replace(stagingDir, correctTargetDir);
-
-  // Dynamically load plugins, reload themes, load language packs, or load bundles
-  if (manifest.type === "plugin" && entryPath) {
-    await editor.loadPlugin(entryPath);
-    editor.setStatus(installedStatus("Installed and activated", packageName, previousVersion, newVersion));
-  } else if (manifest.type === "theme") {
-    editor.reloadThemes();
-    editor.setStatus(installedStatus("Installed theme", packageName, previousVersion, newVersion));
-  } else if (manifest.type === "language") {
-    await loadLanguagePack(correctTargetDir, manifest);
-    editor.setStatus(installedStatus("Installed language pack", packageName, previousVersion, newVersion));
-  } else if (manifest.type === "bundle") {
-    await loadBundle(correctTargetDir, manifest);
-    editor.setStatus(installedStatus("Installed bundle", packageName, previousVersion, newVersion));
-  } else {
-    editor.setStatus(installedStatus("Installed", packageName, previousVersion, newVersion));
-  }
-  return true;
+  return await publishPackage({
+    staging,
+    subpath: "",
+    kind,
+    packageName,
+    manifest,
+    previousVersion,
+  });
 }
 
 /**
@@ -1521,7 +1927,8 @@ async function installFromLocalPath(
 async function installFromMonorepo(
   parsed: ParsedPackageUrl,
   packageName: string,
-  version?: string
+  version?: string,
+  ref?: string
 ): Promise<boolean> {
   const staging = newScratch("pkg-mono");
   if (!staging) {
@@ -1546,6 +1953,14 @@ async function installFromMonorepo(
       return false;
     }
 
+    if (ref) {
+      const refError = await checkoutRef(tempDir, ref);
+      if (refError) {
+        packageFailure(`Failed to install ${packageName}: ${refError}`);
+        return false;
+      }
+    }
+
     // Checkout specific version if requested
     if (version && version !== "latest") {
       await checkoutVersion(tempDir, version);
@@ -1561,7 +1976,6 @@ async function installFromMonorepo(
     // Validate package structure (validates against subpath dir)
     const validation = validatePackage(subpathDir, packageName);
     if (!validation.valid) {
-      editor.warn(`[pkg] Invalid package '${packageName}': ${validation.error}`);
       packageFailure(`Failed to install ${packageName}: ${validation.error}`);
       return false;
     }
@@ -1574,6 +1988,13 @@ async function installFromMonorepo(
     // Determine correct target directory based on actual package type
     const kind = packageKind(manifest?.type);
     const correctTargetDir = installedDirFor(kind, packageName);
+
+    const installedFrom = `${parsed.repoUrl}#${parsed.subpath}`;
+    const conflict = sourceConflict(kind, packageName, installedFrom);
+    if (conflict) {
+      packageFailure(conflict);
+      return false;
+    }
 
     // An existing installation is an upgrade, not a dead end. The
     // subdirectory in the clone is already fetched and validated, so
@@ -1588,47 +2009,24 @@ async function installFromMonorepo(
     const sourceInfo = {
       repository: parsed.repoUrl,
       subpath: parsed.subpath,
-      installed_from: `${parsed.repoUrl}#${parsed.subpath}`,
+      installed_from: installedFrom,
+      ...(ref ? { ref } : {}),
       installed_at: new Date().toISOString()
     };
     await writeJsonFile(editor.pathJoin(subpathDir, ".fresh-source.json"), sourceInfo);
-
-    if (previousVersion !== null) {
-      // Unload before replacing: files deleted under a loaded plugin
-      // leave the old copy running for the rest of the session.
-      await unloadPluginsUnder(correctTargetDir);
-    }
 
     // Install the subdirectory, leaving the rest of the clone for the
     // `finally` below to drop. A subpath install keeps the staging token
     // live for exactly that reason.
     editor.setStatus(`Installing ${packageName} from ${parsed.subpath}...`);
-    if (!installStaged(staging, kind, packageName, parsed.subpath!)) {
-      packageFailure(`Failed to copy package from ${parsed.subpath}`);
-      return false;
-    }
-
-    const newVersion = manifest?.version ?? "unknown";
-
-    // Dynamically load plugins, reload themes, load language packs, or load bundles
-    if (manifest?.type === "plugin" && validation.entryPath) {
-      // Update entry path to new location
-      const newEntryPath = validation.entryPath.replace(subpathDir, correctTargetDir);
-      await editor.loadPlugin(newEntryPath);
-      editor.setStatus(installedStatus("Installed and activated", packageName, previousVersion, newVersion));
-    } else if (manifest?.type === "theme") {
-      editor.reloadThemes();
-      editor.setStatus(installedStatus("Installed theme", packageName, previousVersion, newVersion));
-    } else if (manifest?.type === "language") {
-      await loadLanguagePack(correctTargetDir, manifest);
-      editor.setStatus(installedStatus("Installed language pack", packageName, previousVersion, newVersion));
-    } else if (manifest?.type === "bundle") {
-      await loadBundle(correctTargetDir, manifest);
-      editor.setStatus(installedStatus("Installed bundle", packageName, previousVersion, newVersion));
-    } else {
-      editor.setStatus(installedStatus("Installed", packageName, previousVersion, newVersion));
-    }
-    return true;
+    return await publishPackage({
+      staging,
+      subpath: parsed.subpath!,
+      kind,
+      packageName,
+      manifest,
+        previousVersion,
+    });
   } finally {
     // Drop the clone. After a subpath install this is the repo minus the
     // package, which has already been moved out of it.
@@ -1642,8 +2040,16 @@ async function installFromMonorepo(
  * languages alike. The registered config replaces the language's whole
  * entry, so a field left out here is lost until the next start.
  */
-function languagePackConfig(lang: NonNullable<BundleLanguage["language"]>): LanguagePackConfig {
+function languagePackConfig(
+  lang: BundleLanguage["language"] | undefined,
+  grammar: BundleLanguage["grammar"] | undefined,
+): LanguagePackConfig {
+  lang = lang ?? {};
   return {
+    // The files the grammar claims open in this language, so its settings
+    // and LSP server apply to them (and stay claimed after a reinstall).
+    extensions: grammar?.extensions ?? [],
+    filenames: grammar?.filenames ?? [],
     commentPrefix: lang.commentPrefix ?? null,
     blockCommentStart: lang.blockCommentStart ?? null,
     blockCommentEnd: lang.blockCommentEnd ?? null,
@@ -1672,9 +2078,12 @@ async function loadLanguagePack(packageDir: string, manifest: PackageManifest): 
     editor.registerGrammar(langId, grammarPath, extensions);
   }
 
-  // Register language config if present
-  if (manifest.fresh?.language) {
-    editor.registerLanguageConfig(langId, languagePackConfig(manifest.fresh.language));
+  // Register the language config: its settings, and the files it claims
+  if (manifest.fresh?.language || manifest.fresh?.grammar) {
+    editor.registerLanguageConfig(
+      langId,
+      languagePackConfig(manifest.fresh.language, manifest.fresh.grammar),
+    );
   }
 
   // Register LSP server if present
@@ -1713,9 +2122,9 @@ async function loadBundle(packageDir: string, manifest: PackageManifest): Promis
         editor.registerGrammar(langId, grammarPath, extensions);
       }
 
-      // Register language config if present
-      if (lang.language) {
-        editor.registerLanguageConfig(langId, languagePackConfig(lang.language));
+      // Register the language config: its settings, and the files it claims
+      if (lang.language || lang.grammar) {
+        editor.registerLanguageConfig(langId, languagePackConfig(lang.language, lang.grammar));
       }
 
       // Register LSP server if present
@@ -1757,7 +2166,8 @@ async function loadBundle(packageDir: string, manifest: PackageManifest): Promis
 
       if (fsLocal.fileExists(entryPath)) {
         editor.debug(`[pkg] Loading bundle plugin: ${plugin.entry}`);
-        await editor.loadPlugin(entryPath);
+        // The bundle's folder, which its plugin's getPluginDir() answers with.
+        await editor.loadPlugin(entryPath, packageDir);
       } else {
         editor.warn(`[pkg] Bundle plugin not found: ${plugin.entry}`);
       }
@@ -1864,7 +2274,9 @@ async function updatePackage(pkg: InstalledPackage): Promise<boolean> {
   }
 
   editor.setStatus(`Updating ${pkg.name} from ${source}...`);
-  return await installPackage(source, pkg.name);
+  // Re-install from the ref it was installed from (a branch keeps
+  // following that branch; a tag or commit stays put).
+  return await installPackage(source, pkg.name, undefined, undefined, pkg.installedRef);
 }
 
 /**
@@ -1873,15 +2285,10 @@ async function updatePackage(pkg: InstalledPackage): Promise<boolean> {
 async function removePackage(pkg: InstalledPackage): Promise<boolean> {
   editor.setStatus(`Removing ${pkg.name}...`);
 
-  // Unload the plugin first (ignore errors - plugin might not be loaded)
-  // Use listPlugins to find the correct runtime plugin name by matching path
-  if (pkg.type === "plugin") {
-    const loadedPlugins = await editor.listPlugins();
-    const plugin = loadedPlugins.find((p: { path: string }) => p.path.startsWith(pkg.path));
-    if (plugin) {
-      await editor.unloadPlugin(plugin.name).catch(() => {});
-    }
-  }
+  // Unload every plugin running out of the package first. A bundle can
+  // carry several; only plain plugins used to be unloaded, so a removed
+  // bundle's commands stayed in the palette and kept working until restart.
+  await unloadPluginsUnder(pkg.path);
 
   // Remove the package. The editor resolves kind + directory name to a path
   // and moves it to the system trash: an uninstall used to unlink the tree
@@ -1891,10 +2298,16 @@ async function removePackage(pkg: InstalledPackage): Promise<boolean> {
   // manifest name that needed sanitising differs from it.
   if (editor.uninstallPackage(pkg.type, editor.pathBasename(pkg.path))) {
     // Reload themes if we removed a theme so Select Theme list is updated
-    if (pkg.type === "theme") {
+    if (pkg.type === "theme" || pkg.type === "bundle") {
       editor.reloadThemes();
     }
-    editor.setStatus(`Removed ${pkg.name}`);
+    // Grammars and language settings cannot be unregistered from a running
+    // editor; say so rather than implying they are gone.
+    const carriesLanguages = pkg.type === "language"
+      || (pkg.type === "bundle" && (pkg.manifest?.fresh?.languages?.length ?? 0) > 0);
+    editor.setStatus(carriesLanguages
+      ? `Removed ${pkg.name} (its languages stay loaded until Fresh restarts)`
+      : `Removed ${pkg.name}`);
     return true;
   } else {
     packageFailure(`Failed to remove ${pkg.name}`);
@@ -2038,6 +2451,9 @@ interface PackageListItem {
   downloads?: number;
   keywords?: string[];
   packageType: "plugin" | "theme" | "language" | "bundle";
+  /** An installed package whose plugin code is not running: it failed to
+   *  load or was disabled. */
+  notLoaded?: boolean;
   // For installed packages
   installedPackage?: InstalledPackage;
   // For available packages
@@ -2049,6 +2465,7 @@ type FocusTarget =
   | { type: "filter"; index: number }  // 0=All, 1=Installed, 2=Plugins, 3=Themes, 4=Languages, 5=Bundles
   | { type: "sync" }
   | { type: "search" }
+  | { type: "install-url" }  // Install from URL… in the header
   | { type: "list" }  // Package list (use arrows to navigate)
   | { type: "action"; index: number };  // Action buttons for selected package
 
@@ -2070,15 +2487,23 @@ interface PkgManagerState {
   // Buffer group fields
   groupId: number | null;
   panelBuffers: Record<string, number>;
-  /** Widget panels owned by the pkg manager. The list panel hosts a
-   * `List` widget (one row per package) so the host owns selection
-   * highlight, scroll, click-to-select, mouse wheel, and PageUp/Down.
-   * The footer panel hosts a `HintBar` widget (the Navigate / Tab /
-   * Search / Esc cheat-sheet). Header and detail panels still use
-   * `setPanelContent` since their UI shape spans cross-panel focus
-   * (filter / sync / search / action buttons) which is a larger
-   * redesign. */
+  /** Widget panels owned by the pkg manager, one per pane of the
+   * buffer group:
+   * - header: the title with Sync and Install from URL…, the search
+   *   field and the filter buttons;
+   * - list: a `List` widget (one row per package), so the host owns
+   *   selection highlight, scroll, click-to-select, wheel and PageUp/Down;
+   * - detail: the selected package, as labels and its action buttons;
+   * - footer: a `HintBar` (the Navigate / Tab / Search / Esc cheat-sheet).
+   *
+   * Tab order runs across the panes in reading order (Sync → Install
+   * from URL… → search → filters → list → actions), so focus is the
+   * plugin's: `pkgState.focus` says which control has it, and every
+   * render hands the header and detail panels the matching widget key
+   * (`syncPanelFocus`). */
+  headerPanel: WidgetPanel | null;
   listPanel: WidgetPanel | null;
+  detailPanel: WidgetPanel | null;
   footerPanel: WidgetPanel | null;
 }
 
@@ -2096,77 +2521,10 @@ const pkgState: PkgManagerState = {
   viewportHeight: 24,
   groupId: null,
   panelBuffers: {},
+  headerPanel: null,
   listPanel: null,
+  detailPanel: null,
   footerPanel: null,
-};
-
-// Theme-aware color configuration
-// Maps UI elements to theme keys with RGB fallbacks
-interface ThemeColor {
-  fg?: { theme?: string; rgb: [number, number, number] };
-  bg?: { theme?: string; rgb: [number, number, number] };
-}
-
-const pkgTheme: Record<string, ThemeColor> = {
-  // Headers and titles
-  header: { fg: { theme: "syntax.keyword", rgb: [100, 180, 255] } },
-  sectionTitle: { fg: { theme: "syntax.function", rgb: [180, 140, 80] } },
-
-  // Package items
-  installed: { fg: { theme: "syntax.string", rgb: [100, 200, 120] } },
-  available: { fg: { theme: "editor.fg", rgb: [200, 200, 210] } },
-  selected: {
-    fg: { theme: "ui.menu_active_fg", rgb: [255, 255, 255] },
-    bg: { theme: "ui.menu_active_bg", rgb: [50, 80, 120] }
-  },
-
-  // Descriptions and details
-  description: { fg: { theme: "syntax.comment", rgb: [140, 140, 150] } },
-  infoRow: { fg: { theme: "editor.fg", rgb: [180, 180, 190] } },
-  infoLabel: { fg: { theme: "syntax.comment", rgb: [120, 120, 130] } },
-  infoValue: { fg: { theme: "editor.fg", rgb: [200, 200, 210] } },
-
-  // UI elements
-  separator: { fg: { rgb: [60, 60, 65] } },
-  divider: { fg: { rgb: [50, 50, 55] } },
-  help: { fg: { theme: "syntax.comment", rgb: [100, 100, 110] } },
-  emptyState: { fg: { theme: "syntax.comment", rgb: [120, 120, 130] } },
-
-  // Filter buttons
-  filterActive: {
-    fg: { rgb: [255, 255, 255] },
-    bg: { theme: "syntax.keyword", rgb: [60, 100, 160] }
-  },
-  filterInactive: {
-    fg: { rgb: [160, 160, 170] },
-  },
-  filterFocused: {
-    fg: { rgb: [255, 255, 255] },
-    bg: { rgb: [80, 80, 90] }
-  },
-
-  // Action buttons
-  button: {
-    fg: { rgb: [180, 180, 190] },
-  },
-  buttonFocused: {
-    fg: { rgb: [255, 255, 255] },
-    bg: { theme: "syntax.keyword", rgb: [60, 110, 180] }
-  },
-
-  // Search box - distinct input field appearance
-  searchBox: {
-    fg: { rgb: [200, 200, 210] },
-    bg: { rgb: [40, 42, 48] }
-  },
-  searchBoxFocused: {
-    fg: { rgb: [255, 255, 255] },
-    bg: { theme: "syntax.keyword", rgb: [60, 110, 180] }
-  },
-
-  // Status indicators
-  statusOk: { fg: { rgb: [100, 200, 120] } },
-  statusUpdate: { fg: { rgb: [220, 180, 80] } },
 };
 
 // Define pkg-manager mode with arrow key navigation. ↑/↓ step over the
@@ -2187,20 +2545,6 @@ editor.defineMode(
   true // read-only
 );
 
-// Define pkg-detail mode for package details view
-editor.defineMode(
-  "pkg-detail",
-  [
-    ["Up", "pkg_scroll_up"],
-    ["Down", "pkg_scroll_down"],
-    ["Return", "pkg_activate"],
-    ["Tab", "pkg_next_button"],
-    ["S-Tab", "pkg_prev_button"],
-    ["Escape", "pkg_back_or_close"],
-  ],
-  true // read-only
-);
-
 /**
  * Compare two dotted version strings numerically, component by
  * component: negative when `a` sorts before `b`, positive after, zero
@@ -2217,6 +2561,34 @@ function compareVersions(a: string, b: string): number {
     if (diff !== 0) return diff;
   }
   return 0;
+}
+
+/**
+ * Paths of the plugins currently loaded, refreshed whenever the browser
+ * rebuilds its list (`refreshLoadedPlugins`). `null` until first read, which
+ * reports nothing as "not loaded" rather than everything.
+ */
+let loadedPluginPaths: string[] | null = null;
+
+async function refreshLoadedPlugins(): Promise<void> {
+  try {
+    loadedPluginPaths = (await editor.listPlugins()).map((p) => p.path);
+  } catch {
+    loadedPluginPaths = null;
+  }
+}
+
+/**
+ * Whether an installed package that carries plugin code has none of it
+ * running. The ✓ used to mean only "the files are on disk", so a plugin
+ * that failed to load on every start looked as healthy as one that worked.
+ */
+function packageNotLoaded(pkg: InstalledPackage): boolean {
+  if (loadedPluginPaths === null) return false;
+  const carriesCode = pkg.type === "plugin"
+    || (pkg.type === "bundle" && (pkg.manifest?.fresh?.plugins?.length ?? 0) > 0);
+  if (!carriesCode) return false;
+  return !loadedPluginPaths.some((p) => isInsideDir(p, pkg.path));
 }
 
 /**
@@ -2250,7 +2622,21 @@ function buildPackageList(): PackageListItem[] {
 
   for (const pkg of [...installedPlugins, ...installedThemes, ...installedLanguages, ...installedBundles]) {
     installedMap.set(pkg.name, pkg);
-    const entry = registryEntries.get(pkg.name);
+    // The registry entry only speaks for this package if it points where
+    // the package was installed from. A same-named entry elsewhere (another
+    // registry, or a local copy of a registry package) used to light up a
+    // permanent "update available" that Update — which re-installs from the
+    // recorded source — could never satisfy.
+    const named = registryEntries.get(pkg.name);
+    // Installs made before `.fresh-source.json` existed are plain clones:
+    // their git remote is the record.
+    const installedKey = installedSourceKey(pkg.path)
+      ?? (pkg.source ? sourceKey(pkg.source) : null);
+    const entry = named !== undefined && installedKey !== null
+      && typeof named.repository === "string"
+      && installedKey === sourceKey(named.repository)
+      ? named
+      : undefined;
     // An update is "available" when the registry names a version newer
     // than the one on disk. Packages the registry doesn't list have
     // nothing to compare against — they still get an Update action,
@@ -2272,6 +2658,7 @@ function buildPackageList(): PackageListItem[] {
       repository: pkg.source,
       keywords: pkg.manifest?.keywords || entry?.keywords,
       packageType: pkg.type,
+      notLoaded: packageNotLoaded(pkg),
       installedPackage: pkg,
       registryEntry: entry,
     });
@@ -2375,14 +2762,16 @@ function getFilteredItems(): PackageListItem[] {
       break;
   }
 
-  // Apply search (case insensitive)
+  // Apply search (case insensitive). Every word has to match somewhere —
+  // the name, the description or a tag — so "highlight todo" finds
+  // todo-highlighter instead of nothing.
   if (pkgState.searchQuery) {
-    const query = pkgState.searchQuery.toLowerCase();
-    items = items.filter(i =>
-      i.name.toLowerCase().includes(query) ||
-      (i.description && i.description.toLowerCase().includes(query)) ||
-      (i.keywords && i.keywords.some(k => k.toLowerCase().includes(query)))
-    );
+    const terms = pkgState.searchQuery.toLowerCase().split(/\s+/).filter((t) => t.length > 0);
+    items = items.filter(i => terms.every((term) =>
+      i.name.toLowerCase().includes(term) ||
+      (i.description && i.description.toLowerCase().includes(term)) ||
+      (i.keywords && i.keywords.some(k => k.toLowerCase().includes(term)))
+    ));
   }
 
   // Sort: installed first, then by name
@@ -2406,20 +2795,41 @@ function formatNumber(n: number | undefined): string {
   return n.toString();
 }
 
-// Layout constants
-const TOTAL_WIDTH = 88;
-const LIST_WIDTH = 36;
-function DETAIL_WIDTH(): number { return TOTAL_WIDTH - LIST_WIDTH - 3; }
 
-/**
- * Helper to check if a button is focused
- */
-function isButtonFocused(type: FocusTarget["type"], index?: number): boolean {
-  if (pkgState.focus.type !== type) return false;
-  if (index !== undefined && "index" in pkgState.focus) {
-    return pkgState.focus.index === index;
+/** The browser's filters, in the order their buttons show. */
+const PKG_FILTERS = [
+  ["all", "All"],
+  ["installed", "Installed"],
+  ["plugins", "Plugins"],
+  ["themes", "Themes"],
+  ["languages", "Languages"],
+  ["bundles", "Bundles"],
+] as const;
+
+/** The widget key of the control a focus target names; `""` for the list,
+ *  which lives in a panel of its own and has no key in the others. */
+function pkgFocusKey(target: FocusTarget): string {
+  switch (target.type) {
+    case "search": return "pkg-search";
+    case "filter": return `pkg-filter-${target.index}`;
+    case "sync": return "pkg-sync";
+    case "install-url": return "pkg-install-url";
+    case "action": return `pkg-action-${target.index}`;
+    case "list": return "";
   }
-  return true;
+}
+
+/** The focus target a header or detail widget key names, the inverse of
+ *  `pkgFocusKey`; null for a key that is none of the browser's controls. */
+function pkgFocusTargetOf(key: string): FocusTarget | null {
+  if (key === "pkg-search") return { type: "search" };
+  if (key === "pkg-sync") return { type: "sync" };
+  if (key === "pkg-install-url") return { type: "install-url" };
+  const filter = /^pkg-filter-(\d+)$/.exec(key);
+  if (filter) return { type: "filter", index: Number(filter[1]) };
+  const action = /^pkg-action-(\d+)$/.exec(key);
+  if (action) return { type: "action", index: Number(action[1]) };
+  return null;
 }
 
 /**
@@ -2440,93 +2850,71 @@ function getActionButtons(): string[] {
     // registry lists a version for.
     const canUpdate = item.installedPackage !== undefined
       && updateSource(item.installedPackage) !== null;
-    return canUpdate ? ["Update", "Uninstall"] : ["Uninstall"];
+    const actions = canUpdate ? ["Update", "Uninstall"] : ["Uninstall"];
+    // A package whose code failed to load when Fresh started says so only
+    // in the log; loading it again here puts the error on screen.
+    return item.notLoaded ? ["Load", ...actions] : actions;
   } else {
     return ["Install"];
   }
 }
 
-/**
- * Word-wrap text to fit within a given width
- */
-function wrapText(text: string, maxWidth: number): string[] {
-  const words = text.split(/\s+/);
-  const lines: string[] = [];
-  let currentLine = "";
-
-  for (const word of words) {
-    if (currentLine.length + word.length + 1 <= maxWidth) {
-      currentLine += (currentLine ? " " : "") + word;
-    } else {
-      if (currentLine) lines.push(currentLine);
-      currentLine = word.length > maxWidth ? word.slice(0, maxWidth - 1) + "…" : word;
-    }
-  }
-  if (currentLine) lines.push(currentLine);
-  return lines.length > 0 ? lines : [""];
+/** The header pane: the title with Sync and Install from URL…, the search
+ *  field, and the filter buttons. The filters wrap onto the header's last
+ *  row when the terminal is too narrow for them on one. Focus is not part
+ *  of the spec: it is handed over by key afterwards (`syncPanelFocus`). */
+function pkgHeaderSpec(): WidgetSpec {
+  const filters: WidgetSpec[] = [];
+  PKG_FILTERS.forEach(([id, name], i) => {
+    if (i > 0) filters.push(spacer(1));
+    // The filter in force reads as chosen whether or not it has focus.
+    filters.push(button(name, {
+      key: pkgFocusKey({ type: "filter", index: i }),
+      intent: pkgState.filter === id ? "primary" : "normal",
+    }));
+  });
+  return col(
+    row(
+      label("Packages", { role: "title" }),
+      flexSpacer(),
+      button("Sync", { key: pkgFocusKey({ type: "sync" }) }),
+      spacer(1),
+      button("Install from URL…", { key: pkgFocusKey({ type: "install-url" }) }),
+    ),
+    // Read-only: typing goes to the search prompt (`/` or Enter here),
+    // which filters as it is typed and writes the query back to this field.
+    text({
+      key: pkgFocusKey({ type: "search" }),
+      label: "Search",
+      value: pkgState.searchQuery,
+      placeholder: "press / to search",
+      readOnly: true,
+      fullWidth: true,
+    }),
+    wrappingRow(...filters),
+  );
 }
 
-/**
- * Build virtual buffer entries for the package manager (split-view layout)
- */
-function utf8ByteLength(str: string): number {
-  let bytes = 0;
-  for (let i = 0; i < str.length; i++) {
-    const code = str.charCodeAt(i);
-    if (code < 0x80) {
-      bytes += 1;
-    } else if (code < 0x800) {
-      bytes += 2;
-    } else if (code >= 0xD800 && code <= 0xDBFF) {
-      // Surrogate pair = 4 bytes, skip low surrogate
-      bytes += 4;
-      i++;
-    } else {
-      bytes += 3;
-    }
-  }
-  return bytes;
+/** The one-letter kind tag shown on every row. */
+function typeTag(packageType: PackageListItem["packageType"]): string {
+  return packageType === "theme" ? "T"
+    : packageType === "language" ? "L"
+    : packageType === "bundle" ? "B"
+    : "P";
 }
 
-function buildPkgHeaderEntries(): TextPropertyEntry[] {
-  const entries: TextPropertyEntry[] = [];
-  entries.push({ text: " Packages\n", properties: { type: "header" } });
-  // Search bar
-  const searchFocused = pkgState.focus.type === "search";
-  const searchLeft = searchFocused ? "[" : " ";
-  const searchRight = searchFocused ? "]" : " ";
-  const searchVal = pkgState.searchQuery || "";
-  entries.push({ text: ` Search: ${searchLeft}${searchVal.padEnd(30)}${searchRight}\n`, properties: { type: "search-input", focused: searchFocused } });
-  // Filter bar
-  const filters = ["All", "Installed", "Plugins", "Themes", "Languages", "Bundles"];
-  let filterLine = " ";
-  for (let i = 0; i < filters.length; i++) {
-    const isActive = pkgState.filter === filters[i].toLowerCase();
-    const isFocused = pkgState.focus.type === "filter" && pkgState.focus.index === i;
-    const lb = isFocused ? "[" : " ";
-    const rb = isFocused ? "]" : " ";
-    filterLine += `${lb} ${filters[i]} ${rb} `;
-  }
-  const syncFocused = pkgState.focus.type === "sync";
-  const sl = syncFocused ? "[" : " ";
-  const sr = syncFocused ? "]" : " ";
-  filterLine += `  ${sl} Sync ${sr}`;
-  entries.push({ text: filterLine + "\n", properties: { type: "filter-bar" } });
-  return entries;
-}
-
-/** Build the per-row item entries for the package List widget.
+/** The package list's rows, as widget cards.
  * The list iterates "installed first, then available" to match the
- * existing buffer-render order, so the row's index in this array
- * matches `pkgState.selectedIndex`. The leading `▸` arrow that the
- * old hand-rolled renderer used on the focused row is gone — the
- * List widget paints the selection highlight via `ui.menu_active_bg`
- * which carries the same "this row is selected" signal. Section
- * headers (`INSTALLED (n)` / `AVAILABLE (n)`) are kept as
- * non-selectable rows; selecting them would be a no-op so the list
- * navigation skips them implicitly via the index math. */
+ * order `getFilteredItems()` gives, so a package row's `itemIndex`
+ * matches `pkgState.selectedIndex`. Each row is a card of labels —
+ * status, kind, name, version — laid out by the host: the name gives
+ * way (elided at its tail) when the pane is narrow, the version stays
+ * flush right, and the selected row wears the list's selection band.
+ * Section headers (`INSTALLED (n)` / `AVAILABLE (n)`) and the blank
+ * between them are rows too; a click on one is bounced back to the
+ * selected package by the list's `select` handler. */
 interface PkgListRow {
-  entry: TextPropertyEntry;
+  spec: WidgetSpec;
   /** The row's List item key: what the row is, unique in the list.
    * Header and filler rows have fixed keys of their own. */
   key: string;
@@ -2537,94 +2925,72 @@ interface PkgListRow {
   itemIndex: number;
 }
 
+/** One package's row: status, kind and name lead, the version trails.
+ *  Status and kind lead because the pane is narrower than the row on an
+ *  80-column terminal, and the ↑ that says an update is waiting must not
+ *  be what gets cut; the name is what gives way instead. */
+function pkgRowSpec(item: PackageListItem): WidgetSpec {
+  const kind = label(`[${typeTag(item.packageType)}]`, { role: "note" });
+  const name = label(item.name, { elide: "tail" });
+  if (!item.installed) {
+    return row(spacer(3), kind, spacer(1), name);
+  }
+  const status = item.notLoaded
+    ? label("!", { role: "error" })
+    : item.updateAvailable
+      ? label("↑", { role: "warning" })
+      : label("✓", { role: "note" });
+  return row(
+    spacer(1),
+    status,
+    spacer(1),
+    kind,
+    spacer(1),
+    // An eliding label takes the room the row's other pieces leave, so
+    // the version after it sits flush right with no spacer to push it.
+    name,
+    spacer(1),
+    label(item.version, { role: "count" }),
+    spacer(1),
+  );
+}
+
 function buildPkgListRows(): PkgListRow[] {
   const items = getFilteredItems();
   const installedItems = items.filter((i) => i.installed);
   const availableItems = items.filter((i) => !i.installed);
   const rows: PkgListRow[] = [];
+  const section = (title: string, key: string) =>
+    rows.push({ spec: label(title, { role: "heading" }), key, itemIndex: -1 });
+  // Installed packages come from four directories, so a plugin and a theme
+  // can share a name; the type tells them apart. Registries of different
+  // kinds can each offer a name too. (Installed names are not offered
+  // again, so no available row repeats an installed one.)
+  const pkgRow = (item: PackageListItem, itemIndex: number) =>
+    rows.push({
+      spec: pkgRowSpec(item),
+      key: `pkg.${item.packageType}.${item.name}`,
+      itemIndex,
+    });
 
   if (installedItems.length > 0) {
-    rows.push({
-      entry: {
-        text: `INSTALLED (${installedItems.length})`,
-        properties: { type: "section-title" },
-      },
-      key: "section.installed",
-      itemIndex: -1,
-    });
-    let idx = 0;
-    for (const item of installedItems) {
-      const status = item.updateAvailable ? "↑" : "✓";
-      const ver =
-        item.version.length > 7 ? item.version.slice(0, 6) + "…" : item.version;
-      const nameW = Math.max(8, LIST_WIDTH - 16);
-      const name =
-        item.name.length > nameW ? item.name.slice(0, nameW - 1) + "…" : item.name;
-      rows.push({
-        entry: {
-          text: `  ${name.padEnd(nameW)} ${ver.padEnd(7)} ${status}`,
-          properties: { type: "package-row", installed: true },
-        },
-        // Installed packages come from four directories, so a plugin and
-        // a theme can share a name; the type tells them apart.
-        key: `pkg.${item.packageType}.${item.name}`,
-        itemIndex: idx,
-      });
-      idx++;
-    }
+    section(`INSTALLED (${installedItems.length})`, "section.installed");
+    installedItems.forEach((item, i) => pkgRow(item, i));
   }
 
   if (availableItems.length > 0) {
     if (rows.length > 0) {
-      rows.push({
-        entry: { text: "", properties: { type: "blank" } },
-        key: "blank",
-        itemIndex: -1,
-      });
+      rows.push({ spec: label(""), key: "blank", itemIndex: -1 });
     }
-    rows.push({
-      entry: {
-        text: `AVAILABLE (${availableItems.length})`,
-        properties: { type: "section-title" },
-      },
-      key: "section.available",
-      itemIndex: -1,
-    });
-    let idx = installedItems.length;
-    for (const item of availableItems) {
-      const typeTag =
-        item.packageType === "theme"
-          ? "T"
-          : item.packageType === "language"
-            ? "L"
-            : item.packageType === "bundle"
-              ? "B"
-              : "P";
-      const availNameW = Math.max(8, LIST_WIDTH - 10);
-      const name =
-        item.name.length > availNameW
-          ? item.name.slice(0, availNameW - 1) + "…"
-          : item.name;
-      rows.push({
-        entry: {
-          text: `  ${name.padEnd(availNameW)} [${typeTag}]`,
-          properties: { type: "package-row", installed: false },
-        },
-        // Registries of different kinds can each offer a name. (Installed
-        // names are not offered again, so no row here repeats one above.)
-        key: `pkg.${item.packageType}.${item.name}`,
-        itemIndex: idx,
-      });
-      idx++;
-    }
+    section(`AVAILABLE (${availableItems.length})`, "section.available");
+    availableItems.forEach((item, i) => pkgRow(item, installedItems.length + i));
   }
 
   if (items.length === 0) {
     rows.push({
-      entry: {
-        text: pkgState.isLoading ? "Loading..." : "No packages found",
-        properties: { type: "empty-state" },
-      },
+      spec: label(pkgState.isLoading ? "Loading..." : "No packages found", {
+        role: "note",
+      }),
       key: "empty",
       itemIndex: -1,
     });
@@ -2668,7 +3034,8 @@ function renderPkgList(): void {
   }
   pkgState.listPanel.set(
     list({
-      items: rows.map((r) => r.entry),
+      items: [],
+      itemSpecs: rows.map((r) => r.spec),
       itemKeys: rows.map((r) => r.key),
       selectedIndex: rowSel,
       // No `visibleRows`: the List windows itself to the pane's height
@@ -2689,65 +3056,125 @@ function renderPkgList(): void {
   }
 }
 
-function buildPkgDetailEntries(): TextPropertyEntry[] {
+/** The detail pane: the selected package's name, facts and description,
+ *  any warning or error about it, and its action buttons. */
+function pkgDetailSpec(): WidgetSpec {
   const items = getFilteredItems();
-  const selectedItem = items.length > 0 && pkgState.selectedIndex < items.length
+  const item = items.length > 0 && pkgState.selectedIndex < items.length
     ? items[pkgState.selectedIndex] : null;
-  const entries: TextPropertyEntry[] = [];
+  if (!item) {
+    return col(label(
+      pkgState.isLoading ? "Loading packages…" : "Select a package to see its details.",
+      { role: "note", wrap: true },
+    ));
+  }
+  const blank = () => label("");
+  // A heading over its value, rather than a caption beside it: a source is
+  // one long word, which neither fits beside a caption on a narrow pane
+  // nor wraps under one. Elided at the head, since for a path or a
+  // monorepo URL the end is the part that names the package.
+  const fact = (heading: string, value: string, role: LabelRole = "plain"): WidgetSpec[] => [
+    label(heading, { role: "heading" }),
+    label(value, { role, elide: "head" }),
+  ];
 
-  if (selectedItem) {
-    entries.push({ text: selectedItem.name + "\n", properties: { type: "detail-title" } });
-    entries.push({ text: "─".repeat(Math.min(selectedItem.name.length + 2, 50)) + "\n", properties: { type: "detail-sep" } });
-    // The kind is on the row for available packages (the `[P]`/`[T]`
-    // tag) but nowhere for installed ones, so state it here — it is
-    // read straight off the manifest, which every installed package
-    // has whether or not a registry lists it.
-    let metaLine = `${selectedItem.packageType} • v${selectedItem.version}`;
-    if (selectedItem.updateAvailable && selectedItem.latestVersion) {
-      metaLine += ` → v${selectedItem.latestVersion}`;
-    }
-    if (selectedItem.author) metaLine += ` • ${selectedItem.author}`;
-    if (selectedItem.license) metaLine += ` • ${selectedItem.license}`;
-    entries.push({ text: metaLine + "\n", properties: { type: "detail-meta" } });
-    entries.push({ text: "\n", properties: { type: "blank" } });
-    const descText = selectedItem.description || "No description available";
-    const descLines = wrapText(descText, 50);
-    for (const line of descLines) {
-      entries.push({ text: line + "\n", properties: { type: "detail-desc" } });
-    }
-    entries.push({ text: "\n", properties: { type: "blank" } });
-    if (selectedItem.keywords && selectedItem.keywords.length > 0) {
-      entries.push({ text: `Tags: ${selectedItem.keywords.slice(0, 4).join(", ")}\n`, properties: { type: "detail-tags" } });
-      entries.push({ text: "\n", properties: { type: "blank" } });
-    }
-    if (selectedItem.repository) {
-      let displayUrl = selectedItem.repository.replace(/^https?:\/\//, "").replace(/\.git$/, "");
-      if (displayUrl.length > 50) displayUrl = displayUrl.slice(0, 47) + "...";
-      entries.push({ text: displayUrl + "\n", properties: { type: "detail-url" } });
-      entries.push({ text: "\n", properties: { type: "blank" } });
-    }
-    if (pkgState.error) {
-      for (const line of wrapText(pkgState.error, 50)) {
-        entries.push({
-          text: line + "\n",
-          properties: { type: "detail-error" },
-          style: { fg: "diagnostics.error" },
-        });
-      }
-      entries.push({ text: "\n", properties: { type: "blank" } });
-    }
-    const actions = getActionButtons();
-    for (let i = 0; i < actions.length; i++) {
-      const focused = pkgState.focus.type === "action" && pkgState.focus.index === i;
-      const lb = focused ? "[" : " ";
-      const rb = focused ? "]" : " ";
-      entries.push({ text: `${lb} ${actions[i]} ${rb}\n`, properties: { type: "action-btn", focused, btnIndex: i } });
-    }
-  } else {
-    entries.push({ text: "Select a package\nto view details\n", properties: { type: "empty-state" } });
+  // The keyed spacer marks the title row, so a newly selected package can
+  // scroll the page to its top (a label takes no key).
+  const title = row(label(item.name, { role: "title" }), spacer(1, PKG_DETAIL_TITLE));
+  const rows: WidgetSpec[] = [title, divider()];
+  // The kind is on the row for available packages (the `[P]`/`[T]` tag)
+  // but nowhere for installed ones, so state it here — it is read straight
+  // off the manifest, which every installed package has whether or not a
+  // registry lists it.
+  let meta = `${item.packageType} • v${item.version}`;
+  if (item.updateAvailable && item.latestVersion) meta += ` → v${item.latestVersion}`;
+  if (item.author) meta += ` • ${item.author}`;
+  if (item.license) meta += ` • ${item.license}`;
+  rows.push(label(meta, { role: "note", wrap: true }), blank());
+  rows.push(label(item.description || "No description available", { wrap: true }), blank());
+
+  if (item.keywords && item.keywords.length > 0) {
+    rows.push(label(`Tags: ${item.keywords.slice(0, 4).join(", ")}`, { role: "note", wrap: true }), blank());
+  }
+  if (item.repository) {
+    rows.push(...fact("Source", item.repository.replace(/^https?:\/\//, "").replace(/\.git$/, "")), blank());
+  }
+  // A package offered by a registry other than the default says so, so
+  // nobody installs a third party's package thinking it is the official one.
+  const registrySource = item.registryEntry?.registry_source;
+  if (registrySource && registrySource !== DEFAULT_REGISTRY) {
+    rows.push(...fact("Registry (third-party)", registrySource.replace(/^https?:\/\//, ""), "warning"), blank());
   }
 
-  return entries;
+  if (item.notLoaded) {
+    rows.push(label(
+      "Not running: its plugin code failed to load when Fresh started, or it is disabled. Load tries again and shows any error.",
+      { role: "warning", wrap: true },
+    ), blank());
+  }
+  if (pkgState.error) {
+    // One label per line: a label wraps but does not lay out newlines.
+    for (const line of pkgState.error.split("\n")) {
+      rows.push(label(line, { role: "error", wrap: true }));
+    }
+    rows.push(blank());
+  }
+
+  const actions: WidgetSpec[] = [];
+  getActionButtons().forEach((name, i) => {
+    if (i > 0) actions.push(spacer(1));
+    actions.push(button(name, {
+      key: pkgFocusKey({ type: "action", index: i }),
+      intent: name === "Uninstall" ? "danger" : i === 0 ? "primary" : "normal",
+    }));
+  });
+  if (actions.length > 0) rows.push(row(...actions));
+  return col(...rows);
+}
+
+/** Hand the header and detail panels the widget `pkgState.focus` names, and
+ *  nothing to the panel it is not in. Focus moves across the panes (Tab goes
+ *  from Sync to the list to the action buttons), so it is the plugin's to
+ *  say; each panel only draws it. */
+function syncPanelFocus(): void {
+  const key = pkgFocusKey(pkgState.focus);
+  const inDetail = pkgState.focus.type === "action";
+  pkgState.headerPanel?.setFocusKey(inDetail ? "" : key);
+  pkgState.detailPanel?.setFocusKey(inDetail ? key : "");
+  // The detail pane is a page the host scrolls; on a short terminal the
+  // buttons sit below its window, so bring the focused one into view.
+  const detailBufferId = pkgState.panelBuffers["detail"];
+  if (inDetail && typeof detailBufferId === "number") {
+    editor.scrollToWidget(detailBufferId, key, "minimal");
+  }
+}
+
+/** The detail page's title row, the top of the page. */
+const PKG_DETAIL_TITLE = "pkg-detail-title";
+/** The package the detail page shows, so a new one starts at its top. */
+let pkgDetailShown: string | null = null;
+
+/** Render the header and detail panels from the current state. */
+function renderPkgHeaderAndDetail(): void {
+  if (pkgState.headerPanel !== null) {
+    pkgState.headerPanel.set(pkgHeaderSpec());
+    // A field's value is the host's once it is mounted; the query is ours.
+    pkgState.headerPanel.setValue(pkgFocusKey({ type: "search" }), pkgState.searchQuery);
+  }
+  if (pkgState.detailPanel !== null) {
+    pkgState.detailPanel.set(pkgDetailSpec());
+    // The page keeps its scroll across renders, which is right while one
+    // package is shown (an error appearing, focus on its buttons) and wrong
+    // for the next one: it would open partway down, its name out of view.
+    const item = getFilteredItems()[pkgState.selectedIndex];
+    const shown = item ? `${item.packageType}.${item.name}` : null;
+    const detailBufferId = pkgState.panelBuffers["detail"];
+    if (shown !== pkgDetailShown && typeof detailBufferId === "number") {
+      editor.scrollToWidget(detailBufferId, PKG_DETAIL_TITLE, "top");
+    }
+    pkgDetailShown = shown;
+  }
+  syncPanelFocus();
 }
 
 function renderPkgFooter(): void {
@@ -2757,6 +3184,7 @@ function renderPkgFooter(): void {
   else if (pkgState.focus.type === "filter") actionLabel = "Filter";
   else if (pkgState.focus.type === "sync") actionLabel = "Sync";
   else if (pkgState.focus.type === "search") actionLabel = "Search";
+  else if (pkgState.focus.type === "install-url") actionLabel = "Install from URL";
   // The hint string follows the existing `parseHintString` shape:
   // tokens separated by two spaces, each token is `<keys>:<label>`
   // or `<keys> <label>`. The host's HintBar styles the keys portion
@@ -2774,15 +3202,8 @@ function updatePkgManagerView(): void {
   pkgState.selectedIndex = itemCount === 0
     ? 0
     : Math.min(pkgState.selectedIndex, itemCount - 1);
-  // Header + detail still flow through the legacy `setPanelContent`
-  // path — their UI shape (filter/sync/search inputs in the header,
-  // action buttons in the detail) spans cross-panel focus, which
-  // is a larger redesign best done together with the §4.1
-  // Compositor work. List and footer migrate independently because
-  // they don't participate in cross-panel focus.
-  editor.setPanelContent(pkgState.groupId, "header", buildPkgHeaderEntries());
   renderPkgList();
-  editor.setPanelContent(pkgState.groupId, "detail", buildPkgDetailEntries());
+  renderPkgHeaderAndDetail();
   renderPkgFooter();
 }
 
@@ -2820,6 +3241,7 @@ async function openPackageManager(): Promise<void> {
   pkgState.error = null;
 
   // Build package list immediately with installed packages and cached registry
+  await refreshLoadedPlugins();
   pkgState.items = buildPackageList();
   // With nothing installed and no cached registry the first paint has
   // no rows at all. Say so, rather than claiming "No packages found"
@@ -2832,8 +3254,9 @@ async function openPackageManager(): Promise<void> {
     type: "split",
     direction: "v",
     ratio: 0.1,
-    first: { type: "fixed", id: "header", height: 3 },
-    // ^ 3 rows: title, search, filter bar
+    // Title with Sync and Install from URL…, search, and the filters, with
+    // a row for them to wrap onto in a narrow terminal (blank otherwise).
+    first: { type: "fixed", id: "header", height: 4 },
     second: {
       type: "split",
       direction: "v",
@@ -2844,10 +3267,11 @@ async function openPackageManager(): Promise<void> {
         ratio: 0.4,
         // The list is a List widget that windows itself to the pane;
         // the buffer under it does not scroll (`scrollable: false` is
-        // what makes the pane's panel a described one). The detail is
-        // plain panel content and scrolls as a buffer.
+        // what makes the pane's panel a described one). The detail is a
+        // widget page: the host scrolls it as one document when it runs
+        // past the pane.
         first: { type: "scrollable", id: "list", scrollable: false },
-        second: { type: "scrollable", id: "detail" },
+        second: { type: "scrollable", id: "detail", scrollable: false },
       },
       second: { type: "fixed", id: "footer", height: 1 },
     },
@@ -2858,11 +3282,20 @@ async function openPackageManager(): Promise<void> {
   pkgState.panelBuffers = groupResult.panels;
   pkgState.isOpen = true;
 
-  // Mount widget panels for the list and footer. Header / detail
-  // still use `setPanelContent` (see `updatePkgManagerView`).
+  // One widget panel per pane. The header and detail panels rest with
+  // nothing focused whenever focus is in another pane, so they must not
+  // re-seed it onto their first control (`autoFocusFirst: false`).
+  const headerBufferId = pkgState.panelBuffers["header"];
+  if (typeof headerBufferId === "number") {
+    pkgState.headerPanel = new WidgetPanel(headerBufferId, undefined, { autoFocusFirst: false });
+  }
   const listBufferId = pkgState.panelBuffers["list"];
   if (typeof listBufferId === "number") {
     pkgState.listPanel = new WidgetPanel(listBufferId);
+  }
+  const detailBufferId = pkgState.panelBuffers["detail"];
+  if (typeof detailBufferId === "number") {
+    pkgState.detailPanel = new WidgetPanel(detailBufferId, undefined, { autoFocusFirst: false, page: true });
   }
   const footerBufferId = pkgState.panelBuffers["footer"];
   if (typeof footerBufferId === "number") {
@@ -2909,11 +3342,16 @@ function bufferExists(bufferId: number): boolean {
  * is.
  */
 function unmountPkgPanels(): void {
+  pkgState.headerPanel?.unmount();
   pkgState.listPanel?.unmount();
+  pkgState.detailPanel?.unmount();
   pkgState.footerPanel?.unmount();
+  pkgState.headerPanel = null;
   pkgState.listPanel = null;
+  pkgState.detailPanel = null;
   pkgState.footerPanel = null;
   pkgListRowCache = [];
+  pkgDetailShown = null;
 }
 
 /** Drop every handle into a package-manager UI that no longer exists. */
@@ -2979,6 +3417,8 @@ editor.on("buffer_closed", "pkg_buffer_closed");
  */
 function getFocusOrder(): FocusTarget[] {
   const order: FocusTarget[] = [
+    { type: "sync" },
+    { type: "install-url" },
     { type: "search" },
     { type: "filter", index: 0 },  // All
     { type: "filter", index: 1 },  // Installed
@@ -2986,7 +3426,6 @@ function getFocusOrder(): FocusTarget[] {
     { type: "filter", index: 3 },  // Themes
     { type: "filter", index: 4 },  // Languages
     { type: "filter", index: 5 },  // Bundles
-    { type: "sync" },
     { type: "list" },
   ];
 
@@ -3014,7 +3453,7 @@ function getCurrentFocusIndex(): number {
       }
     }
   }
-  return 6; // Default to list
+  return order.findIndex((t) => t.type === "list");
 }
 
 // Navigation commands
@@ -3032,14 +3471,19 @@ function getCurrentFocusIndex(): number {
  * press move the selection by exactly one package, every time.
  */
 function moveSelection(delta: number): void {
+  const focusMoved = pkgState.focus.type !== "list";
   pkgState.focus = { type: "list" };
   const items = getFilteredItems();
-  if (items.length === 0) return;
-  const next = Math.min(
+  const next = items.length === 0 ? pkgState.selectedIndex : Math.min(
     items.length - 1,
     Math.max(0, pkgState.selectedIndex + delta),
   );
-  if (next === pkgState.selectedIndex) return;
+  if (next === pkgState.selectedIndex) {
+    // Nothing to move to, but focus came back to the list: draw that, or
+    // the header keeps showing the control that no longer has it.
+    if (focusMoved) updatePkgManagerView();
+    return;
+  }
   pkgState.selectedIndex = next;
   // The error belongs to the package it happened on.
   pkgState.error = null;
@@ -3057,6 +3501,39 @@ function pkg_nav_down(): void {
   moveSelection(1);
 }
 registerHandler("pkg_nav_down", pkg_nav_down);
+
+/** A click on a header or detail control: focus it, as Tab would have,
+ *  and run it. Keys stay with the list pane, where the browser's keymap
+ *  expects them, rather than with the pane that was clicked. */
+function pkgControlClicked(target: FocusTarget): void {
+  pkgState.focus = target;
+  updatePkgManagerView();
+  if (pkgState.groupId !== null) editor.focusBufferGroupPanel(pkgState.groupId, "list");
+  // Detached from the event, so it carries its own catch: an unhandled
+  // rejection is fatal to the plugin runtime.
+  pkg_activate().catch((e) => packageFailure(`Package action failed: ${e}`));
+}
+
+// The header and detail panels: a button fires `activate` (a click, or
+// Enter while that pane has the keyboard); the read-only search field has
+// no action of its own, so its taking focus from a click opens the search
+// prompt. A focus event for the control `pkgState.focus` already names is
+// the echo of `syncPanelFocus` and changes nothing.
+editor.on("widget_event", (data) => {
+  const panels = [pkgState.headerPanel, pkgState.detailPanel];
+  if (!panels.some((p) => p !== null && p.id() === data.panel_id)) return;
+  const target = pkgFocusTargetOf(data.widget_key);
+  if (target === null) return;
+  if (data.event_type === "activate") {
+    pkgControlClicked(target);
+  } else if (
+    data.event_type === "focus" &&
+    target.type === "search" &&
+    pkgState.focus.type !== "search"
+  ) {
+    pkgControlClicked(target);
+  }
+});
 
 editor.on("widget_event", (data) => {
   if (
@@ -3089,15 +3566,12 @@ editor.on("widget_event", (data) => {
     // Re-render header/detail to reflect the new selection;
     // the list itself is already updated by the host (we don't
     // need to call renderPkgList again).
-    if (pkgState.groupId !== null) {
-      editor.setPanelContent(pkgState.groupId, "header", buildPkgHeaderEntries());
-      editor.setPanelContent(pkgState.groupId, "detail", buildPkgDetailEntries());
-    }
+    renderPkgHeaderAndDetail();
     renderPkgFooter();
     return;
   }
   if (data.event_type === "activate") {
-    void pkg_activate();
+    pkg_activate().catch((e) => packageFailure(`Package action failed: ${e}`));
     return;
   }
 });
@@ -3139,6 +3613,7 @@ async function runPackageAction(
   if (!ok) {
     pkgState.error = lastPackageError ?? "Action failed";
   }
+  await refreshLoadedPlugins();
   pkgState.items = buildPackageList();
   // Keep the selection on the same package. The list is ordered
   // installed-first, so installing one moves it up past every
@@ -3167,6 +3642,12 @@ function refreshPackageManagerIfOpen(): void {
   if (!pkgState.isOpen) return;
   pkgState.items = buildPackageList();
   updatePkgManagerView();
+  // Then again once the loaded-plugin list is current, for the "!" marks.
+  void refreshLoadedPlugins().then(() => {
+    if (!pkgState.isOpen) return;
+    pkgState.items = buildPackageList();
+    updatePkgManagerView();
+  });
 }
 
 async function pkg_activate() : Promise<void> {
@@ -3176,8 +3657,7 @@ async function pkg_activate() : Promise<void> {
 
   // Handle filter button activation
   if (focus.type === "filter") {
-    const filters = ["all", "installed", "plugins", "themes", "languages", "bundles"] as const;
-    pkgState.filter = filters[focus.index];
+    pkgState.filter = PKG_FILTERS[focus.index][0];
     pkgState.selectedIndex = 0;
     pkgState.error = null;
     pkgState.items = buildPackageList();
@@ -3196,6 +3676,11 @@ async function pkg_activate() : Promise<void> {
   // Handle search button - open search prompt with current query
   if (focus.type === "search") {
     pkg_search();
+    return;
+  }
+
+  if (focus.type === "install-url") {
+    pkg_install_url();
     return;
   }
 
@@ -3226,19 +3711,31 @@ async function pkg_activate() : Promise<void> {
     const actionName = actions[focus.index];
 
     const installedPackage = item.installedPackage;
-    if (actionName === "Update" && installedPackage) {
-      await runPackageAction(() => updatePackage(installedPackage));
+    // After a successful install or update, focus goes back to the list.
+    // It used to stay on the first action button — which, once a package
+    // is installed, is Update — so the next Enter reinstalled it.
+    if (actionName === "Load" && installedPackage) {
+      if (await runPackageAction(() => loadInstalledPackage(installedPackage))) {
+        pkgState.focus = { type: "list" };
+      }
+      updatePkgManagerView();
+    } else if (actionName === "Update" && installedPackage) {
+      if (await runPackageAction(() => updatePackage(installedPackage))) {
+        pkgState.focus = { type: "list" };
+      }
       updatePkgManagerView();
     } else if (actionName === "Uninstall" && installedPackage) {
       // Reached by Tab from the list and run by Enter, so ask first; the
-      // answer arrives as an `action_popup_result`.
+      // answer arrives as a `confirm_result`.
       confirmUninstall(installedPackage);
     } else if (actionName === "Install") {
       const installUrl = item.registryEntry?.repository ?? item.repository;
       if (installUrl) {
-        await runPackageAction(() =>
+        if (await runPackageAction(() =>
           installPackage(installUrl, item.name, item.packageType)
-        );
+        )) {
+          pkgState.focus = { type: "list" };
+        }
       } else {
         pkgState.error = `Cannot install ${item.name}: no source URL`;
       }
@@ -3252,26 +3749,63 @@ const UNINSTALL_POPUP_ID = "pkg-uninstall-confirm";
 /** The package the open uninstall confirmation is about. */
 let pendingUninstall: InstalledPackage | null = null;
 
-/** Ask before uninstalling. "Cancel" is the first action, so the popup's
- *  default answer — what a stray Enter picks — keeps the package. */
+/** Ask before uninstalling, in the editor's own confirmation dialog: a card
+ *  in the middle of the screen. The corner popup this used was easy to
+ *  miss, and a key typed while it was up went to the list instead. The
+ *  dialog opens on Cancel (Uninstall is marked destructive) and Esc picks
+ *  Cancel too, so a stray Enter keeps the package. */
 function confirmUninstall(pkg: InstalledPackage): void {
   pendingUninstall = pkg;
-  editor.showActionPopup({
+  const inUse = pkg.type === "theme" && themeInUse(pkg);
+  editor.showConfirm({
     id: UNINSTALL_POPUP_ID,
     title: `Uninstall ${pkg.name}?`,
-    message: `${pkg.name} will be removed (moved to the system trash).`,
-    actions: [
-      { id: "cancel", label: "Cancel (ESC)" },
-      { id: "uninstall", label: `Uninstall ${pkg.name}` },
+    message: `${pkg.name} will be moved to the system trash.`,
+    detail: inUse
+      ? "It is the current theme: Fresh will use the default theme from the next start."
+      : undefined,
+    buttons: [
+      { id: "uninstall", label: `Uninstall ${pkg.name}`, destructive: true },
+      { id: "cancel", label: "Cancel" },
     ],
   });
 }
 
-editor.on("action_popup_result", async (data) => {
-  if (data.popup_id !== UNINSTALL_POPUP_ID) return;
+/** The names a theme package's themes are selected by: those its manifest
+ *  lists, and those of the theme files in it (a package may list none and
+ *  leave Fresh to find them). */
+function packageThemeNames(pkg: InstalledPackage): string[] {
+  const names = (pkg.manifest?.fresh?.themes ?? []).map((t) => t.name);
+  for (const entry of fsLocal.readDir(pkg.path)) {
+    if (!entry.is_file || !entry.name.endsWith(".json")) continue;
+    if (entry.name === "package.json" || entry.name.startsWith(".")) continue;
+    const theme = readJsonFile<{ name?: unknown }>(editor.pathJoin(pkg.path, entry.name));
+    if (typeof theme?.name === "string") names.push(theme.name);
+  }
+  return names;
+}
+
+/** Whether the configured theme comes from this theme package. */
+function themeInUse(pkg: InstalledPackage): boolean {
+  const config = editor.getConfig() as Record<string, unknown>;
+  const theme = typeof config?.theme === "string" ? config.theme : "";
+  if (!theme) return false;
+  if (theme.startsWith(`pkg/${editor.pathBasename(pkg.path)}/`)) return true;
+  const fromUrl = pkg.installedFrom ? sourceKey(pkg.installedFrom) : null;
+  const themeNames = packageThemeNames(pkg);
+  // A theme selected by URL, e.g. `https://github.com/u/themes#dark`.
+  const hash = theme.indexOf("#");
+  if (fromUrl && hash > 0 && themeNames.includes(theme.slice(hash + 1))) {
+    return sourceKey(theme.slice(0, hash)) === fromUrl.split("#")[0];
+  }
+  return false;
+}
+
+editor.on("confirm_result", async (data) => {
+  if (data.id !== UNINSTALL_POPUP_ID) return;
   const pkg = pendingUninstall;
   pendingUninstall = null;
-  if (data.action_id !== "uninstall" || !pkg) {
+  if (data.button_id !== "uninstall" || !pkg) {
     editor.setStatus("Uninstall cancelled");
     return;
   }
@@ -3304,20 +3838,12 @@ function pkg_back_or_close() : void {
 }
 registerHandler("pkg_back_or_close", pkg_back_or_close);
 
-function pkg_scroll_up() : void {
-  // Just move cursor up in detail view
-  editor.executeAction("move_up");
-}
-registerHandler("pkg_scroll_up", pkg_scroll_up);
-
-function pkg_scroll_down() : void {
-  // Just move cursor down in detail view
-  editor.executeAction("move_down");
-}
-registerHandler("pkg_scroll_down", pkg_scroll_down);
+/** The query when the search prompt opened, restored if it is cancelled. */
+let searchBeforePrompt = "";
 
 function pkg_search() : void {
   if (!pkgState.isOpen) return;
+  searchBeforePrompt = pkgState.searchQuery;
 
   // Pre-fill with current search query so typing replaces it
   if (pkgState.searchQuery) {
@@ -3329,6 +3855,22 @@ function pkg_search() : void {
 registerHandler("pkg_search", pkg_search);
 
 
+
+// Filter as the query is typed: the list and the header's Search field
+// follow every keystroke instead of waiting for Enter.
+editor.on("prompt_changed", (args) => {
+  if (args.prompt_type !== "pkg-search" || !pkgState.isOpen) return;
+  pkgState.searchQuery = args.input.trim();
+  pkgState.selectedIndex = 0;
+  updatePkgManagerView();
+});
+
+editor.on("prompt_cancelled", (args) => {
+  if (args.prompt_type !== "pkg-search" || !pkgState.isOpen) return;
+  pkgState.searchQuery = searchBeforePrompt;
+  pkgState.selectedIndex = 0;
+  updatePkgManagerView();
+});
 
 editor.on("prompt_confirmed", (args) => {
   if (args.prompt_type !== "pkg-search") return true;
@@ -3440,29 +3982,205 @@ async function pkg_install_theme() : Promise<void> {
 }
 registerHandler("pkg_install_theme", pkg_install_theme);
 
+// =============================================================================
+// Install from URL dialog
+// =============================================================================
+
 /**
- * Install from git URL, direct file URL, or local path
+ * `Package: Install from URL` opens a dialog rather than a one-line prompt:
+ * the prompt had room to name what it accepts but not to show it, and an
+ * error came back in a second dialog that hid the URL it was about. Here the
+ * field, the forms it accepts, the progress and the error share one frame,
+ * so a failed install can be corrected and retried in place.
+ *
+ * It is built from the widget toolkit's own parts — a native modal frame, a
+ * form field, captioned rows on the form's grid, label roles for the note
+ * and the error — so the host lays it out, styles it from the theme and
+ * sizes it to its rows. A small terminal gets a compact form without the
+ * examples, and a resize lays it out again.
  */
-function pkg_install_url() : void {
-  editor.startPrompt("Git URL or local path:", "pkg-install-url");
+const INSTALL_URL_PANEL = 0x706b6775; // "pkgu"
+const INSTALL_URL_MODE = "pkg-install-url-dialog";
+const INSTALL_URL_FIELD = "pkg-install-url-field";
+
+/** What each accepted form looks like. Shown, not filled in: only real
+ *  sources would make sense to click, and most of these are patterns. */
+const INSTALL_URL_EXAMPLES: Array<[string, string]> = [
+  ["Git repository", "https://github.com/user/fresh-plugin"],
+  ["GitHub folder", "https://github.com/sinelaw/fresh-plugins/tree/main/scansion"],
+  ["Folder in a repo", "https://github.com/user/repo#path/to/package"],
+  ["Theme file", "https://example.com/my-theme.json"],
+  ["Local folder", "~/src/my-plugin"],
+];
+const INSTALL_URL_INTRO =
+  "Install a plugin, theme, language pack or bundle that isn't in the registry.";
+
+interface InstallUrlDialog {
+  panel: FloatingWidgetPanel;
+  url: string;
+  busy: boolean;
+  /** Why the last install failed. */
+  error: string | null;
+  /** What to enter, after Install with nothing in the field. Nothing was
+   *  tried, so it is not an install failure. */
+  hint: string | null;
+  compact: boolean;
+}
+let installUrlDialog: InstallUrlDialog | null = null;
+
+/** The width the dialog asks for: up to 84 columns, less on a narrow
+ *  terminal. Its height is the host's: a centred panel is as tall as its
+ *  rows (`heightPct` only caps it). Small terminals get the compact form,
+ *  without the examples. */
+function installUrlLayout(): { widthPct: number; compact: boolean } {
+  const screen = editor.getScreenSize();
+  const sw = Math.max(1, screen?.width ?? 100);
+  const sh = Math.max(1, screen?.height ?? 30);
+  const width = Math.max(Math.min(sw, 36), Math.min(84, sw - 4));
+  return {
+    widthPct: Math.min(100, Math.ceil((width * 100) / sw)),
+    compact: sh < 24 || width < 60,
+  };
+}
+
+/** The form's label column: the field and the examples share it, so their
+ *  values line up under one another. */
+const INSTALL_URL_LABEL_WIDTH = Math.max(
+  "Source".length,
+  ...INSTALL_URL_EXAMPLES.map(([kind]) => kind.length),
+);
+
+function installUrlSpec(d: InstallUrlDialog, compact: boolean): WidgetSpec {
+  const children: WidgetSpec[] = [
+    label(INSTALL_URL_INTRO, { wrap: true }),
+    spacer(0),
+    text({
+      key: INSTALL_URL_FIELD,
+      label: "Source",
+      // The wide column is for lining up with the examples; without them
+      // it would only take room from the field.
+      labelWidth: compact ? "Source".length : INSTALL_URL_LABEL_WIDTH,
+      value: d.url,
+      cursorByte: d.url.length,
+      placeholder: "a URL or a folder path",
+      fullWidth: true,
+      readOnly: d.busy,
+    }),
+  ];
+  if (compact) {
+    children.push(label(
+      "e.g. github.com/user/repo or ~/my-plugin",
+      { role: "note", wrap: true },
+    ));
+  } else {
+    children.push(spacer(0), divider({ title: "Examples" }));
+    for (const [kind, example] of INSTALL_URL_EXAMPLES) {
+      children.push(label(example, {
+        caption: kind,
+        labelWidth: INSTALL_URL_LABEL_WIDTH,
+        role: "note",
+        elide: "tail",
+      }));
+    }
+  }
+  if (d.busy) {
+    children.push(spacer(0), label("Installing…", { role: "note" }));
+  } else if (d.error) {
+    children.push(
+      spacer(0),
+      label("Install failed", { role: "error" }),
+      // One label per line: a label wraps its text but does not lay out
+      // newlines, so a stack trace's later lines lost the dialog's margin.
+      ...d.error.split("\n").map((line) => label(line, { wrap: true })),
+    );
+  } else if (d.hint) {
+    children.push(spacer(0), label(d.hint, { role: "warning", wrap: true }));
+  }
+  children.push(
+    spacer(0),
+    endRow(
+      button("Cancel", { key: "pkg-install-url-cancel", hint: "Esc" }),
+      spacer(1),
+      button(d.busy ? "Installing…" : "Install", {
+        key: "pkg-install-url-ok",
+        intent: "primary",
+        hint: "Enter",
+        disabled: d.busy,
+      }),
+    ),
+  );
+  return col(...children);
+}
+
+/** Mount the dialog for the current terminal: on open, and again on a
+ *  resize, which changes its width and may switch its layout. */
+function mountInstallUrlDialog(d: InstallUrlDialog): void {
+  const layout = installUrlLayout();
+  d.compact = layout.compact;
+  const focus = d.panel.focusKey() || INSTALL_URL_FIELD;
+  d.panel.mount(installUrlSpec(d, layout.compact), {
+    widthPct: layout.widthPct,
+    heightPct: 90,
+    focusMarker: true,
+    labelAlign: "right",
+    title: "Install from URL",
+    closable: true,
+    mode: INSTALL_URL_MODE,
+  });
+  editor.floatingPanelControl(d.panel.id(), "fullscreen", 1);
+  d.panel.setFocusKey(focus);
+}
+
+/** Show a change of state. An update keeps what was typed and where focus
+ *  is; the panel grows or shrinks to its rows by itself. */
+function renderInstallUrlDialog(d: InstallUrlDialog): void {
+  d.panel.update(installUrlSpec(d, d.compact));
+}
+
+function pkg_install_url(): void {
+  if (installUrlDialog) {
+    installUrlDialog.panel.setFocusKey(INSTALL_URL_FIELD);
+    return;
+  }
+  installUrlDialog = {
+    panel: new FloatingWidgetPanel(INSTALL_URL_PANEL),
+    url: "",
+    busy: false,
+    error: null,
+    hint: null,
+    compact: false,
+  };
+  mountInstallUrlDialog(installUrlDialog);
+  installUrlDialog.panel.setFocusKey(INSTALL_URL_FIELD);
 }
 registerHandler("pkg_install_url", pkg_install_url);
 
+function closeInstallUrlDialog(): void {
+  installUrlDialog?.panel.unmount();
+  installUrlDialog = null;
+}
 
-
-editor.on("prompt_confirmed", async (args) => {
-  if (args.prompt_type !== "pkg-install-url") return true;
-
-  const url = args.input.trim();
+async function submitInstallUrl(): Promise<void> {
+  const d = installUrlDialog;
+  if (!d || d.busy) return;
+  const url = d.url.trim();
   if (!url) {
-    editor.setStatus("No URL or path provided");
-    return true;
+    d.error = null;
+    d.hint = "Paste a git URL, a GitHub folder link or a theme file URL, or type a folder path.";
+    renderInstallUrlDialog(d);
+    d.panel.setFocusKey(INSTALL_URL_FIELD);
+    return;
   }
+  d.busy = true;
+  d.error = null;
+  d.hint = null;
+  renderInstallUrlDialog(d);
+  d.panel.setFocusKey("pkg-install-url-cancel");
 
-  // The handler's promise is detached from here on, so it carries its
-  // own catch: an unhandled rejection is fatal to the plugin runtime.
+  lastPackageError = null;
+  let ok = false;
   try {
-    await installPackage(url);
+    ok = await installPackage(url);
   } catch (e) {
     packageFailure(`Install failed: ${e}`);
   }
@@ -3471,8 +4189,55 @@ editor.on("prompt_confirmed", async (args) => {
   // after a close and reopen.
   refreshPackageManagerIfOpen();
 
-  return true;
+  // Closed while it ran: the status bar has the outcome.
+  if (installUrlDialog !== d) return;
+  if (ok) {
+    closeInstallUrlDialog();
+    return;
+  }
+  d.busy = false;
+  d.error = lastPackageError ?? "The package could not be installed.";
+  renderInstallUrlDialog(d);
+  d.panel.setFocusKey(INSTALL_URL_FIELD);
+}
+
+registerHandler("pkg_install_url_submit", () => {
+  // Detached from the key, so it carries its own catch: an unhandled
+  // rejection is fatal to the plugin runtime.
+  submitInstallUrl().catch((e) => packageFailure(`Install failed: ${e}`));
 });
+editor.defineMode(INSTALL_URL_MODE, [["Enter", "pkg_install_url_submit"]], true, true);
+
+editor.on("widget_event", (e) => {
+  const d = installUrlDialog;
+  if (!d || e.panel_id !== d.panel.id()) return;
+  if (e.event_type === "cancel") {
+    // Esc or [×]: the host has already taken the panel down.
+    installUrlDialog = null;
+    return;
+  }
+  if (e.event_type === "change" && e.widget_key === INSTALL_URL_FIELD) {
+    d.url = String(e.payload?.value ?? "");
+    if (d.error || d.hint) {
+      // Editing answers the error.
+      d.error = null;
+      d.hint = null;
+      renderInstallUrlDialog(d);
+    }
+    return;
+  }
+  if (e.event_type === "activate" && e.widget_key === "pkg-install-url-ok") {
+    submitInstallUrl().catch((err) => packageFailure(`Install failed: ${err}`));
+  } else if (e.event_type === "activate" && e.widget_key === "pkg-install-url-cancel") {
+    closeInstallUrlDialog();
+  }
+});
+
+editor.on("resize", () => {
+  if (installUrlDialog) mountInstallUrlDialog(installUrlDialog);
+});
+
+
 
 /**
  * Open the package manager UI
@@ -3670,6 +4435,9 @@ editor.registerCommand("%cmd.list", "%cmd.list_desc", "pkg_list", null);
 
 // Install from URL - for packages not in registry
 editor.registerCommand("%cmd.install_url", "%cmd.install_url_desc", "pkg_install_url", null);
+
+// Update every installed package from where it came from
+editor.registerCommand("%cmd.update_all", "%cmd.update_all_desc", "pkg_update_all", null);
 
 // Note: Other commands (install_plugin, install_theme, update, remove, sync, etc.)
 // are available via the package manager UI and don't need global command palette entries.

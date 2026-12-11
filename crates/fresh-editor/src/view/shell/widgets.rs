@@ -953,6 +953,15 @@ struct Site {
     /// card is heavy too — which is what swapping every box glyph in the
     /// card's rows amounted to.
     card_selected: bool,
+    /// **This subtree is a selected card the list marks with its band.**
+    ///
+    /// A card with no box of its own wears the selection ground (see the
+    /// card list arm). A label whose role only dims its text — a note, a
+    /// count, a heading — is drawn in the theme's disabled grey, which all
+    /// but vanishes on that ground; on the band it takes the band's own
+    /// ink instead, as a plain list's selected row does. A role that says
+    /// something (a warning, an error, a key) keeps its colour.
+    card_banded: bool,
 }
 
 impl Site {
@@ -960,6 +969,7 @@ impl Site {
         axis: Axis::Down,
         escape: 0,
         card_selected: false,
+        card_banded: false,
     };
     fn across(self) -> Site {
         Site {
@@ -978,6 +988,14 @@ impl Site {
     fn on_selected_card(self, selected: bool) -> Site {
         Site {
             card_selected: selected,
+            ..self
+        }
+    }
+    /// Inside a selected card that wears the band, or not — see
+    /// [`Site::card_banded`].
+    fn on_banded_card(self, banded: bool) -> Site {
+        Site {
+            card_banded: banded,
             ..self
         }
     }
@@ -1969,6 +1987,18 @@ fn board_node(
     row().children(out).w(Sizing::Auto).h(Sizing::Flex(1))
 }
 
+/// The role a label takes on a selection band: one that only dims its text
+/// gives the dimming up (a heading keeps its weight), and one that says
+/// something keeps it. See [`Site::card_banded`].
+fn role_on_band(role: fresh_core::api::LabelRole) -> fresh_core::api::LabelRole {
+    use fresh_core::api::LabelRole;
+    match role {
+        LabelRole::Note | LabelRole::Count => LabelRole::Plain,
+        LabelRole::Heading => LabelRole::Title,
+        other => other,
+    }
+}
+
 fn row_surface(st: fresh_ui::widgets::RowState, plain: &Ink) -> Ink {
     use fresh_ui::widgets::RowState;
     match st {
@@ -2474,7 +2504,10 @@ fn node_body(spec: &WidgetSpec, width: u16, cx: &Ctx<'_>, site: Site) -> Node<Ui
                 cx.marker_gutter,
                 width as u32,
                 segments,
-                *role,
+                match site.card_banded {
+                    true => role_on_band(*role),
+                    false => *role,
+                },
             );
             match wrap {
                 true => entry_rows_wrapped(&entry, &cx.surface),
@@ -3143,6 +3176,27 @@ fn node_body(spec: &WidgetSpec, width: u16, cx: &Ctx<'_>, site: Site) -> Node<Ui
                 surface: cx.surface.clone().plus(Attrs::BOLD),
                 ..cx.clone()
             };
+            // **A card with no box of its own is marked by the band.** The
+            // heavy frame is the boxed card's marker; a card that is a row
+            // of labels — a package browser's line — has no frame to make
+            // heavy, and bold alone is all but invisible on a one-line row.
+            // So it wears what a plain list's selected row wears: the
+            // selection ground, over the row (`row_theme` below) and under
+            // its own runs (this surface), which have to agree cell for cell
+            // — see [`row_surface`]. Which marker a card gets is read off its
+            // kind, so a list of boxes and a list of rows each say the right
+            // thing without the owner choosing.
+            let banded = Ctx {
+                surface: row_surface(fresh_ui::widgets::RowState::Selected, &cx.surface)
+                    .plus(Attrs::BOLD),
+                ..cx.clone()
+            };
+            let boxed: Rc<Vec<bool>> = Rc::new(
+                item_specs
+                    .iter()
+                    .map(|item| matches!(item, WidgetSpec::LabeledSection { .. }))
+                    .collect(),
+            );
             let cards: Rc<Vec<Node<UiMsg>>> = Rc::new(
                 item_specs
                     .iter()
@@ -3152,11 +3206,14 @@ fn node_body(spec: &WidgetSpec, width: u16, cx: &Ctx<'_>, site: Site) -> Node<Ui
                         col().w(Sizing::Cells(card_width)).child(node_in(
                             item,
                             card_width,
-                            match selected {
-                                true => &marked,
-                                false => cx,
+                            match (selected, boxed[i]) {
+                                (true, true) => &marked,
+                                (true, false) => &banded,
+                                (false, _) => cx,
                             },
-                            site.down().on_selected_card(selected),
+                            site.down()
+                                .on_selected_card(selected)
+                                .on_banded_card(selected && !boxed[i]),
                         ))
                     })
                     .collect(),
@@ -3186,10 +3243,19 @@ fn node_body(spec: &WidgetSpec, width: u16, cx: &Ctx<'_>, site: Site) -> Node<Ui
                     .clone()
                     .with_bg(Paint::key("ui.menu_hover_bg"))
                     .to_string();
-                move |_, st| match st {
+                let band =
+                    row_surface(fresh_ui::widgets::RowState::Selected, &cx.surface).to_string();
+                let boxed = boxed.clone();
+                move |i, st| match st {
                     fresh_ui::widgets::RowState::Hover => hover.clone(),
-                    // A selected card is marked in its own glyphs, not by a
-                    // band.
+                    // A boxed card is marked in its own glyphs, not by a
+                    // band; a card with no box takes the band.
+                    fresh_ui::widgets::RowState::Selected
+                    | fresh_ui::widgets::RowState::SelectedBlur
+                        if !boxed.get(i).copied().unwrap_or(true) =>
+                    {
+                        band.clone()
+                    }
                     _ => plain.clone(),
                 }
             })
@@ -7943,6 +8009,78 @@ pub(crate) mod tests {
     /// for it to open onto: a background band "reads garish over a multi-row
     /// card", and the frame is a marker no theme can wash out. In the dock it
     /// is the seamless tab instead — see below.
+    /// **A card with no box of its own is marked by the band** — the package
+    /// browser's rows, which are a row of labels each. Bold alone is all but
+    /// invisible on a one-line row, so the selected one wears the selection
+    /// ground a plain list's row wears, and a note on it gives up its
+    /// disabled grey for the band's ink; the boxed cards above keep the
+    /// heavy frame and no band.
+    #[test]
+    fn a_selected_card_with_no_box_wears_the_band() {
+        let note = |text: &str| WidgetSpec::Label {
+            text: text.into(),
+            style: None,
+            label_width: 0,
+            caption: None,
+            segments: Vec::new(),
+            wrap: false,
+            elide: fresh_core::api::Elide::None,
+            role: fresh_core::api::LabelRole::Note,
+        };
+        let rows = |selected: i32| WidgetSpec::List {
+            items: Vec::new().into(),
+            item_specs: vec![note("alpha"), note("beta")].into(),
+            item_keys: vec!["a".to_string(), "b".to_string()].into(),
+            selected_index: selected,
+            visible_rows: Some(4),
+            key: Some("rows".into()),
+            focusable: true,
+            type_ahead: false,
+        };
+        let inks = |spec: &WidgetSpec| -> Vec<(String, Ink)> {
+            let mut ui: Ui<UiMsg> = Ui::new();
+            ui.frame(node(spec, WIDTH, &cx()), Size::new(WIDTH, 24));
+            ui.spec()
+                .in_flow()
+                .iter()
+                .filter_map(|i| {
+                    let text = match &i.draw {
+                        fresh_ui::Draw::Lines(l) => format!("{l:?}"),
+                        _ => String::new(),
+                    };
+                    Ink::parse(i.theme.as_str()).map(|k| (text, k))
+                })
+                .collect()
+        };
+        let on_band = |k: &Ink| k.bg.name() == Some("ui.popup_selection_bg");
+        assert!(
+            !inks(&rows(-1)).iter().any(|(_, k)| on_band(k)),
+            "nothing is banded while nothing is picked"
+        );
+        let picked = inks(&rows(1));
+        let beta: Vec<&Ink> = picked
+            .iter()
+            .filter(|(t, _)| t.contains("beta"))
+            .map(|(_, k)| k)
+            .collect();
+        assert!(
+            !beta.is_empty() && beta.iter().all(|k| on_band(k)),
+            "the picked row's text sits on the band: {picked:?}"
+        );
+        assert!(
+            beta.iter()
+                .all(|k| k.fg.name() != Some("ui.menu_disabled_fg")),
+            "and its note is not drawn in the disabled grey: {beta:?}"
+        );
+        assert!(
+            picked
+                .iter()
+                .filter(|(t, _)| t.contains("alpha"))
+                .all(|(_, k)| !on_band(k)),
+            "the other row is not banded: {picked:?}"
+        );
+    }
+
     #[test]
     fn the_selected_card_is_framed_in_heavy_glyphs() {
         let picked = tree_rows(&card_tree(3, 1, 20));

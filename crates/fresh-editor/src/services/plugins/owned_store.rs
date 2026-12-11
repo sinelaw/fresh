@@ -583,6 +583,14 @@ fn copy_tree(src: &Path, dst: &Path) -> std::io::Result<()> {
         let from = entry.path();
         let to = dst.join(entry.file_name());
         let ty = entry.file_type()?;
+        if ty.is_dir() && entry.file_name() == "node_modules" {
+            // A package under development has its type-checking dependencies
+            // here (the `init` scaffold's `npm install`). Plugins can't load
+            // from it, and it can be hundreds of megabytes, so an install from
+            // a local directory leaves it behind, as a Git install does by
+            // way of the scaffold's `.gitignore`.
+            continue;
+        }
         if ty.is_symlink() {
             copy_symlink(&from, &to)?;
         } else if ty.is_dir() {
@@ -874,6 +882,22 @@ mod tests {
             );
         }
         assert!(outside.join("secret.txt").exists());
+    }
+
+    #[test]
+    fn staging_from_a_directory_leaves_node_modules_behind() {
+        let (s, guard) = store();
+        let source = guard.path().join("source");
+        std::fs::create_dir_all(source.join("node_modules/typescript")).unwrap();
+        std::fs::write(source.join("node_modules/typescript/big.js"), b"x").unwrap();
+        std::fs::create_dir_all(source.join("lib")).unwrap();
+        std::fs::write(source.join("lib/util.ts"), b"export {}").unwrap();
+
+        let token = s.scratch_from_directory(&source).unwrap();
+        let dir = s.scratch_path(&token).unwrap();
+
+        assert!(dir.join("lib/util.ts").is_file());
+        assert!(!dir.join("node_modules").exists());
     }
 
     #[test]
