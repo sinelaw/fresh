@@ -11270,8 +11270,15 @@ impl QuickJsBackend {
     pub fn set_plugin_dir(&self, plugin_name: &str, dir: Option<PathBuf>) {
         let mut dirs = self.plugin_dirs.borrow_mut();
         match dir {
+            // Stored in the platform's own form. A package manager builds
+            // the folder with `editor.pathJoin`, which writes `/`, and on
+            // Windows `getPluginDir()` then answered `C:/Users/…` for a
+            // package installed this session but `C:\Users\…` for the same
+            // package loaded at startup. Rebuilding the path from its
+            // components joins them with the platform's separator, so the
+            // answer is one string however the folder was spelled.
             Some(dir) => {
-                dirs.insert(plugin_name.to_string(), dir);
+                dirs.insert(plugin_name.to_string(), dir.components().collect());
             }
             None => {
                 dirs.remove(plugin_name);

@@ -387,19 +387,19 @@ pub struct PackageScanResult {
 pub fn scan_installed_packages(config_dir: &Path) -> PackageScanResult {
     let mut result = PackageScanResult::default();
 
-    let plugins_dir = config_dir.join("plugins/packages");
+    let plugins_dir = config_dir.join("plugins").join("packages");
     if plugins_dir.is_dir() {
         scan_plugin_packages(&plugins_dir, &mut result);
     }
 
     // Scan language packs
-    let languages_dir = config_dir.join("languages/packages");
+    let languages_dir = config_dir.join("languages").join("packages");
     if languages_dir.is_dir() {
         scan_language_packs(&languages_dir, &mut result);
     }
 
     // Scan bundles
-    let bundles_dir = config_dir.join("bundles/packages");
+    let bundles_dir = config_dir.join("bundles").join("packages");
     if bundles_dir.is_dir() {
         scan_bundles(&bundles_dir, &mut result);
     }
