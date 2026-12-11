@@ -94,6 +94,7 @@ pub mod review_diff_line_staging;
 pub mod review_diff_non_ascii_offsets;
 pub mod review_diff_ux_bugs;
 pub mod review_diff_verbatim_stream;
+pub mod set_split_buffer_unknown_split;
 pub mod set_split_ratio_leaf;
 pub mod tab_actions;
 pub mod terminal_hooks;

@@ -1162,6 +1162,18 @@ impl Editor {
         // downstream view_state block tweaks open_buffers/view state
         // further, but the primitive is what keeps the invariant).
         let leaf_id = LeafId(split_id);
+        // The id is the plugin's: a split it remembered may have been closed
+        // since. `SplitManager::set_split_buffer` treats an unknown leaf as
+        // unreachable and panics, which took the whole editor down.
+        if self
+            .active_window()
+            .split_manager()
+            .buffer_for_split(leaf_id)
+            .is_none()
+        {
+            tracing::warn!("SetSplitBuffer: split {:?} not found", split_id);
+            return;
+        }
         self.active_window_mut().set_pane_buffer(leaf_id, buffer_id);
         tracing::info!("Set split {:?} to buffer {:?}", split_id, buffer_id);
 
