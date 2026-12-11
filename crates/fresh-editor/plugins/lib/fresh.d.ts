@@ -444,6 +444,47 @@ type ScreenSize = {
 	height: number;
 };
 /**
+* One screen row of a split, as the editor drew it.
+*/
+type RenderedRow = {
+	/**
+	* The row's cells, left to right, gutter included: always `width` of
+	* them.
+	*/
+	cells: Array<RenderedCell>;
+	/**
+	* Byte offset of the first buffer character drawn on this row, or
+	* `null` when the row shows no buffer text (past the end of the
+	* buffer, an empty line's filler, or a line a plugin inserted).
+	*/
+	sourceByte: number | null;
+};
+/**
+* One screen cell of a split, as the editor drew it.
+*/
+type RenderedCell = {
+	/**
+	* The character drawn in the cell. A double-width character is in the
+	* first of its two cells; the second cell's `ch` is `""`.
+	*/
+	ch: string;
+	/**
+	* The colour the character is shown in, or `null` for the terminal's
+	* default. Reverse video is already applied (this is the colour on
+	* screen). Palette colours are given as the standard xterm values; a
+	* terminal with its own palette may show them differently.
+	*/
+	fg: [number, number, number] | null;
+	/**
+	* The cell's background colour, or `null` for the terminal's default;
+	* the same rules as `fg`.
+	*/
+	bg: [number, number, number] | null;
+	bold: boolean;
+	italic: boolean;
+	underline: boolean;
+};
+/**
 * The latest release's notes. Returned by `editor.releaseNotes()`.
 */
 type ReleaseNotes = {
@@ -4239,6 +4280,48 @@ type RemoteIndicatorStatePayload = {
 	label?: string | null;
 };
 /**
+* A split's text area exactly as it is on screen: the gutter and the rows
+* the editor drew, after line wrapping, folding, tab expansion,
+* horizontal scrolling, concealment and theming. Returned by
+* `editor.getRenderedRows()`.
+*
+* Each row is laid out as `gutterStart` cells of blank page margin (only
+* in compose mode, where the page is centred), then `gutterWidth` cells
+* of gutter, then the text.
+*/
+type RenderedPane = {
+	/**
+	* The split these rows belong to.
+	*/
+	splitId: number;
+	/**
+	* The buffer the split was showing.
+	*/
+	bufferId: number;
+	/**
+	* Width of the text area in cells, gutter included (scrollbars are not).
+	*/
+	width: number;
+	/**
+	* Height of the text area in rows.
+	*/
+	height: number;
+	/**
+	* Where the gutter starts in each row: `0`, except in compose mode,
+	* where the cells before it are the blank margin around the page.
+	*/
+	gutterStart: number;
+	/**
+	* How many cells the gutter takes (line numbers, fold and diagnostic
+	* markers, separator). The text starts at `gutterStart + gutterWidth`.
+	*/
+	gutterWidth: number;
+	/**
+	* The rows, top to bottom: always `height` of them.
+	*/
+	rows: Array<RenderedRow>;
+};
+/**
 * One marker painted on a split's vertical scrollbar track, at a position
 * proportional to its location in the buffer (an "overview ruler" mark).
 *
@@ -6382,6 +6465,32 @@ interface EditorAPI {
 	* Get viewport info for active buffer
 	*/
 	getViewport(): ViewportInfo | null;
+	/**
+	* A split's text area exactly as it is on screen: every cell of every
+	* row, gutter included, with its character and colours, plus the
+	* buffer byte each row starts at.
+	* 
+	* This is the editor's own drawing, after line wrapping, folding, tab
+	* expansion, horizontal scrolling, concealment and the theme, so a
+	* plugin that wants to copy or animate what the user sees never has to
+	* re-create any of that. The promise resolves after the next frame is
+	* drawn, so a command run from the command palette gets the pane
+	* without the palette over it; it waits for as long as the editor does
+	* not draw. It is the whole picture on screen at that moment: a popup
+	* or hover on top of the split, the dimming of other splits while a
+	* terminal has the keyboard, and the frames of a tab-switch slide are
+	* all part of it.
+	* 
+	* Meant for an occasional snapshot (when a command starts), not for
+	* every frame: each call describes every cell of the split.
+	* 
+	* Resolves to `null` when the split is not drawn in the active window
+	* (hidden behind a maximized split), or not drawn as buffer text (a
+	* side-by-side diff view, or a panel a plugin draws).
+	* 
+	* @param splitId - The split to read; omitted or `null` reads the active split
+	*/
+	getRenderedRows(splitId?: number | null): Promise<RenderedPane | null>;
 	/**
 	* Total terminal dimensions in cells. Unlike `getViewport()`
 	* (which reports the active split, shrunk by any vertical

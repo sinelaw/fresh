@@ -649,6 +649,11 @@ impl Editor {
     pub fn render(&mut self, frame: &mut Frame) {
         let _span = tracing::info_span!("render").entered();
         let size = frame.area();
+        // Filled in by this frame's text pass (`settle_views`).
+        #[cfg(feature = "plugins")]
+        {
+            self.drawn_text_panes = None;
+        }
         // `terminal.graphics` may have changed since the last frame.
         self.apply_terminal_graphics_setting();
         // Terminal panes are drawn in the theme's terminal colors, and
@@ -1376,6 +1381,9 @@ impl Editor {
         // it out of view. Cloned because ratatui resets the current
         // buffer before the next draw.
         self.last_rendered_frame = Some(frame.buffer_mut().clone());
+        // `editor.getRenderedRows()` requests are answered from this frame.
+        #[cfg(feature = "plugins")]
+        self.answer_rendered_rows_requests();
 
         // Convert all colors for terminal capability (256/16 color fallback).
         // Dead last, so the layers painted above — dock, full-screen modals,

@@ -4571,6 +4571,101 @@ type RemoteIndicatorStatePayload = {
 };
 ```
 
+### `RenderedCell`
+
+One screen cell of a split, as the editor drew it.
+
+```typescript
+type RenderedCell = {
+  /**
+  * The character drawn in the cell. A double-width character is in the
+  * first of its two cells; the second cell's `ch` is `""`.
+  */
+  ch: string;
+  /**
+  * The colour the character is shown in, or `null` for the terminal's
+  * default. Reverse video is already applied (this is the colour on
+  * screen). Palette colours are given as the standard xterm values; a
+  * terminal with its own palette may show them differently.
+  */
+  fg: [number, number, number] | null;
+  /**
+  * The cell's background colour, or `null` for the terminal's default;
+  * the same rules as `fg`.
+  */
+  bg: [number, number, number] | null;
+  bold: boolean;
+  italic: boolean;
+  underline: boolean;
+};
+```
+
+### `RenderedPane`
+
+A split's text area exactly as it is on screen: the gutter and the rows
+the editor drew, after line wrapping, folding, tab expansion,
+horizontal scrolling, concealment and theming. Returned by
+`editor.getRenderedRows()`.
+
+Each row is laid out as `gutterStart` cells of blank page margin (only
+in compose mode, where the page is centred), then `gutterWidth` cells
+of gutter, then the text.
+
+```typescript
+type RenderedPane = {
+  /**
+  * The split these rows belong to.
+  */
+  splitId: number;
+  /**
+  * The buffer the split was showing.
+  */
+  bufferId: number;
+  /**
+  * Width of the text area in cells, gutter included (scrollbars are not).
+  */
+  width: number;
+  /**
+  * Height of the text area in rows.
+  */
+  height: number;
+  /**
+  * Where the gutter starts in each row: `0`, except in compose mode,
+  * where the cells before it are the blank margin around the page.
+  */
+  gutterStart: number;
+  /**
+  * How many cells the gutter takes (line numbers, fold and diagnostic
+  * markers, separator). The text starts at `gutterStart + gutterWidth`.
+  */
+  gutterWidth: number;
+  /**
+  * The rows, top to bottom: always `height` of them.
+  */
+  rows: Array<RenderedRow>;
+};
+```
+
+### `RenderedRow`
+
+One screen row of a split, as the editor drew it.
+
+```typescript
+type RenderedRow = {
+  /**
+  * The row's cells, left to right, gutter included: always `width` of
+  * them.
+  */
+  cells: Array<RenderedCell>;
+  /**
+  * Byte offset of the first buffer character drawn on this row, or
+  * `null` when the row shows no buffer text (past the end of the
+  * buffer, an empty line's filler, or a line a plugin inserted).
+  */
+  sourceByte: number | null;
+};
+```
+
 ### `ReplaceResult`
 
 Result from replacing matches in a buffer
