@@ -72,6 +72,14 @@ impl Window {
             }
         }
 
+        // The lines on screen were last decorated for the old mode, and are
+        // marked seen, so `lines_changed` would not offer them again until an
+        // edit or a scroll: page view showed the text unwrapped (builtin wrap
+        // is off, and the plugin that wraps it never ran). Offer them again
+        // on the render this key press makes, as a plugin's `refreshLines`
+        // does.
+        self.seen_byte_ranges.remove(&active_buffer);
+
         let mode_label = match view_mode {
             ViewMode::PageView => t!("view.page_view").to_string(),
             ViewMode::Source => "Source".to_string(),

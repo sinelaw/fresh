@@ -278,6 +278,7 @@ pub mod markdown_compose_diagnostics;
 pub mod markdown_compose_first_scroll_relayout;
 #[cfg(feature = "plugins")]
 pub mod markdown_compose_mermaid_latex;
+pub mod markdown_compose_page_view_toggle;
 #[cfg(feature = "plugins")]
 pub mod markdown_compose_page_width;
 #[cfg(feature = "plugins")]
