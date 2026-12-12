@@ -300,6 +300,10 @@ interface Dialect {
    * Typst `$ … $`, where a line can read as a heading); absent where none
    * can hide one. */
   mathDelimiters?(text: string): number;
+  /** For the same scan: whether a line of raw text is inside a comment
+   * running over several lines, given whether one was open before it, and
+   * whether one is open after it; absent where none can hide a heading. */
+  blockComment?(text: string, open: boolean): [inside: boolean, openAfter: boolean];
   /** A list item: its marker and indents. */
   listItem(text: string, measure: number): ListLineInfo | null;
   /** A block quote's marker run. */
@@ -389,6 +393,7 @@ const TYPST: Dialect = {
   heading: (text) => typstHeading(text),
   headingLevel: (text) => typstHeading(text)?.[2] ?? 0,
   mathDelimiters: (text) => typstMathDelimiters(text),
+  blockComment: (text, open) => typstBlockComment(text, open),
   listItem: (text, measure) => typstListItem(text, measure),
   quoteRun: () => null,
   inlineSpans: (text) => typstInlineSpans(text),
@@ -416,10 +421,20 @@ function dialectForPath(path: string): Dialect | null {
   return DIALECTS.find((d) => d.matches(lower)) ?? null;
 }
 
-/** The dialect a buffer is written in, or null for none. */
-function dialectOf(bufferId: number): Dialect | null {
+// The dialect each buffer was last seen in, for when the state snapshot
+// lags (see the `lines_changed` handler).
+const bufferDialects = new Map<number, Dialect>();
+
+/** The dialect a buffer is written in. Any buffer can be composed (the
+ * built-in page view composes a `.txt` or an unsaved buffer too), and one
+ * that is neither Markdown nor Typst by name is read as Markdown, as it was
+ * before there were dialects. */
+function dialectOf(bufferId: number): Dialect {
   const info = editor.getBufferInfo(bufferId);
-  return info ? dialectForPath(info.path) : null;
+  if (!info) return bufferDialects.get(bufferId) ?? MARKDOWN;
+  const d = dialectForPath(info.path) ?? MARKDOWN;
+  bufferDialects.set(bufferId, d);
+  return d;
 }
 
 /** The dialect of the batch being decorated (see above). */
@@ -507,8 +522,11 @@ function inPictureBlock(bufferId: number, at: number): boolean {
   return (specialBlockRangesByBuffer.get(bufferId) ?? []).some((r) => r.picture && at >= r.start && at < r.end);
 }
 
-/** Whether an edit's text could create or destroy a fence delimiter. */
-function touchesFenceChars(text: string): boolean {
+/** Whether an edit's text could create or destroy a fence delimiter — or,
+ * in Typst, a block of several lines: a call's brackets, a formula's `$`, a
+ * comment's `/*`. */
+function touchesFenceChars(text: string, bufferId: number): boolean {
+  if (dialectOf(bufferId) === TYPST) return /[`$()[\]{}]|\/\*|\*\//.test(text);
   return /[`~$]/.test(text);
 }
 
@@ -2457,6 +2475,14 @@ function drawBlockRow(
 type BlockRange = { start: number; end: number; picture?: boolean };
 type StrayLine = { line: LineInfoLike; range: BlockRange; picture?: Picture };
 
+/** A line's place in a block drawn as a picture: in a fenced code block
+ * (`line.region`) or a Typst figure or formula of several lines
+ * (`line.block`, which decides for a listing inside a figure). */
+function pictureLineRole(line: LineInfoLike): RegionLine | null {
+  if (line.block !== undefined) return line.block.role;
+  return isCodeRegion(line.region) ? line.region ?? null : null;
+}
+
 /**
  * The lines of a batch that belong to a block drawn as a picture whose opening
  * fence is not in the batch, or is without its closing one, each with that
@@ -2508,17 +2534,20 @@ function strayPictureLines(
     let picture: Picture | undefined;
     if (opensHere) {
       const open = own[0];
-      if (open.byte_start !== range.start || open.region !== "open") continue;
-      const lang = getFenceLanguage(open.content).toLowerCase();
+      if (open.byte_start !== range.start || pictureLineRole(open) !== "open") continue;
+      const lang = open.block !== undefined
+        ? (open.block.kind === "math" ? "typst-math" : "typst")
+        : getFenceLanguage(open.content).toLowerCase();
       if (!toolsFor(lang).some((t) => t.tool.output === "png")) continue;
       picture = lastBlockPictures.get([bufferId, lang, range.start].join("\u0000"));
       if (!picture) continue;
     }
     let closed = false;
     const ok = own.every((l, i) => {
-      if (closed || inBlock.has(l.byte_start) || !isCodeRegion(l.region)) return false;
-      if (l.region === "open" && !(opensHere && i === 0)) return false;
-      if (l.region === "close") closed = true;
+      const role = pictureLineRole(l);
+      if (closed || inBlock.has(l.byte_start) || role === null) return false;
+      if (role === "open" && !(opensHere && i === 0)) return false;
+      if (role === "close") closed = true;
       return true;
     });
     if (!ok) continue;
@@ -2835,13 +2864,17 @@ function scanHeadings(text: string, d: Dialect): ScrollbarMarker[] {
   let inFence = false;
   let fenceChar = "";
   let inMath = false;
+  let inComment = false;
 
   for (const line of text.split("\n")) {
     const lineBytes = utf8Length(line);
-    // A line inside a formula is not a heading, whatever it starts with.
+    // A line inside a comment or a formula is not a heading, whatever it
+    // starts with.
+    let commented = false;
+    if (!inFence && !inMath && d.blockComment) [commented, inComment] = d.blockComment(line, inComment);
     const mathBefore = inMath;
-    if (!inFence && d.mathDelimiters && d.mathDelimiters(line) % 2 === 1) inMath = !inMath;
-    if (mathBefore) {
+    if (!inFence && !commented && d.mathDelimiters && d.mathDelimiters(line) % 2 === 1) inMath = !inMath;
+    if (mathBefore || commented) {
       offset += lineBytes + 1;
       continue;
     }
@@ -2912,7 +2945,6 @@ function prescanByteLimit(): number {
  */
 async function prescanHeadingMarkers(bufferId: number): Promise<void> {
   const d = dialectOf(bufferId);
-  if (d === null) return;
   const limit = prescanByteLimit();
   let text: string;
   try {
@@ -3583,10 +3615,7 @@ function enableMarkdownCompose(bufferId: number, splitId: number | null = null):
   // way, so a failed or skipped scan degrades to the old lazy behaviour.
   void prescanHeadingMarkers(bufferId);
   // A Typst document's definitions, for the programs that draw its blocks.
-  if (dialectOf(bufferId) === TYPST) {
-    if (!typstPreludes.has(bufferId)) typstPreludes.set(bufferId, "");
-    void refreshTypstPrelude(bufferId);
-  }
+  if (dialectOf(bufferId) === TYPST) void refreshTypstPrelude(bufferId);
 
   editor.debug(`Markdown compose enabled for buffer ${bufferId}`);
 }
@@ -5398,6 +5427,7 @@ function processFlowBlock(
   width: number,
   blockIndents: Map<number, number>,
   specialBodyLineStarts?: Set<number>,
+  asWrittenStarts?: Set<number>,
 ): void {
   const head = block.lines[0];
   // Clear existing soft breaks for every line in the block, so a block that
@@ -5409,6 +5439,10 @@ function processFlowBlock(
   if (specialBodyLineStarts && specialBodyLineStarts.has(head.byte_start)) {
     return;
   }
+  // A line shown as written is not prose: its markup is not concealed, so the
+  // prose wrap (which measures concealed text) would misplace its breaks. The
+  // editor's own wrap folds it at the measure instead.
+  if (asWrittenStarts?.has(head.byte_start)) return;
 
   const lineContent = head.content;
   const byteStart = head.byte_start;
@@ -5941,8 +5975,12 @@ const TYPST_STATEMENT = /^#(?:let|set|show|import|include|if|else|for|while|cont
 /** A rule across the page: `#line(length: 100%)` on a line of its own. */
 const TYPST_RULE = /^#line\(\s*length\s*:\s*100%\s*\)$/;
 
-/** A line that is one call and nothing after it: `#name(…)`. */
-const TYPST_CALL_LINE = /^#([A-Za-z_][\w.-]*)\(.*\)$/;
+/** A line that is one call and nothing after it: `#name(…)`, maybe with
+ * content after it (`#rect(…)[…]`, group 2) and a label (`<fig:a>`). */
+const TYPST_CALL_LINE = /^#([A-Za-z_][\w.-]*)\(.*\)(\[.*\])?(?:\s*<[\w.:-]+>)?$/;
+
+/** The end of a call's last line: its `)` or `]`, maybe with a label. */
+const TYPST_CALL_END = /[)\]](?:\s*<[\w.:-]+>)?$/;
 
 /** Calls drawn when they are a line of their own: what makes a picture. */
 const TYPST_DRAWN_CALLS = new Set([
@@ -5958,9 +5996,29 @@ const TYPST_UNDRAWN_CALLS = new Set([
   "show", "let", "context", "heading", "par", "document", "page",
 ]);
 
-/** The unescaped `$`s of a line outside raw text and comments. */
+/** A line of Typst without what can hold a `$` or a comment marker that is
+ * neither: raw text, strings, URLs, comments within the line. */
+function typstBareLine(text: string): string {
+  return text
+    .replace(/`+[^`]*`+/g, "")
+    .replace(/"(?:[^"\\\n]|\\.)*"/g, "")
+    .replace(/https?:\/\/[^\s()[\]{}"]*/g, "")
+    .replace(/\/\*.*?\*\//g, "")
+    .replace(/(^|\s)\/\/.*$/, "");
+}
+
+/** Whether a line is inside a `/* … *\/` comment running over several lines
+ * (`open`: one is open before it), and whether one is open after it. A
+ * line that opens one is inside it from its start only when it starts it. */
+function typstBlockComment(text: string, open: boolean): [boolean, boolean] {
+  if (open) return [true, !text.includes("*/")];
+  const opens = typstBareLine(text).includes("/*");
+  return [opens && text.trimStart().startsWith("/*"), opens];
+}
+
+/** The unescaped `$`s of a line outside raw text, strings and comments. */
 function typstMathDelimiters(text: string): number {
-  const bare = text.replace(/`+[^`]*`+/g, "").replace(/(^|\s)\/\/.*$/, "");
+  const bare = typstBareLine(text);
   let n = 0;
   for (let i = 0; i < bare.length; i++) {
     if (bare[i] !== "$") continue;
@@ -6197,7 +6255,12 @@ function typstInlineSpans(text: string): InlineSpan[] {
  * comment, or a bracket opening or closing a call's content. */
 function typstCodeLine(trimmed: string): boolean {
   if (TYPST_STATEMENT.test(trimmed) || trimmed.startsWith("//")) return true;
-  if (TYPST_CALL_LINE.test(trimmed)) return typstImageLine(trimmed) === null && !TYPST_RULE.test(trimmed);
+  const call = TYPST_CALL_LINE.exec(trimmed);
+  // Content after the call is prose unless the call draws it
+  // (`#link(…)[docs]` is a link, `#rect(…)[hi]` a picture).
+  if (call && (call[2] === undefined || TYPST_DRAWN_CALLS.has(call[1]))) {
+    return typstImageLine(trimmed) === null && !TYPST_RULE.test(trimmed);
+  }
   if (/^#[\w.-]+(\(.*\))?\[$/.test(trimmed)) return true;
   return /^[\])}]+$/.test(trimmed);
 }
@@ -6205,7 +6268,8 @@ function typstCodeLine(trimmed: string): boolean {
 /** Whether a line of Typst is display math alone on it: `$ x $`, with blanks
  * inside both dollars. */
 function typstDisplayMathLine(trimmed: string): boolean {
-  return /^\$\s[\s\S]*\s\$$/.test(trimmed) || trimmed === "$ $";
+  // Two dollars: `$ a $ and $ b $` is prose with two formulas in it.
+  return (/^\$\s[\s\S]*\s\$$/.test(trimmed) && typstMathDelimiters(trimmed) === 2) || trimmed === "$ $";
 }
 
 /** Each line of a batch: verbatim (`true`) — in a raw block, a multi-line
@@ -6239,16 +6303,9 @@ function typstVerbatimStates(lines: LineInfoLike[]): Array<boolean | null> {
       continue;
     }
     if (inFence === true) { out.push(true); continue; }
-    if (inComment) {
-      out.push(true);
-      if (trimmed.includes("*/")) inComment = false;
-      continue;
-    }
-    if (trimmed.startsWith("/*")) {
-      out.push(true);
-      inComment = !trimmed.includes("*/", 2);
-      continue;
-    }
+    let commented: boolean;
+    [commented, inComment] = typstBlockComment(trimmed, inComment);
+    if (commented) { out.push(true); continue; }
     if (line.block !== undefined) { out.push(true); continue; }
     if (trimmed !== "" && (typstCodeLine(trimmed) || typstDisplayMathLine(trimmed))) { out.push(true); continue; }
     out.push(inFence === null ? null : false);
@@ -6262,9 +6319,16 @@ function typstDrawnBlocks(lines: LineInfoLike[]): Array<{ open: number; close: n
   const out: Array<{ open: number; close: number; lang: string; source: string }> = [];
   const textOf = (a: number, b: number) => lines.slice(a, b + 1).map(lineText).join("\n");
   let open = -1;
+  let inComment = false;
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
     const trimmed = lineText(line).trim();
+    // Nothing commented out is drawn (the editor keeps no block open in a
+    // comment, so only lines of their own need the check).
+    if (i > 0 && line.line_number !== lines[i - 1].line_number + 1) inComment = false;
+    let commented: boolean;
+    [commented, inComment] = isCodeRegion(line.region) ? [false, inComment] : typstBlockComment(trimmed, inComment);
+    if (commented) { open = -1; continue; }
     const block = line.block;
     if (block !== undefined) {
       if (block.role === "open") open = i;
@@ -6280,7 +6344,7 @@ function typstDrawnBlocks(lines: LineInfoLike[]): Array<{ open: number; close: n
         continue;
       }
       const call = /^#([A-Za-z_][\w.-]*)\(/.exec(head);
-      if (call && !TYPST_UNDRAWN_CALLS.has(call[1]) && /[)\]]$/.test(trimmed)) {
+      if (call && !TYPST_UNDRAWN_CALLS.has(call[1]) && TYPST_CALL_END.test(trimmed)) {
         out.push({ open: from, close: i, lang: "typst", source: textOf(from, i) });
       }
       continue;
@@ -6291,7 +6355,7 @@ function typstDrawnBlocks(lines: LineInfoLike[]): Array<{ open: number; close: n
       out.push({ open: i, close: i, lang: "typst-math", source: lineText(line) });
       continue;
     }
-    const call = TYPST_CALL_LINE.exec(trimmed) ?? /^#([A-Za-z_][\w.-]*)\(.*\)\[.*\]$/.exec(trimmed);
+    const call = TYPST_CALL_LINE.exec(trimmed);
     if (call && TYPST_DRAWN_CALLS.has(call[1]) && !TYPST_RULE.test(trimmed)) {
       out.push({ open: i, close: i, lang: "typst", source: lineText(line) });
     }
@@ -6390,61 +6454,136 @@ function typstDeclareLine(bufferId: number, line: LineInfoLike, verbatim: boolea
 // lines are redrawn when it changes.
 const typstPreludes = new Map<number, string>();
 const typstPreludePending = new Set<number>();
+// Buffers whose prelude was asked for while a read was running: read again
+// when it ends, or an edit that settled during the read is missed.
+const typstPreludeRerun = new Set<number>();
+
+/** Names a `#set` rule may use after a wildcard import, which could bind any
+ * other: Typst's own functions and values that settings are written with. */
+const TYPST_SETTING_NAMES = new Set([
+  "text", "par", "heading", "list", "enum", "terms", "table", "figure", "math", "equation", "raw",
+  "block", "box", "align", "rect", "grid", "stack", "link", "strong", "emph", "underline", "highlight",
+  "rgb", "luma", "cmyk", "oklab", "oklch", "color", "stroke", "gradient", "linear", "radial", "conic",
+  "none", "auto", "true", "false", "left", "right", "center", "top", "bottom", "horizon", "start", "end",
+  "ltr", "rtl", "black", "gray", "silver", "white", "navy", "blue", "aqua", "teal", "eastern", "purple",
+  "fuchsia", "maroon", "red", "orange", "yellow", "olive", "green", "lime", "em", "pt", "fr", "mm", "cm",
+]);
 
 /** A Typst document's definitions, as a prelude: its top-level `#let`,
  * `#set` and `#show` statements, each with the lines its brackets run on.
  *
  * Imports are left out — fetching a package to draw a preview is not this
  * plugin's to do, and a relative path would not resolve from where the tool
- * runs — and so is every statement that uses a name one binds, or reads a
- * file. Also left out: a page's settings (the tool sizes the page to the
- * drawing) and a `#show:` rule applied to the whole document (a template,
- * which would put its title page around a formula). */
+ * runs — and so is every statement that reads a file, and every statement
+ * that uses a name one of those binds, and so on. After a wildcard import,
+ * which can bind any name, only `#set` rules written with Typst's own names
+ * are kept. Also left out: a page's settings (the tool sizes the page to the
+ * drawing), a `#show:` rule applied to the whole document (a template, which
+ * would put its title page around a formula), statements in raw blocks and
+ * comments, and one whose brackets are still open at the next blank line
+ * (being typed, or not Typst). A prelude that fails to compile fails every
+ * drawing, so whatever is in doubt is left out. */
 function typstPrelude(text: string): string {
-  const imported: string[] = [];
-  let wildcard = false;
-  for (const m of text.matchAll(/^#import\s+(?:"([^"]*)"|([\w.-]+))([^\n]*)$/gm)) {
-    const rest = m[3];
-    const items = /^\s*:\s*(.*)$/.exec(rest);
-    const as = /^\s+as\s+([\w-]+)/.exec(rest);
-    if (items) {
-      if (items[1].trim().startsWith("*")) wildcard = true;
-      for (const item of items[1].split(",")) {
-        const name = /(?:\bas\s+)?([\w-]+)\s*$/.exec(item.trim());
-        if (name) imported.push(name[1]);
-      }
-    } else if (as) {
-      imported.push(as[1]);
-    } else {
-      const source = m[1] ?? m[2];
-      const base = source.replace(/^@\w+\//, "").replace(/:.*$/, "").replace(/\.typ$/, "").split("/").pop();
-      if (base) imported.push(base);
-    }
-  }
-  const usesImport = (stmt: string) => imported.some((n) => new RegExp(`(?<![\\w-])${n.replace(/[.-]/g, "\\$&")}(?![\\w-])`).test(stmt));
+  // The lines code can start on: not in a raw block or a comment.
   const lines = text.split("\n");
-  const out: string[] = [];
+  const live: boolean[] = [];
+  let inRaw = false;
+  let inComment = false;
+  for (const line of lines) {
+    if (inRaw) {
+      live.push(false);
+      if ((line.match(/`{3,}/g) ?? []).length % 2 === 1) inRaw = false;
+      continue;
+    }
+    let commented: boolean;
+    [commented, inComment] = typstBlockComment(line, inComment);
+    live.push(!commented);
+    if (!commented && (line.replace(/"(?:[^"\\\n]|\\.)*"/g, "").match(/`{3,}/g) ?? []).length % 2 === 1) inRaw = true;
+  }
+
+  type Stmt = { text: string; binds: string[]; keep: boolean };
+  const stmts: Stmt[] = [];
+  const excluded = new Set<string>();
+  let wildcard = false;
   for (let i = 0; i < lines.length; i++) {
-    if (!/^#(let|set|show)\b/.test(lines[i])) continue;
-    // The statement runs on while a bracket it opened is open.
+    if (!live[i]) continue;
+    // An indented definition is inside something (a list item, a block):
+    // not the document's, and what uses its name is left out with it.
+    if (/^\s+#let\b/.test(lines[i])) for (const n of typstBoundNames(lines[i].trim())) excluded.add(n);
+    if (!/^#(let|set|show|import)\b/.test(lines[i])) continue;
+    // The statement runs on while a bracket it opened is open, up to a blank
+    // line or the next statement: one still open there is dropped. A
+    // formula's brackets need not balance.
     let depth = 0;
     let j = i;
+    let closed = false;
     for (; j < lines.length; j++) {
-      for (const ch of lines[j].replace(/"(?:[^"\\]|\\.)*"/g, '""').replace(/\/\/.*$/, "")) {
+      if (j > i && (lines[j].trim() === "" || /^#(let|set|show|import)\b/.test(lines[j]))) break;
+      for (const ch of typstBareLine(lines[j]).replace(/\$[^$]*\$/g, "")) {
         if (ch === "(" || ch === "[" || ch === "{") depth++;
         else if (ch === ")" || ch === "]" || ch === "}") depth--;
       }
-      if (depth <= 0) break;
+      if (depth <= 0) { closed = true; break; }
     }
-    const stmt = lines.slice(i, j + 1).join("\n");
-    i = j;
-    if (/^#show\s*:/.test(stmt) || /^#set\s+page\b/.test(stmt)) continue;
-    if (wildcard && !/^#set\b/.test(stmt)) continue;
-    if (usesImport(stmt)) continue;
-    if (/\b(read|json|csv|yaml|toml|xml|cbor|image|bibliography|include|plugin)\s*\(/.test(stmt)) continue;
-    out.push(stmt);
+    const stmt = lines.slice(i, Math.min(j, lines.length - 1) + 1).join("\n");
+    i = closed ? j : j - 1;
+    const binds = typstBoundNames(stmt);
+    if (stmt.startsWith("#import")) {
+      const items = /^#import\s+(?:"[^"]*"|[\w.-]+)\s*:\s*\(?([\s\S]*?)\)?\s*$/.exec(stmt);
+      if (items && items[1].trim().startsWith("*")) wildcard = true;
+      else if (items) {
+        for (const item of items[1].split(",")) {
+          const name = /(?:\bas\s+)?([\w-]+)\s*$/.exec(item.trim());
+          if (name) excluded.add(name[1]);
+        }
+      } else {
+        const as = /\sas\s+([\w-]+)\s*$/.exec(stmt);
+        const source = /^#import\s+(?:"([^"]*)"|([\w.-]+))/.exec(stmt);
+        const base = as?.[1] ?? (source?.[1] ?? source?.[2] ?? "")
+          .replace(/^@\w+\//, "").replace(/:.*$/, "").replace(/\.typ$/, "").split("/").pop();
+        if (base) excluded.add(base);
+      }
+      continue;
+    }
+    const keep = closed
+      && !/^#show\s*:/.test(stmt) && !/^#set\s+page\b/.test(stmt)
+      && !/\b(read|json|csv|yaml|toml|xml|cbor|image|bibliography|include|plugin)\s*\(/.test(stmt)
+      && (!wildcard || (/^#set\b/.test(stmt) && typstNamesIn(stmt).every((n) => TYPST_SETTING_NAMES.has(n))));
+    if (!keep) for (const n of binds) excluded.add(n);
+    stmts.push({ text: stmt, binds, keep });
   }
-  return out.join("\n");
+  // What uses a left-out name is left out, and so is what uses its names.
+  for (let changed = true; changed;) {
+    changed = false;
+    for (const st of stmts) {
+      if (!st.keep || !typstNamesIn(st.text).some((n) => excluded.has(n))) continue;
+      st.keep = false;
+      changed = true;
+      for (const n of st.binds) excluded.add(n);
+    }
+  }
+  return stmts.filter((st) => st.keep).map((st) => st.text).join("\n");
+}
+
+/** The names a `#let` binds: `#let x`, `#let f(…)`, `#let (a, b) = …`. */
+function typstBoundNames(stmt: string): string[] {
+  const m = /^#let\s+(?:([A-Za-z_][\w-]*)|\(([^)]*)\))/.exec(stmt);
+  if (!m) return [];
+  if (m[1] !== undefined) return [m[1]];
+  return m[2].split(",").map((n) => n.replace(/^\.\./, "").trim()).filter((n) => /^[A-Za-z_][\w-]*$/.test(n));
+}
+
+/** The names a statement mentions in its code (not in strings or comments),
+ * a field after a `.` and an argument's name before a `:` aside. */
+function typstNamesIn(stmt: string): string[] {
+  const code = stmt.split("\n").map(typstBareLine).join("\n").replace(/^#(let|set|show)\b/, "");
+  const out: string[] = [];
+  for (const m of code.matchAll(/(?<![\w.-])([A-Za-z_][\w-]*)(?![\w-])(?!\s*:(?!:))/g)) {
+    // A number's unit (`2pt`) is not a name.
+    if (m.index !== undefined && m.index > 0 && /\d/.test(code[m.index - 1])) continue;
+    out.push(m[1]);
+  }
+  return out;
 }
 
 /** Gather a Typst buffer's prelude again, and redraw its lines if it
@@ -6452,21 +6591,31 @@ function typstPrelude(text: string): string {
  * served by the next read. */
 async function refreshTypstPrelude(bufferId: number): Promise<void> {
   if (dialectOf(bufferId) !== TYPST) return;
-  if (typstPreludePending.has(bufferId)) return;
+  if (typstPreludePending.has(bufferId)) {
+    typstPreludeRerun.add(bufferId);
+    return;
+  }
   typstPreludePending.add(bufferId);
   try {
     const limit = prescanByteLimit();
     const text = await editor.getBufferText(bufferId, 0, limit + 1);
-    if (utf8Length(text) > limit) return;
-    const prelude = typstPrelude(text);
-    if (typstPreludes.get(bufferId) !== prelude) {
+    // Closed, or no longer composed, while the read ran: nothing to keep (a
+    // later batch asks again).
+    if (!editor.getBufferInfo(bufferId) || !isComposingInAnySplit(bufferId)) {
+      typstPreludes.delete(bufferId);
+      return;
+    }
+    // Too large to read whole: no prelude, as for a document with none.
+    const prelude = utf8Length(text) > limit ? "" : typstPrelude(text);
+    if (!typstPreludes.has(bufferId) || typstPreludes.get(bufferId) !== prelude) {
       typstPreludes.set(bufferId, prelude);
-      if (isComposingInAnySplit(bufferId)) editor.refreshLines(bufferId);
+      editor.refreshLines(bufferId);
     }
   } catch (e) {
     editor.debug(`Typst prelude not read for buffer ${bufferId}: ${e}`);
   } finally {
     typstPreludePending.delete(bufferId);
+    if (typstPreludeRerun.delete(bufferId)) void refreshTypstPrelude(bufferId);
   }
 }
 
@@ -6477,6 +6626,11 @@ const TYPST_PRELUDE_SETTLE_MS = 400;
  * settles, not on every keystroke. */
 async function typstPreludeAfterEdit(bufferId: number): Promise<void> {
   if (!typstPreludes.has(bufferId)) return;
+  // Not composed any more: drop it rather than keep reading the buffer.
+  if (!isComposingInAnySplit(bufferId)) {
+    typstPreludes.delete(bufferId);
+    return;
+  }
   const edit = (typstPreludeEdits.get(bufferId) ?? 0) + 1;
   typstPreludeEdits.set(bufferId, edit);
   await editor.delay(TYPST_PRELUDE_SETTLE_MS);
@@ -6497,8 +6651,10 @@ editor.on("lines_changed", (data) => {
   if (!data.is_composing_in_any_split) return;
   // The syntax every helper below reads the batch in (see `syntax`).
   const d = dialectOf(data.buffer_id);
-  if (d === null) return;
   syntax = d;
+  // However compose came on (its command, the built-in page view, a reload),
+  // a Typst document's prelude is gathered once it is shown.
+  if (d === TYPST && !typstPreludes.has(data.buffer_id)) void refreshTypstPrelude(data.buffer_id);
   currentPrelude = d.prelude(data.buffer_id);
   // Cursor reveal/conceal decisions are NOT made here: every emitted
   // decoration carries an activation scope and the renderer evaluates it
@@ -6531,6 +6687,9 @@ editor.on("lines_changed", (data) => {
   // indent and `>` run are inside a join conceal, so the per-line decorations
   // that would otherwise render them must stand down.
   const verbatim = verbatimStates(data.lines);
+  // Lines shown as written: no list spacing, table frame or prose wrap.
+  const asWritten = data.lines.map((line, i) => syntax.asWritten(line, verbatim[i]));
+  const asWrittenStarts = new Set(data.lines.filter((_, i) => asWritten[i]).map((l) => l.byte_start));
   const blocks = groupFlowBlocks(data.lines, measure, verbatim);
   const joined = new Set<number>();
   for (const block of blocks) {
@@ -6677,7 +6836,11 @@ editor.on("lines_changed", (data) => {
     }
 
     // Blocks the dialect has a program draw (a Typst formula or figure).
-    for (const b of syntax.drawnBlocks(data.lines)) {
+    // A Typst block is drawn once the document's prelude is known: drawn
+    // before, with none, it would be drawn twice, and fail where it uses the
+    // document's definitions.
+    const preludeKnown = syntax !== TYPST || typstPreludes.has(data.buffer_id);
+    for (const b of preludeKnown ? syntax.drawnBlocks(data.lines) : []) {
       const openLine = data.lines[b.open];
       const closeLine = data.lines[b.close];
       if (fencedLines.has(openLine.byte_start) || fencedLines.has(closeLine.byte_start)) continue;
@@ -6849,7 +7012,7 @@ editor.on("lines_changed", (data) => {
     processLineConceals(
       data.buffer_id, line.content, line.byte_start, line.byte_end, measure,
       line.region, line.line_number, joined.has(line.byte_start),
-      specialBlockLineStarts, syntax.asWritten(line, verbatim[i]),
+      specialBlockLineStarts, asWritten[i],
     );
 
     // Blank row after each list item, so items read as discrete entries.
@@ -6872,10 +7035,11 @@ editor.on("lines_changed", (data) => {
     // list item and `| a | b |` in a code sample is not a table row, so both
     // the spacer and the frame are skipped (the clears above already ran, so a
     // line that becomes code loses whichever it had). The same goes for a
-    // line of a math block or a diagram: `+ x` there is a formula.
+    // line of a math block or a diagram: `+ x` there is a formula — and for
+    // a line shown as written (Typst's `+ 2x` in a formula of several lines).
     if (
       !isCodeRegion(line.region) && !specialBlockLineStarts.has(line.byte_start)
-      && isListItemContent(line.content)
+      && !asWritten[i] && isListItemContent(line.content)
     ) {
       editor.addVirtualLine(
         data.buffer_id, line.byte_start, "",
@@ -6883,7 +7047,7 @@ editor.on("lines_changed", (data) => {
       );
     }
 
-    if (!isCodeRegion(line.region) && isTableRowContent(line.content)) {
+    if (!isCodeRegion(line.region) && !asWritten[i] && isTableRowContent(line.content)) {
       const widths = currentRowWidths.get(line.byte_start) ?? [];
       let isFirst: boolean, isSep: boolean, prevIsSep: boolean, isLast: boolean;
       if (line.table) {
@@ -6929,7 +7093,7 @@ editor.on("lines_changed", (data) => {
   // conceals by range — so emitting joins inside that loop would have the next
   // line's clear delete the join just added.
   for (const block of blocks) {
-    processFlowBlock(data.buffer_id, block, measure, blockIndents, specialBodyLineStarts);
+    processFlowBlock(data.buffer_id, block, measure, blockIndents, specialBodyLineStarts, asWrittenStarts);
   }
 
   // What each line is in the document (for a client that draws one).
@@ -7241,7 +7405,8 @@ editor.on("lines_changed", (data) => {
   // An edit inside a block drawn as a picture re-fires only the edited lines,
   // which can't draw the block: they were kept hidden under its picture (see
   // `strayPictureLines`), and the whole view is redrawn to draw it anew.
-  const pictureEdit = pictureEditArmed.delete(data.buffer_id) && strays.length > 0;
+  const pictureEdit = pictureEditArmed.delete(data.buffer_id)
+    && (strays.length > 0 || data.lines.some((l) => inPictureBlock(data.buffer_id, l.byte_start)));
 
   if (tableWidthsGrew || fenceEdit || pictureEdit) {
     editor.refreshLines(data.buffer_id);
@@ -7296,7 +7461,7 @@ editor.on("after_insert", (data) => {
   resetEditedTableWidths(data.buffer_id, data.affected_start, data.affected_end);
   // Typed backticks can open or close a block; anything else can only stop an
   // already-delimiter-shaped line from being one, which the batch will see.
-  if (touchesFenceChars(data.text)) {
+  if (touchesFenceChars(data.text, data.buffer_id)) {
     editor.refreshLines(data.buffer_id);
     // A fence flip changes whether the `#` lines under it are headings, for
     // the whole document — including the parts this batch cannot see.
@@ -7311,7 +7476,7 @@ editor.on("after_delete", (data) => {
   resetEditedTableWidths(data.buffer_id, data.affected_start, data.affected_start);
   // Deleted backticks are checked here, not in the batch: the text that is gone
   // appears in no later `lines_changed` payload.
-  if (touchesFenceChars(data.deleted_text)) {
+  if (touchesFenceChars(data.deleted_text, data.buffer_id)) {
     editor.refreshLines(data.buffer_id);
     void prescanHeadingMarkers(data.buffer_id);
   } else fenceEditArmed.add(data.buffer_id);
@@ -7350,6 +7515,8 @@ editor.on("buffer_closed", (data) => {
   unfollowImages(data.buffer_id);
   typstPreludes.delete(data.buffer_id);
   typstPreludeEdits.delete(data.buffer_id);
+  typstPreludeRerun.delete(data.buffer_id);
+  bufferDialects.delete(data.buffer_id);
   // View state is cleaned up automatically when the buffer is removed from keyed_states
 });
 editor.on("viewport_changed", (data) => {

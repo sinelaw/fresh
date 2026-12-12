@@ -208,9 +208,31 @@ function headingTitle(content: string, typst = false): string {
     .trim();
 }
 
-/** The unescaped `$`s of a line of Typst outside raw text and comments. */
+/** A line of Typst without what can hold a `$` or a comment marker that is
+ * neither: raw text, strings, URLs, comments within the line. As
+ * `typstBareLine` in markdown_compose.ts. */
+function bareLine(text: string): string {
+  return text
+    .replace(/`+[^`]*`+/g, "")
+    .replace(/"(?:[^"\\\n]|\\.)*"/g, "")
+    .replace(/https?:\/\/[^\s()[\]{}"]*/g, "")
+    .replace(/\/\*.*?\*\//g, "")
+    .replace(/(^|\s)\/\/.*$/, "");
+}
+
+/** Whether a line of Typst is inside a comment running over several lines,
+ * and whether one is open after it. As `typstBlockComment` in
+ * markdown_compose.ts. */
+function blockComment(text: string, open: boolean): [boolean, boolean] {
+  if (open) return [true, !text.includes("*/")];
+  const opens = bareLine(text).includes("/*");
+  return [opens && text.trimStart().startsWith("/*"), opens];
+}
+
+/** The unescaped `$`s of a line of Typst outside raw text, strings and
+ * comments. */
 function mathDelimiters(text: string): number {
-  const bare = text.replace(/`+[^`]*`+/g, "").replace(/(^|\s)\/\/.*$/, "");
+  const bare = bareLine(text);
   let n = 0;
   for (let i = 0; i < bare.length; i++) {
     if (bare[i] !== "$") continue;
@@ -257,14 +279,18 @@ function scanTocHeadings(text: string, typst = false): TocScan {
   // Inside a Typst formula running over several lines (`$ … $`), where a
   // line can start with `=` and read as a heading.
   let inMath = false;
+  // Inside a Typst comment running over several lines.
+  let inComment = false;
 
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
     const lineBytes = utf8Length(line);
     lineEnds[i] = offset + lineBytes;
+    let commented = false;
+    if (typst && !inFence && !inMath) [commented, inComment] = blockComment(line, inComment);
     const mathBefore = inMath;
-    if (typst && !inFence && mathDelimiters(line) % 2 === 1) inMath = !inMath;
-    if (mathBefore) {
+    if (typst && !inFence && !commented && mathDelimiters(line) % 2 === 1) inMath = !inMath;
+    if (mathBefore || commented) {
       offset += lineBytes + 1;
       continue;
     }
@@ -400,11 +426,12 @@ const RESCAN_DEBOUNCE_MS = 300;
 
 /** Whether the contents list reads files at `path`: Markdown or Typst. */
 function isMarkdownFile(path: string): boolean {
-  return path.endsWith(".md") || path.endsWith(".markdown") || isTypstFile(path);
+  const lower = path.toLowerCase();
+  return lower.endsWith(".md") || lower.endsWith(".markdown") || isTypstFile(path);
 }
 
 function isTypstFile(path: string): boolean {
-  return path.endsWith(".typ");
+  return path.toLowerCase().endsWith(".typ");
 }
 
 function isComposingInAnySplit(bufferId: number): boolean {

@@ -72,9 +72,9 @@ Fresh comes set up for these languages. Install the programs for what you want d
 | `math` | `utftex` | [`utftex`](https://github.com/bartp5/libtexprintf) |
 | `latex`, `katex` | TeX (`tex-math`), then `utftex` | TeX Live or MiKTeX (`pdflatex`), and Poppler (`pdftocairo`) |
 | `tikz` | TeX (`tex-tikz`) | as above |
-| `typst` | `typst` | [Typst](https://github.com/typst/typst) |
-| `lean` | `lean`, which checks the block | [Lean 4](https://lean-lang.org/install) |
+| `typst` | `typst` | [Typst](https://github.com/typst/typst) 0.13 or later |
 | `typst-math` | `typst-math` (requires `pixels`) | as above; a Typst document's own formulas (see [Typst](#typst)) |
+| `lean` | `lean`, which checks the block | [Lean 4](https://lean-lang.org/install) |
 | `image` | `kitten icat` (`kitten-icat`) | [kitty](https://sw.kovidgoyal.net/kitty/) (see [Images](#images)) |
 
 A block is drawn by the first program on its language's list that can draw it here. That means the program is installed, the terminal can show what it draws, and the program doesn't fail on the block. So a ` ```latex ` formula is:
@@ -231,26 +231,30 @@ Compose mode, dual mode and the contents panel read Typst documents (`.typ`) too
 - `=` headings; `-`, `+` and `1.` items, and `/ Term: description` terms;
 - `*strong*`, `_emphasis_`, `` `raw` ``, `#strong[…]`, `#emph[…]` and `#strike[…]`;
 - `#link("url")[text]` shows its text; labels (`<intro>`) are hidden, and references (`@intro`) read as links;
-- `--`, `---`, `...` and `~` are shown as the dashes, ellipsis and space they make; comments are hidden;
+- `--`, `---`, `...` and `~` are shown as the dashes, ellipsis and space they make; a `//` comment ending a line is hidden (a comment on lines of its own is shown as written);
 - a `\` ending a line is a hard break; `#line(length: 100%)` on its own line is a rule; `#image("path")` on its own line is an [image](#images);
 - ```` ```lang ```` raw blocks are framed and highlighted in their language, like Markdown's fenced code.
 
-Typst's code is shown as written: statements such as `#set text(…)` and `#let x = …`, a call alone on its line, and every line of a call or formula that runs over several lines. A `+` item keeps its sign, since Typst numbers it when it typesets the document.
+Typst's code is shown as written: statements such as `#set text(…)` and `#let x = …`, a call alone on its line (with a label after it, `#figure(…) <fig:a>`, or the content of a call that draws, `#rect(…)[…]`), comments on lines of their own, and every line of a call or formula that runs over several lines. A `+` item keeps its sign, since Typst numbers it when it typesets the document.
 
 With [Typst](https://github.com/typst/typst) installed, the `typst` program draws two kinds of block in their place, as [pictures](#pictures):
-- a call that makes a picture: `#figure(…)`, `#table(…)`, `#grid(…)` or a shape (`#rect`, `#circle`, …) on a line of its own, or any call whose arguments run over several lines, except those that lay out the page (`#outline`, `#pagebreak`, `#place`, …). The `typst` language's tools draw these.
+- a call that makes a picture: `#figure(…)`, `#table(…)`, `#grid(…)` or a shape (`#rect`, `#circle`, …) on a line of its own, or any call whose arguments run over several lines, except those that lay out the page (`#outline`, `#pagebreak`, `#place`, …). The `typst` language's tools draw these. Nothing in a comment is drawn.
 - a formula on lines of its own, `$ … $`. The `typst-math` language's tools draw these. The built-in `typst-math` tool requires `pixels`, since a formula can't be read in half blocks, so in a terminal without kitty graphics or sixel formulas are shown as written. Inline formulas are shown as written, without their `$`.
 
-A block is drawn alone, so the tool is given the document's own definitions as `{prelude}`: its `#let`, `#set` and `#show` statements. Left out are:
-- imports, and every statement that uses a name an import binds, so drawing a block never fetches a package;
+A block is drawn alone, so the tool is given the document's own definitions as `{prelude}`: its `#let`, `#set` and `#show` statements, those that start a line (not indented, not in a raw block or a comment). A prelude that doesn't compile would stop every block from being drawn, so left out are:
+- imports, so drawing a block never fetches a package. After a wildcard import (`#import "x.typ": *`), which can bind any name, only `#set` rules written with Typst's own names are kept;
 - statements that read a file (`read`, `json`, `image`, …), since the tool runs in a directory of its own;
-- `#set page(…)` (the tool sizes the page to the drawing) and `#show: …` templates, which would put a title page around a formula.
+- `#set page(…)` (the tool sizes the page to the drawing) and `#show: …` templates, which would put a title page around a formula;
+- a statement whose brackets are still open at the next blank line or statement, such as one being typed;
+- every statement that uses a name one left out binds (an imported name, or an indented `#let`'s), and every one that uses a name *those* bind, and so on.
+
+The prelude is gathered when the document is first shown and again once typing pauses; its blocks are drawn once it is known.
 
 A block that doesn't compile alone, such as one using a package, is shown as written.
 
 ## Contents Panel
 
-The `markdown_toc` plugin adds a **Contents** section to the sidebar, under the file explorer, listing the headings of the active Markdown or Typst file as a tree — one row per heading, indented by level, with the `#` markers stripped. Headings inside fenced code blocks are not listed. The section belongs to the file it lists: it shows while that file is the active one in its window, waits out of sight while another file or workspace is active, and goes away when the file closes — another workspace's outline never appears in yours. "Markdown: Toggle Table of Contents" opens or closes it by hand, showing the sidebar if it was hidden; "Markdown: Focus Contents" shows it and moves the keyboard into it, and `Alt+Shift+N` / `Alt+Shift+P` cycle the keyboard through the sidebar's sections from anywhere.
+The `markdown_toc` plugin adds a **Contents** section to the sidebar, under the file explorer, listing the headings of the active Markdown or Typst file as a tree — one row per heading, indented by level, with the `#` markers (Typst's `=`) stripped. Headings inside fenced code blocks are not listed, nor, in Typst, inside raw blocks, comments or formulas. The section belongs to the file it lists: it shows while that file is the active one in its window, waits out of sight while another file or workspace is active, and goes away when the file closes — another workspace's outline never appears in yours. "Markdown: Toggle Table of Contents" opens or closes it by hand, showing the sidebar if it was hidden; "Markdown: Focus Contents" shows it and moves the keyboard into it, and `Alt+Shift+N` / `Alt+Shift+P` cycle the keyboard through the sidebar's sections from anywhere.
 
 - The highlighted row is the heading whose section contains the cursor. When the pane showing the file does not have the keyboard (you are in the file explorer or a sidebar section, or reading the file in another split), the row follows the top of the viewport instead. "Markdown: Contents — Follow Cursor/Scroll" pins one or the other for the session.
 - Click a row to put the cursor on that heading and centre it in the pane; focus stays in the sidebar. Press Enter on a row to jump and move focus to the pane. Up/Down browse the rows, Left/Right fold and unfold them.
