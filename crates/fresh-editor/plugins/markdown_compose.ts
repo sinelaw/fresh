@@ -253,6 +253,157 @@ function isCodeRegion(region: RegionLine | undefined): boolean {
   return region !== undefined;
 }
 
+// =============================================================================
+// Dialects: the syntax a document is read in
+// =============================================================================
+//
+// Almost everything this plugin does is about laying out a document — flowing
+// paragraphs to the measure, framing code, drawing formulas, hiding markup
+// under a conceal — and nothing about how that document is written. What is
+// written differently from one markup language to the next is a short list:
+// what makes a line a heading, a list item or a quote, which inline runs are
+// markup, which lines are verbatim (shown as written), where display math
+// starts and ends. A `Dialect` is that list for one language, and every pass
+// below asks it rather than testing Markdown's syntax itself.
+//
+// The passes read the dialect of the document they are working on through
+// `syntax`, set at the top of each `lines_changed` batch (the only entry point
+// that decorates lines) rather than passed down through every helper: one
+// batch is one buffer, the pass is synchronous, and a parameter threaded
+// through the dozen helpers that read syntax would buy nothing but noise.
+// Code that reads a buffer outside that pass (the heading pre-scan, which
+// awaits) takes its dialect as an argument instead.
+
+/** A block quote's marker run: where it starts and ends in the line, and the
+ * run as drawn (bars for markers, blanks for the rest). */
+type QuoteRun = { runStart: number; runEnd: number; rendered: string };
+
+interface Dialect {
+  /** The language's name, as its renderer languages and messages call it. */
+  name: string;
+  /** Whether a file at `path` is written in this dialect. */
+  matches(path: string): boolean;
+  /** A heading line: `[indent, markerLen, level]`, `markerLen` covering the
+   * marker and the blanks after it. */
+  heading(text: string): [number, number, number] | null;
+  /** A heading's level from raw text (0 for none), for the scrollbar marks. */
+  headingLevel(text: string): number;
+  /** A list item: its marker and indents. */
+  listItem(text: string, measure: number): ListLineInfo | null;
+  /** A block quote's marker run. */
+  quoteRun(text: string): QuoteRun | null;
+  /** The inline markup of a line: emphasis, code, links, inline math. */
+  inlineSpans(text: string, bufferId: number | null): InlineSpan[];
+  /** A thematic break, drawn as a rule across the measure (`trimmed`: the
+   * line without its surrounding blanks). */
+  isThematicBreak(trimmed: string): boolean;
+  /** A line that decorates the one above or stands alone (a setext
+   * underline, a rule): it never flows into a paragraph. */
+  isRuleLine(text: string): boolean;
+  /** An image on a line of its own: `[alt, target]`. */
+  imageLine(trimmed: string): [string, string] | null;
+  /** A table row. */
+  isTableRow(text: string): boolean;
+  /** Whether a line ends in a hard line break, which a reflow keeps. */
+  endsWithHardBreak(text: string): boolean;
+  /** Each line of a batch: verbatim (`true`), prose (`false`), or unknown
+   * (`null`). See `markdownVerbatimStates`. */
+  verbatimStates(lines: LineInfoLike[]): Array<boolean | null>;
+  /** Display math on one line: its formula, or null. */
+  singleLineDisplayMath(trimmed: string): string | null;
+  /** The display-math blocks of a batch, as `[opener, closer]` indices. */
+  displayMathBlocks(lines: LineInfoLike[]): Array<[number, number]>;
+  /** The formula written on a display-math block's delimiter lines
+   * themselves: `[after the opener, before the closer]`. */
+  displayMathEdges(openTrimmed: string, closeTrimmed: string): [string, string];
+  /** The structure of a flow block's head line, for its wrapping. */
+  parseBlocks(text: string): ParsedBlock[];
+  /** Declare a line's place in the document's structure (`addDocumentLine`),
+   * for a client that draws the compose view as a document. */
+  declareLine(bufferId: number, line: LineInfoLike, verbatim: boolean | null): void;
+}
+
+const MARKDOWN: Dialect = {
+  name: "markdown",
+  matches: (path) => path.endsWith(".md") || path.endsWith(".markdown"),
+  heading: (text) => markdownHeading(text),
+  headingLevel: (text) => markdownHeadingLevel(text),
+  listItem: (text, measure) => markdownListItem(text, measure),
+  quoteRun: (text) => markdownQuoteRun(text),
+  inlineSpans: (text, bufferId) => markdownInlineSpans(text, bufferId),
+  isThematicBreak: (trimmed) => /^(-{3,}|\*{3,}|_{3,})$/.test(trimmed),
+  isRuleLine: (text) => markdownIsRuleLine(text),
+  imageLine: (trimmed) => {
+    const m = /^!\[([^\]]*)\]\(([^)]+)\)$/.exec(trimmed);
+    return m ? [m[1], m[2]] : null;
+  },
+  isTableRow: (text) => markdownIsTableRow(text),
+  // Two trailing spaces or a trailing backslash: markdown's one line ending
+  // that is not read as a space.
+  endsWithHardBreak: (text) => /(?:  |\\)$/.test(text),
+  verbatimStates: (lines) => markdownVerbatimStates(lines),
+  singleLineDisplayMath: (trimmed) => markdownSingleLineDisplayMath(trimmed),
+  displayMathBlocks: (lines) => markdownDisplayMathBlocks(lines),
+  displayMathEdges: (openTrimmed, closeTrimmed) => {
+    const closer = displayMathOpener(openTrimmed) ?? "$$";
+    return [
+      openTrimmed.slice(2).trim(),
+      closeTrimmed.slice(0, closeTrimmed.length - closer.length).trim(),
+    ];
+  },
+  parseBlocks: (text) => markdownParseBlocks(text),
+  declareLine: (bufferId, line, verbatim) => markdownDeclareLine(bufferId, line, verbatim),
+};
+
+const DIALECTS: Dialect[] = [MARKDOWN];
+
+/** The dialect files at `path` are written in, or null for none. */
+function dialectForPath(path: string): Dialect | null {
+  const lower = path.toLowerCase();
+  return DIALECTS.find((d) => d.matches(lower)) ?? null;
+}
+
+/** The dialect a buffer is written in, or null for none. */
+function dialectOf(bufferId: number): Dialect | null {
+  const info = editor.getBufferInfo(bufferId);
+  return info ? dialectForPath(info.path) : null;
+}
+
+/** The dialect of the batch being decorated (see above). */
+let syntax: Dialect = MARKDOWN;
+
+// The current dialect's rules, under the names the passes call them by.
+function atxHeading(content: string): [number, number, number] | null {
+  return syntax.heading(content);
+}
+function headingLevel(content: string): number {
+  return syntax.headingLevel(content);
+}
+function listItemInfo(content: string, measure: number): ListLineInfo | null {
+  return syntax.listItem(content, measure);
+}
+function quoteMarkerRun(lineContent: string): QuoteRun | null {
+  return syntax.quoteRun(lineContent);
+}
+function findInlineSpans(text: string, bufferId: number | null = null): InlineSpan[] {
+  return syntax.inlineSpans(text, bufferId);
+}
+function isRuleLine(text: string): boolean {
+  return syntax.isRuleLine(text);
+}
+function isTableRowContent(content: string): boolean {
+  return syntax.isTableRow(content);
+}
+function verbatimStates(lines: LineInfoLike[]): Array<boolean | null> {
+  return syntax.verbatimStates(lines);
+}
+function singleLineDisplayMath(trimmed: string): string | null {
+  return syntax.singleLineDisplayMath(trimmed);
+}
+function displayMathBlocks(lines: LineInfoLike[]): Array<[number, number]> {
+  return syntax.displayMathBlocks(lines);
+}
+
 /** Whether a line reads as a fence delimiter from its own text alone.
  *
  * Only ever used to decide whether an *edit* may have restructured the
@@ -365,7 +516,7 @@ const MERMAID_VIRTUAL_LINE_NS = "md-mermaid";
  * Display math written on one line, `$$ … $$` or MathJax/KaTeX's `\[ … \]`:
  * the formula between the delimiters, or null for any other line.
  */
-function singleLineDisplayMath(trimmed: string): string | null {
+function markdownSingleLineDisplayMath(trimmed: string): string | null {
   const m = trimmed.match(/^\$\$(.+)\$\$$/) ?? trimmed.match(/^\\\[(.+)\\\]$/);
   return m ? m[1].trim() : null;
 }
@@ -419,7 +570,7 @@ function displayMathOpener(trimmed: string): "$$" | "\\]" | null {
  * `$$` that is never closed from swallowing the rest of the document.
  * Lines in a code fence, and a gap in the batch, end any block in progress.
  */
-function displayMathBlocks(lines: LineInfoLike[]): Array<[number, number]> {
+function markdownDisplayMathBlocks(lines: LineInfoLike[]): Array<[number, number]> {
   const blocks: Array<[number, number]> = [];
   let open = -1;
   let closer: string | null = null;
@@ -2586,7 +2737,7 @@ function headingMarkerColor(level: number): string {
 }
 
 /** Heading level of a source line (1-6), or 0 when it isn't an ATX heading. */
-function headingLevel(content: string): number {
+function markdownHeadingLevel(content: string): number {
   const m = content.match(/^\s*(#{1,6})\s+\S/);
   return m ? m[1].length : 0;
 }
@@ -2607,7 +2758,7 @@ const HEADING_MARKER_MAX_LEVEL = 1;
  * isn't available. Both answer the same question from the same rule; only
  * the input differs.
  */
-function scanHeadings(text: string): ScrollbarMarker[] {
+function scanHeadings(text: string, d: Dialect): ScrollbarMarker[] {
   const markers: ScrollbarMarker[] = [];
   let offset = 0;
   let inFence = false;
@@ -2626,7 +2777,7 @@ function scanHeadings(text: string): ScrollbarMarker[] {
         inFence = false;
       }
     } else if (!inFence) {
-      const level = headingLevel(line);
+      const level = d.headingLevel(line);
       if (level > 0 && level <= HEADING_MARKER_MAX_LEVEL) {
         markers.push({
           position: offset,
@@ -2681,6 +2832,8 @@ function prescanByteLimit(): number {
  * length API is needed.
  */
 async function prescanHeadingMarkers(bufferId: number): Promise<void> {
+  const d = dialectOf(bufferId);
+  if (d === null) return;
   const limit = prescanByteLimit();
   let text: string;
   try {
@@ -2704,7 +2857,7 @@ async function prescanHeadingMarkers(bufferId: number): Promise<void> {
   // publishing now would strand marks the disable path has already cleared.
   if (!isComposingInAnySplit(bufferId)) return;
 
-  editor.setScrollbarMarkers(bufferId, HEADING_MARKER_NS, scanHeadings(text));
+  editor.setScrollbarMarkers(bufferId, HEADING_MARKER_NS, scanHeadings(text, d));
 }
 
 // Per-render column widths, keyed by a row's byte_start. Rebuilt at the top of
@@ -2815,7 +2968,7 @@ function isListItemContent(content: string): boolean {
   return listItemInfo(content, 0) !== null;
 }
 
-function isTableRowContent(content: string): boolean {
+function markdownIsTableRow(content: string): boolean {
   const t = content.trim();
   return t.startsWith("|") || t.endsWith("|");
 }
@@ -2995,7 +3148,7 @@ interface ParsedBlock {
 /**
  * Parse a markdown document into blocks with structure info for wrapping
  */
-function parseMarkdownBlocks(text: string): ParsedBlock[] {
+function markdownParseBlocks(text: string): ParsedBlock[] {
   const blocks: ParsedBlock[] = [];
   const lines = text.split('\n');
   let byteOffset = 0;
@@ -3284,8 +3437,9 @@ function parseMarkdownBlocks(text: string): ParsedBlock[] {
 }
 
 // Check if a file is a markdown file
-function isMarkdownFile(path: string): boolean {
-  return path.endsWith('.md') || path.endsWith('.markdown');
+/** Whether compose mode reads files at `path`: in some dialect. */
+function isComposableFile(path: string): boolean {
+  return dialectForPath(path) !== null;
 }
 
 
@@ -3296,7 +3450,7 @@ function isMarkdownFile(path: string): boolean {
 // `splitId` names the pane to compose; by default, the one in focus.
 function enableMarkdownCompose(bufferId: number, splitId: number | null = null): void {
   const info = editor.getBufferInfo(bufferId);
-  if (!info || !isMarkdownFile(info.path)) return;
+  if (!info || !isComposableFile(info.path)) return;
 
   // Entering preview: a renderer that could not be run before (not yet
   // installed, say) is tried again.
@@ -3418,8 +3572,8 @@ function markdownToggleCompose() : void {
 
   if (!info) return;
 
-  // Only work with markdown files
-  if (!info.path.endsWith('.md') && !info.path.endsWith('.markdown')) {
+  // Only work with files compose mode reads
+  if (!isComposableFile(info.path)) {
     editor.setStatus(editor.t("status.not_markdown_file"));
     return;
   }
@@ -3443,7 +3597,7 @@ function markdownToggleComposeAll(): void {
 
   const buffers = editor.listBuffers();
   for (const buf of buffers) {
-    if (!isMarkdownFile(buf.path)) continue;
+    if (!isComposableFile(buf.path)) continue;
 
     if (newValue) {
       enableMarkdownCompose(buf.id);
@@ -3534,7 +3688,7 @@ function activeMarkdownBuffer(): number | null {
   const bufferId = editor.getActiveBufferId();
   const info = editor.getBufferInfo(bufferId);
   if (!info) return null;
-  if (!isMarkdownFile(info.path)) {
+  if (!isComposableFile(info.path)) {
     editor.setStatus(editor.t("status.not_markdown_file"));
     return null;
   }
@@ -3685,7 +3839,7 @@ const INLINE_MATH_WIDTH = 1000;
  * inline formula arrives; without one (measuring text) only drawings already
  * in hand are used.
  */
-function findInlineSpans(text: string, bufferId: number | null = null): InlineSpan[] {
+function markdownInlineSpans(text: string, bufferId: number | null = null): InlineSpan[] {
   const spans: InlineSpan[] = [];
   let m: RegExpExecArray | null;
 
@@ -4019,9 +4173,9 @@ function expandListIndent(sourceIndent: number, measure: number): number {
  *
  * Requires whitespace and then non-space content after the marker, so a line
  * that merely starts with `*` (e.g. `*emphasis*`) is not treated as a bullet.
- * Ordered markers follow `parseMarkdownBlocks`' `\d+.` form. Thematic breaks
+ * Ordered markers follow `markdownParseBlocks`' `\d+.` form. Thematic breaks
  * never reach here — they are handled and returned earlier in the pass. */
-function listItemInfo(content: string, measure: number): ListLineInfo | null {
+function markdownListItem(content: string, measure: number): ListLineInfo | null {
   const m = content.match(/^(\s*)([-*+]|\d+\.)([ \t]+)(?=\S)/);
   if (!m) return null;
   const sourceIndent = m[1].length;
@@ -4064,9 +4218,9 @@ const quoteTextStyle = { fg: "syntax.comment", italic: true };
  * Both must agree on where the run ends: that column is where the quoted text
  * starts, and therefore where every wrapped row has to line up.
  */
-function quoteMarkerRun(
+function markdownQuoteRun(
   lineContent: string,
-): { runStart: number; runEnd: number; rendered: string } | null {
+): QuoteRun | null {
   // Spaces and tabs only, never `\s`: `lineContent` can carry its trailing
   // newline, and `[>\s]*` would swallow it into the run — putting a phantom
   // column into `rendered` and pushing `runEnd` past the end of the row.
@@ -4108,7 +4262,7 @@ function lineContentEndByte(lineContent: string, byteStart: number): number {
   return charToByte(lineContent, len, byteStart);
 }
 
-function atxHeading(content: string): [number, number, number] | null {
+function markdownHeading(content: string): [number, number, number] | null {
   const m = content.match(/^(\s*)(#{1,6})([ \t]+)(?=\S)/);
   if (!m) return null;
   return [m[1].length, m[2].length + m[3].length, m[2].length];
@@ -4254,8 +4408,8 @@ function processLineConceals(
   // dashes the source used. Two columns short of the measure for the same
   // reason the wrap budget is (see `wrapBudget`): the renderer reserves an
   // end-of-line column, and a rule that reaches it would wrap onto a second
-  // visual row. Matches the `hr` pattern in `parseMarkdownBlocks`.
-  if (/^(-{3,}|\*{3,}|_{3,})$/.test(trimmed)) {
+  // visual row. Matches the `hr` pattern in `markdownParseBlocks`.
+  if (syntax.isThematicBreak(trimmed)) {
     const hrWidth = Math.max(1, measure - 2);
     const hrEnd = lineContentEndByte(lineContent, byteStart);
     addComposeConceal(
@@ -4275,7 +4429,7 @@ function processLineConceals(
   // the cursor row, and those are emitted as unless/if-cursor-in pairs.
   const truncatedByteRanges: Array<{start: number; end: number}> = [];
   let isTableRow = false;
-  if (trimmed.startsWith('|') || trimmed.endsWith('|')) {
+  if (isTableRowContent(trimmed)) {
     isTableRow = true;
     const isSeparator = /^\|[-:\s|]+\|$/.test(trimmed);
 
@@ -4574,11 +4728,9 @@ function processLineConceals(
   // --- Image links: ![alt](url) → "Image: alt — url" ---
   // The concealed banner deactivates while the cursor is on the line, which
   // leaves the raw `![alt](url)` markup visible for editing.
-  const imageRe = /^!\[([^\]]*)\]\(([^)]+)\)$/;
-  const imageMatch = trimmed.match(imageRe);
+  const imageMatch = syntax.imageLine(trimmed);
   if (imageMatch) {
-    const alt = imageMatch[1];
-    const url = imageMatch[2];
+    const [alt, url] = imageMatch;
     // The picture takes the line's place when a program draws it, as an
     // image does in a rendered document. The cursor on the line shows its
     // markup instead, to edit (the conceal steps aside, and so does a
@@ -4803,13 +4955,13 @@ function lineText(line: LineInfoLike): string {
 /** A line that is only `=`s or `-`s: a setext heading's underline, or a
  * thematic break. Never joins to the line above (it *decorates* it) and never
  * opens a flow block of its own. */
-function isRuleLine(text: string): boolean {
+function markdownIsRuleLine(text: string): boolean {
   return /^\s*(?:=+|-+)\s*$/.test(text);
 }
 
 /** An image on a line of its own, which compose mode renders as a banner. */
 function isImageLine(text: string): boolean {
-  return /^\s*!\[[^\]]*\]\([^)]+\)\s*$/.test(text.trim());
+  return syntax.imageLine(text.trim()) !== null;
 }
 
 /** A line that is raw HTML rather than prose: an open or close tag, or a
@@ -4869,7 +5021,7 @@ const FRONT_MATTER_FENCE = /^(?:---|\+\+\+)\s*$/;
  * pass in this plugin already does with an unresolved region, while the
  * heading marks stand down rather than replace a correct pre-scan mark with a
  * guess. */
-function verbatimStates(lines: LineInfoLike[]): Array<boolean | null> {
+function markdownVerbatimStates(lines: LineInfoLike[]): Array<boolean | null> {
   const out: Array<boolean | null> = [];
   // A batch showing no sign of a fence anywhere starts outside one.
   //
@@ -5025,7 +5177,7 @@ function continuesFlow(
   if (line.line_number !== prev.line_number + 1) return false;
   if (isCodeRegion(prev.region) || isCodeRegion(line.region)) return false;
   if (verbatim === true) return false;
-  if (/(?:  |\\)$/.test(lineText(prev))) return false;
+  if (syntax.endsWithHardBreak(lineText(prev))) return false;
 
   const text = lineText(line);
   if (text.trim() === "") return false;
@@ -5176,7 +5328,7 @@ function processFlowBlock(
   const byteEnd = head.byte_end;
 
   // Code is never re-flowed as prose: its line breaks are significant, and a
-  // body line is not a markdown block at all. `parseMarkdownBlocks` cannot tell
+  // body line is not a markdown block at all. `markdownParseBlocks` cannot tell
   // — it sees one line with no fence context — so it would read an indented
   // code line as a paragraph and wrap it at the measure.
   //
@@ -5214,7 +5366,7 @@ function processFlowBlock(
   }
 
   // Parse the head line to get block structure
-  const blocks = parseMarkdownBlocks(lineContent);
+  const blocks = syntax.parseBlocks(lineContent);
   if (blocks.length === 0) return;
 
   const parsed = blocks[0]; // Single line = single block
@@ -5554,7 +5706,7 @@ function columnAlign(cell: string): DocumentAlign | null {
   return null;
 }
 
-function declareDocumentLine(bufferId: number, line: LineInfoLike, verbatim: boolean | null): void {
+function markdownDeclareLine(bufferId: number, line: LineInfoLike, verbatim: boolean | null): void {
   const s = line.byte_start;
   editor.clearDocumentLinesInRange(bufferId, DOC_NS, s, Math.max(line.byte_end, s + 1));
   const t = lineText(line);
@@ -5691,6 +5843,10 @@ editor.on("lines_changed", (data) => {
   // left the document literal until an edit or a scroll happened to produce
   // another batch (#2968). The payload cannot lag what it was built from.
   if (!data.is_composing_in_any_split) return;
+  // The syntax every helper below reads the batch in (see `syntax`).
+  const d = dialectOf(data.buffer_id);
+  if (d === null) return;
+  syntax = d;
   // Cursor reveal/conceal decisions are NOT made here: every emitted
   // decoration carries an activation scope and the renderer evaluates it
   // per frame against each split's own cursors. This handler runs only
@@ -5848,9 +6004,9 @@ editor.on("lines_changed", (data) => {
       const openLine = data.lines[open];
       const closeLine = data.lines[close];
       if (fencedLines.has(openLine.byte_start) || fencedLines.has(closeLine.byte_start)) continue;
-      const openTrimmed = openLine.content.trim();
-      const closeTrimmed = closeLine.content.trim();
-      const closer = displayMathOpener(openTrimmed)!;
+      const [openFormula, closeFormula] = syntax.displayMathEdges(
+        openLine.content.trim(), closeLine.content.trim(),
+      );
       specialBlocks.push({
         kind: "math",
         lang: "math",
@@ -5858,8 +6014,8 @@ editor.on("lines_changed", (data) => {
         closeLine,
         bodyLines: data.lines.slice(open + 1, close),
         blockIndent: leadingIndent(openLine.content),
-        openFormula: openTrimmed.slice(2).trim(),
-        closeFormula: closeTrimmed.slice(0, closeTrimmed.length - closer.length).trim(),
+        openFormula,
+        closeFormula,
       });
     }
 
@@ -6097,7 +6253,7 @@ editor.on("lines_changed", (data) => {
   }
 
   // What each line is in the document (for a client that draws one).
-  data.lines.forEach((line, i) => { declareDocumentLine(data.buffer_id, line, verbatim[i]); });
+  data.lines.forEach((line, i) => { syntax.declareLine(data.buffer_id, line, verbatim[i]); });
   // Display math on one line, drawn by the per-line pass, is a block of one
   // line here, with the rows the cells show.
   const oneLineMath: SpecialBlock[] = [];
@@ -6560,7 +6716,7 @@ editor.on("buffer_activated", (data) => {
   if (dualHere(bufferId)) return;
 
   const info = editor.getBufferInfo(bufferId);
-  if (!info || !isMarkdownFile(info.path)) return;
+  if (!info || !isComposableFile(info.path)) return;
 
   if (info.view_mode === "compose") {
     // Restore config.composeWidth from the persisted session value
