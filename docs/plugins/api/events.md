@@ -438,7 +438,11 @@ lines_changed: {
     * code block (`kind: "code"`, `#figure(` … `)`, `#{` … `}`). `role` is
     * `"open"` where the block starts, `"close"` where it ends, `"body"` in
     * between; a block that opens and closes on one line gives that line
-    * none. Where blocks nest, the outermost is reported.
+    * none, and a line where one ends and the next starts (`) #g(`) is the
+    * new one's `"open"`. Where blocks nest, the outermost is reported: a
+    * content block among a call's arguments (`caption: [ … ]`) is part of
+    * the call, while content trailing it (`#align(center)[ … ]`) is no
+    * block.
     *
     * Like `region`, absent both for ordinary lines and when the state could
     * not be resolved: treat absence as *unknown*. */

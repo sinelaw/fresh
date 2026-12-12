@@ -732,7 +732,8 @@ pub enum HookArgs {
 /// A line's role in an embedded-language region — the classification the
 /// highlighting engine already makes per line while parsing (see
 /// `docs/internal/embedded-language-highlighting.md`). Markdown fenced code
-/// blocks and Vue `<script>`/`<style>` blocks are the current hosts.
+/// blocks, Typst raw blocks and Vue `<script>`/`<style>` blocks are the
+/// current hosts.
 ///
 /// This is the *only* answer to "am I inside a fence" that a plugin can trust:
 /// it is not derivable from a line's own text (a bare ``` is an opener or a
@@ -799,7 +800,8 @@ pub struct TableLine {
 pub enum BlockKind {
     /// A formula: Typst's `$ … $`.
     Math,
-    /// Code: a call's argument list (`#figure(` … `)`) or a code block
+    /// Code: a call's argument list (`#figure(` … `)`), content blocks
+    /// among the arguments included (`caption: [ … ]`), or a code block
     /// (`#{` … `}`).
     Code,
 }
@@ -813,7 +815,9 @@ pub enum BlockKind {
 /// in the line's own text, and a plugin sees only the lines of its batch.
 /// `role` is the line's place in the block: `open` where it starts, `close`
 /// where it ends, `body` in between. A block that opens and closes on one
-/// line gives that line none.
+/// line gives that line none; a line where one block ends and the next
+/// starts (`) #g(`) is the new block's `open` line. Where blocks nest, the
+/// outermost is reported.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 pub struct BlockLine {
     pub kind: BlockKind,

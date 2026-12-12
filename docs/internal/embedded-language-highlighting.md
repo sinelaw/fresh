@@ -48,8 +48,11 @@ There are now four ways to get a second language highlighted, and they are
    the ~140 syntaxes in the set, including user/plugin-registered ones.
    Vue single-file components are the second: `<script lang="...">` /
    `<style lang="...">` name the language, with js/css as per-region
-   defaults when no `lang` is given. Block-delimited, line-granular
-   regions only.
+   defaults when no `lang` is given. Typst raw blocks (```` ```rust ````)
+   are a third, and the first whose delimiters need not sit alone on their
+   lines: a listing can open after text and the next can open right after
+   one closes, so the spec sets `retargets_on_same_line` like unified
+   diffs. Block-delimited, line-granular regions only.
 
 3. **`highlight_string`**: one-shot highlighting of a detached string
    (hover popups, the markdown *preview* renderer). Never use it for

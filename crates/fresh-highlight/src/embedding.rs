@@ -57,7 +57,9 @@ const EMBEDDING_SPECS: &[EmbeddingSpecDef] = &[
         language_scope: "constant.other.language-name",
         default_language: None,
         content: ContentMode::WholeLine,
-        retargets_on_same_line: false,
+        // A listing's closing backticks can be followed by the next one's
+        // opening on the same line.
+        retargets_on_same_line: true,
     },
     EmbeddingSpecDef {
         host_syntax: "Vue",

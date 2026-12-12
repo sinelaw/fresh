@@ -214,25 +214,31 @@ contexts:
     # after `#`: `#(1 + 2)`, `#{ … }`, `#[ … ]`.
     - match: '#(?=[\[\(\{])'
       scope: punctuation.definition.function.typst
-      push: call-arguments
+      push: hash-expression
+
+  # Right after a bare `#`: a code block is one only here, not after a call
+  # (`#emph[x]{y}` is a call followed by text).
+  hash-expression:
+    - match: '\{'
+      scope: punctuation.definition.block.code.typst
+      set: code-block
+    - include: call-arguments
 
   # After a called name: its argument list and content blocks, as many as
   # follow without a space; anything else ends the call. The argument list
-  # and a code block keep `meta.group.typst` / `meta.block.code.typst` on
-  # the stack for as many lines as they span, which is how the editor tells
-  # which lines are inside a multi-line call (see `BLOCK_SPECS` in the
-  # highlight engine).
+  # and a code block (`#{ … }`) keep `meta.group.typst` and
+  # `meta.block.code.typst` on the stack for as many lines as they span,
+  # which is how the editor tells which lines are inside a multi-line call
+  # (see `BLOCK_SPECS` in the highlight engine). A content block among the
+  # arguments (`caption: [ … ]`) is inside the group: part of the call.
   call-arguments:
     - match: '\('
       scope: punctuation.definition.group.typst
       set: [call-arguments, group]
-    - match: '\{'
-      scope: punctuation.definition.block.code.typst
-      set: [call-arguments, code-block]
     - match: '\['
       scope: punctuation.definition.block.content.typst
       set: [call-arguments, content-block]
-    - match: '(?=[^\[\(\{])|$'
+    - match: '(?=[^\[\(])|$'
       pop: true
 
   group:
@@ -253,9 +259,17 @@ contexts:
     - match: '\]'
       scope: punctuation.definition.block.content.typst
       pop: true
-    - match: '\['
-      push: content-block
+    - include: content-brackets
     - include: markup
+
+  # Brackets in content are text, balanced so the block's own `]` is found.
+  content-brackets:
+    - match: '\['
+      push:
+        - match: '\]'
+          pop: true
+        - include: content-brackets
+        - include: markup
 
   hash-variable:
     # Variable interpolation
@@ -273,6 +287,9 @@ contexts:
 
   code:
     - include: comments
+    # Raw text is an expression too: `#figure(```sh … ```)`, `#f(`a)b`)`.
+    - include: raw-block
+    - include: raw-inline
     # Code block
     - match: '\{'
       scope: punctuation.definition.block.code.typst
