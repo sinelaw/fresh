@@ -154,7 +154,8 @@ Changing these settings:
 - **Add a language:** use **[+] Add new** under Renderer Languages, give it the language name as written after the fence (for example `dot`), and list its tools.
 - **Show a language as code:** empty its list.
 - **Prefer text over a picture:** put the text tool first, such as `utftex, tex-math` for `latex`.
-- **What you change applies over the built-in entries, by name.** An edited `tex-math` replaces that tool; a built-in entry you delete comes back as built. New built-in tools and languages reach you even after you have changed others.
+- **Go back to a built-in entry:** open it and press **[ Reset ]**, which a built-in entry shows in place of Delete once it differs from the built-in, then **Save**. A single field has its own **[Reset]** beside it. To drop all your entries of a setting at once, remove `renderer_tools` or `renderer_languages` from your `config.json`.
+- **What you change applies over the built-in entries, by name.** An edited `tex-math` replaces that tool, and the other built-in tools stay listed. New built-in tools and languages reach you even after you have changed others.
 
 ::: details Show JSON
 In `config.json` the settings are `plugins.markdown_compose.settings.renderer_languages` and `renderer_tools`. Entries there are read over the built-in ones, so set only what you change.

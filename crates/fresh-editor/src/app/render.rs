@@ -2163,12 +2163,18 @@ impl Editor {
                         destructive: false,
                     },
                 ];
-                if !d.is_new && !d.no_delete {
+                if let Some(third) = d.third_button() {
+                    use crate::view::settings::entry_dialog::EntryButton;
                     buttons.push(e::Button {
-                        label: crate::view::settings::render::entry_delete_button_label(d),
+                        label: match third {
+                            EntryButton::Delete => {
+                                crate::view::settings::render::entry_delete_button_label(d)
+                            }
+                            EntryButton::Reset => format!("[ {} ]", t!("settings.btn_reset")),
+                        },
                         focused: d.focus_on_buttons && d.focused_button == 2,
                         hovered: d.hover_button == Some(2),
-                        destructive: true,
+                        destructive: third == EntryButton::Delete,
                     });
                 }
                 let (legend, warn) = d.legend_line();

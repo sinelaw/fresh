@@ -247,10 +247,12 @@ impl Editor {
         d: &super::entry_dialog::EntryDialogState,
         i: usize,
     ) -> &'static str {
-        match i {
-            0 => "save",
-            1 => "cancel",
-            _ if !d.is_new && !d.no_delete => "delete",
+        use super::entry_dialog::EntryButton;
+        match (i, d.third_button()) {
+            (0, _) => "save",
+            (1, _) => "cancel",
+            (_, Some(EntryButton::Delete)) => "delete",
+            (_, Some(EntryButton::Reset)) => "reset",
             _ => "cancel",
         }
     }
@@ -406,13 +408,12 @@ impl Editor {
         let Some(state) = self.settings_state.as_mut() else {
             return;
         };
-        let has_delete = state
-            .entry_dialog()
-            .map(|d| !d.is_new && !d.no_delete)
-            .unwrap_or(false);
+        use super::entry_dialog::EntryButton;
+        let third = state.entry_dialog().and_then(|d| d.third_button());
         match kind {
             "save" => state.save_entry_dialog(),
-            "delete" if has_delete => state.request_entry_delete_confirm(),
+            "delete" if third == Some(EntryButton::Delete) => state.request_entry_delete_confirm(),
+            "reset" if third == Some(EntryButton::Reset) => state.reset_entry_dialog_to_builtin(),
             _ => state.close_entry_dialog(),
         }
     }

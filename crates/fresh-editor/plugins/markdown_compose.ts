@@ -670,8 +670,8 @@ editor.defineConfigMap("renderer_tools", {
   displayField: "command",
   description:
     "Programs that draw a preview of a code block. renderer_languages says which tools each language tries, in order. " +
-    "Entries here are read over the built-in ones by name: a built-in tool deleted here comes back as built; " +
-    "to stop using one, take it off the languages' lists.",
+    "Entries here are read over the built-in ones by name; Reset in a built-in tool's dialog puts it back as built. " +
+    "To stop using one, take it off the languages' lists.",
 });
 
 editor.defineConfigMap("renderer_languages", {
@@ -689,8 +689,8 @@ editor.defineConfigMap("renderer_languages", {
   description:
     "The tools that draw each code-block language, in order of preference. `math` also draws $…$, $$…$$, \\(…\\) " +
     "and \\[…\\] (with text tools only); `image` draws an image on a line of its own. " +
-    "Entries here are read over the built-in ones by name: a built-in language deleted here comes back as built; " +
-    "to show one as code, empty its list.",
+    "Entries here are read over the built-in ones by name; Reset in a built-in language's dialog puts it back as built. " +
+    "To show one as code, empty its list.",
 });
 
 /** The defaults of the `renderers` setting older versions read, a command

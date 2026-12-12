@@ -1254,6 +1254,15 @@ impl SettingsState {
 
     /// Get the source layer for a setting path.
     /// Returns the layer where this value was defined, or System if it's the default.
+    /// Whether the layer being edited sets `path` or anything under it, as
+    /// the layers were when Settings opened.
+    fn target_layer_holds(&self, path: &str) -> bool {
+        let under = format!("{path}/");
+        self.layer_sources
+            .iter()
+            .any(|(p, layer)| *layer == self.target_layer && (p == path || p.starts_with(&under)))
+    }
+
     pub fn get_layer_source(&self, path: &str) -> ConfigLayer {
         self.layer_sources
             .get(path)
@@ -1744,6 +1753,15 @@ impl SettingsState {
                     &self.available_status_bar_tokens,
                 );
                 apply_builtin_defaults(&mut dialog, &entry_pointer);
+                // An entry a plugin ships with its map (a markdown renderer
+                // tool, say): deleting it only brings it back, so it is reset
+                // to what the plugin ships instead, and so is each field.
+                if path.starts_with("/plugins/") {
+                    if let Some(builtin) = item.default.as_ref().and_then(|d| d.get(key)) {
+                        apply_entry_defaults(&mut dialog, builtin);
+                        dialog.builtin_entry = Some(builtin.clone());
+                    }
+                }
                 dialog.inheritable_fields = inheritable_fields_for(path);
                 Some(dialog)
             }
@@ -1955,6 +1973,7 @@ impl SettingsState {
         }
 
         let value = dialog.to_value();
+        let as_shipped = dialog.is_as_shipped();
         let map_path = dialog.map_path.clone();
         let original_key = dialog.entry_key.clone();
         let is_new = dialog.is_new;
@@ -1998,9 +2017,23 @@ impl SettingsState {
                 .insert(old_path, serde_json::Value::Null);
         }
 
-        // Record the pending change
+        // Record the pending change. An entry as its plugin ships it (reset
+        // to it, say) is no override: the layer's copy goes, and the shipped
+        // one shows through, rather than a copy that would hide later
+        // changes to it.
         let path = format!("{}/{}", map_path, key);
-        self.set_pending_change(&path, value);
+        match as_shipped {
+            true => {
+                self.pending_changes.remove(&path);
+                if self.target_layer_holds(&path) {
+                    self.pending_deletions.insert(path);
+                }
+            }
+            false => {
+                self.pending_deletions.remove(&path);
+                self.set_pending_change(&path, value);
+            }
+        }
     }
 
     /// The path, within `parent`, of the field a nested dialog at
@@ -2096,6 +2129,16 @@ impl SettingsState {
                     self.set_pending_change(&array_path, array_value);
                 }
             }
+        }
+    }
+
+    /// Set the open entry dialog's fields to the entry as its plugin ships
+    /// it (`[ Reset ]`); saving the dialog keeps that.
+    pub fn reset_entry_dialog_to_builtin(&mut self) {
+        if let Some(dialog) = self.entry_dialog_mut() {
+            dialog.reset_entry_to_builtin();
+            // The button is gone once the entry is as shipped: Save is next.
+            dialog.focused_button = 0;
         }
     }
 
@@ -2887,6 +2930,18 @@ fn apply_builtin_defaults(dialog: &mut EntryDialogState, entry_pointer: &str) {
         if let Some(v) = entry.get(field) {
             item.default = Some(v.clone());
         }
+    }
+}
+
+/// Each field's `[Reset]` target in `dialog` is the field's value in
+/// `entry`, the entry as its plugin ships it; a field it leaves out has none.
+fn apply_entry_defaults(dialog: &mut EntryDialogState, entry: &serde_json::Value) {
+    for item in &mut dialog.items {
+        if item.path == "__key__" {
+            continue;
+        }
+        let field = item.path.trim_start_matches('/');
+        item.default = entry.get(field).cloned();
     }
 }
 

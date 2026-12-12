@@ -252,6 +252,27 @@ fn insert_plugin_setting_default(
     }
 }
 
+/// Record a plugin a directory load found (`discovered`: its path, and the
+/// enabled state and settings the config had when the load began). A
+/// plugin already in the config keeps the settings it has now: its
+/// `defineConfigX` defaults may have been laid over them while the load ran
+/// (a map's built-in entries among them), and the load's copy predates that.
+fn merge_discovered_plugin(
+    plugins: &mut HashMap<String, fresh_core::config::PluginConfig>,
+    name: String,
+    discovered: fresh_core::config::PluginConfig,
+) {
+    match plugins.get_mut(&name) {
+        Some(have) => {
+            have.path = discovered.path;
+            have.enabled = discovered.enabled;
+        }
+        None => {
+            plugins.insert(name, discovered);
+        }
+    }
+}
+
 /// Translate a `setSetting`-style dot path into an RFC 6901 JSON pointer.
 ///
 /// `~` and `/` are escaped because a pointer says so; no config key contains
@@ -465,7 +486,7 @@ fn load_startup_plugins(
             // Merge discovered plugins into config
             // discovered_plugins already contains the merged config (saved enabled state + discovered path)
             for (name, plugin_config) in discovered_plugins {
-                config.plugins.insert(name, plugin_config);
+                merge_discovered_plugin(&mut config.plugins, name, plugin_config);
             }
 
             if !errors.is_empty() {
@@ -2467,7 +2488,7 @@ impl Editor {
         if !discovered_plugins.is_empty() {
             let cfg = std::sync::Arc::make_mut(&mut self.config);
             for (name, plugin_config) in discovered_plugins {
-                cfg.plugins.insert(name, plugin_config);
+                merge_discovered_plugin(&mut cfg.plugins, name, plugin_config);
             }
         }
         if !errors.is_empty() {
@@ -2778,5 +2799,52 @@ mod runtime_settings_tests {
         let mut config = Config::default();
         settings.reapply(&mut config, &[]);
         assert_eq!(config.languages["mylang"].tab_size, Some(3));
+    }
+}
+
+#[cfg(test)]
+mod discovered_plugin_tests {
+    use super::{insert_plugin_setting_default, merge_discovered_plugin};
+    use crate::config::Config;
+    use fresh_core::config::PluginConfig;
+    use serde_json::json;
+
+    /// A map setting the user changed one entry of keeps its built-in
+    /// entries when the plugin's directory load lands after the plugin
+    /// declared the map: the load's copy of the settings predates them.
+    #[test]
+    fn a_directory_load_keeps_the_declared_defaults() {
+        let user = json!({ "tools": { "mine": { "command": "x" } } });
+        let mut config = Config::default();
+        config.plugins.insert(
+            "p".into(),
+            PluginConfig {
+                enabled: true,
+                path: None,
+                settings: user.clone(),
+            },
+        );
+        let snapshot = config.plugins["p"].clone();
+        insert_plugin_setting_default(
+            &mut config,
+            "p",
+            "tools",
+            json!({ "built": { "command": "y" } }),
+            true,
+        );
+        merge_discovered_plugin(
+            &mut config.plugins,
+            "p".into(),
+            PluginConfig {
+                path: Some("/plugins/p.ts".into()),
+                ..snapshot
+            },
+        );
+        let p = &config.plugins["p"];
+        assert_eq!(p.path, Some("/plugins/p.ts".into()));
+        assert_eq!(
+            p.settings["tools"],
+            json!({ "mine": { "command": "x" }, "built": { "command": "y" } })
+        );
     }
 }
