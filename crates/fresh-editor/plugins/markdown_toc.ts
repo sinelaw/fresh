@@ -187,20 +187,38 @@ function looksLikeFence(content: string): boolean {
   return /^\s*(?:`{3,}|~{3,})/.test(content);
 }
 
-/** Heading level of a source line (1-6), or 0 when it isn't an ATX heading. */
-function headingLevel(content: string): number {
-  const m = content.match(/^\s*(#{1,6})\s+\S/);
+/** Heading level of a source line, or 0 when it isn't a heading: an ATX
+ *  heading (`##`, 1-6) in Markdown, a `=` run in Typst. */
+function headingLevel(content: string, typst = false): number {
+  const m = typst ? content.match(/^\s*(=+)[ \t]+\S/) : content.match(/^\s*(#{1,6})\s+\S/);
   return m ? m[1].length : 0;
 }
 
 /** The heading text of an ATX heading line: markers, surrounding whitespace
  *  and an optional closing `#` run stripped — a contents list is not the
  *  source. */
-function headingTitle(content: string): string {
+function headingTitle(content: string, typst = false): string {
+  if (typst) {
+    // The `=` run, and a label (`<intro>`) closing the line.
+    return content.replace(/^\s*=+\s+/, "").replace(/\s*<[\w\-:.]+>\s*$/, "").trim();
+  }
   return content
     .replace(/^\s*#{1,6}\s+/, "")
     .replace(/\s+#+\s*$/, "")
     .trim();
+}
+
+/** The unescaped `$`s of a line of Typst outside raw text and comments. */
+function mathDelimiters(text: string): number {
+  const bare = text.replace(/`+[^`]*`+/g, "").replace(/(^|\s)\/\/.*$/, "");
+  let n = 0;
+  for (let i = 0; i < bare.length; i++) {
+    if (bare[i] !== "$") continue;
+    let k = 0;
+    for (let j = i - 1; j >= 0 && bare[j] === "\\"; j--) k++;
+    if (k % 2 === 0) n++;
+  }
+  return n;
 }
 
 /** UTF-8 byte length; positions are byte offsets, JS indices are not. */
@@ -228,7 +246,7 @@ function utf8Length(str: string): number {
  * Every heading is returned with its section extent (`endLine`, `endByte`)
  * and `hasChildren`, so the tree and the folds come from one walk.
  */
-function scanTocHeadings(text: string): TocScan {
+function scanTocHeadings(text: string, typst = false): TocScan {
   const headings: Heading[] = [];
   const lines = text.split("\n");
   // Byte offset of the end of each line (newline excluded), for `endByte`.
@@ -236,11 +254,20 @@ function scanTocHeadings(text: string): TocScan {
   let offset = 0;
   let inFence = false;
   let fenceChar = "";
+  // Inside a Typst formula running over several lines (`$ … $`), where a
+  // line can start with `=` and read as a heading.
+  let inMath = false;
 
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
     const lineBytes = utf8Length(line);
     lineEnds[i] = offset + lineBytes;
+    const mathBefore = inMath;
+    if (typst && !inFence && mathDelimiters(line) % 2 === 1) inMath = !inMath;
+    if (mathBefore) {
+      offset += lineBytes + 1;
+      continue;
+    }
     if (looksLikeFence(line)) {
       const char = line.trimStart()[0];
       if (!inFence) {
@@ -250,13 +277,13 @@ function scanTocHeadings(text: string): TocScan {
         inFence = false;
       }
     } else if (!inFence) {
-      const level = headingLevel(line);
+      const level = headingLevel(line, typst);
       if (level > 0) {
         headings.push({
           byte: offset,
           line: i,
           level,
-          title: headingTitle(line),
+          title: headingTitle(line, typst),
           hasChildren: false,
           endLine: lines.length - 1,
           bodyStartByte: offset + lineBytes + 1,
@@ -371,8 +398,13 @@ let scanGeneration = 0;
 
 const RESCAN_DEBOUNCE_MS = 300;
 
+/** Whether the contents list reads files at `path`: Markdown or Typst. */
 function isMarkdownFile(path: string): boolean {
-  return path.endsWith(".md") || path.endsWith(".markdown");
+  return path.endsWith(".md") || path.endsWith(".markdown") || isTypstFile(path);
+}
+
+function isTypstFile(path: string): boolean {
+  return path.endsWith(".typ");
 }
 
 function isComposingInAnySplit(bufferId: number): boolean {
@@ -557,7 +589,7 @@ async function rescan(bufferId: number): Promise<void> {
     return;
   }
 
-  const scan = scanTocHeadings(text);
+  const scan = scanTocHeadings(text, isTypstFile(info.path));
   // Expansion survives a rescan by key. A key is a byte offset, so an edit
   // above a heading renames it and it comes back expanded — the default —
   // while headings below the edit keep whatever the user chose.

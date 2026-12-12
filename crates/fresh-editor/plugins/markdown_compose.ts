@@ -180,7 +180,14 @@ type LineInfoLike = {
   content: string;
   region?: RegionLine;
   table?: TableLine;
+  block?: BlockLine;
 };
+
+// Where a line sits in a block the grammar keeps open over several lines: a
+// Typst formula (`math`) or a call whose arguments run on (`code`). The
+// editor's answer, like `region`, and absent both outside one and when the
+// state is unknown.
+type BlockLine = { kind: "math" | "code"; role: RegionLine };
 
 // Where a line sits in a table, as the highlighting engine classifies it from
 // the Markdown grammar's own `meta.table` scope while parsing.
@@ -288,6 +295,11 @@ interface Dialect {
   heading(text: string): [number, number, number] | null;
   /** A heading's level from raw text (0 for none), for the scrollbar marks. */
   headingLevel(text: string): number;
+  /** How many math delimiters a line of raw text holds, for a scan of the
+   * whole text that must skip formulas running over several lines (a
+   * Typst `$ … $`, where a line can read as a heading); absent where none
+   * can hide one. */
+  mathDelimiters?(text: string): number;
   /** A list item: its marker and indents. */
   listItem(text: string, measure: number): ListLineInfo | null;
   /** A block quote's marker run. */
@@ -316,6 +328,19 @@ interface Dialect {
   /** The formula written on a display-math block's delimiter lines
    * themselves: `[after the opener, before the closer]`. */
   displayMathEdges(openTrimmed: string, closeTrimmed: string): [string, string];
+  /** Blocks a program draws in their place, beyond fenced code blocks and
+   * display math: each as its first and last line's indices in the batch,
+   * the `renderer_languages` entry that draws it, and the text the program
+   * is given. Only a picture is drawn in their place. */
+  drawnBlocks(lines: LineInfoLike[]): Array<{ open: number; close: number; lang: string; source: string }>;
+  /** Whether a line is shown exactly as written, its markup not read: code
+   * in a language whose markup and code share lines (Typst's `#set …`).
+   * `verbatim` is the line's `verbatimStates` entry. */
+  asWritten(line: LineInfoLike, verbatim: boolean | null): boolean;
+  /** Text a program drawing one of the document's blocks needs from the rest
+   * of the document (Typst's definitions), placed in a tool's template as
+   * `{prelude}`; empty for none. */
+  prelude(bufferId: number): string;
   /** The structure of a flow block's head line, for its wrapping. */
   parseBlocks(text: string): ParsedBlock[];
   /** Declare a line's place in the document's structure (`addDocumentLine`),
@@ -351,11 +376,39 @@ const MARKDOWN: Dialect = {
       closeTrimmed.slice(0, closeTrimmed.length - closer.length).trim(),
     ];
   },
+  drawnBlocks: () => [],
+  asWritten: () => false,
+  prelude: () => "",
   parseBlocks: (text) => markdownParseBlocks(text),
   declareLine: (bufferId, line, verbatim) => markdownDeclareLine(bufferId, line, verbatim),
 };
 
-const DIALECTS: Dialect[] = [MARKDOWN];
+const TYPST: Dialect = {
+  name: "typst",
+  matches: (path) => path.endsWith(".typ"),
+  heading: (text) => typstHeading(text),
+  headingLevel: (text) => typstHeading(text)?.[2] ?? 0,
+  mathDelimiters: (text) => typstMathDelimiters(text),
+  listItem: (text, measure) => typstListItem(text, measure),
+  quoteRun: () => null,
+  inlineSpans: (text) => typstInlineSpans(text),
+  isThematicBreak: (trimmed) => TYPST_RULE.test(trimmed),
+  isRuleLine: (text) => TYPST_RULE.test(text.trim()),
+  imageLine: (trimmed) => typstImageLine(trimmed),
+  isTableRow: () => false,
+  endsWithHardBreak: (text) => typstHardBreak(text) !== null,
+  verbatimStates: (lines) => typstVerbatimStates(lines),
+  singleLineDisplayMath: () => null,
+  displayMathBlocks: () => [],
+  displayMathEdges: () => ["", ""],
+  drawnBlocks: (lines) => typstDrawnBlocks(lines),
+  asWritten: (line, verbatim) => verbatim === true && !isCodeRegion(line.region),
+  prelude: (bufferId) => typstPreludes.get(bufferId) ?? "",
+  parseBlocks: (text) => typstParseBlocks(text),
+  declareLine: (bufferId, line, verbatim) => typstDeclareLine(bufferId, line, verbatim),
+};
+
+const DIALECTS: Dialect[] = [MARKDOWN, TYPST];
 
 /** The dialect files at `path` are written in, or null for none. */
 function dialectForPath(path: string): Dialect | null {
@@ -642,6 +695,8 @@ function markdownDisplayMathBlocks(lines: LineInfoLike[]): Array<[number, number
 //   * `tex-math`, `tex-tikz`: `pdflatex` then `pdftocairo` (TeX Live or
 //     MiKTeX, and Poppler), a formula or a TikZ figure typeset as a picture;
 //   * `typst`: the `typst` compiler, for Typst markup and math;
+//   * `typst-math`: the same, for a Typst document's formulas, where the
+//     terminal draws pixels;
 //   * `kitten-icat`, for `image`: kitty's image tool. It prints kitty
 //     graphics (`"output": "kitty"`), run in a terminal no pane shows
 //     (`captureProgramImage`); what it draws is shown under the line
@@ -750,12 +805,13 @@ const DEFAULT_TOOLS: Record<string, Record<string, unknown>> = {
     args: ["compile", "--format", "png", "--ppi", "250", "{file}", "{out}"],
     output: "png",
     template: [
+      "{prelude}",
       "#set page(width: auto, height: auto, margin: 3pt, fill: none)",
       "#let fg = rgb(\"#{theme_fg}\")",
       "#let bg = rgb(\"#{theme_bg}\")",
       "#set text(fill: fg)",
       "#set line(stroke: fg)",
-      "#set path(stroke: fg)",
+      "#set curve(stroke: fg)",
       "#set rect(stroke: fg)",
       "#set circle(stroke: fg)",
       "#set ellipse(stroke: fg)",
@@ -773,6 +829,11 @@ const DEFAULT_TOOLS: Record<string, Record<string, unknown>> = {
   },
 };
 
+// A Typst document's own formulas: the `typst` tool, where the terminal draws
+// pixels. In half blocks a formula can't be read, and there is no text
+// fallback for Typst's math, so it is shown as written instead.
+DEFAULT_TOOLS["typst-math"] = { ...DEFAULT_TOOLS["typst"], requires: ["pixels"] };
+
 /** The built-in `renderer_languages`. */
 const DEFAULT_LANGUAGES: Record<string, Record<string, unknown>> = {
   mermaid: { tools: ["termaid"] },
@@ -782,6 +843,8 @@ const DEFAULT_LANGUAGES: Record<string, Record<string, unknown>> = {
   tikz: { tools: ["tex-tikz"] },
   typst: { tools: ["typst"] },
   lean: { tools: ["lean"] },
+  // A Typst document's own formulas (`$ … $` on lines of their own).
+  "typst-math": { tools: ["typst-math"] },
   [IMAGE_RENDERER]: { tools: ["kitten-icat"] },
 };
 
@@ -834,7 +897,9 @@ editor.defineConfigMap("renderer_tools", {
       description:
         "The text the tool is given, a line per item, {source} in it standing for the block's " +
         "(a TeX preamble around a formula, say). " +
-        "{theme_fg} and {theme_bg} are the theme's text and background colors, as six hex digits. Empty: the block's text as it is.",
+        "{theme_fg} and {theme_bg} are the theme's text and background colors, as six hex digits. " +
+        "{prelude} is, in a Typst document, its own definitions (its #let, #set and #show lines, " +
+        "but not its imports or what uses them), and empty elsewhere. Empty: the block's text as it is.",
     },
   },
   displayField: "command",
@@ -1012,8 +1077,14 @@ function toolInput(tool: Tool, lang: string, source: string, width: number): str
   if (tool.template === undefined) return source;
   return fillPlaceholders(tool.template, {
     source, lang, width: String(width), theme_fg: themeHex("fg"), theme_bg: themeHex("bg"),
+    prelude: currentPrelude,
   });
 }
+
+/** The `{prelude}` of the batch being decorated: what its dialect says a
+ * program drawing one of its blocks needs from the rest of the document
+ * (`Dialect.prelude`). Set with `syntax`. */
+let currentPrelude = "";
 
 /** What a tool's drawing of a block is cached by. */
 function toolKey(kind: string, lang: string, t: NamedTool, input: string, width: number): string {
@@ -2118,7 +2189,7 @@ async function writeInputFile(lang: string, source: string): Promise<string | nu
  * `{width}`, …), each replaced by its value as it is — a `$` in the source
  * is not a pattern. One with no value here is left as written. */
 function fillPlaceholders(arg: string, values: Record<string, string>): string {
-  return arg.replace(/\{(file|width|height|lang|source|out|dir|theme_fg|theme_bg)\}/g,
+  return arg.replace(/\{(file|width|height|lang|source|out|dir|theme_fg|theme_bg|prelude)\}/g,
     (m, name: string) => values[name] ?? m);
 }
 
@@ -2763,9 +2834,17 @@ function scanHeadings(text: string, d: Dialect): ScrollbarMarker[] {
   let offset = 0;
   let inFence = false;
   let fenceChar = "";
+  let inMath = false;
 
   for (const line of text.split("\n")) {
     const lineBytes = utf8Length(line);
+    // A line inside a formula is not a heading, whatever it starts with.
+    const mathBefore = inMath;
+    if (!inFence && d.mathDelimiters && d.mathDelimiters(line) % 2 === 1) inMath = !inMath;
+    if (mathBefore) {
+      offset += lineBytes + 1;
+      continue;
+    }
     if (looksLikeFence(line)) {
       // A closer has to match its opener's character, so a ``` inside a ~~~
       // block is content, not a delimiter.
@@ -3503,6 +3582,11 @@ function enableMarkdownCompose(bufferId: number, splitId: number | null = null):
   // Fire-and-forget: the per-batch pass below keeps the marks current either
   // way, so a failed or skipped scan degrades to the old lazy behaviour.
   void prescanHeadingMarkers(bufferId);
+  // A Typst document's definitions, for the programs that draw its blocks.
+  if (dialectOf(bufferId) === TYPST) {
+    if (!typstPreludes.has(bufferId)) typstPreludes.set(bufferId, "");
+    void refreshTypstPrelude(bufferId);
+  }
 
   editor.debug(`Markdown compose enabled for buffer ${bufferId}`);
 }
@@ -4297,6 +4381,8 @@ function processLineConceals(
    * fire and the run would render twice. */
   joined = false,
   specialBlockLineStarts?: Set<number>,
+  /** The dialect shows this line as written (`Dialect.asWritten`). */
+  asWritten = false,
 ): void {
   // Clear existing conceals and overlays for this line first.
   // This ensures clear+add commands are sent together from the plugin thread
@@ -4312,6 +4398,7 @@ function processLineConceals(
   if (specialBlockLineStarts && specialBlockLineStarts.has(byteStart)) {
     return;
   }
+  if (asWritten) return;
 
   // Activation scopes:
   //   - lineScopeInclEnd: "cursor anywhere on the line", including the
@@ -5832,6 +5919,571 @@ function markdownDeclareLine(bufferId: number, line: LineInfoLike, verbatim: boo
   declare({ kind: "paragraph", continues: true, ...under, markup: [...span(0, lead), ...inline(), ...hardBreak()] });
 }
 
+// =============================================================================
+// Typst
+// =============================================================================
+//
+// Typst's markup reads much as Markdown's does — `=` headings, `-` and `+`
+// items, `*strong*`, `_emphasis_`, `` `raw` ``, ```` ```lang ```` blocks,
+// `$math$` — and compose lays it out the same way. What has no Markdown
+// counterpart is code: a line can be a statement (`#set text(…)`,
+// `#let x = …`) or a call whose arguments run over several lines
+// (`#figure(` … `)`), and neither is prose. Such lines are shown as
+// written (`asWritten`), and a call that draws something — a figure, a
+// table, a shape — and a formula on lines of its own are drawn by the
+// `typst` compiler in their place, as a picture (`drawnBlocks`), when it is
+// installed. The editor says which lines are inside a multi-line call or
+// formula (`line.block`); without that answer those lines read as prose.
+
+/** A statement: code from `#` to the end of its line (or its brackets). */
+const TYPST_STATEMENT = /^#(?:let|set|show|import|include|if|else|for|while|context|return|break|continue)\b/;
+
+/** A rule across the page: `#line(length: 100%)` on a line of its own. */
+const TYPST_RULE = /^#line\(\s*length\s*:\s*100%\s*\)$/;
+
+/** A line that is one call and nothing after it: `#name(…)`. */
+const TYPST_CALL_LINE = /^#([A-Za-z_][\w.-]*)\(.*\)$/;
+
+/** Calls drawn when they are a line of their own: what makes a picture. */
+const TYPST_DRAWN_CALLS = new Set([
+  "table", "figure", "grid", "rect", "square", "circle", "ellipse", "polygon",
+  "line", "curve", "path", "box", "block", "stack", "rotate", "scale",
+]);
+
+/** Calls never drawn, even over several lines: they lay out the page or
+ * refer to the rest of the document, which a picture of one block lacks. */
+const TYPST_UNDRAWN_CALLS = new Set([
+  "outline", "bibliography", "pagebreak", "colbreak", "v", "h", "place",
+  "metadata", "counter", "state", "footnote", "include", "import", "set",
+  "show", "let", "context", "heading", "par", "document", "page",
+]);
+
+/** The unescaped `$`s of a line outside raw text and comments. */
+function typstMathDelimiters(text: string): number {
+  const bare = text.replace(/`+[^`]*`+/g, "").replace(/(^|\s)\/\/.*$/, "");
+  let n = 0;
+  for (let i = 0; i < bare.length; i++) {
+    if (bare[i] !== "$") continue;
+    let k = 0;
+    for (let j = i - 1; j >= 0 && bare[j] === "\\"; j--) k++;
+    if (k % 2 === 0) n++;
+  }
+  return n;
+}
+
+/** `[indent, markerLen, level]` for a `=` heading. */
+function typstHeading(text: string): [number, number, number] | null {
+  const m = /^(\s*)(=+)([ \t]+)(?=\S)/.exec(text);
+  if (!m) return null;
+  return [m[1].length, m[2].length + m[3].length, m[2].length];
+}
+
+/** A list item: `-` (bulleted), `+` or `1.` (numbered), `/ Term:` (a term). */
+function typstListItem(text: string, measure: number): ListLineInfo | null {
+  const m = /^(\s*)(-|\+|\d+\.)([ \t]+)(?=\S)/.exec(text) ?? /^(\s*)(\/)([ \t]+)(?=[^:\n]*:)/.exec(text);
+  if (!m) return null;
+  const sourceIndent = m[1].length;
+  return {
+    sourceIndent,
+    renderedIndent: expandListIndent(sourceIndent, measure),
+    // A term's `/` is drawn as a bullet too, its term in bold (see
+    // `typstInlineSpans`); `+` keeps its sign, Typst numbering it in print.
+    bullet: m[2] === "-" || m[2] === "/" ? m[2] : null,
+    markerLen: m[2].length + m[3].length,
+  };
+}
+
+/** An image on a line of its own: `#image("path", …)`, `[alt, path]`. */
+function typstImageLine(trimmed: string): [string, string] | null {
+  const m = /^#image\(\s*"([^"]+)"(.*)\)$/.exec(trimmed);
+  if (!m) return null;
+  const alt = /\balt\s*:\s*"([^"]*)"/.exec(m[2]);
+  return [alt ? alt[1] : "", m[1]];
+}
+
+/** Where a line's hard break starts: a `\` ending it (not itself escaped),
+ * with the blanks before it; null when it has none. */
+function typstHardBreak(text: string): number | null {
+  const m = /[ \t]*(\\+)$/.exec(text);
+  if (!m || m[1].length % 2 === 0) return null;
+  return m.index;
+}
+
+/** Whether `[start, end)` overlaps a range of `ranges`. */
+function overlapsAny(ranges: Array<[number, number]>, start: number, end: number): boolean {
+  return ranges.some(([s, e]) => start < e && end > s);
+}
+
+/** The inline markup of a line of Typst. */
+function typstInlineSpans(text: string): InlineSpan[] {
+  const spans: InlineSpan[] = [];
+  // Text no later rule reads: raw text, math, comments, link targets.
+  const taken: Array<[number, number]> = [];
+  // Characters a span's conceal already covers, so no two conceal the same.
+  const concealed: Array<[number, number]> = [];
+  let m: RegExpExecArray | null;
+  const hide = (start: number, end: number, replacement: string | null = null) => {
+    concealed.push([start, end]);
+    return { start, end, replacement };
+  };
+  const free = (start: number, end: number) => !overlapsAny(taken, start, end) && !overlapsAny(concealed, start, end);
+  /** Whether the character at `i` is escaped by a backslash. */
+  const escaped = (i: number) => {
+    let n = 0;
+    for (let k = i - 1; k >= 0 && text[k] === "\\"; k--) n++;
+    return n % 2 === 1;
+  };
+
+  // Raw text: `code`, ``code``.
+  const rawRe = /(`+)([^`]|[^`][\s\S]*?[^`])\1(?!`)/g;
+  while ((m = rawRe.exec(text)) !== null) {
+    const ms = m.index;
+    const me = ms + m[0].length;
+    if (escaped(ms)) continue;
+    const d = m[1].length;
+    taken.push([ms, me]);
+    spans.push({
+      type: "code", matchStart: ms, matchEnd: me, contentStart: ms + d, contentEnd: me - d,
+      concealRanges: [hide(ms, ms + d), hide(me - d, me)],
+    });
+  }
+
+  // Comments: hidden. `//` starts one where it starts a word (a link's
+  // `https://` does not).
+  const blockCommentRe = /\/\*[\s\S]*?\*\//g;
+  while ((m = blockCommentRe.exec(text)) !== null) {
+    const ms = m.index;
+    const me = ms + m[0].length;
+    if (!free(ms, me)) continue;
+    taken.push([ms, me]);
+    spans.push({ type: "entity", matchStart: ms, matchEnd: me, contentStart: ms, contentEnd: me, concealRanges: [hide(ms, me)] });
+  }
+  const lineCommentRe = /(^|[ \t]+)\/\/[^\r\n]*/g;
+  while ((m = lineCommentRe.exec(text)) !== null) {
+    const ms = m.index;
+    const me = ms + m[0].length;
+    if (!free(ms + m[1].length, me)) continue;
+    taken.push([ms, me]);
+    spans.push({ type: "entity", matchStart: ms, matchEnd: me, contentStart: ms, contentEnd: me, concealRanges: [hide(ms, me)] });
+    break;
+  }
+
+  // Math: `$x^2$`. Its dollars are hidden and its text styled as math; no
+  // program draws it here, so it reads as written.
+  const dollars: number[] = [];
+  for (let i = 0; i < text.length; i++) {
+    if (text[i] === "$" && !escaped(i) && !overlapsAny(taken, i, i + 1)) dollars.push(i);
+  }
+  for (let k = 0; k + 1 < dollars.length; k += 2) {
+    const ms = dollars[k];
+    const me = dollars[k + 1] + 1;
+    taken.push([ms, me]);
+    spans.push({
+      type: "math", matchStart: ms, matchEnd: me, contentStart: ms + 1, contentEnd: me - 1,
+      concealRanges: [hide(ms, ms + 1), hide(me - 1, me)],
+    });
+  }
+
+  // Links: `#link("url")[text]` shows its text, `#link("url")` its address.
+  const linkRe = /#link\(\s*"([^"]*)"\s*\)(?:\[([^\]]*)\])?/g;
+  while ((m = linkRe.exec(text)) !== null) {
+    const ms = m.index;
+    const me = ms + m[0].length;
+    if (!free(ms, me)) continue;
+    const url = m[1];
+    if (m[2] !== undefined) {
+      const cs = me - 1 - m[2].length;
+      spans.push({
+        type: "link", matchStart: ms, matchEnd: me, contentStart: cs, contentEnd: me - 1, linkUrl: url,
+        concealRanges: [hide(ms, cs), hide(me - 1, me)],
+      });
+    } else {
+      const cs = text.indexOf('"', ms) + 1;
+      spans.push({
+        type: "link", matchStart: ms, matchEnd: me, contentStart: cs, contentEnd: cs + url.length, linkUrl: url,
+        concealRanges: [hide(ms, cs), hide(cs + url.length, me)],
+      });
+    }
+    taken.push([ms, me]);
+  }
+  const urlRe = /https?:\/\/[^\s<>"()\[\]]+/g;
+  while ((m = urlRe.exec(text)) !== null) {
+    const ms = m.index;
+    const me = ms + m[0].length;
+    if (!free(ms, me)) continue;
+    taken.push([ms, me]);
+    spans.push({ type: "link", matchStart: ms, matchEnd: me, contentStart: ms, contentEnd: me, linkUrl: m[0], concealRanges: [] });
+  }
+
+  // Emphasis by function: `#strong[…]`, `#emph[…]`, `#strike[…]`.
+  const funcRe = /#(strong|emph|strike)\[([^\]\n]*)\]/g;
+  while ((m = funcRe.exec(text)) !== null) {
+    const ms = m.index;
+    const me = ms + m[0].length;
+    if (!free(ms, me)) continue;
+    const cs = ms + m[1].length + 2;
+    const type = m[1] === "strong" ? "bold" : m[1] === "emph" ? "italic" : "strikethrough";
+    spans.push({ type, matchStart: ms, matchEnd: me, contentStart: cs, contentEnd: me - 1, concealRanges: [hide(ms, cs), hide(me - 1, me)] });
+  }
+
+  // Strong `*…*` and emphasis `_…_`: a delimiter not inside a word, with
+  // text right inside it.
+  for (const [ch, type] of [["*", "bold"], ["_", "italic"]] as const) {
+    const c = ch === "*" ? "\\*" : "_";
+    const re = new RegExp(`(?<![A-Za-z0-9\\\\])${c}(?=\\S)(.*?\\S)${c}(?![A-Za-z0-9])`, "g");
+    while ((m = re.exec(text)) !== null) {
+      const ms = m.index;
+      const me = ms + m[0].length;
+      if (overlapsAny(taken, ms, ms + 1) || overlapsAny(taken, me - 1, me)) continue;
+      if (overlapsAny(concealed, ms, ms + 1) || overlapsAny(concealed, me - 1, me)) continue;
+      spans.push({ type, matchStart: ms, matchEnd: me, contentStart: ms + 1, contentEnd: me - 1, concealRanges: [hide(ms, ms + 1), hide(me - 1, me)] });
+    }
+  }
+
+  // A term's name (`/ Term: …`), in bold.
+  const term = /^(\s*\/[ \t]+)([^:\n]*):/.exec(text);
+  if (term) {
+    const cs = term[1].length;
+    const ce = cs + term[2].length;
+    spans.push({ type: "bold", matchStart: cs, matchEnd: ce, contentStart: cs, contentEnd: ce, concealRanges: [] });
+  }
+
+  // Labels (`<intro>`) are hidden; a reference (`@intro`) reads as a link.
+  const labelRe = /<[A-Za-z_][\w\-:.]*>/g;
+  while ((m = labelRe.exec(text)) !== null) {
+    const ms = m.index;
+    const me = ms + m[0].length;
+    if (!free(ms, me)) continue;
+    spans.push({ type: "entity", matchStart: ms, matchEnd: me, contentStart: ms, contentEnd: me, concealRanges: [hide(ms, me)] });
+  }
+  const refRe = /(?<![\w@])@[A-Za-z_][\w\-:.]*[\w]/g;
+  while ((m = refRe.exec(text)) !== null) {
+    const ms = m.index;
+    const me = ms + m[0].length;
+    if (!free(ms, me)) continue;
+    spans.push({ type: "link", matchStart: ms, matchEnd: me, contentStart: ms, contentEnd: me, concealRanges: [] });
+  }
+
+  // Escapes: `\*` shows `*`; a `\` ending the line is a line break, hidden.
+  for (let i = 0; i < text.length; i++) {
+    if (text[i] !== "\\" || escaped(i) || !free(i, i + 1)) continue;
+    const next = text[i + 1];
+    if (next === undefined || /\s/.test(next)) {
+      spans.push({ type: "entity", matchStart: i, matchEnd: i + 1, contentStart: i, contentEnd: i + 1, concealRanges: [hide(i, i + 1)] });
+    } else if (/[\\\/\[\]{}#*_=~`$<>@.+-]/.test(next)) {
+      spans.push({ type: "entity", matchStart: i, matchEnd: i + 2, contentStart: i + 1, contentEnd: i + 2, concealRanges: [hide(i, i + 1)] });
+      taken.push([i, i + 2]);
+      i++;
+    }
+  }
+
+  // Typography: dashes, an ellipsis, a non-breaking space.
+  const punctRe = /---|--|\.\.\.|~/g;
+  while ((m = punctRe.exec(text)) !== null) {
+    const ms = m.index;
+    const me = ms + m[0].length;
+    if (!free(ms, me) || escaped(ms)) continue;
+    // A list item's `-` marker, or a rule of dashes, is not a dash.
+    if (m[0] !== "~" && /^\s*-*$/.test(text.slice(0, ms))) continue;
+    const replacement = m[0] === "---" ? "—" : m[0] === "--" ? "–" : m[0] === "..." ? "…" : " ";
+    spans.push({ type: "entity", matchStart: ms, matchEnd: me, contentStart: ms, contentEnd: me, concealRanges: [hide(ms, me, replacement)] });
+  }
+
+  return spans;
+}
+
+/** Whether a line of Typst is code, shown as written: a statement, a call
+ * alone on its line (unless it is an image or a rule, drawn as such), a
+ * comment, or a bracket opening or closing a call's content. */
+function typstCodeLine(trimmed: string): boolean {
+  if (TYPST_STATEMENT.test(trimmed) || trimmed.startsWith("//")) return true;
+  if (TYPST_CALL_LINE.test(trimmed)) return typstImageLine(trimmed) === null && !TYPST_RULE.test(trimmed);
+  if (/^#[\w.-]+(\(.*\))?\[$/.test(trimmed)) return true;
+  return /^[\])}]+$/.test(trimmed);
+}
+
+/** Whether a line of Typst is display math alone on it: `$ x $`, with blanks
+ * inside both dollars. */
+function typstDisplayMathLine(trimmed: string): boolean {
+  return /^\$\s[\s\S]*\s\$$/.test(trimmed) || trimmed === "$ $";
+}
+
+/** Each line of a batch: verbatim (`true`) — in a raw block, a multi-line
+ * call or formula, a block comment, or a code line — prose (`false`), or not
+ * known (`null`, a raw-block delimiter the editor did not classify). */
+function typstVerbatimStates(lines: LineInfoLike[]): Array<boolean | null> {
+  const out: Array<boolean | null> = [];
+  // As `markdownVerbatimStates`: with no fence in sight, none is open; a gap
+  // in the batch, or a fence the editor did not classify, leaves it unknown.
+  const noFenceInSight = !lines.some((l) => isCodeRegion(l.region) || looksLikeFence(lineText(l)));
+  let inFence: boolean | null = noFenceInSight ? false : null;
+  let inComment = false;
+  let prev = -2;
+  for (const line of lines) {
+    if (line.line_number !== prev + 1) {
+      inFence = noFenceInSight || line.line_number === 0 ? false : null;
+      inComment = false;
+    }
+    prev = line.line_number;
+    const trimmed = lineText(line).trim();
+    if (isCodeRegion(line.region)) {
+      inFence = line.region !== "close";
+      out.push(true);
+      continue;
+    }
+    if (looksLikeFence(trimmed)) {
+      // With no seed, a language name is what tells an opener from a closer.
+      if (inFence === null && !/^`{3,}\S/.test(trimmed)) { out.push(null); continue; }
+      inFence = !inFence;
+      out.push(true);
+      continue;
+    }
+    if (inFence === true) { out.push(true); continue; }
+    if (inComment) {
+      out.push(true);
+      if (trimmed.includes("*/")) inComment = false;
+      continue;
+    }
+    if (trimmed.startsWith("/*")) {
+      out.push(true);
+      inComment = !trimmed.includes("*/", 2);
+      continue;
+    }
+    if (line.block !== undefined) { out.push(true); continue; }
+    if (trimmed !== "" && (typstCodeLine(trimmed) || typstDisplayMathLine(trimmed))) { out.push(true); continue; }
+    out.push(inFence === null ? null : false);
+  }
+  return out;
+}
+
+/** Typst's blocks a program draws: formulas on lines of their own, and calls
+ * that make a picture (a figure, a table, a shape), over one line or more. */
+function typstDrawnBlocks(lines: LineInfoLike[]): Array<{ open: number; close: number; lang: string; source: string }> {
+  const out: Array<{ open: number; close: number; lang: string; source: string }> = [];
+  const textOf = (a: number, b: number) => lines.slice(a, b + 1).map(lineText).join("\n");
+  let open = -1;
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    const trimmed = lineText(line).trim();
+    const block = line.block;
+    if (block !== undefined) {
+      if (block.role === "open") open = i;
+      else if (open >= 0 && lines[i].line_number !== lines[i - 1].line_number + 1) open = -1;
+      if (block.role !== "close" || open < 0) continue;
+      const head = lineText(lines[open]).trim();
+      const from = open;
+      open = -1;
+      if (block.kind === "math") {
+        if (head.startsWith("$") && trimmed.endsWith("$")) {
+          out.push({ open: from, close: i, lang: "typst-math", source: textOf(from, i) });
+        }
+        continue;
+      }
+      const call = /^#([A-Za-z_][\w.-]*)\(/.exec(head);
+      if (call && !TYPST_UNDRAWN_CALLS.has(call[1]) && /[)\]]$/.test(trimmed)) {
+        out.push({ open: from, close: i, lang: "typst", source: textOf(from, i) });
+      }
+      continue;
+    }
+    open = -1;
+    if (isCodeRegion(line.region)) continue;
+    if (typstDisplayMathLine(trimmed)) {
+      out.push({ open: i, close: i, lang: "typst-math", source: lineText(line) });
+      continue;
+    }
+    const call = TYPST_CALL_LINE.exec(trimmed) ?? /^#([A-Za-z_][\w.-]*)\(.*\)\[.*\]$/.exec(trimmed);
+    if (call && TYPST_DRAWN_CALLS.has(call[1]) && !TYPST_RULE.test(trimmed)) {
+      out.push({ open: i, close: i, lang: "typst", source: lineText(line) });
+    }
+  }
+  return out;
+}
+
+/** The structure of a flow block's head line, for its wrapping. */
+function typstParseBlocks(text: string): ParsedBlock[] {
+  const trimmed = text.trim();
+  const leadingIndent = text.length - text.trimStart().length;
+  const base = {
+    startByte: 0, endByte: text.length, leadingIndent, marker: "", markerStartByte: leadingIndent,
+    contentStartByte: leadingIndent, content: trimmed, hangingIndent: leadingIndent, forceHardBreak: true,
+  };
+  if (trimmed === "") return [{ ...base, type: "empty" }];
+  const heading = typstHeading(text);
+  if (heading) return [{ ...base, type: "heading", headingLevel: heading[2] }];
+  if (typstImageLine(trimmed)) return [{ ...base, type: "image" }];
+  if (TYPST_RULE.test(trimmed)) return [{ ...base, type: "hr" }];
+  const item = typstListItem(text, 0);
+  if (item) {
+    const marker = text.slice(item.sourceIndent, item.sourceIndent + item.markerLen);
+    return [{
+      ...base, type: item.bullet !== null ? "list-item" : "ordered-list", marker,
+      contentStartByte: item.sourceIndent + item.markerLen, hangingIndent: item.sourceIndent + item.markerLen,
+    }];
+  }
+  return [{ ...base, type: "paragraph", forceHardBreak: typstHardBreak(text) !== null }];
+}
+
+/** A Typst line's place in the document's structure (see `markdownDeclareLine`). */
+function typstDeclareLine(bufferId: number, line: LineInfoLike, verbatim: boolean | null): void {
+  const s = line.byte_start;
+  editor.clearDocumentLinesInRange(bufferId, DOC_NS, s, Math.max(line.byte_end, s + 1));
+  const t = lineText(line);
+  const at = (i: number) => charToByte(t, i, s);
+  const end = at(t.length);
+  const declare = (d: DocumentLine) => { editor.addDocumentLine(bufferId, DOC_NS, s, d); };
+  const whole: DocumentMarkup[] = end > s ? [{ start: s, end }] : [];
+  const span = (a: number, b: number): DocumentMarkup[] => (b > a ? [{ start: at(a), end: at(b) }] : []);
+  const inline = (): DocumentMarkup[] =>
+    typstInlineSpans(t).flatMap((sp) => sp.concealRanges.map((r) => (
+      r.replacement !== null
+        ? { start: at(r.start), end: at(r.end), text: r.replacement }
+        : { start: at(r.start), end: at(r.end) }
+    )));
+  const hardBreak = (): DocumentMarkup[] => {
+    const from = typstHardBreak(t);
+    if (from === null || !line.content.endsWith("\n")) return [];
+    const nl = charToByte(line.content, line.content.length - 1, s);
+    return [...span(from, t.length), { start: end, end: nl + 1, text: "\n" }];
+  };
+
+  if (isCodeRegion(line.region)) {
+    if (line.region === "open") declare({ kind: "code", lang: getFenceLanguage(t), markup: whole });
+    else declare({ kind: "code", continues: true, markup: line.region === "close" ? whole : [] });
+    return;
+  }
+  if (verbatim === true) { declare({ kind: "code", continues: true }); return; }
+  if (t.trim() === "") return;
+  if (TYPST_RULE.test(t.trim())) { declare({ kind: "rule", markup: whole }); return; }
+  const image = typstImageLine(t.trim());
+  if (image) {
+    const src = imageFilePath(bufferId, image[1]);
+    const local = localImagePath(bufferId, image[1]);
+    if (local !== null) followImage(bufferId, local);
+    const named: DocumentMarkup[] = end > s ? [{ start: s, end, text: `Image: ${image[0]} — ${image[1]}` }] : [];
+    declare({ kind: "image", alt: image[0], ...(src === null ? {} : { src }), markup: named });
+    return;
+  }
+  const heading = typstHeading(t);
+  if (heading) {
+    const [indent, markerLen, level] = heading;
+    declare({ kind: "heading", level: Math.min(level, 6), markup: [...span(0, indent + markerLen), ...inline()] });
+    return;
+  }
+  const item = typstListItem(t, 0);
+  if (item) {
+    const markEnd = item.sourceIndent + item.markerLen;
+    const marker = item.bullet !== null ? "•" : t.slice(item.sourceIndent, markEnd).trim();
+    declare({
+      kind: "item", indent: sourceColumns(t.slice(0, markEnd)), marker,
+      markup: [...span(0, markEnd), ...inline(), ...hardBreak()],
+    });
+    return;
+  }
+  const lead = t.length - t.trimStart().length;
+  declare({ kind: "paragraph", continues: true, markup: [...span(0, lead), ...inline(), ...hardBreak()] });
+}
+
+// The `{prelude}` of each Typst buffer: its own definitions, for a program
+// drawing one of its blocks, which sees that block alone. Read from the whole
+// buffer, which the decoration pass cannot do (it sees one batch, and must not
+// wait), so it is gathered when compose turns on and after each edit, and the
+// lines are redrawn when it changes.
+const typstPreludes = new Map<number, string>();
+const typstPreludePending = new Set<number>();
+
+/** A Typst document's definitions, as a prelude: its top-level `#let`,
+ * `#set` and `#show` statements, each with the lines its brackets run on.
+ *
+ * Imports are left out — fetching a package to draw a preview is not this
+ * plugin's to do, and a relative path would not resolve from where the tool
+ * runs — and so is every statement that uses a name one binds, or reads a
+ * file. Also left out: a page's settings (the tool sizes the page to the
+ * drawing) and a `#show:` rule applied to the whole document (a template,
+ * which would put its title page around a formula). */
+function typstPrelude(text: string): string {
+  const imported: string[] = [];
+  let wildcard = false;
+  for (const m of text.matchAll(/^#import\s+(?:"([^"]*)"|([\w.-]+))([^\n]*)$/gm)) {
+    const rest = m[3];
+    const items = /^\s*:\s*(.*)$/.exec(rest);
+    const as = /^\s+as\s+([\w-]+)/.exec(rest);
+    if (items) {
+      if (items[1].trim().startsWith("*")) wildcard = true;
+      for (const item of items[1].split(",")) {
+        const name = /(?:\bas\s+)?([\w-]+)\s*$/.exec(item.trim());
+        if (name) imported.push(name[1]);
+      }
+    } else if (as) {
+      imported.push(as[1]);
+    } else {
+      const source = m[1] ?? m[2];
+      const base = source.replace(/^@\w+\//, "").replace(/:.*$/, "").replace(/\.typ$/, "").split("/").pop();
+      if (base) imported.push(base);
+    }
+  }
+  const usesImport = (stmt: string) => imported.some((n) => new RegExp(`(?<![\\w-])${n.replace(/[.-]/g, "\\$&")}(?![\\w-])`).test(stmt));
+  const lines = text.split("\n");
+  const out: string[] = [];
+  for (let i = 0; i < lines.length; i++) {
+    if (!/^#(let|set|show)\b/.test(lines[i])) continue;
+    // The statement runs on while a bracket it opened is open.
+    let depth = 0;
+    let j = i;
+    for (; j < lines.length; j++) {
+      for (const ch of lines[j].replace(/"(?:[^"\\]|\\.)*"/g, '""').replace(/\/\/.*$/, "")) {
+        if (ch === "(" || ch === "[" || ch === "{") depth++;
+        else if (ch === ")" || ch === "]" || ch === "}") depth--;
+      }
+      if (depth <= 0) break;
+    }
+    const stmt = lines.slice(i, j + 1).join("\n");
+    i = j;
+    if (/^#show\s*:/.test(stmt) || /^#set\s+page\b/.test(stmt)) continue;
+    if (wildcard && !/^#set\b/.test(stmt)) continue;
+    if (usesImport(stmt)) continue;
+    if (/\b(read|json|csv|yaml|toml|xml|cbor|image|bibliography|include|plugin)\s*\(/.test(stmt)) continue;
+    out.push(stmt);
+  }
+  return out.join("\n");
+}
+
+/** Gather a Typst buffer's prelude again, and redraw its lines if it
+ * changed. One read at a time per buffer; a request while one runs is
+ * served by the next read. */
+async function refreshTypstPrelude(bufferId: number): Promise<void> {
+  if (dialectOf(bufferId) !== TYPST) return;
+  if (typstPreludePending.has(bufferId)) return;
+  typstPreludePending.add(bufferId);
+  try {
+    const limit = prescanByteLimit();
+    const text = await editor.getBufferText(bufferId, 0, limit + 1);
+    if (utf8Length(text) > limit) return;
+    const prelude = typstPrelude(text);
+    if (typstPreludes.get(bufferId) !== prelude) {
+      typstPreludes.set(bufferId, prelude);
+      if (isComposingInAnySplit(bufferId)) editor.refreshLines(bufferId);
+    }
+  } catch (e) {
+    editor.debug(`Typst prelude not read for buffer ${bufferId}: ${e}`);
+  } finally {
+    typstPreludePending.delete(bufferId);
+  }
+}
+
+const typstPreludeEdits = new Map<number, number>();
+const TYPST_PRELUDE_SETTLE_MS = 400;
+
+/** After an edit to a Typst buffer: gather its prelude again once typing
+ * settles, not on every keystroke. */
+async function typstPreludeAfterEdit(bufferId: number): Promise<void> {
+  if (!typstPreludes.has(bufferId)) return;
+  const edit = (typstPreludeEdits.get(bufferId) ?? 0) + 1;
+  typstPreludeEdits.set(bufferId, edit);
+  await editor.delay(TYPST_PRELUDE_SETTLE_MS);
+  if (typstPreludeEdits.get(bufferId) !== edit) return;
+  await refreshTypstPrelude(bufferId);
+}
+
 editor.on("lines_changed", (data) => {
   // Gate on the batch's OWN compose flag, not on `getBufferInfo`. The two
   // answer the same question, but only this one is guaranteed to be about the
@@ -5847,6 +6499,7 @@ editor.on("lines_changed", (data) => {
   const d = dialectOf(data.buffer_id);
   if (d === null) return;
   syntax = d;
+  currentPrelude = d.prelude(data.buffer_id);
   // Cursor reveal/conceal decisions are NOT made here: every emitted
   // decoration carries an activation scope and the renderer evaluates it
   // per frame against each split's own cursors. This handler runs only
@@ -5933,6 +6586,10 @@ editor.on("lines_changed", (data) => {
     picture?: Picture;
     // The program that drew it, for the frame's title.
     toolName?: string;
+    // The text the tool is given, when it is not the block's body: a block
+    // the dialect finds (`Dialect.drawnBlocks`), which is shown only as a
+    // picture.
+    source?: string;
   }
 
   const specialBlocks: SpecialBlock[] = [];
@@ -6019,6 +6676,23 @@ editor.on("lines_changed", (data) => {
       });
     }
 
+    // Blocks the dialect has a program draw (a Typst formula or figure).
+    for (const b of syntax.drawnBlocks(data.lines)) {
+      const openLine = data.lines[b.open];
+      const closeLine = data.lines[b.close];
+      if (fencedLines.has(openLine.byte_start) || fencedLines.has(closeLine.byte_start)) continue;
+      if (!hasRenderer(b.lang)) continue;
+      specialBlocks.push({
+        kind: "fence",
+        lang: b.lang,
+        openLine,
+        closeLine,
+        bodyLines: data.lines.slice(b.open + 1, b.close),
+        blockIndent: leadingIndent(openLine.content),
+        source: b.source,
+      });
+    }
+
     // Only a block its tool has drawn is drawn here; any other is left to
     // render as what it is in the source — a code block, or lines of text —
     // and is picked up when the tool's output arrives and the lines redraw.
@@ -6032,7 +6706,7 @@ editor.on("lines_changed", (data) => {
       const end = blockScopeEnd(sb.closeLine);
       const cursorIn = cursorAt !== null && cursorAt >= start && cursorAt < end;
       const redraw = cursorIn ? null : data.buffer_id;
-      const source = sb.kind === "fence"
+      const source = sb.source !== undefined ? sb.source : sb.kind === "fence"
         ? sb.bodyLines.map((l) => l.content.replace(/\r?\n$/, "")).join("\n")
         : [sb.openFormula ?? "", ...sb.bodyLines.map((l) => l.content.trim()), sb.closeFormula ?? ""]
           .filter((f) => f !== "").join("\n");
@@ -6083,6 +6757,12 @@ editor.on("lines_changed", (data) => {
         sb.rows = [];
         return true;
       }
+      // A block the dialect found is drawn as a picture or not at all: its
+      // delimiter lines hold its text, which a text drawing's frame would hide.
+      if (sb.source !== undefined && t?.tool.output !== "png") {
+        if (cursorIn) waitingRanges.push({ start, end });
+        return false;
+      }
       if (t?.tool.output === "png") {
         // A picture can't show the source over it, so a block the cursor is
         // in is left as code, and drawn again when the cursor leaves.
@@ -6128,7 +6808,7 @@ editor.on("lines_changed", (data) => {
     }
   }
 
-  for (const line of data.lines) {
+  for (const [i, line] of data.lines.entries()) {
     // Clear this row's border range first (covers a row that stopped being a
     // table row, e.g. its pipes were deleted, and stale frames left a few bytes
     // off by the async lag).
@@ -6169,7 +6849,7 @@ editor.on("lines_changed", (data) => {
     processLineConceals(
       data.buffer_id, line.content, line.byte_start, line.byte_end, measure,
       line.region, line.line_number, joined.has(line.byte_start),
-      specialBlockLineStarts,
+      specialBlockLineStarts, syntax.asWritten(line, verbatim[i]),
     );
 
     // Blank row after each list item, so items read as discrete entries.
@@ -6342,7 +7022,8 @@ editor.on("lines_changed", (data) => {
         data.buffer_id, "md-syntax", sb.openLine.byte_start, openEnd, " ",
         "unless-cursor-in", scopeStart, scopeEnd,
       );
-      for (const line of [...sb.bodyLines, sb.closeLine]) {
+      const rest = sb.closeLine === sb.openLine ? sb.bodyLines : [...sb.bodyLines, sb.closeLine];
+      for (const line of rest) {
         const end = lineContentEndByte(line.content, line.byte_start);
         addComposeConceal(
           data.buffer_id, "md-syntax", line.byte_start, Math.max(end, line.byte_end), null,
@@ -6641,6 +7322,7 @@ editor.on("after_delete", (data) => {
 // before it, so the ranges cannot be moved: they are dropped, and a redraw
 // finds them again.
 editor.on("buffer_modified", (data) => {
+  void typstPreludeAfterEdit(data.buffer_id);
   if (shiftedByEdit.delete(data.buffer_id)) return;
   if (!specialBlockRangesByBuffer.has(data.buffer_id)) return;
   specialBlockRangesByBuffer.delete(data.buffer_id);
@@ -6666,6 +7348,8 @@ editor.on("cursor_moved", (data) => {
 editor.on("buffer_closed", (data) => {
   specialBlockRangesByBuffer.delete(data.buffer_id);
   unfollowImages(data.buffer_id);
+  typstPreludes.delete(data.buffer_id);
+  typstPreludeEdits.delete(data.buffer_id);
   // View state is cleaned up automatically when the buffer is removed from keyed_states
 });
 editor.on("viewport_changed", (data) => {
