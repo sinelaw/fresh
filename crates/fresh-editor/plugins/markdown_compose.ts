@@ -488,8 +488,31 @@ function displayMathBlocks(lines: LineInfoLike[]): Array<[number, number]> {
 
 /** `output: "png"`: the command writes its drawing to a PNG file (`{out}`)
  * rather than printing text, and a fenced block in its language is shown as
- * that picture (see `blockPicture`). */
-type Renderer = { command: string; args: string[]; output?: "png" };
+ * that picture (see `blockPicture`).
+ *
+ * `text`, for a png entry: where the terminal can't show pictures in pixels,
+ * only colored half blocks, the block is drawn as text by this other entry
+ * instead (`"math"`: a formula by `utftex`). Half blocks give a cell two
+ * pixels: a plot still reads, a formula doesn't. Without one the picture is
+ * drawn in half blocks (see `drawsPictures`). */
+type Renderer = { command: string; args: string[]; output?: "png"; text?: string };
+
+/** Whether `tool` draws a picture here: a png entry, unless the terminal
+ * draws pictures in half blocks and the entry names a text entry for that. */
+function drawsPictures(tool: Renderer | null): boolean {
+  return tool?.output === "png" && (!tool.text || editor.terminalDrawsPixels());
+}
+
+/** The entry that draws `lang` as text: its own, or for a png entry where
+ * pictures aren't drawn, the text entry it names. Null for none. */
+function textRendererFor(lang: string): { lang: string; tool: Renderer } | null {
+  const tool = rendererFor(lang);
+  if (!tool) return null;
+  if (tool.output !== "png") return { lang, tool };
+  if (drawsPictures(tool) || !tool.text) return null;
+  const text = rendererFor(tool.text);
+  return text && text.output !== "png" ? { lang: tool.text, tool: text } : null;
+}
 
 /** The `renderers` entry that draws images (`![alt](path)`), not code. */
 const IMAGE_RENDERER = "image";
@@ -526,6 +549,13 @@ editor.defineConfigMap("renderers", {
         "Empty: the command prints the drawing as text. \"png\": it writes the drawing to the " +
         "PNG file {out}, and the block is shown as that picture.",
     },
+    text: {
+      type: "string",
+      description:
+        "For a png entry: the entry (by its language) that draws the block as text where the " +
+        "terminal can't show pictures in pixels, only colored half blocks (where a formula can't " +
+        "be read). Empty: the picture is drawn in half blocks there too.",
+    },
   },
   displayField: "command",
   description:
@@ -547,7 +577,13 @@ function renderers(): Map<string, Renderer> {
     const command = typeof entry?.command === "string" ? entry.command.trim() : "";
     if (!command) continue;
     const args = Array.isArray(entry.args) ? entry.args.filter((a): a is string => typeof a === "string") : [];
-    table.set(lang.toLowerCase(), { command, args, ...(entry.output === "png" ? { output: "png" as const } : {}) });
+    const text = entry.output === "png" && typeof entry.text === "string" ? entry.text.trim().toLowerCase() : "";
+    table.set(lang.toLowerCase(), {
+      command,
+      args,
+      ...(entry.output === "png" ? { output: "png" as const } : {}),
+      ...(text ? { text } : {}),
+    });
   }
   return table;
 }
@@ -593,7 +629,7 @@ function hasRenderer(lang: string): boolean {
 
 /** The program's own name, for a frame's title: `utftex`, not its path. */
 function toolName(lang: string): string {
-  return (rendererFor(lang)?.command ?? "").split(/[\\/]/).pop() ?? "";
+  return ((textRendererFor(lang)?.tool ?? rendererFor(lang))?.command ?? "").split(/[\\/]/).pop() ?? "";
 }
 
 /**
@@ -604,11 +640,13 @@ function toolName(lang: string): string {
  * showing) only output already in hand is used and nothing is started.
  */
 function externalRows(lang: string, source: string, width: number, bufferId: number | null): ToolRow[] | null {
-  const tool = rendererFor(lang);
   // A picture tool prints nothing to read rows from, and `{out}` is filled
   // only for fenced blocks: `$…$` and `$$` math under a "png" math renderer
-  // are left as written.
-  if (!tool || tool.output === "png") return null;
+  // are left as written, or drawn by its text entry where pictures aren't.
+  const text = textRendererFor(lang);
+  if (!text) return null;
+  const tool = text.tool;
+  lang = text.lang;
   const key = [lang, tool.command, tool.args.join("\u0001"), String(width), source].join("\u0000");
   const hit = externalCache.get(key);
   if (hit !== undefined) return hit === "pending" ? null : hit;
@@ -923,7 +961,7 @@ function blockPicture(
   lang: string, source: string, width: number, bufferId: number | null, place: string,
 ): Picture | null {
   const tool = rendererFor(lang);
-  if (tool?.output !== "png") return null;
+  if (!tool || !drawsPictures(tool)) return null;
   const key = ["block", lang, tool.command, tool.args.join("\u0001"), String(width), source].join("\u0000");
   const hit = pictureCache.get(key);
   if (hit !== undefined) return hit === "pending" ? null : hit;
@@ -4860,7 +4898,7 @@ editor.on("lines_changed", (data) => {
       const end = blockScopeEnd(sb.closeLine);
       const cursorIn = cursorAt !== null && cursorAt >= start && cursorAt < end;
       const redraw = cursorIn ? null : data.buffer_id;
-      if (sb.kind === "fence" && rendererFor(sb.lang)?.output === "png") {
+      if (sb.kind === "fence" && drawsPictures(rendererFor(sb.lang))) {
         // A picture can't show the source over it, so a block the cursor is
         // in is left as code, and drawn again when the cursor leaves.
         if (cursorIn) {

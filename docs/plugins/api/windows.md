@@ -220,6 +220,18 @@ floating overlay sized by `heightPct` actually gets.
 getScreenSize(): ScreenSize;
 ```
 
+### `terminalDrawsPixels`
+
+Whether the terminal Fresh runs in shows pictures in pixels (kitty
+graphics, or sixel), rather than as colored half blocks, which give a
+cell two pixels: too few for text or fine lines. A plugin can show
+something else where a picture would not read, such as a text
+rendering of it.
+
+```typescript
+terminalDrawsPixels(): boolean;
+```
+
 ### `orchestratorMode`
 
 Whether the editor is the daemon a bare `fresh` with Auto Attach on

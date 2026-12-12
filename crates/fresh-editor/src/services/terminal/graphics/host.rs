@@ -264,6 +264,18 @@ impl GraphicsHost {
             }
     }
 
+    /// Whether pictures are drawn in pixels (kitty graphics, or sixel with
+    /// the cell size known), rather than as colored half blocks, which give
+    /// a cell two pixels: too few for text or fine lines in a picture.
+    pub fn draws_pixels(&self) -> bool {
+        self.accepts_images()
+            && match self.backend() {
+                GraphicsBackend::Kitty => true,
+                GraphicsBackend::Sixel => self.cell_size().is_some(),
+                _ => false,
+            }
+    }
+
     /// The outer terminal's cell size in pixels, if it reported one.
     pub fn cell_size(&self) -> Option<(u16, u16)> {
         let v = self.inner.cell_px.load(Ordering::Relaxed);

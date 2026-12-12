@@ -167,6 +167,14 @@ For example, typeset ` ```latex ` blocks with TeX and ` ```tikz ` blocks as TikZ
 
 The PNG's pixels are drawn one for one at your terminal's cell size, so a drawing made for a larger font looks larger: size its output (a TeX `-r` resolution, Graphviz `-Gdpi`) to the text around it.
 
+In a terminal that shows neither kitty graphics nor sixel, a picture is drawn in colored half blocks, two pixels to a cell. A plot or a diagram still reads, its lines kept in their own color, but a formula is too fine for that. Give its entry `"text"`, naming a renderer that draws it as text, and there the block is drawn by that one instead:
+
+```json
+"latex": { "command": "texpic", "args": ["math", "{file}", "{out}"], "output": "png", "text": "math" }
+```
+
+Here a ` ```latex ` block is typeset by TeX in kitty, WezTerm, foot or another terminal that shows pictures, and laid out by `utftex` (the `math` renderer) elsewhere.
+
 ## Contents Panel
 
 The `markdown_toc` plugin adds a **Contents** section to the sidebar, under the file explorer, listing the headings of the active Markdown file as a tree — one row per heading, indented by level, with the `#` markers stripped. Headings inside fenced code blocks are not listed. The section belongs to the file it lists: it shows while that file is the active one in its window, waits out of sight while another file or workspace is active, and goes away when the file closes — another workspace's outline never appears in yours. "Markdown: Toggle Table of Contents" opens or closes it by hand, showing the sidebar if it was hidden; "Markdown: Focus Contents" shows it and moves the keyboard into it, and `Alt+Shift+N` / `Alt+Shift+P` cycle the keyboard through the sidebar's sections from anywhere.

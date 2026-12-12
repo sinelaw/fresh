@@ -6390,6 +6390,14 @@ interface EditorAPI {
 	*/
 	getScreenSize(): ScreenSize;
 	/**
+	* Whether the terminal Fresh runs in shows pictures in pixels (kitty
+	* graphics, or sixel), rather than as colored half blocks, which give a
+	* cell two pixels: too few for text or fine lines. A plugin can show
+	* something else where a picture would not read, such as a text
+	* rendering of it.
+	*/
+	terminalDrawsPixels(): boolean;
+	/**
 	* List every split with its active buffer and viewport.
 	* 
 	* Plugins that need to operate on every visible buffer

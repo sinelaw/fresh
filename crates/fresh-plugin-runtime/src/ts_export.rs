@@ -1859,6 +1859,7 @@ mod tests {
             "getAllCursorPositions",
             "getViewport",
             "getScreenSize",
+            "terminalDrawsPixels",
             "getCursorLine",
             "getLineStartPosition",
             "getLineEndPosition",
