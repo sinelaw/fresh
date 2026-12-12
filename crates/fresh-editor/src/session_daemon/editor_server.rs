@@ -907,6 +907,12 @@ impl EditorServer {
         );
         let setup = terminal_setup_sequences(mouse_hover_enabled, &keyboard);
         conn.write_data(&setup)?;
+        // Ask how it draws images: its answer comes with its input
+        // (`Editor::terminal_graphics_reply`). Not the Linux console, which
+        // draws none and would print the query's text until the first frame.
+        if hello.term() != Some("linux") {
+            conn.write_data(crate::services::terminal::GRAPHICS_QUERY)?;
+        }
 
         // Send cursor style (from editor if running, otherwise from config)
         conn.write_data(cursor_style.to_escape_sequence())?;
@@ -1362,6 +1368,12 @@ impl EditorServer {
             // The client's terminal said its colors (asked in its setup).
             Event::Color(report) => {
                 editor.host_color(report);
+                Ok(true)
+            }
+            // The client's terminal answered the graphics query (asked in its
+            // setup): from the next frame, images are drawn as it says.
+            Event::KittyGraphics(_) | Event::DeviceAttributes(_) => {
+                editor.terminal_graphics_reply(&event);
                 Ok(true)
             }
             _ => Ok(false),

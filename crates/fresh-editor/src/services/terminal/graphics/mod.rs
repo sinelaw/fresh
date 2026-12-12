@@ -42,7 +42,10 @@ pub mod scanner;
 pub mod scrollback;
 pub mod zlib;
 
-pub use host::{GraphicsBackend, GraphicsHost, ImageAdvertising, PaintedImage, HOST_ENV_VARS};
+pub use host::{
+    GraphicsBackend, GraphicsHost, GraphicsProbe, ImageAdvertising, PaintedImage, GRAPHICS_QUERY,
+    GRAPHICS_QUERY_ID, HOST_ENV_VARS,
+};
 pub use image::ImageDraw;
 pub use scrollback::ViewRow;
 

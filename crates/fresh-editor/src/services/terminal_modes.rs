@@ -261,11 +261,19 @@ impl TerminalModes {
             tracing::debug!("Enabled bracketed paste mode");
         }
 
-        // Ask the terminal its own colors: the answers come with the input.
+        // Ask the terminal its own colors, and how it draws images (not the
+        // Linux console, which draws none and would print the question's
+        // text until the first frame): the answers come with the input.
         {
             let mut out = stdout();
+            let graphics: &[u8] = if std::env::var("TERM").as_deref() == Ok("linux") {
+                b""
+            } else {
+                crate::services::terminal::GRAPHICS_QUERY
+            };
             if let Err(e) = out
                 .write_all(sequences::QUERY_COLORS)
+                .and_then(|()| out.write_all(graphics))
                 .and_then(|()| out.flush())
             {
                 tracing::debug!("Failed to ask the terminal its colors: {}", e);

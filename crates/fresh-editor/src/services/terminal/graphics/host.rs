@@ -1,6 +1,6 @@
 //! The outer terminal: how pictures reach it ([`GraphicsBackend`]), chosen
-//! from its environment, and what the embedded terminals share about it
-//! ([`GraphicsHost`]).
+//! from its environment and what it answers when asked ([`GraphicsProbe`]),
+//! and what the embedded terminals share about it ([`GraphicsHost`]).
 
 use super::image::{ImageData, ImageDraw};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU8, Ordering};
@@ -77,7 +77,8 @@ impl GraphicsBackend {
     /// known to draw it (foot, Windows Terminal, iTerm2, Konsole, mlterm,
     /// contour); half blocks otherwise — including inside tmux, screen or
     /// Zellij, which sit between Fresh and whatever would draw and would
-    /// misplace both kinds of image.
+    /// misplace both kinds of image. [`GraphicsBackend::detect_probed`]
+    /// also asks the terminal.
     pub fn detect(get: impl Fn(&str) -> Option<String>) -> Self {
         let var = |name: &str| get(name).filter(|v| !v.is_empty());
         if let Some(choice) = var("FRESH_TERMINAL_GRAPHICS").and_then(|v| Self::parse(&v)) {
@@ -106,6 +107,85 @@ impl GraphicsBackend {
             return Self::Sixel;
         }
         Self::HalfBlocks
+    }
+
+    /// [`GraphicsBackend::detect`], told what the terminal answered when it
+    /// was asked ([`GraphicsProbe`]). The answer counts only where the
+    /// environment names no terminal that draws images, nor a choice of its
+    /// own (`FRESH_TERMINAL_GRAPHICS`), nor a multiplexer, which answers for
+    /// itself rather than for the terminal that would draw. So an xterm
+    /// built with sixel, a terminal reached over ssh (its `TERM_PROGRAM`
+    /// left behind) or one Fresh has no name for draws images too.
+    pub fn detect_probed(
+        get: impl Fn(&str) -> Option<String>,
+        probed: Option<GraphicsBackend>,
+    ) -> Self {
+        let var = |name: &str| get(name).filter(|v| !v.is_empty());
+        let detected = Self::detect(&get);
+        let unsure = detected == Self::HalfBlocks
+            && var("FRESH_TERMINAL_GRAPHICS")
+                .and_then(|v| Self::parse(&v))
+                .is_none()
+            && var("TMUX").is_none()
+            && var("STY").is_none()
+            && var("ZELLIJ").is_none();
+        match probed {
+            Some(answer @ (Self::Kitty | Self::Sixel)) if unsure => answer,
+            _ => detected,
+        }
+    }
+}
+
+/// The question [`GraphicsProbe`] reads the answer to: a kitty graphics
+/// query (a 1×1 image, `a=q`, so nothing is stored or shown) and then the
+/// primary device attributes (`CSI c`), which every terminal answers. A
+/// terminal with kitty graphics answers the query first; the attributes
+/// list `4` where it draws sixel. A terminal that knows neither ignores the
+/// query.
+pub const GRAPHICS_QUERY: &[u8] = b"\x1b_Gi=7231,s=1,v=1,a=q,t=d,f=24;AAAA\x1b\\\x1b[c";
+
+/// The id [`GRAPHICS_QUERY`] asks with.
+pub const GRAPHICS_QUERY_ID: u32 = 7231;
+
+/// What the outer terminal answered to [`GRAPHICS_QUERY`]: kitty graphics
+/// when it answered the query OK before its device attributes, sixel when
+/// the attributes list it, half blocks otherwise.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct GraphicsProbe {
+    /// The query was answered OK, and the attributes that end the answer
+    /// have not come yet.
+    kitty: bool,
+    answer: Option<GraphicsBackend>,
+}
+
+impl GraphicsProbe {
+    /// The answer, once the device attributes have come.
+    pub fn answer(&self) -> Option<GraphicsBackend> {
+        self.answer
+    }
+
+    /// A kitty graphics reply came (to this query, or to anything else).
+    pub fn kitty_reply(&mut self, id: u32, ok: bool) {
+        if id == GRAPHICS_QUERY_ID && ok {
+            self.kitty = true;
+        }
+    }
+
+    /// The device attributes came: the answer is complete. Returns whether
+    /// it changed. A later question (another client's terminal, say) starts
+    /// afresh.
+    pub fn device_attributes(&mut self, attributes: &[u16]) -> bool {
+        // The first number is the terminal's class; the features follow it.
+        let sixel = attributes.iter().skip(1).any(|&a| a == 4);
+        let answer = if self.kitty {
+            GraphicsBackend::Kitty
+        } else if sixel {
+            GraphicsBackend::Sixel
+        } else {
+            GraphicsBackend::HalfBlocks
+        };
+        self.kitty = false;
+        self.answer.replace(answer) != Some(answer)
     }
 }
 
@@ -420,5 +500,71 @@ mod tests {
             ])),
             Off
         );
+    }
+
+    #[test]
+    fn the_terminals_answer_decides_where_its_environment_does_not() {
+        use GraphicsBackend::*;
+        let env = |pairs: &'static [(&'static str, &'static str)]| {
+            move |name: &str| {
+                pairs
+                    .iter()
+                    .find(|(k, _)| *k == name)
+                    .map(|(_, v)| v.to_string())
+            }
+        };
+        let xterm = env(&[("TERM", "xterm-256color")]);
+        assert_eq!(GraphicsBackend::detect_probed(&xterm, Some(Sixel)), Sixel);
+        assert_eq!(GraphicsBackend::detect_probed(&xterm, Some(Kitty)), Kitty);
+        assert_eq!(
+            GraphicsBackend::detect_probed(&xterm, Some(HalfBlocks)),
+            HalfBlocks
+        );
+        assert_eq!(GraphicsBackend::detect_probed(&xterm, None), HalfBlocks);
+        // A terminal its environment names keeps what it is known for.
+        let foot = env(&[("TERM", "foot")]);
+        assert_eq!(GraphicsBackend::detect_probed(&foot, Some(Kitty)), Sixel);
+        let kitty = env(&[("TERM", "xterm-kitty")]);
+        assert_eq!(
+            GraphicsBackend::detect_probed(&kitty, Some(HalfBlocks)),
+            Kitty
+        );
+        // A multiplexer answers for itself, and a choice is a choice.
+        let tmux = env(&[("TERM", "tmux-256color"), ("TMUX", "/tmp/t,1,0")]);
+        assert_eq!(
+            GraphicsBackend::detect_probed(&tmux, Some(Sixel)),
+            HalfBlocks
+        );
+        let chosen = env(&[
+            ("TERM", "xterm"),
+            ("FRESH_TERMINAL_GRAPHICS", "half_blocks"),
+        ]);
+        assert_eq!(
+            GraphicsBackend::detect_probed(&chosen, Some(Sixel)),
+            HalfBlocks
+        );
+    }
+
+    #[test]
+    fn a_probe_reads_kitty_then_sixel_then_nothing() {
+        use GraphicsBackend::*;
+        let mut probe = GraphicsProbe::default();
+        assert_eq!(probe.answer(), None);
+        // xterm with sixel: no kitty reply, `4` among the attributes.
+        assert!(probe.device_attributes(&[63, 1, 2, 4, 6, 9, 15, 22]));
+        assert_eq!(probe.answer(), Some(Sixel));
+        // kitty: the query answered OK first.
+        probe.kitty_reply(GRAPHICS_QUERY_ID, true);
+        assert!(probe.device_attributes(&[62, 22]));
+        assert_eq!(probe.answer(), Some(Kitty));
+        // Another terminal answering afterwards starts afresh; a reply to
+        // another id, or an error, is no kitty graphics.
+        probe.kitty_reply(1, true);
+        probe.kitty_reply(GRAPHICS_QUERY_ID, false);
+        assert!(probe.device_attributes(&[62, 22]));
+        assert_eq!(probe.answer(), Some(HalfBlocks));
+        // The class is not a feature: a VT-class `4` is no sixel.
+        assert!(!probe.device_attributes(&[4, 6]));
+        assert_eq!(probe.answer(), Some(HalfBlocks));
     }
 }

@@ -757,6 +757,8 @@ impl Editor {
             terminal_images: crate::app::terminal_images::ImageCompositor::default(),
             graphics_output: Vec::new(),
             outer_terminal_graphics: false,
+            outer_terminal_env: Vec::new(),
+            graphics_probe: Default::default(),
             last_framed_window: None,
             config: parts.config,
             config_snapshot_anchor: parts.config_snapshot_anchor,

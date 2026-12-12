@@ -132,7 +132,9 @@ How they reach your screen depends on the terminal Fresh runs in (**Settings →
 | `sixel` | sixel images | foot, Windows Terminal, iTerm2, Konsole, mlterm, contour |
 | `half_blocks` | colored `▀` characters, two pixels per cell | everything else, inside tmux/screen/Zellij, the GUI and the browser |
 
-The environment variable `FRESH_TERMINAL_GRAPHICS` (same values, or `off`) overrides the automatic choice, for when you run Fresh in a terminal it doesn't recognize.
+`auto` knows the terminals in the table by their environment variables. Any other terminal is asked at start-up: a kitty graphics query, then the primary device attributes (`CSI c`), whose answer lists `4` when the terminal draws sixel. So xterm started as a VT340 (`xterm -ti vt340`), a terminal reached over ssh, or one Fresh has no name for gets kitty graphics or sixel when it draws them, and half blocks when it answers neither. Inside tmux, screen or Zellij the multiplexer would answer for itself, so its answer is not used there.
+
+The environment variable `FRESH_TERMINAL_GRAPHICS` (same values, or `off`) overrides the automatic choice.
 
 Two more settings sit beside it:
 
