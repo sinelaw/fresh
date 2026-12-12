@@ -1505,26 +1505,30 @@ fn dressed(n: &SplitNode, s: &Rc<Splits>) -> Node<UiMsg> {
 /// hover is a theme the description chooses, so there is nothing to record
 /// and nothing to repaint.
 ///
-/// **`auto_hide` blanks the line at rest, not the column.** The line is
-/// inked in the ground it sits on, so the divider still takes its cell and
-/// still answers the pointer; the hover is what shows where it is.
+/// **`auto_hide` blanks the line at rest, not the column.** The cells are
+/// blanks on the ground they sit on — not the glyph inked in the ground's
+/// colour, which a terminal enforcing minimum contrast would redraw visible —
+/// so the divider still takes its cell and still answers the pointer; the
+/// hover is what shows where it is.
 fn divider(id: ContainerId, dir: SplitDirection, lit: bool, auto_hide: bool) -> Node<UiMsg> {
     let ink = pair(
-        match (lit, auto_hide) {
-            (true, _) => "ui.split_separator_hover_fg",
-            (false, false) => "ui.split_separator_fg",
-            (false, true) => "editor.bg",
+        if lit {
+            "ui.split_separator_hover_fg"
+        } else {
+            "ui.split_separator_fg"
         },
         "editor.bg",
     );
+    let hidden = auto_hide && !lit;
+    let (across, down) = if hidden { (" ", " ") } else { ("─", "│") };
     let line: Node<UiMsg> = match dir {
         SplitDirection::Horizontal => layout_reader(move |info: LayoutInfo| {
-            text("─".repeat(usize::from(info.constraints.max_w))).theme(ink.clone())
+            text(across.repeat(usize::from(info.constraints.max_w))).theme(ink.clone())
         }),
         SplitDirection::Vertical => layout_reader(move |info: LayoutInfo| {
             col().children(
                 (0..info.constraints.max_h)
-                    .map(|_| text("│").theme(ink.clone()))
+                    .map(|_| text(down).theme(ink.clone()))
                     .collect::<Vec<_>>(),
             )
         }),

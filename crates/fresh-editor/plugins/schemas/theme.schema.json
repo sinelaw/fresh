@@ -2477,7 +2477,7 @@
           "default": true
         },
         "scrollbar_auto_hide": {
-          "description": "Hide a pane's scrollbar while there is nothing to scroll: when the\nwhole buffer fits the pane (and it is not scrolled), the bar is\npainted in `editor.bg` — it keeps its column, so the text does not\nshift when the bar appears. Default: false",
+          "description": "Hide a pane's scrollbar while there is nothing to scroll: when the\nwhole buffer fits the pane (and it is not scrolled), the bar is\npainted in the pane's background (`editor.bg`, or the terminal's under\n`editor.use_terminal_bg`) — it keeps its column, so the text does not\nshift when the bar appears. Default: false",
           "type": [
             "boolean",
             "null"
@@ -2485,7 +2485,7 @@
           "default": false
         },
         "split_separator_auto_hide": {
-          "description": "Hide the line between two splits until the pointer is on it: at rest\nit is painted in `editor.bg`, and it shows in\n`ui.split_separator_hover_fg` under the pointer. It keeps its column\neither way, so it can still be grabbed and dragged. Default: false",
+          "description": "Hide the line between two splits until the pointer is on it: at rest\nits cells are blank on `editor.bg`, and it shows in\n`ui.split_separator_hover_fg` under the pointer. It keeps its column\neither way, so it can still be grabbed and dragged. Default: false",
           "type": [
             "boolean",
             "null"

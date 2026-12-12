@@ -588,10 +588,12 @@ pub struct BarFacts {
     /// A track cell lit under the pointer: painted whole in the track's
     /// hover colour.
     pub hover_cell: Option<u16>,
-    /// The theme's `chrome.scrollbar_auto_hide`: while the whole content
-    /// fits the window, the leaf paints its cells in the editor's ground
-    /// instead of a bar (see [`BarFacts::idle`]).
-    pub auto_hide: bool,
+    /// The theme's `chrome.scrollbar_auto_hide`, as the ground to paint:
+    /// while the whole content fits the window, the leaf paints its cells
+    /// in this colour instead of a bar (see [`BarFacts::idle`]) — the pane's
+    /// own background, which is `Color::Reset` under `use_terminal_bg`.
+    /// `None`: the bar is always drawn.
+    pub auto_hide: Option<Color>,
 }
 
 impl BarFacts {
@@ -650,7 +652,7 @@ impl BarFacts {
             total: 1,
             colors: Rc::from(Vec::new()),
             hover_cell: None,
-            auto_hide: false,
+            auto_hide: None,
         }
     }
 }
@@ -745,12 +747,12 @@ impl RenderObject for BarHost {
         // **Hidden, not removed.** The leaf keeps its slot, so the text
         // beside it does not shift when the content grows past the pane;
         // the cells read as the editor's empty ground.
-        if f.auto_hide && f.idle(track) {
+        if let Some(ground) = f.auto_hide.filter(|_| f.idle(track)) {
             out.push_themed(
                 Draw::Fill,
                 g.rect,
                 g.clip,
-                ThemeKey(Some(pair("editor.bg", "editor.bg").into())),
+                ThemeKey(Some(pair(&literal(ground), &literal(ground)).into())),
             );
             return;
         }
@@ -1047,7 +1049,7 @@ mod tests {
                 total: 100,
                 colors: Rc::from(vec![Color::Rgb(1, 2, 3)]),
                 hover_cell: Some(2),
-                auto_hide: false,
+                auto_hide: None,
             }),
             None,
         );
@@ -1098,7 +1100,7 @@ mod tests {
         let item = |offset: u32, content: u32| {
             let h = PaneHandle::new(leaf());
             let mut f = BarFacts::plain(offset, content, BarWindow::Track);
-            f.auto_hide = true;
+            f.auto_hide = Some(Color::Rgb(9, 9, 9));
             h.settle_bars(Some(f), None);
             let mut ui: Ui<()> = Ui::new();
             let spec = ui.frame(

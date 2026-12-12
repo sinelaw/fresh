@@ -781,13 +781,14 @@ pub struct ChromeOptions {
     pub file_explorer_border: Option<bool>,
     /// Hide a pane's scrollbar while there is nothing to scroll: when the
     /// whole buffer fits the pane (and it is not scrolled), the bar is
-    /// painted in `editor.bg` — it keeps its column, so the text does not
+    /// painted in the pane's background (`editor.bg`, or the terminal's under
+    /// `editor.use_terminal_bg`) — it keeps its column, so the text does not
     /// shift when the bar appears. Default: false
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(extend("default" = false))]
     pub scrollbar_auto_hide: Option<bool>,
     /// Hide the line between two splits until the pointer is on it: at rest
-    /// it is painted in `editor.bg`, and it shows in
+    /// its cells are blank on `editor.bg`, and it shows in
     /// `ui.split_separator_hover_fg` under the pointer. It keeps its column
     /// either way, so it can still be grabbed and dragged. Default: false
     #[serde(default, skip_serializing_if = "Option::is_none")]

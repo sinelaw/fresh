@@ -32,7 +32,20 @@ impl Editor {
         let hover = self.shell_hover.clone();
         let threshold = self.config.editor.large_file_threshold_bytes;
         let theme = self.theme.read().unwrap().clone();
-        let auto_hide = theme.chrome.scrollbar_auto_hide;
+        // **The ground an idle bar takes is the pane's own**, which is the
+        // terminal's when the user hands it the background — a bar filled with
+        // the theme's `editor.bg` there would be the stripe it was hiding.
+        let ground = theme.chrome.scrollbar_auto_hide.then(|| {
+            if self.config.editor.use_terminal_bg {
+                ratatui::style::Color::Reset
+            } else {
+                theme.editor_bg
+            }
+        });
+        let hides = |mut f: BarFacts| {
+            f.auto_hide = ground;
+            f
+        };
         let panes = self.window_panes();
         let win = self.active_window_mut();
         for (pane, shows) in panes {
@@ -71,11 +84,11 @@ impl Editor {
                             BarWindow::TrackLess(1),
                         );
                         f.hover_cell = hover_cell;
-                        f
+                        hides(f)
                     });
                     let h = c
                         .hscroll
-                        .then(|| BarFacts::plain(0, 0, BarWindow::Cells(1)));
+                        .then(|| hides(BarFacts::plain(0, 0, BarWindow::Cells(1))));
                     return (v, h);
                 }
                 let bvs = vs.buffer_tab_state_mut();
@@ -118,14 +131,25 @@ impl Editor {
                         total: basis.total().max(1),
                         colors,
                         hover_cell,
-                        auto_hide,
+                        // **Only a count that sees every row may hide the
+                        // bar.** A large wrapped buffer is counted in logical
+                        // lines (`scrollbar_line_counts`): three long lines
+                        // fit a ten-row pane by that count while wrapping to
+                        // thousands of rows, and a hidden bar would say there
+                        // is nothing below.
+                        auto_hide: match basis {
+                            MarkerBasis::LogicalLines { .. } if bvs.viewport.line_wrap_enabled => {
+                                None
+                            }
+                            _ => ground,
+                        },
                     }
                 });
                 let h = c.hscroll.then(|| {
                     if bvs.viewport.line_wrap_enabled {
                         // Wrapped rows never scroll sideways: everything is
                         // in the window.
-                        return BarFacts::plain(0, 0, BarWindow::Cells(1));
+                        return hides(BarFacts::plain(0, 0, BarWindow::Cells(1)));
                     }
                     // The text's window, not the pane's: the gutter does
                     // not scroll.
@@ -138,18 +162,15 @@ impl Editor {
                         bvs.viewport.height,
                     );
                     let widest = compute_max_line_length(state, &mut bvs.viewport).max(visible);
-                    BarFacts::plain(
+                    hides(BarFacts::plain(
                         bvs.viewport.left_column.min(u32::MAX as usize) as u32,
                         widest.clamp(1, u32::MAX as usize) as u32,
                         BarWindow::Cells(visible.clamp(1, u32::MAX as usize) as u32),
-                    )
+                    ))
                 });
                 (v, h)
             });
-            let (mut v, mut h) = facts.unwrap_or((None, None));
-            for f in [&mut v, &mut h].into_iter().flatten() {
-                f.auto_hide = auto_hide;
-            }
+            let (v, h) = facts.unwrap_or((None, None));
             win.pane_handle_for(pane).settle_bars(v, h);
         }
     }
