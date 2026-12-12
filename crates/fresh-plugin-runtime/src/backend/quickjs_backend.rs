@@ -3740,7 +3740,10 @@ impl JsEditorApi {
     ///
     /// Throws if an option is unknown, a field type is not one of those, or
     /// `default` is not a map of entries whose fields match `value`.
-    /// Returns the current value (user-set if present, otherwise `default`).
+    /// Returns the current value: `default`, with the entries the user set
+    /// read over it by name (an entry of the same name replaces the
+    /// default's; the others are added). `getPluginConfig()` reads the map
+    /// the same way.
     #[plugin_api(ts_return = "Record<string, Record<string, unknown>>")]
     pub fn define_config_map<'js>(
         &self,
