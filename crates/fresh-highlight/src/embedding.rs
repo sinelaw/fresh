@@ -52,6 +52,14 @@ const EMBEDDING_SPECS: &[EmbeddingSpecDef] = &[
         retargets_on_same_line: false,
     },
     EmbeddingSpecDef {
+        host_syntax: "Typst",
+        region_scope: "markup.raw.block",
+        language_scope: "constant.other.language-name",
+        default_language: None,
+        content: ContentMode::WholeLine,
+        retargets_on_same_line: false,
+    },
+    EmbeddingSpecDef {
         host_syntax: "Vue",
         region_scope: "meta.embedded.block.script",
         language_scope: "constant.other.language-name",

@@ -203,11 +203,59 @@ contexts:
         1: punctuation.definition.keyword.typst
 
   hash-function:
-    # Function call with parentheses or content block
-    - match: '(#)[a-zA-Z_][a-zA-Z0-9_\-]*!?(?=[\[\(])'
+    # Function call with parentheses or content block: its arguments are
+    # code, its trailing content blocks markup (`#figure(…)[…]`).
+    - match: '(#)[a-zA-Z_][a-zA-Z0-9_\-]*(?:\.[a-zA-Z_][a-zA-Z0-9_\-]*)*!?(?=[\[\(])'
       scope: entity.name.function.typst
       captures:
         1: punctuation.definition.function.typst
+      push: call-arguments
+    # An expression in parentheses, a code block or a content block right
+    # after `#`: `#(1 + 2)`, `#{ … }`, `#[ … ]`.
+    - match: '#(?=[\[\(\{])'
+      scope: punctuation.definition.function.typst
+      push: call-arguments
+
+  # After a called name: its argument list and content blocks, as many as
+  # follow without a space; anything else ends the call. The argument list
+  # and a code block keep `meta.group.typst` / `meta.block.code.typst` on
+  # the stack for as many lines as they span, which is how the editor tells
+  # which lines are inside a multi-line call (see `BLOCK_SPECS` in the
+  # highlight engine).
+  call-arguments:
+    - match: '\('
+      scope: punctuation.definition.group.typst
+      set: [call-arguments, group]
+    - match: '\{'
+      scope: punctuation.definition.block.code.typst
+      set: [call-arguments, code-block]
+    - match: '\['
+      scope: punctuation.definition.block.content.typst
+      set: [call-arguments, content-block]
+    - match: '(?=[^\[\(\{])|$'
+      pop: true
+
+  group:
+    - meta_scope: meta.group.typst
+    - match: '\)'
+      scope: punctuation.definition.group.typst
+      pop: true
+    - include: arguments
+
+  code-block:
+    - meta_scope: meta.block.code.typst
+    - match: '\}'
+      scope: punctuation.definition.block.code.typst
+      pop: true
+    - include: code
+
+  content-block:
+    - match: '\]'
+      scope: punctuation.definition.block.content.typst
+      pop: true
+    - match: '\['
+      push: content-block
+    - include: markup
 
   hash-variable:
     # Variable interpolation
@@ -228,27 +276,15 @@ contexts:
     # Code block
     - match: '\{'
       scope: punctuation.definition.block.code.typst
-      push:
-        - match: '\}'
-          scope: punctuation.definition.block.code.typst
-          pop: true
-        - include: code
+      push: code-block
     # Content block (back to markup mode)
     - match: '\['
       scope: punctuation.definition.block.content.typst
-      push:
-        - match: '\]'
-          scope: punctuation.definition.block.content.typst
-          pop: true
-        - include: markup
+      push: content-block
     # Parenthesized group
     - match: '\('
       scope: punctuation.definition.group.typst
-      push:
-        - match: '\)'
-          scope: punctuation.definition.group.typst
-          pop: true
-        - include: arguments
+      push: group
     # Strings
     - match: '"'
       scope: punctuation.definition.string.typst

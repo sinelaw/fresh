@@ -10422,6 +10422,19 @@ interface HookEventMap {
 				first_row: boolean;
 				last: boolean;
 			};
+			/** This line's place in a block that runs over several lines: a Typst
+			* formula (`kind: "math"`, `$ … $`) or a call whose arguments do, or a
+			* code block (`kind: "code"`, `#figure(` … `)`, `#{` … `}`). `role` is
+			* `"open"` where the block starts, `"close"` where it ends, `"body"` in
+			* between; a block that opens and closes on one line gives that line
+			* none. Where blocks nest, the outermost is reported.
+			*
+			* Like `region`, absent both for ordinary lines and when the state could
+			* not be resolved: treat absence as *unknown*. */
+			block?: {
+				kind: "math" | "code";
+				role: "open" | "body" | "close";
+			};
 		}[];
 		/** Buffer version these byte ranges were captured at. Pass back to
 		* coordinate-mapping APIs to repair stale offsets from this batch. */
