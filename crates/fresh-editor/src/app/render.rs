@@ -649,6 +649,11 @@ impl Editor {
     pub fn render(&mut self, frame: &mut Frame) {
         let _span = tracing::info_span!("render").entered();
         let size = frame.area();
+        // Filled in right after this frame's own text pass.
+        #[cfg(feature = "plugins")]
+        {
+            self.drawn_text_panes = None;
+        }
         // `terminal.graphics` may have changed since the last frame.
         self.apply_terminal_graphics_setting();
         // Terminal panes are drawn in the theme's terminal colors, and
@@ -1003,6 +1008,14 @@ impl Editor {
                 &pane_chrome,
                 prepared,
             );
+            // What `getRenderedRows` reads, taken now: a window embed painted
+            // later in this frame settles the same leaves again, at its own
+            // (copy's) rectangles.
+            #[cfg(feature = "plugins")]
+            {
+                let leaves = prepared.drawn_leaves();
+                self.record_drawn_panes(&leaves);
+            }
         }
         // **The overlay card's preview is settled before the paint, because
         // the paint is what reads it.** Loading the selected match's file and
@@ -1376,6 +1389,9 @@ impl Editor {
         // it out of view. Cloned because ratatui resets the current
         // buffer before the next draw.
         self.last_rendered_frame = Some(frame.buffer_mut().clone());
+        // `editor.getRenderedRows()` requests are answered from this frame.
+        #[cfg(feature = "plugins")]
+        self.answer_rendered_rows_requests();
 
         // Convert all colors for terminal capability (256/16 color fallback).
         // Dead last, so the layers painted above — dock, full-screen modals,
