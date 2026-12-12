@@ -1375,8 +1375,14 @@ fn tree_rows_plain(p: &TreeRows) -> Node<UiMsg> {
                 // the row's first cell exactly as the explorer's caret
                 // does, over the band the row already has, and only in
                 // this slot — the dock's and a pane's trees keep the band
-                // alone. The overlay carries no gesture, so a press on
-                // that cell continues to the row's own `select` beneath.
+                // alone. Like the caret, the overlay is out of the hit
+                // (`Ignore`), so a press on that cell reaches what the mark
+                // covers: an indent or a leaf's gutter is the row's
+                // `select`, and a depth-0 branch's first cell is its
+                // disclosure glyph, which expands or collapses it. An
+                // opaque overlay ended the hit there, and a selected
+                // top-level row could not be collapsed with the mouse
+                // (#3828).
                 let selected = matches!(
                     st,
                     fresh_ui::widgets::RowState::Selected
@@ -1388,6 +1394,7 @@ fn tree_rows_plain(p: &TreeRows) -> Node<UiMsg> {
                         piece,
                         row()
                             .h(Sizing::Cells(1))
+                            .pointer_mode(fresh_ui::PointerMode::Ignore)
                             .children([fresh_ui::text("▌").theme(ink).w(Sizing::Cells(1))]),
                     ])
                 } else {
@@ -6902,6 +6909,56 @@ pub(crate) mod tests {
             1,
             "one mark, on the selected row alone: {rows:?}"
         );
+    }
+
+    /// **A press on the mark reaches what it covers** (#3828). A depth-0
+    /// branch has no indent, so on that row the mark sits on the disclosure
+    /// glyph, as the explorer's caret sits on its root row's. The overlay
+    /// took the press, so a selected top-level row could not be collapsed
+    /// with the mouse. The glyph's cell expands or collapses the node whether
+    /// or not the row is selected, and the mark over an indent still selects.
+    #[test]
+    fn a_press_on_a_sidebar_trees_mark_reaches_what_it_covers() {
+        let mut sidebar = cx();
+        sidebar.slot = Slot::Sidebar(1);
+        let press = |spec: &WidgetSpec, y: i32| {
+            let mut ui: Ui<UiMsg> = Ui::new();
+            ui.frame(node(spec, WIDTH, &sidebar), Size::new(WIDTH, 24));
+            ui.dispatch(fresh_ui::Input::press(
+                fresh_ui::Point::new(0, y),
+                fresh_ui::MouseButton::Left,
+                fresh_ui::Mods::NONE,
+            ))
+            .msgs
+            .into_iter()
+            .find_map(|m| match m {
+                UiMsg::Ui(UiFact::WidgetHit { event: hit, .. }) => {
+                    Some((hit.event_type, hit.payload.clone()))
+                }
+                _ => None,
+            })
+        };
+
+        // The open root, selected: the mark is on its first cell, the glyph.
+        let root_selected = a_tree(&["r"], 0);
+        let rows = tree_text(&root_selected, &sidebar);
+        assert!(
+            rows[0].starts_with('▌') && rows[0].contains("root"),
+            "the mark is on the selected root's first cell: {rows:?}"
+        );
+        let (kind, payload) = press(&root_selected, 0).expect("the glyph's cell answers");
+        assert_eq!(kind, "expand", "the cell under the mark is the glyph");
+        assert_eq!(payload["key"], "r");
+        assert_eq!(
+            payload["expanded"], false,
+            "pressing it closes the open node"
+        );
+
+        // The child, selected: the mark is on its indent, which is the row's.
+        let child_selected = a_tree(&["r"], 1);
+        let (kind, payload) = press(&child_selected, 1).expect("the indent answers");
+        assert_eq!(kind, "select");
+        assert_eq!(payload["index"], 1);
     }
 
     /// A tree row's three targets, over the ranges the runtime named: the
