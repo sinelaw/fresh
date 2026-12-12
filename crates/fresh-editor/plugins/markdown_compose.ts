@@ -1656,7 +1656,7 @@ type StrayLine = { line: LineInfoLike; range: BlockRange; picture?: Picture };
  * Only while the batch agrees the block is still that picture: no line of it
  * is part of a block found in the batch, they are all code, none but the
  * first opens a block and nothing follows a close, and an opening fence in
- * the batch still has the picture last drawn there. Otherwise the range is
+ * the batch still has a picture tool and the picture last drawn there. Otherwise the range is
  * dropped and its lines render as what they now are.
  *
  * A block the compose cursor is in shows its source (`waiting`), as the full
@@ -1692,7 +1692,7 @@ function strayPictureLines(
       const open = own[0];
       if (open.byte_start !== range.start || open.region !== "open") continue;
       const lang = getFenceLanguage(open.content).toLowerCase();
-      if (rendererFor(lang)?.output !== "png") continue;
+      if (!toolsFor(lang).some((t) => t.tool.output === "png")) continue;
       picture = lastBlockPictures.get([bufferId, lang, range.start].join("\u0000"));
       if (!picture) continue;
     }
