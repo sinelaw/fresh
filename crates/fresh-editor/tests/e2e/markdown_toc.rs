@@ -517,3 +517,40 @@ fn markdown_toc_disclosure_click_folds_the_outline() {
         .unwrap();
     assert_rows(&harness);
 }
+
+/// **The selection mark does not take the disclosure glyph's click**
+/// (#3828). A top-level heading has no indent, so while it is selected the
+/// mark sits in the cell its glyph is drawn in. A click on that cell folds
+/// and unfolds the heading, as a click on the glyph of a row that is not
+/// selected does.
+#[test]
+fn markdown_toc_click_on_the_mark_of_a_selected_top_level_heading_folds_it() {
+    let md = document();
+    let (mut harness, _path, _tmp) = toc_harness(&md);
+    assert_rows(&harness);
+    wait_for_selected(&mut harness, "Guide");
+
+    let row = toc_row_screen_row(&harness, 0);
+    let col = toc_glyph_column(&harness, 0, '▌');
+    harness.mouse_click(col, row).unwrap();
+    harness
+        .wait_until(|h| toc_rows(h).len() == 2)
+        .unwrap_or_else(|e| {
+            panic!(
+                "clicking the mark on the selected Guide row should fold it over everything up to Appendix: {e}\n{}",
+                harness.screen_to_string()
+            )
+        });
+    wait_for_selected(&mut harness, "Guide");
+
+    harness.mouse_click(col, row).unwrap();
+    harness
+        .wait_until(|h| toc_rows(h).len() == EXPECTED_ROWS.len())
+        .unwrap_or_else(|e| {
+            panic!(
+                "a second click should open Guide again: {e}\n{}",
+                harness.screen_to_string()
+            )
+        });
+    assert_rows(&harness);
+}
