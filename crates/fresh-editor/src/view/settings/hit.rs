@@ -50,6 +50,8 @@ pub enum SettingsHit {
     ControlMapAddNew(usize),
     /// Click on inherit button (item_idx) - unset a nullable value
     ControlInherit(usize),
+    /// Click on a setting's `[Reset]` (item_idx) - back to its default
+    ControlReset(usize),
     /// Click on dual-list available row (item_idx, row_idx)
     ControlDualListAvailable(usize, usize),
     /// Click on dual-list included row (item_idx, row_idx)
@@ -70,8 +72,6 @@ pub enum SettingsHit {
     SaveButton,
     /// Click on cancel button
     CancelButton,
-    /// Click on reset button
-    ResetButton,
     /// Click on clear category button (for nullable categories)
     ClearCategoryButton,
 }

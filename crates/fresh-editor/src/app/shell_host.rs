@@ -2542,6 +2542,17 @@ impl Editor {
                     s.hover_hit = Some(crate::view::settings::SettingsHit::ControlInherit(idx));
                 }
             }
+            UiFact::SettingsReset(idx) => {
+                self.dispatch_settings_hit(
+                    crate::view::settings::SettingsHit::ControlReset(idx),
+                    false,
+                );
+            }
+            UiFact::SettingsResetHover(idx) => {
+                if let Some(s) = self.settings_state.as_mut() {
+                    s.hover_hit = Some(crate::view::settings::SettingsHit::ControlReset(idx));
+                }
+            }
             UiFact::SettingsEntryItem(idx) => self.entry_dialog_select_item(idx),
             UiFact::SettingsEntryItemHover(idx) => {
                 if let Some(d) = self
@@ -3233,19 +3244,6 @@ impl Editor {
                             s.showing_confirm_dialog = false;
                         }
                     }
-                    // The reset prompt's two, which the keyboard's `Enter` arm
-                    // spells the same way.
-                    Target::Reset(0) => {
-                        if let Some(s) = self.settings_state.as_mut() {
-                            s.discard_changes();
-                            s.showing_reset_dialog = false;
-                        }
-                    }
-                    Target::Reset(_) => {
-                        if let Some(s) = self.settings_state.as_mut() {
-                            s.showing_reset_dialog = false;
-                        }
-                    }
                     // An entry dialog's two prompts, spelled the way their
                     // `Enter` arms are. Both had no mouse at all before this.
                     Target::EntryDiscard(i) => {
@@ -3273,13 +3271,9 @@ impl Editor {
                         Some(Target::Confirm(i)) => Some(i),
                         _ => None,
                     };
-                    s.reset_dialog_hover = match t {
-                        Some(Target::Reset(i)) => Some(i),
-                        _ => None,
-                    };
                 }
             }
-            // **The footer's five buttons.** Each was a rectangle the painter
+            // **The footer's buttons.** Each was a rectangle the painter
             // filed and `SettingsLayout::hit_test` compared a cell against.
             // The category tree's three answers. Each body is the arm
             // `handle_settings_mouse` ran for the matching `SettingsHit`;
@@ -3354,11 +3348,6 @@ impl Editor {
                             }
                         }
                     }
-                    Button::Reset => {
-                        if let Some(s) = self.settings_state.as_mut() {
-                            s.reset_current_to_default();
-                        }
-                    }
                     Button::Edit => {
                         if let Some(layer) = self.settings_state.as_ref().map(|s| s.target_layer) {
                             // Best-effort: the file may not exist yet.
@@ -3374,7 +3363,6 @@ impl Editor {
                 if let Some(s) = self.settings_state.as_mut() {
                     s.hover_hit = b.map(|b| match b {
                         Button::Layer => SettingsHit::LayerButton,
-                        Button::Reset => SettingsHit::ResetButton,
                         Button::Save => SettingsHit::SaveButton,
                         Button::Cancel => SettingsHit::CancelButton,
                         Button::Edit => SettingsHit::EditButton,

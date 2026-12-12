@@ -189,8 +189,9 @@ To configure Fresh through the Settings UI:
 1. **Open Settings**: Use **Edit → Settings...** or Command Palette (`Ctrl+P`) → "Open Settings"
 2. **Find a setting**: Press `/` and type part of its name — `/tab size`, `/locale` — then `Enter` to jump to it. Or browse the categories with the arrow keys or the mouse
 3. **Change Values**: Toggle booleans, adjust numbers, select from dropdowns; lists and maps (languages, language servers, renderers) open a dialog per entry
-4. **Choose Target Layer**: Click the layer button (e.g., `[ User ]`) to switch between User/Project/Session
-5. **Save**: Press Enter on the Save button or use `Ctrl+S`
+4. **Go back to a default**: A setting the selected layer sets shows `[Reset]` at the right of its row; click it, or press `Delete` on the row, to take that value out of the layer so the default applies again. A setting that can inherit shows `[Inherit]` instead. Inside a list or map entry's dialog, each field has its own `[Reset]`
+5. **Choose Target Layer**: Click the layer button (e.g., `[ User ]`) to switch between User/Project/Session
+6. **Save**: Press Enter on the Save button or use `Ctrl+S`. To throw away everything you changed, press **Cancel** (or `Esc`) and choose Discard
 
 ![The Settings UI open on Editor › Display: categories on the left, each setting with its description and current value on the right](/images/settings-editor.png)
 

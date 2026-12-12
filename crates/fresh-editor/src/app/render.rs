@@ -2230,6 +2230,7 @@ impl Editor {
                                 | crate::view::settings::SettingsHit::ControlTextListRow(i, _)
                                 | crate::view::settings::SettingsHit::ControlMapRow(i, _)
                                 | crate::view::settings::SettingsHit::ControlInherit(i)
+                                | crate::view::settings::SettingsHit::ControlReset(i)
                         ) if i == index
                     );
                     st::Card {
@@ -2269,12 +2270,20 @@ impl Editor {
                         selected: focused && index == s.selected_item,
                         hovered,
                         dirty: s.path_has_pending_change(&item.path),
-                        inherit: match (item.nullable, item.is_null) {
+                        affordance: match (item.nullable, item.is_null) {
+                            (false, _) if item.can_reset() => Some(st::Affordance::Reset {
+                                label: format!("[{}]", t!("settings.btn_reset")),
+                                hovered: matches!(
+                                    s.hover_hit,
+                                    Some(crate::view::settings::SettingsHit::ControlReset(i))
+                                        if i == index
+                                ),
+                            }),
                             (false, _) => None,
-                            (true, true) => Some(st::Inherit::Badge(
+                            (true, true) => Some(st::Affordance::Badge(
                                 t!("settings.inherited_badge").to_string(),
                             )),
-                            (true, false) => Some(st::Inherit::Button {
+                            (true, false) => Some(st::Affordance::Inherit {
                                 label: format!("[{}]", t!("settings.btn_inherit")),
                                 hovered: matches!(
                                     s.hover_hit,
@@ -2382,22 +2391,21 @@ impl Editor {
             }
         };
         let footer = Some(()).map(|()| {
-            let nullable_set = s
+            // What Delete does to the selected setting, when it does
+            // anything: the same as its `[Reset]` or `[Inherit]`.
+            let delete_does = s
                 .current_item()
-                .map(|i| i.nullable && !i.is_null)
-                .unwrap_or(false);
+                .filter(|_| s.focus_panel() == crate::view::settings::state::FocusPanel::Settings)
+                .and_then(|i| match (i.nullable, i.is_null) {
+                    (true, false) => Some(t!("settings.btn_inherit").to_string()),
+                    (false, _) if i.can_reset() => Some(t!("settings.btn_reset").to_string()),
+                    _ => None,
+                });
             let focused = (s.focus_panel() == crate::view::settings::state::FocusPanel::Footer)
                 .then(|| st::Button::from_index(s.footer_button_index));
             use crate::view::settings::hit::SettingsHit;
             st::Footer {
                 layer: format!("[ {} ]", s.target_layer_name()),
-                reset: format!(
-                    "[ {} ]",
-                    match nullable_set {
-                        true => t!("settings.btn_inherit").to_string(),
-                        false => t!("settings.btn_reset").to_string(),
-                    }
-                ),
                 save: format!("[ {} ]", t!("settings.btn_save")),
                 cancel: format!("[ {} ]", t!("settings.btn_cancel")),
                 edit: format!("[ {} ]", t!("settings.btn_edit")),
@@ -2407,12 +2415,21 @@ impl Editor {
                     // "Enter:Edit" is actively wrong once the two-column
                     // picker has the keyboard.
                     (_, _, true) => t!("settings.help_duallist").to_string(),
-                    _ => t!("settings.help_default").to_string(),
+                    // First, where a narrow footer does not clip it: it is
+                    // there only while the selected setting has something
+                    // to take back.
+                    _ => match delete_does {
+                        Some(action) => format!(
+                            "{}  {}",
+                            t!("settings.help_delete", action = action),
+                            t!("settings.help_default")
+                        ),
+                        None => t!("settings.help_default").to_string(),
+                    },
                 },
                 focused,
                 hovered: match s.hover_hit {
                     Some(SettingsHit::LayerButton) => Some(st::Button::Layer),
-                    Some(SettingsHit::ResetButton) => Some(st::Button::Reset),
                     Some(SettingsHit::SaveButton) => Some(st::Button::Save),
                     Some(SettingsHit::CancelButton) => Some(st::Button::Cancel),
                     Some(SettingsHit::EditButton) => Some(st::Button::Edit),
@@ -2657,6 +2674,7 @@ impl Editor {
                     l("↑ / ↓", &t!("settings.shortcuts.move")),
                     l("Tab", &t!("settings.shortcuts.switch_panel")),
                     l("Enter", &t!("settings.shortcuts.activate")),
+                    l("Del", &t!("settings.shortcuts.reset")),
                     gap(),
                     head(&t!("settings.shortcuts.search")),
                     l("/", &t!("settings.shortcuts.start_search")),
@@ -2672,22 +2690,6 @@ impl Editor {
             });
         }
         let help = t!("settings.choice_help").to_string();
-        if s.showing_reset_dialog {
-            return Some(st::Dialog::Reset(st::Choice {
-                title: t!("settings.reset_title").to_string(),
-                prompt: t!("settings.reset_prompt").to_string(),
-                changes: s.get_change_descriptions(),
-                buttons: vec![
-                    t!("settings.btn_reset").to_string(),
-                    t!("settings.btn_cancel").to_string(),
-                ],
-                selected: s.reset_dialog_selection,
-                hovered: s.reset_dialog_hover,
-                help,
-                destructive: Some(0),
-                cancel: 1,
-            }));
-        }
         if s.showing_confirm_dialog {
             return Some(st::Dialog::Confirm(st::Choice {
                 title: t!("confirm.unsaved_changes_title").to_string(),

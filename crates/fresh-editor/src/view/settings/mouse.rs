@@ -200,6 +200,12 @@ impl Editor {
                     state.set_current_to_null();
                 }
             }
+            SettingsHit::ControlReset(idx) => {
+                if let Some(ref mut state) = self.settings_state {
+                    state.focus_on(FocusTarget::Card(idx));
+                    state.reset_current_to_default();
+                }
+            }
             SettingsHit::LayerButton => {
                 if let Some(ref mut state) = self.settings_state {
                     state.cycle_target_layer();
@@ -214,11 +220,6 @@ impl Editor {
                     } else {
                         state.visible = false;
                     }
-                }
-            }
-            SettingsHit::ResetButton => {
-                if let Some(ref mut state) = self.settings_state {
-                    state.reset_current_to_default();
                 }
             }
             SettingsHit::ClearCategoryButton => {

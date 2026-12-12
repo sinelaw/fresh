@@ -13,6 +13,9 @@ use super::surface::SettingsSurface;
 use crate::config::Config;
 use crate::config_io::ConfigLayer;
 use fresh_i18n::t;
+
+/// The footer button the keyboard starts on: `[ Save ]`.
+const SAVE_BUTTON: usize = crate::view::shell::settings::Button::Save.index();
 use std::collections::HashMap;
 
 /// Set a value at a JSON pointer path, creating intermediate objects as
@@ -133,12 +136,6 @@ pub struct SettingsState {
     pub confirm_dialog_selection: usize,
     /// Hovered option in confirmation dialog (for mouse hover feedback)
     pub confirm_dialog_hover: Option<usize>,
-    /// Whether the reset confirmation dialog is showing
-    pub showing_reset_dialog: bool,
-    /// Selected option in reset dialog (0=Reset, 1=Cancel)
-    pub reset_dialog_selection: usize,
-    /// Hovered option in reset dialog (for mouse hover feedback)
-    pub reset_dialog_hover: Option<usize>,
     /// Whether the "Discard changes?" prompt is showing over the
     /// currently-open entry dialog. Set when the user presses Esc
     /// on a dialog that has uncommitted edits; cleared by either
@@ -386,7 +383,7 @@ impl SettingsState {
             selected_category: 0,
             selected_item: 0,
             focus_panel: FocusPanel::Categories,
-            footer_button_index: 2, // Default to Save button (0=Layer, 1=Reset, 2=Save, 3=Cancel)
+            footer_button_index: SAVE_BUTTON,
             pending_changes: HashMap::new(),
             original_config: config_value,
             visible: false,
@@ -399,9 +396,6 @@ impl SettingsState {
             showing_confirm_dialog: false,
             confirm_dialog_selection: 0,
             confirm_dialog_hover: None,
-            showing_reset_dialog: false,
-            reset_dialog_selection: 0,
-            reset_dialog_hover: None,
             showing_entry_discard_confirm: false,
             entry_discard_confirm_selection: 0,
             showing_entry_delete_confirm: false,
@@ -507,7 +501,7 @@ impl SettingsState {
     pub fn show(&mut self) {
         self.visible = true;
         self.focus_panel = FocusPanel::Categories;
-        self.footer_button_index = 2; // Default to Save button (0=Layer, 1=Reset, 2=Save, 3=Cancel)
+        self.footer_button_index = SAVE_BUTTON;
         self.selected_category = 0;
         self.selected_item = 0;
         self.body_anchor.scroll_to(fresh_ui::Point::ZERO);
@@ -515,9 +509,6 @@ impl SettingsState {
         self.showing_confirm_dialog = false;
         self.confirm_dialog_selection = 0;
         self.confirm_dialog_hover = None;
-        self.showing_reset_dialog = false;
-        self.reset_dialog_selection = 0;
-        self.reset_dialog_hover = None;
         self.showing_help = false;
         // The kinds' state is per-session; start clean.
         self.controls =
@@ -1067,7 +1058,7 @@ impl SettingsState {
             }
             FocusPanel::Footer => {
                 // Navigate between footer buttons (right)
-                if self.footer_button_index < 2 {
+                if self.footer_button_index + 1 < crate::view::shell::settings::Button::COUNT {
                     self.footer_button_index += 1;
                 }
             }
@@ -1261,13 +1252,6 @@ impl SettingsState {
             .unwrap_or(ConfigLayer::System)
     }
 
-    /// Reset the current item by removing it from the target layer.
-    ///
-    /// NEW SEMANTICS: Instead of setting to schema default, we remove the value
-    /// from the current layer's delta. The value then falls back to inherited
-    /// (from lower-precedence layers) or to the schema default.
-    ///
-    /// Only items defined in the target layer can be reset.
     /// Reset the focused entry-dialog field to its schema default.
     ///
     /// Per-field counterpart of [`reset_current_to_default`], scoped to
@@ -1285,12 +1269,19 @@ impl SettingsState {
         }
     }
 
+    /// Reset the current item by removing it from the target layer.
+    ///
+    /// NEW SEMANTICS: Instead of setting to schema default, we remove the value
+    /// from the current layer's delta. The value then falls back to inherited
+    /// (from lower-precedence layers) or to the schema default.
+    ///
+    /// Only items defined in the target layer can be reset.
     pub fn reset_current_to_default(&mut self) {
         // Get the info we need first, then release the borrow
         let reset_info = self.current_item().and_then(|item| {
             // Only allow reset if the item is defined in the target layer
             // (i.e., if it's "modified" in the new semantics)
-            if !item.modified || item.is_auto_managed {
+            if !item.modified || item.is_auto_managed || item.read_only {
                 return None;
             }
             item.default
@@ -1332,6 +1323,17 @@ impl SettingsState {
                 // Update layer source to show where value now comes from
                 item.layer_source = ConfigLayer::System; // Falls back to default
             }
+        }
+    }
+
+    /// Delete on a setting: what its `[Inherit]` or `[Reset]` does — unset a
+    /// nullable value, or take the value the layer being edited sets for it
+    /// back out.
+    pub fn reset_or_inherit_current(&mut self) {
+        match self.current_item().map(|i| (i.nullable, i.is_null)) {
+            Some((true, false)) => self.set_current_to_null(),
+            Some((false, _)) => self.reset_current_to_default(),
+            _ => {}
         }
     }
 

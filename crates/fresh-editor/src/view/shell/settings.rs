@@ -36,7 +36,7 @@ use super::msg::UiFact;
 use super::msg::UiMsg;
 
 /// Below this many columns *inside* the box, the dialog lays itself out
-/// narrow: its categories become a horizontal strip and its five footer
+/// narrow: its categories become a horizontal strip and its four footer
 /// buttons stack. `inner_area.width < 60` is where the painter's two
 /// renderers parted, and it is the same number here.
 pub const NARROW_BELOW: u16 = 60;
@@ -178,13 +178,13 @@ pub fn layer(c: Option<&Chrome>) -> Node<UiMsg> {
                     // ring, as the painter's did once it was inset from the
                     // border it drew over.
                     rows.push(rule());
-                    // One row across, five rows down — `footer_height` was 2
-                    // and 7, and the extra cell of indent is the narrow
+                    // One row across, four rows down — `footer_height` was 2
+                    // and 7 when there were five, and the extra cell of indent is the narrow
                     // footer's `modal_area.x + 2`.
                     rows.push(
                         row()
                             .h(Sizing::Cells(match wide {
-                                false => 5,
+                                false => Button::COUNT as u16,
                                 true => 1,
                             }))
                             .children([
@@ -864,14 +864,15 @@ fn card_box(c: &Card) -> Node<UiMsg> {
         content.push(d);
     }
     let mut body = col().w(Sizing::Flex(1)).children(content);
-    // The `(Inherited)` badge and the `[Inherit]` button sit at the right end
-    // of the control's *first* row — over a control that may be many rows
-    // tall, so they are a one-row layer over the top of the column rather
-    // than a sibling in it. Last in the stack, which is first at a point.
-    if let Some(i) = &c.inherit {
+    // The `(Inherited)` badge and the `[Inherit]` and `[Reset]` buttons sit
+    // at the right end of the control's *first* row — over a control that
+    // may be many rows tall, so they are a one-row layer over the top of the
+    // column rather than a sibling in it. Last in the stack, which is first
+    // at a point.
+    if let Some(a) = &c.affordance {
         body = stack()
             .w(Sizing::Flex(1))
-            .children([body, inherit(c.index, i, &band)]);
+            .children([body, affordance(c.index, a, &band)]);
     }
     let inner = row().children([gutter(c, &band), body]);
     match c.bordered {
@@ -1087,32 +1088,43 @@ fn description(c: &Card) -> Option<Node<UiMsg>> {
     )
 }
 
-/// `(Inherited)` or `[Inherit]`, flush right on the control's first row.
-fn inherit(idx: usize, i: &Inherit, band: &str) -> Node<UiMsg> {
-    let node = match i {
-        Inherit::Badge(label) => {
+/// `(Inherited)`, `[Inherit]` or `[Reset]`, flush right on the control's
+/// first row.
+fn affordance(idx: usize, a: &Affordance, band: &str) -> Node<UiMsg> {
+    let button = |label: &String, hovered: bool, press: UiFact, hover: UiFact| {
+        let theme = match hovered {
+            true => pair("ui.menu_hover_fg", "ui.menu_hover_bg"),
+            false => pair("editor.line_number_fg", band),
+        };
+        gesture(text(label.clone()).theme(theme))
+            .on(
+                GestureKind::Press,
+                Rc::new(move |e: &Event| {
+                    if e.button != MouseButton::Left {
+                        return None;
+                    }
+                    e.stop();
+                    Some(UiMsg::Ui(press.clone()))
+                }),
+            )
+            .on_enter(Rc::new(move |_: &Event| Some(UiMsg::Ui(hover.clone()))))
+    };
+    let node = match a {
+        Affordance::Badge(label) => {
             text(label.clone()).theme(attrs("editor.line_number_fg", band, &["italic"]))
         }
-        Inherit::Button { label, hovered } => {
-            let theme = match hovered {
-                true => pair("ui.menu_hover_fg", "ui.menu_hover_bg"),
-                false => pair("editor.line_number_fg", band),
-            };
-            gesture(text(label.clone()).theme(theme))
-                .on(
-                    GestureKind::Press,
-                    Rc::new(move |e: &Event| {
-                        if e.button != MouseButton::Left {
-                            return None;
-                        }
-                        e.stop();
-                        Some(UiMsg::Ui(UiFact::SettingsInherit(idx)))
-                    }),
-                )
-                .on_enter(Rc::new(move |_: &Event| {
-                    Some(UiMsg::Ui(UiFact::SettingsInheritHover(idx)))
-                }))
-        }
+        Affordance::Inherit { label, hovered } => button(
+            label,
+            *hovered,
+            UiFact::SettingsInherit(idx),
+            UiFact::SettingsInheritHover(idx),
+        ),
+        Affordance::Reset { label, hovered } => button(
+            label,
+            *hovered,
+            UiFact::SettingsReset(idx),
+            UiFact::SettingsResetHover(idx),
+        ),
     };
     row().h(Sizing::Cells(1)).children([
         row().w(Sizing::Flex(1)).pointer_mode(PointerMode::Ignore),
@@ -1416,18 +1428,22 @@ pub struct Card {
     pub hovered: bool,
     /// It has an unsaved change.
     pub dirty: bool,
-    pub inherit: Option<Inherit>,
+    /// What it offers at the right of its first row.
+    pub affordance: Option<Affordance>,
     /// Whether the card draws its box. The flat style drops it.
     pub bordered: bool,
 }
 
-/// What a nullable setting offers at the right of its first row.
+/// What a setting offers at the right of its first row.
 #[derive(Clone, Debug, PartialEq)]
-pub enum Inherit {
-    /// `(Inherited)` — a label on a value that is already unset.
+pub enum Affordance {
+    /// `(Inherited)` — a label on a nullable value that is already unset.
     Badge(String),
-    /// `[Inherit]` — unsets it.
-    Button { label: String, hovered: bool },
+    /// `[Inherit]` — unsets a nullable value.
+    Inherit { label: String, hovered: bool },
+    /// `[Reset]` — takes the value the layer being edited sets for it back
+    /// out, so it is the default again.
+    Reset { label: String, hovered: bool },
 }
 
 /// The category tree: the rows, the keyboard cursor, and whether that cursor
@@ -1536,8 +1552,6 @@ pub fn search_key() -> fresh_ui::Key {
 pub enum Button {
     /// Cycles which config layer the dialog writes to.
     Layer,
-    /// Resets the selected setting — labelled "Inherit" when it can be.
-    Reset,
     Save,
     Cancel,
     /// Opens the layer's config file in the editor.
@@ -1546,36 +1560,36 @@ pub enum Button {
 
 impl Button {
     /// The footer's own order, which is `SettingsState::footer_button_index`:
-    /// `[Layer] [Reset] [Save] [Cancel]` and then `[Edit]` on the left.
-    pub fn index(self) -> usize {
+    /// `[Layer] [Save] [Cancel]` and then `[Edit]` on the left.
+    pub const fn index(self) -> usize {
         match self {
             Button::Layer => 0,
-            Button::Reset => 1,
-            Button::Save => 2,
-            Button::Cancel => 3,
-            Button::Edit => 4,
+            Button::Save => 1,
+            Button::Cancel => 2,
+            Button::Edit => 3,
         }
     }
 
     pub fn from_index(i: usize) -> Button {
         match i {
             0 => Button::Layer,
-            1 => Button::Reset,
-            2 => Button::Save,
-            3 => Button::Cancel,
+            1 => Button::Save,
+            2 => Button::Cancel,
             _ => Button::Edit,
         }
     }
+
+    /// How many there are: `from_index` names `0..COUNT`.
+    pub const COUNT: usize = 4;
 }
 
-/// The footer's five buttons, with the labels and states already resolved.
+/// The footer's four buttons, with the labels and states already resolved.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Footer {
     /// In the order the painter placed them: Edit is left-aligned and the
-    /// rest are flush right, so the list is `[Edit, Layer, Reset, Save,
-    /// Cancel]` and the row does the aligning.
+    /// rest are flush right, so the list is `[Edit, Layer, Save, Cancel]`
+    /// and the row does the aligning.
     pub layer: String,
-    pub reset: String,
     pub save: String,
     pub cancel: String,
     pub edit: String,
@@ -1588,37 +1602,27 @@ pub struct Footer {
 }
 
 pub fn footer_key(b: Button) -> fresh_ui::Key {
-    fresh_ui::Key::Pair(
-        "settings_footer".into(),
-        match b {
-            Button::Layer => 0,
-            Button::Reset => 1,
-            Button::Save => 2,
-            Button::Cancel => 3,
-            Button::Edit => 4,
-        },
-    )
+    fresh_ui::Key::Pair("settings_footer".into(), b.index() as u64)
 }
 
 /// The footer row: `[ Edit ]` at the left, the rest flush right, and the
 /// separator above it.
 ///
 /// **Which buttons fit is a rule, not a measurement.** The painter summed the
-/// widths and dropped Edit, then Layer, then Reset as the room ran out; that
-/// stays, resolved against the width layout gives rather than against a
-/// rectangle passed in. What goes is the five recorded rectangles and the
-/// `hit_test` that compared a cell against each.
-/// The narrow layout's footer: the same five buttons, one per row.
+/// widths and dropped Edit, then Layer as the room ran out; that stays,
+/// resolved against the width layout gives rather than against a rectangle
+/// passed in. What goes is the recorded rectangles and the `hit_test` that
+/// compared a cell against each.
+/// The narrow layout's footer: the same four buttons, one per row.
 ///
 /// The painter's own order and its one dimmed button. Nothing about which
-/// buttons fit is decided here — below sixty columns all five are shown and
+/// buttons fit is decided here — below sixty columns all four are shown and
 /// the hints are not.
 fn footer_column(f: &Footer) -> Node<UiMsg> {
     col().children(
         [
             (Button::Layer, &f.layer),
             (Button::Save, &f.save),
-            (Button::Reset, &f.reset),
             (Button::Cancel, &f.cancel),
             (Button::Edit, &f.edit),
         ]
@@ -1643,16 +1647,11 @@ fn footer_row(f: &Footer) -> Node<UiMsg> {
             width(&f.save, Button::Save),
             width(&f.cancel, Button::Cancel),
         );
-        let (reset_w, layer_w, edit_w) = (
-            width(&f.reset, Button::Reset),
-            width(&f.layer, Button::Layer),
-            width(&f.edit, Button::Edit),
-        );
+        let (layer_w, edit_w) = (width(&f.layer, Button::Layer), width(&f.edit, Button::Edit));
         let gap = 2u16;
         let min = save_w + gap + cancel_w;
-        let show_reset = w >= reset_w + gap + min;
-        let show_layer = w >= layer_w + gap + reset_w + gap + min;
-        let show_edit = w >= edit_w + gap + layer_w + gap + reset_w + gap + min;
+        let show_layer = w >= layer_w + gap + min;
+        let show_edit = w >= edit_w + gap + layer_w + gap + min;
 
         let mut kids: Vec<Node<UiMsg>> = Vec::new();
         if show_edit {
@@ -1675,7 +1674,6 @@ fn footer_row(f: &Footer) -> Node<UiMsg> {
         kids.push(text("  ").theme(ink()));
         for (on, b, label) in [
             (show_layer, Button::Layer, &f.layer),
-            (show_reset, Button::Reset, &f.reset),
             (true, Button::Save, &f.save),
             (true, Button::Cancel, &f.cancel),
         ] {
@@ -1765,8 +1763,6 @@ fn button(f: &Footer, b: Button, label: &str) -> Node<UiMsg> {
 pub enum Target {
     /// The unsaved-changes prompt: save, discard, cancel.
     Confirm(usize),
-    /// The reset prompt: reset, cancel.
-    Reset(usize),
     /// An entry dialog's "discard your edits?" prompt: keep editing, discard.
     EntryDiscard(usize),
     /// Its "delete this entry?" prompt: cancel, delete.
@@ -1793,7 +1789,7 @@ pub struct Choice {
     pub selected: usize,
     pub hovered: Option<usize>,
     pub help: String,
-    /// The button that throws something away (Discard, Reset), if any.
+    /// The button that throws something away (Discard), if any.
     pub destructive: Option<usize>,
     /// The button Esc answers with (Cancel).
     pub cancel: usize,
@@ -1821,7 +1817,6 @@ pub struct Destructive {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Dialog {
     Confirm(Choice),
-    Reset(Choice),
     Help { title: String, lines: Vec<HelpLine> },
     EntryDiscard(Destructive),
     EntryDelete(Destructive),
@@ -1871,7 +1866,7 @@ pub fn dialog_layer(d: &Dialog) -> Node<UiMsg> {
                     // its title *in* the top border and this box gives it a row of
                     // its own; at seven the changes list was squeezed to nothing
                     // and the prompt promised a list that was not there.
-                    Dialog::Confirm(c) | Dialog::Reset(c) => (8 + c.changes.len() as u16).min(20),
+                    Dialog::Confirm(c) => (8 + c.changes.len() as u16).min(20),
                     Dialog::EntryDiscard(_) | Dialog::EntryDelete(_) => 7,
                 };
                 let h = want.min(info.constraints.max_h.saturating_sub(4));
@@ -1882,7 +1877,6 @@ pub fn dialog_layer(d: &Dialog) -> Node<UiMsg> {
                         help_box(title, lines),
                     ),
                     Dialog::Confirm(c) => (warn.clone(), choice_box(c, Target::Confirm)),
-                    Dialog::Reset(c) => (warn.clone(), choice_box(c, Target::Reset)),
                     Dialog::EntryDiscard(k) => (ring_of(k), grave_box(k, Target::EntryDiscard)),
                     Dialog::EntryDelete(k) => (ring_of(k), grave_box(k, Target::EntryDelete)),
                 };
@@ -2195,7 +2189,6 @@ mod tests {
     fn footer() -> Footer {
         Footer {
             layer: "[ user ]".into(),
-            reset: "[ Reset ]".into(),
             save: "[ Save ]".into(),
             cancel: "[ Cancel ]".into(),
             edit: "[ Edit ]".into(),
@@ -2252,7 +2245,7 @@ mod tests {
                     selected: index == 0,
                     hovered: false,
                     dirty: false,
-                    inherit: None,
+                    affordance: None,
                     bordered: true,
                 })
                 .collect(),
@@ -2653,7 +2646,7 @@ mod tests {
         let mut ui = with_chrome(c, 100, 30, None);
         assert_eq!(ui.focused(), ui.find_by_key(&categories_key()));
         let mut walk = Vec::new();
-        for _ in 0..8 {
+        for _ in 0..7 {
             walk.extend(press_key(&mut ui, fresh_ui::KeyCode::Tab));
         }
         assert_eq!(
@@ -2663,7 +2656,6 @@ mod tests {
                 UiFact::SettingsFocus(Focus::Card(1)),
                 UiFact::SettingsFocus(Focus::Button(Button::Edit)),
                 UiFact::SettingsFocus(Focus::Button(Button::Layer)),
-                UiFact::SettingsFocus(Focus::Button(Button::Reset)),
                 UiFact::SettingsFocus(Focus::Button(Button::Save)),
                 UiFact::SettingsFocus(Focus::Button(Button::Cancel)),
                 UiFact::SettingsFocus(Focus::Categories),
@@ -2779,8 +2771,8 @@ mod tests {
         );
     }
 
-    /// **Below sixty columns the five buttons stack**, which is the whole of
-    /// what `render_footer_vertical` was: the same five, one per row, in the
+    /// **Below sixty columns the four buttons stack**, which is the whole of
+    /// what `render_footer_vertical` was: the same four, one per row, in the
     /// painter's own order, with the hints dropped. Two painters differing in
     /// a direction are one description and a width.
     ///
@@ -2788,29 +2780,23 @@ mod tests {
     /// frame gives a 54-column box, whose 52-column interior is under
     /// [`NARROW_BELOW`].
     #[test]
-    fn the_narrow_footer_stacks_its_five_buttons() {
+    fn the_narrow_footer_stacks_its_four_buttons() {
         let ui = with_chrome(chrome(), 60, 40, None);
-        let ys: Vec<i32> = [
-            Button::Layer,
-            Button::Save,
-            Button::Reset,
-            Button::Cancel,
-            Button::Edit,
-        ]
-        .into_iter()
-        .map(|b| {
-            ui.rect_of(
-                ui.find_by_key(&footer_key(b))
-                    .unwrap_or_else(|| panic!("{b:?} is on screen")),
-            )
-            .y
-        })
-        .collect();
+        let ys: Vec<i32> = [Button::Layer, Button::Save, Button::Cancel, Button::Edit]
+            .into_iter()
+            .map(|b| {
+                ui.rect_of(
+                    ui.find_by_key(&footer_key(b))
+                        .unwrap_or_else(|| panic!("{b:?} is on screen")),
+                )
+                .y
+            })
+            .collect();
         let mut sorted = ys.clone();
         sorted.sort();
         sorted.dedup();
         assert_eq!(sorted, ys, "one per row, in the painter's order: {ys:?}");
-        assert_eq!(ys[4] - ys[0], 4, "five consecutive rows, not a row of five");
+        assert_eq!(ys[3] - ys[0], 3, "four consecutive rows, not a row of four");
     }
 
     /// The category tree sits down the left of the body band, twenty-four
@@ -3029,25 +3015,6 @@ mod tests {
         }
     }
 
-    /// The reset prompt's two say `Reset`, not `Confirm` — the same buttons,
-    /// a different question.
-    #[test]
-    fn the_reset_prompts_buttons_are_its_own() {
-        let mut c = choice(1, 0, None);
-        c.buttons = vec!["Reset".into(), "Cancel".into()];
-        let mut ui = with_dialog(Dialog::Reset(c), 200, 60);
-        let r = ui.rect_of(ui.find_by_key(&button_key(0)).expect("reset"));
-        let got = facts(ui.dispatch(fresh_ui::Input::press(
-            fresh_ui::Point::new(r.x + 1, r.y),
-            fresh_ui::MouseButton::Left,
-            fresh_ui::Mods::NONE,
-        )));
-        assert!(
-            got.contains(&UiFact::SettingsDialog(Target::Reset(0))),
-            "{got:?}"
-        );
-    }
-
     /// The buttons are centred as a group, which is what summing their widths
     /// and dividing did — said as two flexible gaps.
     #[test]
@@ -3216,7 +3183,7 @@ mod tests {
         assert!(facts(got).is_empty(), "and no slot answers");
     }
 
-    /// **The footer's five buttons sit where the painter put them**: `[ Edit ]`
+    /// **The footer's four buttons sit where the painter put them**: `[ Edit ]`
     /// flush left, the rest flush right, on the second-to-last row.
     #[test]
     fn the_footer_buttons_are_left_and_right_aligned() {
@@ -3234,18 +3201,17 @@ mod tests {
             "and Cancel flush right"
         );
         assert!(at(Button::Save).x < cancel.x, "Save before Cancel");
-        assert!(at(Button::Reset).x < at(Button::Save).x);
-        assert!(at(Button::Layer).x < at(Button::Reset).x);
+        assert!(at(Button::Layer).x < at(Button::Save).x);
     }
 
     /// **Which buttons fit is a rule, and it drops them in order.** The
-    /// painter summed the widths and hid Edit, then Layer, then Reset as the
-    /// room ran out; Save and Cancel are the two that always stay.
+    /// painter summed the widths and hid Edit, then Layer as the room ran
+    /// out; Save and Cancel are the two that always stay.
     ///
     /// The room runs out because the *labels* are long, not because the box
-    /// is small: a box narrow enough to squeeze five English labels is
+    /// is small: a box narrow enough to squeeze four English labels is
     /// already under [`NARROW_BELOW`], where the footer stacks and drops
-    /// nothing. What this rule is actually for is a locale whose five labels
+    /// nothing. What this rule is actually for is a locale whose four labels
     /// do not fit a box that is otherwise comfortably wide, so that is what
     /// it is measured against.
     #[test]
@@ -3254,15 +3220,17 @@ mod tests {
         let wide = laid_out(74, 60, None);
         assert!(wide.find_by_key(&footer_key(Button::Edit)).is_some());
         // The same box, with labels a translator might land on.
-        let mut c = chrome();
-        if let Some(f) = c.footer.as_mut() {
-            f.edit = "[ Bearbeiten ]".into();
-            f.layer = "[ Benutzerebene ]".into();
-            f.reset = "[ Zurücksetzen ]".into();
-            f.save = "[ Speichern ]".into();
-            f.cancel = "[ Abbrechen ]".into();
-        }
-        let tight = with_chrome(c, 74, 60, None);
+        let with_labels = |edit: &str, layer: &str| {
+            let mut c = chrome();
+            if let Some(f) = c.footer.as_mut() {
+                f.edit = edit.into();
+                f.layer = layer.into();
+                f.save = "[ Speichern ]".into();
+                f.cancel = "[ Abbrechen ]".into();
+            }
+            with_chrome(c, 74, 60, None)
+        };
+        let tight = with_labels("[ Konfigurationsdatei bearbeiten ]", "[ Benutzerebene ]");
         assert!(
             tight.find_by_key(&footer_key(Button::Save)).is_some()
                 && tight.find_by_key(&footer_key(Button::Cancel)).is_some(),
@@ -3273,22 +3241,26 @@ mod tests {
             "Edit is the first to go"
         );
         assert!(
-            tight.find_by_key(&footer_key(Button::Layer)).is_none(),
-            "then Layer"
+            tight.find_by_key(&footer_key(Button::Layer)).is_some(),
+            "while Layer still fits"
         );
+        let tighter = with_labels(
+            "[ Bearbeiten ]",
+            "[ Benutzerkonfiguration (Benutzerebene) ]",
+        );
+        assert!(
+            tighter.find_by_key(&footer_key(Button::Layer)).is_none()
+                && tighter.find_by_key(&footer_key(Button::Edit)).is_none(),
+            "then Layer, and Edit with it"
+        );
+        assert!(tighter.find_by_key(&footer_key(Button::Save)).is_some());
     }
 
-    /// Each answers its own press, and reports its own hover — five rectangles
+    /// Each answers its own press, and reports its own hover — the rectangles
     /// the painter filed for `SettingsLayout::hit_test`.
     #[test]
     fn each_footer_button_answers_its_own_press() {
-        for b in [
-            Button::Edit,
-            Button::Layer,
-            Button::Reset,
-            Button::Save,
-            Button::Cancel,
-        ] {
+        for b in [Button::Edit, Button::Layer, Button::Save, Button::Cancel] {
             let mut ui = laid_out(200, 60, None);
             let r = ui.rect_of(ui.find_by_key(&footer_key(b)).expect("a button"));
             let got = facts(ui.dispatch(fresh_ui::Input::press(

@@ -473,42 +473,29 @@ impl Editor {
             .unwrap_or(FocusPanel::Categories);
 
         if focus_panel == FocusPanel::Footer {
-            let button_index = self
+            use crate::view::shell::settings::Button;
+            let Some(button) = self
                 .settings_state
                 .as_ref()
-                .map(|s| s.footer_button_index)
-                .unwrap_or(2);
-            match button_index {
-                0 => {
-                    // Layer button - cycle target layer
+                .map(|s| Button::from_index(s.footer_button_index))
+            else {
+                return;
+            };
+            match button {
+                Button::Layer => {
                     if let Some(ref mut state) = self.settings_state {
                         state.cycle_target_layer();
                     }
                 }
-                1 => {
-                    // Reset/Inherit button — for nullable items, set to null (inherit);
-                    // for non-nullable items, reset to default
-                    if let Some(ref mut state) = self.settings_state {
-                        let is_nullable_set = state
-                            .current_item()
-                            .map(|item| item.nullable && !item.is_null)
-                            .unwrap_or(false);
-                        if is_nullable_set {
-                            state.set_current_to_null();
-                        } else {
-                            state.reset_current_to_default();
-                        }
+                Button::Save => self.close_settings(true),
+                Button::Cancel => self.close_settings(false),
+                Button::Edit => {
+                    if let Some(layer) = self.settings_state.as_ref().map(|s| s.target_layer) {
+                        // Best-effort: the file may not exist yet.
+                        #[allow(clippy::let_underscore_must_use)]
+                        let _ = self.open_config_file(layer);
                     }
                 }
-                2 => {
-                    // Save button - save and close
-                    self.close_settings(true);
-                }
-                3 => {
-                    // Cancel button
-                    self.close_settings(false);
-                }
-                _ => {}
             }
             return;
         }
@@ -544,7 +531,8 @@ impl Editor {
         if focus_panel == FocusPanel::Footer {
             if let Some(ref mut state) = self.settings_state {
                 // Navigate to next footer button (wrapping around)
-                state.footer_button_index = (state.footer_button_index + 1) % 4;
+                state.footer_button_index =
+                    (state.footer_button_index + 1) % crate::view::shell::settings::Button::COUNT;
             }
             return;
         }
@@ -576,7 +564,7 @@ impl Editor {
             if let Some(ref mut state) = self.settings_state {
                 // Navigate to previous footer button (wrapping around)
                 state.footer_button_index = if state.footer_button_index == 0 {
-                    3
+                    crate::view::shell::settings::Button::COUNT - 1
                 } else {
                     state.footer_button_index - 1
                 };

@@ -136,6 +136,19 @@ pub struct SettingItem {
     pub dual_list_sibling: Option<String>,
 }
 
+impl SettingItem {
+    /// Whether the setting offers `[Reset]`: the layer being edited sets
+    /// it (or an unsaved edit does), and taking that out leaves a default.
+    /// A nullable setting offers `[Inherit]` instead, which is its reset.
+    pub fn can_reset(&self) -> bool {
+        self.modified
+            && self.default.is_some()
+            && !self.nullable
+            && !self.read_only
+            && !self.is_auto_managed
+    }
+}
+
 /// The type of control to render for a setting
 #[derive(Debug, Clone)]
 pub enum SettingControl {
