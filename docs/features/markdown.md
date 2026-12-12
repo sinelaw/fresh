@@ -51,74 +51,127 @@ Three commands switch the pane in focus between views of a Markdown file:
 
 ## Diagrams and Math
 
-Compose mode can show a code block as a drawing instead of its source. It doesn't draw anything itself: the `renderers` setting maps a code block's language to a command and its arguments, and compose shows what that command prints, framed, in place of the block. The frame's title names the language and the program, such as `mermaid · termaid`.
+Compose mode can show a code block as a drawing instead of its source. It doesn't draw anything itself; it runs a program on the block and shows what that program draws, framed, in place of the block:
+- **text**, such as a Mermaid diagram laid out by `termaid`;
+- **a picture**, such as a formula typeset by TeX.
+
+The frame's title names the language and the program, such as `mermaid · termaid`.
 
 ![A Markdown file in compose mode: inline math, a formula drawn by utftex, and a Mermaid flowchart drawn by termaid](/images/markdown-preview-rendered.png)
 
-The defaults cover Mermaid diagrams and LaTeX math. Install the tool for what you want drawn; Fresh finds it on your `PATH`:
+Fresh comes set up for these languages. Install the programs for what you want drawn; Fresh finds them on your `PATH`:
 
-| Language | Command | Install |
+| Language | Drawn by, in order of preference | Install |
 |---|---|---|
-| `mermaid` | `termaid {file} --width {width}` | [`termaid`](https://github.com/fasouto/termaid): `pip install termaid` |
-| `math`, `latex`, `katex` | `utftex --line-width {width} -- {source}` | [`utftex`](https://github.com/bartp5/libtexprintf) |
+| `mermaid` | `termaid` | [`termaid`](https://github.com/fasouto/termaid): `pip install termaid` |
+| `math` | `utftex` | [`utftex`](https://github.com/bartp5/libtexprintf) |
+| `latex`, `katex` | TeX (`tex-math`), then `utftex` | TeX Live or MiKTeX (`pdflatex`), and Poppler (`pdftocairo`) |
+| `tikz` | TeX (`tex-tikz`) | as above |
+| `typst` | `typst` | [Typst](https://github.com/typst/typst) |
+| `image` | `kitten icat` (`kitten-icat`) | [kitty](https://sw.kovidgoyal.net/kitty/) (see [Images](#images)) |
+
+A block is drawn by the first program on its language's list that can draw it here. That means the program is installed, the terminal can show what it draws, and the program doesn't fail on the block. So a ` ```latex ` formula is:
+- typeset by TeX as a picture where TeX is installed and the terminal draws pictures in pixels;
+- laid out as text by `utftex` where not;
+- shown as written when neither works.
+
+The first time a needed program is missing and no other program draws the language, the status bar says what to install.
 
 The `math` entry also draws math written in the delimiters MathJax, KaTeX, GitHub and GitLab use:
 - inline: `$x^2$`, `\(x^2\)`, or GitLab's ``$`x^2`$``;
 - display: `$$ … $$`, or `\[ … \]` (on one line, or with `\[` and `\]` on lines of their own).
 
-Inline math is replaced only when the command draws it on one row, since a stacked fraction can't sit inside a sentence. Prices such as "$10 and $20" are not taken for math.
-
-When a language has no command, the command isn't installed, or it fails on a block, the source is shown as written: a fenced block as a code block, display math as its lines. The first time a missing command is needed, the status bar says what to install.
+Inline math is replaced only when the program draws it on one row, since a stacked fraction can't sit inside a sentence. Prices such as "$10 and $20" are not taken for math. This math is drawn as text only, by the first text program on the `math` list.
 
 Put the cursor in a drawn block to edit its source; it is drawn again when the cursor leaves. In Source/Compose dual mode, the source side shows the Markdown and the compose side the drawings.
 
 ![Source/Compose dual mode: the Markdown source on the left, the drawn formula and diagram on the right](/images/markdown-preview-dual.png)
 
+### Pictures
+
+TeX, TikZ and Typst blocks are drawn as pictures: the program writes a PNG, which takes the block's place.
+- **Size.** It appears at its own size when it fits the page, scaled down when it doesn't, and at most 24 rows tall.
+- **Display.** Fresh reads the file itself, so no image program is involved (**External Image Programs** can stay off). The picture shows as kitty graphics, sixel, or colored half blocks, whichever your terminal can display.
+- **Colors.** The built-in TeX and Typst tools draw in your theme's text color.
+- **Redrawing.** When a block changes it is drawn again, one run at a time per block with the latest source next, so typing doesn't start a run per key. The previous picture stays up until the new one is drawn. It also stays if the program fails on the new source, as it will on a half-typed line in dual mode's source pane.
+- **Not drawn yet.** A block no program has drawn yet is shown as code. The web client shows these blocks as code blocks.
+
+How each built-in picture tool reads its block:
+- A ` ```latex ` block holds a formula, in math mode. Lines split with `\\` stack left-aligned.
+- A ` ```tikz ` block holds one or more `tikzpicture` environments, written in full.
+- A ` ```typst ` block is Typst markup; `fg` and `bg` name the theme's colors there.
+
+In a terminal that shows neither kitty graphics nor sixel, a picture is drawn in colored half blocks, two pixels to a cell. A plot or a diagram still reads, its lines kept in their own color, but a formula is too fine for that. So the TeX formula tool requires `pixels`, and there `utftex` draws ` ```latex ` blocks as text instead.
+
 ### Images
 
-Turn on **External Image Programs** in Settings, under **Editor → Display** (it is off by default), and an image on a line of its own, `![alt](path)`, is shown in compose mode as its picture, in the line's place, as a rendered document shows it. The picture appears at its natural size, shrunk to fit the page and at most 20 rows tall. Put the cursor on the line to edit its markup; the picture comes back when the cursor leaves. Fresh doesn't decode images itself. The **image** row of the renderers (Settings, under *Plugins → markdown_compose → Renderers*, see [below](#configuring-the-renderers)) names a program that shows pictures in kitty, by default [`kitten icat`](https://sw.kovidgoyal.net/kitty/kittens/icat/), which comes with kitty and reads PNG, JPEG, GIF, WebP, BMP and TIFF. The program runs in a terminal no pane shows, and what it draws is shown as kitty graphics, sixel or colored half blocks, whichever the terminal Fresh runs in can display (see [terminal images](./terminal.md#images)). An animated GIF shows its first frame.
+Turn on **External Image Programs** in Settings, under **Editor → Display** (it is off by default). An image on a line of its own, `![alt](path)`, is then shown in compose mode as its picture, in the line's place, as a rendered document shows it.
+- **Size.** The picture appears at its natural size, shrunk to fit the page and at most 20 rows tall.
+- **Editing.** Put the cursor on the line to edit its markup; the picture comes back when the cursor leaves.
+- **The program.** Fresh doesn't decode images itself. The `image` language's tool names a program that shows pictures in kitty, by default [`kitten icat`](https://sw.kovidgoyal.net/kitty/kittens/icat/). It comes with kitty and reads PNG, JPEG, GIF, WebP, BMP and TIFF.
+- **Display.** The program runs in a terminal no pane shows. What it draws is shown as kitty graphics, sixel or colored half blocks, whichever the terminal Fresh runs in can display (see [terminal images](./terminal.md#images)). An animated GIF shows its first frame.
 
+More details:
 - Only local image files are drawn: a path relative to the document, or an absolute one, ending in `.png`, `.jpg`, `.jpeg`, `.gif`, `.webp`, `.bmp`, `.tif` or `.tiff`. Other files, URLs, and documents in a window on another machine are shown as a line naming the image (`Image: alt — url`).
 - The picture moves with its line as you edit, and goes away in source mode.
-- Without the program (kitty not installed, or an untrusted [workspace](./workspace-trust.md)), the line naming the image is shown instead, and the status bar says what to install, as for the other renderers. `chafa -f kitty` or `timg -pk` work in its place.
-- In that row, its arguments take `{file}` (the image), `{width}` and `{height}` (the columns and rows the picture may fill).
-- The setting is off by default because it runs a program on files a document points to; with it off, image lines name the image (`Image: alt — url`), and image files open as bytes.
+- Without the program (kitty not installed, or an untrusted [workspace](./workspace-trust.md)), the line naming the image is shown instead, and the status bar says what to install. `chafa -f kitty` or `timg -pk` work in its place.
+- Its arguments take `{file}` (the image), `{width}` and `{height}` (the columns and rows the picture may fill).
+- The setting is off by default because it runs a program on files a document points to. With it off, image lines name the image (`Image: alt — url`), and image files open as bytes.
 
 ### Configuring the renderers
 
-Change the commands in Settings, under *Plugins → markdown_compose → Renderers*. There is a row per language, showing its command:
+Two settings, in Settings under *Plugins → markdown_compose*, say what draws what:
+- **Renderer Languages**: for each code-block language, the tools to try, in order.
+- **Renderer Tools**: the tools themselves, by name. Each row shows the tool's command.
 
-![The Renderers setting in the Settings UI: a row per language with its command](/images/markdown-preview-settings.png)
+![The markdown_compose settings: Renderer Languages, a row per language listing its tools; Renderer Tools, a row per tool showing its command](/images/markdown-preview-settings.png)
 
-A row opens to edit the command and its arguments. The help under the fields lists the placeholders the arguments can use:
+A tool's row opens to edit its fields. The help under each field says what it takes:
 
-![Editing the mermaid entry: its command, its arguments as a list, and the placeholders help](/images/markdown-preview-settings-entry.png)
+![Editing the tex-math tool: its command and arguments, the command run after it, its output, what it requires, and its template, a line per row](/images/markdown-preview-settings-entry.png)
+
+| Field | What it is |
+|---|---|
+| `command`, `args` | The program and its arguments. An empty command turns the tool off. |
+| `then` | A second command and its arguments, run once the first succeeds: TeX writes a PDF, then `pdftocairo` turns it into a PNG. |
+| `output` | `text` (or empty): the tool prints the drawing. `png`: it writes the drawing to `{out}`, shown as a picture. `kitty`: it prints kitty graphics (for images). |
+| `requires` | What the terminal must do for the tool to be used. `pixels`: pictures are drawn in pixels (kitty graphics or sixel), not half blocks. Where a requirement isn't met, the language's next tool is used. |
+| `template` | The text the tool is given, a line per row, with `{source}` standing for the block's text. A TeX preamble around a formula, say. |
+
+The arguments, `then` and the template can use these placeholders:
 
 | Placeholder | Replaced with |
 |---|---|
-| `{file}` | a temporary file holding the block's text, named with the language as its extension (`fresh-md-….mermaid`) |
+| `{file}` | a file holding the block's text (its template filled in), named with the language as its extension |
 | `{source}` | the block's text itself |
-| `{width}` | the number of columns available inside the frame |
+| `{width}` | the number of columns available |
 | `{lang}` | the block's language, as written after the fence |
-| `{height}` | for the `image` entry: the rows the picture may take (`{file}` is then the image itself) |
-| `{out}` | for an entry with `"output": "png"`: the PNG file the command writes its drawing to ([below](#pictures-from-a-renderer)) |
+| `{out}`, `{dir}` | for a `png` tool: the PNG to write, and the directory the tool runs in. `{file}` and `{out}` are names in `{dir}`. |
+| `{height}` | for an `image` tool: the rows the picture may take (`{file}` is then the image itself) |
+| `{theme_fg}`, `{theme_bg}` | the theme's text and background colors, as six hex digits (`F8F8F2`) |
 
-To add a language, use **[+] Add new** under Renderers and give it the language name as written after the fence (for example `dot`); to stop drawing one, delete its row or clear its command.
+Changing these settings:
+- **Add a language:** use **[+] Add new** under Renderer Languages, give it the language name as written after the fence (for example `dot`), and list its tools.
+- **Show a language as code:** empty its list.
+- **Prefer text over a picture:** put the text tool first, such as `utftex, tex-math` for `latex`.
+- **What you change applies over the built-in entries, by name.** An edited `tex-math` replaces that tool; a built-in entry you delete comes back as built. New built-in tools and languages reach you even after you have changed others.
 
 ::: details Show JSON
-In `config.json` the setting is `plugins.markdown_compose.settings.renderers`, a map from language to `command` and `args`. These are the defaults:
+In `config.json` the settings are `plugins.markdown_compose.settings.renderer_languages` and `renderer_tools`. Entries there are read over the built-in ones, so set only what you change.
+
+Draw Graphviz ` ```dot ` blocks too, as text with [`graph-easy`](https://metacpan.org/pod/Graph::Easy), or as a picture with Graphviz where the terminal draws pixels:
 
 ```json
 {
   "plugins": {
     "markdown_compose": {
       "settings": {
-        "renderers": {
-          "mermaid": { "command": "termaid", "args": ["{file}", "--width", "{width}"] },
-          "math":    { "command": "utftex",  "args": ["--line-width", "{width}", "--", "{source}"] },
-          "latex":   { "command": "utftex",  "args": ["--line-width", "{width}", "--", "{source}"] },
-          "katex":   { "command": "utftex",  "args": ["--line-width", "{width}", "--", "{source}"] },
-          "image":   { "command": "kitten",  "args": ["icat", "--place", "{width}x{height}@0x0", "--align", "left", "--transfer-mode=stream", "--stdin=no", "{file}"] }
+        "renderer_tools": {
+          "graphviz":   { "command": "dot", "args": ["-Tpng", "-Gdpi=150", "-o", "{out}", "{file}"], "output": "png", "requires": ["pixels"] },
+          "graph-easy": { "command": "graph-easy", "args": ["--as=boxart", "{file}"] }
+        },
+        "renderer_languages": {
+          "dot": { "tools": ["graphviz", "graph-easy"] }
         }
       }
     }
@@ -126,54 +179,23 @@ In `config.json` the setting is `plugins.markdown_compose.settings.renderers`, a
 }
 ```
 
-A map set in `config.json` replaces the defaults as a whole, so list every language you want drawn. Some changes, each shown as the `renderers` value:
-
-Draw Graphviz ` ```dot ` blocks too, with [`graph-easy`](https://metacpan.org/pod/Graph::Easy):
+Use [`mmaid`](https://github.com/aaronsb/mmaid-go) for Mermaid instead, and stop drawing math:
 
 ```json
-"renderers": {
-  "mermaid": { "command": "termaid", "args": ["{file}", "--width", "{width}"] },
-  "math":    { "command": "utftex",  "args": ["--line-width", "{width}", "--", "{source}"] },
-  "dot":     { "command": "graph-easy", "args": ["--as=boxart", "{file}"] }
-}
+"renderer_tools":     { "mmaid": { "command": "mmaid", "args": ["{file}"] } },
+"renderer_languages": { "mermaid": { "tools": ["mmaid"] }, "math": { "tools": [] } }
 ```
 
-Use [`mmaid`](https://github.com/aaronsb/mmaid-go) for Mermaid instead, and stop drawing math (an empty command shows that language as code):
-
-```json
-"renderers": {
-  "mermaid": { "command": "mmaid", "args": ["{file}"] },
-  "math":    { "command": "", "args": [] }
-}
-```
+The setting older versions used, `renderers` (a command per language), is still read as it was:
+- An entry there is its language's only tool, unless `renderer_languages` lists other tools for the language.
+- A language it drew by default (`mermaid`, `math`, `latex`, `katex`, `image`) that your map leaves out stays off, as it did when that map replaced the defaults.
 :::
 
-A command not on your `PATH` can be given by its full path, e.g. `"command": "/opt/tools/bin/utftex"`. Put `--` before `{source}` when the tool takes options, as the defaults do, so a formula starting with `-` is not read as one.
+A command not on your `PATH` can be given by its full path, e.g. `"command": "/opt/tools/bin/utftex"`. Put `--` before `{source}` when the tool takes options, as the built-in ones do, so a formula starting with `-` is not read as one.
 
-Any program that prints its drawing as text works, in colour too: the colours a command prints with ANSI escape codes (`delta`, `bat --color=always`, `chafa`) are drawn, and its other escape codes are dropped. A row of a drawing that falls on a blank line inside the block is drawn in the frame's colour. `mmaid` covers 31 Mermaid diagram types, but has no width option, so a pie chart can run wider than the page.
+Any program that prints its drawing as text works, in colour too. The colours a command prints with ANSI escape codes (`delta`, `bat --color=always`, `chafa`) are drawn, and its other escape codes are dropped. A row of a drawing that falls on a blank line inside the block is drawn in the frame's colour. `mmaid` covers 31 Mermaid diagram types, but has no width option, so a pie chart can run wider than the page.
 
-### Pictures from a renderer
-
-A renderer can draw a fenced code block as a picture instead of text: give its entry `"output": "png"` and have the command write a PNG to `{out}`. Only fenced blocks are drawn this way; `$…$` and `$$` math stay as written under a `math` renderer set to `"png"`. The picture takes the block's place, at its own size when it fits the page and scaled down when it doesn't (at most 24 rows tall); put the cursor in the block to edit its source, and the picture comes back when the cursor leaves. Fresh reads the file itself, so no image program is involved (**External Image Programs** can stay off), and it is shown as kitty graphics, sixel or colored half blocks, whichever your terminal can display. When a block changes it is drawn again, one run at a time per block with the latest source next (so typing doesn't start a run per key), and its previous picture stays up until the new one is drawn, and stays if the command fails on the new source (as it will on a half-typed line in dual mode's source pane); a block the command has never drawn is shown as code. The web client shows these blocks as code blocks.
-
-For example, typeset ` ```latex ` blocks with TeX and ` ```tikz ` blocks as TikZ pictures, with a script that runs `pdflatex` and converts the page with `pdftocairo -png -transp`:
-
-```json
-"renderers": {
-  "latex": { "command": "texpic", "args": ["math", "{file}", "{out}"], "output": "png" },
-  "tikz":  { "command": "texpic", "args": ["tikz", "{file}", "{out}"], "output": "png" }
-}
-```
-
-The PNG's pixels are drawn one for one at your terminal's cell size, so a drawing made for a larger font looks larger: size its output (a TeX `-r` resolution, Graphviz `-Gdpi`) to the text around it.
-
-In a terminal that shows neither kitty graphics nor sixel, a picture is drawn in colored half blocks, two pixels to a cell. A plot or a diagram still reads, its lines kept in their own color, but a formula is too fine for that. Give its entry `"text"`, naming a renderer that draws it as text, and there the block is drawn by that one instead:
-
-```json
-"latex": { "command": "texpic", "args": ["math", "{file}", "{out}"], "output": "png", "text": "math" }
-```
-
-Here a ` ```latex ` block is typeset by TeX in kitty, WezTerm, foot or another terminal that shows pictures, and laid out by `utftex` (the `math` renderer) elsewhere.
+A picture's pixels are drawn one for one at your terminal's cell size, so a drawing made for a larger font looks larger. Size a tool's output (a TeX `-r` resolution, Typst `--ppi`, Graphviz `-Gdpi`) to the text around it.
 
 ## Contents Panel
 

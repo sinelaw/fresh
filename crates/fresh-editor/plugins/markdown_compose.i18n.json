@@ -137,7 +137,7 @@
     "status.mode_rendered": "Markdown: Rendered Mode",
     "status.mode_dual": "Markdown: Source/Compose Dual Mode",
     "dual.tab_name": "%{name} (Source/Compose)",
-    "status.no_renderer": "%{command} not found: %{lang} is shown as written. Install it, or change the renderers setting of markdown_compose."
+    "status.no_renderer": "%{command} not found: %{lang} is shown as written. Install it, or change the renderer settings of markdown_compose."
   },
   "es": {
     "cmd.toggle_compose": "Markdown: Alternar Compose/Preview",
