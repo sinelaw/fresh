@@ -872,6 +872,10 @@ impl Editor {
             #[cfg(feature = "plugins")]
             plugin_command_backlog: std::collections::VecDeque::new(),
             #[cfg(feature = "plugins")]
+            pending_rendered_rows: Vec::new(),
+            #[cfg(feature = "plugins")]
+            drawn_text_panes: None,
+            #[cfg(feature = "plugins")]
             grep_project_cancel: std::collections::HashMap::new(),
             open_buffer_searches: Vec::new(),
             #[cfg(feature = "plugins")]

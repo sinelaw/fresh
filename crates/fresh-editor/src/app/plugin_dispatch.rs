@@ -999,6 +999,12 @@ impl Editor {
             } => {
                 self.handle_request_highlights(buffer_id, range, request_id);
             }
+            PluginCommand::RequestRenderedRows {
+                split_id,
+                request_id,
+            } => {
+                self.handle_request_rendered_rows(split_id, request_id);
+            }
             PluginCommand::CloseSplit { split_id } => {
                 self.handle_close_split(split_id);
             }

@@ -529,9 +529,11 @@ fn color_to_palette_index(color: Color) -> Option<u8> {
 /// palette index, so the named-color mapping lives in exactly one place.
 ///
 /// The render path works in palette indices and reaches for `idx_to_rgb`
-/// directly, so this now only backs the tests that assert the two agree.
-#[cfg(test)]
-fn color_to_rgb(color: Color) -> Option<(u8, u8, u8)> {
+/// directly. This backs the tests that assert the two agree, and the
+/// plugin API that reports the colours of drawn cells
+/// (`getRenderedRows`), where a palette colour must come back as a colour
+/// rather than as "the terminal's default".
+pub fn color_to_rgb(color: Color) -> Option<(u8, u8, u8)> {
     match color {
         Color::Rgb(r, g, b) => Some((r, g, b)),
         other => Some(idx_to_rgb(color_to_palette_index(other)?)),
