@@ -649,6 +649,8 @@ pub(crate) fn settle_pane_view(
         .buffers
         .get(&buffer_id)
         .map(|s| (buffer_id, s.buffer.version()));
+    let buffer_len = win.buffers.get(&buffer_id).map_or(0, |s| s.buffer.len());
+    let drew_everything_before = win.pane_handle_for(pane).view().drew_everything(buffer_len);
     let (compose_width, top_byte) = win
         .buffers
         .splits()
@@ -671,6 +673,16 @@ pub(crate) fn settle_pane_view(
         caret_by_terminal,
         drawn_from,
     );
+    // An auto-hiding scrollbar was settled from the view this replaces
+    // (`settle_pane_bars`): when the two disagree on whether the whole
+    // buffer is on screen, the bar this frame shows is stale, and the next
+    // frame settles it from these rows.
+    let drew_everything = win.pane_handle_for(pane).view().drew_everything(buffer_len);
+    if drew_everything != drew_everything_before
+        && editor.theme.read().unwrap().chrome.scrollbar_auto_hide
+    {
+        editor.frame_requested = true;
+    }
 }
 
 /// The two per-frame sets every pane's paint reads: the splits showing a

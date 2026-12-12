@@ -170,7 +170,19 @@ impl Editor {
                 });
                 (v, h)
             });
-            let (v, h) = facts.unwrap_or((None, None));
+            let (mut v, h) = facts.unwrap_or((None, None));
+            // **The count can say it fits when the screen says otherwise.**
+            // Virtual lines are not in it: a live diff's old lines push the
+            // buffer's last rows off a pane its lines alone would fit. The
+            // last text pass drew what is really there, so an idle bar also
+            // needs that pass to have drawn the whole buffer. It is a frame
+            // behind; `settle_pane_view` asks for the frame that catches up.
+            if let Some(f) = v.as_mut().filter(|f| f.auto_hide.is_some()) {
+                let len = win.buffers.get(&buffer_id).map_or(0, |s| s.buffer.len());
+                if !win.pane_handle_for(pane).view().drew_everything(len) {
+                    f.auto_hide = None;
+                }
+            }
             win.pane_handle_for(pane).settle_bars(v, h);
         }
     }

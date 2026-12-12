@@ -83,6 +83,23 @@ pub struct PaneView {
 }
 
 impl PaneView {
+    /// Whether the last text pass drew the whole of a `buffer_len`-byte
+    /// buffer: from its first byte, every row inside the rectangle, the last
+    /// one reaching the end. The scrollbar's counts can miss rows — a
+    /// plugin's virtual lines (a live diff's old lines) are not lines of the
+    /// buffer — and this is the drawn answer that sees them. The pass maps
+    /// the empty row after a final newline even when there is no room for
+    /// it, so a buffer that ends one row past the pane does not count as
+    /// drawn.
+    pub fn drew_everything(&self, buffer_len: usize) -> bool {
+        self.top_byte == 0
+            && self.rows.len() <= usize::from(self.rect.height)
+            && self
+                .rows
+                .last()
+                .is_none_or(|r| r.line_end_byte >= buffer_len)
+    }
+
     /// This view with every byte position it holds passed through `map` —
     /// the forward mapping of the edits made since it was drawn — or `None`
     /// when `map` can't place one.
