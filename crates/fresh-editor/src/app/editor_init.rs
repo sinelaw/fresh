@@ -153,8 +153,18 @@ impl RuntimeSettings {
 }
 
 /// A settings field a plugin declared (`defineConfigX`), as its default
-/// is laid over the config: the plugin, the field and the default.
-pub(crate) type DeclaredDefault = (String, String, serde_json::Value);
+/// is laid over the config: the plugin, the field, the default, and whether
+/// the field is a map (`defineConfigMap`, see [`insert_plugin_setting_default`]).
+pub(crate) type DeclaredDefault = (String, String, serde_json::Value, bool);
+
+/// Whether a declared field's schema is a map's (`defineConfigMap`): an
+/// object of entries by name.
+fn is_map_schema(field_schema: &serde_json::Value) -> bool {
+    field_schema.get("type").and_then(|t| t.as_str()) == Some("object")
+        && field_schema
+            .get("additionalProperties")
+            .is_some_and(|a| a.is_object())
+}
 
 /// The defaults of the fields declared in plugins' accumulated schemas
 /// (`plugin name -> {"properties": {field: {"default": …}}}`).
@@ -168,7 +178,12 @@ pub(crate) fn declared_defaults(
         };
         for (field_name, field_schema) in props {
             if let Some(default) = field_schema.get("default") {
-                out.push((plugin_name.clone(), field_name.clone(), default.clone()));
+                out.push((
+                    plugin_name.clone(),
+                    field_name.clone(),
+                    default.clone(),
+                    is_map_schema(field_schema),
+                ));
             }
         }
     }
@@ -189,8 +204,8 @@ pub(crate) fn lay_session_settings(
     changed_pointers: &[String],
 ) {
     runtime.reapply(config, changed_pointers);
-    for (plugin_name, field_name, default) in defaults {
-        insert_plugin_setting_default(config, plugin_name, field_name, default.clone());
+    for (plugin_name, field_name, default, map) in defaults {
+        insert_plugin_setting_default(config, plugin_name, field_name, default.clone(), *map);
     }
 }
 
@@ -207,19 +222,33 @@ pub(crate) fn with_setting(
 }
 
 /// Set `plugins.<plugin>.settings.<field>` to `default` unless the config
-/// already has a value there.
+/// already has a value there. For a map (`map`), the default's entries the
+/// config's map lacks are added to it by name: a user who changed one entry
+/// still sees and has the others (the Settings UI lists them, and saves only
+/// the entries that differ), and an entry the user removed comes back.
 fn insert_plugin_setting_default(
     config: &mut crate::config::Config,
     plugin_name: &str,
     field_name: &str,
     default: serde_json::Value,
+    map: bool,
 ) {
     let entry = config.plugins.entry(plugin_name.to_string()).or_default();
     if !entry.settings.is_object() {
         entry.settings = serde_json::Value::Object(Default::default());
     }
-    if let serde_json::Value::Object(map) = &mut entry.settings {
-        map.entry(field_name.to_string()).or_insert(default);
+    if let serde_json::Value::Object(settings) = &mut entry.settings {
+        match (settings.get_mut(field_name), default) {
+            (Some(serde_json::Value::Object(have)), serde_json::Value::Object(entries)) if map => {
+                for (name, value) in entries {
+                    have.entry(name).or_insert(value);
+                }
+            }
+            (Some(_), _) => {}
+            (None, default) => {
+                settings.insert(field_name.to_string(), default);
+            }
+        }
     }
 }
 
@@ -2408,7 +2437,13 @@ impl Editor {
         // Pre-populate the default for THIS field only.
         if let Some(default) = field_schema.get("default").cloned() {
             let cfg = std::sync::Arc::make_mut(&mut self.config);
-            insert_plugin_setting_default(cfg, &plugin_name, &field_name, default);
+            insert_plugin_setting_default(
+                cfg,
+                &plugin_name,
+                &field_name,
+                default,
+                is_map_schema(&field_schema),
+            );
         }
 
         if let Ok(mut schemas) = self.plugin_schemas.write() {
