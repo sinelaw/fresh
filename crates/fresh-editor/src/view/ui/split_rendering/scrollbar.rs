@@ -328,6 +328,39 @@ pub(crate) fn compute_max_line_length(state: &mut EditorState, viewport: &mut Vi
     viewport.max_line_length_seen
 }
 
+/// Whether a line the pane can show from its top is wider than `visible`
+/// columns, measured as it is drawn: a tab to its next stop, a wide character
+/// as two. Whether there is anything to scroll sideways to — the exact answer
+/// an auto-hiding horizontal bar needs, which [`compute_max_line_length`]'s
+/// running maximum of bytes is not: it counts a tab as one column and an
+/// accented letter as two, and remembers a line after it is gone.
+pub(crate) fn visible_lines_overflow(
+    state: &mut EditorState,
+    viewport: &Viewport,
+    visible: usize,
+) -> bool {
+    use unicode_width::UnicodeWidthChar;
+    let tab = state.buffer_settings.display_tab_size().max(1);
+    let mut iter = state.buffer.line_iterator(viewport.top_byte(), 80);
+    for _ in 0..viewport.height as usize + 5 {
+        let Some((_, content)) = iter.next_line() else {
+            break;
+        };
+        let mut col = 0usize;
+        for c in content.chars() {
+            col += match c {
+                '\t' => tab - col % tab,
+                '\n' | '\r' => 0,
+                c => c.width().unwrap_or(0),
+            };
+            if col > visible {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 /// Resolve a marker's colour spec against the live theme.
 ///
 /// Theme keys are resolved here, at paint time, rather than when the plugin

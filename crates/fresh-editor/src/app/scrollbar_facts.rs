@@ -18,10 +18,11 @@ use crate::app::types::HoverTarget;
 use crate::app::Editor;
 use crate::model::event::LeafId;
 use crate::view::scrollbar_marker::MarkerBasis;
-use crate::view::shell::buffer_host::{BarFacts, BarWindow};
+use crate::view::shell::buffer_host::{BarFacts, BarWindow, DrawnBar};
 use crate::view::shell::splits::PaneChrome;
 use crate::view::ui::split_rendering::scrollbar::{
     compute_max_line_length, resolve_marker_color, resolve_scrollbar_marks, scrollbar_line_counts,
+    visible_lines_overflow,
 };
 
 impl Editor {
@@ -65,6 +66,10 @@ impl Editor {
                 .composite_buffers
                 .get(&buffer_id)
                 .map(|comp| comp.row_count());
+            let drawn = win
+                .pane_handle_for(pane)
+                .drawn_fit()
+                .filter(|d| d.buffer == buffer_id);
             let composite_scroll = win
                 .composite_view_states
                 .get(&(pane, buffer_id))
@@ -123,6 +128,14 @@ impl Editor {
                         .map(|m| resolve_marker_color(&m.color, &theme))
                         .collect::<Vec<_>>()
                         .into();
+                    // What the last text pass drew, which sees rows the
+                    // counts miss; the bar weighs it (`BarFacts::idle`).
+                    let drawn = drawn.map(|d| DrawnBar {
+                        fit: d.fit,
+                        height: d.height,
+                        current: d.version == state.buffer.version()
+                            && d.top_byte == bvs.viewport.top_byte(),
+                    });
                     BarFacts {
                         offset,
                         content,
@@ -136,13 +149,18 @@ impl Editor {
                         // lines (`scrollbar_line_counts`): three long lines
                         // fit a ten-row pane by that count while wrapping to
                         // thousands of rows, and a hidden bar would say there
-                        // is nothing below.
+                        // is nothing below. (An empty buffer is counted that
+                        // way too, and has nothing to wrap.)
                         auto_hide: match basis {
-                            MarkerBasis::LogicalLines { .. } if bvs.viewport.line_wrap_enabled => {
+                            MarkerBasis::LogicalLines { .. }
+                                if bvs.viewport.line_wrap_enabled && buffer_len > 0 =>
+                            {
                                 None
                             }
                             _ => ground,
                         },
+                        fits: None,
+                        drawn,
                     }
                 });
                 let h = c.hscroll.then(|| {
@@ -162,27 +180,25 @@ impl Editor {
                         bvs.viewport.height,
                     );
                     let widest = compute_max_line_length(state, &mut bvs.viewport).max(visible);
-                    hides(BarFacts::plain(
+                    let mut f = hides(BarFacts::plain(
                         bvs.viewport.left_column.min(u32::MAX as usize) as u32,
                         widest.clamp(1, u32::MAX as usize) as u32,
                         BarWindow::Cells(visible.clamp(1, u32::MAX as usize) as u32),
-                    ))
+                    ));
+                    // The thumb is sized by the widest line seen, a running
+                    // maximum of bytes; whether there is anything to scroll
+                    // to is measured on the lines in view, as drawn.
+                    if f.auto_hide.is_some() {
+                        f.fits = Some(
+                            bvs.viewport.left_column == 0
+                                && !visible_lines_overflow(state, &bvs.viewport, visible),
+                        );
+                    }
+                    f
                 });
                 (v, h)
             });
-            let (mut v, h) = facts.unwrap_or((None, None));
-            // **The count can say it fits when the screen says otherwise.**
-            // Virtual lines are not in it: a live diff's old lines push the
-            // buffer's last rows off a pane its lines alone would fit. The
-            // last text pass drew what is really there, so an idle bar also
-            // needs that pass to have drawn the whole buffer. It is a frame
-            // behind; `settle_pane_view` asks for the frame that catches up.
-            if let Some(f) = v.as_mut().filter(|f| f.auto_hide.is_some()) {
-                let len = win.buffers.get(&buffer_id).map_or(0, |s| s.buffer.len());
-                if !win.pane_handle_for(pane).view().drew_everything(len) {
-                    f.auto_hide = None;
-                }
-            }
+            let (v, h) = facts.unwrap_or((None, None));
             win.pane_handle_for(pane).settle_bars(v, h);
         }
     }
