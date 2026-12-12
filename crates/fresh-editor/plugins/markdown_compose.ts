@@ -1302,11 +1302,52 @@ function drawBlockRow(
   addComposeOverlay(bufferId, "md-emphasis", start, end, style);
 }
 
+/**
+ * The lines of a batch that belong to a block drawn as a picture whose opening
+ * fence is not in the batch, each with that block's range.
+ *
+ * An edit that keeps the line count re-fires `lines_changed` for the edited
+ * line alone. Inside a drawn picture that line can't be told apart from a line
+ * of a plain code block, and it would be shown as one, in a frame of its own,
+ * where the picture was, until a batch holding the whole block draws it again:
+ * a flicker on every keystroke while the block is edited in dual mode's source
+ * pane. Such a line is the picture's still: it stays hidden under it.
+ */
+function strayPictureLines(
+  bufferId: number,
+  lines: LineInfoLike[],
+  drawnBlocks: Array<{ openLine: LineInfoLike; closeLine: LineInfoLike; bodyLines: LineInfoLike[] }>,
+  waitingRanges: Array<{ start: number; end: number }>,
+): Array<{ line: LineInfoLike; range: { start: number; end: number; picture?: boolean }; picture?: Picture }> {
+  const pictures = (specialBlockRangesByBuffer.get(bufferId) ?? []).filter((r) => r.picture);
+  if (pictures.length === 0) return [];
+  const inBlock = new Set<number>();
+  for (const sb of drawnBlocks) {
+    for (const l of [sb.openLine, ...sb.bodyLines, sb.closeLine]) inBlock.add(l.byte_start);
+  }
+  const within = (at: number, r: { start: number; end: number }) => at >= r.start && at < r.end;
+  const strays = [];
+  for (const line of lines) {
+    if (!isCodeRegion(line.region) || inBlock.has(line.byte_start)) continue;
+    if (waitingRanges.some((r) => within(line.byte_start, r))) continue;
+    const range = pictures.find((r) => within(line.byte_start, r));
+    if (!range) continue;
+    if (line.byte_start !== range.start) { strays.push({ line, range }); continue; }
+    // The opening fence is the picture's row: it carries the picture again,
+    // the last one drawn there, if its language still draws one.
+    const lang = getFenceLanguage(line.content).toLowerCase();
+    const picture = lastBlockPictures.get([bufferId, lang, range.start].join("\u0000"));
+    if (picture) strays.push({ line, range, picture });
+  }
+  return strays;
+}
+
 function blockScopeEnd(closeLine: LineInfoLike): number {
   return closeLine.byte_end + (/\n$/.test(closeLine.content) ? 0 : 1);
 }
 
-const specialBlockRangesByBuffer = new Map<number, Array<{ start: number; end: number }>>();
+// `picture`: the range is a block drawn as a picture (see `strayPictureLines`).
+const specialBlockRangesByBuffer = new Map<number, Array<{ start: number; end: number; picture?: boolean }>>();
 
 /** Formats a single rendered diagram row with side rails matching code frame width */
 function buildDiagramRow(content: ToolRow, blockMeasure: number, blockIndent: number): DrawnRow {
@@ -4774,6 +4815,8 @@ editor.on("lines_changed", (data) => {
   }
 
   const specialBlocks: SpecialBlock[] = [];
+  // Lines of a block drawn as a picture whose opening fence isn't in this batch.
+  let strays: ReturnType<typeof strayPictureLines> = [];
   const specialBodyLineStarts = new Set<number>();
   const specialBlockLineStarts = new Set<number>();
   // Blocks shown as source because the cursor is in them, not yet drawn: their
@@ -4896,6 +4939,8 @@ editor.on("lines_changed", (data) => {
     specialBlocks.length = 0;
     specialBlocks.push(...drawnBlocks);
 
+    strays = strayPictureLines(data.buffer_id, data.lines, drawnBlocks, waitingRanges);
+
     for (const sb of specialBlocks) {
       specialBlockLineStarts.add(sb.openLine.byte_start);
       specialBlockLineStarts.add(sb.closeLine.byte_start);
@@ -4903,6 +4948,10 @@ editor.on("lines_changed", (data) => {
         specialBodyLineStarts.add(bl.byte_start);
         specialBlockLineStarts.add(bl.byte_start);
       }
+    }
+    for (const { line } of strays) {
+      specialBodyLineStarts.add(line.byte_start);
+      specialBlockLineStarts.add(line.byte_start);
     }
   }
 
@@ -5081,10 +5130,25 @@ editor.on("lines_changed", (data) => {
     }
   }
 
+  // As the full pass below hides a picture's lines.
+  for (const { line, range, picture } of strays) {
+    const end = lineContentEndByte(line.content, line.byte_start);
+    if (picture) {
+      addComposeConceal(data.buffer_id, "md-syntax", line.byte_start, end, " ", "unless-cursor-in", range.start, range.end);
+      editor.placeProgramImage(data.buffer_id, line.byte_start, picture.handle, IMAGE_NS, true, true);
+    } else {
+      addComposeConceal(
+        data.buffer_id, "md-syntax", line.byte_start, Math.max(end, line.byte_end), null,
+        "unless-cursor-in", range.start, range.end,
+      );
+    }
+    if (!rangesForBuf.includes(range)) rangesForBuf.push(range);
+  }
+
   for (const sb of specialBlocks) {
     const scopeStart = sb.openLine.byte_start;
     const scopeEnd = blockScopeEnd(sb.closeLine);
-    rangesForBuf.push({ start: scopeStart, end: scopeEnd });
+    rangesForBuf.push({ start: scopeStart, end: scopeEnd, ...(sb.picture ? { picture: true } : {}) });
 
     const blockIndent = sb.blockIndent;
     const blockMeasure = Math.max(4, measure - blockIndent);
@@ -5294,10 +5358,14 @@ editor.on("lines_changed", (data) => {
   // behind: every line below it may have crossed into or out of a block, and
   // those lines are not in this batch (see `fenceEditArmed`). Disarmed first,
   // so the refresh's own batch — which contains the same line — cannot re-arm.
-  const fenceEdit = fenceEditArmed.delete(data.buffer_id)
-    && data.lines.some((l) => looksLikeFence(l.content));
+  const edited = fenceEditArmed.delete(data.buffer_id);
+  const fenceEdit = edited && data.lines.some((l) => looksLikeFence(l.content));
+  // An edit inside a block drawn as a picture re-fires only the edited lines,
+  // which can't draw the block: they were kept hidden under its picture (see
+  // `strayPictureLines`), and the whole view is redrawn to draw it anew.
+  const pictureEdit = edited && strays.length > 0;
 
-  if (tableWidthsGrew || fenceEdit) {
+  if (tableWidthsGrew || fenceEdit || pictureEdit) {
     editor.refreshLines(data.buffer_id);
   }
 });
@@ -5336,7 +5404,7 @@ function shiftRangesForDelete(bufferId: number, start: number, end: number): voi
   const map = (x: number) => (x <= start ? x : x >= end ? x - removed : start);
   specialBlockRangesByBuffer.set(
     bufferId,
-    ranges.map((r) => ({ start: map(r.start), end: map(r.end) })).filter((r) => r.end > r.start),
+    ranges.map((r) => ({ ...r, start: map(r.start), end: map(r.end) })).filter((r) => r.end > r.start),
   );
 }
 /** Buffers whose last edit came with positions (`after_insert`/`after_delete`). */
