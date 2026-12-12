@@ -501,3 +501,101 @@ fn with_external_image_programs_off_an_image_file_opens_as_bytes() {
         "the image program was run"
     );
 }
+
+/// A `png` renderer: draws a 40×40 px red picture whatever its block holds,
+/// and keeps the block's text in a `seen` file beside itself.
+fn png_drawer(dir: &std::path::Path) -> String {
+    use std::os::unix::fs::PermissionsExt;
+    const RED_PNG: &str = "\\211\\120\\116\\107\\015\\012\\032\\012\\000\\000\\000\\015\\111\\110\\104\\122\\000\\000\\000\\050\\000\\000\\000\\050\\010\\002\\000\\000\\000\\003\\234\\057\\072\\000\\000\\000\\054\\111\\104\\101\\124\\170\\332\\355\\315\\261\\011\\000\\000\\010\\300\\260\\376\\377\\264\\076\\041\\270\\004\\262\\247\\251\\027\\211\\305\\142\\261\\130\\054\\026\\213\\305\\142\\261\\130\\054\\026\\213\\305\\167\\026\\252\\365\\072\\033\\335\\225\\063\\373\\000\\000\\000\\000\\111\\105\\116\\104\\256\\102\\140\\202";
+    let path = dir.join("png-drawer");
+    std::fs::write(
+        &path,
+        format!("#!/bin/sh\ncp \"$1\" \"$(dirname \"$0\")/seen\"\nprintf '{RED_PNG}' > \"$2\"\n"),
+    )
+    .unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    path.to_string_lossy().into_owned()
+}
+
+/// Markdown in dual mode, its ` ```pic ` blocks drawn by [`png_drawer`]; the
+/// source pane is on the left and has the focus.
+fn dual_with_pictures(md: &str) -> (EditorTestHarness, tempfile::TempDir, tempfile::TempDir) {
+    let tools = tempfile::TempDir::new().unwrap();
+    let drawer = png_drawer(tools.path());
+    let (mut h, tmp, root) = harness_with(
+        "markdown_compose",
+        serde_json::json!({ "renderers": {
+            "pic": { "command": drawer, "args": ["{file}", "{out}"], "output": "png" }
+        } }),
+        |_| {},
+    );
+    let path = root.join("doc.md");
+    std::fs::write(&path, md).unwrap();
+    h.open_file(&path).unwrap();
+    h.wait_for_screen_contains("doc.md").unwrap();
+    h.run_palette_command("Markdown: Source/Compose Dual Mode")
+        .unwrap();
+    h.wait_for_prompt_closed().unwrap();
+    h.wait_until(|h| !picture_rows(h).is_empty()).unwrap();
+    (h, tmp, tools)
+}
+
+/// Whether the right half of the screen, the composed pane, shows `text`.
+fn composed_has(h: &EditorTestHarness, text: &str) -> bool {
+    h.screen_to_string()
+        .lines()
+        .any(|l| l.chars().skip(52).collect::<String>().contains(text))
+}
+
+/// Editing a picture's block in dual mode's source pane leaves the composed
+/// pane showing the picture, drawn again from the new source, and never the
+/// edited line as code: here past a blank line in the block, where the edit's
+/// lines reach the plugin without the block's fences.
+#[test]
+fn a_picture_blocks_lines_stay_under_it_while_its_source_is_edited() {
+    let (mut h, _tmp, tools) = dual_with_pictures("# Doc\n\n```pic\nalpha\n\nbeta\n```\n\nTail.\n");
+    assert!(!composed_has(&h, "alpha") && !composed_has(&h, "beta"));
+    for _ in 0..5 {
+        h.send_key(KeyCode::Down, KeyModifiers::NONE).unwrap();
+    }
+    h.send_key(KeyCode::End, KeyModifiers::NONE).unwrap();
+    h.type_text("X").unwrap();
+    let seen = tools.path().join("seen");
+    h.wait_until(|h| {
+        std::fs::read_to_string(&seen).is_ok_and(|s| s.contains("betaX"))
+            && h.screen_to_string().contains("betaX")
+    })
+    .unwrap();
+    h.wait_for_async_quiescence(10).unwrap();
+    assert!(
+        !picture_rows(&h).is_empty(),
+        "the picture went:\n{}",
+        h.screen_to_string()
+    );
+    assert!(
+        !composed_has(&h, "beta") && !composed_has(&h, "alpha"),
+        "the block's source shows in the composed pane:\n{}",
+        h.screen_to_string()
+    );
+}
+
+/// A block that stops being a picture, its language changed to one with no
+/// renderer, is shown as the code block it now is, all of it: the lines past
+/// its blank line, which the edit's lines don't reach, included.
+#[test]
+fn a_block_that_stops_being_a_picture_shows_all_its_code() {
+    let (mut h, _tmp, _tools) =
+        dual_with_pictures("# Doc\n\n```pic\nalpha\n\nbeta\n```\n\nTail.\n");
+    for _ in 0..2 {
+        h.send_key(KeyCode::Down, KeyModifiers::NONE).unwrap();
+    }
+    h.send_key(KeyCode::End, KeyModifiers::NONE).unwrap();
+    for _ in 0..3 {
+        h.send_key(KeyCode::Backspace, KeyModifiers::NONE).unwrap();
+    }
+    h.type_text("txt").unwrap();
+    h.wait_until(|h| {
+        composed_has(h, "alpha") && composed_has(h, "beta") && picture_rows(h).is_empty()
+    })
+    .unwrap();
+}

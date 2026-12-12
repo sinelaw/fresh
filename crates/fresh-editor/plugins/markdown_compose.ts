@@ -291,6 +291,18 @@ function looksLikeFence(content: string): boolean {
 // whole-viewport batch cannot re-arm it.
 const fenceEditArmed = new Set<number>();
 
+// Buffers whose last edit was inside a block drawn as a picture: the batch
+// that edit fires may hold the block's lines without its fences, so it can't
+// draw the block, and asks for the whole view once (see `strayPictureLines`).
+// Armed by the edit, not the batch, so typing next to a picture doesn't
+// redraw the view on every key.
+const pictureEditArmed = new Set<number>();
+
+/** Whether `at` is inside a block last drawn as a picture. */
+function inPictureBlock(bufferId: number, at: number): boolean {
+  return (specialBlockRangesByBuffer.get(bufferId) ?? []).some((r) => r.picture && at >= r.start && at < r.end);
+}
+
 /** Whether an edit's text could create or destroy a fence delimiter. */
 function touchesFenceChars(text: string): boolean {
   return /[`~$]/.test(text);
@@ -1302,44 +1314,77 @@ function drawBlockRow(
   addComposeOverlay(bufferId, "md-emphasis", start, end, style);
 }
 
+type BlockRange = { start: number; end: number; picture?: boolean };
+type StrayLine = { line: LineInfoLike; range: BlockRange; picture?: Picture };
+
 /**
  * The lines of a batch that belong to a block drawn as a picture whose opening
- * fence is not in the batch, each with that block's range.
+ * fence is not in the batch, or is without its closing one, each with that
+ * block's range.
  *
  * An edit that keeps the line count re-fires `lines_changed` for the edited
- * line alone. Inside a drawn picture that line can't be told apart from a line
- * of a plain code block, and it would be shown as one, in a frame of its own,
- * where the picture was, until a batch holding the whole block draws it again:
- * a flicker on every keystroke while the block is edited in dual mode's source
- * pane. Such a line is the picture's still: it stays hidden under it.
+ * line's run alone (the lines between blank lines). When a picture's block
+ * has a blank line, that run can hold some of its lines without its fences,
+ * and they can't be told apart from lines of a plain code block, so they were
+ * shown as one, in a frame of their own where the picture was, until a batch
+ * holding the whole block drew it again: a flicker on every keystroke while
+ * the block is edited in dual mode's source pane. Such lines stay hidden under
+ * the picture instead, as the full pass hides them.
+ *
+ * Only while the batch agrees the block is still that picture: no line of it
+ * is part of a block found in the batch, they are all code, none but the
+ * first opens a block and nothing follows a close, and an opening fence in
+ * the batch still has the picture last drawn there. Otherwise the range is
+ * dropped and its lines render as what they now are.
+ *
+ * A block the compose cursor is in shows its source (`waiting`), as the full
+ * pass shows it.
  */
 function strayPictureLines(
   bufferId: number,
   lines: LineInfoLike[],
-  drawnBlocks: Array<{ openLine: LineInfoLike; closeLine: LineInfoLike; bodyLines: LineInfoLike[] }>,
-  waitingRanges: Array<{ start: number; end: number }>,
-): Array<{ line: LineInfoLike; range: { start: number; end: number; picture?: boolean }; picture?: Picture }> {
+  foundBlocks: Array<{ openLine: LineInfoLike; closeLine: LineInfoLike; bodyLines: LineInfoLike[] }>,
+  cursorAt: number | null,
+): { strays: StrayLine[]; waiting: BlockRange[] } {
+  const strays: StrayLine[] = [];
+  const waiting: BlockRange[] = [];
   const pictures = (specialBlockRangesByBuffer.get(bufferId) ?? []).filter((r) => r.picture);
-  if (pictures.length === 0) return [];
+  if (pictures.length === 0 || lines.length === 0) return { strays, waiting };
   const inBlock = new Set<number>();
-  for (const sb of drawnBlocks) {
+  for (const sb of foundBlocks) {
     for (const l of [sb.openLine, ...sb.bodyLines, sb.closeLine]) inBlock.add(l.byte_start);
   }
-  const within = (at: number, r: { start: number; end: number }) => at >= r.start && at < r.end;
-  const strays = [];
-  for (const line of lines) {
-    if (!isCodeRegion(line.region) || inBlock.has(line.byte_start)) continue;
-    if (waitingRanges.some((r) => within(line.byte_start, r))) continue;
-    const range = pictures.find((r) => within(line.byte_start, r));
-    if (!range) continue;
-    if (line.byte_start !== range.start) { strays.push({ line, range }); continue; }
-    // The opening fence is the picture's row: it carries the picture again,
-    // the last one drawn there, if its language still draws one.
-    const lang = getFenceLanguage(line.content).toLowerCase();
-    const picture = lastBlockPictures.get([bufferId, lang, range.start].join("\u0000"));
-    if (picture) strays.push({ line, range, picture });
+  const within = (at: number, r: BlockRange) => at >= r.start && at < r.end;
+  const batchStart = lines[0].byte_start;
+  for (const range of pictures) {
+    const own = lines.filter((l) => within(l.byte_start, range));
+    if (own.length === 0) continue;
+    if (cursorAt !== null && within(cursorAt, range)) {
+      waiting.push({ start: range.start, end: range.end });
+      continue;
+    }
+    // The opening fence is in the batch exactly when the range starts in it.
+    const opensHere = range.start >= batchStart;
+    let picture: Picture | undefined;
+    if (opensHere) {
+      const open = own[0];
+      if (open.byte_start !== range.start || open.region !== "open") continue;
+      const lang = getFenceLanguage(open.content).toLowerCase();
+      if (rendererFor(lang)?.output !== "png") continue;
+      picture = lastBlockPictures.get([bufferId, lang, range.start].join("\u0000"));
+      if (!picture) continue;
+    }
+    let closed = false;
+    const ok = own.every((l, i) => {
+      if (closed || inBlock.has(l.byte_start) || !isCodeRegion(l.region)) return false;
+      if (l.region === "open" && !(opensHere && i === 0)) return false;
+      if (l.region === "close") closed = true;
+      return true;
+    });
+    if (!ok) continue;
+    own.forEach((line, i) => strays.push(opensHere && i === 0 ? { line, range, picture } : { line, range }));
   }
-  return strays;
+  return { strays, waiting };
 }
 
 function blockScopeEnd(closeLine: LineInfoLike): number {
@@ -1347,7 +1392,7 @@ function blockScopeEnd(closeLine: LineInfoLike): number {
 }
 
 // `picture`: the range is a block drawn as a picture (see `strayPictureLines`).
-const specialBlockRangesByBuffer = new Map<number, Array<{ start: number; end: number; picture?: boolean }>>();
+const specialBlockRangesByBuffer = new Map<number, BlockRange[]>();
 
 /** Formats a single rendered diagram row with side rails matching code frame width */
 function buildDiagramRow(content: ToolRow, blockMeasure: number, blockIndent: number): DrawnRow {
@@ -4816,7 +4861,7 @@ editor.on("lines_changed", (data) => {
 
   const specialBlocks: SpecialBlock[] = [];
   // Lines of a block drawn as a picture whose opening fence isn't in this batch.
-  let strays: ReturnType<typeof strayPictureLines> = [];
+  let strays: StrayLine[] = [];
   const specialBodyLineStarts = new Set<number>();
   const specialBlockLineStarts = new Set<number>();
   // Blocks shown as source because the cursor is in them, not yet drawn: their
@@ -4936,10 +4981,11 @@ editor.on("lines_changed", (data) => {
       if (sb.rows === undefined && cursorIn) waitingRanges.push({ start, end });
       return sb.rows !== undefined;
     });
+    const stray = strayPictureLines(data.buffer_id, data.lines, specialBlocks, cursorAt);
+    strays = stray.strays;
+    waitingRanges.push(...stray.waiting);
     specialBlocks.length = 0;
     specialBlocks.push(...drawnBlocks);
-
-    strays = strayPictureLines(data.buffer_id, data.lines, drawnBlocks, waitingRanges);
 
     for (const sb of specialBlocks) {
       specialBlockLineStarts.add(sb.openLine.byte_start);
@@ -5358,12 +5404,12 @@ editor.on("lines_changed", (data) => {
   // behind: every line below it may have crossed into or out of a block, and
   // those lines are not in this batch (see `fenceEditArmed`). Disarmed first,
   // so the refresh's own batch — which contains the same line — cannot re-arm.
-  const edited = fenceEditArmed.delete(data.buffer_id);
-  const fenceEdit = edited && data.lines.some((l) => looksLikeFence(l.content));
+  const fenceEdit = fenceEditArmed.delete(data.buffer_id)
+    && data.lines.some((l) => looksLikeFence(l.content));
   // An edit inside a block drawn as a picture re-fires only the edited lines,
   // which can't draw the block: they were kept hidden under its picture (see
   // `strayPictureLines`), and the whole view is redrawn to draw it anew.
-  const pictureEdit = edited && strays.length > 0;
+  const pictureEdit = pictureEditArmed.delete(data.buffer_id) && strays.length > 0;
 
   if (tableWidthsGrew || fenceEdit || pictureEdit) {
     editor.refreshLines(data.buffer_id);
@@ -5413,6 +5459,7 @@ const shiftedByEdit = new Set<number>();
 editor.on("after_insert", (data) => {
   shiftRangesForInsert(data.buffer_id, data.position, utf8Length(data.text));
   shiftedByEdit.add(data.buffer_id);
+  if (inPictureBlock(data.buffer_id, data.position)) pictureEditArmed.add(data.buffer_id);
   if (!isComposingInAnySplit(data.buffer_id)) return;
   resetEditedTableWidths(data.buffer_id, data.affected_start, data.affected_end);
   // Typed backticks can open or close a block; anything else can only stop an
@@ -5427,6 +5474,7 @@ editor.on("after_insert", (data) => {
 editor.on("after_delete", (data) => {
   shiftRangesForDelete(data.buffer_id, data.start, data.end);
   shiftedByEdit.add(data.buffer_id);
+  if (inPictureBlock(data.buffer_id, data.start)) pictureEditArmed.add(data.buffer_id);
   if (!isComposingInAnySplit(data.buffer_id)) return;
   resetEditedTableWidths(data.buffer_id, data.affected_start, data.affected_start);
   // Deleted backticks are checked here, not in the batch: the text that is gone
