@@ -3970,6 +3970,7 @@ impl Editor {
                     .filter(|d| d.is_dragging())
                     .and_then(|d| d.drop_zone),
                 hosts,
+                separator_auto_hide: self.theme.read().unwrap().chrome.split_separator_auto_hide,
             }
         });
         let trust = self.trust_description(ratatui::layout::Rect {
@@ -5965,6 +5966,7 @@ impl Editor {
             hover: None,
             drop_zone: None,
             hosts,
+            separator_auto_hide: false,
         }))
     }
 

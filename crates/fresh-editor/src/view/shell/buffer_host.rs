@@ -588,6 +588,10 @@ pub struct BarFacts {
     /// A track cell lit under the pointer: painted whole in the track's
     /// hover colour.
     pub hover_cell: Option<u16>,
+    /// The theme's `chrome.scrollbar_auto_hide`: while the whole content
+    /// fits the window, the leaf paints its cells in the editor's ground
+    /// instead of a bar (see [`BarFacts::idle`]).
+    pub auto_hide: bool,
 }
 
 impl BarFacts {
@@ -628,6 +632,14 @@ impl BarFacts {
         (top, top.saturating_add(len))
     }
 
+    /// Whether the bar has nothing to show on a `track`-long bar: the whole
+    /// content fits the window and the window is at its start. Only an
+    /// `auto_hide` bar acts on it.
+    pub fn idle(&self, track: u16) -> bool {
+        let (offset, content, window) = self.on_track(track);
+        offset == 0 && content <= window
+    }
+
     /// A bar with nothing to mark.
     pub fn plain(offset: u32, content: u32, window: BarWindow) -> BarFacts {
         BarFacts {
@@ -638,6 +650,7 @@ impl BarFacts {
             total: 1,
             colors: Rc::from(Vec::new()),
             hover_cell: None,
+            auto_hide: false,
         }
     }
 }
@@ -729,6 +742,18 @@ impl RenderObject for BarHost {
             Axis::Horizontal => g.rect.w,
         }
         .max(1);
+        // **Hidden, not removed.** The leaf keeps its slot, so the text
+        // beside it does not shift when the content grows past the pane;
+        // the cells read as the editor's empty ground.
+        if f.auto_hide && f.idle(track) {
+            out.push_themed(
+                Draw::Fill,
+                g.rect,
+                g.clip,
+                ThemeKey(Some(pair("editor.bg", "editor.bg").into())),
+            );
+            return;
+        }
         let (offset, content, window) = f.on_track(track);
         out.push(
             Draw::Scrollbar {
@@ -1022,6 +1047,7 @@ mod tests {
                 total: 100,
                 colors: Rc::from(vec![Color::Rgb(1, 2, 3)]),
                 hover_cell: Some(2),
+                auto_hide: false,
             }),
             None,
         );
@@ -1061,6 +1087,35 @@ mod tests {
             "{}",
             bar.4[0].theme.as_str()
         );
+    }
+
+    /// **An auto-hiding bar with nothing to scroll is the editor's ground.**
+    /// It keeps its cells (a `Fill` over the whole track) and states no bar;
+    /// once the content outgrows the track, or the window has moved, the bar
+    /// is drawn as usual.
+    #[test]
+    fn an_auto_hiding_bar_is_blank_until_there_is_something_to_scroll() {
+        let item = |offset: u32, content: u32| {
+            let h = PaneHandle::new(leaf());
+            let mut f = BarFacts::plain(offset, content, BarWindow::Track);
+            f.auto_hide = true;
+            h.settle_bars(Some(f), None);
+            let mut ui: Ui<()> = Ui::new();
+            let spec = ui.frame(
+                h.bar_node::<()>(Axis::Vertical)
+                    .w(fresh_ui::Sizing::Cells(1))
+                    .h(fresh_ui::Sizing::Cells(10)),
+                Size::new(1, 10),
+            );
+            spec.items
+                .iter()
+                .find(|i| matches!(i.draw, Draw::Fill | Draw::Scrollbar { .. }))
+                .map(|i| (matches!(i.draw, Draw::Fill), i.rect.h))
+                .expect("the bar's item")
+        };
+        assert_eq!(item(0, 10), (true, 10), "fits: blank, whole track");
+        assert_eq!(item(0, 11), (false, 10), "one row too many: a bar");
+        assert_eq!(item(3, 5), (false, 10), "scrolled: a bar");
     }
 
     /// A pane with no bar settled paints no bar: the slot has no width, and

@@ -155,5 +155,8 @@
     "operator": [254, 128, 25],
     "punctuation_bracket": [213, 196, 161],
     "punctuation_delimiter": [213, 196, 161]
+  },
+  "chrome": {
+    "show_tilde": false
   }
 }

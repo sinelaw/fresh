@@ -425,6 +425,7 @@ mod tests {
             hover: None,
             drop_zone: None,
             hosts: Default::default(),
+            separator_auto_hide: false,
         }
     }
 
@@ -606,6 +607,7 @@ mod tests {
             hover: None,
             drop_zone: None,
             hosts: Default::default(),
+            separator_auto_hide: false,
         };
         let (w, h) = (80u16, 24u16);
         let mut ui: Ui<UiMsg> = Ui::new();
@@ -661,6 +663,7 @@ mod tests {
                     hover: None,
                     drop_zone: None,
                     hosts: Default::default(),
+                    separator_auto_hide: false,
                 };
                 // **The fold's rectangle against layout's, not against a
                 // model walk.** That is the claim — the pane is painted where
@@ -694,6 +697,7 @@ mod tests {
             hover: None,
             drop_zone: None,
             hosts: Default::default(),
+            separator_auto_hide: false,
         };
         assert_eq!(panes_folded(&s, at), vec![(LeafId(SplitId(1)), at)]);
     }
@@ -735,6 +739,7 @@ mod tests {
             hover: None,
             drop_zone: None,
             hosts: Default::default(),
+            separator_auto_hide: false,
         };
 
         let mut ui: Ui<UiMsg> = Ui::new();
@@ -799,6 +804,7 @@ mod tests {
                     hover: None,
                     drop_zone: None,
                     hosts: Default::default(),
+                    separator_auto_hide: false,
                 };
                 let mut ui: Ui<UiMsg> = Ui::new();
                 ui.frame(overlay(&s), Size::new(at.width, at.height));
@@ -880,6 +886,7 @@ mod tests {
             hover: None,
             drop_zone: zone,
             hosts: Default::default(),
+            separator_auto_hide: false,
         };
         let mut ui: Ui<UiMsg> = Ui::new();
         ui.frame(overlay(&with(None)), Size::new(40, 10));
@@ -978,6 +985,7 @@ mod tests {
             hover: None,
             drop_zone: None,
             hosts: Default::default(),
+            separator_auto_hide: false,
         };
         let mut ui: Ui<UiMsg> = Ui::new();
         ui.frame(overlay(&s), Size::new(80, 24));
@@ -1062,6 +1070,7 @@ mod tests {
             hover: None,
             drop_zone: None,
             hosts: Default::default(),
+            separator_auto_hide: false,
         };
         let mut ui: Ui<UiMsg> = Ui::new();
         ui.frame(overlay(&s), Size::new(80, 24));
@@ -1350,6 +1359,9 @@ pub struct Splits {
     /// offscreen grid, a test — gets a fresh one, which is a leaf that
     /// answers no byte.
     pub hosts: std::collections::HashMap<LeafId, super::buffer_host::PaneHandle>,
+    /// The theme's `chrome.split_separator_auto_hide`: a divider's line is
+    /// painted only while the pointer is on it. See [`divider`].
+    pub separator_auto_hide: bool,
 }
 
 /// The grid mounted over the body's `Host` leaf: geometry and the dividers'
@@ -1461,7 +1473,7 @@ fn dressed(n: &SplitNode, s: &Rc<Splits>) -> Node<UiMsg> {
                     s.hover,
                     Some(HoverTarget::SplitSeparator(c, d)) if c == id && d == dir
                 );
-                let div = divider(id, dir, lit);
+                let div = divider(id, dir, lit, s.separator_auto_hide);
                 match dir {
                     SplitDirection::Vertical => {
                         row().pointer_mode(PointerMode::Transparent).children([
@@ -1492,12 +1504,16 @@ fn dressed(n: &SplitNode, s: &Rc<Splits>) -> Node<UiMsg> {
 /// the nodes were (`separator_areas`); the node draws its own line, and the
 /// hover is a theme the description chooses, so there is nothing to record
 /// and nothing to repaint.
-fn divider(id: ContainerId, dir: SplitDirection, lit: bool) -> Node<UiMsg> {
+///
+/// **`auto_hide` blanks the line at rest, not the column.** The line is
+/// inked in the ground it sits on, so the divider still takes its cell and
+/// still answers the pointer; the hover is what shows where it is.
+fn divider(id: ContainerId, dir: SplitDirection, lit: bool, auto_hide: bool) -> Node<UiMsg> {
     let ink = pair(
-        if lit {
-            "ui.split_separator_hover_fg"
-        } else {
-            "ui.split_separator_fg"
+        match (lit, auto_hide) {
+            (true, _) => "ui.split_separator_hover_fg",
+            (false, false) => "ui.split_separator_fg",
+            (false, true) => "editor.bg",
         },
         "editor.bg",
     );

@@ -245,30 +245,93 @@ fn ensure_trailing_mapping(ctx: &PostRowContext<'_>, acc: &mut PostRowAccumulato
     }
 }
 
+/// The gutter of a row past the end of the buffer: the gutter's own ground,
+/// and its separator when it has one, with no number.
+///
+/// **Only a shaded gutter runs on.** When the theme gives the gutter a
+/// ground of its own (`editor.line_number_bg`, see [`GutterPaint`]) that
+/// ground is the strip that says where the text begins, and stopping it at
+/// the last line left a notch in it the height of the empty space below. A
+/// gutter on the editor's ground has nothing to extend, and its rows keep
+/// the post-EOF ground they always had.
+pub(super) struct EofGutter {
+    ground: Style,
+    /// The indicator column and the numbers' columns, as blanks.
+    blank: usize,
+    separator: Option<(String, Style)>,
+}
+
+impl EofGutter {
+    pub(super) fn of(ctx: &PostRowContext<'_>) -> Option<EofGutter> {
+        if !ctx.margin.enabled {
+            return None;
+        }
+        let paint = GutterPaint::new(ctx.theme, ctx.show_line_numbers, ctx.terminal_bg);
+        let ground = paint.ground(false);
+        ground.bg?;
+        Some(EofGutter {
+            ground,
+            blank: 1 + ctx.margin.width,
+            separator: ctx
+                .margin
+                .show_separator
+                .then(|| paint.separator(&ctx.margin.separator, false)),
+        })
+    }
+
+    fn width(&self) -> usize {
+        self.blank
+            + self.separator.as_ref().map_or(0, |(t, _)| {
+                unicode_width::UnicodeWidthStr::width(t.as_str())
+            })
+    }
+}
+
 /// Pad the bottom of the viewport with `~` (when `show_tilde`) on
 /// `Theme::post_eof_bg` — `effective_editor_bg` unless the theme names a
 /// separate post-EOF color. Issues #779, #458 explain why we
 /// don't use `Modifier::DIM` here, and ratatui #1606 explains why
 /// we always emit a styled span (vs leaving the row blank).
+///
+/// With a `gutter` (see [`EofGutter`]) the gutter's ground runs down the
+/// left of every such row, and the `~` sits in its first cell, where it
+/// sits without one.
 pub(super) fn fill_eof_rows(
     lines: &mut Vec<Line<'static>>,
     theme: &Theme,
     render_area: Rect,
     show_tilde: bool,
     effective_editor_bg: Color,
+    gutter: Option<&EofGutter>,
 ) {
     let eof_fg = dim_color_for_tilde(theme.line_number_fg);
     let eof_style = Style::default()
         .fg(eof_fg)
         .bg(theme.post_eof_bg(effective_editor_bg))
         .add_modifier(theme.resolve_modifier_key("editor.after_eof_bg"));
+    let width = render_area.width as usize;
+    let gutter = gutter.filter(|g| g.width() <= width);
     while lines.len() < render_area.height as usize {
-        let width = render_area.width as usize;
-        let eof_line = if show_tilde && width > 0 {
-            format!("~{}", " ".repeat(width.saturating_sub(1)))
-        } else {
-            " ".repeat(width)
+        let Some(g) = gutter else {
+            let eof_line = if show_tilde && width > 0 {
+                format!("~{}", " ".repeat(width.saturating_sub(1)))
+            } else {
+                " ".repeat(width)
+            };
+            lines.push(Line::styled(eof_line, eof_style));
+            continue;
         };
-        lines.push(Line::styled(eof_line, eof_style));
+        let mut spans = Vec::with_capacity(4);
+        if show_tilde && g.blank > 0 {
+            spans.push(Span::styled("~", g.ground.fg(eof_fg)));
+            spans.push(Span::styled(" ".repeat(g.blank - 1), g.ground));
+        } else {
+            spans.push(Span::styled(" ".repeat(g.blank), g.ground));
+        }
+        if let Some((text, style)) = &g.separator {
+            spans.push(Span::styled(text.clone(), *style));
+        }
+        spans.push(Span::styled(" ".repeat(width - g.width()), eof_style));
+        lines.push(Line::from(spans));
     }
 }

@@ -227,6 +227,24 @@ that is off takes no cells and the content moves into the space.
 | `gutter_separator` | `true` | The gutter ends in a one-cell pad instead of ` │ `. |
 | `file_explorer_border` | `true` | The explorer keeps its title row; its walls and bottom border go and its rows take the full width. The edge facing the editor stays as one blank column you can drag to resize. |
 
+Two more options keep a piece's cells but leave them blank until it is
+needed — the column stays, painted in `editor.bg`, so nothing shifts when the
+piece appears:
+
+| Option | Default | On |
+| ------ | ------- | -- |
+| `scrollbar_auto_hide` | `false` | A pane's scrollbar is drawn only while there is something to scroll: the buffer is longer than the pane (or wider, for the horizontal bar), or the view is scrolled. |
+| `split_separator_auto_hide` | `false` | The line between two splits is drawn only under the pointer, in `ui.split_separator_hover_fg`. It can still be grabbed and dragged at rest. |
+
+`show_tilde` (default `true`) draws vim-style `~` markers on the rows past the
+end of the buffer. They show only while the user's `editor.show_tilde` is on
+too, so a theme can turn them off but cannot force them on. Most built-in
+themes turn them off; `nostalgia`, `terminal` and `high-contrast` keep them.
+
+When the gutter has a ground of its own (`editor.line_number_bg` differs from
+`editor.bg`), that ground — and the gutter separator, if the theme draws one —
+runs to the bottom of the pane, past the last line of the buffer.
+
 | `tab_separator` | `" "` | Text between two tabs, in `ui.tab_separator_fg` on `ui.tab_separator_bg`. Any glyph: `"│"`, `"▏"`, `"·"`; `""` puts tabs side by side. |
 | `status_bar_separator` | `""` | Text between status bar items, in `ui.status_separator_fg`/`_bg`. Items already have a one-space margin, so `"·"` shows as `LF · UTF-8`. A `status_bar.separator` in your config wins over the theme's. |
 

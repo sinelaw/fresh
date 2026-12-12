@@ -2106,7 +2106,8 @@ interface EditorConfig {
     show_horizontal_scrollbar?: boolean;
     /**
     * Show vim-style `~` markers on empty lines past the end of the file.
-    * Default: true
+    * The theme can also turn them off (`chrome.show_tilde`); most built-in
+    * themes do. Default: true
     *
     * Default: `true`
     */

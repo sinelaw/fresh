@@ -779,6 +779,26 @@ pub struct ChromeOptions {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(extend("default" = true))]
     pub file_explorer_border: Option<bool>,
+    /// Hide a pane's scrollbar while there is nothing to scroll: when the
+    /// whole buffer fits the pane (and it is not scrolled), the bar is
+    /// painted in `editor.bg` — it keeps its column, so the text does not
+    /// shift when the bar appears. Default: false
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(extend("default" = false))]
+    pub scrollbar_auto_hide: Option<bool>,
+    /// Hide the line between two splits until the pointer is on it: at rest
+    /// it is painted in `editor.bg`, and it shows in
+    /// `ui.split_separator_hover_fg` under the pointer. It keeps its column
+    /// either way, so it can still be grabbed and dragged. Default: false
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(extend("default" = false))]
+    pub split_separator_auto_hide: Option<bool>,
+    /// Draw vim-style `~` markers on the rows past the end of the buffer.
+    /// They show only when the user's `editor.show_tilde` is also on, so a
+    /// theme can turn them off but not force them on. Default: true
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(extend("default" = true))]
+    pub show_tilde: Option<bool>,
     /// The glyphs (see [`GlyphOptions`]).
     #[serde(flatten)]
     pub glyphs: GlyphOptions,
@@ -799,7 +819,12 @@ impl ChromeOptions {
     pub fn is_key(name: &str) -> bool {
         matches!(
             name,
-            "gutter_separator" | "file_explorer_border" | "nerd_font"
+            "gutter_separator"
+                | "file_explorer_border"
+                | "scrollbar_auto_hide"
+                | "split_separator_auto_hide"
+                | "show_tilde"
+                | "nerd_font"
         ) || GlyphOptions::KEYS.contains(&name)
     }
 }
@@ -809,6 +834,9 @@ impl ChromeOptions {
 pub struct Chrome {
     pub gutter_separator: bool,
     pub file_explorer_border: bool,
+    pub scrollbar_auto_hide: bool,
+    pub split_separator_auto_hide: bool,
+    pub show_tilde: bool,
     /// The glyphs without a Nerd Font.
     pub plain: Glyphs,
     /// The glyphs with one: `plain` with the theme's `nerd_font` over them.
@@ -823,6 +851,9 @@ impl Default for Chrome {
         Self {
             gutter_separator: true,
             file_explorer_border: true,
+            scrollbar_auto_hide: false,
+            split_separator_auto_hide: false,
+            show_tilde: true,
             plain: Glyphs::default(),
             nerd: Glyphs::default(),
             nerd_font: false,
@@ -841,6 +872,11 @@ impl Chrome {
             file_explorer_border: file
                 .file_explorer_border
                 .unwrap_or(self.file_explorer_border),
+            scrollbar_auto_hide: file.scrollbar_auto_hide.unwrap_or(self.scrollbar_auto_hide),
+            split_separator_auto_hide: file
+                .split_separator_auto_hide
+                .unwrap_or(self.split_separator_auto_hide),
+            show_tilde: file.show_tilde.unwrap_or(self.show_tilde),
             plain: self.plain.overridden_by(&file.glyphs),
             nerd: match &file.nerd_font {
                 Some(n) => nerd.overridden_by(n),
@@ -872,6 +908,9 @@ impl From<Chrome> for ChromeOptions {
         Self {
             gutter_separator: Some(c.gutter_separator),
             file_explorer_border: Some(c.file_explorer_border),
+            scrollbar_auto_hide: Some(c.scrollbar_auto_hide),
+            split_separator_auto_hide: Some(c.split_separator_auto_hide),
+            show_tilde: Some(c.show_tilde),
             glyphs: c.plain.to_options(),
             nerd_font: (!nerd.is_empty()).then_some(nerd),
         }
@@ -4606,16 +4645,31 @@ mod tests {
     /// and one that `extends` another inherits the options it leaves out.
     #[test]
     fn chrome_defaults_and_inherits_through_extends() {
+        // `nostalgia` names no `chrome` option.
+        let plain = Theme::load_builtin("nostalgia").unwrap();
+        assert_eq!(plain.chrome, Chrome::default());
+        assert!(plain.chrome.gutter_separator && plain.chrome.file_explorer_border);
+        assert!(plain.chrome.show_tilde);
+        assert!(!plain.chrome.scrollbar_auto_hide && !plain.chrome.split_separator_auto_hide);
+        assert_eq!(plain.chrome.glyphs(), &Glyphs::default());
+        assert_eq!(plain.chrome.glyphs().tab_separator, " ");
+        assert_eq!(plain.chrome.glyphs().status_bar_separator, "");
+
+        // `dark` names only `show_tilde`.
         let dark = Theme::load_builtin("dark").unwrap();
-        assert_eq!(dark.chrome, Chrome::default());
-        assert!(dark.chrome.gutter_separator && dark.chrome.file_explorer_border);
-        assert_eq!(dark.chrome.glyphs(), &Glyphs::default());
-        assert_eq!(dark.chrome.glyphs().tab_separator, " ");
-        assert_eq!(dark.chrome.glyphs().status_bar_separator, "");
+        assert_eq!(
+            dark.chrome,
+            Chrome {
+                show_tilde: false,
+                ..Chrome::default()
+            }
+        );
 
         let flat = Theme::load_builtin("flat").unwrap();
         assert!(!flat.chrome.gutter_separator);
         assert!(!flat.chrome.file_explorer_border);
+        assert!(flat.chrome.scrollbar_auto_hide && flat.chrome.split_separator_auto_hide);
+        assert!(!flat.chrome.show_tilde);
 
         let child = Theme::from_json(
             r#"{"name": "child", "extends": "builtin://flat",

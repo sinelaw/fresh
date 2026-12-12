@@ -32,6 +32,7 @@ impl Editor {
         let hover = self.shell_hover.clone();
         let threshold = self.config.editor.large_file_threshold_bytes;
         let theme = self.theme.read().unwrap().clone();
+        let auto_hide = theme.chrome.scrollbar_auto_hide;
         let panes = self.window_panes();
         let win = self.active_window_mut();
         for (pane, shows) in panes {
@@ -117,6 +118,7 @@ impl Editor {
                         total: basis.total().max(1),
                         colors,
                         hover_cell,
+                        auto_hide,
                     }
                 });
                 let h = c.hscroll.then(|| {
@@ -144,7 +146,10 @@ impl Editor {
                 });
                 (v, h)
             });
-            let (v, h) = facts.unwrap_or((None, None));
+            let (mut v, mut h) = facts.unwrap_or((None, None));
+            for f in [&mut v, &mut h].into_iter().flatten() {
+                f.auto_hide = auto_hide;
+            }
             win.pane_handle_for(pane).settle_bars(v, h);
         }
     }
