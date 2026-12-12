@@ -649,7 +649,7 @@ impl Editor {
     pub fn render(&mut self, frame: &mut Frame) {
         let _span = tracing::info_span!("render").entered();
         let size = frame.area();
-        // Filled in by this frame's text pass (`settle_views`).
+        // Filled in right after this frame's own text pass.
         #[cfg(feature = "plugins")]
         {
             self.drawn_text_panes = None;
@@ -1008,6 +1008,14 @@ impl Editor {
                 &pane_chrome,
                 prepared,
             );
+            // What `getRenderedRows` reads, taken now: a window embed painted
+            // later in this frame settles the same leaves again, at its own
+            // (copy's) rectangles.
+            #[cfg(feature = "plugins")]
+            {
+                let leaves = prepared.drawn_leaves();
+                self.record_drawn_panes(&leaves);
+            }
         }
         // **The overlay card's preview is settled before the paint, because
         // the paint is what reads it.** Loading the selected match's file and

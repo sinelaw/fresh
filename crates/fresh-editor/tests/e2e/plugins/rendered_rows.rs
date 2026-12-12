@@ -7,7 +7,10 @@
 //!   would see one long logical line, not two rows);
 //! - a split named by id, and `null` for a split hidden behind a maximized
 //!   one (its view still holds the rectangle it last drew);
-//! - compose mode, where the gutter is not at the pane's left edge.
+//! - compose mode, where the gutter is not at the pane's left edge;
+//! - a window embed of the same window (painted later in the frame, over its
+//!   own copy of the leaves), which must not change the answer;
+//! - a focused buffer group, whose panel is the active split.
 
 use crate::common::harness::{copy_plugin, copy_plugin_lib, EditorTestHarness};
 use crossterm::event::{KeyCode, KeyModifiers};
@@ -77,7 +80,43 @@ globalThis.rendered_rows_layout = async function(): Promise<void> {
     );
 };
 
+// A short summary of the active split's answer: its width and the start of
+// its top row's text.
+const summary = (tag: string, pane: RenderedPane | null): string =>
+    pane
+        ? `${tag} w=${pane.width} r0=[${rowText(pane.rows[0].cells.slice(pane.gutterStart + pane.gutterWidth)).slice(0, 10)}]`
+        : `${tag} none`;
+
+globalThis.rendered_rows_size = async function(): Promise<void> {
+    editor.setStatus(summary("RS", await editor.getRenderedRows()));
+};
+
+// Mount a floating widget that embeds this same window, then ask again.
+globalThis.rendered_rows_embed = async function(): Promise<void> {
+    const spec = { kind: "col", children: [{ kind: "windowEmbed", windowId: editor.activeWindow(), rows: 6, key: "rr-embed" }] };
+    editor.mountFloatingWidget(4242, spec, 50, 40);
+    await editor.getRenderedRows(); // a frame with the embed painted
+    editor.setStatus(summary("RE", await editor.getRenderedRows()));
+};
+
+// A buffer group with two text panels; the default split is then its panel.
+globalThis.rendered_rows_group = async function(): Promise<void> {
+    const layout = JSON.stringify({ type: "split", direction: "h", ratio: 0.5,
+        first: { type: "scrollable", id: "left" }, second: { type: "scrollable", id: "right" } });
+    const res = await editor.createBufferGroup("*RG*", "rg", layout);
+    editor.setVirtualBufferContent(res.panels["left"], [{ text: "GROUPLEFT\n", properties: {} }]);
+    editor.setVirtualBufferContent(res.panels["right"], [{ text: "GROUPRIGHT\n", properties: {} }]);
+    await editor.getRenderedRows(); // a frame with the group drawn
+    const pane = await editor.getRenderedRows();
+    const text = pane ? pane.rows.map((r) => rowText(r.cells)).join("|") : "";
+    const which = !pane ? "null" : text.includes("GROUPLEFT") ? "left" : text.includes("GROUPRIGHT") ? "right" : "other";
+    editor.setStatus(`RG ${which}`);
+};
+
 editor.registerCommand("Test: Rendered Rows", "Probe getRenderedRows", "rendered_rows_probe", null);
+editor.registerCommand("Test: Rendered Size", "Probe the active split", "rendered_rows_size", null);
+editor.registerCommand("Test: Rendered Embed", "Probe under a self embed", "rendered_rows_embed", null);
+editor.registerCommand("Test: Rendered Group", "Probe a buffer group", "rendered_rows_group", null);
 editor.registerCommand("Test: Rendered Others", "Probe other splits", "rendered_rows_others", null);
 editor.registerCommand("Test: Rendered Layout", "Probe the row layout", "rendered_rows_layout", null);
 editor.setStatus("Rendered rows plugin loaded");
@@ -243,7 +282,15 @@ fn get_rendered_rows_reports_where_the_gutter_is_in_compose_mode() {
         &["markdown_compose"],
     );
 
-    run(&mut harness, "Toggle Compose", "Toggle Compose", "");
+    harness
+        .send_key(KeyCode::Char('p'), KeyModifiers::CONTROL)
+        .unwrap();
+    harness.wait_for_prompt().unwrap();
+    harness.type_text("Toggle Compose").unwrap();
+    harness.wait_for_screen_contains("Toggle Compose").unwrap();
+    harness
+        .send_key(KeyCode::Enter, KeyModifiers::NONE)
+        .unwrap();
     harness.wait_for_prompt_closed().unwrap();
     // A page narrower than the pane, so it is centred with a margin.
     harness
@@ -298,5 +345,55 @@ fn get_rendered_rows_reports_where_the_gutter_is_in_compose_mode() {
     assert!(
         !report.starts_with("RL gs=0 "),
         "in compose mode the gutter is not at the left edge: {report}"
+    );
+}
+
+#[test]
+fn get_rendered_rows_is_not_confused_by_an_embed_of_the_same_window() {
+    let body: String = (0..30).map(|i| format!("line {i}\n")).collect();
+    let (_dir, mut harness) = setup("lines.txt", &body, &[]);
+
+    run(
+        &mut harness,
+        "Test: Rendered Size",
+        "Probe the active split",
+        "RS ",
+    );
+    let before = status(&harness, "RS ");
+    assert!(
+        before.contains("r0=[line 0"),
+        "the split as drawn: {before}"
+    );
+
+    // A window embed is painted after the frame's own panes and lays the same
+    // leaves out again, at the embed's (smaller) rectangle.
+    run(
+        &mut harness,
+        "Test: Rendered Embed",
+        "Probe under a self embed",
+        "RE ",
+    );
+    let after = status(&harness, "RE ");
+    assert_eq!(
+        after.trim_start_matches("RE "),
+        before.trim_start_matches("RS "),
+        "the split is still drawn where it was; the embed is a copy elsewhere"
+    );
+}
+
+#[test]
+fn get_rendered_rows_answers_the_focused_buffer_group_panel() {
+    let (_dir, mut harness) = setup("plain.txt", "file text\n", &[]);
+
+    run(
+        &mut harness,
+        "Test: Rendered Group",
+        "Probe a buffer group",
+        "RG ",
+    );
+    let report = status(&harness, "RG ");
+    assert!(
+        report == "RG left" || report == "RG right",
+        "the active split is a panel of the focused group, drawn as text: {report}"
     );
 }

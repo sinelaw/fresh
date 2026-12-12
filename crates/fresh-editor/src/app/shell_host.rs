@@ -229,6 +229,14 @@ pub struct PreparedGrid {
     contents: std::collections::HashMap<LeafId, PaneContent>,
 }
 
+impl PreparedGrid {
+    /// The text panes this grid laid out (and settled on their leaves).
+    #[cfg(feature = "plugins")]
+    pub(crate) fn drawn_leaves(&self) -> Vec<LeafId> {
+        self.contents.keys().copied().collect()
+    }
+}
+
 impl<'a> BodyPainter<'a> {
     pub fn new(
         editor: &'a mut Editor,
@@ -561,12 +569,7 @@ fn settle_views(editor: &mut Editor, window: fresh_core::WindowId, prepared: &mu
     if let Some(win) = editor.windows.get(&window) {
         win.clear_carets_except(&settled);
     }
-    // The same set answers `getRenderedRows`: a pane this frame did not draw
-    // has no cells of its own on screen.
-    #[cfg(feature = "plugins")]
-    {
-        editor.drawn_text_panes = Some((window.clone(), settled));
-    }
+
     // **A scroll-synced partner takes the focused pane's column from this
     // layout,** not from the pre-frame placement (see
     // `sync_left_column_after_layout`).

@@ -7,54 +7,73 @@
 //! the cellular-automaton plugin: animate every split, close one, stop).
 //! It must be a no-op instead, like `setSplitRatio` (#2770).
 
-#![cfg(feature = "plugins")]
-
-use crate::common::harness::EditorTestHarness;
-use fresh::services::plugins::api::PluginCommand;
-use fresh_core::SplitId;
+use crate::common::harness::{copy_plugin_lib, EditorTestHarness};
+use crossterm::event::{KeyCode, KeyModifiers};
 use std::fs;
 
-fn snapshot_active_split(harness: &EditorTestHarness) -> Option<usize> {
-    let snapshot_handle = harness.editor().plugin_manager().state_snapshot_handle()?;
-    let snapshot = snapshot_handle.read().ok()?;
-    Some(snapshot.active_split_id)
+const PLUGIN: &str = r#"/// <reference path="./lib/fresh.d.ts" />
+const editor = getEditor();
+
+let remembered: { split: number; buffer: number } | null = null;
+
+globalThis.remember_split = function(): void {
+    remembered = { split: editor.getActiveSplitId(), buffer: editor.getActiveBufferId() };
+    editor.setStatus("REMEMBERED");
+};
+
+globalThis.restore_split = function(): void {
+    if (remembered) editor.setSplitBuffer(remembered.split, remembered.buffer);
+    editor.setStatus("RESTORE SENT");
+};
+
+editor.registerCommand("Test: Remember Split", "Remember the active split", "remember_split", null);
+editor.registerCommand("Test: Restore Split", "Restore the remembered split", "restore_split", null);
+editor.setStatus("Split plugin loaded");
+"#;
+
+/// Run a palette command by its name and wait until the screen shows `done`.
+fn run(harness: &mut EditorTestHarness, query: &str, done: &str) {
+    harness
+        .send_key(KeyCode::Char('p'), KeyModifiers::CONTROL)
+        .unwrap();
+    harness.wait_for_prompt().unwrap();
+    harness.type_text(query).unwrap();
+    harness.render().unwrap();
+    harness
+        .send_key(KeyCode::Enter, KeyModifiers::NONE)
+        .unwrap();
+    harness
+        .wait_until(|h| h.screen_to_string().contains(done))
+        .unwrap();
 }
 
 #[test]
-fn set_split_buffer_on_a_closed_split_does_not_panic() {
-    let temp = tempfile::tempdir().unwrap();
-    let path = temp.path().join("hello.txt");
-    fs::write(&path, "hello split\n").unwrap();
+fn set_split_buffer_on_a_closed_split_does_not_crash() {
+    let temp_dir = tempfile::TempDir::new().unwrap();
+    let project_root = temp_dir.path().join("project_root");
+    fs::create_dir(&project_root).unwrap();
+    let plugins_dir = project_root.join("plugins");
+    fs::create_dir(&plugins_dir).unwrap();
+    copy_plugin_lib(&plugins_dir);
+    fs::write(plugins_dir.join("split_probe.ts"), PLUGIN).unwrap();
+    let file = project_root.join("hello.txt");
+    fs::write(&file, "hello split\n").unwrap();
 
-    let mut harness = EditorTestHarness::new(80, 24).unwrap();
-    harness.editor_mut().open_file(&path).unwrap();
-    harness.tick_and_render().unwrap();
-    let buffer = harness.editor().active_buffer();
-
-    // A second split, whose id a plugin could have kept, then closed.
+    let mut harness =
+        EditorTestHarness::with_config_and_working_dir(160, 24, Default::default(), project_root)
+            .unwrap();
+    harness.open_file(&file).unwrap();
     harness
-        .editor_mut()
-        .dispatch_action_for_tests(fresh::input::keybindings::Action::SplitVertical);
-    harness.tick_and_render().unwrap();
-    let closed = snapshot_active_split(&harness).expect("the new split is active");
-    harness
-        .editor_mut()
-        .dispatch_action_for_tests(fresh::input::keybindings::Action::CloseSplit);
-    harness.tick_and_render().unwrap();
-    let remaining = snapshot_active_split(&harness).expect("one split is left");
-    assert_ne!(remaining, closed, "precondition: the split was closed");
+        .wait_until(|h| h.screen_to_string().contains("Split plugin loaded"))
+        .unwrap();
 
-    // Before the fix this aborted the process via `unreachable!`.
-    harness
-        .editor_mut()
-        .handle_plugin_command(PluginCommand::SetSplitBuffer {
-            split_id: SplitId(closed),
-            buffer_id: buffer,
-        })
-        .expect("setSplitBuffer on a closed split must be a graceful no-op");
-    harness.tick_and_render().unwrap();
+    // A second split, whose id the plugin keeps, then closed by the user.
+    run(&mut harness, "split vert", "Split pane vertically");
+    run(&mut harness, "Test: Remember Split", "REMEMBERED");
+    run(&mut harness, "close split", "Closed split");
 
-    // The editor is still running and showing the file in the split that is left.
-    assert_eq!(snapshot_active_split(&harness), Some(remaining));
+    // Before the fix this aborted the editor ("not found in split tree").
+    run(&mut harness, "Test: Restore Split", "RESTORE SENT");
+    harness.render().unwrap();
     harness.assert_screen_contains("hello split");
 }

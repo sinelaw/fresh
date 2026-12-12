@@ -805,21 +805,27 @@ pub struct ViewportInfo {
 #[ts(export, rename_all = "camelCase")]
 pub struct RenderedCell {
     /// The character drawn in the cell. A double-width character is in the
-    /// first of its two cells; the second cell's `ch` is `""`.
+    /// first of its two cells; the second cell's `ch` is `""`. Hidden text
+    /// reads as `" "`, as it shows.
     pub ch: String,
     /// The colour the character is shown in, or `null` for the terminal's
-    /// default. Reverse video is already applied (this is the colour on
-    /// screen). Palette colours are given as the standard xterm values; a
-    /// terminal with its own palette may show them differently.
+    /// default (with reverse video, its default *background*). Reverse video
+    /// is already applied. Colours are the theme's: palette colours as the
+    /// standard xterm values, and true colours as they are, even when the
+    /// terminal can only show the nearest of 256 or 16 colours, or uses a
+    /// palette of its own.
     #[ts(type = "[number, number, number] | null")]
     pub fg: Option<(u8, u8, u8)>,
-    /// The cell's background colour, or `null` for the terminal's default;
-    /// the same rules as `fg`.
+    /// The cell's background colour, or `null` for the terminal's default
+    /// (with reverse video, its default *foreground*); the same rules as
+    /// `fg`.
     #[ts(type = "[number, number, number] | null")]
     pub bg: Option<(u8, u8, u8)>,
     pub bold: bool,
     pub italic: bool,
     pub underline: bool,
+    pub dim: bool,
+    pub strikethrough: bool,
 }
 
 /// One screen row of a split, as the editor drew it.

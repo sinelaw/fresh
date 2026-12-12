@@ -1807,6 +1807,7 @@ impl JsEditorApi {
             .map_err(|e| fresh_js::Error::new_from_js_message("serialize", "", &e.to_string()))
     }
 
+    #[plugin_api(section = "Splits")]
     /// A split's text area exactly as it is on screen: every cell of every
     /// row, gutter included, with its character and colours, plus the
     /// buffer byte each row starts at.
@@ -1827,9 +1828,11 @@ impl JsEditorApi {
     ///
     /// Resolves to `null` when the split is not drawn in the active window
     /// (hidden behind a maximized split), or not drawn as buffer text (a
-    /// side-by-side diff view, or a panel a plugin draws).
+    /// side-by-side diff view, or a widget panel a plugin draws). A buffer
+    /// group's panels are drawn as text and are answered; with no `splitId`,
+    /// the focused panel is the one read.
     ///
-    /// @param splitId - The split to read; omitted or `null` reads the active split
+    /// @param splitId - The split to read; omitted or `null` reads the active split (in a focused buffer group, its focused panel)
     #[plugin_api(
         async_promise,
         js_name = "getRenderedRows",

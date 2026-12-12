@@ -465,24 +465,30 @@ type RenderedRow = {
 type RenderedCell = {
 	/**
 	* The character drawn in the cell. A double-width character is in the
-	* first of its two cells; the second cell's `ch` is `""`.
+	* first of its two cells; the second cell's `ch` is `""`. Hidden text
+	* reads as `" "`, as it shows.
 	*/
 	ch: string;
 	/**
 	* The colour the character is shown in, or `null` for the terminal's
-	* default. Reverse video is already applied (this is the colour on
-	* screen). Palette colours are given as the standard xterm values; a
-	* terminal with its own palette may show them differently.
+	* default (with reverse video, its default *background*). Reverse video
+	* is already applied. Colours are the theme's: palette colours as the
+	* standard xterm values, and true colours as they are, even when the
+	* terminal can only show the nearest of 256 or 16 colours, or uses a
+	* palette of its own.
 	*/
 	fg: [number, number, number] | null;
 	/**
-	* The cell's background colour, or `null` for the terminal's default;
-	* the same rules as `fg`.
+	* The cell's background colour, or `null` for the terminal's default
+	* (with reverse video, its default *foreground*); the same rules as
+	* `fg`.
 	*/
 	bg: [number, number, number] | null;
 	bold: boolean;
 	italic: boolean;
 	underline: boolean;
+	dim: boolean;
+	strikethrough: boolean;
 };
 /**
 * The latest release's notes. Returned by `editor.releaseNotes()`.
@@ -6469,9 +6475,11 @@ interface EditorAPI {
 	* 
 	* Resolves to `null` when the split is not drawn in the active window
 	* (hidden behind a maximized split), or not drawn as buffer text (a
-	* side-by-side diff view, or a panel a plugin draws).
+	* side-by-side diff view, or a widget panel a plugin draws). A buffer
+	* group's panels are drawn as text and are answered; with no `splitId`,
+	* the focused panel is the one read.
 	* 
-	* @param splitId - The split to read; omitted or `null` reads the active split
+	* @param splitId - The split to read; omitted or `null` reads the active split (in a focused buffer group, its focused panel)
 	*/
 	getRenderedRows(splitId?: number | null): Promise<RenderedPane | null>;
 	/**
