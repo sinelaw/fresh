@@ -781,6 +781,13 @@ interface HookEventMap {
   plugins_loaded: Record<string, never>;
   ready: Record<string, never>;
   focus_gained: Record<string, never>;
+  /**
+   * Whether pictures are drawn in pixels (`editor.terminalDrawsPixels()`)
+   * changed: the terminal answered how it draws images, the session's client
+   * in use changed, or `terminal.graphics` was changed. Read the new value
+   * with `editor.terminalDrawsPixels()`.
+   */
+  terminal_graphics_changed: Record<string, never>;
   authority_changed: { label: string };
   trust_changed: { level: "trusted" | "restricted" | "blocked" };
   /**

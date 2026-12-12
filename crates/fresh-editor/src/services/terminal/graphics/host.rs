@@ -110,29 +110,39 @@ impl GraphicsBackend {
     }
 
     /// [`GraphicsBackend::detect`], told what the terminal answered when it
-    /// was asked ([`GraphicsProbe`]). The answer counts only where the
-    /// environment names no terminal that draws images, nor a choice of its
-    /// own (`FRESH_TERMINAL_GRAPHICS`), nor a multiplexer, which answers for
-    /// itself rather than for the terminal that would draw. So an xterm
-    /// built with sixel, a terminal reached over ssh (its `TERM_PROGRAM`
-    /// left behind) or one Fresh has no name for draws images too.
+    /// was asked ([`GraphicsProbe`]). The answer counts only where
+    /// [`GraphicsBackend::worth_asking`]. So an xterm built with sixel, a
+    /// terminal reached over ssh (its `TERM_PROGRAM` left behind) or one
+    /// Fresh has no name for draws images too.
     pub fn detect_probed(
         get: impl Fn(&str) -> Option<String>,
         probed: Option<GraphicsBackend>,
     ) -> Self {
+        match probed {
+            Some(answer @ (Self::Kitty | Self::Sixel)) if Self::worth_asking(&get) => answer,
+            _ => Self::detect(&get),
+        }
+    }
+
+    /// Whether the terminal's answer to [`GRAPHICS_QUERY`] would decide
+    /// anything: its environment names no terminal that draws images, nor a
+    /// choice of its own (`FRESH_TERMINAL_GRAPHICS`), nor a multiplexer —
+    /// which answers for itself rather than for the terminal that would
+    /// draw, and is still in `TERM` where ssh left its other variables
+    /// behind — and it isn't the Linux console, which draws none.
+    pub fn worth_asking(get: impl Fn(&str) -> Option<String>) -> bool {
         let var = |name: &str| get(name).filter(|v| !v.is_empty());
-        let detected = Self::detect(&get);
-        let unsure = detected == Self::HalfBlocks
+        let term = var("TERM").unwrap_or_default();
+        Self::detect(&get) == Self::HalfBlocks
             && var("FRESH_TERMINAL_GRAPHICS")
                 .and_then(|v| Self::parse(&v))
                 .is_none()
             && var("TMUX").is_none()
             && var("STY").is_none()
-            && var("ZELLIJ").is_none();
-        match probed {
-            Some(answer @ (Self::Kitty | Self::Sixel)) if unsure => answer,
-            _ => detected,
-        }
+            && var("ZELLIJ").is_none()
+            && term != "linux"
+            && !term.starts_with("screen")
+            && !term.starts_with("tmux")
     }
 }
 
@@ -514,33 +524,45 @@ mod tests {
             }
         };
         let xterm = env(&[("TERM", "xterm-256color")]);
-        assert_eq!(GraphicsBackend::detect_probed(&xterm, Some(Sixel)), Sixel);
-        assert_eq!(GraphicsBackend::detect_probed(&xterm, Some(Kitty)), Kitty);
+        assert_eq!(GraphicsBackend::detect_probed(xterm, Some(Sixel)), Sixel);
+        assert_eq!(GraphicsBackend::detect_probed(xterm, Some(Kitty)), Kitty);
         assert_eq!(
-            GraphicsBackend::detect_probed(&xterm, Some(HalfBlocks)),
+            GraphicsBackend::detect_probed(xterm, Some(HalfBlocks)),
             HalfBlocks
         );
-        assert_eq!(GraphicsBackend::detect_probed(&xterm, None), HalfBlocks);
+        assert_eq!(GraphicsBackend::detect_probed(xterm, None), HalfBlocks);
         // A terminal its environment names keeps what it is known for.
         let foot = env(&[("TERM", "foot")]);
-        assert_eq!(GraphicsBackend::detect_probed(&foot, Some(Kitty)), Sixel);
+        assert_eq!(GraphicsBackend::detect_probed(foot, Some(Kitty)), Sixel);
         let kitty = env(&[("TERM", "xterm-kitty")]);
         assert_eq!(
-            GraphicsBackend::detect_probed(&kitty, Some(HalfBlocks)),
+            GraphicsBackend::detect_probed(kitty, Some(HalfBlocks)),
             Kitty
         );
         // A multiplexer answers for itself, and a choice is a choice.
         let tmux = env(&[("TERM", "tmux-256color"), ("TMUX", "/tmp/t,1,0")]);
         assert_eq!(
-            GraphicsBackend::detect_probed(&tmux, Some(Sixel)),
+            GraphicsBackend::detect_probed(tmux, Some(Sixel)),
             HalfBlocks
         );
+        // Nor does a multiplexer ssh left in `TERM`, nor the Linux console.
+        for pairs in [
+            &[("TERM", "screen-256color")][..],
+            &[("TERM", "tmux-256color")],
+            &[("TERM", "linux")],
+        ] {
+            let e = env(pairs);
+            assert!(!GraphicsBackend::worth_asking(e), "{pairs:?}");
+            assert_eq!(GraphicsBackend::detect_probed(e, Some(Sixel)), HalfBlocks);
+        }
+        assert!(GraphicsBackend::worth_asking(xterm));
+        assert!(!GraphicsBackend::worth_asking(kitty));
         let chosen = env(&[
             ("TERM", "xterm"),
             ("FRESH_TERMINAL_GRAPHICS", "half_blocks"),
         ]);
         assert_eq!(
-            GraphicsBackend::detect_probed(&chosen, Some(Sixel)),
+            GraphicsBackend::detect_probed(chosen, Some(Sixel)),
             HalfBlocks
         );
     }

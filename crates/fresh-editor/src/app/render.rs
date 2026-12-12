@@ -656,6 +656,7 @@ impl Editor {
         }
         // `terminal.graphics` may have changed since the last frame.
         self.apply_terminal_graphics_setting();
+        self.tell_plugins_terminal_graphics();
         // Terminal panes are drawn in the theme's terminal colors, and
         // their programs that ask are told them. A host running terminals
         // (the workspace server) is told them too: every client draws its

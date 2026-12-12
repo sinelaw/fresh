@@ -734,6 +734,9 @@ pub struct Editor {
     /// What the outer terminal answered to the graphics query sent when the
     /// editor took the screen (`GRAPHICS_QUERY`).
     pub(crate) graphics_probe: crate::services::terminal::GraphicsProbe,
+    /// Whether the terminal drew pictures in pixels when plugins were last
+    /// told (`terminal_graphics_changed`).
+    pub(crate) plugins_told_draws_pixels: bool,
     /// The window the last frame drew (see the terminal fitting in
     /// `Editor::render`).
     pub(crate) last_framed_window: Option<fresh_core::WindowId>,

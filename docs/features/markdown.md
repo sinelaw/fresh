@@ -98,7 +98,7 @@ TeX, TikZ and Typst blocks are drawn as pictures: the program writes a PNG, whic
 
 How each built-in picture tool reads its block:
 - A ` ```latex ` block holds a formula, in math mode. Lines split with `\\` stack left-aligned.
-- A ` ```tikz ` block holds one or more `tikzpicture` environments, written in full.
+- A ` ```tikz ` block holds one or more `tikzpicture` environments, written in full, drawn side by side.
 - A ` ```typst ` block is Typst markup; `fg` and `bg` name the theme's colors there.
 
 In a terminal that shows neither kitty graphics nor sixel, a picture is drawn in colored half blocks, two pixels to a cell. A plot or a diagram still reads, its lines kept in their own color, but a formula is too fine for that. So the TeX formula tool requires `pixels`, and there `utftex` draws ` ```latex ` blocks as text instead.
@@ -143,7 +143,7 @@ The arguments, `then` and the template can use these placeholders:
 | Placeholder | Replaced with |
 |---|---|
 | `{file}` | a file holding the block's text (its template filled in), named with the language as its extension |
-| `{source}` | the block's text itself |
+| `{source}` | in a template, the block's text; in an argument, what `{file}` holds (the template filled in, where there is one) |
 | `{width}` | the number of columns available |
 | `{lang}` | the block's language, as written after the fence |
 | `{out}`, `{dir}` | for a `png` tool: the PNG to write, and the directory the tool runs in. `{file}` and `{out}` are names in `{dir}`. |
@@ -189,6 +189,7 @@ Use [`mmaid`](https://github.com/aaronsb/mmaid-go) for Mermaid instead, and stop
 The setting older versions used, `renderers` (a command per language), is still read as it was:
 - An entry there is its language's only tool, unless `renderer_languages` lists other tools for the language.
 - A language it drew by default (`mermaid`, `math`, `latex`, `katex`, `image`) that your map leaves out stays off, as it did when that map replaced the defaults.
+- A `png` entry is given `{file}` and `{out}` as whole paths and runs where Fresh runs, as before, rather than in `{dir}`.
 :::
 
 A command not on your `PATH` can be given by its full path, e.g. `"command": "/opt/tools/bin/utftex"`. Put `--` before `{source}` when the tool takes options, as the built-in ones do, so a formula starting with `-` is not read as one.

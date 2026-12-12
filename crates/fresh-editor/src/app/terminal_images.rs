@@ -940,6 +940,18 @@ impl crate::app::Editor {
         self.detect_terminal_graphics();
     }
 
+    /// [`Self::configure_terminal_graphics`] for a session's client, whose
+    /// own terminal answered the graphics query (`probe`): a session's
+    /// clients each have their own terminal, and the one in use decides.
+    pub fn configure_client_terminal_graphics(
+        &mut self,
+        get_env: impl Fn(&str) -> Option<String>,
+        probe: crate::services::terminal::GraphicsProbe,
+    ) {
+        self.graphics_probe = probe;
+        self.configure_terminal_graphics(get_env);
+    }
+
     /// Choose how images are drawn on the outer terminal from its environment
     /// and its answer to the graphics query.
     fn detect_terminal_graphics(&mut self) {
@@ -963,18 +975,40 @@ impl crate::app::Editor {
         use fresh_input_parser::Event as Ev;
         match event {
             Ev::KittyGraphics(reply) => self.graphics_probe.kitty_reply(reply.id, reply.ok),
-            Ev::DeviceAttributes(attributes) => {
-                if self.graphics_probe.device_attributes(attributes) {
-                    tracing::info!(
-                        "Terminal answered the graphics query: {:?}",
-                        self.graphics_probe.answer()
-                    );
-                    if self.outer_terminal_graphics {
-                        self.detect_terminal_graphics();
-                    }
+            Ev::DeviceAttributes(attributes)
+                if self.graphics_probe.device_attributes(attributes) =>
+            {
+                tracing::info!(
+                    "Terminal answered the graphics query: {:?}",
+                    self.graphics_probe.answer()
+                );
+                if self.outer_terminal_graphics {
+                    self.detect_terminal_graphics();
                 }
             }
             _ => {}
+        }
+    }
+
+    /// Fire `terminal_graphics_changed` when whether pictures are drawn in
+    /// pixels changed since plugins were last told: a plugin that chose how
+    /// to draw by it (a formula as a picture or as text) draws again.
+    pub(crate) fn tell_plugins_terminal_graphics(&mut self) {
+        let pixels = self.active_window().resources.graphics_host.draws_pixels();
+        if pixels == self.plugins_told_draws_pixels {
+            return;
+        }
+        self.plugins_told_draws_pixels = pixels;
+        #[cfg(feature = "plugins")]
+        {
+            if !self.plugin_manager.read().unwrap().is_active() {
+                return;
+            }
+            self.update_plugin_state_snapshot();
+            self.plugin_manager.read().unwrap().run_hook(
+                "terminal_graphics_changed",
+                crate::services::plugins::hooks::HookArgs::TerminalGraphicsChanged {},
+            );
         }
     }
 
