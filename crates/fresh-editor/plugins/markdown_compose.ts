@@ -1175,19 +1175,27 @@ function wrappedRows(text: string, width: number, fg?: TokenColor): ToolRow[] {
 }
 
 /** The most rows of what a check printed that are shown; a tool that says
- * more (Lean's `grind` lists every fact it tried) ends in a count of the rest. */
+ * more ends in a count of the rest. */
 const CHECK_REPORT_ROWS = 10;
 
 /** The rows a check's result draws under its block's divider: what the tool
  * printed (its messages naming lines of the document, whose first body line
- * is `firstLine`, 1-based), at most `CHECK_REPORT_ROWS` of them, and the
- * verdict. */
+ * is `firstLine`, 1-based, each without the lines that follow it), at most
+ * `CHECK_REPORT_ROWS` of them, and the verdict. */
 function checkReportRows(result: CheckResult, command: string, firstLine: number, width: number): ToolRow[] {
   const rows: ToolRow[] = [];
   const at = new RegExp(`${FILE_MARK}:(\\d+):(\\d+):\\s*`, "g");
   let warned = false;
+  // Lines after a message about the block (Lean's goals and hypotheses, a
+  // compiler's excerpt) are its details: only the message itself is shown.
+  let inDetails = false;
   for (const raw of result.output.replace(/\r/g, "").replace(/\s+$/, "").split("\n")) {
     if (raw.trim() === "" && rows.length === 0) continue;
+    at.lastIndex = 0;
+    const located = at.test(raw);
+    if (!located && inDetails) continue;
+    inDetails = located;
+    at.lastIndex = 0;
     const line = raw
       .replace(at, (_m, l: string) => `${editor.t("check.line", { line: String(firstLine + Number(l) - 1) })}: `)
       .split(FILE_MARK).join("");

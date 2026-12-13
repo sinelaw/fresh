@@ -104,10 +104,10 @@ See [Workspace Trust](./workspace-trust.md).
 ### Checks
 
 A tool whose `output` is `check` doesn't draw the block; it checks it, the way a compiler or a proof checker does. The block stays code, highlighted as its language, and under it, in its frame below a divider naming the program (`├─ lean ──┤`), go:
-- what the program printed. A message about the block's file names the line of the document instead: `line 23: error: unsolved goals`. Errors show in red and warnings in yellow. Past 10 rows the rest is counted (`… 37 more lines`), not shown.
+- what the program printed. A message about the block's file names the line of the document instead: `line 23: error: unsolved goals`. Only the message's own line is shown, not the lines after it (Lean's goals and hypotheses); the language server has those. Errors show in red and warnings in yellow. Past 10 rows the rest is counted (`… 7 more lines`), not shown.
 - the verdict, from the program's exit status: `✓ lean: no problems`; `⚠ lean: passed, with warnings` when it passed but printed a warning; `✗ lean found problems` when it failed.
 
-The built-in `lean` tool runs `lean` on the block, so a ` ```lean ` block shows what each `#eval` prints, and where a proof is unfinished, the goals left to prove. It checks the block on its own, with Lean's core library: an `import` of Mathlib or of your project's modules isn't found. Put the cursor in the block to edit it; it is checked again when the cursor leaves.
+The built-in `lean` tool runs `lean` on the block, so a ` ```lean ` block shows what each `#eval` prints, and which line of a proof fails. It checks the block on its own, with Lean's core library: an `import` of Mathlib or of your project's modules isn't found. Put the cursor in the block to edit it; it is checked again when the cursor leaves.
 
 ### Pictures
 
