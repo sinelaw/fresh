@@ -1174,15 +1174,20 @@ function wrappedRows(text: string, width: number, fg?: TokenColor): ToolRow[] {
   return rows;
 }
 
-/** The rows a check's result draws under its block: a blank row, what the
- * tool printed (its messages naming lines of the document, whose first body
- * line is `firstLine`, 1-based), and the verdict. */
+/** The most rows of what a check printed that are shown; a tool that says
+ * more (Lean's `grind` lists every fact it tried) ends in a count of the rest. */
+const CHECK_REPORT_ROWS = 10;
+
+/** The rows a check's result draws under its block's divider: what the tool
+ * printed (its messages naming lines of the document, whose first body line
+ * is `firstLine`, 1-based), at most `CHECK_REPORT_ROWS` of them, and the
+ * verdict. */
 function checkReportRows(result: CheckResult, command: string, firstLine: number, width: number): ToolRow[] {
-  const rows: ToolRow[] = [EMPTY_ROW];
+  const rows: ToolRow[] = [];
   const at = new RegExp(`${FILE_MARK}:(\\d+):(\\d+):\\s*`, "g");
   let warned = false;
   for (const raw of result.output.replace(/\r/g, "").replace(/\s+$/, "").split("\n")) {
-    if (raw.trim() === "" && rows.length === 1) continue;
+    if (raw.trim() === "" && rows.length === 0) continue;
     const line = raw
       .replace(at, (_m, l: string) => `${editor.t("check.line", { line: String(firstLine + Number(l) - 1) })}: `)
       .split(FILE_MARK).join("");
@@ -1191,7 +1196,12 @@ function checkReportRows(result: CheckResult, command: string, firstLine: number
     warned ||= warning;
     rows.push(...wrappedRows(line, width, error ? "LightRed" : warning ? "Yellow" : undefined));
   }
-  if (rows.length > 1) rows.push(EMPTY_ROW);
+  if (rows.length > CHECK_REPORT_ROWS) {
+    const more = rows.length - (CHECK_REPORT_ROWS - 1);
+    rows.splice(CHECK_REPORT_ROWS - 1);
+    rows.push(...wrappedRows(editor.t("check.more", { count: String(more) }), width, "DarkGray"));
+  }
+  if (rows.length > 0) rows.push(EMPTY_ROW);
   const [key, fg] = !result.passed
     ? ["check.failed", "LightRed"]
     : warned ? ["check.warnings", "Yellow"] : ["check.passed", "LightGreen"];
@@ -5420,7 +5430,7 @@ editor.on("lines_changed", (data) => {
   // Blocks that stay code with rows under them (a check's report, or a note
   // that the folder isn't trusted), and those blocks' ranges: the rows go when
   // the cursor enters, so the source reads as typed.
-  const notes: Array<{ sb: SpecialBlock; rows: ToolRow[] }> = [];
+  const notes: Array<{ sb: SpecialBlock; label: string; rows: ToolRow[] }> = [];
   const belowBlocks: Array<{ start: number; end: number }> = [];
   {
     let currentSpecial: {
@@ -5519,7 +5529,7 @@ editor.on("lines_changed", (data) => {
           belowBlocks.push({ start, end });
           if (cursorIn) return false;
           if (waiting) {
-            notes.push({ sb, rows: wrappedRows(
+            notes.push({ sb, label: commandName(waiting.tool.command), rows: wrappedRows(
               editor.t("check.untrusted", { command: commandName(waiting.tool.command) }),
               innerWidth, "DarkGray",
             ) });
@@ -5527,7 +5537,7 @@ editor.on("lines_changed", (data) => {
           }
           const result = checkResult(sb.lang, check!, source, innerWidth, redraw);
           if (result) {
-            notes.push({ sb, rows: checkReportRows(
+            notes.push({ sb, label: commandName(check!.tool.command), rows: checkReportRows(
               result, commandName(check!.tool.command), sb.openLine.line_number + 2, innerWidth,
             ) });
           }
@@ -5951,13 +5961,19 @@ editor.on("lines_changed", (data) => {
   // Under a block that stays code, inside its frame: a check's report, or the
   // note that its tool waits for the folder to be trusted.
   rangesForBuf.push(...belowBlocks);
-  for (const { sb, rows } of notes) {
+  for (const { sb, label, rows } of notes) {
     const blockMeasure = Math.max(4, measure - sb.blockIndent);
+    // A divider naming the tool sets what it said apart from the code.
+    editor.addVirtualLine(
+      data.buffer_id, sb.closeLine.byte_start,
+      " ".repeat(sb.blockIndent) + buildCodeFrameLineWithLabel(blockMeasure, "├", "┤", label),
+      codeFrameStyle, true, CHECK_NS, 0,
+    );
     rows.forEach((content, i) => {
       const row = buildDiagramRow(content, blockMeasure, sb.blockIndent);
       editor.addVirtualLine(
         data.buffer_id, sb.closeLine.byte_start, row.text,
-        { ...codeFrameStyle, textOverlays: row.overlays }, true, CHECK_NS, i,
+        { ...codeFrameStyle, textOverlays: row.overlays }, true, CHECK_NS, i + 1,
       );
     });
   }
