@@ -23,6 +23,10 @@ pub enum GraphicsBackend {
     Sixel = 2,
     /// Sent to the outer terminal as kitty graphics placements.
     Kitty = 3,
+    /// Drawn by the window Fresh renders into (the GUI): the frame hands
+    /// the visible pieces over as pixels and the frontend paints them over
+    /// the cells (the GUI's `frame_images`).
+    Frontend = 4,
 }
 
 /// Whether a program asking if the terminal can show images (a kitty
@@ -53,6 +57,7 @@ impl GraphicsBackend {
             0 => Self::Off,
             2 => Self::Sixel,
             3 => Self::Kitty,
+            4 => Self::Frontend,
             _ => Self::HalfBlocks,
         }
     }
@@ -349,7 +354,7 @@ impl GraphicsHost {
                 ImageAdvertising::Never => false,
                 ImageAdvertising::Auto => matches!(
                     self.backend(),
-                    GraphicsBackend::Kitty | GraphicsBackend::Sixel
+                    GraphicsBackend::Kitty | GraphicsBackend::Sixel | GraphicsBackend::Frontend
                 ),
             }
     }

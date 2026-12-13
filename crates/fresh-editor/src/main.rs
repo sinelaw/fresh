@@ -1876,6 +1876,12 @@ fn initialize_app(args: &Args) -> AnyhowResult<SetupState> {
 
     let original_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |panic| {
+        // Caught where it happens, as an error (a decoder fed a bad image):
+        // the editor goes on, so its terminal is left as it is.
+        if fresh::services::contained_panic::is_contained() {
+            tracing::error!("contained panic: {panic}");
+            return;
+        }
         terminal_modes::emergency_cleanup();
         original_hook(panic);
     }));
@@ -7783,49 +7789,7 @@ where
             continue;
         }
 
-        // Active animations force a render every FRAME_DURATION.
-        // Same for an in-flight LSP `$/progress` — the status-bar
-        // spinner is wall-clock-derived (see
-        // `lsp_status::compose_lsp_status`) and needs a periodic
-        // re-render to advance even when no other event fires.
-        // `take_settle_frame` is the frame owed after the last effect retires:
-        // that frame was the effect's own composite (a slide's final position,
-        // a fade's last step), and with `is_active` already false nothing else
-        // would ask for the frame that paints the true content underneath.
-        let animations_active = editor.active_window().animations.is_active()
-            || editor.active_window_mut().animations.take_settle_frame();
-        let lsp_progress_active = editor.active_window().has_active_lsp_progress();
-        // Same for a wheel gesture still walking its lines: each frame
-        // hands over the next one.
-        let wheel_scroll_active = editor.has_pending_wheel_scroll() || editor.has_drag_autoscroll();
-        if animations_active || lsp_progress_active || wheel_scroll_active {
-            needs_render = true;
-        }
-
-        // Every other time-driven effect asks for its frame through
-        // `next_periodic_redraw_deadline` (the occurrence highlight's
-        // debounce, the async-paste fallback, a parked macro replay, ...).
-        // A deadline owes exactly one frame: the first one to begin at or
-        // after it. Once that frame has begun the deadline is served, whether
-        // or not its source cleared it — the occurrence-highlight debounce of
-        // a buffer that was switched away from before it fired is cleared
-        // only when that buffer next renders, and treating it as owed until
-        // then redrew every frame.
-        let periodic_deadline = |editor: &Editor, last_render_started: Instant| {
-            editor
-                .next_periodic_redraw_deadline()
-                .filter(|deadline| *deadline > last_render_started)
-        };
-        if periodic_deadline(editor, last_render_started)
-            .is_some_and(|deadline| Instant::now() >= deadline)
-        {
-            needs_render = true;
-        }
-
-        // Terminal tabs auto-name from the foreground process (tmux-style);
-        // poll on an interval so a command that starts/exits while the UI is
-        // idle is reflected without waiting for an unrelated event.
-        if editor.terminal_titles_need_poll() {
+        if editor.owes_frame(last_render_started) {
             needs_render = true;
         }
 
@@ -7915,7 +7879,7 @@ where
             // with a zero timeout until the deadline arrived — a full core for
             // the 150 ms of every occurrence-highlight debounce, i.e. after
             // every cursor move onto a word. Mirrors the daemon loop.
-            if let Some(deadline) = periodic_deadline(editor, last_render_started) {
+            if let Some(deadline) = editor.owed_redraw_deadline(last_render_started) {
                 let until_next_frame = FRAME_DURATION.saturating_sub(last_render.elapsed());
                 let until_deadline = deadline.saturating_duration_since(Instant::now());
                 timeout = timeout.min(until_deadline.max(until_next_frame));

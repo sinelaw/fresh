@@ -737,6 +737,10 @@ pub struct Editor {
     /// Whether the terminal drew pictures in pixels when plugins were last
     /// told (`terminal_graphics_changed`).
     pub(crate) plugins_told_draws_pixels: bool,
+    /// Whether the window frames are drawn into paints images itself (the
+    /// GUI), which `configure_frontend_graphics` says: images go to it as
+    /// pixels ([`GraphicsBackend::Frontend`](crate::services::terminal::GraphicsBackend)).
+    pub(crate) frontend_graphics: bool,
     /// The window the last frame drew (see the terminal fitting in
     /// `Editor::render`).
     pub(crate) last_framed_window: Option<fresh_core::WindowId>,

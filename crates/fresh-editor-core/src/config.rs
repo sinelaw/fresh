@@ -1350,10 +1350,12 @@ pub struct EditorConfig {
     pub rainbow_indentation: bool,
 
     /// Draw images in buffers with an external program that shows pictures
-    /// in kitty (by default `kitten icat`): an image on a line of its own in
-    /// Markdown compose view, and an image file opened as its picture. Off:
-    /// no program is run, the Markdown line names the image, and image files
-    /// open as their bytes. Images that programs in terminals show are not
+    /// in kitty (by default `kitten icat`) where the editor can't read them
+    /// itself (it reads PNG, GIF, JPEG, WebP and BMP, which need no
+    /// program): an image on a line of its own in Markdown compose view, and
+    /// an image file opened as its picture. Off: no program is run, the
+    /// Markdown line names an image it can't read, and such image files open
+    /// as their bytes. Images that programs in terminals show are not
     /// affected (`terminal.kitty_graphics`). Off by default: it runs a
     /// program on files a document points to. Default: false
     #[serde(default)]

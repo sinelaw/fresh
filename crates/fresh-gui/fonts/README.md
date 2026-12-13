@@ -1,0 +1,31 @@
+# Embedded font
+
+`JetBrainsMonoNLNerdFontMono-Regular.ttf` is JetBrains Mono NL 2.304 (the
+upstream build without programming ligatures) as patched by Nerd Fonts 3.4.0
+("Nerd Font Mono": the icons are one cell wide), unmodified, from the
+`JetBrainsMono` archive of the Nerd Fonts 3.4.0 release
+(<https://github.com/ryanoasis/nerd-fonts/releases/tag/v3.4.0>).
+
+- The font is under the SIL Open Font License 1.1: `LICENSE-OFL.txt`.
+- Nerd Fonts (the patcher) is under the MIT license: `LICENSE-NerdFonts-MIT.txt`.
+  The icon sets it adds carry their own licenses, listed at
+  <https://github.com/ryanoasis/nerd-fonts/blob/v3.4.0/license-audit.md>.
+
+No ligatures, because `ratatui-wgpu` draws each glyph clipped to its own cell:
+a ligature's glyph reaches back over the cell before it, and that half was
+lost (`::`, `//`, `#[` lost their first character).
+
+# Fallback font
+
+`FreeMonoFallback.ttf` is GNU FreeFont's FreeMono (svn r4273, 2021, from
+Debian's `fonts-freefont-ttf_20211204+svn4273-2`), cut down by
+`subset_fallback.py` to the 5,559 characters the main font lacks: symbols
+terminal programs print (U+23F5 ⏵, U+273B ✻, U+23BF ⎿, ★, ✔, ⏸ …), which
+were drawn as a box. Monospaced and no narrower for its height than the main
+font, so it leaves the cell size alone.
+
+- GNU FreeFont is under the GNU GPL version 3 or later, with the font
+  exception: `LICENSE-FreeFont.txt`. Its sources (FontForge `.sfd`) are in
+  Debian's `fonts-freefont` source package and GNU's repository
+  (<https://savannah.gnu.org/projects/freefont/>); `subset_fallback.py` is
+  the change made here.

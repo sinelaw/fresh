@@ -69,8 +69,8 @@ pub(crate) fn paint_pane_images(
         || match backend {
             GraphicsBackend::Kitty => false,
             // Sixel is drawn in pixels: without the real cell size it would
-            // come out the wrong size.
-            GraphicsBackend::Sixel => host.cell_size().is_none(),
+            // come out the wrong size. So is what a frontend draws.
+            GraphicsBackend::Sixel | GraphicsBackend::Frontend => host.cell_size().is_none(),
             _ => true,
         };
     for draw in draws {
@@ -130,6 +130,27 @@ fn paint_placeholder_cells(buf: &mut Buffer, draw: &ImageDraw, host: &GraphicsHo
         target.underline_color = rgb(p);
         target.modifier = Modifier::empty();
     }
+}
+
+/// The backgrounds of the cells under a piece (row by row), for a frontend
+/// that draws an image under text (`z < 0`) in pixels: in each cell, the
+/// image goes over the background and under whatever else the frame drew
+/// there (text), as kitty draws it. A reversed cell's background is drawn
+/// in its foreground color. (Only the colors reach the frontend: a reversed
+/// cell with the default foreground reads as the default background, and
+/// hides the image there.)
+fn cell_backgrounds(buf: &Buffer, draw: &ImageDraw) -> Vec<Color> {
+    cells_of(draw)
+        .map(|p| {
+            buf.cell(p).map_or(Color::Reset, |c| {
+                if c.modifier.contains(Modifier::REVERSED) {
+                    c.fg
+                } else {
+                    c.bg
+                }
+            })
+        })
+        .collect()
 }
 
 /// The cells a (clipped, frame-positioned) piece covers, row by row.
@@ -357,6 +378,10 @@ pub(crate) struct ImageCompositor {
     /// whether one is ready to go now is read off it when asked
     /// ([`Self::wants_frame`]), never remembered.
     ahead: Vec<Weak<ImageData>>,
+    /// The last finished frame's uncovered pieces, for a frontend that draws
+    /// them itself ([`GraphicsBackend::Frontend`]); one under text with the
+    /// backgrounds of its cells ([`cell_backgrounds`]).
+    frontend: Vec<(ImageDraw, Option<Vec<Color>>)>,
 }
 
 /// Up to how much of an outer kitty Fresh fills with images sent ahead of
@@ -518,6 +543,21 @@ impl ImageCompositor {
         let virtuals = std::mem::take(&mut self.virtuals);
         self.last_shown.clone_from(&pieces);
         self.last_virtuals.clone_from(&virtuals);
+        if host.backend() == GraphicsBackend::Frontend {
+            // The frontend draws them: nothing goes to a terminal. In the
+            // order to draw them: lowest z first, so higher ones go over.
+            self.frontend = pieces
+                .into_iter()
+                .map(|(_, draw)| {
+                    let under = (draw.z < 0).then(|| cell_backgrounds(buf, &draw));
+                    (draw, under)
+                })
+                .collect();
+            self.frontend.sort_by_key(|(draw, _)| draw.z);
+            return Vec::new();
+        }
+        // Not drawn by a frontend any more: let go of the images it held.
+        self.frontend.clear();
         let (kitty, sixel): (&[_], &[_]) = match host.backend() {
             GraphicsBackend::Kitty => (&pieces, &[]),
             GraphicsBackend::Sixel => (&[], &pieces),
@@ -538,6 +578,13 @@ impl ImageCompositor {
         wrapped.extend(out);
         wrapped.extend_from_slice(b"\x1b8");
         wrapped
+    }
+
+    /// The last finished frame's uncovered pieces, in frame cells, for a
+    /// frontend that draws them itself (the GUI's `frame_images`), lowest z
+    /// first; one under text with the backgrounds of its cells, row by row.
+    pub(crate) fn frontend_pieces(&self) -> &[(ImageDraw, Option<Vec<Color>>)] {
+        &self.frontend
     }
 
     /// Delete everything Fresh put on the outer terminal, for when it exits.
@@ -1012,6 +1059,17 @@ impl crate::app::Editor {
         }
     }
 
+    /// Frames are drawn into a window that paints images itself (the GUI),
+    /// with cells `cell_w` × `cell_h` pixels: terminal programs' images (and
+    /// buffer pictures) are handed to it as pixels each frame
+    /// (`ImageCompositor::frontend_pieces`) instead of drawn as half blocks.
+    /// Call again when the cell size changes.
+    pub fn configure_frontend_graphics(&mut self, cell_w: u16, cell_h: u16) {
+        self.frontend_graphics = true;
+        self.graphics_host.set_cell_size(cell_w, cell_h);
+        self.apply_terminal_graphics_setting();
+    }
+
     /// Apply the `terminal` image settings (`graphics` over what was
     /// detected, `kitty_graphics`, `advertise_image_support`). Run every
     /// frame, so a changed setting takes effect at once.
@@ -1021,6 +1079,10 @@ impl crate::app::Editor {
         use crate::services::terminal::{GraphicsBackend as B, ImageAdvertising};
         let terminal = &self.config.terminal;
         let choice = match terminal.graphics {
+            // The window draws pixels itself: any real-image choice means
+            // that; half blocks stay half blocks.
+            T::HalfBlocks if self.frontend_graphics => Some(B::HalfBlocks),
+            _ if self.frontend_graphics => Some(B::Frontend),
             // Nothing would send images anywhere: draw them in the cells.
             _ if !self.outer_terminal_graphics => Some(B::HalfBlocks),
             T::Auto => None,
@@ -1116,6 +1178,112 @@ mod tests {
         cover(&mut buf);
         comp.collect(&buf, host);
         String::from_utf8_lossy(&comp.finish_frame(&buf, host)).into_owned()
+    }
+
+    /// A reversed cell is drawn in its foreground color.
+    #[test]
+    fn a_reversed_cells_background_is_its_foreground() {
+        let mut buf = Buffer::empty(Rect::new(0, 0, 2, 1));
+        buf[(0, 0)].set_bg(Color::Blue).set_fg(Color::Red);
+        buf[(1, 0)]
+            .set_bg(Color::Blue)
+            .set_fg(Color::Red)
+            .modifier
+            .insert(Modifier::REVERSED);
+        let under = cell_backgrounds(&buf, &draw(image(20, 20), (0, 0), (2, 1)));
+        assert_eq!(under, vec![Color::Blue, Color::Red]);
+    }
+
+    /// Pieces a frontend draws itself: nothing is written for a terminal,
+    /// and the frame's uncovered pieces are kept for it, in frame cells.
+    #[test]
+    fn a_frontend_gets_the_uncovered_pieces_and_no_bytes() {
+        let host = host(GraphicsBackend::Frontend);
+        let mut comp = ImageCompositor::default();
+        let img = image(40, 40);
+        assert_eq!(frame(&host, &mut comp, &img, |_| {}), "");
+        let pieces = comp.frontend_pieces();
+        assert_eq!(pieces.len(), 1);
+        let (piece, under) = &pieces[0];
+        assert_eq!((piece.at, piece.part), ((2, 1), [0, 0, 4, 2]));
+        assert_eq!(*under, None, "over text: no background to match");
+
+        // A popup over one cell of it: the pieces leave that cell out.
+        assert_eq!(
+            frame(&host, &mut comp, &img, |buf| {
+                buf[(3, 1)].set_symbol("#");
+            }),
+            ""
+        );
+        let cells: Vec<(i32, i32)> = comp
+            .frontend_pieces()
+            .iter()
+            .flat_map(|(d, _)| {
+                let [_, _, cols, rows] = d.part;
+                let at = d.at;
+                (0..i32::from(rows))
+                    .flat_map(move |r| (0..i32::from(cols)).map(move |c| (at.0 + c, at.1 + r)))
+            })
+            .collect();
+        assert_eq!(cells.len(), 7, "{cells:?}");
+        assert!(!cells.contains(&(3, 1)));
+    }
+
+    /// Under text, a piece goes with the background of each of its cells,
+    /// for the frontend to draw the image over them and under the text.
+    #[test]
+    fn an_image_under_text_carries_its_cells_backgrounds() {
+        let host = host(GraphicsBackend::Frontend);
+        let mut comp = ImageCompositor::default();
+        let img = image(40, 40);
+        let mut buf = Buffer::empty(Rect::new(0, 0, 20, 6));
+        let pane_bg = Color::Rgb(10, 20, 30);
+        for y in 1..3 {
+            for x in 2..6 {
+                buf[(x, y)].set_bg(pane_bg);
+            }
+        }
+        buf[(2, 1)].set_symbol("$").set_bg(Color::Rgb(200, 0, 0));
+        let mut d = draw(img.clone(), (0, 0), (4, 2));
+        d.z = -1;
+        paint_pane_images(&mut buf, Rect::new(2, 1, 10, 4), vec![d], &host, true, None);
+        comp.collect(&buf, &host);
+        assert!(comp.finish_frame(&buf, &host).is_empty());
+        let red = Color::Rgb(200, 0, 0);
+        assert_eq!(
+            comp.frontend_pieces()[0].1,
+            Some(vec![
+                red, pane_bg, pane_bg, pane_bg, pane_bg, pane_bg, pane_bg, pane_bg
+            ])
+        );
+        // Over text: none.
+        let mut over = draw(img.clone(), (0, 0), (4, 2));
+        over.z = 0;
+        host.take_painted();
+        paint_pane_images(
+            &mut buf,
+            Rect::new(2, 1, 10, 4),
+            vec![over],
+            &host,
+            true,
+            None,
+        );
+        comp.collect(&buf, &host);
+        assert!(comp.finish_frame(&buf, &host).is_empty());
+        assert_eq!(comp.frontend_pieces()[0].1, None);
+    }
+
+    /// Leaving the frontend backend lets go of the pieces it was handed.
+    #[test]
+    fn leaving_the_frontend_backend_drops_its_pieces() {
+        let host = host(GraphicsBackend::Frontend);
+        let mut comp = ImageCompositor::default();
+        let img = image(40, 40);
+        frame(&host, &mut comp, &img, |_| {});
+        assert_eq!(comp.frontend_pieces().len(), 1);
+        host.set_backend(GraphicsBackend::HalfBlocks);
+        frame(&host, &mut comp, &img, |_| {});
+        assert!(comp.frontend_pieces().is_empty());
     }
 
     #[test]

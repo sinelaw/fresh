@@ -2222,7 +2222,7 @@ pub struct ImageCapture {
     pub cell: [u16; 2],
 }
 
-/// A PNG file on the server's own computer as a picture (a plugin's
+/// An image file on the server's own computer as a picture (a plugin's
 /// `loadImageFile`): at most `cols` × `rows` cells of `cell` pixels (width,
 /// height), at its own size when it fits there, else scaled down to fit.
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
