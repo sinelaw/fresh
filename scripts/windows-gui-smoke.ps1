@@ -28,18 +28,8 @@ New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 $OutDir = (Resolve-Path $OutDir).Path
 $Exe = (Resolve-Path $Exe).Path
 
-# Bitmap/Graphics live in System.Drawing on Windows PowerShell (.NET
-# Framework) but in System.Drawing.Common (+ Primitives for Size) on
-# PowerShell 7 (.NET).
-$drawing = if ($PSVersionTable.PSEdition -eq 'Core') {
-    @('System.Drawing.Common', 'System.Drawing.Primitives')
-} else {
-    @('System.Drawing')
-}
-Add-Type -ReferencedAssemblies $drawing -TypeDefinition @"
+Add-Type -TypeDefinition @"
 using System;
-using System.Drawing;
-using System.Drawing.Imaging;
 using System.Runtime.InteropServices;
 
 public static class W {
@@ -93,22 +83,30 @@ public static class W {
         SendMessageW(h, WM_NCMOUSEMOVE, new IntPtr(code), Pack(p.X, p.Y));
     }
 
-    public static void Shot(IntPtr h, string path) {
-        RECT r;
-        GetWindowRect(h, out r);
-        int w = r.Right - r.Left, ht = r.Bottom - r.Top;
-        if (w <= 0 || ht <= 0) return;
-        using (var b = new Bitmap(w, ht)) {
-            using (var g = Graphics.FromImage(b)) {
-                g.CopyFromScreen(r.Left, r.Top, 0, 0, new Size(w, ht));
-            }
-            b.Save(path, ImageFormat.Png);
-        }
-    }
 }
 "@
 
 [W]::PerMonitorAware()
+
+# Screenshots in script rather than in the compiled type: System.Drawing's
+# compile-time references differ between Windows PowerShell and PowerShell 7
+# (System.Drawing.Common pulls in private GDI+ assemblies), while loading it
+# at run time works on both. A failed screenshot only warns.
+Add-Type -AssemblyName System.Drawing
+function Shot([IntPtr]$h, [string]$path) {
+    try {
+        $r = New-Object W+RECT
+        [W]::GetWindowRect($h, [ref]$r) | Out-Null
+        $w = $r.Right - $r.Left; $ht = $r.Bottom - $r.Top
+        if ($w -le 0 -or $ht -le 0) { return }
+        $b = New-Object System.Drawing.Bitmap $w, $ht
+        $g = [System.Drawing.Graphics]::FromImage($b)
+        $g.CopyFromScreen($r.Left, $r.Top, 0, 0, $b.Size)
+        $b.Save($path, [System.Drawing.Imaging.ImageFormat]::Png)
+        $g.Dispose(); $b.Dispose()
+    }
+    catch { Write-Warning "screenshot $path failed: $_" }
+}
 
 $HT = @{ 1 = 'CLIENT'; 2 = 'CAPTION'; 8 = 'MINBUTTON'; 9 = 'MAXBUTTON'; 12 = 'TOP'; 13 = 'TOPLEFT'; 14 = 'TOPRIGHT'; 20 = 'CLOSE' }
 function Name([int]$code) { if ($HT.ContainsKey($code)) { $HT[$code] } else { "$code" } }
@@ -182,13 +180,13 @@ $maxX = $cw - 1 - [Array]::IndexOf($row, 9)
 $minX = $cw - 1 - [Array]::IndexOf($row, 8)
 Write-Host "  minimize at x=$minX, maximize at x=$maxX, close at x=$closeX"
 
-[W]::Shot($h, (Join-Path $OutDir 'integrated.png'))
+Shot $h (Join-Path $OutDir 'integrated.png')
 
 # Hover the close button (informational: the real cursor is elsewhere, so the
 # system may report a leave straight away).
 [W]::NcHover($h, $closeX, $yc, 20)
 Start-Sleep -Milliseconds 150
-[W]::Shot($h, (Join-Path $OutDir 'integrated-hover-close.png'))
+Shot $h (Join-Path $OutDir 'integrated-hover-close.png')
 
 # Maximize through the caption button, as a click would.
 [W]::NcClick($h, $maxX, $yc, 9)
@@ -197,7 +195,7 @@ Check ([W]::IsZoomed($h)) "clicking the maximize button maximizes"
 $origin = [W]::ToScreen($h, 0, 0)
 Write-Host "  maximized client origin: ($($origin.X),$($origin.Y))"
 Check ($origin.Y -ge 0) "a maximized window keeps its first row on screen"
-[W]::Shot($h, (Join-Path $OutDir 'maximized.png'))
+Shot $h (Join-Path $OutDir 'maximized.png')
 $cw, $ch = Client-Size $h
 $maxRow = @()
 for ($xx = $cw - 1; $xx -ge [int]($cw * 0.5); $xx--) { $maxRow += [W]::Hit($h, $xx, [Math]::Max($yc - 4, 2)) }
@@ -226,7 +224,7 @@ try {
     Check (($origin.Y - $wr.Top) -ge 20) "the opt-out keeps the system caption above the client area"
     $cw, $ch = Client-Size $h
     Check ([W]::Hit($h, [int]($cw * 0.6), 10) -eq 1) "the menu row is plain client area"
-    [W]::Shot($h, (Join-Path $OutDir 'system.png'))
+    Shot $h (Join-Path $OutDir 'system.png')
     $p.CloseMainWindow() | Out-Null
     if (-not $p.WaitForExit(30000)) { Stop-Process -Id $p.Id -Force }
 }
