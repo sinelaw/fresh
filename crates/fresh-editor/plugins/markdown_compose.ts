@@ -478,8 +478,10 @@ function displayMathBlocks(lines: LineInfoLike[]): Array<[number, number]> {
  * document (see `fenceEditArmed`) — never to decide how a line renders, which
  * is what `region` is for. It has to be textual precisely because it must also
  * fire for a line that has just STOPPED being a delimiter. */
-function looksLikeFence(content: string): boolean {
-  return /^\s*(?:`{3,}|~{3,})/.test(content);
+function looksLikeFence(content: string, d: Dialect = syntax): boolean {
+  // Typst's raw blocks open with backticks only: `~~~` is three non-breaking
+  // spaces.
+  return (d === TYPST ? /^\s*`{3,}/ : /^\s*(?:`{3,}|~{3,})/).test(content);
 }
 
 // Region membership is the one per-line property an edit can change for lines
@@ -2878,7 +2880,7 @@ function scanHeadings(text: string, d: Dialect): ScrollbarMarker[] {
       offset += lineBytes + 1;
       continue;
     }
-    if (looksLikeFence(line)) {
+    if (looksLikeFence(line, d)) {
       // A closer has to match its opener's character, so a ``` inside a ~~~
       // block is content, not a delimiter.
       const char = line.trimStart()[0];
@@ -6092,13 +6094,14 @@ function typstInlineSpans(text: string): InlineSpan[] {
     return n % 2 === 1;
   };
 
-  // Raw text: `code`, ``code``.
-  const rawRe = /(`+)([^`]|[^`][\s\S]*?[^`])\1(?!`)/g;
+  // Raw text: `code`, ```code```; two backticks alone are an empty raw, not
+  // a delimiter (``x`` is two empty raws around x).
+  const rawRe = /(?<!`)``(?!`)|(`)([^`]+)`|(`{3,})([\s\S]+?)\3(?!`)/g;
   while ((m = rawRe.exec(text)) !== null) {
     const ms = m.index;
     const me = ms + m[0].length;
     if (escaped(ms)) continue;
-    const d = m[1].length;
+    const d = m[1] !== undefined ? 1 : m[3] !== undefined ? m[3].length : 1;
     taken.push([ms, me]);
     spans.push({
       type: "code", matchStart: ms, matchEnd: me, contentStart: ms + d, contentEnd: me - d,
@@ -6188,7 +6191,8 @@ function typstInlineSpans(text: string): InlineSpan[] {
   // text right inside it.
   for (const [ch, type] of [["*", "bold"], ["_", "italic"]] as const) {
     const c = ch === "*" ? "\\*" : "_";
-    const re = new RegExp(`(?<![A-Za-z0-9\\\\])${c}(?=\\S)(.*?\\S)${c}(?![A-Za-z0-9])`, "g");
+    // The closer is not escaped: in `*a\* b*` the strong runs to the end.
+    const re = new RegExp(String.raw`(?<![A-Za-z0-9\\])${c}(?=\S)((?:\\.|[^\\])*?(?:\\.|[^\s\\]))${c}(?![A-Za-z0-9])`, "g");
     while ((m = re.exec(text)) !== null) {
       const ms = m.index;
       const me = ms + m[0].length;

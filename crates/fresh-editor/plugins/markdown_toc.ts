@@ -182,9 +182,11 @@ interface TocScan {
   lineCount: number;
 }
 
-/** Whether a line reads as a fence delimiter from its own text alone. */
-function looksLikeFence(content: string): boolean {
-  return /^\s*(?:`{3,}|~{3,})/.test(content);
+/** Whether a line reads as a fence delimiter from its own text alone. In
+ *  Typst only backticks open a raw block (`~~~` is three non-breaking
+ *  spaces). */
+function looksLikeFence(content: string, typst = false): boolean {
+  return (typst ? /^\s*`{3,}/ : /^\s*(?:`{3,}|~{3,})/).test(content);
 }
 
 /** Heading level of a source line, or 0 when it isn't a heading: an ATX
@@ -294,7 +296,7 @@ function scanTocHeadings(text: string, typst = false): TocScan {
       offset += lineBytes + 1;
       continue;
     }
-    if (looksLikeFence(line)) {
+    if (looksLikeFence(line, typst)) {
       const char = line.trimStart()[0];
       if (!inFence) {
         inFence = true;
