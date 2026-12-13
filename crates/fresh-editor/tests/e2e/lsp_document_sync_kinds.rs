@@ -1,12 +1,16 @@
 //! E2E regression tests for #3970 — what a language server is told about a
 //! document after it is opened.
 //!
-//! A server that declares `textDocumentSync.change = 1` (Full) reads a
-//! change's `text` as the whole new document and so cannot be sent ranges.
-//! #3715 stopped sending it ranges; the whole text that was supposed to take
-//! their place never followed, so the server was left with the text
-//! `didOpen` carried and every diagnostic it published after that described
-//! text the user had since replaced.
+//! Two servers were being left with the text `didOpen` carried and nothing
+//! more, so their diagnostics described text the user had since replaced:
+//!
+//! - one that declares `textDocumentSync.change = 1` (Full), which reads a
+//!   change's `text` as the whole new document and so cannot be sent ranges.
+//!   #3715 stopped sending it ranges; the whole text that was supposed to
+//!   take their place never followed.
+//! - one configured under `universal_lsp`, which was told of no edit and no
+//!   save whatever sync kind it declared, and which the status bar reported
+//!   as `LSP (off)` while it was up and serving the buffer.
 //!
 //! The fake server below keeps its own copy of the document the way a real
 //! one does — applying the changes it is sent — and publishes an error while
@@ -17,9 +21,33 @@
 use crate::common::harness::EditorTestHarness;
 use crossterm::event::{KeyCode, KeyModifiers};
 
+/// Run an editor command from the palette, as a user does.
+fn run_command(harness: &mut EditorTestHarness, command: &str) -> anyhow::Result<()> {
+    harness.send_key(KeyCode::Char('p'), KeyModifiers::CONTROL)?;
+    harness.render()?;
+    harness.type_text(command)?;
+    harness.send_key(KeyCode::Enter, KeyModifiers::NONE)?;
+    harness.render()?;
+    Ok(())
+}
+
 /// The typo typed into the buffer. The fake server publishes one error
 /// while its own copy of the document contains it.
 const TYPO: &str = " wrold";
+
+/// The document the server holds, as its last `PUBLISH` line reports it.
+///
+/// Read fresh on every call: the server appends as it applies what it is
+/// sent, so a value read earlier says nothing about where it has got to.
+fn last_published_document(log_file: &std::path::Path) -> Option<String> {
+    let log = std::fs::read_to_string(log_file).ok()?;
+    let last = log
+        .lines()
+        .rev()
+        .find_map(|line| line.strip_prefix("PUBLISH"))?;
+    let (_errors, doc) = last.split_once(" doc=")?;
+    serde_json::from_str::<String>(doc).ok()
+}
 
 /// A fake LSP server that keeps the document and reports the typo.
 ///
@@ -231,4 +259,127 @@ fn full_sync_language_server_is_told_of_edits() -> anyhow::Result<()> {
 #[cfg_attr(target_os = "windows", ignore)] // fake server is a POSIX script
 fn incremental_language_server_is_told_of_edits() -> anyhow::Result<()> {
     language_server_is_told_of_edits(2)
+}
+
+/// A server configured under `universal_lsp`, with no server of its own for
+/// the language, is told of edits and of the save — whatever sync kind it
+/// declares. Before #3970 it was told of neither, so a universal spell
+/// checker never saw a word typed after the file was opened.
+fn universal_server_is_told_of_edits_and_saves(sync: u8) -> anyhow::Result<()> {
+    let temp_dir = tempfile::tempdir()?;
+    let script = write_typo_server(temp_dir.path(), sync);
+    let log_file = temp_dir.path().join("lsp.log");
+    let test_file = temp_dir.path().join("test.rs");
+    std::fs::write(&test_file, "Hello world\n")?;
+
+    let mut config = fresh::config::Config::default();
+    // Nothing of its own for Rust: the universal server is the only one.
+    config.lsp.insert(
+        "rust".to_string(),
+        fresh::types::LspLanguageConfig::Multi(vec![fresh::services::lsp::LspServerConfig {
+            command: "rust-analyzer".to_string(),
+            enabled: false,
+            ..Default::default()
+        }]),
+    );
+    config.universal_lsp.insert(
+        "typo-checker".to_string(),
+        server_config(&script, &log_file),
+    );
+
+    let mut harness = harness_with(temp_dir.path(), config, &test_file)?;
+    harness.wait_until(|_| {
+        std::fs::read_to_string(&log_file)
+            .unwrap_or_default()
+            .contains("DIDOPEN")
+    })?;
+
+    harness.send_key(KeyCode::End, KeyModifiers::NONE)?;
+    harness.type_text(TYPO)?;
+    harness.wait_until(|h| h.screen_to_string().contains("E:1"))?;
+
+    // And the save, with the text a server that asked for `includeText`
+    // reads.
+    harness.send_key(KeyCode::Char('s'), KeyModifiers::CONTROL)?;
+    harness.wait_until(|_| {
+        std::fs::read_to_string(&log_file)
+            .unwrap_or_default()
+            .lines()
+            .any(|line| line.starts_with("DIDSAVE") && line.contains(TYPO.trim()))
+    })?;
+
+    // And the close. A server never told the document went on serving it,
+    // and because the client keeps the version it sent, the `didOpen` of a
+    // reopen was discarded as a duplicate: the copy holding the typo
+    // outlived the buffer, and nothing could replace it again.
+    run_command(&mut harness, "Close Buffer")?;
+    harness.wait_until(|_| {
+        std::fs::read_to_string(&log_file)
+            .unwrap_or_default()
+            .contains("DIDCLOSE")
+    })?;
+    std::fs::write(&test_file, "Hello world\n")?;
+    harness.open_file(&test_file)?;
+
+    // The server's own last word on what it holds. It last reported the
+    // text with the typo, so it saying it holds the file's text again is
+    // the reopen landing — which only happens once the close did.
+    harness
+        .wait_until(|_| last_published_document(&log_file).as_deref() == Some("Hello world\n"))?;
+    let screen = harness.screen_to_string();
+    assert!(
+        !screen.contains("E:1"),
+        "the typo is gone from the file the server was handed, so nothing \
+         should report it.\nScreen:\n{screen}"
+    );
+    Ok(())
+}
+
+#[test]
+#[cfg_attr(target_os = "windows", ignore)] // fake server is a POSIX script
+fn full_sync_universal_server_is_told_of_edits_and_saves() -> anyhow::Result<()> {
+    universal_server_is_told_of_edits_and_saves(1)
+}
+
+#[test]
+#[cfg_attr(target_os = "windows", ignore)] // fake server is a POSIX script
+fn incremental_universal_server_is_told_of_edits_and_saves() -> anyhow::Result<()> {
+    universal_server_is_told_of_edits_and_saves(2)
+}
+
+/// With a universal server running and nothing of its own for the language,
+/// the status bar says the LSP is on. It read `LSP (off)` before #3970:
+/// a universal server is reported under its own label rather than under any
+/// one language, and the indicator only looked for the buffer's language.
+#[test]
+#[cfg_attr(target_os = "windows", ignore)] // fake server is a POSIX script
+fn status_bar_reports_a_universal_server_as_running() -> anyhow::Result<()> {
+    let temp_dir = tempfile::tempdir()?;
+    let script = write_typo_server(temp_dir.path(), 2);
+    let log_file = temp_dir.path().join("lsp.log");
+    let test_file = temp_dir.path().join("test.rs");
+    std::fs::write(&test_file, "Hello world\n")?;
+
+    let mut config = fresh::config::Config::default();
+    config.lsp.insert(
+        "rust".to_string(),
+        fresh::types::LspLanguageConfig::Multi(vec![fresh::services::lsp::LspServerConfig {
+            command: "rust-analyzer".to_string(),
+            enabled: false,
+            ..Default::default()
+        }]),
+    );
+    config.universal_lsp.insert(
+        "typo-checker".to_string(),
+        server_config(&script, &log_file),
+    );
+
+    let mut harness = harness_with(temp_dir.path(), config, &test_file)?;
+    harness.wait_until(|_| {
+        std::fs::read_to_string(&log_file)
+            .unwrap_or_default()
+            .contains("DIDOPEN")
+    })?;
+    harness.wait_until(|h| h.screen_to_string().contains("LSP (on)"))?;
+    Ok(())
 }

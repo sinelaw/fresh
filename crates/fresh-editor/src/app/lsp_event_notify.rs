@@ -181,10 +181,10 @@ impl crate::app::window::Window {
 
     /// Notify LSP of a file save for a specific buffer
     pub(super) fn notify_lsp_save_buffer(&mut self, buffer_id: BufferId) {
-        // The workspace server tells its servers of its document's saves.
-        if self.lsp_synced_by_server(buffer_id) {
-            return;
-        }
+        // The workspace server tells its servers of its document's saves;
+        // the ones started here rather than taken from the workspace — the
+        // universal ones — are this editor's to tell (#3970).
+        let workspace_synced = self.lsp_synced_by_server(buffer_id);
         // Check if LSP is enabled for this buffer
         let metadata = match self.buffer_metadata.get(&buffer_id) {
             Some(m) => m,
@@ -241,6 +241,18 @@ impl crate::app::window::Window {
             full_text.len()
         );
 
+        // Nothing was started here for this language: the workspace server
+        // has told its own servers, and this must not start one (#3970).
+        if workspace_synced
+            && !self
+                .lsp
+                .get_handles(&language)
+                .iter()
+                .any(|sh| !sh.workspace_owned)
+        {
+            return;
+        }
+
         // Only send didSave if LSP is already running (respect auto_start setting)
         {
             let lsp = &mut self.lsp;
@@ -255,6 +267,9 @@ impl crate::app::window::Window {
             // Broadcast didSave to all handles for this language
             let mut any_sent = false;
             for sh in lsp.get_handles_mut(&language) {
+                if workspace_synced && sh.workspace_owned {
+                    continue;
+                }
                 if let Err(e) = sh
                     .handle
                     .did_save(uri.as_uri().clone(), Some(full_text.clone()))
@@ -266,7 +281,7 @@ impl crate::app::window::Window {
             }
             if any_sent {
                 tracing::info!("Successfully sent didSave to LSP");
-            } else {
+            } else if !workspace_synced {
                 tracing::warn!("notify_lsp_save: no LSP handles for {}", language);
             }
         }

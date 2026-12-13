@@ -5010,8 +5010,11 @@ impl Window {
         }
         // The workspace server tells its servers of its document's edits;
         // the diagnostics and hints of the edited text are asked for here,
-        // as below.
-        if self.lsp_synced_by_server(buffer_id) {
+        // as below. Servers started here rather than taken from the
+        // workspace — the universal ones — are this editor's to tell, so
+        // the send below goes on for them (#3970).
+        let workspace_synced = self.lsp_synced_by_server(buffer_id);
+        if workspace_synced {
             self.scheduled_diagnostic_pull = Some((
                 buffer_id,
                 std::time::Instant::now() + std::time::Duration::from_millis(1000),
@@ -5023,7 +5026,15 @@ impl Window {
                         + std::time::Duration::from_millis(INLAY_HINTS_DEBOUNCE_MS),
                 ));
             }
-            return false;
+            let has_own = self.buffers.get(&buffer_id).is_some_and(|state| {
+                self.lsp
+                    .get_handles(&state.language)
+                    .iter()
+                    .any(|sh| !sh.workspace_owned)
+            });
+            if !has_own {
+                return false;
+            }
         }
 
         let metadata = match self.buffer_metadata.get(&buffer_id) {
@@ -5091,6 +5102,9 @@ impl Window {
             };
             lsp.get_handles(&language)
                 .into_iter()
+                // A workspace server's own servers are opened with the
+                // document there, not from here (#3970).
+                .filter(|sh| !(workspace_synced && sh.workspace_owned))
                 .filter(|sh| !metadata.lsp_opened_with.contains(&sh.handle.id()))
                 .map(|sh| (sh.name.clone(), sh.handle.id()))
                 .collect()
@@ -5169,7 +5183,8 @@ impl Window {
                 resync_only: resync_only.is_some(),
             };
         let targeted = |sh: &crate::services::lsp::manager::ServerHandle| {
-            resync_only.is_none_or(|ids| ids.contains(&sh.handle.id()))
+            !(workspace_synced && sh.workspace_owned)
+                && resync_only.is_none_or(|ids| ids.contains(&sh.handle.id()))
         };
         let resync_text = self
             .lsp

@@ -26,6 +26,11 @@ fn fire_and_forget<E: std::fmt::Debug>(result: Result<(), E>) {
     }
 }
 
+/// The label a universal server's status, logs and progress are reported
+/// under: it serves every language, so it has no language of its own to be
+/// named by (see [`LanguageScope::label`]).
+pub const UNIVERSAL_LABEL: &str = "universal";
+
 /// Which languages an LSP server handles.
 ///
 /// Empty means the server is universal (accepts all languages).
@@ -61,7 +66,10 @@ impl LanguageScope {
 
     /// A display label for logging and status messages.
     pub fn label(&self) -> &str {
-        self.0.first().map(|s| s.as_str()).unwrap_or("universal")
+        self.0
+            .first()
+            .map(|s| s.as_str())
+            .unwrap_or(UNIVERSAL_LABEL)
     }
 }
 
@@ -411,6 +419,14 @@ pub struct ServerHandle {
     pub feature_filter: FeatureFilter,
     /// Capabilities reported by this server during initialization.
     pub capabilities: ServerCapabilitySummary,
+    /// Whether this is the workspace server's server rather than this
+    /// manager's own: it was taken from the workspace's set
+    /// ([`SharedServers::servers_for`]), which means that server keeps its
+    /// copy of every shared document in step and this editor must not send
+    /// it document notifications as well. A server started here — a
+    /// universal one, which the workspace's set has none of — stays this
+    /// editor's to tell (#3970).
+    pub workspace_owned: bool,
 }
 
 impl ServerHandle {
@@ -1254,7 +1270,12 @@ impl LspManager {
             if got.is_empty() {
                 return None;
             }
-            self.handles.extend(got);
+            // Its documents' edits and saves are that server's to send; the
+            // ones started here are still this manager's (#3970).
+            self.handles.extend(got.into_iter().map(|mut sh| {
+                sh.workspace_owned = true;
+                sh
+            }));
             return self
                 .handles
                 .iter_mut()
@@ -1423,6 +1444,7 @@ impl LspManager {
                         handle,
                         feature_filter: config.feature_filter(),
                         capabilities: ServerCapabilitySummary::default(),
+                        workspace_owned: false,
                     });
                 }
                 Err(e) => {
@@ -1542,6 +1564,7 @@ impl LspManager {
                         handle,
                         feature_filter: config.feature_filter(),
                         capabilities: ServerCapabilitySummary::default(),
+                        workspace_owned: false,
                     });
                 }
                 Err(e) => {
@@ -1893,6 +1916,7 @@ impl LspManager {
                     handle,
                     feature_filter: config.feature_filter(),
                     capabilities: ServerCapabilitySummary::default(),
+                    workspace_owned: false,
                 };
 
                 self.handles.push(sh);
