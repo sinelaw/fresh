@@ -107,7 +107,7 @@ A tool whose `output` is `check` doesn't draw the block; it checks it, the way a
 - what the program printed. A message about the block's file names the line of the document instead: `line 23: error: unsolved goals`. Only the message's own line is shown, not the lines after it (Lean's goals and hypotheses); the language server has those. Errors show in red and warnings in yellow. Past 10 rows the rest is counted (`… 7 more lines`), not shown.
 - the verdict, from the program's exit status: `✓ lean: no problems`; `⚠ lean: passed, with warnings` when it passed but printed a warning; `✗ lean found problems` when it failed.
 
-The built-in `lean` tool runs Lean's language server (`lean --server`), started the first time a block needs it and kept running, so a ` ```lean ` block shows what each `#eval` prints, and which line of a proof fails. It checks the block on its own, with Lean's core library: an `import` of Mathlib or of your project's modules isn't found. The report stays up while you edit the block, and the block is checked again once you stop typing for a moment (or when the cursor leaves it).
+The built-in `lean` tool runs Lean's language server (`lean --server`), started the first time a block needs it and kept running, so a ` ```lean ` block shows what each `#eval` prints, and which line of a proof fails. It checks the block on its own, with Lean's core library: an `import` of Mathlib or of your project's modules isn't found. The report stays up while you edit the block, and the block is checked again once you stop typing for a moment (or when the cursor leaves it). While a check runs, a spinner turns by the program's name in the divider.
 
 ### Pictures
 
@@ -157,7 +157,7 @@ A tool's row opens to edit its fields. The help under each field says what it ta
 | `command`, `args` | The program and its arguments. An empty command turns the tool off. |
 | `then` | A second command and its arguments, run once the first succeeds: TeX writes a PDF, then `pdftocairo` turns it into a PNG. |
 | `output` | `text` (or empty): the tool prints the drawing. `png`: it writes the drawing to `{out}`, shown as a picture. `kitty`: it prints kitty graphics (for images). `check`: it checks the block, which stays code, with what it printed and a verdict under it (see [Checks](#checks)). |
-| `server` | For a `check` tool: the command is a language server (LSP on stdin and stdout), started once and kept running. Each block is a document sent to it as it changes, and the problems and messages it reports are what shows under the block. |
+| `server` | For a `check` tool: the command is a language server (LSP on stdin and stdout), started once and kept running. Each block is a document sent to it as it changes, and the problems and messages it reports are what shows under the block. `"lsp"`: a server that gives a document's diagnostics on request (LSP pull diagnostics); one that doesn't offer them can't be used. `"lean"`: Lean's server, asked with its `textDocument/waitForDiagnostics`. A check ends when the server says the document's diagnostics are complete. |
 | `requires` | What the terminal must do for the tool to be used. `pixels`: pictures are drawn in pixels (kitty graphics or sixel), not half blocks. Where a requirement isn't met, the language's next tool is used. |
 | `template` | The text the tool is given, a line per row, with `{source}` standing for the block's text. A TeX preamble around a formula, say. |
 
