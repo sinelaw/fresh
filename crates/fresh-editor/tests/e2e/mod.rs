@@ -351,6 +351,7 @@ pub mod remote_indicator_popup;
 pub mod remote_indicator_status;
 pub mod remote_reconnect_terminal;
 pub mod rendering;
+pub mod software_cursor_prompt;
 // Spawns its agent terminals through the plugin `createTerminal` command —
 // the path Orchestrator's "Run Agent…" uses — so it needs that API compiled in.
 #[cfg(feature = "plugins")]
