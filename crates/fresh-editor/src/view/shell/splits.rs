@@ -414,7 +414,6 @@ mod tests {
     /// tests want before they override a field or two.
     fn splits_of(root: SplitNode) -> Splits {
         Splits {
-            title_notch: Default::default(),
             root,
             maximized: None,
             active: None,
@@ -441,7 +440,6 @@ mod tests {
     fn interior_rects(c: PaneChrome, at: Rect) -> [Rect; 4] {
         let pane = LeafId(SplitId(9));
         let s = Splits {
-            title_notch: Default::default(),
             chrome: [(pane, c)].into_iter().collect(),
             ..splits_of(leaf(9))
         };
@@ -597,7 +595,6 @@ mod tests {
             hscroll: false,
         };
         let s = Splits {
-            title_notch: Default::default(),
             root: leaf(0),
             maximized: None,
             active: None,
@@ -653,7 +650,6 @@ mod tests {
             for (w, h) in [(80u16, 24u16), (200, 60), (31, 9)] {
                 let at = Rect::new(0, 0, w, h);
                 let s = Splits {
-                    title_notch: Default::default(),
                     root: root.clone(),
                     maximized: None,
                     active: None,
@@ -687,7 +683,6 @@ mod tests {
         let root = split(SplitDirection::Vertical, leaf(0), leaf(1), 0.5, 10);
         let at = Rect::new(0, 0, 80, 24);
         let s = Splits {
-            title_notch: Default::default(),
             root,
             maximized: Some(LeafId(SplitId(1))),
             active: None,
@@ -729,7 +724,6 @@ mod tests {
         };
         let at = Rect::new(0, 0, 80, 24);
         let s = Splits {
-            title_notch: Default::default(),
             root: leaf(0),
             maximized: None,
             active: None,
@@ -794,7 +788,6 @@ mod tests {
             let pane = LeafId(SplitId(0));
             for at in [Rect::new(0, 0, 80, 24), Rect::new(5, 2, 40, 12)] {
                 let s = Splits {
-                    title_notch: Default::default(),
                     root: leaf(0),
                     maximized: None,
                     active: None,
@@ -873,7 +866,6 @@ mod tests {
         use crate::app::types::TabDropZone;
         let leaf = LeafId(SplitId(1));
         let with = |zone: Option<TabDropZone>| Splits {
-            title_notch: Default::default(),
             root: SplitNode::leaf(BufferId(1), SplitId(1)),
             maximized: None,
             active: Some(leaf),
@@ -963,9 +955,9 @@ mod tests {
             preview_label: String::new(),
             glyphs: crate::view::theme::Glyphs::default(),
             file_icons: None,
+            insets: crate::view::shell::title_bar::TitleBarInsets::NONE,
         };
         let s = Splits {
-            title_notch: Default::default(),
             root: root.clone(),
             maximized: None,
             active: None,
@@ -1058,7 +1050,6 @@ mod tests {
     fn a_pane_with_no_strip_gives_its_top_row_to_the_content() {
         use fresh_ui::{Input, Mods, Point};
         let s = Splits {
-            title_notch: Default::default(),
             root: leaf(0),
             maximized: None,
             active: None,
@@ -1323,11 +1314,6 @@ pub struct Splits {
     pub chrome: std::collections::HashMap<LeafId, PaneChrome>,
     /// Which buttons this frame's strips carry. See [`PaneControls`].
     pub controls: PaneControls,
-    /// Columns the strips of the grid's corner panes keep free for the
-    /// window's integrated title bar: `left` at the start of the top-left
-    /// pane's strip, `right` at the end of the top-right one's. See
-    /// [`super::title_notch`].
-    pub title_notch: super::title_notch::TitleNotch,
     /// The buffer group each pane is showing, if any, by the pane it is shown
     /// in. A group's layout lives in a side map on the window rather than in
     /// the split tree, and is dispatched at render time into the pane's
@@ -2304,8 +2290,7 @@ fn tab_strip(id: LeafId, s: &Rc<Splits>) -> Node<UiMsg> {
         hover_maximize: s.hover == Some(HoverTarget::MaximizeSplitButton(id)),
         hover_close: s.hover == Some(HoverTarget::CloseSplitButton(id)),
     };
-    let notch = super::title_notch::for_pane(id, s.title_notch, &s.root, s.maximized);
-    gesture(super::tabs::strip(id, &strip, cluster, notch))
+    gesture(super::tabs::strip(id, &strip, cluster))
         .on(
             GestureKind::Press,
             Rc::new(|e: &Event| {

@@ -168,9 +168,6 @@ pub struct Frame {
     /// to show yet (`Editor::placeholder_page`). `splits` is `None` then.
     pub placeholder: Option<Placeholder>,
     pub menu_bar: bool,
-    /// Columns the menu bar's row keeps free at either end for the window's
-    /// integrated title bar. See [`super::title_notch`].
-    pub title_notch: super::title_notch::TitleNotch,
     pub status_bar: bool,
     /// The search-options row's toggles, or `None` when the row is hidden.
     ///
@@ -345,7 +342,6 @@ pub struct Frame {
 impl Default for Frame {
     fn default() -> Self {
         Frame {
-            title_notch: Default::default(),
             placeholder: None,
             menu_bar: true,
             status_bar: true,
@@ -583,11 +579,7 @@ pub fn frame_tree(f: Frame) -> Node<UiMsg> {
         // region that has gone native is still a region.
         named(
             HostRegion::MenuBar,
-            super::title_notch::notched(
-                super::menu::menu_bar(&f.menu_bar_items),
-                f.title_notch,
-                crate::app::shell_host::shell_theme::pair("ui.menu_fg", "ui.menu_bg"),
-            ),
+            super::menu::menu_bar(&f.menu_bar_items),
         )
         .h(cells(f.menu_bar)),
         // **Everything under the bar, as one region**: the room a menu
@@ -1142,10 +1134,8 @@ mod tests {
     /// than a contrived one.
     fn one_pane_in(window: Option<u64>) -> Frame {
         Frame {
-            title_notch: Default::default(),
             window: window.map(|n| fresh_core::WindowId::from_string(format!("ws-{n}"))),
             splits: Some(Splits {
-                title_notch: Default::default(),
                 root: SplitNode::leaf(BufferId(1), SplitId(1)),
                 maximized: None,
                 active: None,
@@ -1217,7 +1207,6 @@ mod tests {
 
     fn frame_with(menu: bool, status: bool, prompt: bool, dock: Option<u16>) -> Frame {
         Frame {
-            title_notch: Default::default(),
             window: Some(fresh_core::WindowId::from_string("ws-1")),
             menu_bar: menu,
             status_bar: status,
@@ -1293,7 +1282,6 @@ mod tests {
         let mut ui: Ui<UiMsg> = Ui::new();
         ui.frame(
             frame_tree(Frame {
-                title_notch: Default::default(),
                 dock: Some(30),
                 dock_keys: true,
                 panel_keys: true,
@@ -1416,7 +1404,6 @@ mod tests {
     fn a_placeholder_page_stands_in_for_the_grid_and_the_pane() {
         let pane = crate::model::event::LeafId(SplitId(1));
         let f = Frame {
-            title_notch: Default::default(),
             placeholder: Some(Placeholder {
                 detail: "⇅ remote".into(),
                 state: "Not connected".into(),
@@ -1536,7 +1523,6 @@ mod tests {
         let mut ui: Ui<UiMsg> = Ui::new();
         ui.frame(
             frame_tree(Frame {
-                title_notch: Default::default(),
                 dock: Some(30),
                 dock_keys: true,
                 menu_bar: false,
@@ -1565,7 +1551,6 @@ mod tests {
         let mut ui: Ui<UiMsg> = Ui::new();
         ui.frame(
             frame_tree(Frame {
-                title_notch: Default::default(),
                 dock: Some(30),
                 dock_keys: true,
                 panel_keys: true,
@@ -1607,7 +1592,6 @@ mod tests {
         let mut ui: Ui<UiMsg> = Ui::new();
         ui.frame(
             frame_tree(Frame {
-                title_notch: Default::default(),
                 dock: Some(30),
                 dock_keys: true,
                 panel_keys: true,
@@ -1713,7 +1697,6 @@ mod tests {
         let mut ui: Ui<UiMsg> = Ui::new();
         ui.frame(
             frame_tree(Frame {
-                title_notch: Default::default(),
                 panel: Some(p),
                 panel_keys: true,
                 // **With a dock open beside it, which is the real case.** The

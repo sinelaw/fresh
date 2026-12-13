@@ -52,7 +52,7 @@ pub mod splits;
 pub mod status_bar;
 pub mod tabs;
 pub mod theme_info;
-pub mod title_notch;
+pub mod title_bar;
 pub mod trust;
 pub mod widgets;
 

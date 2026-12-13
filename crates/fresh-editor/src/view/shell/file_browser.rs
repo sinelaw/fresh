@@ -856,7 +856,6 @@ mod tests {
     fn frame(b: Browser, dock: Option<u16>, w: u16, h: u16, ui: &mut Ui<UiMsg>) {
         ui.frame(
             frame_tree(Frame {
-                title_notch: Default::default(),
                 prompt_line: true,
                 dock,
                 browser: Some(b),

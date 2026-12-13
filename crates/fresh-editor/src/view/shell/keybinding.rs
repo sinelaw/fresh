@@ -907,7 +907,6 @@ mod tests {
         let mut ui: Ui<UiMsg> = Ui::new();
         ui.frame(
             frame_tree(Frame {
-                title_notch: Default::default(),
                 keybinding: Some(chrome()),
                 dock,
                 menu_bar: false,
@@ -977,7 +976,6 @@ mod tests {
         let mut ui: Ui<UiMsg> = Ui::new();
         ui.frame(
             frame_tree(Frame {
-                title_notch: Default::default(),
                 keybinding: Some(chrome()),
                 menu_bar: false,
                 status_bar: false,
@@ -1063,7 +1061,6 @@ mod tests {
         let mut ui: Ui<UiMsg> = Ui::new();
         ui.frame(
             frame_tree(Frame {
-                title_notch: Default::default(),
                 keybinding: Some(chrome()),
                 keybinding_dialog: Some(d),
                 menu_bar: false,
@@ -1310,7 +1307,6 @@ mod tests {
         let mut ui: Ui<UiMsg> = Ui::new();
         ui.frame(
             frame_tree(Frame {
-                title_notch: Default::default(),
                 keybinding: Some(chrome()),
                 keybinding_table: Some(t),
                 menu_bar: false,

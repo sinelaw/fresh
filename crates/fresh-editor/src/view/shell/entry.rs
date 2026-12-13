@@ -582,7 +582,6 @@ mod tests {
         let mut ui: Ui<UiMsg> = Ui::new();
         ui.frame(
             frame_tree(Frame {
-                title_notch: Default::default(),
                 settings: Some(crate::view::shell::settings::Chrome {
                     page: None,
                     title: " Settings ".into(),

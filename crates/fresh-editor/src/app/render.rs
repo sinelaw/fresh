@@ -3340,7 +3340,7 @@ impl Editor {
             sections.push(section);
         }
         Some(Sidebar {
-            title_notch: Default::default(),
+            title_bar: crate::view::shell::title_bar::TitleBarInsets::NONE,
             cols,
             on_left,
             grip_hovered,
@@ -3874,7 +3874,7 @@ impl Editor {
             &self.menus,
             &self.menu_state.themes_dir,
         );
-        let (menu_bar_items, dropdowns) = match menu_bar_visible {
+        let (mut menu_bar_items, dropdowns) = match menu_bar_visible {
             true => self.menu_description(),
             false => Default::default(),
         };
@@ -3894,7 +3894,7 @@ impl Editor {
             prompt_row_visible,
         );
         let explorer_h = chrome_area.height.saturating_sub(fixed);
-        let sidebar = self.sidebar_content(chrome_area, explorer_h);
+        let mut sidebar = self.sidebar_content(chrome_area, explorer_h);
         // The bar's elements, measured from the chrome column it will occupy.
         let status_bar_items = status_row
             .then(|| self.status_bar_description(chrome_area.width))
@@ -3952,7 +3952,6 @@ impl Editor {
             let is_maximized = mgr.is_maximized();
             let several = mgr.visible_leaves().len() > 1;
             crate::view::shell::splits::Splits {
-                title_notch: Default::default(),
                 root: mgr.root().clone(),
                 maximized: mgr.maximized_split().map(crate::model::event::LeafId),
                 active: Some(active_pane),
@@ -3987,7 +3986,7 @@ impl Editor {
             height: self.active_chrome().last_frame.height,
         });
         let confirm_is_up = confirm.is_some();
-        let splits = match placeholder.is_some() {
+        let mut splits = match placeholder.is_some() {
             true => None,
             false => splits,
         };
@@ -3995,9 +3994,9 @@ impl Editor {
         // GUI on Windows): who gives it up depends on what is up there. The
         // answer is recorded for the window, which keeps its system caption
         // when the right end could not be kept free.
-        let notch = crate::view::shell::title_notch::place(
+        let insets = crate::view::shell::title_bar::place(
             self.title_bar_want,
-            &crate::view::shell::title_notch::FirstRow {
+            &crate::view::shell::title_bar::FirstRow {
                 menu_bar: menu_bar_visible,
                 menu_transient: self.active_window().menu_bar_auto_shown,
                 dock: dock_area.is_some_and(|d| d.width > 0),
@@ -4009,12 +4008,12 @@ impl Editor {
                 cluster: splits.as_ref().map_or(0, |s| s.controls.reserve()),
             },
         );
-        self.title_bar_kept = notch.kept;
+        self.title_bar_kept = insets.kept;
         // What on the first row takes clicks on its blank cells too, so the
         // window must not turn them into caption: the dock, always (it is
         // beside the menu bar as well), and the sidebar's header while it
         // is up there (a press on it focuses or folds its section).
-        self.title_bar_no_drag = match notch.kept {
+        self.title_bar_no_drag = match insets.kept {
             None => Vec::new(),
             Some(_) => {
                 let dock = dock_area
@@ -4027,16 +4026,16 @@ impl Editor {
                 dock.into_iter().chain(side).collect()
             }
         };
-        let splits = splits.map(|s| crate::view::shell::splits::Splits {
-            title_notch: notch.panes,
-            ..s
-        });
-        let sidebar = sidebar.map(|s| crate::view::shell::sidebar::Sidebar {
-            title_notch: notch.sidebar,
-            ..s
-        });
+        menu_bar_items.insets = insets.menu;
+        if let Some(s) = sidebar.as_mut() {
+            s.title_bar = insets.sidebar;
+        }
+        if let Some(s) = splits.as_mut() {
+            for (leaf, pane) in insets.pane_insets() {
+                s.strips.entry(leaf).or_default().insets = pane;
+            }
+        }
         crate::view::shell::frame::Frame {
-            title_notch: notch.menu,
             placeholder,
             panel: self.panel_description(),
             // The dock's content, described whenever a panel is mounted in
@@ -5998,7 +5997,6 @@ impl Editor {
         let rowless: std::collections::HashSet<_> = groups.keys().copied().collect();
         let hosts = win.pane_hosts(&rowless);
         Some(std::rc::Rc::new(Splits {
-            title_notch: Default::default(),
             root,
             maximized,
             active: Some(active),

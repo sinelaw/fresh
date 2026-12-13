@@ -322,7 +322,7 @@ impl GuiApplication for EditorApp {
 
     fn set_title_bar_insets(&mut self, insets: Option<fresh_gui::TitleBarInsets>) {
         self.editor.set_title_bar_want(insets.map(|i| {
-            crate::view::shell::title_notch::TitleNotch {
+            crate::view::shell::title_bar::TitleBarInsets {
                 left: i.left,
                 right: i.right,
             }

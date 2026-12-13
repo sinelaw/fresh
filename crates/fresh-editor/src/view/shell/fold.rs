@@ -731,7 +731,6 @@ mod tests {
     fn one_pane() -> crate::view::shell::splits::Splits {
         use crate::model::event::BufferId;
         crate::view::shell::splits::Splits {
-            title_notch: Default::default(),
             root: crate::view::split::SplitNode::leaf(BufferId(1), fresh_core::SplitId(1)),
             maximized: None,
             active: None,
@@ -756,7 +755,6 @@ mod tests {
     #[test]
     fn only_the_panes_reach_the_painter() {
         let f = Frame {
-            title_notch: Default::default(),
             menu_bar: true,
             status_bar: true,
             splits: Some(one_pane()),
@@ -812,7 +810,6 @@ mod tests {
     #[test]
     fn a_host_rect_is_clipped_to_the_frame() {
         let f = Frame {
-            title_notch: Default::default(),
             menu_bar: true,
             status_bar: true,
             search_options: Some(Default::default()),
@@ -857,7 +854,6 @@ mod tests {
         // Two separate objects, borrowed at the same time. A pane is what
         // reaches a painter; no region does.
         let f = Frame {
-            title_notch: Default::default(),
             splits: Some(one_pane()),
             ..Frame::default()
         };
@@ -1044,7 +1040,6 @@ mod band_tests {
     fn the_cut_partitions_the_display_list() {
         let spec = spec_of(
             Frame {
-                title_notch: Default::default(),
                 menu: Some(a_menu()),
                 dropdowns: vec![a_dropdown()],
                 ..Frame::default()
@@ -1071,7 +1066,6 @@ mod band_tests {
     fn the_background_band_is_the_regions_and_the_overlay_band_is_the_layers() {
         let spec = spec_of(
             Frame {
-                title_notch: Default::default(),
                 menu: Some(a_menu()),
                 dropdowns: vec![a_dropdown()],
                 ..Frame::default()
@@ -1117,8 +1111,8 @@ mod band_tests {
         // the room it is placed in cuts it to six cells of content.
         let spec = spec_of(
             Frame {
-                title_notch: Default::default(),
                 menu_bar_items: MenuBar {
+                    insets: crate::view::shell::title_bar::TitleBarInsets::NONE,
                     items: vec![BarItem {
                         runs: vec![(" F ".into(), "ui.menu_fg/ui.menu_bg".into())],
                         index: 0,
@@ -1149,7 +1143,6 @@ mod band_tests {
     fn a_layer_paints_only_in_the_overlay_band() {
         let spec = spec_of(
             Frame {
-                title_notch: Default::default(),
                 menu: Some(a_menu()),
                 ..Frame::default()
             },
@@ -1179,7 +1172,6 @@ mod band_tests {
     fn every_declared_layer_reaches_the_overlay_band() {
         let spec = spec_of(
             Frame {
-                title_notch: Default::default(),
                 menu: Some(a_menu()),
                 dropdowns: vec![a_dropdown(), a_dropdown()],
                 ..Frame::default()

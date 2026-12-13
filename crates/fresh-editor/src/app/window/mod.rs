@@ -3012,7 +3012,6 @@ impl Window {
         let is_maximized = mgr.is_maximized();
         let several = mgr.visible_leaves().len() > 1;
         let splits = Splits {
-            title_notch: Default::default(),
             root: mgr.root().clone(),
             maximized: mgr.maximized_split().map(LeafId),
             // Geometry only: no focus is described here.
@@ -3299,6 +3298,9 @@ impl Window {
                     preview_label: preview_label.clone(),
                     glyphs: glyphs.clone(),
                     file_icons: file_icons.clone(),
+                    // Set by the frame when the pane is in a corner of the
+                    // first row.
+                    insets: crate::view::shell::title_bar::TitleBarInsets::NONE,
                 },
             );
         }

@@ -1096,7 +1096,6 @@ mod tests {
         let mut ui: Ui<UiMsg> = Ui::new();
         ui.frame(
             frame_tree(Frame {
-                title_notch: Default::default(),
                 panel: p,
                 ..Frame::default()
             }),
@@ -1475,7 +1474,6 @@ mod tests {
             let mut ui: Ui<UiMsg> = Ui::new();
             ui.frame(
                 frame_tree(Frame {
-                    title_notch: Default::default(),
                     panel_keys: true,
                     panel: Some(p),
                     ..Frame::default()

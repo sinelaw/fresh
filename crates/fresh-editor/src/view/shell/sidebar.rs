@@ -82,8 +82,8 @@ pub struct Sidebar {
     /// close and refresh buttons.
     pub glyphs: crate::view::theme::Glyphs,
     /// Columns the first header row keeps free at either end for the
-    /// window's integrated title bar. See [`super::title_notch`].
-    pub title_notch: super::title_notch::TitleNotch,
+    /// window's integrated title bar. See [`super::title_bar`].
+    pub title_bar: super::title_bar::TitleBarInsets,
 }
 
 /// One section of the column: its content, and the chrome it wears.
@@ -152,7 +152,7 @@ impl Sidebar {
     /// A column holding the explorer and nothing else.
     pub fn explorer_only(cols: u16, on_left: bool, e: Explorer) -> Sidebar {
         Sidebar {
-            title_notch: Default::default(),
+            title_bar: super::title_bar::TitleBarInsets::NONE,
             cols,
             on_left,
             grip_hovered: false,
@@ -508,16 +508,15 @@ fn header_row(s: &Sidebar, i: usize, sec: &Section) -> Node<UiMsg> {
     // the rows under it.
     let pad = if s.bordered { " " } else { "" };
     // The first header row is on the frame's first row: it keeps the window's
-    // integrated title bar its columns (see `super::title_notch`).
-    let notch = if i == 0 {
-        s.title_notch
-    } else {
-        Default::default()
+    // integrated title bar its columns (see `super::title_bar`).
+    let insets = match i {
+        0 => s.title_bar,
+        _ => super::title_bar::TitleBarInsets::NONE,
     };
-    if notch.left > 0 {
+    if insets.left > 0 {
         cells.push(
             row()
-                .w(Sizing::Cells(notch.left))
+                .w(Sizing::Cells(insets.left))
                 .pointer_mode(PointerMode::Transparent),
         );
     }
@@ -589,10 +588,10 @@ fn header_row(s: &Sidebar, i: usize, sec: &Section) -> Node<UiMsg> {
     if sec.closable {
         cells.push(close(i, sec, &s.glyphs.panel_close).priority(BUTTONS_FIRST));
     }
-    if notch.right > 0 {
+    if insets.right > 0 {
         cells.push(
             row()
-                .w(Sizing::Cells(notch.right))
+                .w(Sizing::Cells(insets.right))
                 .priority(BUTTONS_FIRST)
                 .pointer_mode(PointerMode::Transparent),
         );
@@ -639,7 +638,7 @@ fn header_row(s: &Sidebar, i: usize, sec: &Section) -> Node<UiMsg> {
                 }),
             )
             .w(Sizing::Cells(
-                s.cols.saturating_sub(close_cols + notch.right),
+                s.cols.saturating_sub(close_cols + insets.right),
             ))
             .h(Sizing::Cells(1)),
         );
@@ -891,7 +890,7 @@ mod tests {
 
     fn two(cols: u16) -> Sidebar {
         Sidebar {
-            title_notch: Default::default(),
+            title_bar: crate::view::shell::title_bar::TitleBarInsets::NONE,
             cols,
             on_left: true,
             grip_hovered: false,
@@ -906,7 +905,6 @@ mod tests {
         let mut ui: Ui<UiMsg> = Ui::new();
         ui.frame(
             frame_tree(Frame {
-                title_notch: Default::default(),
                 menu_bar: false,
                 status_bar: false,
                 sidebar: Some(s),
@@ -1000,7 +998,7 @@ mod tests {
     fn one_section_wears_no_chevron() {
         let got = lines(
             Sidebar {
-                title_notch: Default::default(),
+                title_bar: crate::view::shell::title_bar::TitleBarInsets::NONE,
                 cols: 20,
                 on_left: true,
                 grip_hovered: false,
@@ -1169,7 +1167,7 @@ mod tests {
         sec.kind = SectionKind::Panel(interior);
         sec.focused = focused;
         Sidebar {
-            title_notch: Default::default(),
+            title_bar: crate::view::shell::title_bar::TitleBarInsets::NONE,
             cols: 20,
             on_left: true,
             grip_hovered: false,

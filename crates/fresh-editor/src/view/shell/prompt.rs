@@ -1399,7 +1399,6 @@ mod tests {
         let spec = ui
             .frame(
                 frame_tree(Frame {
-                    title_notch: Default::default(),
                     prompt_line: true,
                     suggestions: Some(Suggestions {
                         rows: rows(3).into(),
@@ -1558,7 +1557,6 @@ mod tests {
         let spec = ui
             .frame(
                 frame_tree(Frame {
-                    title_notch: Default::default(),
                     prompt_line: true,
                     card: Some(Card {
                         at: fresh_ui::Rect::new(4, 2, PREVIEW_MIN_COLS + 20, 30),
@@ -1613,7 +1611,6 @@ mod tests {
         let spec = ui
             .frame(
                 frame_tree(Frame {
-                    title_notch: Default::default(),
                     prompt_line: true,
                     // A dock takes cells off the left, so the prompt row is
                     // narrower than the frame — which is the case the passed-in
@@ -1742,7 +1739,6 @@ mod tests {
         let mut ui: Ui<UiMsg> = Ui::new();
         ui.frame(
             frame_tree(Frame {
-                title_notch: Default::default(),
                 prompt_line: true,
                 suggestions: Some(Suggestions {
                     rows: rows(5).into(),

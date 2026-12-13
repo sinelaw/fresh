@@ -32,12 +32,15 @@ use super::splits::PaneChrome;
 
 /// Columns kept free at the left and right ends of a row.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct TitleNotch {
+pub struct TitleBarInsets {
     pub left: u16,
     pub right: u16,
 }
 
-impl TitleNotch {
+impl TitleBarInsets {
+    /// No columns kept free: the row as it always was.
+    pub const NONE: Self = Self { left: 0, right: 0 };
+
     pub fn is_empty(self) -> bool {
         self.left == 0 && self.right == 0
     }
@@ -49,7 +52,7 @@ pub struct FirstRow<'a> {
     /// The menu bar's row is shown.
     pub menu_bar: bool,
     /// ...only for the moment (Alt, or a menu opened with the bar hidden).
-    /// It takes the notch only if the row under it could have, so opening
+    /// It takes the insets only if the row under it could have, so opening
     /// a menu never switches the window between its two frames.
     pub menu_transient: bool,
     /// The dock column is shown (it is always on the left).
@@ -64,7 +67,7 @@ pub struct FirstRow<'a> {
         &'a HashMap<LeafId, PaneChrome>,
     )>,
     /// The grid's width in columns, and the columns each strip's control
-    /// cluster takes: a corner pane too narrow to hold its notch beside its
+    /// cluster takes: a corner pane too narrow to hold its inset beside its
     /// cluster and a few columns of tabs gives up nothing.
     pub grid_width: u16,
     pub cluster: u16,
@@ -74,23 +77,25 @@ pub struct FirstRow<'a> {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Placement {
     /// The menu bar's row.
-    pub menu: TitleNotch,
+    pub menu: TitleBarInsets,
     /// The sidebar's first header row.
-    pub sidebar: TitleNotch,
+    pub sidebar: TitleBarInsets,
     /// The tab strips of the grid's corner panes: `left` for the top-left
     /// pane's strip, `right` for the top-right one's.
-    pub panes: TitleNotch,
+    pub panes: TitleBarInsets,
+    /// The top-left and top-right panes `panes` is for.
+    pub corners: Option<(LeafId, LeafId)>,
     /// What was kept, for the window. `None` when the right end could not
     /// be, in which case nothing gives anything up.
-    pub kept: Option<TitleNotch>,
+    pub kept: Option<TitleBarInsets>,
 }
 
-/// The sidebar keeps at least this many columns of its own beside a notch,
-/// or the notch goes elsewhere (or nowhere).
+/// The sidebar keeps at least this many columns of its own beside an inset,
+/// or the insets goes elsewhere (or nowhere).
 const SIDEBAR_MIN_OWN: u16 = 6;
 
 /// Decide who gives up the columns `want` asks for.
-pub fn place(want: Option<TitleNotch>, row: &FirstRow<'_>) -> Placement {
+pub fn place(want: Option<TitleBarInsets>, row: &FirstRow<'_>) -> Placement {
     let Some(want) = want.filter(|w| !w.is_empty()) else {
         return Placement::default();
     };
@@ -110,7 +115,7 @@ pub fn place(want: Option<TitleNotch>, row: &FirstRow<'_>) -> Placement {
     if row.menu_bar {
         // The menu row starts right of the dock, so the dock (when shown)
         // is what is at the left end.
-        let menu = TitleNotch {
+        let menu = TitleBarInsets {
             left: if row.dock { 0 } else { want.left },
             right: want.right,
         };
@@ -120,7 +125,7 @@ pub fn place(want: Option<TitleNotch>, row: &FirstRow<'_>) -> Placement {
             ..Default::default()
         };
     }
-    let fits = |cols: u16, notch: u16| cols >= notch + SIDEBAR_MIN_OWN;
+    let fits = |cols: u16, inset: u16| cols >= inset + SIDEBAR_MIN_OWN;
     let mut p = Placement::default();
     let corners = row
         .grid
@@ -130,9 +135,9 @@ pub fn place(want: Option<TitleNotch>, row: &FirstRow<'_>) -> Placement {
             .as_ref()
             .is_some_and(|(_, chrome)| chrome.get(&leaf).is_some_and(|c| c.tabs))
     };
-    // Whether a strip `width` wide holds `notch` columns beside its
+    // Whether a strip `width` wide holds `inset` columns beside its
     // cluster and a few columns of tabs.
-    let room = |width: u16, notch: u16| width >= notch + row.cluster + PANE_MIN_TABS;
+    let room = |width: u16, inset: u16| width >= inset + row.cluster + PANE_MIN_TABS;
 
     // The right end.
     let right_ok = match row.sidebar {
@@ -166,7 +171,7 @@ pub fn place(want: Option<TitleNotch>, row: &FirstRow<'_>) -> Placement {
                 }
             }
             _ => {
-                // One pane in both corners holds both notches.
+                // One pane in both corners holds both insets.
                 let fits_left = corners.as_ref().is_some_and(|(((l, w), (r, _)), _)| {
                     let beside = if l == r { p.panes.right } else { 0 };
                     has_strip(*l) && room(*w, want.left + beside)
@@ -177,40 +182,70 @@ pub fn place(want: Option<TitleNotch>, row: &FirstRow<'_>) -> Placement {
             }
         }
     }
-    p.kept = Some(TitleNotch {
+    if !p.panes.is_empty() {
+        p.corners = corners.map(|(((l, _), (r, _)), _)| (l, r));
+    }
+    p.kept = Some(TitleBarInsets {
         left: p.sidebar.left + p.panes.left,
         right: want.right,
     });
     p
 }
 
-/// `content` with `notch.left` columns of ground before it and
-/// `notch.right` after, in `ground`'s colors. `content` unchanged when the
-/// notch is empty, so a frame without an integrated title bar builds the
+impl Placement {
+    /// The insets each corner pane's tab strip keeps: the top-left pane's
+    /// at its start, the top-right one's at its end (both, for one pane in
+    /// both corners).
+    pub fn pane_insets(&self) -> Vec<(LeafId, TitleBarInsets)> {
+        let Some((left, right)) = self.corners else {
+            return Vec::new();
+        };
+        if left == right {
+            return vec![(left, self.panes)];
+        }
+        [
+            (
+                left,
+                TitleBarInsets {
+                    left: self.panes.left,
+                    right: 0,
+                },
+            ),
+            (
+                right,
+                TitleBarInsets {
+                    left: 0,
+                    right: self.panes.right,
+                },
+            ),
+        ]
+        .into_iter()
+        .filter(|(_, i)| !i.is_empty())
+        .collect()
+    }
+}
+
+/// `content` with `inset.left` columns of ground before it and
+/// `inset.right` after, in `ground`'s colors. `content` unchanged when the
+/// inset is empty, so a frame without an integrated title bar builds the
 /// tree it always did.
-pub fn notched<M: 'static>(
+pub fn with_insets<M: 'static>(
     content: Node<M>,
-    notch: TitleNotch,
+    inset: TitleBarInsets,
     ground: impl AsRef<str>,
 ) -> Node<M> {
-    if notch.is_empty() {
+    if inset.is_empty() {
         return content;
     }
     row().theme(ground).children([
-        row().w(Sizing::Cells(notch.left)),
+        row().w(Sizing::Cells(inset.left)),
         content.flex(1),
-        row().w(Sizing::Cells(notch.right)),
+        row().w(Sizing::Cells(inset.right)),
     ])
 }
 
-/// Columns of tabs a corner strip keeps beside its notch and cluster.
+/// Columns of tabs a corner strip keeps beside its inset and cluster.
 const PANE_MIN_TABS: u16 = 6;
-
-/// The panes in the grid's top-left and top-right corners.
-pub fn corners(root: &SplitNode, maximized: Option<LeafId>) -> (LeafId, LeafId) {
-    let ((l, _), (r, _)) = corner_widths(root, maximized, 0);
-    (l, r)
-}
 
 /// The corner panes with their widths, for a grid `width` columns wide.
 /// Widths follow the layout's own split arithmetic (`split_rect_ext`).
@@ -260,24 +295,6 @@ fn corner(n: &SplitNode, right: bool, width: u16) -> (LeafId, u16) {
     }
 }
 
-/// The notch a pane's own strip carries: the corners' share, for the panes
-/// in the corners.
-pub fn for_pane(
-    id: LeafId,
-    panes: TitleNotch,
-    root: &SplitNode,
-    maximized: Option<LeafId>,
-) -> TitleNotch {
-    if panes.is_empty() {
-        return TitleNotch::default();
-    }
-    let (left, right) = corners(root, maximized);
-    TitleNotch {
-        left: if id == left { panes.left } else { 0 },
-        right: if id == right { panes.right } else { 0 },
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -310,7 +327,12 @@ mod tests {
             .collect()
     }
 
-    const WANT: TitleNotch = TitleNotch { left: 4, right: 15 };
+    const WANT: TitleBarInsets = TitleBarInsets { left: 4, right: 15 };
+
+    fn corners(root: &SplitNode, maximized: Option<LeafId>) -> (LeafId, LeafId) {
+        let ((l, _), (r, _)) = corner_widths(root, maximized, 100);
+        (l, r)
+    }
 
     #[test]
     fn corners_follow_the_split_directions() {
@@ -336,7 +358,7 @@ mod tests {
     }
 
     #[test]
-    fn the_menu_bar_takes_the_notch_when_shown() {
+    fn the_menu_bar_takes_the_inset_when_shown() {
         let row = FirstRow {
             menu_bar: true,
             menu_transient: false,
@@ -354,7 +376,7 @@ mod tests {
         let row = FirstRow { dock: true, ..row };
         assert_eq!(
             place(Some(WANT), &row).kept,
-            Some(TitleNotch { left: 0, right: 15 })
+            Some(TitleBarInsets { left: 0, right: 15 })
         );
     }
 
@@ -375,13 +397,23 @@ mod tests {
         assert_eq!(p.panes, WANT);
         assert_eq!(p.kept, Some(WANT));
         assert_eq!(
-            for_pane(id(1), p.panes, &root, None),
-            TitleNotch { left: 4, right: 0 }
+            p.pane_insets(),
+            vec![
+                (id(1), TitleBarInsets { left: 4, right: 0 }),
+                (id(2), TitleBarInsets { left: 0, right: 15 }),
+            ]
         );
-        assert_eq!(
-            for_pane(id(2), p.panes, &root, None),
-            TitleNotch { left: 0, right: 15 }
+        // One pane is both corners and keeps both ends.
+        let root = leaf(1);
+        let chrome = super::tests::chrome(&[1], true);
+        let p = place(
+            Some(WANT),
+            &FirstRow {
+                grid: Some((&root, None, &chrome)),
+                ..row
+            },
         );
+        assert_eq!(p.pane_insets(), vec![(id(1), WANT)]);
     }
 
     #[test]
@@ -398,15 +430,15 @@ mod tests {
             cluster: 4,
         };
         let p = place(Some(WANT), &row);
-        assert_eq!(p.sidebar, TitleNotch { left: 4, right: 0 });
-        assert_eq!(p.panes, TitleNotch { left: 0, right: 15 });
+        assert_eq!(p.sidebar, TitleBarInsets { left: 4, right: 0 });
+        assert_eq!(p.panes, TitleBarInsets { left: 0, right: 15 });
         let row = FirstRow {
             sidebar: Some((false, 30)),
             ..row
         };
         let p = place(Some(WANT), &row);
-        assert_eq!(p.sidebar, TitleNotch { left: 0, right: 15 });
-        assert_eq!(p.panes, TitleNotch { left: 4, right: 0 });
+        assert_eq!(p.sidebar, TitleBarInsets { left: 0, right: 15 });
+        assert_eq!(p.panes, TitleBarInsets { left: 4, right: 0 });
         assert_eq!(p.kept, Some(WANT));
     }
 
@@ -476,7 +508,7 @@ mod tests {
     }
 
     #[test]
-    fn a_transient_menu_takes_the_notch_only_if_the_row_under_it_could() {
+    fn a_transient_menu_takes_the_inset_only_if_the_row_under_it_could() {
         let root = leaf(1);
         let no_tabs = chrome(&[1], false);
         let row = FirstRow {

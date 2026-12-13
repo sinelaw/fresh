@@ -6,9 +6,9 @@
 
 use crate::common::harness::EditorTestHarness;
 use crossterm::event::{KeyCode, KeyModifiers};
-use fresh::view::shell::title_notch::TitleNotch;
+use fresh::view::shell::title_bar::TitleBarInsets;
 
-const WANT: TitleNotch = TitleNotch { left: 4, right: 15 };
+const WANT: TitleBarInsets = TitleBarInsets { left: 4, right: 15 };
 
 fn row0(h: &EditorTestHarness) -> Vec<String> {
     let width = h.buffer().area.width;

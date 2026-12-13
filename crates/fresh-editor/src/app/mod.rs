@@ -820,9 +820,9 @@ pub struct Editor {
     /// Columns the window would like kept free at the ends of the frame's
     /// first row for its integrated title bar (the GUI on Windows); `None`
     /// everywhere else. Set by the GUI before each render.
-    title_bar_want: Option<crate::view::shell::title_notch::TitleNotch>,
+    title_bar_want: Option<crate::view::shell::title_bar::TitleBarInsets>,
     /// What the last frame described actually kept free of `title_bar_want`.
-    title_bar_kept: Option<crate::view::shell::title_notch::TitleNotch>,
+    title_bar_kept: Option<crate::view::shell::title_bar::TitleBarInsets>,
     /// Spans of the first row, `[start, end)` in columns, whose blank cells
     /// still take clicks, so the window must not make them caption.
     title_bar_no_drag: Vec<(u16, u16)>,

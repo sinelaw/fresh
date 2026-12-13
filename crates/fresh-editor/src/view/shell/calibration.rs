@@ -447,7 +447,6 @@ mod tests {
         let mut ui: Ui<UiMsg> = Ui::new();
         ui.frame(
             frame_tree(Frame {
-                title_notch: Default::default(),
                 calibration: Some(c),
                 ..Frame::default()
             }),

@@ -105,6 +105,10 @@ pub struct Strip {
     /// File-type icons before file tabs' names: `Some` while the user's
     /// `editor.nerd_font_icons` is on.
     pub file_icons: Option<Rc<TabIcons>>,
+    /// Columns kept free at the strip's start and end for the window's
+    /// integrated title bar, for a pane in a corner of the frame's first
+    /// row. See `super::title_bar`.
+    pub insets: super::title_bar::TitleBarInsets,
 }
 
 /// What tabs draw their file-type icons from: the theme's `file_icons`
@@ -628,21 +632,16 @@ pub fn natural_width(tabs: &[Tab], preview_label: &str, g: &Glyphs, icons: bool)
 /// remaining say is *which tab to show* — `Anchor::reveal_key` on the active
 /// tab, which is a fact about the pane and not about columns.
 ///
-/// `notch` keeps columns free at the strip's ends for the window's
-/// integrated title bar, when the pane is in a corner of the grid on the
-/// frame's first row (see `super::title_notch`): the strip's ground, with
+/// `s.insets` keeps columns free at the strip's ends for the window's
+/// integrated title bar (see `super::title_bar`): the strip's ground, with
 /// the tabs and the cluster between.
-pub fn strip(
-    pane: LeafId,
-    s: &Strip,
-    c: Cluster,
-    notch: super::title_notch::TitleNotch,
-) -> Node<UiMsg> {
+pub fn strip(pane: LeafId, s: &Strip, c: Cluster) -> Node<UiMsg> {
     // **Whether the names are capped is decided where the room is known.**
     // The window is the flexible child of the strip row, beside a cluster of
     // fixed width, so what layout offers it here is its outer width in the
     // frame it applies to — a tab that opens or a split that resizes is
     // capped or not in the frame that shows it.
+    let insets = s.insets;
     let s = Rc::new(s.clone());
     let window = fresh_ui::layout_reader(move |info: fresh_ui::LayoutInfo| {
         tab_window(pane, &s, s.name_cap(info.constraints.max_w))
@@ -650,8 +649,8 @@ pub fn strip(
     .flex(1)
     .h(Sizing::Cells(1));
 
-    let lead = (notch.left > 0).then(|| row().w(Sizing::Cells(notch.left)));
-    let trail = (notch.right > 0).then(|| row().w(Sizing::Cells(notch.right)));
+    let lead = (insets.left > 0).then(|| row().w(Sizing::Cells(insets.left)));
+    let trail = (insets.right > 0).then(|| row().w(Sizing::Cells(insets.right)));
     row().theme(ground()).h(Sizing::Cells(1)).children(
         lead.into_iter()
             .chain([window, cluster(pane, c)])
@@ -848,6 +847,7 @@ mod tests {
             preview_label: "(preview)".into(),
             glyphs: Glyphs::default(),
             file_icons: None,
+            insets: crate::view::shell::title_bar::TitleBarInsets::NONE,
         }
     }
 
@@ -892,11 +892,9 @@ mod tests {
         strips.insert(pane(), s);
         ui.frame(
             frame_tree(Frame {
-                title_notch: Default::default(),
                 menu_bar: false,
                 status_bar: false,
                 splits: Some(Splits {
-                    title_notch: Default::default(),
                     root: SplitNode::Leaf {
                         split_id: pane(),
                         buffer_id: BufferId(0),
