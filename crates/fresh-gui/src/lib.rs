@@ -397,6 +397,9 @@ struct RunnerState<A: GuiApplication> {
     last_render: Instant,
     /// Current cursor position in pixels (tracked across CursorMoved events).
     cursor_position: (f64, f64),
+    /// The part of a line scrolled that no scroll step has taken yet
+    /// (columns, rows): see [`scroll_steps`].
+    scroll_remainder: (f64, f64),
     /// Current modifier state (tracked across ModifiersChanged events).
     modifiers: KeyModifiers,
     /// Tracks which mouse button is currently held (for drag detection).
@@ -545,14 +548,14 @@ impl<A: GuiApplication + 'static> ApplicationHandler for WgpuRunner<A> {
                 }
             }
 
-            WindowEvent::MouseWheel { delta, .. } => {
-                let (h_lines, v_lines) = match delta {
-                    MouseScrollDelta::LineDelta(h, v) => (h as i32, v as i32),
-                    MouseScrollDelta::PixelDelta(pos) => {
-                        let line_h = state.cell_size.1.max(1.0);
-                        ((pos.x / line_h) as i32, (pos.y / line_h) as i32)
-                    }
-                };
+            WindowEvent::MouseWheel { delta, phase, .. } => {
+                // A new gesture starts from nothing, not from what the last
+                // one left over.
+                if phase == winit::event::TouchPhase::Started {
+                    state.scroll_remainder = (0.0, 0.0);
+                }
+                let (h_lines, v_lines) =
+                    scroll_steps(&mut state.scroll_remainder, delta, state.cell_size);
                 let (col, row) = pixel_to_cell(state.cursor_position, state.cell_size);
 
                 // Vertical scroll
@@ -870,6 +873,7 @@ impl<A: GuiApplication> WgpuRunner<A> {
             cursor_position: (0.0, 0.0),
             modifiers: KeyModifiers::NONE,
             pressed_button: None,
+            scroll_remainder: (0.0, 0.0),
             cell_size: (f64::from(cw), f64::from(ch)),
             alt_location: None,
             native_menu,
@@ -1207,6 +1211,36 @@ pub fn cell_dimensions_to_grid(width: f64, height: f64, cell_size: (f64, f64)) -
     (cols.max(1), rows.max(1))
 }
 
+/// The whole scroll steps (columns, rows) a wheel event makes, adding it to
+/// `remainder` and keeping there the fraction no step takes yet.
+///
+/// A trackpad scrolls in small amounts: on X11 (XInput2) each event is a
+/// fraction of a line, often a tenth; on Wayland a few pixels. Taken one
+/// event at a time, each is less than one step and none scrolls. Added up,
+/// they scroll as far as the fingers moved. A wheel's clicks are whole lines
+/// and step as before.
+fn scroll_steps(
+    remainder: &mut (f64, f64),
+    delta: MouseScrollDelta,
+    cell_size: (f64, f64),
+) -> (i32, i32) {
+    let (h, v) = match delta {
+        MouseScrollDelta::LineDelta(h, v) => (f64::from(h), f64::from(v)),
+        MouseScrollDelta::PixelDelta(pos) => {
+            (pos.x / cell_size.0.max(1.0), pos.y / cell_size.1.max(1.0))
+        }
+    };
+    let take = |kept: &mut f64, add: f64| {
+        *kept += add;
+        // Ten tenths make a step, though as floats they add up to just
+        // under one.
+        let steps = (*kept + kept.signum() * 1e-6).trunc();
+        *kept -= steps;
+        steps as i32
+    };
+    (take(&mut remainder.0, h), take(&mut remainder.1, v))
+}
+
 /// Decode the embedded 256×256 PNG icon into a winit `Icon`.
 fn load_window_icon() -> Option<winit::window::Icon> {
     decode_png_rgba(ICON_PNG)
@@ -1534,6 +1568,39 @@ mod tests {
         assert_eq!(pixel_to_cell((10.0, 20.0), cell_size), (1, 1));
         assert_eq!(pixel_to_cell((25.0, 45.0), cell_size), (2, 2));
         assert_eq!(pixel_to_cell((99.0, 199.0), cell_size), (9, 9));
+    }
+
+    #[test]
+    fn small_scroll_amounts_add_up_to_steps() {
+        use winit::dpi::PhysicalPosition;
+        let cell = (10.0, 20.0);
+        let mut kept = (0.0, 0.0);
+        // A trackpad on X11: tenths of a line. Nine are not yet a step; the
+        // tenth is.
+        let tenth = MouseScrollDelta::LineDelta(0.0, -0.1);
+        let steps: Vec<_> = (0..10)
+            .map(|_| scroll_steps(&mut kept, tenth, cell))
+            .collect();
+        assert_eq!(steps[..9], [(0, 0); 9]);
+        assert_eq!(steps[9], (0, -1));
+        // On Wayland: pixels, a row's height to a step, the rest kept.
+        let px = |x, y| MouseScrollDelta::PixelDelta(PhysicalPosition::new(x, y));
+        let mut kept = (0.0, 0.0);
+        assert_eq!(scroll_steps(&mut kept, px(0.0, 15.0), cell), (0, 0));
+        assert_eq!(scroll_steps(&mut kept, px(0.0, 15.0), cell), (0, 1));
+        assert_eq!(scroll_steps(&mut kept, px(25.0, 10.0), cell), (2, 1));
+        // Back the other way: what was kept is taken back first.
+        assert_eq!(scroll_steps(&mut kept, px(0.0, -5.0), cell), (0, 0));
+        assert_eq!(scroll_steps(&mut kept, px(0.0, -20.0), cell), (0, -1));
+        // A wheel's clicks are steps as they come.
+        let mut kept = (0.0, 0.0);
+        let click = MouseScrollDelta::LineDelta(0.0, 1.0);
+        assert_eq!(scroll_steps(&mut kept, click, cell), (0, 1));
+        assert_eq!(
+            scroll_steps(&mut kept, MouseScrollDelta::LineDelta(0.0, 3.0), cell),
+            (0, 3)
+        );
+        assert_eq!(kept, (0.0, 0.0));
     }
 
     #[test]
