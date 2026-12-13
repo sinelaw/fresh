@@ -260,6 +260,8 @@ always drawn; an empty string draws nothing and takes no space.
 | ----- | ------- | ---------- |
 | `tab_cap_left`, `tab_cap_right` | none | Each tab's ends, in the tab's own background on the strip's: rounded or slanted tabs |
 | `tab_close` / `tab_modified` | `×` / `*` | A tab's close button / unsaved marker |
+| `split_maximize` / `split_restore` | `□` / `⧉` | A pane's maximize button, at the right end of its tab strip while the window holds more than one pane, and the same button on a maximized pane |
+| `split_close` | `×` | A pane's close button, after the maximize button (a blank cell keeps the two apart) |
 | `status_bar_section_left`, `status_bar_section_right` | none | Where two status items' backgrounds meet: drawn in one's color over the other's |
 | `status_bar_cap_left`, `status_bar_cap_right` | none | The bar's outer ends, when the outermost item has its own background |
 | `fold_collapsed` / `fold_expanded` | `▸` / `▾` | The gutter's fold markers |
@@ -267,6 +269,10 @@ always drawn; an empty string draws nothing and takes no space.
 | `folder_collapsed` / `folder_expanded` | `>` / `▼` | The explorer's folder arrows (your `file_explorer.tree_indicator_*` setting wins once you change it) |
 | `section_collapsed` / `section_expanded` | `▶` / `▼` | A sidebar section's header marker (with more than one section) |
 | `panel_close` / `panel_refresh` | `×` / `⟳` | The sidebar header's close and refresh buttons |
+
+The three `split_*` glyphs sit in a cluster whose width is fixed before any
+glyph is read, so each keeps its cell: setting one to an empty string draws
+nothing there but gives no column back.
 
 #### Nerd Font glyphs and status bar sections
 

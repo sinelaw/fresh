@@ -766,9 +766,10 @@ mod tests {
 
     /// **The two strip buttons are where the painter draws their glyphs.**
     ///
-    /// The cluster is `[gap] > [□] [×] [trail]` at the right end of the strip,
-    /// and the painter walks it with a running `cx`. The description walks the
-    /// same shape as a row of one-cell nodes, so this is the parity claim that
+    /// The cluster is `[gap] > [□] [gap] [×] [trail]` at the right end of
+    /// the strip, and the painter walks it with a running `cx`. The
+    /// description walks the same shape as a row of one-cell nodes, so this
+    /// is the parity claim that
     /// replaces `close_split_areas` and `maximize_split_areas`: those were the
     /// painter's `cx` recorded as rectangles, and a press was a comparison
     /// against them.
@@ -819,7 +820,9 @@ mod tests {
                 let mut want: Vec<(Key, u16)> = Vec::new();
                 if maximize {
                     want.push((maximize_key(pane), cx));
-                    cx += 1;
+                    // The button, then the cell between the two (issue
+                    // #3929), which is there only when the close button is.
+                    cx += 1 + close as u16;
                 }
                 if close {
                     want.push((close_key(pane), cx));
@@ -1290,16 +1293,22 @@ pub struct PaneControls {
 }
 
 impl PaneControls {
-    /// The columns the cluster occupies: `[gap][>][□?][×?][trail]`.
+    /// The columns the cluster occupies: `[gap][>][□?][gap?][×?][trail]`.
     ///
     /// The `>` overflow slot is reserved whether or not the tabs overflow, so
     /// the cluster never shifts as they scroll — which is why this does not
-    /// depend on anything the tab renderer measures. It is
+    /// depend on anything the tab renderer measures. The cell between the two
+    /// buttons (issue #3929) is there only when both are, and is blank
+    /// ground rather than a themed glyph for the same reason: the width is
+    /// settled here, before any glyph is read. It is
     /// `tabs::split_control_reserve`, and the parity test says so.
     pub fn reserve(self) -> u16 {
         match self.maximize || self.close {
             false => 0,
-            true => 1 + 1 + self.maximize as u16 + self.close as u16 + 1,
+            true => {
+                let gap = (self.maximize && self.close) as u16;
+                1 + 1 + self.maximize as u16 + gap + self.close as u16 + 1
+            }
         }
     }
 }
