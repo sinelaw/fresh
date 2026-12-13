@@ -819,3 +819,47 @@ fn a_picture_shows_under_its_source_while_the_cursor_is_in_its_block() {
     h.wait_until(|h| !picture_rows(h).is_empty() && !h.screen_to_string().contains("alphaX"))
         .unwrap();
 }
+
+/// In dual mode, a block the composed pane's own cursor is in shows its
+/// source there, and its picture under the source, not over it, while the
+/// block is edited in the source pane.
+#[test]
+fn a_picture_is_under_its_source_in_a_composed_pane_whose_cursor_is_in_it() {
+    let tools = tempfile::TempDir::new().unwrap();
+    let drawer = png_drawer(tools.path());
+    let (mut h, _tmp, root) = harness_with(
+        "markdown_compose",
+        serde_json::json!({ "renderers": {
+            "pic": { "command": drawer, "args": ["{file}", "{out}"], "output": "png" }
+        } }),
+        |_| {},
+    );
+    let path = root.join("doc.md");
+    std::fs::write(&path, "# Doc\n\n```pic\nalpha\n```\n\nTail.\n").unwrap();
+    h.open_file(&path).unwrap();
+    h.wait_for_screen_contains("doc.md").unwrap();
+    // Both panes' cursors at the end of the block's line.
+    for _ in 0..3 {
+        h.send_key(KeyCode::Down, KeyModifiers::NONE).unwrap();
+    }
+    h.send_key(KeyCode::End, KeyModifiers::NONE).unwrap();
+    h.run_palette_command("Markdown: Source/Compose Dual Mode")
+        .unwrap();
+    h.wait_for_prompt_closed().unwrap();
+    // Typed in the source pane, which has the focus.
+    h.type_text("X").unwrap();
+    let seen = tools.path().join("seen");
+    h.wait_until(|h| {
+        let composed_row = h
+            .screen_to_string()
+            .lines()
+            .position(|l| l.chars().skip(52).collect::<String>().contains("alphaX"));
+        let rows = picture_rows(h);
+        std::fs::read_to_string(&seen).is_ok_and(|s| s.contains("alphaX"))
+            && composed_row.is_some_and(|text| {
+                // Under the line and the closing fence after it.
+                !rows.is_empty() && rows.iter().all(|&(y, _)| y as usize > text + 1)
+            })
+    })
+    .unwrap();
+}

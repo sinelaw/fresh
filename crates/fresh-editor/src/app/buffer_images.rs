@@ -462,20 +462,49 @@ fn picture_top(
             let top = if reserved.over_line { first } else { i };
             (blank as i32 >= blank_rows || i + blank == rows.len()).then_some(top as i32)
         }
-        None => {
-            // The line is scrolled above the pane, the pane starting part
-            // way into it and its lines below. Counted from the viewport,
-            // not from the rows: a row says only by a guess whether it is
-            // a virtual line, and a blank line after them looks like one.
-            // Its own rows above are taken as one (as compose's hidden line
-            // is); the picture starts on it, or under it.
-            if top.byte != line_start || top.rows_above == 0 {
-                return None;
+        None if !reserved.over_line => {
+            // A line hidden whole (compose hides the lines of a block drawn
+            // as a picture, the picture under the last) has no row of its
+            // own: its lines below are the blank rows right before the next
+            // line's first, or the pane's end.
+            let end = rows
+                .iter()
+                .position(|r| !r.is_plugin_virtual && past_line(r))
+                .unwrap_or(rows.len());
+            let run = rows[..end]
+                .iter()
+                .rev()
+                .take_while(|r| r.is_plugin_virtual)
+                .count();
+            let above = &rows[..end - run];
+            let shown_above = above.last().is_some_and(|r| start(r) < line_start);
+            if run > 0 && shown_above && (end < rows.len() || run <= blank_rows as usize) {
+                // All of them, or as many as fit before the pane ends.
+                let ours = run.min(blank_rows as usize);
+                return Some((end - ours) as i32);
             }
-            let start_row = i32::from(!reserved.over_line);
-            Some(start_row - top.rows_above as i32)
+            if run > 0 && above.is_empty() && end < rows.len() && top.byte == line_start {
+                // Scrolled part way into them.
+                return Some(end as i32 - blank_rows);
+            }
+            scrolled_into(top, line_start, reserved)
         }
+        None => scrolled_into(top, line_start, reserved),
     }
+}
+
+/// Where a picture starts when its line is scrolled above the pane, the pane
+/// starting part way into it and its lines below (see `picture_top`).
+fn scrolled_into(top: TopLine, line_start: usize, reserved: Reserved) -> Option<i32> {
+    // Counted from the viewport, not from the rows: a row says only by a
+    // guess whether it is a virtual line, and a blank line after them looks
+    // like one. Its own rows above are taken as one (as compose's hidden line
+    // is); the picture starts on it, or under it.
+    if top.byte != line_start || top.rows_above == 0 {
+        return None;
+    }
+    let start_row = i32::from(!reserved.over_line);
+    Some(start_row - top.rows_above as i32)
 }
 
 #[cfg(test)]
@@ -525,6 +554,26 @@ mod tests {
         };
         let rows = [row(0, 9), hidden(19), blank(), blank(), row(20, 29)];
         assert_eq!(picture_top(&rows, 10, Some(20), at(0, 0), over), Some(1));
+    }
+
+    /// A line hidden whole has no row: the picture under it is on the
+    /// blank rows before the next line's, where the line would be.
+    #[test]
+    fn a_picture_under_a_line_hidden_whole_is_where_the_line_would_be() {
+        let rows = [row(0, 9), blank(), blank(), blank(), row(20, 29)];
+        assert_eq!(
+            picture_top(&rows, 10, Some(20), at(0, 0), under(3)),
+            Some(1)
+        );
+        // Cut by the pane's bottom.
+        let rows = [row(0, 9), blank(), blank()];
+        assert_eq!(
+            picture_top(&rows, 10, Some(20), at(0, 0), under(3)),
+            Some(1)
+        );
+        // Below the pane.
+        let rows = [row(0, 9)];
+        assert_eq!(picture_top(&rows, 10, Some(20), at(0, 0), under(3)), None);
     }
 
     #[test]

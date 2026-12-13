@@ -432,6 +432,16 @@ const fenceEditArmed = new Set<number>();
 // redraw the view on every key.
 const pictureEditArmed = new Set<number>();
 
+/** The picture the block whose opening line starts at `start` last showed,
+ * whatever its language (`lastBlockPictures`). */
+function lastPictureAt(bufferId: number, start: number): Picture | undefined {
+  for (const [place, picture] of lastBlockPictures) {
+    const [buffer, , at] = place.split("\u0000");
+    if (Number(buffer) === bufferId && Number(at) === start) return picture;
+  }
+  return undefined;
+}
+
 /** Whether `at` is inside a block last drawn as a picture. */
 function inPictureBlock(bufferId: number, at: number): boolean {
   return (specialBlockRangesByBuffer.get(bufferId) ?? []).some((r) => r.picture && at >= r.start && at < r.end);
@@ -2797,22 +2807,19 @@ function pictureLineRole(line: LineInfoLike): RegionLine | null {
  * Only while the batch agrees the block is still that picture: no line of it
  * is part of a block found in the batch, they are all code, none but the
  * first opens a block and nothing follows a close, and an opening fence in
- * the batch still has a picture tool and the picture last drawn there. Otherwise the range is
- * dropped and its lines render as what they now are.
- *
- * A block the compose cursor is in shows its source (`waiting`), as the full
- * pass shows it.
+ * the batch still has a picture tool, and the block a picture last drawn.
+ * Otherwise the range is dropped and its lines render as what they now are.
+ * The picture goes with the closing line, under which it is placed; a cursor
+ * in the block shows its lines over it, as in the full pass.
  */
 function strayPictureLines(
   bufferId: number,
   lines: LineInfoLike[],
   foundBlocks: Array<{ openLine: LineInfoLike; closeLine: LineInfoLike; bodyLines: LineInfoLike[] }>,
-  cursorAt: number | null,
-): { strays: StrayLine[]; waiting: BlockRange[] } {
+): StrayLine[] {
   const strays: StrayLine[] = [];
-  const waiting: BlockRange[] = [];
   const pictures = (specialBlockRangesByBuffer.get(bufferId) ?? []).filter((r) => r.picture);
-  if (pictures.length === 0 || lines.length === 0) return { strays, waiting };
+  if (pictures.length === 0 || lines.length === 0) return strays;
   const inBlock = new Set<number>();
   for (const sb of foundBlocks) {
     for (const l of [sb.openLine, ...sb.bodyLines, sb.closeLine]) inBlock.add(l.byte_start);
@@ -2822,13 +2829,8 @@ function strayPictureLines(
   for (const range of pictures) {
     const own = lines.filter((l) => within(l.byte_start, range));
     if (own.length === 0) continue;
-    if (cursorAt !== null && within(cursorAt, range)) {
-      waiting.push({ start: range.start, end: range.end });
-      continue;
-    }
     // The opening fence is in the batch exactly when the range starts in it.
     const opensHere = range.start >= batchStart;
-    let picture: Picture | undefined;
     if (opensHere) {
       const open = own[0];
       if (open.byte_start !== range.start || pictureLineRole(open) !== "open") continue;
@@ -2836,9 +2838,10 @@ function strayPictureLines(
         ? (open.block.kind === "math" ? "typst-math" : "typst")
         : getFenceLanguage(open.content).toLowerCase();
       if (!toolsFor(lang).some((t) => t.tool.output === "png")) continue;
-      picture = lastBlockPictures.get([bufferId, lang, range.start].join("\u0000"));
-      if (!picture) continue;
     }
+    // The picture goes under the closing line, wherever the batch starts.
+    const picture = lastPictureAt(bufferId, range.start);
+    if (!picture) continue;
     let closed = false;
     const ok = own.every((l, i) => {
       const role = pictureLineRole(l);
@@ -2848,9 +2851,9 @@ function strayPictureLines(
       return true;
     });
     if (!ok) continue;
-    own.forEach((line, i) => strays.push(opensHere && i === 0 ? { line, range, picture } : { line, range }));
+    own.forEach((line) => strays.push(pictureLineRole(line) === "close" ? { line, range, picture } : { line, range }));
   }
-  return { strays, waiting };
+  return strays;
 }
 
 /**
@@ -6544,9 +6547,7 @@ editor.on("lines_changed", (data) => {
       return sb.rows !== undefined;
     });
     currentPrelude = syntax.prelude(data.buffer_id);
-    const stray = strayPictureLines(data.buffer_id, data.lines, specialBlocks, cursorAt);
-    strays = stray.strays;
-    waitingRanges.push(...stray.waiting);
+    strays = strayPictureLines(data.buffer_id, data.lines, specialBlocks);
     specialBlocks.length = 0;
     specialBlocks.push(...drawnBlocks);
 
@@ -6744,18 +6745,15 @@ editor.on("lines_changed", (data) => {
     }
   }
 
-  // As the full pass below hides a picture's lines.
+  // As the full pass below hides a picture's lines, and puts the picture
+  // under the last.
   for (const { line, range, picture } of strays) {
     const end = lineContentEndByte(line.content, line.byte_start);
-    if (picture) {
-      addComposeConceal(data.buffer_id, "md-syntax", line.byte_start, end, " ", "unless-cursor-in", range.start, range.end);
-      editor.placeProgramImage(data.buffer_id, line.byte_start, picture.handle, IMAGE_NS, true, true);
-    } else {
-      addComposeConceal(
-        data.buffer_id, "md-syntax", line.byte_start, Math.max(end, line.byte_end), null,
-        "unless-cursor-in", range.start, range.end,
-      );
-    }
+    addComposeConceal(
+      data.buffer_id, "md-syntax", line.byte_start, Math.max(end, line.byte_end), null,
+      "unless-cursor-in", range.start, range.end,
+    );
+    if (picture) editor.placeProgramImage(data.buffer_id, line.byte_start, picture.handle, IMAGE_NS, true);
     if (!rangesForBuf.includes(range)) rangesForBuf.push(range);
   }
 
@@ -6773,28 +6771,19 @@ editor.on("lines_changed", (data) => {
     // next line is outside the block.
     const cursorInBlock = cursorPos !== null && cursorPos >= scopeStart && cursorPos < scopeEnd;
 
-    if (sb.kind === "fence" && sb.picture && cursorInBlock) {
-      // The cursor is in the block: its source shows, and the picture of
-      // what it says so far is under it, clear of it.
-      editor.placeProgramImage(data.buffer_id, sb.closeLine.byte_start, sb.picture.handle, IMAGE_NS, true);
-    } else if (sb.kind === "fence" && sb.picture) {
-      // The picture takes the block's place, as an image takes its line's:
-      // its top row is the opening fence's (a space, not nothing, keeps that
-      // row), and the other lines of the block are hidden, taking no rows.
-      const openEnd = lineContentEndByte(sb.openLine.content, sb.openLine.byte_start);
-      addComposeConceal(
-        data.buffer_id, "md-syntax", sb.openLine.byte_start, openEnd, " ",
-        "unless-cursor-in", scopeStart, scopeEnd,
-      );
-      const rest = sb.closeLine === sb.openLine ? sb.bodyLines : [...sb.bodyLines, sb.closeLine];
-      for (const line of rest) {
+    if (sb.kind === "fence" && sb.picture) {
+      // The picture takes the block's place: the block's lines are hidden,
+      // taking no rows, and the picture is under its last. While a cursor
+      // is in the block its lines show, and the picture stays under them.
+      const lines = sb.closeLine === sb.openLine ? [sb.openLine] : [sb.openLine, ...sb.bodyLines, sb.closeLine];
+      for (const line of lines) {
         const end = lineContentEndByte(line.content, line.byte_start);
         addComposeConceal(
           data.buffer_id, "md-syntax", line.byte_start, Math.max(end, line.byte_end), null,
           "unless-cursor-in", scopeStart, scopeEnd,
         );
       }
-      editor.placeProgramImage(data.buffer_id, sb.openLine.byte_start, sb.picture.handle, IMAGE_NS, true, true);
+      editor.placeProgramImage(data.buffer_id, sb.closeLine.byte_start, sb.picture.handle, IMAGE_NS, true);
     } else if (sb.kind === "fence") {
       const rendered = { title: `${sb.lang} · ${sb.toolName ?? toolName(sb.lang)}`, lines: sb.rows! };
 
