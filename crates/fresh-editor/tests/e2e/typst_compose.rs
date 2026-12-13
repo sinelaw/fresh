@@ -271,9 +271,10 @@ fn typst_figures_are_drawn_each_in_its_own_run_and_numbered_as_in_the_document()
     .unwrap();
 }
 
-/// No figure is drawn until the user trusts the folder: it stays as its
-/// source, with a note under it naming the tool that waits; choosing to
-/// trust the folder draws it.
+/// No figure or formula is drawn until the user trusts the folder: they
+/// stay as their source, and one notice at the top of the document, not
+/// one under each, names the program that waits. Choosing to trust the
+/// folder draws them, and the notice goes.
 #[test]
 fn typst_figures_wait_until_the_user_trusts_the_folder() {
     let tools = tempfile::TempDir::new().unwrap();
@@ -295,19 +296,29 @@ fn typst_figures_wait_until_the_user_trusts_the_folder() {
     compose(
         &mut h,
         &root,
-        "= Pictures\n\n#figure(rect(), caption: [Waiting])\n\nTail.\n",
+        "= Pictures\n\n#figure(rect(), caption: [Waiting])\n\n#figure(rect(), caption: [Also])\n\nTail.\n",
     );
-    h.send_key(KeyCode::End, KeyModifiers::CONTROL).unwrap();
+    let notice = "typst-stub runs once you choose to trust this folder";
     h.wait_until(|h| {
         screen_has(h, "caption: [Waiting]")
-            && screen_has(h, "typst-stub runs once you choose to trust this folder")
+            && screen_has(h, "caption: [Also]")
+            && screen_has(h, notice)
+            && screen_has(h, "Until then, this document")
     })
     .unwrap();
+    let screen = h.screen_to_string();
+    assert_eq!(screen.matches(notice).count(), 1, "{screen}");
+    // Above the document's first line.
+    assert!(
+        screen.find(notice).unwrap() < screen.find("Pictures").unwrap(),
+        "{screen}"
+    );
     assert!(runs(tools.path()).is_empty(), "a tool ran before trust");
     assert_eq!(picture_rows(&h), 0);
 
     h.editor_mut()
         .dispatch_action_for_tests(fresh::input::keybindings::Action::WorkspaceTrustTrust);
+    h.send_key(KeyCode::End, KeyModifiers::CONTROL).unwrap();
     h.wait_until(|h| {
         picture_rows(h) > 0
             && !screen_has(h, "caption: [Waiting]")

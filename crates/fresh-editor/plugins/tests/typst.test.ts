@@ -5,6 +5,7 @@ import {
   shiftTypstNumbered,
   typstArguments,
   typstCountersBefore,
+  typstDrawnLanguages,
   typstNumberingShape,
   typstPrelude,
 } from "../lib/typst.ts";
@@ -111,6 +112,17 @@ eq(
   "#let a = 1\n#set text(size: 10pt)",
   "the prelude keeps what compiles alone",
 );
+
+// What a document may have drawn.
+eq(typstDrawnLanguages("= Title\n\nProse with $x$ in it.\n#set text(size: 10pt)\n"), [], "prose draws nothing");
+eq(typstDrawnLanguages("#figure(rect(), caption: [A])\n"), ["typst"], "a figure on one line");
+eq(typstDrawnLanguages("#figure(\n  rect(),\n)\n"), ["typst"], "a figure over lines");
+eq(typstDrawnLanguages("#outline(\n  depth: 2,\n)\n#line(length: 100%)\n"), [], "an outline and a rule are not drawn");
+eq(typstDrawnLanguages("$ a + b $\n"), ["typst-math"], "a formula on its own line");
+eq(typstDrawnLanguages("$\n  a + b\n$\n"), ["typst-math"], "a formula over lines");
+eq(typstDrawnLanguages("$ a $ and $ b $ are prose.\n"), [], "two formulas in prose");
+eq(typstDrawnLanguages("```typ\n#figure(rect())\n```\n/*\n$ a $\n*/\n"), [], "raw text and comments");
+eq(typstDrawnLanguages("$ a $\n#table(columns: 2, [a], [b])\n"), ["typst", "typst-math"], "both");
 
 if (failures > 0) {
   console.log(`${failures} failed`);

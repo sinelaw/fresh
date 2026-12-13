@@ -201,6 +201,9 @@ export interface Dialect {
 export interface DialectDocuments {
   /** Whether a buffer has been read. */
   known(bufferId: number): boolean;
+  /** The languages of the blocks a program may draw in a buffer, as read:
+   * what waits for the folder to be trusted. */
+  drawnLanguages(bufferId: number): string[];
   /** Read a buffer again, and redraw its lines when what was read changed. */
   refresh(bufferId: number): Promise<void>;
   /** After an edit: read again once typing settles. */

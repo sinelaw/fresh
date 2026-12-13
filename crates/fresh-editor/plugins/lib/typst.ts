@@ -52,6 +52,43 @@ export function typstBareLine(text: string): string {
     .replace(/(?<!:)\/\/.*$/, "");
 }
 
+/** What of a document's text a program would draw: `"typst"` when a line
+ * starts a call that draws (a figure, a table, a shape), `"typst-math"`
+ * when one starts a formula of its own. Read line by line, as compose
+ * finds such blocks, so what it can't tell from one line (a call over
+ * several lines whose name draws nothing) counts as drawn: this says what
+ * may be drawn, to tell the user what waits for them. */
+export function typstDrawnLanguages(text: string): string[] {
+  let figures = false;
+  let formulas = false;
+  let inRaw = false;
+  let inComment = false;
+  for (const line of text.split("\n")) {
+    const trimmed = line.trim();
+    if (/^`{3,}/.test(trimmed)) {
+      inRaw = !inRaw;
+      continue;
+    }
+    if (inRaw) continue;
+    let commented: boolean;
+    [commented, inComment] = typstBlockComment(trimmed, inComment);
+    if (commented) continue;
+    // A formula on a line of its own, or one that starts a line and goes on
+    // past it.
+    if (!formulas && (typstDisplayMathLine(trimmed)
+      || (/^\$(?:\s|$)/.test(trimmed) && typstMathDelimiters(trimmed) === 1))) formulas = true;
+    const call = /^#([A-Za-z_][\w.-]*)\(/.exec(trimmed);
+    if (!figures && call && !TYPST_RULE.test(trimmed)) {
+      // One line: drawn when its name is; over several: unless it never is.
+      figures = TYPST_CALL_LINE.test(trimmed)
+        ? TYPST_DRAWN_CALLS.has(call[1])
+        : !TYPST_UNDRAWN_CALLS.has(call[1]);
+    }
+    if (figures && formulas) break;
+  }
+  return [...(figures ? ["typst"] : []), ...(formulas ? ["typst-math"] : [])];
+}
+
 /** Whether a line is inside a `/* … *\/` comment running over several lines
  * (`open`: one is open before it), and whether one is open after it. A
  * line that opens one is inside it from its start only when it starts it. */

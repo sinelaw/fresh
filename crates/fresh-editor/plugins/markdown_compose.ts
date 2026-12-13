@@ -1000,6 +1000,28 @@ function toolWaitingForTrust(lang: string): NamedTool | null {
   return configuredTools(lang).find((t) => t.tool.output !== "kitty") ?? null;
 }
 
+/** A frame above a document's first line: `commands` would draw its
+ * figures and formulas once the folder is trusted, and until then they show
+ * as their source. */
+function drawTrustNotice(bufferId: number, commands: string[], measure: number): void {
+  const width = codeInnerWidth(measure);
+  const rows = [
+    ...commands.flatMap((command) => wrappedRows(editor.t("check.untrusted", { command }), width)),
+    ...wrappedRows(editor.t("check.untrusted_drawings"), width, "DarkGray"),
+  ];
+  const lines: Array<{ text: string; overlays?: VirtualLineTextOverlay[] }> = [
+    { text: buildCodeFrameLineWithLabel(measure, "┌", "┐", commands.join(", ")) },
+    ...rows.map((row) => buildDiagramRow(row, measure, 0)),
+    { text: buildCodeFrameLine(measure, "└", "┘") },
+    { text: "" },
+  ];
+  lines.forEach(({ text, overlays }, i) => {
+    editor.addVirtualLine(
+      bufferId, 0, text, { ...codeFrameStyle, textOverlays: overlays ?? [] }, true, TRUST_NS, i - lines.length,
+    );
+  });
+}
+
 /** A program's own name, for a frame's title: `utftex`, not its path. */
 function commandName(command: string): string {
   return command.split(/[\\/]/).pop() ?? "";
@@ -1178,6 +1200,8 @@ function externalRows(
 /** Virtual lines under a checked block: the check's report, or the note that
  * a tool waits for the folder to be trusted. */
 const CHECK_NS = "md-check";
+/** The notice at the top of a document whose drawings wait for trust. */
+const TRUST_NS = "md-trust";
 
 /** What a check printed, the input file's path in it replaced by `FILE_MARK`,
  * and whether it passed. */
@@ -3436,6 +3460,7 @@ function clearComposeDecorations(bufferId: number): void {
   editor.clearVirtualTextNamespace(bufferId, MERMAID_VIRTUAL_LINE_NS);
   editor.clearVirtualTextNamespace(bufferId, MATH_VIRTUAL_LINE_NS);
   editor.clearVirtualTextNamespace(bufferId, IMAGE_NS);
+  editor.clearVirtualTextNamespace(bufferId, TRUST_NS);
   unfollowImages(bufferId);
   specialBlockRangesByBuffer.delete(bufferId);
   // And the code blocks' side rails, which are inline virtual text rather
@@ -5876,7 +5901,7 @@ editor.on("lines_changed", (data) => {
       const openLine = data.lines[b.open];
       const closeLine = data.lines[b.close];
       if (fencedLines.has(openLine.byte_start) || fencedLines.has(closeLine.byte_start)) continue;
-      if (!hasRenderer(b.lang) && !toolWaitingForTrust(b.lang)) continue;
+      if (!hasRenderer(b.lang)) continue;
       specialBlocks.push({
         kind: "fence",
         lang: b.lang,
@@ -5915,11 +5940,9 @@ editor.on("lines_changed", (data) => {
         if (check || waiting) {
           belowBlocks.push({ start, end });
           if (waiting) {
-            // A dialect's block has no frame: its note is as wide as the text.
-            const width = sb.source !== undefined ? Math.max(4, measure - sb.blockIndent) : innerWidth;
             notes.push({ sb, label: commandName(waiting.tool.command), rows: wrappedRows(
               editor.t("check.untrusted", { command: commandName(waiting.tool.command) }),
-              width, "DarkGray",
+              innerWidth, "DarkGray",
             ) });
             return false;
           }
@@ -6364,20 +6387,9 @@ editor.on("lines_changed", (data) => {
   }
 
   // Under a block that stays code, inside its frame: a check's report, or the
-  // note that its tool waits for the folder to be trusted. A block a dialect
-  // found (a Typst figure) has no frame: its note is under its last line.
+  // note that its tool waits for the folder to be trusted.
   rangesForBuf.push(...belowBlocks);
   for (const { sb, label, rows } of notes) {
-    if (sb.source !== undefined) {
-      const lead = " ".repeat(sb.blockIndent);
-      rows.forEach((content, i) => {
-        editor.addVirtualLine(
-          data.buffer_id, sb.closeLine.byte_start, lead + content.text,
-          { ...codeFrameStyle, textOverlays: rowOverlays(content, lead) }, false, CHECK_NS, i,
-        );
-      });
-      continue;
-    }
     const blockMeasure = Math.max(4, measure - sb.blockIndent);
     // A divider naming the tool sets what it said apart from the code.
     editor.addVirtualLine(
@@ -6392,6 +6404,19 @@ editor.on("lines_changed", (data) => {
         { ...codeFrameStyle, textOverlays: row.overlays }, true, CHECK_NS, i + 1,
       );
     });
+  }
+
+  // A dialect's drawings (Typst's figures and formulas) stay as their source
+  // until the folder is trusted. One notice at the top of the document says
+  // so, rather than one under each of them.
+  if (data.lines.length > 0 && data.lines[0].byte_start === 0) {
+    editor.clearVirtualLinesInRange(data.buffer_id, TRUST_NS, 0, 1);
+    const languages = syntax.documents?.drawnLanguages(data.buffer_id) ?? [];
+    const commands = [...new Set(languages.flatMap((lang) => {
+      const waiting = toolWaitingForTrust(lang);
+      return waiting ? [commandName(waiting.tool.command)] : [];
+    }))];
+    if (commands.length > 0) drawTrustNotice(data.buffer_id, commands, measure);
   }
 
   // A batch covers only some of the document: keep the blocks found by
