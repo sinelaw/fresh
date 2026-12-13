@@ -1489,7 +1489,7 @@
           "default": "auto"
         },
         "graphics": {
-          "description": "How images that programs show with the kitty graphics protocol are\ndrawn. `auto` (default) picks by terminal: kitty graphics in kitty,\nGhostty and WezTerm, sixel in foot, Windows Terminal, iTerm2 and\nKonsole, half blocks elsewhere.",
+          "description": "How images that programs show with the kitty graphics protocol are\ndrawn. `auto` (default) picks by terminal: kitty graphics in kitty,\nGhostty and WezTerm, sixel in foot, Windows Terminal, iTerm2 and\nKonsole. Any other terminal is asked which of the two it draws, and\nhalf blocks are used where it draws neither.",
           "$ref": "#/$defs/TerminalGraphics",
           "default": "auto"
         },

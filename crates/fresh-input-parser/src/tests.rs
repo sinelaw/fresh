@@ -1446,10 +1446,10 @@ fn other_strings_are_no_colours() {
 #[test]
 fn dcs_apc_pm_sos_strings_are_swallowed() {
     for seq in [
-        &b"\x1bP1$r0m\x1b\\"[..],     // DCS: a DECRQSS reply
-        &b"\x1b_Gi=1;OK\x1b\\"[..],   // APC: a kitty graphics reply
-        &b"\x1b^a message\x1b\\"[..], // PM
-        &b"\x1bXsome data\x1b\\"[..], // SOS
+        &b"\x1bP1$r0m\x1b\\"[..],      // DCS: a DECRQSS reply
+        &b"\x1b_Gsome data\x1b\\"[..], // APC: no kitty graphics reply
+        &b"\x1b^a message\x1b\\"[..],  // PM
+        &b"\x1bXsome data\x1b\\"[..],  // SOS
     ] {
         let mut p = InputParser::new();
         let ev = p.parse(seq);
@@ -2583,4 +2583,58 @@ fn kitty_unmodified_f1_f2_f4_csi_form() {
     );
     // Foreign shapes stay out.
     assert!(keys(&p.parse(b"\x1b[2;5Q")).is_empty());
+}
+
+/// The answer to a kitty graphics query is read as one, OK or not, split
+/// across reads anywhere; nothing of it is typed.
+#[test]
+fn kitty_graphics_replies_are_read() {
+    let mut p = InputParser::new();
+    assert_eq!(
+        p.parse(b"\x1b_Gi=7231;OK\x1b\\"),
+        vec![Event::KittyGraphics(KittyGraphicsReply {
+            id: 7231,
+            ok: true
+        })]
+    );
+    assert_eq!(
+        p.parse(b"\x1b_Gi=7231,p=1;ENOTSUPPORTED:no\x1b\\"),
+        vec![Event::KittyGraphics(KittyGraphicsReply {
+            id: 7231,
+            ok: false
+        })]
+    );
+    let reply = b"\x1b_Gi=31;OK\x1b\\x";
+    let mut events = Vec::new();
+    for b in reply {
+        events.extend(p.parse(std::slice::from_ref(b)));
+    }
+    assert_eq!(
+        events[0],
+        Event::KittyGraphics(KittyGraphicsReply { id: 31, ok: true })
+    );
+    assert_eq!(
+        keys(&events[1..]),
+        vec![(KeyCode::Char('x'), KeyModifiers::NONE)]
+    );
+}
+
+/// The primary device attributes (`CSI ? … c`) are read as their numbers;
+/// other device replies are still swallowed.
+#[test]
+fn device_attributes_are_read() {
+    let mut p = InputParser::new();
+    assert_eq!(
+        p.parse(b"\x1b[?62;4;6;22c"),
+        vec![Event::DeviceAttributes(vec![62, 4, 6, 22])]
+    );
+    assert_eq!(
+        p.parse(b"\x1b[?1;2c"),
+        vec![Event::DeviceAttributes(vec![1, 2])]
+    );
+    assert!(
+        p.parse(b"\x1b[>41;400;0c").is_empty(),
+        "secondary DA leaked"
+    );
+    assert!(p.parse(b"\x1b[?1u").is_empty(), "kitty flags reply leaked");
 }

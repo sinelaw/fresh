@@ -82,6 +82,10 @@ pub struct EntryDialogState {
     pub first_editable_index: usize,
     /// Whether deletion is disabled (for auto-managed entries like plugins)
     pub no_delete: bool,
+    /// The entry as the plugin that declared its map ships it, when it ships
+    /// one by this key: deleting it would only bring it back, so the dialog
+    /// offers `[ Reset ]` to it in place of `[ Delete ]`.
+    pub builtin_entry: Option<Value>,
     /// When true, the dialog wraps a single non-Object value (e.g., an ObjectArray).
     /// `to_value()` returns the raw control value instead of wrapping in an Object.
     pub is_single_value: bool,
@@ -290,6 +294,7 @@ impl EntryDialogState {
             original_value: value.clone(),
             first_editable_index,
             no_delete,
+            builtin_entry: None,
             is_single_value,
             is_array_item: false,
             user_edited: false,
@@ -375,6 +380,7 @@ impl EntryDialogState {
             original_value: value.clone(),
             first_editable_index,
             no_delete: false, // Arrays typically allow deletion
+            builtin_entry: None,
             is_single_value: false,
             is_array_item: true,
             user_edited: false,
@@ -440,13 +446,53 @@ impl EntryDialogState {
         }
     }
 
-    /// Get button count (3 for existing entries with Delete, 2 for new/no_delete entries)
+    /// Get button count: Save and Cancel, and a third ([`Self::third_button`]).
     pub fn button_count(&self) -> usize {
-        if self.is_new || self.no_delete {
-            2 // Save, Cancel (no Delete for new entries or when no_delete is set)
-        } else {
-            3
+        2 + usize::from(self.third_button().is_some())
+    }
+
+    /// The button after Save and Cancel: `[ Reset ]` for an entry a plugin
+    /// ships that differs from what it ships, `[ Delete ]` for any other
+    /// existing entry that may be deleted, none for a new entry or a shipped
+    /// one as shipped.
+    pub fn third_button(&self) -> Option<EntryButton> {
+        if self.is_new {
+            return None;
         }
+        match &self.builtin_entry {
+            Some(_) => (!self.is_as_shipped()).then_some(EntryButton::Reset),
+            None => (!self.no_delete).then_some(EntryButton::Delete),
+        }
+    }
+
+    /// Whether the entry is as its plugin ships it ([`Self::builtin_entry`]).
+    pub fn is_as_shipped(&self) -> bool {
+        self.builtin_entry
+            .as_ref()
+            .is_some_and(|builtin| entry_shape(&self.to_value()) == entry_shape(builtin))
+    }
+
+    /// Set every field to the entry as its plugin ships it
+    /// ([`Self::builtin_entry`]); Save keeps that, Cancel drops it.
+    pub fn reset_entry_to_builtin(&mut self) -> bool {
+        let Some(builtin) = self.builtin_entry.clone() else {
+            return false;
+        };
+        for item in &mut self.items {
+            if item.path == "__key__" || item.read_only {
+                continue;
+            }
+            let field = item.path.trim_start_matches('/');
+            let value = builtin
+                .get(field)
+                .cloned()
+                .unwrap_or_else(|| empty_like(&item.control));
+            super::state::update_control_from_value(&mut item.control, &value);
+            item.modified = false;
+            item.is_null = item.nullable && value.is_null();
+        }
+        self.user_edited = true;
+        true
     }
 
     /// True when the user has made *any* change to the dialog since
@@ -1382,6 +1428,50 @@ impl EntryDialogState {
     }
 }
 
+/// The button after Save and Cancel in an entry dialog
+/// ([`EntryDialogState::third_button`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EntryButton {
+    Delete,
+    Reset,
+}
+
+/// An entry's value with its empty fields left out, so an entry as a dialog
+/// writes it (every field, empty ones too) compares equal to the same entry
+/// as shipped (only the fields it sets).
+fn entry_shape(value: &Value) -> Value {
+    match value {
+        Value::Object(map) => Value::Object(
+            map.iter()
+                .filter(|(_, v)| match v {
+                    Value::Null => false,
+                    Value::String(s) => !s.is_empty(),
+                    Value::Array(a) => !a.is_empty(),
+                    Value::Object(o) => !o.is_empty(),
+                    _ => true,
+                })
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect(),
+        ),
+        other => other.clone(),
+    }
+}
+
+/// The empty value of `control`'s kind: what a field an entry as shipped
+/// leaves out is reset to.
+fn empty_like(control: &SettingControl) -> Value {
+    match control {
+        SettingControl::TextList { .. }
+        | SettingControl::DualList { .. }
+        | SettingControl::ObjectArray { .. } => Value::Array(Vec::new()),
+        SettingControl::Map { .. } => Value::Object(Default::default()),
+        SettingControl::Text { .. } | SettingControl::Dropdown { .. } => {
+            Value::String(String::new())
+        }
+        _ => Value::Null,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1775,6 +1865,43 @@ mod tests {
             &HashMap::new(),
         );
         assert_eq!(no_delete_dialog.button_count(), 2); // Save, Cancel (no Delete)
+    }
+
+    /// An entry its plugin ships offers `[ Reset ]` in place of `[ Delete ]`,
+    /// and only while it differs from what is shipped; Reset puts every
+    /// field back, a field the shipped entry leaves out to empty.
+    #[test]
+    fn a_shipped_entry_is_reset_rather_than_deleted() {
+        let schema = create_test_schema();
+        let shipped = serde_json::json!({ "enabled": true, "command": "termaid" });
+        let open = |value: serde_json::Value| {
+            let mut dialog = EntryDialogState::from_schema(
+                "mermaid".to_string(),
+                &value,
+                &schema,
+                "/plugins/p/settings/tools",
+                false,
+                false,
+                &HashMap::new(),
+            );
+            dialog.builtin_entry = Some(shipped.clone());
+            dialog
+        };
+
+        let as_shipped = open(shipped.clone());
+        assert_eq!(as_shipped.third_button(), None);
+        assert_eq!(as_shipped.button_count(), 2);
+
+        let mut changed = open(serde_json::json!({ "enabled": false, "command": "mmaid" }));
+        assert_eq!(changed.third_button(), Some(EntryButton::Reset));
+        assert_eq!(changed.button_count(), 3);
+        assert!(changed.reset_entry_to_builtin());
+        assert_eq!(changed.to_value(), shipped);
+        assert!(
+            changed.is_dirty(),
+            "a reset is saved or cancelled like an edit"
+        );
+        assert_eq!(changed.third_button(), None);
     }
 
     // ---- Esc-reverts / Enter-commits field editing --------------------------

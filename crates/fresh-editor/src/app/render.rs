@@ -656,6 +656,7 @@ impl Editor {
         }
         // `terminal.graphics` may have changed since the last frame.
         self.apply_terminal_graphics_setting();
+        self.tell_plugins_terminal_graphics();
         // Terminal panes are drawn in the theme's terminal colors, and
         // their programs that ask are told them. A host running terminals
         // (the workspace server) is told them too: every client draws its
@@ -2162,12 +2163,18 @@ impl Editor {
                         destructive: false,
                     },
                 ];
-                if !d.is_new && !d.no_delete {
+                if let Some(third) = d.third_button() {
+                    use crate::view::settings::entry_dialog::EntryButton;
                     buttons.push(e::Button {
-                        label: crate::view::settings::render::entry_delete_button_label(d),
+                        label: match third {
+                            EntryButton::Delete => {
+                                crate::view::settings::render::entry_delete_button_label(d)
+                            }
+                            EntryButton::Reset => format!("[ {} ]", t!("settings.btn_reset")),
+                        },
                         focused: d.focus_on_buttons && d.focused_button == 2,
                         hovered: d.hover_button == Some(2),
-                        destructive: true,
+                        destructive: third == EntryButton::Delete,
                     });
                 }
                 let (legend, warn) = d.legend_line();

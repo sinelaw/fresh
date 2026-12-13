@@ -86,6 +86,10 @@ fn decode_png(bytes: &[u8]) -> Option<Rgba> {
     })
 }
 
+/// How much a half block's opacity is boosted over its pixels' average (see
+/// [`Fit::sample`]).
+const STROKE_BOOST: u64 = 4;
+
 /// Maps device pixels of a placement (relative to its top-left cell) to the
 /// image, sized as kitty sizes it ([`ImageDraw::scale`]) — the same mapping
 /// as [`ImageDraw::part_source`].
@@ -111,7 +115,16 @@ impl Fit {
 
     /// The average color of the device-pixel box `[x0, x1) × [y0, y1)`,
     /// alpha-weighted; transparent where it falls beside the image.
-    fn sample(&self, img: &Rgba, x0: f64, y0: f64, x1: f64, y1: f64) -> [u8; 4] {
+    ///
+    /// Its opacity is the box's average, or with `strokes` that boosted
+    /// fourfold, up to its most opaque pixel's. A box much larger than a
+    /// pixel (a half block's) then shows a thin line drawn over transparency
+    /// in nearly its own color, where the average fades it into what is under
+    /// the picture until a pen stroke of a plot all but vanishes; and a box
+    /// the line only grazes stays faint, so the line keeps its course rather
+    /// than thickening to every box it touches. A box opaque throughout comes
+    /// out the same either way.
+    fn sample(&self, img: &Rgba, x0: f64, y0: f64, x1: f64, y1: f64, strokes: bool) -> [u8; 4] {
         let [sx, sy, sw, sh] = self.src;
         let to_x = |d: f64| (d - self.offset.0) / self.scale.0;
         let to_y = |d: f64| (d - self.offset.1) / self.scale.1;
@@ -128,6 +141,7 @@ impl Fit {
         let step_x = ((hx - lx) / 16).max(1);
         let step_y = ((hy - ly) / 16).max(1);
         let (mut r, mut g, mut b, mut a, mut count) = (0u64, 0u64, 0u64, 0u64, 0u64);
+        let mut most = 0u64;
         let mut y = ly;
         while y < hy {
             let mut x = lx;
@@ -142,6 +156,7 @@ impl Fit {
                     g += u64::from(p[1]) * pa;
                     b += u64::from(p[2]) * pa;
                     a += pa;
+                    most = most.max(pa);
                 }
                 count += 1;
                 x += step_x;
@@ -158,7 +173,13 @@ impl Fit {
             (r / a) as u8,
             (g / a) as u8,
             (b / a) as u8,
-            ((a / count) as f64 * covered).round() as u8,
+            (if strokes {
+                (a / count * STROKE_BOOST).min(most)
+            } else {
+                a / count
+            } as f64
+                * covered)
+                .round() as u8,
         ]
     }
 }
@@ -207,8 +228,8 @@ pub fn half_blocks(draw: &ImageDraw, cell: (u16, u16)) -> Option<Arc<Vec<u8>>> {
             for c in 0..cols as u32 {
                 let x0 = (c0 + f64::from(c)) * cw;
                 let y0 = (r0 + f64::from(r)) * ch;
-                out.extend(fit.sample(&img, x0, y0, x0 + cw, y0 + ch / 2.0));
-                out.extend(fit.sample(&img, x0, y0 + ch / 2.0, x0 + cw, y0 + ch));
+                out.extend(fit.sample(&img, x0, y0, x0 + cw, y0 + ch / 2.0, true));
+                out.extend(fit.sample(&img, x0, y0 + ch / 2.0, x0 + cw, y0 + ch, true));
             }
         }
         Some(out)
@@ -236,7 +257,7 @@ pub fn sixel(draw: &ImageDraw, cell: (u16, u16)) -> Option<Arc<Vec<u8>>> {
         for y in 0..full {
             for x in 0..width {
                 let (fx, fy) = (ox + f64::from(x), oy + f64::from(y));
-                let p = fit.sample(&img, fx, fy, fx + 1.0, fy + 1.0);
+                let p = fit.sample(&img, fx, fy, fx + 1.0, fy + 1.0, false);
                 if p[3] >= 128 {
                     index[(y * width + x) as usize] = Some(quantize(p, x, y));
                 }
@@ -265,7 +286,7 @@ pub fn pixels(draw: &ImageDraw, cell: (u16, u16)) -> Option<Arc<Vec<u8>>> {
         for y in 0..height {
             for x in 0..width {
                 let (fx, fy) = (ox + f64::from(x), oy + f64::from(y));
-                out.extend(fit.sample(&img, fx, fy, fx + 1.0, fy + 1.0));
+                out.extend(fit.sample(&img, fx, fy, fx + 1.0, fy + 1.0, false));
             }
         }
         Some(out)
@@ -427,6 +448,24 @@ mod tests {
         let image = Arc::new(ImageData::new(32, 10, 20, bytes));
         let cells = half_blocks(&whole(image, 1, 1), (10, 20)).unwrap();
         assert_eq!(&cells[..], &[255, 0, 0, 255, 0, 0, 255, 255]);
+    }
+
+    #[test]
+    fn a_thin_line_keeps_its_color_in_a_half_block() {
+        // A 10x20 px cell, clear but for a red line three pixel rows thick
+        // in its upper half: the upper half is that red, fully opaque, not
+        // three tenths of it; the lower half stays clear.
+        let mut pixels = vec![0u8; 10 * 20 * 4];
+        for y in 3..6 {
+            for x in 0..10 {
+                let i = (y * 10 + x) * 4;
+                pixels[i..i + 4].copy_from_slice(&[255, 0, 0, 255]);
+            }
+        }
+        let image = Arc::new(ImageData::new(32, 10, 20, pixels));
+        let cells = half_blocks(&whole(image, 1, 1), (10, 20)).unwrap();
+        assert_eq!(&cells[0..4], &[255, 0, 0, 255]);
+        assert_eq!(cells[7], 0);
     }
 
     #[test]

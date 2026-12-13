@@ -261,11 +261,21 @@ impl TerminalModes {
             tracing::debug!("Enabled bracketed paste mode");
         }
 
-        // Ask the terminal its own colors: the answers come with the input.
+        // Ask the terminal its own colors, and how it draws images where its
+        // environment leaves that open: the answers come with the input.
         {
             let mut out = stdout();
+            let graphics: &[u8] =
+                if crate::services::terminal::GraphicsBackend::worth_asking(|name| {
+                    std::env::var(name).ok()
+                }) {
+                    crate::services::terminal::GRAPHICS_QUERY
+                } else {
+                    b""
+                };
             if let Err(e) = out
                 .write_all(sequences::QUERY_COLORS)
+                .and_then(|()| out.write_all(graphics))
                 .and_then(|()| out.flush())
             {
                 tracing::debug!("Failed to ask the terminal its colors: {}", e);

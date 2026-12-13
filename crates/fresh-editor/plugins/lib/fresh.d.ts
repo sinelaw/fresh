@@ -6098,7 +6098,8 @@ interface TerminalConfig {
 		* How images that programs show with the kitty graphics protocol are
 		* drawn. `auto` (default) picks by terminal: kitty graphics in kitty,
 		* Ghostty and WezTerm, sixel in foot, Windows Terminal, iTerm2 and
-		* Konsole, half blocks elsewhere.
+		* Konsole. Any other terminal is asked which of the two it draws, and
+		* half blocks are used where it draws neither.
 		*
 		* Default: `"auto"`
 		*/
@@ -6507,6 +6508,14 @@ interface EditorAPI {
 	* floating overlay sized by `heightPct` actually gets.
 	*/
 	getScreenSize(): ScreenSize;
+	/**
+	* Whether the terminal Fresh runs in shows pictures in pixels (kitty
+	* graphics, or sixel), rather than as colored half blocks, which give a
+	* cell two pixels: too few for text or fine lines. A plugin can show
+	* something else where a picture would not read, such as a text
+	* rendering of it.
+	*/
+	terminalDrawsPixels(): boolean;
 	/**
 	* List every split with its active buffer and viewport.
 	* 
@@ -7329,7 +7338,10 @@ interface EditorAPI {
 	* 
 	* Throws if an option is unknown, a field type is not one of those, or
 	* `default` is not a map of entries whose fields match `value`.
-	* Returns the current value (user-set if present, otherwise `default`).
+	* Returns the current value: `default`, with the entries the user set
+	* read over it by name (an entry of the same name replaces the
+	* default's; the others are added). `getPluginConfig()` reads the map
+	* the same way.
 	*/
 	defineConfigMap(name: string, options: {
 		default: Record<string, Record<string, unknown>>;
@@ -10188,6 +10200,13 @@ interface HookEventMap {
 	plugins_loaded: Record<string, never>;
 	ready: Record<string, never>;
 	focus_gained: Record<string, never>;
+	/**
+	* Whether pictures are drawn in pixels (`editor.terminalDrawsPixels()`)
+	* changed: the terminal answered how it draws images, the session's client
+	* in use changed, or `terminal.graphics` was changed. Read the new value
+	* with `editor.terminalDrawsPixels()`.
+	*/
+	terminal_graphics_changed: Record<string, never>;
 	authority_changed: {
 		label: string;
 	};

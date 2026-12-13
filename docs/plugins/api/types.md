@@ -3519,7 +3519,8 @@ interface TerminalConfig {
     * How images that programs show with the kitty graphics protocol are
     * drawn. `auto` (default) picks by terminal: kitty graphics in kitty,
     * Ghostty and WezTerm, sixel in foot, Windows Terminal, iTerm2 and
-    * Konsole, half blocks elsewhere.
+    * Konsole. Any other terminal is asked which of the two it draws, and
+    * half blocks are used where it draws neither.
     *
     * Default: `"auto"`
     */

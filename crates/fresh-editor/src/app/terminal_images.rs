@@ -927,15 +927,89 @@ impl crate::app::Editor {
     }
 
     /// Frames go to an outer terminal whose environment `get_env` reads:
-    /// choose how terminal programs' images are drawn on it. A frontend that
-    /// never calls this (the GUI, the web UI) draws them as half blocks.
+    /// choose how terminal programs' images are drawn on it, from that and
+    /// what the terminal answered to the graphics query
+    /// ([`Self::terminal_graphics_reply`]). A frontend that never calls this
+    /// (the GUI, the web UI) draws them as half blocks.
     pub fn configure_terminal_graphics(&mut self, get_env: impl Fn(&str) -> Option<String>) {
         self.outer_terminal_graphics = true;
-        let detected = crate::services::terminal::GraphicsBackend::detect(get_env);
+        self.outer_terminal_env = crate::services::terminal::graphics::HOST_ENV_VARS
+            .iter()
+            .filter_map(|&name| get_env(name).map(|value| (name, value)))
+            .collect();
+        self.detect_terminal_graphics();
+    }
+
+    /// [`Self::configure_terminal_graphics`] for a session's client, whose
+    /// own terminal answered the graphics query (`probe`): a session's
+    /// clients each have their own terminal, and the one in use decides.
+    pub fn configure_client_terminal_graphics(
+        &mut self,
+        get_env: impl Fn(&str) -> Option<String>,
+        probe: crate::services::terminal::GraphicsProbe,
+    ) {
+        self.graphics_probe = probe;
+        self.configure_terminal_graphics(get_env);
+    }
+
+    /// Choose how images are drawn on the outer terminal from its environment
+    /// and its answer to the graphics query.
+    fn detect_terminal_graphics(&mut self) {
+        let env = &self.outer_terminal_env;
+        let detected = crate::services::terminal::GraphicsBackend::detect_probed(
+            |name| env.iter().find(|(n, _)| *n == name).map(|(_, v)| v.clone()),
+            self.graphics_probe.answer(),
+        );
         if self.graphics_host.set_detected_backend(detected) {
             tracing::info!("Terminal graphics detected: {detected:?}");
         }
         self.apply_terminal_graphics_setting();
+    }
+
+    /// The outer terminal answered part of the graphics query sent when the
+    /// editor took the screen (`GRAPHICS_QUERY`): a kitty graphics reply,
+    /// or its device attributes, which end the answer. Where its environment
+    /// left it unsure, images are drawn as the answer says from the next
+    /// frame.
+    pub fn terminal_graphics_reply(&mut self, event: &fresh_input_parser::Event) {
+        use fresh_input_parser::Event as Ev;
+        match event {
+            Ev::KittyGraphics(reply) => self.graphics_probe.kitty_reply(reply.id, reply.ok),
+            Ev::DeviceAttributes(attributes)
+                if self.graphics_probe.device_attributes(attributes) =>
+            {
+                tracing::info!(
+                    "Terminal answered the graphics query: {:?}",
+                    self.graphics_probe.answer()
+                );
+                if self.outer_terminal_graphics {
+                    self.detect_terminal_graphics();
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Fire `terminal_graphics_changed` when whether pictures are drawn in
+    /// pixels changed since plugins were last told: a plugin that chose how
+    /// to draw by it (a formula as a picture or as text) draws again.
+    pub(crate) fn tell_plugins_terminal_graphics(&mut self) {
+        let pixels = self.active_window().resources.graphics_host.draws_pixels();
+        if pixels == self.plugins_told_draws_pixels {
+            return;
+        }
+        self.plugins_told_draws_pixels = pixels;
+        #[cfg(feature = "plugins")]
+        {
+            if !self.plugin_manager.read().unwrap().is_active() {
+                return;
+            }
+            self.update_plugin_state_snapshot();
+            self.plugin_manager.read().unwrap().run_hook(
+                "terminal_graphics_changed",
+                crate::services::plugins::hooks::HookArgs::TerminalGraphicsChanged {},
+            );
+        }
     }
 
     /// Apply the `terminal` image settings (`graphics` over what was

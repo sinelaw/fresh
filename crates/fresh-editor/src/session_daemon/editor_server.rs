@@ -209,6 +209,9 @@ struct ConnectedClient {
     /// The terminal's cell size in pixels, once it said
     /// (`ClientControl::CellSize`).
     cell_px: Option<(u16, u16)>,
+    /// What this client's terminal answered to the graphics query sent in
+    /// its setup (`GRAPHICS_QUERY`).
+    graphics_probe: crate::services::terminal::GraphicsProbe,
     /// Per-workspace capability token presented in this client's `Hello`
     /// (from `$FRESH_CMD_TOKEN`). Authorizes `RunScript` against the token's
     /// grant; `None` for clients that carry no token.
@@ -907,6 +910,14 @@ impl EditorServer {
         );
         let setup = terminal_setup_sequences(mouse_hover_enabled, &keyboard);
         conn.write_data(&setup)?;
+        // Ask how it draws images, where its environment leaves that open:
+        // its answer comes with its input, and is kept with the client
+        // (`client_graphics_reply`).
+        if crate::services::terminal::GraphicsBackend::worth_asking(|name| {
+            hello.env.get(name).cloned().flatten()
+        }) {
+            conn.write_data(crate::services::terminal::GRAPHICS_QUERY)?;
+        }
 
         // Send cursor style (from editor if running, otherwise from config)
         conn.write_data(cursor_style.to_escape_sequence())?;
@@ -934,6 +945,7 @@ impl EditorServer {
             wait_id: None,
             gpm_pointer: false,
             cell_px: None,
+            graphics_probe: Default::default(),
             control_buf: Vec::new(),
             cmd_token: hello.cmd_token,
         })
@@ -972,7 +984,10 @@ impl EditorServer {
                         client.id,
                         n
                     );
-                    let events = client.input_parser.parse(&buf[..n]);
+                    let mut events = client.input_parser.parse(&buf[..n]);
+                    // Answers to the graphics query are about this client's
+                    // terminal, not input: keep them with the client.
+                    events.retain(|event| !client_graphics_reply(client, event));
                     tracing::debug!(
                         "[server] Client {} parsed {} events",
                         client.id,
@@ -1439,7 +1454,9 @@ impl EditorServer {
             .is_some_and(|c| c.term() == Some("linux"));
         // How the terminal in use shows terminal programs' images, from its
         // environment and cell size, as an in-process editor judges its own.
-        let graphics = self.sizing_client().map(|c| (c.env.clone(), c.cell_px));
+        let graphics = self
+            .sizing_client()
+            .map(|c| (c.env.clone(), c.cell_px, c.graphics_probe));
         let Some(ref mut editor) = self.editor else {
             return Ok(false);
         };
@@ -1448,8 +1465,9 @@ impl EditorServer {
         if let Some(colors) = colors {
             editor.set_color_capability(colors);
         }
-        if let Some((env, cell_px)) = graphics {
-            editor.configure_terminal_graphics(|name| env.get(name).cloned().flatten());
+        if let Some((env, cell_px, probe)) = graphics {
+            editor
+                .configure_client_terminal_graphics(|name| env.get(name).cloned().flatten(), probe);
             let (w, h) = cell_px.unwrap_or((0, 0));
             editor.graphics_host().set_cell_size(w, h);
         }
@@ -1582,6 +1600,26 @@ impl EditorServer {
 /// Everything but bare pointer motion and losing focus: a pointer passing
 /// over a window you are not using reports motion too, and two windows side
 /// by side would otherwise trade the session's size back and forth under it.
+/// Takes `event` into `client`'s graphics probe if it is its terminal's
+/// answer to the graphics query; false for anything else.
+fn client_graphics_reply(client: &mut ConnectedClient, event: &Event) -> bool {
+    match event {
+        Event::KittyGraphics(reply) => client.graphics_probe.kitty_reply(reply.id, reply.ok),
+        Event::DeviceAttributes(attributes) => {
+            let changed = client.graphics_probe.device_attributes(attributes);
+            if changed {
+                tracing::info!(
+                    "Client {}'s terminal answered the graphics query: {:?}",
+                    client.id,
+                    client.graphics_probe.answer()
+                );
+            }
+        }
+        _ => return false,
+    }
+    true
+}
+
 fn claims_session_size(event: &Event) -> bool {
     match event {
         Event::FocusLost => false,

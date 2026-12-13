@@ -689,6 +689,11 @@ pub enum HookArgs {
     /// Terminal focus was gained (e.g. user switched back to the editor)
     FocusGained {},
 
+    /// Whether pictures are drawn in pixels (`editor.terminalDrawsPixels()`)
+    /// changed: the terminal answered how it draws images, a session's
+    /// client in use changed, or `terminal.graphics` was changed.
+    TerminalGraphicsChanged {},
+
     /// A widget mounted via `MountWidgetPanel` emitted a semantic event.
     /// Plugins subscribe via `editor.on("widget_event", "<handler>")`
     /// and dispatch on `(panel_id, widget_key, event_type)`.
@@ -1025,6 +1030,7 @@ mod tests {
             HookArgs::PluginsLoaded {},
             HookArgs::Ready {},
             HookArgs::FocusGained {},
+            HookArgs::TerminalGraphicsChanged {},
             HookArgs::ConfigChanged {},
         ] {
             let json = hook_args_to_json(&args).unwrap();

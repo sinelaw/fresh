@@ -106,6 +106,42 @@ fn strip_empty_defaults(value: Value, existing: Option<&Value>) -> Option<Value>
     }
 }
 
+/// Takes each `plugins.<name>.settings` object out of `config`, with the
+/// plugin's name.
+fn take_plugin_settings(config: &mut Value) -> Vec<(String, Value)> {
+    let Some(plugins) = config.get_mut("plugins").and_then(Value::as_object_mut) else {
+        return Vec::new();
+    };
+    plugins
+        .iter_mut()
+        .filter_map(|(name, plugin)| {
+            let settings = plugin.as_object_mut()?.remove("settings")?;
+            Some((name.clone(), settings))
+        })
+        .collect()
+}
+
+/// Puts back what [`take_plugin_settings`] took, making `plugins.<name>`
+/// again where the strip removed it as empty.
+fn restore_plugin_settings(config: &mut Value, settings: Vec<(String, Value)>) {
+    for (name, value) in settings {
+        let Some(root) = config.as_object_mut() else {
+            return;
+        };
+        let plugins = root
+            .entry("plugins")
+            .or_insert_with(|| Value::Object(Default::default()));
+        if let Some(plugins) = plugins.as_object_mut() {
+            let plugin = plugins
+                .entry(name)
+                .or_insert_with(|| Value::Object(Default::default()));
+            if let Some(plugin) = plugin.as_object_mut() {
+                plugin.insert("settings".to_string(), value);
+            }
+        }
+    }
+}
+
 /// Set a value at a JSON pointer path, creating intermediate objects as needed.
 /// The pointer should be in JSON Pointer format (e.g., "/editor/tab_size").
 pub(crate) fn set_json_pointer(root: &mut Value, pointer: &str, value: Value) {
@@ -197,9 +233,15 @@ fn write_clean_value_to_path(path: &Path, value: Value) -> Result<(), ConfigErro
     let existing = std::fs::read_to_string(path)
         .ok()
         .and_then(|text| crate::config::parse_config_jsonc(&text).ok());
-    let stripped = strip_nulls(value).unwrap_or(Value::Object(Default::default()));
-    let clean = strip_empty_defaults(stripped, existing.as_ref())
+    let mut stripped = strip_nulls(value).unwrap_or(Value::Object(Default::default()));
+    // Plugins' settings are kept as they are: they hold no serde defaults to
+    // strip, only what a plugin's user set, where an empty list differs from
+    // a non-empty default (a language with no renderer tools is shown as
+    // code) and stripping it would lose the change on save.
+    let plugin_settings = take_plugin_settings(&mut stripped);
+    let mut clean = strip_empty_defaults(stripped, existing.as_ref())
         .unwrap_or(Value::Object(Default::default()));
+    restore_plugin_settings(&mut clean, plugin_settings);
 
     let output = render_config_text(path, &clean)?;
     // Write via a sibling temp file + rename so a crash mid-write can't leave
@@ -2499,6 +2541,37 @@ mod tests {
         assert_eq!(
             after.pointer("/editor/line_wrap"),
             Some(&serde_json::json!(false))
+        );
+        drop(temp);
+    }
+
+    /// A plugin's setting emptied in the Settings UI is a change of its own
+    /// (a markdown renderer language with no tools is shown as code), not a
+    /// serde default: it is written even though the file had no value there.
+    #[test]
+    fn save_changes_keeps_a_newly_emptied_plugin_setting() {
+        let (temp, resolver) = create_test_resolver();
+
+        let mut changes = std::collections::HashMap::new();
+        changes.insert(
+            "/plugins/markdown_compose/settings/renderer_languages/typst".to_string(),
+            serde_json::json!({ "tools": [] }),
+        );
+        resolver
+            .save_changes_to_layer(
+                &changes,
+                &std::collections::HashSet::new(),
+                ConfigLayer::User,
+            )
+            .unwrap();
+
+        let after: serde_json::Value = crate::config::parse_config_jsonc(
+            &std::fs::read_to_string(resolver.user_config_path()).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            after.pointer("/plugins/markdown_compose/settings/renderer_languages/typst/tools"),
+            Some(&serde_json::json!([])),
         );
         drop(temp);
     }

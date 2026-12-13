@@ -1884,6 +1884,19 @@ impl JsEditorApi {
             .map_err(|e| fresh_js::Error::new_from_js_message("serialize", "", &e.to_string()))
     }
 
+    #[plugin_api(section = "Windows")]
+    /// Whether the terminal Fresh runs in shows pictures in pixels (kitty
+    /// graphics, or sixel), rather than as colored half blocks, which give a
+    /// cell two pixels: too few for text or fine lines. A plugin can show
+    /// something else where a picture would not read, such as a text
+    /// rendering of it.
+    pub fn terminal_draws_pixels(&self) -> bool {
+        self.state_snapshot
+            .read()
+            .map(|s| s.terminal_draws_pixels)
+            .unwrap_or(false)
+    }
+
     #[plugin_api(section = "Splits")]
     /// List every split with its active buffer and viewport.
     ///
@@ -3727,7 +3740,10 @@ impl JsEditorApi {
     ///
     /// Throws if an option is unknown, a field type is not one of those, or
     /// `default` is not a map of entries whose fields match `value`.
-    /// Returns the current value (user-set if present, otherwise `default`).
+    /// Returns the current value: `default`, with the entries the user set
+    /// read over it by name (an entry of the same name replaces the
+    /// default's; the others are added). `getPluginConfig()` reads the map
+    /// the same way.
     #[plugin_api(ts_return = "Record<string, Record<string, unknown>>")]
     pub fn define_config_map<'js>(
         &self,

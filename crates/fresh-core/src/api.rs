@@ -2185,6 +2185,11 @@ pub struct EditorStateSnapshot {
     pub terminal_width: u16,
     #[serde(default)]
     pub terminal_height: u16,
+    /// Whether pictures are drawn in pixels (kitty graphics or sixel) rather
+    /// than as colored half blocks. Plugins read this via
+    /// `editor.terminalDrawsPixels()`.
+    #[serde(default)]
+    pub terminal_draws_pixels: bool,
 
     /// Whether search highlights are currently active in the active buffer.
     /// True when a search has been confirmed and its match overlays are visible.
@@ -2283,6 +2288,7 @@ impl EditorStateSnapshot {
             active_session_plugin_states: HashMap::new(),
             terminal_width: 0,
             terminal_height: 0,
+            terminal_draws_pixels: false,
             has_active_search: false,
             macros: Vec::new(),
         }

@@ -456,57 +456,246 @@ function displayMathBlocks(lines: LineInfoLike[]): Array<[number, number]> {
 // Previews of code blocks and math: drawn by external tools
 // =============================================================================
 //
-// Compose draws no diagram or formula itself. A map, the `renderers`
-// setting, names a command and its arguments for each code-block language; a
-// fenced block in a language that has one is handed to it, and what it prints
-// is drawn in a frame in place of the source. Math written with `$…$`, `$$…$$`, `\(…\)`
-// or `\[…\]` uses the `math` entry.
+// Compose draws no diagram or formula itself. Two settings name the programs
+// that do:
 //
-// The defaults:
+//   * `renderer_tools`: named tools. A tool runs a command (and, with
+//     `then`, a second one once the first succeeds) on a block's text, and
+//     either prints the drawing as text or, with `"output": "png"`, writes
+//     it to a PNG file that is shown as a picture in the block's place.
+//     `template` wraps the block's text before the tool sees it (a TeX
+//     preamble, say, in the theme's colors), and `requires` names what the
+//     terminal must be able to do for the tool to be used.
+//   * `renderer_languages`: for each code-block language, the tools to try,
+//     in order. `math` also draws `$…$`, `$$…$$`, `\(…\)` and `\[…\]` (with
+//     text tools only: a formula in a sentence has to fit on its row), and
+//     `image` draws an image on a line of its own (`![alt](path)`).
 //
-//   * `mermaid` → `termaid` (github.com/fasouto/termaid), a graph layout for
-//     18 diagram types; of the terminal Mermaid renderers compared for this,
-//     it drew every diagram tried correctly;
-//   * `math`, `latex`, `katex` → `utftex` (github.com/bartp5/libtexprintf),
-//     which lays a formula out in two dimensions;
-//   * `image` → `kitten icat`, kitty's image tool, for an image on a line of
-//     its own (`![alt](path)`, a local file). Unlike the others it draws a
-//     picture rather than text: it runs in a terminal no pane shows
-//     (`captureProgramImage`), and what it draws with the kitty graphics
-//     protocol is shown under the line (`placeProgramImage`), as kitty
-//     graphics, sixel or half blocks depending on the terminal Fresh runs in.
-//     Its arguments take `{file}` (the image), `{width}` and `{height}` (the
-//     cells it may fill). `chafa -f kitty` or `timg -pk` work as well.
+// A block is drawn by the first tool on its language's list that can draw
+// it here: the tool exists, the terminal has what it requires, its commands
+// were not found missing, and it has not already failed on this block's
+// text. So by default a ```latex formula is typeset by TeX where TeX is
+// installed and the terminal draws pictures in pixels, laid out as text by
+// `utftex` where not, and shown as written when neither works.
 //
-//   * any language whose entry sets `"output": "png"` → a program that
-//     writes its drawing as a PNG file, `{out}`, instead of printing text: a
-//     formula typeset by TeX, a figure drawn by TikZ or Graphviz. It is run
-//     as the text renderers are, and the file is read straight into a
-//     picture (`loadImageFile`) — no terminal, no `kitten icat` — which
-//     takes the block's place; the cursor in the block shows the source.
+// Both settings are read over the built-in ones, by name: a user's
+// `tex-math` replaces that tool only, a user's `latex` list that language's
+// only, and an empty list shows a language as code. The built-in tools:
 //
-// Any program that prints a drawing as text can be added for any language
-// (`dot` → `graph-easy --as=boxart {file}`), and an entry with an empty
-// command turns one off. Without a command — none set, not installed, or failing on a
-// block — the source is shown as written: a fenced block as a code block,
-// display math as its lines. Inline math is replaced only when the command
-// draws it on one row; a stacked fraction cannot sit in a sentence.
+//   * `termaid` (github.com/fasouto/termaid), for `mermaid`: a graph layout
+//     for 18 diagram types; of the terminal Mermaid renderers compared for
+//     this, it drew every diagram tried correctly;
+//   * `utftex` (github.com/bartp5/libtexprintf), for `math` and as the
+//     fallback for `latex` and `katex`: lays a formula out in two
+//     dimensions, as text;
+//   * `tex-math`, `tex-tikz`: `pdflatex` then `pdftocairo` (TeX Live or
+//     MiKTeX, and Poppler), a formula or a TikZ figure typeset as a picture;
+//   * `typst`: the `typst` compiler, for Typst markup and math;
+//   * `kitten-icat`, for `image`: kitty's image tool. It prints kitty
+//     graphics (`"output": "kitty"`), run in a terminal no pane shows
+//     (`captureProgramImage`); what it draws is shown under the line
+//     (`placeProgramImage`). Its arguments take `{file}` (the image),
+//     `{width}` and `{height}` (the cells it may fill). `chafa -f kitty` or
+//     `timg -pk` work as well.
+//
+// The older `renderers` setting (a command per language) is still read as it
+// was: an entry there is its language's only tool (unless `renderer_languages`
+// lists other tools for it), and a language it drew by default but a user's
+// map leaves out stays off, as when that map replaced the defaults.
 //
 // Drawing is synchronous and a command is not, so a block shows its source
 // the first time it is seen while the command runs; the output is cached by
-// command, width and source, and the lines are redrawn when it arrives. A
-// command that cannot be started is noted once (with a status message saying
-// what to install) and not retried this session.
+// tool, width and text, and the lines are redrawn when it arrives. A command
+// that cannot be started is noted once and not retried this session (the
+// status bar says what to install when no other tool draws the language).
 
-/** `output: "png"`: the command writes its drawing to a PNG file (`{out}`)
- * rather than printing text, and a fenced block in its language is shown as
- * that picture (see `blockPicture`). */
-type Renderer = { command: string; args: string[]; output?: "png" };
+/** A program that draws a block, from `renderer_tools`.
+ *
+ * `output`: "text", it prints the drawing; "png", it writes the drawing to
+ * `{out}` and the block is shown as that picture; "kitty", it prints kitty
+ * graphics (an `image` tool). `then`: a second command, run once the first
+ * succeeds; a text tool's drawing is what the last command prints.
+ * `template`: the text the tool is given, `{source}` in it standing for the
+ * block's. `requires`: the capabilities it needs (`CAPABILITIES`). */
+type Tool = {
+  command: string;
+  args: string[];
+  then?: { command: string; args: string[] };
+  template?: string;
+  output: "text" | "png" | "kitty";
+  requires: string[];
+  /** An old `renderers` entry: a png tool is given `{file}` and `{out}` as
+   * whole paths and run where Fresh runs, as it was (a script that changes
+   * directory still finds them). */
+  legacy?: boolean;
+};
+type NamedTool = { name: string; tool: Tool };
 
-/** The `renderers` entry that draws images (`![alt](path)`), not code. */
+/** What a tool may require. A capability not named here is never met, so a
+ * tool written for a later version of Fresh is skipped rather than misused.
+ * `pixels`: pictures are drawn in pixels (kitty graphics, or sixel), not in
+ * colored half blocks, where a cell has two pixels and a formula can't be
+ * read (a plot still can). */
+const CAPABILITIES: Record<string, () => boolean> = {
+  pixels: () => editor.terminalDrawsPixels(),
+};
+
+/** The `renderer_languages` entry that draws images (`![alt](path)`), not code. */
 const IMAGE_RENDERER = "image";
 
-const DEFAULT_RENDERERS: Record<string, Renderer> = {
+// TeX: typeset to a PDF named `block`, then that page turned into the PNG.
+const PDFLATEX_ARGS = ["-interaction=nonstopmode", "-halt-on-error", "-no-shell-escape", "-jobname=block", "{file}"];
+const PDF_TO_PNG = ["pdftocairo", "-png", "-transp", "-singlefile", "-r", "270", "block.pdf", "out"];
+const TEX_PREAMBLE = [
+  "\\documentclass[border=2pt]{standalone}",
+  "\\usepackage{amsmath,amssymb,array,xcolor}",
+  "\\definecolor{fg}{HTML}{{theme_fg}}",
+  "\\definecolor{bg}{HTML}{{theme_bg}}",
+];
+
+/** The built-in `renderer_tools`, as the setting holds them. */
+const DEFAULT_TOOLS: Record<string, Record<string, unknown>> = {
+  "termaid": { command: "termaid", args: ["{file}", "--width", "{width}"] },
+  "utftex": { command: "utftex", args: ["--line-width", "{width}", "--", "{source}"] },
+  "tex-math": {
+    command: "pdflatex",
+    args: PDFLATEX_ARGS,
+    then: PDF_TO_PNG,
+    output: "png",
+    requires: ["pixels"],
+    template: [
+      ...TEX_PREAMBLE,
+      "\\begin{document}\\color{fg}",
+      "$\\begin{array}{@{}>{\\displaystyle}l@{}}",
+      "{source}",
+      "\\end{array}$",
+      "\\end{document}",
+    ],
+  },
+  "tex-tikz": {
+    command: "pdflatex",
+    args: PDFLATEX_ARGS,
+    then: PDF_TO_PNG,
+    output: "png",
+    template: [
+      // TikZ as a package, not the class's `tikz` option, which makes each
+      // picture a page of its own: all of a block's pictures are drawn,
+      // side by side, on one page.
+      ...TEX_PREAMBLE.slice(0, 1),
+      "\\usepackage{tikz}",
+      ...TEX_PREAMBLE.slice(1),
+      "\\begin{document}\\color{fg}",
+      "{source}",
+      "\\end{document}",
+    ],
+  },
+  "typst": {
+    command: "typst",
+    args: ["compile", "--format", "png", "--ppi", "250", "{file}", "{out}"],
+    output: "png",
+    template: [
+      "#set page(width: auto, height: auto, margin: 3pt, fill: none)",
+      "#let fg = rgb(\"#{theme_fg}\")",
+      "#let bg = rgb(\"#{theme_bg}\")",
+      "#set text(fill: fg)",
+      "#set line(stroke: fg)",
+      "#set path(stroke: fg)",
+      "#set rect(stroke: fg)",
+      "#set circle(stroke: fg)",
+      "#set ellipse(stroke: fg)",
+      "#set polygon(stroke: fg)",
+      "#set table(stroke: fg)",
+      "{source}",
+    ],
+  },
+  "kitten-icat": {
+    command: "kitten",
+    args: ["icat", "--place", "{width}x{height}@0x0", "--align", "left", "--transfer-mode=stream", "--stdin=no", "{file}"],
+    output: "kitty",
+  },
+};
+
+/** The built-in `renderer_languages`. */
+const DEFAULT_LANGUAGES: Record<string, Record<string, unknown>> = {
+  mermaid: { tools: ["termaid"] },
+  math: { tools: ["utftex"] },
+  latex: { tools: ["tex-math", "utftex"] },
+  katex: { tools: ["tex-math", "utftex"] },
+  tikz: { tools: ["tex-tikz"] },
+  typst: { tools: ["typst"] },
+  [IMAGE_RENDERER]: { tools: ["kitten-icat"] },
+};
+
+const PLACEHOLDER_HELP =
+  "Placeholders: {file} is a file holding the block's text, {source} the text itself, " +
+  "{width} the columns available, {lang} the block's language. A png tool runs in {dir}, " +
+  "a directory of its own, where {file} is and {out}, the PNG to write, goes. " +
+  "For an image tool, {file} is the image and {height} the rows available.";
+
+editor.defineConfigMap("renderer_tools", {
+  default: DEFAULT_TOOLS,
+  value: {
+    command: {
+      type: "string",
+      description: "The program to run, found on PATH. Empty: the tool is off.",
+    },
+    args: { type: "string[]", description: "Arguments for the command. " + PLACEHOLDER_HELP },
+    then: {
+      type: "string[]",
+      description:
+        "A second command and its arguments, run once the first succeeds (the same placeholders): " +
+        "pdftocairo turning the PDF TeX wrote into a PNG, say. A text tool's drawing is what the last command prints.",
+    },
+    output: {
+      type: "string",
+      description:
+        "\"text\" (or empty): the tool prints the drawing. \"png\": it writes the drawing to {out}, " +
+        "shown as a picture. \"kitty\": it prints kitty graphics (for images).",
+    },
+    requires: {
+      type: "string[]",
+      description:
+        "What the terminal must do for this tool to be used; where it can't, the language's next tool draws the block. " +
+        "\"pixels\": pictures are drawn in pixels (kitty graphics or sixel), not colored half blocks, " +
+        "where a plot reads but a formula doesn't.",
+    },
+    template: {
+      type: "string[]",
+      description:
+        "The text the tool is given, a line per item, {source} in it standing for the block's " +
+        "(a TeX preamble around a formula, say). " +
+        "{theme_fg} and {theme_bg} are the theme's text and background colors, as six hex digits. Empty: the block's text as it is.",
+    },
+  },
+  displayField: "command",
+  description:
+    "Programs that draw a preview of a code block. renderer_languages says which tools each language tries, in order. " +
+    "Entries here are read over the built-in ones by name; Reset in a built-in tool's dialog puts it back as built. " +
+    "To stop using one, take it off the languages' lists.",
+});
+
+editor.defineConfigMap("renderer_languages", {
+  default: DEFAULT_LANGUAGES,
+  value: {
+    tools: {
+      type: "string[]",
+      description:
+        "Tools from renderer_tools to try, in order: the first that can draw the block here draws it " +
+        "(its program is installed, the terminal has what it requires, and it doesn't fail on the block). " +
+        "Empty: the language is shown as code.",
+    },
+  },
+  displayField: "tools",
+  description:
+    "The tools that draw each code-block language, in order of preference. `math` also draws $…$, $$…$$, \\(…\\) " +
+    "and \\[…\\] (with text tools only); `image` draws an image on a line of its own. " +
+    "Entries here are read over the built-in ones by name; Reset in a built-in language's dialog puts it back as built. " +
+    "To show one as code, empty its list.",
+});
+
+/** The defaults of the `renderers` setting older versions read, a command
+ * per language. */
+const OLD_DEFAULT_RENDERERS: Record<string, { command: string; args: string[] }> = {
   mermaid: { command: "termaid", args: ["{file}", "--width", "{width}"] },
   math: { command: "utftex", args: ["--line-width", "{width}", "--", "{source}"] },
   latex: { command: "utftex", args: ["--line-width", "{width}", "--", "{source}"] },
@@ -517,51 +706,239 @@ const DEFAULT_RENDERERS: Record<string, Renderer> = {
   },
 };
 
-// The help the Settings UI shows under the arguments: the placeholders.
-const PLACEHOLDER_HELP =
-  "Arguments for the command. Placeholders: {file} is a temporary file holding the block's text, " +
-  "{source} the text itself, {width} the number of columns available, {lang} the block's language. " +
-  "For the `image` entry, {file} is the image and {height} the rows available; " +
-  "for an entry whose output is png, {out} is the PNG file to write.";
+/** A `renderer_tools` (or old `renderers`) entry as a tool; null when it has
+ * no command, which turns it off. */
+function parseTool(entry: Record<string, unknown> | undefined): Tool | null {
+  const strings = (v: unknown): string[] =>
+    Array.isArray(v) ? v.filter((a): a is string => typeof a === "string") : [];
+  const command = typeof entry?.command === "string" ? entry.command.trim() : "";
+  if (!entry || !command) return null;
+  const then = strings(entry.then).map((a) => a.trim());
+  const output = typeof entry.output === "string" ? entry.output.trim().toLowerCase() : "";
+  // A line per item (as the Settings UI edits it), or one string.
+  const template = Array.isArray(entry.template) && entry.template.length > 0
+    ? strings(entry.template).join("\n") + "\n"
+    : typeof entry.template === "string" && entry.template !== "" ? entry.template : undefined;
+  return {
+    command,
+    args: strings(entry.args),
+    ...(then.length > 0 && then[0] !== "" ? { then: { command: then[0], args: then.slice(1) } } : {}),
+    ...(template !== undefined ? { template } : {}),
+    output: output === "png" || output === "kitty" ? output : "text",
+    requires: strings(entry.requires).map((r) => r.trim().toLowerCase()).filter((r) => r !== ""),
+  };
+}
 
-editor.defineConfigMap("renderers", {
-  default: DEFAULT_RENDERERS,
-  value: {
-    command: {
-      type: "string",
-      description: "The program that draws the block, found on PATH. Leave empty to show this language as code.",
-    },
-    args: { type: "string[]", description: PLACEHOLDER_HELP },
-    output: {
-      type: "string",
-      description:
-        "Empty: the command prints the drawing as text. \"png\": it writes the drawing to the " +
-        "PNG file {out}, and the block is shown as that picture.",
-    },
-  },
-  displayField: "command",
-  description:
-    "Programs that draw a preview of a code block, by its language: each prints the drawing as text. " +
-    "In the arguments, {file} is a temporary file holding the block's text, {source} the text itself, " +
-    "{width} the columns available and {lang} the language. The `math` entry also draws " +
-    "$…$, $$…$$, \\(…\\) and \\[…\\]. The `image` entry draws an image on a line of its own " +
-    "with a program that shows pictures in kitty, such as `kitten icat`.",
-});
+function settingMap(v: unknown): Record<string, Record<string, unknown>> {
+  return v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, Record<string, unknown>>) : {};
+}
 
-/** The `renderers` table: language → command. An entry with no command is off. */
-function renderers(): Map<string, Renderer> {
-  const cfg = (editor.getPluginConfig() ?? {}) as { renderers?: unknown };
-  const map = cfg.renderers && typeof cfg.renderers === "object" && !Array.isArray(cfg.renderers)
-    ? (cfg.renderers as Record<string, Partial<Renderer>>)
-    : DEFAULT_RENDERERS;
-  const table = new Map<string, Renderer>();
-  for (const [lang, entry] of Object.entries(map)) {
-    const command = typeof entry?.command === "string" ? entry.command.trim() : "";
-    if (!command) continue;
-    const args = Array.isArray(entry.args) ? entry.args.filter((a): a is string => typeof a === "string") : [];
-    table.set(lang.toLowerCase(), { command, args, ...(entry.output === "png" ? { output: "png" as const } : {}) });
+/** The tools by name and each language's list: the built-in ones, the old
+ * `renderers` entries over them, and the user's over those. The config holds
+ * the built-in maps until the user changes them, and a changed map holds what
+ * the user saw and kept: so a language entry equal to the built-in one is the
+ * built-in one, which an old `renderers` entry still overrides. */
+function toolTable(): { tools: Map<string, Tool>; languages: Map<string, string[]> } {
+  const cfg = settingMap(editor.getPluginConfig());
+  const tools = new Map<string, Tool>();
+  const languages = new Map<string, string[]>();
+  const listOf = (entry: Record<string, unknown> | undefined): string[] =>
+    Array.isArray(entry?.tools) ? entry.tools.filter((t): t is string => typeof t === "string").map((t) => t.trim()) : [];
+  for (const [name, entry] of Object.entries(DEFAULT_TOOLS)) {
+    const tool = parseTool(entry);
+    if (tool) tools.set(name, tool);
   }
-  return table;
+  for (const [lang, entry] of Object.entries(DEFAULT_LANGUAGES)) languages.set(lang, listOf(entry));
+  // The old `renderers` map replaced the built-in one as a whole: a language
+  // it had by default and the map leaves out stays off. An entry equal to its
+  // old default is that default, now drawn as the built-in lists say.
+  const legacy = settingMap(cfg.renderers);
+  if (Object.keys(legacy).length > 0) {
+    const listed = new Set(Object.keys(legacy).map((l) => l.toLowerCase()));
+    for (const lang of Object.keys(OLD_DEFAULT_RENDERERS)) if (!listed.has(lang)) languages.set(lang, []);
+  }
+  for (const [lang, entry] of Object.entries(legacy)) {
+    const key = lang.toLowerCase();
+    const old = OLD_DEFAULT_RENDERERS[key];
+    if (old && entry?.command === old.command && JSON.stringify(entry?.args) === JSON.stringify(old.args)) continue;
+    const name = `${key} (renderers)`;
+    const tool = parseTool(entry);
+    if (tool) tools.set(name, key === IMAGE_RENDERER ? { ...tool, output: "kitty" } : { ...tool, legacy: true });
+    languages.set(key, tool ? [name] : []);
+  }
+  for (const [name, entry] of Object.entries(settingMap(cfg.renderer_tools))) {
+    const tool = parseTool(entry);
+    if (tool) tools.set(name, tool);
+    else tools.delete(name);
+  }
+  for (const [lang, entry] of Object.entries(settingMap(cfg.renderer_languages))) {
+    const builtIn = DEFAULT_LANGUAGES[lang];
+    if (builtIn && JSON.stringify(listOf(entry)) === JSON.stringify(listOf(builtIn))) continue;
+    languages.set(lang.toLowerCase(), listOf(entry));
+  }
+  return { tools, languages };
+}
+
+/** The commands `tool` runs. */
+function toolCommands(tool: Tool): string[] {
+  return tool.then ? [tool.command, tool.then.command] : [tool.command];
+}
+
+/** The tools that may draw `lang` here, in order: on its list, defined, with
+ * what they require, and none of their commands found missing a moment ago. */
+function toolsFor(lang: string): NamedTool[] {
+  const { tools, languages } = toolTable();
+  const out: NamedTool[] = [];
+  for (const name of languages.get(lang.toLowerCase()) ?? []) {
+    const tool = tools.get(name);
+    if (!tool) continue;
+    if (!tool.requires.every((c) => CAPABILITIES[c]?.() === true)) continue;
+    if (toolCommands(tool).some((c) => unavailableCommands.has(c))) continue;
+    out.push({ name, tool });
+  }
+  return out;
+}
+
+/** The theme's text (`fg`) or background (`bg`) color as six hex digits,
+ * for a tool's template: a picture drawn in the theme's colors. A theme
+ * color that isn't plain RGB (the terminal's own, say) gives a light gray on
+ * dark. */
+function themeHex(key: "fg" | "bg"): string {
+  const theme = editor.getConfig()?.theme;
+  const data = typeof theme === "string" && theme !== ""
+    ? (editor.getThemeData(theme) as { editor?: Record<string, unknown> } | null)
+    : null;
+  const rgb = data?.editor?.[key];
+  if (Array.isArray(rgb) && rgb.length >= 3 && rgb.slice(0, 3).every((c) => typeof c === "number")) {
+    return (rgb.slice(0, 3) as number[])
+      .map((c) => Math.max(0, Math.min(255, Math.round(c))).toString(16).padStart(2, "0"))
+      .join("").toUpperCase();
+  }
+  return key === "fg" ? "D4D4D4" : "1E1E1E";
+}
+
+/** The text `tool` is given for a block whose text is `source`: its
+ * template filled in, or the text as it is. */
+function toolInput(tool: Tool, lang: string, source: string, width: number): string {
+  if (tool.template === undefined) return source;
+  return fillPlaceholders(tool.template, {
+    source, lang, width: String(width), theme_fg: themeHex("fg"), theme_bg: themeHex("bg"),
+  });
+}
+
+/** What a tool's drawing of a block is cached by. */
+function toolKey(kind: string, lang: string, t: NamedTool, input: string, width: number): string {
+  const steps = toolCommands(t.tool).join("\u0001") + "\u0002" + t.tool.args.join("\u0001") +
+    "\u0002" + (t.tool.then?.args.join("\u0001") ?? "");
+  return [kind, lang, t.name, steps, String(width), input].join("\u0000");
+}
+
+/** The tool that draws a fenced block of `lang` here: the first of its
+ * tools that hasn't failed on this text. A png tool draws a picture at most
+ * `pictureWidth` columns wide, a text tool rows `textWidth` wide. */
+function fenceTool(lang: string, source: string, pictureWidth: number, textWidth: number): NamedTool | null {
+  for (const t of toolsFor(lang)) {
+    if (t.tool.output === "png") {
+      const input = toolInput(t.tool, lang, source, pictureWidth);
+      if (pictureCache.get(toolKey("block", lang, t, input, pictureWidth)) !== null) return t;
+    } else if (t.tool.output === "text") {
+      const input = toolInput(t.tool, lang, source, textWidth);
+      if (externalCache.get(toolKey("text", lang, t, input, textWidth)) !== null) return t;
+    }
+  }
+  return null;
+}
+
+/** Whether a picture tool comes before `t` (or any tool, with none) in
+ * `lang`'s tools here: `fenceTool` passed it over, so it failed on the text. */
+function failedPictureToolBefore(lang: string, t: NamedTool | null): boolean {
+  for (const c of toolsFor(lang)) {
+    if (t && c.name === t.name) return false;
+    if (c.tool.output === "png") return true;
+  }
+  return false;
+}
+
+/** The text tool that draws `source` as `lang` here: the first that hasn't
+ * failed on it. */
+function textTool(lang: string, source: string, width: number): NamedTool | null {
+  for (const t of toolsFor(lang)) {
+    if (t.tool.output !== "text") continue;
+    if (externalCache.get(toolKey("text", lang, t, toolInput(t.tool, lang, source, width), width)) !== null) return t;
+  }
+  return null;
+}
+
+/** Whether `lang` is drawn by some tool (installed or not yet known not to be). */
+function hasRenderer(lang: string): boolean {
+  return toolsFor(lang).some((t) => t.tool.output !== "kitty");
+}
+
+/** A program's own name, for a frame's title: `utftex`, not its path. */
+function commandName(command: string): string {
+  return command.split(/[\\/]/).pop() ?? "";
+}
+
+/** The name of the program that would draw `lang` as text, for a title. */
+function toolName(lang: string): string {
+  const t = toolsFor(lang).find((c) => c.tool.output === "text") ?? toolsFor(lang)[0];
+  return t ? commandName(t.tool.command) : "";
+}
+
+/** A tool's command could not be run at all (missing, or refused by
+ * Workspace Trust): it isn't run again until `retryUnavailableCommands` lets
+ * it, the language's next tool draws instead, and when none does the status
+ * bar says what to install. */
+function noteNotRun(lang: string, command: string, reason: string): void {
+  unavailableCommands.add(command);
+  editor.debug(`markdown_compose: ${command} not run (${reason})`);
+  if (toolsFor(lang).length > 0) return;
+  // Named as the frame names it: a long path would push what went wrong off
+  // the end of the status bar (the debug log has the whole path).
+  const name = commandName(command);
+  editor.setStatus(
+    /os error 2\b|not found|cannot find/i.test(reason)
+      ? editor.t("status.no_renderer", { command: name, lang })
+      : `${name}: ${reason}`,
+  );
+}
+
+/** Whether `lang` has a tool after `t` that could draw it instead. */
+function hasLaterTool(lang: string, t: NamedTool): boolean {
+  const all = toolsFor(lang);
+  const at = all.findIndex((c) => c.name === t.name);
+  return at >= 0 && at < all.length - 1;
+}
+
+/** Runs `tool`'s commands in turn, each with its arguments filled from
+ * `values`, in `cwd` when given; resolves with the last one's result. A
+ * command that can't be started throws `ToolNotRun`; one that fails or runs
+ * too long, an `Error`. */
+async function runToolSteps(tool: Tool, values: Record<string, string>, cwd?: string): Promise<SpawnResult> {
+  const steps = tool.then ? [{ command: tool.command, args: tool.args }, tool.then] : [tool];
+  let result: SpawnResult | null = null;
+  for (const step of steps) {
+    const args = step.args.map((a) => fillPlaceholders(a, values));
+    let handle: ProcessHandle<SpawnResult>;
+    try {
+      handle = cwd === undefined
+        ? editor.spawnHostProcess(step.command, args)
+        : editor.spawnHostProcess(step.command, args, cwd);
+    } catch (e) {
+      throw new ToolNotRun(String(e), step.command);
+    }
+    const done = await Promise.race([handle.result, editor.delay(TOOL_TIMEOUT_MS).then(() => null)]);
+    if (done === null) {
+      void handle.kill();
+      throw new Error(`${step.command} took over ${TOOL_TIMEOUT_MS} ms; stopped`);
+    }
+    if (done.exit_code === -1) throw new ToolNotRun(done.stderr.trim(), step.command);
+    if (done.exit_code !== 0) {
+      throw new Error(`${step.command}: ${done.stderr.trim() || `exit code ${done.exit_code}`}`);
+    }
+    result = done;
+  }
+  return result!;
 }
 
 /** Rendered rows by request key; "pending" while the tool runs, null when it failed. */
@@ -587,26 +964,19 @@ let deferred = false;
 /** A tool still running after this long is stopped, and its block left as source. */
 const TOOL_TIMEOUT_MS = 15_000;
 
-/** The command that draws `lang`, unless none is set or it could not be run
- * a moment ago. */
-function rendererFor(lang: string): Renderer | null {
-  const r = renderers().get(lang.toLowerCase());
-  if (!r || unavailableCommands.has(r.command)) return null;
-  return r;
-}
-
 // A new path for a command, or a new command: try it now.
 editor.on("config_changed", () => retryUnavailableCommands());
 
-/** Whether `lang` has a command (installed or not yet known not to be). */
-function hasRenderer(lang: string): boolean {
-  return rendererFor(lang) !== null;
-}
-
-/** The program's own name, for a frame's title: `utftex`, not its path. */
-function toolName(lang: string): string {
-  return (rendererFor(lang)?.command ?? "").split(/[\\/]/).pop() ?? "";
-}
+// Pictures came to be drawn in pixels, or stopped being (the terminal said
+// how it draws them, another of a session's clients took over, or the
+// setting changed): a tool that requires `pixels` may now draw its blocks or
+// no longer, so every composed document is drawn again with the tools that
+// fit.
+editor.on("terminal_graphics_changed", () => {
+  for (const b of editor.listBuffers()) {
+    if (isComposingInAnySplit(b.id)) editor.refreshLines(b.id);
+  }
+});
 
 /**
  * The rows an external tool draws for `source`, or null when there is no
@@ -615,13 +985,15 @@ function toolName(lang: string): string {
  * no `bufferId` (measuring text, or a block whose source the cursor is
  * showing) only output already in hand is used and nothing is started.
  */
-function externalRows(lang: string, source: string, width: number, bufferId: number | null): ToolRow[] | null {
-  const tool = rendererFor(lang);
-  // A picture tool prints nothing to read rows from, and `{out}` is filled
-  // only for fenced blocks: `$…$` and `$$` math under a "png" math renderer
-  // are left as written.
-  if (!tool || tool.output === "png") return null;
-  const key = [lang, tool.command, tool.args.join("\u0001"), String(width), source].join("\u0000");
+function externalRows(
+  lang: string, source: string, width: number, bufferId: number | null, chosen?: NamedTool,
+): ToolRow[] | null {
+  // Only a text tool prints rows; `$…$` and `$$` math take the first text
+  // tool on the `math` list that hasn't failed on the formula.
+  const t = chosen ?? textTool(lang, source, width);
+  if (!t || t.tool.output !== "text") return null;
+  const input = toolInput(t.tool, lang, source, width);
+  const key = toolKey("text", lang, t, input, width);
   const hit = externalCache.get(key);
   if (hit !== undefined) return hit === "pending" ? null : hit;
   if (bufferId === null) return null;
@@ -632,14 +1004,15 @@ function externalRows(lang: string, source: string, width: number, bufferId: num
   if (externalCache.size >= EXTERNAL_CACHE_LIMIT) externalCache.clear();
   externalCache.set(key, "pending");
   running++;
-  void runExternal(lang, tool, source, width).then(async (rows) => {
+  void runExternal(lang, t, input, width).then(async (rows) => {
     running--;
     // `undefined`: not run at all (refused); asked again on a later redraw.
     if (rows === undefined) externalCache.delete(key);
     else externalCache.set(key, rows);
     const retryDeferred = deferred;
     deferred = false;
-    if (!rows && !retryDeferred) return;
+    // Nothing drawn: redrawn only when a later tool may draw it instead.
+    if (!rows && !retryDeferred && !(rows === null ? hasLaterTool(lang, t) : toolsFor(lang).length > 0)) return;
     editor.refreshLines(bufferId);
     // Several tools finishing together ask for several refreshes, and one
     // asked for while another is being drawn can be folded into it before
@@ -826,7 +1199,7 @@ function localImagePath(bufferId: number, target: string): string | null {
  * done). */
 function picture(bufferId: number, path: string, width: number): Picture | null {
   if (!externalImageProgramsOn()) return null;
-  const tool = rendererFor(IMAGE_RENDERER);
+  const tool = toolsFor(IMAGE_RENDERER)[0]?.tool;
   if (!tool) return null;
   const key = [tool.command, tool.args.join("\u0001"), path, String(width)].join("\u0000");
   const hit = pictureCache.get(key);
@@ -834,7 +1207,7 @@ function picture(bufferId: number, path: string, width: number): Picture | null 
   if (pictureCache.size >= PICTURE_CACHE_LIMIT) forgetPictures();
   pictureCache.set(key, "pending");
   const values: Record<string, string> = { file: path, width: String(width), height: String(IMAGE_MAX_ROWS) };
-  const args = tool.args.map((a) => a.replace(/\{(file|width|height)\}/g, (_m, name: string) => values[name]));
+  const args = tool.args.map((a) => fillPlaceholders(a, values));
   // No file there: no picture (asked before the program is run on it).
   const draw = async (): Promise<Picture | null> =>
     (await editor.fileExists(path)) ? await editor.captureProgramImage(tool.command, args, width, IMAGE_MAX_ROWS) : null;
@@ -849,9 +1222,13 @@ function picture(bufferId: number, path: string, width: number): Picture | null 
       editor.debug(`markdown_compose: ${tool.command} drew no picture of ${path}: ${reason}`);
       if (/not found|doesn't exist|no such file|os error 2/i.test(reason) && !reason.includes(path)) {
         // Not installed: said once, as for the other renderers, and not
-        // tried again until a buffer enters preview.
-        unavailableCommands.add(tool.command);
-        editor.setStatus(editor.t("status.no_renderer", { command: toolName(IMAGE_RENDERER), lang: IMAGE_RENDERER }));
+        // tried again until a buffer enters preview. Forgotten, so the
+        // image list's next tool draws it now.
+        noteNotRun(IMAGE_RENDERER, tool.command, reason);
+        if (toolsFor(IMAGE_RENDERER).length > 0) {
+          pictureCache.delete(key);
+          editor.refreshLines(bufferId);
+        }
       }
     },
   );
@@ -861,26 +1238,44 @@ function picture(bufferId: number, path: string, width: number): Picture | null 
 /** The tallest a block drawn as a picture is, in rows. */
 const BLOCK_PICTURE_MAX_ROWS = 24;
 
-/** The PNG files `output: "png"` tools write (`{out}`). Each drawing holds
- * one from before its tool starts until its picture is read, so no other
- * drawing writes it meanwhile; at most `MAX_RUNNING` tools run, so one is
- * always free. */
+/** The directories `output: "png"` tools run in (`{dir}`), holding the
+ * text they are given (`{file}`) and the PNG they write (`{out}`). Each
+ * drawing holds one from before its tool starts until its picture is read,
+ * so no other drawing writes there meanwhile; at most `MAX_RUNNING` tools
+ * run, so one is always free. */
 const OUTPUT_FILE_SLOTS = 16;
 const freeOutputSlots = Array.from({ length: OUTPUT_FILE_SLOTS }, (_, i) => i);
-let outputDirReady = false;
+const outputDirsReady = new Set<number>();
 
-async function outputFile(slot: number): Promise<string> {
-  const dir = editor.pathJoin(editor.getDataDir(), "markdown_compose", "renderer-output");
-  if (!outputDirReady) {
+/** The directory a png tool's drawing in `slot` runs in. */
+async function outputDir(slot: number): Promise<string> {
+  const dir = editor.pathJoin(editor.getDataDir(), "markdown_compose", "renderer-output", String(slot));
+  if (!outputDirsReady.has(slot)) {
     await editor.createDir(editor.localPath(dir));
-    outputDirReady = true;
+    outputDirsReady.add(slot);
   }
-  return editor.pathJoin(dir, `output-${slot}.png`);
+  return dir;
+}
+
+/** Empties the files an earlier drawing left in `dir`, so none is taken
+ * for this drawing's: a TeX run that makes no page, say, leaves the PDF of
+ * the last one that did, which the next step would turn into a picture. */
+async function clearOutputDir(dir: string): Promise<void> {
+  const entries = await editor.readDir(editor.localPath(dir));
+  for (const e of entries) {
+    if (!e.is_file) continue;
+    const path = editor.pathJoin(dir, e.name);
+    if (!(await editor.replaceFile(editor.localPath(path), ""))) throw new Error(`cannot write ${path}`);
+  }
 }
 
 /** A tool that could not be run at all (missing, or refused by Workspace
  * Trust): its blocks are tried again when `retryUnavailableCommands` lets it. */
-class ToolNotRun extends Error {}
+class ToolNotRun extends Error {
+  constructor(reason: string, readonly command: string) {
+    super(reason);
+  }
+}
 
 /** Per block place (see `lastBlockPictures`): the drawing wanted next, and
  * whether a drawing is running. A change is drawn at once when the block has
@@ -923,20 +1318,23 @@ async function drainPictureQueue(place: string): Promise<void> {
   }
 }
 
-/** The picture the `output: "png"` tool for `lang` draws of a fenced
- * block's `source`, at most `width` columns wide, or null while there is
- * none: it failed, or it is being drawn (then `bufferId`'s lines are redrawn
- * when it is done). With no `bufferId` only a picture already drawn is used.
- * `place` names the block; its drawings run one at a time, the latest
- * source next. The tool runs as a text renderer does, with `{out}`
- * the PNG it writes; the file is read into a picture with no program in a
- * terminal. */
+/** The picture png tool `t` draws of a fenced `lang` block's `source`, at
+ * most `width` columns wide, or null while there is none: it failed, or it
+ * is being drawn (then `bufferId`'s lines are redrawn when it is done). With
+ * no `bufferId` only a picture already drawn is used. `place` names the
+ * block; its drawings run one at a time, the latest source next. The tool
+ * runs in a directory of its own, `{dir}`, given the text in `{file}` and
+ * writing `{out}` there (both named relative to it, so a path with spaces in
+ * it never reaches TeX; an old `renderers` entry gets whole paths and runs
+ * where Fresh does, as it did); the PNG is read into a picture with no
+ * program in a terminal. */
 function blockPicture(
-  lang: string, source: string, width: number, bufferId: number | null, place: string,
+  lang: string, t: NamedTool, source: string, width: number, bufferId: number | null, place: string,
 ): Picture | null {
-  const tool = rendererFor(lang);
-  if (tool?.output !== "png") return null;
-  const key = ["block", lang, tool.command, tool.args.join("\u0001"), String(width), source].join("\u0000");
+  const tool = t.tool;
+  if (tool.output !== "png") return null;
+  const input = toolInput(tool, lang, source, width);
+  const key = toolKey("block", lang, t, input, width);
   const hit = pictureCache.get(key);
   if (hit !== undefined) return hit === "pending" ? null : hit;
   if (bufferId === null) return null;
@@ -944,39 +1342,21 @@ function blockPicture(
   pictureQueues.set(place, queue);
   if (queue.next?.key === key) return null;
   const draw = async (slot: number): Promise<Picture | null> => {
-    const out = await outputFile(slot);
-    // Emptied first: a tool that exits 0 without writing it must not show the
-    // picture an earlier drawing left in this file.
-    if (!(await editor.replaceFile(editor.localPath(out), ""))) throw new Error(`cannot write ${out}`);
-    const values: Record<string, string> = { source, lang, width: String(width), out };
-    if (tool.args.some((a) => a.includes("{file}"))) {
-      const file = await writeInputFile(lang, source);
-      if (file === null) return null;
-      values.file = file;
-    }
-    const args = tool.args.map((a) =>
-      a.replace(/\{(file|source|width|lang|out)\}/g, (_m, name: string) => values[name] ?? ""));
-    const handle = editor.spawnHostProcess(tool.command, args);
-    const result = await Promise.race([handle.result, editor.delay(TOOL_TIMEOUT_MS).then(() => null)]);
-    if (result === null) {
-      void handle.kill();
-      throw new Error(`took over ${TOOL_TIMEOUT_MS} ms; stopped`);
-    }
-    if (result.exit_code === -1) {
-      // Not run at all: as for a text renderer, said once, and tried again
-      // when `retryUnavailableCommands` clears it (settings change, or a
-      // buffer composed again).
-      unavailableCommands.add(tool.command);
-      const reason = result.stderr.trim();
-      editor.setStatus(
-        /os error 2\b|not found|cannot find/i.test(reason)
-          ? editor.t("status.no_renderer", { command: toolName(lang), lang })
-          : `${toolName(lang)}: ${reason}`,
-      );
-      throw new ToolNotRun(reason);
-    }
-    if (result.exit_code !== 0) throw new Error(result.stderr.trim() || `exit code ${result.exit_code}`);
-    return await editor.loadImageFile(values.out, width, BLOCK_PICTURE_MAX_ROWS);
+    const dir = await outputDir(slot);
+    const ext = lang.replace(/[^a-z0-9_+-]/gi, "") || "txt";
+    const file = editor.pathJoin(dir, `input.${ext}`);
+    const out = editor.pathJoin(dir, "out.png");
+    const values: Record<string, string> = {
+      source: input, lang, width: String(width), dir, theme_fg: themeHex("fg"), theme_bg: themeHex("bg"),
+      file: tool.legacy ? file : `input.${ext}`, out: tool.legacy ? out : "out.png",
+    };
+    // Emptied first: a tool that exits 0 without writing `{out}` must not
+    // show the picture an earlier drawing left there, nor a later step turn
+    // another file an earlier drawing left into one.
+    await clearOutputDir(dir);
+    if (!(await editor.replaceFile(editor.localPath(file), input))) throw new Error(`cannot write ${file}`);
+    await runToolSteps(tool, values, tool.legacy ? undefined : dir);
+    return await editor.loadImageFile(out, width, BLOCK_PICTURE_MAX_ROWS);
   };
   queue.next = {
     key,
@@ -993,10 +1373,17 @@ function blockPicture(
         editor.refreshLines(bufferId);
       } catch (e) {
         // Not run at all: forgotten, so it is asked for again once the
-        // command may be run; any other failure is remembered.
-        if (e instanceof ToolNotRun) pictureCache.delete(key);
-        else pictureCache.set(key, null);
-        editor.debug(`markdown_compose: ${tool.command} drew no picture of a ${lang} block: ${String(e)}`);
+        // command may be run, and the language's next tool draws meanwhile;
+        // any other failure is remembered, and the next tool draws this text.
+        if (e instanceof ToolNotRun) {
+          pictureCache.delete(key);
+          noteNotRun(lang, e.command, e.message);
+          if (toolsFor(lang).length > 0) editor.refreshLines(bufferId);
+        } else {
+          pictureCache.set(key, null);
+          if (hasLaterTool(lang, t)) editor.refreshLines(bufferId);
+        }
+        editor.debug(`markdown_compose: ${t.name} drew no picture of a ${lang} block: ${String(e)}`);
       } finally {
         freeOutputSlots.push(slot);
       }
@@ -1028,10 +1415,12 @@ async function writeInputFile(lang: string, source: string): Promise<string | nu
   return (await editor.replaceFile(editor.localPath(file), source)) ? file : null;
 }
 
-/** `{file}`, `{width}`, `{lang}` and `{source}` in an argument, each
- * replaced by its value as it is — a `$` in the source is not a pattern. */
+/** The placeholders in an argument or a template (`{file}`, `{source}`,
+ * `{width}`, …), each replaced by its value as it is — a `$` in the source
+ * is not a pattern. One with no value here is left as written. */
 function fillPlaceholders(arg: string, values: Record<string, string>): string {
-  return arg.replace(/\{(file|width|lang|source)\}/g, (_m, name: string) => values[name]);
+  return arg.replace(/\{(file|width|height|lang|source|out|dir|theme_fg|theme_bg)\}/g,
+    (m, name: string) => values[name] ?? m);
 }
 
 // =============================================================================
@@ -1229,46 +1618,21 @@ function rowOverlays(row: ToolRow, prefix: string): VirtualLineTextOverlay[] {
 }
 
 /** What the tool printed, as rows; null when it failed or drew nothing;
- * `undefined` when it was not allowed to run (not a result to keep). */
+ * `undefined` when it was not allowed to run (not a result to keep).
+ * `input` is the text it is given (`toolInput`). */
 async function runExternal(
-  lang: string, tool: Renderer, source: string, width: number,
+  lang: string, t: NamedTool, input: string, width: number,
 ): Promise<ToolRow[] | null | undefined> {
+  const tool = t.tool;
   let file = "";
-  if (tool.args.some((a) => a.includes("{file}"))) {
-    const written = await writeInputFile(lang, source);
+  if ([...tool.args, ...(tool.then?.args ?? [])].some((a) => a.includes("{file}"))) {
+    const written = await writeInputFile(lang, input);
     if (written === null) return null;
     file = written;
   }
-  const values = { file, width: String(width), lang, source };
-  const args = tool.args.map((a) => fillPlaceholders(a, values));
+  const values = { file, width: String(width), lang, source: input, theme_fg: themeHex("fg"), theme_bg: themeHex("bg") };
   try {
-    const handle = editor.spawnHostProcess(tool.command, args);
-    const timedOut = editor.delay(TOOL_TIMEOUT_MS).then(() => null);
-    const result = await Promise.race([handle.result, timedOut]);
-    if (result === null) {
-      void handle.kill();
-      editor.debug(`markdown_compose: ${tool.command} took over ${TOOL_TIMEOUT_MS} ms; stopped`);
-      return null;
-    }
-    if (result.exit_code === -1) {
-      // Not run at all: not installed, not on PATH, or refused (Workspace
-      // Trust). Nothing is cached for the block, the command is left alone
-      // until the next time a buffer enters preview, and the status bar says
-      // why — once, as the command is not tried again before then.
-      const reason = result.stderr.trim();
-      unavailableCommands.add(tool.command);
-      // Named as the frame names it: a long path would push what went wrong
-      // off the end of the status bar (the debug log has the whole path).
-      const name = toolName(lang);
-      editor.setStatus(
-        /os error 2\b|not found|cannot find/i.test(reason)
-          ? editor.t("status.no_renderer", { command: name, lang })
-          : `${name}: ${reason}`,
-      );
-      editor.debug(`markdown_compose: ${tool.command} not run (${reason})`);
-      return undefined;
-    }
-    if (result.exit_code !== 0) return null;
+    const result = await runToolSteps(tool, values);
     // Colours the tool printed are kept, every other escape code is dropped:
     // the rows are what is drawn, a column per character.
     const rows = result.stdout.split(/\r?\n/).map(parseToolRow);
@@ -1277,9 +1641,15 @@ async function runExternal(
     while (rows.length > 0 && isBlankRow(rows[rows.length - 1])) rows.pop();
     return rows.length > 0 ? rows : null;
   } catch (e) {
-    unavailableCommands.add(tool.command);
-    editor.debug(`markdown_compose: ${tool.command} failed to run: ${e}`);
-    return undefined;
+    if (e instanceof ToolNotRun) {
+      // Not run at all: not installed, not on PATH, or refused (Workspace
+      // Trust). Nothing is cached for the block, and the command is left
+      // alone until the next time a buffer enters preview.
+      noteNotRun(lang, e.command, e.message);
+      return undefined;
+    }
+    editor.debug(`markdown_compose: ${t.name} drew nothing: ${String(e)}`);
+    return null;
   }
 }
 
@@ -1334,7 +1704,7 @@ type StrayLine = { line: LineInfoLike; range: BlockRange; picture?: Picture };
  * Only while the batch agrees the block is still that picture: no line of it
  * is part of a block found in the batch, they are all code, none but the
  * first opens a block and nothing follows a close, and an opening fence in
- * the batch still has the picture last drawn there. Otherwise the range is
+ * the batch still has a picture tool and the picture last drawn there. Otherwise the range is
  * dropped and its lines render as what they now are.
  *
  * A block the compose cursor is in shows its source (`waiting`), as the full
@@ -1370,7 +1740,7 @@ function strayPictureLines(
       const open = own[0];
       if (open.byte_start !== range.start || open.region !== "open") continue;
       const lang = getFenceLanguage(open.content).toLowerCase();
-      if (rendererFor(lang)?.output !== "png") continue;
+      if (!toolsFor(lang).some((t) => t.tool.output === "png")) continue;
       picture = lastBlockPictures.get([bufferId, lang, range.start].join("\u0000"));
       if (!picture) continue;
     }
@@ -4857,6 +5227,8 @@ editor.on("lines_changed", (data) => {
     rows?: ToolRow[];
     // Or, from an `output: "png"` tool, its picture: shown in the block's place.
     picture?: Picture;
+    // The program that drew it, for the frame's title.
+    toolName?: string;
   }
 
   const specialBlocks: SpecialBlock[] = [];
@@ -4948,16 +5320,34 @@ editor.on("lines_changed", (data) => {
       const end = blockScopeEnd(sb.closeLine);
       const cursorIn = cursorAt !== null && cursorAt >= start && cursorAt < end;
       const redraw = cursorIn ? null : data.buffer_id;
-      if (sb.kind === "fence" && rendererFor(sb.lang)?.output === "png") {
+      const source = sb.kind === "fence"
+        ? sb.bodyLines.map((l) => l.content.replace(/\r?\n$/, "")).join("\n")
+        : [sb.openFormula ?? "", ...sb.bodyLines.map((l) => l.content.trim()), sb.closeFormula ?? ""]
+          .filter((f) => f !== "").join("\n");
+      const pictureWidth = Math.max(4, measure - sb.blockIndent);
+      const t = sb.kind === "fence"
+        ? fenceTool(sb.lang, source, pictureWidth, innerWidth)
+        : textTool("math", source, innerWidth);
+      if (t) sb.toolName = commandName(t.tool.command);
+      const place = [data.buffer_id, sb.lang, start].join("\u0000");
+      // A picture tool before `t` failed on this text (a half-typed line in
+      // dual mode's source pane): the block's previous picture stays, as it
+      // does where the picture tool is the only one, rather than the block
+      // turning to code and to the next tool's text until the line is whole.
+      const kept = sb.kind === "fence" && t?.tool.output !== "png" ? lastBlockPictures.get(place) : undefined;
+      if (kept && !cursorIn && failedPictureToolBefore(sb.lang, t)) {
+        sb.picture = kept;
+        sb.rows = [];
+        return true;
+      }
+      if (t?.tool.output === "png") {
         // A picture can't show the source over it, so a block the cursor is
         // in is left as code, and drawn again when the cursor leaves.
         if (cursorIn) {
           waitingRanges.push({ start, end });
           return false;
         }
-        const place = [data.buffer_id, sb.lang, start].join("\u0000");
-        const source = sb.bodyLines.map((l) => l.content.replace(/\r?\n$/, "")).join("\n");
-        let drawn = blockPicture(sb.lang, source, Math.max(4, measure - sb.blockIndent), data.buffer_id, place);
+        let drawn = blockPicture(sb.lang, t, source, pictureWidth, data.buffer_id, place);
         if (drawn !== null) {
           lastBlockPictures.delete(place);
           lastBlockPictures.set(place, drawn);
@@ -4970,14 +5360,8 @@ editor.on("lines_changed", (data) => {
         sb.picture = drawn;
         sb.rows = [];
         return true;
-      } else if (sb.kind === "fence") {
-        const source = sb.bodyLines.map((l) => l.content.replace(/\r?\n$/, "")).join("\n");
-        sb.rows = externalRows(sb.lang, source, innerWidth, redraw) ?? undefined;
-      } else {
-        const formula = [sb.openFormula ?? "", ...sb.bodyLines.map((l) => l.content.trim()), sb.closeFormula ?? ""]
-          .filter((f) => f !== "").join("\n");
-        sb.rows = externalRows("math", formula, innerWidth, redraw) ?? undefined;
       }
+      sb.rows = t ? externalRows(sb.kind === "fence" ? sb.lang : "math", source, innerWidth, redraw, t) ?? undefined : undefined;
       if (sb.rows === undefined && cursorIn) waitingRanges.push({ start, end });
       return sb.rows !== undefined;
     });
@@ -5158,7 +5542,7 @@ editor.on("lines_changed", (data) => {
         ...(sb.kind === "fence" ? { lang: sb.lang } : {}),
         markup,
         drawing: {
-          title: `${label} · ${toolName(sb.lang)}`,
+          title: `${label} · ${sb.toolName ?? toolName(sb.lang)}`,
           rows: sb.rows!.map((row) => ({ text: row.text, overlays: rowOverlays(row, "") })),
         },
       });
@@ -5220,7 +5604,7 @@ editor.on("lines_changed", (data) => {
       }
       editor.placeProgramImage(data.buffer_id, sb.openLine.byte_start, sb.picture.handle, IMAGE_NS, true, true);
     } else if (sb.kind === "fence") {
-      const rendered = { title: `${sb.lang} · ${toolName(sb.lang)}`, lines: sb.rows! };
+      const rendered = { title: `${sb.lang} · ${sb.toolName ?? toolName(sb.lang)}`, lines: sb.rows! };
 
       // Open fence
       const openStart = charToByte(sb.openLine.content, blockIndent, sb.openLine.byte_start);
@@ -5284,7 +5668,7 @@ editor.on("lines_changed", (data) => {
       if (sb.closeFormula) slots.push({ line: sb.closeLine, formula: sb.closeFormula, delimiter: true });
       const rows = sb.rows!;
       const overflow = Math.max(0, rows.length - slots.length);
-      const titled = `${label} · ${toolName(sb.lang)}`;
+      const titled = `${label} · ${sb.toolName ?? toolName("math")}`;
 
       // Open fence: the frame's top, concealing the delimiter — or, when the
       // delimiter line is a slot, a virtual line above it.

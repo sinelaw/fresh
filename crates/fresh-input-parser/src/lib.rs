@@ -139,6 +139,37 @@ pub enum Event {
     /// The terminal said one of its colors, answering `OSC 10 ; ?` or
     /// `OSC 11 ; ?`.
     Color(ColorReport),
+    /// The terminal answered a kitty graphics query (`APC G … a=q …`).
+    KittyGraphics(KittyGraphicsReply),
+    /// The terminal's primary device attributes (`CSI ? Ps ; … c`, answering
+    /// `CSI c`): its class, then the features it has (`4`: sixel graphics).
+    DeviceAttributes(Vec<u16>),
+}
+
+/// A kitty graphics protocol answer: to the image (or query) `id`, `ok` or
+/// an error.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct KittyGraphicsReply {
+    pub id: u32,
+    pub ok: bool,
+}
+
+impl KittyGraphicsReply {
+    /// The answer in an APC string's body (`Gi=31;OK`, `Gi=31;ENOENT:…`),
+    /// if it is one.
+    pub fn parse(body: &[u8]) -> Option<Self> {
+        let body = std::str::from_utf8(body.strip_prefix(b"G")?).ok()?;
+        let (keys, message) = body.split_once(';')?;
+        let id = keys
+            .split(',')
+            .find_map(|kv| kv.strip_prefix("i="))?
+            .parse()
+            .ok()?;
+        Some(Self {
+            id,
+            ok: message == "OK",
+        })
+    }
 }
 
 /// One of the terminal's own colors, as it answered a question about it.
@@ -189,7 +220,8 @@ impl Event {
     }
 
     /// Drop the layout character and hand back a plain crossterm event:
-    /// none for a color report, which crossterm has no event for.
+    /// none for the terminal's answers (a color, its graphics, its device
+    /// attributes), which crossterm has no event for.
     pub fn into_crossterm(self) -> Option<crossterm::event::Event> {
         use crossterm::event::Event as C;
         Some(match self {
@@ -199,7 +231,7 @@ impl Event {
             Event::Mouse(mouse) => C::Mouse(mouse),
             Event::Paste(text) => C::Paste(text),
             Event::Resize(w, h) => C::Resize(w, h),
-            Event::Color(_) => return None,
+            Event::Color(_) | Event::KittyGraphics(_) | Event::DeviceAttributes(_) => return None,
         })
     }
 }
@@ -357,6 +389,9 @@ pub struct InputParser {
     /// The body of the OSC string being read, while it may still be a
     /// [`ColorReport`]; none inside any other string, or one too long.
     osc: Option<Vec<u8>>,
+    /// Likewise the body of an APC string, while it may still be a
+    /// [`KittyGraphicsReply`].
+    apc: Option<Vec<u8>>,
 }
 
 impl Default for InputParser {
@@ -374,6 +409,7 @@ impl InputParser {
             win32_text: Utf16Joiner::default(),
             carried: None,
             osc: None,
+            apc: None,
         }
     }
 
@@ -586,6 +622,8 @@ impl InputParser {
                 // An OSC's body is kept: it may be the terminal's answer
                 // about a color.
                 self.osc = (byte == b']').then(Vec::new);
+                // An APC's too: the answer to a kitty graphics query.
+                self.apc = (byte == b'_').then(Vec::new);
                 self.state = State::StringSeq {
                     saw_esc: false,
                     pending_alt: Some(byte),
@@ -817,6 +855,7 @@ impl InputParser {
                 // sequence. Resync through the Escape state, reprocessing this
                 // byte as the disambiguator.
                 self.osc = None;
+                self.apc = None;
                 self.state = State::Escape;
                 false
             }
@@ -845,6 +884,13 @@ impl InputParser {
                             self.osc = None;
                         }
                     }
+                    if let Some(body) = &mut self.apc {
+                        if body.len() < MAX_OSC_KEPT {
+                            body.push(byte);
+                        } else {
+                            self.apc = None;
+                        }
+                    }
                     self.state = State::StringSeq {
                         saw_esc: false,
                         pending_alt: None,
@@ -855,11 +901,18 @@ impl InputParser {
         }
     }
 
-    /// A string ended: the terminal's answer about a color, if it was one;
-    /// anything else is discarded.
+    /// A string ended: the terminal's answer about a color or to a kitty
+    /// graphics query, if it was one; anything else is discarded.
     fn end_string(&mut self, out: &mut Vec<Event>) {
         if let Some(report) = self.osc.take().and_then(|body| ColorReport::parse(&body)) {
             out.push(Event::Color(report));
+        }
+        if let Some(reply) = self
+            .apc
+            .take()
+            .and_then(|body| KittyGraphicsReply::parse(&body))
+        {
+            out.push(Event::KittyGraphics(reply));
         }
     }
 
@@ -916,6 +969,17 @@ impl InputParser {
         // rather than misdecoding it (the flags reply used to surface as a NUL
         // key). `<` is the SGR mouse introducer and is handled in the match.
         if matches!(params.first(), Some(b'?') | Some(b'>')) {
+            // Except the primary device attributes (`CSI ? Ps ; … c`), the
+            // answer to `CSI c`: what the terminal can draw.
+            if final_byte == b'c' && params[0] == b'?' {
+                let attributes = std::str::from_utf8(&params[1..])
+                    .ok()
+                    .map(|p| p.split(';').filter_map(|n| n.parse().ok()).collect());
+                if let Some(attributes) = attributes {
+                    out.push(Event::DeviceAttributes(attributes));
+                    return;
+                }
+            }
             tracing::trace!(
                 "InputParser: discarding CSI reply, final {:#04x}",
                 final_byte

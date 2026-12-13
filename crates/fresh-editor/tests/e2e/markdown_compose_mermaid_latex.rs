@@ -20,24 +20,33 @@ use fresh::config::{Config, PluginConfig};
 
 const WIDTH: u16 = 140;
 
-/// The plugin's settings: the `renderers` map given, empty by default, so a
-/// machine with `termaid` or `utftex` installed behaves like one without.
-fn compose_config(renderers: serde_json::Value) -> Config {
+/// The plugin's settings as given.
+fn compose_config(settings: serde_json::Value) -> Config {
     let mut config = Config::default();
     config.plugins.insert(
         "markdown_compose".to_string(),
         PluginConfig {
             enabled: true,
             path: None,
-            settings: serde_json::json!({ "renderers": renderers }),
+            settings,
         },
     );
     config
 }
 
+/// The old `renderers` map given: it replaces the languages drawn by default
+/// (as it did when it was the only setting), so a machine with `termaid` or
+/// `utftex` installed behaves like one without.
 fn harness_with_renderers(
     md: &str,
     renderers: serde_json::Value,
+) -> (EditorTestHarness, tempfile::TempDir) {
+    harness_with_settings(md, serde_json::json!({ "renderers": renderers }))
+}
+
+fn harness_with_settings(
+    md: &str,
+    settings: serde_json::Value,
 ) -> (EditorTestHarness, tempfile::TempDir) {
     init_tracing_from_env();
 
@@ -59,7 +68,7 @@ fn harness_with_renderers(
             .with_working_dir(project_root.clone())
             .without_empty_plugins_dir()
             .with_full_grammar_registry()
-            .with_config(compose_config(renderers)),
+            .with_config(compose_config(settings)),
     )
     .unwrap();
 
@@ -365,6 +374,73 @@ printf 'DIAGRAM<%s>\nDIAGRAM %s lines\n' "$(head -n 1 "$1")" "$(wc -l < "$1" | t
                 && !screen_has(h, "```dot")
         })
         .unwrap();
+    }
+
+    /// A language's tools are tried in order, and each that can't draw the
+    /// block is passed over for the next: one whose program is missing, one
+    /// requiring something no terminal has, and one that fails on the block.
+    /// The one that draws it gets the block's text in its template, in the
+    /// file its second command (`then`) reads, and what that prints is drawn.
+    #[test]
+    fn a_language_falls_back_through_its_tools_in_order() {
+        let tools = tempfile::TempDir::new().unwrap();
+        let fails = stub(tools.path(), "stub-fails", "exit 2");
+        let prep = stub(tools.path(), "stub-prep", "exit 0");
+        let echo = stub(
+            tools.path(),
+            "stub-echo",
+            r#"printf 'DREW<%s>\n' "$(tr '\n' ' ' < "$1")""#,
+        );
+        let md = "# Title\n\n```dot\na -> b\n```\n\nTail.\n";
+        let (mut h, _tmp) = harness_with_settings(
+            md,
+            serde_json::json!({
+                "renderer_tools": {
+                    "missing": { "command": "fresh-test-no-such-renderer", "args": ["{file}"] },
+                    "unmet": { "command": echo, "args": ["{file}"], "requires": ["telepathy"] },
+                    "fails": { "command": fails, "args": ["{file}"] },
+                    "draws": {
+                        "command": prep,
+                        "args": [],
+                        "then": [echo, "{file}"],
+                        "template": ["[", "{source}", "]"],
+                    },
+                },
+                "renderer_languages": {
+                    "dot": { "tools": ["missing", "unmet", "fails", "draws"] },
+                },
+            }),
+        );
+        run(&mut h, "Markdown: Toggle Compose");
+        h.wait_until(|h| {
+            screen_has(h, "dot · stub-prep")
+                && screen_has(h, "DREW<[ a -> b ] >")
+                && !screen_has(h, "```dot")
+        })
+        .unwrap();
+    }
+
+    /// An empty list of tools shows a language as code, while the languages
+    /// drawn by default stay drawn.
+    #[test]
+    fn an_empty_list_of_tools_shows_a_language_as_code() {
+        let tools = tempfile::TempDir::new().unwrap();
+        let math = stub(
+            tools.path(),
+            "stub-math",
+            r#"for a; do last=$a; done; printf 'M<%s>\n' "$last""#,
+        );
+        let md = "# Title\n\n```mermaid\ngraph TD\n    A --> B\n```\n\nSee $x^2$.\n";
+        let (mut h, _tmp) = harness_with_settings(
+            md,
+            serde_json::json!({
+                "renderer_tools": { "utftex": { "command": math, "args": ["--", "{source}"] } },
+                "renderer_languages": { "mermaid": { "tools": [] } },
+            }),
+        );
+        run(&mut h, "Markdown: Toggle Compose");
+        h.wait_until(|h| screen_has(h, "M<x^2>") && screen_has(h, "A --> B"))
+            .unwrap();
     }
 
     /// An entry with an empty command turns a language off: the block is code.

@@ -521,6 +521,11 @@ impl Editor {
                 self.host_color(report);
                 Ok(true)
             }
+            // The terminal answered the graphics query (asked in the setup).
+            Ev::KittyGraphics(_) | Ev::DeviceAttributes(_) => {
+                self.terminal_graphics_reply(&event);
+                Ok(true)
+            }
             _ => Ok(false),
         }
     }

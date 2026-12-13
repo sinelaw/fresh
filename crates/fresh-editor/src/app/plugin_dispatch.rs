@@ -446,6 +446,8 @@ impl Editor {
         // to size floating overlays against the whole terminal.
         snapshot.terminal_width = self.terminal_width;
         snapshot.terminal_height = self.terminal_height;
+        snapshot.terminal_draws_pixels =
+            self.active_window().resources.graphics_host.draws_pixels();
 
         // Authority label tracks `Editor::authority` (the active
         // authority). It can't be sourced from `Window::resources.authority`

@@ -13,6 +13,7 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 enum ButtonAction {
     Save,
     Delete,
+    Reset,
     Cancel,
 }
 
@@ -294,11 +295,12 @@ impl SettingsState {
                 // Save = 0, Cancel = 1, Delete = 2 (when present).
                 let button_action = self.entry_dialog().and_then(|dialog| {
                     if dialog.focus_on_buttons {
-                        let has_delete = !dialog.is_new && !dialog.no_delete;
-                        match dialog.focused_button {
-                            0 => Some(ButtonAction::Save),
-                            1 => Some(ButtonAction::Cancel),
-                            2 if has_delete => Some(ButtonAction::Delete),
+                        use super::entry_dialog::EntryButton;
+                        match (dialog.focused_button, dialog.third_button()) {
+                            (0, _) => Some(ButtonAction::Save),
+                            (1, _) => Some(ButtonAction::Cancel),
+                            (2, Some(EntryButton::Delete)) => Some(ButtonAction::Delete),
+                            (2, Some(EntryButton::Reset)) => Some(ButtonAction::Reset),
                             _ => None,
                         }
                     } else {
@@ -310,6 +312,7 @@ impl SettingsState {
                     match action {
                         ButtonAction::Save => self.save_entry_dialog(),
                         ButtonAction::Delete => self.request_entry_delete_confirm(),
+                        ButtonAction::Reset => self.reset_entry_dialog_to_builtin(),
                         ButtonAction::Cancel => self.close_entry_dialog(),
                     }
                 } else if event.modifiers.contains(KeyModifiers::CONTROL) {
