@@ -5876,7 +5876,7 @@ editor.on("lines_changed", (data) => {
       const openLine = data.lines[b.open];
       const closeLine = data.lines[b.close];
       if (fencedLines.has(openLine.byte_start) || fencedLines.has(closeLine.byte_start)) continue;
-      if (!hasRenderer(b.lang)) continue;
+      if (!hasRenderer(b.lang) && !toolWaitingForTrust(b.lang)) continue;
       specialBlocks.push({
         kind: "fence",
         lang: b.lang,
@@ -5915,9 +5915,11 @@ editor.on("lines_changed", (data) => {
         if (check || waiting) {
           belowBlocks.push({ start, end });
           if (waiting) {
+            // A dialect's block has no frame: its note is as wide as the text.
+            const width = sb.source !== undefined ? Math.max(4, measure - sb.blockIndent) : innerWidth;
             notes.push({ sb, label: commandName(waiting.tool.command), rows: wrappedRows(
               editor.t("check.untrusted", { command: commandName(waiting.tool.command) }),
-              innerWidth, "DarkGray",
+              width, "DarkGray",
             ) });
             return false;
           }
@@ -6362,9 +6364,20 @@ editor.on("lines_changed", (data) => {
   }
 
   // Under a block that stays code, inside its frame: a check's report, or the
-  // note that its tool waits for the folder to be trusted.
+  // note that its tool waits for the folder to be trusted. A block a dialect
+  // found (a Typst figure) has no frame: its note is under its last line.
   rangesForBuf.push(...belowBlocks);
   for (const { sb, label, rows } of notes) {
+    if (sb.source !== undefined) {
+      const lead = " ".repeat(sb.blockIndent);
+      rows.forEach((content, i) => {
+        editor.addVirtualLine(
+          data.buffer_id, sb.closeLine.byte_start, lead + content.text,
+          { ...codeFrameStyle, textOverlays: rowOverlays(content, lead) }, false, CHECK_NS, i,
+        );
+      });
+      continue;
+    }
     const blockMeasure = Math.max(4, measure - sb.blockIndent);
     // A divider naming the tool sets what it said apart from the code.
     editor.addVirtualLine(
