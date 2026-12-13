@@ -75,6 +75,8 @@ Fresh comes set up for these languages. Install the programs for what you want d
 | `typst` | `typst` | [Typst](https://github.com/typst/typst) 0.13 or later |
 | `typst-math` | `typst-math` (requires `pixels`) | as above; a Typst document's own formulas (see [Typst](#typst)) |
 | `lean` | `lean`, which checks the block | [Lean 4](https://lean-lang.org/install) |
+| `lilypond` | `lilypond`, which engraves the block's music | [LilyPond](https://lilypond.org/download.html) 2.24 or later |
+| `abc` | `abc`, which engraves ABC notation with LilyPond | [LilyPond](https://lilypond.org/download.html) 2.24 or later |
 | `image` | `kitten icat` (`kitten-icat`) | [kitty](https://sw.kovidgoyal.net/kitty/) (see [Images](#images)) |
 
 A block is drawn by the first program on its language's list that can draw it here. That means the program is installed, the terminal can show what it draws, and the program doesn't fail on the block. So a ` ```latex ` formula is:
@@ -88,7 +90,7 @@ The `math` entry also draws math written in the delimiters MathJax, KaTeX, GitHu
 - inline: `$x^2$`, `\(x^2\)`, or GitLab's ``$`x^2`$``;
 - display: `$$ … $$`, or `\[ … \]` (on one line, or with `\[` and `\]` on lines of their own).
 
-Inline math is replaced only when the program draws it on one row, since a stacked fraction can't sit inside a sentence. Prices such as "$10 and $20" are not taken for math. This math is drawn as text only, by the first text program on the `math` list.
+Inline math is replaced only when the program draws it on one row, since a stacked fraction can't sit inside a sentence. A formula the program can't draw on one row, or that no program draws, is still written on one row when it is only letters, digits and signs with superscripts and subscripts that Unicode has characters for: `$V^4_3$` shows as V⁴₃, `$x^{n+1}$` as xⁿ⁺¹ and `$a_i$` as aᵢ. So in prose or in a table, type `^` and `_` between dollars to get them. Prices such as "$10 and $20" are not taken for math. This math is drawn as text only, by the first text program on the `math` list.
 
 Put the cursor in a drawn block to edit its source; it is drawn again when the cursor leaves. In Source/Compose dual mode, the source side shows the Markdown and the compose side the drawings.
 
@@ -113,10 +115,10 @@ The built-in `lean` tool runs Lean's language server (`lean --server`), started 
 
 ### Pictures
 
-TeX, TikZ and Typst blocks are drawn as pictures: the program writes a PNG, which takes the block's place.
+TeX, TikZ, Typst, LilyPond and ABC blocks are drawn as pictures: the program writes a PNG, which takes the block's place.
 - **Size.** It appears at its own size when it fits the page, scaled down when it doesn't, and at most 24 rows tall.
 - **Display.** Fresh reads the file itself, so no image program is involved (**External Image Programs** can stay off). The picture shows as kitty graphics, sixel, or colored half blocks, whichever your terminal can display.
-- **Colors.** The built-in TeX and Typst tools draw in your theme's text color.
+- **Colors.** The built-in TeX, Typst, LilyPond and ABC tools draw in your theme's text color.
 - **Redrawing.** When a block changes it is drawn again, one run at a time per block with the latest source next, so typing doesn't start a run per key. The previous picture stays up until the new one is drawn. It also stays if the program fails on the new source, as it will on a half-typed line in dual mode's source pane.
 - **Not drawn yet.** A block no program has drawn yet is shown as code. The web client shows these blocks as code blocks.
 
@@ -124,6 +126,43 @@ How each built-in picture tool reads its block:
 - A ` ```latex ` block holds a formula, in math mode. Lines split with `\\` stack left-aligned.
 - A ` ```tikz ` block holds one or more `tikzpicture` environments, written in full, drawn side by side.
 - A ` ```typst ` block is Typst markup; `fg` and `bg` name the theme's colors there.
+- A ` ```lilypond ` block is a LilyPond file's music: a `{ … }` expression, a `\new Staff`, a `\score`. The score is cropped to the music.
+- A ` ```abc ` block is a tune in [ABC notation](https://abcnotation.com/wiki/abc:standard:v2.1), which writes notes as letters: `C D E F | G2 G2 |`. Fresh translates it to LilyPond, which engraves it. See [ABC](#abc).
+
+#### ABC
+
+ABC is easier to read and write than LilyPond. A note is its letter: `C` is middle C, `c` the octave above, `C,` and `c'` an octave further down and up. A number after it is its length, in units that `L:` sets (`L:1/8` makes `C2` a quarter). `^C` is C sharp, `_B` B flat, `=F` F natural. Notes written with no space between them are beamed together.
+
+```abc
+M:9/16
+L:1/16
+%%score {(RH1 RH2) | LH}
+V:LH clef=bass octave=-1
+K:C
+[V:RH1] (c2G) | G6 (d2G) | G6 G3 |
+[V:RH2] !p!E3 | (E3F3D3) | (D3E3F3) |
+[V:LH]  [C,G,]3 | [C,G,]3[D,G,]3[B,,G,]3 | [B,,G,]3[C,G,]3[D,G,]3 |
+```
+
+The translation understands:
+- the `K:` (key, with `clef=` and `octave=`), `M:`, `L:`, `Q:` and `V:` (voice) fields, also inline as `[K:G]`;
+- notes, rests (`z`, `x`, `Z`), chords (`[CEG]`), ties (`-`), slurs, tuplets (`(3abc`), broken rhythm (`a>b`), bar lines and repeat signs;
+- dynamics, hairpins and the common decorations (`!p!`, `!<(!`, `!fermata!`, `.`, `~`, `T`), annotations and chord symbols (`"^dolce"`, `"Am"`);
+- lyrics, a `w:` line under the line of music they are sung to: `w: Le-be-wohl` puts a syllable under each note, `-` joining them into a word, `_` holding one over the next note and `*` leaving a note without one;
+- `%%score`: `{…}` joins staves into a piano staff, `[…]` brackets them, and `(…)` puts voices on one staff.
+
+The translation skips grace notes and volta numbers. The upbeat is taken from the first bar when that bar is short.
+
+#### LilyPond and ABC, and what the cursor is on
+
+LilyPond takes a couple of seconds to start and a fraction of a second to engrave a block. So the built-in `lilypond` tool starts it once, the first time a block needs it, and keeps it running (`server: "lilypond"`). Each drawing of a block is compiled in that session.
+
+In dual mode, the score follows what you do in the source pane:
+- **Placing the cursor** in a ` ```lilypond ` block highlights, in the score, what the word it is in writes. The word is the text between spaces: `c''8([` is a note, with the slur and beam it starts. In an ` ```abc ` block, the cursor highlights the note, chord or lyric syllable it is on, since ABC writes a beam of notes as one word.
+- **Selecting** highlights everything written in the selection: a bar, a voice, a whole passage. Each cursor and selection counts.
+- **Highlighted parts** are drawn in your theme's keyword color. A note's head is highlighted with the stem, flag and dots that go with it; a slur or a beam by the `(` or `[` that starts it.
+
+The highlight is exact. LilyPond records where in the block each part of the score is written (for ABC, the translation records which ABC each note came from), and colors the parts written in the text the cursors are on. The picture is drawn again as the cursors move, and the previous one stays up until the new one is ready.
 
 In a terminal that shows neither kitty graphics nor sixel, a picture is drawn in colored half blocks, two pixels to a cell. A plot or a diagram still reads, its lines kept in their own color, but a formula is too fine for that. So the TeX formula tool requires `pixels`, and there `utftex` draws ` ```latex ` blocks as text instead.
 
@@ -158,7 +197,8 @@ A tool's row opens to edit its fields. The help under each field says what it ta
 | `command`, `args` | The program and its arguments. An empty command turns the tool off. |
 | `then` | A second command and its arguments, run once the first succeeds: TeX writes a PDF, then `pdftocairo` turns it into a PNG. |
 | `output` | `text` (or empty): the tool prints the drawing. `png`: it writes the drawing to `{out}`, shown as a picture. `kitty`: it prints kitty graphics (for images). `check`: it checks the block, which stays code, with what it printed and a verdict under it (see [Checks](#checks)). |
-| `server` | For a `check` tool: the command is a language server (LSP on stdin and stdout), started once and kept running. Each block is a document sent to it as it changes, and the problems and messages it reports are what shows under the block. `"lsp"`: a server that gives a document's diagnostics on request (LSP pull diagnostics); one that doesn't offer them can't be used. `"lean"`: Lean's server, asked with its `textDocument/waitForDiagnostics`. A check ends when the server says the document's diagnostics are complete. |
+| `server` | For a `check` tool: the command is a language server (LSP on stdin and stdout), started once and kept running. Each block is a document sent to it as it changes, and the problems and messages it reports are what shows under the block. `"lsp"`: a server that gives a document's diagnostics on request (LSP pull diagnostics); one that doesn't offer them can't be used. `"lean"`: Lean's server, asked with its `textDocument/waitForDiagnostics`. A check ends when the server says the document's diagnostics are complete. For a `png` tool, `"lilypond"`: the command is LilyPond's Scheme sandbox (`lilypond … scheme-sandbox`), started once and kept running, the options before `scheme-sandbox` giving the output its form (`--png -dcrop`). Each drawing compiles `{file}` in it, and the cropped PNG it writes is the picture. A drawing ends when the session says it has. |
+| `translate` | `"abc"`: the block is ABC notation, and the tool is given it translated to LilyPond. `{selection}` still marks what the source pane's cursors are on. |
 | `requires` | What the terminal must do for the tool to be used. `pixels`: pictures are drawn in pixels (kitty graphics or sixel), not half blocks. Where a requirement isn't met, the language's next tool is used. |
 | `template` | The text the tool is given, a line per row, with `{source}` standing for the block's text. A TeX preamble around a formula, say. |
 
@@ -174,6 +214,8 @@ The arguments, `then` and the template can use these placeholders:
 | `{height}` | for an `image` tool: the rows the picture may take (`{file}` is then the image itself) |
 | `{theme_fg}`, `{theme_bg}` | the theme's text and background colors, as six hex digits (`F8F8F2`) |
 | `{prelude}` | in a Typst document, its own definitions (see [Typst](#typst)); empty elsewhere |
+| `{theme_mark}` | the theme's keyword color, which stands out from its text in every built-in theme, as six hex digits |
+| `{selection}` | in a template, what the cursors of a pane showing the file's source (dual mode's source pane) are on in the block: each selection, or the word a cursor is in. Each is `line char line char`, where it starts and where it ends (left out), in the text the tool is given: lines from 1, characters from 0. Empty when none is. A picture whose template uses it is drawn again as those cursors move. Put it on a line before `{source}`. |
 
 Changing these settings:
 - **Add a language:** use **[+] Add new** under Renderer Languages, give it the language name as written after the fence (for example `dot`), and list its tools.

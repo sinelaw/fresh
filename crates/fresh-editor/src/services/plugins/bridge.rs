@@ -382,21 +382,29 @@ impl PluginServiceBridge for EditorServiceBridge {
     }
 
     fn get_theme_data(&self, key_or_name: &str) -> Option<serde_json::Value> {
+        // Any form the `theme` setting takes (a key, `builtin://NAME`, a
+        // path, a bare name) resolves as the registry resolves it: the cache
+        // is the registry's, each entry naming its key, pack and name.
         let cache = self.theme_cache.read().unwrap();
-        // Exact key match
-        if let Some(v) = cache.get(key_or_name) {
-            return Some(v.clone());
-        }
-        // Fallback: match by theme name inside the cached values
-        let normalized = key_or_name.to_lowercase().replace(['_', ' '], "-");
-        cache
-            .values()
-            .find(|v| {
-                v.get("name")
-                    .and_then(|n| n.as_str())
-                    .is_some_and(|n| n.to_lowercase().replace(['_', ' '], "-") == normalized)
+        let theme_list: Vec<crate::view::theme::ThemeInfo> = cache
+            .iter()
+            .map(|(key, v)| {
+                let field = |name: &str| v.get(name).and_then(|f| f.as_str()).unwrap_or_default();
+                crate::view::theme::ThemeInfo {
+                    name: field("_name").to_string(),
+                    pack: field("_pack").to_string(),
+                    key: key.clone(),
+                }
             })
-            .cloned()
+            .collect();
+        let themes_dir = self.dir_context.themes_dir();
+        let key = crate::view::theme::resolve_theme_key(
+            key_or_name,
+            |key| cache.contains_key(key),
+            &theme_list,
+            Some(&themes_dir),
+        )?;
+        cache.get(&key).cloned()
     }
 
     fn save_theme_file(&self, name: &str, content: &str) -> Result<String, String> {

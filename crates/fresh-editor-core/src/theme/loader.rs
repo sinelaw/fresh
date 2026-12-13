@@ -136,76 +136,12 @@ impl ThemeRegistry {
     /// machine. Returns an owned `String` because some forms (e.g. a relative
     /// path) must be reconstructed as an absolute `file://` key.
     pub fn resolve_key(&self, value: &str) -> Option<String> {
-        // 1. Exact key match — fast path; covers already-canonical keys
-        //    (repo URLs, `file://…` written as-is, plain built-in names).
-        if self.themes.contains_key(value) {
-            return Some(value.to_string());
-        }
-
-        // 2. `builtin://NAME` — look up a built-in by normalized name.
-        if let Some(name) = value.strip_prefix("builtin://") {
-            let normalized = normalize_theme_name(name);
-            return self
-                .theme_list
-                .iter()
-                .find(|info| info.pack.is_empty() && normalize_theme_name(&info.name) == normalized)
-                .map(|info| info.key.clone());
-        }
-
-        // 3. `file://PATH` — env-expand and retry exact match.
-        if let Some(raw_path) = value.strip_prefix("file://") {
-            let expanded = expand_env_vars(raw_path);
-            // Normalize forward slashes to the OS-native separator so the
-            // candidate matches the registry key built from
-            // `entry.path().display()` (backslashes on Windows). No-op on
-            // Unix where `MAIN_SEPARATOR_STR == "/"`.
-            let expanded_native = expanded.replace('/', std::path::MAIN_SEPARATOR_STR);
-            let candidate = format!("file://{}", expanded_native);
-            if self.themes.contains_key(&candidate) {
-                return Some(candidate);
-            }
-            return None;
-        }
-
-        // 4. `http(s)://…` — URL-packaged theme. Only exact match is valid;
-        //    don't fall through to name fallback (would mask typos).
-        if value.starts_with("http://") || value.starts_with("https://") {
-            return None;
-        }
-
-        // 5. Relative path (ends with `.json`) — resolve against themes dir.
-        //    This is the portable form for user themes (`s-dark.json` or
-        //    `packages/nord/dark.json`). Env-var expansion is applied for
-        //    the rare case of a hand-edited path like `${HOME}/foo.json`.
-        if value.ends_with(".json") {
-            if let Some(themes_dir) = self.themes_dir.as_deref() {
-                let expanded = expand_env_vars(value);
-                // Registry keys are built from `entry.path().display()`,
-                // which uses the OS-native separator (`\` on Windows).
-                // Normalize the config input's forward slashes to match so
-                // the HashMap lookup hits on Windows too. No-op on Unix
-                // (MAIN_SEPARATOR_STR is `/`).
-                let expanded_native = expanded.replace('/', std::path::MAIN_SEPARATOR_STR);
-                let expanded_path = std::path::Path::new(&expanded_native);
-                let abs = if expanded_path.is_absolute() {
-                    expanded_path.to_path_buf()
-                } else {
-                    themes_dir.join(expanded_path)
-                };
-                let candidate = format!("file://{}", abs.display());
-                if self.themes.contains_key(&candidate) {
-                    return Some(candidate);
-                }
-            }
-            return None;
-        }
-
-        // 6. Legacy bare name — keeps `"theme": "dark"` configs working.
-        let normalized = normalize_theme_name(value);
-        self.theme_list
-            .iter()
-            .find(|info| normalize_theme_name(&info.name) == normalized)
-            .map(|info| info.key.clone())
+        resolve_theme_key(
+            value,
+            |key| self.themes.contains_key(key),
+            &self.theme_list,
+            self.themes_dir.as_deref(),
+        )
     }
 
     /// Portable config form for the given theme, suitable for persisting to
@@ -312,6 +248,7 @@ impl ThemeRegistry {
                     if let Some(obj) = v.as_object_mut() {
                         obj.insert("_key".to_string(), serde_json::json!(info.key));
                         obj.insert("_pack".to_string(), serde_json::json!(info.pack));
+                        obj.insert("_name".to_string(), serde_json::json!(info.name));
                     }
                     map.insert(info.key.clone(), v);
                 }
@@ -319,6 +256,88 @@ impl ThemeRegistry {
         }
         map
     }
+}
+
+/// [`ThemeRegistry::resolve_key`] over any record of the registered themes:
+/// `has_key` says whether a key is registered, `theme_list` lists them, and
+/// `themes_dir` is the user themes directory. For holders of a copy of the
+/// registry (the plugins' theme data) to resolve config values exactly as
+/// the registry does.
+pub fn resolve_theme_key(
+    value: &str,
+    has_key: impl Fn(&str) -> bool,
+    theme_list: &[ThemeInfo],
+    themes_dir: Option<&Path>,
+) -> Option<String> {
+    // 1. Exact key match — fast path; covers already-canonical keys
+    //    (repo URLs, `file://…` written as-is, plain built-in names).
+    if has_key(value) {
+        return Some(value.to_string());
+    }
+
+    // 2. `builtin://NAME` — look up a built-in by normalized name.
+    if let Some(name) = value.strip_prefix("builtin://") {
+        let normalized = normalize_theme_name(name);
+        return theme_list
+            .iter()
+            .find(|info| info.pack.is_empty() && normalize_theme_name(&info.name) == normalized)
+            .map(|info| info.key.clone());
+    }
+
+    // 3. `file://PATH` — env-expand and retry exact match.
+    if let Some(raw_path) = value.strip_prefix("file://") {
+        let expanded = expand_env_vars(raw_path);
+        // Normalize forward slashes to the OS-native separator so the
+        // candidate matches the registry key built from
+        // `entry.path().display()` (backslashes on Windows). No-op on
+        // Unix where `MAIN_SEPARATOR_STR == "/"`.
+        let expanded_native = expanded.replace('/', std::path::MAIN_SEPARATOR_STR);
+        let candidate = format!("file://{}", expanded_native);
+        if has_key(&candidate) {
+            return Some(candidate);
+        }
+        return None;
+    }
+
+    // 4. `http(s)://…` — URL-packaged theme. Only exact match is valid;
+    //    don't fall through to name fallback (would mask typos).
+    if value.starts_with("http://") || value.starts_with("https://") {
+        return None;
+    }
+
+    // 5. Relative path (ends with `.json`) — resolve against themes dir.
+    //    This is the portable form for user themes (`s-dark.json` or
+    //    `packages/nord/dark.json`). Env-var expansion is applied for
+    //    the rare case of a hand-edited path like `${HOME}/foo.json`.
+    if value.ends_with(".json") {
+        if let Some(themes_dir) = themes_dir {
+            let expanded = expand_env_vars(value);
+            // Registry keys are built from `entry.path().display()`,
+            // which uses the OS-native separator (`\` on Windows).
+            // Normalize the config input's forward slashes to match so
+            // the HashMap lookup hits on Windows too. No-op on Unix
+            // (MAIN_SEPARATOR_STR is `/`).
+            let expanded_native = expanded.replace('/', std::path::MAIN_SEPARATOR_STR);
+            let expanded_path = std::path::Path::new(&expanded_native);
+            let abs = if expanded_path.is_absolute() {
+                expanded_path.to_path_buf()
+            } else {
+                themes_dir.join(expanded_path)
+            };
+            let candidate = format!("file://{}", abs.display());
+            if has_key(&candidate) {
+                return Some(candidate);
+            }
+        }
+        return None;
+    }
+
+    // 6. Legacy bare name — keeps `"theme": "dark"` configs working.
+    let normalized = normalize_theme_name(value);
+    theme_list
+        .iter()
+        .find(|info| normalize_theme_name(&info.name) == normalized)
+        .map(|info| info.key.clone())
 }
 
 /// Loads themes and creates a ThemeRegistry.
@@ -1220,5 +1239,42 @@ mod tests {
             dark.get("_pack").is_some(),
             "theme JSON should have _pack metadata"
         );
+    }
+
+    /// Plugins get the registry as `to_json_map`; resolving a `theme` config
+    /// value over that map gives the registry's own answer, so
+    /// `editor.getThemeData(config.theme)` finds the active theme whatever
+    /// form the setting takes.
+    #[test]
+    fn test_json_map_resolves_config_forms_like_the_registry() {
+        let temp_dir = tempfile::tempdir().unwrap();
+        let themes_dir = temp_dir.path().to_path_buf();
+        std::fs::write(
+            themes_dir.join("my-user-theme.json"),
+            r#"{"name": "my-user-theme", "extends": "builtin://light"}"#,
+        )
+        .unwrap();
+        let registry = ThemeLoader::new(themes_dir.clone()).load_all(&[]);
+        let map = registry.to_json_map();
+        let list: Vec<ThemeInfo> = map
+            .iter()
+            .map(|(key, v)| ThemeInfo {
+                name: v["_name"].as_str().unwrap().to_string(),
+                pack: v["_pack"].as_str().unwrap().to_string(),
+                key: key.clone(),
+            })
+            .collect();
+        for value in [
+            "builtin://light",
+            "light",
+            "dark",
+            "my-user-theme.json",
+            "my-user-theme",
+        ] {
+            let from_map =
+                resolve_theme_key(value, |k| map.contains_key(k), &list, Some(&themes_dir));
+            assert_eq!(from_map, registry.resolve_key(value), "{value}");
+            assert!(from_map.is_some(), "{value}");
+        }
     }
 }
