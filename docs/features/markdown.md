@@ -92,7 +92,7 @@ The `math` entry also draws math written in the delimiters MathJax, KaTeX, GitHu
 
 Inline math is replaced only when the program draws it on one row, since a stacked fraction can't sit inside a sentence. A formula the program can't draw on one row, or that no program draws, is still written on one row when it is only letters, digits and signs with superscripts and subscripts that Unicode has characters for: `$V^4_3$` shows as V⁴₃, `$x^{n+1}$` as xⁿ⁺¹ and `$a_i$` as aᵢ. So in prose or in a table, type `^` and `_` between dollars to get them. Prices such as "$10 and $20" are not taken for math. This math is drawn as text only, by the first text program on the `math` list.
 
-Put the cursor in a drawn block to edit its source; it is drawn again when the cursor leaves. In Source/Compose dual mode, the source side shows the Markdown and the compose side the drawings.
+Put the cursor in a drawn block to edit its source. A block drawn as text is drawn again when the cursor leaves. A block drawn as a picture keeps its picture under the source while you edit, and the picture follows what you type. In Source/Compose dual mode, the source side shows the Markdown and the compose side the drawings.
 
 ![Source/Compose dual mode: the Markdown source on the left, the drawn formula and diagram on the right](/images/markdown-preview-dual.png)
 
@@ -157,7 +157,7 @@ The translation skips grace notes and volta numbers. The upbeat is taken from th
 
 LilyPond takes a couple of seconds to start and a fraction of a second to engrave a block. So the built-in `lilypond` tool starts it once, the first time a block needs it, and keeps it running (`server: "lilypond"`). Each drawing of a block is compiled in that session.
 
-In dual mode, the score follows what you do in the source pane:
+The score follows what you do in the block, whether you edit it in the compose view (the score sits under the block's source while the cursor is in it) or in dual mode's source pane:
 - **Placing the cursor** in a ` ```lilypond ` block highlights, in the score, what the word it is in writes. The word is the text between spaces: `c''8([` is a note, with the slur and beam it starts. In an ` ```abc ` block, the cursor highlights the note, chord or lyric syllable it is on, since ABC writes a beam of notes as one word.
 - **Selecting** highlights everything written in the selection: a bar, a voice, a whole passage. Each cursor and selection counts.
 - **Highlighted parts** are drawn in your theme's keyword color. A note's head is highlighted with the stem, flag and dots that go with it; a slur or a beam by the `(` or `[` that starts it.
@@ -198,7 +198,7 @@ A tool's row opens to edit its fields. The help under each field says what it ta
 | `then` | A second command and its arguments, run once the first succeeds: TeX writes a PDF, then `pdftocairo` turns it into a PNG. |
 | `output` | `text` (or empty): the tool prints the drawing. `png`: it writes the drawing to `{out}`, shown as a picture. `kitty`: it prints kitty graphics (for images). `check`: it checks the block, which stays code, with what it printed and a verdict under it (see [Checks](#checks)). |
 | `server` | For a `check` tool: the command is a language server (LSP on stdin and stdout), started once and kept running. Each block is a document sent to it as it changes, and the problems and messages it reports are what shows under the block. `"lsp"`: a server that gives a document's diagnostics on request (LSP pull diagnostics); one that doesn't offer them can't be used. `"lean"`: Lean's server, asked with its `textDocument/waitForDiagnostics`. A check ends when the server says the document's diagnostics are complete. For a `png` tool, `"lilypond"`: the command is LilyPond's Scheme sandbox (`lilypond … scheme-sandbox`), started once and kept running, the options before `scheme-sandbox` giving the output its form (`--png -dcrop`). Each drawing compiles `{file}` in it, and the cropped PNG it writes is the picture. A drawing ends when the session says it has. |
-| `translate` | `"abc"`: the block is ABC notation, and the tool is given it translated to LilyPond. `{selection}` still marks what the source pane's cursors are on. |
+| `translate` | `"abc"`: the block is ABC notation, and the tool is given it translated to LilyPond. `{selection}` still marks what the cursors are on. |
 | `requires` | What the terminal must do for the tool to be used. `pixels`: pictures are drawn in pixels (kitty graphics or sixel), not half blocks. Where a requirement isn't met, the language's next tool is used. |
 | `template` | The text the tool is given, a line per row, with `{source}` standing for the block's text. A TeX preamble around a formula, say. |
 
@@ -215,7 +215,7 @@ The arguments, `then` and the template can use these placeholders:
 | `{theme_fg}`, `{theme_bg}` | the theme's text and background colors, as six hex digits (`F8F8F2`) |
 | `{prelude}` | in a Typst document, its own definitions (see [Typst](#typst)); empty elsewhere |
 | `{theme_mark}` | the theme's keyword color, which stands out from its text in every built-in theme, as six hex digits |
-| `{selection}` | in a template, what the cursors of a pane showing the file's source (dual mode's source pane) are on in the block: each selection, or the word a cursor is in. Each is `line char line char`, where it starts and where it ends (left out), in the text the tool is given: lines from 1, characters from 0. Empty when none is. A picture whose template uses it is drawn again as those cursors move. Put it on a line before `{source}`. |
+| `{selection}` | in a template, what the cursors of the pane with the keyboard are on in the block: each selection, or the word a cursor is in. Each is `line char line char`, where it starts and where it ends (left out), in the text the tool is given: lines from 1, characters from 0. Empty when none is. A picture whose template uses it is drawn again as those cursors move. Put it on a line before `{source}`. |
 
 Changing these settings:
 - **Add a language:** use **[+] Add new** under Renderer Languages, give it the language name as written after the fence (for example `dot`), and list its tools.

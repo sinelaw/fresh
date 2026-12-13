@@ -143,17 +143,17 @@ function composeCursor(bufferId: number): number | null {
 }
 
 /**
- * What the cursors of a pane showing the file's source are on, in a block
- * whose text is `bodyLines`, for a picture that shows it (`{selection}`): in
- * dual mode the block is edited in the source pane, its picture shown in
- * the compose pane. Each selection, as far as it is in the block; for a
- * cursor with none, the word it is in or just after (text between spaces),
- * or with `byChar` the character it is on or just after (ABC writes a beam
- * of notes as one word). None while a composed view has focus, or another
- * file.
+ * What the cursors of the pane with the keyboard are on, in a block whose
+ * text is `bodyLines`, for a picture that shows it (`{selection}`): the
+ * block edited in the compose pane, its picture under its code, or in dual
+ * mode's source pane, its picture in the compose pane. Each selection, as
+ * far as it is in the block; for a cursor with none, the word it is in or
+ * just after (text between spaces), or with `byChar` the character it is on
+ * or just after (ABC writes a beam of notes as one word). None while another
+ * file has the keyboard.
  */
-function sourcePaneMarks(bufferId: number, bodyLines: LineInfoLike[], byChar = false): TextRange[] {
-  if (bodyLines.length === 0 || editor.getActiveBufferId() !== bufferId || isComposing(bufferId)) return [];
+function cursorMarks(bufferId: number, bodyLines: LineInfoLike[], byChar = false): TextRange[] {
+  if (bodyLines.length === 0 || editor.getActiveBufferId() !== bufferId) return [];
   const lines = bodyLines.map((l) => ({ start: l.byte_start, chars: [...l.content.replace(/\r?\n$/, "")] }));
   const lineEnd = (i: number) => lines[i].start + utf8Length(lines[i].chars.join(""));
   const bodyStart = lines[0].start;
@@ -701,8 +701,8 @@ const TEX_PREAMBLE = [
 ];
 
 // LilyPond: the block's music engraved, every part of it in the theme's text
-// color, and the parts written in the text under the source pane's cursors
-// and selections in its keyword color. Each part's color is chosen by where
+// color, and the parts written in the text under the cursors and
+// selections in its keyword color. Each part's color is chosen by where
 // in the block's text the music it belongs to is written (its `origin`): a
 // note's head, and the stem, flag and dots that follow from it, by the
 // note's; a slur or a beam by its `(` or `[`.
@@ -882,7 +882,7 @@ editor.defineConfigMap("renderer_tools", {
       type: "string",
       description:
         "\"abc\": the block is ABC notation, and the tool is given it translated to LilyPond " +
-        "(with {selection} still marking what the source pane's cursors are on). Empty: the block as written.",
+        "(with {selection} still marking what the cursors are on). Empty: the block as written.",
     },
     requires: {
       type: "string[]",
@@ -898,8 +898,8 @@ editor.defineConfigMap("renderer_tools", {
         "(a TeX preamble around a formula, say). " +
         "{theme_fg} and {theme_bg} are the theme's text and background colors, and {theme_mark} its keyword color, " +
         "as six hex digits. {prelude} is, in a Typst document, its own definitions (its #let, #set and #show lines, " +
-        "but not its imports or what uses them), and empty elsewhere. {selection} is what the cursors in a pane " +
-        "showing the file's source (dual mode) are on in the block: each selection, or the word a cursor is in, as " +
+        "but not its imports or what uses them), and empty elsewhere. {selection} is what the cursors of the pane " +
+        "with the keyboard are on in the block: each selection, or the word a cursor is in, as " +
         "'line char line char' in the text the tool is given (lines from 1, characters from 0, the end left out); a " +
         "picture using it is drawn again as they move. Put it on a line before {source}. " +
         "Empty: the block's text as it is.",
@@ -2767,8 +2767,8 @@ function drawBlockRow(
   addComposeOverlay(bufferId, "md-emphasis", start, end, style);
 }
 
-/** `follows`: a picture its tool draws again as the source pane's cursors
- * and selections move in the block (a template with `{selection}`). */
+/** `follows`: a picture its tool draws again as the cursors and selections
+ * move in the block (a template with `{selection}`). */
 type BlockRange = { start: number; end: number; picture?: boolean; follows?: boolean };
 type StrayLine = { line: LineInfoLike; range: BlockRange; picture?: Picture };
 
@@ -6335,7 +6335,7 @@ editor.on("lines_changed", (data) => {
     rows?: ToolRow[];
     // Or, from an `output: "png"` tool, its picture: shown in the block's place.
     picture?: Picture;
-    // The picture shows what the source pane's cursors are on (`{selection}`).
+    // The picture shows what the cursors are on (`{selection}`).
     follows?: boolean;
     // The program that drew it, for the frame's title.
     toolName?: string;
@@ -6452,9 +6452,10 @@ editor.on("lines_changed", (data) => {
     // Only a block its tool has drawn is drawn here; any other is left to
     // render as what it is in the source — a code block, or lines of text —
     // and is picked up when the tool's output arrives and the lines redraw.
-    // A block the cursor is in shows its source whatever the tool draws, so
-    // no tool is started for it: editing a diagram does not run one per
-    // keystroke. It is drawn when the cursor leaves.
+    // A block the cursor is in shows its source: a tool drawing text is
+    // not started for it, so editing a diagram does not run one per
+    // keystroke, and it is drawn when the cursor leaves; a picture is drawn
+    // under it, the latest text next once a drawing is done.
     const cursorAt = composeCursor(data.buffer_id);
     const drawnBlocks = specialBlocks.filter((sb) => {
       const innerWidth = codeInnerWidth(Math.max(4, measure - sb.blockIndent));
@@ -6491,11 +6492,11 @@ editor.on("lines_changed", (data) => {
         }
       }
       const pictureWidth = Math.max(4, measure - sb.blockIndent);
-      // A picture that shows what the source pane's cursors are on is
-      // drawn again as they move (see the cursor_moved hook).
+      // A picture that shows what the cursors are on is drawn again as
+      // they move (see the cursor_moved hook).
       const follows = (c: NamedTool) => c.tool.template?.includes("{selection}") === true;
       const marksFor = (c: NamedTool) =>
-        follows(c) ? sourcePaneMarks(data.buffer_id, sb.bodyLines, c.tool.translate === "abc") : [];
+        follows(c) ? cursorMarks(data.buffer_id, sb.bodyLines, c.tool.translate === "abc") : [];
       const t = sb.kind === "fence"
         ? fenceTool(sb.lang, source, pictureWidth, innerWidth, marksFor)
         : textTool("math", source, innerWidth);
@@ -6506,7 +6507,7 @@ editor.on("lines_changed", (data) => {
       // does where the picture tool is the only one, rather than the block
       // turning to code and to the next tool's text until the line is whole.
       const kept = sb.kind === "fence" && t?.tool.output !== "png" ? lastBlockPictures.get(place) : undefined;
-      if (kept && !cursorIn && failedPictureToolBefore(sb.lang, t)) {
+      if (kept && failedPictureToolBefore(sb.lang, t)) {
         sb.picture = kept;
         sb.rows = [];
         return true;
@@ -6518,12 +6519,8 @@ editor.on("lines_changed", (data) => {
         return false;
       }
       if (t?.tool.output === "png") {
-        // A picture can't show the source over it, so a block the cursor is
-        // in is left as code, and drawn again when the cursor leaves.
-        if (cursorIn) {
-          waitingRanges.push({ start, end });
-          return false;
-        }
+        // Drawn while the cursor is in it too: its code shows, and the
+        // picture of what it says so far under it.
         sb.follows = follows(t);
         let drawn = blockPicture(sb.lang, t, source, pictureWidth, data.buffer_id, place, marksFor(t));
         if (drawn !== null) {
@@ -6534,7 +6531,10 @@ editor.on("lines_changed", (data) => {
           }
         }
         else drawn = lastBlockPictures.get(place) ?? null;
-        if (drawn === null) return false;
+        if (drawn === null) {
+          if (cursorIn) waitingRanges.push({ start, end });
+          return false;
+        }
         sb.picture = drawn;
         sb.rows = [];
         return true;
@@ -6773,7 +6773,11 @@ editor.on("lines_changed", (data) => {
     // next line is outside the block.
     const cursorInBlock = cursorPos !== null && cursorPos >= scopeStart && cursorPos < scopeEnd;
 
-    if (sb.kind === "fence" && sb.picture) {
+    if (sb.kind === "fence" && sb.picture && cursorInBlock) {
+      // The cursor is in the block: its source shows, and the picture of
+      // what it says so far is under it, clear of it.
+      editor.placeProgramImage(data.buffer_id, sb.closeLine.byte_start, sb.picture.handle, IMAGE_NS, true);
+    } else if (sb.kind === "fence" && sb.picture) {
       // The picture takes the block's place, as an image takes its line's:
       // its top row is the opening fence's (a space, not nothing, keeps that
       // row), and the other lines of the block are hidden, taking no rows.
@@ -7102,16 +7106,16 @@ editor.on("cursor_moved", (data) => {
   if (!isComposingInAnySplit(data.buffer_id)) return;
   const ranges = specialBlockRangesByBuffer.get(data.buffer_id);
   if (!ranges || ranges.length === 0) return;
-  // A cursor in a pane showing the source (dual mode's other side) does not
-  // change what the compose pane draws (see `composeCursor`), but for a
-  // picture that shows what that pane's cursors are on.
-  if (composeCursor(data.buffer_id) === null) {
-    const touches = (r: BlockRange, at: number) => at >= r.start && at < r.end;
-    if (ranges.some((r) => r.follows && (touches(r, data.old_position) || touches(r, data.new_position)))) {
-      editor.refreshLines(data.buffer_id);
-    }
+  // A picture that shows what the cursors are on is drawn again as they
+  // move in its block, from either pane.
+  const touches = (r: BlockRange, at: number) => at >= r.start && at < r.end;
+  if (ranges.some((r) => r.follows && (touches(r, data.old_position) || touches(r, data.new_position)))) {
+    editor.refreshLines(data.buffer_id);
     return;
   }
+  // A cursor in a pane showing the source (dual mode's other side) does not
+  // change what the compose pane draws otherwise (see `composeCursor`).
+  if (composeCursor(data.buffer_id) === null) return;
   const oldIdx = ranges.findIndex((r) => data.old_position >= r.start && data.old_position < r.end);
   const newIdx = ranges.findIndex((r) => data.new_position >= r.start && data.new_position < r.end);
   if (oldIdx !== newIdx) {

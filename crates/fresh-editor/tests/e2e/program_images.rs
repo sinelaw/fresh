@@ -768,3 +768,54 @@ fn a_block_that_stops_being_a_picture_shows_all_its_code() {
     })
     .unwrap();
 }
+
+/// In compose view, a block drawn as a picture shows its source while the
+/// cursor is in it, and the picture of what it says so far under the source,
+/// clear of it: drawn again as the block is typed, without the cursor having
+/// to leave. Leaving the block puts the picture back in its place.
+#[test]
+fn a_picture_shows_under_its_source_while_the_cursor_is_in_its_block() {
+    let tools = tempfile::TempDir::new().unwrap();
+    let drawer = png_drawer(tools.path());
+    let (mut h, _tmp, root) = harness_with(
+        "markdown_compose",
+        serde_json::json!({ "renderers": {
+            "pic": { "command": drawer, "args": ["{file}", "{out}"], "output": "png" }
+        } }),
+        |_| {},
+    );
+    let path = root.join("doc.md");
+    std::fs::write(&path, "# Doc\n\n```pic\nalpha\n```\n\nTail.\n").unwrap();
+    h.open_file(&path).unwrap();
+    h.wait_for_screen_contains("doc.md").unwrap();
+    // The cursor at the end of the block's line, then compose view.
+    for _ in 0..3 {
+        h.send_key(KeyCode::Down, KeyModifiers::NONE).unwrap();
+    }
+    h.send_key(KeyCode::End, KeyModifiers::NONE).unwrap();
+    h.run_palette_command("Markdown: Toggle Compose").unwrap();
+    h.wait_for_prompt_closed().unwrap();
+    h.wait_until(|h| !picture_rows(h).is_empty() && h.screen_to_string().contains("alpha"))
+        .unwrap();
+
+    h.type_text("X").unwrap();
+    let seen = tools.path().join("seen");
+    let under_source = |h: &EditorTestHarness| {
+        let Some(text) = row_of(h, "alphaX") else {
+            return false;
+        };
+        // Under the line and the closing fence after it, and above the
+        // rest of the document where it is in view.
+        let tail = row_of(h, "Tail.").unwrap_or(u16::MAX);
+        let rows = picture_rows(h);
+        !rows.is_empty() && rows.iter().all(|&(y, _)| y > text + 1 && y < tail)
+    };
+    h.wait_until(|h| {
+        std::fs::read_to_string(&seen).is_ok_and(|s| s.contains("alphaX")) && under_source(h)
+    })
+    .unwrap();
+
+    h.send_key(KeyCode::Home, KeyModifiers::CONTROL).unwrap();
+    h.wait_until(|h| !picture_rows(h).is_empty() && !h.screen_to_string().contains("alphaX"))
+        .unwrap();
+}
