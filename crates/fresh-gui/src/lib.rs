@@ -9,6 +9,7 @@
 pub mod macos;
 mod native_menu;
 pub mod platform;
+pub mod titlebar;
 
 use std::collections::HashMap;
 use std::num::NonZeroU32;
@@ -141,6 +142,32 @@ pub trait GuiApplication {
     ///
     /// Default: always returns `None`.
     fn take_color_update(&mut self) -> Option<ColorTable> {
+        None
+    }
+
+    /// Whether the first row of the frame is a menu bar that can double as
+    /// the window's title bar right now.
+    ///
+    /// While this is `true`, on platforms that support it (Windows), the GUI
+    /// removes the system caption, draws minimize / maximize / close at the
+    /// right end of row 0 and makes the row's empty background drag the
+    /// window — see [`titlebar`]. Return `false` whenever row 0 is something
+    /// else (a hidden menu bar, a menu shown only transiently), and the
+    /// window keeps the standard system frame.
+    ///
+    /// Default: `false`.
+    fn wants_integrated_title_bar(&self) -> bool {
+        false
+    }
+
+    /// Whether the application's theme is dark, so the window frame (border,
+    /// shadow, a system caption when one is shown) can match it. `None`
+    /// leaves the frame to the OS default.
+    ///
+    /// Polled every tick; only a change is applied.
+    ///
+    /// Default: `None`.
+    fn prefers_dark_chrome(&self) -> Option<bool> {
         None
     }
 }
@@ -308,6 +335,8 @@ struct RunnerState<A: GuiApplication> {
     alt_location: Option<KeyLocation>,
     /// Platform-native menu bar (macOS: real AppKit menus; other: no-op stub).
     native_menu: NativeMenuBar,
+    /// Menu row as the window caption (Windows; inert elsewhere).
+    title_bar: titlebar::TitleBar,
 }
 
 impl<A: GuiApplication + 'static> ApplicationHandler for WgpuRunner<A> {
@@ -494,7 +523,33 @@ impl<A: GuiApplication + 'static> ApplicationHandler for WgpuRunner<A> {
             WindowEvent::RedrawRequested
                 if state.needs_render && state.last_render.elapsed() >= FRAME_DURATION =>
             {
-                if let Err(e) = state.terminal.draw(|frame| state.app.render(frame)) {
+                // Asked before the draw borrows the app. A fullscreen window
+                // has no caption to integrate.
+                let wants_caption = state.title_bar.is_supported()
+                    && state.app.wants_integrated_title_bar()
+                    && state.window.fullscreen().is_none();
+                let scale = state.window.scale_factor();
+                let maximized = state.window.is_maximized();
+                let cell_size = state.cell_size;
+                let RunnerState {
+                    terminal,
+                    app,
+                    title_bar,
+                    ..
+                } = state;
+                let drawn = terminal.draw(|frame| {
+                    app.render(frame);
+                    // Over the app's row 0: the caption buttons, and the
+                    // geometry the window procedure hit-tests against.
+                    title_bar.paint(
+                        frame.buffer_mut(),
+                        wants_caption,
+                        cell_size,
+                        scale,
+                        maximized,
+                    );
+                });
+                if let Err(e) = drawn {
                     tracing::error!("Render error: {}", e);
                 }
                 state.last_render = Instant::now();
@@ -571,6 +626,19 @@ impl<A: GuiApplication + 'static> ApplicationHandler for WgpuRunner<A> {
         let ctx = state.app.menu_context();
         state.native_menu.sync_state(&ctx);
 
+        // Integrated title bar: switch the window frame to match the last
+        // frame painted (here rather than inside the redraw, because changing
+        // the frame resizes the client area synchronously), repaint when a
+        // caption button's hover/press state changed, and keep the frame's
+        // dark mode in step with the theme.
+        state.title_bar.apply_frame();
+        if state.title_bar.take_dirty() {
+            state.needs_render = true;
+        }
+        if let Some(dark) = state.app.prefers_dark_chrome() {
+            state.title_bar.set_dark_mode(&state.window, dark);
+        }
+
         if state.app.should_quit() {
             state.app.on_close();
             event_loop.exit();
@@ -608,6 +676,10 @@ impl<A: GuiApplication> WgpuRunner<A> {
         // window's icon (small + large) is sharp at every DPI and matches
         // what Explorer / Properties / Alt-Tab show.  No-op elsewhere.
         platform::set_window_icon(&window);
+
+        // Subclass the window procedure for the integrated title bar before
+        // the first frame (Windows; inert elsewhere).
+        let title_bar = titlebar::TitleBar::install(&window);
 
         let size = window.inner_size();
 
@@ -665,6 +737,7 @@ impl<A: GuiApplication> WgpuRunner<A> {
             cell_size,
             alt_location: None,
             native_menu,
+            title_bar,
         })
     }
 }

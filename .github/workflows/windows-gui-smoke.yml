@@ -1,0 +1,70 @@
+# The Windows GUI on a real Windows desktop: builds `fresh --gui`, launches
+# it, and checks the integrated title bar the way the shell sees it —
+# WM_NCHITTEST answers across the menu row (caption drag area, the three
+# caption buttons, HTMAXBUTTON for Snap Layouts, the top resize edge),
+# maximize / restore / close through the caption buttons, and the
+# FRESH_GUI_SYSTEM_TITLE_BAR opt-out. Screenshots and the editor's logs are
+# uploaded as the `windows-gui-smoke` artifact. See
+# scripts/windows-gui-smoke.ps1 and crates/fresh-gui/src/titlebar.rs.
+#
+# The main CI runs Windows tests only on full runs and never launches the
+# GUI, so this runs for pull requests that touch the GUI.
+name: Windows GUI smoke
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/windows-gui-smoke.yml
+      - scripts/windows-gui-smoke.ps1
+      - crates/fresh-gui/**
+      - crates/fresh-editor/src/gui/**
+      - crates/fresh-editor/build.rs
+  workflow_dispatch:
+
+concurrency:
+  group: windows-gui-smoke-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: never
+  # A dev build: the release profile's fat LTO would triple the build for a
+  # check that only needs the window to behave.
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+
+jobs:
+  smoke:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Cache Cargo build
+        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+        with:
+          prefix-key: win-gui-smoke
+
+      - name: Build the GUI
+        run: |
+          rustup show active-toolchain
+          cargo build --locked -p fresh-editor --features gui --bin fresh
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Title bar checks
+        timeout-minutes: 15
+        run: scripts/windows-gui-smoke.ps1 -Exe target\debug\fresh.exe -OutDir gui-smoke
+
+      - name: Upload screenshots and logs
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: windows-gui-smoke
+          path: gui-smoke
+          if-no-files-found: warn

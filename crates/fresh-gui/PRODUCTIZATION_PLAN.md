@@ -5,6 +5,12 @@ a working prototype into a production-grade, signed, auto-updating desktop
 application on macOS and Windows (with Linux as a secondary target via the
 existing AppImage flow).
 
+> **Windows status (Dec 2026):** the §0 audit predates the Windows manifest,
+> icon/version resources, AUMID and console handling, which have since
+> landed. `docs/internal/windows-gui-modernization.md` has the current state,
+> the integrated title bar, and the updated Windows plan (installer, GUI-aware
+> self-update, signing).
+
 It complements `MACOS_TODO.md`, which tracks platform-specific UX details.
 This document is the cross-cutting roadmap — the work that has to land for the
 GUI to be a polished product, not just a working binary.

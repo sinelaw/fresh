@@ -320,6 +320,16 @@ impl GuiApplication for EditorApp {
         }
     }
 
+    fn wants_integrated_title_bar(&self) -> bool {
+        // Only a menu bar the user keeps on: one shown transiently (Alt with
+        // the bar hidden) would switch the window frame on every key press.
+        self.editor.config().editor.show_menu_bar && self.editor.active_window().menu_bar_visible
+    }
+
+    fn prefers_dark_chrome(&self) -> Option<bool> {
+        Some(!self.editor.theme().is_light())
+    }
+
     fn take_color_update(&mut self) -> Option<fresh_gui::ColorTable> {
         let current = &self.editor.theme().name;
         if *current == self.last_theme {
