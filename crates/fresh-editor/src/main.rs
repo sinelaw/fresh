@@ -7011,33 +7011,26 @@ fn is_process_serial_number_arg(arg: &std::ffi::OsStr) -> bool {
     arg.to_str().is_some_and(|s| s.starts_with("-psn_"))
 }
 
-/// Whether `exe` is an app bundle's executable: `<Name>.app/Contents/MacOS/<exe>`.
-#[cfg_attr(not(all(target_os = "macos", feature = "gui")), allow(dead_code))]
-fn is_app_bundle_executable(exe: &Path) -> bool {
-    let mut dirs = exe.ancestors().skip(1);
-    match (dirs.next(), dirs.next(), dirs.next()) {
-        (Some(macos), Some(contents), Some(app)) => {
-            macos.file_name() == Some("MacOS".as_ref())
-                && contents.file_name() == Some("Contents".as_ref())
-                && app.extension() == Some("app".as_ref())
-        }
-        _ => false,
-    }
-}
-
-/// macOS: whether Fresh.app was opened from Finder, the Dock, Spotlight or
-/// `open`, rather than its binary being run from a shell. The binary is the
-/// bundle's own executable (no launcher script in between, which is what lets
-/// it be signed and notarized as plain Mach-O code), so the GUI decides here:
-/// launched as an app, nothing it is attached to is a terminal. Run from a
-/// terminal, even out of the bundle, it is the TUI as usual.
-#[cfg(all(target_os = "macos", feature = "gui"))]
-fn launched_as_macos_app() -> bool {
-    use std::io::IsTerminal;
-    if io::stdin().is_terminal() || io::stdout().is_terminal() || io::stderr().is_terminal() {
-        return false;
-    }
-    std::env::current_exe().is_ok_and(|exe| is_app_bundle_executable(&exe))
+/// Linux, the BSDs and macOS: whether this process was started as `fresh-gui`,
+/// the GUI's own binary (its packages, its AppImage, Fresh.app), which opens a
+/// window without `--gui`. Read from argv[0], so a `fresh-gui` symlink to
+/// `fresh` counts too.
+///
+/// Not inside a Fresh session (`FRESH_SESSION`, set in Fresh's own terminals):
+/// there `fresh-gui FILE` hands the file to that editor, as `fresh FILE` does,
+/// instead of opening a second window. That matters beyond typing it: the
+/// editor advertises its own path to those terminals as `FRESH_BIN`, so when
+/// the GUI is the one running, agents and scripts there invoke `fresh-gui`.
+///
+/// Windows decides by its console instead (see `real_main`): `fresh-gui.exe`
+/// from Explorer or a shortcut has none and opens a window, and from cmd or
+/// PowerShell its `fresh-gui.com` launcher runs the editor in the console.
+#[cfg(all(not(windows), feature = "gui"))]
+fn invoked_as_gui() -> bool {
+    enclosing_session().is_none()
+        && std::env::args_os()
+            .next()
+            .is_some_and(|argv0| fresh_update::receipt::is_gui_binary(Path::new(&argv0)))
 }
 
 fn real_main() -> AnyhowResult<()> {
@@ -7045,10 +7038,8 @@ fn real_main() -> AnyhowResult<()> {
     // `console_available == false` opens the GUI without `--gui`.
     #[cfg(all(windows, feature = "gui"))]
     let console_available = unsafe { AttachConsole(ATTACH_PARENT_PROCESS) != 0 };
-    #[cfg(all(target_os = "macos", feature = "gui"))]
-    let console_available = !launched_as_macos_app();
-    #[cfg(all(not(windows), not(target_os = "macos"), feature = "gui"))]
-    let console_available = true;
+    #[cfg(all(not(windows), feature = "gui"))]
+    let console_available = !invoked_as_gui();
 
     // OSC 7577: take the token out of the environment before any thread or
     // child exists.
@@ -8205,29 +8196,6 @@ fn coalesce_mouse_moves(event: InputEvent) -> AnyhowResult<(InputEvent, Option<I
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// Fresh.app's binary opens the GUI when the app is launched, so it has to
-    /// recognise its own place in a bundle — and nothing else.
-    #[test]
-    fn app_bundle_executable_is_recognised_only_inside_a_bundle() {
-        assert!(is_app_bundle_executable(Path::new(
-            "/Applications/Fresh.app/Contents/MacOS/fresh"
-        )));
-        assert!(is_app_bundle_executable(Path::new(
-            "/Users/me/Apps/Fresh Beta.app/Contents/MacOS/fresh"
-        )));
-        assert!(!is_app_bundle_executable(Path::new("/usr/local/bin/fresh")));
-        assert!(!is_app_bundle_executable(Path::new(
-            "/opt/homebrew/Cellar/fresh-editor/1.0/bin/fresh"
-        )));
-        assert!(!is_app_bundle_executable(Path::new(
-            "/Applications/Fresh/Contents/MacOS/fresh"
-        )));
-        assert!(!is_app_bundle_executable(Path::new(
-            "/Applications/Fresh.app/Contents/Resources/fresh"
-        )));
-        assert!(!is_app_bundle_executable(Path::new("fresh")));
-    }
 
     #[test]
     fn process_serial_number_arg_is_recognised() {

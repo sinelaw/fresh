@@ -768,8 +768,8 @@ impl<A: GuiApplication + 'static> ApplicationHandler for WgpuRunner<A> {
 }
 
 /// The GUI's Wayland app_id and X11 WM_CLASS, matching its desktop entry:
-/// `fresh-gui.desktop`, or inside the Flatpak `io.github.sinelaw.fresh.gui.desktop`
-/// (a Flatpak may only export entries named after its app id).
+/// `fresh-gui.desktop`, or in the GUI's own Flatpak its app id
+/// (`io.github.sinelaw.fresh.gui`), which is what that entry is named after.
 #[cfg(any(
     target_os = "linux",
     target_os = "dragonfly",
@@ -779,7 +779,7 @@ impl<A: GuiApplication + 'static> ApplicationHandler for WgpuRunner<A> {
 ))]
 fn linux_app_id() -> String {
     match std::env::var("FLATPAK_ID") {
-        Ok(id) if !id.is_empty() => format!("{id}.gui"),
+        Ok(id) if !id.is_empty() => id,
         _ => "fresh-gui".to_string(),
     }
 }
@@ -800,9 +800,9 @@ impl<A: GuiApplication> WgpuRunner<A> {
 
         // Wayland app_id / X11 WM_CLASS: the name desktop environments match
         // against `fresh-gui.desktop` (its basename, and its StartupWMClass) to
-        // give the window that entry's name and icon. Unset, it defaults to the
-        // executable's name, `fresh`, and the window is taken for the terminal
-        // editor's `fresh.desktop` entry, which the .deb and .rpm also install.
+        // give the window that entry's name and icon. Unset, winit derives it
+        // from the executable, which is not always `fresh-gui` (a symlink, or
+        // `fresh --gui` from the terminal editor's binary).
         #[cfg(any(
             target_os = "linux",
             target_os = "dragonfly",

@@ -307,11 +307,16 @@ fn package(
     )
     .ok_or_else(|| format!("no release package is published for {}", channel.label()))?;
 
-    let mut asset = match constructed_asset(fetched, &asset_spec, opts) {
+    // Which product: the terminal editor (`fresh-editor`) or the GUI
+    // (`fresh-gui`), as the receipt recorded. Both publish packages in the same
+    // release, so this decides which one is the update.
+    let package = package_name(prov)?;
+
+    let mut asset = match constructed_asset(fetched, package, &asset_spec, opts) {
         Some(asset) => asset,
         // Either the feed is already in hand, or this extension has no naming
         // we encode. Both mean: read the name off the release.
-        None => feed_asset(&fetched.release, &asset_spec, opts)?,
+        None => feed_asset(&fetched.release, package, &asset_spec, opts)?,
     };
 
     // Display only: whether the printed command needs a `sudo` in front of it.
@@ -354,7 +359,7 @@ fn package(
             );
             let release =
                 crate::fetch::from_feed(transport, &opts.endpoints, opts.allow_prerelease)?;
-            asset = feed_asset(&release, &asset_spec, opts)?;
+            asset = feed_asset(&release, package, &asset_spec, opts)?;
             fetch_and_verify(
                 transport,
                 &asset.browser_download_url,
@@ -392,6 +397,7 @@ fn package(
 /// we encode.
 fn constructed_asset(
     fetched: &crate::fetch::Fetched,
+    package: &str,
     spec: &crate::registry::PackageAsset,
     opts: &UpdateOptions,
 ) -> Option<crate::feed::Asset> {
@@ -399,7 +405,7 @@ fn constructed_asset(
         return None;
     }
     let version = fetched.release.version();
-    let name = crate::feed::package_file_name(version, spec.extension, &spec.arch)?;
+    let name = crate::feed::package_file_name(package, version, spec.extension, &spec.arch)?;
     let browser_download_url = opts.endpoints.asset_url(version, &name);
     Some(crate::feed::Asset {
         name,
@@ -410,10 +416,11 @@ fn constructed_asset(
 /// The package this release *does* publish, read off the feed.
 fn feed_asset(
     release: &Release,
+    package: &str,
     spec: &crate::registry::PackageAsset,
     opts: &UpdateOptions,
 ) -> Result<crate::feed::Asset, String> {
-    let asset = release.find_package(spec.extension, &spec.arch)?;
+    let asset = release.find_package(package, spec.extension, &spec.arch)?;
     // This URL comes out of the feed rather than being built from a pinned
     // base, so on the production endpoint it gets the full host check — a feed
     // we did not author must not be able to point the download anywhere.
@@ -427,6 +434,23 @@ fn feed_asset(
         crate::endpoint::check(&asset.browser_download_url).map_err(|e| e.to_string())?;
     }
     Ok(asset.clone())
+}
+
+/// The package this install updates to, from its receipt: `fresh-editor` or
+/// `fresh-gui`. Anything else is refused, since it becomes part of a download
+/// URL and a file name.
+fn package_name(prov: &Provenance) -> Result<&str, String> {
+    let name = prov
+        .package_name
+        .as_deref()
+        .unwrap_or(crate::feed::PACKAGE_PREFIX);
+    if crate::feed::is_known_package(name) {
+        Ok(name)
+    } else {
+        Err(format!(
+            "the install receipt names package `{name}`, which this project does not publish"
+        ))
+    }
 }
 
 /// Verified in-place update for a self-contained install.
@@ -785,8 +809,13 @@ mod tests {
             extension: ".deb",
             arch: "amd64".to_string(),
         };
-        let asset = constructed_asset(&redirect_fetched("0.4.10"), &spec, &opts)
-            .expect("a .deb name is one we encode");
+        let asset = constructed_asset(
+            &redirect_fetched("0.4.10"),
+            crate::feed::PACKAGE_PREFIX,
+            &spec,
+            &opts,
+        )
+        .expect("a .deb name is one we encode");
         assert_eq!(asset.name, "fresh-editor_0.4.10-1_amd64.deb");
         assert_eq!(
             asset.browser_download_url,
@@ -818,7 +847,7 @@ mod tests {
             endpoints: Endpoints::production(),
             ..UpdateOptions::default()
         };
-        assert!(constructed_asset(&from_feed, &spec, &opts).is_none());
+        assert!(constructed_asset(&from_feed, crate::feed::PACKAGE_PREFIX, &spec, &opts).is_none());
 
         let opts = UpdateOptions {
             endpoints: Endpoints {
@@ -829,7 +858,13 @@ mod tests {
             },
             ..UpdateOptions::default()
         };
-        assert!(constructed_asset(&redirect_fetched("0.4.10"), &spec, &opts).is_none());
+        assert!(constructed_asset(
+            &redirect_fetched("0.4.10"),
+            crate::feed::PACKAGE_PREFIX,
+            &spec,
+            &opts
+        )
+        .is_none());
     }
 
     /// The bypass is offered for a rate limit and for nothing else: naming it

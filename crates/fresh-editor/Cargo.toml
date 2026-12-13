@@ -422,8 +422,6 @@ assets = [
     { source = "../../docs/icons/linux/hicolor/512x512/apps/fresh.png", dest = "/usr/share/icons/hicolor/512x512/apps/fresh.png", mode = "644" },
     # Freedesktop desktop entry
     { source = "resources/fresh.desktop", dest = "/usr/share/applications/fresh.desktop", mode = "644" },
-    # The GUI's entry ("Fresh GUI", `fresh --gui`); CI builds with `--features web,gui`.
-    { source = "resources/fresh-gui.desktop", dest = "/usr/share/applications/fresh-gui.desktop", mode = "644" },
     # Man page
     { source = "resources/fresh.1", dest = "/usr/share/man/man1/fresh.1", mode = "644" },
     # Provenance receipt (generated in CI before `cargo generate-rpm`; see
@@ -432,10 +430,42 @@ assets = [
     { source = "target/install-receipt.toml", dest = "/usr/share/fresh-editor/install-receipt.toml", mode = "644" },
 ]
 
-# Loaded by the GUI (`fresh --gui`) when it opens a window: every desktop has
-# them, and the terminal editor needs none, so they are only suggested.
-[package.metadata.generate-rpm.suggests]
+# The fresh-gui package (`cargo generate-rpm --variant gui`): Fresh in its own
+# window, as /usr/bin/fresh-gui. CI builds it separately with `--features gui`
+# and renames it (see .github/workflows/linux-packages.yml). Its icons are the
+# same pictures as fresh-editor's under their own name, so the two packages
+# never claim the same file.
+[package.metadata.generate-rpm.variants.gui]
+name = "fresh-gui"
+summary = "Lightweight, fast text editor with LSP and TypeScript plugins (desktop app)"
+description = """
+Fresh in its own desktop window: the fresh-gui command and a "Fresh GUI"
+application menu entry. The terminal editor is the separate fresh-editor
+package; the two can be installed side by side."""
+assets = [
+    { source = "target/release/fresh-gui", dest = "/usr/bin/fresh-gui", mode = "755" },
+    { source = "../../README.md", dest = "/usr/share/doc/fresh-gui/README.md", mode = "644" },
+    { source = "../../docs/icons/linux/hicolor/16x16/apps/fresh.png", dest = "/usr/share/icons/hicolor/16x16/apps/fresh-gui.png", mode = "644" },
+    { source = "../../docs/icons/linux/hicolor/22x22/apps/fresh.png", dest = "/usr/share/icons/hicolor/22x22/apps/fresh-gui.png", mode = "644" },
+    { source = "../../docs/icons/linux/hicolor/24x24/apps/fresh.png", dest = "/usr/share/icons/hicolor/24x24/apps/fresh-gui.png", mode = "644" },
+    { source = "../../docs/icons/linux/hicolor/32x32/apps/fresh.png", dest = "/usr/share/icons/hicolor/32x32/apps/fresh-gui.png", mode = "644" },
+    { source = "../../docs/icons/linux/hicolor/48x48/apps/fresh.png", dest = "/usr/share/icons/hicolor/48x48/apps/fresh-gui.png", mode = "644" },
+    { source = "../../docs/icons/linux/hicolor/64x64/apps/fresh.png", dest = "/usr/share/icons/hicolor/64x64/apps/fresh-gui.png", mode = "644" },
+    { source = "../../docs/icons/linux/hicolor/128x128/apps/fresh.png", dest = "/usr/share/icons/hicolor/128x128/apps/fresh-gui.png", mode = "644" },
+    { source = "../../docs/icons/linux/hicolor/256x256/apps/fresh.png", dest = "/usr/share/icons/hicolor/256x256/apps/fresh-gui.png", mode = "644" },
+    { source = "../../docs/icons/linux/hicolor/512x512/apps/fresh.png", dest = "/usr/share/icons/hicolor/512x512/apps/fresh-gui.png", mode = "644" },
+    { source = "resources/fresh-gui.desktop", dest = "/usr/share/applications/fresh-gui.desktop", mode = "644" },
+    # Its own receipt, naming its own package (generated in CI, like
+    # fresh-editor's), so its updates are the fresh-gui .rpm.
+    { source = "target/fresh-gui-install-receipt.toml", dest = "/usr/share/fresh-gui/install-receipt.toml", mode = "644" },
+]
+
+# The windowing and graphics libraries are loaded when the window opens, not
+# linked, so they are not found automatically. Wayland or X11 is enough.
+[package.metadata.generate-rpm.variants.gui.requires]
 libxkbcommon = "*"
+
+[package.metadata.generate-rpm.variants.gui.recommends]
 libxkbcommon-x11 = "*"
 libwayland-client = "*"
 libwayland-cursor = "*"

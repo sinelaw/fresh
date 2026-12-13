@@ -17,13 +17,23 @@ Rules-Requires-Root: no
 Package: fresh-editor
 Architecture: amd64 arm64
 Depends: ${shlibs:Depends}, ${misc:Depends}
-Suggests: libxkbcommon0, libxkbcommon-x11-0, libwayland-client0,
- libwayland-cursor0, libx11-6, libx11-xcb1, libxcursor1, libxi6, libxrandr2,
- libvulkan1 | libegl1
+Suggests: fresh-gui
 Description: lightweight fast terminal-based text editor with LSP and TypeScript plugins
  Fresh is a lightweight, fast terminal-based text editor with LSP support
  and TypeScript plugins. It provides syntax highlighting, code completion,
  and other IDE-like features in a minimal terminal interface.
+
+Package: fresh-gui
+Architecture: amd64 arm64
+Depends: ${shlibs:Depends}, ${misc:Depends}, libxkbcommon0,
+ libvulkan1 | libegl1
+Recommends: libwayland-client0, libwayland-cursor0, libxkbcommon-x11-0,
+ libx11-6, libx11-xcb1, libxcursor1, libxi6, libxrandr2
+Description: lightweight fast text editor with LSP and TypeScript plugins (desktop app)
+ Fresh is a lightweight, fast text editor with LSP support and TypeScript
+ plugins. It provides syntax highlighting, code completion, and other
+ IDE-like features.
  .
- The same editor also runs in its own window ("Fresh GUI" in the
- application menu, or `fresh --gui`).
+ This package is Fresh in its own desktop window: the `fresh-gui` command
+ and a "Fresh GUI" application menu entry. The terminal editor is the
+ separate fresh-editor package; the two can be installed side by side.

@@ -60,13 +60,22 @@ else
     INSTALLED_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || true)
 fi
 
+# The package this install came from: `fresh-editor` (the terminal editor),
+# or `fresh-gui` for the GUI's packages, which set FRESH_PACKAGE_NAME. The
+# updater fetches the package named here, so a GUI install updates to the GUI.
+PACKAGE_NAME="${FRESH_PACKAGE_NAME:-fresh-editor}"
+case "$PACKAGE_NAME" in
+    fresh-editor|fresh-gui) ;;
+    *) echo "unknown FRESH_PACKAGE_NAME: $PACKAGE_NAME" >&2; exit 2 ;;
+esac
+
 mkdir -p "$(dirname "$OUT")"
 
 {
     echo "schema = 1"
     echo "channel = \"$CHANNEL\""
     [ -n "$VERSION" ]      && echo "version = \"$VERSION\""
-    echo "package_name = \"fresh-editor\""
+    echo "package_name = \"$PACKAGE_NAME\""
     [ -n "$INSTALLED_AT" ] && echo "installed_at = \"$INSTALLED_AT\""
     echo "managed = $MANAGED"
     echo "self_update = $SELF_UPDATE"

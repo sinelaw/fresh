@@ -16,10 +16,22 @@
 
 use serde::Deserialize;
 
-/// The package name every published artifact starts with. Note this is the
-/// *package* name (`fresh-editor`), not the binary name (`fresh`) — the two
-/// differ, which is the distinction that broke receipt lookup once already.
+/// The terminal editor's package name, which its artifacts start with. Note
+/// this is the *package* name (`fresh-editor`), not the binary name (`fresh`)
+/// — the two differ, which is the distinction that broke receipt lookup once
+/// already. The GUI is a separate package, [`GUI_PACKAGE`]; an install's
+/// receipt says which one it is.
 pub const PACKAGE_PREFIX: &str = "fresh-editor";
+
+/// The GUI's package name (`fresh-gui_0.5.12-1_amd64.deb`, …).
+pub const GUI_PACKAGE: &str = "fresh-gui";
+
+/// Whether `name` is one of the package names this project publishes under.
+/// The name ends up in a download URL and a file name, so a receipt naming
+/// anything else is refused rather than trusted.
+pub fn is_known_package(name: &str) -> bool {
+    name == PACKAGE_PREFIX || name == GUI_PACKAGE
+}
 
 /// The packaging revision in a `.deb`/`.rpm` filename: the `-1` in
 /// `fresh-editor_0.4.10-1_amd64.deb`.
@@ -113,21 +125,26 @@ impl Release {
     /// package prefix, the architecture must appear in the position the
     /// packaging tool puts it (`_amd64.deb`, `.x86_64.rpm`), and the match must
     /// be unique.
-    pub fn find_package(&self, extension: &str, arch: &str) -> Result<&Asset, String> {
+    pub fn find_package(
+        &self,
+        package: &str,
+        extension: &str,
+        arch: &str,
+    ) -> Result<&Asset, String> {
         let mut matches = self
             .assets
             .iter()
-            .filter(|a| is_package_named(&a.name, extension, arch));
+            .filter(|a| is_package_named(&a.name, package, extension, arch));
 
         let first = matches.next().ok_or_else(|| {
             format!(
-                "release {} publishes no {extension} for {arch}",
+                "release {} publishes no {package} {extension} for {arch}",
                 self.version()
             )
         })?;
         if let Some(second) = matches.next() {
             return Err(format!(
-                "release {} publishes more than one {extension} for {arch} ({} and {}); \
+                "release {} publishes more than one {package} {extension} for {arch} ({} and {}); \
                  refusing to guess which is the update",
                 self.version(),
                 first.name,
@@ -204,29 +221,46 @@ pub fn select(json: &str, allow_prerelease: bool) -> Result<Release, String> {
 /// returns and falls back to the feed if the release does not publish it, so a
 /// packaging change surfaces as one extra request rather than as a wrong
 /// answer.
-pub fn package_file_name(version: &str, extension: &str, arch: &str) -> Option<String> {
+pub fn package_file_name(
+    package: &str,
+    version: &str,
+    extension: &str,
+    arch: &str,
+) -> Option<String> {
     let rev = PACKAGE_REVISION;
     match extension {
         // dpkg: fresh-editor_0.4.10-1_amd64.deb
-        ".deb" => Some(format!("{PACKAGE_PREFIX}_{version}-{rev}_{arch}.deb")),
+        ".deb" => Some(format!("{package}_{version}-{rev}_{arch}.deb")),
         // rpm: fresh-editor-0.4.10-1.x86_64.rpm
-        ".rpm" => Some(format!("{PACKAGE_PREFIX}-{version}-{rev}.{arch}.rpm")),
+        ".rpm" => Some(format!("{package}-{version}-{rev}.{arch}.rpm")),
         // flatpak bundles carry no packaging revision:
         // fresh-editor-0.4.10-x86_64.flatpak
-        ".flatpak" => Some(format!("{PACKAGE_PREFIX}-{version}-{arch}.flatpak")),
+        ".flatpak" => Some(format!("{package}-{version}-{arch}.flatpak")),
         _ => None,
     }
 }
 
-/// Whether `name` is our package artifact for `extension` and `arch`.
+/// Whether `name` is `package`'s artifact for `extension` and `arch`.
 ///
-/// The separator before the architecture matters: dpkg writes
-/// `fresh-editor_0.4.7-1_amd64.deb` and rpm writes
-/// `fresh-editor-0.4.7-1.x86_64.rpm`, so accepting either `_` or `.` covers
-/// both while still refusing a name that merely happens to contain the arch
-/// somewhere in the middle.
-fn is_package_named(name: &str, extension: &str, arch: &str) -> bool {
-    if !name.starts_with(PACKAGE_PREFIX) {
+/// The package name must be followed by the version, introduced the way the
+/// packaging tools do it: `_` for dpkg (`fresh-editor_0.4.7-1_amd64.deb`), `-`
+/// for rpm and flatpak (`fresh-editor-0.4.7-1.x86_64.rpm`). A prefix match is
+/// not enough: `fresh-editor` is a prefix of `fresh-editor-gui`, and a release
+/// carries both the terminal editor's packages and the GUI's, so a loose match
+/// would find two candidates (and refuse) or the wrong one.
+///
+/// The separator before the architecture matters too: accepting `_`, `.` or
+/// `-` covers every tool while still refusing a name that merely happens to
+/// contain the arch somewhere in the middle.
+fn is_package_named(name: &str, package: &str, extension: &str, arch: &str) -> bool {
+    let Some(rest) = name.strip_prefix(package) else {
+        return false;
+    };
+    let version_follows = match rest.as_bytes() {
+        [b'_' | b'-', first, ..] => first.is_ascii_digit(),
+        _ => false,
+    };
+    if !version_follows {
         return false;
     }
     let Some(stem) = name.strip_suffix(extension) else {
@@ -273,7 +307,9 @@ mod tests {
     #[test]
     fn a_url_in_the_release_body_is_not_an_asset() {
         let release = Release::parse(FEED).unwrap();
-        let asset = release.find_package(".deb", "amd64").unwrap();
+        let asset = release
+            .find_package(PACKAGE_PREFIX, ".deb", "amd64")
+            .unwrap();
         assert!(
             asset
                 .browser_download_url
@@ -287,11 +323,17 @@ mod tests {
     fn each_packaging_tool_s_arch_spelling_resolves() {
         let release = Release::parse(FEED).unwrap();
         assert_eq!(
-            release.find_package(".deb", "amd64").unwrap().name,
+            release
+                .find_package(PACKAGE_PREFIX, ".deb", "amd64")
+                .unwrap()
+                .name,
             "fresh-editor_0.4.7-1_amd64.deb"
         );
         assert_eq!(
-            release.find_package(".rpm", "x86_64").unwrap().name,
+            release
+                .find_package(PACKAGE_PREFIX, ".rpm", "x86_64")
+                .unwrap()
+                .name,
             "fresh-editor-0.4.7-1.x86_64.rpm"
         );
     }
@@ -306,23 +348,27 @@ mod tests {
             (".rpm", "x86_64"),
             (".flatpak", "x86_64"),
         ] {
-            let name = package_file_name("0.4.10", extension, arch).expect("a name");
+            let name =
+                package_file_name(PACKAGE_PREFIX, "0.4.10", extension, arch).expect("a name");
             assert!(
-                is_package_named(&name, extension, arch),
+                is_package_named(&name, PACKAGE_PREFIX, extension, arch),
                 "built {name}, which the matcher rejects"
             );
         }
         assert_eq!(
-            package_file_name("0.4.10", ".deb", "amd64").as_deref(),
+            package_file_name(PACKAGE_PREFIX, "0.4.10", ".deb", "amd64").as_deref(),
             Some("fresh-editor_0.4.10-1_amd64.deb")
         );
         assert_eq!(
-            package_file_name("0.4.10", ".rpm", "x86_64").as_deref(),
+            package_file_name(PACKAGE_PREFIX, "0.4.10", ".rpm", "x86_64").as_deref(),
             Some("fresh-editor-0.4.10-1.x86_64.rpm")
         );
         // An extension whose naming we do not encode must say so rather than
         // guess: the caller asks the feed instead.
-        assert_eq!(package_file_name("0.4.10", ".pkg.tar.zst", "x86_64"), None);
+        assert_eq!(
+            package_file_name(PACKAGE_PREFIX, "0.4.10", ".pkg.tar.zst", "x86_64"),
+            None
+        );
     }
 
     /// The names in this test are the ones `scripts/install.sh` builds. If the
@@ -349,8 +395,12 @@ mod tests {
         let release = Release::parse(FEED).unwrap();
         // arm64 is not published in this feed; the amd64 .deb must not be
         // offered as a near-enough substitute.
-        assert!(release.find_package(".deb", "arm64").is_err());
-        assert!(release.find_package(".flatpak", "x86_64").is_err());
+        assert!(release
+            .find_package(PACKAGE_PREFIX, ".deb", "arm64")
+            .is_err());
+        assert!(release
+            .find_package(PACKAGE_PREFIX, ".flatpak", "x86_64")
+            .is_err());
     }
 
     #[test]
@@ -359,20 +409,75 @@ mod tests {
         // another word rather than as the architecture field.
         assert!(!is_package_named(
             "fresh-editor-notamd64-extra.deb",
+            PACKAGE_PREFIX,
             ".deb",
             "amd64"
         ));
         assert!(is_package_named(
             "fresh-editor_0.4.7-1_amd64.deb",
+            PACKAGE_PREFIX,
             ".deb",
             "amd64"
         ));
         // A different project's artifact in the same release must not match.
         assert!(!is_package_named(
             "other-tool_1.0_amd64.deb",
+            PACKAGE_PREFIX,
             ".deb",
             "amd64"
         ));
+    }
+
+    /// A release carries the terminal editor's packages and the GUI's side by
+    /// side. Each install must resolve to its own package and only that one:
+    /// `fresh-editor` is a prefix of the GUI's asset names, and a loose match
+    /// either refused every update as ambiguous or picked the other product.
+    #[test]
+    fn the_terminal_and_gui_packages_resolve_to_themselves() {
+        let feed = r#"{
+            "tag_name": "v0.5.12",
+            "assets": [
+                { "name": "fresh-editor_0.5.12-1_amd64.deb", "browser_download_url": "https://github.com/t.deb" },
+                { "name": "fresh-gui_0.5.12-1_amd64.deb", "browser_download_url": "https://github.com/g.deb" },
+                { "name": "fresh-editor-0.5.12-1.x86_64.rpm", "browser_download_url": "https://github.com/t.rpm" },
+                { "name": "fresh-gui-0.5.12-1.x86_64.rpm", "browser_download_url": "https://github.com/g.rpm" },
+                { "name": "fresh-editor-0.5.12-x86_64.flatpak", "browser_download_url": "https://github.com/t.flatpak" },
+                { "name": "fresh-gui-0.5.12-x86_64.flatpak", "browser_download_url": "https://github.com/g.flatpak" },
+                { "name": "fresh-editor-gui-0.5.12-x86_64.AppImage", "browser_download_url": "https://github.com/g.AppImage" },
+                { "name": "fresh-editor_0.5.12-1_amd64.debian-testing.deb", "browser_download_url": "https://github.com/dt.deb" }
+            ]
+        }"#;
+        let release = Release::parse(feed).unwrap();
+        for (ext, arch) in [
+            (".deb", "amd64"),
+            (".rpm", "x86_64"),
+            (".flatpak", "x86_64"),
+        ] {
+            for package in [PACKAGE_PREFIX, GUI_PACKAGE] {
+                let found = release.find_package(package, ext, arch).unwrap();
+                assert_eq!(
+                    Some(found.name.clone()),
+                    package_file_name(package, "0.5.12", ext, arch),
+                    "{package} {ext}"
+                );
+            }
+        }
+        // A name that merely extends the package name is another package.
+        assert!(!is_package_named(
+            "fresh-editor-gui-0.5.12-1.x86_64.rpm",
+            PACKAGE_PREFIX,
+            ".rpm",
+            "x86_64"
+        ));
+    }
+
+    #[test]
+    fn only_this_project_s_package_names_are_known() {
+        assert!(is_known_package("fresh-editor"));
+        assert!(is_known_package("fresh-gui"));
+        assert!(!is_known_package("fresh"));
+        assert!(!is_known_package("../evil"));
+        assert!(!is_known_package(""));
     }
 
     #[test]
@@ -386,7 +491,7 @@ mod tests {
         }"#;
         let err = Release::parse(feed)
             .unwrap()
-            .find_package(".deb", "amd64")
+            .find_package(PACKAGE_PREFIX, ".deb", "amd64")
             .unwrap_err();
         assert!(err.contains("more than one"), "got: {err}");
     }

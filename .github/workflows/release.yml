@@ -167,18 +167,8 @@ jobs:
           # highlighter, and adds axum), so name it: these archives are what the
           # AUR -bin package, the Homebrew formula and the npm package install,
           # and without it every one of them rejects `--web` (#3316).
-          features=web
-          # Linux gnu also gets the native window (`fresh --gui`): this archive
-          # is what the AUR -bin package and the Flatpak repackage, and both
-          # install the "Fresh GUI" launcher entry. Its windowing and graphics
-          # libraries are dlopen()ed, so the binary links nothing new. Not on
-          # Windows, where `gui` makes fresh.exe a windows-subsystem program
-          # (that build is gui-builds.yml's fresh-gui.exe), and not on macOS,
-          # whose GUI is Fresh.app.
-          if [[ "$TARGET" == *-linux-gnu ]]; then
-            features=web,gui
-          fi
-          cargo build --release --features "$features" --target ${{ matrix.target }}
+          # The GUI is a separate product (`fresh-gui`, gui-builds.yml).
+          cargo build --release --features web --target ${{ matrix.target }}
 
       # Checks the artifact rather than trusting the build flag above: a
       # released binary must load nothing but the OS's own libraries, or it
@@ -213,10 +203,6 @@ jobs:
           if [[ "$TARGET" == *-linux-* ]]; then
             cp -r docs/icons/linux/hicolor "${ARCHIVE_NAME}/icons"
             cp crates/fresh-editor/resources/fresh.desktop "${ARCHIVE_NAME}/fresh.desktop"
-          fi
-          # The GUI's launcher entry, for the gnu builds that have the GUI.
-          if [[ "$TARGET" == *-linux-gnu ]]; then
-            cp crates/fresh-editor/resources/fresh-gui.desktop "${ARCHIVE_NAME}/fresh-gui.desktop"
           fi
 
           # Generic self-update receipt for raw-archive installs. Wrapper
@@ -314,8 +300,9 @@ jobs:
       release: true
 
   # Build Flatpak bundle
+  # The terminal editor's Flatpak and the GUI's (from build-gui's tarball).
   build-flatpak:
-    needs: [plan, build]
+    needs: [plan, build, build-gui]
     if: ${{ needs.plan.outputs.publishing == 'true' }}
     uses: ./.github/workflows/flatpak-build.yml
     with:
@@ -479,7 +466,7 @@ jobs:
       # signed and notarized (gui-builds.yml) macOS asks before its first launch.
       - name: Generate Homebrew cask
         run: |
-          DMG="fresh-editor-gui-${VERSION}-universal.dmg"
+          DMG="fresh-gui-${VERSION}-universal.dmg"
           DMG_SHA=$(awk '{print $1}' "artifacts/${DMG}.sha256")
           [ -n "$DMG_SHA" ] || { echo "no checksum for ${DMG}"; exit 1; }
 
@@ -488,7 +475,7 @@ jobs:
             version "${VERSION}"
             sha256 "${DMG_SHA}"
 
-            url "https://github.com/sinelaw/fresh/releases/download/v#{version}/fresh-editor-gui-#{version}-universal.dmg"
+            url "https://github.com/sinelaw/fresh/releases/download/v#{version}/fresh-gui-#{version}-universal.dmg"
             name "Fresh"
             desc "Fast, lightweight text editor with LSP support, in its own window"
             homepage "https://getfresh.dev"
@@ -501,6 +488,8 @@ jobs:
             depends_on macos: ">= :big_sur"
 
             app "Fresh.app"
+            # \`fresh-gui\` opens a window from a terminal too, as on Linux.
+            binary "#{appdir}/Fresh.app/Contents/MacOS/fresh-gui"
           end
           CASK
 
@@ -627,8 +616,8 @@ jobs:
             artifacts/*.flatpak artifacts/*.flatpak.sha256
             artifacts/*.AppImage artifacts/*.AppImage.sha256
             artifacts/*.pkg artifacts/*.pkg.sha256
+            # fresh-gui-<target>.exe and the fresh-gui-<version>-x86_64-setup.exe installer.
             artifacts/fresh-gui-*.exe artifacts/fresh-gui-*.exe.sha256
-            artifacts/fresh-editor-gui-*-setup.exe artifacts/fresh-editor-gui-*-setup.exe.sha256
             artifacts/*.dmg artifacts/*.dmg.sha256
             artifacts/fresh.rb
           )

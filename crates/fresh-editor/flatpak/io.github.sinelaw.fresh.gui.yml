@@ -1,0 +1,43 @@
+# Fresh GUI: the editor in its own window, as a Flatpak app of its own
+# (the terminal editor is io.github.sinelaw.fresh). The binary is the GUI
+# release build (`--features gui`, gui-builds.yml), named fresh-gui so it
+# opens a window without `--gui`.
+app-id: io.github.sinelaw.fresh.gui
+runtime: org.freedesktop.Platform
+runtime-version: "26.08"
+sdk: org.freedesktop.Sdk
+command: fresh-gui
+finish-args:
+  # A window on Wayland, or X11 where there is no Wayland.
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --share=ipc
+  # GPU rendering (wgpu: Vulkan, or GL via EGL)
+  - --device=dri
+  # Access to user files
+  - --filesystem=host
+  # For git operations and other tools
+  - --talk-name=org.freedesktop.Flatpak
+  # Network access for LSP servers that may need it
+  - --share=network
+  # For clipboard support and the editor's sessions
+  - --socket=session-bus
+
+modules:
+  - name: fresh-gui
+    buildsystem: simple
+    build-commands:
+      # Install pre-built binary (built with cargo before flatpak-builder)
+      - install -Dm0755 target/release/fresh-gui ${FLATPAK_DEST}/bin/fresh-gui
+      # Provenance receipt: <prefix>/share/fresh-gui/ resolves from
+      # /app/bin/fresh-gui, and names its own package and Flatpak.
+      - FRESH_PACKAGE_NAME=fresh-gui sh scripts/write-install-receipt.sh flatpak ${FLATPAK_DEST}/share/fresh-gui/install-receipt.toml flatpak_ref=io.github.sinelaw.fresh.gui
+      # Named after the app id, which is also the window's Wayland app_id /
+      # X11 WM_CLASS (see linux_app_id in crates/fresh-gui/src/lib.rs).
+      - install -Dm0644 flatpak/io.github.sinelaw.fresh.gui.desktop ${FLATPAK_DEST}/share/applications/${FLATPAK_ID}.desktop
+      - install -Dm0644 flatpak/io.github.sinelaw.fresh.gui.metainfo.xml ${FLATPAK_DEST}/share/metainfo/${FLATPAK_ID}.metainfo.xml
+      - install -Dm0644 flatpak/io.github.sinelaw.fresh.svg ${FLATPAK_DEST}/share/icons/hicolor/scalable/apps/${FLATPAK_ID}.svg
+      - for size in 16x16 22x22 24x24 32x32 48x48 64x64 128x128 256x256 512x512; do install -Dm0644 docs/icons/linux/hicolor/${size}/apps/fresh.png ${FLATPAK_DEST}/share/icons/hicolor/${size}/apps/${FLATPAK_ID}.png; done
+    sources:
+      - type: dir
+        path: ..

@@ -9,8 +9,9 @@ Example: ./scripts/winget-publish.py 0.1.99
 Without --gui: the terminal editor, `sinelaw.fresh-editor` (portable zip). Its
 manifests are copied from the newest version already in winget-pkgs.
 
-With --gui: the native GUI, `sinelaw.fresh-editor.GUI`, installed by
-`fresh-editor-gui-VERSION-x86_64-setup.exe` (Inno Setup). Its manifests are
+With --gui: the native GUI, `sinelaw.fresh-gui` (the `fresh-gui` command, a
+package of its own), installed by
+`fresh-gui-VERSION-x86_64-setup.exe` (Inno Setup). Its manifests are
 written whole every time (render_gui_manifests), so the first submission and
 every later one go the same way.
 
@@ -36,8 +37,8 @@ WINDOWS_INSTALLERS = [
     ("arm64", "aarch64-pc-windows-msvc"),
 ]
 
-GUI_PACKAGE_ID = "sinelaw.fresh-editor.GUI"
-GUI_MANIFEST_BASE = "manifests/s/sinelaw/fresh-editor/GUI"
+GUI_PACKAGE_ID = "sinelaw.fresh-gui"
+GUI_MANIFEST_BASE = "manifests/s/sinelaw/fresh-gui"
 # crates/fresh-gui/resources/windows/fresh-gui.iss: AppId, plus Inno Setup's
 # "_is1" suffix. It is the installer's Apps & Features key, which is how winget
 # recognises an installed copy, including one installed without winget.
@@ -76,7 +77,7 @@ def release_asset_url(version: str, target: str) -> str:
 def gui_installer_url(version: str) -> str:
     return (
         f"https://github.com/sinelaw/fresh/releases/download/v{version}/"
-        f"fresh-editor-gui-{version}-x86_64-setup.exe"
+        f"fresh-gui-{version}-x86_64-setup.exe"
     )
 
 
@@ -86,7 +87,7 @@ def locale_field(text: str, field: str) -> str | None:
 
 
 def render_gui_manifests(version: str, sha256: str, cli_locale: str) -> dict[str, str]:
-    """The three manifests of `sinelaw.fresh-editor.GUI` at `version`.
+    """The three manifests of `sinelaw.fresh-gui` at `version`.
 
     Publisher, author and license are taken from the terminal editor's
     current locale manifest (`cli_locale`), so both packages name the same
@@ -259,8 +260,8 @@ def main():
         print("Please submit the initial version manually first.")
         sys.exit(1)
 
-    # Version directories only: the GUI package lives in a `GUI/` directory
-    # beside them.
+    # Version directories only: winget-pkgs nests a package whose id extends
+    # this one's (`sinelaw.fresh-editor.X`) in a directory beside them.
     versions = sorted(
         (p for p in manifest_path.iterdir() if p.is_dir() and VERSION_DIR_RE.match(p.name)),
         key=lambda p: list(map(int, p.name.split("."))),
@@ -289,7 +290,7 @@ def main():
         publish(
             new_path,
             f"{'New package' if first else 'New version'}: {package_id} version {version}",
-            "Fresh GUI, the native windowed edition of fresh-editor (Inno Setup installer).",
+            "Fresh GUI (`fresh-gui`), the native windowed edition of fresh-editor (Inno Setup installer).",
             branch_name,
         )
         return

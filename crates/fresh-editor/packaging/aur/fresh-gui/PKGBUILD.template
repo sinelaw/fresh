@@ -1,0 +1,74 @@
+# Maintainer: Noam Lewis
+#
+# Source package - builds the GUI from source.
+# Fresh in its own window, as `fresh-gui`; the terminal editor is the separate
+# fresh-editor(-bin) package, and the two install side by side.
+
+pkgname=fresh-gui
+pkgver=VERSION_PLACEHOLDER
+pkgrel=1
+pkgdesc="A lightweight, fast text editor with LSP support and TypeScript plugins, in its own window"
+url="https://sinelaw.github.io/fresh/"
+license=("GPL-3.0-or-later")
+arch=('x86_64' 'aarch64')
+# The windowing and graphics libraries are loaded when the window opens, not
+# linked, so namcap cannot see them: Wayland or X11, and Vulkan or OpenGL.
+depends=("gcc-libs" "glibc" "libxkbcommon" "hicolor-icon-theme")
+optdepends=("wayland: window on Wayland"
+            "libxkbcommon-x11: window on X11"
+            "libxcursor: window on X11"
+            "libxi: window on X11"
+            "libxrandr: window on X11"
+            "vulkan-icd-loader: rendering with Vulkan"
+            "libglvnd: rendering with OpenGL")
+makedepends=("cargo" "clang")
+provides=("fresh-gui")
+conflicts=("fresh-gui-bin")
+# `!lto`: see the fresh-editor PKGBUILD — makepkg's -flto=auto makes clang emit
+# bitcode that rustc's bundled rust-lld cannot read.
+options=('!debug' '!lto')
+source=("fresh-editor-${pkgver}-source.tar.gz::https://github.com/sinelaw/fresh/releases/download/v${pkgver}/fresh-editor-${pkgver}-source.tar.gz")
+sha256sums=("SHA256_PLACEHOLDER")
+
+prepare() {
+    cd "fresh-$pkgver"
+    cargo fetch --locked --target "$(rustc -vV | sed -n 's/host: //p')"
+}
+
+build() {
+    cd "fresh-$pkgver"
+    export CARGO_TARGET_DIR=target
+    export CC=clang
+    # `gui` is the native window. The binary opens it when started as
+    # `fresh-gui`, the name it is installed under below. Its provenance is the
+    # receipt (no FRESH_BUILD_CHANNEL): that also names the package to update.
+    cargo build --locked --release --features gui --bin fresh
+}
+
+package() {
+    cd "fresh-$pkgver"
+
+    install -Dm755 target/release/fresh "$pkgdir/usr/bin/fresh-gui"
+
+    install -dm755 "$pkgdir/usr/share/fresh-gui"
+    cat > "$pkgdir/usr/share/fresh-gui/install-receipt.toml" <<EOF
+schema = 1
+channel = "aur"
+version = "$pkgver"
+package_name = "fresh-gui"
+managed = true
+self_update = false
+
+[hints]
+aur_pkg = "fresh-gui"
+EOF
+
+    install -Dm644 README.md "$pkgdir/usr/share/doc/$pkgname/README.md"
+    install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+    install -Dm644 crates/fresh-editor/resources/fresh-gui.desktop "$pkgdir/usr/share/applications/fresh-gui.desktop"
+
+    for icon in docs/icons/linux/hicolor/*/apps/fresh.png; do
+        size=$(basename $(dirname $(dirname "$icon")))
+        install -Dm644 "$icon" "$pkgdir/usr/share/icons/hicolor/${size}/apps/fresh-gui.png"
+    done
+}

@@ -160,14 +160,18 @@ pub const fn kind_for(channel: Channel) -> UpdateKind {
 /// download a tarball would leave two copies on the machine, one of them
 /// unknown to the tool that owns `/usr/bin/fresh`. The releases page is only
 /// right when nothing else is true — an unknown or hand-placed binary.
-fn manual_instructions(channel: Channel) -> String {
+fn manual_instructions(channel: Channel, hints: &crate::receipt::Hints) -> String {
     match channel {
         Channel::Source => "git pull && cargo install --path crates/fresh-editor".to_string(),
         // Runs on the host, not in the sandbox — see `kind_for`. The app id is
-        // what `flatpak update` matches.
-        Channel::Flatpak => "run `flatpak update io.github.sinelaw.fresh` on the host, \
-             or update through GNOME Software / KDE Discover"
-            .to_string(),
+        // what `flatpak update` matches: the receipt's, since the terminal
+        // editor (io.github.sinelaw.fresh) and the GUI
+        // (io.github.sinelaw.fresh.gui) are separate Flatpaks.
+        Channel::Flatpak => format!(
+            "run `flatpak update {}` on the host, \
+             or update through GNOME Software / KDE Discover",
+            flatpak_app_id(hints)
+        ),
         // snapd already refreshes snaps about four times a day and cannot be
         // told not to, so the honest message is that this will happen by
         // itself — with the command for someone who does not want to wait.
@@ -180,6 +184,17 @@ fn manual_instructions(channel: Channel) -> String {
              https://github.com/sinelaw/fresh/releases"
             .to_string(),
         _ => "see https://github.com/sinelaw/fresh/releases".to_string(),
+    }
+}
+
+/// The Flatpak app id to update: the receipt's `flatpak_ref` when it is one of
+/// ours (it is shown as a command to run), else the terminal editor's.
+fn flatpak_app_id(hints: &crate::receipt::Hints) -> &str {
+    const TERMINAL: &str = "io.github.sinelaw.fresh";
+    const GUI: &str = "io.github.sinelaw.fresh.gui";
+    match hints.flatpak_ref.as_deref() {
+        Some(GUI) => GUI,
+        _ => TERMINAL,
     }
 }
 
@@ -296,7 +311,7 @@ pub fn plan(prov: &Provenance) -> UpdatePlan {
             "download the latest {} from the GitHub release and install it (fresh --cmd update)",
             package_extension(channel).unwrap_or("package")
         ),
-        UpdateKind::Manual => manual_instructions(channel),
+        UpdateKind::Manual => manual_instructions(channel, h),
         _ => command
             .as_ref()
             .map(|c| c.join(" "))

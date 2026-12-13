@@ -16,6 +16,17 @@ pub const RECEIPT_FILE_NAME: &str = "install-receipt.toml";
 /// `/usr/share/fresh-editor/` rather than `/usr/share/fresh/`.
 pub const PACKAGE_DIR_NAME: &str = "fresh-editor";
 
+/// The GUI's binary, which is also its package name (`fresh-gui`). Its
+/// packages put their receipt under `<prefix>/share/fresh-gui/`.
+pub const GUI_BIN_NAME: &str = "fresh-gui";
+
+/// Whether `exe` is the GUI's binary (`fresh-gui`, `fresh-gui.exe`).
+pub fn is_gui_binary(exe: &Path) -> bool {
+    exe.file_stem()
+        .and_then(|s| s.to_str())
+        .is_some_and(|s| s.eq_ignore_ascii_case(GUI_BIN_NAME))
+}
+
 /// The current receipt schema version this build understands.
 pub const CURRENT_SCHEMA: u32 = 1;
 
@@ -125,8 +136,32 @@ impl InstallReceipt {
 /// The ordered list of paths where a receipt may live, given the running
 /// executable and the per-user data directory. First existing + parseable
 /// file wins. Kept pure (no filesystem access) so it is unit-testable.
+///
+/// The GUI (`fresh-gui`) is a separate product with its own packages, and
+/// often sits in the same `bin/` as the terminal editor. It reads only
+/// receipts written for it: one of `fresh`'s would have it "update" by
+/// installing the terminal editor.
 pub fn candidate_paths(exe: &Path, data_dir: &Path) -> Vec<PathBuf> {
     let mut out = Vec::new();
+    if is_gui_binary(exe) {
+        if let Some(dir) = exe.parent() {
+            // 1. sidecar, named for the GUI so a terminal editor's sidecar in
+            //    the same directory is never taken for it
+            out.push(dir.join(format!("{GUI_BIN_NAME}.{RECEIPT_FILE_NAME}")));
+            // 2. FHS-style: <prefix>/share/fresh-gui/ (.deb, .rpm, AUR, Flatpak)
+            if let Some(prefix) = dir.parent() {
+                out.push(
+                    prefix
+                        .join("share")
+                        .join(GUI_BIN_NAME)
+                        .join(RECEIPT_FILE_NAME),
+                );
+            }
+        }
+        // 3. per-user data dir fallback
+        out.push(data_dir.join(GUI_BIN_NAME).join(RECEIPT_FILE_NAME));
+        return out;
+    }
     if let Some(dir) = exe.parent() {
         // 1. sidecar in the same directory as the binary
         out.push(dir.join(RECEIPT_FILE_NAME));
@@ -221,6 +256,37 @@ formula = "fresh-editor"
         assert_eq!(r, back);
         // `[hints]` must render as a table, not inline before scalars.
         assert!(text.contains("[hints]"), "serialized:\n{text}");
+    }
+
+    /// `fresh-gui` installed beside `fresh` in /usr/bin must not read the
+    /// terminal editor's receipt, and the terminal editor must not read the
+    /// GUI's.
+    #[test]
+    fn the_gui_reads_only_its_own_receipts() {
+        let data = Path::new("/home/u/.local/share");
+        let gui = candidate_paths(Path::new("/usr/bin/fresh-gui"), data);
+        assert_eq!(
+            gui,
+            vec![
+                PathBuf::from("/usr/bin/fresh-gui.install-receipt.toml"),
+                PathBuf::from("/usr/share/fresh-gui/install-receipt.toml"),
+                PathBuf::from("/home/u/.local/share/fresh-gui/install-receipt.toml"),
+            ]
+        );
+        let tui = candidate_paths(Path::new("/usr/bin/fresh"), data);
+        assert!(tui
+            .iter()
+            .all(|p| !p.to_string_lossy().contains("fresh-gui")));
+        assert!(tui.contains(&PathBuf::from(
+            "/usr/share/fresh-editor/install-receipt.toml"
+        )));
+
+        assert!(is_gui_binary(Path::new("Programs/Fresh/fresh-gui.exe")));
+        assert!(is_gui_binary(Path::new(
+            "/Applications/Fresh.app/Contents/MacOS/fresh-gui"
+        )));
+        assert!(!is_gui_binary(Path::new("/usr/bin/fresh")));
+        assert!(!is_gui_binary(Path::new("/usr/bin/fresh-gui-old")));
     }
 
     #[test]

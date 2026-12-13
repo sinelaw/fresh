@@ -32,17 +32,15 @@ rm -rf "$APP_DIR"
 mkdir -p "$MACOS_DIR"
 mkdir -p "$RESOURCES_OUT"
 
-# Copy binary
-cp "$BINARY" "${MACOS_DIR}/fresh"
-chmod +x "${MACOS_DIR}/fresh"
-
-# The binary is the bundle's executable (Info.plist: CFBundleExecutable).
-# There is no launcher script in between: launched as an app, from Finder, the
-# Dock or `open`, `fresh` sees no terminal and opens its window by itself
-# (`launched_as_macos_app` in crates/fresh-editor/src/main.rs). Plain Mach-O as
-# the main executable is what Apple's signing and notarization expect; a
+# The binary is the bundle's executable (Info.plist: CFBundleExecutable),
+# named `fresh-gui`: started under that name it opens its window by itself
+# (`invoked_as_gui` in crates/fresh-editor/src/main.rs), from Finder, the Dock,
+# `open`, or a terminal. There is no launcher script in between: plain Mach-O
+# as the main executable is what Apple's signing and notarization expect; a
 # script's signature lives in extended attributes that copies and unzips can
 # strip, which surfaces as "Fresh is damaged and can't be opened".
+cp "$BINARY" "${MACOS_DIR}/fresh-gui"
+chmod +x "${MACOS_DIR}/fresh-gui"
 
 # Resolve the workspace version (env var wins so CI can override).
 # Falls back to parsing the [workspace.package] block in the root Cargo.toml.

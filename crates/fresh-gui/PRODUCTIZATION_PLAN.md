@@ -56,6 +56,23 @@ What is **missing or incomplete** vs. the reference framework:
 | File handling | Finder double-click / `open -a` / drag-and-drop not routed into the running app |
 | Dual-mode console | `hide_console_ng` not used; CLI invocations of `fresh.exe` would lose stdout if we set the windows subsystem naively |
 
+**Distribution (now):** the GUI is its own program and its own package on
+every platform: the `fresh` binary built with `--features gui` and named
+`fresh-gui`. Started under that name (argv[0], or `Fresh.app`'s executable),
+it opens a window without `--gui`; on Windows, `fresh-gui.exe` decides by
+whether it has a console. Its downloads and packages are all named
+`fresh-gui`: the Windows installer and portable zip, the macOS dmg/pkg and
+Homebrew cask, the Linux AppImage and `fresh-gui-<target>.tar.xz`, the
+`fresh-gui` .deb and .rpm (`packaging/release-deb`, Cargo.toml's
+`generate-rpm` `gui` variant), the AUR `fresh-gui` / `fresh-gui-bin`, the
+Flatpak `io.github.sinelaw.fresh.gui`, and winget `sinelaw.fresh-gui`. Its
+desktop entry and icons are named `fresh-gui` too, so it installs beside the
+terminal editor's packages without either claiming the other's files. Its
+install receipt lives under `share/fresh-gui/` (or `fresh-gui.install-receipt.toml`
+beside the binary) and names `package_name = "fresh-gui"`, so the self-updater
+looks up `fresh-gui` packages for it and never the terminal editor's
+(`crates/fresh-update`: `receipt::candidate_paths`, `feed::find_package`).
+
 The reference document's stack converges with what we already use, so the work
 below is mostly **filling in the production gaps around an existing
 architecture** rather than rewriting it.
@@ -249,7 +266,7 @@ For a polished release we should also ship a single universal `.pkg`:
   ```
 
 - Run `pkgbuild` against the merged bundle to produce
-  `fresh-editor-gui-universal-${VERSION}.pkg`.
+  `fresh-gui-universal-${VERSION}.pkg`.
 - Keep the per-arch `.pkg`s as well, but make the universal build the
   default download in the release notes.
 
@@ -349,13 +366,14 @@ drag-to-Applications layout. Add `create-dmg` (Homebrew) or
 - Output: `Fresh-${VERSION}-universal.dmg` as the headline macOS download.
 
 **Status:** done in `gui-builds.yml` (`package-macos-universal`): one
-universal `Fresh.app`, shipped as `fresh-editor-gui-VERSION-universal.dmg`
-and `fresh-editor-gui-universal-VERSION.pkg` (the per-arch `.pkg`s are gone).
+universal `Fresh.app`, shipped as `fresh-gui-VERSION-universal.dmg`
+and `fresh-gui-universal-VERSION.pkg` (the per-arch `.pkg`s are gone).
 Developer ID signing, notarization and stapling (`resources/macos/notarize.sh`)
 run when the §2.1 secrets are set; without them the job ad-hoc signs and
 warns. The DMG has no background image yet. The bundle's executable is
-the `fresh` binary itself (no launcher script). Started as an app, it opens
-the GUI (`launched_as_macos_app` in `fresh-editor/src/main.rs`). Homebrew
+the GUI binary itself, named `fresh-gui` (no launcher script), so it opens a
+window as it does under that name everywhere (`invoked_as_gui` in
+`fresh-editor/src/main.rs`). Homebrew
 users get it through the `fresh-gui` cask in `sinelaw/homebrew-fresh`, which
 `release.yml` regenerates every release.
 
@@ -465,7 +483,7 @@ renamed Trusted Signing) when the §3.2 secrets are set. The secret names are
 `AZURE_TENANT_ID`, `AZURE_CLIENT_ID`, `AZURE_CLIENT_SECRET`,
 `AZURE_TS_ENDPOINT`, `AZURE_TS_ACCOUNT` and `AZURE_TS_PROFILE`. The
 uninstaller Inno generates is not signed. CI installs, checks and uninstalls
-the installer on every build. winget users get it as `sinelaw.fresh-editor.GUI`
+the installer on every build. winget users get it as `sinelaw.fresh-gui`
 (`scripts/winget-publish.py --gui`), whose manifests are written whole each
 release.
 

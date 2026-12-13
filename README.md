@@ -173,7 +173,7 @@ winget install fresh-editor
 ```
 
 Alternatively, Windows users can use [npm](#npm), or install the
-[native GUI app](#native-gui-app) (`fresh-editor-gui-VERSION-x86_64-setup.exe`).
+[native GUI app](#native-gui-app) (`fresh-gui-VERSION-x86_64-setup.exe`).
 For a portable copy with no installer, download `fresh-gui-<target>.zip` from
 the [releases page](https://github.com/sinelaw/fresh/releases): opened from
 Explorer it runs in its own window, and typing `fresh-gui` in cmd or PowerShell
@@ -298,37 +298,43 @@ See [crates/fresh-editor/flatpak/README.md](crates/fresh-editor/flatpak/README.m
 ### Native GUI app
 
 Fresh in its own window, with GPU rendering and native menus: the same editor,
-nothing else to install.
+nothing else to install. It is its own program, `fresh-gui`, and its own
+package on every platform, so it installs next to the terminal editor
+(`fresh`) or without it.
 
 With a package manager, which also keeps it up to date:
 
 ```bash
-winget install sinelaw.fresh-editor.GUI          # Windows
+winget install sinelaw.fresh-gui                 # Windows
 brew install --cask sinelaw/fresh/fresh-gui      # macOS
+sudo apt install ./fresh-gui_VERSION-1_amd64.deb  # Debian/Ubuntu (from the releases page)
+sudo dnf install ./fresh-gui-VERSION-1.x86_64.rpm # Fedora/RHEL (from the releases page)
+yay -S fresh-gui-bin                             # Arch Linux (or fresh-gui, built from source)
+flatpak install fresh-gui-VERSION-x86_64.flatpak # Flatpak (io.github.sinelaw.fresh.gui)
 ```
 
-On Linux, the [.deb](#debianubuntu-deb), [.rpm](#fedorarhel-rpm),
-[AUR](#arch-linux-aur) and [Flatpak](#flatpak) packages include it: open
-**Fresh GUI** from your application menu, or run `fresh --gui`.
+Then open **Fresh GUI** from your application menu, or run `fresh-gui`.
 
 Or download it for your platform from the
 [releases page](https://github.com/sinelaw/fresh/releases):
 
 | Platform | File |
 |----------|------|
-| Windows (x64) | `fresh-editor-gui-VERSION-x86_64-setup.exe` |
-| macOS (Intel and Apple Silicon) | `fresh-editor-gui-VERSION-universal.dmg` |
-| Linux (x86_64 / arm64) | `fresh-editor-gui-VERSION-x86_64.AppImage` / `fresh-editor-gui-VERSION-aarch64.AppImage` |
+| Windows (x64) | `fresh-gui-VERSION-x86_64-setup.exe` |
+| macOS (Intel and Apple Silicon) | `fresh-gui-VERSION-universal.dmg` |
+| Linux (x86_64 / arm64) | `fresh-gui-VERSION-x86_64.AppImage` / `fresh-gui-VERSION-aarch64.AppImage` |
+| Linux packages | `fresh-gui_VERSION-1_amd64.deb` / `_arm64.deb`, `fresh-gui-VERSION-1.x86_64.rpm` / `.aarch64.rpm` |
 
 - **Windows:** run the installer. It installs for your user only, with no
   administrator prompt (the first page offers an all-users install instead).
   It adds Fresh to the Start Menu, can add `fresh-gui` to `PATH` and "Open with
   Fresh" to Explorer's right-click menu, and installs updates in place.
   Uninstall it from **Settings → Apps**. Silent install:
-  `fresh-editor-gui-VERSION-x86_64-setup.exe /VERYSILENT /CURRENTUSER`.
+  `fresh-gui-VERSION-x86_64-setup.exe /VERYSILENT /CURRENTUSER`.
 - **macOS:** open the `.dmg` and drag **Fresh** onto **Applications**. A
-  `fresh-editor-gui-universal-VERSION.pkg` installer is also available.
-- **Linux:** `chmod +x fresh-editor-gui-*.AppImage`, then run it.
+  `fresh-gui-universal-VERSION.pkg` installer is also available. With the
+  cask, `fresh-gui` also opens it from a terminal.
+- **Linux:** `chmod +x fresh-gui-*.AppImage`, then run it.
 
 Update by installing a newer release over the old one. If macOS says Fresh
 "cannot be opened because Apple cannot check it", or Windows SmartScreen says

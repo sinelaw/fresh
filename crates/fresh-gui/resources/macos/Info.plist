@@ -12,10 +12,9 @@
     <key>CFBundleDisplayName</key>
     <string>Fresh</string>
 
-    <!-- The `fresh` binary itself. Started as an app (no terminal attached)
-         it opens the GUI by itself; run from a terminal it is the TUI. -->
+    <!-- The GUI binary itself. Started as `fresh-gui` it opens its window. -->
     <key>CFBundleExecutable</key>
-    <string>fresh</string>
+    <string>fresh-gui</string>
 
     <!-- Version info — substituted by create-app-bundle.sh from the workspace Cargo.toml -->
     <key>CFBundleShortVersionString</key>

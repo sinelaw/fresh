@@ -15,11 +15,16 @@ else
   $(error Unsupported architecture: $(DEB_HOST_ARCH))
 endif
 
-# `--features web,gui`: the browser UI (#3316) and the native window
-# (`fresh --gui`) are opt-in in Cargo.toml, so they must be named or the .deb
-# ships a `fresh` that rejects `--web` and `--gui`. Kept in step with
-# .github/workflows/linux-packages.yml.
-CARGO_FLAGS := --release --features web,gui --target $(CARGO_TARGET) --bin fresh
+# Two binary packages from one source: fresh-editor (/usr/bin/fresh, the
+# terminal editor) and fresh-gui (/usr/bin/fresh-gui, the same editor in its
+# own window). They are separate builds of the one `fresh` bin target:
+#   * `--features web`: the browser UI (#3316) is opt-in in Cargo.toml, so it
+#     must be named or the .deb ships a `fresh` that rejects `--web`.
+#   * `--features gui`: the native window, which opens when the binary is
+#     started as `fresh-gui` (see `invoked_as_gui` in main.rs).
+# Kept in step with .github/workflows/linux-packages.yml.
+RELEASE_DIR := target/$(CARGO_TARGET)/release
+CARGO_FLAGS := --release --target $(CARGO_TARGET) --bin fresh
 
 # Use vendored deps when present (source-package builds ship vendor/)
 ifneq ($(wildcard vendor),)
@@ -29,14 +34,22 @@ endif
 %:
 	dh $@
 
-# Skip rebuild if CI pre-built the binary (parity with the .rpm path
-# which still uses an explicit cargo build step).
+# Skip a rebuild of whichever binary CI already built (parity with the .rpm
+# path, which uses explicit cargo builds). Both builds share target/, so the
+# GUI one goes first and is renamed before the terminal one claims `fresh`;
+# a `fresh` already there is set aside meanwhile, not overwritten.
 override_dh_auto_build:
-	test -x target/$(CARGO_TARGET)/release/fresh || cargo build $(CARGO_FLAGS)
+	if [ ! -x $(RELEASE_DIR)/fresh-gui ]; then \
+		set -e; \
+		if [ -e $(RELEASE_DIR)/fresh ]; then mv $(RELEASE_DIR)/fresh $(RELEASE_DIR)/fresh.tui; fi; \
+		cargo build $(CARGO_FLAGS) --features gui; \
+		mv $(RELEASE_DIR)/fresh $(RELEASE_DIR)/fresh-gui; \
+		if [ -e $(RELEASE_DIR)/fresh.tui ]; then mv $(RELEASE_DIR)/fresh.tui $(RELEASE_DIR)/fresh; fi; \
+	fi
+	test -x $(RELEASE_DIR)/fresh || cargo build $(CARGO_FLAGS) --features web
 
 override_dh_auto_install:
-	install -D -m 755 target/$(CARGO_TARGET)/release/fresh \
-		debian/fresh-editor/usr/bin/fresh
+	install -D -m 755 $(RELEASE_DIR)/fresh debian/fresh-editor/usr/bin/fresh
 	# Provenance receipt so the editor knows it was installed via apt/dpkg
 	# and defers updates to the system package manager.
 	# `pkg_arch` is dpkg's spelling (amd64/arm64), recorded here because the
@@ -45,6 +58,21 @@ override_dh_auto_install:
 	sh scripts/write-install-receipt.sh apt \
 		debian/fresh-editor/usr/share/fresh-editor/install-receipt.toml \
 		target=$(CARGO_TARGET) pkg_arch=$(DEB_HOST_ARCH)
+	install -D -m 755 $(RELEASE_DIR)/fresh-gui debian/fresh-gui/usr/bin/fresh-gui
+	# The GUI's own receipt, in its own directory, naming its own package:
+	# its updates are the fresh-gui .deb, never fresh-editor's.
+	FRESH_PACKAGE_NAME=fresh-gui sh scripts/write-install-receipt.sh apt \
+		debian/fresh-gui/usr/share/fresh-gui/install-receipt.toml \
+		target=$(CARGO_TARGET) pkg_arch=$(DEB_HOST_ARCH)
+	install -D -m 644 crates/fresh-editor/resources/fresh-gui.desktop \
+		debian/fresh-gui/usr/share/applications/fresh-gui.desktop
+	# Its icon is the same picture as fresh-editor's under its own name, so
+	# the two packages never claim the same file.
+	for dir in docs/icons/linux/hicolor/*/apps; do \
+		size=$$(basename $$(dirname $$dir)); \
+		install -D -m 644 $$dir/fresh.png \
+			debian/fresh-gui/usr/share/icons/hicolor/$$size/apps/fresh-gui.png; \
+	done
 
 # Ship the upstream CHANGELOG.md as /usr/share/doc/fresh-editor/changelog.gz
 override_dh_installchangelogs:

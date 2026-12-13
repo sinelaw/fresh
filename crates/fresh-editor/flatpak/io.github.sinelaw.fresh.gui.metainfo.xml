@@ -1,0 +1,65 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.sinelaw.fresh.gui</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-or-later</project_license>
+  <name>Fresh GUI</name>
+  <summary>A lightweight, fast text editor with LSP support, in its own window</summary>
+  <description>
+    <p>
+      Fresh is a modern text editor designed for discovery and ease of use.
+      It features native UIs, a full menu system, and a powerful Command Palette with full mouse support.
+    </p>
+    <p>
+      This is Fresh in its own desktop window. The same editor for the terminal
+      is the separate app io.github.sinelaw.fresh.
+    </p>
+    <p>Features include:</p>
+    <ul>
+      <li>Low-latency performance with large file support (multi-gigabyte files)</li>
+      <li>Language Server Protocol (LSP) integration for code intelligence</li>
+      <li>TypeScript plugins running in a sandboxed QuickJS environment</li>
+      <li>Multi-cursor editing and block selection</li>
+      <li>Git integration (file finder, grep, log, blame)</li>
+      <li>Split panes and tabs</li>
+      <li>Syntax highlighting for many languages</li>
+      <li>Customizable themes and keymaps</li>
+    </ul>
+  </description>
+  <url type="homepage">https://sinelaw.github.io/fresh/</url>
+  <url type="bugtracker">https://github.com/sinelaw/fresh/issues</url>
+  <url type="vcs-browser">https://github.com/sinelaw/fresh</url>
+  <developer id="io.github.sinelaw">
+    <name>Noam Lewis</name>
+  </developer>
+  <launchable type="desktop-id">io.github.sinelaw.fresh.gui.desktop</launchable>
+  <provides>
+    <binary>fresh-gui</binary>
+  </provides>
+  <categories>
+    <category>Utility</category>
+    <category>TextEditor</category>
+  </categories>
+  <keywords>
+    <keyword>editor</keyword>
+    <keyword>text</keyword>
+    <keyword>code</keyword>
+    <keyword>lsp</keyword>
+    <keyword>programming</keyword>
+  </keywords>
+  <content_rating type="oars-1.1" />
+  <screenshots>
+    <screenshot type="default">
+      <image>https://raw.githubusercontent.com/sinelaw/fresh/master/docs/public/images/screenshot1.png</image>
+      <caption>Fresh GUI</caption>
+    </screenshot>
+  </screenshots>
+  <releases>
+    <release version="0.2.14" date="2025-03-13">
+      <url type="details">https://github.com/sinelaw/fresh/releases</url>
+      <description>
+        <p>Latest release with bug fixes and improvements.</p>
+      </description>
+    </release>
+  </releases>
+</component>

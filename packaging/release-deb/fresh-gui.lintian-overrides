@@ -1,0 +1,5 @@
+# See fresh-editor.lintian-overrides: the same statically linked Rust binary.
+fresh-gui: embedded-library libyaml [usr/bin/fresh-gui]
+# fresh-gui takes the same arguments as fresh; its manual is fresh(1), which
+# describes `--gui`, in the fresh-editor package.
+fresh-gui: no-manual-page [usr/bin/fresh-gui]

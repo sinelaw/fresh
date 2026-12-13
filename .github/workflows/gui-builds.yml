@@ -1,13 +1,17 @@
 # GUI builds - native windowed Fresh
 # Called from the release workflow after the plan job.
 #
-# Produces the downloads a user installs the GUI from:
-#   Windows  fresh-editor-gui-<version>-x86_64-setup.exe   installer
-#            fresh-gui-x86_64-pc-windows-msvc.zip           portable (+ console launcher)
-#            fresh-gui-x86_64-pc-windows-msvc.exe           bare exe
-#   macOS    fresh-editor-gui-<version>-universal.dmg       drag to Applications
-#            fresh-editor-gui-universal-<version>.pkg       installer
-#   Linux    fresh-editor-gui-<version>-<arch>.AppImage
+# Produces the downloads a user installs the GUI from. The GUI is its own
+# program, `fresh-gui`, next to the terminal editor `fresh`:
+#   Windows  fresh-gui-<version>-x86_64-setup.exe     installer
+#            fresh-gui-x86_64-pc-windows-msvc.zip     portable (+ console launcher)
+#            fresh-gui-x86_64-pc-windows-msvc.exe     bare exe
+#   macOS    fresh-gui-<version>-universal.dmg        drag to Applications
+#            fresh-gui-universal-<version>.pkg        installer
+#   Linux    fresh-gui-<version>-<arch>.AppImage
+#            fresh-gui-<target>.tar.xz                binary, desktop entry, icons
+#                                                     (the AUR fresh-gui-bin source)
+# The Linux .deb/.rpm (fresh-gui) are built in linux-packages.yml.
 #
 # Signing is switched on by repository secrets and falls back to what it was
 # before (unsigned on Windows, ad-hoc on macOS) when they are absent, with a
@@ -182,7 +186,7 @@ jobs:
           $numeric = ($env:VERSION -split '[-+]')[0]
           & $iscc "/DAppVersion=$env:VERSION" "/DNumericVersion=$numeric" `
             "/DBinDir=$PWD\fresh-gui-${{ matrix.target }}" "/DOutputDir=$PWD" `
-            "/DOutputBaseName=fresh-editor-gui-$env:VERSION-$arch-setup" `
+            "/DOutputBaseName=fresh-gui-$env:VERSION-$arch-setup" `
             crates\fresh-gui\resources\windows\fresh-gui.iss
           if ($LASTEXITCODE -ne 0) { throw "ISCC failed with exit code $LASTEXITCODE" }
 
@@ -198,13 +202,13 @@ jobs:
           certificate-profile-name: ${{ secrets.AZURE_TS_PROFILE }}
           description: Fresh
           description-url: https://getfresh.dev
-          files: ${{ github.workspace }}\fresh-editor-gui-${{ env.VERSION }}-x86_64-setup.exe
+          files: ${{ github.workspace }}\fresh-gui-${{ env.VERSION }}-x86_64-setup.exe
 
       - name: Checksum installer (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          $f = "fresh-editor-gui-$env:VERSION-x86_64-setup.exe"
+          $f = "fresh-gui-$env:VERSION-x86_64-setup.exe"
           $hash = (Get-FileHash $f -Algorithm SHA256).Hash.ToLower()
           Set-Content -Path "$f.sha256" -Encoding ascii -NoNewline -Value "$hash  $f`n"
 
@@ -214,7 +218,7 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          $setup = (Resolve-Path "fresh-editor-gui-$env:VERSION-x86_64-setup.exe").Path
+          $setup = (Resolve-Path "fresh-gui-$env:VERSION-x86_64-setup.exe").Path
           $dir = Join-Path $env:RUNNER_TEMP 'Fresh'
           $log = Join-Path $env:RUNNER_TEMP 'fresh-setup.log'
           $exe = Join-Path $dir 'fresh-gui.exe'
@@ -243,14 +247,18 @@ jobs:
           if (OnPath) { throw "uninstall left $dir on the user PATH" }
           Write-Host "uninstalled cleanly"
 
-      # ── Linux: AppImage (self-contained, includes icons + desktop) ───
+      # ── Linux: AppImage (self-contained) and tarball ─────────────────
+      # The binary is `fresh-gui`, which opens a window when started by that
+      # name (no `--gui` needed); its desktop entry and icons say fresh-gui
+      # too, so it installs next to the terminal editor without clashing.
       - name: Package GUI (Linux)
         if: contains(matrix.target, 'linux')
         run: |
           BINARY="target/${{ matrix.target }}/release/fresh"
 
+          sudo apt-get update
+          sudo apt-get install -y file libfuse2
           if [ "${{ matrix.target }}" = "aarch64-unknown-linux-gnu" ]; then
-            sudo apt-get update
             sudo apt-get install -y binutils-aarch64-linux-gnu
             aarch64-linux-gnu-strip --strip-all "$BINARY"
           else
@@ -259,58 +267,65 @@ jobs:
 
           ARCH="${{ matrix.target }}"
           ARCH="${ARCH%%-*}"  # x86_64 or aarch64
+          APP_ID="io.github.sinelaw.fresh"
 
-          # Build the AppImage using the existing script infrastructure
-          sudo apt-get update
-          sudo apt-get install -y file libfuse2
+          # Tarball: what the AUR fresh-gui-bin package installs from.
+          TARDIR="fresh-gui-${{ matrix.target }}"
+          mkdir -p "$TARDIR/icons"
+          cp "$BINARY" "$TARDIR/fresh-gui"
+          cp crates/fresh-editor/resources/fresh-gui.desktop "$TARDIR/"
+          cp README.md LICENSE "$TARDIR/"
+          for size_dir in docs/icons/linux/hicolor/*/apps; do
+              size=$(basename "$(dirname "$size_dir")")
+              cp "$size_dir/fresh.png" "$TARDIR/icons/fresh-gui-${size}.png"
+          done
+          tar -cJf "$TARDIR.tar.xz" "$TARDIR"
+          sha256sum "$TARDIR.tar.xz" > "$TARDIR.tar.xz.sha256"
 
-          # Create AppDir manually for GUI variant
           APPDIR="$(mktemp -d)/Fresh-GUI.AppDir"
           mkdir -p "$APPDIR/usr/bin"
           mkdir -p "$APPDIR/usr/share/icons/hicolor/scalable/apps"
           mkdir -p "$APPDIR/usr/share/applications"
           mkdir -p "$APPDIR/usr/share/metainfo"
 
-          # Copy binary
-          cp "$BINARY" "$APPDIR/usr/bin/fresh"
+          cp "$BINARY" "$APPDIR/usr/bin/fresh-gui"
 
-          # Desktop file that launches with --gui
           cp crates/fresh-editor/resources/fresh-gui.desktop "$APPDIR/fresh-gui.desktop"
           echo "X-AppImage-Version=${VERSION}" >> "$APPDIR/fresh-gui.desktop"
-
           cp "$APPDIR/fresh-gui.desktop" "$APPDIR/usr/share/applications/"
 
-          # Copy icons
-          APP_ID="io.github.sinelaw.fresh"
+          # Icons, named after the desktop entry's Icon=fresh-gui.
           SVG_ICON="crates/fresh-editor/flatpak/${APP_ID}.svg"
-          cp "$SVG_ICON" "$APPDIR/fresh.svg"
-          cp "$SVG_ICON" "$APPDIR/usr/share/icons/hicolor/scalable/apps/fresh.svg"
-
+          cp "$SVG_ICON" "$APPDIR/usr/share/icons/hicolor/scalable/apps/fresh-gui.svg"
           for size_dir in docs/icons/linux/hicolor/*/apps; do
               size=$(basename "$(dirname "$size_dir")")
               mkdir -p "$APPDIR/usr/share/icons/hicolor/${size}/apps"
-              cp "$size_dir/fresh.png" "$APPDIR/usr/share/icons/hicolor/${size}/apps/fresh.png"
+              cp "$size_dir/fresh.png" "$APPDIR/usr/share/icons/hicolor/${size}/apps/fresh-gui.png"
           done
 
           # appimagetool no longer accepts an SVG as the top-level icon: it wants
-          # fresh.png (or .xpm) next to the desktop file, plus a .DirIcon.
-          cp docs/icons/linux/hicolor/256x256/apps/fresh.png "$APPDIR/fresh.png"
-          ln -sf fresh.png "$APPDIR/.DirIcon"
+          # fresh-gui.png (or .xpm) next to the desktop file, plus a .DirIcon.
+          cp docs/icons/linux/hicolor/256x256/apps/fresh.png "$APPDIR/fresh-gui.png"
+          ln -sf fresh-gui.png "$APPDIR/.DirIcon"
 
-          # Copy metainfo
-          cp "crates/fresh-editor/flatpak/${APP_ID}.metainfo.xml" \
-            "$APPDIR/usr/share/metainfo/${APP_ID}.metainfo.xml"
+          # The GUI Flatpak's metainfo describes this same app.
+          GUI_ID="${APP_ID}.gui"
+          cp "crates/fresh-editor/flatpak/${GUI_ID}.metainfo.xml" \
+            "$APPDIR/usr/share/metainfo/${GUI_ID}.metainfo.xml"
           sed -i "s/<release version=\"[^\"]*\"/<release version=\"${VERSION}\"/" \
-            "$APPDIR/usr/share/metainfo/${APP_ID}.metainfo.xml"
+            "$APPDIR/usr/share/metainfo/${GUI_ID}.metainfo.xml"
           sed -i "s/date=\"[^\"]*\"/date=\"$(date +%Y-%m-%d)\"/" \
-            "$APPDIR/usr/share/metainfo/${APP_ID}.metainfo.xml"
+            "$APPDIR/usr/share/metainfo/${GUI_ID}.metainfo.xml"
+          # Here the desktop entry is fresh-gui.desktop, not the Flatpak's.
+          sed -i "s|<launchable type=\"desktop-id\">[^<]*<|<launchable type=\"desktop-id\">fresh-gui.desktop<|" \
+            "$APPDIR/usr/share/metainfo/${GUI_ID}.metainfo.xml"
 
-          # AppRun
+          # AppRun: the binary under its own name, so it opens a window.
           cat > "$APPDIR/AppRun" << 'AEOF'
-          #!/bin/bash
+          #!/bin/sh
           SELF=$(readlink -f "$0")
           HERE=${SELF%/*}
-          exec "${HERE}/usr/bin/fresh" --gui "$@"
+          exec "${HERE}/usr/bin/fresh-gui" "$@"
           AEOF
           chmod +x "$APPDIR/AppRun"
 
@@ -318,13 +333,12 @@ jobs:
           TOOLS="$(mktemp -d)"
           crates/fresh-editor/scripts/fetch-appimage-tools.sh "$TOOLS" "$ARCH"
 
-          OUTPUT="fresh-editor-gui-${VERSION}-${ARCH}.AppImage"
+          OUTPUT="fresh-gui-${VERSION}-${ARCH}.AppImage"
           export ARCH
           "$TOOLS/appimagetool" --runtime-file "$TOOLS/runtime-${ARCH}" "$APPDIR" "$OUTPUT"
 
           chmod +x "$OUTPUT"
           sha256sum "$OUTPUT" > "${OUTPUT}.sha256"
-
 
       # ── Upload artifacts ─────────────────────────────────────────────
       - name: Upload GUI artifacts (Windows)
@@ -337,8 +351,6 @@ jobs:
             fresh-gui-*.exe.sha256
             fresh-gui-*.zip
             fresh-gui-*.zip.sha256
-            fresh-editor-gui-*-setup.exe
-            fresh-editor-gui-*-setup.exe.sha256
           if-no-files-found: error
 
       # Raw binary for the universal job, which lipos the two arches into one
@@ -357,8 +369,10 @@ jobs:
         with:
           name: artifacts-gui-${{ matrix.target }}
           path: |
-            fresh-editor-gui-*.AppImage
-            fresh-editor-gui-*.AppImage.sha256
+            fresh-gui-*.AppImage
+            fresh-gui-*.AppImage.sha256
+            fresh-gui-*.tar.xz
+            fresh-gui-*.tar.xz.sha256
 
   # ────────────────────────────────────────────────────────────────────────
   # macOS — one universal Fresh.app (Intel + Apple Silicon), signed and
@@ -457,7 +471,7 @@ jobs:
             # with the entitlements the process runs under, then the bundle.
             ent=crates/fresh-gui/resources/macos/Fresh.entitlements
             codesign --force --timestamp --options runtime --entitlements "$ent" \
-              --sign "$APP_SIGN_ID" Fresh.app/Contents/MacOS/fresh
+              --sign "$APP_SIGN_ID" Fresh.app/Contents/MacOS/fresh-gui
             codesign --force --timestamp --options runtime --entitlements "$ent" \
               --sign "$APP_SIGN_ID" Fresh.app
           else
@@ -485,8 +499,8 @@ jobs:
 
       - name: Build .pkg and .dmg
         run: |
-          PKG="fresh-editor-gui-universal-${VERSION}.pkg"
-          DMG="fresh-editor-gui-${VERSION}-universal.dmg"
+          PKG="fresh-gui-universal-${VERSION}.pkg"
+          DMG="fresh-gui-${VERSION}-universal.dmg"
           echo "PKG=$PKG" >> "$GITHUB_ENV"
           echo "DMG=$DMG" >> "$GITHUB_ENV"
 
@@ -549,7 +563,7 @@ jobs:
         run: |
           # Captured first: `grep -q` quitting early would SIGPIPE the producer,
           # and pipefail would turn that into a failure.
-          archs=$(lipo -archs Fresh.app/Contents/MacOS/fresh)
+          archs=$(lipo -archs Fresh.app/Contents/MacOS/fresh-gui)
           echo "architectures: $archs"
           case " $archs " in *" x86_64 "*) ;; *) echo "::error::no x86_64 slice"; exit 1 ;; esac
           case " $archs " in *" arm64 "*) ;; *) echo "::error::no arm64 slice"; exit 1 ;; esac
@@ -558,13 +572,13 @@ jobs:
           mkdir -p "$mnt"
           hdiutil attach "$DMG" -nobrowse -readonly -mountpoint "$mnt"
           trap 'hdiutil detach "$mnt" || true' EXIT
-          test -x "$mnt/Fresh.app/Contents/MacOS/fresh"
+          test -x "$mnt/Fresh.app/Contents/MacOS/fresh-gui"
           test "$(readlink "$mnt/Applications")" = /Applications
           codesign --verify --deep --strict "$mnt/Fresh.app"
-          "$mnt/Fresh.app/Contents/MacOS/fresh" --version
+          "$mnt/Fresh.app/Contents/MacOS/fresh-gui" --version
 
           payload=$(pkgutil --payload-files "$PKG")
-          grep -qxE '(\./)?Applications/Fresh\.app/Contents/MacOS/fresh' <<<"$payload" \
+          grep -qxE '(\./)?Applications/Fresh\.app/Contents/MacOS/fresh-gui' <<<"$payload" \
             || { echo "::error::the .pkg does not install Fresh.app to /Applications"; echo "$payload" | head -20; exit 1; }
 
           if [ "$MACOS_NOTARIZING" = true ]; then
@@ -590,10 +604,10 @@ jobs:
         with:
           name: artifacts-gui-macos-universal
           path: |
-            fresh-editor-gui-universal-*.pkg
-            fresh-editor-gui-universal-*.pkg.sha256
-            fresh-editor-gui-*-universal.dmg
-            fresh-editor-gui-*-universal.dmg.sha256
+            fresh-gui-universal-*.pkg
+            fresh-gui-universal-*.pkg.sha256
+            fresh-gui-*-universal.dmg
+            fresh-gui-*-universal.dmg.sha256
           if-no-files-found: error
 
       - name: Remove signing keychain and API key

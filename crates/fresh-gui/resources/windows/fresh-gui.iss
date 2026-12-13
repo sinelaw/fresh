@@ -5,7 +5,7 @@
 ;
 ;   iscc /DAppVersion=0.5.12 /DNumericVersion=0.5.12 ^
 ;        /DBinDir=C:\path\to\dir-with-fresh-gui.exe-and-fresh-gui.com ^
-;        /DOutputDir=C:\out /DOutputBaseName=fresh-editor-gui-0.5.12-x86_64-setup ^
+;        /DOutputDir=C:\out /DOutputBaseName=fresh-gui-0.5.12-x86_64-setup ^
 ;        crates\fresh-gui\resources\windows\fresh-gui.iss
 ;
 ; It installs per user by default (no administrator prompt, into
@@ -15,7 +15,7 @@
 ; %APPDATA%, which nothing here touches).
 ;
 ; Silent install, for scripts and package managers:
-;   fresh-editor-gui-VERSION-x86_64-setup.exe /VERYSILENT /SUPPRESSMSGBOXES /CURRENTUSER
+;   fresh-gui-VERSION-x86_64-setup.exe /VERYSILENT /SUPPRESSMSGBOXES /CURRENTUSER
 
 #ifndef AppVersion
   #error Define AppVersion, e.g. /DAppVersion=0.5.12
@@ -30,7 +30,7 @@
   #define OutputDir "."
 #endif
 #ifndef OutputBaseName
-  #define OutputBaseName "fresh-editor-gui-" + AppVersion + "-x86_64-setup"
+  #define OutputBaseName "fresh-gui-" + AppVersion + "-x86_64-setup"
 #endif
 
 #define AppName "Fresh"

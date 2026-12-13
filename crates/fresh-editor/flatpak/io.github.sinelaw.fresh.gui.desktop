@@ -2,8 +2,8 @@
 Name=Fresh GUI
 GenericName=Text Editor
 Comment=A lightweight, fast text editor with native window support
-Exec=fresh --gui %F
-Icon=io.github.sinelaw.fresh
+Exec=fresh-gui %F
+Icon=io.github.sinelaw.fresh.gui
 Terminal=false
 Type=Application
 Categories=Development;TextEditor;Utility;
