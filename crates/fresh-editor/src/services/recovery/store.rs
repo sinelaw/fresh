@@ -36,7 +36,7 @@ use super::storage::RecoveryStorage;
 use super::types::{generate_buffer_id, HotExitEntry, RecoveryEntry, SaveOutcome};
 use crate::model::filesystem::Canonical;
 use fresh_core::WindowId;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -51,6 +51,31 @@ const LEGACY_SESSIONS: &str = "sessions";
 /// The directory entries live in.
 pub fn entries_dir(base: &Path) -> PathBuf {
     base.join(ENTRIES)
+}
+
+/// Whether each lease this process took is still held (true) or was let
+/// go (false), by id. An id names the process that made it, so no other
+/// process's lease is ever here.
+///
+/// A lease of this process is told by this record, never by its lock: a
+/// child process forked by any thread, between its fork and its exec,
+/// holds a copy of every open file and with it the lock of a lease
+/// already let go, so the lock alone would keep that lease looking live
+/// for a moment, and what it held unrecoverable.
+static LEASES_HERE: std::sync::Mutex<Option<HashMap<String, bool>>> = std::sync::Mutex::new(None);
+
+fn record_lease_here(id: &str, held: bool) {
+    let mut leases = LEASES_HERE.lock().unwrap_or_else(|e| e.into_inner());
+    leases
+        .get_or_insert_with(HashMap::new)
+        .insert(id.to_string(), held);
+}
+
+/// Whether lease `id` is this process's and still held; none when it is
+/// another process's.
+fn lease_here_is_held(id: &str) -> Option<bool> {
+    let leases = LEASES_HERE.lock().unwrap_or_else(|e| e.into_inner());
+    leases.as_ref()?.get(id).copied()
 }
 
 /// This editor's hold on the entries under its `held/` directory: an
@@ -95,6 +120,7 @@ impl Lease {
             let _ = fs::remove_file(&staging);
             return Err(e);
         }
+        record_lease_here(&id, true);
         Ok(Self {
             id,
             path,
@@ -114,9 +140,20 @@ impl Lease {
     }
 }
 
+impl Drop for Lease {
+    /// Let go however the lease goes (`end`, or dropped as at a crash):
+    /// from now on this process counts it as gone.
+    fn drop(&mut self) {
+        record_lease_here(&self.id, false);
+    }
+}
+
 /// Whether the editor `id` is running, so that the entries it holds are its
 /// live buffers' and not to be touched.
 fn editor_is_live(base: &Path, id: &str) -> bool {
+    if let Some(held) = lease_here_is_held(id) {
+        return held;
+    }
     let path = base.join(EDITORS).join(format!("{id}.{LOCK_EXT}"));
     let file = match fs::File::open(&path) {
         Ok(file) => file,
@@ -675,6 +712,25 @@ mod tests {
 
         drop(first); // a crash: nothing settled, the lock let go
         assert_eq!(ids(&second.recoverable(None)), ["a"]);
+    }
+
+    /// An editor that stopped in this process is gone, even while a child
+    /// process another thread forked (between its fork and its exec) holds
+    /// a copy of its lease's lock: what it held is anyone's at once.
+    #[test]
+    fn an_editor_stopped_here_is_gone_while_a_forked_child_holds_its_lock() {
+        let base = TempDir::new().unwrap();
+        let root = root(&base);
+        let mut first = Store::open(base.path()).unwrap();
+        write(&mut first, &root, "a", None);
+        // The child's copy of the lock file: the same open file, the lock
+        // with it.
+        let child_copy = first.lease._file.try_clone().unwrap();
+
+        drop(first);
+        let second = Store::open(base.path()).unwrap();
+        assert_eq!(ids(&second.recoverable(None)), ["a"]);
+        drop(child_copy);
     }
 
     /// Only one editor can take an entry over.
