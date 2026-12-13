@@ -258,8 +258,7 @@ printf 'DIAGRAM<%s>\nDIAGRAM %s lines\n' "$(head -n 1 "$1")" "$(wc -l < "$1" | t
     }
 
     /// The cursor moving past a one-line `$$…$$` leaves it drawn with its
-    /// whole frame. (At the very start of the next line it still counts as on
-    /// the line, as for every other conceal.)
+    /// whole frame.
     #[test]
     fn the_cursor_after_a_one_line_block_leaves_it_drawn() {
         let md = "# Title\n\n$$E = mc^2$$\nTail.\n";

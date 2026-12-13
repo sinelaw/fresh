@@ -2413,13 +2413,6 @@ async function runExternal(
 }
 
 /**
- * Where a block's cursor scope ends: the end of its closing line, so a cursor
- * at the start of the line after the block is outside it — moving down past a
- * diagram does not flash its source. `byte_end` is the start of the next line
- * when the closing line ends in a newline; the buffer's last line has none,
- * and its end is a cursor position of its own.
- */
-/**
  * Draws one row of a tool's drawing in place of a block's line: a conceal
  * over the line's text, active while the cursor is outside the block. An empty
  * line has no text to conceal, so its row is inline virtual text at its line
@@ -2527,8 +2520,21 @@ function strayPictureLines(
   return { strays, waiting };
 }
 
+/**
+ * Where a block's cursor scope ends: the end of its closing line, so a cursor
+ * at the start of the line after the block is outside it — moving down past a
+ * diagram does not flash its source.
+ */
 function blockScopeEnd(closeLine: LineInfoLike): number {
-  return closeLine.byte_end + (/\n$/.test(closeLine.content) ? 0 : 1);
+  return lineScopeEnd(closeLine.content, closeLine.byte_end);
+}
+
+/** Where the cursor stops being on a line that ends at `byteEnd`: past its
+ * newline, which is the start of the next line, so a cursor there is on
+ * that line, not this one; the buffer's last line has no newline, and its
+ * end, a cursor position of its own, is on it. */
+function lineScopeEnd(content: string, byteEnd: number): number {
+  return byteEnd + (content.endsWith("\n") ? 0 : 1);
 }
 
 // `picture`: the range is a block drawn as a picture (see `strayPictureLines`).
@@ -4400,14 +4406,10 @@ function processLineConceals(
   }
   if (asWritten) return;
 
-  // Activation scopes:
-  //   - lineScopeInclEnd: "cursor anywhere on the line", including the
-  //     boundary position at byteEnd — a cursor sitting at the start of the
-  //     next line still reveals this line (matches the old `c <= byteEnd`).
-  //   - lineScopeStrictEnd: excludes byteEnd; used for table rows so a
-  //     cursor at the start of the next row doesn't expose this one.
-  const lineScopeInclEnd = byteEnd + 1;
-  const lineScopeStrictEnd = byteEnd;
+  // Activation scope of "the cursor on this line": from its start to its
+  // end, the cursor at the end of its text included, and the start of the
+  // next line not (a cursor there is on that line).
+  const lineScope = lineScopeEnd(lineContent, byteEnd);
 
   const trimmed = lineContent.trim();
 
@@ -4432,7 +4434,7 @@ function processLineConceals(
     }
     addComposeConceal(
       bufferId, "md-syntax", frameStart, frameEnd, frame,
-      "unless-cursor-in", byteStart, lineScopeInclEnd,
+      "unless-cursor-in", byteStart, lineScope,
     );
     addComposeOverlay(bufferId, "md-emphasis", frameStart, frameEnd, codeFrameStyle);
     return;
@@ -4457,7 +4459,7 @@ function processLineConceals(
 
     const cursorPos = composeCursor(bufferId);
     // Half-open, like the conceal's scope below.
-    const cursorOnLine = cursorPos !== null && cursorPos >= byteStart && cursorPos < lineScopeInclEnd;
+    const cursorOnLine = cursorPos !== null && cursorPos >= byteStart && cursorPos < lineScope;
 
     if (!cursorOnLine) {
       editor.addVirtualLine(
@@ -4469,7 +4471,7 @@ function processLineConceals(
     const mathStyle = { fg: "syntax.constant", italic: true, composeOnly: true };
     addComposeConceal(
       bufferId, "md-syntax", frameStart, frameEnd, rowReplacement.text,
-      "unless-cursor-in", byteStart, lineScopeInclEnd, rowReplacement.overlays,
+      "unless-cursor-in", byteStart, lineScope, rowReplacement.overlays,
     );
     addComposeOverlay(bufferId, "md-emphasis", frameStart, frameEnd, mathStyle);
     if (!cursorOnLine) {
@@ -4501,7 +4503,7 @@ function processLineConceals(
     const hrEnd = lineContentEndByte(lineContent, byteStart);
     addComposeConceal(
       bufferId, "md-syntax", byteStart, hrEnd, "─".repeat(hrWidth),
-      "unless-cursor-in", byteStart, lineScopeInclEnd,
+      "unless-cursor-in", byteStart, lineScope,
     );
     addComposeOverlay(
       bufferId, "md-emphasis", byteStart, hrEnd, { fg: "ui.split_separator_fg" },
@@ -4565,7 +4567,7 @@ function processLineConceals(
           const sByteE = charToByte(lineContent, segEnds[vl], byteStart);
           addComposeConceal(
             bufferId, "md-syntax", sByteS, sByteE, visualLines[vl] || '',
-            "unless-cursor-in", byteStart, lineScopeStrictEnd,
+            "unless-cursor-in", byteStart, lineScope,
           );
         }
         handledByWrapping = true;
@@ -4588,7 +4590,7 @@ function processLineConceals(
           }
           addComposeConceal(
             bufferId, "md-syntax", pipeByte, pipeByteEnd, padOn + "│",
-            "if-cursor-in", byteStart, lineScopeStrictEnd,
+            "if-cursor-in", byteStart, lineScope,
           );
           pipeIdx++;
         }
@@ -4703,14 +4705,14 @@ function processLineConceals(
                   bufferId, "md-syntax",
                   charToByte(lineContent, norm.charStart, byteStart),
                   charToByte(lineContent, norm.charStart + norm.lead, byteStart),
-                  " ", "unless-cursor-in", byteStart, lineScopeStrictEnd,
+                  " ", "unless-cursor-in", byteStart, lineScope,
                 );
               }
               if (norm.trail > 0) {
                 addComposeConceal(
                   bufferId, "md-syntax",
                   charToByte(lineContent, norm.charEnd - norm.trail, byteStart),
-                  pipeByte, "", "unless-cursor-in", byteStart, lineScopeStrictEnd,
+                  pipeByte, "", "unless-cursor-in", byteStart, lineScope,
                 );
               }
               const padCount = allocatedWidth - 1 - norm.width;
@@ -4726,7 +4728,7 @@ function processLineConceals(
               addComposeConceal(
                 bufferId, "md-syntax", cellByteStart, pipeByte,
                 " " + content.slice(0, Math.max(0, allocatedWidth - 2)) + "-",
-                "unless-cursor-in", byteStart, lineScopeStrictEnd,
+                "unless-cursor-in", byteStart, lineScope,
               );
               truncatedByteRanges.push({start: cellByteStart, end: pipeByte});
               // padOff stays "" — the replacement fills the cell.
@@ -4745,7 +4747,7 @@ function processLineConceals(
                   isSeparator
                     ? '─'.repeat(allocatedWidth)
                     : offText.slice(0, allocatedWidth - 1) + '-',
-                  "unless-cursor-in", byteStart, lineScopeStrictEnd,
+                  "unless-cursor-in", byteStart, lineScope,
                 );
                 truncatedByteRanges.push({start: cellByteStart, end: pipeByte});
               } else if (allocatedWidth > offWidth) {
@@ -4779,11 +4781,11 @@ function processLineConceals(
           } else {
             addComposeConceal(
               bufferId, "md-syntax", pipeByte, pipeByteEnd, padOff + glyph + leadOff,
-              "unless-cursor-in", byteStart, lineScopeStrictEnd,
+              "unless-cursor-in", byteStart, lineScope,
             );
             addComposeConceal(
               bufferId, "md-syntax", pipeByte, pipeByteEnd, padOn + glyph,
-              "if-cursor-in", byteStart, lineScopeStrictEnd,
+              "if-cursor-in", byteStart, lineScope,
             );
           }
           pipeIdx++;
@@ -4799,7 +4801,7 @@ function processLineConceals(
           if (inTruncated) {
             addComposeConceal(
               bufferId, "md-syntax", db, de, "─",
-              "if-cursor-in", byteStart, lineScopeStrictEnd,
+              "if-cursor-in", byteStart, lineScope,
             );
           } else {
             addComposeConceal(bufferId, "md-syntax", db, de, "─");
@@ -4827,12 +4829,12 @@ function processLineConceals(
     if (drawn !== null) {
       // A space, not nothing: a line hidden whole takes no row, and the
       // picture's top row is the line's.
-      addComposeConceal(bufferId, "md-syntax", byteStart, byteEnd, " ", "unless-cursor-in", byteStart, lineScopeInclEnd);
+      addComposeConceal(bufferId, "md-syntax", byteStart, byteEnd, " ", "unless-cursor-in", byteStart, lineScope);
       editor.placeProgramImage(bufferId, byteStart, drawn.handle, IMAGE_NS, true, true);
     } else {
       addComposeConceal(
         bufferId, "md-syntax", byteStart, byteEnd, `Image: ${alt} — ${url}`,
-        "unless-cursor-in", byteStart, lineScopeInclEnd,
+        "unless-cursor-in", byteStart, lineScope,
       );
     }
     return;
@@ -4865,7 +4867,7 @@ function processLineConceals(
       const markerByteEnd = charToByte(lineContent, i + 1, byteStart);
       addComposeConceal(
         bufferId, "md-syntax", markerByte, markerByteEnd, QUOTE_BAR,
-        "unless-cursor-in", byteStart, lineScopeInclEnd,
+        "unless-cursor-in", byteStart, lineScope,
       );
       addComposeOverlay(
         bufferId, "md-emphasis", markerByte, markerByteEnd, quoteBarStyle,
@@ -4894,7 +4896,7 @@ function processLineConceals(
     const markerByteEnd = charToByte(lineContent, indent + markerLen, byteStart);
     addComposeConceal(
       bufferId, "md-syntax", markerByteStart, markerByteEnd, null,
-      "unless-cursor-in", byteStart, lineScopeInclEnd,
+      "unless-cursor-in", byteStart, lineScope,
     );
     addComposeOverlay(
       bufferId, "md-emphasis", markerByteEnd, byteEnd, headingTextStyle(level),
@@ -4913,7 +4915,7 @@ function processLineConceals(
       addComposeConceal(
         bufferId, "md-syntax", byteStart, indentEndByte,
         " ".repeat(listInfo.renderedIndent),
-        "unless-cursor-in", byteStart, lineScopeInclEnd,
+        "unless-cursor-in", byteStart, lineScope,
       );
     }
     if (listInfo.bullet !== null) {
@@ -4921,7 +4923,7 @@ function processLineConceals(
       const bulletByteEnd = charToByte(lineContent, listInfo.sourceIndent + 1, byteStart);
       addComposeConceal(
         bufferId, "md-syntax", bulletByte, bulletByteEnd, LIST_BULLET,
-        "unless-cursor-in", byteStart, lineScopeInclEnd,
+        "unless-cursor-in", byteStart, lineScope,
       );
       addComposeOverlay(
         bufferId, "md-emphasis", bulletByte, bulletByteEnd, listBulletStyle,
@@ -4978,7 +4980,7 @@ function processLineConceals(
     // widths, preventing overflow/wrapping. For other lines the scope is the
     // span itself, so only the markup under the cursor is revealed.
     const scopeStart = isTableRow ? byteStart : byteMS;
-    const scopeEnd = isTableRow ? lineScopeStrictEnd : byteME + 1;
+    const scopeEnd = isTableRow ? lineScope : byteME + 1;
     for (const range of span.concealRanges) {
       const rStart = charToByte(lineContent, range.start, byteStart);
       const rEnd = charToByte(lineContent, range.end, byteStart);
@@ -5475,7 +5477,7 @@ function processFlowBlock(
   if (parsed.type === 'image') {
     editor.addSoftBreak(
       bufferId, "md-wrap", byteEnd - 1, 0,
-      "unless-cursor-in", byteStart, byteEnd + 1,
+      "unless-cursor-in", byteStart, lineScopeEnd(lineContent, byteEnd),
     );
   }
 
@@ -7263,7 +7265,7 @@ editor.on("lines_changed", (data) => {
   for (const line of data.lines) {
     const trimmed = line.content.trim();
     if (singleLineDisplayMath(trimmed) !== null) {
-      rangesForBuf.push({ start: line.byte_start, end: line.byte_end + 1 });
+      rangesForBuf.push({ start: line.byte_start, end: lineScopeEnd(line.content, line.byte_end) });
     }
   }
 
