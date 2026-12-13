@@ -125,14 +125,19 @@ export function createTrustNotice(host: TrustHost): TrustNotice {
       if (!shown.has(ev.buffer_id)) return;
       // The notice is no text of the buffer's: what was clicked is read from
       // the screen, a row the buffer has no text on with the link under the
-      // pointer.
+      // pointer. A client that can't say what its screen shows, or has no
+      // trust dialog, leaves the click as it was.
       const editor = getEditor();
-      const pane = await editor.getRenderedRows();
-      if (!pane || pane.bufferId !== ev.buffer_id) return;
-      const row = pane.rows[ev.row - ev.content_y];
-      if (!row || row.sourceByte !== null) return;
-      if (linkAt(row.cells, ev.column - ev.content_x, TRUST_LINK)) {
-        editor.executeAction("workspace_trust_prompt");
+      try {
+        const pane = await editor.getRenderedRows();
+        if (!pane || pane.bufferId !== ev.buffer_id) return;
+        const row = pane.rows[ev.row - ev.content_y];
+        if (!row || row.sourceByte !== null) return;
+        if (linkAt(row.cells, ev.column - ev.content_x, TRUST_LINK)) {
+          editor.executeAction("workspace_trust_prompt");
+        }
+      } catch (e) {
+        editor.debug(`A click on the trust notice not read: ${e}`);
       }
     },
     clear(bufferId) {

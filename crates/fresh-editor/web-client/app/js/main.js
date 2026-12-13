@@ -423,6 +423,7 @@ async function main() {
     // The buffer active in the window shown, announced (after a switch).
     announceActive: () => { app.announceActive(); },
     authorityLabel: () => app.win.hello.authority_label,
+    trusted: () => app.win.trusted,
     workspaces: () => app.workspaces.list,
     // A workspace the plugins opened, listed before the server's news of
     // it comes.

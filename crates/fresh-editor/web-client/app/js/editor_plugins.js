@@ -606,6 +606,7 @@ function commandHandle(started, as) {
  *   chooseWindow: () => Promise<WindowId>,
  *   announceActive: () => Undefined,
  *   authorityLabel: () => String,
+ *   trusted: () => Boolean,
  *   workspaces: () => WorkspaceEntry[],
  *   workspaceOpened: (WorkspaceEntry) => Undefined,
  *   runInTerminal: (String | Null, String | Null, String | Null) => Promise<Number>,
@@ -2521,6 +2522,11 @@ export class EditorPlugins {
       getEnv: (name) => inOrder(this, plugin, "getEnv", async () => (await rpc("env.get", { name })).value),
       // The host the workspace is on, as the editor's window names it.
       getAuthorityLabel: () => ed.authorityLabel(),
+      // The workspace's trust, as the server keeps it. A workspace opens
+      // untrusted and is trusted by the user ("Workspace: Trust"), so its
+      // trust is always one they chose.
+      workspaceTrustLevel: () => (ed.trusted() ? "trusted" : "restricted"),
+      workspaceTrustChosen: () => true,
       // The plugins' namespaced state, in the editor's data folder: read
       // as the plugins load, answered at once, written through (a value
       // the server refuses is dropped once it says so).

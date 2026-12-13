@@ -6500,14 +6500,11 @@ impl JsEditorApi {
     /// taking it away: there, the user wants it shown (`floatingPanelControl`
     /// `"reveal"`). `false` for a panel that is not a mounted section.
     pub fn is_sidebar_section_shown(&self, panel_id: u32) -> bool {
-        self.state_snapshot
-            .read()
-            .ok()
-            .is_some_and(|s| {
-                s.sidebar_sections_shown
-                    .get(&self.plugin_name)
-                    .is_some_and(|ids| ids.contains(&(panel_id as u64)))
-            })
+        self.state_snapshot.read().ok().is_some_and(|s| {
+            s.sidebar_sections_shown
+                .get(&self.plugin_name)
+                .is_some_and(|ids| ids.contains(&(panel_id as u64)))
+        })
     }
 
     #[plugin_api(section = "Modes & Keybindings")]
