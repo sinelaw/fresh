@@ -523,9 +523,9 @@ fn plus_node(pane: LeafId, hovered: bool, s: String) -> Node<UiMsg> {
         )
 }
 
-/// A cell of the right-hand cluster: `□`/`⧉` or `×`, answering its own press
-/// and reporting its own hover.
-fn control(glyph: &'static str, hovered: bool, target: HoverTarget, fact: UiFact) -> Node<UiMsg> {
+/// A cell of the right-hand cluster: the theme's maximize/restore or close
+/// glyph, answering its own press and reporting its own hover.
+fn control(glyph: String, hovered: bool, target: HoverTarget, fact: UiFact) -> Node<UiMsg> {
     let theme = match hovered {
         true => pair("ui.tab_close_hover_fg", HOVER_PILL_BG),
         false => pair("editor.line_number_fg", "ui.tab_separator_bg"),
@@ -536,7 +536,9 @@ fn control(glyph: &'static str, hovered: bool, target: HoverTarget, fact: UiFact
         .on_leave(hover(None))
 }
 
-/// The cluster: `[gap] [gap] □ × [trail]`, over the columns reserved for it.
+/// The cluster: `[gap] [gap] □ [gap] × [trail]`, over the columns reserved
+/// for it. The glyphs are the theme's (`chrome.split_maximize`,
+/// `split_restore`, `split_close`).
 ///
 /// It used to carry the `>` itself, drawn when the tabs overflowed and
 /// stepping the editor's own offset. The strip is a window now and the window
@@ -544,14 +546,17 @@ fn control(glyph: &'static str, hovered: bool, target: HoverTarget, fact: UiFact
 /// immediately left of this — where the cluster drew it — without anyone
 /// deciding whether the tabs overflow. The column stays reserved so the
 /// buttons sit where they always have.
-fn cluster(pane: LeafId, c: Cluster) -> Node<UiMsg> {
+fn cluster(pane: LeafId, c: Cluster, g: &Glyphs) -> Node<UiMsg> {
     let one = Sizing::Cells(1);
     let mut cells: Vec<Node<UiMsg>> = vec![row().w(one), row().w(one)];
     if c.controls.maximize {
-        let glyph = if c.maximized { "⧉" } else { "□" };
+        let glyph = match c.maximized {
+            true => &g.split_restore,
+            false => &g.split_maximize,
+        };
         cells.push(
             control(
-                glyph,
+                glyph.clone(),
                 c.hover_maximize,
                 HoverTarget::MaximizeSplitButton(pane),
                 UiFact::PaneMaximize(pane),
@@ -560,10 +565,19 @@ fn cluster(pane: LeafId, c: Cluster) -> Node<UiMsg> {
             .w(one),
         );
     }
+    // **A cell of air between the two buttons** (issue #3929): adjacent, they
+    // read as one mark and are easy to misclick. It is the strip's own ground
+    // rather than `chrome.tab_separator`, because the columns this cluster
+    // occupies are reserved from the two booleans alone
+    // (`PaneControls::reserve`) — a glyph whose width the theme decides could
+    // not keep that promise, and the buttons would land off their reserve.
+    if c.controls.maximize && c.controls.close {
+        cells.push(row().w(one));
+    }
     if c.controls.close {
         cells.push(
             control(
-                "×",
+                g.split_close.clone(),
                 c.hover_close,
                 HoverTarget::CloseSplitButton(pane),
                 UiFact::PaneClose(pane),
@@ -642,6 +656,7 @@ pub fn strip(pane: LeafId, s: &Strip, c: Cluster) -> Node<UiMsg> {
     // frame it applies to — a tab that opens or a split that resizes is
     // capped or not in the frame that shows it.
     let insets = s.insets;
+    let glyphs = s.glyphs.clone();
     let s = Rc::new(s.clone());
     let window = fresh_ui::layout_reader(move |info: fresh_ui::LayoutInfo| {
         tab_window(pane, &s, s.name_cap(info.constraints.max_w))
@@ -653,7 +668,7 @@ pub fn strip(pane: LeafId, s: &Strip, c: Cluster) -> Node<UiMsg> {
     let trail = (insets.right > 0).then(|| row().w(Sizing::Cells(insets.right)));
     row().theme(ground()).h(Sizing::Cells(1)).children(
         lead.into_iter()
-            .chain([window, cluster(pane, c)])
+            .chain([window, cluster(pane, c, &glyphs)])
             .chain(trail),
     )
 }
@@ -1177,7 +1192,8 @@ mod tests {
             strip.x + strip.w as i32 - 2,
             "× before the trailing blank"
         );
-        assert_eq!(max.x, close.x - 1);
+        // A cell of air between the two buttons (issue #3929).
+        assert_eq!(max.x, close.x - 2);
         // **The `+` is at the end of the content, which on an overflowing
         // strip is off to the right.** It used to be pinned inside the window
         // ahead of the cluster, and this asserted that placement — a placement

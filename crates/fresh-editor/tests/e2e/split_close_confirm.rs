@@ -32,9 +32,10 @@ fn leaf_count(harness: &EditorTestHarness) -> usize {
 }
 
 /// Locate the left pane's close-split `×` button by finding the cluster's
-/// maximize glyph `□`. The cluster is laid out `[gap] > □ ×`, so the `×` sits
-/// immediately to the right of the `□` (fresh#2768; the `+` now renders inline
-/// with the tabs rather than in this cluster).
+/// maximize glyph `□`. The cluster is laid out `[gap] > □ [gap] ×`, so the `×`
+/// sits two cells to the right of the `□` — the cell between them keeps the
+/// two buttons apart (issue #3929; fresh#2768 moved the `+` inline with the
+/// tabs rather than into this cluster).
 fn close_button_pos(harness: &EditorTestHarness) -> (u16, u16) {
     let height = harness.buffer().area.height;
     for row in 0..height {
@@ -44,7 +45,7 @@ fn close_button_pos(harness: &EditorTestHarness) -> (u16, u16) {
             // (everything left of the cluster is ASCII, so this equals the
             // display column).
             let col = text[..idx].chars().count() as u16;
-            return (col + 1, row);
+            return (col + 2, row);
         }
     }
     panic!("could not find the maximize glyph (□) in any row");

@@ -24,13 +24,15 @@ pub const NEW_TAB_BUTTON_WIDTH: usize = 3;
 /// `> □ ×`:
 ///
 /// ```text
-///   [gap] > □ ×
+///   [gap] > □ [gap] ×
 /// ```
 ///
-/// where `□` (maximize) is present only when `show_maximize`, `×` (close) only
-/// when `show_close`, and the `>` right-overflow slot is always reserved (the
-/// glyph is drawn only when the tabs actually overflow, but the column is held
-/// so the layout doesn't jump as you scroll). The `+` new-buffer button is
+/// where `□` (maximize) is present only when `show_maximize`, `×` (close)
+/// only when `show_close`, the cell between them only when both are (issue
+/// #3929 — adjacent, the two read as one mark), and the `>` right-overflow
+/// slot is always reserved (the glyph is drawn only when the tabs actually
+/// overflow, but the column is held so the layout doesn't jump as you
+/// scroll). The `+` new-buffer button is
 /// *not* part of this cluster: it sits inline right after the last (visible)
 /// tab, exactly as in a single split (fresh#2768
 /// follow-up). The tab bar lays out — and the tab-scroll math measures against
@@ -45,8 +47,10 @@ pub fn split_control_reserve(show_maximize: bool, show_close: bool) -> u16 {
     if !show_maximize && !show_close {
         return 0;
     }
-    // gap(1) + right-overflow slot(1) + maximize + close + trailing blank(1).
-    1 + 1 + show_maximize as u16 + show_close as u16 + 1
+    // gap(1) + right-overflow slot(1) + maximize + the cell between the two
+    // buttons + close + trailing blank(1).
+    let between = (show_maximize && show_close) as u16;
+    1 + 1 + show_maximize as u16 + between + show_close as u16 + 1
 }
 
 /// Width available for laying out / scrolling the real tabs, given the total
@@ -369,8 +373,10 @@ mod tests {
         // drawn inline with the tabs), i.e. gap + `>` slot + □ + trail = 4.
         assert_eq!(split_control_reserve(true, false), 4);
         // Multiple splits, not maximized: full cluster `> □ ×`, i.e.
-        // gap + `>` slot + □ + × + trail = 5.
-        assert_eq!(split_control_reserve(true, true), 5);
+        // gap + `>` slot + □ + the cell between the buttons + × + trail = 6.
+        assert_eq!(split_control_reserve(true, true), 6);
+        // Close without maximize: no cell between, nothing to separate.
+        assert_eq!(split_control_reserve(false, true), 4);
     }
 
     // --- Path disambiguation of same-named tabs (issue #2851) -----------

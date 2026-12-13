@@ -702,6 +702,15 @@ chrome_glyphs! {
         "A tab's close button. One cell. Default: `×`";
     tab_modified: "*",
         "After the name of a tab with unsaved changes. Default: `*`";
+    split_maximize: "□",
+        "A pane's maximize button, at the right end of its tab strip while \
+         the window holds more than one pane. One cell. Default: `□`";
+    split_restore: "⧉",
+        "The same button on a maximized pane, which restores it. One cell. \
+         Default: `⧉`";
+    split_close: "×",
+        "A pane's close button, after the maximize button with a cell of \
+         air between them. One cell. Default: `×`";
     status_bar_separator: "",
         "Between two status bar items on the same background, in \
          `ui.status_separator_fg`. A `status_bar.separator` in the user's \

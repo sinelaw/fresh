@@ -2540,6 +2540,30 @@
           ],
           "default": "*"
         },
+        "split_maximize": {
+          "description": "A pane's maximize button, at the right end of its tab strip while the window holds more than one pane. One cell. Default: `□`",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": "□"
+        },
+        "split_restore": {
+          "description": "The same button on a maximized pane, which restores it. One cell. Default: `⧉`",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": "⧉"
+        },
+        "split_close": {
+          "description": "A pane's close button, after the maximize button with a cell of air between them. One cell. Default: `×`",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": "×"
+        },
         "status_bar_separator": {
           "description": "Between two status bar items on the same background, in `ui.status_separator_fg`. A `status_bar.separator` in the user's config wins. Default: none",
           "type": [
@@ -2708,6 +2732,30 @@
             "null"
           ],
           "default": "*"
+        },
+        "split_maximize": {
+          "description": "A pane's maximize button, at the right end of its tab strip while the window holds more than one pane. One cell. Default: `□`",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": "□"
+        },
+        "split_restore": {
+          "description": "The same button on a maximized pane, which restores it. One cell. Default: `⧉`",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": "⧉"
+        },
+        "split_close": {
+          "description": "A pane's close button, after the maximize button with a cell of air between them. One cell. Default: `×`",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": "×"
         },
         "status_bar_separator": {
           "description": "Between two status bar items on the same background, in `ui.status_separator_fg`. A `status_bar.separator` in the user's config wins. Default: none",
