@@ -7072,8 +7072,18 @@ fn real_main() -> AnyhowResult<()> {
     // whole launch to the shared daemon and relay it. Checked here, after
     // clap, so `--help` and `--version` still answer for themselves — both
     // put something on the command line, so neither reaches this.
-    if let Some(config) = wants_orchestrator_launch() {
-        return run_orchestrator_launch(&config, &[], None, None);
+    //
+    // Not when this launch opens a window: a bare `fresh-gui` typed in a
+    // shell is a request for the GUI, and relaying it into the terminal
+    // would run the terminal editor instead.
+    #[cfg(feature = "gui")]
+    let opens_window = !console_available;
+    #[cfg(not(feature = "gui"))]
+    let opens_window = false;
+    if !opens_window {
+        if let Some(config) = wants_orchestrator_launch() {
+            return run_orchestrator_launch(&config, &[], None, None);
+        }
     }
 
     // `--skill` is the shortcut an agent is told to run first: one short,

@@ -373,6 +373,7 @@ jobs:
             fresh-gui-*.AppImage.sha256
             fresh-gui-*.tar.xz
             fresh-gui-*.tar.xz.sha256
+          if-no-files-found: error
 
   # ────────────────────────────────────────────────────────────────────────
   # macOS — one universal Fresh.app (Intel + Apple Silicon), signed and

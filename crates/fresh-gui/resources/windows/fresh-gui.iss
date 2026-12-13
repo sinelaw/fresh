@@ -79,7 +79,7 @@ OutputBaseFilename={#OutputBaseName}
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
-Name: "addtopath"; Description: "Add Fresh to PATH (open files from a terminal with ""fresh-gui FILE"")"; GroupDescription: "Integration:"
+Name: "addtopath"; Description: "Add Fresh to PATH (run it in a terminal with ""fresh-gui FILE"")"; GroupDescription: "Integration:"
 Name: "contextmenu"; Description: "Add ""Open with Fresh"" to the Explorer right-click menu"; GroupDescription: "Integration:"; Flags: unchecked
 
 [Files]

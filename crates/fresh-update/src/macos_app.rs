@@ -152,7 +152,13 @@ pub fn refuse_replacement(
             candidate.team_id.as_deref().unwrap_or("(none)")
         ));
     }
-    if candidate.bundle_id != installed.bundle_id {
+    // Both must be read, and equal: two unreadable identifiers are not a
+    // match.
+    let same_app = matches!(
+        (&installed.bundle_id, &candidate.bundle_id),
+        (Some(a), Some(b)) if a == b
+    );
+    if !same_app {
         return Some(format!(
             "the downloaded app is {}, not {}. Nothing was changed.",
             candidate
@@ -241,7 +247,7 @@ pub fn install(bundle: &Bundle, dmg: &[u8], version: &str) -> Result<(), String>
         );
     }
 
-    let work = crate::staging::ephemeral_in(bundle.parent())?;
+    let work = crate::staging::ephemeral_hidden_in(bundle.parent())?;
     let image = work.path().join("update.dmg");
     std::fs::write(&image, dmg).map_err(|e| format!("write {}: {e}", image.display()))?;
     let candidate = {
@@ -372,8 +378,11 @@ fn facts(app: &Path) -> Result<BundleFacts, String> {
 
 #[cfg(target_os = "macos")]
 fn plist_string(plist: &Path, key: &str) -> Option<String> {
-    let out = std::process::Command::new("/usr/bin/plutil")
-        .args(["-extract", key, "raw", "-o", "-"])
+    // PlistBuddy, not `plutil -extract … raw`: the `raw` format arrived in
+    // macOS 12, and the app supports 11.
+    let out = std::process::Command::new("/usr/libexec/PlistBuddy")
+        .arg("-c")
+        .arg(format!("Print :{key}"))
         .arg(plist)
         .output()
         .ok()?;
@@ -401,6 +410,26 @@ fn run(program: &str, args: &[&std::ffi::OsStr]) -> Result<(), String> {
     }
 }
 
+/// What to say when macOS refuses to let this process replace the bundle.
+///
+/// From macOS 13, App Management lets an app's bundle be changed only by the
+/// app's own developer team or by an app the user allowed. An update started
+/// inside Fresh qualifies; one typed in Terminal is Terminal's doing, and is
+/// refused unless Terminal has that permission.
+#[cfg(target_os = "macos")]
+fn replace_failure(app: &Path, err: &std::io::Error) -> String {
+    if err.raw_os_error() == Some(libc::EPERM) {
+        format!(
+            "macOS did not allow replacing {}: {err}. Use \"Update now\" inside Fresh, \
+             or allow your terminal app under System Settings → Privacy & Security → \
+             App Management and run the update again. Nothing was changed.",
+            app.display()
+        )
+    } else {
+        format!("could not replace {}: {err}", app.display())
+    }
+}
+
 /// Exchange `new` and `old` atomically, or as nearly as the volume allows.
 #[cfg(target_os = "macos")]
 fn swap(new: &Path, old: &Path) -> Result<(), String> {
@@ -416,11 +445,10 @@ fn swap(new: &Path, old: &Path) -> Result<(), String> {
     // Not every volume can swap (HFS+, network shares): two renames, putting
     // the old bundle back if the second fails.
     if !matches!(err.raw_os_error(), Some(libc::ENOTSUP) | Some(libc::EINVAL)) {
-        return Err(format!("could not replace {}: {err}", old.display()));
+        return Err(replace_failure(old, &err));
     }
     let aside = new.with_extension("previous");
-    std::fs::rename(old, &aside)
-        .map_err(|e| format!("could not move {} aside: {e}", old.display()))?;
+    std::fs::rename(old, &aside).map_err(|e| replace_failure(old, &e))?;
     if let Err(e) = std::fs::rename(new, old) {
         let _ = std::fs::rename(&aside, old);
         return Err(format!("could not install the new Fresh.app: {e}"));
@@ -496,6 +524,15 @@ mod tests {
         // Not the version the release announced (a relabelled older build).
         let old = facts(Some("TEAM1"), "dev.getfresh.Fresh", "0.5.10");
         assert!(refuse_replacement(&installed, &old, "0.5.12").is_some());
+    }
+
+    #[test]
+    fn unreadable_bundle_identifiers_are_not_a_match() {
+        let mut installed = facts(Some("TEAM1"), "x", "0.5.11");
+        let mut candidate = facts(Some("TEAM1"), "x", "0.5.12");
+        installed.bundle_id = None;
+        candidate.bundle_id = None;
+        assert!(refuse_replacement(&installed, &candidate, "0.5.12").is_some());
     }
 
     #[test]

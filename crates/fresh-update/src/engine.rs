@@ -466,11 +466,27 @@ fn self_contained(
     transport: &Transport,
     opts: &UpdateOptions,
 ) -> Result<(), String> {
-    if prov.channel == Channel::Appimage {
-        return appimage(prov, latest, transport, opts);
-    }
     if prov.channel == Channel::MacosApp {
         return macos_app(latest, transport, opts);
+    }
+    // The archive and AppImage swaps below only know the terminal editor's
+    // release assets. Run from another package's binary (the GUI, with a
+    // channel override or a receipt naming this channel), they would replace
+    // it with the terminal editor, so they refuse instead.
+    let package = prov
+        .package_name
+        .as_deref()
+        .unwrap_or(crate::feed::PACKAGE_PREFIX);
+    if package != crate::feed::PACKAGE_PREFIX {
+        return Err(format!(
+            "{} has no {} release to update from; download it from \
+             https://github.com/sinelaw/fresh/releases",
+            package,
+            prov.channel.label()
+        ));
+    }
+    if prov.channel == Channel::Appimage {
+        return appimage(prov, latest, transport, opts);
     }
 
     // Computed from the triple this binary was compiled for — a compile-time
@@ -899,6 +915,29 @@ mod tests {
             &opts
         )
         .is_none());
+    }
+
+    /// The archive and AppImage swaps fetch the terminal editor's assets. Run
+    /// from the GUI they would put the terminal editor in its place, so they
+    /// refuse before any request is made (the endpoints here are unreachable).
+    #[test]
+    fn the_gui_is_never_swapped_for_the_terminal_editor() {
+        let opts = UpdateOptions {
+            endpoints: Endpoints {
+                releases_url: "http://127.0.0.1:9/release.json".to_string(),
+                download_base: "http://127.0.0.1:9".to_string(),
+                redirect_url: None,
+                trusted: false,
+            },
+            ..UpdateOptions::default()
+        };
+        let transport = Transport::new(&opts.endpoints);
+        for channel in [Channel::Tarball, Channel::Appimage] {
+            let mut prov = Provenance::for_channel(channel, Confidence::Overridden);
+            prov.package_name = Some(crate::receipt::GUI_BIN_NAME.to_string());
+            let err = self_contained(&prov, "9.9.9", &transport, &opts).unwrap_err();
+            assert!(err.contains("fresh-gui has no"), "{channel:?}: {err}");
+        }
     }
 
     /// The bypass is offered for a rate limit and for nothing else: naming it

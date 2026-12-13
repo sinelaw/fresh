@@ -623,8 +623,11 @@ jobs:
         run: |
           echo "=== Upgrading from v${{ steps.prev.outputs.version }} to v${{ steps.version.outputs.current }} ==="
 
-          # Upgrade to new version using rpm -U
-          rpm -U ./packages/*.rpm
+          # Upgrade to new version using rpm -U. Only the terminal editor: it is
+          # what the previous release installed, and rpm (unlike dnf) resolves
+          # no dependencies, so the fresh-gui rpm beside it would fail on its
+          # windowing libraries in this bare container.
+          rpm -U ./packages/fresh-editor-*.rpm
 
           # Verify upgrade
           INSTALLED=$(fresh --version)
