@@ -28,7 +28,15 @@ New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 $OutDir = (Resolve-Path $OutDir).Path
 $Exe = (Resolve-Path $Exe).Path
 
-Add-Type -ReferencedAssemblies System.Drawing -TypeDefinition @"
+# Bitmap/Graphics live in System.Drawing on Windows PowerShell (.NET
+# Framework) but in System.Drawing.Common (+ Primitives for Size) on
+# PowerShell 7 (.NET).
+$drawing = if ($PSVersionTable.PSEdition -eq 'Core') {
+    @('System.Drawing.Common', 'System.Drawing.Primitives')
+} else {
+    @('System.Drawing')
+}
+Add-Type -ReferencedAssemblies $drawing -TypeDefinition @"
 using System;
 using System.Drawing;
 using System.Drawing.Imaging;
