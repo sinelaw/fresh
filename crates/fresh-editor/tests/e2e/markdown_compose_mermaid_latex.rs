@@ -468,6 +468,37 @@ printf 'RESULT 42\n'"#,
         .unwrap();
     }
 
+    /// Editing a checked block keeps its report up, and once typing pauses
+    /// the block's new text is checked, with the cursor still in it.
+    #[test]
+    fn a_check_runs_again_while_its_block_is_edited() {
+        let tools = tempfile::TempDir::new().unwrap();
+        let md = "# Title\n\n```proof\ntheorem t :\n  by sorry\n```\n\nTail.\n";
+        let (mut h, _tmp) = harness_with_settings(md, check_settings(tools.path()));
+        run(&mut h, "Markdown: Toggle Compose");
+        h.wait_until(|h| screen_has(h, "✗ stub-check found problems"))
+            .unwrap();
+
+        for _ in 0..4 {
+            h.send_key(KeyCode::Down, KeyModifiers::NONE).unwrap();
+        }
+        h.send_key(KeyCode::End, KeyModifiers::NONE).unwrap();
+        h.send_key(KeyCode::Backspace, KeyModifiers::NONE).unwrap();
+        h.wait_until(|h| screen_has(h, "by sorr") && screen_has(h, "line 5: error: unfinished"))
+            .unwrap();
+
+        for _ in 0..4 {
+            h.send_key(KeyCode::Backspace, KeyModifiers::NONE).unwrap();
+        }
+        h.type_text("done").unwrap();
+        h.wait_until(|h| {
+            screen_has(h, "by done")
+                && screen_has(h, "RESULT 42")
+                && screen_has(h, "✓ stub-check: no problems")
+        })
+        .unwrap();
+    }
+
     /// No tool runs until the user trusts the folder themselves: a block's
     /// text is the document's to write. A folder Fresh trusted by itself (no
     /// project files) isn't enough — the block is code, with a note naming the

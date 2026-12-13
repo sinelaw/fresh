@@ -1125,6 +1125,47 @@ function checkResult(
   return null;
 }
 
+/** How long typing in a checked block has to pause before what it now
+ * holds is checked: a check per keystroke would mostly report the line still
+ * being typed. */
+const CHECK_DEBOUNCE_MS = 700;
+
+/** Each checked block's latest report, by place, kept up while the block is
+ * edited and until the check of its new text is in. */
+const lastCheckReports = new Map<string, CheckResult>();
+const LAST_CHECK_REPORTS_LIMIT = 200;
+
+/** The text each place's debounce waits on; a newer text replaces it, and
+ * the older wait then ends without checking. */
+const checkWaits = new Map<string, string>();
+
+/** The report to show for a checked block at `place`: its text's own when
+ * it is in, else the block's latest. The text's check starts now when the
+ * cursor is elsewhere, or once typing in the block pauses. */
+function checkReport(
+  place: string, lang: string, t: NamedTool, source: string, width: number,
+  bufferId: number, cursorIn: boolean,
+): CheckResult | null {
+  const result = checkResult(lang, t, source, width, cursorIn ? null : bufferId);
+  if (result) {
+    lastCheckReports.delete(place);
+    lastCheckReports.set(place, result);
+    if (lastCheckReports.size > LAST_CHECK_REPORTS_LIMIT) {
+      lastCheckReports.delete(lastCheckReports.keys().next().value!);
+    }
+    return result;
+  }
+  if (cursorIn && checkWaits.get(place) !== source) {
+    checkWaits.set(place, source);
+    void editor.delay(CHECK_DEBOUNCE_MS).then(() => {
+      if (checkWaits.get(place) !== source) return;
+      checkWaits.delete(place);
+      if (checkResult(lang, t, source, width, bufferId) !== null) editor.refreshLines(bufferId);
+    });
+  }
+  return lastCheckReports.get(place) ?? null;
+}
+
 /** Runs a check on `input`, always given as a file; resolves with what it
  * printed (out, then err) and its verdict, null when it failed to finish, or
  * undefined when it could not be started. */
@@ -5436,8 +5477,8 @@ editor.on("lines_changed", (data) => {
   // ranges are kept like a drawn block's, so leaving one redraws it.
   const waitingRanges: Array<{ start: number; end: number }> = [];
   // Blocks that stay code with rows under them (a check's report, or a note
-  // that the folder isn't trusted), and those blocks' ranges: the rows go when
-  // the cursor enters, so the source reads as typed.
+  // that the folder isn't trusted), and those blocks' ranges. The rows stay
+  // while the block is edited.
   const notes: Array<{ sb: SpecialBlock; label: string; rows: ToolRow[] }> = [];
   const belowBlocks: Array<{ start: number; end: number }> = [];
   {
@@ -5535,7 +5576,6 @@ editor.on("lines_changed", (data) => {
         const waiting = check ? null : toolWaitingForTrust(sb.lang);
         if (check || waiting) {
           belowBlocks.push({ start, end });
-          if (cursorIn) return false;
           if (waiting) {
             notes.push({ sb, label: commandName(waiting.tool.command), rows: wrappedRows(
               editor.t("check.untrusted", { command: commandName(waiting.tool.command) }),
@@ -5543,7 +5583,10 @@ editor.on("lines_changed", (data) => {
             ) });
             return false;
           }
-          const result = checkResult(sb.lang, check!, source, innerWidth, redraw);
+          const result = checkReport(
+            [data.buffer_id, sb.lang, start].join("\u0000"),
+            sb.lang, check!, source, innerWidth, data.buffer_id, cursorIn,
+          );
           if (result) {
             notes.push({ sb, label: commandName(check!.tool.command), rows: checkReportRows(
               result, commandName(check!.tool.command), sb.openLine.line_number + 2, innerWidth,
