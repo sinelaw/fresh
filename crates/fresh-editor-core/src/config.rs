@@ -6276,6 +6276,34 @@ impl Config {
         );
 
         languages.insert(
+            "lean".to_string(),
+            LanguageConfig {
+                extensions: vec!["lean".to_string()],
+                filenames: vec![],
+                grammar: "Lean".to_string(),
+                comment_prefix: Some("--".to_string()),
+                auto_indent: None,
+                auto_close: None,
+                auto_surround: None,
+                textmate_grammar: None,
+                show_whitespace_tabs: true,
+                line_wrap: None,
+                wrap_column: None,
+                page_view: None,
+                page_width: None,
+                use_tabs: None,
+                tab_size: Some(2), // Lean and Mathlib indent by two spaces
+                formatter: None,
+                format_on_save: false,
+                on_save: vec![],
+                word_characters: None,
+                indentation_guide: None,
+                indent: None,
+                edit_rules: Vec::new(),
+            },
+        );
+
+        languages.insert(
             "fsharp".to_string(),
             LanguageConfig {
                 extensions: vec!["fs".to_string(), "fsi".to_string(), "fsx".to_string()],
@@ -8676,6 +8704,32 @@ impl Config {
                 only_features: None,
                 except_features: None,
                 root_markers: vec!["info.rkt".to_string(), ".git".to_string()],
+            }]),
+        );
+
+        // Lean 4 language server, served by Lake (bundled with every Lean
+        // toolchain; install via elan: https://lean-lang.org/install).
+        // Outside a Lake package it falls back to a plain `lean --server`.
+        lsp.insert(
+            "lean".to_string(),
+            LspLanguageConfig::Multi(vec![LspServerConfig {
+                command: "lake".to_string(),
+                args: Some(vec!["serve".to_string()]),
+                enabled: true,
+                auto_start: false,
+                process_limits: ProcessLimits::default(),
+                initialization_options: None,
+                env: Default::default(),
+                language_id_overrides: Default::default(),
+                name: None,
+                only_features: None,
+                except_features: None,
+                root_markers: vec![
+                    "lakefile.lean".to_string(),
+                    "lakefile.toml".to_string(),
+                    "lean-toolchain".to_string(),
+                    ".git".to_string(),
+                ],
             }]),
         );
 

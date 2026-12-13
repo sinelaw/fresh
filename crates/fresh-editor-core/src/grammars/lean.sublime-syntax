@@ -1,0 +1,145 @@
+%YAML 1.2
+---
+# Lean 4 (https://lean-lang.org): theorem prover and programming language.
+name: Lean
+file_extensions: [lean]
+scope: source.lean
+variables:
+  # Lean identifiers may contain letters from any script, digits, `_`, `'`,
+  # `!`, `?` and subscripts, and are joined into dotted names (`Nat.succ`).
+  # A keyword is only a keyword when it is a whole name part: `simp_all` is
+  # not `simp`, `h'` is not `h`, and `foo.at` is not `at`.
+  start: '(?<![\w.''!?₀-₉])'
+  end: '(?![\w''!?₀-₉])'
+  ident: '[\p{L}_][\p{L}\p{N}_''!?₀-₉]*(?:\.[\p{L}_][\p{L}\p{N}_''!?₀-₉]*)*'
+contexts:
+  main:
+    - include: comments
+    - include: attributes
+    - include: strings
+    - include: numbers
+    - include: declarations
+    - include: keywords
+    - include: tactics
+    - include: constants
+    - include: types
+    - include: operators
+
+  comments:
+    - match: '/--'
+      scope: punctuation.definition.comment.begin.lean
+      push: doc_comment
+    - match: '/-!'
+      scope: punctuation.definition.comment.begin.lean
+      push: doc_comment
+    - match: '/-'
+      scope: punctuation.definition.comment.begin.lean
+      push: block_comment
+    - match: '--.*$'
+      scope: comment.line.double-dash.lean
+
+  # Block comments nest: `/- a /- b -/ c -/` is one comment.
+  block_comment:
+    - meta_scope: comment.block.lean
+    - match: '/-'
+      push: block_comment
+    - match: '-/'
+      scope: punctuation.definition.comment.end.lean
+      pop: true
+
+  doc_comment:
+    - meta_scope: comment.block.documentation.lean
+    - match: '/-'
+      push: block_comment
+    - match: '-/'
+      scope: punctuation.definition.comment.end.lean
+      pop: true
+
+  attributes:
+    - match: '@\['
+      scope: punctuation.definition.annotation.begin.lean
+      push:
+        - meta_scope: meta.annotation.lean
+        - match: '\]'
+          scope: punctuation.definition.annotation.end.lean
+          pop: true
+        - include: strings
+        - include: numbers
+        - match: '{{ident}}'
+          scope: entity.other.attribute-name.lean
+
+  strings:
+    - match: '"'
+      scope: punctuation.definition.string.begin.lean
+      push:
+        - meta_scope: string.quoted.double.lean
+        - match: '\\(?:x[0-9A-Fa-f]{2}|u[0-9A-Fa-f]{4}|[\\"''nrt{}]|\n)'
+          scope: constant.character.escape.lean
+        - match: '"'
+          scope: punctuation.definition.string.end.lean
+          pop: true
+    - match: '(?<![\w''!?₀-₉])''(?:\\(?:x[0-9A-Fa-f]{2}|u[0-9A-Fa-f]{4}|[\\"''nrt])|[^\\''])'''
+      scope: constant.character.lean
+
+  numbers:
+    - match: '{{start}}0[xX][0-9A-Fa-f_]+{{end}}'
+      scope: constant.numeric.hex.lean
+    - match: '{{start}}0[bB][01_]+{{end}}'
+      scope: constant.numeric.binary.lean
+    - match: '{{start}}0[oO][0-7_]+{{end}}'
+      scope: constant.numeric.octal.lean
+    - match: '{{start}}[0-9][0-9_]*(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?{{end}}'
+      scope: constant.numeric.lean
+
+  # A declaration keyword names what follows it: `theorem gauss`, `def sumTo`.
+  declarations:
+    - match: '{{start}}(theorem|lemma|def|abbrev|axiom|opaque|instance|class|structure|inductive|coinductive)\s+({{ident}})'
+      captures:
+        1: keyword.declaration.lean
+        2: entity.name.function.lean
+    - match: '{{start}}(namespace|section)\s+({{ident}})'
+      captures:
+        1: keyword.declaration.namespace.lean
+        2: entity.name.namespace.lean
+
+  keywords:
+    - match: '{{start}}(theorem|lemma|def|abbrev|example|axiom|axioms|opaque|instance|class|structure|inductive|coinductive|mutual|where|deriving|extends|namespace|section|end|variable|universe|notation|infix|infixl|infixr|prefix|postfix|macro|macro_rules|syntax|elab|attribute|set_option|declare_syntax_cat){{end}}'
+      scope: keyword.declaration.lean
+    - match: '{{start}}(import|open|export|hiding|renaming){{end}}'
+      scope: keyword.control.import.lean
+    - match: '{{start}}(private|protected|public|noncomputable|partial|unsafe|nonrec|scoped|local|meta){{end}}'
+      scope: storage.modifier.lean
+    - match: '{{start}}(fun|λ|let|have|show|from|suffices|if|then|else|match|with|do|return|for|in|unless|break|continue|mut|try|catch|finally|by|at|calc|termination_by|decreasing_by|using){{end}}'
+      scope: keyword.control.lean
+    - match: '{{start}}this{{end}}'
+      scope: variable.language.this.lean
+    - match: '{{start}}(sorry|admit){{end}}'
+      scope: invalid.deprecated.sorry.lean
+    - match: '(#)(check|eval|print|reduce|synth|exit|guard_msgs|help|lint|where)\b'
+      scope: keyword.other.command.lean
+
+  tactics:
+    - match: '{{start}}(intro|intros|rintro|exact|exact\?|apply|refine|refine''|rfl|simp|simp_all|simp\?|simpa|dsimp|rw|rewrite|rwa|erw|omega|decide|native_decide|grind|induction|cases|rcases|obtain|constructor|contradiction|exfalso|assumption|trivial|norm_num|ring|ring_nf|linarith|nlinarith|positivity|aesop|unfold|specialize|generalize|subst|repeat|all_goals|any_goals|case|by_cases|by_contra|funext|congr|conv|injection|show_term|apply\?|norm_cast|push_cast|field_simp|gcongr|tauto|exact_mod_cast){{end}}'
+      scope: support.function.tactic.lean
+
+  constants:
+    - match: '{{start}}(True|False|true|false){{end}}'
+      scope: constant.language.lean
+
+  types:
+    - match: '{{start}}(Prop|Type|Sort){{end}}'
+      scope: storage.type.lean
+    - match: '[ℕℤℚℝℂ]'
+      scope: storage.type.lean
+    - match: '{{start}}(Nat|Int|Rat|Real|Complex|Bool|String|Char|Float|Unit|List|Array|Option|Fin|UInt8|UInt16|UInt32|UInt64|USize|IO|Except|Decidable){{end}}'
+      scope: support.type.lean
+
+  operators:
+    - match: ':=|=>|<;>|<\|>|\|>\.|\|>|<\||::|->|<-|<->'
+      scope: keyword.operator.lean
+    - match: '[∀∃∄λΠΣ→←↔∧∨¬≤≥≠∈∉⊆⊂⊇⊃∪∩∘×⁻¹∣▸⬝·•∑∏]'
+      scope: keyword.operator.lean
+    - match: '[⟨⟩]'
+      scope: punctuation.section.anonymous-constructor.lean
+    - match: '[+\-*/%^=<>&|!]+'
+      scope: keyword.operator.lean

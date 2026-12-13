@@ -12,7 +12,7 @@ Fresh picks a language for a buffer in this order:
 
 ## Supported languages
 
-The built-in set grows with most releases. Beyond mainstream languages, shells, and config and data formats, it covers more specialised ones such as shader languages (Slang, CUDA, HIP, Metal, GLSL), Fortran, LLVM IR and MLIR, assembly, the LaTeX family, Bazel/Starlark and CMake.
+The built-in set grows with most releases. Beyond mainstream languages, shells, and config and data formats, it covers more specialised ones such as shader languages (Slang, CUDA, HIP, Metal, GLSL), Fortran, LLVM IR and MLIR, the Lean theorem prover, assembly, the LaTeX family, Bazel/Starlark and CMake.
 
 To see every built-in language in the version you have installed, run **Open Settings** from the command palette and look under **Syntax & Languages → Languages**. `fresh --cmd grammar list` lists the syntax grammars available for highlighting.
 
