@@ -44,7 +44,7 @@ fn nothing_asked_nothing_changes() {
     h.editor_mut().set_title_bar_want(None);
     h.render().unwrap();
     assert_eq!(h.screen_row_text(0), before);
-    assert_eq!(h.editor().title_bar_kept(), None);
+    assert_eq!(h.editor().title_bar_kept().map(|k| k.insets), None);
     assert!(before.trim_start().starts_with("File"), "{before:?}");
 }
 
@@ -53,7 +53,7 @@ fn the_menu_bar_starts_after_the_logo_and_ends_before_the_buttons() {
     let mut h = EditorTestHarness::new(100, 24).unwrap();
     h.editor_mut().set_title_bar_want(Some(WANT));
     h.render().unwrap();
-    assert_eq!(h.editor().title_bar_kept(), Some(WANT));
+    assert_eq!(h.editor().title_bar_kept().map(|k| k.insets), Some(WANT));
     assert_ends_free(&h, 4, 15);
     // The labels moved right by the logo's columns.
     let row = h.screen_row_text(0);
@@ -66,7 +66,7 @@ fn with_the_menu_hidden_the_tab_strip_takes_the_title_bar() {
     h.editor_mut().toggle_menu_bar();
     h.editor_mut().set_title_bar_want(Some(WANT));
     h.render().unwrap();
-    assert_eq!(h.editor().title_bar_kept(), Some(WANT));
+    assert_eq!(h.editor().title_bar_kept().map(|k| k.insets), Some(WANT));
     assert_ends_free(&h, 4, 15);
     // Row 0 is the tab strip now, not the menu.
     assert!(!h.screen_row_text(0).contains("Edit"));
@@ -75,14 +75,14 @@ fn with_the_menu_hidden_the_tab_strip_takes_the_title_bar() {
     // right pane's the buttons'.
     h.editor_mut().split_pane_vertical();
     h.render().unwrap();
-    assert_eq!(h.editor().title_bar_kept(), Some(WANT));
+    assert_eq!(h.editor().title_bar_kept().map(|k| k.insets), Some(WANT));
     assert_ends_free(&h, 4, 15);
 
     // Alt shows the menu transiently: it takes the notch over, so the
     // window keeps its integrated caption throughout.
     h.send_key(KeyCode::Char('f'), KeyModifiers::ALT).unwrap();
     h.render().unwrap();
-    assert_eq!(h.editor().title_bar_kept(), Some(WANT));
+    assert_eq!(h.editor().title_bar_kept().map(|k| k.insets), Some(WANT));
     assert_ends_free(&h, 4, 15);
     assert!(h.screen_row_text(0).contains("Edit"));
 }
@@ -94,7 +94,7 @@ fn with_neither_menu_nor_tabs_the_window_keeps_its_caption() {
     h.editor_mut().toggle_tab_bar();
     h.editor_mut().set_title_bar_want(Some(WANT));
     h.render().unwrap();
-    assert_eq!(h.editor().title_bar_kept(), None);
+    assert_eq!(h.editor().title_bar_kept().map(|k| k.insets), None);
 }
 
 #[test]
@@ -104,7 +104,7 @@ fn a_left_sidebar_gives_up_the_logo_columns() {
     h.editor_mut().toggle_file_explorer();
     h.editor_mut().set_title_bar_want(Some(WANT));
     h.render().unwrap();
-    assert_eq!(h.editor().title_bar_kept(), Some(WANT));
+    assert_eq!(h.editor().title_bar_kept().map(|k| k.insets), Some(WANT));
     // The header's box border still runs under the logo's columns (the
     // window blanks them before it draws the logo), but its title moved
     // clear of them, and the right end is free.
@@ -139,7 +139,7 @@ fn a_corner_pane_too_narrow_for_the_buttons_keeps_the_system_caption() {
     }
     h.editor_mut().set_title_bar_want(Some(WANT));
     h.render().unwrap();
-    assert_eq!(h.editor().title_bar_kept(), None);
+    assert_eq!(h.editor().title_bar_kept().map(|k| k.insets), None);
 }
 
 #[test]
@@ -149,12 +149,11 @@ fn a_menu_opened_with_both_bars_hidden_does_not_switch_the_frame() {
     h.editor_mut().toggle_tab_bar();
     h.editor_mut().set_title_bar_want(Some(WANT));
     h.render().unwrap();
-    assert_eq!(h.editor().title_bar_kept(), None);
+    assert_eq!(h.editor().title_bar_kept().map(|k| k.insets), None);
     h.send_key(KeyCode::Char('f'), KeyModifiers::ALT).unwrap();
     h.render().unwrap();
     assert!(h.screen_row_text(0).contains("Edit"), "the menu is shown");
-    assert_eq!(h.editor().title_bar_kept(), None);
-    assert!(h.editor().title_bar_no_drag().is_empty());
+    assert_eq!(h.editor().title_bar_kept().map(|k| k.insets), None);
 }
 
 #[test]
@@ -164,7 +163,7 @@ fn the_sidebar_header_and_the_dock_never_drag_the_window() {
     h.editor_mut().toggle_file_explorer();
     h.editor_mut().set_title_bar_want(Some(WANT));
     h.render().unwrap();
-    let spans = h.editor().title_bar_no_drag().to_vec();
+    let spans = h.editor().title_bar_kept().unwrap().no_drag.clone();
     assert_eq!(spans.len(), 1, "{spans:?}");
     assert_eq!(spans[0].0, 0, "the left sidebar starts at column 0");
     assert!(spans[0].1 > 10, "{spans:?}");

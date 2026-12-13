@@ -329,16 +329,15 @@ impl GuiApplication for EditorApp {
         }));
     }
 
-    fn title_bar_no_drag(&self) -> Vec<(u16, u16)> {
-        self.editor.title_bar_no_drag().to_vec()
-    }
-
-    fn title_bar_insets_kept(&self) -> Option<fresh_gui::TitleBarInsets> {
+    fn title_bar_kept(&self) -> Option<fresh_gui::TitleBarKept> {
         self.editor
             .title_bar_kept()
-            .map(|k| fresh_gui::TitleBarInsets {
-                left: k.left,
-                right: k.right,
+            .map(|k| fresh_gui::TitleBarKept {
+                insets: fresh_gui::TitleBarInsets {
+                    left: k.insets.left,
+                    right: k.insets.right,
+                },
+                no_drag: k.no_drag.clone(),
             })
     }
 

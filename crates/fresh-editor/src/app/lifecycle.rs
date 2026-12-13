@@ -151,15 +151,10 @@ impl Editor {
         self.title_bar_want = want;
     }
 
-    /// What the last frame kept free of [`Self::set_title_bar_want`]'s ask.
-    pub fn title_bar_kept(&self) -> Option<crate::view::shell::title_bar::TitleBarInsets> {
-        self.title_bar_kept
-    }
-
-    /// Spans of the first row whose blank cells still take clicks (the
-    /// dock, the sidebar's header): never caption.
-    pub fn title_bar_no_drag(&self) -> &[(u16, u16)] {
-        &self.title_bar_no_drag
+    /// What the last frame kept free of [`Self::set_title_bar_want`]'s ask,
+    /// and the spans of the first row whose blank cells still take clicks.
+    pub fn title_bar_kept(&self) -> Option<&crate::view::shell::title_bar::Kept> {
+        self.title_bar_kept.as_ref()
     }
 
     /// Get the active theme (read lock).

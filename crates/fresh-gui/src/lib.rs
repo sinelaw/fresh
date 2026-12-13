@@ -14,7 +14,7 @@ pub mod titlebar;
 #[cfg(target_os = "windows")]
 pub mod windows;
 
-pub use titlebar::TitleBarInsets;
+pub use titlebar::{TitleBarInsets, TitleBarKept};
 
 use std::collections::HashMap;
 use std::num::NonZeroU32;
@@ -165,30 +165,19 @@ pub trait GuiApplication {
         let _ = insets;
     }
 
-    /// After [`GuiApplication::render`]: which of the requested insets the
-    /// frame just rendered actually kept free of content (a column of plain
-    /// background is free; a label or a border is not).
+    /// After [`GuiApplication::render`]: what the frame just rendered kept
+    /// free of the requested insets, and which blank spans of row 0 must
+    /// still take clicks (see [`TitleBarKept`]).
     ///
     /// The caption buttons need the full right inset; anything less, and
     /// `None`, keeps the standard system frame for that frame, so there is
     /// always a caption to drag. The logo is drawn only when the left inset
-    /// was kept as well; return `left: 0` when something else has to sit at
+    /// was kept as well; answer `left: 0` when something else has to sit at
     /// row 0's left end.
     ///
     /// Default: `None`.
-    fn title_bar_insets_kept(&self) -> Option<TitleBarInsets> {
+    fn title_bar_kept(&self) -> Option<TitleBarKept> {
         None
-    }
-
-    /// After [`GuiApplication::render`]: column spans `[start, end)` of row
-    /// 0 that must stay ordinary client area even where they are blank —
-    /// interactive content whose empty space still takes clicks (a docked
-    /// panel, a header that toggles on a click). Every other run of blank
-    /// cells drags the window while the title bar is integrated.
-    ///
-    /// Default: none.
-    fn title_bar_no_drag(&self) -> Vec<(u16, u16)> {
-        Vec::new()
     }
 
     /// Whether the application's theme is dark, so the window frame (border,
@@ -577,8 +566,7 @@ impl<A: GuiApplication + 'static> ApplicationHandler for WgpuRunner<A> {
                     caption = title_bar.paint(
                         frame.buffer_mut(),
                         requested,
-                        app.title_bar_insets_kept(),
-                        &app.title_bar_no_drag(),
+                        app.title_bar_kept().as_ref(),
                         cell_size,
                         maximized,
                     );

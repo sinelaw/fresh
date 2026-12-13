@@ -3994,45 +3994,60 @@ impl Editor {
         // GUI on Windows): who gives it up depends on what is up there. The
         // answer is recorded for the window, which keeps its system caption
         // when the right end could not be kept free.
-        let insets = crate::view::shell::title_bar::place(
-            self.title_bar_want,
-            &crate::view::shell::title_bar::FirstRow {
-                menu_bar: menu_bar_visible,
-                menu_transient: self.active_window().menu_bar_auto_shown,
-                dock: dock_area.is_some_and(|d| d.width > 0),
-                sidebar: sidebar.as_ref().map(|s| (s.on_left, s.cols)),
-                grid: splits.as_ref().map(|s| (&s.root, s.maximized, &s.chrome)),
-                grid_width: chrome_area
-                    .width
-                    .saturating_sub(sidebar.as_ref().map_or(0, |s| s.cols)),
-                cluster: splits.as_ref().map_or(0, |s| s.controls.reserve()),
-            },
-        );
-        self.title_bar_kept = insets.kept;
+        let placement = {
+            use crate::view::shell::title_bar as tb;
+            tb::place(
+                self.title_bar_want,
+                &tb::FirstRow {
+                    menu: match (menu_bar_visible, self.active_window().menu_bar_auto_shown) {
+                        (false, _) => tb::MenuRow::Hidden,
+                        (true, false) => tb::MenuRow::Shown,
+                        (true, true) => tb::MenuRow::Transient,
+                    },
+                    dock: dock_area.is_some_and(|d| d.width > 0),
+                    sidebar: sidebar.as_ref().map(|s| tb::SidebarAt {
+                        side: match s.on_left {
+                            true => tb::Side::Left,
+                            false => tb::Side::Right,
+                        },
+                        cols: s.cols,
+                    }),
+                    grid: splits.as_ref().map(|s| tb::Grid {
+                        root: &s.root,
+                        maximized: s.maximized,
+                        chrome: &s.chrome,
+                        width: chrome_area
+                            .width
+                            .saturating_sub(sidebar.as_ref().map_or(0, |s| s.cols)),
+                        cluster: s.controls.reserve(),
+                    }),
+                },
+            )
+        };
         // What on the first row takes clicks on its blank cells too, so the
         // window must not turn them into caption: the dock, always (it is
         // beside the menu bar as well), and the sidebar's header while it
         // is up there (a press on it focuses or folds its section).
-        self.title_bar_no_drag = match insets.kept {
-            None => Vec::new(),
-            Some(_) => {
-                let dock = dock_area
-                    .filter(|d| d.width > 0)
-                    .map(|d| (d.x, d.x + d.width));
-                let side = sidebar
-                    .as_ref()
-                    .filter(|_| !menu_bar_visible)
-                    .map(|s| (s.x0, s.x0 + s.cols));
-                dock.into_iter().chain(side).collect()
+        self.title_bar_kept = placement.kept().map(|insets| {
+            let dock = dock_area
+                .filter(|d| d.width > 0)
+                .map(|d| (d.x, d.x + d.width));
+            let side = sidebar
+                .as_ref()
+                .filter(|_| !menu_bar_visible)
+                .map(|s| (s.x0, s.x0 + s.cols));
+            crate::view::shell::title_bar::Kept {
+                insets,
+                no_drag: dock.into_iter().chain(side).collect(),
             }
-        };
-        menu_bar_items.insets = insets.menu;
+        });
+        menu_bar_items.insets = placement.menu_bar();
         if let Some(s) = sidebar.as_mut() {
-            s.title_bar = insets.sidebar;
+            s.title_bar = placement.sidebar();
         }
         if let Some(s) = splits.as_mut() {
-            for (leaf, pane) in insets.pane_insets() {
-                s.strips.entry(leaf).or_default().insets = pane;
+            for (leaf, insets) in placement.panes() {
+                s.strips.entry(leaf).or_default().insets = insets;
             }
         }
         crate::view::shell::frame::Frame {
