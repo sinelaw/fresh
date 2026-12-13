@@ -1012,3 +1012,54 @@ fn bulk_edit_records_into_coord_map_ring() {
          plugin coordinate is remapped, not left under-shifted"
     );
 }
+
+/// Regression: narrowing a table's widest cell via an in-line edit (no newline
+/// inserted or deleted, so core `event_apply` invalidates only the edited row
+/// in `seen_byte_ranges`) must still trigger a viewport refresh after resetting
+/// the table's width memo, shrinking sibling rows' borders uniformly.
+#[cfg(feature = "plugins")]
+#[test]
+fn test_table_columns_shrink_uniformly_when_widest_cell_narrowed_inline() {
+    use fresh::model::event::Event;
+
+    let md = "# Doc\n\n| Key | Value |\n|-----|-------|\n| short | 1 |\n| very-wide-column-cell-here | 2 |\n";
+    let mut harness = compose_harness(md, 70, 20);
+
+    let before = harness.screen_to_string();
+    assert_table_frame_well_formed(&before);
+    let edges_before = table_frame_right_edges(&before);
+    assert_eq!(
+        edges_before.len(),
+        1,
+        "initial table edges: {edges_before:?}\n{before}"
+    );
+    let wide_edge = edges_before[0];
+
+    // Delete "very-wide-column-" in-line inside the last row (no newline touched).
+    let target = "very-wide-column-";
+    let start = md.find(target).expect("target substring present");
+    let end = start + target.len();
+    let cursor_id = harness.editor().active_cursors().primary_id();
+    harness
+        .apply_event(Event::Delete {
+            range: start..end,
+            deleted_text: target.to_string().into(),
+            cursor_id,
+        })
+        .unwrap();
+    harness.wait_for_async_quiescence(12).unwrap();
+
+    let after = harness.screen_to_string();
+    assert_table_frame_well_formed(&after);
+    let edges_after = table_frame_right_edges(&after);
+    assert_eq!(
+        edges_after.len(),
+        1,
+        "all table rows must converge to one narrower right edge after in-line shrink:          {edges_after:?}\nScreen:\n{after}",
+    );
+    assert!(
+        edges_after[0] < wide_edge,
+        "expected table right edge to shrink after narrowing widest cell:          before={wide_edge}, after={}\nScreen:\n{after}",
+        edges_after[0],
+    );
+}

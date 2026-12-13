@@ -298,6 +298,11 @@ const fenceEditArmed = new Set<number>();
 // redraw the view on every key.
 const pictureEditArmed = new Set<number>();
 
+// Buffers whose last edit reset a table's width memo: the edit batch itself
+// only carries the edited row, so one whole-viewport refresh re-measures the
+// remaining visible rows of that table and redraws their borders to match.
+const tableEditArmed = new Set<number>();
+
 /** Whether `at` is inside a block last drawn as a picture. */
 function inPictureBlock(bufferId: number, at: number): boolean {
   return (specialBlockRangesByBuffer.get(bufferId) ?? []).some((r) => r.picture && at >= r.start && at < r.end);
@@ -3108,7 +3113,18 @@ function extractTextFromTokens(tokens: ViewTokenWire[]): string {
  * Convert a char offset within lineContent to a buffer byte offset.
  * Handles UTF-8 multi-byte characters correctly.
  */
+let currentAsciiLine: string | null = null;
+
+function setCurrentAsciiLine(line: LineInfoLike, text: string = line.content): void {
+  currentAsciiLine =
+    line.byte_end - line.byte_start === line.content.length ? text : null;
+}
+
 function charToByte(lineContent: string, charOffset: number, lineByteStart: number): number {
+  if (charOffset <= 0) return lineByteStart;
+  if (lineContent === currentAsciiLine) {
+    return lineByteStart + (charOffset <= lineContent.length ? charOffset : lineContent.length);
+  }
   return lineByteStart + editor.utf8ByteLength(lineContent.slice(0, charOffset));
 }
 
@@ -3137,7 +3153,67 @@ const INLINE_MATH_WIDTH = 1000;
  * inline formula arrives; without one (measuring text) only drawings already
  * in hand are used.
  */
+const EMPTY_INLINE_SPANS: InlineSpan[] = [];
+const INLINE_GITLAB_MATH_RE = /\$`([^`\n]+)`\$/g;
+const INLINE_CODE_RE = /(?<!`)(`)((?:[^`]|(?<=\\)`)+)\1(?!`)/g;
+const INLINE_MATH_RE = /(?<![\\$])\$(?![$\s])([^$\n]*?[^$\s\\])\$(?![$\d])/g;
+const INLINE_PAREN_MATH_RE = /(?<!\\)\\\(([^\n]+?)\\\)/g;
+const INLINE_EMPHASIS_PATTERNS: [RegExp, InlineSpan['type'], number][] = [
+  [/\*{3}([^*]+)\*{3}/g, 'bold-italic', 3],
+  [/(?<!\*)\*{2}(?!\*)([^*]+?)(?<!\*)\*{2}(?!\*)/g, 'bold', 2],
+  [/(?<!\*)\*(?!\*)([^*]+?)(?<!\*)\*(?!\*)/g, 'italic', 1],
+  [/~~([^~]+)~~/g, 'strikethrough', 2],
+];
+const INLINE_LINK_RE = /(?<!!)\[([^\]]+)\]\(([^)]+)\)/g;
+const INLINE_NAMED_ENTITY_RE = /&(nbsp|amp|lt|gt|mdash|ndash|hellip|rsquo|lsquo|rdquo|ldquo|bull|middot|copy|reg|trade|times|divide|plusmn|deg|frac12|frac14|rarr|larr|harr|uarr|darr|euro|pound|yen|cent|sect|para|laquo|raquo|ensp|emsp|thinsp);/g;
+const INLINE_NUMERIC_DEC_ENTITY_RE = /&#(\d{1,6});/g;
+const INLINE_NUMERIC_HEX_ENTITY_RE = /&#x([0-9a-fA-F]{1,6});/g;
+
+let inlineMemoText: string | null = null;
+let inlineMemoBufferId: number | null = null;
+let inlineMemoHasMath = false;
+let inlineMemoSpans: InlineSpan[] = EMPTY_INLINE_SPANS;
+
+function clearLinesChangedTransientMemos(): void {
+  currentAsciiLine = null;
+  inlineMemoText = null;
+  inlineMemoBufferId = null;
+  inlineMemoHasMath = false;
+  inlineMemoSpans = EMPTY_INLINE_SPANS;
+}
+
 function findInlineSpans(text: string, bufferId: number | null = null): InlineSpan[] {
+  if (
+    text === inlineMemoText &&
+    (bufferId === inlineMemoBufferId || !inlineMemoHasMath || inlineMemoBufferId !== null)
+  ) {
+    return inlineMemoSpans;
+  }
+
+  const hasBacktick = text.indexOf('`') !== -1;
+  const hasDollar = text.indexOf('$') !== -1;
+  const hasParenMath = text.indexOf('\\(') !== -1;
+  const hasStar = text.indexOf('*') !== -1;
+  const hasStrikethrough = text.indexOf('~~') !== -1;
+  const hasBracket = text.indexOf('[') !== -1;
+  const hasAmp = text.indexOf('&') !== -1;
+
+  if (
+    !hasBacktick &&
+    !hasDollar &&
+    !hasParenMath &&
+    !hasStar &&
+    !hasStrikethrough &&
+    !hasBracket &&
+    !hasAmp
+  ) {
+    inlineMemoText = text;
+    inlineMemoBufferId = bufferId;
+    inlineMemoHasMath = false;
+    inlineMemoSpans = EMPTY_INLINE_SPANS;
+    return EMPTY_INLINE_SPANS;
+  }
+
   const spans: InlineSpan[] = [];
   let m: RegExpExecArray | null;
 
@@ -3165,28 +3241,32 @@ function findInlineSpans(text: string, bufferId: number | null = null): InlineSp
 
   // 0. GitLab's inline math, $`...`$. Taken before code spans, which would
   //    otherwise claim the backticked part and leave the dollars around it.
-  const gitlabMathRe = /\$`([^`\n]+)`\$/g;
-  while ((m = gitlabMathRe.exec(text)) !== null) {
-    pushMath(m.index, m.index + m[0].length, 2, m[1]);
+  if (hasDollar && hasBacktick) {
+    INLINE_GITLAB_MATH_RE.lastIndex = 0;
+    while ((m = INLINE_GITLAB_MATH_RE.exec(text)) !== null) {
+      pushMath(m.index, m.index + m[0].length, 2, m[1]);
+    }
   }
 
   // 1. Code spans (also builds exclusion set)
   const codeSpanCharRanges: [number, number][] = [];
-  const codeRe = /(?<!`)(`)((?:[^`]|(?<=\\)`)+)\1(?!`)/g;
-  while ((m = codeRe.exec(text)) !== null) {
-    const ms = m.index;
-    const me = ms + m[0].length;
-    if (overlapsMath(ms, me)) continue;
-    codeSpanCharRanges.push([ms, me]);
-    spans.push({
-      type: 'code',
-      matchStart: ms, matchEnd: me,
-      contentStart: ms + 1, contentEnd: me - 1,
-      concealRanges: [
-        { start: ms, end: ms + 1, replacement: null },
-        { start: me - 1, end: me, replacement: null },
-      ],
-    });
+  if (hasBacktick) {
+    INLINE_CODE_RE.lastIndex = 0;
+    while ((m = INLINE_CODE_RE.exec(text)) !== null) {
+      const ms = m.index;
+      const me = ms + m[0].length;
+      if (overlapsMath(ms, me)) continue;
+      codeSpanCharRanges.push([ms, me]);
+      spans.push({
+        type: 'code',
+        matchStart: ms, matchEnd: me,
+        contentStart: ms + 1, contentEnd: me - 1,
+        concealRanges: [
+          { start: ms, end: ms + 1, replacement: null },
+          { start: me - 1, end: me, replacement: null },
+        ],
+      });
+    }
   }
 
   function inCodeSpan(charPos: number): boolean {
@@ -3206,23 +3286,27 @@ function findInlineSpans(text: string, bufferId: number | null = null): InlineSp
   // Pandoc's rule, which keeps prices from pairing up: the formula neither
   // starts nor ends with a space, and the closing `$` is not followed by a
   // digit. "$10 and $20", "$5-$10" and "$20/month or $200/year" are text.
-  const mathRe = /(?<![\\$])\$(?![$\s])([^$\n]*?[^$\s\\])\$(?![$\d])/g;
-  while ((m = mathRe.exec(text)) !== null) {
-    const ms = m.index;
-    const me = ms + m[0].length;
-    if (overlapsCode(ms, me) || overlapsMath(ms, me)) {
-      // Not this pair; the closing `$` may still open the next one.
-      mathRe.lastIndex = me - 1;
-      continue;
+  if (hasDollar) {
+    INLINE_MATH_RE.lastIndex = 0;
+    while ((m = INLINE_MATH_RE.exec(text)) !== null) {
+      const ms = m.index;
+      const me = ms + m[0].length;
+      if (overlapsCode(ms, me) || overlapsMath(ms, me)) {
+        // Not this pair; the closing `$` may still open the next one.
+        INLINE_MATH_RE.lastIndex = me - 1;
+        continue;
+      }
+      pushMath(ms, me, 1, m[1]);
     }
-    pushMath(ms, me, 1, m[1]);
   }
-  const parenMathRe = /(?<!\\)\\\(([^\n]+?)\\\)/g;
-  while ((m = parenMathRe.exec(text)) !== null) {
-    const ms = m.index;
-    const me = ms + m[0].length;
-    if (overlapsCode(ms, me) || overlapsMath(ms, me)) continue;
-    pushMath(ms, me, 2, m[1]);
+  if (hasParenMath) {
+    INLINE_PAREN_MATH_RE.lastIndex = 0;
+    while ((m = INLINE_PAREN_MATH_RE.exec(text)) !== null) {
+      const ms = m.index;
+      const me = ms + m[0].length;
+      if (overlapsCode(ms, me) || overlapsMath(ms, me)) continue;
+      pushMath(ms, me, 2, m[1]);
+    }
   }
 
   function inMathSpan(charPos: number): boolean {
@@ -3233,88 +3317,93 @@ function findInlineSpans(text: string, bufferId: number | null = null): InlineSp
   }
 
   // 2. Emphasis
-  const emphasisPatterns: [RegExp, InlineSpan['type'], number][] = [
-    [/\*{3}([^*]+)\*{3}/g, 'bold-italic', 3],
-    [/(?<!\*)\*{2}(?!\*)([^*]+?)(?<!\*)\*{2}(?!\*)/g, 'bold', 2],
-    [/(?<!\*)\*(?!\*)([^*]+?)(?<!\*)\*(?!\*)/g, 'italic', 1],
-    [/~~([^~]+)~~/g, 'strikethrough', 2],
-  ];
-  for (const [pattern, type, markerLen] of emphasisPatterns) {
-    const re = new RegExp(pattern.source, pattern.flags);
-    while ((m = re.exec(text)) !== null) {
-      if (inCodeSpan(m.index) || inMathSpan(m.index)) continue;
-      const ms = m.index;
-      const me = ms + m[0].length;
-      spans.push({
-        type,
-        matchStart: ms, matchEnd: me,
-        contentStart: ms + markerLen,
-        contentEnd: ms + markerLen + m[1].length,
-        concealRanges: [
-          { start: ms, end: ms + markerLen, replacement: null },
-          { start: me - markerLen, end: me, replacement: null },
-        ],
-      });
+  if (hasStar || hasStrikethrough) {
+    for (const [re, type, markerLen] of INLINE_EMPHASIS_PATTERNS) {
+      if (type === 'strikethrough' ? !hasStrikethrough : !hasStar) continue;
+      re.lastIndex = 0;
+      while ((m = re.exec(text)) !== null) {
+        if (inCodeSpan(m.index) || inMathSpan(m.index)) continue;
+        const ms = m.index;
+        const me = ms + m[0].length;
+        spans.push({
+          type,
+          matchStart: ms, matchEnd: me,
+          contentStart: ms + markerLen,
+          contentEnd: ms + markerLen + m[1].length,
+          concealRanges: [
+            { start: ms, end: ms + markerLen, replacement: null },
+            { start: me - markerLen, end: me, replacement: null },
+          ],
+        });
+      }
     }
   }
 
   // 3. Links
-  const linkRe = /(?<!!)\[([^\]]+)\]\(([^)]+)\)/g;
-  while ((m = linkRe.exec(text)) !== null) {
-    if (inCodeSpan(m.index) || inMathSpan(m.index)) continue;
-    const ms = m.index;
-    const me = ms + m[0].length;
-    const textEnd = ms + 1 + m[1].length;
-    spans.push({
-      type: 'link',
-      matchStart: ms, matchEnd: me,
-      contentStart: ms + 1, contentEnd: textEnd,
-      concealRanges: [
-        { start: ms, end: ms + 1, replacement: null },
-        { start: textEnd, end: me, replacement: ` — ${m[2]}` },
-      ],
-      linkUrl: m[2],
-    });
+  if (hasBracket) {
+    INLINE_LINK_RE.lastIndex = 0;
+    while ((m = INLINE_LINK_RE.exec(text)) !== null) {
+      if (inCodeSpan(m.index) || inMathSpan(m.index)) continue;
+      const ms = m.index;
+      const me = ms + m[0].length;
+      const textEnd = ms + 1 + m[1].length;
+      spans.push({
+        type: 'link',
+        matchStart: ms, matchEnd: me,
+        contentStart: ms + 1, contentEnd: textEnd,
+        concealRanges: [
+          { start: ms, end: ms + 1, replacement: null },
+          { start: textEnd, end: me, replacement: ` — ${m[2]}` },
+        ],
+        linkUrl: m[2],
+      });
+    }
   }
 
   // 4. HTML entities
-  const namedEntityRe = /&(nbsp|amp|lt|gt|mdash|ndash|hellip|rsquo|lsquo|rdquo|ldquo|bull|middot|copy|reg|trade|times|divide|plusmn|deg|frac12|frac14|rarr|larr|harr|uarr|darr|euro|pound|yen|cent|sect|para|laquo|raquo|ensp|emsp|thinsp);/g;
-  while ((m = namedEntityRe.exec(text)) !== null) {
-    if (inCodeSpan(m.index)) continue;
-    const replacement = HTML_ENTITY_MAP[m[1]];
-    if (!replacement) continue;
-    spans.push({
-      type: 'entity',
-      matchStart: m.index, matchEnd: m.index + m[0].length,
-      contentStart: m.index, contentEnd: m.index + m[0].length,
-      concealRanges: [{ start: m.index, end: m.index + m[0].length, replacement }],
-    });
-  }
-  const numericDecEntityRe = /&#(\d{1,6});/g;
-  while ((m = numericDecEntityRe.exec(text)) !== null) {
-    if (inCodeSpan(m.index)) continue;
-    const cp = parseInt(m[1], 10);
-    if (cp < 1 || cp > 0x10FFFF) continue;
-    spans.push({
-      type: 'entity',
-      matchStart: m.index, matchEnd: m.index + m[0].length,
-      contentStart: m.index, contentEnd: m.index + m[0].length,
-      concealRanges: [{ start: m.index, end: m.index + m[0].length, replacement: String.fromCodePoint(cp) }],
-    });
-  }
-  const numericHexEntityRe = /&#x([0-9a-fA-F]{1,6});/g;
-  while ((m = numericHexEntityRe.exec(text)) !== null) {
-    if (inCodeSpan(m.index)) continue;
-    const cp = parseInt(m[1], 16);
-    if (cp < 1 || cp > 0x10FFFF) continue;
-    spans.push({
-      type: 'entity',
-      matchStart: m.index, matchEnd: m.index + m[0].length,
-      contentStart: m.index, contentEnd: m.index + m[0].length,
-      concealRanges: [{ start: m.index, end: m.index + m[0].length, replacement: String.fromCodePoint(cp) }],
-    });
+  if (hasAmp) {
+    INLINE_NAMED_ENTITY_RE.lastIndex = 0;
+    while ((m = INLINE_NAMED_ENTITY_RE.exec(text)) !== null) {
+      if (inCodeSpan(m.index)) continue;
+      const replacement = HTML_ENTITY_MAP[m[1]];
+      if (!replacement) continue;
+      spans.push({
+        type: 'entity',
+        matchStart: m.index, matchEnd: m.index + m[0].length,
+        contentStart: m.index, contentEnd: m.index + m[0].length,
+        concealRanges: [{ start: m.index, end: m.index + m[0].length, replacement }],
+      });
+    }
+    INLINE_NUMERIC_DEC_ENTITY_RE.lastIndex = 0;
+    while ((m = INLINE_NUMERIC_DEC_ENTITY_RE.exec(text)) !== null) {
+      if (inCodeSpan(m.index)) continue;
+      const cp = parseInt(m[1], 10);
+      if (cp < 1 || cp > 0x10FFFF) continue;
+      spans.push({
+        type: 'entity',
+        matchStart: m.index, matchEnd: m.index + m[0].length,
+        contentStart: m.index, contentEnd: m.index + m[0].length,
+        concealRanges: [{ start: m.index, end: m.index + m[0].length, replacement: String.fromCodePoint(cp) }],
+      });
+    }
+    INLINE_NUMERIC_HEX_ENTITY_RE.lastIndex = 0;
+    while ((m = INLINE_NUMERIC_HEX_ENTITY_RE.exec(text)) !== null) {
+      if (inCodeSpan(m.index)) continue;
+      const cp = parseInt(m[1], 16);
+      if (cp < 1 || cp > 0x10FFFF) continue;
+      spans.push({
+        type: 'entity',
+        matchStart: m.index, matchEnd: m.index + m[0].length,
+        contentStart: m.index, contentEnd: m.index + m[0].length,
+        concealRanges: [{ start: m.index, end: m.index + m[0].length, replacement: String.fromCodePoint(cp) }],
+      });
+    }
   }
 
+  inlineMemoText = text;
+  inlineMemoBufferId = bufferId;
+  inlineMemoHasMath = mathSpanCharRanges.length > 0;
+  inlineMemoSpans = spans;
   return spans;
 }
 
@@ -3600,10 +3689,8 @@ function processLineConceals(
   // This ensures clear+add commands are sent together from the plugin thread
   // and processed atomically in the same process_commands() batch, avoiding
   // the one-frame glitch where conceals are cleared but not yet rebuilt.
-  editor.clearConcealsInRange(bufferId, byteStart, byteEnd);
-  // Only clear our own emphasis overlays — clearing ALL overlays in the range
-  // would also wipe editor-owned overlays like LSP diagnostics (issue #2146).
-  editor.clearOverlaysInRangeForNamespace(bufferId, "md-emphasis", byteStart, byteEnd);
+  // Per-line conceals & md-emphasis overlays are cleared in coalesced contiguous
+  // byte runs at the top of `lines_changed`.
 
   // If this line is part of a special block (Mermaid, Math fence, or multiline $$),
   // return early so the dedicated block pass can apply unified block-scoped conceals.
@@ -4613,11 +4700,7 @@ function processFlowBlock(
   specialBodyLineStarts?: Set<number>,
 ): void {
   const head = block.lines[0];
-  // Clear existing soft breaks for every line in the block, so a block that
-  // has shrunk (an edit split it) leaves none behind.
-  for (const line of block.lines) {
-    editor.clearSoftBreaksInRange(bufferId, line.byte_start, line.byte_end);
-  }
+  setCurrentAsciiLine(head);
 
   if (specialBodyLineStarts && specialBodyLineStarts.has(head.byte_start)) {
     return;
@@ -4925,7 +5008,7 @@ function computeRowWidths(bufferId: number, lines: LineInfoLike[]): boolean {
     for (let c = 0; c < batchMaxW.length; c++) {
       const before = acc[c] ?? 0;
       acc[c] = Math.max(before, batchMaxW[c]);
-      if (acc[c] > before || c >= prevLen) grew = true;
+      if (existing !== undefined && (acc[c] > before || c >= prevLen)) grew = true;
     }
 
     // Upsert. Extend the marker's span to cover every row seen so far, so the
@@ -5008,8 +5091,8 @@ function columnAlign(cell: string): DocumentAlign | null {
 
 function declareDocumentLine(bufferId: number, line: LineInfoLike, verbatim: boolean | null): void {
   const s = line.byte_start;
-  editor.clearDocumentLinesInRange(bufferId, DOC_NS, s, Math.max(line.byte_end, s + 1));
   const t = lineText(line);
+  setCurrentAsciiLine(line, t);
   const at = (i: number) => charToByte(t, i, s);
   const end = at(t.length);
   const declare = (d: DocumentLine) => { editor.addDocumentLine(bufferId, DOC_NS, s, d); };
@@ -5143,6 +5226,42 @@ editor.on("lines_changed", (data) => {
   // left the document literal until an edit or a scroll happened to produce
   // another batch (#2968). The payload cannot lag what it was built from.
   if (!data.is_composing_in_any_split) return;
+
+  // Coalesce range clears across contiguous `[runStart, runEnd)` byte runs so
+  // viewport scrolls issue one clear round per contiguous slice instead of ~10
+  // cross-thread clear commands per line, while keeping disjoint edit ranges
+  // strictly isolated.
+  if (data.lines.length > 0) {
+    let runStart = data.lines[0].byte_start;
+    let runRawEnd = data.lines[0].byte_end;
+    let runPadEnd = Math.max(runRawEnd, runStart + 1);
+    const flushClearRun = (start: number, rawEnd: number, padEnd: number): void => {
+      clearRowBorders(data.buffer_id, start, padEnd);
+      clearCodeRails(data.buffer_id, start, padEnd);
+      editor.clearVirtualLinesInRange(data.buffer_id, LIST_SPACING_NS, start, padEnd);
+      editor.clearVirtualLinesInRange(data.buffer_id, MATH_VIRTUAL_LINE_NS, start, padEnd);
+      editor.clearVirtualLinesInRange(data.buffer_id, IMAGE_NS, start, padEnd);
+      editor.clearVirtualLinesInRange(data.buffer_id, MERMAID_VIRTUAL_LINE_NS, start, padEnd);
+      editor.clearConcealsInRange(data.buffer_id, start, rawEnd);
+      editor.clearOverlaysInRangeForNamespace(data.buffer_id, "md-emphasis", start, rawEnd);
+      editor.clearSoftBreaksInRange(data.buffer_id, start, rawEnd);
+      editor.clearDocumentLinesInRange(data.buffer_id, DOC_NS, start, padEnd);
+    };
+    for (let i = 1; i < data.lines.length; i++) {
+      const l = data.lines[i];
+      if (l.byte_start === runRawEnd) {
+        runRawEnd = l.byte_end;
+        const pad = Math.max(l.byte_end, l.byte_start + 1);
+        if (pad > runPadEnd) runPadEnd = pad;
+      } else {
+        flushClearRun(runStart, runRawEnd, runPadEnd);
+        runStart = l.byte_start;
+        runRawEnd = l.byte_end;
+        runPadEnd = Math.max(runRawEnd, runStart + 1);
+      }
+    }
+    flushClearRun(runStart, runRawEnd, runPadEnd);
+  }
   // Cursor reveal/conceal decisions are NOT made here: every emitted
   // decoration carries an activation scope and the renderer evaluates it
   // per frame against each split's own cursors. This handler runs only
@@ -5386,38 +5505,13 @@ editor.on("lines_changed", (data) => {
   }
 
   for (const line of data.lines) {
-    // Clear this row's border range first (covers a row that stopped being a
-    // table row, e.g. its pipes were deleted, and stale frames left a few bytes
-    // off by the async lag).
-    clearRowBorders(data.buffer_id, line.byte_start, line.byte_end);
-    // Same clear-then-rebuild for the code block's side rails, so a line that
-    // stops being code loses them. Re-added below only for `body` lines — the
-    // delimiter rows draw their own corners as part of the border conceal.
-    clearCodeRails(data.buffer_id, line.byte_start, line.byte_end);
+    setCurrentAsciiLine(line);
     if (line.region === "body" && !specialBodyLineStarts.has(line.byte_start)) {
       emitCodeRails(
         data.buffer_id, line.content, line.byte_start, measure,
         blockIndents.get(line.byte_start) ?? 0,
       );
     }
-    // Same range-scoped clear-then-rebuild as the borders, so a line that stops
-    // being a list item loses its spacer.
-    editor.clearVirtualLinesInRange(
-      data.buffer_id, LIST_SPACING_NS,
-      line.byte_start, Math.max(line.byte_end, line.byte_start + 1),
-    );
-    editor.clearVirtualLinesInRange(
-      data.buffer_id, MATH_VIRTUAL_LINE_NS,
-      line.byte_start, Math.max(line.byte_end, line.byte_start + 1),
-    );
-    editor.clearVirtualLinesInRange(
-      data.buffer_id, IMAGE_NS,
-      line.byte_start, Math.max(line.byte_end, line.byte_start + 1),
-    );
-    editor.clearVirtualLinesInRange(
-      data.buffer_id, MERMAID_VIRTUAL_LINE_NS,
-      line.byte_start, Math.max(line.byte_end, line.byte_start + 1),
-    );
 
     processLineConceals(
       data.buffer_id, line.content, line.byte_start, line.byte_end, measure,
@@ -5794,8 +5888,11 @@ editor.on("lines_changed", (data) => {
   // which can't draw the block: they were kept hidden under its picture (see
   // `strayPictureLines`), and the whole view is redrawn to draw it anew.
   const pictureEdit = pictureEditArmed.delete(data.buffer_id) && strays.length > 0;
+  const tableEdit = tableEditArmed.delete(data.buffer_id);
 
-  if (tableWidthsGrew || fenceEdit || pictureEdit) {
+  clearLinesChangedTransientMemos();
+
+  if (tableWidthsGrew || tableEdit || fenceEdit || pictureEdit) {
     editor.refreshLines(data.buffer_id);
   }
 });
@@ -5804,13 +5901,17 @@ editor.on("lines_changed", (data) => {
 // lines and the per-line pass clears+rebuilds them; unaffected rows' borders
 // auto-shift. We only reset the *width memo* of a table the edit touched, so a
 // cell that just got narrower (or a row removed) isn't stuck at the old wide
-// column. The memo re-accumulates from scratch on the following render.
+// column. Arming `tableEditArmed` ensures one whole-viewport refresh follows
+// the single-row edit batch so sibling rows redraw at the recomputed width.
 function resetEditedTableWidths(bufferId: number, affStart: number, affEnd: number): void {
   const near = (editor.queryMarkers(bufferId, affStart, affEnd) as Array<{
     id: string; start: number; end: number; payload: unknown;
   }>) || [];
   for (const m of near) {
-    if (m.id.startsWith(TABLE_WIDTH_NS_PREFIX)) editor.deleteMarker(bufferId, m.id);
+    if (m.id.startsWith(TABLE_WIDTH_NS_PREFIX)) {
+      editor.deleteMarker(bufferId, m.id);
+      tableEditArmed.add(bufferId);
+    }
   }
 }
 // The drawn blocks' ranges (see `specialBlockRangesByBuffer`) are byte
