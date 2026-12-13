@@ -466,6 +466,8 @@ pub mod tree_expansion_owner;
 #[cfg(feature = "plugins")]
 pub mod tree_lateral_landing;
 pub mod trust_activation_cancellable;
+#[cfg(feature = "plugins")]
+pub mod typst_compose;
 pub mod undo_bulk_edit_after_save;
 pub mod undo_redo_marker_roundtrip;
 pub mod unicode_cursor;
