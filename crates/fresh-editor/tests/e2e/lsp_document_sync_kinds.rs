@@ -496,3 +496,62 @@ fn a_shared_buffers_close_reaches_its_server_once() -> anyhow::Result<()> {
     );
     Ok(())
 }
+
+/// Restarting a language's server leaves the universal one alone.
+///
+/// A universal server serves every language and is nobody's per-language
+/// server. Taking a language's servers away took it too — it was dropped
+/// from the manager without being stopped, so the editor stopped telling it
+/// anything, its process was left running, and the next file opened started a
+/// second one that opened every document again. Which is the "two instances,
+/// the same diagnostics twice" shape, arrived at from a restart rather than
+/// from the configuration.
+#[test]
+#[cfg_attr(target_os = "windows", ignore)] // fake server is a POSIX script
+fn restarting_a_languages_server_leaves_the_universal_one_serving() -> anyhow::Result<()> {
+    let temp_dir = tempfile::tempdir()?;
+    let script = write_typo_server(temp_dir.path(), 2);
+    let language_log = temp_dir.path().join("language.log");
+    let universal_log = temp_dir.path().join("universal.log");
+    let test_file = temp_dir.path().join("test.rs");
+    std::fs::write(&test_file, "Hello world\n")?;
+
+    let mut config = fresh::config::Config::default();
+    config
+        .lsp
+        .insert("rust".to_string(), server_config(&script, &language_log));
+    config.universal_lsp.insert(
+        "typo-checker".to_string(),
+        server_config(&script, &universal_log),
+    );
+
+    let opens = |log: &std::path::Path| {
+        std::fs::read_to_string(log)
+            .unwrap_or_default()
+            .lines()
+            .filter(|line| *line == "DIDOPEN")
+            .count()
+    };
+
+    let mut harness = harness_with(temp_dir.path(), config, &test_file)?;
+    harness.wait_until(|_| opens(&language_log) == 1 && opens(&universal_log) == 1)?;
+
+    run_command(&mut harness, "Start/Restart LSP Server")?;
+
+    harness.send_key(KeyCode::End, KeyModifiers::NONE)?;
+    harness.type_text(TYPO)?;
+
+    // The same universal server, still holding the document and still being
+    // told of the typing.
+    let typed = format!("Hello world{TYPO}\n");
+    harness.wait_until(|_| {
+        last_published_document(&universal_log).as_deref() == Some(typed.as_str())
+    })?;
+    assert_eq!(
+        opens(&universal_log),
+        1,
+        "the universal server was replaced by a second one.\nLog:\n{}",
+        std::fs::read_to_string(&universal_log).unwrap_or_default()
+    );
+    Ok(())
+}

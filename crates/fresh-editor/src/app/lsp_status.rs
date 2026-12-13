@@ -59,6 +59,18 @@ fn serves(reported: &str, current: &str) -> bool {
     reported == current || reported == UNIVERSAL_LABEL
 }
 
+/// Whether a server reported under `reported` is one whose trouble is this
+/// buffer's trouble.
+///
+/// Its own language's servers always are. A universal server is only where
+/// the buffer's language has nothing of its own running: it serves every
+/// buffer in the session, so one misconfigured `universal_lsp` entry would
+/// otherwise paint every file `LSP (error)` over a language server that is
+/// working perfectly well (#3970).
+fn speaks_for(reported: &str, current: &str, own_language_running: bool) -> bool {
+    reported == current || (!own_language_running && reported == UNIVERSAL_LABEL)
+}
+
 /// Compose the LSP segment of the status bar for a given buffer language.
 ///
 /// Returns (text, indicator-state).  The state drives the indicator's color
@@ -98,6 +110,10 @@ pub(crate) fn compose_lsp_status(
     //    also show "LSP (n/a)" since `handle_stop_lsp_server` marks
     //    every buffer disabled — but in that case the "LSP (off)" pill
     //    (configured, not running) is the more informative signal.
+    let own_language_running = lsp_server_statuses.iter().any(|((lang, _), status)| {
+        lang == current_language && !matches!(status, LspServerStatus::Shutdown)
+    });
+    let speaks_for = |reported: &str| speaks_for(reported, current_language, own_language_running);
     let language_has_running_server = lsp_server_statuses.iter().any(|((lang, _), status)| {
         serves(lang, current_language) && !matches!(status, LspServerStatus::Shutdown)
     });
@@ -117,10 +133,7 @@ pub(crate) fn compose_lsp_status(
     //    hundred milliseconds.  Instead, show a stable "LSP " plus a 1-cell
     //    Braille spinner advanced by wall-clock time.  The popup surfaces
     //    the live progress text (see `show_lsp_status_popup`).
-    if lsp_progress
-        .values()
-        .any(|info| serves(&info.language, current_language))
-    {
+    if lsp_progress.values().any(|info| speaks_for(&info.language)) {
         const SPINNER: &[char] = &['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
         // ~100ms per frame.  Using SystemTime (not Instant) keeps this a
         // pure function of "now" — tests that control wall-clock time can
@@ -139,9 +152,9 @@ pub(crate) fn compose_lsp_status(
 
     // 2. Any server in Error state for this language wins over "running",
     //    so the indicator surfaces trouble even when another server is fine.
-    let has_error = lsp_server_statuses.iter().any(|((lang, _), status)| {
-        serves(lang, current_language) && *status == LspServerStatus::Error
-    });
+    let has_error = lsp_server_statuses
+        .iter()
+        .any(|((lang, _), status)| speaks_for(lang) && *status == LspServerStatus::Error);
     if has_error {
         return (centered("LSP (error)"), LspIndicatorState::Error);
     }
@@ -149,9 +162,9 @@ pub(crate) fn compose_lsp_status(
     // 2b. A server that is alive but not answering: "ready" would be a
     //     lie while every request expires after 30s (issue #2197), so the
     //     indicator says so and takes a warning colour.
-    let has_unresponsive = lsp_server_statuses.iter().any(|((lang, _), status)| {
-        serves(lang, current_language) && *status == LspServerStatus::Unresponsive
-    });
+    let has_unresponsive = lsp_server_statuses
+        .iter()
+        .any(|((lang, _), status)| speaks_for(lang) && *status == LspServerStatus::Unresponsive);
     if has_unresponsive {
         return (centered("LSP (stuck)"), LspIndicatorState::Warning);
     }
@@ -302,10 +315,10 @@ mod tests {
         assert_eq!(state, LspIndicatorState::On);
     }
 
-    /// Trouble with a universal server belongs to every buffer it serves,
-    /// the same way its being up does.
+    /// Trouble with a universal server belongs to the buffers it is the only
+    /// server for, the same way its being up does.
     #[test]
-    fn a_universal_server_in_trouble_is_reported_for_every_language() {
+    fn a_universal_server_in_trouble_is_reported_where_it_is_the_only_server() {
         for (server_status, expected, state) in [
             (
                 LspServerStatus::Error,
@@ -329,6 +342,32 @@ mod tests {
             );
             assert!(text.contains(expected), "got {text:?}");
             assert_eq!(got, state);
+        }
+    }
+
+    /// A universal server serves every buffer in the session, so its trouble
+    /// must not paint over a language server that is working: one broken
+    /// `universal_lsp` entry would otherwise read as `LSP (error)` on every
+    /// file in the editor.
+    #[test]
+    fn a_universal_server_in_trouble_does_not_mask_a_working_language_server() {
+        for server_status in [LspServerStatus::Error, LspServerStatus::Unresponsive] {
+            let mut statuses = status("rust", "rust-analyzer", LspServerStatus::Running);
+            statuses.insert(
+                (UNIVERSAL_LABEL.to_string(), "codebook-lsp".to_string()),
+                server_status,
+            );
+            let (text, state) = compose_lsp_status(
+                "rust",
+                None,
+                &HashMap::new(),
+                &statuses,
+                &configured_for("rust", "rust-analyzer"),
+                &HashSet::new(),
+                true,
+            );
+            assert!(text.contains("LSP (on)"), "got {text:?}");
+            assert_eq!(state, LspIndicatorState::On);
         }
     }
 

@@ -430,6 +430,17 @@ pub struct ServerHandle {
 }
 
 impl ServerHandle {
+    /// Whether this handle is one of `language`'s own servers.
+    ///
+    /// A universal server serves every language and is nobody's per-language
+    /// server, so an operation on one language — stop it, restart it, it
+    /// crashed — has to leave it alone. `LanguageScope::accepts` says yes for
+    /// a universal server, which is the right answer for routing a document
+    /// to it and the wrong one for taking a language's servers away (#3970).
+    fn is_server_for(&self, language: &str) -> bool {
+        !self.handle.scope().is_universal() && self.handle.scope().accepts(language)
+    }
+
     /// Check if this server has the actual capability for a feature.
     ///
     /// Checks the server's reported capabilities (from the `initialize` response).
@@ -1584,14 +1595,10 @@ impl LspManager {
     ///
     /// Returns a message describing the action taken (for UI notification)
     pub fn handle_server_crash(&mut self, language: &str, server_name: &str) -> String {
-        // Attached: the crash is the server's to handle (with the same
-        // backoff); this manager takes the new handles when it next asks.
-        if let Some(shared) = self.shared.clone() {
-            self.handles
-                .retain(|sh| !sh.handle.scope().accepts(language));
-            return shared.crashed(language, server_name);
-        }
-        // Check if the crashed server is a universal handle
+        // Check if the crashed server is a universal handle. Asked before the
+        // attached branch below: a workspace server runs no universal
+        // servers, so a crashed one is this manager's to deal with however
+        // its per-language servers are run (#3970).
         if self
             .handles
             .iter()
@@ -1615,6 +1622,13 @@ impl LspManager {
             }
             // Universal servers will be re-spawned on next try_spawn call
             return "Universal LSP server crashed. It will restart on next file open.".to_string();
+        }
+
+        // Attached: the crash is the server's to handle (with the same
+        // backoff); this manager takes the new handles when it next asks.
+        if let Some(shared) = self.shared.clone() {
+            self.handles.retain(|sh| !sh.is_server_for(language));
+            return shared.crashed(language, server_name);
         }
 
         // Remove all handles that accept this language (but not universal ones)
@@ -1692,8 +1706,7 @@ impl LspManager {
         if let Some(shared) = self.shared.clone() {
             let done = shared.process_pending_restarts();
             for (language, _, _) in &done {
-                self.handles
-                    .retain(|sh| !sh.handle.scope().accepts(language));
+                self.handles.retain(|sh| !sh.is_server_for(language));
             }
             return done;
         }
@@ -1751,8 +1764,7 @@ impl LspManager {
         if let Some(shared) = self.shared.clone() {
             self.disabled_languages.remove(language);
             self.allowed_languages.insert(language.to_string());
-            self.handles
-                .retain(|sh| !sh.handle.scope().accepts(language));
+            self.handles.retain(|sh| !sh.is_server_for(language));
             shared.restart(language, file_path);
             let started = self.force_spawn(language, file_path).is_some();
             return (started, format!("Restarted the {language} language server"));
@@ -2008,12 +2020,8 @@ impl LspManager {
     /// explicitly restarts it using the restart command.
     pub fn shutdown_server(&mut self, language: &str) -> bool {
         if let Some(shared) = self.shared.clone() {
-            let found = self
-                .handles
-                .iter()
-                .any(|sh| sh.handle.scope().accepts(language));
-            self.handles
-                .retain(|sh| !sh.handle.scope().accepts(language));
+            let found = self.handles.iter().any(|sh| sh.is_server_for(language));
+            self.handles.retain(|sh| !sh.is_server_for(language));
             self.disabled_languages.insert(language.to_string());
             shared.shutdown(language);
             return found;
