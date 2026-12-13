@@ -859,21 +859,26 @@ fn card(c: &Card) -> Node<UiMsg> {
 /// control, and the wrapped description under it.
 fn card_box(c: &Card) -> Node<UiMsg> {
     let band = band_bg(c);
-    let mut content: Vec<Node<UiMsg>> = vec![control(c, &band)];
-    if let Some(d) = description(c) {
-        content.push(d);
-    }
-    let mut body = col().w(Sizing::Flex(1)).children(content);
     // The `(Inherited)` badge and the `[Inherit]` and `[Reset]` buttons sit
-    // at the right end of the control's *first* row — over a control that
-    // may be many rows tall, so they are a one-row layer over the top of the
-    // column rather than a sibling in it. Last in the stack, which is first
-    // at a point.
-    if let Some(a) = &c.affordance {
-        body = stack()
-            .w(Sizing::Flex(1))
-            .children([body, affordance(c.index, a, &band)]);
-    }
+    // at the right of the description's first row, which rewraps around
+    // them. The control's row has no room to give: its value is aligned to
+    // the page's longest label, so at a narrow width it already reaches the
+    // card's edge. Laid over that row, they hid the value and took the
+    // clicks meant for it. Only a setting with no description puts them
+    // beside its control.
+    let content: Vec<Node<UiMsg>> = match (description(c), &c.affordance) {
+        (Some(d), Some(a)) => vec![
+            control(c, &band),
+            row().children([d, affordance(c.index, a, "ui.popup_bg")]),
+        ],
+        (Some(d), None) => vec![control(c, &band), d],
+        (None, Some(a)) => vec![row().children([
+            col().w(Sizing::Flex(1)).child(control(c, &band)),
+            affordance(c.index, a, &band),
+        ])],
+        (None, None) => vec![control(c, &band)],
+    };
+    let body = col().w(Sizing::Flex(1)).children(content);
     let inner = row().children([gutter(c, &band), body]);
     match c.bordered {
         // Rounded, as `render_setting_item_pure` drew it: "subdued colour for
@@ -1075,21 +1080,23 @@ fn description(c: &Card) -> Option<Node<UiMsg>> {
     if body.is_empty() {
         return None;
     }
-    Some(
-        row().children([
-            text(body)
-                .theme(pair("editor.line_number_fg", "ui.popup_bg"))
-                .wrap()
-                .w(Sizing::Flex(1)),
-            // The painter's `description_right_padding_cols`, so wrapped text does
-            // not butt against the card's right border.
-            row().w(Sizing::Cells(2)),
-        ]),
-    )
+    let text_ = text(body)
+        .theme(pair("editor.line_number_fg", "ui.popup_bg"))
+        .wrap()
+        .w(Sizing::Flex(1));
+    Some(match c.affordance {
+        // The affordance beside it brings its own margin.
+        Some(_) => row().w(Sizing::Flex(1)).child(text_),
+        // The painter's `description_right_padding_cols`, so wrapped text does
+        // not butt against the card's right border.
+        None => row()
+            .w(Sizing::Flex(1))
+            .children([text_, row().w(Sizing::Cells(2))]),
+    })
 }
 
-/// `(Inherited)`, `[Inherit]` or `[Reset]`, flush right on the control's
-/// first row.
+/// `(Inherited)`, `[Inherit]` or `[Reset]`, with a column of margin each
+/// side, on a row of its own background (`band`).
 fn affordance(idx: usize, a: &Affordance, band: &str) -> Node<UiMsg> {
     let button = |label: &String, hovered: bool, press: UiFact, hover: UiFact| {
         let theme = match hovered {
@@ -1127,13 +1134,13 @@ fn affordance(idx: usize, a: &Affordance, band: &str) -> Node<UiMsg> {
         ),
     };
     row().h(Sizing::Cells(1)).children([
-        row().w(Sizing::Flex(1)).pointer_mode(PointerMode::Ignore),
+        // A column between it and the control's row, and the painter's
+        // trailing column so it is not flush against the border — both in
+        // the band's own background, which the control's row is drawn in.
+        text(" ")
+            .theme(pair("editor.line_number_fg", band))
+            .pointer_mode(PointerMode::Ignore),
         node,
-        // The painter's trailing column, so the affordance is not flush
-        // against the border — and it carries the band's own background,
-        // because it lies *over* the control. Left transparent it showed one
-        // column of whatever the control had painted there, which on a narrow
-        // card is the middle of a value: "Default Language  (Inherited))".
         text(" ")
             .theme(pair("editor.line_number_fg", band))
             .pointer_mode(PointerMode::Ignore),
@@ -1428,13 +1435,14 @@ pub struct Card {
     pub hovered: bool,
     /// It has an unsaved change.
     pub dirty: bool,
-    /// What it offers at the right of its first row.
+    /// What it offers at the right of its description's first row.
     pub affordance: Option<Affordance>,
     /// Whether the card draws its box. The flat style drops it.
     pub bordered: bool,
 }
 
-/// What a setting offers at the right of its first row.
+/// What a setting offers at the right of its description's first row (of
+/// its control's, when it has no description).
 #[derive(Clone, Debug, PartialEq)]
 pub enum Affordance {
     /// `(Inherited)` — a label on a nullable value that is already unset.
