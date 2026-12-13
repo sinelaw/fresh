@@ -12,10 +12,11 @@ import { byteLength as utf8Length, wrapToWidth } from "./lib/text.ts";
 import {
   charToByte, DOC_NS, expandListIndent, fenceLanguages, getFenceLanguage, isCodeRegion, lineText, sourceColumns,
 } from "./markdown_compose/lines.ts";
+import { abcMarks, abcTranslation } from "./markdown_compose/abc.ts";
 import { createTrustNotice, type NoticeLine } from "./markdown_compose/trust.ts";
 import { createTypstDialect } from "./markdown_compose/typst.ts";
 import type {
-  Dialect, InlineSpan, LineInfoLike, ListLineInfo, ParsedBlock, QuoteRun, RegionLine, TableLine,
+  Dialect, InlineSpan, LineInfoLike, ListLineInfo, ParsedBlock, QuoteRun, RegionLine, TableLine, TextRange,
 } from "./markdown_compose/types.ts";
 
 const editor = getEditor();
@@ -139,6 +140,62 @@ function isComposing(bufferId: number): boolean {
 function composeCursor(bufferId: number): number | null {
   if (editor.getActiveBufferId() !== bufferId || !isComposing(bufferId)) return null;
   return editor.getCursorPosition();
+}
+
+/**
+ * What the cursors of the pane with the keyboard are on, in a block whose
+ * text is `bodyLines`, for a picture that shows it (`{selection}`): the
+ * block edited in the compose pane, its picture under its code, or in dual
+ * mode's source pane, its picture in the compose pane. Each selection, as
+ * far as it is in the block; for a cursor with none, the word it is in or
+ * just after (text between spaces), or with `byChar` the character it is on
+ * or just after (ABC writes a beam of notes as one word). None while another
+ * file has the keyboard.
+ */
+function cursorMarks(bufferId: number, bodyLines: LineInfoLike[], byChar = false): TextRange[] {
+  if (bodyLines.length === 0 || editor.getActiveBufferId() !== bufferId) return [];
+  const lines = bodyLines.map((l) => ({ start: l.byte_start, chars: [...l.content.replace(/\r?\n$/, "")] }));
+  const lineEnd = (i: number) => lines[i].start + utf8Length(lines[i].chars.join(""));
+  const bodyStart = lines[0].start;
+  const bodyEnd = lineEnd(lines.length - 1);
+  // The line and character a byte offset in the block's text is at.
+  const at = (byte: number): [number, number] => {
+    let i = lines.length - 1;
+    while (i > 0 && byte < lines[i].start) i--;
+    let b = lines[i].start;
+    let c = 0;
+    while (c < lines[i].chars.length && b < byte) b += utf8Length(lines[i].chars[c++]);
+    return [i, c];
+  };
+  const isWord = (ch: string | undefined) => ch !== undefined && !/\s/.test(ch);
+  const marks: TextRange[] = [];
+  for (const cursor of editor.getAllCursors()) {
+    const sel = cursor.selection;
+    if (sel && sel.end > sel.start) {
+      const from = Math.max(sel.start, bodyStart);
+      const to = Math.min(sel.end, bodyEnd);
+      if (from >= to) continue;
+      const [startLine, startChar] = at(from);
+      const [endLine, endChar] = at(to);
+      marks.push({ startLine, startChar, endLine, endChar });
+      continue;
+    }
+    if (cursor.position < bodyStart || cursor.position > bodyEnd) continue;
+    const [line, char] = at(cursor.position);
+    const chars = lines[line].chars;
+    const k = isWord(chars[char]) ? char : isWord(chars[char - 1]) ? char - 1 : -1;
+    if (k < 0) continue;
+    if (byChar) {
+      marks.push({ startLine: line, startChar: k, endLine: line, endChar: k + 1 });
+      continue;
+    }
+    let start = k;
+    while (isWord(chars[start - 1])) start--;
+    let end = k + 1;
+    while (isWord(chars[end])) end++;
+    marks.push({ startLine: line, startChar: start, endLine: line, endChar: end });
+  }
+  return marks;
 }
 
 // Helper: check whether ANY split showing this buffer has compose mode.
@@ -375,6 +432,16 @@ const fenceEditArmed = new Set<number>();
 // redraw the view on every key.
 const pictureEditArmed = new Set<number>();
 
+/** The picture the block whose opening line starts at `start` last showed,
+ * whatever its language (`lastBlockPictures`). */
+function lastPictureAt(bufferId: number, start: number): Picture | undefined {
+  for (const [place, picture] of lastBlockPictures) {
+    const [buffer, , at] = place.split("\u0000");
+    if (Number(buffer) === bufferId && Number(at) === start) return picture;
+  }
+  return undefined;
+}
+
 /** Whether `at` is inside a block last drawn as a picture. */
 function inPictureBlock(bufferId: number, at: number): boolean {
   return (specialBlockRangesByBuffer.get(bufferId) ?? []).some((r) => r.picture && at >= r.start && at < r.end);
@@ -606,9 +673,14 @@ type Tool = {
   template?: string;
   output: "text" | "png" | "kitty" | "check";
   requires: string[];
-  /** A check tool that is a language server, kept running, and how it is
-   * asked for a document's diagnostics (see "Checks by a language server"). */
-  server?: ServerKind;
+  /** A program kept running: for a check tool, a language server and how it
+   * is asked for a document's diagnostics (see "Checks by a language
+   * server"); for a png tool, a LilyPond session (see "Pictures by a
+   * kept-running LilyPond"). */
+  server?: ServerKind | "lilypond";
+  /** "abc": the block is ABC notation, given to the tool translated to
+   * LilyPond (see "ABC notation, translated to LilyPond"). */
+  translate?: "abc";
   /** An old `renderers` entry: a png tool is given `{file}` and `{out}` as
    * whole paths and run where Fresh runs, as it was (a script that changes
    * directory still finds them). */
@@ -636,6 +708,41 @@ const TEX_PREAMBLE = [
   "\\usepackage{amsmath,amssymb,array,xcolor}",
   "\\definecolor{fg}{HTML}{{theme_fg}}",
   "\\definecolor{bg}{HTML}{{theme_bg}}",
+];
+
+// LilyPond: the block's music engraved, every part of it in the theme's text
+// color, and the parts written in the text under the cursors and
+// selections in its keyword color. Each part's color is chosen by where
+// in the block's text the music it belongs to is written (its `origin`): a
+// note's head, and the stem, flag and dots that follow from it, by the
+// note's; a slur or a beam by its `(` or `[`.
+const LILYPOND_TEMPLATE = [
+  "\\version \"2.24.0\"",
+  "#(define (fresh-color hex)",
+  "  (map (lambda (i) (/ (string->number (substring hex i (+ i 2)) 16) 255)) '(0 2 4)))",
+  "#(define fresh-ink (fresh-color \"{theme_fg}\"))",
+  "#(define fresh-mark-ink (fresh-color \"{theme_mark}\"))",
+  "#(define fresh-marks '({selection}))",
+  "#(define (fresh-event x)",
+  "  (cond ((ly:stream-event? x) x) ((ly:grob? x) (fresh-event (ly:grob-property x 'cause))) (else #f)))",
+  "#(define (fresh-marked? line char)",
+  "  (let loop ((m fresh-marks))",
+  "    (and (pair? m)",
+  "         (or (and (or (> line (car m)) (and (= line (car m)) (>= char (cadr m))))",
+  "                  (or (< line (caddr m)) (and (= line (caddr m)) (< char (cadddr m)))))",
+  "             (loop (cddddr m))))))",
+  "#(define (fresh-ink-engraver context)",
+  "  (make-engraver",
+  "    (acknowledgers",
+  "      ((grob-interface engraver grob source)",
+  "        (let* ((event (fresh-event (ly:grob-property grob 'cause)))",
+  "               (origin (and event (ly:event-property event 'origin #f)))",
+  "               (at (and (ly:input-location? origin) (ly:input-file-line-char-column origin))))",
+  "          (ly:grob-set-property! grob 'color",
+  "            (if (and at (fresh-marked? (cadr at) (caddr at))) fresh-mark-ink fresh-ink)))))))",
+  "\\paper { indent = 0 ragged-right = ##t tagline = ##f }",
+  "\\layout { \\context { \\Score \\consists #fresh-ink-engraver } }",
+  "{source}",
 ];
 
 /** The built-in `renderer_tools`, as the setting holds them. */
@@ -696,6 +803,23 @@ const DEFAULT_TOOLS: Record<string, Record<string, unknown>> = {
   },
   // Lean 4 checks the block, and prints what `#eval` shows and what is wrong.
   "lean": { command: "lean", args: ["--server"], output: "check", server: "lean" },
+  // LilyPond engraves the block's music, in a session kept running.
+  "lilypond": {
+    command: "lilypond",
+    args: ["--png", "-dcrop", "-dno-print-pages", "-dpixmap-format=pngalpha", "-dresolution=230", "scheme-sandbox"],
+    output: "png",
+    server: "lilypond",
+    template: LILYPOND_TEMPLATE,
+  },
+  // The same, for ABC notation: the block translated to LilyPond.
+  "abc": {
+    command: "lilypond",
+    args: ["--png", "-dcrop", "-dno-print-pages", "-dpixmap-format=pngalpha", "-dresolution=230", "scheme-sandbox"],
+    output: "png",
+    server: "lilypond",
+    translate: "abc",
+    template: LILYPOND_TEMPLATE,
+  },
   "kitten-icat": {
     command: "kitten",
     args: ["icat", "--place", "{width}x{height}@0x0", "--align", "left", "--transfer-mode=stream", "--stdin=no", "{file}"],
@@ -719,6 +843,8 @@ const DEFAULT_LANGUAGES: Record<string, Record<string, unknown>> = {
   lean: { tools: ["lean"] },
   // A Typst document's own formulas (`$ … $` on lines of their own).
   "typst-math": { tools: ["typst-math"] },
+  lilypond: { tools: ["lilypond"] },
+  abc: { tools: ["abc"] },
   [IMAGE_RENDERER]: { tools: ["kitten-icat"] },
 };
 
@@ -758,7 +884,15 @@ editor.defineConfigMap("renderer_tools", {
         "and kept running; each block is a document it is sent as it changes, and the problems and messages " +
         "it reports show under the block. \"lsp\": a server that gives a document's diagnostics on request " +
         "(LSP pull diagnostics). \"lean\": Lean's server, asked with its textDocument/waitForDiagnostics. " +
-        "Empty: the command runs once per check.",
+        "For a \"png\" tool, \"lilypond\": the command is LilyPond's scheme-sandbox, started once and kept " +
+        "running, its options giving the output's form; each drawing compiles {file} in it, and the cropped PNG " +
+        "it writes is the picture. Empty: the command runs once per drawing or check.",
+    },
+    translate: {
+      type: "string",
+      description:
+        "\"abc\": the block is ABC notation, and the tool is given it translated to LilyPond " +
+        "(with {selection} still marking what the cursors are on). Empty: the block as written.",
     },
     requires: {
       type: "string[]",
@@ -772,9 +906,13 @@ editor.defineConfigMap("renderer_tools", {
       description:
         "The text the tool is given, a line per item, {source} in it standing for the block's " +
         "(a TeX preamble around a formula, say). " +
-        "{theme_fg} and {theme_bg} are the theme's text and background colors, as six hex digits. " +
-        "{prelude} is, in a Typst document, its own definitions (its #let, #set and #show lines, " +
-        "but not its imports or what uses them), and empty elsewhere. Empty: the block's text as it is.",
+        "{theme_fg} and {theme_bg} are the theme's text and background colors, and {theme_mark} its keyword color, " +
+        "as six hex digits. {prelude} is, in a Typst document, its own definitions (its #let, #set and #show lines, " +
+        "but not its imports or what uses them), and empty elsewhere. {selection} is what the cursors of the pane " +
+        "with the keyboard are on in the block: each selection, or the word a cursor is in, as " +
+        "'line char line char' in the text the tool is given (lines from 1, characters from 0, the end left out); a " +
+        "picture using it is drawn again as they move. Put it on a line before {source}. " +
+        "Empty: the block's text as it is.",
     },
   },
   displayField: "command",
@@ -837,7 +975,11 @@ function parseTool(entry: Record<string, unknown> | undefined): Tool | null {
     ...(template !== undefined ? { template } : {}),
     output: output === "png" || output === "kitty" || output === "check" ? output : "text",
     requires: strings(entry.requires).map((r) => r.trim().toLowerCase()).filter((r) => r !== ""),
-    ...(output === "check" && (entry.server === "lsp" || entry.server === "lean") ? { server: entry.server } : {}),
+    ...((output === "check" && (entry.server === "lsp" || entry.server === "lean")) ||
+        (output === "png" && entry.server === "lilypond")
+      ? { server: entry.server }
+      : {}),
+    ...(entry.translate === "abc" ? { translate: "abc" as const } : {}),
   };
 }
 
@@ -928,32 +1070,62 @@ function configuredTools(lang: string): NamedTool[] {
   return out;
 }
 
-/** The theme's text (`fg`) or background (`bg`) color as six hex digits,
+/** The theme's text (`fg`), background (`bg`) or keyword (`mark`, which
+ * stands out from the text in every built-in theme) color as six hex digits,
  * for a tool's template: a picture drawn in the theme's colors. A theme
- * color that isn't plain RGB (the terminal's own, say) gives a light gray on
- * dark. */
-function themeHex(key: "fg" | "bg"): string {
+ * color that isn't plain RGB (the terminal's own, say) gives the dark
+ * theme's. */
+function themeHex(key: "fg" | "bg" | "mark"): string {
   const theme = editor.getConfig()?.theme;
   const data = typeof theme === "string" && theme !== ""
-    ? (editor.getThemeData(theme) as { editor?: Record<string, unknown> } | null)
+    ? (editor.getThemeData(theme) as { editor?: Record<string, unknown>; syntax?: Record<string, unknown> } | null)
     : null;
-  const rgb = data?.editor?.[key];
+  const value = key === "mark" ? data?.syntax?.keyword : data?.editor?.[key];
+  // A syntax color can come with modifiers: `{ color, modifier }`.
+  const rgb = value && typeof value === "object" && !Array.isArray(value)
+    ? (value as { color?: unknown }).color
+    : value;
   if (Array.isArray(rgb) && rgb.length >= 3 && rgb.slice(0, 3).every((c) => typeof c === "number")) {
     return (rgb.slice(0, 3) as number[])
       .map((c) => Math.max(0, Math.min(255, Math.round(c))).toString(16).padStart(2, "0"))
       .join("").toUpperCase();
   }
-  return key === "fg" ? "D4D4D4" : "1E1E1E";
+  return key === "fg" ? "D4D4D4" : key === "bg" ? "1E1E1E" : "569CD6";
 }
 
+
 /** The text `tool` is given for a block whose text is `source`: its
- * template filled in, or the text as it is. */
-function toolInput(tool: Tool, lang: string, source: string, width: number): string {
+ * template filled in, or the text as it is. `{selection}` is `marks`, where
+ * they fall in that text: `line char line char` for each, lines from 1 and
+ * characters from 0, as LilyPond counts them. */
+function toolInput(tool: Tool, lang: string, source: string, width: number, marks: TextRange[] = []): string {
+  if (tool.translate === "abc") {
+    const translated = abcTranslation(source);
+    marks = abcMarks(translated, marks);
+    source = translated.text;
+  }
   if (tool.template === undefined) return source;
-  return fillPlaceholders(tool.template, {
-    source, lang, width: String(width), theme_fg: themeHex("fg"), theme_bg: themeHex("bg"),
-    prelude: currentPrelude,
-  });
+  const values: Record<string, string> = {
+    source, lang, width: String(width),
+    theme_fg: themeHex("fg"), theme_bg: themeHex("bg"), theme_mark: themeHex("mark"),
+    prelude: currentPrelude, selection: "",
+  };
+  if (marks.length > 0) {
+    // Where the block's text starts in the template: its first line is
+    // counted from there, the others from their start.
+    const filled = fillPlaceholders(tool.template, { ...values, source: "\u0000" });
+    const at = filled.indexOf("\u0000");
+    if (at >= 0) {
+      const before = filled.slice(0, at);
+      const firstLine = before.split("\n").length;
+      const firstChar = [...before.slice(before.lastIndexOf("\n") + 1)].length;
+      const where = (line: number, char: number) => `${firstLine + line} ${line === 0 ? firstChar + char : char}`;
+      values.selection = marks
+        .map((m) => `${where(m.startLine, m.startChar)} ${where(m.endLine, m.endChar)}`)
+        .join(" ");
+    }
+  }
+  return fillPlaceholders(tool.template, values);
 }
 
 /** The `{prelude}` of the batch being decorated: what its dialect says a
@@ -970,11 +1142,14 @@ function toolKey(kind: string, lang: string, t: NamedTool, input: string, width:
 
 /** The tool that draws a fenced block of `lang` here: the first of its
  * tools that hasn't failed on this text. A png tool draws a picture at most
- * `pictureWidth` columns wide, a text tool rows `textWidth` wide. */
-function fenceTool(lang: string, source: string, pictureWidth: number, textWidth: number): NamedTool | null {
+ * `pictureWidth` columns wide, showing `marks(t)` marked, a text tool rows
+ * `textWidth` wide. */
+function fenceTool(
+  lang: string, source: string, pictureWidth: number, textWidth: number, marks: (t: NamedTool) => TextRange[],
+): NamedTool | null {
   for (const t of toolsFor(lang)) {
     if (t.tool.output === "png") {
-      const input = toolInput(t.tool, lang, source, pictureWidth);
+      const input = toolInput(t.tool, lang, source, pictureWidth, marks(t));
       if (pictureCache.get(toolKey("block", lang, t, input, pictureWidth)) !== null) return t;
     } else if (t.tool.output === "text") {
       const input = toolInput(t.tool, lang, source, textWidth);
@@ -1136,12 +1311,18 @@ let deferred = false;
 const TOOL_TIMEOUT_MS = 15_000;
 
 // A new path for a command, or a new command: try it now.
-editor.on("config_changed", () => retryUnavailableCommands());
+editor.on("config_changed", () => {
+  retryUnavailableCommands();
+  stopUnusedLilypondSessions();
+});
 
 // The folder was trusted (or no longer is): the tools that waited for it run,
 // or the drawings they made give way to the blocks' text.
 editor.on("trust_changed", () => {
-  if (!toolsMayRun()) stopLspServers();
+  if (!toolsMayRun()) {
+    stopLspServers();
+    stopLilypondSessions();
+  }
   retryUnavailableCommands();
   for (const b of editor.listBuffers()) {
     if (!isComposingInAnySplit(b.id)) continue;
@@ -1362,7 +1543,9 @@ function spin(place: string, bufferId: number): void {
 async function runCheck(
   lang: string, t: NamedTool, input: string, width: number, place = "",
 ): Promise<CheckResult | null | undefined> {
-  if (t.tool.server) return serverCheck(lang, t, t.tool.server, input, place);
+  // A check tool's server is a language server (`parseTool`).
+  const server = t.tool.server;
+  if (server === "lsp" || server === "lean") return serverCheck(lang, t, server, input, place);
   const values = { width: String(width), lang, source: input, theme_fg: themeHex("fg"), theme_bg: themeHex("bg") };
   try {
     return await withInputFile(lang, input, async (file) => {
@@ -1480,11 +1663,20 @@ function lspMessages(server: LspServer): Array<Record<string, unknown>> {
 
 registerHandler("markdown_compose_lsp_stdout", (data: { process_id: number; data: string }) => {
   const server = lspServersByPid.get(data.process_id);
-  if (!server) return;
-  server.pending += data.data;
-  for (const message of lspMessages(server)) lspHandle(server, message);
+  if (server) {
+    server.pending += data.data;
+    for (const message of lspMessages(server)) lspHandle(server, message);
+    return;
+  }
+  const session = lilypondSessionsByPid.get(data.process_id);
+  if (session) lilypondHear(session, data.data);
 });
 editor.on("onProcessStdout", "markdown_compose_lsp_stdout");
+registerHandler("markdown_compose_session_stderr", (data: { process_id: number; data: string }) => {
+  const session = lilypondSessionsByPid.get(data.process_id);
+  if (session) session.said = (session.said + data.data).slice(-LILYPOND_SAID_MAX);
+});
+editor.on("onProcessStderr", "markdown_compose_session_stderr");
 
 function lspHandle(server: LspServer, message: Record<string, unknown>): void {
   const method = typeof message.method === "string" ? message.method : null;
@@ -1613,6 +1805,182 @@ async function serverCheck(
 /** Stops every language server (the folder is no longer trusted). */
 function stopLspServers(): void {
   for (const server of lspServers.values()) void server.handle.kill();
+}
+
+// -----------------------------------------------------------------------------
+// Pictures by a kept-running LilyPond (`server: "lilypond"`)
+// -----------------------------------------------------------------------------
+//
+// LilyPond spends about two seconds starting (loading Guile, its Scheme and
+// its fonts) and a fraction of one engraving a block. A png tool with
+// `server: "lilypond"` is LilyPond's Scheme sandbox (`scheme-sandbox`), run
+// with the tool's options (`--png`, `-dcrop`, …) once and kept running; each
+// drawing is the block's file compiled in it. The tool's options give the
+// output its form: the picture is the cropped PNG LilyPond writes, moved to
+// `{out}`. A drawing ends when the session says so, with a line of its own
+// after the compile returns: `\u0001<id> ok` or `\u0001<id> fail`.
+
+/** Compiles `file` in `dir` and moves the cropped PNG it makes to `out`;
+ * says `\u0001<id> ok`, or `\u0001<id> fail` when the file has errors or no
+ * picture came of it. Each file is compiled in a module of its own, as when
+ * LilyPond is given several files. */
+const LILYPOND_DRIVER = `
+(define (fresh-draw id dir file out)
+  (let ((ok (catch #t
+              (lambda ()
+                (chdir dir)
+                (ly:parse-file file)
+                (let* ((dot (string-rindex file #\\.))
+                       (png (string-append (if dot (substring file 0 dot) file) ".cropped.png")))
+                  (and (file-exists? png) (begin (rename-file png out) #t))))
+              (lambda args #f))))
+    (display (string-append "\\n\\x01" (number->string id) (if ok " ok" " fail") "\\n"))
+    (force-output)))
+(display "\\n\\x010 ok\\n")
+(force-output)
+`;
+
+/** How much of what a session last printed to stderr is kept, for saying
+ * why a drawing failed. */
+const LILYPOND_SAID_MAX = 4000;
+
+type LilyPondSession = {
+  pid: number;
+  handle: ProcessHandle<BackgroundProcessResult>;
+  /** What it printed that isn't a whole line yet. */
+  pending: string;
+  /** What it printed to stderr lately (LilyPond's messages). */
+  said: string;
+  nextId: number;
+  /** Drawings waiting on their line: true for ok, false for fail or the
+   * session ending. */
+  jobs: Map<number, (ok: boolean) => void>;
+  /** Said `\u0001 0 ok`: the driver is loaded. */
+  ready: Promise<boolean>;
+  /** The drawings, one after another. */
+  queue: Promise<unknown>;
+  /** Not ended: a drawing queued behind one that stopped it is drawn by the
+   * next session. */
+  alive: boolean;
+};
+
+/** How long LilyPond may take to start: the first run on a computer also
+ * builds its font cache. */
+const LILYPOND_START_TIMEOUT_MS = 90_000;
+
+/** A drawing the session ended before (`lilypondDraw`): asked for again. */
+class LilyPondSessionLost extends Error {}
+
+/** Running sessions by command line. */
+const lilypondSessions = new Map<string, LilyPondSession>();
+/** By process id, for their output. */
+const lilypondSessionsByPid = new Map<number, LilyPondSession>();
+
+/** A session's stdout: the lines that end its drawings. */
+function lilypondHear(session: LilyPondSession, text: string): void {
+  session.pending += text;
+  const done = /\u0001(\d+) (ok|fail)\n/g;
+  let end = 0;
+  for (let m = done.exec(session.pending); m !== null; m = done.exec(session.pending)) {
+    const id = Number(m[1]);
+    const job = session.jobs.get(id);
+    session.jobs.delete(id);
+    job?.(m[2] === "ok");
+    end = done.lastIndex;
+  }
+  // Keep what may be the start of a line not whole yet.
+  const open = session.pending.lastIndexOf("\u0001");
+  session.pending = open >= end ? session.pending.slice(open) : "";
+}
+
+/** `t`'s session, started if it isn't running. Throws `ToolNotRun` when it
+ * can't be started. */
+function lilypondSession(t: NamedTool): LilyPondSession {
+  const key = [t.tool.command, ...t.tool.args].join("\u0000");
+  const running = lilypondSessions.get(key);
+  if (running) return running;
+  let handle: ProcessHandle<BackgroundProcessResult>;
+  try {
+    handle = editor.spawnBackgroundProcess(t.tool.command, t.tool.args, "", true);
+  } catch (e) {
+    throw new ToolNotRun(String(e), t.tool.command);
+  }
+  const session: LilyPondSession = {
+    pid: handle.processId, handle, pending: "", said: "", nextId: 1, jobs: new Map(),
+    ready: Promise.resolve(false), queue: Promise.resolve(), alive: true,
+  };
+  lilypondSessions.set(key, session);
+  lilypondSessionsByPid.set(session.pid, session);
+  const exited = handle.result.then(() => {
+    session.alive = false;
+    lilypondSessions.delete(key);
+    lilypondSessionsByPid.delete(session.pid);
+    for (const job of session.jobs.values()) job(false);
+    session.jobs.clear();
+  });
+  session.ready = Promise.race([
+    new Promise<boolean>((resolve) => {
+      session.jobs.set(0, resolve);
+      editor.writeProcessStdin(session.pid, LILYPOND_DRIVER);
+    }),
+    exited.then(() => false),
+    editor.delay(LILYPOND_START_TIMEOUT_MS).then(() => false),
+  ]);
+  void session.ready.then((ok) => {
+    if (!ok) void handle.kill();
+  });
+  return session;
+}
+
+/** A Scheme string of `text`. */
+function schemeString(text: string): string {
+  return `"${text.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
+}
+
+/** Draws `file` (in `dir`) to `out` with `t`'s LilyPond session, as
+ * `runToolSteps` would with its command: throws `ToolNotRun` when the
+ * session can't be started, an `Error` when the drawing fails. */
+async function lilypondDraw(t: NamedTool, dir: string, file: string, out: string): Promise<void> {
+  const session = lilypondSession(t);
+  if (!(await session.ready)) {
+    throw new ToolNotRun(`${session.said.trim() || "did not start"}`, t.tool.command);
+  }
+  // One drawing at a time: each waits for the one before.
+  const drawn = session.queue.then(() => {
+    if (!session.alive) return false;
+    const id = session.nextId++;
+    session.said = "";
+    const finished = new Promise<boolean>((resolve) => session.jobs.set(id, resolve));
+    editor.writeProcessStdin(
+      session.pid, `(fresh-draw ${id} ${schemeString(dir)} ${schemeString(file)} ${schemeString(out)})\n`,
+    );
+    return Promise.race([finished, editor.delay(TOOL_TIMEOUT_MS).then(() => null)]);
+  });
+  session.queue = drawn;
+  const ok = await drawn;
+  if (ok === null) {
+    void session.handle.kill();
+    throw new Error(`${t.tool.command} took over ${TOOL_TIMEOUT_MS} ms; stopped`);
+  }
+  if (!ok && !session.alive) throw new LilyPondSessionLost(`${t.tool.command} ended before drawing it`);
+  if (!ok) throw new Error(`${t.tool.command}: ${session.said.trim() || "no picture"}`);
+}
+
+/** The sessions of LilyPond command lines no tool has now (the tool
+ * changed or went), stopped. */
+function stopUnusedLilypondSessions(): void {
+  const used = new Set<string>();
+  for (const tool of toolTable().tools.values()) {
+    if (tool.server === "lilypond") used.add([tool.command, ...tool.args].join("\u0000"));
+  }
+  for (const [key, session] of lilypondSessions) {
+    if (!used.has(key)) void session.handle.kill();
+  }
+}
+
+/** Stops every LilyPond session (the folder is no longer trusted). */
+function stopLilypondSessions(): void {
+  for (const session of lilypondSessions.values()) void session.handle.kill();
 }
 
 /** `text` in rows at most `width` columns, a long line carried on to the next
@@ -1781,6 +2149,25 @@ function forgetPictures(): void {
   lastBlockPictures.clear();
 }
 
+/** Drawings asked for again after their LilyPond session ended under them
+ * (`LilyPondSessionLost`): only once, in case it is the drawing that ends it. */
+const lostOnce = new Set<string>();
+
+/** Room in the pictures cache for another: the oldest it holds let go of,
+ * but not the ones being drawn or a block's last picture (still shown, and
+ * shown again while its next is drawn). A picture that follows the cursor
+ * is drawn for each place it moves to, so the cache fills fast. */
+function makeRoomForPicture(): void {
+  if (pictureCache.size < PICTURE_CACHE_LIMIT) return;
+  const shown = new Set<Picture>(lastBlockPictures.values());
+  for (const [key, entry] of pictureCache) {
+    if (pictureCache.size < PICTURE_CACHE_LIMIT * 0.75) break;
+    if (entry instanceof Pending || (entry !== null && shown.has(entry))) continue;
+    if (entry !== null) editor.releaseProgramImage(entry.handle);
+    pictureCache.delete(key);
+  }
+}
+
 /** The pictures of image file `path` let go of, so the next drawing of
  * its lines captures it again. */
 function forgetPicturesOf(path: string): void {
@@ -1911,7 +2298,7 @@ function picture(bufferId: number, path: string, width: number): Picture | null 
   const key = [tool?.command ?? "", inProcess ? "in-process" : args.join("\u0001"), path, String(width)].join("\u0000");
   const hit = pictureCache.get(key);
   if (hit !== undefined) return hit instanceof Pending ? null : hit;
-  if (pictureCache.size >= PICTURE_CACHE_LIMIT) forgetPictures();
+  makeRoomForPicture();
   const request = new Pending();
   pictureCache.set(key, request);
   // No file there: no picture (asked before it is read or a program run on it).
@@ -2029,7 +2416,7 @@ async function drainPictureQueue(place: string): Promise<void> {
       const job = queue.next;
       queue.next = null;
       if (!job || pictureCache.has(job.key)) continue;
-      if (pictureCache.size >= PICTURE_CACHE_LIMIT) forgetPictures();
+      makeRoomForPicture();
       pictureCache.set(job.key, new Pending());
       running++;
       try {
@@ -2060,10 +2447,11 @@ async function drainPictureQueue(place: string): Promise<void> {
  * program in a terminal. */
 function blockPicture(
   lang: string, t: NamedTool, source: string, width: number, bufferId: number | null, place: string,
+  marks: TextRange[] = [],
 ): Picture | null {
   const tool = t.tool;
   if (tool.output !== "png") return null;
-  const toolText = toolInput(tool, lang, source, width);
+  const toolText = toolInput(tool, lang, source, width, marks);
   const key = toolKey("block", lang, t, toolText, width);
   const hit = pictureCache.get(key);
   if (hit !== undefined) return hit instanceof Pending ? null : hit;
@@ -2080,7 +2468,8 @@ function blockPicture(
       file: tool.legacy ? file : input, out: tool.legacy ? out : `${name}.png`,
     };
     if (!(await editor.replaceFile(editor.localPath(file), toolText))) throw new Error(`cannot write ${file}`);
-    await runToolSteps(tool, values, tool.legacy ? undefined : dir);
+    if (tool.server === "lilypond") await lilypondDraw(t, dir, values.file, values.out);
+    else await runToolSteps(tool, values, tool.legacy ? undefined : dir);
     return await editor.loadImageFile(out, width, BLOCK_PICTURE_MAX_ROWS);
   });
   queue.next = {
@@ -2090,6 +2479,17 @@ function blockPicture(
       try {
         const drawn = await draw();
         pictureCache.set(key, drawn);
+        // The block's picture from now on, until a newer one is drawn: while
+        // its source is typed, the text it shows has always moved on by the
+        // time a drawing is done, and the picture of what was typed so far
+        // is what it should show, not its code.
+        if (drawn !== null && place !== "") {
+          lastBlockPictures.delete(place);
+          lastBlockPictures.set(place, drawn);
+          if (lastBlockPictures.size > LAST_BLOCK_PICTURES_LIMIT) {
+            lastBlockPictures.delete(lastBlockPictures.keys().next().value!);
+          }
+        }
         editor.refreshLines(bufferId);
       } catch (e) {
         // Not run at all: forgotten, so it is asked for again once the
@@ -2099,6 +2499,13 @@ function blockPicture(
           pictureCache.delete(key);
           noteNotRun(lang, e.command, e.message);
           if (toolsFor(lang).length > 0) editor.refreshLines(bufferId);
+        } else if (e instanceof LilyPondSessionLost && !lostOnce.has(key)) {
+          // The session ended under it, stopped by the drawing before it:
+          // asked for once more, from a new one.
+          if (lostOnce.size >= PICTURE_CACHE_LIMIT) lostOnce.clear();
+          lostOnce.add(key);
+          pictureCache.delete(key);
+          editor.refreshLines(bufferId);
         } else {
           pictureCache.set(key, null);
           if (hasLaterTool(lang, t)) editor.refreshLines(bufferId);
@@ -2115,7 +2522,7 @@ function blockPicture(
  * `{width}`, …), each replaced by its value as it is — a `$` in the source
  * is not a pattern. One with no value here is left as written. */
 function fillPlaceholders(arg: string, values: Record<string, string>): string {
-  return arg.replace(/\{(file|width|height|lang|source|out|dir|name|theme_fg|theme_bg|prelude)\}/g,
+  return arg.replace(/\{(file|width|height|lang|source|out|dir|name|theme_fg|theme_bg|theme_mark|prelude|selection)\}/g,
     (m, name: string) => values[name] ?? m);
 }
 
@@ -2370,7 +2777,9 @@ function drawBlockRow(
   addComposeOverlay(bufferId, "md-emphasis", start, end, style);
 }
 
-type BlockRange = { start: number; end: number; picture?: boolean };
+/** `follows`: a picture its tool draws again as the cursors and selections
+ * move in the block (a template with `{selection}`). */
+type BlockRange = { start: number; end: number; picture?: boolean; follows?: boolean };
 type StrayLine = { line: LineInfoLike; range: BlockRange; picture?: Picture };
 
 /** A line's place in a block drawn as a picture: in a fenced code block
@@ -2398,22 +2807,19 @@ function pictureLineRole(line: LineInfoLike): RegionLine | null {
  * Only while the batch agrees the block is still that picture: no line of it
  * is part of a block found in the batch, they are all code, none but the
  * first opens a block and nothing follows a close, and an opening fence in
- * the batch still has a picture tool and the picture last drawn there. Otherwise the range is
- * dropped and its lines render as what they now are.
- *
- * A block the compose cursor is in shows its source (`waiting`), as the full
- * pass shows it.
+ * the batch still has a picture tool, and the block a picture last drawn.
+ * Otherwise the range is dropped and its lines render as what they now are.
+ * The picture goes with the closing line, under which it is placed; a cursor
+ * in the block shows its lines over it, as in the full pass.
  */
 function strayPictureLines(
   bufferId: number,
   lines: LineInfoLike[],
   foundBlocks: Array<{ openLine: LineInfoLike; closeLine: LineInfoLike; bodyLines: LineInfoLike[] }>,
-  cursorAt: number | null,
-): { strays: StrayLine[]; waiting: BlockRange[] } {
+): StrayLine[] {
   const strays: StrayLine[] = [];
-  const waiting: BlockRange[] = [];
   const pictures = (specialBlockRangesByBuffer.get(bufferId) ?? []).filter((r) => r.picture);
-  if (pictures.length === 0 || lines.length === 0) return { strays, waiting };
+  if (pictures.length === 0 || lines.length === 0) return strays;
   const inBlock = new Set<number>();
   for (const sb of foundBlocks) {
     for (const l of [sb.openLine, ...sb.bodyLines, sb.closeLine]) inBlock.add(l.byte_start);
@@ -2423,13 +2829,8 @@ function strayPictureLines(
   for (const range of pictures) {
     const own = lines.filter((l) => within(l.byte_start, range));
     if (own.length === 0) continue;
-    if (cursorAt !== null && within(cursorAt, range)) {
-      waiting.push({ start: range.start, end: range.end });
-      continue;
-    }
     // The opening fence is in the batch exactly when the range starts in it.
     const opensHere = range.start >= batchStart;
-    let picture: Picture | undefined;
     if (opensHere) {
       const open = own[0];
       if (open.byte_start !== range.start || pictureLineRole(open) !== "open") continue;
@@ -2437,9 +2838,10 @@ function strayPictureLines(
         ? (open.block.kind === "math" ? "typst-math" : "typst")
         : getFenceLanguage(open.content).toLowerCase();
       if (!toolsFor(lang).some((t) => t.tool.output === "png")) continue;
-      picture = lastBlockPictures.get([bufferId, lang, range.start].join("\u0000"));
-      if (!picture) continue;
     }
+    // The picture goes under the closing line, wherever the batch starts.
+    const picture = lastPictureAt(bufferId, range.start);
+    if (!picture) continue;
     let closed = false;
     const ok = own.every((l, i) => {
       const role = pictureLineRole(l);
@@ -2449,9 +2851,9 @@ function strayPictureLines(
       return true;
     });
     if (!ok) continue;
-    own.forEach((line, i) => strays.push(opensHere && i === 0 ? { line, range, picture } : { line, range }));
+    own.forEach((line) => strays.push(pictureLineRole(line) === "close" ? { line, range, picture } : { line, range }));
   }
-  return { strays, waiting };
+  return strays;
 }
 
 /**
@@ -3805,10 +4207,68 @@ function extractTextFromTokens(tokens: ViewTokenWire[]): string {
 // ---------------------------------------------------------------------------
 
 
-/** Find all inline spans that would produce conceals in the given text. */
 /** Columns given to the math tool for an inline formula: enough that it
  * never wraps one, so its output is one row when the formula fits on one. */
 const INLINE_MATH_WIDTH = 1000;
+
+const SUPERSCRIPTS: Record<string, string> = {
+  ..."0123456789".split("").reduce((o, d, i) => ({ ...o, [d]: "⁰¹²³⁴⁵⁶⁷⁸⁹"[i] }), {}),
+  "+": "⁺", "-": "⁻", "=": "⁼", "(": "⁽", ")": "⁾",
+  a: "ᵃ", b: "ᵇ", c: "ᶜ", d: "ᵈ", e: "ᵉ", f: "ᶠ", g: "ᵍ", h: "ʰ", i: "ⁱ", j: "ʲ", k: "ᵏ",
+  l: "ˡ", m: "ᵐ", n: "ⁿ", o: "ᵒ", p: "ᵖ", r: "ʳ", s: "ˢ", t: "ᵗ", u: "ᵘ", v: "ᵛ", w: "ʷ",
+  x: "ˣ", y: "ʸ", z: "ᶻ",
+};
+const SUBSCRIPTS: Record<string, string> = {
+  ..."0123456789".split("").reduce((o, d, i) => ({ ...o, [d]: "₀₁₂₃₄₅₆₇₈₉"[i] }), {}),
+  "+": "₊", "-": "₋", "=": "₌", "(": "₍", ")": "₎",
+  a: "ₐ", e: "ₑ", h: "ₕ", i: "ᵢ", j: "ⱼ", k: "ₖ", l: "ₗ", m: "ₘ", n: "ₙ", o: "ₒ",
+  p: "ₚ", r: "ᵣ", s: "ₛ", t: "ₜ", u: "ᵤ", v: "ᵥ", x: "ₓ",
+};
+
+/**
+ * A formula of plain characters with superscripts and subscripts, such as
+ * `V^4_3`, `x^{n+1}` or `a_i`, written on one row with Unicode's
+ * superscript and subscript characters: `V⁴₃`, `xⁿ⁺¹`, `aᵢ`. Null when it
+ * has anything else (a command, a fraction) or a script character with no
+ * such form (Unicode has no superscript q, and few subscript letters),
+ * and when it has no script at all: such a formula is shown as written.
+ */
+function unicodeScripts(formula: string): string | null {
+  if (!/[\^_]/.test(formula)) return null;
+  let out = "";
+  let i = 0;
+  while (i < formula.length) {
+    const c = formula[i];
+    if (c === "^" || c === "_") {
+      let script: string;
+      if (formula[i + 1] === "{") {
+        const close = formula.indexOf("}", i + 2);
+        if (close < 0) return null;
+        script = formula.slice(i + 2, close);
+        i = close + 1;
+      } else {
+        script = formula[i + 1] ?? "";
+        i += 2;
+      }
+      if (script.trim() === "") return null;
+      const map = c === "^" ? SUPERSCRIPTS : SUBSCRIPTS;
+      for (const s of script) {
+        if (s === " ") continue;
+        const mapped = map[s];
+        if (mapped === undefined) return null;
+        out += mapped;
+      }
+    } else if (/[A-Za-z0-9 +\-=()<>,.;:!|/'*]/.test(c)) {
+      out += c;
+      i += 1;
+    } else {
+      return null;
+    }
+  }
+  return out;
+}
+
+/** Find all inline spans that would produce conceals in the given text. */
 
 /**
  * `bufferId` is the buffer to redraw when the math tool's drawing of an
@@ -3831,8 +4291,11 @@ function markdownInlineSpans(text: string, bufferId: number | null = null): Inli
     mathSpanCharRanges.push([ms, me]);
     // The tool's drawing replaces the formula when it is one row; otherwise
     // the source stays, still styled (and still kept from emphasis) as math.
+    // A formula the tool can't draw on one row (`V^4_3` stacks its scripts),
+    // or that no tool draws, is written with Unicode's superscripts and
+    // subscripts when it has nothing else.
     const rows = externalRows("math", formula, INLINE_MATH_WIDTH, bufferId);
-    const drawn = rows !== null && rows.length === 1 ? rows[0].text.trim() : null;
+    const drawn = rows !== null && rows.length === 1 ? rows[0].text.trim() : unicodeScripts(formula);
     spans.push({
       type: 'math',
       matchStart: ms, matchEnd: me,
@@ -5875,6 +6338,8 @@ editor.on("lines_changed", (data) => {
     rows?: ToolRow[];
     // Or, from an `output: "png"` tool, its picture: shown in the block's place.
     picture?: Picture;
+    // The picture shows what the cursors are on (`{selection}`).
+    follows?: boolean;
     // The program that drew it, for the frame's title.
     toolName?: string;
     // The text the tool is given, when it is not the block's body: a block
@@ -5990,9 +6455,10 @@ editor.on("lines_changed", (data) => {
     // Only a block its tool has drawn is drawn here; any other is left to
     // render as what it is in the source — a code block, or lines of text —
     // and is picked up when the tool's output arrives and the lines redraw.
-    // A block the cursor is in shows its source whatever the tool draws, so
-    // no tool is started for it: editing a diagram does not run one per
-    // keystroke. It is drawn when the cursor leaves.
+    // A block the cursor is in shows its source: a tool drawing text is
+    // not started for it, so editing a diagram does not run one per
+    // keystroke, and it is drawn when the cursor leaves; a picture is drawn
+    // under it, the latest text next once a drawing is done.
     const cursorAt = composeCursor(data.buffer_id);
     const drawnBlocks = specialBlocks.filter((sb) => {
       const innerWidth = codeInnerWidth(Math.max(4, measure - sb.blockIndent));
@@ -6029,8 +6495,13 @@ editor.on("lines_changed", (data) => {
         }
       }
       const pictureWidth = Math.max(4, measure - sb.blockIndent);
+      // A picture that shows what the cursors are on is drawn again as
+      // they move (see the cursor_moved hook).
+      const follows = (c: NamedTool) => c.tool.template?.includes("{selection}") === true;
+      const marksFor = (c: NamedTool) =>
+        follows(c) ? cursorMarks(data.buffer_id, sb.bodyLines, c.tool.translate === "abc") : [];
       const t = sb.kind === "fence"
-        ? fenceTool(sb.lang, source, pictureWidth, innerWidth)
+        ? fenceTool(sb.lang, source, pictureWidth, innerWidth, marksFor)
         : textTool("math", source, innerWidth);
       if (t) sb.toolName = commandName(t.tool.command);
       const place = [data.buffer_id, sb.lang, start].join("\u0000");
@@ -6039,7 +6510,7 @@ editor.on("lines_changed", (data) => {
       // does where the picture tool is the only one, rather than the block
       // turning to code and to the next tool's text until the line is whole.
       const kept = sb.kind === "fence" && t?.tool.output !== "png" ? lastBlockPictures.get(place) : undefined;
-      if (kept && !cursorIn && failedPictureToolBefore(sb.lang, t)) {
+      if (kept && failedPictureToolBefore(sb.lang, t)) {
         sb.picture = kept;
         sb.rows = [];
         return true;
@@ -6051,13 +6522,10 @@ editor.on("lines_changed", (data) => {
         return false;
       }
       if (t?.tool.output === "png") {
-        // A picture can't show the source over it, so a block the cursor is
-        // in is left as code, and drawn again when the cursor leaves.
-        if (cursorIn) {
-          waitingRanges.push({ start, end });
-          return false;
-        }
-        let drawn = blockPicture(sb.lang, t, source, pictureWidth, data.buffer_id, place);
+        // Drawn while the cursor is in it too: its code shows, and the
+        // picture of what it says so far under it.
+        sb.follows = follows(t);
+        let drawn = blockPicture(sb.lang, t, source, pictureWidth, data.buffer_id, place, marksFor(t));
         if (drawn !== null) {
           lastBlockPictures.delete(place);
           lastBlockPictures.set(place, drawn);
@@ -6066,7 +6534,10 @@ editor.on("lines_changed", (data) => {
           }
         }
         else drawn = lastBlockPictures.get(place) ?? null;
-        if (drawn === null) return false;
+        if (drawn === null) {
+          if (cursorIn) waitingRanges.push({ start, end });
+          return false;
+        }
         sb.picture = drawn;
         sb.rows = [];
         return true;
@@ -6076,9 +6547,7 @@ editor.on("lines_changed", (data) => {
       return sb.rows !== undefined;
     });
     currentPrelude = syntax.prelude(data.buffer_id);
-    const stray = strayPictureLines(data.buffer_id, data.lines, specialBlocks, cursorAt);
-    strays = stray.strays;
-    waitingRanges.push(...stray.waiting);
+    strays = strayPictureLines(data.buffer_id, data.lines, specialBlocks);
     specialBlocks.length = 0;
     specialBlocks.push(...drawnBlocks);
 
@@ -6267,7 +6736,7 @@ editor.on("lines_changed", (data) => {
 
   // Special blocks: Mermaid diagrams and LaTeX Math blocks
   const cursorPos = composeCursor(data.buffer_id);
-  const rangesForBuf: Array<{ start: number; end: number }> = [...waitingRanges];
+  const rangesForBuf: BlockRange[] = [...waitingRanges];
 
   for (const line of data.lines) {
     const trimmed = line.content.trim();
@@ -6276,25 +6745,25 @@ editor.on("lines_changed", (data) => {
     }
   }
 
-  // As the full pass below hides a picture's lines.
+  // As the full pass below hides a picture's lines, and puts the picture
+  // under the last.
   for (const { line, range, picture } of strays) {
     const end = lineContentEndByte(line.content, line.byte_start);
-    if (picture) {
-      addComposeConceal(data.buffer_id, "md-syntax", line.byte_start, end, " ", "unless-cursor-in", range.start, range.end);
-      editor.placeProgramImage(data.buffer_id, line.byte_start, picture.handle, IMAGE_NS, true, true);
-    } else {
-      addComposeConceal(
-        data.buffer_id, "md-syntax", line.byte_start, Math.max(end, line.byte_end), null,
-        "unless-cursor-in", range.start, range.end,
-      );
-    }
+    addComposeConceal(
+      data.buffer_id, "md-syntax", line.byte_start, Math.max(end, line.byte_end), null,
+      "unless-cursor-in", range.start, range.end,
+    );
+    if (picture) editor.placeProgramImage(data.buffer_id, line.byte_start, picture.handle, IMAGE_NS, true);
     if (!rangesForBuf.includes(range)) rangesForBuf.push(range);
   }
 
   for (const sb of specialBlocks) {
     const scopeStart = sb.openLine.byte_start;
     const scopeEnd = blockScopeEnd(sb.closeLine);
-    rangesForBuf.push({ start: scopeStart, end: scopeEnd, ...(sb.picture ? { picture: true } : {}) });
+    rangesForBuf.push({
+      start: scopeStart, end: scopeEnd,
+      ...(sb.picture ? { picture: true } : {}), ...(sb.follows ? { follows: true } : {}),
+    });
 
     const blockIndent = sb.blockIndent;
     const blockMeasure = Math.max(4, measure - blockIndent);
@@ -6303,23 +6772,18 @@ editor.on("lines_changed", (data) => {
     const cursorInBlock = cursorPos !== null && cursorPos >= scopeStart && cursorPos < scopeEnd;
 
     if (sb.kind === "fence" && sb.picture) {
-      // The picture takes the block's place, as an image takes its line's:
-      // its top row is the opening fence's (a space, not nothing, keeps that
-      // row), and the other lines of the block are hidden, taking no rows.
-      const openEnd = lineContentEndByte(sb.openLine.content, sb.openLine.byte_start);
-      addComposeConceal(
-        data.buffer_id, "md-syntax", sb.openLine.byte_start, openEnd, " ",
-        "unless-cursor-in", scopeStart, scopeEnd,
-      );
-      const rest = sb.closeLine === sb.openLine ? sb.bodyLines : [...sb.bodyLines, sb.closeLine];
-      for (const line of rest) {
+      // The picture takes the block's place: the block's lines are hidden,
+      // taking no rows, and the picture is under its last. While a cursor
+      // is in the block its lines show, and the picture stays under them.
+      const lines = sb.closeLine === sb.openLine ? [sb.openLine] : [sb.openLine, ...sb.bodyLines, sb.closeLine];
+      for (const line of lines) {
         const end = lineContentEndByte(line.content, line.byte_start);
         addComposeConceal(
           data.buffer_id, "md-syntax", line.byte_start, Math.max(end, line.byte_end), null,
           "unless-cursor-in", scopeStart, scopeEnd,
         );
       }
-      editor.placeProgramImage(data.buffer_id, sb.openLine.byte_start, sb.picture.handle, IMAGE_NS, true, true);
+      editor.placeProgramImage(data.buffer_id, sb.closeLine.byte_start, sb.picture.handle, IMAGE_NS, true);
     } else if (sb.kind === "fence") {
       const rendered = { title: `${sb.lang} · ${sb.toolName ?? toolName(sb.lang)}`, lines: sb.rows! };
 
@@ -6629,14 +7093,30 @@ editor.on("buffer_modified", (data) => {
 // (Mermaid diagram with virtual lines or display math with virtual border lines).
 editor.on("cursor_moved", (data) => {
   if (!isComposingInAnySplit(data.buffer_id)) return;
-  // A cursor in a pane showing the source (dual mode's other side) does not
-  // change what the compose pane draws (see `composeCursor`).
-  if (composeCursor(data.buffer_id) === null) return;
   const ranges = specialBlockRangesByBuffer.get(data.buffer_id);
   if (!ranges || ranges.length === 0) return;
+  // A picture that shows what the cursors are on is drawn again as they
+  // move in its block, from either pane.
+  const touches = (r: BlockRange, at: number) => at >= r.start && at < r.end;
+  if (ranges.some((r) => r.follows && (touches(r, data.old_position) || touches(r, data.new_position)))) {
+    editor.refreshLines(data.buffer_id);
+    return;
+  }
+  // A cursor in a pane showing the source (dual mode's other side) does not
+  // change what the compose pane draws otherwise (see `composeCursor`).
+  if (composeCursor(data.buffer_id) === null) return;
   const oldIdx = ranges.findIndex((r) => data.old_position >= r.start && data.old_position < r.end);
   const newIdx = ranges.findIndex((r) => data.new_position >= r.start && data.new_position < r.end);
   if (oldIdx !== newIdx) {
+    editor.refreshLines(data.buffer_id);
+  }
+});
+
+// The source pane or the compose pane taking the keyboard shows, or stops
+// showing, what the source pane's cursors are on.
+editor.on("buffer_activated", (data) => {
+  if (!isComposingInAnySplit(data.buffer_id)) return;
+  if ((specialBlockRangesByBuffer.get(data.buffer_id) ?? []).some((r) => r.follows)) {
     editor.refreshLines(data.buffer_id);
   }
 });

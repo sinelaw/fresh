@@ -92,7 +92,7 @@ fn screen_has(h: &EditorTestHarness, text: &str) -> bool {
 /// with its dollars, display math as its line, a Mermaid fence as code.
 #[test]
 fn without_a_tool_math_and_diagrams_show_their_source() {
-    let md = "# Title\n\nSee $x^2$ here.\n\n$$E = mc^2$$\n\n```mermaid\ngraph TD\n    A --> B\n```\n\nTail.\n";
+    let md = "# Title\n\nSee $\\alpha^2$ here.\n\n$$E = mc^2$$\n\n```mermaid\ngraph TD\n    A --> B\n```\n\nTail.\n";
     let (mut h, _tmp) = harness_with_renderers(
         md,
         serde_json::json!({
@@ -102,11 +102,32 @@ fn without_a_tool_math_and_diagrams_show_their_source() {
     );
     run(&mut h, "Markdown: Toggle Compose");
     h.wait_until(|h| {
-        screen_has(h, "See $x^2$ here.")
+        screen_has(h, "See $\\alpha^2$ here.")
             && screen_has(h, "$$E = mc^2$$")
             && screen_has(h, "graph TD")
             && screen_has(h, "A --> B")
             && !screen_has(h, "math ·")
+    })
+    .unwrap();
+}
+
+/// With no tool, inline math of only letters, digits and signs with
+/// superscripts and subscripts is written with Unicode's script characters;
+/// a script character Unicode has no form for keeps the formula as written.
+#[test]
+fn without_a_tool_scripts_are_written_with_unicode() {
+    let md = "# Title\n\n| Bar | Harmony |\n|---|---|\n| 2 | $V^4_3$ |\n\nTerm $x^{n+1}$, $a_i$, not $x^q$.\n";
+    let (mut h, _tmp) = harness_with_renderers(
+        md,
+        serde_json::json!({
+            "math": { "command": "fresh-test-no-such-renderer", "args": ["{source}"] },
+        }),
+    );
+    run(&mut h, "Markdown: Toggle Compose");
+    h.wait_until(|h| {
+        screen_has(h, "V⁴₃")
+            && screen_has(h, "Term xⁿ⁺¹, aᵢ, not $x^q$.")
+            && !screen_has(h, "$V^4_3$")
     })
     .unwrap();
 }
@@ -518,7 +539,9 @@ printf 'RESULT 42\n'"#,
             screen_has(h, "A --> B")
                 && screen_has(h, notice)
                 && screen_has(h, "stub-mermaid")
-                && screen_has(h, "See $x^2$.")
+                // Drawn with Unicode scripts, which need no tool.
+                && screen_has(h, "See x².")
+                && !screen_has(h, "M<")
                 && !screen_has(h, "DIAGRAM")
         })
         .unwrap();
