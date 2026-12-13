@@ -1524,33 +1524,29 @@ const CHECK_REPORT_ROWS = 10;
 
 /** The rows a check's result draws under its block's divider: what the tool
  * printed (its messages naming lines of the document, whose first body line
- * is `firstLine`, 1-based, each without the lines that follow it), at most
- * `CHECK_REPORT_ROWS` of them, and the verdict. */
+ * is `firstLine`, 1-based), at most `CHECK_REPORT_ROWS` of them, and the
+ * verdict. */
 function checkReportRows(result: CheckResult, command: string, firstLine: number, width: number): ToolRow[] {
   const rows: ToolRow[] = [];
   const at = new RegExp(`${FILE_MARK}:(\\d+):(\\d+):\\s*`, "g");
   let warned = false;
-  // A server's messages come with their kind and line: a problem shows its
-  // first line (the rest is its goals and hypotheses), a message all of it.
+  // A server's messages come with their kind and line. A problem's first
+  // line is coloured by its kind, and the lines after it (the terms and
+  // types it is about, the goal) are set in under it.
   for (const m of result.messages ?? []) {
+    const lines = m.text.replace(/\s+$/, "").split("\n");
     if (m.severity === "info") {
-      for (const line of m.text.replace(/\s+$/, "").split("\n")) rows.push(...wrappedRows(line, width));
+      for (const line of lines) rows.push(...wrappedRows(line, width));
       continue;
     }
     warned ||= m.severity === "warning";
     const where = editor.t("check.line", { line: String(firstLine + m.line - 1) });
-    rows.push(...wrappedRows(`${where}: ${m.severity}: ${m.text.split("\n")[0]}`, width,
+    rows.push(...wrappedRows(`${where}: ${m.severity}: ${lines[0]}`, width,
       m.severity === "error" ? "LightRed" : "Yellow"));
+    for (const line of lines.slice(1)) rows.push(...wrappedRows(`  ${line}`, width));
   }
-  // Lines after a message about the block (Lean's goals and hypotheses, a
-  // compiler's excerpt) are its details: only the message itself is shown.
-  let inDetails = false;
   for (const raw of result.output.replace(/\r/g, "").replace(/\s+$/, "").split("\n")) {
     if (raw.trim() === "" && rows.length === 0) continue;
-    at.lastIndex = 0;
-    const located = at.test(raw);
-    if (!located && inDetails) continue;
-    inDetails = located;
     at.lastIndex = 0;
     const line = raw
       .replace(at, (_m, l: string) => `${editor.t("check.line", { line: String(firstLine + Number(l) - 1) })}: `)
