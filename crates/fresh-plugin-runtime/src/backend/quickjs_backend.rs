@@ -6494,6 +6494,22 @@ impl JsEditorApi {
             .unwrap_or_default()
     }
 
+    #[plugin_api(section = "Dialogs & Widgets")]
+    /// Whether one of this plugin's sidebar sections (`mountSidebarSection`)
+    /// is on screen: the sidebar is showing, the section is open rather than
+    /// collapsed to its header, and its scope is the active window's or
+    /// buffer's. A section can be mounted and still out of sight — the
+    /// sidebar hidden — so a command that toggles one asks this before
+    /// taking it away: there, the user wants it shown (`floatingPanelControl`
+    /// `"reveal"`). `false` for a panel that is not a mounted section.
+    pub fn is_sidebar_section_shown(&self, panel_id: u32) -> bool {
+        self.state_snapshot.read().ok().is_some_and(|s| {
+            s.sidebar_sections_shown
+                .get(&self.plugin_name)
+                .is_some_and(|ids| ids.contains(&(panel_id as u64)))
+        })
+    }
+
     #[plugin_api(section = "Modes & Keybindings")]
     /// Get the active window's editor mode (see `setEditorMode`)
     pub fn get_editor_mode(&self) -> Option<String> {

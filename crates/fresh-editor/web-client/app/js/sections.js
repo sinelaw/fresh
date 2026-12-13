@@ -35,14 +35,15 @@ import { listOf } from "./maybe.js";
 
 // What the sections ask of the page: the page itself, the widget runtime,
 // a new element for a section's panel to be drawn in (by its id), the
-// buffer that is active, the window shown, the sidebar shown, and the
-// editor given the keyboard.
+// buffer that is active, the window shown, whether the sidebar is on
+// screen, the sidebar shown, and the editor given the keyboard.
 /** type SectionsHost = {
  *   chrome: Chrome,
  *   runtime: WidgetRuntime,
  *   surface: (String) => El,
  *   activeBufferId: () => Number,
  *   windowId: () => WindowId,
+ *   sidebarShown: () => Boolean,
  *   revealSidebar: () => Undefined,
  *   focusEditor: () => Undefined,
  * } */
@@ -75,6 +76,11 @@ export class Sections {
   // The sections on screen, in order.
   /** method shown() => Section[] */
   shown() { return this.list.filter((s) => this.shows(s)); }
+
+  // Whether `s` can be seen: in scope, with the sidebar on screen
+  // (`isSidebarSectionShown`). A section here is never collapsed.
+  /** method seen(s: Section) => Boolean */
+  seen(s) { return this.shows(s) && this.host.sidebarShown(); }
 
   // Mount `spec` as plugin `plugin`'s section `id`: a new section after the
   // others, or, for one already there, a new panel in its place (its place

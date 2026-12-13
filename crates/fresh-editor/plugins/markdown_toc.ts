@@ -1,4 +1,6 @@
 /// <reference path="./lib/fresh.d.ts" />
+import { byteLength as utf8Length } from "./lib/text.ts";
+import { readTypstDocument } from "./lib/typst.ts";
 // Markdown Table of Contents Plugin
 // A "Contents" section in the sidebar, under the file explorer, listing the
 // headings of the active Markdown buffer as a tree. The selected row follows
@@ -203,18 +205,6 @@ function headingTitle(content: string): string {
     .trim();
 }
 
-/** UTF-8 byte length; positions are byte offsets, JS indices are not. */
-function utf8Length(str: string): number {
-  let n = 0;
-  for (let i = 0; i < str.length; i++) {
-    const code = str.charCodeAt(i);
-    if (code <= 0x7f) n += 1;
-    else if (code <= 0x7ff) n += 2;
-    else if (code >= 0xd800 && code <= 0xdfff) { n += 4; i++; }
-    else n += 3;
-  }
-  return n;
-}
 
 /**
  * The headings in `text`, skipping fenced code blocks.
@@ -228,43 +218,51 @@ function utf8Length(str: string): number {
  * Every heading is returned with its section extent (`endLine`, `endByte`)
  * and `hasChildren`, so the tree and the folds come from one walk.
  */
-function scanTocHeadings(text: string): TocScan {
+function scanTocHeadings(text: string, typst = false): TocScan {
   const headings: Heading[] = [];
   const lines = text.split("\n");
   // Byte offset of the end of each line (newline excluded), for `endByte`.
   const lineEnds: number[] = new Array(lines.length);
   let offset = 0;
-  let inFence = false;
-  let fenceChar = "";
-
   for (let i = 0; i < lines.length; i++) {
-    const line = lines[i];
-    const lineBytes = utf8Length(line);
-    lineEnds[i] = offset + lineBytes;
-    if (looksLikeFence(line)) {
-      const char = line.trimStart()[0];
-      if (!inFence) {
-        inFence = true;
-        fenceChar = char;
-      } else if (char === fenceChar) {
-        inFence = false;
-      }
-    } else if (!inFence) {
-      const level = headingLevel(line);
-      if (level > 0) {
-        headings.push({
-          byte: offset,
-          line: i,
-          level,
-          title: headingTitle(line),
-          hasChildren: false,
-          endLine: lines.length - 1,
-          bodyStartByte: offset + lineBytes + 1,
-          endByte: 0,
-        });
+    lineEnds[i] = offset + utf8Length(lines[i]);
+    offset = lineEnds[i] + 1; // +1 for the "\n" the split consumed
+  }
+  const heading = (line: number, level: number, title: string) => {
+    headings.push({
+      byte: line === 0 ? 0 : lineEnds[line - 1] + 1,
+      line,
+      level,
+      title,
+      hasChildren: false,
+      endLine: lines.length - 1,
+      bodyStartByte: lineEnds[line] + 1,
+      endByte: 0,
+    });
+  };
+
+  if (typst) {
+    // What hides a heading in Typst is more than a fence (a formula, a
+    // comment, a definition): the document is read as Typst reads it.
+    for (const h of readTypstDocument(text).headings) if (h.title !== "") heading(h.line, h.level, h.title);
+  } else {
+    let inFence = false;
+    let fenceChar = "";
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i];
+      if (looksLikeFence(line)) {
+        const char = line.trimStart()[0];
+        if (!inFence) {
+          inFence = true;
+          fenceChar = char;
+        } else if (char === fenceChar) {
+          inFence = false;
+        }
+      } else if (!inFence) {
+        const level = headingLevel(line);
+        if (level > 0) heading(i, level, headingTitle(line));
       }
     }
-    offset += lineBytes + 1; // +1 for the "\n" the split consumed
   }
 
   // Section extents and children: a heading's section runs to the line
@@ -371,8 +369,14 @@ let scanGeneration = 0;
 
 const RESCAN_DEBOUNCE_MS = 300;
 
+/** Whether the contents list reads files at `path`: Markdown or Typst. */
 function isMarkdownFile(path: string): boolean {
-  return path.endsWith(".md") || path.endsWith(".markdown");
+  const lower = path.toLowerCase();
+  return lower.endsWith(".md") || lower.endsWith(".markdown") || isTypstFile(path);
+}
+
+function isTypstFile(path: string): boolean {
+  return path.toLowerCase().endsWith(".typ");
 }
 
 function isComposingInAnySplit(bufferId: number): boolean {
@@ -557,7 +561,7 @@ async function rescan(bufferId: number): Promise<void> {
     return;
   }
 
-  const scan = scanTocHeadings(text);
+  const scan = scanTocHeadings(text, isTypstFile(info.path));
   // Expansion survives a rescan by key. A key is a byte offset, so an edit
   // above a heading renames it and it comes back expanded — the default —
   // while headings below the edit keep whatever the user chose.
@@ -882,6 +886,14 @@ function markdownTocToggle(): void {
   // "off" for something with no pixels on screen would need a second
   // toggle to get the outline for this buffer.
   if (mountedForActiveBuffer()) {
+    // Mounted (by `auto_open`) but out of sight — the sidebar hidden, or
+    // the section collapsed: "toggle" shows it, as for an outline that
+    // wasn't there, rather than taking away what nobody could see.
+    if (!editor.isSidebarSectionShown(PANEL_ID)) {
+      editor.floatingPanelControl(PANEL_ID, "reveal", 0);
+      editor.setStatus(editor.t("status.toc_on"));
+      return;
+    }
     unmountSection();
     editor.setStatus(editor.t("status.toc_off"));
     return;

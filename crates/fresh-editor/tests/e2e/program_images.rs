@@ -216,8 +216,7 @@ fn compose_draws_an_image_line_as_its_picture() {
         h.screen_to_string().contains("![red](red.png)") && picture_rows(h).is_empty()
     })
     .unwrap();
-    // Off it again (past the start of the next line, which compose counts
-    // as on it, as for its other markup): the picture.
+    // Off it again, a line further down: the picture.
     while !h.screen_to_string().contains("Ln 8,") {
         h.send_key(KeyCode::Down, KeyModifiers::NONE).unwrap();
     }

@@ -377,6 +377,7 @@ async function main() {
     },
     activeBufferId: () => editorPlugins.activeBufferId(),
     windowId: () => app.win.id,
+    sidebarShown: () => app.sidebarOnScreen(),
     revealSidebar: () => { if (!app.sidebarOnScreen()) app.showSidebar(true); },
     focusEditor: () => { app.focusPane(app.win.activePane); },
   });

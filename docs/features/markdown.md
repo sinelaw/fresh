@@ -7,6 +7,7 @@ Fresh edits Markdown as source, and can also show it as a rendered page — with
 - **[Dual mode](#source-compose-and-dual-mode)**: source and rendered view side by side in one tab, scrolling together.
 - **[Diagrams and math](#diagrams-and-math)**: Mermaid, LaTeX and any other code-block language drawn by an external command you choose.
 - **[Contents panel](#contents-panel)**: a heading outline in the sidebar.
+- **[Typst](#typst)**: compose mode, its drawings and the contents panel work for Typst (`.typ`) documents too.
 
 ## Smart Editing
 
@@ -71,7 +72,8 @@ Fresh comes set up for these languages. Install the programs for what you want d
 | `math` | `utftex` | [`utftex`](https://github.com/bartp5/libtexprintf) |
 | `latex`, `katex` | TeX (`tex-math`), then `utftex` | TeX Live or MiKTeX (`pdflatex`), and Poppler (`pdftocairo`) |
 | `tikz` | TeX (`tex-tikz`) | as above |
-| `typst` | `typst` | [Typst](https://github.com/typst/typst) |
+| `typst` | `typst` | [Typst](https://github.com/typst/typst) 0.13 or later |
+| `typst-math` | `typst-math` (requires `pixels`) | as above; a Typst document's own formulas (see [Typst](#typst)) |
 | `lean` | `lean`, which checks the block | [Lean 4](https://lean-lang.org/install) |
 | `image` | `kitten icat` (`kitten-icat`) | [kitty](https://sw.kovidgoyal.net/kitty/) (see [Images](#images)) |
 
@@ -97,7 +99,7 @@ Put the cursor in a drawn block to edit its source; it is drawn again when the c
 A block's text belongs to the document, and a program run on it can do whatever that text asks: Lean's `#eval` runs programs, and TeX reads files. So no program runs on a document's blocks, images or math until you trust its folder **yourself**:
 - Run **Workspace Trust…** from the command palette (or click the `{trust}` element in the status bar), choose **Trust folder & Allow Tooling**, and confirm. The blocks are drawn at once.
 - A folder Fresh trusted by itself, because it holds no project files, isn't enough: a folder of only documents is just what a downloaded one looks like. It shows **Trusted** in the status bar, and its blocks still wait.
-- Until then a block shows as code, with a line in its frame naming the program that would run, such as `lean runs once you choose to trust this folder (Workspace Trust…)`. Math stays as written, and image lines name the image.
+- Until then a block shows as code (a Typst figure or formula, as its source), and a notice at the top of the document names the programs that would run: `Not run until you trust this folder.` Click **Workspace Trust…** in it to choose. Math stays as written, and image lines name the image.
 
 See [Workspace Trust](./workspace-trust.md).
 
@@ -164,13 +166,14 @@ The arguments, `then` and the template can use these placeholders:
 
 | Placeholder | Replaced with |
 |---|---|
-| `{file}` | a file holding the block's text (its template filled in), named with the language as its extension |
+| `{file}` | a file holding the block's text (its template filled in), named with the language as its extension, in a directory of the run's own |
 | `{source}` | in a template, the block's text; in an argument, what `{file}` holds (the template filled in, where there is one) |
 | `{width}` | the number of columns available |
 | `{lang}` | the block's language, as written after the fence |
-| `{out}`, `{dir}` | for a `png` tool: the PNG to write, and the directory the tool runs in. `{file}` and `{out}` are names in `{dir}`. |
+| `{out}`, `{dir}`, `{name}` | for a `png` tool: the PNG to write, the directory the tool runs in, and the run's own name, after which `{file}` and `{out}` are named (`{out}` is `{name}.png`). `{file}` and `{out}` are names in `{dir}`. Each run has a new directory and name, removed when it is done, so a tool that writes other files, as TeX does, can name them with `{name}` (TeX's `-jobname={name}`, then `{name}.pdf`). |
 | `{height}` | for an `image` tool: the rows the picture may take (`{file}` is then the image itself) |
 | `{theme_fg}`, `{theme_bg}` | the theme's text and background colors, as six hex digits (`F8F8F2`) |
+| `{prelude}` | in a Typst document, its own definitions (see [Typst](#typst)); empty elsewhere |
 
 Changing these settings:
 - **Add a language:** use **[+] Add new** under Renderer Languages, give it the language name as written after the fence (for example `dot`), and list its tools.
@@ -221,9 +224,38 @@ Any program that prints its drawing as text works, in colour too. The colours a 
 
 A picture's pixels are drawn one for one at your terminal's cell size, so a drawing made for a larger font looks larger. Size a tool's output (a TeX `-r` resolution, Typst `--ppi`, Graphviz `-Gdpi`) to the text around it.
 
+## Typst
+
+Compose mode, dual mode and the contents panel read Typst documents (`.typ`) too, with the same commands and settings as Markdown. Compose lays out what Typst writes as markup:
+- `=` headings; `-`, `+` and `1.` items, and `/ Term: description` terms;
+- `*strong*`, `_emphasis_`, `` `raw` ``, `#strong[…]`, `#emph[…]` and `#strike[…]`;
+- `#link("url")[text]` shows its text; labels (`<intro>`) are hidden, and references (`@intro`) read as links;
+- `--`, `---`, `...` and `~` are shown as the dashes, ellipsis and space they make; a `//` comment ending a line is hidden (a comment on lines of its own is shown as written);
+- a `\` ending a line is a hard break; `#line(length: 100%)` on its own line is a rule; `#image("path")` on its own line is an [image](#images);
+- ```` ```lang ```` raw blocks are framed and highlighted in their language, like Markdown's fenced code.
+
+Typst's code is shown as written: statements such as `#set text(…)` and `#let x = …`, a call alone on its line (with a label after it, `#figure(…) <fig:a>`, or the content of a call that draws, `#rect(…)[…]`), comments on lines of their own, and every line of a call or formula that runs over several lines. A `+` item keeps its sign, since Typst numbers it when it typesets the document.
+
+With [Typst](https://github.com/typst/typst) installed, the `typst` program draws two kinds of block in their place, as [pictures](#pictures):
+- a call that makes a picture: `#figure(…)`, `#table(…)`, `#grid(…)` or a shape (`#rect`, `#circle`, …) on a line of its own, or any call whose arguments run over several lines, except those that lay out the page (`#outline`, `#pagebreak`, `#place`, …). The `typst` language's tools draw these. Nothing in a comment is drawn.
+- a formula on lines of its own, `$ … $`. The `typst-math` language's tools draw these. The built-in `typst-math` tool requires `pixels`, since a formula can't be read in half blocks, so in a terminal without kitty graphics or sixel formulas are shown as written. Inline formulas are shown as written, without their `$`.
+
+A block is drawn alone, so the tool is given the document's own definitions as `{prelude}`: its `#let`, `#set` and `#show` statements, those that start a line (not indented, not in a raw block or a comment). A prelude that doesn't compile would stop every block from being drawn, so left out are:
+- imports, so drawing a block never fetches a package. After a wildcard import (`#import "x.typ": *`), which can bind any name, only `#set` rules written with Typst's own names are kept;
+- statements that read a file (`read`, `json`, `image`, …), since the tool runs in a directory of its own;
+- `#set page(…)` (the tool sizes the page to the drawing) and `#show: …` templates, which would put a title page around a formula;
+- a statement whose brackets are still open at the next blank line or statement, such as one being typed;
+- every statement that uses a name one left out binds (an imported name, or an indented `#let`'s), and every one that uses a name *those* bind, and so on.
+
+The prelude also numbers the block as the document does: it sets Typst's counters to what comes before the block and is numbered there. That covers figures of each kind (`image`, `table`, `raw`, or a `kind:` given as a string), and the display equations and headings that come after a `#set` numbering them. The third figure is drawn as Figure 3, not Figure 1. Counting is read from the text, so it does not see figures that a function of the document's own makes, figures made in a loop, or a numbering that a template sets. Figures whose `kind:` is a name the document defines get no counter.
+
+The prelude is gathered when the document is first shown and again once typing pauses; its blocks are drawn once it is known.
+
+A block that doesn't compile alone, such as one using a package, is shown as written.
+
 ## Contents Panel
 
-The `markdown_toc` plugin adds a **Contents** section to the sidebar, under the file explorer, listing the headings of the active Markdown file as a tree — one row per heading, indented by level, with the `#` markers stripped. Headings inside fenced code blocks are not listed. The section belongs to the file it lists: it shows while that file is the active one in its window, waits out of sight while another file or workspace is active, and goes away when the file closes — another workspace's outline never appears in yours. "Markdown: Toggle Table of Contents" opens or closes it by hand, showing the sidebar if it was hidden; "Markdown: Focus Contents" shows it and moves the keyboard into it, and `Alt+Shift+N` / `Alt+Shift+P` cycle the keyboard through the sidebar's sections from anywhere.
+The `markdown_toc` plugin adds a **Contents** section to the sidebar, under the file explorer, listing the headings of the active Markdown or Typst file as a tree — one row per heading, indented by level, with the `#` markers (Typst's `=`) stripped. Headings inside fenced code blocks are not listed, nor, in Typst, inside raw blocks, comments or formulas. The section belongs to the file it lists: it shows while that file is the active one in its window, waits out of sight while another file or workspace is active, and goes away when the file closes — another workspace's outline never appears in yours. "Markdown: Toggle Table of Contents" opens or closes it by hand, showing the sidebar if it was hidden; "Markdown: Focus Contents" shows it and moves the keyboard into it, and `Alt+Shift+N` / `Alt+Shift+P` cycle the keyboard through the sidebar's sections from anywhere.
 
 - The highlighted row is the heading whose section contains the cursor. When the pane showing the file does not have the keyboard (you are in the file explorer or a sidebar section, or reading the file in another split), the row follows the top of the viewport instead. "Markdown: Contents — Follow Cursor/Scroll" pins one or the other for the session.
 - Click a row to put the cursor on that heading and centre it in the pane; focus stays in the sidebar. Press Enter on a row to jump and move focus to the pane. Up/Down browse the rows, Left/Right fold and unfold them.

@@ -67,6 +67,7 @@ function page() {
     surface: (id) => ({ owner: id }),
     activeBufferId: () => host.active,
     windowId: () => "ws-1",
+    sidebarShown: () => kit.sidebarShown,
     revealSidebar: () => { host.revealed += 1; kit.showSidebar(true); },
     focusEditor: () => { host.toEditor += 1; },
   });
