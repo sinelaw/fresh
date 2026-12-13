@@ -306,6 +306,29 @@ pub(crate) fn decoration_context(
         viewport_overlays.push((overlay.clone(), range));
     }
 
+    // The per-cell semantic lookup (`span_color_at`) is a monotonic sweep: one
+    // cursor walks this slice once for the whole render and only ever moves
+    // forward, so a span that starts *before* the cursor's current entry is
+    // never seen and its token silently falls back to the grammar colour.
+    // `query_viewport` hands them back in overlay-storage order, which is
+    // document order only until something is removed from the same buffer's
+    // overlays — `swap_remove` then pulls the last semantic overlay down into
+    // the freed slot. Any namespace churn does it: an edit drops the cursor's
+    // occurrence highlight, a server republishes its diagnostics, a bracket
+    // pair goes out of scope. The shuffled order then survives until the next
+    // semanticTokens response rebuilds the namespace in document order, which
+    // is the "grammar shows through for the whole round trip after any edit"
+    // of issue #3933. Restore the sweep's precondition here, where the
+    // viewport slice is built: O(k log k) over the handful of tokens on
+    // screen, never the whole buffer. Equal starts put the shorter span first,
+    // so a nested token wins over the one enclosing it.
+    semantic_token_spans.sort_by(|a, b| {
+        a.range
+            .start
+            .cmp(&b.range.start)
+            .then(a.range.end.cmp(&b.range.end))
+    });
+
     // Sort overlays by priority (ascending) so higher priority overlays are
     // applied last in the rendering loop.
     viewport_overlays.sort_by_key(|(overlay, _)| overlay.priority);
