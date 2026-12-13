@@ -548,7 +548,8 @@ fn node_row(caret: bool, r: &Row) -> Node<UiMsg> {
                 .children([text("▌")
                     .theme(caret_ink(&r.theme))
                     .w(Sizing::Cells(1))
-                    .cursor_byte(0)]),
+                    .cursor_byte(0)
+                    .cursor_drawn()]),
         ])
     } else {
         body

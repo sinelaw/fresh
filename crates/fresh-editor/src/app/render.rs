@@ -1395,10 +1395,10 @@ impl Editor {
             let at = cell(c);
             frame.set_cursor_position(at);
             // Where nothing draws a hardware cursor (the GUI), paint this one
-            // as a pane paints its carets there: the cell inverted. A visible
-            // cursor here is a prompt's or a field's; a pane in this mode
-            // painted its own and placed it hidden.
-            if !self.session_mode && self.software_cursor_only {
+            // as a pane paints its carets there: the cell inverted. Not where
+            // the surface drew its own caret glyph (the explorer's `▌`); a
+            // pane in this mode painted its carets and placed this hidden.
+            if !self.session_mode && self.software_cursor_only && !c.drawn {
                 if let Some(cell) = frame.buffer_mut().cell_mut(at) {
                     // Toggled, not added: on a REVERSED cell (a selection
                     // in a theme that reverses it) adding it would show

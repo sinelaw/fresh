@@ -58,3 +58,34 @@ fn with_a_hardware_cursor_the_prompts_cell_is_left_to_the_terminal() {
     let caret = h.render_observing_cursor().unwrap().expect("a caret");
     assert!(!reversed(&h, caret));
 }
+
+/// The explorer draws its caret itself, a `▌` in the caret's colour, and
+/// places the cursor on it for a terminal. Painting that cell as well turned
+/// the bar into its inverse, a half block on the wrong side.
+#[test]
+fn the_explorers_own_caret_is_not_painted_over() {
+    let temp = tempfile::TempDir::new().unwrap();
+    let root = fresh::model::filesystem::canonical_path(temp.path()).unwrap();
+    std::fs::write(root.join("alpha.txt"), "alpha\n").unwrap();
+    let mut h = EditorTestHarness::with_working_dir(100, 30, root).unwrap();
+    h.set_software_cursor_only(true);
+    h.send_key(KeyCode::Char('b'), KeyModifiers::CONTROL)
+        .unwrap();
+    h.wait_for_file_explorer_item("alpha.txt").unwrap();
+    h.render().unwrap();
+    let (x, y) = h
+        .screen_to_string()
+        .lines()
+        .enumerate()
+        .find_map(|(y, line)| {
+            let x = line.chars().position(|c| c == '▌')?;
+            Some((x as u16, y as u16))
+        })
+        .unwrap_or_else(|| panic!("no explorer caret:\n{}", h.screen_to_string()));
+    assert!(
+        !reversed(&h, (x, y)),
+        "the explorer's caret at {:?} was inverted:\n{}",
+        (x, y),
+        h.screen_to_string()
+    );
+}

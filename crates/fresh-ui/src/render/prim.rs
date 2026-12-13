@@ -1412,7 +1412,11 @@ impl RenderObject for TextRender {
             let on_row = at.y >= g.clip.y && at.y < g.clip.bottom();
             let on_span = at.x >= g.clip.x && at.x <= g.clip.right();
             if on_row && on_span {
-                out.set_cursor(at);
+                if self.props.cursor_drawn {
+                    out.set_drawn_cursor(at);
+                } else {
+                    out.set_cursor(at);
+                }
             }
         }
     }
@@ -2282,6 +2286,7 @@ mod measure_tests {
             wrap,
             elide: Elide::None,
             cursor: None,
+            cursor_drawn: false,
             selection: None,
             block_caret: None,
         }
@@ -2341,6 +2346,7 @@ mod measure_tests {
             wrap: Wrap::None,
             elide: Elide::None,
             cursor: None,
+            cursor_drawn: false,
             selection: None,
             block_caret: None,
         });
@@ -2390,6 +2396,7 @@ mod measure_tests {
             wrap: Wrap::Word,
             elide: Elide::None,
             cursor: None,
+            cursor_drawn: false,
             selection: None,
             block_caret: None,
         });

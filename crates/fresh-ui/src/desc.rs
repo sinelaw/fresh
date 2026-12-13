@@ -363,6 +363,13 @@ pub struct TextProps {
     /// inverse is what a press on the run reports as
     /// [`Event::text_byte`](crate::event::Event::text_byte).
     pub cursor: Option<usize>,
+    /// The run draws its caret into its own cells as well (a glyph in the
+    /// caret's colour), so a frontend that has no hardware cursor paints
+    /// none at [`cursor`](Self::cursor): see [`CursorSpec::drawn`]. A
+    /// terminal still shows its cursor there.
+    ///
+    /// [`CursorSpec::drawn`]: crate::render::spec::CursorSpec::drawn
+    pub cursor_drawn: bool,
     /// A selected range of the run's own logical string, and the theme its
     /// ground is washed in — painted across every row the wrap put those bytes
     /// on.
@@ -1346,6 +1353,7 @@ pub fn text<M>(s: impl AsRef<str>) -> Node<M> {
         wrap: Wrap::None,
         elide: Elide::None,
         cursor: None,
+        cursor_drawn: false,
         selection: None,
         block_caret: None,
     }))
@@ -1368,6 +1376,7 @@ pub fn text_runs<M>(runs: impl IntoIterator<Item = Run>) -> Node<M> {
         wrap: Wrap::None,
         elide: Elide::None,
         cursor: None,
+        cursor_drawn: false,
         selection: None,
         block_caret: None,
     }))
@@ -1968,6 +1977,16 @@ impl<M> Node<M> {
         match &mut self.desc {
             Desc::TextRun(p) => p.cursor = Some(byte),
             _ => panic!("cursor_byte() applies to TextRun nodes only"),
+        }
+        self
+    }
+
+    /// Say that this run draws its own caret where its
+    /// [`cursor_byte`](Node::cursor_byte) is: see [`TextProps::cursor_drawn`].
+    pub fn cursor_drawn(mut self) -> Self {
+        match &mut self.desc {
+            Desc::TextRun(p) => p.cursor_drawn = true,
+            _ => panic!("cursor_drawn() applies to TextRun nodes only"),
         }
         self
     }

@@ -587,12 +587,13 @@ impl<A: GuiApplication + 'static> ApplicationHandler for WgpuRunner<A> {
                     }
                 }
 
-                // Horizontal scroll
+                // Horizontal scroll. As with the vertical, winit's positive
+                // delta moves the content right, showing what is to its left.
                 for _ in 0..h_lines.unsigned_abs() {
                     let kind = if h_lines > 0 {
-                        MouseEventKind::ScrollRight
-                    } else {
                         MouseEventKind::ScrollLeft
+                    } else {
+                        MouseEventKind::ScrollRight
                     };
                     let mouse_event = CtMouseEvent {
                         kind,
@@ -1221,6 +1222,9 @@ pub fn cell_dimensions_to_grid(width: f64, height: f64, cell_size: (f64, f64)) -
     (cols.max(1), rows.max(1))
 }
 
+/// The most steps one wheel event scrolls, each one a call into the editor.
+const MAX_SCROLL_STEPS: f64 = 1000.0;
+
 /// The whole scroll steps (columns, rows) a wheel event makes, adding it to
 /// `remainder` and keeping there the fraction no step takes yet.
 ///
@@ -1229,6 +1233,12 @@ pub fn cell_dimensions_to_grid(width: f64, height: f64, cell_size: (f64, f64)) -
 /// event at a time, each is less than one step and none scrolls. Added up,
 /// they scroll as far as the fingers moved. A wheel's clicks are whole lines
 /// and step as before.
+///
+/// Turning the other way drops what was kept: X11 and Windows mark no start
+/// of a gesture, so half a line left by a trackpad would otherwise eat the
+/// next wheel click the other way. A delta that is not a number is ignored
+/// (it would make the remainder NaN, and every later event no step), and one
+/// event makes at most [`MAX_SCROLL_STEPS`] steps.
 fn scroll_steps(
     remainder: &mut (f64, f64),
     delta: MouseScrollDelta,
@@ -1241,7 +1251,13 @@ fn scroll_steps(
         }
     };
     let take = |kept: &mut f64, add: f64| {
-        *kept += add;
+        if !add.is_finite() {
+            return 0;
+        }
+        if add * *kept < 0.0 {
+            *kept = 0.0;
+        }
+        *kept = (*kept + add).clamp(-MAX_SCROLL_STEPS, MAX_SCROLL_STEPS);
         // Ten tenths make a step, though as floats they add up to just
         // under one.
         let steps = (*kept + kept.signum() * 1e-6).trunc();
@@ -1599,9 +1615,20 @@ mod tests {
         assert_eq!(scroll_steps(&mut kept, px(0.0, 15.0), cell), (0, 0));
         assert_eq!(scroll_steps(&mut kept, px(0.0, 15.0), cell), (0, 1));
         assert_eq!(scroll_steps(&mut kept, px(25.0, 10.0), cell), (2, 1));
-        // Back the other way: what was kept is taken back first.
-        assert_eq!(scroll_steps(&mut kept, px(0.0, -5.0), cell), (0, 0));
+        // Back the other way: what was kept is dropped, so half a row from
+        // the trackpad does not eat a wheel click the other way.
+        assert_eq!(scroll_steps(&mut kept, px(0.0, -10.0), cell), (0, 0));
+        assert_eq!(
+            scroll_steps(&mut kept, MouseScrollDelta::LineDelta(0.0, 1.0), cell),
+            (0, 1)
+        );
+        // Not a number: no step, and the next events still scroll.
+        let nan = MouseScrollDelta::LineDelta(f32::NAN, f32::NAN);
+        assert_eq!(scroll_steps(&mut kept, nan, cell), (0, 0));
         assert_eq!(scroll_steps(&mut kept, px(0.0, -20.0), cell), (0, -1));
+        // A huge one is capped rather than a billion calls.
+        let huge = MouseScrollDelta::LineDelta(0.0, f32::MAX);
+        assert_eq!(scroll_steps(&mut kept, huge, cell), (0, 1000));
         // A wheel's clicks are steps as they come.
         let mut kept = (0.0, 0.0);
         let click = MouseScrollDelta::LineDelta(0.0, 1.0);

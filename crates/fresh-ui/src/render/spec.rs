@@ -370,6 +370,18 @@ impl DrawList {
         self.cursor = Some(CursorSpec {
             pos: at,
             visible: true,
+            drawn: false,
+        });
+    }
+
+    /// Put the text cursor here, shown, where the surface has also drawn a
+    /// caret into its own cells: a terminal shows its cursor on top, and a
+    /// frontend with no hardware cursor paints nothing more.
+    pub fn set_drawn_cursor(&mut self, at: super::geom::Point) {
+        self.cursor = Some(CursorSpec {
+            pos: at,
+            visible: true,
+            drawn: true,
         });
     }
 
@@ -381,6 +393,7 @@ impl DrawList {
         self.cursor = Some(CursorSpec {
             pos: at,
             visible: false,
+            drawn: true,
         });
     }
 
@@ -420,4 +433,7 @@ impl DrawList {
 pub struct CursorSpec {
     pub pos: Point,
     pub visible: bool,
+    /// The surface drew a caret into its cells at `pos`. A frontend with no
+    /// hardware cursor paints one only where this is false.
+    pub drawn: bool,
 }
