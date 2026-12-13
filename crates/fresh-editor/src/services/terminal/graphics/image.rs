@@ -47,6 +47,24 @@ pub struct Rgba {
     pub pixels: Vec<u8>,
 }
 
+impl AsRef<[u8]> for Rgba {
+    fn as_ref(&self) -> &[u8] {
+        &self.pixels
+    }
+}
+
+/// Where a piece of a placement goes on screen and what of its image it
+/// shows, for a frontend that scales and crops the image itself
+/// ([`ImageDraw::screen_quad`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ScreenQuad {
+    /// Left, top, right, bottom, in screen cells (fractional: the image may
+    /// start or end inside a cell).
+    pub dest: [f64; 4],
+    /// Left, top, right, bottom, in pixels of the whole image.
+    pub src: [f64; 4],
+}
+
 impl std::fmt::Debug for ImageData {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ImageData")
@@ -286,6 +304,49 @@ impl ImageDraw {
         )
     }
 
+    /// The part as a quad for a frontend that scales and crops on its own:
+    /// the image as kitty sizes it within the placement ([`Self::scale`],
+    /// [`Self::origin`]), cut to the part's cells. The same mapping as the
+    /// pixels `render` rasterizes, without rasterizing. `None` when the
+    /// part shows only the space beside the image.
+    pub fn screen_quad(&self, cell: (u16, u16)) -> Option<ScreenQuad> {
+        let [sx, sy, sw, sh] = self.src.map(f64::from);
+        if sw <= 0.0 || sh <= 0.0 || cell.0 == 0 || cell.1 == 0 {
+            return None;
+        }
+        let (kx, ky) = self.scale(cell);
+        if kx <= 0.0 || ky <= 0.0 {
+            return None;
+        }
+        let (cw, ch) = (f64::from(cell.0), f64::from(cell.1));
+        let (ox, oy) = self.origin(cell);
+        // In pixels from the placement's top-left: the image, and the part.
+        let [c0, r0, cols, rows] = self.part.map(f64::from);
+        let (px0, py0) = (c0 * cw, r0 * ch);
+        let x0 = ox.max(px0);
+        let y0 = oy.max(py0);
+        let x1 = (ox + sw * kx).min(px0 + cols * cw);
+        let y1 = (oy + sh * ky).min(py0 + rows * ch);
+        if x1 <= x0 || y1 <= y0 {
+            return None;
+        }
+        let (ax, ay) = (f64::from(self.at.0), f64::from(self.at.1));
+        Some(ScreenQuad {
+            dest: [
+                ax + (x0 - px0) / cw,
+                ay + (y0 - py0) / ch,
+                ax + (x1 - px0) / cw,
+                ay + (y1 - py0) / ch,
+            ],
+            src: [
+                sx + (x0 - ox) / kx,
+                sy + (y0 - oy) / ky,
+                sx + (x1 - ox) / kx,
+                sy + (y1 - oy) / ky,
+            ],
+        })
+    }
+
     /// The source rectangle (pixels) the part shows. `None` when the part
     /// shows only the space beside the image.
     pub fn part_source(&self, cell: (u16, u16)) -> Option<[u32; 4]> {
@@ -443,5 +504,88 @@ mod tests {
         assert_eq!(clipped.part_source((10, 20)), Some([30, 0, 50, 20]));
         assert!(draw.clip(5, 5).is_none());
         assert!(draw.is_whole());
+        // As a quad: the same pixels, over the part's cells.
+        assert_eq!(
+            clipped.screen_quad((10, 20)),
+            Some(ScreenQuad {
+                dest: [0.0, 5.0, 5.0, 6.0],
+                src: [30.0, 0.0, 80.0, 20.0],
+            })
+        );
+    }
+
+    fn quad_draw(src: [u32; 4], grid: (u16, u16), fit: Fit) -> ImageDraw {
+        ImageDraw {
+            image: Arc::new(ImageData::new(100, src[2], src[3], Vec::new())),
+            placement: 1,
+            grid,
+            src,
+            part: [0, 0, grid.0, grid.1],
+            at: (2, 3),
+            z: 0,
+            offset: (0, 0),
+            fit,
+            placeholder: false,
+            laid_out_cell: (10, 20),
+        }
+    }
+
+    /// A quad covers the image, not the whole cells: one smaller than its
+    /// cells ends inside them, and one fitted inside them is centered.
+    #[test]
+    fn a_quad_covers_only_the_image() {
+        let natural = quad_draw([0, 0, 15, 5], (2, 1), Fit::Natural);
+        assert_eq!(
+            natural.screen_quad((10, 20)),
+            Some(ScreenQuad {
+                dest: [2.0, 3.0, 3.5, 3.25],
+                src: [0.0, 0.0, 15.0, 5.0],
+            })
+        );
+        // 100×40 in 10×10 cells of 10×20 (100×200 px): centered down.
+        let contain = quad_draw([0, 0, 100, 40], (10, 10), Fit::Contain);
+        assert_eq!(
+            contain.screen_quad((10, 20)),
+            Some(ScreenQuad {
+                dest: [2.0, 7.0, 12.0, 9.0],
+                src: [0.0, 0.0, 100.0, 40.0],
+            })
+        );
+        // Its top rows show only the space above the image.
+        let above = ImageDraw {
+            part: [0, 0, 10, 2],
+            ..contain.clone()
+        };
+        assert_eq!(above.screen_quad((10, 20)), None);
+        // The row the image starts in, cut at its bottom edge.
+        let middle = ImageDraw {
+            part: [0, 4, 10, 1],
+            at: (2, 7),
+            ..contain
+        };
+        assert_eq!(
+            middle.screen_quad((10, 20)),
+            Some(ScreenQuad {
+                dest: [2.0, 7.0, 12.0, 8.0],
+                src: [0.0, 0.0, 100.0, 20.0],
+            })
+        );
+    }
+
+    /// The source rectangle is offset by the placement's own source origin,
+    /// and scales with the cells when the image is stretched over them.
+    #[test]
+    fn a_quad_of_a_stretched_source_rectangle() {
+        let mut d = quad_draw([0, 0, 200, 100], (4, 2), Fit::Stretch);
+        d.src = [50, 20, 100, 40]; // a 100×40 rectangle of the image
+        d.part = [1, 1, 2, 1];
+        // 4×2 cells of 10×20 = 40×40 px for 100×40 src px: 0.4 × 1.0.
+        assert_eq!(
+            d.screen_quad((10, 20)),
+            Some(ScreenQuad {
+                dest: [2.0, 3.0, 4.0, 4.0],
+                src: [75.0, 40.0, 125.0, 60.0],
+            })
+        );
     }
 }

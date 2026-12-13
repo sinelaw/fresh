@@ -388,8 +388,8 @@ jobs:
         uses: taiki-e/install-action@c3ec0de9ae7f1019cea21aa96aa0a895b9552063 # v2
         with:
           tool: cargo-deny
-      - name: Check sources and licenses
-        run: cargo deny --all-features check sources licenses
+      - name: Check sources, licenses and bans
+        run: cargo deny --all-features check sources licenses bans
 
   # Kept out of `ci-ok`: a new RustSec advisory turns this red on every pull
   # request at once, whatever the pull request changed.

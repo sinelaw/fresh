@@ -68,7 +68,20 @@ allow = [
 confidence-threshold = 0.8
 
 [bans]
-# Deliberately not in the CI command above: duplicate versions in a tree this
-# size are a maintenance question, not a security one. Here for local use.
+# Checked in CI. Duplicate versions are allowed: in a tree this size they are
+# a maintenance question, not a security one.
 multiple-versions = "allow"
 wildcards = "deny"
+# `image` decodes untrusted files (any image a Markdown document links, any
+# image file opened). It is reached only through `services::image_decode` in
+# fresh-editor, and built with only the decoders that module allows: its
+# default features add rayon, AVIF (rav1e) and a dozen more formats, and
+# another crate asking for any of them would switch them on for us too.
+deny = [
+    { crate = "image", wrappers = ["fresh-editor"], reason = "decodes untrusted input; reached only through fresh-editor's services::image_decode" },
+]
+
+[[bans.features]]
+crate = "image"
+allow = ["bmp", "gif", "jpeg", "webp"]
+exact = true

@@ -183,12 +183,20 @@ pub fn run_gui(
             tracing::warn!("Failed to start recovery session: {}", e);
         }
 
+        // As the TUI launch does (main.rs): open the files from the command
+        // line, then tell plugins the editor is ready, so a `ready` handler
+        // (the dashboard, a `--diff` launch, a restored code tour) sees
+        // those buffers open.
+        editor.process_pending_file_opens();
+        editor.fire_ready_hook();
+
         let last_theme = editor.theme().name.clone();
         Ok(EditorApp {
             editor,
             workspace_server,
             workspace_enabled,
             last_theme,
+            last_render_started: std::time::Instant::now(),
         })
     })
 }
@@ -205,6 +213,9 @@ struct EditorApp {
     /// Last theme name seen — used to detect theme switches and push
     /// an updated ANSI color table to the wgpu backend.
     last_theme: String,
+    /// When the last frame began: a redraw deadline at or before it has
+    /// had its frame (see `tick`).
+    last_render_started: std::time::Instant,
 }
 
 impl GuiApplication for EditorApp {
@@ -263,6 +274,7 @@ impl GuiApplication for EditorApp {
     }
 
     fn render(&mut self, frame: &mut ratatui::Frame) {
+        self.last_render_started = std::time::Instant::now();
         self.editor.render(frame);
     }
 
@@ -277,7 +289,7 @@ impl GuiApplication for EditorApp {
         // bound the socket; never blocks.
         let control_changed = crate::session_daemon::local_control::pump(&mut self.editor);
         let ticked = crate::app::editor_tick(&mut self.editor, || Ok(()))?;
-        Ok(control_changed || ticked)
+        Ok(control_changed || ticked || self.editor.owes_frame(self.last_render_started))
     }
 
     fn should_quit(&self) -> bool {
@@ -343,6 +355,55 @@ impl GuiApplication for EditorApp {
 
     fn prefers_dark_chrome(&self) -> Option<bool> {
         Some(!self.editor.theme().is_light())
+    }
+
+    fn set_cell_pixel_size(&mut self, width: u16, height: u16) {
+        self.editor.configure_frontend_graphics(width, height);
+    }
+
+    /// The images the last frame shows (terminal programs' and buffer
+    /// pictures), in the order to draw them: each a piece of an image, where
+    /// it goes in grid cells and what of the image it shows. The image is
+    /// the whole decoded image (decoded once and kept), for the image pass
+    /// to upload once and crop as it likes.
+    fn frame_images(&mut self) -> Vec<fresh_gui::GuiImage> {
+        let host = &self.editor.graphics_host;
+        if host.backend() != crate::services::terminal::GraphicsBackend::Frontend {
+            return Vec::new();
+        }
+        let cell = host.layout_cell_size();
+        self.editor
+            .terminal_images
+            .frontend_pieces()
+            .iter()
+            .filter_map(|(draw, backgrounds)| {
+                let quad = draw.screen_quad(cell)?;
+                let pixels = draw.image.decoded()?;
+                let (kx, ky) = draw.scale(cell);
+                Some(fresh_gui::GuiImage {
+                    key: draw.image.key(),
+                    width: pixels.width,
+                    height: pixels.height,
+                    pixels,
+                    region: draw.src,
+                    dest: quad.dest.map(|v| v as f32),
+                    src: quad.src.map(|v| v as f32),
+                    minified: kx < 1.0 || ky < 1.0,
+                    under_text: backgrounds
+                        .as_ref()
+                        .map(|backgrounds| fresh_gui::UnderText {
+                            col: draw.at.0.max(0) as u16,
+                            row: draw.at.1.max(0) as u16,
+                            cols: draw.part[2],
+                            backgrounds: backgrounds.clone(),
+                        }),
+                })
+            })
+            .collect()
+    }
+
+    fn background_color(&self) -> Option<ratatui::style::Color> {
+        Some(self.editor.theme().editor_bg)
     }
 
     fn take_color_update(&mut self) -> Option<fresh_gui::ColorTable> {

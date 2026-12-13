@@ -1144,11 +1144,15 @@ impl Editor {
                     continue;
                 }
                 let current = (
+                    view_state.buffer_tab(),
                     view_state.buffer_tab_state().viewport.top_byte(),
                     view_state.buffer_tab_state().viewport.width,
                     view_state.buffer_tab_state().viewport.height,
                 );
-                // Arriving on screen is itself the change. Skipping it (the
+                // Arriving on screen is itself the change, and so is another
+                // buffer arriving in the pane: a plugin that lays its buffer
+                // out to the pane hears the pane's size even when it is the
+                // size the buffer before it had. Skipping it (the
                 // old behaviour) left a pane that then never resizes — a
                 // buffer group's side panel — with no announcement at all,
                 // so a plugin laying its own rows out to the panel width had
@@ -1258,13 +1262,14 @@ impl Editor {
             __vp_win.previous_viewports.clear();
         }
         let (_, __vp_vs_map) = __vp_win.splits();
-        let snapshot: Vec<(LeafId, (usize, u16, u16))> = __vp_vs_map
+        let snapshot: Vec<(LeafId, (BufferId, usize, u16, u16))> = __vp_vs_map
             .iter()
             .filter(|(split_id, _)| on_screen.contains(split_id))
             .map(|(split_id, view_state)| {
                 (
                     *split_id,
                     (
+                        view_state.buffer_tab(),
                         view_state.buffer_tab_state().viewport.top_byte(),
                         view_state.buffer_tab_state().viewport.width,
                         view_state.buffer_tab_state().viewport.height,

@@ -370,6 +370,12 @@ impl Workspace {
             // `""` for this computer).
             "authority_label": self.ws.authority.editor().display_label,
             "trusted": trusted,
+            // The level as the editor's plugins read it
+            // (`workspaceTrustLevel`), and whether a person chose it
+            // (`workspaceTrustChosen`): Markdown code-block tools wait for
+            // that, not for a folder Fresh trusted by itself.
+            "trust_level": self.trust().level().as_str(),
+            "trust_chosen": self.trust().is_chosen(),
             "terminals": self.terms.list(),
             // Finding the servers runs a probe on the host: only once
             // trusted (then sent with `workspace.trusted`).
@@ -968,10 +974,16 @@ impl Workspace {
         }
         Ok(match op {
             msg::WorkspaceTrust::OP => {
-                // The project's trust, kept where the editor keeps it.
-                if !self.trusted() {
+                // The project's trust, kept where the editor keeps it. A
+                // folder Fresh trusted by itself is recorded again as the
+                // person's choice: what waits for one (Markdown code-block
+                // tools) may run now.
+                let was_trusted = self.trusted();
+                if !was_trusted || !self.trust().is_chosen() {
                     self.trust()
                         .set_level(crate::services::workspace_trust::TrustLevel::Trusted);
+                }
+                if !was_trusted {
                     // Documents opened while restricted get their language
                     // servers now.
                     let mut docs = self.docs.lock().unwrap();
@@ -3276,6 +3288,26 @@ mod tests {
             (exit["proc"].clone(), exit["stdout"].clone()),
             (p, json!("ran\n"))
         );
+    }
+
+    /// A folder Fresh trusted by itself (no project files) is trusted but
+    /// not chosen; `workspace.trust` records it as the person's choice, and
+    /// `workspace.hello` says which, as the web client's plugins ask.
+    #[test]
+    fn trusting_a_folder_fresh_trusted_by_itself_makes_it_chosen() {
+        let (_dir, orch, s) = app(false);
+        s.trust()
+            .set_level_automatic(crate::services::workspace_trust::TrustLevel::Trusted);
+        let hello = s.hello();
+        assert_eq!(
+            (hello["trusted"].clone(), hello["trust_level"].clone()),
+            (json!(true), json!("trusted"))
+        );
+        assert_eq!(hello["trust_chosen"], false);
+
+        let (c, _rx) = client(&orch);
+        orch.ask(&c, "workspace.trust", &json!({})).unwrap();
+        assert_eq!(s.hello()["trust_chosen"], true);
     }
 
     #[test]

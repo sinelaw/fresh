@@ -702,7 +702,7 @@
           "x-section": "Display"
         },
         "external_image_programs": {
-          "description": "Draw images in buffers with an external program that shows pictures\nin kitty (by default `kitten icat`): an image on a line of its own in\nMarkdown compose view, and an image file opened as its picture. Off:\nno program is run, the Markdown line names the image, and image files\nopen as their bytes. Images that programs in terminals show are not\naffected (`terminal.kitty_graphics`). Off by default: it runs a\nprogram on files a document points to. Default: false",
+          "description": "Draw images in buffers with an external program that shows pictures\nin kitty (by default `kitten icat`) where the editor can't read them\nitself (it reads PNG, GIF, JPEG, WebP and BMP, which need no\nprogram): an image on a line of its own in Markdown compose view, and\nan image file opened as its picture. Off: no program is run, the\nMarkdown line names an image it can't read, and such image files open\nas their bytes. Images that programs in terminals show are not\naffected (`terminal.kitty_graphics`). Off by default: it runs a\nprogram on files a document points to. Default: false",
           "type": "boolean",
           "default": false,
           "x-section": "Display"

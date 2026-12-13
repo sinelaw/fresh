@@ -7,6 +7,8 @@ pub mod async_bridge;
 pub mod authority;
 pub mod clipboard;
 pub mod completion;
+/// Running code whose panic is an error, not the end of the editor.
+pub mod contained_panic;
 pub mod disk_change;
 pub use fresh_editor_core::counters;
 pub mod editorconfig;
@@ -21,6 +23,9 @@ pub mod gitignore;
 pub use fresh_input_parser::gpm;
 /// Outbound HTTP(S); the only place `ureq`/TLS is used (gated by `http`).
 pub mod http;
+/// GIF, JPEG, WebP and BMP to pixels: the only place `image` is used.
+#[cfg(feature = "image-formats")]
+pub mod image_decode;
 pub use fresh_editor_core::log_dirs;
 pub mod lsp;
 pub use fresh_editor_core::packages;

@@ -404,6 +404,8 @@ cargo build --release
 ./target/release/fresh [file]
 ```
 
+To run the GUI (native window) build from source: `cargo run --release -p fresh-editor --features gui -- --gui [file]`
+
 ## Documentation
 
 - [User Guide](https://getfresh.dev/docs)

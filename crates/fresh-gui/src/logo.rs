@@ -1,10 +1,10 @@
 //! The application logo, drawn as a real image over the cell grid.
 //!
 //! The renderer is a character grid; an icon squeezed into cells would be a
-//! blur of block glyphs. Instead the post-processing step that copies the
-//! composited text to the window (`ratatui_wgpu`'s default blit) is wrapped:
-//! after the blit, a second pass draws the logo as one textured quad, alpha
-//! blended, at a pixel rectangle the title bar chooses.
+//! blur of block glyphs. Instead, after the post-processing step has copied
+//! the composited text (and any images) to the window, [`LogoLayer`] draws
+//! the logo as one textured quad, alpha blended, at a pixel rectangle the
+//! title bar chooses.
 //!
 //! The icon is resampled on the CPU to the exact pixel size it is shown at
 //! (an area average, so 256 px down to ~16–32 px keeps its shape) and read
@@ -13,9 +13,7 @@
 
 use std::num::NonZeroU64;
 
-use ratatui_wgpu::shaders::DefaultPostProcessor;
 use ratatui_wgpu::wgpu;
-use ratatui_wgpu::PostProcessor;
 use wgpu::{
     BindGroup, BindGroupLayout, Buffer, CommandEncoder, Device, Queue, RenderPipeline,
     SurfaceConfiguration, Texture, TextureView,
@@ -30,9 +28,8 @@ pub struct LogoPlacement {
     pub size: u32,
 }
 
-/// The default blit, then the logo on top of it.
-pub struct LogoPostProcessor {
-    inner: DefaultPostProcessor,
+/// The logo, drawn over what the window's post-processor has drawn.
+pub struct LogoLayer {
     device: Device,
     /// The source image, straight (not premultiplied) RGBA.
     source: Option<(Vec<u8>, u32, u32)>,
@@ -48,9 +45,9 @@ pub struct LogoPostProcessor {
     shown: Option<LogoPlacement>,
 }
 
-impl LogoPostProcessor {
+impl LogoLayer {
     /// Show the logo at `placement`, or hide it. Takes effect on the next
-    /// flush ([`PostProcessor::needs_update`] makes that flush present).
+    /// flush ([`Self::needs_update`] makes that flush present).
     /// Returns whether this changed what was asked for.
     pub fn set_logo(&mut self, placement: Option<LogoPlacement>) -> bool {
         let placement = placement.filter(|p| p.size > 0 && self.source.is_some());
@@ -150,16 +147,8 @@ fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
 }
 "#;
 
-impl PostProcessor for LogoPostProcessor {
-    type UserData = ();
-
-    fn compile(
-        device: &Device,
-        text_view: &TextureView,
-        surface_config: &SurfaceConfiguration,
-        _user_data: (),
-    ) -> Self {
-        let inner = DefaultPostProcessor::compile(device, text_view, surface_config, ());
+impl LogoLayer {
+    pub fn new(device: &Device, surface_config: &SurfaceConfiguration) -> Self {
         let source = crate::decode_png_rgba(crate::ICON_PNG).map(|(mut rgba, w, h)| {
             clear_corners(&mut rgba, w, h);
             (rgba, w, h)
@@ -238,7 +227,6 @@ impl PostProcessor for LogoPostProcessor {
         });
 
         Self {
-            inner,
             device: device.clone(),
             source,
             pipeline,
@@ -251,13 +239,8 @@ impl PostProcessor for LogoPostProcessor {
         }
     }
 
-    fn resize(
-        &mut self,
-        device: &Device,
-        text_view: &TextureView,
-        surface_config: &SurfaceConfiguration,
-    ) {
-        self.inner.resize(device, text_view, surface_config);
+    /// The surface was configured again.
+    pub fn resize(&mut self, surface_config: &SurfaceConfiguration) {
         let srgb = surface_config.format.is_srgb();
         if srgb != self.srgb {
             self.srgb = srgb;
@@ -265,16 +248,14 @@ impl PostProcessor for LogoPostProcessor {
         }
     }
 
-    fn process(
+    /// Draw the logo, if one is asked for, over `surface_view`.
+    pub fn draw(
         &mut self,
         encoder: &mut CommandEncoder,
         queue: &Queue,
-        text_view: &TextureView,
         surface_config: &SurfaceConfiguration,
         surface_view: &TextureView,
     ) {
-        self.inner
-            .process(encoder, queue, text_view, surface_config, surface_view);
         self.shown = self.wanted;
         let Some(p) = self.wanted else { return };
         self.ensure_texture(queue, p.size);
@@ -316,7 +297,8 @@ impl PostProcessor for LogoPostProcessor {
         pass.draw(0..4, 0..1);
     }
 
-    fn needs_update(&self) -> bool {
+    /// Whether the next flush must present: the logo changed.
+    pub fn needs_update(&self) -> bool {
         self.wanted != self.shown
     }
 }

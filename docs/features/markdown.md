@@ -127,18 +127,17 @@ In a terminal that shows neither kitty graphics nor sixel, a picture is drawn in
 
 ### Images
 
-Turn on **External Image Programs** in Settings, under **Editor → Display** (it is off by default). An image on a line of its own, `![alt](path)`, is then shown in compose mode as its picture, in the line's place, as a rendered document shows it.
+An image on a line of its own, `![alt](path)`, is shown in compose mode as its picture, in the line's place, as a rendered document shows it.
 - **Size.** The picture appears at its natural size, shrunk to fit the page and at most 20 rows tall.
 - **Editing.** Put the cursor on the line to edit its markup; the picture comes back when the cursor leaves.
-- **The program.** Fresh doesn't decode images itself. The `image` language's tool names a program that shows pictures in kitty, by default [`kitten icat`](https://sw.kovidgoyal.net/kitty/kittens/icat/). It comes with kitty and reads PNG, JPEG, GIF, WebP, BMP and TIFF.
-- **Display.** The program runs in a terminal no pane shows. What it draws is shown as kitty graphics, sixel or colored half blocks, whichever the terminal Fresh runs in can display (see [terminal images](./terminal.md#images)). An animated GIF shows its first frame.
+- **Formats.** Fresh reads PNG, JPEG, GIF (its first frame), WebP and BMP itself; no program runs.
+- **Display.** The picture is shown as kitty graphics, sixel or colored half blocks, whichever the terminal Fresh runs in can display (see [terminal images](./terminal.md#images)), or as pixels in the GUI.
 
 More details:
-- Only local image files are drawn: a path relative to the document, or an absolute one, ending in `.png`, `.jpg`, `.jpeg`, `.gif`, `.webp`, `.bmp`, `.tif` or `.tiff`. Other files, URLs, and documents in a window on another machine are shown as a line naming the image (`Image: alt — url`).
+- Only local image files are drawn: a path relative to the document, or an absolute one, ending in `.png`, `.jpg`, `.jpeg`, `.gif`, `.webp`, `.bmp`, `.tif` or `.tiff`. Other files, URLs, and documents in a window on another machine are shown as a line naming the image (`Image: alt — url`), as is an image that can't be drawn.
 - The picture moves with its line as you edit, and goes away in source mode.
-- Without the program (kitty not installed, or an untrusted [workspace](./workspace-trust.md)), the line naming the image is shown instead, and the status bar says what to install. `chafa -f kitty` or `timg -pk` work in its place.
-- Its arguments take `{file}` (the image), `{width}` and `{height}` (the columns and rows the picture may fill).
-- The setting is off by default because it runs a program on files a document points to. With it off, image lines name the image (`Image: alt — url`), and image files open as bytes.
+- TIFF, and a file Fresh can't read itself, need a program that shows pictures in kitty: the `image` language's tool (see [below](#configuring-the-renderers)), by default [`kitten icat`](https://sw.kovidgoyal.net/kitty/kittens/icat/), which comes with kitty. It runs in a terminal no pane shows, and only with **External Image Programs** on in Settings, under **Editor → Display** (off by default, because it runs a program on files a document points to). `chafa -f kitty` or `timg -pk` work in its place; its arguments take `{file}` (the image), `{width}` and `{height}` (the columns and rows the picture may fill).
+- Without the program (kitty not installed, or an untrusted [workspace](./workspace-trust.md)), the line naming the image is shown, and the status bar says what to install.
 
 ### Configuring the renderers
 

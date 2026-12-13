@@ -5871,20 +5871,23 @@ impl JsEditorApi {
         id
     }
 
-    /// Read a PNG file as a picture, to show in a buffer with
-    /// `placeProgramImage`, without running a program to draw it: for a
-    /// tool that writes its drawing as a PNG (a formula typeset by TeX, a
-    /// graph laid out by Graphviz).
+    /// Read an image file as a picture, to show in a buffer with
+    /// `placeProgramImage`, without running a program to draw it: an image
+    /// a document shows, or the PNG a tool writes its drawing to (a formula
+    /// typeset by TeX, a graph laid out by Graphviz). Reads PNG, and GIF
+    /// (its first frame), JPEG, WebP and BMP in builds with the
+    /// `image-formats` feature (the default).
     ///
     /// Resolves with a handle to the picture, as `captureProgramImage`'s, and
     /// its size in cells, at most `cols` × `rows`: its own pixel size at the
     /// cell size of the terminal Fresh runs in when that fits, else scaled
     /// down to fit, keeping its aspect. It is drawn as kitty graphics, sixel
     /// or colored half blocks, whichever that terminal can show. Rejects with
-    /// why there is none: the file can't be read, is too large, or is not a
-    /// PNG, or the terminal shows no images (`terminal.graphics`).
+    /// why there is none: the file can't be read, is too large, or is not an
+    /// image of a format read, or the terminal shows no images
+    /// (`terminal.graphics`).
     ///
-    /// @param path - The PNG file, on this computer
+    /// @param path - The image file, on this computer
     /// @param cols - Columns of room for the picture
     /// @param rows - Rows of room for the picture
     #[plugin_api(
