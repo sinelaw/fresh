@@ -2476,6 +2476,30 @@
           ],
           "default": true
         },
+        "scrollbar_auto_hide": {
+          "description": "Hide a pane's scrollbar while there is nothing to scroll: when the\nwhole buffer fits the pane (and it is not scrolled), the bar is\npainted in the pane's background (`editor.bg`, or the terminal's under\n`editor.use_terminal_bg`) — it keeps its column, so the text does not\nshift when the bar appears. Default: false",
+          "type": [
+            "boolean",
+            "null"
+          ],
+          "default": false
+        },
+        "split_separator_auto_hide": {
+          "description": "Hide the line between two splits until the pointer is on it: at rest\nits cells are blank on `editor.bg`, and it shows in\n`ui.split_separator_hover_fg` under the pointer. It keeps its column\neither way, so it can still be grabbed and dragged. Default: false",
+          "type": [
+            "boolean",
+            "null"
+          ],
+          "default": false
+        },
+        "show_tilde": {
+          "description": "Draw vim-style `~` markers on the rows past the end of the buffer.\nThey show only when the user's `editor.show_tilde` is also on, so a\ntheme can turn them off but not force them on. Default: true",
+          "type": [
+            "boolean",
+            "null"
+          ],
+          "default": true
+        },
         "tab_separator": {
           "description": "Between two tabs, in `ui.tab_separator_fg` on `ui.tab_separator_bg`. Empty puts the tabs side by side. Default: one space",
           "type": [

@@ -319,6 +319,7 @@ mod tests {
             hover: None,
             drop_zone: None,
             hosts: Default::default(),
+            separator_auto_hide: false,
         };
         let area = Rect::new(3, 2, 100, 40);
         let _ = stats::take();
@@ -373,6 +374,7 @@ mod tests {
             hover: None,
             drop_zone: None,
             hosts: Default::default(),
+            separator_auto_hide: false,
         };
         let area = Rect::new(0, 0, 80, 24);
         let rects = PaneRects::offscreen(&s, area);
@@ -412,6 +414,7 @@ mod tests {
             hover: None,
             drop_zone: None,
             hosts: Default::default(),
+            separator_auto_hide: false,
         };
         let area = Rect::new(0, 0, 80, 24);
         let rects = PaneRects::offscreen(&s, area);

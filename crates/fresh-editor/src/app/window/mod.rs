@@ -3031,6 +3031,7 @@ impl Window {
             hover: None,
             drop_zone: None,
             hosts: Default::default(),
+            separator_auto_hide: false,
         };
         self.pane_rects =
             crate::view::shell::geometry::PaneRects::offscreen(&splits, self.editor_content_area());

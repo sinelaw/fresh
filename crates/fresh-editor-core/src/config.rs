@@ -1282,7 +1282,8 @@ pub struct EditorConfig {
     pub show_horizontal_scrollbar: bool,
 
     /// Show vim-style `~` markers on empty lines past the end of the file.
-    /// Default: true
+    /// The theme can also turn them off (`chrome.show_tilde`); most built-in
+    /// themes do. Default: true
     #[serde(default = "default_true")]
     #[schemars(extend("x-section" = "Display"))]
     pub show_tilde: bool,

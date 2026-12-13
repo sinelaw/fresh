@@ -107,5 +107,8 @@
     "operator": [129, 161, 193],
     "punctuation_bracket": [180, 188, 200],
     "punctuation_delimiter": [180, 188, 200]
+  },
+  "chrome": {
+    "show_tilde": false
   }
 }

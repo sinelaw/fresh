@@ -637,7 +637,7 @@
           "x-section": "Display"
         },
         "show_tilde": {
-          "description": "Show vim-style `~` markers on empty lines past the end of the file.\nDefault: true",
+          "description": "Show vim-style `~` markers on empty lines past the end of the file.\nThe theme can also turn them off (`chrome.show_tilde`); most built-in\nthemes do. Default: true",
           "type": "boolean",
           "default": true,
           "x-section": "Display"

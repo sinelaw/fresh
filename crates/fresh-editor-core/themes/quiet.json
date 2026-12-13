@@ -798,6 +798,9 @@
   "chrome": {
     "gutter_separator": false,
     "file_explorer_border": false,
+    "scrollbar_auto_hide": true,
+    "split_separator_auto_hide": true,
+    "show_tilde": false,
     "tab_separator": " ",
     "status_bar_separator": "·",
     "tab_close": "×",

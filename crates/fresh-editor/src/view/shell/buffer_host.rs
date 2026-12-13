@@ -83,6 +83,26 @@ pub struct PaneView {
 }
 
 impl PaneView {
+    /// Whether this view drew the whole of a `buffer_len`-byte buffer:
+    /// from its first byte, the buffer ending before the rectangle does —
+    /// fewer rows than the rectangle has, or exactly as many with the last
+    /// reaching the end. The scrollbar's counts can miss rows — a plugin's
+    /// virtual lines (a live diff's old lines) are not lines of the buffer —
+    /// and this is the drawn answer that sees them; a fold that hides the
+    /// buffer's tail draws fewer rows than the counts say too. The pass maps
+    /// the empty row after a final newline even when there is no room for
+    /// it, so a buffer that ends one row past the rectangle does not count.
+    pub fn drew_everything(&self, buffer_len: usize) -> bool {
+        let height = usize::from(self.rect.height);
+        self.top_byte == 0
+            && (self.rows.len() < height
+                || (self.rows.len() == height
+                    && self
+                        .rows
+                        .last()
+                        .is_none_or(|r| r.line_end_byte >= buffer_len)))
+    }
+
     /// This view with every byte position it holds passed through `map` —
     /// the forward mapping of the edits made since it was drawn — or `None`
     /// when `map` can't place one.
@@ -399,6 +419,33 @@ pub struct PaneHandle {
     hbar: Rc<RefCell<Option<BarFacts>>>,
     vbar_factory: HostObject,
     hbar_factory: HostObject,
+    /// Whether the active window's last text pass of this pane drew its
+    /// whole buffer, and what it drew that from (`PaneHandle::record_fit`).
+    fit: Rc<std::cell::Cell<Option<DrawnFit>>>,
+}
+
+/// What a text pass found about a pane's buffer fitting it: the drawn answer
+/// an auto-hiding scrollbar trusts over its counts while the inputs it was
+/// drawn from — buffer, version, scroll and the rectangle's height — still
+/// stand.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DrawnFit {
+    pub buffer: BufferId,
+    pub version: u64,
+    pub top_byte: usize,
+    pub height: u16,
+    pub fit: bool,
+}
+
+/// A [`DrawnFit`] as the bar reads it ([`BarFacts::idle`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DrawnBar {
+    /// Whether the pass drew the whole buffer.
+    pub fit: bool,
+    /// The height it drew at: the answer stands only on a track this tall.
+    pub height: u16,
+    /// Whether the buffer's version and the scroll are still the ones drawn.
+    pub current: bool,
 }
 
 impl std::fmt::Debug for PaneHandle {
@@ -439,7 +486,20 @@ impl PaneHandle {
             hbar,
             vbar_factory,
             hbar_factory,
+            fit: Rc::default(),
         }
+    }
+
+    /// What the last recorded text pass found about the buffer fitting.
+    pub fn drawn_fit(&self) -> Option<DrawnFit> {
+        self.fit.get()
+    }
+
+    /// Record what a text pass of the active window found — an embed's
+    /// pass, at the embed's size, is not the pane the bars are settled for —
+    /// and whether it differs from the record it replaces.
+    pub fn record_fit(&self, fit: DrawnFit) -> bool {
+        self.fit.replace(Some(fit)) != Some(fit)
     }
 
     /// One of the pane's scrollbars, for the interior's bar slot.
@@ -588,6 +648,19 @@ pub struct BarFacts {
     /// A track cell lit under the pointer: painted whole in the track's
     /// hover colour.
     pub hover_cell: Option<u16>,
+    /// The theme's `chrome.scrollbar_auto_hide`, as the ground to paint:
+    /// while the whole content fits the window, the leaf paints its cells
+    /// in this colour instead of a bar (see [`BarFacts::idle`]) — the pane's
+    /// own background, which is `Color::Reset` under `use_terminal_bg`.
+    /// `None`: the bar is always drawn.
+    pub auto_hide: Option<Color>,
+    /// Whether the whole content is in the window, measured exactly — the
+    /// horizontal bar's visible lines. `None`: see [`BarFacts::drawn`].
+    pub fits: Option<bool>,
+    /// What the last text pass of the pane drew, which sees rows the counts
+    /// miss (virtual lines, a fold over the buffer's tail). `None`: the
+    /// counts alone decide ([`BarFacts::idle`]).
+    pub drawn: Option<DrawnBar>,
 }
 
 impl BarFacts {
@@ -628,6 +701,28 @@ impl BarFacts {
         (top, top.saturating_add(len))
     }
 
+    /// Whether the bar has nothing to show on a `track`-long bar: the whole
+    /// content fits the window and the window is at its start — by
+    /// [`BarFacts::fits`] or [`BarFacts::drawn`] where they know, else by the
+    /// counts. Only an `auto_hide` bar acts on it.
+    pub fn idle(&self, track: u16) -> bool {
+        let counted = || {
+            let (offset, content, window) = self.on_track(track);
+            offset == 0 && content <= window
+        };
+        match (self.fits, self.drawn) {
+            (Some(fits), _) => fits,
+            // **While what was drawn still stands it decides; once a frame
+            // old** — an edit, a scroll, another height — the bar hides only
+            // where the counts agree, so it is never missing over rows that
+            // are there. The pass that follows catches up
+            // (`settle_pane_view`).
+            (None, Some(d)) if d.current && d.height == track => d.fit,
+            (None, Some(d)) => d.fit && counted(),
+            (None, None) => counted(),
+        }
+    }
+
     /// A bar with nothing to mark.
     pub fn plain(offset: u32, content: u32, window: BarWindow) -> BarFacts {
         BarFacts {
@@ -638,6 +733,9 @@ impl BarFacts {
             total: 1,
             colors: Rc::from(Vec::new()),
             hover_cell: None,
+            auto_hide: None,
+            fits: None,
+            drawn: None,
         }
     }
 }
@@ -729,6 +827,18 @@ impl RenderObject for BarHost {
             Axis::Horizontal => g.rect.w,
         }
         .max(1);
+        // **Hidden, not removed.** The leaf keeps its slot, so the text
+        // beside it does not shift when the content grows past the pane;
+        // the cells read as the editor's empty ground.
+        if let Some(ground) = f.auto_hide.filter(|_| f.idle(track)) {
+            out.push_themed(
+                Draw::Fill,
+                g.rect,
+                g.clip,
+                ThemeKey(Some(pair(&literal(ground), &literal(ground)).into())),
+            );
+            return;
+        }
         let (offset, content, window) = f.on_track(track);
         out.push(
             Draw::Scrollbar {
@@ -1022,6 +1132,9 @@ mod tests {
                 total: 100,
                 colors: Rc::from(vec![Color::Rgb(1, 2, 3)]),
                 hover_cell: Some(2),
+                auto_hide: None,
+                fits: None,
+                drawn: None,
             }),
             None,
         );
@@ -1061,6 +1174,63 @@ mod tests {
             "{}",
             bar.4[0].theme.as_str()
         );
+    }
+
+    /// **An auto-hiding bar with nothing to scroll is the editor's ground.**
+    /// It keeps its cells (a `Fill` over the whole track) and states no bar;
+    /// once the content outgrows the track, or the window has moved, the bar
+    /// is drawn as usual.
+    #[test]
+    fn an_auto_hiding_bar_is_blank_until_there_is_something_to_scroll() {
+        let item = |offset: u32, content: u32| {
+            let h = PaneHandle::new(leaf());
+            let mut f = BarFacts::plain(offset, content, BarWindow::Track);
+            f.auto_hide = Some(Color::Rgb(9, 9, 9));
+            h.settle_bars(Some(f), None);
+            let mut ui: Ui<()> = Ui::new();
+            let spec = ui.frame(
+                h.bar_node::<()>(Axis::Vertical)
+                    .w(fresh_ui::Sizing::Cells(1))
+                    .h(fresh_ui::Sizing::Cells(10)),
+                Size::new(1, 10),
+            );
+            spec.items
+                .iter()
+                .find(|i| matches!(i.draw, Draw::Fill | Draw::Scrollbar { .. }))
+                .map(|i| (matches!(i.draw, Draw::Fill), i.rect.h))
+                .expect("the bar's item")
+        };
+        assert_eq!(item(0, 10), (true, 10), "fits: blank, whole track");
+        assert_eq!(item(0, 11), (false, 10), "one row too many: a bar");
+        assert_eq!(item(3, 5), (false, 10), "scrolled: a bar");
+    }
+
+    /// What the last text pass drew decides while it stands — it sees rows
+    /// the counts miss — and once it is a frame old the bar hides only where
+    /// the counts agree.
+    #[test]
+    fn a_drawn_fit_decides_while_it_stands() {
+        let idle = |content: u32, fit: bool, height: u16, current: bool| {
+            let mut f = BarFacts::plain(0, content, BarWindow::Track);
+            f.drawn = Some(DrawnBar {
+                fit,
+                height,
+                current,
+            });
+            f.idle(10)
+        };
+        assert!(!idle(8, false, 10, true), "virtual rows overflow: a bar");
+        assert!(idle(14, true, 10, true), "a fold hides the tail: blank");
+        assert!(!idle(14, true, 10, false), "after an edit: the counts too");
+        assert!(
+            !idle(14, true, 9, true),
+            "drawn at another height: the counts too"
+        );
+        assert!(idle(8, true, 10, false), "both agree: blank");
+        assert!(!idle(8, false, 10, false), "drawn overflowing: a bar");
+        let mut f = BarFacts::plain(0, 100, BarWindow::Cells(10));
+        f.fits = Some(true);
+        assert!(f.idle(1), "a measured fit overrides the counts");
     }
 
     /// A pane with no bar settled paints no bar: the slot has no width, and

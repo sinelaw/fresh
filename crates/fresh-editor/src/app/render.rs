@@ -3970,6 +3970,7 @@ impl Editor {
                     .filter(|d| d.is_dragging())
                     .and_then(|d| d.drop_zone),
                 hosts,
+                separator_auto_hide: self.theme.read().unwrap().chrome.split_separator_auto_hide,
             }
         });
         let trust = self.trust_description(ratatui::layout::Rect {
@@ -5930,6 +5931,7 @@ impl Editor {
     ) -> Option<std::rc::Rc<crate::view::shell::splits::Splits>> {
         use crate::view::shell::splits::{PaneChrome, PaneControls, Splits};
         let (glyphs, icons) = self.tab_chrome();
+        let separator_auto_hide = self.theme.read().unwrap().chrome.split_separator_auto_hide;
         let win = self.windows.get_mut(&window)?;
         let (root, maximized, active, several, is_maximized) = {
             let (mgr, _) = win.buffers.splits()?;
@@ -5965,6 +5967,7 @@ impl Editor {
             hover: None,
             drop_zone: None,
             hosts,
+            separator_auto_hide,
         }))
     }
 

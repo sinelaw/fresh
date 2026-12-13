@@ -20,7 +20,9 @@ use super::selection_sweep::SelectionActiveSet;
 use super::tail_fill::{overlay_bg_style, resolve_tail_fill, TailFillInput};
 use crate::view::theme::ThemeStyle;
 use cells::{render_line_cells, CellPassInput};
-use trailing::{fill_eof_rows, render_implicit_trailing_line, PostRowAccumulator, PostRowContext};
+use trailing::{
+    fill_eof_rows, render_implicit_trailing_line, EofGutter, PostRowAccumulator, PostRowContext,
+};
 
 mod cells;
 mod trailing;
@@ -1210,26 +1212,27 @@ pub(crate) fn render_view_lines(input: LineRenderInput<'_>) -> LineRenderOutput 
     // Implicit trailing empty line (when the last content line ended
     // with a newline) and its `ViewLineMapping` fallback — see
     // `trailing::render_implicit_trailing_line` for the contract.
+    let post_rows = PostRowContext {
+        state,
+        margin,
+        theme,
+        render_area,
+        gutter_width,
+        decorations,
+        cursor_line_start_byte,
+        primary_cursor_position,
+        primary_virtual_cols: selection.primary_virtual_cols,
+        byte_offset_mode,
+        show_line_numbers,
+        highlight_current_line,
+        is_active,
+        visible_line_count,
+        trailing_empty_line_rendered,
+        terminal_bg: effective_editor_bg == Color::Reset,
+    };
     render_implicit_trailing_line(
         last_line_end.as_ref(),
-        &PostRowContext {
-            state,
-            margin,
-            theme,
-            render_area,
-            gutter_width,
-            decorations,
-            cursor_line_start_byte,
-            primary_cursor_position,
-            primary_virtual_cols: selection.primary_virtual_cols,
-            byte_offset_mode,
-            show_line_numbers,
-            highlight_current_line,
-            is_active,
-            visible_line_count,
-            trailing_empty_line_rendered,
-            terminal_bg: effective_editor_bg == Color::Reset,
-        },
+        &post_rows,
         &mut PostRowAccumulator {
             lines: &mut lines,
             view_line_mappings: &mut view_line_mappings,
@@ -1249,6 +1252,7 @@ pub(crate) fn render_view_lines(input: LineRenderInput<'_>) -> LineRenderOutput 
         render_area,
         show_tilde,
         effective_editor_bg,
+        EofGutter::of(&post_rows).as_ref(),
     );
 
     LineRenderOutput {
