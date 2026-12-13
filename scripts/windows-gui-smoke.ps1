@@ -251,6 +251,14 @@ $left = Runs $h $yt 0 1 0 ([int]($cw * 0.3))
 Write-Host ("  hit codes left-to-right at y=${yt}: " + (Show-Runs $left))
 Check (($left -join ',').StartsWith('2,1')) "the logo, then the first tab as clickable client area"
 Shot $h (Join-Path $OutDir 'tabs-as-title-bar.png')
+# Maximized, so the whole row (buttons included) is on the runner's screen.
+$tx = $cw - 1
+while ($tx -gt 0 -and [W]::Hit($h, $tx, $yt) -ne 9) { $tx-- }
+[W]::NcClick($h, $tx, $yt, 9)
+Start-Sleep -Seconds 2
+Check ([W]::IsZoomed($h)) "the tab row's maximize button maximizes"
+Shot $h (Join-Path $OutDir 'tabs-as-title-bar-maximized.png')
+$cw, $ch = Client-Size $h
 [W]::NcClick($h, $cw - 2, $yt, 20)
 $exited = $p.WaitForExit(30000)
 Check $exited "the close button closes the editor from the tab row too"
