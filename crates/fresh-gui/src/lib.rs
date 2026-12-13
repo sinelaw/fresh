@@ -230,7 +230,7 @@ pub trait GuiApplication {
     fn set_cell_pixel_size(&mut self, _width: u16, _height: u16) {}
 
     /// The images the frame just rendered shows, drawn over its cells by
-    /// the GPU ([`ImagePass`]). Called right after [`Self::render`].
+    /// the GPU (the image pass). Called right after [`Self::render`].
     ///
     /// Default: none.
     fn frame_images(&mut self) -> Vec<GuiImage> {

@@ -11,7 +11,7 @@
 //! there is drawn twice or not at all, which cuts the bottoms off some
 //! lines' letters. Here it is drawn at 1:1 from the top-left, and the
 //! margin right and below is the application's background color
-//! ([`FrameImages::set_background`]).
+//! ([`FrameImages::set_background`](frame::FrameImages::set_background)).
 //!
 //! Each image (each rectangle of one a placement shows) is uploaded once and
 //! kept while it lives, within a budget; a piece of it is a quad with its own
@@ -23,239 +23,32 @@
 //! and under everything else drawn in the cell: a pixel of the grid that is
 //! not its cell's background (a glyph) stays on top.
 //!
-//! The application sets the frame's images on the shared [`FrameImages`]
-//! while it renders; the backend's flush that follows runs this pass. Last
-//! of all it draws the title bar's logo ([`ImagePass::set_logo`]).
+//! The application sets the frame's images on the shared
+//! [`FrameImages`](frame::FrameImages) while it renders; the backend's flush
+//! that follows runs this pass. Last of all it draws the title bar's logo
+//! ([`ImagePass::set_logo`]). The module's parts: what is handed over
+//! (`frame`), the CPU side of an upload (`pixels`), the shaders (`image.wgsl`,
+//! `blit.wgsl`), and the GPU pass here.
+
+mod frame;
+mod pixels;
+
+pub use frame::{lock, GuiImage, Palette, Pixels, SharedFrameImages, UnderText};
 
 use std::collections::HashMap;
 use std::mem::size_of;
-use std::sync::{Arc, Mutex, MutexGuard, Weak};
+use std::sync::{Arc, Weak};
 
-use ratatui::style::Color;
 use ratatui_wgpu::wgpu;
-use ratatui_wgpu::{ColorTable, PostProcessor};
+use ratatui_wgpu::PostProcessor;
 
 use crate::logo::{LogoLayer, LogoPlacement};
-
-/// Decoded pixels: RGBA, 4 bytes each, straight alpha.
-pub type Pixels = Arc<dyn AsRef<[u8]> + Send + Sync>;
+use frame::TextureKey;
+use pixels::{cell_background_texels, clamp_region, crop, mip_chain, premultiplied};
 
 /// GPU memory kept for images no frame shows, past which the least recently
 /// shown go.
 const CACHE_BUDGET_BYTES: usize = 192 << 20;
-
-/// A piece of an image for a frame to draw over its cells.
-#[derive(Clone)]
-pub struct GuiImage {
-    /// Identifies the image (not the piece): its upload is kept by this and
-    /// [`Self::region`].
-    pub key: u64,
-    /// The whole image, `width` × `height` RGBA, straight alpha.
-    pub width: u32,
-    pub height: u32,
-    pub pixels: Pixels,
-    /// The rectangle of the image its placement shows (x, y, width,
-    /// height): nothing outside it shows, not even through filtering.
-    pub region: [u32; 4],
-    /// Where the piece goes: left, top, right, bottom, in grid cells
-    /// (fractional).
-    pub dest: [f32; 4],
-    /// What of the image it shows: left, top, right, bottom, in its pixels.
-    pub src: [f32; 4],
-    /// Shown smaller than its pixels (it needs a mip chain).
-    pub minified: bool,
-    /// Under text: its cells and their backgrounds.
-    pub under_text: Option<UnderText>,
-}
-
-/// The cells under a piece drawn under text, with each one's background:
-/// the image covers a cell's background and nothing else drawn there.
-#[derive(Debug, Clone, PartialEq)]
-pub struct UnderText {
-    /// The first cell, and how many across.
-    pub col: u16,
-    pub row: u16,
-    pub cols: u16,
-    /// Row by row.
-    pub backgrounds: Vec<Color>,
-}
-
-impl std::fmt::Debug for GuiImage {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("GuiImage")
-            .field("key", &self.key)
-            .field("size", &(self.width, self.height))
-            .field("region", &self.region)
-            .field("dest", &self.dest)
-            .field("src", &self.src)
-            .field("minified", &self.minified)
-            .field("under_text", &self.under_text)
-            .finish()
-    }
-}
-
-impl GuiImage {
-    fn same_draw(&self, other: &GuiImage) -> bool {
-        self.key == other.key
-            && self.region == other.region
-            && self.dest == other.dest
-            && self.src == other.src
-            && self.minified == other.minified
-            && self.under_text == other.under_text
-    }
-
-    fn texture_key(&self) -> TextureKey {
-        (self.key, self.region)
-    }
-}
-
-/// Colors as the grid is drawn with them: what a cell's `Color` comes out as.
-#[derive(Debug, Clone, Default)]
-pub struct Palette {
-    pub table: ColorTable,
-    /// What `Color::Reset` backgrounds come out as.
-    pub reset_bg: [u8; 3],
-}
-
-impl Palette {
-    /// The RGB a cell of this color is drawn in — as `ratatui-wgpu` resolves
-    /// it.
-    pub fn rgb(&self, color: Color) -> [u8; 3] {
-        let t = &self.table;
-        match color {
-            Color::Reset => self.reset_bg,
-            Color::Black => t.BLACK,
-            Color::Red => t.RED,
-            Color::Green => t.GREEN,
-            Color::Yellow => t.YELLOW,
-            Color::Blue => t.BLUE,
-            Color::Magenta => t.MAGENTA,
-            Color::Cyan => t.CYAN,
-            Color::Gray => t.GRAY,
-            Color::DarkGray => t.DARKGRAY,
-            Color::LightRed => t.LIGHTRED,
-            Color::LightGreen => t.LIGHTGREEN,
-            Color::LightYellow => t.LIGHTYELLOW,
-            Color::LightBlue => t.LIGHTBLUE,
-            Color::LightMagenta => t.LIGHTMAGENTA,
-            Color::LightCyan => t.LIGHTCYAN,
-            Color::White => t.WHITE,
-            Color::Rgb(r, g, b) => [r, g, b],
-            Color::Indexed(i) => xterm_256(i),
-        }
-    }
-}
-
-/// The xterm 256-color palette, which `ratatui-wgpu` draws indexed colors
-/// in (the first 16 included, whatever its color table says).
-fn xterm_256(i: u8) -> [u8; 3] {
-    const BASE: [[u8; 3]; 16] = [
-        [0x00, 0x00, 0x00],
-        [0x80, 0x00, 0x00],
-        [0x00, 0x80, 0x00],
-        [0x80, 0x80, 0x00],
-        [0x00, 0x00, 0x80],
-        [0x80, 0x00, 0x80],
-        [0x00, 0x80, 0x80],
-        [0xc0, 0xc0, 0xc0],
-        [0x80, 0x80, 0x80],
-        [0xff, 0x00, 0x00],
-        [0x00, 0xff, 0x00],
-        [0xff, 0xff, 0x00],
-        [0x00, 0x00, 0xff],
-        [0xff, 0x00, 0xff],
-        [0x00, 0xff, 0xff],
-        [0xff, 0xff, 0xff],
-    ];
-    const LEVELS: [u8; 6] = [0x00, 0x5f, 0x87, 0xaf, 0xd7, 0xff];
-    match i {
-        0..=15 => BASE[usize::from(i)],
-        16..=231 => {
-            let i = usize::from(i - 16);
-            [LEVELS[i / 36], LEVELS[(i / 6) % 6], LEVELS[i % 6]]
-        }
-        _ => {
-            let v = 8 + 10 * (i - 232);
-            [v, v, v]
-        }
-    }
-}
-
-/// The images the next flush draws, set by the application while it renders,
-/// in the order they are drawn (lowest first).
-#[derive(Debug, Default)]
-pub struct FrameImages {
-    /// The grid the frame was rendered for, (columns, rows).
-    pub grid: (u16, u16),
-    pub images: Vec<GuiImage>,
-    /// How cell colors come out, for images under text.
-    pub palette: Palette,
-    /// The grid's size in pixels as the backend composites it (its columns
-    /// and rows times the exact cell size), set by the pass.
-    pub grid_px: (u32, u32),
-    /// The color of the window's margin, right of and below the grid (the
-    /// editor's background); `None` for the backend's reset background.
-    background: Option<Color>,
-    /// Set on every change; the pass clears it once it has drawn them.
-    changed: bool,
-}
-
-impl FrameImages {
-    /// Replace the frame's images (a no-op when nothing changed).
-    pub fn set(&mut self, grid: (u16, u16), images: Vec<GuiImage>) {
-        let same = self.grid == grid
-            && self.images.len() == images.len()
-            && self.images.iter().zip(&images).all(|(a, b)| a.same_draw(b));
-        if !same {
-            self.grid = grid;
-            self.images = images;
-            self.changed = true;
-        }
-    }
-
-    /// The margin's color (see [`Self::background`]); a change redraws.
-    pub fn set_background(&mut self, color: Option<Color>) {
-        if self.background != color {
-            self.background = color;
-            self.changed = true;
-        }
-    }
-
-    /// How cell colors come out, for images under text.
-    pub fn set_palette(&mut self, palette: Palette) {
-        self.palette = palette;
-        self.changed = true;
-    }
-
-    /// The backend's color table changed (a theme switch); the reset
-    /// background stays as the backend resolved it.
-    pub fn set_color_table(&mut self, table: ColorTable) {
-        self.palette.table = table;
-        self.changed = true;
-    }
-
-    /// The exact cell size in pixels, once the backend has a grid.
-    pub fn cell_px(&self, cols: u16, rows: u16) -> Option<(u16, u16)> {
-        let (w, h) = self.grid_px;
-        if cols == 0 || rows == 0 || w == 0 || h == 0 {
-            return None;
-        }
-        let cw = u16::try_from(w / u32::from(cols)).ok()?;
-        let ch = u16::try_from(h / u32::from(rows)).ok()?;
-        (cw > 0 && ch > 0).then_some((cw, ch))
-    }
-}
-
-pub type SharedFrameImages = Arc<Mutex<FrameImages>>;
-
-/// The frame's images, even if a panic poisoned the lock: they are plain
-/// data, whole between calls.
-pub fn lock(shared: &SharedFrameImages) -> MutexGuard<'_, FrameImages> {
-    shared.lock().unwrap_or_else(|e| e.into_inner())
-}
-
-/// An image (a rectangle of it) by its key and the rectangle.
-type TextureKey = (u64, [u32; 4]);
 
 /// An uploaded image.
 struct Uploaded {
@@ -303,100 +96,11 @@ pub struct ImagePass {
 const INSTANCE_FLOATS: usize = 16;
 const INSTANCE_SIZE: usize = INSTANCE_FLOATS * size_of::<f32>();
 
-/// Textures are uploaded premultiplied, in the same encoding the grid is
-/// composited in (sRGB values in a linear format); the fragment shader
-/// converts like the grid's blit does, so an image's colors match the
-/// cells'.
-const SHADER: &str = r#"
-const USE_SRGB: bool = __USE_SRGB__;
+/// The pictures' shader (`__USE_SRGB__` filled in for the surface).
+const SHADER: &str = include_str!("image.wgsl");
 
-struct Instance {
-    @location(0) rect: vec4<f32>,
-    @location(1) uv: vec4<f32>,
-    @location(2) grid: vec4<f32>,
-    @location(3) flags: vec4<f32>,
-}
-
-struct Out {
-    @builtin(position) pos: vec4<f32>,
-    @location(0) uv: vec2<f32>,
-    @location(1) grid_uv: vec2<f32>,
-    @location(2) flags: vec4<f32>,
-}
-
-@vertex
-fn vs_main(@builtin(vertex_index) i: u32, inst: Instance) -> Out {
-    // A triangle strip over the rectangle: (0,0) (1,0) (0,1) (1,1).
-    let t = vec2<f32>(f32(i & 1u), f32((i >> 1u) & 1u));
-    var out: Out;
-    out.pos = vec4<f32>(mix(inst.rect.x, inst.rect.z, t.x), mix(inst.rect.y, inst.rect.w, t.y), 0.0, 1.0);
-    out.uv = vec2<f32>(mix(inst.uv.x, inst.uv.z, t.x), mix(inst.uv.y, inst.uv.w, t.y));
-    out.grid_uv = vec2<f32>(mix(inst.grid.x, inst.grid.z, t.x), mix(inst.grid.y, inst.grid.w, t.y));
-    out.flags = inst.flags;
-    return out;
-}
-
-@group(0) @binding(0) var image: texture_2d<f32>;
-@group(0) @binding(1) var image_sampler: sampler;
-@group(1) @binding(0) var grid: texture_2d<f32>;
-@group(1) @binding(1) var cell_bg: texture_2d<f32>;
-
-fn texel_at(uv: vec2<f32>, size: vec2<f32>) -> vec2<i32> {
-    return vec2<i32>(clamp(floor(uv * size), vec2<f32>(0.0), size - 1.0));
-}
-
-@fragment
-fn fs_main(in: Out) -> @location(0) vec4<f32> {
-    // Sampled first, in uniform control flow (it takes derivatives).
-    let c = textureSample(image, image_sampler, in.uv);
-    if in.flags.x > 0.5 {
-        // Under text: over the cell's background, under anything else.
-        let bg = textureLoad(cell_bg, texel_at(in.grid_uv, vec2<f32>(textureDimensions(cell_bg))), 0);
-        if bg.a < 0.5 {
-            discard;
-        }
-        let px = textureLoad(grid, texel_at(in.grid_uv, vec2<f32>(textureDimensions(grid))), 0).rgb;
-        if any(abs(px - bg.rgb) > vec3<f32>(1.5 / 255.0)) {
-            discard;
-        }
-    }
-    if c.a <= 0.0 {
-        discard;
-    }
-    var rgb = c.rgb / c.a;
-    if USE_SRGB {
-        rgb = pow(rgb, vec3<f32>(2.2));
-    }
-    return vec4<f32>(rgb * c.a, c.a);
-}
-"#;
-
-/// The grid onto the surface at 1:1 (the pass's viewport is the grid);
-/// converted for an sRGB surface as the default blit does.
-const BLIT_SHADER: &str = r#"
-const USE_SRGB: bool = __USE_SRGB__;
-
-@group(0) @binding(0) var grid: texture_2d<f32>;
-
-@vertex
-fn vs_main(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
-    // One triangle over the whole surface.
-    let v = vec2<f32>(f32((i << 1u) & 2u), f32(i & 2u));
-    return vec4<f32>(v * vec2<f32>(2.0, -2.0) + vec2<f32>(-1.0, 1.0), 0.0, 1.0);
-}
-
-@fragment
-fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
-    let size = vec2<i32>(textureDimensions(grid));
-    let p = clamp(vec2<i32>(floor(pos.xy)), vec2<i32>(0), size - vec2<i32>(1));
-    // (Clamped only for safety: the viewport keeps it in the grid.)
-    let c = textureLoad(grid, p, 0);
-    if USE_SRGB {
-        return vec4<f32>(pow(c.rgb, vec3<f32>(2.2)), c.a);
-    }
-    return c;
-}
-"#;
+/// The grid's blit (`__USE_SRGB__` filled in for the surface).
+const BLIT_SHADER: &str = include_str!("blit.wgsl");
 
 fn plain_texture_entry(binding: u32, filterable: bool) -> wgpu::BindGroupLayoutEntry {
     wgpu::BindGroupLayoutEntry {
@@ -969,30 +673,6 @@ fn create_cell_backgrounds(device: &wgpu::Device, (cols, rows): (u32, u32)) -> w
     })
 }
 
-/// One RGBA texel per grid cell: the background of each cell an image goes
-/// under text in (alpha 255), clear elsewhere.
-fn cell_background_texels(
-    (cols, rows): (u32, u32),
-    images: &[GuiImage],
-    palette: &Palette,
-) -> Vec<u8> {
-    let mut texels = vec![0u8; cols as usize * rows as usize * 4];
-    for under in images.iter().filter_map(|i| i.under_text.as_ref()) {
-        let width = usize::from(under.cols.max(1));
-        for (i, color) in under.backgrounds.iter().enumerate() {
-            let x = u32::from(under.col) + (i % width) as u32;
-            let y = u32::from(under.row) + (i / width) as u32;
-            if x >= cols || y >= rows {
-                continue;
-            }
-            let at = (y as usize * cols as usize + x as usize) * 4;
-            let [r, g, b] = palette.rgb(*color);
-            texels[at..at + 4].copy_from_slice(&[r, g, b, 255]);
-        }
-    }
-    texels
-}
-
 fn create_instance_buffer(device: &wgpu::Device, capacity: usize) -> wgpu::Buffer {
     device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("Image Pieces"),
@@ -1000,219 +680,4 @@ fn create_instance_buffer(device: &wgpu::Device, capacity: usize) -> wgpu::Buffe
         usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
         mapped_at_creation: false,
     })
-}
-
-/// The image's region, cut to the image; `None` when nothing of it is left
-/// or the pixels are short.
-fn clamp_region(image: &GuiImage) -> Option<[u32; 4]> {
-    let (w, h) = (image.width, image.height);
-    if w == 0 || h == 0 || image.pixels.as_ref().as_ref().len() < w as usize * h as usize * 4 {
-        return None;
-    }
-    let [x, y, rw, rh] = image.region;
-    let (x, y) = (x.min(w), y.min(h));
-    let (rw, rh) = (rw.min(w - x), rh.min(h - y));
-    (rw > 0 && rh > 0).then_some([x, y, rw, rh])
-}
-
-/// The `region` (x, y, width, height) of an image `width` pixels across.
-fn crop(rgba: &[u8], width: u32, region: [u32; 4]) -> Vec<u8> {
-    let [x, y, w, h] = region.map(|v| v as usize);
-    let stride = width as usize * 4;
-    let mut out = Vec::with_capacity(w * h * 4);
-    for row in y..y + h {
-        let start = row * stride + x * 4;
-        out.extend_from_slice(&rgba[start..start + w * 4]);
-    }
-    out
-}
-
-/// Straight-alpha RGBA to premultiplied, so filtering and mipmaps don't
-/// bleed the color of transparent pixels into the image's edges.
-fn premultiplied(rgba: &[u8]) -> Vec<u8> {
-    let mut out = rgba.to_vec();
-    for px in out.chunks_exact_mut(4) {
-        let a = u16::from(px[3]);
-        for c in &mut px[..3] {
-            *c = ((u16::from(*c) * a + 127) / 255) as u8;
-        }
-    }
-    out
-}
-
-/// Half the size (rounding down, at least 1), each pixel the average of the
-/// up to 2×2 it covers.
-fn half(rgba: &[u8], w: u32, h: u32) -> (Vec<u8>, u32, u32) {
-    let (nw, nh) = ((w / 2).max(1), (h / 2).max(1));
-    let mut out = Vec::with_capacity(nw as usize * nh as usize * 4);
-    for y in 0..nh {
-        for x in 0..nw {
-            let mut sum = [0u32; 4];
-            let mut n = 0;
-            for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
-                let (sx, sy) = (x * 2 + dx, y * 2 + dy);
-                if sx < w && sy < h {
-                    let i = (sy as usize * w as usize + sx as usize) * 4;
-                    for (s, v) in sum.iter_mut().zip(&rgba[i..i + 4]) {
-                        *s += u32::from(*v);
-                    }
-                    n += 1;
-                }
-            }
-            out.extend(sum.iter().map(|s| ((s + n / 2) / n) as u8));
-        }
-    }
-    (out, nw, nh)
-}
-
-/// The levels to upload, largest first: halved until no side exceeds
-/// `max_dim`, then, with `mips`, on down to 1×1.
-fn mip_chain(rgba: Vec<u8>, w: u32, h: u32, max_dim: u32, mips: bool) -> Vec<(Vec<u8>, u32, u32)> {
-    let mut level = (rgba, w, h);
-    while level.1 > max_dim.max(1) || level.2 > max_dim.max(1) {
-        level = half(&level.0, level.1, level.2);
-    }
-    let mut levels = vec![level];
-    if !mips {
-        return levels;
-    }
-    loop {
-        let (data, w, h) = levels.last().expect("one level");
-        if *w == 1 && *h == 1 {
-            break;
-        }
-        let next = half(data, *w, *h);
-        levels.push(next);
-    }
-    levels
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn premultiplying_scales_color_by_alpha() {
-        assert_eq!(
-            premultiplied(&[255, 128, 0, 255, 255, 128, 10, 0, 200, 100, 50, 128]),
-            vec![255, 128, 0, 255, 0, 0, 0, 0, 100, 50, 25, 128]
-        );
-    }
-
-    #[test]
-    fn a_mip_chain_halves_down_to_one_pixel() {
-        let rgba = vec![200; 5 * 3 * 4];
-        let levels = mip_chain(rgba, 5, 3, 8192, true);
-        let sizes: Vec<_> = levels.iter().map(|(_, w, h)| (*w, *h)).collect();
-        assert_eq!(sizes, vec![(5, 3), (2, 1), (1, 1)]);
-        for (data, w, h) in &levels {
-            assert_eq!(data.len(), (*w * *h * 4) as usize);
-            assert!(data.iter().all(|&v| v == 200), "a flat image stays flat");
-        }
-        // Not shown smaller: one level.
-        assert_eq!(mip_chain(vec![0; 5 * 3 * 4], 5, 3, 8192, false).len(), 1);
-    }
-
-    #[test]
-    fn an_image_larger_than_the_device_takes_is_shrunk() {
-        let rgba = vec![0; 300 * 100 * 4];
-        let levels = mip_chain(rgba, 300, 100, 128, false);
-        assert_eq!((levels[0].1, levels[0].2), (75, 25));
-    }
-
-    #[test]
-    fn halving_averages_each_two_by_two() {
-        // 2×2: black, white, white, black → mid gray.
-        let rgba = [
-            0, 0, 0, 255, 255, 255, 255, 255, //
-            255, 255, 255, 255, 0, 0, 0, 255,
-        ];
-        let (out, w, h) = half(&rgba, 2, 2);
-        assert_eq!((w, h), (1, 1));
-        assert_eq!(out, vec![128, 128, 128, 255]);
-    }
-
-    fn image(width: u32, height: u32, region: [u32; 4]) -> GuiImage {
-        let pixels: Vec<u8> = (0..width * height)
-            .flat_map(|i| [i as u8, 0, 0, 255])
-            .collect();
-        GuiImage {
-            key: 1,
-            width,
-            height,
-            pixels: Arc::new(pixels),
-            region,
-            dest: [0.0; 4],
-            src: [0.0; 4],
-            minified: false,
-            under_text: None,
-        }
-    }
-
-    /// A placement's rectangle is uploaded on its own, so filtering can't
-    /// reach the pixels beside it.
-    #[test]
-    fn only_the_placements_rectangle_is_uploaded() {
-        let img = image(4, 3, [1, 1, 2, 2]);
-        let region = clamp_region(&img).unwrap();
-        assert_eq!(region, [1, 1, 2, 2]);
-        let red: Vec<u8> = crop(img.pixels.as_ref().as_ref(), 4, region)
-            .chunks(4)
-            .map(|p| p[0])
-            .collect();
-        assert_eq!(red, vec![5, 6, 9, 10]);
-        // Cut to the image; nothing left is nothing to draw.
-        assert_eq!(clamp_region(&image(4, 3, [3, 2, 9, 9])), Some([3, 2, 1, 1]));
-        assert_eq!(clamp_region(&image(4, 3, [4, 0, 1, 1])), None);
-    }
-
-    #[test]
-    fn colors_resolve_as_the_grid_draws_them() {
-        let palette = Palette {
-            table: ColorTable {
-                WHITE: [230, 230, 230],
-                ..ColorTable::default()
-            },
-            reset_bg: [1, 2, 3],
-        };
-        assert_eq!(palette.rgb(Color::Reset), [1, 2, 3]);
-        assert_eq!(palette.rgb(Color::White), [230, 230, 230]);
-        assert_eq!(palette.rgb(Color::Rgb(9, 8, 7)), [9, 8, 7]);
-        assert_eq!(palette.rgb(Color::Indexed(1)), [0x80, 0, 0]);
-        assert_eq!(
-            palette.rgb(Color::Indexed(16 + 36 + 6 + 1)),
-            [0x5f, 0x5f, 0x5f]
-        );
-        assert_eq!(palette.rgb(Color::Indexed(255)), [0xee, 0xee, 0xee]);
-    }
-
-    #[test]
-    fn cell_backgrounds_mark_only_cells_under_text() {
-        let palette = Palette::default();
-        let mut under = image(1, 1, [0, 0, 1, 1]);
-        under.under_text = Some(UnderText {
-            col: 1,
-            row: 0,
-            cols: 2,
-            backgrounds: vec![Color::Rgb(10, 20, 30), Color::Rgb(40, 50, 60)],
-        });
-        let texels = cell_background_texels((3, 2), &[image(1, 1, [0, 0, 1, 1]), under], &palette);
-        assert_eq!(
-            texels,
-            vec![
-                0, 0, 0, 0, 10, 20, 30, 255, 40, 50, 60, 255, //
-                0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-            ]
-        );
-    }
-
-    #[test]
-    fn the_exact_cell_size_comes_from_the_grid() {
-        let frame = FrameImages {
-            grid_px: (14 * 80, 24 * 25),
-            ..FrameImages::default()
-        };
-        assert_eq!(frame.cell_px(80, 25), Some((14, 24)));
-        assert_eq!(frame.cell_px(0, 25), None);
-    }
 }

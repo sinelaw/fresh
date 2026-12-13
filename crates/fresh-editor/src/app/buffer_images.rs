@@ -211,7 +211,7 @@ impl Editor {
         let sender = bridge.sender();
         let cell = host.layout_cell_size();
         runtime.spawn_blocking(move || {
-            let result = crate::services::terminal::capture::load_image(
+            let result = crate::services::terminal::image_file::load_image(
                 std::path::Path::new(&path),
                 cols,
                 rows,

@@ -17,7 +17,7 @@ on:
       - crates/fresh-editor/src/app/terminal_images.rs
       - crates/fresh-editor/src/services/terminal/graphics/**
       # Reading the PNG files the pictures scene shows (`loadImageFile`).
-      - crates/fresh-editor/src/services/terminal/capture.rs
+      - crates/fresh-editor/src/services/terminal/image_file.rs
       - crates/fresh-editor/src/app/buffer_images.rs
       # wgpu, winit and ratatui-wgpu versions.
       - Cargo.lock

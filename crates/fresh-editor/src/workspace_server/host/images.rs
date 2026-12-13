@@ -98,8 +98,13 @@ pub fn load(config: &Config, r: msg::ImageLoad) -> Result<msg::CapturedPicture> 
             "image.load: the cells asked for are too large a picture",
         ));
     }
-    let image = capture::load_image(std::path::Path::new(&r.path), cols, rows, cell)
-        .map_err(|why| err(Code::Failed, why))?;
+    let image = crate::services::terminal::image_file::load_image(
+        std::path::Path::new(&r.path),
+        cols,
+        rows,
+        cell,
+    )
+    .map_err(|why| err(Code::Failed, why))?;
     picture(&image, cell).ok_or_else(|| err(Code::Failed, "the image does not decode"))
 }
 
