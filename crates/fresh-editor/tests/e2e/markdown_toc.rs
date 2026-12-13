@@ -568,10 +568,20 @@ fn markdown_toc_lists_a_typst_documents_headings() {
 #[test]
 fn markdown_toc_toggle_shows_a_section_out_of_sight() {
     let (mut harness, _path, _tmp) = toc_editor("guide.md", &document());
-    // The sidebar starts hidden; the section is mounted once the plugin
-    // has seen the file open, which it has once everything has settled.
+    // The sidebar starts hidden. The section is mounted in it once the
+    // plugin has seen the file open: shown, the sidebar has it; hidden
+    // again, the section is mounted where it cannot be seen.
     assert!(!harness.screen_to_string().contains("File Explorer"));
-    harness.wait_for_async_quiescence(10).unwrap();
+    harness.run_palette_command("Toggle File Explorer").unwrap();
+    harness.wait_for_prompt_closed().unwrap();
+    harness
+        .wait_until(|h| h.screen_to_string().contains("▼ Contents"))
+        .expect("the section is mounted in the sidebar");
+    harness.run_palette_command("Toggle File Explorer").unwrap();
+    harness.wait_for_prompt_closed().unwrap();
+    harness
+        .wait_until(|h| !h.screen_to_string().contains("File Explorer"))
+        .expect("the sidebar hides again");
     assert!(!harness.screen_to_string().contains("▼ Contents"));
 
     harness

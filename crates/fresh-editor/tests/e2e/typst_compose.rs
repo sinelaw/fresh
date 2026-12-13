@@ -215,12 +215,12 @@ fn typst_figures_are_drawn_each_in_its_own_run_and_numbered_as_in_the_document()
     compose(
         &mut h,
         &root,
-        "= Pictures\n#let accent = 1\n\n#figure(rect(), caption: [First])\n\nBetween.\n\n#figure(rect(), caption: [Second])\n\nTail.\n",
+        "= Pictures\n#let accent = 1\n\n#figure(rect(), caption: [First, of no kind: odd])\n\nBetween.\n\n#figure(rect(), caption: [Second])\n\nTail.\n",
     );
     h.send_key(KeyCode::End, KeyModifiers::CONTROL).unwrap();
     h.wait_until(|h| {
         runs(tools.path()).len() >= 2
-            && !screen_has(h, "caption: [First]")
+            && !screen_has(h, "caption: [First")
             && !screen_has(h, "caption: [Second]")
             && picture_rows(h) > 0
     })
@@ -229,7 +229,7 @@ fn typst_figures_are_drawn_each_in_its_own_run_and_numbered_as_in_the_document()
     let runs = runs(tools.path());
     let first = runs
         .iter()
-        .find(|r| r.input.contains("caption: [First]"))
+        .find(|r| r.input.contains("caption: [First"))
         .expect("the first figure was drawn");
     let second = runs
         .iter()
@@ -253,6 +253,8 @@ fn typst_figures_are_drawn_each_in_its_own_run_and_numbered_as_in_the_document()
         "the second figure is not numbered after the first:\n{}",
         second.input
     );
+    // A caption's words are no `kind:` of the figure's.
+    assert!(!second.input.contains("kind: odd"), "{}", second.input);
 
     // Its own directory and name: `{file}` and `{out}` share a name, which
     // no other run has, and the directory is gone once the picture is in.

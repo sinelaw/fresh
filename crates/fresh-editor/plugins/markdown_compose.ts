@@ -1210,6 +1210,9 @@ function hasLaterTool(lang: string, t: NamedTool): boolean {
   return at >= 0 && at < all.length - 1;
 }
 
+/** How long a stopped tool is waited for before its directory is removed. */
+const TOOL_KILL_WAIT_MS = 2000;
+
 /** Runs `tool`'s commands in turn, each with its arguments filled from
  * `values`, in `cwd` when given; resolves with the last one's result. A
  * command that can't be started throws `ToolNotRun`; one that fails or runs
@@ -1230,7 +1233,9 @@ async function runToolSteps(tool: Tool, values: Record<string, string>, cwd?: st
     }
     const done = await Promise.race([handle.result, editor.delay(TOOL_TIMEOUT_MS).then(() => null)]);
     if (done === null) {
-      void handle.kill();
+      // Stopped, and waited for (a little), before its directory goes.
+      await handle.kill();
+      await Promise.race([handle.result, editor.delay(TOOL_KILL_WAIT_MS)]);
       throw new Error(`${step.command} took over ${TOOL_TIMEOUT_MS} ms; stopped`);
     }
     if (done.exit_code === -1) throw new ToolNotRun(done.stderr.trim(), step.command);
@@ -5483,8 +5488,8 @@ function processFlowBlock(
 
   // Table row wrapping: add soft breaks for multi-line cells. Computed from
   // concealed cell widths — the cursor-OFF rendering. The breaks deactivate
-  // while the cursor is on the row (strict scope, matching the segment
-  // conceals), where the row renders as a plain single line.
+  // while the cursor is on the row (the line's scope, as the segment
+  // conceals have it), where the row renders as a plain single line.
   if (parsed.type === 'table-row') {
     const isSep = /^\|[-:\s|]+\|$/.test(lineContent.trim());
     if (!isSep) {
@@ -5496,7 +5501,7 @@ function processFlowBlock(
         const breakBytePos = byteStart + editor.utf8ByteLength(lineContent.slice(0, charPos));
         editor.addSoftBreak(
           bufferId, "md-wrap", breakBytePos, 0,
-          "unless-cursor-in", byteStart, byteEnd,
+          "unless-cursor-in", byteStart, lineScopeEnd(lineContent, byteEnd),
         );
       }
     }
@@ -5977,7 +5982,7 @@ function typstBareLine(text: string): string {
     .replace(/"(?:[^"\\\n]|\\.)*"/g, "")
     .replace(/https?:\/\/[^\s()[\]{}"]*/g, "")
     .replace(/\/\*.*?\*\//g, "")
-    .replace(/(^|\s)\/\/.*$/, "");
+    .replace(/(?<!:)\/\/.*$/, "");
 }
 
 /** Whether a line is inside a `/* … *\/` comment running over several lines
@@ -6546,118 +6551,389 @@ function typstLiveLines(lines: string[]): boolean[] {
   return live;
 }
 
-/** What a Typst document numbers, in its order, each at the byte its line
- * starts at: a figure (its kind as written: `image`, `table`, `raw`, or a
- * string), a display equation, a heading (its level). */
+/** What a Typst document numbers, in its order, each at the byte it starts
+ * at: a figure (its kind, as a counter can be told it: `image`, `table`,
+ * `raw` or a string), a display equation, a heading (its level). Only what
+ * Typst steps a counter for: a figure not made unnumbered, and an equation
+ * or a heading once a `#set` numbers them. */
 type TypstNumbered =
   | { at: number; figure: string }
   | { at: number; equation: true }
   | { at: number; heading: number };
 
-/** A Typst document's numbered things, and whether its equations and
- * headings are numbered at all (a `#set` gives them a numbering): figures
- * are, unless a document turns that off, which the drawing then does too. */
-interface TypstNumbering {
-  items: TypstNumbered[];
-  equations: boolean;
-  headings: boolean;
-}
+/** Each Typst buffer's numbered things, read with its prelude, and moved
+ * with each edit until the next read. */
+const typstNumberings = new Map<number, TypstNumbered[]>();
 
-/** Each Typst buffer's numbering, read with its prelude. */
-const typstNumberings = new Map<number, TypstNumbering>();
+/** The kinds of figure a counter update can name without a definition of
+ * the document's own (which the prelude may leave out). */
+/** How deep brackets nest before a document's numbering is not read. */
+const TYPST_NUMBERING_DEPTH = 200;
+
+const TYPST_FIGURE_KINDS = new Set(["image", "table", "raw"]);
+
+/** Keywords whose statement defines what is drawn elsewhere. */
+const TYPST_DEFINING = new Set(["let", "set", "show", "import", "include"]);
+
+/** Keywords whose statement is drawn where it stands. */
+const TYPST_FLOW = new Set(["if", "else", "for", "while", "context", "return"]);
 
 /** Read what a Typst document numbers. Each block is drawn on its own, so a
  * figure would always be Figure 1 and an equation (1); its drawing is told
- * how many of each came before it instead (`typstCountersBefore`). Read
- * from the text, as the prelude is: a figure is a `figure(` call (not a
- * `#set` or `#let` of one), its kind the one it names or else what its
- * arguments hold — a table, a raw block, or anything else, an image, as
- * Typst decides; an equation is `$ … $` with space inside both ends; a
- * heading a line of `=`s and a space, outside math. */
-function typstNumbering(text: string): TypstNumbering {
-  const lines = text.split("\n");
-  const live = typstLiveLines(lines);
-  const starts: number[] = [];
-  let at = 0;
-  for (const line of lines) {
-    starts.push(at);
-    at += utf8Length(line) + 1;
-  }
-  const items: TypstNumbered[] = [];
-  let inMath = false;
-  let mathLine = 0;
-  let mathSpaced = false;
-  for (let i = 0; i < lines.length; i++) {
-    if (!live[i]) continue;
-    const bare = typstBareLine(lines[i].replace(/\\./g, "  "));
-    if (!inMath) {
-      const heading = /^(=+)(?:\s|$)/.exec(lines[i]);
-      if (heading) items.push({ at: starts[i], heading: heading[1].length });
-    }
-    // Figures, in what is code on this line (math aside).
-    if (!inMath && !/^\s*#(?:let|set|show)\b/.test(lines[i])) {
-      for (const m of bare.matchAll(/(?<![\w.-])figure\(/g)) {
-        items.push({ at: starts[i], figure: typstFigureKind(lines, live, i, (m.index ?? 0) + m[0].length) });
-      }
-    }
-    // Equations: `$`s pair up across lines.
-    for (let k = 0; k < bare.length; k++) {
-      if (bare[k] !== "$") continue;
-      if (!inMath) {
-        inMath = true;
-        mathLine = i;
-        mathSpaced = k + 1 >= bare.length || /\s/.test(bare[k + 1]);
-      } else {
-        inMath = false;
-        if (mathSpaced && (k === 0 || /\s/.test(bare[k - 1]))) items.push({ at: starts[mathLine], equation: true });
-      }
-    }
-    // A line's end is a space in math.
-    if (inMath && mathLine === i && bare.trimEnd().endsWith("$")) mathSpaced = true;
-  }
-  return {
-    items,
-    equations: /#set\s+math\.equation\s*\([^)]*\bnumbering\s*:/.test(text),
-    headings: /#set\s+heading\s*\([^)]*\bnumbering\s*:/.test(text),
+ * how many of each came before it instead (`typstCountersBefore`).
+ *
+ * Read as Typst reads it: markup, the code a `#` starts, the content
+ * blocks and math in either, and what holds none of them (strings, raw
+ * text, comments). A figure is a `figure` call, an equation a `$ … $` with
+ * space inside both ends, a heading `=`s and a space where a line starts
+ * (after a list marker, too) or a content block does. What a `let`, `set`
+ * or `show` holds is a definition, drawn where it is used and not counted
+ * where it stands. A `#set` of the document (not one inside a block) turns
+ * a numbering on or off from where it stands. What this cannot see — a
+ * figure made by a function of the document's own, a numbering set by a
+ * template — is not counted. */
+function typstNumbering(text: string): TypstNumbered[] {
+  const n = text.length;
+  const found: { at: number; item: { figure: string } | { equation: true } | { heading: number } }[] = [];
+  let figuresNumbered = true;
+  let equationsNumbered = false;
+  let headingsNumbered = false;
+  // Brackets nested deeper than any document has (an unfinished edit, say)
+  // are not read: nothing is numbered.
+  let depth = 0;
+  const tooDeep = new Error("nested too deep");
+  // A `set` holds to the end of the block it is in.
+  const numbered = () => [figuresNumbered, equationsNumbered, headingsNumbered];
+  const restore = (flags: boolean[]) => {
+    [figuresNumbered, equationsNumbered, headingsNumbered] = flags;
   };
+  const idStart = (c: string | undefined) => c !== undefined && /[A-Za-z_]/.test(c);
+  const idAt = (j: number) => /^[A-Za-z_][\w-]*/.exec(text.slice(j, j + 64))?.[0] ?? "";
+  // An identifier, not the end of a longer word, a field or a number's unit.
+  const nameStarts = (j: number) => idStart(text[j]) && (j === 0 || !/[\w.\-]/.test(text[j - 1]));
+
+  const lineComment = (j: number) => {
+    const end = text.indexOf("\n", j);
+    return end < 0 ? n : end;
+  };
+  const blockComment = (j: number) => {
+    let depth = 0;
+    while (j < n) {
+      if (text.startsWith("/*", j)) {
+        depth++;
+        j += 2;
+      } else if (text.startsWith("*/", j)) {
+        j += 2;
+        if (--depth === 0) return j;
+      } else j++;
+    }
+    return n;
+  };
+  const string = (j: number) => {
+    for (j++; j < n && text[j] !== '"'; j++) if (text[j] === "\\") j++;
+    return Math.min(j + 1, n);
+  };
+  const raw = (j: number) => {
+    let k = j;
+    while (k < n && text[k] === "`") k++;
+    const ticks = k - j;
+    if (ticks === 2) return k; // `` is empty raw text
+    const end = text.indexOf("`".repeat(ticks), k);
+    return end < 0 ? n : end + ticks;
+  };
+
+  /** Math from its `$` at `j`; after its closing `$`. */
+  function math(j: number, def: boolean): number {
+    const start = j++;
+    const spacedOpen = j < n && /\s/.test(text[j]);
+    while (j < n) {
+      const c = text[j];
+      if (c === "\\") j += 2;
+      else if (c === '"') j = string(j);
+      else if (text.startsWith("//", j)) j = lineComment(j);
+      else if (text.startsWith("/*", j)) j = blockComment(j);
+      else if (c === "#") j = embedded(j, def);
+      else if (c === "$") {
+        if (!def && equationsNumbered && spacedOpen && j - 1 > start && /\s/.test(text[j - 1])) {
+          found.push({ at: start, item: { equation: true } });
+        }
+        return j + 1;
+      } else j++;
+    }
+    return n;
+  }
+
+  /** Markup from `j`: the document (`top`), or a content block, to its `]`
+   * (then after it). */
+  function markup(j: number, def: boolean, top: boolean): number {
+    const outer = numbered();
+    if (++depth > TYPST_NUMBERING_DEPTH) throw tooDeep;
+    try {
+      return markupIn(j, def, top);
+    } finally {
+      depth--;
+      if (!top) restore(outer);
+    }
+  }
+
+  function markupIn(j: number, def: boolean, top: boolean): number {
+    let lineStart = true;
+    while (j < n) {
+      const c = text[j];
+      if (c === "\n") {
+        lineStart = true;
+        j++;
+        continue;
+      }
+      if (lineStart) {
+        if (c === " " || c === "\t") {
+          j++;
+          continue;
+        }
+        const marker = /^(?:[-+]|\d+\.)[ \t]+/.exec(text.slice(j, j + 16));
+        if (marker) {
+          j += marker[0].length;
+          continue;
+        }
+        lineStart = false;
+        const heading = /^(=+)(?=\s|$)/.exec(text.slice(j, j + 16));
+        if (heading) {
+          if (!def && headingsNumbered) found.push({ at: j, item: { heading: heading[1].length } });
+          j += heading[1].length;
+          continue;
+        }
+      }
+      if (c === "\\") j += 2;
+      // `//` after a `:` is a URL's.
+      else if (text.startsWith("//", j) && text[j - 1] !== ":") j = lineComment(j);
+      else if (text.startsWith("/*", j)) j = blockComment(j);
+      else if (c === "`") j = raw(j);
+      else if (c === "$") j = math(j, def);
+      else if (c === "#") j = embedded(j, def);
+      else if (c === "[") j = markup(j + 1, def, false);
+      else if (c === "]" && !top) return j + 1;
+      else j++;
+    }
+    return n;
+  }
+
+  /** Code from `j` to `close` (then after it), or to a bracket that closes
+   * what holds it (then at it). */
+  function code(j: number, close: string, def: boolean): number {
+    const outer = numbered();
+    if (++depth > TYPST_NUMBERING_DEPTH) throw tooDeep;
+    try {
+      return codeIn(j, close, def);
+    } finally {
+      depth--;
+      if (close === "}") restore(outer);
+    }
+  }
+
+  function codeIn(j: number, close: string, def: boolean): number {
+    while (j < n) {
+      const c = text[j];
+      if (c === close) return j + 1;
+      if (c === ")" || c === "]" || c === "}") return j;
+      if (c === '"') j = string(j);
+      else if (text.startsWith("//", j)) j = lineComment(j);
+      else if (text.startsWith("/*", j)) j = blockComment(j);
+      else if (c === "`") j = raw(j);
+      else if (c === "$") j = math(j, def);
+      else if (c === "[") j = markup(j + 1, def, false);
+      else if (c === "(") j = code(j + 1, ")", def);
+      else if (c === "{") j = code(j + 1, "}", def);
+      else if (nameStarts(j)) j = word(j, j, def);
+      else j++;
+    }
+    return n;
+  }
+
+  /** What a `#` at `j` starts, embedded in markup or math; where they go on. */
+  function embedded(j: number, def: boolean): number {
+    const c = text[j + 1];
+    if (c === "{") return code(j + 2, "}", def);
+    if (c === "(") return code(j + 2, ")", def);
+    if (c === "[") return markup(j + 2, def, false);
+    if (!idStart(c)) return j + 1;
+    return word(j + 1, j, def);
+  }
+
+  /** A name at `j` in code (`from`: where its expression starts, its `#`
+   * if it has one): the statement a keyword starts, or a call chain —
+   * `a.b(…)[…]` — and what its arguments hold. */
+  function word(j: number, from: number, def: boolean): number {
+    const name = idAt(j);
+    if (TYPST_DEFINING.has(name)) return statement(j + name.length, true, name === "set" ? j : -1);
+    if (TYPST_FLOW.has(name)) return statement(j + name.length, def, -1);
+    let k = j + name.length;
+    let chained = false;
+    while (text[k] === "." && idStart(text[k + 1])) {
+      k += 1 + idAt(k + 1).length;
+      chained = true;
+    }
+    const args = k;
+    const counted = !def && figuresNumbered;
+    // What it is given, counted in its turn (a figure in a figure is one too).
+    while (text[k] === "(" || text[k] === "[") {
+      k = text[k] === "(" ? code(k + 1, ")", def) : markup(k + 1, def, false);
+    }
+    // A figure: its kind from all it was given.
+    if (name === "figure" && !chained && k > args && counted) {
+      const kind = typstFigureKind(text.slice(args, k));
+      if (kind !== null) found.push({ at: from, item: { figure: kind } });
+    }
+    return k;
+  }
+
+  /** A statement from after its keyword at `j` to the end of its line (or a
+   * `;`), outside the brackets it opens. In a definition (`def`) nothing is
+   * counted where it stands. A `set` (starting at `set`) of a numbering
+   * turns it on or off, to the end of its block. */
+  function statement(j: number, def: boolean, set: number): number {
+    while (j < n) {
+      const c = text[j];
+      if (c === "\n" || c === ";" || c === ")" || c === "]" || c === "}") break;
+      if (c === '"') j = string(j);
+      else if (text.startsWith("//", j)) j = lineComment(j);
+      else if (text.startsWith("/*", j)) j = blockComment(j);
+      else if (c === "`") j = raw(j);
+      else if (c === "$") j = math(j, def);
+      else if (c === "[") j = markup(j + 1, def, false);
+      else if (c === "(") j = code(j + 1, ")", def);
+      else if (c === "{") j = code(j + 1, "}", def);
+      else if (nameStarts(j)) j = word(j, j, def);
+      else j++;
+    }
+    const target = set < 0 ? null : /^set\s+(heading|math\.equation|figure)\s*\(/.exec(text.slice(set, j));
+    if (target) {
+      const numbering = typstTopLevel(text.slice(set + target[0].length, j)).match(/(?:^|,)\s*numbering\s*:\s*(none\b)?/);
+      if (numbering) {
+        const on = numbering[1] === undefined;
+        if (target[1] === "heading") headingsNumbered = on;
+        else if (target[1] === "figure") figuresNumbered = on;
+        else equationsNumbered = on;
+      }
+    }
+    return j;
+  }
+
+  try {
+    markup(0, false, true);
+  } catch (e) {
+    if (e === tooDeep) return [];
+    throw e;
+  }
+  found.sort((a, b) => a.at - b.at);
+  // Character positions to bytes, in one pass.
+  const items: TypstNumbered[] = [];
+  let char = 0;
+  let byte = 0;
+  for (const { at, item } of found) {
+    byte += utf8Length(text.slice(char, at));
+    char = at;
+    items.push({ at: byte, ...item } as TypstNumbered);
+  }
+  return items;
 }
 
-/** The kind of the figure whose arguments start at `col` of line `i`: the
- * `kind:` it names, else `table` for one holding a table, `raw` for one
- * holding a raw block, `image` for anything else, as Typst decides. */
-function typstFigureKind(lines: string[], live: boolean[], i: number, col: number): string {
-  // The arguments run on until their bracket closes (raw lines skipped).
-  let depth = 1;
-  const span: string[] = [];
-  for (let j = i; j < lines.length && j < i + 200 && depth > 0; j++) {
-    const text = j === i ? lines[j].slice(col) : lines[j];
-    span.push(text);
-    if (!live[j]) continue;
-    const bare = typstBareLine(text);
-    for (let k = 0; k < bare.length && depth > 0; k++) {
-      if ("([{".includes(bare[k])) depth++;
-      else if (")]}".includes(bare[k])) depth--;
+/** The text of a call's arguments at their own level: what nested brackets,
+ * comments and raw text hold is blanked; strings stay. */
+function typstTopLevel(args: string): string {
+  let out = "";
+  let depth = 0;
+  for (let j = 0; j < args.length; j++) {
+    const c = args[j];
+    if (c === '"') {
+      let k = j + 1;
+      for (; k < args.length && args[k] !== '"'; k++) if (args[k] === "\\") k++;
+      if (depth === 0) out += args.slice(j, k + 1);
+      j = k;
+      continue;
+    }
+    if (args.startsWith("//", j) || args.startsWith("/*", j) || c === "`") {
+      const end = args.startsWith("/*", j) ? args.indexOf("*/", j + 2) + 2
+        : c === "`" ? args.indexOf("`", j + 1) + 1 : args.indexOf("\n", j);
+      j = end <= j ? args.length : end - 1;
+      continue;
+    }
+    if ("([{".includes(c)) depth++;
+    else if (")]}".includes(c)) depth--;
+    else if (depth === 0) out += c;
+  }
+  return out;
+}
+
+/** The kind of a figure, from its arguments and content (`(…)[…]`, as
+ * written): the `kind:` it names, else what its body holds first of an
+ * image, a table and raw text, else `image`, as Typst decides. Null for
+ * one that is not counted (`numbering: none`) or whose kind is a name a
+ * counter could not be told without the document's own definitions. */
+function typstFigureKind(args: string): string | null {
+  // Arguments in parentheses are the call's; a content block after them is
+  // its body. Split the parenthesised ones at their own commas.
+  const parens = args.startsWith("(") ? args.slice(1, typstCloseIndex(args)) : "";
+  const top = typstTopLevel(parens);
+  if (/(?:^|,)\s*numbering\s*:\s*none\b/.test(top)) return null;
+  const named = /(?:^|,)\s*kind\s*:\s*([A-Za-z_][\w-]*|"(?:[^"\\]|\\.)*")/.exec(top);
+  if (named) return named[1].startsWith('"') || TYPST_FIGURE_KINDS.has(named[1]) ? named[1] : null;
+  // The body: the argument with no name, or the content block after.
+  const body = typstPositionalArgs(parens).join(",") + args.slice(parens === "" ? 0 : parens.length + 2);
+  const first = /(?<![\w.-])(image|table|raw)\(|`/.exec(body.replace(/"(?:[^"\\\n]|\\.)*"/g, '""'));
+  return first === null ? "image" : first[1] ?? "raw";
+}
+
+/** The index of the bracket that closes the one `text` starts with (or the
+ * text's length), strings and raw text skipped. */
+function typstCloseIndex(text: string): number {
+  let depth = 0;
+  for (let j = 0; j < text.length; j++) {
+    const c = text[j];
+    if (c === '"') {
+      for (j++; j < text.length && text[j] !== '"'; j++) if (text[j] === "\\") j++;
+    } else if (c === "`") {
+      const end = text.indexOf("`", j + 1);
+      j = end < 0 ? text.length : end;
+    } else if ("([{".includes(c)) depth++;
+    else if (")]}".includes(c) && --depth === 0) return j;
+  }
+  return text.length;
+}
+
+/** A call's arguments with no name (`kind: …` and the like left out),
+ * split at their own commas. */
+function typstPositionalArgs(args: string): string[] {
+  const out: string[] = [];
+  let depth = 0;
+  let from = 0;
+  for (let j = 0; j <= args.length; j++) {
+    const c = args[j];
+    if (c === '"') {
+      for (j++; j < args.length && args[j] !== '"'; j++) if (args[j] === "\\") j++;
+      continue;
+    }
+    if (c !== undefined && "([{".includes(c)) depth++;
+    else if (c !== undefined && ")]}".includes(c)) depth--;
+    else if (j === args.length || (c === "," && depth === 0)) {
+      const arg = args.slice(from, j);
+      if (!/^\s*[A-Za-z_][\w-]*\s*:/.test(arg)) out.push(arg);
+      from = j + 1;
     }
   }
-  const args = span.join("\n");
-  const named = /(?:^|[,(\s])kind\s*:\s*([A-Za-z_][\w-]*|"(?:[^"\\]|\\.)*")/.exec(args);
-  if (named) return named[1];
-  if (/(?<![\w.-])table\(/.test(args)) return "table";
-  if (/```|(?<![\w.-])raw\(/.test(args)) return "raw";
-  return "image";
+  return out;
 }
 
 /** Typst lines that set the counters a drawing of the block at byte `at`
  * numbers with to what the document has before it: its figures of each
- * kind, and its equations and headings where they are numbered. Empty for
- * a block with nothing numbered before it. */
+ * kind, its equations and its headings. Empty for a block with nothing
+ * numbered before it. */
 function typstCountersBefore(bufferId: number, at: number): string {
-  const numbering = typstNumberings.get(bufferId);
-  if (!numbering) return "";
+  const items = typstNumberings.get(bufferId);
+  if (!items) return "";
   const figures = new Map<string, number>();
   let equations = 0;
   const headings: number[] = [];
-  for (const item of numbering.items) {
+  for (const item of items) {
     if (item.at >= at) break;
     if ("figure" in item) figures.set(item.figure, (figures.get(item.figure) ?? 0) + 1);
     else if ("equation" in item) equations++;
@@ -6667,10 +6943,32 @@ function typstCountersBefore(bufferId: number, at: number): string {
       headings[item.heading - 1]++;
     }
   }
-  const out = [...figures].map(([kind, n]) => `#counter(figure.where(kind: ${kind})).update(${n})`);
-  if (numbering.equations && equations > 0) out.push(`#counter(math.equation).update(${equations})`);
-  if (numbering.headings && headings.length > 0) out.push(`#counter(heading).update((${headings.join(", ")},))`);
+  const out = [...figures].map(([kind, count]) => `#counter(figure.where(kind: ${kind})).update(${count})`);
+  if (equations > 0) out.push(`#counter(math.equation).update(${equations})`);
+  if (headings.length > 0) out.push(`#counter(heading).update((${headings.join(", ")},))`);
   return out.join("\n");
+}
+
+/** Move a Typst buffer's numbered things with an edit, until the next read
+ * finds them again: `removed` bytes at `start` taken out (those things
+ * gone, those after moved back), or `inserted` put in (those at or after
+ * it moved on). */
+function shiftTypstNumbering(bufferId: number, start: number, removed: number, inserted: number): void {
+  const items = typstNumberings.get(bufferId);
+  if (!items) return;
+  const end = start + removed;
+  const moved: TypstNumbered[] = [];
+  for (const item of items) {
+    if (item.at < start) moved.push(item);
+    else if (item.at >= end) moved.push({ ...item, at: item.at + inserted - removed });
+  }
+  typstNumberings.set(bufferId, moved);
+}
+
+/** What a numbering would number, apart from where: a read that finds the
+ * same redraws nothing. */
+function typstNumberingShape(items: TypstNumbered[] | undefined): string {
+  return (items ?? []).map((item) => ("figure" in item ? `f${item.figure}` : "equation" in item ? "e" : `h${item.heading}`)).join(" ");
 }
 
 /** The names a `#let` binds: `#let x`, `#let f(…)`, `#let (a, b) = …`. */
@@ -6718,8 +7016,8 @@ async function refreshTypstPrelude(bufferId: number): Promise<void> {
     // nothing numbered.
     const whole = utf8Length(text) <= limit;
     const prelude = whole ? typstPrelude(text) : "";
-    const numbering = whole ? typstNumbering(text) : { items: [], equations: false, headings: false };
-    const numberingChanged = JSON.stringify(typstNumberings.get(bufferId)) !== JSON.stringify(numbering);
+    const numbering = whole ? typstNumbering(text) : [];
+    const numberingChanged = typstNumberingShape(typstNumberings.get(bufferId)) !== typstNumberingShape(numbering);
     typstNumberings.set(bufferId, numbering);
     if (!typstPreludes.has(bufferId) || typstPreludes.get(bufferId) !== prelude || numberingChanged) {
       typstPreludes.set(bufferId, prelude);
@@ -7573,6 +7871,7 @@ const shiftedByEdit = new Set<number>();
 
 editor.on("after_insert", (data) => {
   shiftRangesForInsert(data.buffer_id, data.position, utf8Length(data.text));
+  shiftTypstNumbering(data.buffer_id, data.position, 0, utf8Length(data.text));
   shiftedByEdit.add(data.buffer_id);
   if (inPictureBlock(data.buffer_id, data.position)) pictureEditArmed.add(data.buffer_id);
   if (!isComposingInAnySplit(data.buffer_id)) return;
@@ -7588,6 +7887,7 @@ editor.on("after_insert", (data) => {
 });
 editor.on("after_delete", (data) => {
   shiftRangesForDelete(data.buffer_id, data.start, data.end);
+  shiftTypstNumbering(data.buffer_id, data.start, data.end - data.start, 0);
   shiftedByEdit.add(data.buffer_id);
   if (inPictureBlock(data.buffer_id, data.start)) pictureEditArmed.add(data.buffer_id);
   if (!isComposingInAnySplit(data.buffer_id)) return;
