@@ -2309,7 +2309,7 @@
   "trust.dialog.detected": "Erkannt: %{triggers}",
   "trust.dialog.how_proceed": "Wie möchten Sie fortfahren?",
   "trust.dialog.opt_trust_label": "Ordner vertrauen & Tools erlauben (T)",
-  "trust.dialog.opt_trust_desc": "Führt alles aus: Sprachserver, Build-Skripte, Aufgaben, Umgebungsaktivierung.",
+  "trust.dialog.opt_trust_desc": "Führt alles aus: Sprachserver, Build-Skripte, Aufgaben, Umgebungsaktivierung, Werkzeuge für Markdown-Codeblöcke.",
   "trust.dialog.opt_restrict_label": "Eingeschränkt lassen (Standard) (K)",
   "trust.dialog.opt_restrict_desc": "Führt Systemwerkzeuge im PATH aus (git, ripgrep, das System-Python). Blockiert: ausführbare Dateien & Skripte in diesem Projekt (z. B. ./gradlew, .venv/bin/python, node_modules/.bin/*), Umgebungsaktivierung (.env/.envrc/mise) und Sprachserver.",
   "trust.dialog.opt_block_label": "Jede Ausführung blockieren (B)",

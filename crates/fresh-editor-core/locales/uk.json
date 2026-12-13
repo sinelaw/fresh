@@ -2327,7 +2327,7 @@
   "trust.dialog.detected": "Виявлено: %{triggers}",
   "trust.dialog.how_proceed": "Як ви хочете продовжити?",
   "trust.dialog.opt_trust_label": "Довіряти теці та дозволити інструменти (T)",
-  "trust.dialog.opt_trust_desc": "Запускає все: мовні сервери, скрипти збирання, завдання, активацію середовища.",
+  "trust.dialog.opt_trust_desc": "Запускає все: мовні сервери, скрипти збирання, завдання, активацію середовища, інструменти для блоків коду Markdown.",
   "trust.dialog.opt_restrict_label": "Залишити обмеженим (за замовчуванням) (K)",
   "trust.dialog.opt_restrict_desc": "Запускає системні інструменти з PATH (git, ripgrep, системний python). Блокує: виконувані файли та скрипти всередині цього проєкту (напр. ./gradlew, .venv/bin/python, node_modules/.bin/*), активацію середовища (.env/.envrc/mise) та мовні сервери.",
   "trust.dialog.opt_block_label": "Заблокувати всі виконання (B)",

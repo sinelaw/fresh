@@ -1523,11 +1523,12 @@ impl Editor {
         if markers.is_empty() {
             // Nothing executable to gate (plain text/docs). Trust silently so
             // the restricted chip doesn't appear and the user isn't blocked on
-            // a question with no real downside. Persist it — same decision we'd
-            // record if the user had explicitly confirmed.
+            // a question with no real downside. Persist it, marked as Fresh's
+            // own pick: tools that run a document's code (Markdown code-block
+            // renderers) still wait for the user to trust the folder.
             self.authority()
                 .workspace_trust
-                .set_level(crate::services::workspace_trust::TrustLevel::Trusted);
+                .set_level_automatic(crate::services::workspace_trust::TrustLevel::Trusted);
             return;
         }
 

@@ -2300,7 +2300,7 @@
   "trust.dialog.detected": "감지됨: %{triggers}",
   "trust.dialog.how_proceed": "어떻게 진행하시겠습니까?",
   "trust.dialog.opt_trust_label": "폴더 신뢰 및 도구 허용 (T)",
-  "trust.dialog.opt_trust_desc": "모두 실행: 언어 서버, 빌드 스크립트, 작업, 환경 활성화.",
+  "trust.dialog.opt_trust_desc": "모두 실행: 언어 서버, 빌드 스크립트, 작업, 환경 활성화, Markdown 코드 블록 도구.",
   "trust.dialog.opt_restrict_label": "제한 유지 (기본값) (K)",
   "trust.dialog.opt_restrict_desc": "PATH의 시스템 도구를 실행합니다 (git, ripgrep, 시스템 python). 차단: 이 프로젝트 내 실행 파일과 스크립트 (예: ./gradlew, .venv/bin/python, node_modules/.bin/*), 환경 활성화 (.env/.envrc/mise), 언어 서버.",
   "trust.dialog.opt_block_label": "모든 실행 차단 (B)",

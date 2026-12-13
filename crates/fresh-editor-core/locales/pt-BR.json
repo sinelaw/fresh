@@ -2309,7 +2309,7 @@
   "trust.dialog.detected": "Detectado: %{triggers}",
   "trust.dialog.how_proceed": "Como deseja prosseguir?",
   "trust.dialog.opt_trust_label": "Confiar e permitir ferramentas (T)",
-  "trust.dialog.opt_trust_desc": "Executa tudo: servidores de linguagem, scripts de build, tarefas, ativação de ambiente.",
+  "trust.dialog.opt_trust_desc": "Executa tudo: servidores de linguagem, scripts de build, tarefas, ativação de ambiente, ferramentas de blocos de código Markdown.",
   "trust.dialog.opt_restrict_label": "Manter restrito (padrão) (K)",
   "trust.dialog.opt_restrict_desc": "Executa ferramentas de sistema no PATH (git, ripgrep, o python do sistema). Bloqueia: executáveis e scripts dentro deste projeto (ex. ./gradlew, .venv/bin/python, node_modules/.bin/*), ativação de ambiente (.env/.envrc/mise) e servidores de linguagem.",
   "trust.dialog.opt_block_label": "Bloquear toda execução (B)",

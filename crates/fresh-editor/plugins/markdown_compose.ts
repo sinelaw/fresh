@@ -513,7 +513,9 @@ function displayMathBlocks(lines: LineInfoLike[]): Array<[number, number]> {
  *
  * `output`: "text", it prints the drawing; "png", it writes the drawing to
  * `{out}` and the block is shown as that picture; "kitty", it prints kitty
- * graphics (an `image` tool). `then`: a second command, run once the first
+ * graphics (an `image` tool); "check", it checks the block (a compiler, a
+ * proof checker): the block stays code, and what it printed is shown under
+ * it, its exit status the verdict. `then`: a second command, run once the first
  * succeeds; a text tool's drawing is what the last command prints.
  * `template`: the text the tool is given, `{source}` in it standing for the
  * block's. `requires`: the capabilities it needs (`CAPABILITIES`). */
@@ -522,7 +524,7 @@ type Tool = {
   args: string[];
   then?: { command: string; args: string[] };
   template?: string;
-  output: "text" | "png" | "kitty";
+  output: "text" | "png" | "kitty" | "check";
   requires: string[];
   /** An old `renderers` entry: a png tool is given `{file}` and `{out}` as
    * whole paths and run where Fresh runs, as it was (a script that changes
@@ -608,6 +610,8 @@ const DEFAULT_TOOLS: Record<string, Record<string, unknown>> = {
       "{source}",
     ],
   },
+  // Lean 4 checks the block, and prints what `#eval` shows and what is wrong.
+  "lean": { command: "lean", args: ["{file}"], output: "check" },
   "kitten-icat": {
     command: "kitten",
     args: ["icat", "--place", "{width}x{height}@0x0", "--align", "left", "--transfer-mode=stream", "--stdin=no", "{file}"],
@@ -623,6 +627,7 @@ const DEFAULT_LANGUAGES: Record<string, Record<string, unknown>> = {
   katex: { tools: ["tex-math", "utftex"] },
   tikz: { tools: ["tex-tikz"] },
   typst: { tools: ["typst"] },
+  lean: { tools: ["lean"] },
   [IMAGE_RENDERER]: { tools: ["kitten-icat"] },
 };
 
@@ -650,7 +655,9 @@ editor.defineConfigMap("renderer_tools", {
       type: "string",
       description:
         "\"text\" (or empty): the tool prints the drawing. \"png\": it writes the drawing to {out}, " +
-        "shown as a picture. \"kitty\": it prints kitty graphics (for images).",
+        "shown as a picture. \"kitty\": it prints kitty graphics (for images). " +
+        "\"check\": it checks the block (a compiler, a proof checker); the block stays code, with what " +
+        "the tool printed under it and a mark for whether it passed.",
     },
     requires: {
       type: "string[]",
@@ -670,6 +677,7 @@ editor.defineConfigMap("renderer_tools", {
   displayField: "command",
   description:
     "Programs that draw a preview of a code block. renderer_languages says which tools each language tries, in order. " +
+    "None runs until you trust the folder (Workspace Trust…): a block's text is the document's, not yours. " +
     "Entries here are read over the built-in ones by name; Reset in a built-in tool's dialog puts it back as built. " +
     "To stop using one, take it off the languages' lists.",
 });
@@ -724,7 +732,7 @@ function parseTool(entry: Record<string, unknown> | undefined): Tool | null {
     args: strings(entry.args),
     ...(then.length > 0 && then[0] !== "" ? { then: { command: then[0], args: then.slice(1) } } : {}),
     ...(template !== undefined ? { template } : {}),
-    output: output === "png" || output === "kitty" ? output : "text",
+    output: output === "png" || output === "kitty" || output === "check" ? output : "text",
     requires: strings(entry.requires).map((r) => r.trim().toLowerCase()).filter((r) => r !== ""),
   };
 }
@@ -784,9 +792,26 @@ function toolCommands(tool: Tool): string[] {
   return tool.then ? [tool.command, tool.then.command] : [tool.command];
 }
 
+/** Whether tools may run on this folder's documents. A block's text is the
+ * document's, and a tool can do whatever that text asks of it (Lean's `#eval`
+ * runs programs; TeX reads files): so no tool runs until the user has trusted
+ * the folder themselves. A folder Fresh trusted by itself, for having no
+ * project files, is a folder of documents: exactly where an untrusted one
+ * would come from. */
+function toolsMayRun(): boolean {
+  return editor.workspaceTrustLevel() === "trusted" && editor.workspaceTrustChosen();
+}
+
 /** The tools that may draw `lang` here, in order: on its list, defined, with
- * what they require, and none of their commands found missing a moment ago. */
+ * what they require, and none of their commands found missing a moment ago.
+ * None until the folder is trusted (`toolsMayRun`). */
 function toolsFor(lang: string): NamedTool[] {
+  if (!toolsMayRun()) return [];
+  return configuredTools(lang);
+}
+
+/** `toolsFor`, whether or not the folder is trusted: what would draw `lang`. */
+function configuredTools(lang: string): NamedTool[] {
   const { tools, languages } = toolTable();
   const out: NamedTool[] = [];
   for (const name of languages.get(lang.toLowerCase()) ?? []) {
@@ -871,7 +896,20 @@ function textTool(lang: string, source: string, width: number): NamedTool | null
 
 /** Whether `lang` is drawn by some tool (installed or not yet known not to be). */
 function hasRenderer(lang: string): boolean {
-  return toolsFor(lang).some((t) => t.tool.output !== "kitty");
+  return toolsFor(lang).some((t) => t.tool.output !== "kitty" && t.tool.output !== "check");
+}
+
+/** The tool that checks blocks of `lang`, when the first of its tools is one. */
+function checkTool(lang: string): NamedTool | null {
+  const first = toolsFor(lang)[0];
+  return first?.tool.output === "check" ? first : null;
+}
+
+/** The tool that would draw or check `lang` in a trusted folder, when this
+ * one isn't: its block says it wasn't run. */
+function toolWaitingForTrust(lang: string): NamedTool | null {
+  if (toolsMayRun()) return null;
+  return configuredTools(lang).find((t) => t.tool.output !== "kitty") ?? null;
 }
 
 /** A program's own name, for a frame's title: `utftex`, not its path. */
@@ -915,6 +953,7 @@ function hasLaterTool(lang: string, t: NamedTool): boolean {
  * command that can't be started throws `ToolNotRun`; one that fails or runs
  * too long, an `Error`. */
 async function runToolSteps(tool: Tool, values: Record<string, string>, cwd?: string): Promise<SpawnResult> {
+  const last = tool.then ?? tool;
   const steps = tool.then ? [{ command: tool.command, args: tool.args }, tool.then] : [tool];
   let result: SpawnResult | null = null;
   for (const step of steps) {
@@ -933,7 +972,8 @@ async function runToolSteps(tool: Tool, values: Record<string, string>, cwd?: st
       throw new Error(`${step.command} took over ${TOOL_TIMEOUT_MS} ms; stopped`);
     }
     if (done.exit_code === -1) throw new ToolNotRun(done.stderr.trim(), step.command);
-    if (done.exit_code !== 0) {
+    // A check's verdict is its exit status: failing is a result, not a failure.
+    if (done.exit_code !== 0 && !(tool.output === "check" && step === last)) {
       throw new Error(`${step.command}: ${done.stderr.trim() || `exit code ${done.exit_code}`}`);
     }
     result = done;
@@ -966,6 +1006,15 @@ const TOOL_TIMEOUT_MS = 15_000;
 
 // A new path for a command, or a new command: try it now.
 editor.on("config_changed", () => retryUnavailableCommands());
+
+// The folder was trusted (or no longer is): the tools that waited for it run,
+// or the drawings they made give way to the blocks' text.
+editor.on("trust_changed", () => {
+  retryUnavailableCommands();
+  for (const b of editor.listBuffers()) {
+    if (isComposingInAnySplit(b.id)) editor.refreshLines(b.id);
+  }
+});
 
 // Pictures came to be drawn in pixels, or stopped being (the terminal said
 // how it draws them, another of a session's clients took over, or the
@@ -1021,6 +1070,135 @@ function externalRows(
     editor.refreshLines(bufferId);
   });
   return null;
+}
+
+// -----------------------------------------------------------------------------
+// Checks: a tool that checks a block (`output: "check"`)
+// -----------------------------------------------------------------------------
+//
+// The block stays code, highlighted as its language; under it, in its frame,
+// go what the tool printed and the verdict, read from its exit status. A
+// message about the block's file (`input-3.lean:9:14: error: …`) names the
+// line of the document instead.
+
+/** Virtual lines under a checked block: the check's report, or the note that
+ * a tool waits for the folder to be trusted. */
+const CHECK_NS = "md-check";
+
+/** What a check printed, the input file's path in it replaced by `FILE_MARK`,
+ * and whether it passed. */
+type CheckResult = { output: string; passed: boolean };
+const FILE_MARK = "\u0001";
+
+/** Results by request key; "pending" while the tool runs, null when it could
+ * not be run or ran too long. */
+const checkCache = new Map<string, CheckResult | null | "pending">();
+
+/** The result of checking `source` with `t`, or null when it isn't in yet. A
+ * check not yet made is started, and `bufferId`'s lines are redrawn when it is
+ * in; with no `bufferId` (the cursor is in the block) nothing is started. */
+function checkResult(
+  lang: string, t: NamedTool, source: string, width: number, bufferId: number | null,
+): CheckResult | null {
+  const input = toolInput(t.tool, lang, source, width);
+  const key = toolKey("check", lang, t, input, width);
+  const hit = checkCache.get(key);
+  if (hit !== undefined) return hit === "pending" ? null : hit;
+  if (bufferId === null) return null;
+  if (running >= MAX_RUNNING) {
+    deferred = true;
+    return null;
+  }
+  if (checkCache.size >= EXTERNAL_CACHE_LIMIT) checkCache.clear();
+  checkCache.set(key, "pending");
+  running++;
+  void runCheck(lang, t, input, width).then(async (result) => {
+    running--;
+    // `undefined`: not run at all (refused); asked again on a later redraw.
+    if (result === undefined) checkCache.delete(key);
+    else checkCache.set(key, result);
+    deferred = false;
+    editor.refreshLines(bufferId);
+    await editor.delay(100);
+    editor.refreshLines(bufferId);
+  });
+  return null;
+}
+
+/** Runs a check on `input`, always given as a file; resolves with what it
+ * printed (out, then err) and its verdict, null when it failed to finish, or
+ * undefined when it could not be started. */
+async function runCheck(
+  lang: string, t: NamedTool, input: string, width: number,
+): Promise<CheckResult | null | undefined> {
+  const file = await writeInputFile(lang, input);
+  if (file === null) return null;
+  const values = { file, width: String(width), lang, source: input, theme_fg: themeHex("fg"), theme_bg: themeHex("bg") };
+  try {
+    const result = await runToolSteps(t.tool, values);
+    const printed = [result.stdout, result.stderr].filter((o) => o.trim() !== "").join("\n");
+    return { output: printed.split(file).join(FILE_MARK), passed: result.exit_code === 0 };
+  } catch (e) {
+    if (e instanceof ToolNotRun) {
+      noteNotRun(lang, e.command, e.message);
+      return undefined;
+    }
+    editor.debug(`markdown_compose: ${t.name} did not finish: ${String(e)}`);
+    return null;
+  }
+}
+
+/** `text` in rows at most `width` columns, a long line carried on to the next
+ * with an indent, each in `fg` (its own colours kept). */
+function wrappedRows(text: string, width: number, fg?: TokenColor): ToolRow[] {
+  const rows: ToolRow[] = [];
+  let rest = text;
+  let indent = "";
+  do {
+    let chunk = "";
+    for (const ch of rest) {
+      if (displayWidth(indent + chunk + ch) > width) break;
+      chunk += ch;
+    }
+    if (chunk === "") chunk = [...rest][0] ?? "";
+    // Break after the last space that fits, where there is one.
+    const space = chunk.lastIndexOf(" ");
+    if (chunk.length < rest.length && space > 0) chunk = chunk.slice(0, space + 1);
+    rest = rest.slice(chunk.length);
+    if (indent !== "") chunk = chunk.trimStart();
+    const row = parseToolRow(indent + chunk);
+    if (fg && row.spans.length === 0 && row.text !== "") row.spans.push({ start: 0, end: row.text.length, fg });
+    rows.push(row);
+    indent = "  ";
+  } while (rest !== "");
+  return rows;
+}
+
+/** The rows a check's result draws under its block: a blank row, what the
+ * tool printed (its messages naming lines of the document, whose first body
+ * line is `firstLine`, 1-based), and the verdict. */
+function checkReportRows(result: CheckResult, command: string, firstLine: number, width: number): ToolRow[] {
+  const rows: ToolRow[] = [EMPTY_ROW];
+  const at = new RegExp(`${FILE_MARK}:(\\d+):(\\d+):\\s*`, "g");
+  let warned = false;
+  for (const raw of result.output.replace(/\r/g, "").replace(/\s+$/, "").split("\n")) {
+    if (raw.trim() === "" && rows.length === 1) continue;
+    const line = raw
+      .replace(at, (_m, l: string) => `${editor.t("check.line", { line: String(firstLine + Number(l) - 1) })}: `)
+      .split(FILE_MARK).join("");
+    const error = /\berror\b/i.test(line);
+    const warning = !error && /\bwarning\b/i.test(line);
+    warned ||= warning;
+    rows.push(...wrappedRows(line, width, error ? "LightRed" : warning ? "Yellow" : undefined));
+  }
+  if (rows.length > 1) rows.push(EMPTY_ROW);
+  const [key, fg] = !result.passed
+    ? ["check.failed", "LightRed"]
+    : warned ? ["check.warnings", "Yellow"] : ["check.passed", "LightGreen"];
+  const verdict = wrappedRows(editor.t(key, { command }), width, fg as TokenColor);
+  for (const row of verdict) row.spans.forEach((sp) => (sp.bold = true));
+  rows.push(...verdict);
+  return rows;
 }
 
 // -----------------------------------------------------------------------------
@@ -5239,6 +5417,11 @@ editor.on("lines_changed", (data) => {
   // Blocks shown as source because the cursor is in them, not yet drawn: their
   // ranges are kept like a drawn block's, so leaving one redraws it.
   const waitingRanges: Array<{ start: number; end: number }> = [];
+  // Blocks that stay code with rows under them (a check's report, or a note
+  // that the folder isn't trusted), and those blocks' ranges: the rows go when
+  // the cursor enters, so the source reads as typed.
+  const notes: Array<{ sb: SpecialBlock; rows: ToolRow[] }> = [];
+  const belowBlocks: Array<{ start: number; end: number }> = [];
   {
     let currentSpecial: {
       kind: "fence";
@@ -5254,7 +5437,10 @@ editor.on("lines_changed", (data) => {
         // A fence line inside another fence's body is that block's content.
         if (line.region === "open" || (line.region !== "body" && looksLikeFence(line.content))) {
           const lang = getFenceLanguage(line.content).toLowerCase();
-          if (lang && lang !== IMAGE_RENDERER && hasRenderer(lang)) {
+          if (
+            lang && lang !== IMAGE_RENDERER
+            && (hasRenderer(lang) || checkTool(lang) !== null || toolWaitingForTrust(lang) !== null)
+          ) {
             currentSpecial = {
               kind: "fence",
               lang,
@@ -5324,6 +5510,30 @@ editor.on("lines_changed", (data) => {
         ? sb.bodyLines.map((l) => l.content.replace(/\r?\n$/, "")).join("\n")
         : [sb.openFormula ?? "", ...sb.bodyLines.map((l) => l.content.trim()), sb.closeFormula ?? ""]
           .filter((f) => f !== "").join("\n");
+      // A checked block stays code, its report under it; so does one whose
+      // tool waits for the folder to be trusted, with a note saying so.
+      if (sb.kind === "fence") {
+        const check = checkTool(sb.lang);
+        const waiting = check ? null : toolWaitingForTrust(sb.lang);
+        if (check || waiting) {
+          belowBlocks.push({ start, end });
+          if (cursorIn) return false;
+          if (waiting) {
+            notes.push({ sb, rows: wrappedRows(
+              editor.t("check.untrusted", { command: commandName(waiting.tool.command) }),
+              innerWidth, "DarkGray",
+            ) });
+            return false;
+          }
+          const result = checkResult(sb.lang, check!, source, innerWidth, redraw);
+          if (result) {
+            notes.push({ sb, rows: checkReportRows(
+              result, commandName(check!.tool.command), sb.openLine.line_number + 2, innerWidth,
+            ) });
+          }
+          return false;
+        }
+      }
       const pictureWidth = Math.max(4, measure - sb.blockIndent);
       const t = sb.kind === "fence"
         ? fenceTool(sb.lang, source, pictureWidth, innerWidth)
@@ -5416,6 +5626,10 @@ editor.on("lines_changed", (data) => {
     );
     editor.clearVirtualLinesInRange(
       data.buffer_id, MERMAID_VIRTUAL_LINE_NS,
+      line.byte_start, Math.max(line.byte_end, line.byte_start + 1),
+    );
+    editor.clearVirtualLinesInRange(
+      data.buffer_id, CHECK_NS,
       line.byte_start, Math.max(line.byte_end, line.byte_start + 1),
     );
 
@@ -5732,6 +5946,20 @@ editor.on("lines_changed", (data) => {
         );
       });
     }
+  }
+
+  // Under a block that stays code, inside its frame: a check's report, or the
+  // note that its tool waits for the folder to be trusted.
+  rangesForBuf.push(...belowBlocks);
+  for (const { sb, rows } of notes) {
+    const blockMeasure = Math.max(4, measure - sb.blockIndent);
+    rows.forEach((content, i) => {
+      const row = buildDiagramRow(content, blockMeasure, sb.blockIndent);
+      editor.addVirtualLine(
+        data.buffer_id, sb.closeLine.byte_start, row.text,
+        { ...codeFrameStyle, textOverlays: row.overlays }, true, CHECK_NS, i,
+      );
+    });
   }
 
   // A batch covers only some of the document: keep the blocks found by

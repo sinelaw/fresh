@@ -420,6 +420,86 @@ printf 'DIAGRAM<%s>\nDIAGRAM %s lines\n' "$(head -n 1 "$1")" "$(wc -l < "$1" | t
         .unwrap();
     }
 
+    /// The settings for a `proof` language checked by a stub: it fails,
+    /// naming line 2 of its file, when the block holds `sorry`, and otherwise
+    /// passes and prints a result.
+    fn check_settings(dir: &std::path::Path) -> serde_json::Value {
+        let check = stub(
+            dir,
+            "stub-check",
+            r#"if grep -q sorry "$1"; then printf '%s:2:4: error: unfinished\n' "$1"; exit 1; fi
+printf 'RESULT 42\n'"#,
+        );
+        serde_json::json!({
+            "renderer_tools": { "checker": { "command": check, "args": ["{file}"], "output": "check" } },
+            "renderer_languages": { "proof": { "tools": ["checker"] } },
+        })
+    }
+
+    /// A check tool leaves its block as code and reports under it. Failing is
+    /// its verdict, not a tool that broke; a message about its file names
+    /// the line of the document (the block's second line is line 5).
+    #[test]
+    fn a_failing_check_reports_under_its_block() {
+        let tools = tempfile::TempDir::new().unwrap();
+        let md = "# Title\n\n```proof\ntheorem t :\n  by sorry\n```\n\nTail.\n";
+        let (mut h, _tmp) = harness_with_settings(md, check_settings(tools.path()));
+        run(&mut h, "Markdown: Toggle Compose");
+        h.wait_until(|h| {
+            screen_has(h, "theorem t :")
+                && screen_has(h, "line 5: error: unfinished")
+                && screen_has(h, "✗ stub-check found problems")
+        })
+        .unwrap();
+    }
+
+    /// A passing check shows what the tool printed, and a check mark.
+    #[test]
+    fn a_passing_check_shows_its_output_and_a_check_mark() {
+        let tools = tempfile::TempDir::new().unwrap();
+        let md = "# Title\n\n```proof\ntheorem t :\n  by done\n```\n\nTail.\n";
+        let (mut h, _tmp) = harness_with_settings(md, check_settings(tools.path()));
+        run(&mut h, "Markdown: Toggle Compose");
+        h.wait_until(|h| {
+            screen_has(h, "by done")
+                && screen_has(h, "RESULT 42")
+                && screen_has(h, "✓ stub-check: no problems")
+        })
+        .unwrap();
+    }
+
+    /// No tool runs until the user trusts the folder themselves: a block's
+    /// text is the document's to write. A folder Fresh trusted by itself (no
+    /// project files) isn't enough — the block is code, with a note naming the
+    /// tool — and choosing to trust it draws the block.
+    #[test]
+    fn tools_wait_until_the_user_trusts_the_folder() {
+        let tools = tempfile::TempDir::new().unwrap();
+        let md = "# Title\n\n```mermaid\ngraph TD\n    A --> B\n```\n\nSee $x^2$.\n";
+        let (mut h, _tmp) = harness_with_renderers(md, stubs(tools.path()));
+        h.editor()
+            .authority()
+            .workspace_trust
+            .set_level_automatic(fresh::services::workspace_trust::TrustLevel::Trusted);
+        run(&mut h, "Markdown: Toggle Compose");
+        h.wait_until(|h| {
+            screen_has(h, "A --> B")
+                && screen_has(h, "stub-mermaid runs once you choose to trust this folder")
+                && screen_has(h, "See $x^2$.")
+                && !screen_has(h, "DIAGRAM")
+        })
+        .unwrap();
+
+        h.editor_mut()
+            .dispatch_action_for_tests(fresh::input::keybindings::Action::WorkspaceTrustTrust);
+        h.wait_until(|h| {
+            screen_has(h, "DIAGRAM<graph TD>")
+                && screen_has(h, "See M<x^2>.")
+                && !screen_has(h, "runs once you choose to trust")
+        })
+        .unwrap();
+    }
+
     /// An empty list of tools shows a language as code, while the languages
     /// drawn by default stay drawn.
     #[test]

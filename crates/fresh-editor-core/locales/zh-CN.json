@@ -2300,7 +2300,7 @@
   "trust.dialog.detected": "已检测到：%{triggers}",
   "trust.dialog.how_proceed": "您希望如何继续？",
   "trust.dialog.opt_trust_label": "信任文件夹并允许工具 (T)",
-  "trust.dialog.opt_trust_desc": "运行所有内容：语言服务器、构建脚本、任务、环境激活。",
+  "trust.dialog.opt_trust_desc": "运行所有内容：语言服务器、构建脚本、任务、环境激活、Markdown 代码块工具。",
   "trust.dialog.opt_restrict_label": "保持受限（默认） (K)",
   "trust.dialog.opt_restrict_desc": "运行 PATH 中的系统工具（git、ripgrep、系统 python）。阻止：此项目内部的可执行文件和脚本（例如 ./gradlew、.venv/bin/python、node_modules/.bin/*）、环境激活（.env/.envrc/mise）和语言服务器。",
   "trust.dialog.opt_block_label": "阻止所有执行 (B)",
