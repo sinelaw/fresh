@@ -60,6 +60,9 @@ pub struct BarItem {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct MenuBar {
     pub items: Vec<BarItem>,
+    /// Columns the row keeps free at either end for the window's integrated
+    /// title bar. See `super::title_bar`.
+    pub insets: super::title_bar::TitleBarInsets,
 }
 
 /// The bar row as a description.
@@ -123,32 +126,27 @@ fn build_menu_bar(bar: &MenuBar) -> Node<UiMsg> {
     // `row == 0` arm of `handle_click_menu_bar` did; a label above answers
     // first, because a click is derived per path and the label is the deeper
     // one.
-    gesture(
-        row()
-            .theme(crate::app::shell_host::shell_theme::pair(
-                "ui.menu_fg",
-                "ui.menu_bg",
-            ))
-            .children(labels),
-    )
-    // On the press, with the labels above it: the whole bar acts on the
-    // same gesture, so the dismissal, the close and the toggle are one
-    // dispatch and cannot see each other's aftermath.
-    // Left only, like the labels above it and for the same reason: the
-    // pre-migration close ran off `MouseEventKind::Down(Left)`. Answering a
-    // right press here would close the menu on the way to the theme
-    // inspector's Ctrl+Right — the gesture reaches it through the legacy
-    // pre-band, which only sees what the tree declined.
-    .on(
-        GestureKind::Press,
-        Rc::new(|e: &Event| {
-            if e.button != fresh_ui::MouseButton::Left {
-                return None;
-            }
-            Some(UiMsg::Ui(UiFact::CloseMenu))
-        }),
-    )
-    .on_enter(hover(None))
+    let ground = crate::app::shell_host::shell_theme::pair("ui.menu_fg", "ui.menu_bg");
+    let labels = row().theme(ground.clone()).children(labels);
+    gesture(super::title_bar::with_insets(labels, bar.insets, ground))
+        // On the press, with the labels above it: the whole bar acts on the
+        // same gesture, so the dismissal, the close and the toggle are one
+        // dispatch and cannot see each other's aftermath.
+        // Left only, like the labels above it and for the same reason: the
+        // pre-migration close ran off `MouseEventKind::Down(Left)`. Answering a
+        // right press here would close the menu on the way to the theme
+        // inspector's Ctrl+Right — the gesture reaches it through the legacy
+        // pre-band, which only sees what the tree declined.
+        .on(
+            GestureKind::Press,
+            Rc::new(|e: &Event| {
+                if e.button != fresh_ui::MouseButton::Left {
+                    return None;
+                }
+                Some(UiMsg::Ui(UiFact::CloseMenu))
+            }),
+        )
+        .on_enter(hover(None))
 }
 
 /// A dropdown row's identity across rebuilds, unique per level.
@@ -729,6 +727,7 @@ mod tests {
     /// hangs off: `" File "` starts at cell 0, so the box does too.
     fn a_bar() -> MenuBar {
         MenuBar {
+            insets: crate::view::shell::title_bar::TitleBarInsets::NONE,
             items: vec![BarItem {
                 runs: vec![
                     (" ".into(), ITEM.to_string()),
@@ -860,6 +859,7 @@ mod tests {
         let mut ui: Ui<UiMsg> = Ui::new();
         let frame = Frame {
             menu_bar_items: MenuBar {
+                insets: crate::view::shell::title_bar::TitleBarInsets::NONE,
                 items: vec![
                     BarItem {
                         runs: vec![
@@ -902,6 +902,7 @@ mod tests {
     fn a_bar_label_carries_its_runs_styles() {
         use crate::view::shell::fold::test_palette;
         let bar = MenuBar {
+            insets: crate::view::shell::title_bar::TitleBarInsets::NONE,
             items: vec![BarItem {
                 runs: vec![
                     (" ".into(), ACTIVE.to_string()),
@@ -994,6 +995,7 @@ mod tests {
     #[test]
     fn a_mnemonic_is_its_own_run_inside_the_label() {
         let bar = MenuBar {
+            insets: crate::view::shell::title_bar::TitleBarInsets::NONE,
             items: vec![BarItem {
                 runs: vec![
                     (" ".into(), ITEM.to_string()),
@@ -1118,6 +1120,7 @@ mod tests {
         let mut ui: Ui<UiMsg> = Ui::new();
         let frame = Frame {
             menu_bar_items: MenuBar {
+                insets: crate::view::shell::title_bar::TitleBarInsets::NONE,
                 items: [("File", 0), ("Edit", 1)]
                     .into_iter()
                     .map(|(label, index)| BarItem {
@@ -1204,6 +1207,7 @@ mod input_tests {
         ui.frame(
             frame_tree(Frame {
                 menu_bar_items: MenuBar {
+                    insets: crate::view::shell::title_bar::TitleBarInsets::NONE,
                     items: vec![bar_item("File", 0), bar_item("Edit", 1)],
                 },
                 // Under `File`: a box seven cells wide, rows at y=2 and y=3.
@@ -1578,6 +1582,7 @@ mod submenu_regression {
         ui.frame(
             frame_tree(Frame {
                 menu_bar_items: MenuBar {
+                    insets: crate::view::shell::title_bar::TitleBarInsets::NONE,
                     items: vec![BarItem {
                         runs: vec![
                             (" ".into(), ITEM.to_string()),

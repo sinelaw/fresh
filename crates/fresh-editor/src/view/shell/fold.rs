@@ -1113,6 +1113,7 @@ mod band_tests {
         let spec = spec_of(
             Frame {
                 menu_bar_items: MenuBar {
+                    insets: crate::view::shell::title_bar::TitleBarInsets::NONE,
                     items: vec![BarItem {
                         runs: vec![(" F ".into(), "ui.menu_fg/ui.menu_bg".into())],
                         index: 0,

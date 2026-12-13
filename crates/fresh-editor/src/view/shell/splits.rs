@@ -962,6 +962,7 @@ mod tests {
             preview_label: String::new(),
             glyphs: crate::view::theme::Glyphs::default(),
             file_icons: None,
+            insets: crate::view::shell::title_bar::TitleBarInsets::NONE,
         };
         let s = Splits {
             root: root.clone(),

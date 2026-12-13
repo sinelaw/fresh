@@ -3299,6 +3299,9 @@ impl Window {
                     preview_label: preview_label.clone(),
                     glyphs: glyphs.clone(),
                     file_icons: file_icons.clone(),
+                    // Set by the frame when the pane is in a corner of the
+                    // first row.
+                    insets: crate::view::shell::title_bar::TitleBarInsets::NONE,
                 },
             );
         }

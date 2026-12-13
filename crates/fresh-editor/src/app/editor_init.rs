@@ -874,6 +874,8 @@ impl Editor {
             grammar_build_in_progress: false,
             pending_grammar_callbacks: Vec::new(),
             expanded_menus_cache: crate::view::ui::ExpandedMenusCache::default(),
+            title_bar_want: None,
+            title_bar_kept: None,
             ansi_background: None,
             ansi_background_path: None,
             background_fade: crate::primitives::ansi_background::DEFAULT_BACKGROUND_FADE,

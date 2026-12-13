@@ -320,6 +320,31 @@ impl GuiApplication for EditorApp {
         }
     }
 
+    fn set_title_bar_insets(&mut self, insets: Option<fresh_gui::TitleBarInsets>) {
+        self.editor.set_title_bar_want(insets.map(|i| {
+            crate::view::shell::title_bar::TitleBarInsets {
+                left: i.left,
+                right: i.right,
+            }
+        }));
+    }
+
+    fn title_bar_kept(&self) -> Option<fresh_gui::TitleBarKept> {
+        self.editor
+            .title_bar_kept()
+            .map(|k| fresh_gui::TitleBarKept {
+                insets: fresh_gui::TitleBarInsets {
+                    left: k.insets.left,
+                    right: k.insets.right,
+                },
+                no_drag: k.no_drag.clone(),
+            })
+    }
+
+    fn prefers_dark_chrome(&self) -> Option<bool> {
+        Some(!self.editor.theme().is_light())
+    }
+
     fn take_color_update(&mut self) -> Option<fresh_gui::ColorTable> {
         let current = &self.editor.theme().name;
         if *current == self.last_theme {
