@@ -11,6 +11,8 @@ pub mod macos;
 mod native_menu;
 pub mod platform;
 pub mod titlebar;
+#[cfg(target_os = "windows")]
+pub mod windows;
 
 pub use titlebar::TitleBarInsets;
 

@@ -39,7 +39,7 @@ Already done (not reflected in `PRODUCTIZATION_PLAN.md` §0):
   `longPathAware`.
 - **Resources** (`crates/fresh-editor/build.rs`): multi-size `.ico` and the version info block via
   `winresource`.
-- **Identity** (`crates/fresh-gui/src/platform.rs`): the `dev.getfresh.Fresh` AppUserModelID is set
+- **Identity** (`crates/fresh-gui/src/windows/identity.rs`, behind `platform.rs`): the `dev.getfresh.Fresh` AppUserModelID is set
   before the event loop, and the embedded HICON is applied to both `ICON_SMALL` and `ICON_BIG`.
 - **Console** (`crates/fresh-editor/src/main.rs`): `windows_subsystem = "windows"` for GUI builds,
   re-attaching the parent console for CLI use. `gui-builds.yml` ships `fresh-gui.com` beside
@@ -128,7 +128,7 @@ Gaps:
 
 **What it does**
 - The editor's menu row becomes the window caption on Windows.
-  `crates/fresh-gui/src/titlebar.rs` subclasses winit's HWND (`SetWindowSubclass`; winit stays
+  `crates/fresh-gui/src/windows/titlebar.rs` (layout and painting: the platform-neutral `titlebar.rs`) subclasses winit's HWND (`SetWindowSubclass`; winit stays
   `with_decorations(true)` and chains through `DefSubclassProc`).
 - `WM_NCCALCSIZE` lets the default frame compute the side and bottom resize borders, so the DWM
   shadow, Aero Snap and rounded corners are kept, then puts the client top back at the window
