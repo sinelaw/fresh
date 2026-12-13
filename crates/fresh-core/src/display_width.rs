@@ -69,8 +69,10 @@ pub fn cluster_width(cluster: &str) -> usize {
 /// in order.
 ///
 /// Walk this rather than `s.chars()` wherever the running total is a *column*:
-/// the sum of the widths it yields is [`str_width`] of `s`, which is what the
-/// renderer lays the text out at, and summing [`char_width`] is not.
+/// for text the renderer draws, the widths it yields add up to [`str_width`]
+/// of `s`, which is the width the renderer lays that text out at, and summing
+/// [`char_width`] does not. (Control characters are the one exception, and
+/// [`cluster_width`] says why.)
 #[inline]
 pub fn clusters(s: &str) -> impl Iterator<Item = (usize, &str, usize)> {
     s.grapheme_indices(true)

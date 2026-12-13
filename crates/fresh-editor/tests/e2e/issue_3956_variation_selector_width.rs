@@ -3,9 +3,13 @@
 //! `U+FE0F` asks for emoji presentation, so `⚠️` (`U+26A0 U+FE0F`) is drawn in
 //! two cells — `unicode-width` measures the *cluster* at 2 — while summing
 //! per-codepoint widths over the same text gives 1 (`U+26A0` is 1, the
-//! selector 0). The renderer measured clusters and the cursor/column model
-//! summed codepoints, so the caret landed one cell left of the glyph it was
-//! supposedly on, and a column ruler marked the wrong cell on that row.
+//! selector 0). The renderer measures clusters; every walk that summed
+//! codepoints disagreed with it about where each cell after such a sequence
+//! is, and a column ruler marked the wrong character on that row — which is
+//! what `a_ruler_marks_the_same_content_column_on_an_emoji_presentation_row`
+//! reproduces. The caret is read off the renderer's own per-column map and
+//! was already right; the test for it is a guard on that agreement, not a
+//! reproducer.
 //!
 //! Each test runs the natively-wide `U+1F600` (GRINNING FACE, 2 cells with no
 //! selector) as its control: it has always been right, and must stay right.
@@ -32,6 +36,10 @@ fn cell_under_caret_after(harness: &mut EditorTestHarness, rights: usize) -> Str
 
 /// Stepping right over a base + `U+FE0F` pair must leave the caret on the
 /// character drawn after it, not inside the glyph's second cell.
+///
+/// A guard rather than a reproducer: the caret comes from the renderer's own
+/// per-visual-column map, so it already agreed with the glyph — and has to go
+/// on agreeing now that the column model is measured the same way.
 #[test]
 fn caret_clears_an_emoji_presentation_sequence_in_one_step() {
     let mut harness = EditorTestHarness::new_no_wrap(80, 24).unwrap();
