@@ -1521,8 +1521,9 @@
  * } */
 
 // A workspace as a window starts from it (`workspace.hello`): its terminals,
-// whether it is trusted, and the languages whose servers it has (none
-// until it is trusted).
+// whether it is trusted (its level, and whether a person chose it or Fresh
+// did, for a folder of no project files), and the languages whose servers
+// it has (none until it is trusted).
 /** type WorkspaceHello = {
  *   id: WindowId,
  *   name: String,
@@ -1530,6 +1531,8 @@
  *   host: HostSpec,
  *   authority_label: String,
  *   trusted: Boolean,
+ *   trust_level: String,
+ *   trust_chosen: Boolean,
  *   terminals: TermInfo[],
  *   lsp: String[],
  *   servers: Dict<LspState>,
