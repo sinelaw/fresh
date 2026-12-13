@@ -1128,7 +1128,7 @@ function checkResult(
 /** How long typing in a checked block has to pause before what it now
  * holds is checked: a check per keystroke would mostly report the line still
  * being typed. */
-const CHECK_DEBOUNCE_MS = 700;
+const CHECK_DEBOUNCE_MS = 300;
 
 /** Each checked block's latest report, by place, kept up while the block is
  * edited and until the check of its new text is in. */
