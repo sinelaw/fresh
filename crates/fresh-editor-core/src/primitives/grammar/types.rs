@@ -400,6 +400,8 @@ pub const FORTRAN_GRAMMAR: &str = include_str!("../../grammars/fortran.sublime-s
 pub const MLIR_GRAMMAR: &str = include_str!("../../grammars/mlir.sublime-syntax");
 /// Embedded LLVM IR grammar
 pub const LLVM_IR_GRAMMAR: &str = include_str!("../../grammars/llvm-ir.sublime-syntax");
+/// Embedded Lean 4 grammar
+pub const LEAN_GRAMMAR: &str = include_str!("../../grammars/lean.sublime-syntax");
 
 /// Registry of all available TextMate grammars.
 ///
@@ -986,6 +988,7 @@ impl GrammarRegistry {
             (FORTRAN_GRAMMAR, "Fortran"),
             (MLIR_GRAMMAR, "MLIR"),
             (LLVM_IR_GRAMMAR, "LLVM IR"),
+            (LEAN_GRAMMAR, "Lean"),
         ];
 
         for (grammar_str, name) in additional_grammars {
@@ -3277,6 +3280,95 @@ mod tests {
         assert_eq!(entry.display_name, "LLVM IR");
         assert!(entry.engines.syntect.is_some());
         assert!(entry.engines.tree_sitter.is_none());
+    }
+
+    #[test]
+    fn test_lean_embedded_grammar_loads_and_resolves() {
+        let syntax = SyntaxDefinition::load_from_str(LEAN_GRAMMAR, true, Some("Lean"))
+            .expect("Lean grammar should parse");
+        assert!(syntax.file_extensions.iter().any(|ext| ext == "lean"));
+
+        let registry = GrammarRegistry::default();
+        let entry = registry
+            .find_by_path(Path::new("Gauss.lean"), None)
+            .expect("Lean files should resolve");
+        assert_eq!(entry.display_name, "Lean");
+        assert!(entry.engines.syntect.is_some());
+        assert!(entry.engines.tree_sitter.is_none());
+    }
+
+    /// Lean names may carry `_`, `'`, `!`, `?` and dots, so a keyword or
+    /// tactic is only one when it is a whole name part; block comments nest.
+    #[test]
+    fn test_lean_highlighting() {
+        let scope_of = |src: &str, needle: &str| -> String {
+            let at = scopes_at_by_extension("lean", src, needle);
+            assert_eq!(at.len(), 1, "{src:?} / {needle:?}");
+            at.into_iter().next().unwrap()
+        };
+        for (src, needle, scope) in [
+            (
+                "theorem gauss (n : Nat) : True := by\n",
+                "theorem",
+                "keyword.declaration.lean",
+            ),
+            (
+                "theorem gauss' (n : Nat) : True := by\n",
+                "gauss'",
+                "entity.name.function.lean",
+            ),
+            (
+                "  induction n with\n",
+                "induction",
+                "support.function.tactic.lean",
+            ),
+            ("  simp_all\n", "simp_all", "support.function.tactic.lean"),
+            (
+                "example : ∀ n : ℕ, n = n := by sorry\n",
+                "∀",
+                "keyword.operator.lean",
+            ),
+            (
+                "example : ∀ n : ℕ, n = n := by sorry\n",
+                "ℕ",
+                "storage.type.lean",
+            ),
+            ("example : ∀ n : ℕ, n = n := by sorry\n", "sorry", "invalid"),
+            ("def x := 0x1F\n", "0x1F", "constant.numeric.hex.lean"),
+            (
+                "def s := \"a\\nb\"\n",
+                "\\n",
+                "constant.character.escape.lean",
+            ),
+            (
+                "@[simp] theorem t : True := trivial\n",
+                "simp",
+                "entity.other.attribute-name.lean",
+            ),
+            ("-- by simp\n", "simp", "comment.line.double-dash.lean"),
+            ("/- a /- b -/ simp -/\n", "simp", "comment.block.lean"),
+            ("/-- Docs. -/\n", "Docs", "comment.block.documentation.lean"),
+        ] {
+            let scopes = scope_of(src, needle);
+            assert!(scopes.contains(scope), "{needle:?} in {src:?}: {scopes:?}");
+        }
+        // Names that start with a keyword or tactic are plain names.
+        for (src, needle) in [
+            ("def simpler := 1\n", "simpler"),
+            ("  exact rfl'\n", "rfl'"),
+            ("  apply Nat.rec\n", "rec"),
+            ("  exact foo.at\n", "at"),
+            ("  have h' := ih\n", "ih"),
+        ] {
+            let scopes = scope_of(src, needle);
+            assert!(
+                !scopes.contains("keyword") && !scopes.contains("support.function"),
+                "{needle:?} in {src:?} is a plain name, scopes were {scopes:?}"
+            );
+        }
+        // After a nested comment closes, highlighting resumes.
+        let after = scope_of("/- a /- b -/ c -/ theorem t : True := trivial\n", "theorem");
+        assert!(after.contains("keyword.declaration.lean"), "{after:?}");
     }
 
     /// Build a minimal LanguageConfig for tests.
