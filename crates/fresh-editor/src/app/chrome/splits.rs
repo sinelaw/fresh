@@ -987,15 +987,10 @@ impl Editor {
         use crate::app::types::NewTabMenuItem;
         // Ensure the new buffer/terminal lands in the split whose "+" was
         // clicked: `open_terminal`/`new_buffer` act on the active split, so
-        // focus that split first (via the buffer it currently shows).
-        if let Some(buffer_id) = self
-            .windows
-            .get(&self.active_window)
-            .and_then(|w| w.buffers.splits())
-            .and_then(|(mgr, _)| mgr.buffer_for_split(split_id))
-        {
-            self.focus_split(split_id, buffer_id);
-        }
+        // focus that split first — as it stands, on the tab it already
+        // shows. Focusing it through the buffer the split tree keeps for it
+        // gave a file a comparison had borrowed a tab of its own (#3960).
+        self.focus_split_active_tab(split_id);
         match item {
             NewTabMenuItem::NewTerminal => {
                 self.open_terminal();

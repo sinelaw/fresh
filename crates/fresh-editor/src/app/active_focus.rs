@@ -77,6 +77,44 @@ impl Editor {
         }
     }
 
+    /// Focus `split_id` as it stands: make it the active pane without
+    /// changing which tab it shows.
+    ///
+    /// For the callers that mean "work in this pane" — the `+` menu's new
+    /// file or terminal — rather than "switch to this buffer". They used to
+    /// name the pane's buffer from the split tree, which is the pane's
+    /// housekeeping buffer and not what the pane displays while it shows a
+    /// buffer group: in a `fresh --diff` comparison it is a file the group
+    /// borrowed without a tab, and focusing *it* gives it one. That left a
+    /// stray file tab beside the comparison, whose close took the comparison
+    /// down with it (issues #3688, #3960).
+    ///
+    /// The pane's active tab answers for both cases — a group-showing pane
+    /// answers with its group — so route the focus through that.
+    pub(crate) fn focus_split_active_tab(&mut self, split_id: LeafId) {
+        use crate::view::split::TabTarget;
+        let target = self
+            .active_window()
+            .split_view_states()
+            .get(&split_id)
+            .map(|vs| vs.active_target());
+        match target {
+            Some(TabTarget::Group(group_leaf)) => self.activate_group_tab(split_id, group_leaf),
+            Some(TabTarget::Buffer(buffer_id)) => self.focus_split(split_id, buffer_id),
+            // A pane with no view state has no tab to preserve; the split
+            // tree's own answer is all there is.
+            None => {
+                if let Some(buffer_id) = self
+                    .active_window()
+                    .split_manager()
+                    .buffer_for_split(split_id)
+                {
+                    self.focus_split(split_id, buffer_id);
+                }
+            }
+        }
+    }
+
     /// Restore `terminal_mode`/`key_context` after a focus change that bypassed
     /// [`Editor::set_active_buffer`] (split focus/nav, split-collapse on close,
     /// opening a terminal split). The single restore authority: a terminal

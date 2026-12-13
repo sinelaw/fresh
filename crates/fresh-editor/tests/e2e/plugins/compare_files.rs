@@ -109,6 +109,11 @@ fn status_has(h: &EditorTestHarness, text: &str) -> bool {
     h.get_status_bar().contains(text)
 }
 
+/// The column of the tab strip's trailing `+` button.
+fn plus_col(h: &EditorTestHarness) -> Option<u16> {
+    tabs(h).chars().position(|c| c == '+').map(|c| c as u16)
+}
+
 /// The two files open side by side in one tab, and only that tab: neither
 /// file gets one of its own. The lines they share sit on the same row:
 /// filler rows stand in for the lines only one side has.
@@ -786,4 +791,46 @@ fn a_shortened_tab_title_keeps_each_sides_mark() {
         left.contains('*') && !right.contains('*')
     })
     .unwrap();
+}
+
+/// Creating a new file from the tab strip's `+` leaves the comparison's tab
+/// and the new file's, and nothing else: neither compared file gets a tab of
+/// its own beside them (issue #3960).
+///
+/// The `+` menu focused its pane through the buffer the split tree keeps for
+/// it, which in a comparison is the left-hand file — borrowed by the group
+/// without a tab. Focusing it gave it one, and closing that tab closed the
+/// file and the comparison with it.
+#[test]
+fn a_new_file_from_the_plus_button_adds_only_its_own_tab() {
+    let Compare { mut h, _tmp, .. } = compare(LEFT.as_bytes(), RIGHT.as_bytes());
+    h.wait_until(|h| status_has(h, "Compare: 3 difference(s)"))
+        .unwrap();
+
+    let plus = plus_col(&h).unwrap_or_else(|| panic!("a `+` on the strip: {:?}", tabs(&h)));
+    h.mouse_click(plus, 1).unwrap();
+    h.wait_until(|h| h.screen_to_string().contains("New File"))
+        .unwrap();
+    let (col, row) = h.find_text_on_screen("New File").unwrap();
+    h.mouse_click(col + 1, row).unwrap();
+
+    h.wait_until(|h| tabs(h).contains("[No Name]")).unwrap();
+    let tab_bar = tabs(&h);
+    assert_eq!(
+        tab_bar.matches('×').count(),
+        2,
+        "the comparison and the new file, and no third tab: {tab_bar:?}"
+    );
+    assert_eq!(
+        tab_bar.matches("left.txt").count(),
+        1,
+        "`left.txt` named once, as the comparison's left side: {tab_bar:?}"
+    );
+
+    // And the comparison outlives the new file, as closing a tab beside it
+    // should: the stray tab's close used to take it down.
+    h.run_palette_command("Close Tab").unwrap();
+    h.wait_until(|h| !tabs(h).contains("[No Name]") && level(h, "alpha"))
+        .unwrap();
+    assert!(tabs(&h).contains("left.txt ↔ right.txt"), "{:?}", tabs(&h));
 }
