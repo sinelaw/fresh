@@ -874,6 +874,12 @@ impl OverlayManager {
     /// This is much faster than calling `at_position()` for every character in the range.
     /// Returns overlays with their resolved byte ranges.
     ///
+    /// **The result is in storage order, not document order.** It looks sorted
+    /// by byte while nothing has been removed from the buffer's overlays, and
+    /// stops being sorted the moment something is: `swap_remove` pulls the last
+    /// overlay into the freed slot. A caller that drives a monotonic
+    /// byte-order sweep over these must sort them itself (issue #3933).
+    ///
     /// # Performance
     /// - Old approach: O(N * M) where N = positions to check, M = overlay count
     /// - This approach: O(log M + k) where k = overlays in viewport (typically 2-10)
