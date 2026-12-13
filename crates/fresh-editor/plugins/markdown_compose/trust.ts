@@ -76,11 +76,12 @@ export function createTrustNotice(host: TrustHost): TrustNotice {
     }
     const editor = getEditor();
     try {
-      const text = await editor.getBufferText(bufferId, 0, host.byteLimit());
-      // Whether it is composed is asked once the read is in: compose is
-      // turned on by a command, and the editor reports it once that command
-      // has run, after the call that turned it on returns.
+      // Compose is turned on by a command, which the editor's state shows
+      // only once it has run: asked right after the call that turned it on,
+      // the buffer would not be composed yet.
+      await editor.flush();
       if (!editor.getBufferInfo(bufferId) || !host.isComposing(bufferId)) return;
+      const text = await editor.getBufferText(bufferId, 0, host.byteLimit());
       const read = host.dialectOf(bufferId).drawnLanguages(text).join(" ");
       if (languages.get(bufferId) === read) return;
       languages.set(bufferId, read);
@@ -112,6 +113,9 @@ export function createTrustNotice(host: TrustHost): TrustNotice {
       const editor = getEditor();
       editor.clearVirtualLinesInRange(bufferId, TRUST_NS, 0, 1);
       shown.delete(bufferId);
+      // Drawn before the buffer was read (or the read found it not composed
+      // yet): read it now; the notice comes with the redraw.
+      if (!host.toolsMayRun() && !languages.has(bufferId)) void refresh(bufferId);
       const commands = waiting(bufferId);
       if (commands.length === 0) return;
       const lines = [
