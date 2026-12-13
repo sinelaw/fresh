@@ -297,28 +297,21 @@ See [crates/fresh-editor/flatpak/README.md](crates/fresh-editor/flatpak/README.m
 
 A standalone desktop application: Fresh in its own window, with the editor
 bundled inside, so there is nothing else to install and no browser or terminal
-to open. Download it from the [releases page](https://github.com/sinelaw/fresh/releases):
-
-| Platform | File |
-|----------|------|
-| Windows (x64) | `fresh-desktop-VERSION-windows-x64-setup.exe` |
-| macOS (Intel and Apple Silicon) | `fresh-desktop-VERSION-macos-universal.dmg` |
-| Linux (x86_64) | `fresh-desktop-VERSION-linux-x86_64.AppImage` |
-
-It opens your home directory, or the folder or files you open it with, and
-remembers each project's session like the terminal edition does. The builds
-are not signed with a developer certificate yet. On macOS, the first launch is
-refused; allow it under **System Settings → Privacy & Security → Open Anyway**
-(or run `xattr -dr com.apple.quarantine "/Applications/Fresh Desktop.app"`).
-On Windows, choose **More info → Run anyway** in the SmartScreen prompt.
-Update by installing a newer release.
-To build it from source instead (needs Rust and Node.js), run this from a
-checkout. It builds this platform's package (an AppImage on Linux, a `.dmg` on
-macOS, an installer on Windows) into `desktop/dist/`:
+to open. It is not published with releases; build it from source (needs Rust
+and Node.js) by running this from a checkout. It builds this platform's package
+(an AppImage on Linux, a `.dmg` on macOS, an installer on Windows) into
+`desktop/dist/`:
 
 ```bash
 node desktop/scripts/package.js
 ```
+
+It opens your home directory, or the folder or files you open it with, and
+remembers each project's session like the terminal edition does. The package is
+not signed with a developer certificate. On macOS, the first launch may be
+refused; allow it under **System Settings → Privacy & Security → Open Anyway**
+(or run `xattr -dr com.apple.quarantine "/Applications/Fresh Desktop.app"`).
+On Windows, choose **More info → Run anyway** in the SmartScreen prompt.
 
 See [desktop/README.md](desktop/README.md) for details.
 
