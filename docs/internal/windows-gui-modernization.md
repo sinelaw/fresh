@@ -168,7 +168,7 @@ Gaps:
 - Before each frame the GUI asks for `TitleBarInsets { left, right }` (logo, buttons) through
   `GuiApplication::set_title_bar_insets`; after rendering, `title_bar_insets_kept` says which
   were kept free. No right inset, no integration (system frame); no left inset, no logo.
-- The editor decides in `view::shell::title_notch::place`, from what is on the first row:
+- The editor decides in `view::shell::title_bar::place`, from what is on the first row:
   - the **menu bar** when shown: it starts and ends that many columns in. Shown only
     transiently (Alt with the bar hidden), it takes them only if the row under it could
     have, so opening a menu never switches the window between its two frames;
