@@ -126,3 +126,46 @@ fn a_left_sidebar_gives_up_the_logo_columns() {
     );
     assert!(blank(&row[row.len() - 15..]), "{now:?}");
 }
+
+#[test]
+fn a_corner_pane_too_narrow_for_the_buttons_keeps_the_system_caption() {
+    // Four panes side by side in 100 columns leave the right one far
+    // narrower than the caption buttons plus its own □ ×: reporting the
+    // inset kept would put the window's buttons over the pane's.
+    let mut h = EditorTestHarness::new(100, 24).unwrap();
+    h.editor_mut().toggle_menu_bar();
+    for _ in 0..3 {
+        h.editor_mut().split_pane_vertical();
+    }
+    h.editor_mut().set_title_bar_want(Some(WANT));
+    h.render().unwrap();
+    assert_eq!(h.editor().title_bar_kept(), None);
+}
+
+#[test]
+fn a_menu_opened_with_both_bars_hidden_does_not_switch_the_frame() {
+    let mut h = EditorTestHarness::new(100, 24).unwrap();
+    h.editor_mut().toggle_menu_bar();
+    h.editor_mut().toggle_tab_bar();
+    h.editor_mut().set_title_bar_want(Some(WANT));
+    h.render().unwrap();
+    assert_eq!(h.editor().title_bar_kept(), None);
+    h.send_key(KeyCode::Char('f'), KeyModifiers::ALT).unwrap();
+    h.render().unwrap();
+    assert!(h.screen_row_text(0).contains("Edit"), "the menu is shown");
+    assert_eq!(h.editor().title_bar_kept(), None);
+    assert!(h.editor().title_bar_no_drag().is_empty());
+}
+
+#[test]
+fn the_sidebar_header_and_the_dock_never_drag_the_window() {
+    let mut h = EditorTestHarness::with_temp_project(100, 24).unwrap();
+    h.editor_mut().toggle_menu_bar();
+    h.editor_mut().toggle_file_explorer();
+    h.editor_mut().set_title_bar_want(Some(WANT));
+    h.render().unwrap();
+    let spans = h.editor().title_bar_no_drag().to_vec();
+    assert_eq!(spans.len(), 1, "{spans:?}");
+    assert_eq!(spans[0].0, 0, "the left sidebar starts at column 0");
+    assert!(spans[0].1 > 10, "{spans:?}");
+}

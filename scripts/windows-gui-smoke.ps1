@@ -110,6 +110,28 @@ function Shot([IntPtr]$h, [string]$path) {
     catch { Write-Warning "screenshot $path failed: $_" }
 }
 
+# Count clearly green pixels (the logo's leaf) in a client-area rectangle:
+# proof that the post-processing pass drew the logo, which hit-testing alone
+# cannot show.
+function Green-Pixels([IntPtr]$h, [int]$w, [int]$ht) {
+    try {
+        $o = [W]::ToScreen($h, 0, 0)
+        $b = New-Object System.Drawing.Bitmap $w, $ht
+        $g = [System.Drawing.Graphics]::FromImage($b)
+        $g.CopyFromScreen($o.X, $o.Y, 0, 0, $b.Size)
+        $n = 0
+        for ($y = 0; $y -lt $ht; $y++) {
+            for ($x = 0; $x -lt $w; $x++) {
+                $c = $b.GetPixel($x, $y)
+                if ($c.G -gt $c.R + 40 -and $c.G -gt $c.B + 40) { $n++ }
+            }
+        }
+        $g.Dispose(); $b.Dispose()
+        return $n
+    }
+    catch { Write-Warning "pixel read failed: $_"; return -1 }
+}
+
 $HT = @{ 1 = 'CLIENT'; 2 = 'CAPTION'; 8 = 'MINBUTTON'; 9 = 'MAXBUTTON'; 12 = 'TOP'; 13 = 'TOPLEFT'; 14 = 'TOPRIGHT'; 20 = 'CLOSE' }
 function Name([int]$code) { if ($HT.ContainsKey($code)) { $HT[$code] } else { "$code" } }
 
@@ -189,6 +211,9 @@ Check (($runs -join ',').StartsWith('20,9,8,2')) "caption buttons read close, ma
 $left = Runs $h $yc 0 1 0 ([int]($cw * 0.3))
 Write-Host ("  hit codes left-to-right at y=${yc}: " + (Show-Runs $left))
 Check (($left -join ',').StartsWith('2,1')) "the logo drags the window, then the 'File' label is clickable client area"
+$green = Green-Pixels $h 48 30
+Write-Host "  green pixels in the top-left corner: $green"
+Check ($green -gt 20) "the logo is drawn at the top-left"
 
 # Where each button is, for the clicks below.
 $closeX = $cw - 2
@@ -249,7 +274,12 @@ Write-Host ("  hit codes right-to-left at y=${yt}: " + (Show-Runs $right))
 Check (($right -join ',').StartsWith('20,9,8,2')) "caption buttons at the tab row's right end"
 $left = Runs $h $yt 0 1 0 ([int]($cw * 0.3))
 Write-Host ("  hit codes left-to-right at y=${yt}: " + (Show-Runs $left))
-Check (($left -join ',').StartsWith('2,1')) "the logo, then the first tab as clickable client area"
+# The menu's labels run past 30% of the width with no long gap; a single tab
+# is followed by caption. So this also shows the row is tabs, not the menu.
+Check (($left -join ',').StartsWith('2,1,2')) "the logo, then the first tab as client area, then caption: row 0 is the tab row"
+$green = Green-Pixels $h 48 30
+Write-Host "  green pixels in the top-left corner: $green"
+Check ($green -gt 20) "the logo is drawn at the top-left of the tab row"
 Shot $h (Join-Path $OutDir 'tabs-as-title-bar.png')
 # Maximized, so the whole row (buttons included) is on the runner's screen.
 $tx = $cw - 1

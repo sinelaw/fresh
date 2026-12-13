@@ -329,6 +329,10 @@ impl GuiApplication for EditorApp {
         }));
     }
 
+    fn title_bar_no_drag(&self) -> Vec<(u16, u16)> {
+        self.editor.title_bar_no_drag().to_vec()
+    }
+
     fn title_bar_insets_kept(&self) -> Option<fresh_gui::TitleBarInsets> {
         self.editor
             .title_bar_kept()

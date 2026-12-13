@@ -3999,12 +3999,34 @@ impl Editor {
             self.title_bar_want,
             &crate::view::shell::title_notch::FirstRow {
                 menu_bar: menu_bar_visible,
+                menu_transient: self.active_window().menu_bar_auto_shown,
                 dock: dock_area.is_some_and(|d| d.width > 0),
                 sidebar: sidebar.as_ref().map(|s| (s.on_left, s.cols)),
                 grid: splits.as_ref().map(|s| (&s.root, s.maximized, &s.chrome)),
+                grid_width: chrome_area
+                    .width
+                    .saturating_sub(sidebar.as_ref().map_or(0, |s| s.cols)),
+                cluster: splits.as_ref().map_or(0, |s| s.controls.reserve()),
             },
         );
         self.title_bar_kept = notch.kept;
+        // What on the first row takes clicks on its blank cells too, so the
+        // window must not turn them into caption: the dock, always (it is
+        // beside the menu bar as well), and the sidebar's header while it
+        // is up there (a press on it focuses or folds its section).
+        self.title_bar_no_drag = match notch.kept {
+            None => Vec::new(),
+            Some(_) => {
+                let dock = dock_area
+                    .filter(|d| d.width > 0)
+                    .map(|d| (d.x, d.x + d.width));
+                let side = sidebar
+                    .as_ref()
+                    .filter(|_| !menu_bar_visible)
+                    .map(|s| (s.x0, s.x0 + s.cols));
+                dock.into_iter().chain(side).collect()
+            }
+        };
         let splits = splits.map(|s| crate::view::shell::splits::Splits {
             title_notch: notch.panes,
             ..s

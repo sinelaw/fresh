@@ -156,6 +156,12 @@ impl Editor {
         self.title_bar_kept
     }
 
+    /// Spans of the first row whose blank cells still take clicks (the
+    /// dock, the sidebar's header): never caption.
+    pub fn title_bar_no_drag(&self) -> &[(u16, u16)] {
+        &self.title_bar_no_drag
+    }
+
     /// Get the active theme (read lock).
     pub fn theme(&self) -> std::sync::RwLockReadGuard<'_, crate::view::theme::Theme> {
         self.theme.read().unwrap()

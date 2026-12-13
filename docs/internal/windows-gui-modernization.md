@@ -169,11 +169,17 @@ Gaps:
   `GuiApplication::set_title_bar_insets`; after rendering, `title_bar_insets_kept` says which
   were kept free. No right inset, no integration (system frame); no left inset, no logo.
 - The editor decides in `view::shell::title_notch::place`, from what is on the first row:
-  - the **menu bar** when shown (also when shown transiently by Alt, so the frame never
-    switches back and forth): it starts and ends that many columns in;
+  - the **menu bar** when shown: it starts and ends that many columns in. Shown only
+    transiently (Alt with the bar hidden), it takes them only if the row under it could
+    have, so opening a menu never switches the window between its two frames;
   - otherwise the **tab strips** of the grid's top-left and top-right panes (one pane can be
     both; a maximized pane is both), and the **sidebar's first header** on its side;
-  - the **dock** always owns the left end, so there is no logo while it is shown.
+  - the **dock** always owns the left end, so there is no logo while it is shown;
+  - a corner pane too narrow for its notch beside its □ × cluster and a few columns of tabs
+    gives up nothing (sized with the layout's own `split_rect_ext`).
+- The app also names row-0 spans whose blank cells still take clicks
+  (`GuiApplication::title_bar_no_drag`: the dock, the sidebar header); they never become
+  caption.
 - Menu bar and tab bar both hidden, or a placeholder page: no strip can make room, so the
   window keeps its system caption.
 

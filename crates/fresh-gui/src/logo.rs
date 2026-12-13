@@ -50,10 +50,13 @@ pub struct LogoPostProcessor {
 
 impl LogoPostProcessor {
     /// Show the logo at `placement`, or hide it. Takes effect on the next
-    /// flush; [`PostProcessor::needs_update`] asks for one when it changed.
-    pub fn set_logo(&mut self, placement: Option<LogoPlacement>) {
+    /// flush ([`PostProcessor::needs_update`] makes that flush present).
+    /// Returns whether this changed what was asked for.
+    pub fn set_logo(&mut self, placement: Option<LogoPlacement>) -> bool {
         let placement = placement.filter(|p| p.size > 0 && self.source.is_some());
+        let changed = placement != self.wanted;
         self.wanted = placement;
+        changed
     }
 
     fn ensure_texture(&mut self, queue: &Queue, size: u32) {

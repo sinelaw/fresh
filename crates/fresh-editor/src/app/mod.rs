@@ -823,6 +823,9 @@ pub struct Editor {
     title_bar_want: Option<crate::view::shell::title_notch::TitleNotch>,
     /// What the last frame described actually kept free of `title_bar_want`.
     title_bar_kept: Option<crate::view::shell::title_notch::TitleNotch>,
+    /// Spans of the first row, `[start, end)` in columns, whose blank cells
+    /// still take clicks, so the window must not make them caption.
+    title_bar_no_drag: Vec<(u16, u16)>,
 
     /// Shared theme data cache for plugin access (name → JSON value)
     theme_cache: Arc<RwLock<HashMap<String, serde_json::Value>>>,

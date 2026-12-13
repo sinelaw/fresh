@@ -188,10 +188,15 @@ impl CaptionLayout {
 /// kept free. The caption needs the full right inset; the logo is drawn only
 /// if the left inset was kept too. Returns `None` when the integration has to
 /// stay off for this frame.
+///
+/// `no_drag` lists column spans `[start, end)` that are never caption even
+/// when blank (an interactive panel's empty space, say): the scan treats
+/// them as content.
 pub fn caption_layout(
     buf: &Buffer,
     requested: TitleBarInsets,
     kept: TitleBarInsets,
+    no_drag: &[(u16, u16)],
 ) -> Option<CaptionLayout> {
     let area = buf.area;
     if area.height == 0 || requested.right == 0 || kept.right < requested.right {
@@ -207,7 +212,10 @@ pub fn caption_layout(
     } else {
         0
     };
-    let blank = |x: u16| buf[(area.x + x, area.y)].symbol().trim().is_empty();
+    let blank = |x: u16| {
+        !no_drag.iter().any(|&(a, b)| x >= a && x < b)
+            && buf[(area.x + x, area.y)].symbol().trim().is_empty()
+    };
     let mut drag: Vec<(u16, u16)> = Vec::new();
     let mut x = logo_cols;
     while x < buttons_start {
@@ -413,7 +421,8 @@ impl TitleBar {
     /// geometry the window procedure hit-tests against.
     ///
     /// `requested` is what [`TitleBar::request`] asked for this frame, `kept`
-    /// the application's answer. Returns the layout painted, if any. Call
+    /// the application's answer, `no_drag` the spans it says must stay
+    /// client area (see [`caption_layout`]). Returns the layout painted, if any. Call
     /// [`TitleBar::apply_frame`] after the frame is drawn to switch the window
     /// frame to match.
     pub fn paint(
@@ -421,11 +430,12 @@ impl TitleBar {
         buf: &mut Buffer,
         requested: Option<TitleBarInsets>,
         kept: Option<TitleBarInsets>,
+        no_drag: &[(u16, u16)],
         cell_size: (f64, f64),
         maximized: bool,
     ) -> Option<CaptionLayout> {
         let layout = match (requested, kept) {
-            (Some(r), Some(k)) if self.is_supported() => caption_layout(buf, r, k),
+            (Some(r), Some(k)) if self.is_supported() => caption_layout(buf, r, k, no_drag),
             _ => None,
         };
         if let Some(layout) = &layout {
@@ -919,7 +929,7 @@ mod tests {
         // The application kept the insets: labels start after the logo.
         let buf = row("     File  Edit  View ", 120);
         let r = insets(120);
-        let l = caption_layout(&buf, r, r).unwrap();
+        let l = caption_layout(&buf, r, r, &[]).unwrap();
         assert_eq!(l.button_cols, 5);
         assert_eq!(l.buttons_start, 120 - 15);
         assert_eq!(l.logo_cols, 4);
@@ -938,16 +948,32 @@ mod tests {
         text.push_str("b.rs × ");
         let buf = row(&text, 100);
         let r = insets(100);
-        let l = caption_layout(&buf, r, r).unwrap();
+        let l = caption_layout(&buf, r, r, &[]).unwrap();
         // "×" at 9; run 10..31 trimmed by one each side.
         assert!(l.drag.contains(&(11, 30)), "{:?}", l.drag);
+    }
+
+    #[test]
+    fn spans_the_app_marks_are_never_caption() {
+        // A dock's first row with an empty stretch, then the menu.
+        let mut text = String::from("Sessions");
+        text.push_str(&" ".repeat(22));
+        text.push_str("File  Edit ");
+        let buf = row(&text, 100);
+        let r = insets(100);
+        let kept = TitleBarInsets { left: 0, right: 15 };
+        let free = caption_layout(&buf, r, kept, &[]).unwrap();
+        assert_eq!(free.drag.first(), Some(&(9, 29)));
+        let l = caption_layout(&buf, r, kept, &[(0, 30)]).unwrap();
+        // Only the stretch after the menu labels is caption now.
+        assert_eq!(l.drag, vec![(41, 85)]);
     }
 
     #[test]
     fn no_logo_unless_the_left_inset_was_kept() {
         let buf = row("Explorer", 80);
         let r = insets(80);
-        let l = caption_layout(&buf, r, TitleBarInsets { left: 0, right: 15 }).unwrap();
+        let l = caption_layout(&buf, r, TitleBarInsets { left: 0, right: 15 }, &[]).unwrap();
         assert_eq!(l.logo_cols, 0);
         assert_eq!(l.logo_placement(CELL), None);
         // "Explorer" ends at 7; the rest is caption.
@@ -958,9 +984,12 @@ mod tests {
     fn no_caption_unless_the_right_inset_was_kept() {
         let buf = row(" File ", 80);
         let r = insets(80);
-        assert_eq!(caption_layout(&buf, r, TitleBarInsets::default()), None);
         assert_eq!(
-            caption_layout(&buf, r, TitleBarInsets { left: 4, right: 10 }),
+            caption_layout(&buf, r, TitleBarInsets::default(), &[]),
+            None
+        );
+        assert_eq!(
+            caption_layout(&buf, r, TitleBarInsets { left: 4, right: 10 }, &[]),
             None
         );
     }
@@ -969,7 +998,7 @@ mod tests {
     fn empty_row_is_all_drag() {
         let buf = row("", 80);
         let r = insets(80);
-        assert_eq!(caption_layout(&buf, r, r).unwrap().drag, vec![(0, 65)]);
+        assert_eq!(caption_layout(&buf, r, r, &[]).unwrap().drag, vec![(0, 65)]);
     }
 
     #[test]
@@ -977,7 +1006,7 @@ mod tests {
         let text = format!("    {}", "x".repeat(96));
         let buf = row(&text, 100);
         let r = insets(100);
-        let l = caption_layout(&buf, r, r).unwrap();
+        let l = caption_layout(&buf, r, r, &[]).unwrap();
         assert_eq!(l.drag, vec![(0, 4)]);
     }
 
@@ -985,7 +1014,7 @@ mod tests {
     fn logo_is_centered_in_its_columns() {
         let buf = row("", 80);
         let r = insets(80);
-        let l = caption_layout(&buf, r, r).unwrap();
+        let l = caption_layout(&buf, r, r, &[]).unwrap();
         // A 16 px square centered in 4 columns of 9 px and in the 20 px row.
         let p = l.logo_placement(CELL).unwrap();
         assert_eq!((p.size, p.y), (16, 2));
@@ -1001,7 +1030,7 @@ mod tests {
         buf.set_style(Rect::new(0, 0, 60, 1), style);
         buf.set_string(0, 0, "┌──", style);
         let r = insets(60);
-        let l = caption_layout(&buf, r, r).unwrap();
+        let l = caption_layout(&buf, r, r, &[]).unwrap();
         paint_caption(&mut buf, &l, None, None, false);
         let symbols: String = (l.buttons_start..60)
             .map(|x| buf[(x, 0)].symbol().to_string())
@@ -1026,7 +1055,7 @@ mod tests {
             .fg(Color::Rgb(200, 200, 200));
         buf.set_style(Rect::new(0, 0, 60, 1), style);
         let r = insets(60);
-        let l = caption_layout(&buf, r, r).unwrap();
+        let l = caption_layout(&buf, r, r, &[]).unwrap();
         paint_caption(&mut buf, &l, Some(CaptionButton::Close), None, true);
         assert_eq!(buf[(59, 0)].bg, CLOSE_HOVER_BG);
         let mut buf2 = buf.clone();

@@ -28,7 +28,7 @@ use fresh_core::menu::{Menu, MenuContext};
 use ratatui::backend::Backend;
 use ratatui::style::Color;
 use ratatui::Terminal;
-use ratatui_wgpu::{Builder, Dimensions, Font, PostProcessor, WgpuBackend};
+use ratatui_wgpu::{Builder, Dimensions, Font, WgpuBackend};
 use winit::application::ApplicationHandler;
 use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, EventLoop};
@@ -176,6 +176,17 @@ pub trait GuiApplication {
     /// Default: `None`.
     fn title_bar_insets_kept(&self) -> Option<TitleBarInsets> {
         None
+    }
+
+    /// After [`GuiApplication::render`]: column spans `[start, end)` of row
+    /// 0 that must stay ordinary client area even where they are blank —
+    /// interactive content whose empty space still takes clicks (a docked
+    /// panel, a header that toggles on a click). Every other run of blank
+    /// cells drags the window while the title bar is integrated.
+    ///
+    /// Default: none.
+    fn title_bar_no_drag(&self) -> Vec<(u16, u16)> {
+        Vec::new()
     }
 
     /// Whether the application's theme is dark, so the window frame (border,
@@ -565,6 +576,7 @@ impl<A: GuiApplication + 'static> ApplicationHandler for WgpuRunner<A> {
                         frame.buffer_mut(),
                         requested,
                         app.title_bar_insets_kept(),
+                        &app.title_bar_no_drag(),
                         cell_size,
                         maximized,
                     );
@@ -580,8 +592,10 @@ impl<A: GuiApplication + 'static> ApplicationHandler for WgpuRunner<A> {
                 // which a change asks for.
                 let logo = caption.and_then(|c| c.logo_placement(cell_size));
                 let post = state.terminal.backend_mut().post_processor_mut();
-                post.set_logo(logo);
-                if post.needs_update() {
+                // Once per change, not while `needs_update` holds: a frame
+                // whose surface could not be acquired never reaches the
+                // post-processor, and asking again every frame would spin.
+                if post.set_logo(logo) {
                     state.window.request_redraw();
                     state.needs_render = true;
                 }
@@ -1087,17 +1101,16 @@ pub fn cell_dimensions_to_grid(width: f64, height: f64, cell_size: (f64, f64)) -
     (cols.max(1), rows.max(1))
 }
 
-/// One cell's size in pixels, from the surface and the grid it holds.
+/// One cell's size in pixels, as it lands on screen.
 ///
-/// The backend's cells are a whole number of pixels and the grid is as many
-/// of them as fit, so the surface is up to one cell wider (taller) than the
-/// grid; flooring the quotient gives the cell's exact size, where a plain
-/// division would drift by a pixel or two towards the right edge.
+/// The backend composites a texture of whole-pixel cells, but the default blit
+/// stretches it over the whole surface, so a cell on screen is the surface
+/// divided by the grid, fractions and all.
 fn cell_size_of(pixels: ratatui::layout::Size, grid: ratatui::layout::Size) -> (f64, f64) {
-    let exact = |px: u16, n: u16| (px as f64 / n.max(1) as f64).floor().max(1.0);
+    let per = |px: u16, n: u16| px as f64 / n.max(1) as f64;
     (
-        exact(pixels.width, grid.width),
-        exact(pixels.height, grid.height),
+        per(pixels.width, grid.width),
+        per(pixels.height, grid.height),
     )
 }
 
@@ -1431,13 +1444,14 @@ mod tests {
     }
 
     #[test]
-    fn cell_size_is_the_whole_pixel_cell() {
+    fn cell_size_is_the_stretched_cell() {
         use ratatui::layout::Size;
-        // 1280 px holds 142 cells of 9 px with 2 px to spare.
-        let px = Size::new(1280, 831);
+        // 1280 px holds 142 cells of 9 px with 2 px to spare; the blit
+        // stretches them over all 1280.
+        let px = Size::new(1280, 820);
         let grid = Size::new(142, 41);
-        assert_eq!(cell_size_of(px, grid), (9.0, 20.0));
-        assert_eq!(cell_size_of(px, Size::new(0, 0)), (1280.0, 831.0));
+        assert_eq!(cell_size_of(px, grid), (1280.0 / 142.0, 20.0));
+        assert_eq!(cell_size_of(px, Size::new(0, 0)), (1280.0, 820.0));
     }
 
     #[test]

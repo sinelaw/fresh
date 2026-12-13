@@ -44,9 +44,14 @@ impl TitleNotch {
 }
 
 /// The parts of the frame that decide who holds the first row's ends.
+#[derive(Clone, Copy)]
 pub struct FirstRow<'a> {
     /// The menu bar's row is shown.
     pub menu_bar: bool,
+    /// ...only for the moment (Alt, or a menu opened with the bar hidden).
+    /// It takes the notch only if the row under it could have, so opening
+    /// a menu never switches the window between its two frames.
+    pub menu_transient: bool,
     /// The dock column is shown (it is always on the left).
     pub dock: bool,
     /// The sidebar, when shown: which side it is on, and its width.
@@ -58,6 +63,11 @@ pub struct FirstRow<'a> {
         Option<LeafId>,
         &'a HashMap<LeafId, PaneChrome>,
     )>,
+    /// The grid's width in columns, and the columns each strip's control
+    /// cluster takes: a corner pane too narrow to hold its notch beside its
+    /// cluster and a few columns of tabs gives up nothing.
+    pub grid_width: u16,
+    pub cluster: u16,
 }
 
 /// Who gives up which columns.
@@ -84,6 +94,19 @@ pub fn place(want: Option<TitleNotch>, row: &FirstRow<'_>) -> Placement {
     let Some(want) = want.filter(|w| !w.is_empty()) else {
         return Placement::default();
     };
+    if row.menu_bar && row.menu_transient {
+        let under = place(
+            Some(want),
+            &FirstRow {
+                menu_bar: false,
+                menu_transient: false,
+                ..*row
+            },
+        );
+        if under.kept.is_none() {
+            return Placement::default();
+        }
+    }
     if row.menu_bar {
         // The menu row starts right of the dock, so the dock (when shown)
         // is what is at the left end.
@@ -101,12 +124,15 @@ pub fn place(want: Option<TitleNotch>, row: &FirstRow<'_>) -> Placement {
     let mut p = Placement::default();
     let corners = row
         .grid
-        .map(|(root, maximized, chrome)| (corners(root, maximized), chrome));
+        .map(|(root, maximized, chrome)| (corner_widths(root, maximized, row.grid_width), chrome));
     let has_strip = |leaf: LeafId| {
         corners
             .as_ref()
             .is_some_and(|(_, chrome)| chrome.get(&leaf).is_some_and(|c| c.tabs))
     };
+    // Whether a strip `width` wide holds `notch` columns beside its
+    // cluster and a few columns of tabs.
+    let room = |width: u16, notch: u16| width >= notch + row.cluster + PANE_MIN_TABS;
 
     // The right end.
     let right_ok = match row.sidebar {
@@ -118,9 +144,9 @@ pub fn place(want: Option<TitleNotch>, row: &FirstRow<'_>) -> Placement {
             ok
         }
         _ => {
-            let ok = corners
-                .as_ref()
-                .is_some_and(|((_, right), _)| has_strip(*right));
+            let ok = corners.as_ref().is_some_and(|((_, (right, width)), _)| {
+                has_strip(*right) && room(*width, want.right)
+            });
             if ok {
                 p.panes.right = want.right;
             }
@@ -140,10 +166,12 @@ pub fn place(want: Option<TitleNotch>, row: &FirstRow<'_>) -> Placement {
                 }
             }
             _ => {
-                if corners
-                    .as_ref()
-                    .is_some_and(|((left, _), _)| has_strip(*left))
-                {
+                // One pane in both corners holds both notches.
+                let fits_left = corners.as_ref().is_some_and(|(((l, w), (r, _)), _)| {
+                    let beside = if l == r { p.panes.right } else { 0 };
+                    has_strip(*l) && room(*w, want.left + beside)
+                });
+                if fits_left {
                     p.panes.left = want.left;
                 }
             }
@@ -175,29 +203,60 @@ pub fn notched<M: 'static>(
     ])
 }
 
+/// Columns of tabs a corner strip keeps beside its notch and cluster.
+const PANE_MIN_TABS: u16 = 6;
+
 /// The panes in the grid's top-left and top-right corners.
 pub fn corners(root: &SplitNode, maximized: Option<LeafId>) -> (LeafId, LeafId) {
-    if let Some(id) = maximized {
-        return (id, id);
-    }
-    (corner(root, false), corner(root, true))
+    let ((l, _), (r, _)) = corner_widths(root, maximized, 0);
+    (l, r)
 }
 
-fn corner(n: &SplitNode, right: bool) -> LeafId {
+/// The corner panes with their widths, for a grid `width` columns wide.
+/// Widths follow the layout's own split arithmetic (`split_rect_ext`).
+pub fn corner_widths(
+    root: &SplitNode,
+    maximized: Option<LeafId>,
+    width: u16,
+) -> ((LeafId, u16), (LeafId, u16)) {
+    if let Some(id) = maximized {
+        return ((id, width), (id, width));
+    }
+    (corner(root, false, width), corner(root, true, width))
+}
+
+fn corner(n: &SplitNode, right: bool, width: u16) -> (LeafId, u16) {
     match n {
-        SplitNode::Leaf { split_id, .. } => *split_id,
-        SplitNode::Grouped { layout, .. } => corner(layout, right),
+        SplitNode::Leaf { split_id, .. } => (*split_id, width),
+        SplitNode::Grouped { layout, .. } => corner(layout, right, width),
         SplitNode::Split {
-            direction,
+            direction: SplitDirection::Horizontal,
+            first,
+            ..
+        } => corner(first, right, width),
+        // Side by side: the right corner is in the second child.
+        SplitNode::Split {
+            direction: SplitDirection::Vertical,
             first,
             second,
+            ratio,
+            fixed_first,
+            fixed_second,
             ..
-        } => match (direction, right) {
-            // Side by side: the right corner is in the second child.
-            (SplitDirection::Vertical, true) => corner(second, right),
-            // Stacked, or the left corner: both are in the first child.
-            _ => corner(first, right),
-        },
+        } => {
+            let whole = ratatui::layout::Rect::new(0, 0, width, 1);
+            let (a, b) = crate::view::split::split_rect_ext(
+                whole,
+                SplitDirection::Vertical,
+                *ratio,
+                *fixed_first,
+                *fixed_second,
+            );
+            match right {
+                true => corner(second, right, b.width),
+                false => corner(first, right, a.width),
+            }
+        }
     }
 }
 
@@ -280,9 +339,12 @@ mod tests {
     fn the_menu_bar_takes_the_notch_when_shown() {
         let row = FirstRow {
             menu_bar: true,
+            menu_transient: false,
             dock: false,
             sidebar: Some((true, 30)),
             grid: None,
+            grid_width: 100,
+            cluster: 4,
         };
         let p = place(Some(WANT), &row);
         assert_eq!(p.menu, WANT);
@@ -302,9 +364,12 @@ mod tests {
         let chrome = chrome(&[1, 2], true);
         let row = FirstRow {
             menu_bar: false,
+            menu_transient: false,
             dock: false,
             sidebar: None,
             grid: Some((&root, None, &chrome)),
+            grid_width: 100,
+            cluster: 4,
         };
         let p = place(Some(WANT), &row);
         assert_eq!(p.panes, WANT);
@@ -325,9 +390,12 @@ mod tests {
         let chrome = chrome(&[1], true);
         let row = FirstRow {
             menu_bar: false,
+            menu_transient: false,
             dock: false,
             sidebar: Some((true, 30)),
             grid: Some((&root, None, &chrome)),
+            grid_width: 100,
+            cluster: 4,
         };
         let p = place(Some(WANT), &row);
         assert_eq!(p.sidebar, TitleNotch { left: 4, right: 0 });
@@ -349,9 +417,12 @@ mod tests {
         let chrome = chrome(&[1], false);
         let row = FirstRow {
             menu_bar: false,
+            menu_transient: false,
             dock: false,
             sidebar: None,
             grid: Some((&root, None, &chrome)),
+            grid_width: 100,
+            cluster: 4,
         };
         assert_eq!(place(Some(WANT), &row), Placement::default());
         // A placeholder page has no grid at all.
@@ -367,14 +438,79 @@ mod tests {
     }
 
     #[test]
+    fn a_narrow_corner_pane_gives_no_room() {
+        // Four panes side by side in 100 columns: halving three times leaves
+        // the right one about 11 wide, short of 15 + a 4-column cluster + 6
+        // columns of tabs.
+        let root = split(
+            SplitDirection::Vertical,
+            leaf(1),
+            split(
+                SplitDirection::Vertical,
+                leaf(2),
+                split(SplitDirection::Vertical, leaf(3), leaf(4), 12),
+                11,
+            ),
+            10,
+        );
+        let chrome = chrome(&[1, 2, 3, 4], true);
+        let row = FirstRow {
+            menu_bar: false,
+            menu_transient: false,
+            dock: false,
+            sidebar: None,
+            grid: Some((&root, None, &chrome)),
+            grid_width: 100,
+            cluster: 4,
+        };
+        let ((_, lw), (_, rw)) = corner_widths(&root, None, 100);
+        assert!(rw < 15 + 4 + PANE_MIN_TABS, "right pane {rw} wide");
+        assert!(lw > 40);
+        assert_eq!(place(Some(WANT), &row).kept, None);
+        // Three times as wide, it is about 36 and does.
+        let row = FirstRow {
+            grid_width: 300,
+            ..row
+        };
+        assert_eq!(place(Some(WANT), &row).kept, Some(WANT));
+    }
+
+    #[test]
+    fn a_transient_menu_takes_the_notch_only_if_the_row_under_it_could() {
+        let root = leaf(1);
+        let no_tabs = chrome(&[1], false);
+        let row = FirstRow {
+            menu_bar: true,
+            menu_transient: true,
+            dock: false,
+            sidebar: None,
+            grid: Some((&root, None, &no_tabs)),
+            grid_width: 100,
+            cluster: 4,
+        };
+        // Tab bar off: without the menu there is no caption, so the menu
+        // showing for a moment must not bring one.
+        assert_eq!(place(Some(WANT), &row).kept, None);
+        let tabs = chrome(&[1], true);
+        let row = FirstRow {
+            grid: Some((&root, None, &tabs)),
+            ..row
+        };
+        assert_eq!(place(Some(WANT), &row).menu, WANT);
+    }
+
+    #[test]
     fn a_narrow_sidebar_gives_no_room() {
         let root = leaf(1);
         let chrome = chrome(&[1], true);
         let row = FirstRow {
             menu_bar: false,
+            menu_transient: false,
             dock: false,
             sidebar: Some((false, 12)),
             grid: Some((&root, None, &chrome)),
+            grid_width: 100,
+            cluster: 4,
         };
         assert_eq!(place(Some(WANT), &row).kept, None);
     }
