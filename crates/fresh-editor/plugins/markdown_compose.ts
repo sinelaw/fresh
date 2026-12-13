@@ -343,8 +343,10 @@ interface Dialect {
   asWritten(line: LineInfoLike, verbatim: boolean | null): boolean;
   /** Text a program drawing one of the document's blocks needs from the rest
    * of the document (Typst's definitions), placed in a tool's template as
-   * `{prelude}`; empty for none. */
-  prelude(bufferId: number): string;
+   * `{prelude}`; empty for none. With `at`, for the block that starts at
+   * that byte: also what numbers it as the document does (Typst's figures,
+   * equations and headings before it). */
+  prelude(bufferId: number, at?: number): string;
   /** The structure of a flow block's head line, for its wrapping. */
   parseBlocks(text: string): ParsedBlock[];
   /** Declare a line's place in the document's structure (`addDocumentLine`),
@@ -408,7 +410,11 @@ const TYPST: Dialect = {
   displayMathEdges: () => ["", ""],
   drawnBlocks: (lines) => typstDrawnBlocks(lines),
   asWritten: (line, verbatim) => verbatim === true && !isCodeRegion(line.region),
-  prelude: (bufferId) => typstPreludes.get(bufferId) ?? "",
+  prelude: (bufferId, at) => {
+    const base = typstPreludes.get(bufferId) ?? "";
+    const counters = at === undefined ? "" : typstCountersBefore(bufferId, at);
+    return base === "" || counters === "" ? base + counters : `${base}\n${counters}`;
+  },
   parseBlocks: (text) => typstParseBlocks(text),
   declareLine: (bufferId, line, verbatim) => typstDeclareLine(bufferId, line, verbatim),
 };
@@ -6451,22 +6457,8 @@ const TYPST_SETTING_NAMES = new Set([
  * (being typed, or not Typst). A prelude that fails to compile fails every
  * drawing, so whatever is in doubt is left out. */
 function typstPrelude(text: string): string {
-  // The lines code can start on: not in a raw block or a comment.
   const lines = text.split("\n");
-  const live: boolean[] = [];
-  let inRaw = false;
-  let inComment = false;
-  for (const line of lines) {
-    if (inRaw) {
-      live.push(false);
-      if ((line.match(/`{3,}/g) ?? []).length % 2 === 1) inRaw = false;
-      continue;
-    }
-    let commented: boolean;
-    [commented, inComment] = typstBlockComment(line, inComment);
-    live.push(!commented);
-    if (!commented && (line.replace(/"(?:[^"\\\n]|\\.)*"/g, "").match(/`{3,}/g) ?? []).length % 2 === 1) inRaw = true;
-  }
+  const live = typstLiveLines(lines);
 
   type Stmt = { text: string; binds: string[]; keep: boolean };
   const stmts: Stmt[] = [];
@@ -6532,6 +6524,153 @@ function typstPrelude(text: string): string {
   return stmts.filter((st) => st.keep).map((st) => st.text).join("\n");
 }
 
+/** Which of a Typst document's lines code and markup can start on: not in a
+ * raw block or a comment. */
+function typstLiveLines(lines: string[]): boolean[] {
+  const live: boolean[] = [];
+  let inRaw = false;
+  let inComment = false;
+  for (const line of lines) {
+    if (inRaw) {
+      live.push(false);
+      if ((line.match(/`{3,}/g) ?? []).length % 2 === 1) inRaw = false;
+      continue;
+    }
+    let commented: boolean;
+    [commented, inComment] = typstBlockComment(line, inComment);
+    live.push(!commented);
+    if (!commented && (line.replace(/"(?:[^"\\\n]|\\.)*"/g, "").match(/`{3,}/g) ?? []).length % 2 === 1) inRaw = true;
+  }
+  return live;
+}
+
+/** What a Typst document numbers, in its order, each at the byte its line
+ * starts at: a figure (its kind as written: `image`, `table`, `raw`, or a
+ * string), a display equation, a heading (its level). */
+type TypstNumbered =
+  | { at: number; figure: string }
+  | { at: number; equation: true }
+  | { at: number; heading: number };
+
+/** A Typst document's numbered things, and whether its equations and
+ * headings are numbered at all (a `#set` gives them a numbering): figures
+ * are, unless a document turns that off, which the drawing then does too. */
+interface TypstNumbering {
+  items: TypstNumbered[];
+  equations: boolean;
+  headings: boolean;
+}
+
+/** Each Typst buffer's numbering, read with its prelude. */
+const typstNumberings = new Map<number, TypstNumbering>();
+
+/** Read what a Typst document numbers. Each block is drawn on its own, so a
+ * figure would always be Figure 1 and an equation (1); its drawing is told
+ * how many of each came before it instead (`typstCountersBefore`). Read
+ * from the text, as the prelude is: a figure is a `figure(` call (not a
+ * `#set` or `#let` of one), its kind the one it names or else what its
+ * arguments hold — a table, a raw block, or anything else, an image, as
+ * Typst decides; an equation is `$ … $` with space inside both ends; a
+ * heading a line of `=`s and a space, outside math. */
+function typstNumbering(text: string): TypstNumbering {
+  const lines = text.split("\n");
+  const live = typstLiveLines(lines);
+  const starts: number[] = [];
+  let at = 0;
+  for (const line of lines) {
+    starts.push(at);
+    at += utf8Length(line) + 1;
+  }
+  const items: TypstNumbered[] = [];
+  let inMath = false;
+  let mathLine = 0;
+  let mathSpaced = false;
+  for (let i = 0; i < lines.length; i++) {
+    if (!live[i]) continue;
+    const bare = typstBareLine(lines[i].replace(/\\./g, "  "));
+    if (!inMath) {
+      const heading = /^(=+)(?:\s|$)/.exec(lines[i]);
+      if (heading) items.push({ at: starts[i], heading: heading[1].length });
+    }
+    // Figures, in what is code on this line (math aside).
+    if (!inMath && !/^\s*#(?:let|set|show)\b/.test(lines[i])) {
+      for (const m of bare.matchAll(/(?<![\w.-])figure\(/g)) {
+        items.push({ at: starts[i], figure: typstFigureKind(lines, live, i, (m.index ?? 0) + m[0].length) });
+      }
+    }
+    // Equations: `$`s pair up across lines.
+    for (let k = 0; k < bare.length; k++) {
+      if (bare[k] !== "$") continue;
+      if (!inMath) {
+        inMath = true;
+        mathLine = i;
+        mathSpaced = k + 1 >= bare.length || /\s/.test(bare[k + 1]);
+      } else {
+        inMath = false;
+        if (mathSpaced && (k === 0 || /\s/.test(bare[k - 1]))) items.push({ at: starts[mathLine], equation: true });
+      }
+    }
+    // A line's end is a space in math.
+    if (inMath && mathLine === i && bare.trimEnd().endsWith("$")) mathSpaced = true;
+  }
+  return {
+    items,
+    equations: /#set\s+math\.equation\s*\([^)]*\bnumbering\s*:/.test(text),
+    headings: /#set\s+heading\s*\([^)]*\bnumbering\s*:/.test(text),
+  };
+}
+
+/** The kind of the figure whose arguments start at `col` of line `i`: the
+ * `kind:` it names, else `table` for one holding a table, `raw` for one
+ * holding a raw block, `image` for anything else, as Typst decides. */
+function typstFigureKind(lines: string[], live: boolean[], i: number, col: number): string {
+  // The arguments run on until their bracket closes (raw lines skipped).
+  let depth = 1;
+  const span: string[] = [];
+  for (let j = i; j < lines.length && j < i + 200 && depth > 0; j++) {
+    const text = j === i ? lines[j].slice(col) : lines[j];
+    span.push(text);
+    if (!live[j]) continue;
+    const bare = typstBareLine(text);
+    for (let k = 0; k < bare.length && depth > 0; k++) {
+      if ("([{".includes(bare[k])) depth++;
+      else if (")]}".includes(bare[k])) depth--;
+    }
+  }
+  const args = span.join("\n");
+  const named = /(?:^|[,(\s])kind\s*:\s*([A-Za-z_][\w-]*|"(?:[^"\\]|\\.)*")/.exec(args);
+  if (named) return named[1];
+  if (/(?<![\w.-])table\(/.test(args)) return "table";
+  if (/```|(?<![\w.-])raw\(/.test(args)) return "raw";
+  return "image";
+}
+
+/** Typst lines that set the counters a drawing of the block at byte `at`
+ * numbers with to what the document has before it: its figures of each
+ * kind, and its equations and headings where they are numbered. Empty for
+ * a block with nothing numbered before it. */
+function typstCountersBefore(bufferId: number, at: number): string {
+  const numbering = typstNumberings.get(bufferId);
+  if (!numbering) return "";
+  const figures = new Map<string, number>();
+  let equations = 0;
+  const headings: number[] = [];
+  for (const item of numbering.items) {
+    if (item.at >= at) break;
+    if ("figure" in item) figures.set(item.figure, (figures.get(item.figure) ?? 0) + 1);
+    else if ("equation" in item) equations++;
+    else {
+      while (headings.length < item.heading) headings.push(0);
+      headings.length = item.heading;
+      headings[item.heading - 1]++;
+    }
+  }
+  const out = [...figures].map(([kind, n]) => `#counter(figure.where(kind: ${kind})).update(${n})`);
+  if (numbering.equations && equations > 0) out.push(`#counter(math.equation).update(${equations})`);
+  if (numbering.headings && headings.length > 0) out.push(`#counter(heading).update((${headings.join(", ")},))`);
+  return out.join("\n");
+}
+
 /** The names a `#let` binds: `#let x`, `#let f(…)`, `#let (a, b) = …`. */
 function typstBoundNames(stmt: string): string[] {
   const m = /^#let\s+(?:([A-Za-z_][\w-]*)|\(([^)]*)\))/.exec(stmt);
@@ -6570,11 +6709,17 @@ async function refreshTypstPrelude(bufferId: number): Promise<void> {
     // later batch asks again).
     if (!editor.getBufferInfo(bufferId) || !isComposingInAnySplit(bufferId)) {
       typstPreludes.delete(bufferId);
+      typstNumberings.delete(bufferId);
       return;
     }
-    // Too large to read whole: no prelude, as for a document with none.
-    const prelude = utf8Length(text) > limit ? "" : typstPrelude(text);
-    if (!typstPreludes.has(bufferId) || typstPreludes.get(bufferId) !== prelude) {
+    // Too large to read whole: no prelude, as for a document with none, and
+    // nothing numbered.
+    const whole = utf8Length(text) <= limit;
+    const prelude = whole ? typstPrelude(text) : "";
+    const numbering = whole ? typstNumbering(text) : { items: [], equations: false, headings: false };
+    const numberingChanged = JSON.stringify(typstNumberings.get(bufferId)) !== JSON.stringify(numbering);
+    typstNumberings.set(bufferId, numbering);
+    if (!typstPreludes.has(bufferId) || typstPreludes.get(bufferId) !== prelude || numberingChanged) {
       typstPreludes.set(bufferId, prelude);
       editor.refreshLines(bufferId);
     }
@@ -6596,6 +6741,7 @@ async function typstPreludeAfterEdit(bufferId: number): Promise<void> {
   // Not composed any more: drop it rather than keep reading the buffer.
   if (!isComposingInAnySplit(bufferId)) {
     typstPreludes.delete(bufferId);
+    typstNumberings.delete(bufferId);
     return;
   }
   const edit = (typstPreludeEdits.get(bufferId) ?? 0) + 1;
@@ -6836,6 +6982,8 @@ editor.on("lines_changed", (data) => {
       const end = blockScopeEnd(sb.closeLine);
       const cursorIn = cursorAt !== null && cursorAt >= start && cursorAt < end;
       const redraw = cursorIn ? null : data.buffer_id;
+      // Its drawing numbers as the document does at the block.
+      currentPrelude = syntax.prelude(data.buffer_id, start);
       const source = sb.source !== undefined ? sb.source : sb.kind === "fence"
         ? sb.bodyLines.map((l) => l.content.replace(/\r?\n$/, "")).join("\n")
         : [sb.openFormula ?? "", ...sb.bodyLines.map((l) => l.content.trim()), sb.closeFormula ?? ""]
@@ -6918,6 +7066,7 @@ editor.on("lines_changed", (data) => {
       if (sb.rows === undefined && cursorIn) waitingRanges.push({ start, end });
       return sb.rows !== undefined;
     });
+    currentPrelude = syntax.prelude(data.buffer_id);
     const stray = strayPictureLines(data.buffer_id, data.lines, specialBlocks, cursorAt);
     strays = stray.strays;
     waitingRanges.push(...stray.waiting);
@@ -7481,6 +7630,7 @@ editor.on("buffer_closed", (data) => {
   specialBlockRangesByBuffer.delete(data.buffer_id);
   unfollowImages(data.buffer_id);
   typstPreludes.delete(data.buffer_id);
+  typstNumberings.delete(data.buffer_id);
   typstPreludeEdits.delete(data.buffer_id);
   typstPreludeRerun.delete(data.buffer_id);
   bufferDialects.delete(data.buffer_id);

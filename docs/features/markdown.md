@@ -248,6 +248,8 @@ A block is drawn alone, so the tool is given the document's own definitions as `
 - a statement whose brackets are still open at the next blank line or statement, such as one being typed;
 - every statement that uses a name one left out binds (an imported name, or an indented `#let`'s), and every one that uses a name *those* bind, and so on.
 
+The prelude also numbers the block as the document does: it sets Typst's counters to the figures of each kind (`image`, `table`, `raw`, or the `kind:` a figure names), the display equations and, where `#set` numbers them, the headings that come before the block. The third figure is drawn as Figure 3, not Figure 1.
+
 The prelude is gathered when the document is first shown and again once typing pauses; its blocks are drawn once it is known.
 
 A block that doesn't compile alone, such as one using a package, is shown as written.
