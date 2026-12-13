@@ -143,6 +143,10 @@ export interface Dialect {
    * heading-shaped line in a formula or a comment): each at its byte, with
    * its level. Absent where fences are all that hide one. */
   documentHeadings?(text: string): Array<{ at: number; level: number }>;
+  /** The languages of the blocks in a whole document that a program would
+   * draw or check: its fenced blocks', and the dialect's own (Typst's
+   * figures and formulas). Tells what waits for the folder to be trusted. */
+  drawnLanguages(text: string): string[];
   /** What the dialect reads from a whole document between batches (Typst's
    * definitions and numbering), absent where it reads nothing. */
   documents?: DialectDocuments;
@@ -201,9 +205,6 @@ export interface Dialect {
 export interface DialectDocuments {
   /** Whether a buffer has been read. */
   known(bufferId: number): boolean;
-  /** The languages of the blocks a program may draw in a buffer, as read:
-   * what waits for the folder to be trusted. */
-  drawnLanguages(bufferId: number): string[];
   /** Read a buffer again, and redraw its lines when what was read changed. */
   refresh(bufferId: number): Promise<void>;
   /** After an edit: read again once typing settles. */

@@ -99,7 +99,7 @@ Put the cursor in a drawn block to edit its source; it is drawn again when the c
 A block's text belongs to the document, and a program run on it can do whatever that text asks: Lean's `#eval` runs programs, and TeX reads files. So no program runs on a document's blocks, images or math until you trust its folder **yourself**:
 - Run **Workspace Trust…** from the command palette (or click the `{trust}` element in the status bar), choose **Trust folder & Allow Tooling**, and confirm. The blocks are drawn at once.
 - A folder Fresh trusted by itself, because it holds no project files, isn't enough: a folder of only documents is just what a downloaded one looks like. It shows **Trusted** in the status bar, and its blocks still wait.
-- Until then a block shows as code, with a line in its frame naming the program that would run, such as `lean runs once you choose to trust this folder (Workspace Trust…)`. A Typst document's figures and formulas stay as their source, with one notice at the top of the document saying so. Other math stays as written, and image lines name the image.
+- Until then a block shows as code (a Typst figure or formula, as its source), and a notice at the top of the document names the programs that would run: `Not run until you trust this folder.` Click **Workspace Trust…** in it to choose. Math stays as written, and image lines name the image.
 
 See [Workspace Trust](./workspace-trust.md).
 

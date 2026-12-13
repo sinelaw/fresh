@@ -500,32 +500,48 @@ printf 'RESULT 42\n'"#,
 
     /// No tool runs until the user trusts the folder themselves: a block's
     /// text is the document's to write. A folder Fresh trusted by itself (no
-    /// project files) isn't enough — the block is code, with a note naming the
-    /// tool — and choosing to trust it draws the block.
+    /// project files) isn't enough — the block is code, and one notice at the
+    /// top of the document names the tool and links to Workspace Trust, which
+    /// a click opens — and choosing to trust it draws the block.
     #[test]
     fn tools_wait_until_the_user_trusts_the_folder() {
         let tools = tempfile::TempDir::new().unwrap();
-        let md = "# Title\n\n```mermaid\ngraph TD\n    A --> B\n```\n\nSee $x^2$.\n";
+        let md = "# Title\n\n```mermaid\ngraph TD\n    A --> B\n```\n\n```mermaid\ngraph LR\n```\n\nSee $x^2$.\n";
         let (mut h, _tmp) = harness_with_renderers(md, stubs(tools.path()));
         h.editor()
             .authority()
             .workspace_trust
             .set_level_automatic(fresh::services::workspace_trust::TrustLevel::Trusted);
         run(&mut h, "Markdown: Toggle Compose");
+        let notice = "Not run until you trust this folder.";
         h.wait_until(|h| {
             screen_has(h, "A --> B")
-                && screen_has(h, "stub-mermaid runs once you choose to trust this folder")
+                && screen_has(h, notice)
+                && screen_has(h, "stub-mermaid")
                 && screen_has(h, "See $x^2$.")
                 && !screen_has(h, "DIAGRAM")
         })
         .unwrap();
+        // One notice for both blocks, above the document's first line.
+        let screen = h.screen_to_string();
+        assert_eq!(screen.matches(notice).count(), 1, "{screen}");
+        assert!(
+            screen.find(notice).unwrap() < screen.find("Title").unwrap(),
+            "{screen}"
+        );
+
+        let (col, row) = h.find_text_on_screen("Workspace Trust…").unwrap();
+        h.mouse_click(col + 2, row).unwrap();
+        h.wait_until(|h| screen_has(h, "Trust folder & Allow Tooling"))
+            .unwrap();
+        h.send_key(KeyCode::Esc, KeyModifiers::NONE).unwrap();
 
         h.editor_mut()
             .dispatch_action_for_tests(fresh::input::keybindings::Action::WorkspaceTrustTrust);
         h.wait_until(|h| {
             screen_has(h, "DIAGRAM<graph TD>")
                 && screen_has(h, "See M<x^2>.")
-                && !screen_has(h, "runs once you choose to trust")
+                && !screen_has(h, notice)
         })
         .unwrap();
     }

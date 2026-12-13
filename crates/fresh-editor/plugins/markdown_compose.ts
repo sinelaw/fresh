@@ -9,8 +9,9 @@
 // This plugin only adds the compose mode layout features.
 import { byteLength as utf8Length, wrapToWidth } from "./lib/text.ts";
 import {
-  charToByte, DOC_NS, expandListIndent, getFenceLanguage, isCodeRegion, lineText, sourceColumns,
+  charToByte, DOC_NS, expandListIndent, fenceLanguages, getFenceLanguage, isCodeRegion, lineText, sourceColumns,
 } from "./markdown_compose/lines.ts";
+import { createTrustNotice, type NoticeLine } from "./markdown_compose/trust.ts";
 import { createTypstDialect } from "./markdown_compose/typst.ts";
 import type {
   Dialect, InlineSpan, LineInfoLike, ListLineInfo, ParsedBlock, QuoteRun, RegionLine, TableLine,
@@ -205,13 +206,16 @@ function isComposingInAnySplit(bufferId: number): boolean {
 
 
 
+const MARKDOWN_FENCE = /^\s*(?:`{3,}|~{3,})/;
+
 const MARKDOWN: Dialect = {
   name: "markdown",
   matches: (path) => path.endsWith(".md") || path.endsWith(".markdown"),
   heading: (text) => markdownHeading(text),
   headingLevel: (text) => markdownHeadingLevel(text),
-  fence: /^\s*(?:`{3,}|~{3,})/,
+  fence: MARKDOWN_FENCE,
   structureChars: /[`~$]/,
+  drawnLanguages: (text) => fenceLanguages(text, MARKDOWN_FENCE),
   listItem: (text, measure) => markdownListItem(text, measure),
   quoteRun: (text) => markdownQuoteRun(text),
   inlineSpans: (text, bufferId) => markdownInlineSpans(text, bufferId),
@@ -253,6 +257,20 @@ const TYPST: Dialect = createTypstDialect({
 });
 
 const DIALECTS: Dialect[] = [MARKDOWN, TYPST];
+
+// The notice at the top of a document whose blocks wait for the folder to be
+// trusted (see markdown_compose/trust.ts).
+const trustNotice = createTrustNotice({
+  dialectOf: (bufferId) => dialectOf(bufferId),
+  isComposing: (bufferId) => isComposingInAnySplit(bufferId),
+  byteLimit: () => prescanByteLimit(),
+  toolsMayRun: () => toolsMayRun(),
+  waitingCommand: (lang) => {
+    const waiting = toolWaitingForTrust(lang);
+    return waiting ? commandName(waiting.tool.command) : null;
+  },
+  frame: (measure, label, text, link) => noticeFrame(measure, label, text, link),
+});
 
 /** The dialect files at `path` are written in, or null for none. */
 function dialectForPath(path: string): Dialect | null {
@@ -994,32 +1012,26 @@ function checkTool(lang: string): NamedTool | null {
 }
 
 /** The tool that would draw or check `lang` in a trusted folder, when this
- * one isn't: its block says it wasn't run. */
+ * one isn't: the notice at the top of the document names it. */
 function toolWaitingForTrust(lang: string): NamedTool | null {
   if (toolsMayRun()) return null;
   return configuredTools(lang).find((t) => t.tool.output !== "kitty") ?? null;
 }
 
-/** A frame above a document's first line: `commands` would draw its
- * figures and formulas once the folder is trusted, and until then they show
- * as their source. */
-function drawTrustNotice(bufferId: number, commands: string[], measure: number): void {
-  const width = codeInnerWidth(measure);
-  const rows = [
-    ...commands.flatMap((command) => wrappedRows(editor.t("check.untrusted", { command }), width)),
-    ...wrappedRows(editor.t("check.untrusted_drawings"), width, "DarkGray"),
+/** A notice's frame, as wide as a code block's on a page `measure` columns
+ * wide: titled `label`, `text` wrapped inside it, and `link` on a row of its
+ * own, shown as a link. */
+function noticeFrame(measure: number, label: string, text: string, link: string): NoticeLine[] {
+  const linkRow: ToolRow = {
+    text: link,
+    spans: [{ start: 0, end: link.length, fg: "syntax.link", underline: true }],
+  };
+  const rows = [...wrappedRows(text, codeInnerWidth(measure)), linkRow].map((row) => buildDiagramRow(row, measure, 0));
+  return [
+    { text: buildCodeFrameLineWithLabel(measure, "┌", "┐", label), options: codeFrameStyle },
+    ...rows.map((row) => ({ text: row.text, options: { ...codeFrameStyle, textOverlays: row.overlays } })),
+    { text: buildCodeFrameLine(measure, "└", "┘"), options: codeFrameStyle },
   ];
-  const lines: Array<{ text: string; overlays?: VirtualLineTextOverlay[] }> = [
-    { text: buildCodeFrameLineWithLabel(measure, "┌", "┐", commands.join(", ")) },
-    ...rows.map((row) => buildDiagramRow(row, measure, 0)),
-    { text: buildCodeFrameLine(measure, "└", "┘") },
-    { text: "" },
-  ];
-  lines.forEach(({ text, overlays }, i) => {
-    editor.addVirtualLine(
-      bufferId, 0, text, { ...codeFrameStyle, textOverlays: overlays ?? [] }, true, TRUST_NS, i - lines.length,
-    );
-  });
 }
 
 /** A program's own name, for a frame's title: `utftex`, not its path. */
@@ -1128,9 +1140,15 @@ editor.on("trust_changed", () => {
   if (!toolsMayRun()) stopLspServers();
   retryUnavailableCommands();
   for (const b of editor.listBuffers()) {
-    if (isComposingInAnySplit(b.id)) editor.refreshLines(b.id);
+    if (!isComposingInAnySplit(b.id)) continue;
+    editor.refreshLines(b.id);
+    void trustNotice.refresh(b.id);
   }
 });
+
+// A click on the link in the notice that blocks wait for trust opens
+// Workspace Trust.
+editor.on("mouse_click", (ev) => void trustNotice.click(ev));
 
 // Pictures came to be drawn in pixels, or stopped being (the terminal said
 // how it draws them, another of a session's clients took over, or the
@@ -1197,11 +1215,8 @@ function externalRows(
 // message about the block's file (`input-3.lean:9:14: error: …`) names the
 // line of the document instead.
 
-/** Virtual lines under a checked block: the check's report, or the note that
- * a tool waits for the folder to be trusted. */
+/** Virtual lines under a checked block: the check's report. */
 const CHECK_NS = "md-check";
-/** The notice at the top of a document whose drawings wait for trust. */
-const TRUST_NS = "md-trust";
 
 /** What a check printed, the input file's path in it replaced by `FILE_MARK`,
  * and whether it passed. */
@@ -3419,6 +3434,8 @@ function enableMarkdownCompose(bufferId: number, splitId: number | null = null):
   // What the dialect reads of the whole document (a Typst document's
   // definitions and numbering, for the programs that draw its blocks).
   void dialectOf(bufferId).documents?.refresh(bufferId);
+  // What waits for the folder to be trusted, for the notice at the top.
+  void trustNotice.refresh(bufferId);
 
   editor.debug(`Markdown compose enabled for buffer ${bufferId}`);
 }
@@ -3460,7 +3477,7 @@ function clearComposeDecorations(bufferId: number): void {
   editor.clearVirtualTextNamespace(bufferId, MERMAID_VIRTUAL_LINE_NS);
   editor.clearVirtualTextNamespace(bufferId, MATH_VIRTUAL_LINE_NS);
   editor.clearVirtualTextNamespace(bufferId, IMAGE_NS);
-  editor.clearVirtualTextNamespace(bufferId, TRUST_NS);
+  trustNotice.clear(bufferId);
   unfollowImages(bufferId);
   specialBlockRangesByBuffer.delete(bufferId);
   // And the code blocks' side rails, which are inline virtual text rather
@@ -5816,9 +5833,8 @@ editor.on("lines_changed", (data) => {
   // Blocks shown as source because the cursor is in them, not yet drawn: their
   // ranges are kept like a drawn block's, so leaving one redraws it.
   const waitingRanges: Array<{ start: number; end: number }> = [];
-  // Blocks that stay code with rows under them (a check's report, or a note
-  // that the folder isn't trusted), and those blocks' ranges. The rows stay
-  // while the block is edited.
+  // Blocks that stay code with a check's report under them, and those
+  // blocks' ranges. The rows stay while the block is edited.
   const notes: Array<{ sb: SpecialBlock; label: string; rows: ToolRow[] }> = [];
   const belowBlocks: Array<{ start: number; end: number }> = [];
   {
@@ -5838,7 +5854,7 @@ editor.on("lines_changed", (data) => {
           const lang = getFenceLanguage(line.content).toLowerCase();
           if (
             lang && lang !== IMAGE_RENDERER
-            && (hasRenderer(lang) || checkTool(lang) !== null || toolWaitingForTrust(lang) !== null)
+            && (hasRenderer(lang) || checkTool(lang) !== null)
           ) {
             currentSpecial = {
               kind: "fence",
@@ -5932,27 +5948,18 @@ editor.on("lines_changed", (data) => {
         ? sb.bodyLines.map((l) => l.content.replace(/\r?\n$/, "")).join("\n")
         : [sb.openFormula ?? "", ...sb.bodyLines.map((l) => l.content.trim()), sb.closeFormula ?? ""]
           .filter((f) => f !== "").join("\n");
-      // A checked block stays code, its report under it; so does one whose
-      // tool waits for the folder to be trusted, with a note saying so.
+      // A checked block stays code, its report under it.
       if (sb.kind === "fence") {
         const check = checkTool(sb.lang);
-        const waiting = check ? null : toolWaitingForTrust(sb.lang);
-        if (check || waiting) {
+        if (check) {
           belowBlocks.push({ start, end });
-          if (waiting) {
-            notes.push({ sb, label: commandName(waiting.tool.command), rows: wrappedRows(
-              editor.t("check.untrusted", { command: commandName(waiting.tool.command) }),
-              innerWidth, "DarkGray",
-            ) });
-            return false;
-          }
           const { report, busy } = checkReport(
             [data.buffer_id, sb.lang, start].join("\u0000"),
-            sb.lang, check!, source, innerWidth, data.buffer_id, cursorIn,
+            sb.lang, check, source, innerWidth, data.buffer_id, cursorIn,
           );
           // While it runs, a spinner turns by the tool's name in the divider,
           // over the last report (or none yet).
-          const name = commandName(check!.tool.command);
+          const name = commandName(check.tool.command);
           if (report || busy) {
             notes.push({
               sb,
@@ -6386,8 +6393,7 @@ editor.on("lines_changed", (data) => {
     }
   }
 
-  // Under a block that stays code, inside its frame: a check's report, or the
-  // note that its tool waits for the folder to be trusted.
+  // Under a checked block, inside its frame: the check's report.
   rangesForBuf.push(...belowBlocks);
   for (const { sb, label, rows } of notes) {
     const blockMeasure = Math.max(4, measure - sb.blockIndent);
@@ -6406,18 +6412,9 @@ editor.on("lines_changed", (data) => {
     });
   }
 
-  // A dialect's drawings (Typst's figures and formulas) stay as their source
-  // until the folder is trusted. One notice at the top of the document says
-  // so, rather than one under each of them.
-  if (data.lines.length > 0 && data.lines[0].byte_start === 0) {
-    editor.clearVirtualLinesInRange(data.buffer_id, TRUST_NS, 0, 1);
-    const languages = syntax.documents?.drawnLanguages(data.buffer_id) ?? [];
-    const commands = [...new Set(languages.flatMap((lang) => {
-      const waiting = toolWaitingForTrust(lang);
-      return waiting ? [commandName(waiting.tool.command)] : [];
-    }))];
-    if (commands.length > 0) drawTrustNotice(data.buffer_id, commands, measure);
-  }
+  // Blocks waiting for the folder to be trusted: one notice above the
+  // document's first line says so.
+  if (data.lines.length > 0 && data.lines[0].byte_start === 0) trustNotice.draw(data.buffer_id, measure);
 
   // A batch covers only some of the document: keep the blocks found by
   // earlier batches outside its span, and replace those inside it.
@@ -6563,6 +6560,7 @@ editor.on("after_delete", (data) => {
 // finds them again.
 editor.on("buffer_modified", (data) => {
   void dialectOf(data.buffer_id).documents?.afterEdit(data.buffer_id);
+  void trustNotice.afterEdit(data.buffer_id);
   if (shiftedByEdit.delete(data.buffer_id)) return;
   if (!specialBlockRangesByBuffer.has(data.buffer_id)) return;
   specialBlockRangesByBuffer.delete(data.buffer_id);
@@ -6589,6 +6587,7 @@ editor.on("buffer_closed", (data) => {
   specialBlockRangesByBuffer.delete(data.buffer_id);
   unfollowImages(data.buffer_id);
   for (const d of DIALECTS) d.documents?.forget(data.buffer_id);
+  trustNotice.forget(data.buffer_id);
   bufferDialects.delete(data.buffer_id);
   // View state is cleaned up automatically when the buffer is removed from keyed_states
 });

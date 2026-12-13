@@ -19,7 +19,7 @@ import {
   typstDrawnLanguages, typstHeading, typstImageLine, typstNumberingShape, typstPrelude, type TypstNumbered,
 } from "../lib/typst.ts";
 import {
-  charToByte, DOC_NS, expandListIndent, getFenceLanguage, isCodeRegion, lineText, overlapsAny, sourceColumns,
+  charToByte, DOC_NS, expandListIndent, fenceLanguages, getFenceLanguage, isCodeRegion, lineText, overlapsAny, sourceColumns,
 } from "./lines.ts";
 import type { Dialect, DialectDocuments, InlineSpan, LineInfoLike, ListLineInfo, ParsedBlock } from "./types.ts";
 
@@ -57,6 +57,7 @@ export function createTypstDialect(host: TypstHost): Dialect {
     // comment's `/*`.
     structureChars: /[`$()[\]{}]|\/\*|\*\//,
     documentHeadings: (text) => readTypstDocument(text).headings,
+    drawnLanguages: (text) => [...new Set([...typstDrawnLanguages(text), ...fenceLanguages(text, TYPST_FENCE)])],
     documents,
     listItem: (text, measure) => typstListItem(text, measure),
     quoteRun: () => null,
@@ -465,7 +466,6 @@ const TYPST_READ_SETTLE_MS = 400;
 function typstDocuments(host: TypstHost): DialectDocuments & { prelude(bufferId: number, at?: number): string } {
   const preludes = new Map<number, string>();
   const numberings = new Map<number, TypstNumbered[]>();
-  const drawn = new Map<number, string>();
   // One read at a time per buffer; one asked for while a read runs is made
   // when it ends, or an edit that settled during the read is missed.
   const pending = new Set<number>();
@@ -474,7 +474,6 @@ function typstDocuments(host: TypstHost): DialectDocuments & { prelude(bufferId:
   const forget = (bufferId: number) => {
     preludes.delete(bufferId);
     numberings.delete(bufferId);
-    drawn.delete(bufferId);
   };
 
   async function refresh(bufferId: number): Promise<void> {
@@ -501,10 +500,7 @@ function typstDocuments(host: TypstHost): DialectDocuments & { prelude(bufferId:
       const numbered = whole ? readTypstDocument(text).numbered : [];
       const renumbered = typstNumberingShape(numberings.get(bufferId) ?? []) !== typstNumberingShape(numbered);
       numberings.set(bufferId, numbered);
-      const languages = typstDrawnLanguages(text).join(" ");
-      const redrawn = drawn.get(bufferId) !== languages;
-      drawn.set(bufferId, languages);
-      if (!preludes.has(bufferId) || preludes.get(bufferId) !== prelude || renumbered || redrawn) {
+      if (!preludes.has(bufferId) || preludes.get(bufferId) !== prelude || renumbered) {
         preludes.set(bufferId, prelude);
         editor.refreshLines(bufferId);
       }
@@ -518,7 +514,6 @@ function typstDocuments(host: TypstHost): DialectDocuments & { prelude(bufferId:
 
   return {
     known: (bufferId) => preludes.has(bufferId),
-    drawnLanguages: (bufferId) => (drawn.get(bufferId) ?? "").split(" ").filter((l) => l !== ""),
     refresh,
     async afterEdit(bufferId) {
       if (!preludes.has(bufferId)) return;

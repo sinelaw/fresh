@@ -70,3 +70,23 @@ export function expandListIndent(sourceIndent: number, measure: number): number 
 
 /** The namespace a buffer's document lines are declared in. */
 export const DOC_NS = "md-doc";
+
+/** The languages of a text's fenced blocks (`fence` tells their delimiter
+ * lines), each once, in their order. A block closes at a fence of its own
+ * character with no language. */
+export function fenceLanguages(text: string, fence: RegExp): string[] {
+  const found = new Set<string>();
+  let open: string | null = null;
+  for (const line of text.split("\n")) {
+    if (!fence.test(line)) continue;
+    const char = line.trim()[0];
+    if (open === null) {
+      open = char;
+      const lang = getFenceLanguage(line);
+      if (lang !== "") found.add(lang);
+    } else if (char === open && getFenceLanguage(line) === "") {
+      open = null;
+    }
+  }
+  return [...found];
+}

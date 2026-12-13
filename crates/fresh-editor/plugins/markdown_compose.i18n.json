@@ -37,8 +37,7 @@
     "check.passed": "✓ %{command}: няма проблеми",
     "check.warnings": "⚠ %{command}: успешно, с предупреждения",
     "check.failed": "✗ %{command} откри проблеми",
-    "check.untrusted": "%{command} ще се изпълни, щом се доверите на тази папка (Workspace Trust…)",
-    "check.untrusted_drawings": "Дотогава фигурите и формулите в документа се показват като изходен текст.",
+    "trust.notice": "Не се изпълнява, докато не се доверите на тази папка.",
     "check.more": "… още %{count} реда"
   },
   "cs": {
@@ -79,8 +78,7 @@
     "check.passed": "✓ %{command}: žádné problémy",
     "check.warnings": "⚠ %{command}: prošlo, s varováními",
     "check.failed": "✗ %{command} našel problémy",
-    "check.untrusted": "%{command} se spustí, až této složce budete důvěřovat (Workspace Trust…)",
-    "check.untrusted_drawings": "Do té doby se obrázky a vzorce dokumentu zobrazují jako zdrojový text.",
+    "trust.notice": "Nespustí se, dokud této složce nebudete důvěřovat.",
     "check.more": "… dalších %{count} řádků"
   },
   "de": {
@@ -121,8 +119,7 @@
     "check.passed": "✓ %{command}: keine Probleme",
     "check.warnings": "⚠ %{command}: bestanden, mit Warnungen",
     "check.failed": "✗ %{command} hat Probleme gefunden",
-    "check.untrusted": "%{command} läuft, sobald Sie diesem Ordner vertrauen (Workspace Trust…)",
-    "check.untrusted_drawings": "Bis dahin werden die Abbildungen und Formeln des Dokuments als Quelltext angezeigt.",
+    "trust.notice": "Läuft erst, wenn Sie diesem Ordner vertrauen.",
     "check.more": "… %{count} weitere Zeilen"
   },
   "en": {
@@ -163,8 +160,7 @@
     "check.passed": "✓ %{command}: no problems",
     "check.warnings": "⚠ %{command}: passed, with warnings",
     "check.failed": "✗ %{command} found problems",
-    "check.untrusted": "%{command} runs once you choose to trust this folder (Workspace Trust…)",
-    "check.untrusted_drawings": "Until then, this document's figures and formulas show as their source.",
+    "trust.notice": "Not run until you trust this folder.",
     "check.more": "… %{count} more lines"
   },
   "es": {
@@ -205,8 +201,7 @@
     "check.passed": "✓ %{command}: sin problemas",
     "check.warnings": "⚠ %{command}: correcto, con advertencias",
     "check.failed": "✗ %{command} encontró problemas",
-    "check.untrusted": "%{command} se ejecuta cuando confíe en esta carpeta (Workspace Trust…)",
-    "check.untrusted_drawings": "Hasta entonces, las figuras y fórmulas del documento se muestran como código fuente.",
+    "trust.notice": "No se ejecuta hasta que confíe en esta carpeta.",
     "check.more": "… %{count} líneas más"
   },
   "fr": {
@@ -247,8 +242,7 @@
     "check.passed": "✓ %{command} : aucun problème",
     "check.warnings": "⚠ %{command} : réussi, avec des avertissements",
     "check.failed": "✗ %{command} a trouvé des problèmes",
-    "check.untrusted": "%{command} s'exécutera quand vous ferez confiance à ce dossier (Workspace Trust…)",
-    "check.untrusted_drawings": "D'ici là, les figures et formules du document s'affichent en source.",
+    "trust.notice": "Ne s'exécute pas tant que ce dossier n'est pas approuvé.",
     "check.more": "… %{count} lignes de plus"
   },
   "it": {
@@ -289,8 +283,7 @@
     "check.passed": "✓ %{command}: nessun problema",
     "check.warnings": "⚠ %{command}: superato, con avvisi",
     "check.failed": "✗ %{command} ha trovato problemi",
-    "check.untrusted": "%{command} viene eseguito quando ti fidi di questa cartella (Workspace Trust…)",
-    "check.untrusted_drawings": "Fino ad allora, figure e formule del documento appaiono come sorgente.",
+    "trust.notice": "Non viene eseguito finché non ti fidi di questa cartella.",
     "check.more": "… altre %{count} righe"
   },
   "ja": {
@@ -331,8 +324,7 @@
     "check.passed": "✓ %{command}: 問題なし",
     "check.warnings": "⚠ %{command}: 成功（警告あり）",
     "check.failed": "✗ %{command} が問題を検出しました",
-    "check.untrusted": "このフォルダーを信頼すると %{command} が実行されます (Workspace Trust…)",
-    "check.untrusted_drawings": "それまで、この文書の図と数式はソースのまま表示されます。",
+    "trust.notice": "このフォルダーを信頼するまで実行されません。",
     "check.more": "… さらに %{count} 行"
   },
   "ko": {
@@ -373,8 +365,7 @@
     "check.passed": "✓ %{command}: 문제 없음",
     "check.warnings": "⚠ %{command}: 통과, 경고 있음",
     "check.failed": "✗ %{command}에서 문제를 발견했습니다",
-    "check.untrusted": "이 폴더를 신뢰하면 %{command}이(가) 실행됩니다 (Workspace Trust…)",
-    "check.untrusted_drawings": "그때까지 이 문서의 그림과 수식은 소스 그대로 표시됩니다.",
+    "trust.notice": "이 폴더를 신뢰할 때까지 실행되지 않습니다.",
     "check.more": "… %{count}줄 더"
   },
   "pt-BR": {
@@ -415,8 +406,7 @@
     "check.passed": "✓ %{command}: nenhum problema",
     "check.warnings": "⚠ %{command}: aprovado, com avisos",
     "check.failed": "✗ %{command} encontrou problemas",
-    "check.untrusted": "%{command} é executado quando você confiar nesta pasta (Workspace Trust…)",
-    "check.untrusted_drawings": "Até lá, as figuras e fórmulas do documento aparecem como código-fonte.",
+    "trust.notice": "Não é executado até você confiar nesta pasta.",
     "check.more": "… mais %{count} linhas"
   },
   "ru": {
@@ -457,8 +447,7 @@
     "check.passed": "✓ %{command}: проблем нет",
     "check.warnings": "⚠ %{command}: пройдено, с предупреждениями",
     "check.failed": "✗ %{command} нашёл проблемы",
-    "check.untrusted": "%{command} запустится, когда вы доверите эту папку (Workspace Trust…)",
-    "check.untrusted_drawings": "До тех пор рисунки и формулы документа показываются как исходный текст.",
+    "trust.notice": "Не запускается, пока вы не доверите эту папку.",
     "check.more": "… ещё %{count} строк"
   },
   "th": {
@@ -499,8 +488,7 @@
     "check.passed": "✓ %{command}: ไม่มีปัญหา",
     "check.warnings": "⚠ %{command}: ผ่าน แต่มีคำเตือน",
     "check.failed": "✗ %{command} พบปัญหา",
-    "check.untrusted": "%{command} จะทำงานเมื่อคุณเชื่อถือโฟลเดอร์นี้ (Workspace Trust…)",
-    "check.untrusted_drawings": "ก่อนหน้านั้น รูปและสูตรในเอกสารนี้จะแสดงเป็นต้นฉบับ",
+    "trust.notice": "จะไม่ทำงานจนกว่าคุณจะเชื่อถือโฟลเดอร์นี้",
     "check.more": "… อีก %{count} บรรทัด"
   },
   "uk": {
@@ -541,8 +529,7 @@
     "check.passed": "✓ %{command}: проблем немає",
     "check.warnings": "⚠ %{command}: пройдено, з попередженнями",
     "check.failed": "✗ %{command} знайшов проблеми",
-    "check.untrusted": "%{command} запуститься, коли ви довіритеся цій теці (Workspace Trust…)",
-    "check.untrusted_drawings": "Доти рисунки й формули документа показано як вихідний текст.",
+    "trust.notice": "Не запускається, доки ви не довіритеся цій теці.",
     "check.more": "… ще %{count} рядків"
   },
   "vi": {
@@ -583,8 +570,7 @@
     "check.passed": "✓ %{command}: không có vấn đề",
     "check.warnings": "⚠ %{command}: đạt, có cảnh báo",
     "check.failed": "✗ %{command} tìm thấy vấn đề",
-    "check.untrusted": "%{command} sẽ chạy khi bạn tin cậy thư mục này (Workspace Trust…)",
-    "check.untrusted_drawings": "Cho đến lúc đó, hình và công thức của tài liệu hiển thị ở dạng mã nguồn.",
+    "trust.notice": "Không chạy cho đến khi bạn tin cậy thư mục này.",
     "check.more": "… thêm %{count} dòng"
   },
   "zh-CN": {
@@ -625,8 +611,7 @@
     "check.passed": "✓ %{command}：没有问题",
     "check.warnings": "⚠ %{command}：通过，但有警告",
     "check.failed": "✗ %{command} 发现了问题",
-    "check.untrusted": "信任此文件夹后将运行 %{command}（Workspace Trust…）",
-    "check.untrusted_drawings": "在此之前，此文档的图和公式显示为源代码。",
+    "trust.notice": "信任此文件夹后才会运行。",
     "check.more": "… 还有 %{count} 行"
   }
 }
