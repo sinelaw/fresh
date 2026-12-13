@@ -50,18 +50,27 @@ use native_menu::NativeMenuBar;
 /// a ligature (`::`, `//`, `#[`…), whose glyph reaches back over the cell
 /// before it, lost its first character. With the Nerd Font icons file trees,
 /// status lines and prompts use, each fitted to one cell (a fallback font's
-/// wider icons come out shrunk and cut off).
+/// wider icons come out shrunk and cut off). Its line height is set so its
+/// advance is a whole number of pixels in a [`FONT_SIZE_PX`] row
+/// (`fonts/fit_main.py`): the cell is the advance rounded down, and glyphs as
+/// wide as the advance lost their right edge.
 const FONT_DATA: &[u8] = include_bytes!("../fonts/JetBrainsMonoNLNerdFontMono-Regular.ttf");
 
 /// GNU FreeFont's FreeMono, cut down to the characters [`FONT_DATA`] lacks
 /// (`fonts/subset_fallback.py`): symbols terminal programs print (U+23F5 ⏵,
-/// U+273B ✻, U+23BF ⎿, ★, ✔…), which were drawn as a box. Monospaced, and
-/// no narrower for its height than the main font, so the cell size stays
-/// the main font's. `ratatui-wgpu` tries the fonts added with `with_fonts`
-/// (narrowest first) before the one it starts from, for every cell, so the
+/// U+273B ✻, U+23BF ⎿, ★, ✔…), which were drawn as a box. Monospaced, with
+/// the main font's line height, so its glyphs come out the main font's size
+/// and on its baseline (with FreeMono's own, `ratatui-wgpu` drew them too
+/// wide, then shrank them and cut off their left side). `ratatui-wgpu`
+/// tries the fonts added with `with_fonts`, in order, before the one it
+/// starts from, for every cell, so the
 /// main font is added too: an ASCII cell is found in it at the first look
 /// rather than after missing in this one.
 const FALLBACK_FONT_DATA: &[u8] = include_bytes!("../fonts/FreeMonoFallback.ttf");
+
+/// The row height in pixels. `fonts/fit_main.py` fits the main font to it:
+/// change both together.
+const FONT_SIZE_PX: u32 = 24;
 
 /// Cross-platform fallback application icon (256×256 RGBA PNG).
 ///
@@ -812,6 +821,7 @@ impl<A: GuiApplication> WgpuRunner<A> {
         let images = SharedFrameImages::default();
         let mut builder = Builder::<ImagePass>::from_font_and_user_data(font, images.clone())
             .with_fonts([main_first, fallback])
+            .with_font_size_px(FONT_SIZE_PX)
             .with_width_and_height(Dimensions {
                 width: NonZeroU32::new(size.width).unwrap_or(NonZeroU32::new(1).unwrap()),
                 height: NonZeroU32::new(size.height).unwrap_or(NonZeroU32::new(1).unwrap()),
