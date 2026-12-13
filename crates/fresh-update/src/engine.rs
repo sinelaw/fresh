@@ -213,7 +213,13 @@ pub fn run(current_version: &str, opts: &UpdateOptions) -> Result<UpdateStatus, 
                 println!();
                 println!("This copy updates in place: fresh will download the");
                 println!("{latest} release archive, verify it, and replace");
-                match std::env::current_exe() {
+                match std::env::current_exe().map(crate::receipt::executable_for_lookup) {
+                    Ok(p) if prov.channel == Channel::MacosApp => {
+                        match crate::receipt::app_bundle_contents(&p).and_then(Path::parent) {
+                            Some(app) => println!("{}.", app.display()),
+                            None => println!("Fresh.app."),
+                        }
+                    }
                     Ok(p) => println!("{}.", p.display()),
                     Err(_) => println!("the running binary."),
                 }
@@ -307,11 +313,16 @@ fn package(
     )
     .ok_or_else(|| format!("no release package is published for {}", channel.label()))?;
 
-    let mut asset = match constructed_asset(fetched, &asset_spec, opts) {
+    // Which product: the terminal editor (`fresh-editor`) or the GUI
+    // (`fresh-gui`), as the receipt recorded. Both publish packages in the same
+    // release, so this decides which one is the update.
+    let package = package_name(prov)?;
+
+    let mut asset = match constructed_asset(fetched, package, &asset_spec, opts) {
         Some(asset) => asset,
         // Either the feed is already in hand, or this extension has no naming
         // we encode. Both mean: read the name off the release.
-        None => feed_asset(&fetched.release, &asset_spec, opts)?,
+        None => feed_asset(&fetched.release, package, &asset_spec, opts)?,
     };
 
     // Display only: whether the printed command needs a `sudo` in front of it.
@@ -354,7 +365,7 @@ fn package(
             );
             let release =
                 crate::fetch::from_feed(transport, &opts.endpoints, opts.allow_prerelease)?;
-            asset = feed_asset(&release, &asset_spec, opts)?;
+            asset = feed_asset(&release, package, &asset_spec, opts)?;
             fetch_and_verify(
                 transport,
                 &asset.browser_download_url,
@@ -392,6 +403,7 @@ fn package(
 /// we encode.
 fn constructed_asset(
     fetched: &crate::fetch::Fetched,
+    package: &str,
     spec: &crate::registry::PackageAsset,
     opts: &UpdateOptions,
 ) -> Option<crate::feed::Asset> {
@@ -399,7 +411,7 @@ fn constructed_asset(
         return None;
     }
     let version = fetched.release.version();
-    let name = crate::feed::package_file_name(version, spec.extension, &spec.arch)?;
+    let name = crate::feed::package_file_name(package, version, spec.extension, &spec.arch)?;
     let browser_download_url = opts.endpoints.asset_url(version, &name);
     Some(crate::feed::Asset {
         name,
@@ -410,10 +422,11 @@ fn constructed_asset(
 /// The package this release *does* publish, read off the feed.
 fn feed_asset(
     release: &Release,
+    package: &str,
     spec: &crate::registry::PackageAsset,
     opts: &UpdateOptions,
 ) -> Result<crate::feed::Asset, String> {
-    let asset = release.find_package(spec.extension, &spec.arch)?;
+    let asset = release.find_package(package, spec.extension, &spec.arch)?;
     // This URL comes out of the feed rather than being built from a pinned
     // base, so on the production endpoint it gets the full host check — a feed
     // we did not author must not be able to point the download anywhere.
@@ -429,6 +442,23 @@ fn feed_asset(
     Ok(asset.clone())
 }
 
+/// The package this install updates to, from its receipt: `fresh-editor` or
+/// `fresh-gui`. Anything else is refused, since it becomes part of a download
+/// URL and a file name.
+fn package_name(prov: &Provenance) -> Result<&str, String> {
+    let name = prov
+        .package_name
+        .as_deref()
+        .unwrap_or(crate::feed::PACKAGE_PREFIX);
+    if crate::feed::is_known_package(name) {
+        Ok(name)
+    } else {
+        Err(format!(
+            "the install receipt names package `{name}`, which this project does not publish"
+        ))
+    }
+}
+
 /// Verified in-place update for a self-contained install.
 fn self_contained(
     prov: &Provenance,
@@ -436,6 +466,25 @@ fn self_contained(
     transport: &Transport,
     opts: &UpdateOptions,
 ) -> Result<(), String> {
+    if prov.channel == Channel::MacosApp {
+        return macos_app(latest, transport, opts);
+    }
+    // The archive and AppImage swaps below only know the terminal editor's
+    // release assets. Run from another package's binary (the GUI, with a
+    // channel override or a receipt naming this channel), they would replace
+    // it with the terminal editor, so they refuse instead.
+    let package = prov
+        .package_name
+        .as_deref()
+        .unwrap_or(crate::feed::PACKAGE_PREFIX);
+    if package != crate::feed::PACKAGE_PREFIX {
+        return Err(format!(
+            "{} has no {} release to update from; download it from \
+             https://github.com/sinelaw/fresh/releases",
+            package,
+            prov.channel.label()
+        ));
+    }
     if prov.channel == Channel::Appimage {
         return appimage(prov, latest, transport, opts);
     }
@@ -467,6 +516,31 @@ fn self_contained(
     self_update::atomic_replace(&exe, &binary).map_err(|e| e.to_string())?;
 
     println!("Updated to {latest}. Restart fresh to use the new version.");
+    Ok(())
+}
+
+/// `Fresh.app` self-update: replace the whole signed bundle, after checking
+/// that the new one is signed by the same team. See [`crate::macos_app`].
+fn macos_app(latest: &str, transport: &Transport, opts: &UpdateOptions) -> Result<(), String> {
+    use crate::macos_app::{self, Bundle};
+
+    let exe = std::env::current_exe().map_err(|e| format!("cannot find current exe: {e}"))?;
+    let bundle = Bundle::of_executable(&crate::receipt::executable_for_lookup(exe))?;
+    // Before the download: a bundle this user cannot replace is not worth
+    // fetching an update for.
+    macos_app::check_replaceable(&bundle)?;
+
+    let asset = macos_app::asset_name(latest);
+    let url = opts.endpoints.asset_url(latest, &asset);
+    let zip = fetch_and_verify(
+        transport,
+        &url,
+        opts.endpoints.trusted,
+        opts.skip_attestation,
+    )?;
+    macos_app::install(&bundle, &zip, latest)?;
+
+    println!("Updated to {latest}. Quit Fresh and open it again to use the new version.");
     Ok(())
 }
 
@@ -785,8 +859,13 @@ mod tests {
             extension: ".deb",
             arch: "amd64".to_string(),
         };
-        let asset = constructed_asset(&redirect_fetched("0.4.10"), &spec, &opts)
-            .expect("a .deb name is one we encode");
+        let asset = constructed_asset(
+            &redirect_fetched("0.4.10"),
+            crate::feed::PACKAGE_PREFIX,
+            &spec,
+            &opts,
+        )
+        .expect("a .deb name is one we encode");
         assert_eq!(asset.name, "fresh-editor_0.4.10-1_amd64.deb");
         assert_eq!(
             asset.browser_download_url,
@@ -818,7 +897,7 @@ mod tests {
             endpoints: Endpoints::production(),
             ..UpdateOptions::default()
         };
-        assert!(constructed_asset(&from_feed, &spec, &opts).is_none());
+        assert!(constructed_asset(&from_feed, crate::feed::PACKAGE_PREFIX, &spec, &opts).is_none());
 
         let opts = UpdateOptions {
             endpoints: Endpoints {
@@ -829,7 +908,36 @@ mod tests {
             },
             ..UpdateOptions::default()
         };
-        assert!(constructed_asset(&redirect_fetched("0.4.10"), &spec, &opts).is_none());
+        assert!(constructed_asset(
+            &redirect_fetched("0.4.10"),
+            crate::feed::PACKAGE_PREFIX,
+            &spec,
+            &opts
+        )
+        .is_none());
+    }
+
+    /// The archive and AppImage swaps fetch the terminal editor's assets. Run
+    /// from the GUI they would put the terminal editor in its place, so they
+    /// refuse before any request is made (the endpoints here are unreachable).
+    #[test]
+    fn the_gui_is_never_swapped_for_the_terminal_editor() {
+        let opts = UpdateOptions {
+            endpoints: Endpoints {
+                releases_url: "http://127.0.0.1:9/release.json".to_string(),
+                download_base: "http://127.0.0.1:9".to_string(),
+                redirect_url: None,
+                trusted: false,
+            },
+            ..UpdateOptions::default()
+        };
+        let transport = Transport::new(&opts.endpoints);
+        for channel in [Channel::Tarball, Channel::Appimage] {
+            let mut prov = Provenance::for_channel(channel, Confidence::Overridden);
+            prov.package_name = Some(crate::receipt::GUI_BIN_NAME.to_string());
+            let err = self_contained(&prov, "9.9.9", &transport, &opts).unwrap_err();
+            assert!(err.contains("fresh-gui has no"), "{channel:?}: {err}");
+        }
     }
 
     /// The bypass is offered for a rate limit and for nothing else: naming it

@@ -96,26 +96,35 @@ jobs:
         run: |
           cargo install cargo-generate-rpm
 
-      - name: Build release binary
+      - name: Build release binaries
         run: |
           if [ "${{ matrix.target }}" = "aarch64-unknown-linux-gnu" ]; then
             export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc
             export BINDGEN_EXTRA_CLANG_ARGS="--sysroot=/usr/aarch64-linux-gnu"
           fi
-          # `--features web`: the browser UI is opt-in in Cargo.toml, so the
-          # .deb/.rpm would otherwise ship a `fresh` that rejects `--web`
-          # (#3316). Kept in step with packaging/release-deb/rules, which names the same
-          # feature when it has to build the binary itself.
-          cargo build --release --features web --target ${{ matrix.target }}
+          RELEASE_DIR=target/${{ matrix.target }}/release
+          # Two packages, two builds of the one `fresh` bin target, kept in
+          # step with packaging/release-deb/rules (which skips both builds
+          # because their outputs already exist):
+          #   fresh-gui:    `--features gui`, the native window. It shares
+          #                 target/ with the next build, so it goes first and
+          #                 is renamed out of the way.
+          #   fresh-editor: `--features web`, the browser UI (#3316), which is
+          #                 opt-in in Cargo.toml.
+          cargo build --release --features gui --target ${{ matrix.target }} --bin fresh
+          mv "$RELEASE_DIR/fresh" "$RELEASE_DIR/fresh-gui"
+          cargo build --release --features web --target ${{ matrix.target }} --bin fresh
 
-      - name: Strip binary to reduce size
+      - name: Strip binaries to reduce size
         run: |
+          STRIP="strip"
           if [ "${{ matrix.target }}" = "aarch64-unknown-linux-gnu" ]; then
-            aarch64-linux-gnu-strip target/${{ matrix.target }}/release/fresh
-          else
-            strip target/${{ matrix.target }}/release/fresh
+            STRIP=aarch64-linux-gnu-strip
           fi
-          ls -la target/${{ matrix.target }}/release/fresh
+          for bin in fresh fresh-gui; do
+            "$STRIP" target/${{ matrix.target }}/release/$bin
+            ls -la target/${{ matrix.target }}/release/$bin
+          done
 
       - name: Setup target symlink for packaging
         run: |
@@ -136,7 +145,9 @@ jobs:
         run: |
           # -b: binary-only, -d: don't check build-deps (rustup provides
           # rust, not apt), -us -uc: don't sign. debian/rules reuses the
-          # already-built binary at target/${{ matrix.target }}/release/fresh.
+          # already-built binaries at target/${{ matrix.target }}/release/
+          # (fresh and fresh-gui) and makes the fresh-editor and fresh-gui
+          # packages.
           dpkg-buildpackage -b -d -us -uc --host-arch ${{ matrix.arch }}
 
       - name: Build .rpm package
@@ -151,13 +162,21 @@ jobs:
           sh ../../scripts/write-install-receipt.sh dnf target/install-receipt.toml \
             target=${{ matrix.target }} pkg_arch=${{ matrix.rpm_arch }}
           cargo generate-rpm --target ${{ matrix.target }}
+          # The fresh-gui package: Cargo.toml's `gui` variant, with its own
+          # receipt naming its own package (see packaging/release-deb/rules).
+          FRESH_PACKAGE_NAME=fresh-gui sh ../../scripts/write-install-receipt.sh dnf \
+            target/fresh-gui-install-receipt.toml \
+            target=${{ matrix.target }} pkg_arch=${{ matrix.rpm_arch }}
+          cargo generate-rpm --target ${{ matrix.target }} --variant gui
 
       - name: Collect packages
         run: |
           mkdir -p packages
           # dpkg-buildpackage drops the .deb in the parent directory of the
           # source tree by convention.
-          find .. -maxdepth 1 -name "fresh-editor_*_${{ matrix.arch }}.deb" -exec cp {} packages/ \;
+          for pkg in fresh-editor fresh-gui; do
+            find .. -maxdepth 1 -name "${pkg}_*_${{ matrix.arch }}.deb" -exec cp {} packages/ \;
+          done
           # RPM lands in workspace target via the symlink set up above.
           find target/${{ matrix.target }}/generate-rpm -name "*.rpm" -exec cp {} packages/ \;
           # Checksum sidecars: `fresh --cmd update` downloads these packages and
@@ -259,6 +278,45 @@ jobs:
           ls /usr/share/icons/hicolor/*/apps/fresh.png | head
 
           echo ""
+          echo "=== Verifying the terminal editor carries no GUI ==="
+          # The window is its own package (fresh-gui, below); without the
+          # `gui` feature `--gui` is not a flag.
+          if fresh --help | grep -q -- '--gui'; then
+            echo "fresh was built with the gui feature"; exit 1
+          fi
+
+          echo ""
+          echo "=== Verifying the fresh-gui package ==="
+          dpkg -L fresh-gui
+          test -x /usr/bin/fresh-gui || { echo "/usr/bin/fresh-gui missing"; exit 1; }
+          ls -la /usr/share/applications/fresh-gui.desktop
+          grep -qx 'Exec=fresh-gui %F' /usr/share/applications/fresh-gui.desktop \
+            || { echo "fresh-gui.desktop does not launch fresh-gui"; exit 1; }
+          grep -qx 'Icon=fresh-gui' /usr/share/applications/fresh-gui.desktop \
+            || { echo "fresh-gui.desktop does not name the fresh-gui icon"; exit 1; }
+          ls /usr/share/icons/hicolor/*/apps/fresh-gui.png | head
+          # Windowing and graphics libraries are dlopen()ed when a window
+          # opens, so this headless container must still satisfy every
+          # linked library.
+          libs=$(ldd /usr/bin/fresh-gui)
+          echo "$libs"
+          if grep -q 'not found' <<<"$libs"; then echo "unresolved libraries"; exit 1; fi
+          # With no display, `--cmd` subcommands still run in the terminal;
+          # its own receipt makes it an update of the fresh-gui package.
+          /usr/bin/fresh-gui --version
+          paths=$(/usr/bin/fresh-gui --cmd config paths) || { echo "fresh-gui config paths failed"; exit 1; }
+          echo "$paths"
+          echo "$paths" | grep -qE '^install channel: +.*\(apt\)$' \
+            || { echo "fresh-gui did not resolve channel apt"; exit 1; }
+          echo "$paths" | grep -qE '^provenance: +Authoritative$' \
+            || { echo "fresh-gui provenance is not Authoritative"; exit 1; }
+          grep -qx 'package_name = "fresh-gui"' /usr/share/fresh-gui/install-receipt.toml \
+            || { echo "fresh-gui's receipt does not name its package"; exit 1; }
+          apt-get remove -y fresh-gui
+          test ! -e /usr/bin/fresh-gui || { echo "fresh-gui not removed after uninstall"; exit 1; }
+          test -x /usr/bin/fresh || { echo "removing fresh-gui removed fresh"; exit 1; }
+
+          echo ""
           echo "=== Testing uninstall ==="
           apt-get remove -y fresh-editor
 
@@ -350,6 +408,45 @@ jobs:
           echo "=== Verifying desktop entry + icons ==="
           ls -la /usr/share/applications/fresh.desktop
           ls /usr/share/icons/hicolor/*/apps/fresh.png | head
+
+          echo ""
+          echo "=== Verifying the terminal editor carries no GUI ==="
+          # The window is its own package (fresh-gui, below); without the
+          # `gui` feature `--gui` is not a flag.
+          if fresh --help | grep -q -- '--gui'; then
+            echo "fresh was built with the gui feature"; exit 1
+          fi
+
+          echo ""
+          echo "=== Verifying the fresh-gui package ==="
+          rpm -ql fresh-gui
+          test -x /usr/bin/fresh-gui || { echo "/usr/bin/fresh-gui missing"; exit 1; }
+          ls -la /usr/share/applications/fresh-gui.desktop
+          grep -qx 'Exec=fresh-gui %F' /usr/share/applications/fresh-gui.desktop \
+            || { echo "fresh-gui.desktop does not launch fresh-gui"; exit 1; }
+          grep -qx 'Icon=fresh-gui' /usr/share/applications/fresh-gui.desktop \
+            || { echo "fresh-gui.desktop does not name the fresh-gui icon"; exit 1; }
+          ls /usr/share/icons/hicolor/*/apps/fresh-gui.png | head
+          # Windowing and graphics libraries are dlopen()ed when a window
+          # opens, so this headless container must still satisfy every
+          # linked library.
+          libs=$(ldd /usr/bin/fresh-gui)
+          echo "$libs"
+          if grep -q 'not found' <<<"$libs"; then echo "unresolved libraries"; exit 1; fi
+          # With no display, `--cmd` subcommands still run in the terminal;
+          # its own receipt makes it an update of the fresh-gui package.
+          /usr/bin/fresh-gui --version
+          paths=$(/usr/bin/fresh-gui --cmd config paths) || { echo "fresh-gui config paths failed"; exit 1; }
+          echo "$paths"
+          echo "$paths" | grep -qE '^install channel: +.*\(dnf\)$' \
+            || { echo "fresh-gui did not resolve channel dnf"; exit 1; }
+          echo "$paths" | grep -qE '^provenance: +Authoritative$' \
+            || { echo "fresh-gui provenance is not Authoritative"; exit 1; }
+          grep -qx 'package_name = "fresh-gui"' /usr/share/fresh-gui/install-receipt.toml \
+            || { echo "fresh-gui's receipt does not name its package"; exit 1; }
+          dnf remove -y fresh-gui
+          test ! -e /usr/bin/fresh-gui || { echo "fresh-gui not removed after uninstall"; exit 1; }
+          test -x /usr/bin/fresh || { echo "removing fresh-gui removed fresh"; exit 1; }
 
           echo ""
           echo "=== Testing uninstall ==="
@@ -526,8 +623,11 @@ jobs:
         run: |
           echo "=== Upgrading from v${{ steps.prev.outputs.version }} to v${{ steps.version.outputs.current }} ==="
 
-          # Upgrade to new version using rpm -U
-          rpm -U ./packages/*.rpm
+          # Upgrade to new version using rpm -U. Only the terminal editor: it is
+          # what the previous release installed, and rpm (unlike dnf) resolves
+          # no dependencies, so the fresh-gui rpm beside it would fail on its
+          # windowing libraries in this bare container.
+          rpm -U ./packages/fresh-editor-*.rpm
 
           # Verify upgrade
           INSTALLED=$(fresh --version)

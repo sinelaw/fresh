@@ -68,6 +68,13 @@ pub fn ephemeral_in(base: &Path) -> Result<Ephemeral, String> {
     create_private_under(base).map(|path| Ephemeral { path })
 }
 
+/// [`ephemeral_in`], with a dot-prefixed name: for staging inside a folder the
+/// user browses (`/Applications`), where it should not show up in Finder while
+/// it exists, nor afterwards if the process is killed before cleaning up.
+pub fn ephemeral_hidden_in(base: &Path) -> Result<Ephemeral, String> {
+    create_private_named(base, ".fresh-update").map(|path| Ephemeral { path })
+}
+
 /// Create a private staging directory that survives the process, for an
 /// artifact the user will install themselves.
 ///
@@ -118,6 +125,10 @@ fn restrict(dir: &Path) {
 }
 
 fn create_private_under(base: &Path) -> Result<PathBuf, String> {
+    create_private_named(base, "fresh-update")
+}
+
+fn create_private_named(base: &Path, prefix: &str) -> Result<PathBuf, String> {
     let pid = std::process::id();
     for attempt in 0..16u32 {
         let nonce = std::time::SystemTime::now()
@@ -125,7 +136,7 @@ fn create_private_under(base: &Path) -> Result<PathBuf, String> {
             .map(|d| d.subsec_nanos())
             .unwrap_or(0)
             ^ attempt.wrapping_mul(0x9E37_79B9);
-        let dir = base.join(format!("fresh-update-{pid}-{nonce:08x}"));
+        let dir = base.join(format!("{prefix}-{pid}-{nonce:08x}"));
         match create_private_dir(&dir) {
             Ok(()) => return Ok(dir),
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
@@ -151,6 +162,27 @@ fn create_private_dir(dir: &Path) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_hidden_ephemeral_directory_is_dot_named_private_and_goes_away() {
+        let base = tempfile::tempdir().unwrap();
+        let path;
+        {
+            let dir = ephemeral_hidden_in(base.path()).unwrap();
+            path = dir.path().to_path_buf();
+            assert!(path.is_dir());
+            assert_eq!(path.parent(), Some(base.path()));
+            let name = path.file_name().unwrap().to_string_lossy().into_owned();
+            assert!(name.starts_with(".fresh-update-"), "{name}");
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+                assert_eq!(mode & 0o777, 0o700, "staging dir is not private: {mode:o}");
+            }
+        }
+        assert!(!path.exists(), "staging directory outlived its scope");
+    }
 
     #[test]
     fn an_ephemeral_directory_is_private_and_goes_away() {

@@ -167,6 +167,7 @@ jobs:
           # highlighter, and adds axum), so name it: these archives are what the
           # AUR -bin package, the Homebrew formula and the npm package install,
           # and without it every one of them rejects `--web` (#3316).
+          # The GUI is a separate product (`fresh-gui`, gui-builds.yml).
           cargo build --release --features web --target ${{ matrix.target }}
 
       # Checks the artifact rather than trusting the build flag above: a
@@ -299,8 +300,9 @@ jobs:
       release: true
 
   # Build Flatpak bundle
+  # The terminal editor's Flatpak and the GUI's (from build-gui's tarball).
   build-flatpak:
-    needs: [plan, build]
+    needs: [plan, build, build-gui]
     if: ${{ needs.plan.outputs.publishing == 'true' }}
     uses: ./.github/workflows/flatpak-build.yml
     with:
@@ -315,21 +317,6 @@ jobs:
     with:
       version: ${{ needs.plan.outputs.version }}
     secrets: inherit
-
-  # Build Fresh Desktop (the web UI as a standalone Electron app with the
-  # editor bundled) from the release binaries above.
-  build-desktop:
-    needs: [plan, build]
-    if: ${{ needs.plan.outputs.publishing == 'true' }}
-    # actions: read lets desktop-builds.yml's job declare it (a called
-    # workflow can only narrow its caller's token); it uses it only when run
-    # by hand against another run's binaries.
-    permissions:
-      contents: read
-      actions: read
-    uses: ./.github/workflows/desktop-builds.yml
-    with:
-      version: ${{ needs.plan.outputs.version }}
 
   # Build AppImage
   build-appimage:
@@ -389,9 +376,9 @@ jobs:
           name: artifacts-npm-package
           path: fresh-editor-npm-package.tar.gz
 
-  # Build Homebrew formula
+  # Build Homebrew formula (terminal editor) and cask (GUI)
   build-homebrew-formula:
-    needs: [plan, build]
+    needs: [plan, build, build-gui]
     if: ${{ needs.plan.outputs.publishing == 'true' }}
     runs-on: ubuntu-22.04
     env:
@@ -473,11 +460,63 @@ jobs:
 
           cat fresh.rb
 
-      - name: Upload Homebrew formula
+      # The GUI as a cask: `brew install --cask sinelaw/fresh/fresh-gui`
+      # installs Fresh.app from the universal .dmg. Homebrew quarantines what it
+      # downloads, so until the .dmg is signed and notarized (gui-builds.yml)
+      # macOS asks before its first launch.
+      #
+      # A signed and notarized Fresh.app updates itself (fresh-update, channel
+      # `macos-app`), and `auto_updates true` tells Homebrew so: `brew upgrade`
+      # then leaves it to the app instead of reinstalling over it. Without the
+      # signing secrets the app cannot update itself and `brew upgrade` does it.
+      - name: Generate Homebrew cask
+        env:
+          MACOS_SELF_UPDATES: ${{ secrets.APPLE_CERT_P12_BASE64 != '' && secrets.APPLE_API_KEY_P8_BASE64 != '' && 'true' || 'false' }}
+        run: |
+          DMG="fresh-gui-${VERSION}-universal.dmg"
+          DMG_SHA=$(awk '{print $1}' "artifacts/${DMG}.sha256")
+          [ -n "$DMG_SHA" ] || { echo "no checksum for ${DMG}"; exit 1; }
+
+          cat > fresh-gui.rb << CASK
+          cask "fresh-gui" do
+            version "${VERSION}"
+            sha256 "${DMG_SHA}"
+
+            url "https://github.com/sinelaw/fresh/releases/download/v#{version}/fresh-gui-#{version}-universal.dmg"
+            name "Fresh"
+            desc "Fast, lightweight text editor with LSP support, in its own window"
+            homepage "https://getfresh.dev"
+
+            livecheck do
+              url :url
+              strategy :github_latest
+            end
+
+            AUTO_UPDATES
+            depends_on macos: ">= :big_sur"
+
+            app "Fresh.app"
+            # \`fresh-gui\` opens a window from a terminal too, as on Linux.
+            binary "#{appdir}/Fresh.app/Contents/MacOS/fresh-gui"
+          end
+          CASK
+
+          if [ "$MACOS_SELF_UPDATES" = true ]; then
+            sed -i 's/^  AUTO_UPDATES$/  auto_updates true/' fresh-gui.rb
+          else
+            sed -i '/^  AUTO_UPDATES$/d' fresh-gui.rb
+          fi
+
+          cat fresh-gui.rb
+
+      - name: Upload Homebrew formula and cask
         uses: actions/upload-artifact@v6
         with:
           name: artifacts-homebrew-formula
-          path: fresh.rb
+          path: |
+            fresh.rb
+            fresh-gui.rb
+          if-no-files-found: error
 
   # Create GitHub Release
   # Runs after all needed jobs complete (!cancelled()), and only if none of them
@@ -490,7 +529,7 @@ jobs:
   # look at all ancestors, so a build-debian-testing failure would otherwise
   # skip verification, promotion and publishing even though the release ran.
   release:
-    needs: [plan, build, build-freebsd, build-musl, build-min-size, build-linux-packages, build-debian-testing, build-flatpak, build-appimage, build-gui, build-desktop, build-npm-package, build-homebrew-formula, test-nix-build]
+    needs: [plan, build, build-freebsd, build-musl, build-min-size, build-linux-packages, build-debian-testing, build-flatpak, build-appimage, build-gui, build-npm-package, build-homebrew-formula, test-nix-build]
     if: >-
       ${{ !cancelled() && needs.plan.outputs.publishing == 'true'
       && needs.plan.result != 'failure'
@@ -502,7 +541,6 @@ jobs:
       && needs.build-flatpak.result != 'failure'
       && needs.build-appimage.result != 'failure'
       && needs.build-gui.result != 'failure'
-      && needs.build-desktop.result != 'failure'
       && needs.build-npm-package.result != 'failure'
       && needs.build-homebrew-formula.result != 'failure'
       && needs.test-nix-build.result != 'failure' }}
@@ -591,9 +629,8 @@ jobs:
             artifacts/*.rpm artifacts/*.rpm.sha256
             artifacts/*.flatpak artifacts/*.flatpak.sha256
             artifacts/*.AppImage artifacts/*.AppImage.sha256
-            artifacts/*.pkg artifacts/*.pkg.sha256
+            # fresh-gui-<target>.exe and the fresh-gui-<version>-x86_64-setup.exe installer.
             artifacts/fresh-gui-*.exe artifacts/fresh-gui-*.exe.sha256
-            artifacts/fresh-desktop-*.exe artifacts/fresh-desktop-*.exe.sha256
             artifacts/*.dmg artifacts/*.dmg.sha256
             artifacts/fresh.rb
           )
@@ -794,10 +831,12 @@ jobs:
       - name: Update Homebrew tap
         run: |
           cp formula/fresh.rb tap/Formula/fresh.rb
+          mkdir -p tap/Casks
+          cp formula/fresh-gui.rb tap/Casks/fresh-gui.rb
           cd tap
           git config user.name "GitHub Actions"
           git config user.email "actions@github.com"
-          git add Formula/fresh.rb
+          git add Formula/fresh.rb Casks/fresh-gui.rb
           git commit -m "fresh ${VERSION}" || echo "No changes to commit"
           git push
 

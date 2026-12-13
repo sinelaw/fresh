@@ -26,6 +26,7 @@
   "cli.arg.no_upgrade_check": "Désactiver la vérification des mises à jour et la télémétrie anonyme",
   "cli.arg.locale": "Forcer la langue (p. ex. 'en', 'ja', 'zh-CN')",
   "cli.arg.gui": "Lancer en mode GUI (fenêtre native avec rendu GPU)",
+  "cli.arg.no_gui": "Exécuter dans le terminal plutôt que dans une fenêtre, même en tant que fresh-gui",
   "cli.section.commands": "Commandes (utilisez --cmd) :",
   "cli.section.session": "Commandes du démon :",
   "cli.section.file_syntax": "Syntaxe d'emplacement de fichier :",

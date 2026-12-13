@@ -2,8 +2,9 @@
 
 Fresh as a standalone desktop application: the editor in its own window, with
 the `fresh` binary bundled inside, so it needs no browser and nothing else
-installed. Released for Windows (NSIS installer), macOS (universal `.dmg`) and
-Linux (`.AppImage`); see the main [README](../README.md#fresh-desktop).
+installed. Packaged for Windows (NSIS installer), macOS (`.dmg`) and Linux
+(`.AppImage`). It is not published with releases: build it as described below;
+see also the main [README](../README.md#fresh-desktop).
 
 ## How it works
 
@@ -75,8 +76,9 @@ electron-builder for this OS and CPU. `--binary path/to/fresh` (or
 `FRESH_BIN`) packages an existing build instead of building one, and
 `--version` overrides the version stamped on it (default: the workspace's).
 `npm run package` in `desktop/` does the same. Nothing is signed with a
-developer certificate; macOS is ad-hoc signed, as the releases are. The
-release workflow builds a universal macOS dmg instead (see below).
+developer certificate; macOS is ad-hoc signed. The CI workflow
+(`.github/workflows/desktop-builds.yml`) builds a universal macOS dmg instead
+(see below).
 
 ### Step by step
 
@@ -121,5 +123,5 @@ FRESH_DESKTOP_SMOKE_TEST=/tmp/shot.png "<the app>" some-file.txt
 starts the bundled editor, waits for the page to connect and render, types a
 key and waits for the frame that answers it, saves a screenshot, quits the
 editor cleanly and exits 0, or exits 1 with the reason. CI
-(`.github/workflows/desktop-builds.yml`) runs it against every installer
-before a release ships it.
+(`.github/workflows/desktop-builds.yml`) runs it against every installer it
+builds.

@@ -767,6 +767,23 @@ impl<A: GuiApplication + 'static> ApplicationHandler for WgpuRunner<A> {
     }
 }
 
+/// The GUI's Wayland app_id and X11 WM_CLASS, matching its desktop entry:
+/// `fresh-gui.desktop`, or in the GUI's own Flatpak its app id
+/// (`io.github.sinelaw.fresh.gui`), which is what that entry is named after.
+#[cfg(any(
+    target_os = "linux",
+    target_os = "dragonfly",
+    target_os = "freebsd",
+    target_os = "netbsd",
+    target_os = "openbsd"
+))]
+fn linux_app_id() -> String {
+    match std::env::var("FLATPAK_ID") {
+        Ok(id) if !id.is_empty() => id,
+        _ => "fresh-gui".to_string(),
+    }
+}
+
 impl<A: GuiApplication> WgpuRunner<A> {
     fn create_state(&mut self, event_loop: &ActiveEventLoop) -> AnyhowResult<RunnerState<A>> {
         let mut window_attrs = WindowAttributes::default()
@@ -779,6 +796,24 @@ impl<A: GuiApplication> WgpuRunner<A> {
         // Set window icon from embedded PNG (shows in taskbar/dock on supported platforms)
         if let Some(icon) = load_window_icon() {
             window_attrs = window_attrs.with_window_icon(Some(icon));
+        }
+
+        // Wayland app_id / X11 WM_CLASS: the name desktop environments match
+        // against `fresh-gui.desktop` (its basename, and its StartupWMClass) to
+        // give the window that entry's name and icon. Unset, winit derives it
+        // from the executable, which is not always `fresh-gui` (a symlink, or
+        // `fresh --gui` from the terminal editor's binary).
+        #[cfg(any(
+            target_os = "linux",
+            target_os = "dragonfly",
+            target_os = "freebsd",
+            target_os = "netbsd",
+            target_os = "openbsd"
+        ))]
+        {
+            use winit::platform::x11::WindowAttributesExtX11;
+            let app_id = linux_app_id();
+            window_attrs = window_attrs.with_name(app_id.clone(), app_id);
         }
 
         let window = Arc::new(

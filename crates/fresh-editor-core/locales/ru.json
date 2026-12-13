@@ -26,6 +26,7 @@
   "cli.arg.no_upgrade_check": "Отключить проверку обновлений и анонимную телеметрию",
   "cli.arg.locale": "Переопределить локаль (например, 'en', 'ja', 'zh-CN')",
   "cli.arg.gui": "Запустить в режиме GUI (нативное окно с GPU-рендерингом)",
+  "cli.arg.no_gui": "Запустить в терминале, а не в окне, даже как fresh-gui",
   "cli.section.commands": "Команды (используйте --cmd):",
   "cli.section.session": "Команды демона:",
   "cli.section.file_syntax": "Синтаксис расположения файла:",
