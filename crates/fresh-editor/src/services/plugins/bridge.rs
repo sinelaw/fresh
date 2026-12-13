@@ -386,17 +386,23 @@ impl PluginServiceBridge for EditorServiceBridge {
         // path, a bare name) resolves as the registry resolves it: the cache
         // is the registry's, each entry naming its key, pack and name.
         let cache = self.theme_cache.read().unwrap();
-        let theme_list: Vec<crate::view::theme::ThemeInfo> = cache
+        // In the registry's order, which decides between themes sharing a name.
+        let mut ordered: Vec<(u64, crate::view::theme::ThemeInfo)> = cache
             .iter()
             .map(|(key, v)| {
                 let field = |name: &str| v.get(name).and_then(|f| f.as_str()).unwrap_or_default();
-                crate::view::theme::ThemeInfo {
+                let order = v.get("_order").and_then(|o| o.as_u64()).unwrap_or(u64::MAX);
+                let info = crate::view::theme::ThemeInfo {
                     name: field("_name").to_string(),
                     pack: field("_pack").to_string(),
                     key: key.clone(),
-                }
+                };
+                (order, info)
             })
             .collect();
+        ordered.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.key.cmp(&b.1.key)));
+        let theme_list: Vec<crate::view::theme::ThemeInfo> =
+            ordered.into_iter().map(|(_, info)| info).collect();
         let themes_dir = self.dir_context.themes_dir();
         let key = crate::view::theme::resolve_theme_key(
             key_or_name,

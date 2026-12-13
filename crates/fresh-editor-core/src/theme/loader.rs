@@ -235,13 +235,14 @@ impl ThemeRegistry {
     /// Convert all themes to a JSON map (key → serde_json::Value).
     ///
     /// Keyed by the unique registry key. Each value is the theme data with
-    /// added `_key` and `_pack` metadata fields so plugins can distinguish
-    /// themes and show display names.
+    /// added `_key`, `_pack`, `_name` and `_order` (its place in
+    /// [`Self::list`]) metadata fields so plugins can distinguish themes and
+    /// show display names.
     pub fn to_json_map(&self) -> HashMap<String, serde_json::Value> {
         use super::types::ThemeFile;
 
         let mut map = HashMap::new();
-        for info in &self.theme_list {
+        for (order, info) in self.theme_list.iter().enumerate() {
             if let Some(theme) = self.themes.get(&info.key) {
                 let theme_file: ThemeFile = theme.clone().into();
                 if let Ok(mut v) = serde_json::to_value(theme_file) {
@@ -249,6 +250,9 @@ impl ThemeRegistry {
                         obj.insert("_key".to_string(), serde_json::json!(info.key));
                         obj.insert("_pack".to_string(), serde_json::json!(info.pack));
                         obj.insert("_name".to_string(), serde_json::json!(info.name));
+                        // Where it is in `list`: a bare name several themes
+                        // share resolves to the first of them.
+                        obj.insert("_order".to_string(), serde_json::json!(order));
                     }
                     map.insert(info.key.clone(), v);
                 }
@@ -1256,14 +1260,21 @@ mod tests {
         .unwrap();
         let registry = ThemeLoader::new(themes_dir.clone()).load_all(&[]);
         let map = registry.to_json_map();
-        let list: Vec<ThemeInfo> = map
+        // In the registry's order (`_order`), as the plugin bridge lists them.
+        let mut list: Vec<(u64, ThemeInfo)> = map
             .iter()
-            .map(|(key, v)| ThemeInfo {
-                name: v["_name"].as_str().unwrap().to_string(),
-                pack: v["_pack"].as_str().unwrap().to_string(),
-                key: key.clone(),
+            .map(|(key, v)| {
+                let info = ThemeInfo {
+                    name: v["_name"].as_str().unwrap().to_string(),
+                    pack: v["_pack"].as_str().unwrap().to_string(),
+                    key: key.clone(),
+                };
+                (v["_order"].as_u64().unwrap(), info)
             })
             .collect();
+        list.sort_by_key(|(order, _)| *order);
+        let list: Vec<ThemeInfo> = list.into_iter().map(|(_, info)| info).collect();
+        assert_eq!(list, registry.list(), "the same themes, in the same order");
         for value in [
             "builtin://light",
             "light",

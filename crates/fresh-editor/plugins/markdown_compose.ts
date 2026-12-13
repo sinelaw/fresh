@@ -12,10 +12,11 @@ import { byteLength as utf8Length, wrapToWidth } from "./lib/text.ts";
 import {
   charToByte, DOC_NS, expandListIndent, fenceLanguages, getFenceLanguage, isCodeRegion, lineText, sourceColumns,
 } from "./markdown_compose/lines.ts";
+import { abcMarks, abcTranslation } from "./markdown_compose/abc.ts";
 import { createTrustNotice, type NoticeLine } from "./markdown_compose/trust.ts";
 import { createTypstDialect } from "./markdown_compose/typst.ts";
 import type {
-  Dialect, InlineSpan, LineInfoLike, ListLineInfo, ParsedBlock, QuoteRun, RegionLine, TableLine,
+  Dialect, InlineSpan, LineInfoLike, ListLineInfo, ParsedBlock, QuoteRun, RegionLine, TableLine, TextRange,
 } from "./markdown_compose/types.ts";
 
 const editor = getEditor();
@@ -734,805 +735,6 @@ const LILYPOND_TEMPLATE = [
   "{source}",
 ];
 
-// =============================================================================
-// ABC notation, translated to LilyPond
-// =============================================================================
-//
-// ABC notation (abcnotation.com) writes a tune as letters: `C D E F | G2 G2 |`.
-// The `abc` tool draws it with the same kept-running LilyPond as `lilypond`
-// blocks, given the block translated here. abc2ly, which comes with
-// LilyPond, isn't used: it gets chords, octave marks in chords and voices
-// wrong, and this translation also records which ABC text each note came
-// from, so the picture can show what the source pane's cursors are on.
-//
-// Translated: the header fields K (key, with clef= and octave=), M, L, Q
-// and V (a voice, with clef= and octave=), also as inline [K:…] fields;
-// notes with accidentals, octave marks and lengths, the key signature and
-// accidentals that last to the bar line; rests (z, x, Z); chords; ties;
-// slurs; tuplets ((3abc); broken rhythm (a>b); beams as written (notes with
-// no space between them); bar lines and repeat signs; dynamics, hairpins
-// and the common decorations; text annotations and chord symbols; lyrics
-// (`w:` lines); and `%%score` (`{(RH1 RH2) | LH}`: braces a piano staff,
-// parentheses the voices sharing a staff). Grace notes and volta numbers
-// are skipped; other fields are ignored.
-
-type Frac = [number, number];
-
-function fracGcd(a: number, b: number): number {
-  return b === 0 ? Math.abs(a) : fracGcd(b, a % b);
-}
-function frac(n: number, d: number): Frac {
-  const g = fracGcd(n, d) || 1;
-  return [n / g, d / g];
-}
-function fracMul(a: Frac, b: Frac): Frac {
-  return frac(a[0] * b[0], a[1] * b[1]);
-}
-function fracAdd(a: Frac, b: Frac): Frac {
-  return frac(a[0] * b[1] + b[0] * a[1], a[1] * b[1]);
-}
-function fracCmp(a: Frac, b: Frac): number {
-  return a[0] * b[1] - b[0] * a[1];
-}
-
-/** LilyPond's note lengths, longest first: a breve to a 128th, with up to
- * two dots. */
-const LY_LENGTHS: Array<[string, Frac]> = (() => {
-  const all: Array<[string, Frac]> = [];
-  for (const [name, base] of [["\\breve", frac(2, 1)], ...[1, 2, 4, 8, 16, 32, 64, 128].map(
-    (d) => [String(d), frac(1, d)] as [string, Frac],
-  )] as Array<[string, Frac]>) {
-    all.push([name, base], [name + ".", fracMul(base, [3, 2])], [name + "..", fracMul(base, [7, 4])]);
-  }
-  return all.sort((a, b) => fracCmp(b[1], a[1]));
-})();
-
-/** The LilyPond lengths that make `f` whole notes: one, or several to tie
- * when no note (with up to two dots) lasts that long. */
-function lyLengths(f: Frac): string[] {
-  const out: string[] = [];
-  let left = f;
-  while (left[0] > 0 && out.length < 8) {
-    const fit = LY_LENGTHS.find(([, v]) => fracCmp(v, left) <= 0);
-    if (!fit) break;
-    out.push(fit[0]);
-    left = fracAdd(left, [-fit[1][0], fit[1][1]]);
-  }
-  return out.length > 0 ? out : ["128"];
-}
-
-const ABC_TONIC_FIFTHS: Record<string, number> = { C: 0, G: 1, D: 2, A: 3, E: 4, B: 5, F: -1 };
-const ABC_MODES: Array<[string, number, string]> = [
-  ["maj", 0, "major"], ["ion", 0, "ionian"], ["min", -3, "minor"], ["aeo", -3, "aeolian"],
-  ["dor", -2, "dorian"], ["phr", -4, "phrygian"], ["lyd", 1, "lydian"], ["mix", -1, "mixolydian"],
-  ["loc", -5, "locrian"],
-];
-
-function lyPitchName(letter: string, alter: number): string {
-  return letter.toLowerCase() + (["eses", "es", "", "is", "isis"][alter + 2] ?? "");
-}
-
-/** Decorations, `!name!` (or `+name+`) and their one-character forms, as
- * what LilyPond writes after the note. */
-const ABC_DECORATIONS: Record<string, string> = {
-  ..."p pp ppp pppp f ff fff ffff mp mf sf sfz fp rfz".split(" ").reduce(
-    (o, d) => ({ ...o, [d]: `\\${d}` }), {} as Record<string, string>),
-  "crescendo(": "\\<", "<(": "\\<", "crescendo)": "\\!", "<)": "\\!",
-  "diminuendo(": "\\>", ">(": "\\>", "diminuendo)": "\\!", ">)": "\\!",
-  fermata: "\\fermata", trill: "\\trill", accent: "->", ">": "->", emphasis: "->", staccato: "-.",
-  tenuto: "--", marcato: "-^", "^": "-^", mordent: "\\mordent", lowermordent: "\\mordent",
-  uppermordent: "\\prall", pralltriller: "\\prall", turn: "\\turn", roll: "\\turn", upbow: "\\upbow",
-  downbow: "\\downbow", segno: "\\segno", coda: "\\coda", open: "\\open", thumb: "\\thumb",
-  "0": "-0", "1": "-1", "2": "-2", "3": "-3", "4": "-4", "5": "-5",
-};
-const ABC_SHORT_DECORATIONS: Record<string, string> = {
-  ".": "staccato", "~": "roll", H: "fermata", L: "accent", M: "lowermordent", O: "coda",
-  P: "uppermordent", S: "segno", T: "trill", u: "upbow", v: "downbow",
-};
-
-/** Where in the block a stretch of ABC is: its line, and its first and
- * past-the-end characters. */
-type AbcAt = [number, number, number];
-
-interface AbcNote {
-  kind: "note";
-  /** The pitches as LilyPond writes them, each with where it is written in
-   * the ABC (for a chord's notes); empty for a rest. */
-  pitches: Array<{ ly: string; at: AbcAt | null }>;
-  chord: boolean;
-  /** `r` a rest, `s` an invisible one, `R` whole bars of rest. */
-  rest: "" | "r" | "s" | "R";
-  bars: number;
-  len: Frac;
-  ratio: Frac;
-  tie: boolean;
-  slurOpen: number;
-  slurClose: number;
-  beamOpen: boolean;
-  beamClose: boolean;
-  post: string[];
-  tupletOpen: string;
-  tupletClose: boolean;
-  /** The ABC it was written as (a chord's brackets with what comes before
-   * and after them; its notes are in `pitches`). */
-  at: AbcAt[];
-}
-type AbcItem = AbcNote | { kind: "text"; text: string } | { kind: "line" };
-
-interface AbcVoice {
-  id: string;
-  clef: string;
-  octave: number | null;
-  items: AbcItem[];
-  started: boolean;
-  key: Record<string, number>;
-  keyLy: string;
-  meter: Frac | null;
-  meterLy: string;
-  unit: Frac | null;
-  barAccidentals: Map<string, number>;
-  /** Decorations, annotations and slurs written before the next note, and
-   * where they start. */
-  pending: { post: string[]; slurs: number; from: number | null };
-  broken: Frac | null;
-  tuplet: { p: number; q: number; left: number; total: number } | null;
-  group: AbcNote[];
-  last: AbcNote | null;
-  /** The length of the music before the first bar line: an upbeat when it
-   * is less than a bar. */
-  upbeat: Frac | null;
-  lastLine: number;
-  /** Lyrics, a verse per `w:` line under a line of music: each syllable,
-   * whether a hyphen joins it to the next, and where it is written. */
-  verses: Array<Array<{ text: string; hyphen: boolean; at: AbcAt | null }>>;
-  /** The `w:` lines read since the voice's last line of music. */
-  lyricLines: number;
-}
-
-/** LilyPond for a block of ABC, and which of its text each stretch of the
- * ABC became: `[abc, ly]` with `ly` in the LilyPond's lines and characters. */
-interface AbcTranslation {
-  text: string;
-  map: Array<{ abc: AbcAt; ly: TextRange }>;
-}
-
-function parseAbcKey(value: string): { key: Record<string, number>; ly: string } | null {
-  const m = /^\s*(none|[A-G][#b]?)\s*([A-Za-z]*)/.exec(value);
-  if (!m || m[1] === "") return null;
-  if (m[1] === "none") return { key: {}, ly: "\\key c \\major" };
-  const word = m[2].toLowerCase();
-  const mode = word === "m" ? ABC_MODES[2] : ABC_MODES.find(([p]) => word.startsWith(p)) ?? ABC_MODES[0];
-  const tonicAlter = m[1][1] === "#" ? 1 : m[1][1] === "b" ? -1 : 0;
-  const fifths = ABC_TONIC_FIFTHS[m[1][0]] + 7 * tonicAlter + mode[1];
-  const key: Record<string, number> = {};
-  if (fifths > 0) for (const l of "FCGDAEB".slice(0, Math.min(7, fifths))) key[l] = 1;
-  if (fifths < 0) for (const l of "BEADGCF".slice(0, Math.min(7, -fifths))) key[l] = -1;
-  return { key, ly: `\\key ${lyPitchName(m[1][0], tonicAlter)} \\${mode[2]}` };
-}
-
-function parseAbcMeter(value: string): { meter: Frac | null; ly: string } {
-  const v = value.trim();
-  if (v === "C") return { meter: [4, 4], ly: "\\defaultTimeSignature \\time 4/4" };
-  if (v === "C|") return { meter: [2, 2], ly: "\\defaultTimeSignature \\time 2/2" };
-  const m = /^(\d+(?:\+\d+)*)\/(\d+)/.exec(v);
-  if (!m) return { meter: null, ly: "" };
-  const n = m[1].split("+").reduce((s, x) => s + Number(x), 0);
-  const d = Number(m[2]);
-  return { meter: [n, d], ly: `\\numericTimeSignature \\time ${n}/${d}` };
-}
-
-/** The clef and octave a K: or V: field sets, when it does. */
-function parseAbcClef(value: string): { clef?: string; octave?: number } {
-  const out: { clef?: string; octave?: number } = {};
-  const clefs: Record<string, string> = { treble: "treble", bass: "bass", alto: "alto", tenor: "tenor", perc: "percussion" };
-  for (const word of value.trim().split(/\s+/)) {
-    const [name, val] = word.includes("=") ? word.split("=", 2) : ["clef", word];
-    if (name === "clef" || name === "cl") {
-      const m = /^(treble|bass|alto|tenor|perc)\d?([+-]8)?$/.exec(val);
-      if (m) out.clef = clefs[m[1]] + (m[2] ? (m[2][0] === "-" ? "_8" : "^8") : "");
-    } else if (name === "octave" && /^[+-]?\d$/.test(val)) {
-      out.octave = Number(val);
-    }
-  }
-  return out;
-}
-
-function lyString(text: string): string {
-  return `"${text.replace(/[\\"]/g, (c) => "\\" + c)}"`;
-}
-
-function parseAbcTempo(value: string): string {
-  const text = /"([^"]*)"/.exec(value)?.[1];
-  const beat = /(\d+)\/(\d+)\s*=\s*(\d+)/.exec(value);
-  const parts = [
-    ...(text !== undefined ? [lyString(text)] : []),
-    ...(beat ? [`${lyLengths(frac(Number(beat[1]), Number(beat[2])))[0]} = ${beat[3]}`] : []),
-  ];
-  return parts.length > 0 ? `\\tempo ${parts.join(" ")}` : "";
-}
-
-type AbcStaff = { voices: string[] };
-type AbcScoreElement = AbcStaff | { group: "PianoStaff" | "StaffGroup"; staves: AbcStaff[] };
-
-/** `%%score` (or `%%staves`): `{…}` a piano staff, `[…]` a group of
- * staves, `(…)` voices on one staff, a lone voice a staff of its own. */
-function parseAbcScore(value: string): AbcScoreElement[] {
-  const tokens = value.match(/[{}[\]()]|[^\s{}[\]()|]+/g) ?? [];
-  const out: AbcScoreElement[] = [];
-  let group: { group: "PianoStaff" | "StaffGroup"; staves: AbcStaff[] } | null = null;
-  let staff: AbcStaff | null = null;
-  const add = (s: AbcStaff) => (group ? group.staves.push(s) : out.push(s));
-  for (const t of tokens) {
-    if (t === "{" || t === "[") {
-      group = { group: t === "{" ? "PianoStaff" : "StaffGroup", staves: [] };
-      out.push(group);
-    } else if (t === "}" || t === "]") group = null;
-    else if (t === "(") staff = { voices: [] };
-    else if (t === ")") {
-      if (staff && staff.voices.length > 0) add(staff);
-      staff = null;
-    } else if (staff) staff.voices.push(t);
-    else add({ voices: [t] });
-  }
-  return out;
-}
-
-const abcTranslations = new Map<string, AbcTranslation>();
-
-/** `abcToLilypond`, remembered: it is asked again for each redraw. */
-function abcTranslation(source: string): AbcTranslation {
-  let t = abcTranslations.get(source);
-  if (t === undefined) {
-    t = abcToLilypond(source);
-    if (abcTranslations.size >= 32) abcTranslations.delete(abcTranslations.keys().next().value!);
-    abcTranslations.set(source, t);
-  }
-  return t;
-}
-
-/** `marks`, in a block of ABC, as where what they are on is in its
- * LilyPond: each note, rest or chord written where a mark is. */
-function abcMarks(t: AbcTranslation, marks: TextRange[]): TextRange[] {
-  const before = (l1: number, c1: number, l2: number, c2: number) => l1 < l2 || (l1 === l2 && c1 < c2);
-  return t.map
-    .filter(({ abc: [line, s, e] }) =>
-      marks.some((m) => before(line, s, m.endLine, m.endChar) && before(m.startLine, m.startChar, line, e)))
-    .map(({ ly }) => ly);
-}
-
-function abcToLilypond(source: string): AbcTranslation {
-  const voices = new Map<string, AbcVoice>();
-  const global = {
-    key: {} as Record<string, number>, keyLy: "\\key c \\major", meter: null as Frac | null, meterLy: "",
-    unit: null as Frac | null, tempo: "", octave: 0, clef: "",
-  };
-  let score: AbcScoreElement[] | null = null;
-  let current: AbcVoice | null = null;
-
-  const voice = (id: string): AbcVoice => {
-    let v = voices.get(id);
-    if (!v) {
-      v = {
-        id, clef: "", octave: null, items: [], started: false, key: {}, keyLy: "", meter: null, meterLy: "",
-        unit: null, barAccidentals: new Map(), pending: { post: [], slurs: 0, from: null }, broken: null,
-        tuplet: null, group: [], last: null, upbeat: null, lastLine: -1, verses: [],
-        lyricLines: 0,
-      };
-      voices.set(id, v);
-    }
-    return v;
-  };
-  const currentVoice = (): AbcVoice => (current ??= voice(voices.keys().next().value ?? "1"));
-  // A voice takes the tune's key, meter and unit length when its music
-  // starts; a field after that changes the voice it is in.
-  const start = (v: AbcVoice) => {
-    if (v.started) return;
-    v.started = true;
-    v.key = { ...global.key };
-    v.keyLy = global.keyLy;
-    v.meter = global.meter;
-    v.meterLy = global.meterLy;
-    v.unit ??= global.unit;
-    v.clef ||= global.clef;
-    v.octave ??= global.octave;
-  };
-  const unitOf = (v: AbcVoice): Frac =>
-    v.unit ?? (v.meter && fracCmp(v.meter, [3, 4]) < 0 ? [1, 16] : [1, 8]);
-
-  // Beams: a run of notes shorter than a quarter, written with no space
-  // between them.
-  const closeBeams = (v: AbcVoice) => {
-    let run: AbcNote[] = [];
-    const end = () => {
-      if (run.length >= 2) {
-        run[0].beamOpen = true;
-        run[run.length - 1].beamClose = true;
-      }
-      run = [];
-    };
-    for (const n of v.group) {
-      if (n.rest === "" && fracCmp(n.len, [1, 4]) < 0) run.push(n);
-      else end();
-    }
-    end();
-    v.group = [];
-  };
-
-  const field = (name: string, value: string) => {
-    const inMusic = current !== null && current.started;
-    if (name === "V") {
-      const id = value.trim().split(/\s+/)[0] ?? "";
-      if (id === "") return;
-      if (current) closeBeams(current);
-      current = voice(id);
-      const c = parseAbcClef(value.trim().slice(id.length));
-      if (c.clef !== undefined) {
-        if (current.started) current.items.push({ kind: "text", text: `\\clef "${c.clef}"` });
-        current.clef = c.clef;
-      }
-      if (c.octave !== undefined) current.octave = c.octave;
-    } else if (name === "K") {
-      const k = parseAbcKey(value);
-      const c = parseAbcClef(value.replace(/^\s*(none|[A-G][#b]?)\s*[A-Za-z]*(?![=\w])/, ""));
-      const targets = inMusic ? [current!] : [];
-      if (k) {
-        global.key = k.key;
-        global.keyLy = k.ly;
-        for (const v of targets) {
-          v.key = k.key;
-          v.items.push({ kind: "text", text: k.ly });
-        }
-      }
-      if (c.clef !== undefined) {
-        if (!inMusic) global.clef = c.clef;
-        for (const v of targets) v.items.push({ kind: "text", text: `\\clef "${c.clef}"` });
-      }
-      if (c.octave !== undefined) {
-        if (inMusic) current!.octave = c.octave;
-        else global.octave = c.octave;
-      }
-    } else if (name === "M") {
-      const m = parseAbcMeter(value);
-      global.meter = m.meter;
-      global.meterLy = m.ly;
-      if (inMusic && m.ly) {
-        current!.meter = m.meter;
-        current!.items.push({ kind: "text", text: m.ly });
-      }
-    } else if (name === "L") {
-      const m = /^\s*(\d+)\/(\d+)/.exec(value);
-      if (!m) return;
-      const unit = frac(Number(m[1]), Number(m[2]));
-      if (inMusic) current!.unit = unit;
-      else global.unit = unit;
-    } else if (name === "Q") {
-      const t = parseAbcTempo(value);
-      if (inMusic && t) current!.items.push({ kind: "text", text: t });
-      else global.tempo = t;
-    }
-  };
-
-  // A pitch at `i`: accidental, letter and octave marks.
-  const pitchAt = (c: string[], i: number, v: AbcVoice): { ly: string; end: number } | null => {
-    let j = i;
-    let acc: number | null = null;
-    if (c[j] === "^") acc = c[j + 1] === "^" ? 2 : 1;
-    else if (c[j] === "_") acc = c[j + 1] === "_" ? -2 : -1;
-    else if (c[j] === "=") acc = 0;
-    if (acc !== null) j += Math.abs(acc) === 2 ? 2 : 1;
-    const letter = c[j];
-    if (letter === undefined || !/[A-Ga-g]/.test(letter)) return null;
-    j++;
-    let octave = letter === letter.toLowerCase() ? 1 : 0;
-    while (c[j] === "'" || c[j] === ",") octave += c[j++] === "'" ? 1 : -1;
-    const name = letter.toUpperCase();
-    const barKey = `${name}${octave}`;
-    if (acc !== null) v.barAccidentals.set(barKey, acc);
-    const alter = acc ?? v.barAccidentals.get(barKey) ?? v.key[name] ?? 0;
-    const marks = 1 + octave + (v.octave ?? 0);
-    return { ly: lyPitchName(name, alter) + (marks > 0 ? "'".repeat(marks) : ",".repeat(-marks)), end: j };
-  };
-  // A length at `i`: `3`, `/`, `//`, `3/2`, `/4`.
-  const lengthAt = (c: string[], i: number): { len: Frac; end: number } => {
-    let j = i;
-    let num = "";
-    while (/\d/.test(c[j] ?? "")) num += c[j++];
-    let den = 1;
-    if (c[j] === "/") {
-      let slashes = 0;
-      while (c[j] === "/") {
-        slashes++;
-        j++;
-      }
-      let d = "";
-      while (/\d/.test(c[j] ?? "")) d += c[j++];
-      den = d !== "" ? Number(d) : 2 ** slashes;
-    }
-    return { len: frac(num === "" ? 1 : Number(num), den), end: j };
-  };
-
-  const addNote = (v: AbcVoice, n: AbcNote, line: number, from: number, to: number) => {
-    if (v.broken) {
-      n.len = fracMul(n.len, v.broken);
-      v.broken = null;
-    }
-    if (v.tuplet) {
-      if (v.tuplet.left === v.tuplet.total) n.tupletOpen = `${v.tuplet.p}/${v.tuplet.q}`;
-      n.ratio = frac(v.tuplet.q, v.tuplet.p);
-      if (--v.tuplet.left === 0) {
-        n.tupletClose = true;
-        v.tuplet = null;
-      }
-    }
-    n.post.push(...v.pending.post);
-    n.slurOpen = v.pending.slurs;
-    n.at.unshift([line, v.pending.from ?? from, to]);
-    v.pending = { post: [], slurs: 0, from: null };
-    v.items.push(n);
-    v.last = n;
-    if (n.rest === "") v.group.push(n);
-    else closeBeams(v);
-  };
-  const newNote = (): AbcNote => ({
-    kind: "note", pitches: [], chord: false, rest: "", bars: 1, len: [1, 4], ratio: [1, 1], tie: false,
-    slurOpen: 0, slurClose: 0, beamOpen: false, beamClose: false, post: [], tupletOpen: "",
-    tupletClose: false, at: [],
-  });
-  // Ties and slur ends written right after a note are part of it.
-  const noteEnd = (c: string[], j: number, n: AbcNote): number => {
-    while (c[j] === "-" || c[j] === ")") {
-      if (c[j] === "-") n.tie = true;
-      else n.slurClose++;
-      j++;
-    }
-    return j;
-  };
-  const bar = (v: AbcVoice, kind: string) => {
-    closeBeams(v);
-    v.barAccidentals.clear();
-    if (v.upbeat === null) {
-      v.upbeat = v.items.reduce<Frac>(
-        (s, it) => (it.kind === "note" && it.rest !== "R" ? fracAdd(s, fracMul(it.len, it.ratio)) : s), [0, 1]);
-    }
-    const lyBar: Record<string, string> = {
-      // A bar line where ABC writes one, not a bar check: an excerpt can
-      // end part way through a bar.
-      "|": "\\bar \"|\"", "||": "\\bar \"||\"", "|]": "\\bar \"|.\"", "[|": "\\bar \".|\"", "|:": "\\bar \".|:\"",
-      ":|": "\\bar \":|.\"", ":|:": "\\bar \":..:\"", "::": "\\bar \":..:\"",
-    };
-    v.items.push({ kind: "text", text: lyBar[kind] ?? "|" });
-  };
-
-  const music = (c: string[], line: number) => {
-    let v = currentVoice();
-    start(v);
-    v.lyricLines = 0;
-    if (v.lastLine >= 0 && v.lastLine !== line) v.items.push({ kind: "line" });
-    v.lastLine = line;
-    let i = 0;
-    while (i < c.length) {
-      const ch = c[i];
-      if (ch === "%") break;
-      if (ch === " " || ch === "\t") {
-        closeBeams(v);
-        i++;
-        continue;
-      }
-      if (ch === "\"") {
-        const close = c.indexOf("\"", i + 1);
-        if (close < 0) break;
-        const text = c.slice(i + 1, close).join("");
-        const where = text[0] === "_" ? "_" : "^";
-        v.pending.post.push(where + lyString(/^[_^<>@]/.test(text) ? text.slice(1) : text));
-        v.pending.from ??= i;
-        i = close + 1;
-        continue;
-      }
-      if (ch === "!" || ch === "+") {
-        const close = c.indexOf(ch, i + 1);
-        if (close < 0) {
-          i++;
-          continue;
-        }
-        const d = ABC_DECORATIONS[c.slice(i + 1, close).join("")];
-        if (d) v.pending.post.push(d);
-        v.pending.from ??= i;
-        i = close + 1;
-        continue;
-      }
-      if (ch === "[" && /[A-Za-z]/.test(c[i + 1] ?? "") && c[i + 2] === ":") {
-        let close = c.indexOf("]", i);
-        if (close < 0) close = c.length;
-        field(c[i + 1], c.slice(i + 3, close).join(""));
-        v = currentVoice();
-        start(v);
-        if (v.lastLine >= 0 && v.lastLine !== line) v.items.push({ kind: "line" });
-        v.lastLine = line;
-        i = close + 1;
-        continue;
-      }
-      const barMatch = /^(\|\]|\|\||\[\||\|:|:\|:|:\||::|\|)/.exec(c.slice(i, i + 3).join(""));
-      if (barMatch) {
-        bar(v, barMatch[1]);
-        i += barMatch[1].length;
-        while (/[\d,-]/.test(c[i] ?? "")) i++;
-        continue;
-      }
-      if (ch === "[" && /\d/.test(c[i + 1] ?? "")) {
-        i++;
-        while (/[\d,-]/.test(c[i] ?? "")) i++;
-        continue;
-      }
-      if (ch === "(" && /[2-9]/.test(c[i + 1] ?? "")) {
-        const m = /^\((\d)(?::(\d*))?(?::(\d*))?/.exec(c.slice(i, i + 8).join(""))!;
-        const p = Number(m[1]);
-        const compound = v.meter !== null && v.meter[0] % 3 === 0 && v.meter[0] > 3;
-        const q = m[2] ? Number(m[2]) : ({ 2: 3, 3: 2, 4: 3, 6: 2, 8: 3 } as Record<number, number>)[p] ?? (compound ? 3 : 2);
-        const r = m[3] ? Number(m[3]) : p;
-        v.tuplet = { p, q, left: r, total: r };
-        i += m[0].length;
-        continue;
-      }
-      if (ch === "(") {
-        v.pending.slurs++;
-        v.pending.from ??= i;
-        i++;
-        continue;
-      }
-      if (ch === ")" || ch === "-") {
-        if (v.last) {
-          if (ch === ")") v.last.slurClose++;
-          else v.last.tie = true;
-        }
-        i++;
-        continue;
-      }
-      if (ch === ">" || ch === "<") {
-        let n = 0;
-        while (c[i + n] === ch) n++;
-        const long = frac(2 ** (n + 1) - 1, 2 ** n);
-        const short = frac(1, 2 ** n);
-        if (v.last) v.last.len = fracMul(v.last.len, ch === ">" ? long : short);
-        v.broken = ch === ">" ? short : long;
-        i += n;
-        continue;
-      }
-      if (ch === "{") {
-        const close = c.indexOf("}", i);
-        i = close < 0 ? c.length : close + 1;
-        continue;
-      }
-      if (ABC_SHORT_DECORATIONS[ch] !== undefined) {
-        v.pending.post.push(ABC_DECORATIONS[ABC_SHORT_DECORATIONS[ch]]);
-        v.pending.from ??= i;
-        i++;
-        continue;
-      }
-      if (ch === "[") {
-        const n = newNote();
-        n.chord = true;
-        let j = i + 1;
-        let inner: Frac | null = null;
-        while (j < c.length && c[j] !== "]") {
-          const p = pitchAt(c, j, v);
-          if (!p) {
-            j++;
-            continue;
-          }
-          const l = lengthAt(c, p.end);
-          inner ??= l.len;
-          let k = l.end;
-          while (c[k] === "-") {
-            n.tie = true;
-            k++;
-          }
-          n.pitches.push({ ly: p.ly, at: [line, j, l.end] });
-          j = k;
-        }
-        const l = lengthAt(c, j + 1);
-        n.len = fracMul(fracMul(unitOf(v), inner ?? [1, 1]), l.len);
-        const end = noteEnd(c, l.end, n);
-        if (n.pitches.length > 0) {
-          n.at.push([line, j, end]);
-          addNote(v, n, line, i, i + 1);
-        }
-        i = end;
-        continue;
-      }
-      const p = pitchAt(c, i, v);
-      if (p) {
-        const n = newNote();
-        const l = lengthAt(c, p.end);
-        n.pitches.push({ ly: p.ly, at: null });
-        n.len = fracMul(unitOf(v), l.len);
-        const end = noteEnd(c, l.end, n);
-        addNote(v, n, line, i, end);
-        i = end;
-        continue;
-      }
-      if (/[zxZX]/.test(ch)) {
-        const n = newNote();
-        const l = lengthAt(c, i + 1);
-        if (ch === "Z" || ch === "X") {
-          n.rest = "R";
-          n.bars = l.len[0];
-        } else {
-          n.rest = ch === "z" ? "r" : "s";
-          n.len = fracMul(unitOf(v), l.len);
-        }
-        const end = noteEnd(c, l.end, n);
-        addNote(v, n, line, i, end);
-        i = end;
-        continue;
-      }
-      i++;
-    }
-  };
-
-  // A `w:` line: the syllables sung to the notes of the music line above
-  // it, in order, rests left out. A space or `-` ends a syllable (`-`
-  // joining it to the next), `_` holds the last one over a note, `*`
-  // leaves a note without one; `~` is a space within a syllable.
-  const lyrics = (c: string[], line: number, from: number) => {
-    const v = currentVoice();
-    const verse = (v.verses[v.lyricLines++] ??= []);
-    let i = from;
-    while (i < c.length) {
-      const ch = c[i];
-      if (ch === "%") break;
-      if (ch === "_" || ch === "*") {
-        verse.push({ text: ch === "_" ? "_" : "\"\"", hyphen: false, at: null });
-        i++;
-        continue;
-      }
-      if (ch === " " || ch === "\t" || ch === "-" || ch === "|") {
-        i++;
-        continue;
-      }
-      let j = i;
-      let text = "";
-      while (j < c.length && !/[\s\-_*|%]/.test(c[j])) {
-        if (c[j] === "\\" && c[j + 1] === "-") {
-          text += "-";
-          j += 2;
-          continue;
-        }
-        text += c[j] === "~" ? " " : c[j];
-        j++;
-      }
-      verse.push({ text, hyphen: c[j] === "-", at: [line, i, j] });
-      i = j;
-    }
-  };
-
-  const lines = source.split("\n");
-  lines.forEach((raw, line) => {
-    const text = raw.replace(/\r$/, "");
-    const directive = /^%%(score|staves)\s+(.*)$/.exec(text);
-    if (directive) score = parseAbcScore(directive[2]);
-    if (/^\s*(%|$)/.test(text)) return;
-    const f = /^([A-Za-z]):(.*)$/.exec(text);
-    if (f?.[1] === "w") {
-      lyrics([...text], line, 2);
-      return;
-    }
-    if (f) {
-      field(f[1], f[2].replace(/%.*$/, ""));
-      return;
-    }
-    music([...text], line);
-  });
-  for (const v of voices.values()) closeBeams(v);
-
-  // The LilyPond: each staff of the score, each voice in it.
-  const out: string[] = [""];
-  const pos = (): [number, number] => [out.length - 1, [...out[out.length - 1]].length];
-  const write = (s: string) => {
-    const parts = s.split("\n");
-    out[out.length - 1] += parts[0];
-    out.push(...parts.slice(1));
-  };
-  const map: AbcTranslation["map"] = [];
-  const range = (a: [number, number], b: [number, number]): TextRange =>
-    ({ startLine: a[0], startChar: a[1], endLine: b[0], endChar: b[1] });
-
-  const writeNote = (v: AbcVoice, n: AbcNote) => {
-    if (n.tupletOpen) write(`\\tuplet ${n.tupletOpen} { `);
-    const from = pos();
-    const pitchAt: TextRange[][] = n.pitches.map(() => []);
-    const meter = v.meter ?? [4, 4];
-    const lengths = n.rest === "R" ? [`1*${meter[0] * n.bars}/${meter[1]}`] : lyLengths(n.len);
-    lengths.forEach((len, k) => {
-      const first = k === 0;
-      const last = k === lengths.length - 1;
-      if (!first) write(" ");
-      if (n.rest !== "") write(n.rest);
-      else if (n.chord) {
-        write("<");
-        n.pitches.forEach((p, j) => {
-          if (j > 0) write(" ");
-          const a = pos();
-          write(p.ly);
-          pitchAt[j].push(range(a, pos()));
-        });
-        write(">");
-      } else write(n.pitches[0].ly);
-      write(len);
-      if (n.rest === "" && (!last || n.tie)) write("~");
-      if (last) write(")".repeat(n.slurClose) + (n.beamClose ? "]" : ""));
-      if (first) write("(".repeat(n.slurOpen) + (n.beamOpen ? "[" : "") + n.post.join(""));
-    });
-    const whole = range(from, pos());
-    for (const at of n.at) map.push({ abc: at, ly: whole });
-    n.pitches.forEach((p, j) => {
-      if (p.at) for (const ly of pitchAt[j]) map.push({ abc: p.at, ly });
-    });
-    if (n.tupletClose) write(" }");
-    write(" ");
-  };
-
-  let tempo = global.tempo;
-  const names = new Map<AbcVoice, string>();
-  const writeVoice = (v: AbcVoice, nth: number, of: number) => {
-    start(v);
-    names.set(v, `fresh-voice-${names.size}`);
-    write(`\\new Voice = "${names.get(v)}" { `);
-    if (of > 1) write(`\\voice${["One", "Two", "Three", "Four"][nth] ?? "Four"} `);
-    write("\\autoBeamOff ");
-    if (v.clef) write(`\\clef "${v.clef}" `);
-    write(v.keyLy + " ");
-    if (v.meterLy) write(v.meterLy + " ");
-    if (v.meter && v.upbeat && v.upbeat[0] > 0 && fracCmp(v.upbeat, v.meter) < 0) {
-      write(`\\partial 1*${v.upbeat[0]}/${v.upbeat[1]} `);
-    }
-    if (tempo) {
-      write(tempo + " ");
-      tempo = "";
-    }
-    write("\n    ");
-    for (const it of v.items) {
-      if (it.kind === "note") writeNote(v, it);
-      else if (it.kind === "text") write(it.text + " ");
-      else write("\n    ");
-    }
-    write("}\n");
-  };
-  const writeStaff = (s: AbcStaff) => {
-    const vs = s.voices.map((id) => voice(id));
-    write("\\new Staff << ");
-    vs.forEach((v, k) => writeVoice(v, k, vs.length));
-    write(">>\n");
-    // Each verse under its staff, a syllable to a note: slurs, which ABC
-    // writes over notes that each have their own, don't merge notes.
-    for (const v of vs) {
-      for (const verse of v.verses) {
-        write(`\\new Lyrics \\with { \\override LyricHyphen.minimum-distance = #1.2 ` +
-          `\\override LyricSpace.minimum-distance = #1.6 } ` +
-          `\\lyricsto "${names.get(v)}" { \\set ignoreMelismata = ##t `);
-        for (const syl of verse) {
-          const a = pos();
-          write(syl.at ? lyString(syl.text) : syl.text);
-          if (syl.at) map.push({ abc: syl.at, ly: range(a, pos()) });
-          write(syl.hyphen ? " -- " : " ");
-        }
-        write("}\n");
-      }
-    }
-  };
-  const elements: AbcScoreElement[] = score ?? [...voices.keys()].map((id) => ({ voices: [id] }));
-  if (elements.length === 0) elements.push({ voices: [currentVoice().id] });
-  write("<<\n");
-  for (const e of elements) {
-    if ("group" in e) {
-      write(`\\new ${e.group} <<\n`);
-      e.staves.forEach(writeStaff);
-      write(">>\n");
-    } else writeStaff(e);
-  }
-  write(">>\n");
-  return { text: out.join("\n"), map };
-}
-
 /** The built-in `renderer_tools`, as the setting holds them. */
 const DEFAULT_TOOLS: Record<string, Record<string, unknown>> = {
   "termaid": { command: "termaid", args: ["{file}", "--width", "{width}"] },
@@ -1881,10 +1083,6 @@ function themeHex(key: "fg" | "bg" | "mark"): string {
   return key === "fg" ? "D4D4D4" : key === "bg" ? "1E1E1E" : "569CD6";
 }
 
-/** A stretch of a block's text: from line `startLine`, character
- * `startChar` up to (not including) line `endLine`, character `endChar`;
- * lines from 0, characters (code points) from 0. */
-type TextRange = { startLine: number; startChar: number; endLine: number; endChar: number };
 
 /** The text `tool` is given for a block whose text is `source`: its
  * template filled in, or the text as it is. `{selection}` is `marks`, where
@@ -1934,11 +1132,14 @@ function toolKey(kind: string, lang: string, t: NamedTool, input: string, width:
 
 /** The tool that draws a fenced block of `lang` here: the first of its
  * tools that hasn't failed on this text. A png tool draws a picture at most
- * `pictureWidth` columns wide, a text tool rows `textWidth` wide. */
-function fenceTool(lang: string, source: string, pictureWidth: number, textWidth: number): NamedTool | null {
+ * `pictureWidth` columns wide, showing `marks(t)` marked, a text tool rows
+ * `textWidth` wide. */
+function fenceTool(
+  lang: string, source: string, pictureWidth: number, textWidth: number, marks: (t: NamedTool) => TextRange[],
+): NamedTool | null {
   for (const t of toolsFor(lang)) {
     if (t.tool.output === "png") {
-      const input = toolInput(t.tool, lang, source, pictureWidth);
+      const input = toolInput(t.tool, lang, source, pictureWidth, marks(t));
       if (pictureCache.get(toolKey("block", lang, t, input, pictureWidth)) !== null) return t;
     } else if (t.tool.output === "text") {
       const input = toolInput(t.tool, lang, source, textWidth);
@@ -2100,7 +1301,10 @@ let deferred = false;
 const TOOL_TIMEOUT_MS = 15_000;
 
 // A new path for a command, or a new command: try it now.
-editor.on("config_changed", () => retryUnavailableCommands());
+editor.on("config_changed", () => {
+  retryUnavailableCommands();
+  stopUnusedLilypondSessions();
+});
 
 // The folder was trusted (or no longer is): the tools that waited for it run,
 // or the drawings they made give way to the blocks' text.
@@ -2645,7 +1849,17 @@ type LilyPondSession = {
   ready: Promise<boolean>;
   /** The drawings, one after another. */
   queue: Promise<unknown>;
+  /** Not ended: a drawing queued behind one that stopped it is drawn by the
+   * next session. */
+  alive: boolean;
 };
+
+/** How long LilyPond may take to start: the first run on a computer also
+ * builds its font cache. */
+const LILYPOND_START_TIMEOUT_MS = 90_000;
+
+/** A drawing the session ended before (`lilypondDraw`): asked for again. */
+class LilyPondSessionLost extends Error {}
 
 /** Running sessions by command line. */
 const lilypondSessions = new Map<string, LilyPondSession>();
@@ -2683,11 +1897,12 @@ function lilypondSession(t: NamedTool): LilyPondSession {
   }
   const session: LilyPondSession = {
     pid: handle.processId, handle, pending: "", said: "", nextId: 1, jobs: new Map(),
-    ready: Promise.resolve(false), queue: Promise.resolve(),
+    ready: Promise.resolve(false), queue: Promise.resolve(), alive: true,
   };
   lilypondSessions.set(key, session);
   lilypondSessionsByPid.set(session.pid, session);
   const exited = handle.result.then(() => {
+    session.alive = false;
     lilypondSessions.delete(key);
     lilypondSessionsByPid.delete(session.pid);
     for (const job of session.jobs.values()) job(false);
@@ -2699,7 +1914,7 @@ function lilypondSession(t: NamedTool): LilyPondSession {
       editor.writeProcessStdin(session.pid, LILYPOND_DRIVER);
     }),
     exited.then(() => false),
-    editor.delay(TOOL_TIMEOUT_MS).then(() => false),
+    editor.delay(LILYPOND_START_TIMEOUT_MS).then(() => false),
   ]);
   void session.ready.then((ok) => {
     if (!ok) void handle.kill();
@@ -2722,6 +1937,7 @@ async function lilypondDraw(t: NamedTool, dir: string, file: string, out: string
   }
   // One drawing at a time: each waits for the one before.
   const drawn = session.queue.then(() => {
+    if (!session.alive) return false;
     const id = session.nextId++;
     session.said = "";
     const finished = new Promise<boolean>((resolve) => session.jobs.set(id, resolve));
@@ -2736,7 +1952,20 @@ async function lilypondDraw(t: NamedTool, dir: string, file: string, out: string
     void session.handle.kill();
     throw new Error(`${t.tool.command} took over ${TOOL_TIMEOUT_MS} ms; stopped`);
   }
+  if (!ok && !session.alive) throw new LilyPondSessionLost(`${t.tool.command} ended before drawing it`);
   if (!ok) throw new Error(`${t.tool.command}: ${session.said.trim() || "no picture"}`);
+}
+
+/** The sessions of LilyPond command lines no tool has now (the tool
+ * changed or went), stopped. */
+function stopUnusedLilypondSessions(): void {
+  const used = new Set<string>();
+  for (const tool of toolTable().tools.values()) {
+    if (tool.server === "lilypond") used.add([tool.command, ...tool.args].join("\u0000"));
+  }
+  for (const [key, session] of lilypondSessions) {
+    if (!used.has(key)) void session.handle.kill();
+  }
 }
 
 /** Stops every LilyPond session (the folder is no longer trusted). */
@@ -2910,6 +2139,25 @@ function forgetPictures(): void {
   lastBlockPictures.clear();
 }
 
+/** Drawings asked for again after their LilyPond session ended under them
+ * (`LilyPondSessionLost`): only once, in case it is the drawing that ends it. */
+const lostOnce = new Set<string>();
+
+/** Room in the pictures cache for another: the oldest it holds let go of,
+ * but not the ones being drawn or a block's last picture (still shown, and
+ * shown again while its next is drawn). A picture that follows the cursor
+ * is drawn for each place it moves to, so the cache fills fast. */
+function makeRoomForPicture(): void {
+  if (pictureCache.size < PICTURE_CACHE_LIMIT) return;
+  const shown = new Set<Picture>(lastBlockPictures.values());
+  for (const [key, entry] of pictureCache) {
+    if (pictureCache.size < PICTURE_CACHE_LIMIT * 0.75) break;
+    if (entry instanceof Pending || (entry !== null && shown.has(entry))) continue;
+    if (entry !== null) editor.releaseProgramImage(entry.handle);
+    pictureCache.delete(key);
+  }
+}
+
 /** The pictures of image file `path` let go of, so the next drawing of
  * its lines captures it again. */
 function forgetPicturesOf(path: string): void {
@@ -3040,7 +2288,7 @@ function picture(bufferId: number, path: string, width: number): Picture | null 
   const key = [tool?.command ?? "", inProcess ? "in-process" : args.join("\u0001"), path, String(width)].join("\u0000");
   const hit = pictureCache.get(key);
   if (hit !== undefined) return hit instanceof Pending ? null : hit;
-  if (pictureCache.size >= PICTURE_CACHE_LIMIT) forgetPictures();
+  makeRoomForPicture();
   const request = new Pending();
   pictureCache.set(key, request);
   // No file there: no picture (asked before it is read or a program run on it).
@@ -3158,7 +2406,7 @@ async function drainPictureQueue(place: string): Promise<void> {
       const job = queue.next;
       queue.next = null;
       if (!job || pictureCache.has(job.key)) continue;
-      if (pictureCache.size >= PICTURE_CACHE_LIMIT) forgetPictures();
+      makeRoomForPicture();
       pictureCache.set(job.key, new Pending());
       running++;
       try {
@@ -3241,6 +2489,13 @@ function blockPicture(
           pictureCache.delete(key);
           noteNotRun(lang, e.command, e.message);
           if (toolsFor(lang).length > 0) editor.refreshLines(bufferId);
+        } else if (e instanceof LilyPondSessionLost && !lostOnce.has(key)) {
+          // The session ended under it, stopped by the drawing before it:
+          // asked for once more, from a new one.
+          if (lostOnce.size >= PICTURE_CACHE_LIMIT) lostOnce.clear();
+          lostOnce.add(key);
+          pictureCache.delete(key);
+          editor.refreshLines(bufferId);
         } else {
           pictureCache.set(key, null);
           if (hasLaterTool(lang, t)) editor.refreshLines(bufferId);
@@ -4972,9 +4227,11 @@ const SUBSCRIPTS: Record<string, string> = {
  * `V^4_3`, `x^{n+1}` or `a_i`, written on one row with Unicode's
  * superscript and subscript characters: `V⁴₃`, `xⁿ⁺¹`, `aᵢ`. Null when it
  * has anything else (a command, a fraction) or a script character with no
- * such form (Unicode has no superscript q, and few subscript letters).
+ * such form (Unicode has no superscript q, and few subscript letters),
+ * and when it has no script at all: such a formula is shown as written.
  */
 function unicodeScripts(formula: string): string | null {
+  if (!/[\^_]/.test(formula)) return null;
   let out = "";
   let i = 0;
   while (i < formula.length) {
@@ -7234,8 +6491,13 @@ editor.on("lines_changed", (data) => {
         }
       }
       const pictureWidth = Math.max(4, measure - sb.blockIndent);
+      // A picture that shows what the source pane's cursors are on is
+      // drawn again as they move (see the cursor_moved hook).
+      const follows = (c: NamedTool) => c.tool.template?.includes("{selection}") === true;
+      const marksFor = (c: NamedTool) =>
+        follows(c) ? sourcePaneMarks(data.buffer_id, sb.bodyLines, c.tool.translate === "abc") : [];
       const t = sb.kind === "fence"
-        ? fenceTool(sb.lang, source, pictureWidth, innerWidth)
+        ? fenceTool(sb.lang, source, pictureWidth, innerWidth, marksFor)
         : textTool("math", source, innerWidth);
       if (t) sb.toolName = commandName(t.tool.command);
       const place = [data.buffer_id, sb.lang, start].join("\u0000");
@@ -7262,11 +6524,8 @@ editor.on("lines_changed", (data) => {
           waitingRanges.push({ start, end });
           return false;
         }
-        // A picture that shows what the source pane's cursors are on is
-        // drawn again as they move (see the cursor_moved hook).
-        sb.follows = t.tool.template?.includes("{selection}") === true;
-        const marks = sb.follows ? sourcePaneMarks(data.buffer_id, sb.bodyLines, t.tool.translate === "abc") : [];
-        let drawn = blockPicture(sb.lang, t, source, pictureWidth, data.buffer_id, place, marks);
+        sb.follows = follows(t);
+        let drawn = blockPicture(sb.lang, t, source, pictureWidth, data.buffer_id, place, marksFor(t));
         if (drawn !== null) {
           lastBlockPictures.delete(place);
           lastBlockPictures.set(place, drawn);

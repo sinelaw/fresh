@@ -214,3 +214,8 @@ export interface DialectDocuments {
   /** Forget a buffer (closed). */
   forget(bufferId: number): void;
 }
+
+/** A stretch of a block's text: from line `startLine`, character
+ * `startChar` up to (not including) line `endLine`, character `endChar`;
+ * lines from 0, characters (code points) from 0. */
+export type TextRange = { startLine: number; startChar: number; endLine: number; endChar: number };
