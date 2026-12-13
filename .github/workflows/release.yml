@@ -629,7 +629,6 @@ jobs:
             artifacts/*.rpm artifacts/*.rpm.sha256
             artifacts/*.flatpak artifacts/*.flatpak.sha256
             artifacts/*.AppImage artifacts/*.AppImage.sha256
-            artifacts/*.pkg artifacts/*.pkg.sha256
             # fresh-gui-<target>.exe and the fresh-gui-<version>-x86_64-setup.exe installer.
             artifacts/fresh-gui-*.exe artifacts/fresh-gui-*.exe.sha256
             artifacts/*.dmg artifacts/*.dmg.sha256

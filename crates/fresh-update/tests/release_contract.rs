@@ -99,10 +99,10 @@ fn workflow_dir() -> Option<PathBuf> {
     dir.join("release.yml").is_file().then_some(dir)
 }
 
-/// Does Fresh.app ask for the bundle zip the macOS job publishes, with its
+/// Does Fresh.app ask for the .dmg the macOS job publishes, with its
 /// sidecar, and does that job seal the receipt that turns the update on?
 #[test]
-fn the_macos_app_zip_is_the_one_gui_builds_publishes() {
+fn the_macos_dmg_is_the_one_gui_builds_publishes() {
     let Some(workflows) = workflow_dir() else {
         eprintln!("skipping: no .github/workflows (not a source checkout)");
         return;
@@ -112,12 +112,12 @@ fn the_macos_app_zip_is_the_one_gui_builds_publishes() {
     // The workflow spells the version `${VERSION}`; the engine fills it in.
     let built = fresh_update::macos_app::asset_name("${VERSION}");
     assert!(
-        gui.contains(&format!("APPZIP=\"{built}\"")),
+        gui.contains(&format!("DMG=\"{built}\"")),
         "the engine asks for `{built}`, but gui-builds.yml does not build it"
     );
     assert!(
-        gui.contains("shasum -a 256 \"$APPZIP\" > \"$APPZIP.sha256\""),
-        "gui-builds.yml publishes the .app.zip without its .sha256 sidecar; \
+        gui.contains("shasum -a 256 \"$DMG\" > \"$DMG.sha256\""),
+        "gui-builds.yml publishes the .dmg without its .sha256 sidecar; \
          verification is fail-closed, so the update would abort"
     );
     assert!(

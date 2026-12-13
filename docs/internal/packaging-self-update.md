@@ -425,7 +425,7 @@ that runs.
 | `npm` | Toolchain | `npm update -g {npm_pkg}` |
 | `mise` | Toolchain | `mise upgrade github:sinelaw/fresh` (the tool ref, not `fresh`) |
 | `appimage` | SelfContained | fetch `.AppImage`, verify, replace file |
-| `macos-app` | SelfContained | fetch `fresh-gui-<v>-universal.app.zip`, verify, check signer/Gatekeeper/version, swap the bundle (§8) |
+| `macos-app` | SelfContained | fetch `fresh-gui-<v>-universal.dmg` (the one macOS download), verify, copy the app off it, check signer/Gatekeeper/version, swap the bundle (§8) |
 | `tarball` | SelfContained | fetch archive, verify, atomic binary swap |
 | `source` | Manual | `git pull && cargo install --path …` (note) |
 | `unknown` | Manual | open releases page |
@@ -659,7 +659,9 @@ their own binary. Flow implemented in `services::self_update`:
 
 **macOS `Fresh.app` (`macos-app`, `fresh-update::macos_app`).** The unit is the
 whole signed bundle, never the binary inside it (the signature seals every
-file). After the checksum and attestation checks above, the unpacked bundle
+file). It comes from the release `.dmg`, the only macOS download (attached
+read-only with `-nobrowse`, the app copied off with `ditto`, always detached).
+After the checksum and attestation checks above, the copied bundle
 must pass `codesign --verify --deep --strict`, carry the *running* app's Team
 ID (the check that does not depend on GitHub: only the holder of the
 Developer ID certificate can pass it), be accepted by `spctl --assess`
@@ -668,7 +670,7 @@ announced version. It is unpacked next to the installed bundle and exchanged
 with `renamex_np(RENAME_SWAP)`, so the path always holds a complete signed
 app; volumes without the swap get two renames with rollback. Before
 downloading, the bundle's folder must be writable and the bundle owned by the
-user (a `.pkg` install is root's: it is told to install the same way), and an
+user (an app another account installed is left alone, with a message), and an
 App Translocation path is told to move to Applications first. Only signed and
 notarized builds carry the receipt; the cask says `auto_updates true` for
 those, so `brew upgrade` leaves them to the app.
@@ -892,8 +894,9 @@ test-only surface: it overrides the download base and nothing else.
   worst it points the user at the genuine latest release.
 - **macOS Gatekeeper / notarization:** a self-swapped binary inherits the
   quarantine attribute of the download. The engine strips `com.apple.quarantine`
-  from the freshly downloaded, checksum-verified artifact; for the signed GUI
-  `.pkg` path we stay Delegated (installer package), never self-swap.
+  from the freshly downloaded, checksum-verified artifact. The GUI ships one
+  macOS package, the drag-to-Applications `.dmg` (no `.pkg`), and a signed,
+  notarized `Fresh.app` swaps its whole bundle from it (`macos-app`, §8).
 - **Windows Authenticode:** self-swap preserves the signed `.exe` from the
   release (we don't re-sign locally); SmartScreen reputation carries over from
   the release artifact.

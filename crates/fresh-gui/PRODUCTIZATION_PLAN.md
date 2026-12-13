@@ -292,12 +292,12 @@ natively on Apple Silicon and Intel.
 Pre-requisites (one-time, owner-action):
 
 - Apple Developer Program enrollment (~$99/yr).
-- Generate a `Developer ID Application` certificate and a `Developer ID
-  Installer` certificate; export both as `.p12`.
+- Generate a `Developer ID Application` certificate and export it as a
+  `.p12`. (No `Developer ID Installer` certificate: that signs `.pkg`
+  installers, and the app ships only as a `.dmg`, see §2.4.)
 - Store as GitHub Actions repository secrets:
   `APPLE_CERT_P12_BASE64`, `APPLE_CERT_PASSWORD`,
-  `APPLE_INSTALLER_CERT_P12_BASE64`, `APPLE_INSTALLER_CERT_PASSWORD`,
-  `APPLE_TEAM_ID`, `APPLE_API_KEY_ID`, `APPLE_API_ISSUER_ID`,
+  `APPLE_API_KEY_ID`, `APPLE_API_ISSUER_ID`,
   `APPLE_API_KEY_P8_BASE64` (for `notarytool`'s App Store Connect API auth —
   preferred over an app-specific password).
 
@@ -366,8 +366,11 @@ drag-to-Applications layout. Add `create-dmg` (Homebrew) or
 - Output: `Fresh-${VERSION}-universal.dmg` as the headline macOS download.
 
 **Status:** done in `gui-builds.yml` (`package-macos-universal`): one
-universal `Fresh.app`, shipped as `fresh-gui-VERSION-universal.dmg`
-and `fresh-gui-universal-VERSION.pkg` (the per-arch `.pkg`s are gone).
+universal `Fresh.app`, shipped as `fresh-gui-VERSION-universal.dmg`, the
+only macOS package. The `.pkg` is gone: it asked for an administrator
+password, installed an app owned by root that could not update itself, and is
+not what most Mac apps downloaded from the web ship. The Homebrew cask
+installs the same `.dmg`, and the app updates itself from it (§6).
 Developer ID signing, notarization and stapling (`resources/macos/notarize.sh`)
 run when the §2.1 secrets are set; without them the job ad-hoc signs and
 warns. The DMG has no background image yet. The bundle's executable is
@@ -684,7 +687,8 @@ v(N+1) shipping, and one click installs it.
 **Status (macOS):** done through the editor's existing updater rather than a
 separate manifest: a signed, notarized `Fresh.app` carries a `macos-app`
 receipt in `Contents/Resources/`, finds the new release through the same feed
-as the terminal editor, downloads `fresh-gui-<version>-universal.app.zip`,
+as the terminal editor, downloads `fresh-gui-<version>-universal.dmg` (the
+same file users install from) and copies the app off it,
 verifies its checksum and GitHub release attestation, then requires the same
 Developer ID Team ID as the running app, Gatekeeper acceptance, and the
 announced version before swapping the bundle atomically

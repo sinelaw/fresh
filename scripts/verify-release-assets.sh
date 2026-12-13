@@ -34,9 +34,9 @@ API="https://api.github.com/repos/$REPO"
 # but never installed by it, so a problem there is a printed command that
 # fails rather than a broken update.
 ARCHIVE_RE='^fresh-editor-(x86_64|aarch64|i686|armv7|riscv64)-[a-z0-9_]+-[a-z0-9_]+(-[a-z0-9_]+)?\.(tar\.gz|tar\.xz|zip)$'
-# Fresh.app updates itself from the whole signed bundle,
-# `fresh-gui-<version>-universal.app.zip` (fresh-update's `macos_app`).
-APP_ZIP_RE='^fresh-gui-[0-9][^/]*-universal\.app\.zip$'
+# Fresh.app updates itself from the one macOS download, the signed bundle on
+# `fresh-gui-<version>-universal.dmg` (fresh-update's `macos_app`).
+APP_DMG_RE='^fresh-gui-[0-9][^/]*-universal\.dmg$'
 
 # The default Linux install. If this one is missing or unattested, the channel
 # this project points most users at cannot update itself.
@@ -59,7 +59,7 @@ try:
 except Exception:
     sys.exit('  FAIL: release metadata for this tag was not valid JSON')
 for a in rel.get('assets',[]):
-    if re.match(r'''$ARCHIVE_RE''', a['name']) or re.match(r'''$APP_ZIP_RE''', a['name']):
+    if re.match(r'''$ARCHIVE_RE''', a['name']) or re.match(r'''$APP_DMG_RE''', a['name']):
         print(a['name'])
 ")"
 
@@ -70,8 +70,8 @@ if ! grep -qx "$REQUIRED" <<<"$assets"; then
   exit 1
 fi
 
-if ! grep -qE "$APP_ZIP_RE" <<<"$assets"; then
-  echo "  FAIL: no fresh-gui-<version>-universal.app.zip — Fresh.app cannot update itself"
+if ! grep -qE "$APP_DMG_RE" <<<"$assets"; then
+  echo "  FAIL: no fresh-gui-<version>-universal.dmg — Fresh.app cannot update itself"
   exit 1
 fi
 dl="https://github.com/$REPO/releases/download/$TAG"

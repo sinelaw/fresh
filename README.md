@@ -331,15 +331,14 @@ Or download it for your platform from the
   Fresh" to Explorer's right-click menu, and installs updates in place.
   Uninstall it from **Settings → Apps**. Silent install:
   `fresh-gui-VERSION-x86_64-setup.exe /VERYSILENT /CURRENTUSER`.
-- **macOS:** open the `.dmg` and drag **Fresh** onto **Applications**. A
-  `fresh-gui-universal-VERSION.pkg` installer is also available. With the
-  cask, `fresh-gui` also opens it from a terminal.
+- **macOS:** open the `.dmg` and drag **Fresh** onto **Applications**. With
+  the cask, `fresh-gui` also opens it from a terminal.
 - **Linux:** `chmod +x fresh-gui-*.AppImage`, then run it.
 
 On macOS, a signed release updates itself: when a new version is out, Fresh
 offers it, checks that the download is signed by the same developer and
 notarized by Apple, and replaces Fresh.app in place (installed with the cask
-too; with the `.pkg`, install the new `.pkg`). Elsewhere, update by installing
+too). Elsewhere, update by installing
 a newer release over the old one, or with your package manager. If macOS says Fresh
 "cannot be opened because Apple cannot check it", or Windows SmartScreen says
 it "protected your PC", the build you downloaded is not code-signed. On macOS,

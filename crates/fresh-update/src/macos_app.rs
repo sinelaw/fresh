@@ -2,16 +2,19 @@
 //!
 //! The unit of an update here is the whole signed bundle, never the binary
 //! inside it: a bundle's signature seals every file in it, so swapping only
-//! `Contents/MacOS/fresh-gui` would leave an app macOS refuses to open. The
-//! release publishes the notarized, stapled bundle as
-//! `fresh-gui-<version>-universal.app.zip` (made with `ditto`, which keeps the
-//! signature intact), and this replaces the installed bundle with it.
+//! `Contents/MacOS/fresh-gui` would leave an app macOS refuses to open.
+//!
+//! The update comes from the one macOS download there is, the release's
+//! `fresh-gui-<version>-universal.dmg`, the same file a user drags Fresh from
+//! (and the Homebrew cask installs). It is attached read-only and out of
+//! Finder's sight, and the app is copied off it with `ditto`, which keeps the
+//! signature intact — the way Sparkle-based apps update from a `.dmg`.
 //!
 //! # What is checked before anything is replaced
 //!
-//! The engine has already checked the zip against its `.sha256` sidecar and
+//! The engine has already checked the `.dmg` against its `.sha256` sidecar and
 //! GitHub's release attestation (see `engine::fetch_and_verify`). Then, on the
-//! unpacked bundle:
+//! copied bundle:
 //!
 //! 1. `codesign --verify --deep --strict`: every file is the one that was
 //!    signed.
@@ -37,9 +40,9 @@
 
 use std::path::{Path, PathBuf};
 
-/// The release asset carrying the bundle for `version`.
+/// The release asset carrying the bundle for `version`: the `.dmg`.
 pub fn asset_name(version: &str) -> String {
-    format!("fresh-gui-{version}-universal.app.zip")
+    format!("fresh-gui-{version}-universal.dmg")
 }
 
 /// The installed bundle being updated.
@@ -103,22 +106,24 @@ pub fn parse_team_id(codesign_output: &str) -> Option<String> {
         .map(str::to_string)
 }
 
-/// The single `.app` directory a release zip unpacks to.
+/// The single `.app` directory in a mounted release `.dmg` (which also holds a
+/// link to `/Applications`, a symlink and so not a directory entry we take).
 pub fn find_unpacked_app(dir: &Path) -> Result<PathBuf, String> {
     let mut apps = std::fs::read_dir(dir)
         .map_err(|e| format!("read {}: {e}", dir.display()))?
         .filter_map(Result::ok)
         .map(|e| e.path())
         .filter(|p| {
-            p.is_dir()
+            !p.is_symlink()
+                && p.is_dir()
                 && p.extension()
                     .is_some_and(|ext| ext.eq_ignore_ascii_case("app"))
         });
     match (apps.next(), apps.next()) {
         (Some(app), None) => Ok(app),
-        (None, _) => Err("the downloaded archive holds no .app bundle".to_string()),
+        (None, _) => Err("the downloaded disk image holds no .app bundle".to_string()),
         (Some(_), Some(_)) => {
-            Err("the downloaded archive holds more than one .app bundle".to_string())
+            Err("the downloaded disk image holds more than one .app bundle".to_string())
         }
     }
 }
@@ -183,8 +188,8 @@ pub struct BundleFacts {
 
 /// Check that the bundle can be replaced where it is, before downloading
 /// anything: its folder must be writable by this user and the bundle must be
-/// theirs. The `.pkg` installer and a copy made by another account install it
-/// as someone else, and the swap would leave their files behind.
+/// theirs: a copy another account installed would be left half-replaced,
+/// since its files cannot be removed by this user.
 #[cfg(unix)]
 pub fn check_replaceable(bundle: &Bundle) -> Result<(), String> {
     use std::os::unix::ffi::OsStrExt;
@@ -209,10 +214,9 @@ pub fn check_replaceable(bundle: &Bundle) -> Result<(), String> {
     let me = unsafe { libc::geteuid() };
     if meta.uid() != me {
         return Err(format!(
-            "{} belongs to another user (it was installed by the .pkg installer or \
-             another account), so this user cannot replace it. Install the new version \
-             the same way, or remove it and drag Fresh from the .dmg into Applications \
-             to let it update itself.",
+            "{} belongs to another user, so this user cannot replace it. Ask them to \
+             update it, or remove it and drag Fresh from the new .dmg into Applications \
+             yourself.",
             bundle.path.display()
         ));
     }
@@ -224,12 +228,12 @@ pub fn check_replaceable(_bundle: &Bundle) -> Result<(), String> {
     Err("Fresh.app updates only run on macOS".to_string())
 }
 
-/// Unpack `zip`, check the bundle in it (see the module note) and swap it in
-/// for `bundle`.
+/// Copy the app off `dmg`, check it (see the module note) and swap it in for
+/// `bundle`.
 #[cfg(target_os = "macos")]
-pub fn install(bundle: &Bundle, zip: &[u8], version: &str) -> Result<(), String> {
+pub fn install(bundle: &Bundle, dmg: &[u8], version: &str) -> Result<(), String> {
     let installed = facts(&bundle.path)?;
-    // Decided before any work, so an unsigned copy does not unpack a zip it
+    // Decided before any work, so an unsigned copy does not mount an image it
     // can never accept.
     if installed.team_id.is_none() {
         return Err(
@@ -238,20 +242,23 @@ pub fn install(bundle: &Bundle, zip: &[u8], version: &str) -> Result<(), String>
     }
 
     let work = crate::staging::ephemeral_in(bundle.parent())?;
-    let archive = work.path().join("update.zip");
-    std::fs::write(&archive, zip).map_err(|e| format!("write {}: {e}", archive.display()))?;
-    let unpacked = work.path().join("unpacked");
-    run(
-        "/usr/bin/ditto",
-        &[
-            "-x".as_ref(),
-            "-k".as_ref(),
-            archive.as_os_str(),
-            unpacked.as_os_str(),
-        ],
-    )
-    .map_err(|e| format!("unpacking the update failed: {e}"))?;
-    let candidate = find_unpacked_app(&unpacked)?;
+    let image = work.path().join("update.dmg");
+    std::fs::write(&image, dmg).map_err(|e| format!("write {}: {e}", image.display()))?;
+    let candidate = {
+        let mounted = Mounted::attach(&image, &work.path().join("mnt"))?;
+        let on_image = find_unpacked_app(&mounted.point)?;
+        let name = on_image
+            .file_name()
+            .ok_or_else(|| "the app on the disk image has no name".to_string())?;
+        let copied = work.path().join("unpacked").join(name);
+        run(
+            "/usr/bin/ditto",
+            &[on_image.as_os_str(), copied.as_os_str()],
+        )
+        .map_err(|e| format!("copying the app off the disk image failed: {e}"))?;
+        copied
+        // `mounted` is detached here, whatever happened above.
+    };
 
     println!("Verifying the app's signature ...");
     run(
@@ -288,8 +295,57 @@ pub fn install(bundle: &Bundle, zip: &[u8], version: &str) -> Result<(), String>
 }
 
 #[cfg(not(target_os = "macos"))]
-pub fn install(_bundle: &Bundle, _zip: &[u8], _version: &str) -> Result<(), String> {
+pub fn install(_bundle: &Bundle, _dmg: &[u8], _version: &str) -> Result<(), String> {
     Err("Fresh.app updates only run on macOS".to_string())
+}
+
+/// A disk image attached for the length of this value: read-only, at a mount
+/// point inside the private staging directory, not shown in Finder, and never
+/// opened by it. Detached on drop, forcibly if it is busy, so an error part
+/// way through does not leave a "Fresh" volume on the user's desktop.
+#[cfg(target_os = "macos")]
+struct Mounted {
+    point: PathBuf,
+}
+
+#[cfg(target_os = "macos")]
+impl Mounted {
+    fn attach(image: &Path, point: &Path) -> Result<Mounted, String> {
+        std::fs::create_dir(point).map_err(|e| format!("create {}: {e}", point.display()))?;
+        run(
+            "/usr/bin/hdiutil",
+            &[
+                "attach".as_ref(),
+                "-readonly".as_ref(),
+                "-nobrowse".as_ref(),
+                "-noautoopen".as_ref(),
+                "-mountpoint".as_ref(),
+                point.as_os_str(),
+                image.as_os_str(),
+            ],
+        )
+        .map_err(|e| format!("could not open the downloaded disk image: {e}"))?;
+        Ok(Mounted {
+            point: point.to_path_buf(),
+        })
+    }
+}
+
+#[cfg(target_os = "macos")]
+impl Drop for Mounted {
+    fn drop(&mut self) {
+        let detach = |force: bool| {
+            let mut cmd = std::process::Command::new("/usr/bin/hdiutil");
+            cmd.arg("detach").arg(&self.point);
+            if force {
+                cmd.arg("-force");
+            }
+            cmd.output().is_ok_and(|o| o.status.success())
+        };
+        if !detach(false) && !detach(true) {
+            tracing::warn!(point = %self.point.display(), "could not detach the update disk image");
+        }
+    }
 }
 
 /// Signer, identifier and version of the bundle at `app`.
@@ -378,8 +434,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_asset_is_the_universal_app_zip() {
-        assert_eq!(asset_name("0.5.12"), "fresh-gui-0.5.12-universal.app.zip");
+    fn the_asset_is_the_one_macos_download_the_dmg() {
+        assert_eq!(asset_name("0.5.12"), "fresh-gui-0.5.12-universal.dmg");
     }
 
     #[test]
@@ -451,9 +507,22 @@ mod tests {
     }
 
     #[test]
-    fn the_zip_must_hold_exactly_one_app() {
+    fn the_image_must_hold_exactly_one_app() {
         let dir = tempfile::tempdir().unwrap();
         assert!(find_unpacked_app(dir.path()).is_err());
+        // The .dmg's drag target, and a symlinked app, are never taken for it.
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink("/Applications", dir.path().join("Applications")).unwrap();
+            let elsewhere = tempfile::tempdir().unwrap();
+            std::fs::create_dir(elsewhere.path().join("Real.app")).unwrap();
+            std::os::unix::fs::symlink(
+                elsewhere.path().join("Real.app"),
+                dir.path().join("Link.app"),
+            )
+            .unwrap();
+            assert!(find_unpacked_app(dir.path()).is_err());
+        }
         std::fs::create_dir(dir.path().join("Fresh.app")).unwrap();
         assert_eq!(
             find_unpacked_app(dir.path()).unwrap(),

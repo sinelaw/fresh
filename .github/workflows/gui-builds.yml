@@ -6,9 +6,10 @@
 #   Windows  fresh-gui-<version>-x86_64-setup.exe     installer
 #            fresh-gui-x86_64-pc-windows-msvc.zip     portable (+ console launcher)
 #            fresh-gui-x86_64-pc-windows-msvc.exe     bare exe
-#   macOS    fresh-gui-<version>-universal.dmg        drag to Applications
-#            fresh-gui-universal-<version>.pkg        installer
-#            fresh-gui-<version>-universal.app.zip    what Fresh.app updates itself from
+#   macOS    fresh-gui-<version>-universal.dmg        drag to Applications (the only
+#                                                     macOS download: the Homebrew
+#                                                     cask installs it, and Fresh.app
+#                                                     updates itself from it)
 #   Linux    fresh-gui-<version>-<arch>.AppImage
 #            fresh-gui-<target>.tar.xz                binary, desktop entry, icons
 #                                                     (the AUR fresh-gui-bin source)
@@ -22,8 +23,6 @@
 #     AZURE_TS_ENDPOINT, AZURE_TS_ACCOUNT, AZURE_TS_PROFILE
 #   macOS (Developer ID, then notarization with an App Store Connect API key):
 #     APPLE_CERT_P12_BASE64, APPLE_CERT_PASSWORD            Developer ID Application
-#     APPLE_INSTALLER_CERT_P12_BASE64, APPLE_INSTALLER_CERT_PASSWORD
-#                                                           Developer ID Installer (.pkg)
 #     APPLE_API_KEY_P8_BASE64, APPLE_API_KEY_ID, APPLE_API_ISSUER_ID
 # See crates/fresh-gui/PRODUCTIZATION_PLAN.md, phases 2 and 3.
 
@@ -378,7 +377,9 @@ jobs:
   # ────────────────────────────────────────────────────────────────────────
   # macOS — one universal Fresh.app (Intel + Apple Silicon), signed and
   # notarized when the APPLE_* secrets are set, shipped as a drag-to-
-  # Applications .dmg and as a .pkg installer.
+  # Applications .dmg: the one macOS package, as for most Mac apps
+  # downloaded from the web. No installer wizard, no admin password, and the
+  # app belongs to the user who dragged it, so it can update itself.
   # ────────────────────────────────────────────────────────────────────────
   package-macos-universal:
     needs: build-gui
@@ -439,8 +440,6 @@ jobs:
         env:
           APPLE_CERT_P12_BASE64: ${{ secrets.APPLE_CERT_P12_BASE64 }}
           APPLE_CERT_PASSWORD: ${{ secrets.APPLE_CERT_PASSWORD }}
-          APPLE_INSTALLER_CERT_P12_BASE64: ${{ secrets.APPLE_INSTALLER_CERT_P12_BASE64 }}
-          APPLE_INSTALLER_CERT_PASSWORD: ${{ secrets.APPLE_INSTALLER_CERT_PASSWORD }}
         run: |
           # A throwaway keychain, deleted at the end of the job.
           keychain="$RUNNER_TEMP/fresh-signing.keychain-db"
@@ -454,14 +453,11 @@ jobs:
             local p12="$RUNNER_TEMP/cert.p12"
             printf '%s' "$1" | base64 --decode > "$p12"
             security import "$p12" -k "$keychain" -P "$2" -f pkcs12 \
-              -T /usr/bin/codesign -T /usr/bin/pkgbuild -T /usr/bin/productsign
+              -T /usr/bin/codesign
             rm -f "$p12"
           }
           import_p12 "$APPLE_CERT_P12_BASE64" "$APPLE_CERT_PASSWORD"
-          if [ -n "$APPLE_INSTALLER_CERT_P12_BASE64" ]; then
-            import_p12 "$APPLE_INSTALLER_CERT_P12_BASE64" "$APPLE_INSTALLER_CERT_PASSWORD"
-          fi
-          security set-key-partition-list -S apple-tool:,apple:,codesign:,productsign: \
+          security set-key-partition-list -S apple-tool:,apple:,codesign: \
             -s -k "$kpw" "$keychain" > /dev/null
           # Search the new keychain too, ahead of the runner's own.
           security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
@@ -469,13 +465,11 @@ jobs:
           identities=$(security find-identity -v "$keychain")
           echo "$identities"
           app_id=$(echo "$identities" | sed -n 's/.*"\(Developer ID Application: .*\)"$/\1/p' | head -1)
-          installer_id=$(echo "$identities" | sed -n 's/.*"\(Developer ID Installer: .*\)"$/\1/p' | head -1)
           if [ -z "$app_id" ]; then
             echo "::error::APPLE_CERT_P12_BASE64 holds no 'Developer ID Application' identity"
             exit 1
           fi
           echo "APP_SIGN_ID=$app_id" >> "$GITHUB_ENV"
-          echo "INSTALLER_SIGN_ID=$installer_id" >> "$GITHUB_ENV"
 
       - name: Sign .app
         run: |
@@ -511,42 +505,10 @@ jobs:
           ditto -c -k --keepParent Fresh.app "$RUNNER_TEMP/Fresh.zip"
           crates/fresh-gui/resources/macos/notarize.sh "$RUNNER_TEMP/Fresh.zip" Fresh.app
 
-      - name: Build .pkg, .dmg and .app.zip
+      - name: Build .dmg
         run: |
-          PKG="fresh-gui-universal-${VERSION}.pkg"
           DMG="fresh-gui-${VERSION}-universal.dmg"
-          APPZIP="fresh-gui-${VERSION}-universal.app.zip"
-          echo "PKG=$PKG" >> "$GITHUB_ENV"
           echo "DMG=$DMG" >> "$GITHUB_ENV"
-          echo "APPZIP=$APPZIP" >> "$GITHUB_ENV"
-
-          # What an installed Fresh.app downloads to update itself: the signed,
-          # stapled bundle, zipped by ditto, which keeps the signature intact.
-          ditto -c -k --keepParent Fresh.app "$APPZIP"
-
-          # ditto, not cp: it copies the signed bundle exactly, extended
-          # attributes and all.
-          mkdir -p pkg-root/Applications
-          ditto Fresh.app pkg-root/Applications/Fresh.app
-          # Install to /Applications, always: by default pkgbuild marks the
-          # bundle relocatable, and Installer then "upgrades" whatever other
-          # Fresh.app Spotlight finds, wherever it is.
-          pkgbuild --analyze --root pkg-root component.plist
-          plutil -replace 0.BundleIsRelocatable -bool NO component.plist
-          sign=()
-          if [ -n "${INSTALLER_SIGN_ID:-}" ]; then
-            sign=(--sign "$INSTALLER_SIGN_ID" --timestamp)
-          elif [ -n "${APP_SIGN_ID:-}" ]; then
-            echo "::warning::No APPLE_INSTALLER_CERT_P12_BASE64 secret: the .pkg is unsigned and not notarized (the .dmg is)."
-          fi
-          pkgbuild \
-            --root pkg-root \
-            --component-plist component.plist \
-            --identifier dev.getfresh.Fresh \
-            --version "${VERSION}" \
-            --install-location / \
-            ${sign[@]+"${sign[@]}"} \
-            "$PKG"
 
           # The .dmg: Fresh.app next to a link to /Applications to drag it onto.
           mkdir -p dmg-root
@@ -565,21 +527,18 @@ jobs:
             codesign --force --timestamp --sign "$APP_SIGN_ID" "$DMG"
           fi
 
-      - name: Notarize .dmg and .pkg
+      - name: Notarize .dmg
         if: env.MACOS_NOTARIZING == 'true'
         env:
           APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
           APPLE_API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
-        run: |
-          crates/fresh-gui/resources/macos/notarize.sh "$DMG"
-          if [ -n "${INSTALLER_SIGN_ID:-}" ]; then
-            crates/fresh-gui/resources/macos/notarize.sh "$PKG"
-          fi
+        run: crates/fresh-gui/resources/macos/notarize.sh "$DMG"
 
       # What a user gets: a universal app that runs, inside a .dmg laid out
-      # for dragging, and a .pkg that installs it to /Applications — and, when
-      # signed, all three accepted by Gatekeeper.
-      - name: Verify packages
+      # for dragging, both accepted by Gatekeeper when signed. The same .dmg is
+      # what Fresh.app updates itself from (fresh-update's `macos_app`), so the
+      # app on it is checked the way the updater checks it.
+      - name: Verify the .dmg
         run: |
           # Captured first: `grep -q` quitting early would SIGPIPE the producer,
           # and pipefail would turn that into a failure.
@@ -597,25 +556,18 @@ jobs:
           codesign --verify --deep --strict "$mnt/Fresh.app"
           "$mnt/Fresh.app/Contents/MacOS/fresh-gui" --version
 
-          payload=$(pkgutil --payload-files "$PKG")
-          grep -qxE '(\./)?Applications/Fresh\.app/Contents/MacOS/fresh-gui' <<<"$payload" \
-            || { echo "::error::the .pkg does not install Fresh.app to /Applications"; echo "$payload" | head -20; exit 1; }
-
-          # The self-update payload unpacks to the same signed bundle.
-          unz="$RUNNER_TEMP/fresh-appzip"
-          rm -rf "$unz" && mkdir -p "$unz"
-          ditto -x -k "$APPZIP" "$unz"
-          codesign --verify --deep --strict "$unz/Fresh.app"
-          test "$(plutil -extract CFBundleShortVersionString raw -o - "$unz/Fresh.app/Contents/Info.plist")" = "$VERSION" \
-            || { echo "::error::the .app.zip is not version $VERSION"; exit 1; }
+          test "$(plutil -extract CFBundleShortVersionString raw -o - "$mnt/Fresh.app/Contents/Info.plist")" = "$VERSION" \
+            || { echo "::error::the app on the .dmg is not version $VERSION"; exit 1; }
 
           if [ "$MACOS_NOTARIZING" = true ]; then
-            spctl --assess --type execute -vv "$unz/Fresh.app"
+            spctl --assess --type execute -vv "$mnt/Fresh.app"
+            spctl --assess --type open --context context:primary-signature -vv "$DMG"
+            xcrun stapler validate "$DMG"
             # Started from the bundle, or through a symlink the way the
             # Homebrew cask links it, the app finds its sealed receipt and
             # knows it can update itself.
-            ln -sf "$unz/Fresh.app/Contents/MacOS/fresh-gui" "$RUNNER_TEMP/fresh-gui"
-            for exe in "$unz/Fresh.app/Contents/MacOS/fresh-gui" "$RUNNER_TEMP/fresh-gui"; do
+            ln -sf "$mnt/Fresh.app/Contents/MacOS/fresh-gui" "$RUNNER_TEMP/fresh-gui"
+            for exe in "$mnt/Fresh.app/Contents/MacOS/fresh-gui" "$RUNNER_TEMP/fresh-gui"; do
               paths=$("$exe" --cmd config paths)
               echo "$paths"
               grep -qE '^install channel: +.*\(macos-app\)$' <<<"$paths" \
@@ -625,36 +577,19 @@ jobs:
             done
           fi
 
-          if [ "$MACOS_NOTARIZING" = true ]; then
-            spctl --assess --type execute -vv "$mnt/Fresh.app"
-            spctl --assess --type open --context context:primary-signature -vv "$DMG"
-            xcrun stapler validate "$DMG"
-            if [ -n "${INSTALLER_SIGN_ID:-}" ]; then
-              pkgutil --check-signature "$PKG"
-              spctl --assess --type install -vv "$PKG"
-              xcrun stapler validate "$PKG"
-            fi
-          fi
-
       # After stapling, which rewrites the files.
-      - name: Checksums
+      - name: Checksum
         run: |
-          shasum -a 256 "$PKG" > "$PKG.sha256"
           shasum -a 256 "$DMG" > "$DMG.sha256"
-          shasum -a 256 "$APPZIP" > "$APPZIP.sha256"
-          cat "$PKG.sha256" "$DMG.sha256" "$APPZIP.sha256"
+          cat "$DMG.sha256"
 
       - name: Upload macOS packages
         uses: actions/upload-artifact@v6
         with:
           name: artifacts-gui-macos-universal
           path: |
-            fresh-gui-universal-*.pkg
-            fresh-gui-universal-*.pkg.sha256
             fresh-gui-*-universal.dmg
             fresh-gui-*-universal.dmg.sha256
-            fresh-gui-*-universal.app.zip
-            fresh-gui-*-universal.app.zip.sha256
           if-no-files-found: error
 
       - name: Remove signing keychain and API key
