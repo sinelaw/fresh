@@ -477,10 +477,153 @@ fn with_external_image_programs_off_compose_names_the_image() {
     );
 }
 
-/// With External Image Programs off, as it is by default, an image file
-/// opens as its bytes, with no program run and nothing said about it.
+/// A `width` × `height` PNG, all red.
+fn red_png(width: u32, height: u32) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    let mut encoder = png::Encoder::new(&mut bytes, width, height);
+    encoder.set_color(png::ColorType::Rgb);
+    let pixels: Vec<u8> = std::iter::repeat_n([255, 0, 0], (width * height) as usize)
+        .flatten()
+        .collect();
+    encoder
+        .write_header()
+        .unwrap()
+        .write_image_data(&pixels)
+        .unwrap();
+    bytes
+}
+
+/// With External Image Programs off, as it is by default, an image file of
+/// a format the editor reads opens as its picture, read by the editor: no
+/// program is run.
 #[test]
-fn with_external_image_programs_off_an_image_file_opens_as_bytes() {
+fn with_external_image_programs_off_an_image_file_is_read_by_the_editor() {
+    let tools = tempfile::TempDir::new().unwrap();
+    let drawer = stub_drawer(tools.path());
+    let (mut h, _tmp, root) = harness_with(
+        "image_viewer",
+        serde_json::json!({ "command": drawer, "args": ["{file}"] }),
+        |_| {},
+    );
+    let png = root.join("red.png");
+    std::fs::write(&png, red_png(40, 40)).unwrap();
+    h.open_file(&png).unwrap();
+    h.wait_until(|h| !picture_rows(h).is_empty()).unwrap();
+    // The bytes gave way to the picture.
+    assert!(!h.screen_to_string().contains("PNG"));
+    assert!(
+        !tools.path().join("ran").exists(),
+        "the image program was run"
+    );
+}
+
+/// An image file taller than its pane, opened before the pane was laid out
+/// (as one named on the command line is): drawn to fit the pane once it is,
+/// and again to fit a smaller window. A picture sized for the whole window
+/// didn't fit under the line naming the file, and was not drawn at all.
+#[test]
+fn an_image_file_is_drawn_to_fit_its_pane_and_refit_when_it_changes() {
+    let (mut h, _tmp, root) = harness_with("image_viewer", serde_json::json!({}), |_| {});
+    let png = root.join("tall.png");
+    std::fs::write(&png, red_png(200, 2000)).unwrap();
+    h.open_file(&png).unwrap();
+    // From the row under the line naming the file to the pane's last row.
+    let fills_pane = |h: &EditorTestHarness| {
+        let rows = picture_rows(h);
+        let (pane_top, pane_bottom) = h.content_area_rows();
+        rows.first()
+            .is_some_and(|r| usize::from(r.0) == pane_top + 1)
+            && rows.last().is_some_and(|r| usize::from(r.0) == pane_bottom)
+    };
+    h.wait_until(fills_pane).unwrap();
+    let tall = picture_rows(&h).len();
+    h.resize(100, 16).unwrap();
+    h.wait_until(|h| fills_pane(h) && picture_rows(h).len() < tall)
+        .unwrap();
+}
+
+/// A document of more images than are read at once and wait to be (two
+/// and eight), jumped through before they are read: the images in view
+/// at the end show, and so do those at the top again, though their reading
+/// may have been dropped from the queue on the way.
+#[test]
+fn compose_shows_the_images_in_view_after_jumping_through_many() {
+    let (mut h, _tmp, root) = harness_with("markdown_compose", serde_json::json!({}), |_| {});
+    let mut md = String::from("# Many\n\n");
+    for n in 0..40 {
+        std::fs::write(root.join(format!("i{n}.png")), red_png(20, 20)).unwrap();
+        md.push_str(&format!("![i{n}](i{n}.png)\n\n"));
+    }
+    md.push_str("After.\n");
+    let path = root.join("many.md");
+    std::fs::write(&path, md).unwrap();
+    h.open_file(&path).unwrap();
+    h.wait_for_screen_contains("many.md").unwrap();
+    h.run_palette_command("Markdown: Toggle Compose").unwrap();
+    h.wait_for_prompt_closed().unwrap();
+    // A picture on every third row from the first image's, to the pane's end.
+    let all_in_view = |h: &EditorTestHarness| {
+        let rows = picture_rows(h);
+        rows.len() >= 7 && rows.windows(2).all(|w| w[1].0 == w[0].0 + 3)
+    };
+    h.send_key(KeyCode::End, KeyModifiers::CONTROL).unwrap();
+    h.wait_for_screen_contains("After.").unwrap();
+    h.wait_until(all_in_view).unwrap();
+    h.send_key(KeyCode::Home, KeyModifiers::CONTROL).unwrap();
+    h.wait_for_screen_contains("# Many").unwrap();
+    h.wait_until(|h| all_in_view(h) && picture_rows(h).len() == 8)
+        .unwrap();
+}
+
+/// With the viewer's `built_in` off, and External Image Programs off as by
+/// default, an image file the editor could read opens as its bytes.
+#[test]
+fn with_built_in_off_an_image_file_opens_as_bytes() {
+    let tools = tempfile::TempDir::new().unwrap();
+    let drawer = stub_drawer(tools.path());
+    let (mut h, _tmp, root) = harness_with(
+        "image_viewer",
+        serde_json::json!({ "built_in": false, "command": drawer, "args": ["{file}"] }),
+        |_| {},
+    );
+    let png = root.join("red.png");
+    std::fs::write(&png, red_png(40, 40)).unwrap();
+    h.open_file(&png).unwrap();
+    h.wait_for_screen_contains("PNG").unwrap();
+    h.wait_for_async_quiescence(10).unwrap();
+    assert!(picture_rows(&h).is_empty());
+    assert!(!h.screen_to_string().contains("not shown as a picture"));
+    assert!(
+        !tools.path().join("ran").exists(),
+        "the image program was run"
+    );
+}
+
+/// With the viewer's `built_in` off and External Image Programs on, the
+/// program draws an image file the editor could have read.
+#[test]
+fn with_built_in_off_the_program_draws_the_image_file() {
+    let tools = tempfile::TempDir::new().unwrap();
+    let drawer = stub_drawer(tools.path());
+    let (mut h, _tmp, root) = harness(
+        "image_viewer",
+        serde_json::json!({ "built_in": false, "command": drawer, "args": ["{file}"] }),
+    );
+    let png = root.join("red.png");
+    std::fs::write(&png, red_png(40, 40)).unwrap();
+    h.open_file(&png).unwrap();
+    h.wait_until(|h| !picture_rows(h).is_empty()).unwrap();
+    assert!(
+        tools.path().join("ran").exists(),
+        "the image program was not run"
+    );
+}
+
+/// With External Image Programs off, a file the editor can't read (not the
+/// image its name says) stays open as its bytes, the status bar says why,
+/// and no program is run in its place.
+#[test]
+fn with_external_image_programs_off_a_file_the_editor_cannot_read_stays_as_bytes() {
     let tools = tempfile::TempDir::new().unwrap();
     let drawer = stub_drawer(tools.path());
     let (mut h, _tmp, root) = harness_with(
@@ -491,6 +634,33 @@ fn with_external_image_programs_off_an_image_file_opens_as_bytes() {
     let png = root.join("red.png");
     std::fs::write(&png, b"\x89PNG\r\n\x1a\nnot really").unwrap();
     h.open_file(&png).unwrap();
+    h.wait_until(|h| {
+        let s = h.screen_to_string();
+        s.contains("not really") && s.contains("red.png not shown as a")
+    })
+    .unwrap();
+    h.wait_for_async_quiescence(10).unwrap();
+    assert!(picture_rows(&h).is_empty());
+    assert!(
+        !tools.path().join("ran").exists(),
+        "the image program was run"
+    );
+}
+
+/// With External Image Programs off, a format only a program reads (TIFF)
+/// opens as its bytes, with no program run and nothing said about it.
+#[test]
+fn with_external_image_programs_off_a_tiff_opens_as_bytes() {
+    let tools = tempfile::TempDir::new().unwrap();
+    let drawer = stub_drawer(tools.path());
+    let (mut h, _tmp, root) = harness_with(
+        "image_viewer",
+        serde_json::json!({ "command": drawer, "args": ["{file}"] }),
+        |_| {},
+    );
+    let tiff = root.join("red.tiff");
+    std::fs::write(&tiff, b"II*\0not really").unwrap();
+    h.open_file(&tiff).unwrap();
     h.wait_for_screen_contains("not really").unwrap();
     h.wait_for_async_quiescence(10).unwrap();
     assert!(picture_rows(&h).is_empty());

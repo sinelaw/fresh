@@ -72,7 +72,7 @@ name = "all_tests"
 path = "tests/all_tests.rs"
 
 [features]
-default = ["plugins", "runtime", "embed-plugins", "precompiled-plugins", "tree-sitter", "http", "self-update", "oxc"]
+default = ["plugins", "runtime", "embed-plugins", "precompiled-plugins", "tree-sitter", "http", "self-update", "oxc", "image-formats"]
 plugins = [
     "dep:fresh-plugin-runtime",
 ]
@@ -158,6 +158,11 @@ runtime = [
     "dep:open",
 
 ]
+# Read GIF, JPEG, WebP and BMP images in-process (the `image` crate), as PNG
+# always is: a Markdown document's images, and image files opened, show with
+# no outside program. Off: only PNG is read, and the others need the
+# configured program (`kitten icat`, with `editor.external_image_programs`).
+image-formats = ["runtime", "dep:image"]
 # HTTP(S) networking: the update/release checker, anonymous open-count
 # telemetry, and the `editor.httpFetch` plugin API. Enabled by default.
 # When disabled, those paths become no-ops / return errors and the whole
@@ -324,6 +329,16 @@ portable-pty = { version = "0.9", optional = true }
 # protocol, for outer terminals that can't draw them from the original data
 # (sixel, half-block cells). Both are already in the dependency graph.
 png = { version = "0.18", optional = true }
+# Reading the other common image formats (GIF, JPEG, WebP, BMP) into pixels,
+# so an image a Markdown document shows, or an image file opened, needs no
+# outside program (the `image-formats` feature). Used only through `services::image_decode`,
+# which limits it to these formats and sizes.
+# Decoders only, and no defaults: the defaults add rayon, AVIF (rav1e), TIFF,
+# EXR and a dozen more formats. Past the 5 crates `image` always brings, each
+# format here costs only its own decoder: gif (gif, weezl, color_quant), jpeg
+# (zune-jpeg, zune-core), webp (image-webp, quick-error), bmp (none). PNG
+# keeps the `png` crate's path, which hands the file to kitty unchanged.
+image = { version = "0.25", default-features = false, features = ["gif", "jpeg", "webp", "bmp"], optional = true }
 flate2 = { version = "1", optional = true }
 
 # Session persistence / client-server IPC

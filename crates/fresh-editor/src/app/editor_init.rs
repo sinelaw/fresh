@@ -810,6 +810,7 @@ impl Editor {
             outer_terminal_env: Vec::new(),
             graphics_probe: Default::default(),
             plugins_told_draws_pixels: false,
+            frontend_graphics: false,
             last_framed_window: None,
             config: parts.config,
             config_snapshot_anchor: parts.config_snapshot_anchor,

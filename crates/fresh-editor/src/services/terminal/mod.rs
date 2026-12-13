@@ -79,6 +79,7 @@
 pub mod capture;
 pub mod colors;
 pub mod graphics;
+pub mod image_file;
 pub mod manager;
 pub mod path_link;
 pub mod place;

@@ -272,6 +272,41 @@ impl Editor {
         &self.global_popups
     }
 
+    /// Whether time alone owes a frame, asked by the TUI loop and the GUI
+    /// each pass:
+    /// - an animation, and the one frame after it ends (`take_settle_frame`):
+    ///   the last frame was the effect's own composite, and nothing else
+    ///   asks for the frame that paints the true content underneath;
+    /// - the LSP `$/progress` spinner, which is wall-clock-derived;
+    /// - a wheel gesture or drag autoscroll with lines still to go;
+    /// - a redraw deadline that has come ([`Self::owed_redraw_deadline`]);
+    /// - terminal tabs, which auto-name from their foreground process.
+    pub fn owes_frame(&mut self, last_render_started: std::time::Instant) -> bool {
+        let animating = self.active_window().animations.is_active()
+            || self.active_window_mut().animations.take_settle_frame();
+        let scrolling = self.has_pending_wheel_scroll() || self.has_drag_autoscroll();
+        animating
+            || scrolling
+            || self.active_window().has_active_lsp_progress()
+            || self
+                .owed_redraw_deadline(last_render_started)
+                .is_some_and(|deadline| std::time::Instant::now() >= deadline)
+            || self.terminal_titles_need_poll()
+    }
+
+    /// The redraw deadline still owed a frame. A deadline owes exactly one
+    /// frame: the first to begin at or after it. Once that frame has begun
+    /// the deadline is served, whether or not its source cleared it (the
+    /// occurrence-highlight debounce of a buffer switched away from is
+    /// cleared only when that buffer next renders).
+    pub fn owed_redraw_deadline(
+        &self,
+        last_render_started: std::time::Instant,
+    ) -> Option<std::time::Instant> {
+        self.next_periodic_redraw_deadline()
+            .filter(|deadline| *deadline > last_render_started)
+    }
+
     /// The earliest wall-clock deadline at which the main event loop
     /// needs to wake up and re-render, *purely because of internal
     /// time-driven UI elements* (animations, the LSP status-bar

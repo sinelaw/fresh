@@ -7,6 +7,7 @@
 //
 // Syntax highlighting is handled by the TextMate grammar (built-in to the editor)
 // This plugin only adds the compose mode layout features.
+import { externalImageProgramsOn, fillArgs, type Picture, READ_IN_PROCESS } from "./lib/images.ts";
 import { byteLength as utf8Length, wrapToWidth } from "./lib/text.ts";
 import {
   charToByte, DOC_NS, expandListIndent, fenceLanguages, getFenceLanguage, isCodeRegion, lineText, sourceColumns,
@@ -567,7 +568,10 @@ function markdownDisplayMathBlocks(lines: LineInfoLike[]): Array<[number, number
 //   * `typst`: the `typst` compiler, for Typst markup and math;
 //   * `typst-math`: the same, for a Typst document's formulas, where the
 //     terminal draws pixels;
-//   * `kitten-icat`, for `image`: kitty's image tool. It prints kitty
+//   * `kitten-icat`, for `image`: kitty's image tool, for an image file in a
+//     format the editor doesn't read itself (PNG, GIF, JPEG, WebP and BMP are
+//     read in-process, `loadImageFile`, and need no program; see `picture`),
+//     where External Image Programs is on. It prints kitty
 //     graphics (`"output": "kitty"`), run in a terminal no pane shows
 //     (`captureProgramImage`); what it draws is shown under the line
 //     (`placeProgramImage`). Its arguments take `{file}` (the image),
@@ -1691,17 +1695,57 @@ function checkReportRows(result: CheckResult, command: string, firstLine: number
 }
 
 // -----------------------------------------------------------------------------
-// Pictures: an image on a line of its own, drawn by the `image` program
+// Pictures: an image on a line of its own, read by the editor itself, or
+// drawn by the `image` program for a format it doesn't read
 // -----------------------------------------------------------------------------
 
 /** Virtual lines (and so pictures) under image lines. */
 const IMAGE_NS = "md-image";
 /** The tallest a picture is drawn, in rows. */
 const IMAGE_MAX_ROWS = 20;
-type Picture = { handle: number; cols: number; rows: number };
-/** Pictures by request; "pending" while the program runs, null when it drew none. */
-const pictureCache = new Map<string, Picture | null | "pending">();
+/** A picture being read or drawn. Each request has its own, so only the
+ * request still wanted keeps its result: one let go of (its file changed,
+ * the cache was cleared) and asked for again may finish after the new one. */
+class Pending {
+  private readonly pending = true;
+}
+/** Pictures by request; a `Pending` while being read or drawn, null when
+ * there is none. */
+const pictureCache = new Map<string, Picture | null | Pending>();
 const PICTURE_CACHE_LIMIT = 100;
+
+/** Pictures being read or drawn, at most `MAX_LOADING` at once; the rest
+ * wait, the newest first (the lines in view now). Past `MAX_WAITING` the
+ * oldest waiting is dropped, from lines likely scrolled past: its line asks
+ * again when it is drawn, and every picture done redraws the lines in view.
+ * However many images a page names, few are in memory at once. */
+const MAX_LOADING = 2;
+const MAX_WAITING = 8;
+let loading = 0;
+const waiting: { key: string; request: Pending; start: () => Promise<void> }[] = [];
+
+/** `start`, for `request` of the picture `key`, once a place is free. */
+function queuePicture(key: string, request: Pending, start: () => Promise<void>): void {
+  waiting.push({ key, request, start });
+  if (waiting.length > MAX_WAITING) {
+    const dropped = waiting.shift()!;
+    if (pictureCache.get(dropped.key) === dropped.request) pictureCache.delete(dropped.key);
+  }
+  startPictures();
+}
+
+function startPictures(): void {
+  while (loading < MAX_LOADING && waiting.length > 0) {
+    const job = waiting.pop()!;
+    // Let go of since it was asked for (`forgetPictures`): not wanted.
+    if (pictureCache.get(job.key) !== job.request) continue;
+    loading++;
+    job.start().finally(() => {
+      loading--;
+      startPictures();
+    });
+  }
+}
 /** The picture each drawn block last showed, by buffer, language and where
  * the block's opening fence starts. While a block's new source is being
  * drawn, or doesn't draw (half typed in the source pane of dual mode, say),
@@ -1727,18 +1771,11 @@ function filesAreLocal(): boolean {
   return window === undefined || !window.remote;
 }
 
-/** The editor's switch for drawing images with external programs
- * (Settings → Editor → Display, `editor.external_image_programs`; off by
- * default). Off: no program runs and an image line names the image. */
-function externalImageProgramsOn(): boolean {
-  return editor.getConfig()?.editor?.external_image_programs === true;
-}
-
 /** The pictures cache let go of: placed pictures stay shown, the handles
  * are released. */
 function forgetPictures(): void {
   for (const entry of pictureCache.values()) {
-    if (entry !== null && entry !== "pending") editor.releaseProgramImage(entry.handle);
+    if (entry !== null && !(entry instanceof Pending)) editor.releaseProgramImage(entry.handle);
   }
   pictureCache.clear();
   lastBlockPictures.clear();
@@ -1749,7 +1786,7 @@ function forgetPictures(): void {
 function forgetPicturesOf(path: string): void {
   for (const [key, entry] of pictureCache) {
     if (key.split("\u0000")[2] !== path) continue;
-    if (entry !== null && entry !== "pending") editor.releaseProgramImage(entry.handle);
+    if (entry !== null && !(entry instanceof Pending)) editor.releaseProgramImage(entry.handle);
     pictureCache.delete(key);
   }
 }
@@ -1861,33 +1898,52 @@ function localImagePath(bufferId: number, target: string): string | null {
 }
 
 /** The picture of the image at `path`, at most `width` columns wide, or
- * null while there is none: no file there, no program for it, it failed, or
- * it is still running (then `bufferId`'s lines are redrawn when it is
- * done). */
+ * null while there is none: no file there, not a format read here and no
+ * program for it, it failed, or it is still being read (then `bufferId`'s
+ * lines are redrawn when it is done). */
 function picture(bufferId: number, path: string, width: number): Picture | null {
-  if (!externalImageProgramsOn()) return null;
-  const tool = toolsFor(IMAGE_RENDERER)[0]?.tool;
-  if (!tool) return null;
-  const key = [tool.command, tool.args.join("\u0001"), path, String(width)].join("\u0000");
+  const ext = editor.pathExtname(path).toLowerCase().replace(/^\./, "");
+  const inProcess = READ_IN_PROCESS.has(ext);
+  const tool = externalImageProgramsOn() ? (toolsFor(IMAGE_RENDERER)[0]?.tool ?? null) : null;
+  if (!inProcess && !tool) return null;
+  const args = tool ? fillArgs(tool.args, path, width, IMAGE_MAX_ROWS) : [];
+  // The path is the key's third field (`forgetPicturesOf`).
+  const key = [tool?.command ?? "", inProcess ? "in-process" : args.join("\u0001"), path, String(width)].join("\u0000");
   const hit = pictureCache.get(key);
-  if (hit !== undefined) return hit === "pending" ? null : hit;
+  if (hit !== undefined) return hit instanceof Pending ? null : hit;
   if (pictureCache.size >= PICTURE_CACHE_LIMIT) forgetPictures();
-  pictureCache.set(key, "pending");
-  const values: Record<string, string> = { file: path, width: String(width), height: String(IMAGE_MAX_ROWS) };
-  const args = tool.args.map((a) => fillPlaceholders(a, values));
-  // No file there: no picture (asked before the program is run on it).
-  const draw = async (): Promise<Picture | null> =>
-    (await editor.fileExists(path)) ? await editor.captureProgramImage(tool.command, args, width, IMAGE_MAX_ROWS) : null;
-  draw().then(
+  const request = new Pending();
+  pictureCache.set(key, request);
+  // No file there: no picture (asked before it is read or a program run on it).
+  const draw = async (): Promise<Picture | null> => {
+    if (!(await editor.fileExists(path))) return null;
+    if (inProcess) {
+      try {
+        return await editor.loadImageFile(path, width, IMAGE_MAX_ROWS);
+      } catch (e) {
+        // A build that reads only PNG, a file that isn't what its name
+        // says: the program may still draw it, where it is allowed to.
+        if (!tool) throw e;
+      }
+    }
+    return await editor.captureProgramImage(tool!.command, args, width, IMAGE_MAX_ROWS);
+  };
+  queuePicture(key, request, () => draw().then(
     (drawn) => {
+      // Let go of while it was drawn: its handle isn't kept.
+      if (pictureCache.get(key) !== request) {
+        if (drawn !== null) editor.releaseProgramImage(drawn.handle);
+        return;
+      }
       pictureCache.set(key, drawn);
       editor.refreshLines(bufferId);
     },
     (e) => {
+      if (pictureCache.get(key) !== request) return;
       pictureCache.set(key, null);
       const reason = String(e);
-      editor.debug(`markdown_compose: ${tool.command} drew no picture of ${path}: ${reason}`);
-      if (/not found|doesn't exist|no such file|os error 2/i.test(reason) && !reason.includes(path)) {
+      editor.debug(`markdown_compose: no picture of ${path}: ${reason}`);
+      if (tool && /not found|doesn't exist|no such file|os error 2/i.test(reason) && !reason.includes(path)) {
         // Not installed: said once, as for the other renderers, and not
         // tried again until a buffer enters preview. Forgotten, so the
         // image list's next tool draws it now.
@@ -1897,8 +1953,10 @@ function picture(bufferId: number, path: string, width: number): Picture | null 
           editor.refreshLines(bufferId);
         }
       }
+      // Lines whose pictures were dropped from the queue ask again.
+      editor.refreshLines(bufferId);
     },
-  );
+  ));
   return null;
 }
 
@@ -1972,7 +2030,7 @@ async function drainPictureQueue(place: string): Promise<void> {
       queue.next = null;
       if (!job || pictureCache.has(job.key)) continue;
       if (pictureCache.size >= PICTURE_CACHE_LIMIT) forgetPictures();
-      pictureCache.set(job.key, "pending");
+      pictureCache.set(job.key, new Pending());
       running++;
       try {
         await job.run();
@@ -2008,7 +2066,7 @@ function blockPicture(
   const toolText = toolInput(tool, lang, source, width);
   const key = toolKey("block", lang, t, toolText, width);
   const hit = pictureCache.get(key);
-  if (hit !== undefined) return hit === "pending" ? null : hit;
+  if (hit !== undefined) return hit instanceof Pending ? null : hit;
   if (bufferId === null) return null;
   const queue = pictureQueues.get(place) ?? { next: null, running: false };
   pictureQueues.set(place, queue);

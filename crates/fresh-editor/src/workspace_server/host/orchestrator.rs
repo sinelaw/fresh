@@ -1924,7 +1924,7 @@ impl Orchestrator {
                     &viewed, &config, r
                 )?)
             }
-            // A PNG file as a picture (a plugin's `loadImageFile`), under the
+            // An image file as a picture (a plugin's `loadImageFile`), under the
             // editor's configuration for the client's workspace.
             msg::ImageLoad::OP => {
                 let r: msg::ImageLoad = args(op, m)?;

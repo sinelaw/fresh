@@ -183,7 +183,7 @@ impl Editor {
         });
     }
 
-    /// `loadImageFile`: read the PNG off the editor thread and keep it as a
+    /// `loadImageFile`: read the image file off the editor thread and keep it as a
     /// capture is kept. No program runs, so neither the switch for image
     /// programs nor Workspace Trust has a say; the terminal must show images.
     pub(super) fn handle_load_image_file(
@@ -211,7 +211,7 @@ impl Editor {
         let sender = bridge.sender();
         let cell = host.layout_cell_size();
         runtime.spawn_blocking(move || {
-            let result = crate::services::terminal::capture::load_png(
+            let result = crate::services::terminal::image_file::load_image(
                 std::path::Path::new(&path),
                 cols,
                 rows,

@@ -1,8 +1,8 @@
 // Pictures: a Markdown document's image drawn from its file (read through
-// the server), and image_viewer's picture of an image file (drawn by a
-// program on the server, as the editor captures it); each drawn again when
-// its file changes on disk (the server's watch says so). Display math, on
-// one line or several, drawn by its program.
+// the server), and image_viewer's picture of an image file (read by the
+// editor, or drawn by a program on the server, as the editor captures it);
+// each drawn again when its file changes on disk (the server's watch says
+// so). Display math, on one line or several, drawn by its program.
 import { test, expect, useServer, Editor } from "./fixtures.mjs";
 
 // A 30 × 20 PNG, all one red.
@@ -62,18 +62,36 @@ test.describe("a Markdown document's images", () => {
   });
 });
 
+test.describe("image_viewer, a file the editor reads", () => {
+  const server = useServer({ "photo.png": PNG });
+
+  test("a PNG opens as its picture, read by the editor with no program, in place of the file", async ({ page }) => {
+    const ed = new Editor(page, server());
+    await ed.goto(`?open=${encodeURIComponent("photo.png")}`);
+    const picture = page.locator(".pane.active .surface .pictures img.picture");
+    await expect(picture).toHaveCount(1);
+    await expect.poll(() => picture.evaluate((el) => el.complete && el.naturalWidth > 0)).toBe(true);
+    // The file's own red, not a program's.
+    expect(await middle(picture)).toEqual([200, 30, 30, 255]);
+    await expect(ed.activeTab).toHaveText(/^photo\.png×$/);
+    await expect.poll(async () => (await ed.lines())[0]).toBe("photo.png");
+    expect(ed.consoleErrors).toEqual([]);
+  });
+});
+
 test.describe("image_viewer", () => {
   // The program: one that places a 2 × 2 red picture over 4 × 2 cells with
-  // the kitty graphics protocol, whatever the file.
+  // the kitty graphics protocol, whatever the file. It draws formats the
+  // editor doesn't read itself, such as TIFF.
   const draw = "printf '\\033_Ga=T,f=24,s=2,v=2,c=4,r=2,q=2;/wAA/wAA/wAA/wAA\\033\\\\'";
-  const server = useServer({ "photo.png": PNG }, null, {
+  const server = useServer({ "photo.tif": PNG }, null, {
     editor: { external_image_programs: true },
     plugins: { image_viewer: { settings: { command: "sh", args: ["-c", draw, "sh", "{file}"] } } },
   });
 
   test("an image file opens as the picture its program draws, over the cells it took, in place of the file", async ({ page }) => {
     const ed = new Editor(page, server());
-    await ed.goto(`?open=${encodeURIComponent("photo.png")}`);
+    await ed.goto(`?open=${encodeURIComponent("photo.tif")}`);
     const picture = page.locator(".pane.active .surface .pictures img.picture");
     await expect(picture).toHaveCount(1);
     await expect.poll(() => picture.evaluate((el) => el.complete && el.naturalWidth > 0)).toBe(true);
@@ -84,8 +102,8 @@ test.describe("image_viewer", () => {
     expect(cssW / cssH).toBeCloseTo(w / h, 1);
     expect(await middle(picture)).toEqual([255, 0, 0, 255]);
     // The file's place is the picture's buffer: its name over the picture.
-    await expect(ed.activeTab).toHaveText(/^photo\.png×$/);
-    await expect.poll(async () => (await ed.lines())[0]).toBe("photo.png");
+    await expect(ed.activeTab).toHaveText(/^photo\.tif×$/);
+    await expect.poll(async () => (await ed.lines())[0]).toBe("photo.tif");
     expect(ed.consoleErrors).toEqual([]);
   });
 });

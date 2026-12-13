@@ -314,9 +314,10 @@ Fresh has a vi mode with Normal, Insert, Visual and command-line modes, operator
 
 ## Image Files
 
-Turn on **External Image Programs** in Settings, under **Editor → Display** (it is off by default), and an image file opens as its picture, under a line naming the file, instead of as its bytes. Fresh doesn't decode images itself: the `image_viewer` plugin runs a program that shows pictures in kitty, by default [`kitten icat`](https://sw.kovidgoyal.net/kitty/kittens/icat/), which comes with kitty, in a terminal no pane shows. What it draws is fitted to the pane and shown as kitty graphics, sixel or colored half blocks, whichever the terminal Fresh runs in can display (see [terminal images](./terminal.md#images)).
+An image file opens as its picture, under a line naming the file, instead of as its bytes. The picture is fitted to the pane and shown as kitty graphics, sixel or colored half blocks, whichever the terminal Fresh runs in can display (see [terminal images](./terminal.md#images)), or as pixels in the GUI.
 
-- The extensions opened this way are `png`, `jpg`, `jpeg`, `gif`, `webp`, `bmp`, `tif` and `tiff`. Change them, or the program and its arguments (`{file}`, `{width}`, `{height}`), under **Settings → Plugins → image_viewer**. Clear the command to open image files as bytes again.
-- When the program can't draw the file (kitty not installed, an untrusted [workspace](./workspace-trust.md), a format it doesn't read), the file opens as bytes and the status bar says why.
-- Files in a window on another machine (SSH, Kubernetes) open as bytes: the program runs on this computer.
-- The setting is off by default because it runs a program on the files you open; with it off, image files open as bytes, and Markdown image lines name the image.
+- Fresh reads PNG, JPEG, GIF (its first frame), WebP and BMP itself; no program runs. Turn **built_in** off under **Settings → Plugins → image_viewer** to stop it: those files then open as bytes, or are drawn by the program below when that is on.
+- Other formats, such as TIFF, need a program that shows pictures in kitty, by default [`kitten icat`](https://sw.kovidgoyal.net/kitty/kittens/icat/), which comes with kitty. It runs in a terminal no pane shows, and only with **External Image Programs** on in Settings, under **Editor → Display** (off by default, because it runs a program on the files you open). With it on, the program also draws a file Fresh can't read itself.
+- The extensions opened this way are `png`, `jpg`, `jpeg`, `gif`, `webp`, `bmp`, `tif` and `tiff`. Change them, or the program and its arguments (`{file}`, `{width}`, `{height}`), under **Settings → Plugins → image_viewer**. Take an extension out of the list to open those files as bytes again.
+- When the file can't be drawn (not the image its name says, kitty not installed, an untrusted [workspace](./workspace-trust.md)), it opens as bytes and the status bar says why.
+- Files in a window on another machine (SSH, Kubernetes) open as bytes: they are read on this computer.
