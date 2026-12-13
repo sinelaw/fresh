@@ -583,6 +583,7 @@ impl ImageCompositor {
     /// The last finished frame's uncovered pieces, in frame cells, for a
     /// frontend that draws them itself (the GUI's `frame_images`), lowest z
     /// first; one under text with the backgrounds of its cells, row by row.
+    #[cfg_attr(not(feature = "gui"), allow(dead_code))]
     pub(crate) fn frontend_pieces(&self) -> &[(ImageDraw, Option<Vec<Color>>)] {
         &self.frontend
     }

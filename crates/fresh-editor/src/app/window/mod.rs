@@ -908,10 +908,10 @@ pub struct Window {
     pub seen_byte_ranges: HashMap<BufferId, std::collections::HashSet<(usize, usize)>>,
 
     /// Previous viewport states for `viewport_changed` hook detection.
-    /// Stores `(top_byte, width, height)` from the end of the last
+    /// Stores `(buffer, top_byte, width, height)` from the end of the last
     /// render frame. Keyed by `LeafId`, per-window because the splits
     /// it tracks are per-window.
-    pub previous_viewports: HashMap<LeafId, (usize, u16, u16)>,
+    pub previous_viewports: HashMap<LeafId, (BufferId, usize, u16, u16)>,
 
     /// Whether scroll syncing applies to splits showing the same
     /// buffer. Per-window UX toggle.

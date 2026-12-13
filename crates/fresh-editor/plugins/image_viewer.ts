@@ -125,14 +125,27 @@ async function draw(d: Drawer): Promise<Picture> {
   }
 }
 
+/** The cells a picture may fill in a pane `width` × `height`: the pane,
+ * less the line naming the file. */
+function room(width: number, height: number): { width: number; height: number } {
+  return { width: Math.max(4, width - 1), height: Math.max(2, height - 1) };
+}
+
 /** The pictures shown, by the buffer showing each. */
 const shown = new Map<number, Shown>();
 
 /** A program writing an image changes it several times over: it is drawn
  * again this long after the first change, once, with what it wrote. */
 const SETTLE_MS = 200;
-/** The buffers whose files changed, not yet drawn again. */
+/** The buffers whose files changed, or whose panes did, not yet drawn
+ * again. */
 const changed = new Set<number>();
+
+/** `bufferId`'s picture drawn again, after `SETTLE_MS`. */
+function redrawSoon(bufferId: number): void {
+  if (changed.size === 0) redrawChanged().catch((err) => editor.error(`image_viewer: ${err}`));
+  changed.add(bufferId);
+}
 
 async function showPicture(path: string, fileBuffer: number, windowId: WindowId): Promise<void> {
   const s = settings();
@@ -142,10 +155,11 @@ async function showPicture(path: string, fileBuffer: number, windowId: WindowId)
   const command = externalImageProgramsOn() ? s.command : "";
   if (!inProcess && !command) return;
 
-  // The pane it opened in, less the line naming the file.
+  // The pane it opened in. Before the first frame (a file named on the
+  // command line) that is the whole window: the picture is drawn again to
+  // fit once the pane is laid out (`viewport_changed`).
   const viewport = editor.getViewport();
-  const width = Math.max(4, (viewport?.width ?? 80) - 1);
-  const height = Math.max(2, (viewport?.height ?? 24) - 1);
+  const { width, height } = room(viewport?.width ?? 80, viewport?.height ?? 24);
   const args = command ? fillArgs(s.args, path, width, height) : [];
   const name = editor.pathBasename(path) || path;
   const drawer: Drawer = { path, inProcess, command, args, width, height };
@@ -198,9 +212,9 @@ function errorText(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
 }
 
-/** The pictures whose files changed, drawn again as they were first
- * drawn. One that cannot be keeps the picture it had, and
- * the status bar says why. */
+/** The pictures whose files or panes changed, drawn again as they were
+ * first drawn, at their panes' sizes. One that cannot be keeps the picture
+ * it had, and the status bar says why. */
 async function redrawChanged(): Promise<void> {
   await editor.delay(SETTLE_MS);
   const buffers = [...changed];
@@ -228,10 +242,21 @@ editor.on("after_file_open", (e) => {
 
 editor.on("path_changed", (data) => {
   for (const [bufferId, p] of shown) {
-    if (p.watch !== data.handle) continue;
-    if (changed.size === 0) redrawChanged().catch((err) => editor.error(`image_viewer: ${err}`));
-    changed.add(bufferId);
+    if (p.watch === data.handle) redrawSoon(bufferId);
   }
+});
+
+// A picture's pane laid out (the first frame), or resized: the picture is
+// drawn again to fit it.
+editor.on("viewport_changed", (e) => {
+  const p = shown.get(e.buffer_id);
+  if (p === undefined) return;
+  const fit = room(e.width, e.height);
+  if (fit.width === p.width && fit.height === p.height) return;
+  p.width = fit.width;
+  p.height = fit.height;
+  if (p.command) p.args = fillArgs(settings().args, p.path, p.width, p.height);
+  redrawSoon(e.buffer_id);
 });
 
 editor.on("buffer_closed", (data) => {

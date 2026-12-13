@@ -518,6 +518,31 @@ fn with_external_image_programs_off_an_image_file_is_read_by_the_editor() {
     );
 }
 
+/// An image file taller than its pane, opened before the pane was laid out
+/// (as one named on the command line is): drawn to fit the pane once it is,
+/// and again to fit a smaller window. A picture sized for the whole window
+/// didn't fit under the line naming the file, and was not drawn at all.
+#[test]
+fn an_image_file_is_drawn_to_fit_its_pane_and_refit_when_it_changes() {
+    let (mut h, _tmp, root) = harness_with("image_viewer", serde_json::json!({}), |_| {});
+    let png = root.join("tall.png");
+    std::fs::write(&png, red_png(200, 2000)).unwrap();
+    h.open_file(&png).unwrap();
+    // From the row under the line naming the file to the pane's last row.
+    let fills_pane = |h: &EditorTestHarness| {
+        let rows = picture_rows(h);
+        let (pane_top, pane_bottom) = h.content_area_rows();
+        rows.first()
+            .is_some_and(|r| usize::from(r.0) == pane_top + 1)
+            && rows.last().is_some_and(|r| usize::from(r.0) == pane_bottom)
+    };
+    h.wait_until(fills_pane).unwrap();
+    let tall = picture_rows(&h).len();
+    h.resize(100, 16).unwrap();
+    h.wait_until(|h| fills_pane(h) && picture_rows(h).len() < tall)
+        .unwrap();
+}
+
 /// A document of more images than are read at once and wait to be (two
 /// and eight), jumped through before they are read: the images in view
 /// at the end show, and so do those at the top again, though their reading
