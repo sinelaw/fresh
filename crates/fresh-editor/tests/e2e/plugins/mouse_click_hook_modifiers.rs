@@ -111,3 +111,26 @@ fn mouse_click_hook_hears_right_and_middle_clicks() {
     h.wait_for_screen_contains("heard#3 middle [alt] row=1")
         .unwrap();
 }
+
+/// Ctrl+Right-Click is a click like any other: the hook hears it (#3932).
+///
+/// The theme inspector used to take this one before the pane's content leaf
+/// could report it — a capture-phase handler on the whole frame that stopped
+/// the press. The inspector is a command now (`show_theme_info_at_cursor`),
+/// so nothing intercepts the gesture and the modifier reaches the plugin.
+#[test]
+fn mouse_click_hook_hears_ctrl_right_click() {
+    let (mut h, _dir) = setup();
+
+    click(&mut h, MouseButton::Right, KeyModifiers::CONTROL);
+    h.wait_for_screen_contains("heard#1 right [ctrl] row=1")
+        .unwrap();
+
+    click(
+        &mut h,
+        MouseButton::Right,
+        KeyModifiers::CONTROL | KeyModifiers::SHIFT,
+    );
+    h.wait_for_screen_contains("heard#2 right [ctrl+shift] row=1")
+        .unwrap();
+}
