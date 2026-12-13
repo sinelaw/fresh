@@ -353,7 +353,11 @@ universal `Fresh.app`, shipped as `fresh-editor-gui-VERSION-universal.dmg`
 and `fresh-editor-gui-universal-VERSION.pkg` (the per-arch `.pkg`s are gone).
 Developer ID signing, notarization and stapling (`resources/macos/notarize.sh`)
 run when the §2.1 secrets are set; without them the job ad-hoc signs and
-warns. The DMG has no background image yet.
+warns. The DMG has no background image yet. The bundle's executable is
+the `fresh` binary itself (no launcher script). Started as an app, it opens
+the GUI (`launched_as_macos_app` in `fresh-editor/src/main.rs`). Homebrew
+users get it through the `fresh-gui` cask in `sinelaw/homebrew-fresh`, which
+`release.yml` regenerates every release.
 
 ### 2.5 Acceptance test
 
@@ -461,7 +465,9 @@ renamed Trusted Signing) when the §3.2 secrets are set. The secret names are
 `AZURE_TENANT_ID`, `AZURE_CLIENT_ID`, `AZURE_CLIENT_SECRET`,
 `AZURE_TS_ENDPOINT`, `AZURE_TS_ACCOUNT` and `AZURE_TS_PROFILE`. The
 uninstaller Inno generates is not signed. CI installs, checks and uninstalls
-the installer on every build.
+the installer on every build. winget users get it as `sinelaw.fresh-editor.GUI`
+(`scripts/winget-publish.py --gui`), whose manifests are written whole each
+release.
 
 ### 3.3 Windows portable / chocolatey
 

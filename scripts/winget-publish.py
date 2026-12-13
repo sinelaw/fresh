@@ -2,8 +2,17 @@
 """
 Publish a new version to winget-pkgs.
 
-Usage: ./scripts/winget-publish.py <version>
+Usage: ./scripts/winget-publish.py [--gui] <version>
 Example: ./scripts/winget-publish.py 0.1.99
+         ./scripts/winget-publish.py --gui 0.1.99
+
+Without --gui: the terminal editor, `sinelaw.fresh-editor` (portable zip). Its
+manifests are copied from the newest version already in winget-pkgs.
+
+With --gui: the native GUI, `sinelaw.fresh-editor.GUI`, installed by
+`fresh-editor-gui-VERSION-x86_64-setup.exe` (Inno Setup). Its manifests are
+written whole every time (render_gui_manifests), so the first submission and
+every later one go the same way.
 
 Requirements: gh, git, curl (or Python requests)
 """
@@ -26,6 +35,15 @@ WINDOWS_INSTALLERS = [
     ("x64", "x86_64-pc-windows-msvc"),
     ("arm64", "aarch64-pc-windows-msvc"),
 ]
+
+GUI_PACKAGE_ID = "sinelaw.fresh-editor.GUI"
+GUI_MANIFEST_BASE = "manifests/s/sinelaw/fresh-editor/GUI"
+# crates/fresh-gui/resources/windows/fresh-gui.iss: AppId, plus Inno Setup's
+# "_is1" suffix. It is the installer's Apps & Features key, which is how winget
+# recognises an installed copy, including one installed without winget.
+GUI_PRODUCT_CODE = "{FDA2A0D8-7990-42FE-AAB8-C5B632CF1566}_is1"
+MANIFEST_VERSION = "1.9.0"
+VERSION_DIR_RE = re.compile(r"^\d+(\.\d+)*$")
 
 
 def run(cmd: list[str], check: bool = True, capture: bool = False) -> subprocess.CompletedProcess:
@@ -55,6 +73,86 @@ def release_asset_url(version: str, target: str) -> str:
     return f"https://github.com/sinelaw/fresh/releases/download/v{version}/fresh-editor-{target}.zip"
 
 
+def gui_installer_url(version: str) -> str:
+    return (
+        f"https://github.com/sinelaw/fresh/releases/download/v{version}/"
+        f"fresh-editor-gui-{version}-x86_64-setup.exe"
+    )
+
+
+def locale_field(text: str, field: str) -> str | None:
+    m = re.search(rf"^{field}:\s*(.+?)\s*$", text, flags=re.MULTILINE)
+    return m.group(1) if m else None
+
+
+def render_gui_manifests(version: str, sha256: str, cli_locale: str) -> dict[str, str]:
+    """The three manifests of `sinelaw.fresh-editor.GUI` at `version`.
+
+    Publisher, author and license are taken from the terminal editor's
+    current locale manifest (`cli_locale`), so both packages name the same
+    publisher however that is spelled in winget-pkgs.
+    """
+    publisher = locale_field(cli_locale, "Publisher") or "sinelaw"
+    publisher_url = locale_field(cli_locale, "PublisherUrl") or "https://github.com/sinelaw"
+    author = locale_field(cli_locale, "Author")
+    license_ = locale_field(cli_locale, "License") or "GPL-3.0-or-later"
+    pid = GUI_PACKAGE_ID
+    footer = f"ManifestVersion: {MANIFEST_VERSION}\n"
+    version_yaml = (
+        f"PackageIdentifier: {pid}\n"
+        f"PackageVersion: {version}\n"
+        "DefaultLocale: en-US\n"
+        "ManifestType: version\n" + footer
+    )
+    installer_yaml = (
+        f"PackageIdentifier: {pid}\n"
+        f"PackageVersion: {version}\n"
+        "InstallerLocale: en-US\n"
+        "InstallerType: inno\n"
+        "Scope: user\n"
+        "InstallerSwitches:\n"
+        "  Custom: /CURRENTUSER\n"
+        # The installer upgrades in place: same AppId, same directory.
+        "UpgradeBehavior: install\n"
+        f"ProductCode: '{GUI_PRODUCT_CODE}'\n"
+        "Installers:\n"
+        "  - Architecture: x64\n"
+        f"    InstallerUrl: {gui_installer_url(version)}\n"
+        f"    InstallerSha256: {sha256.upper()}\n"
+        "ManifestType: installer\n" + footer
+    )
+    locale_yaml = (
+        f"PackageIdentifier: {pid}\n"
+        f"PackageVersion: {version}\n"
+        "PackageLocale: en-US\n"
+        f"Publisher: {publisher}\n"
+        f"PublisherUrl: {publisher_url}\n"
+        + (f"Author: {author}\n" if author else "")
+        + "PackageName: Fresh GUI\n"
+        "PackageUrl: https://getfresh.dev\n"
+        f"License: {license_}\n"
+        "LicenseUrl: https://github.com/sinelaw/fresh/blob/master/LICENSE\n"
+        "ShortDescription: Fresh, the fast and lightweight text editor, in its own window.\n"
+        "Description: |-\n"
+        "  The Fresh text editor as a native desktop application, with GPU rendering,\n"
+        "  LSP support, TypeScript plugins, multi-cursor editing and themes. The terminal\n"
+        "  edition is the separate package sinelaw.fresh-editor.\n"
+        "Moniker: fresh-gui\n"
+        "Tags:\n"
+        "  - editor\n"
+        "  - text-editor\n"
+        "  - code-editor\n"
+        "  - lsp\n"
+        f"ReleaseNotesUrl: https://github.com/sinelaw/fresh/releases/tag/v{version}\n"
+        "ManifestType: defaultLocale\n" + footer
+    )
+    return {
+        f"{pid}.yaml": version_yaml,
+        f"{pid}.installer.yaml": installer_yaml,
+        f"{pid}.locale.en-US.yaml": locale_yaml,
+    }
+
+
 def render_installers(version: str, hashes: dict[str, str]) -> str:
     lines = ["Installers:"]
     for arch, target in WINDOWS_INSTALLERS:
@@ -69,18 +167,25 @@ def render_installers(version: str, hashes: dict[str, str]) -> str:
 
 
 def main():
-    if len(sys.argv) != 2:
-        print(f"Usage: {sys.argv[0]} <version>")
+    args = sys.argv[1:]
+    gui = "--gui" in args
+    args = [a for a in args if a != "--gui"]
+    if len(args) != 1:
+        print(f"Usage: {sys.argv[0]} [--gui] <version>")
         print(f"Example: {sys.argv[0]} 0.1.99")
         sys.exit(1)
 
-    version = sys.argv[1]
-    branch_name = f"{PACKAGE_ID}-{version}"
+    version = args[0]
+    package_id = GUI_PACKAGE_ID if gui else PACKAGE_ID
+    branch_name = f"{package_id}-{version}"
 
-    print(f"Publishing {PACKAGE_ID} version {version}")
+    print(f"Publishing {package_id} version {version}")
     print("Installer URLs:")
-    for arch, target in WINDOWS_INSTALLERS:
-        print(f"  {arch}: {release_asset_url(version, target)}")
+    if gui:
+        print(f"  x64: {gui_installer_url(version)}")
+    else:
+        for arch, target in WINDOWS_INSTALLERS:
+            print(f"  {arch}: {release_asset_url(version, target)}")
     print()
 
     # Check gh is authenticated. gh's own words are the whole diagnosis: an
@@ -98,9 +203,13 @@ def main():
     # Compute SHA256
     print("Computing SHA256...")
     hashes = {}
-    for arch, target in WINDOWS_INSTALLERS:
-        hashes[arch] = get_sha256(release_asset_url(version, target))
-        print(f"SHA256 ({arch}): {hashes[arch]}")
+    if gui:
+        hashes["x64"] = get_sha256(gui_installer_url(version))
+        print(f"SHA256 (x64): {hashes['x64']}")
+    else:
+        for arch, target in WINDOWS_INSTALLERS:
+            hashes[arch] = get_sha256(release_asset_url(version, target))
+            print(f"SHA256 ({arch}): {hashes[arch]}")
     print()
 
     # Use cache directory for persistent clone
@@ -150,7 +259,12 @@ def main():
         print("Please submit the initial version manually first.")
         sys.exit(1)
 
-    versions = sorted(manifest_path.iterdir(), key=lambda p: list(map(int, p.name.split("."))))
+    # Version directories only: the GUI package lives in a `GUI/` directory
+    # beside them.
+    versions = sorted(
+        (p for p in manifest_path.iterdir() if p.is_dir() and VERSION_DIR_RE.match(p.name)),
+        key=lambda p: list(map(int, p.name.split("."))),
+    )
     if not versions:
         print("Error: No existing versions found")
         sys.exit(1)
@@ -162,6 +276,23 @@ def main():
     print(f"Creating branch {branch_name}...")
     run(["git", "branch", "-D", branch_name], check=False)
     run(["git", "checkout", "-b", branch_name])
+
+    if gui:
+        cli_locale_path = versions[-1] / f"{PACKAGE_ID}.locale.en-US.yaml"
+        cli_locale = cli_locale_path.read_text() if cli_locale_path.exists() else ""
+        # winget-pkgs titles a package's first submission differently.
+        first = not (repo_path / GUI_MANIFEST_BASE).exists()
+        new_path = repo_path / GUI_MANIFEST_BASE / version
+        new_path.mkdir(parents=True, exist_ok=True)
+        for name, text in render_gui_manifests(version, hashes["x64"], cli_locale).items():
+            (new_path / name).write_text(text)
+        publish(
+            new_path,
+            f"{'New package' if first else 'New version'}: {package_id} version {version}",
+            "Fresh GUI, the native windowed edition of fresh-editor (Inno Setup installer).",
+            branch_name,
+        )
+        return
 
     # Copy manifests
     old_path = manifest_path / latest_version
@@ -214,6 +345,16 @@ def main():
 
         yaml_file.write_text(content)
 
+    publish(
+        new_path,
+        f"New version: {package_id} version {version}",
+        "New version of fresh-editor.",
+        branch_name,
+    )
+
+
+def publish(new_path: Path, title: str, description: str, branch_name: str) -> None:
+    """Show the manifests in `new_path`, commit them, push, and open the PR."""
     # Show updated manifests
     print()
     print("Updated manifests:")
@@ -224,13 +365,13 @@ def main():
     # Commit and push
     print("Committing and pushing...")
     run(["git", "add", "."])
-    run(["git", "commit", "-m", f"New version: {PACKAGE_ID} version {version}"])
+    run(["git", "commit", "-m", title])
     run(["git", "push", "-u", "origin", branch_name])
 
     # Create PR
     print("Creating pull request...")
-    pr_body = """## Description
-New version of fresh-editor.
+    pr_body = f"""## Description
+{description}
 
 ## Checklist
 - [x] Have you signed the [Contributor License Agreement](https://cla.opensource.microsoft.com/microsoft/winget-pkgs)?
@@ -244,7 +385,7 @@ New version of fresh-editor.
         [
             "gh", "pr", "create",
             "--repo", WINGET_REPO,
-            "--title", f"New version: {PACKAGE_ID} version {version}",
+            "--title", title,
             "--body", pr_body,
             "--head", f"sinelaw:{branch_name}",
         ],

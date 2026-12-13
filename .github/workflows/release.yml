@@ -389,9 +389,9 @@ jobs:
           name: artifacts-npm-package
           path: fresh-editor-npm-package.tar.gz
 
-  # Build Homebrew formula
+  # Build Homebrew formula (terminal editor) and cask (GUI)
   build-homebrew-formula:
-    needs: [plan, build]
+    needs: [plan, build, build-gui]
     if: ${{ needs.plan.outputs.publishing == 'true' }}
     runs-on: ubuntu-22.04
     env:
@@ -473,11 +473,47 @@ jobs:
 
           cat fresh.rb
 
-      - name: Upload Homebrew formula
+      # The GUI as a cask: `brew install --cask sinelaw/fresh/fresh-gui`
+      # installs Fresh.app from the universal .dmg, and `brew upgrade` keeps it
+      # current. Homebrew quarantines what it downloads, so until the .dmg is
+      # signed and notarized (gui-builds.yml) macOS asks before its first launch.
+      - name: Generate Homebrew cask
+        run: |
+          DMG="fresh-editor-gui-${VERSION}-universal.dmg"
+          DMG_SHA=$(awk '{print $1}' "artifacts/${DMG}.sha256")
+          [ -n "$DMG_SHA" ] || { echo "no checksum for ${DMG}"; exit 1; }
+
+          cat > fresh-gui.rb << CASK
+          cask "fresh-gui" do
+            version "${VERSION}"
+            sha256 "${DMG_SHA}"
+
+            url "https://github.com/sinelaw/fresh/releases/download/v#{version}/fresh-editor-gui-#{version}-universal.dmg"
+            name "Fresh"
+            desc "Fast, lightweight text editor with LSP support, in its own window"
+            homepage "https://getfresh.dev"
+
+            livecheck do
+              url :url
+              strategy :github_latest
+            end
+
+            depends_on macos: ">= :big_sur"
+
+            app "Fresh.app"
+          end
+          CASK
+
+          cat fresh-gui.rb
+
+      - name: Upload Homebrew formula and cask
         uses: actions/upload-artifact@v6
         with:
           name: artifacts-homebrew-formula
-          path: fresh.rb
+          path: |
+            fresh.rb
+            fresh-gui.rb
+          if-no-files-found: error
 
   # Create GitHub Release
   # Runs after all needed jobs complete (!cancelled()), and only if none of them
@@ -793,10 +829,12 @@ jobs:
       - name: Update Homebrew tap
         run: |
           cp formula/fresh.rb tap/Formula/fresh.rb
+          mkdir -p tap/Casks
+          cp formula/fresh-gui.rb tap/Casks/fresh-gui.rb
           cd tap
           git config user.name "GitHub Actions"
           git config user.email "actions@github.com"
-          git add Formula/fresh.rb
+          git add Formula/fresh.rb Casks/fresh-gui.rb
           git commit -m "fresh ${VERSION}" || echo "No changes to commit"
           git push
 

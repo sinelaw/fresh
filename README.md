@@ -298,7 +298,20 @@ See [crates/fresh-editor/flatpak/README.md](crates/fresh-editor/flatpak/README.m
 ### Native GUI app
 
 Fresh in its own window, with GPU rendering and native menus: the same editor,
-nothing else to install. Download it for your platform from the
+nothing else to install.
+
+With a package manager, which also keeps it up to date:
+
+```bash
+winget install sinelaw.fresh-editor.GUI          # Windows
+brew install --cask sinelaw/fresh/fresh-gui      # macOS
+```
+
+On Linux, the [.deb](#debianubuntu-deb), [.rpm](#fedorarhel-rpm),
+[AUR](#arch-linux-aur) and [Flatpak](#flatpak) packages include it: open
+**Fresh GUI** from your application menu, or run `fresh --gui`.
+
+Or download it for your platform from the
 [releases page](https://github.com/sinelaw/fresh/releases):
 
 | Platform | File |
