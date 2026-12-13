@@ -26,6 +26,7 @@
   "cli.arg.no_upgrade_check": "Update-Prüfung und anonyme Telemetrie deaktivieren",
   "cli.arg.locale": "Sprache überschreiben (z. B. 'en', 'ja', 'zh-CN')",
   "cli.arg.gui": "Im GUI-Modus starten (eigenes Fenster mit GPU-Rendering)",
+  "cli.arg.no_gui": "Im Terminal statt in einem Fenster ausführen, auch als fresh-gui",
   "cli.section.commands": "Befehle (mit --cmd verwenden):",
   "cli.section.session": "Daemon-Befehle:",
   "cli.section.file_syntax": "Syntax für Dateiposition:",

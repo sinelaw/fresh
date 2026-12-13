@@ -96,13 +96,10 @@ jobs:
           if [ "${{ matrix.cross }}" = "true" ] && [ "${{ matrix.target }}" = "aarch64-unknown-linux-gnu" ]; then
             export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc
           fi
-          features=gui
           if [ "${{ matrix.target }}" = "x86_64-pc-windows-msvc" ]; then
             export RUSTFLAGS="-C target-feature=+crt-static"
-            # Also builds fresh-console-shim.exe, shipped as fresh-gui.com.
-            features=gui,windows-console-shim
           fi
-          cargo build --release --features "$features" --target ${{ matrix.target }}
+          cargo build --release --features gui --target ${{ matrix.target }}
 
       - name: Verify macOS binary links only system libraries
         if: runner.os == 'macOS'
@@ -133,9 +130,7 @@ jobs:
           certificate-profile-name: ${{ secrets.AZURE_TS_PROFILE }}
           description: Fresh
           description-url: https://getfresh.dev
-          files: |
-            ${{ github.workspace }}\target\${{ matrix.target }}\release\fresh.exe
-            ${{ github.workspace }}\target\${{ matrix.target }}\release\fresh-console-shim.exe
+          files: ${{ github.workspace }}\target\${{ matrix.target }}\release\fresh.exe
 
       - name: Note unsigned build (Windows)
         if: runner.os == 'Windows' && env.WINDOWS_SIGNING != 'true'
@@ -154,17 +149,12 @@ jobs:
           # LF, not CRLF: `sha256sum -c` folds a trailing \r into the filename.
           Set-Content -Path "$dst.sha256" -Encoding ascii -NoNewline -Value "$hash  $dst`n"
 
-          # The same exe plus its console launcher (#2965). A "windows"
-          # subsystem program is not waited for by interactive cmd.exe or
-          # PowerShell, so its TUI fights the shell for console input. Both
-          # shells resolve `fresh-gui` to the .com first (PATHEXT order), and
-          # the .com runs fresh-gui.exe and waits for it; Explorer and
-          # shortcuts still open the .exe directly, with no console.
+          # The portable zip, and the directory the installer is built from.
+          # fresh-gui.exe opens its window however it is started, a shell
+          # included, so it needs no console launcher beside it.
           $dir = "fresh-gui-${{ matrix.target }}"
           New-Item -ItemType Directory -Path $dir | Out-Null
           Copy-Item $src "$dir/fresh-gui.exe"
-          # Built by the `windows-console-shim` feature above.
-          Copy-Item "target/${{ matrix.target }}/release/fresh-console-shim.exe" "$dir/fresh-gui.com"
           Compress-Archive -Path "$dir/*" -DestinationPath "$dir.zip"
           $hash = (Get-FileHash "$dir.zip" -Algorithm SHA256).Hash.ToLower()
           Set-Content -Path "$dir.zip.sha256" -Encoding ascii -NoNewline -Value "$hash  $dir.zip`n"
@@ -229,7 +219,7 @@ jobs:
           $p = Start-Process $setup -Wait -PassThru -ArgumentList `
             '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/CURRENTUSER', "/DIR=`"$dir`"", "/LOG=`"$log`""
           if ($p.ExitCode -ne 0) { Get-Content $log; throw "setup exited with $($p.ExitCode)" }
-          foreach ($f in 'fresh-gui.exe', 'fresh-gui.com', 'unins000.exe') {
+          foreach ($f in 'fresh-gui.exe', 'unins000.exe') {
             if (-not (Test-Path (Join-Path $dir $f))) { Get-Content $log; throw "$f was not installed" }
           }
           if (-not (Test-Path $lnk)) { throw "no Start Menu shortcut at $lnk" }

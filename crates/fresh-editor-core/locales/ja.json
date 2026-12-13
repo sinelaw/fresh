@@ -26,6 +26,7 @@
   "cli.arg.no_upgrade_check": "アップデート確認と匿名のテレメトリを無効化します",
   "cli.arg.locale": "ロケールを上書きします（例: 'en'、'ja'、'zh-CN'）",
   "cli.arg.gui": "GUI モードで起動します（GPU レンダリングのネイティブウィンドウ）",
+  "cli.arg.no_gui": "fresh-gui としても、ウィンドウではなくターミナルで実行する",
   "cli.section.commands": "コマンド（--cmd を使用）:",
   "cli.section.session": "デーモンコマンド:",
   "cli.section.file_syntax": "ファイル位置の構文:",

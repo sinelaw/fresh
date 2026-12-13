@@ -26,6 +26,7 @@
   "cli.arg.no_upgrade_check": "Desativar a verificação de atualizações e a telemetria anônima",
   "cli.arg.locale": "Sobrescrever o idioma (por ex. 'en', 'ja', 'zh-CN')",
   "cli.arg.gui": "Iniciar em modo GUI (janela nativa com renderização por GPU)",
+  "cli.arg.no_gui": "Executar no terminal em vez de em uma janela, mesmo como fresh-gui",
   "cli.section.commands": "Comandos (use --cmd):",
   "cli.section.session": "Comandos de daemon:",
   "cli.section.file_syntax": "Sintaxe de localização de arquivos:",

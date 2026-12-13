@@ -58,9 +58,12 @@ What is **missing or incomplete** vs. the reference framework:
 
 **Distribution (now):** the GUI is its own program and its own package on
 every platform: the `fresh` binary built with `--features gui` and named
-`fresh-gui`. Started under that name (argv[0], or `Fresh.app`'s executable),
-it opens a window without `--gui`; on Windows, `fresh-gui.exe` decides by
-whether it has a console. Its downloads and packages are all named
+`fresh-gui`. Started under that name (argv[0], or `Fresh.app`'s executable;
+on Windows any GUI build), it opens a window without `--gui`, from a shell
+too; `--no-gui` asks for the terminal editor (`gui_by_default` in
+`fresh-editor/src/main.rs`). Windows ships no console launcher beside
+`fresh-gui.exe`: a shell need not wait for a windowed app, and `--no-gui`
+there runs in a console window of its own. Its downloads and packages are all named
 `fresh-gui`: the Windows installer and portable zip, the macOS dmg and
 Homebrew cask, the Linux AppImage and `fresh-gui-<target>.tar.xz`, the
 `fresh-gui` .deb and .rpm (`packaging/release-deb`, Cargo.toml's

@@ -26,6 +26,7 @@
   "cli.arg.no_upgrade_check": "ปิดการตรวจสอบการอัปเดตและการส่งข้อมูลแบบไม่ระบุตัวตน",
   "cli.arg.locale": "บังคับภาษา (เช่น 'en', 'ja', 'zh-CN')",
   "cli.arg.gui": "เริ่มในโหมด GUI (หน้าต่างเนทีฟพร้อมการเรนเดอร์ผ่าน GPU)",
+  "cli.arg.no_gui": "เรียกใช้ในเทอร์มินัลแทนหน้าต่าง แม้จะเรียกเป็น fresh-gui",
   "cli.section.commands": "คำสั่ง (ใช้ --cmd):",
   "cli.section.session": "คำสั่งของเดมอน:",
   "cli.section.file_syntax": "ไวยากรณ์ระบุตำแหน่งไฟล์:",

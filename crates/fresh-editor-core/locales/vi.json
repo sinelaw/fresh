@@ -26,6 +26,7 @@
   "cli.arg.no_upgrade_check": "Tắt kiểm tra cập nhật và đo lường ẩn danh",
   "cli.arg.locale": "Ghi đè ngôn ngữ (ví dụ 'en', 'ja', 'zh-CN')",
   "cli.arg.gui": "Khởi chạy ở chế độ GUI (cửa sổ gốc với kết xuất bằng GPU)",
+  "cli.arg.no_gui": "Chạy trong terminal thay vì cửa sổ, kể cả khi là fresh-gui",
   "cli.section.commands": "Lệnh (dùng --cmd):",
   "cli.section.session": "Lệnh daemon:",
   "cli.section.file_syntax": "Cú pháp vị trí tệp:",

@@ -175,9 +175,8 @@ winget install fresh-editor
 Alternatively, Windows users can use [npm](#npm), or install the
 [native GUI app](#native-gui-app) (`fresh-gui-VERSION-x86_64-setup.exe`).
 For a portable copy with no installer, download `fresh-gui-<target>.zip` from
-the [releases page](https://github.com/sinelaw/fresh/releases): opened from
-Explorer it runs in its own window, and typing `fresh-gui` in cmd or PowerShell
-runs it in the console.
+the [releases page](https://github.com/sinelaw/fresh/releases). It always
+opens in its own window, from Explorer or a shell alike.
 
 ### Arch Linux ([AUR](https://aur.archlinux.org/packages/fresh-editor-bin))
 
@@ -314,6 +313,9 @@ flatpak install fresh-gui-VERSION-x86_64.flatpak # Flatpak (io.github.sinelaw.fr
 ```
 
 Then open **Fresh GUI** from your application menu, or run `fresh-gui`.
+`fresh-gui` always opens a window, even typed in a terminal; `fresh-gui
+--no-gui` runs the terminal editor instead (on Windows, in a console window of
+its own). In a terminal, the terminal edition `fresh` is usually what you want.
 
 Or download it for your platform from the
 [releases page](https://github.com/sinelaw/fresh/releases):

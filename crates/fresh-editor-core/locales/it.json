@@ -26,6 +26,7 @@
   "cli.arg.no_upgrade_check": "Disabilita il controllo aggiornamenti e la telemetria anonima",
   "cli.arg.locale": "Imposta una lingua specifica (es. 'en', 'ja', 'zh-CN')",
   "cli.arg.gui": "Avvia in modalità GUI (finestra nativa con rendering GPU)",
+  "cli.arg.no_gui": "Esegui nel terminale invece che in una finestra, anche come fresh-gui",
   "cli.section.commands": "Comandi (usa --cmd):",
   "cli.section.session": "Comandi del demone:",
   "cli.section.file_syntax": "Sintassi della posizione del file:",

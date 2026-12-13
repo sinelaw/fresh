@@ -20,6 +20,7 @@
   "cli.arg.no_upgrade_check": "Disable upgrade checking and anonymous telemetry",
   "cli.arg.locale": "Override the locale (e.g. 'en', 'ja', 'zh-CN')",
   "cli.arg.gui": "Launch in GUI mode (native window with GPU rendering)",
+  "cli.arg.no_gui": "Run in the terminal instead of a window, even as fresh-gui",
   "cli.section.commands": "Commands (use --cmd):",
   "cli.section.session": "Daemon commands:",
   "cli.section.file_syntax": "File location syntax:",

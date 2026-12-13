@@ -1,10 +1,10 @@
 ; Windows installer for the Fresh GUI (Inno Setup 6).
 ;
-; Built by .github/workflows/gui-builds.yml from the same fresh-gui.exe and
-; fresh-gui.com the portable zip ships:
+; Built by .github/workflows/gui-builds.yml from the same fresh-gui.exe the
+; portable zip ships:
 ;
 ;   iscc /DAppVersion=0.5.12 /DNumericVersion=0.5.12 ^
-;        /DBinDir=C:\path\to\dir-with-fresh-gui.exe-and-fresh-gui.com ^
+;        /DBinDir=C:\path\to\dir-with-fresh-gui.exe ^
 ;        /DOutputDir=C:\out /DOutputBaseName=fresh-gui-0.5.12-x86_64-setup ^
 ;        crates\fresh-gui\resources\windows\fresh-gui.iss
 ;
@@ -24,7 +24,7 @@
   #error Define NumericVersion (AppVersion without any pre-release suffix), e.g. /DNumericVersion=0.5.12
 #endif
 #ifndef BinDir
-  #error Define BinDir: the directory holding fresh-gui.exe and fresh-gui.com
+  #error Define BinDir: the directory holding fresh-gui.exe
 #endif
 #ifndef OutputDir
   #define OutputDir "."
@@ -79,14 +79,11 @@ OutputBaseFilename={#OutputBaseName}
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
-Name: "addtopath"; Description: "Add Fresh to PATH (run it in a terminal with ""fresh-gui FILE"")"; GroupDescription: "Integration:"
+Name: "addtopath"; Description: "Add Fresh to PATH (open files from a terminal with ""fresh-gui FILE"")"; GroupDescription: "Integration:"
 Name: "contextmenu"; Description: "Add ""Open with Fresh"" to the Explorer right-click menu"; GroupDescription: "Integration:"; Flags: unchecked
 
 [Files]
 Source: "{#BinDir}\fresh-gui.exe"; DestDir: "{app}"; Flags: ignoreversion
-; Console launcher (#2965): `fresh-gui` typed in cmd or PowerShell resolves to
-; the .com first, which runs fresh-gui.exe and waits for it.
-Source: "{#BinDir}\fresh-gui.com"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
 Name: "{autoprograms}\{#AppName}"; Filename: "{app}\{#AppExe}"; Parameters: "--gui"; AppUserModelID: "{#AppUserModelId}"
