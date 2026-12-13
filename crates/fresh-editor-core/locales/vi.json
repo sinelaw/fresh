@@ -2159,7 +2159,7 @@
   "status.tab_not_found": "Không tìm thấy thẻ trong chia màn hình hiện tại",
   "status.terminal_mode_disabled": "Đã tắt chế độ terminal",
   "status.terminal_mode_enabled": "Đã bật chế độ terminal",
-  "status.theme_info_needs_visible_cursor": "Con trỏ phải hiển thị trên màn hình để xem thông tin giao diện",
+  "status.theme_info_needs_visible_cursor": "Con trỏ đã ở ngoài màn hình — hãy thử lại",
   "status.update_available": "Cập nhật: v%{version}",
   "status.warnings_cleared": "Đã xóa cảnh báo",
   "stdin.display_name": "[stdin]",

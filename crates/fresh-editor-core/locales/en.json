@@ -1699,7 +1699,7 @@
   "status.tab_not_found": "Tab not found in current split",
   "status.terminal_mode_disabled": "Terminal mode disabled",
   "status.terminal_mode_enabled": "Terminal mode enabled",
-  "status.theme_info_needs_visible_cursor": "The cursor must be visible to show theme info",
+  "status.theme_info_needs_visible_cursor": "Cursor was off screen — try again",
   "status.update_available": "Update: v%{version}",
   "status.update_running": "Updating…",
   "status.update_done": "Updated — restart fresh",

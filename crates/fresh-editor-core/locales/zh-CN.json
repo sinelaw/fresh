@@ -2159,7 +2159,7 @@
   "status.tab_not_found": "在当前分割中未找到标签页",
   "status.terminal_mode_disabled": "终端模式已禁用",
   "status.terminal_mode_enabled": "终端模式已启用",
-  "status.theme_info_needs_visible_cursor": "光标必须在可见区域内才能显示主题信息",
+  "status.theme_info_needs_visible_cursor": "光标此前不在可见区域 — 请再试一次",
   "status.update_available": "更新: v%{version}",
   "status.warnings_cleared": "警告已清除",
   "stdin.display_name": "[stdin]",

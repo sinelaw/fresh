@@ -2231,7 +2231,7 @@
   "status.terminal_restart_code": "%{label} (код на изход %{code})",
   "status.terminal_restart_shell": "⟳ Рестартиране на терминала",
   "status.terminal_resume": "⟳ Възобновяване на %{program}",
-  "status.theme_info_needs_visible_cursor": "Курсорът трябва да се вижда, за да се покаже информация за темата",
+  "status.theme_info_needs_visible_cursor": "Курсорът беше извън екрана — опитайте отново",
   "status.update_action_required": "Обновяването изисква команда — щракнете за подробности",
   "status.update_available": "Актуализация: v%{version}",
   "status.update_done": "Актуализирано — рестартирайте fresh",

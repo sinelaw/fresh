@@ -458,7 +458,7 @@ Use "Inspect Theme at Cursor" from the command palette to open the theme editor 
 
 "Show Theme Info at Cursor" (`Ctrl+Alt+C`) shows the same information in a popup, with a button that opens the theme editor on it. Both are ordinary actions — `inspect_theme_at_cursor` and `show_theme_info_at_cursor` — so you can bind either to a key of your own (see [Keyboard](../configuration/keyboard.md)).
 
-Both read the cell the **cursor** is on, so scroll the cursor into view first — with it off screen there is no cell to report and the status bar says so.
+Both read the cell the **cursor** is on. With the cursor scrolled off screen there is no cell to report, so the first press scrolls it back into view and says `Cursor was off screen — try again`; press again to see the popup.
 
 > **Changed:** `Ctrl+Right-Click` used to open the popup, on the cell under the pointer. It was removed so that a Ctrl+Right-Click reaches plugins through the `mouse_click` hook like every other click (issue #3932), and the popup is `Ctrl+Alt+C` instead.
 >

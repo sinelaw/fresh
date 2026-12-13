@@ -2168,7 +2168,7 @@
   "status.tab_not_found": "Scheda non trovata nella divisione corrente",
   "status.terminal_mode_disabled": "Modalità terminale disabilitata",
   "status.terminal_mode_enabled": "Modalità terminale abilitata",
-  "status.theme_info_needs_visible_cursor": "Il cursore deve essere visibile per mostrare le informazioni sul tema",
+  "status.theme_info_needs_visible_cursor": "Il cursore era fuori schermo — riprova",
   "status.update_available": "Aggiornamento: v%{version}",
   "status.warnings_cleared": "Avvisi rimossi",
   "stdin.display_name": "[stdin]",

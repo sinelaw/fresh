@@ -131,6 +131,10 @@ fn the_inspector_follows_the_caret_onto_a_different_cell() {
 /// the pane's first visible row, which is another line's cell entirely. The
 /// popup would then name keys the user reads as the caret's. Wheel-scrolling
 /// leaves the caret behind exactly this way, so the command says why instead.
+///
+/// Dispatching the key also scrolls the caret back into view, so the refusal
+/// is recoverable by pressing again — which is what the message says, and
+/// what the second half of this test pins.
 #[test]
 fn the_inspector_declines_when_the_caret_is_scrolled_out_of_view() {
     let mut harness =
@@ -165,7 +169,13 @@ fn the_inspector_declines_when_the_caret_is_scrolled_out_of_view() {
 
     open_inspector(&mut harness);
     harness.assert_screen_not_contains("Theme Info");
-    harness.assert_screen_contains("cursor must be visible");
+    harness.assert_screen_contains("Cursor was off screen");
+
+    // That keystroke brought the caret back, so the next one answers.
+    harness.assert_screen_contains("line 0 ");
+    open_inspector(&mut harness);
+    harness.assert_screen_contains("Theme Info");
+    harness.assert_screen_contains("Region: Cursor");
 }
 
 #[test]

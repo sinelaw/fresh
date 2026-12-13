@@ -2159,7 +2159,7 @@
   "status.tab_not_found": "현재 분할에서 탭을 찾을 수 없음",
   "status.terminal_mode_disabled": "터미널 모드 비활성화됨",
   "status.terminal_mode_enabled": "터미널 모드 활성화됨",
-  "status.theme_info_needs_visible_cursor": "테마 정보를 표시하려면 커서가 화면에 보여야 합니다",
+  "status.theme_info_needs_visible_cursor": "커서가 화면 밖에 있었습니다 — 다시 실행하세요",
   "status.update_available": "업데이트: v%{version}",
   "status.warnings_cleared": "경고 지워짐",
   "stdin.display_name": "[stdin]",

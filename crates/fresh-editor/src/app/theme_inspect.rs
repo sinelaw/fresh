@@ -239,6 +239,14 @@ impl Editor {
         // as a broken binding. The cell is unresolvable when the caret is
         // scrolled out of view, or when the active pane is not showing the
         // active buffer.
+        //
+        // **"Try again" is literal.** Dispatching the key scrolls the caret
+        // back into view, but the per-cell map this reads is the *last
+        // frame's* — taken before that scroll — so the answer would be a cell
+        // from the old viewport. Refusing once and letting the next press
+        // land is the honest version of that, and keeps this reading one
+        // consistent frame rather than a map and a viewport from different
+        // ones (Code Guidelines §11).
         match self.cursor_screen_cell() {
             Some((col, row)) => self.show_theme_info_popup(col, row),
             None => self

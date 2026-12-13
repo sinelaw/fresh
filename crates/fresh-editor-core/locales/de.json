@@ -2168,7 +2168,7 @@
   "status.tab_not_found": "Tab im aktuellen Split nicht gefunden",
   "status.terminal_mode_disabled": "Terminal-Modus deaktiviert",
   "status.terminal_mode_enabled": "Terminal-Modus aktiviert",
-  "status.theme_info_needs_visible_cursor": "Für die Theme-Info muss der Cursor sichtbar sein",
+  "status.theme_info_needs_visible_cursor": "Cursor war außerhalb des Sichtbereichs — bitte erneut versuchen",
   "status.update_available": "Update: v%{version}",
   "status.warnings_cleared": "Warnungen gelöscht",
   "stdin.display_name": "[stdin]",
