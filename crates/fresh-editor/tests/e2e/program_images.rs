@@ -850,10 +850,10 @@ fn a_picture_is_under_its_source_in_a_composed_pane_whose_cursor_is_in_it() {
     h.type_text("X").unwrap();
     let seen = tools.path().join("seen");
     h.wait_until(|h| {
-        let composed_row = h
-            .screen_to_string()
-            .lines()
-            .position(|l| l.chars().skip(52).collect::<String>().contains("alphaX"));
+        let composed_row = h.screen_to_string().lines().position(|l| {
+            l.rsplit_once('│')
+                .is_some_and(|(_, right)| right.contains("alphaX"))
+        });
         let rows = picture_rows(h);
         std::fs::read_to_string(&seen).is_ok_and(|s| s.contains("alphaX"))
             && composed_row.is_some_and(|text| {

@@ -483,10 +483,6 @@ fn picture_top(
                 let ours = run.min(blank_rows as usize);
                 return Some((end - ours) as i32);
             }
-            if run > 0 && above.is_empty() && end < rows.len() && top.byte == line_start {
-                // Scrolled part way into them.
-                return Some(end as i32 - blank_rows);
-            }
             scrolled_into(top, line_start, reserved)
         }
         None => scrolled_into(top, line_start, reserved),

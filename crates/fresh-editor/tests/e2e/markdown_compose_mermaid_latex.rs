@@ -539,7 +539,9 @@ printf 'RESULT 42\n'"#,
             screen_has(h, "A --> B")
                 && screen_has(h, notice)
                 && screen_has(h, "stub-mermaid")
-                && screen_has(h, "See $x^2$.")
+                // Drawn with Unicode scripts, which need no tool.
+                && screen_has(h, "See x².")
+                && !screen_has(h, "M<")
                 && !screen_has(h, "DIAGRAM")
         })
         .unwrap();
