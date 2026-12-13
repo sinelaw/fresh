@@ -577,6 +577,7 @@ jobs:
             artifacts/*.AppImage artifacts/*.AppImage.sha256
             artifacts/*.pkg artifacts/*.pkg.sha256
             artifacts/fresh-gui-*.exe artifacts/fresh-gui-*.exe.sha256
+            artifacts/fresh-editor-gui-*-setup.exe artifacts/fresh-editor-gui-*-setup.exe.sha256
             artifacts/*.dmg artifacts/*.dmg.sha256
             artifacts/fresh.rb
           )

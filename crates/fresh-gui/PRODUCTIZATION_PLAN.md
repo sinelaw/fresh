@@ -348,6 +348,13 @@ drag-to-Applications layout. Add `create-dmg` (Homebrew) or
 - Notarize and staple the DMG (notarytool accepts DMGs directly).
 - Output: `Fresh-${VERSION}-universal.dmg` as the headline macOS download.
 
+**Status:** done in `gui-builds.yml` (`package-macos-universal`): one
+universal `Fresh.app`, shipped as `fresh-editor-gui-VERSION-universal.dmg`
+and `fresh-editor-gui-universal-VERSION.pkg` (the per-arch `.pkg`s are gone).
+Developer ID signing, notarization and stapling (`resources/macos/notarize.sh`)
+run when the §2.1 secrets are set; without them the job ad-hoc signs and
+warns. The DMG has no background image yet.
+
 ### 2.5 Acceptance test
 
 Manual checklist before tagging a release:
@@ -442,6 +449,19 @@ CI integration via `trusted-signing-cli` (or the official
 Fallback if Trusted Signing isn't approved in time for v1.0: use a
 self-purchased OV code-signing cert (DigiCert / SSL.com / Certum). It will
 work, but reputation has to be earned over weeks of installs.
+
+**Status:** the installer landed as **Inno Setup**
+(`resources/windows/fresh-gui.iss`) rather than MSI. It is what most consumer
+apps ship, winget accepts it, and it is on the hosted Windows runners with no
+extra tooling. It installs per user by default, with an all-users option, a
+Start Menu shortcut carrying the AppUserModelID, an uninstaller, in-place
+upgrades through a fixed `AppId`, an optional PATH entry, "Open with" and an
+optional Explorer context menu. Signing uses Azure Artifact Signing (the
+renamed Trusted Signing) when the §3.2 secrets are set. The secret names are
+`AZURE_TENANT_ID`, `AZURE_CLIENT_ID`, `AZURE_CLIENT_SECRET`,
+`AZURE_TS_ENDPOINT`, `AZURE_TS_ACCOUNT` and `AZURE_TS_PROFILE`. The
+uninstaller Inno generates is not signed. CI installs, checks and uninstalls
+the installer on every build.
 
 ### 3.3 Windows portable / chocolatey
 

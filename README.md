@@ -103,7 +103,7 @@ Or, pick your preferred method:
 | Gentoo | [GURU](#gentoo-guru) |
 | Solus | [eopkg](#solus-eopkg) |
 | Linux (sandboxed / portable) | [AppImage](#appimage), [Flatpak](#flatpak) |
-| Desktop app (Windows, macOS, Linux) | [Fresh Desktop](#fresh-desktop) |
+| Desktop app (Windows, macOS, Linux) | [Native GUI app](#native-gui-app) |
 | All platforms | [Pre-built binaries](#pre-built-binaries) |
 | npm | [npm / npx](#npm) |
 | Rust users (Fast) | [cargo-binstall](#using-cargo-binstall) |
@@ -172,10 +172,12 @@ brew install fresh-editor
 winget install fresh-editor
 ```
 
-Alternatively, Windows users can use [npm](#npm), or download
-`fresh-gui-<target>.zip` from the [releases page](https://github.com/sinelaw/fresh/releases):
-opened from Explorer it runs in its own window, and typing `fresh-gui` in cmd or
-PowerShell runs it in the console.
+Alternatively, Windows users can use [npm](#npm), or install the
+[native GUI app](#native-gui-app) (`fresh-editor-gui-VERSION-x86_64-setup.exe`).
+For a portable copy with no installer, download `fresh-gui-<target>.zip` from
+the [releases page](https://github.com/sinelaw/fresh/releases): opened from
+Explorer it runs in its own window, and typing `fresh-gui` in cmd or PowerShell
+runs it in the console.
 
 ### Arch Linux ([AUR](https://aur.archlinux.org/packages/fresh-editor-bin))
 
@@ -292,6 +294,34 @@ flatpak run io.github.sinelaw.fresh
 ```
 
 See [crates/fresh-editor/flatpak/README.md](crates/fresh-editor/flatpak/README.md) for building from source.
+
+### Native GUI app
+
+Fresh in its own window, with GPU rendering and native menus: the same editor,
+nothing else to install. Download it for your platform from the
+[releases page](https://github.com/sinelaw/fresh/releases):
+
+| Platform | File |
+|----------|------|
+| Windows (x64) | `fresh-editor-gui-VERSION-x86_64-setup.exe` |
+| macOS (Intel and Apple Silicon) | `fresh-editor-gui-VERSION-universal.dmg` |
+| Linux (x86_64 / arm64) | `fresh-editor-gui-VERSION-x86_64.AppImage` / `fresh-editor-gui-VERSION-aarch64.AppImage` |
+
+- **Windows:** run the installer. It installs for your user only, with no
+  administrator prompt (the first page offers an all-users install instead).
+  It adds Fresh to the Start Menu, can add `fresh-gui` to `PATH` and "Open with
+  Fresh" to Explorer's right-click menu, and installs updates in place.
+  Uninstall it from **Settings → Apps**. Silent install:
+  `fresh-editor-gui-VERSION-x86_64-setup.exe /VERYSILENT /CURRENTUSER`.
+- **macOS:** open the `.dmg` and drag **Fresh** onto **Applications**. A
+  `fresh-editor-gui-universal-VERSION.pkg` installer is also available.
+- **Linux:** `chmod +x fresh-editor-gui-*.AppImage`, then run it.
+
+Update by installing a newer release over the old one. If macOS says Fresh
+"cannot be opened because Apple cannot check it", or Windows SmartScreen says
+it "protected your PC", the build you downloaded is not code-signed. On macOS,
+allow it under **System Settings → Privacy & Security → Open Anyway**. On
+Windows, choose **More info → Run anyway**.
 
 ### Fresh Desktop
 

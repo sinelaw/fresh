@@ -1,5 +1,26 @@
 # GUI builds - native windowed Fresh
-# Called from the release workflow after the plan job
+# Called from the release workflow after the plan job.
+#
+# Produces the downloads a user installs the GUI from:
+#   Windows  fresh-editor-gui-<version>-x86_64-setup.exe   installer
+#            fresh-gui-x86_64-pc-windows-msvc.zip           portable (+ console launcher)
+#            fresh-gui-x86_64-pc-windows-msvc.exe           bare exe
+#   macOS    fresh-editor-gui-<version>-universal.dmg       drag to Applications
+#            fresh-editor-gui-universal-<version>.pkg       installer
+#   Linux    fresh-editor-gui-<version>-<arch>.AppImage
+#
+# Signing is switched on by repository secrets and falls back to what it was
+# before (unsigned on Windows, ad-hoc on macOS) when they are absent, with a
+# warning on the run:
+#   Windows (Azure Artifact Signing, formerly Trusted Signing):
+#     AZURE_TENANT_ID, AZURE_CLIENT_ID, AZURE_CLIENT_SECRET,
+#     AZURE_TS_ENDPOINT, AZURE_TS_ACCOUNT, AZURE_TS_PROFILE
+#   macOS (Developer ID, then notarization with an App Store Connect API key):
+#     APPLE_CERT_P12_BASE64, APPLE_CERT_PASSWORD            Developer ID Application
+#     APPLE_INSTALLER_CERT_P12_BASE64, APPLE_INSTALLER_CERT_PASSWORD
+#                                                           Developer ID Installer (.pkg)
+#     APPLE_API_KEY_P8_BASE64, APPLE_API_KEY_ID, APPLE_API_ISSUER_ID
+# See crates/fresh-gui/PRODUCTIZATION_PLAN.md, phases 2 and 3.
 
 name: GUI Builds
 
@@ -40,6 +61,8 @@ jobs:
     runs-on: ${{ matrix.os }}
     env:
       VERSION: ${{ inputs.version }}
+      # Secrets cannot be tested in a step's `if:`; this can.
+      WINDOWS_SIGNING: ${{ secrets.AZURE_TS_ENDPOINT != '' && 'true' || 'false' }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -90,7 +113,32 @@ jobs:
             exit 1
           fi
 
-      # ── Windows: single exe ──────────────────────────────────────────
+      # ── Windows: sign, then portable exe/zip, then the installer ─────
+      # The binaries are signed before anything is packaged, so the bare exe,
+      # the zip and the installer all carry signed copies; the installer itself
+      # is signed once it is built.
+      - name: Sign binaries (Windows)
+        if: runner.os == 'Windows' && env.WINDOWS_SIGNING == 'true'
+        uses: azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82 # v2.0.0
+        with:
+          azure-tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          azure-client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          azure-client-secret: ${{ secrets.AZURE_CLIENT_SECRET }}
+          endpoint: ${{ secrets.AZURE_TS_ENDPOINT }}
+          signing-account-name: ${{ secrets.AZURE_TS_ACCOUNT }}
+          certificate-profile-name: ${{ secrets.AZURE_TS_PROFILE }}
+          description: Fresh
+          description-url: https://getfresh.dev
+          files: |
+            ${{ github.workspace }}\target\${{ matrix.target }}\release\fresh.exe
+            ${{ github.workspace }}\target\${{ matrix.target }}\release\fresh-console-shim.exe
+
+      - name: Note unsigned build (Windows)
+        if: runner.os == 'Windows' && env.WINDOWS_SIGNING != 'true'
+        shell: bash
+        run: |
+          echo "::warning::The Windows GUI binaries and installer are not code-signed (no AZURE_TS_* secrets), so SmartScreen will warn whoever downloads them."
+
       - name: Package GUI (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
@@ -117,39 +165,83 @@ jobs:
           $hash = (Get-FileHash "$dir.zip" -Algorithm SHA256).Hash.ToLower()
           Set-Content -Path "$dir.zip.sha256" -Encoding ascii -NoNewline -Value "$hash  $dir.zip`n"
 
-      # ── macOS: .app bundle → .pkg installer ──────────────────────────
-      - name: Package GUI (macOS)
-        if: runner.os == 'macOS'
-        env:
-          FRESH_VERSION: ${{ inputs.version }}
+      # Inno Setup: per-user by default (no admin prompt), Start Menu entry,
+      # uninstaller, in-place upgrades, optional PATH / "Open with Fresh".
+      # The script is crates/fresh-gui/resources/windows/fresh-gui.iss.
+      - name: Build installer (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
         run: |
-          # Create .app bundle (version is read from FRESH_VERSION → Info.plist
-          # placeholder, no in-place sed against a hard-coded string)
-          cd crates/fresh-gui/resources/macos
-          ./create-app-bundle.sh "../../../../target/${{ matrix.target }}/release/fresh"
-          cd ../../../..
+          $iscc = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'
+          if (-not (Test-Path $iscc)) {
+            choco install innosetup --no-progress -y
+            if ($LASTEXITCODE -ne 0) { throw "could not install Inno Setup" }
+          }
+          $arch = '${{ matrix.target }}'.Split('-')[0]
+          # VersionInfoVersion takes digits and dots only.
+          $numeric = ($env:VERSION -split '[-+]')[0]
+          & $iscc "/DAppVersion=$env:VERSION" "/DNumericVersion=$numeric" `
+            "/DBinDir=$PWD\fresh-gui-${{ matrix.target }}" "/DOutputDir=$PWD" `
+            "/DOutputBaseName=fresh-editor-gui-$env:VERSION-$arch-setup" `
+            crates\fresh-gui\resources\windows\fresh-gui.iss
+          if ($LASTEXITCODE -ne 0) { throw "ISCC failed with exit code $LASTEXITCODE" }
 
-          # Ad-hoc sign the bundle (required for Apple Silicon)
-          codesign --force --deep --sign - \
-            crates/fresh-gui/resources/macos/Fresh.app
+      - name: Sign installer (Windows)
+        if: runner.os == 'Windows' && env.WINDOWS_SIGNING == 'true'
+        uses: azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82 # v2.0.0
+        with:
+          azure-tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          azure-client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          azure-client-secret: ${{ secrets.AZURE_CLIENT_SECRET }}
+          endpoint: ${{ secrets.AZURE_TS_ENDPOINT }}
+          signing-account-name: ${{ secrets.AZURE_TS_ACCOUNT }}
+          certificate-profile-name: ${{ secrets.AZURE_TS_PROFILE }}
+          description: Fresh
+          description-url: https://getfresh.dev
+          files: ${{ github.workspace }}\fresh-editor-gui-${{ env.VERSION }}-x86_64-setup.exe
 
-          # Build .pkg installer (proper packaging principles)
-          # Stage the .app in a payload directory
-          mkdir -p pkg-root/Applications
-          mv crates/fresh-gui/resources/macos/Fresh.app pkg-root/Applications/
+      - name: Checksum installer (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $f = "fresh-editor-gui-$env:VERSION-x86_64-setup.exe"
+          $hash = (Get-FileHash $f -Algorithm SHA256).Hash.ToLower()
+          Set-Content -Path "$f.sha256" -Encoding ascii -NoNewline -Value "$hash  $f`n"
 
-          ARCH="${{ matrix.target }}"
-          ARCH="${ARCH%%-*}"  # x86_64 or aarch64
-          PKG_NAME="fresh-editor-gui-${ARCH}-${VERSION}.pkg"
+      # The installer does what it says on a clean runner: files, shortcut,
+      # PATH and an Apps & Features entry in, then all of it out again.
+      - name: Install, check and uninstall (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $setup = (Resolve-Path "fresh-editor-gui-$env:VERSION-x86_64-setup.exe").Path
+          $dir = Join-Path $env:RUNNER_TEMP 'Fresh'
+          $log = Join-Path $env:RUNNER_TEMP 'fresh-setup.log'
+          $exe = Join-Path $dir 'fresh-gui.exe'
+          $lnk = Join-Path ([Environment]::GetFolderPath('Programs')) 'Fresh.lnk'
+          $arp = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\{FDA2A0D8-7990-42FE-AAB8-C5B632CF1566}_is1'
+          function OnPath { ([Environment]::GetEnvironmentVariable('Path', 'User') -split ';') -contains $dir }
 
-          pkgbuild \
-            --root pkg-root \
-            --identifier dev.getfresh.Fresh \
-            --version "${VERSION}" \
-            --install-location / \
-            "${PKG_NAME}"
+          $p = Start-Process $setup -Wait -PassThru -ArgumentList `
+            '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/CURRENTUSER', "/DIR=`"$dir`"", "/LOG=`"$log`""
+          if ($p.ExitCode -ne 0) { Get-Content $log; throw "setup exited with $($p.ExitCode)" }
+          foreach ($f in 'fresh-gui.exe', 'fresh-gui.com', 'unins000.exe') {
+            if (-not (Test-Path (Join-Path $dir $f))) { Get-Content $log; throw "$f was not installed" }
+          }
+          if (-not (Test-Path $lnk)) { throw "no Start Menu shortcut at $lnk" }
+          if (-not (OnPath)) { throw "$dir was not added to the user PATH" }
+          if (-not (Test-Path $arp)) { throw "no Apps & Features entry" }
+          Write-Host "installed to $dir"
 
-          shasum -a 256 "${PKG_NAME}" > "${PKG_NAME}.sha256"
+          Start-Process (Join-Path $dir 'unins000.exe') -Wait -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART'
+          # The uninstaller re-launches itself from %TEMP% and returns at once;
+          # the copy does the work, so wait for it to finish.
+          for ($i = 0; $i -lt 120 -and ((Test-Path $exe) -or (Test-Path $arp) -or (OnPath)); $i++) { Start-Sleep 1 }
+          if (Test-Path $exe) { throw "uninstall left fresh-gui.exe behind" }
+          if (Test-Path $lnk) { throw "uninstall left the Start Menu shortcut behind" }
+          if (Test-Path $arp) { throw "uninstall left the Apps & Features entry behind" }
+          if (OnPath) { throw "uninstall left $dir on the user PATH" }
+          Write-Host "uninstalled cleanly"
 
       # ── Linux: AppImage (self-contained, includes icons + desktop) ───
       - name: Package GUI (Linux)
@@ -242,6 +334,7 @@ jobs:
           chmod +x "$OUTPUT"
           sha256sum "$OUTPUT" > "${OUTPUT}.sha256"
 
+
       # ── Upload artifacts ─────────────────────────────────────────────
       - name: Upload GUI artifacts (Windows)
         if: runner.os == 'Windows'
@@ -253,18 +346,12 @@ jobs:
             fresh-gui-*.exe.sha256
             fresh-gui-*.zip
             fresh-gui-*.zip.sha256
+            fresh-editor-gui-*-setup.exe
+            fresh-editor-gui-*-setup.exe.sha256
+          if-no-files-found: error
 
-      - name: Upload GUI artifacts (macOS)
-        if: runner.os == 'macOS'
-        uses: actions/upload-artifact@v6
-        with:
-          name: artifacts-gui-${{ matrix.target }}
-          path: |
-            fresh-editor-gui-*.pkg
-            fresh-editor-gui-*.pkg.sha256
-
-      # Raw binary uploaded separately so the universal-build job downstream
-      # can lipo the two arches into a single fat binary.
+      # Raw binary for the universal job, which lipos the two arches into one
+      # fat binary and builds the only macOS packages users download.
       - name: Upload raw macOS binary (for universal lipo)
         if: runner.os == 'macOS'
         uses: actions/upload-artifact@v6
@@ -283,10 +370,9 @@ jobs:
             fresh-editor-gui-*.AppImage.sha256
 
   # ────────────────────────────────────────────────────────────────────────
-  # Universal macOS .pkg — lipos the two per-arch binaries into one fat
-  # binary, bundles + ad-hoc-signs the result, and packages a single .pkg
-  # that runs natively on both Intel and Apple Silicon Macs.  Per-arch
-  # .pkg artifacts above are kept as a fallback.
+  # macOS — one universal Fresh.app (Intel + Apple Silicon), signed and
+  # notarized when the APPLE_* secrets are set, shipped as a drag-to-
+  # Applications .dmg and as a .pkg installer.
   # ────────────────────────────────────────────────────────────────────────
   package-macos-universal:
     needs: build-gui
@@ -294,6 +380,8 @@ jobs:
     env:
       VERSION: ${{ inputs.version }}
       FRESH_VERSION: ${{ inputs.version }}
+      MACOS_SIGNING: ${{ secrets.APPLE_CERT_P12_BASE64 != '' && 'true' || 'false' }}
+      MACOS_NOTARIZING: ${{ secrets.APPLE_CERT_P12_BASE64 != '' && secrets.APPLE_API_KEY_P8_BASE64 != '' && 'true' || 'false' }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -320,33 +408,205 @@ jobs:
           # Sanity-check both archs are present
           lipo -info universal/fresh
 
-      - name: Build universal .app bundle and .pkg
+      - name: Build universal .app bundle
         run: |
           cd crates/fresh-gui/resources/macos
           ./create-app-bundle.sh "../../../../universal/fresh"
           cd ../../../..
+          mv crates/fresh-gui/resources/macos/Fresh.app Fresh.app
 
-          codesign --force --deep --sign - \
-              crates/fresh-gui/resources/macos/Fresh.app
+      - name: Import signing certificates
+        if: env.MACOS_SIGNING == 'true'
+        env:
+          APPLE_CERT_P12_BASE64: ${{ secrets.APPLE_CERT_P12_BASE64 }}
+          APPLE_CERT_PASSWORD: ${{ secrets.APPLE_CERT_PASSWORD }}
+          APPLE_INSTALLER_CERT_P12_BASE64: ${{ secrets.APPLE_INSTALLER_CERT_P12_BASE64 }}
+          APPLE_INSTALLER_CERT_PASSWORD: ${{ secrets.APPLE_INSTALLER_CERT_PASSWORD }}
+        run: |
+          # A throwaway keychain, deleted at the end of the job.
+          keychain="$RUNNER_TEMP/fresh-signing.keychain-db"
+          kpw=$(openssl rand -hex 24)
+          security create-keychain -p "$kpw" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$kpw" "$keychain"
+          echo "MACOS_KEYCHAIN=$keychain" >> "$GITHUB_ENV"
 
+          import_p12() {
+            local p12="$RUNNER_TEMP/cert.p12"
+            printf '%s' "$1" | base64 --decode > "$p12"
+            security import "$p12" -k "$keychain" -P "$2" -f pkcs12 \
+              -T /usr/bin/codesign -T /usr/bin/pkgbuild -T /usr/bin/productsign
+            rm -f "$p12"
+          }
+          import_p12 "$APPLE_CERT_P12_BASE64" "$APPLE_CERT_PASSWORD"
+          if [ -n "$APPLE_INSTALLER_CERT_P12_BASE64" ]; then
+            import_p12 "$APPLE_INSTALLER_CERT_P12_BASE64" "$APPLE_INSTALLER_CERT_PASSWORD"
+          fi
+          security set-key-partition-list -S apple-tool:,apple:,codesign:,productsign: \
+            -s -k "$kpw" "$keychain" > /dev/null
+          # Search the new keychain too, ahead of the runner's own.
+          security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
+
+          identities=$(security find-identity -v "$keychain")
+          echo "$identities"
+          app_id=$(echo "$identities" | sed -n 's/.*"\(Developer ID Application: .*\)"$/\1/p' | head -1)
+          installer_id=$(echo "$identities" | sed -n 's/.*"\(Developer ID Installer: .*\)"$/\1/p' | head -1)
+          if [ -z "$app_id" ]; then
+            echo "::error::APPLE_CERT_P12_BASE64 holds no 'Developer ID Application' identity"
+            exit 1
+          fi
+          echo "APP_SIGN_ID=$app_id" >> "$GITHUB_ENV"
+          echo "INSTALLER_SIGN_ID=$installer_id" >> "$GITHUB_ENV"
+
+      - name: Sign .app
+        run: |
+          if [ -n "${APP_SIGN_ID:-}" ]; then
+            # Inside out, hardened runtime throughout (notarization requires
+            # it): the editor binary, with the entitlements the process runs
+            # under, then the bundle, which signs its launcher script.
+            ent=crates/fresh-gui/resources/macos/Fresh.entitlements
+            codesign --force --timestamp --options runtime --entitlements "$ent" \
+              --sign "$APP_SIGN_ID" Fresh.app/Contents/MacOS/fresh
+            codesign --force --timestamp --options runtime --entitlements "$ent" \
+              --sign "$APP_SIGN_ID" Fresh.app
+          else
+            echo "::warning::The macOS GUI is only ad-hoc signed (no APPLE_CERT_P12_BASE64 secret), so Gatekeeper refuses its first launch until the user allows it in System Settings."
+            # Ad-hoc signing is still required for Apple Silicon to run it.
+            codesign --force --deep --sign - Fresh.app
+          fi
+          codesign --verify --deep --strict --verbose=2 Fresh.app
+
+      # Notarize and staple the .app itself before it is packaged, so the copy
+      # a user ends up with in /Applications carries its own ticket and passes
+      # Gatekeeper offline.
+      - name: Notarize .app
+        if: env.MACOS_NOTARIZING == 'true'
+        env:
+          APPLE_API_KEY_P8_BASE64: ${{ secrets.APPLE_API_KEY_P8_BASE64 }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
+        run: |
+          export APPLE_API_KEY_PATH="$RUNNER_TEMP/AuthKey.p8"
+          printf '%s' "$APPLE_API_KEY_P8_BASE64" | base64 --decode > "$APPLE_API_KEY_PATH"
+          echo "APPLE_API_KEY_PATH=$APPLE_API_KEY_PATH" >> "$GITHUB_ENV"
+          ditto -c -k --keepParent Fresh.app "$RUNNER_TEMP/Fresh.zip"
+          crates/fresh-gui/resources/macos/notarize.sh "$RUNNER_TEMP/Fresh.zip" Fresh.app
+
+      - name: Build .pkg and .dmg
+        run: |
+          PKG="fresh-editor-gui-universal-${VERSION}.pkg"
+          DMG="fresh-editor-gui-${VERSION}-universal.dmg"
+          echo "PKG=$PKG" >> "$GITHUB_ENV"
+          echo "DMG=$DMG" >> "$GITHUB_ENV"
+
+          # ditto, not cp: it keeps the extended attributes the launcher
+          # script's signature and the stapled ticket live in.
           mkdir -p pkg-root/Applications
-          mv crates/fresh-gui/resources/macos/Fresh.app pkg-root/Applications/
-
-          PKG_NAME="fresh-editor-gui-universal-${VERSION}.pkg"
+          ditto Fresh.app pkg-root/Applications/Fresh.app
+          # Install to /Applications, always: by default pkgbuild marks the
+          # bundle relocatable, and Installer then "upgrades" whatever other
+          # Fresh.app Spotlight finds, wherever it is.
+          pkgbuild --analyze --root pkg-root component.plist
+          plutil -replace 0.BundleIsRelocatable -bool NO component.plist
+          sign=()
+          if [ -n "${INSTALLER_SIGN_ID:-}" ]; then
+            sign=(--sign "$INSTALLER_SIGN_ID" --timestamp)
+          elif [ -n "${APP_SIGN_ID:-}" ]; then
+            echo "::warning::No APPLE_INSTALLER_CERT_P12_BASE64 secret: the .pkg is unsigned and not notarized (the .dmg is)."
+          fi
           pkgbuild \
-              --root pkg-root \
-              --identifier dev.getfresh.Fresh \
-              --version "${VERSION}" \
-              --install-location / \
-              "${PKG_NAME}"
+            --root pkg-root \
+            --component-plist component.plist \
+            --identifier dev.getfresh.Fresh \
+            --version "${VERSION}" \
+            --install-location / \
+            ${sign[@]+"${sign[@]}"} \
+            "$PKG"
 
-          shasum -a 256 "${PKG_NAME}" > "${PKG_NAME}.sha256"
+          # The .dmg: Fresh.app next to a link to /Applications to drag it onto.
+          mkdir -p dmg-root
+          ditto Fresh.app dmg-root/Fresh.app
+          ln -s /Applications dmg-root/Applications
+          # hdiutil on hosted runners fails now and then with "Resource busy".
+          for i in 1 2 3 4 5; do
+            if hdiutil create -volname "Fresh" -srcfolder dmg-root -fs HFS+ \
+                 -format UDZO -ov "$DMG"; then
+              break
+            fi
+            if [ "$i" = 5 ]; then exit 1; fi
+            sleep $((i * 5))
+          done
+          if [ -n "${APP_SIGN_ID:-}" ]; then
+            codesign --force --timestamp --sign "$APP_SIGN_ID" "$DMG"
+          fi
 
-      - name: Upload universal .pkg
+      - name: Notarize .dmg and .pkg
+        if: env.MACOS_NOTARIZING == 'true'
+        env:
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
+        run: |
+          crates/fresh-gui/resources/macos/notarize.sh "$DMG"
+          if [ -n "${INSTALLER_SIGN_ID:-}" ]; then
+            crates/fresh-gui/resources/macos/notarize.sh "$PKG"
+          fi
+
+      # What a user gets: a universal app that runs, inside a .dmg laid out
+      # for dragging, and a .pkg that installs it to /Applications — and, when
+      # signed, all three accepted by Gatekeeper.
+      - name: Verify packages
+        run: |
+          # Captured first: `grep -q` quitting early would SIGPIPE the producer,
+          # and pipefail would turn that into a failure.
+          archs=$(lipo -archs Fresh.app/Contents/MacOS/fresh)
+          echo "architectures: $archs"
+          case " $archs " in *" x86_64 "*) ;; *) echo "::error::no x86_64 slice"; exit 1 ;; esac
+          case " $archs " in *" arm64 "*) ;; *) echo "::error::no arm64 slice"; exit 1 ;; esac
+
+          mnt="$RUNNER_TEMP/fresh-dmg"
+          mkdir -p "$mnt"
+          hdiutil attach "$DMG" -nobrowse -readonly -mountpoint "$mnt"
+          trap 'hdiutil detach "$mnt" || true' EXIT
+          test -x "$mnt/Fresh.app/Contents/MacOS/fresh"
+          test "$(readlink "$mnt/Applications")" = /Applications
+          codesign --verify --deep --strict "$mnt/Fresh.app"
+          "$mnt/Fresh.app/Contents/MacOS/fresh" --version
+
+          payload=$(pkgutil --payload-files "$PKG")
+          grep -qxE '(\./)?Applications/Fresh\.app/Contents/MacOS/fresh' <<<"$payload" \
+            || { echo "::error::the .pkg does not install Fresh.app to /Applications"; echo "$payload" | head -20; exit 1; }
+
+          if [ "$MACOS_NOTARIZING" = true ]; then
+            spctl --assess --type execute -vv "$mnt/Fresh.app"
+            spctl --assess --type open --context context:primary-signature -vv "$DMG"
+            xcrun stapler validate "$DMG"
+            if [ -n "${INSTALLER_SIGN_ID:-}" ]; then
+              pkgutil --check-signature "$PKG"
+              spctl --assess --type install -vv "$PKG"
+              xcrun stapler validate "$PKG"
+            fi
+          fi
+
+      # After stapling, which rewrites the files.
+      - name: Checksums
+        run: |
+          shasum -a 256 "$PKG" > "$PKG.sha256"
+          shasum -a 256 "$DMG" > "$DMG.sha256"
+          cat "$PKG.sha256" "$DMG.sha256"
+
+      - name: Upload macOS packages
         uses: actions/upload-artifact@v6
         with:
           name: artifacts-gui-macos-universal
           path: |
             fresh-editor-gui-universal-*.pkg
             fresh-editor-gui-universal-*.pkg.sha256
+            fresh-editor-gui-*-universal.dmg
+            fresh-editor-gui-*-universal.dmg.sha256
           if-no-files-found: error
+
+      - name: Remove signing keychain and API key
+        if: always()
+        run: |
+          if [ -n "${MACOS_KEYCHAIN:-}" ]; then security delete-keychain "$MACOS_KEYCHAIN" || true; fi
+          rm -f "$RUNNER_TEMP/AuthKey.p8" "$RUNNER_TEMP/cert.p12"
