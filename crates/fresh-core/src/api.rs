@@ -2016,6 +2016,12 @@ pub struct EditorStateSnapshot {
     /// `"trusted"` as "do not execute".
     #[serde(default)]
     pub workspace_trust_level: String,
+    /// Whether that level is one the user chose (the trust dialog or a trust
+    /// command), not one Fresh picked by itself: a folder with no project
+    /// files is trusted silently. Plugins that run a document's own code
+    /// (Markdown code-block renderers) wait for a chosen trust.
+    #[serde(default)]
+    pub workspace_trust_chosen: bool,
     /// Whether an environment is currently active (the env-manager has set a
     /// recipe via `editor.setEnv`). Plugins read this via `editor.envActive()`
     /// to reflect activation in the status bar and re-establish file watches
@@ -2262,6 +2268,7 @@ impl EditorStateSnapshot {
             active_window_id: None,
             authority_label: String::new(),
             workspace_trust_level: String::new(),
+            workspace_trust_chosen: false,
             env_active: false,
             orchestrator_mode: false,
             file_launch: false,
@@ -4833,12 +4840,19 @@ pub enum PluginCommand {
         args: Vec<String>,
         /// Working directory (optional)
         cwd: Option<String>,
+        /// Give the process a stdin pipe, written with
+        /// `WriteBackgroundProcessStdin` (otherwise it reads nothing)
+        #[serde(default)]
+        stdin: bool,
         /// Callback ID to call when process exits
         callback_id: JsCallbackId,
     },
 
     /// Kill a background process by ID
     KillBackgroundProcess { process_id: u64 },
+
+    /// Write to the stdin of a background process spawned with `stdin`
+    WriteBackgroundProcessStdin { process_id: u64, data: String },
 
     /// Wait for a process to complete and get its result
     /// Used with processes started via SpawnProcess

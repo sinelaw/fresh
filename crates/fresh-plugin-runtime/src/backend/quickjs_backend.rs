@@ -763,6 +763,9 @@ fn parse_animation_kind(
 struct CommandSender {
     channel: mpsc::Sender<PluginCommand>,
     batch: Rc<RefCell<Option<Vec<PluginCommand>>>>,
+    /// Something went to the editor since `QuickJsBackend::wake_editor_if_sent`
+    /// last looked.
+    sent: Rc<std::cell::Cell<bool>>,
 }
 
 impl CommandSender {
@@ -774,7 +777,10 @@ impl CommandSender {
                 batch.push(command);
                 Ok(())
             }
-            None => self.channel.send(command),
+            None => {
+                self.sent.set(true);
+                self.channel.send(command)
+            }
         }
     }
 
@@ -794,6 +800,9 @@ impl CommandSender {
         let Some(mut commands) = self.batch.borrow_mut().take() else {
             return;
         };
+        if !commands.is_empty() {
+            self.sent.set(true);
+        }
         let _ = match commands.len() {
             0 => Ok(()),
             1 => self.channel.send(commands.remove(0)),
@@ -2888,6 +2897,19 @@ impl JsEditorApi {
             .read()
             .map(|s| s.workspace_trust_level.clone())
             .unwrap_or_default()
+    }
+
+    #[plugin_api(section = "Environment")]
+    /// Whether the Workspace Trust level is one the user chose (the trust
+    /// dialog or a trust command) rather than one Fresh picked by itself — a
+    /// folder with no project files is trusted silently. A plugin that runs
+    /// a document's own code (not the project's tooling) should wait for a
+    /// chosen `"trusted"`.
+    pub fn workspace_trust_chosen(&self) -> bool {
+        self.state_snapshot
+            .read()
+            .map(|s| s.workspace_trust_chosen)
+            .unwrap_or(false)
     }
 
     /// Whether an environment is currently active (set via `editor.setEnv`).
@@ -10129,7 +10151,9 @@ impl JsEditorApi {
     ///
     /// @param command - Program name (searched in PATH) or absolute path
     /// @param args - Command arguments (each array element is one argument)
-    /// @param cwd - Working directory; omit it to use the editor's working directory
+    /// @param cwd - Working directory; omit it (or pass "") to use the editor's working directory
+    /// @param stdin - Give the process a stdin to write to with `writeProcessStdin`, for a
+    /// server that reads requests (a language server); otherwise it reads nothing
     #[plugin_api(
         async_thenable,
         js_name = "spawnBackgroundProcess",
@@ -10142,6 +10166,7 @@ impl JsEditorApi {
         command: String,
         args: Vec<String>,
         cwd: fresh_js::function::Opt<String>,
+        stdin: fresh_js::function::Opt<bool>,
     ) -> u64 {
         let id = self.alloc_request_id();
         // Use id as process_id for simplicity
@@ -10161,6 +10186,7 @@ impl JsEditorApi {
                 command,
                 args,
                 cwd: cwd.0.filter(|s| !s.is_empty()),
+                stdin: stdin.0.unwrap_or(false),
                 callback_id: JsCallbackId::new(id),
             });
         id
@@ -10171,6 +10197,19 @@ impl JsEditorApi {
         forget_background_process(&self.plugin_tracked_state, process_id);
         self.command_sender
             .send(PluginCommand::KillBackgroundProcess { process_id })
+            .is_ok()
+    }
+
+    /// Write `data` to the stdin of a background process spawned with
+    /// `stdin` set, in the order written. Returns false when it could not be
+    /// queued; data for a process without a stdin, or one that has exited, is
+    /// dropped.
+    ///
+    /// @param processId - `processId` of a spawnBackgroundProcess handle
+    /// @param data - Text to write, as UTF-8
+    pub fn write_process_stdin(&self, process_id: u64, data: String) -> bool {
+        self.command_sender
+            .send(PluginCommand::WriteBackgroundProcessStdin { process_id, data })
             .is_ok()
     }
 
@@ -11286,6 +11325,7 @@ impl QuickJsBackend {
             command_sender: CommandSender {
                 channel: command_sender,
                 batch: Rc::new(RefCell::new(None)),
+                sent: Rc::new(std::cell::Cell::new(false)),
             },
             pending_responses,
             next_request_id,
@@ -12217,6 +12257,15 @@ impl QuickJsBackend {
     }
 
     /// Poll the event loop once to run any pending microtasks
+    /// Wake the editor if commands went to it since the last call, so it
+    /// carries them out now: once per turn of the plugin thread, not per
+    /// command.
+    pub fn wake_editor_if_sent(&self) {
+        if self.command_sender.sent.replace(false) {
+            self.services.wake_editor();
+        }
+    }
+
     pub fn poll_event_loop_once(&mut self) -> bool {
         let mut had_work = false;
 

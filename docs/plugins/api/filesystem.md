@@ -378,6 +378,18 @@ should treat anything other than `"trusted"` as "do not execute".
 workspaceTrustLevel(): string;
 ```
 
+### `workspaceTrustChosen`
+
+Whether the Workspace Trust level is one the user chose (the trust
+dialog or a trust command) rather than one Fresh picked by itself — a
+folder with no project files is trusted silently. A plugin that runs
+a document's own code (not the project's tooling) should wait for a
+chosen `"trusted"`.
+
+```typescript
+workspaceTrustChosen(): boolean;
+```
+
 ### `envActive`
 
 Whether an environment is currently active (set via `editor.setEnv`).

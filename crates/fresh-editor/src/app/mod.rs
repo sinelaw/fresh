@@ -1260,6 +1260,10 @@ pub struct Editor {
     /// send `ProcessExit`. Entries are removed on that `ProcessExit`.
     background_process_handles: HashMap<u64, tokio::sync::oneshot::Sender<()>>,
 
+    /// Writers for the stdin of background processes spawned with `stdin`,
+    /// keyed by process id. Dropping one closes the process's stdin.
+    background_process_stdin: HashMap<u64, tokio::sync::mpsc::UnboundedSender<String>>,
+
     /// Cancellation senders for host-side processes spawned via
     /// `spawnHostProcess`. Firing the sender (or dropping it) triggers
     /// an in-task `child.start_kill()` so the process is reaped, not

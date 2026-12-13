@@ -2090,6 +2090,7 @@ mod tests {
             "sendLspRequest",
             "spawnBackgroundProcess",
             "killBackgroundProcess",
+            "writeProcessStdin",
             "createTerminal",
             "getTerminalScreens",
             "sendTerminalInput",

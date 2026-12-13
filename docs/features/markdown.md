@@ -55,6 +55,10 @@ Compose mode can show a code block as a drawing instead of its source. It doesn'
 - **text**, such as a Mermaid diagram laid out by `termaid`;
 - **a picture**, such as a formula typeset by TeX.
 
+A program can also *check* a block instead: Lean checks a proof, and its verdict shows under the block (see [Checks](#checks)).
+
+These programs run only in a folder you have trusted (see [Trusted folders only](#trusted-folders-only)).
+
 The frame's title names the language and the program, such as `mermaid · termaid`.
 
 ![A Markdown file in compose mode: inline math, a formula drawn by utftex, and a Mermaid flowchart drawn by termaid](/images/markdown-preview-rendered.png)
@@ -68,6 +72,7 @@ Fresh comes set up for these languages. Install the programs for what you want d
 | `latex`, `katex` | TeX (`tex-math`), then `utftex` | TeX Live or MiKTeX (`pdflatex`), and Poppler (`pdftocairo`) |
 | `tikz` | TeX (`tex-tikz`) | as above |
 | `typst` | `typst` | [Typst](https://github.com/typst/typst) |
+| `lean` | `lean`, which checks the block | [Lean 4](https://lean-lang.org/install) |
 | `image` | `kitten icat` (`kitten-icat`) | [kitty](https://sw.kovidgoyal.net/kitty/) (see [Images](#images)) |
 
 A block is drawn by the first program on its language's list that can draw it here. That means the program is installed, the terminal can show what it draws, and the program doesn't fail on the block. So a ` ```latex ` formula is:
@@ -86,6 +91,23 @@ Inline math is replaced only when the program draws it on one row, since a stack
 Put the cursor in a drawn block to edit its source; it is drawn again when the cursor leaves. In Source/Compose dual mode, the source side shows the Markdown and the compose side the drawings.
 
 ![Source/Compose dual mode: the Markdown source on the left, the drawn formula and diagram on the right](/images/markdown-preview-dual.png)
+
+### Trusted folders only
+
+A block's text belongs to the document, and a program run on it can do whatever that text asks: Lean's `#eval` runs programs, and TeX reads files. So no program runs on a document's blocks, images or math until you trust its folder **yourself**:
+- Run **Workspace Trust…** from the command palette (or click the `{trust}` element in the status bar), choose **Trust folder & Allow Tooling**, and confirm. The blocks are drawn at once.
+- A folder Fresh trusted by itself, because it holds no project files, isn't enough: a folder of only documents is just what a downloaded one looks like. It shows **Trusted** in the status bar, and its blocks still wait.
+- Until then a block shows as code, with a line in its frame naming the program that would run, such as `lean runs once you choose to trust this folder (Workspace Trust…)`. Math stays as written, and image lines name the image.
+
+See [Workspace Trust](./workspace-trust.md).
+
+### Checks
+
+A tool whose `output` is `check` doesn't draw the block; it checks it, the way a compiler or a proof checker does. The block stays code, highlighted as its language, and under it, in its frame below a divider naming the program (`├─ lean ──┤`), go:
+- what the program printed. A message about the block's file names the line of the document instead: `line 23: error: unsolved goals`. The lines after it (the terms and types it is about, Lean's goals and hypotheses) follow it. Errors show in red and warnings in yellow. Past 10 rows the rest is counted (`… 7 more lines`), not shown.
+- the verdict, from the program's exit status: `✓ lean: no problems`; `⚠ lean: passed, with warnings` when it passed but printed a warning; `✗ lean found problems` when it failed.
+
+The built-in `lean` tool runs Lean's language server (`lean --server`), started the first time a block needs it and kept running, so a ` ```lean ` block shows what each `#eval` prints, and which line of a proof fails. It checks the block on its own, with Lean's core library: an `import` of Mathlib or of your project's modules isn't found. The report stays up while you edit the block, and the block is checked again once you stop typing for a moment (or when the cursor leaves it). While a check runs, a spinner turns by the program's name in the divider.
 
 ### Pictures
 
@@ -134,7 +156,8 @@ A tool's row opens to edit its fields. The help under each field says what it ta
 |---|---|
 | `command`, `args` | The program and its arguments. An empty command turns the tool off. |
 | `then` | A second command and its arguments, run once the first succeeds: TeX writes a PDF, then `pdftocairo` turns it into a PNG. |
-| `output` | `text` (or empty): the tool prints the drawing. `png`: it writes the drawing to `{out}`, shown as a picture. `kitty`: it prints kitty graphics (for images). |
+| `output` | `text` (or empty): the tool prints the drawing. `png`: it writes the drawing to `{out}`, shown as a picture. `kitty`: it prints kitty graphics (for images). `check`: it checks the block, which stays code, with what it printed and a verdict under it (see [Checks](#checks)). |
+| `server` | For a `check` tool: the command is a language server (LSP on stdin and stdout), started once and kept running. Each block is a document sent to it as it changes, and the problems and messages it reports are what shows under the block. `"lsp"`: a server that gives a document's diagnostics on request (LSP pull diagnostics); one that doesn't offer them can't be used. `"lean"`: Lean's server, asked with its `textDocument/waitForDiagnostics`. A check ends when the server says the document's diagnostics are complete. |
 | `requires` | What the terminal must do for the tool to be used. `pixels`: pictures are drawn in pixels (kitty graphics or sixel), not half blocks. Where a requirement isn't met, the language's next tool is used. |
 | `template` | The text the tool is given, a line per row, with `{source}` standing for the block's text. A TeX preamble around a formula, say. |
 

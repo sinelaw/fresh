@@ -2309,7 +2309,7 @@
   "trust.dialog.detected": "Détecté : %{triggers}",
   "trust.dialog.how_proceed": "Comment souhaitez-vous procéder ?",
   "trust.dialog.opt_trust_label": "Approuver le dossier & autoriser les outils (T)",
-  "trust.dialog.opt_trust_desc": "Exécute tout : serveurs de langage, scripts de build, tâches, activation d'environnement.",
+  "trust.dialog.opt_trust_desc": "Exécute tout : serveurs de langage, scripts de build, tâches, activation d'environnement, outils des blocs de code Markdown.",
   "trust.dialog.opt_restrict_label": "Garder restreint (par défaut) (K)",
   "trust.dialog.opt_restrict_desc": "Exécute les outils système trouvés dans PATH (git, ripgrep, le python système). Bloque : exécutables et scripts à l'intérieur de ce projet (p. ex. ./gradlew, .venv/bin/python, node_modules/.bin/*), activation d'environnement (.env/.envrc/mise) et serveurs de langage.",
   "trust.dialog.opt_block_label": "Bloquer toute exécution (B)",

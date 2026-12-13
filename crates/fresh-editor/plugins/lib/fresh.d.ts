@@ -6863,6 +6863,14 @@ interface EditorAPI {
 	*/
 	workspaceTrustLevel(): string;
 	/**
+	* Whether the Workspace Trust level is one the user chose (the trust
+	* dialog or a trust command) rather than one Fresh picked by itself — a
+	* folder with no project files is trusted silently. A plugin that runs
+	* a document's own code (not the project's tooling) should wait for a
+	* chosen `"trusted"`.
+	*/
+	workspaceTrustChosen(): boolean;
+	/**
 	* Whether an environment is currently active (set via `editor.setEnv`).
 	* Lets the env-manager plugin
 	* reflect activation and re-establish its file watch after the restart
@@ -9896,13 +9904,25 @@ interface EditorAPI {
 	* 
 	* @param command - Program name (searched in PATH) or absolute path
 	* @param args - Command arguments (each array element is one argument)
-	* @param cwd - Working directory; omit it to use the editor's working directory
+	* @param cwd - Working directory; omit it (or pass "") to use the editor's working directory
+	* @param stdin - Give the process a stdin to write to with `writeProcessStdin`, for a
+	* server that reads requests (a language server); otherwise it reads nothing
 	*/
-	spawnBackgroundProcess(command: string, args: string[], cwd?: string): ProcessHandle<BackgroundProcessResult>;
+	spawnBackgroundProcess(command: string, args: string[], cwd?: string, stdin?: boolean): ProcessHandle<BackgroundProcessResult>;
 	/**
 	* Kill a background process
 	*/
 	killBackgroundProcess(processId: number): boolean;
+	/**
+	* Write `data` to the stdin of a background process spawned with
+	* `stdin` set, in the order written. Returns false when it could not be
+	* queued; data for a process without a stdin, or one that has exited, is
+	* dropped.
+	* 
+	* @param processId - `processId` of a spawnBackgroundProcess handle
+	* @param data - Text to write, as UTF-8
+	*/
+	writeProcessStdin(processId: number, data: string): boolean;
 	/**
 	* Create a new terminal in a split (async, returns TerminalResult)
 	* 

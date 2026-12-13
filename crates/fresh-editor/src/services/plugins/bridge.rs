@@ -208,6 +208,10 @@ impl PluginServiceBridge for EditorServiceBridge {
         self
     }
 
+    fn wake_editor(&self) {
+        crate::services::async_bridge::wake_main_loop();
+    }
+
     fn authority_filesystem(&self, window: Option<&WindowId>) -> Arc<dyn PluginFilesystem> {
         Arc::new(RoutedFilesystem::window(
             Arc::clone(&self.window_registry),
