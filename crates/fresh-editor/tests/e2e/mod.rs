@@ -183,6 +183,7 @@ pub mod issue_3916_rename_prompt_mouse_motion;
 pub mod issue_3926_virtual_buffer_whitespace;
 pub mod issue_3929_pane_control_glyphs;
 pub mod issue_3931_empty_workspace_hint_keys;
+pub mod issue_3956_variation_selector_width;
 pub mod issue_623_prompt_dropdown_scrollbar;
 pub mod issue_722_inlay_hint_split_drift;
 pub mod issue_779_after_eof_shade;

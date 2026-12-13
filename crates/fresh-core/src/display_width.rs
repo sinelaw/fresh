@@ -11,23 +11,70 @@
 //! tables, or their measurements drift from how the editor actually lays out
 //! cells.
 
+use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 /// Display width of a single character, in terminal columns.
 ///
 /// Returns 0 for control and zero-width characters, 2 for CJK/fullwidth
 /// characters and most emoji, and 1 for everything else.
+///
+/// **A column is not a character.** A `char` is only the right unit when the
+/// caller genuinely means one codepoint (the `charWidth` plugin API); the unit
+/// a terminal lays out is the grapheme cluster, and summing this over a string
+/// is not the same number — see [`cluster_width`]. For a whole string use
+/// [`str_width`], and to walk one cell at a time use [`clusters`].
 #[inline]
 pub fn char_width(c: char) -> usize {
     // unicode_width returns None for control characters.
     c.width().unwrap_or(0)
 }
 
-/// Display width of a string, in terminal columns (the sum of its characters'
-/// widths). Use this instead of `.chars().count()` for visual layout.
+/// Display width of a string, in terminal columns: the sum of its grapheme
+/// clusters' widths. Use this instead of `.chars().count()` for visual layout.
 #[inline]
 pub fn str_width(s: &str) -> usize {
     s.width()
+}
+
+/// Display width of one grapheme cluster, in terminal columns.
+///
+/// **This is the unit of a terminal cell, and the one place that knows a
+/// cluster can be wider than its codepoints add up to.** `U+FE0F` (VARIATION
+/// SELECTOR-16) asks for emoji presentation, which terminals draw in two
+/// cells, so `"\u{26A0}\u{FE0F}"` (`⚠️`) is two columns while its codepoints
+/// are 1 (`U+26A0`) + 0 (the selector). Summing [`char_width`] over a string
+/// cannot see that, and a column model that did disagreed with the renderer
+/// about every cell after such a sequence (issue #3956).
+///
+/// Control characters keep [`char_width`]'s zero rather than `unicode-width`'s
+/// one: the editor gives none of them a cell of their own — tabs are expanded
+/// to the next tab stop by the view pipeline and escape sequences are consumed
+/// by the ANSI parser — and a cluster that is nothing but zero-width
+/// characters (a lone combining mark, a joiner, a selector with no base) has
+/// no cell for it to go in.
+#[inline]
+pub fn cluster_width(cluster: &str) -> usize {
+    // Only a cluster with something visible in it gets `unicode-width`'s
+    // measure of the whole cluster; one made entirely of zero-width or
+    // control characters stays at zero, which is what `char_width` says of
+    // each of them.
+    match cluster.chars().any(|c| char_width(c) > 0) {
+        true => str_width(cluster),
+        false => 0,
+    }
+}
+
+/// The grapheme clusters of `s` as `(byte offset, cluster, width in columns)`,
+/// in order.
+///
+/// Walk this rather than `s.chars()` wherever the running total is a *column*:
+/// the sum of the widths it yields is [`str_width`] of `s`, which is what the
+/// renderer lays the text out at, and summing [`char_width`] is not.
+#[inline]
+pub fn clusters(s: &str) -> impl Iterator<Item = (usize, &str, usize)> {
+    s.grapheme_indices(true)
+        .map(|(at, cluster)| (at, cluster, cluster_width(cluster)))
 }
 
 #[cfg(test)]
@@ -54,5 +101,72 @@ mod tests {
         assert_eq!(char_width('\0'), 0);
         assert_eq!(char_width('\t'), 0);
         assert_eq!(char_width('\u{200B}'), 0); // zero-width space
+    }
+
+    /// `U+FE0F` asks for emoji presentation, which is two cells wide — a
+    /// cluster wider than the sum of its codepoints, which is what made the
+    /// renderer and the column model disagree (issue #3956).
+    #[test]
+    fn an_emoji_presentation_sequence_is_two_columns() {
+        let per_char = |s: &str| s.chars().map(char_width).sum::<usize>();
+
+        for base in ["\u{26A0}", "\u{2764}"] {
+            let seq = format!("{base}\u{FE0F}");
+            assert_eq!(cluster_width(&seq), 2, "{seq:?}");
+            assert_eq!(str_width(&seq), 2, "{seq:?}");
+            // The per-codepoint sum is the number this exists to replace.
+            assert_eq!(per_char(&seq), 1, "{seq:?}");
+            // The base on its own, and with the text-presentation selector,
+            // stays one column.
+            assert_eq!(cluster_width(base), 1, "{base:?}");
+            assert_eq!(cluster_width(&format!("{base}\u{FE0E}")), 1, "{base:?}");
+        }
+
+        // A natively-wide emoji needs no selector and is unaffected.
+        assert_eq!(cluster_width("\u{1F600}"), 2);
+    }
+
+    #[test]
+    fn a_cluster_is_as_wide_as_its_glyph() {
+        // One cell for a base and its combining marks, two for East Asian
+        // wide, zero for a cluster that is nothing but marks.
+        assert_eq!(cluster_width("u\u{300}"), 1);
+        assert_eq!(cluster_width("ที่"), 1);
+        assert_eq!(cluster_width("中"), 2);
+        assert_eq!(cluster_width("\u{300}"), 0);
+        assert_eq!(cluster_width("\u{FE0F}"), 0);
+        assert_eq!(cluster_width("\u{200D}"), 0);
+        // A ZWJ sequence is one glyph, not one per codepoint.
+        assert_eq!(cluster_width("\u{1F468}\u{200D}\u{1F4BB}"), 2);
+        // Control characters get no cell of their own here, as `char_width`
+        // says — `unicode-width` would measure each of these as one.
+        assert_eq!(cluster_width("\t"), 0);
+        assert_eq!(cluster_width("\r\n"), 0);
+        assert_eq!(cluster_width("\u{1}"), 0);
+    }
+
+    /// The widths [`clusters`] yields must add up to [`str_width`]: that
+    /// equality is what keeps a column walk in step with the renderer.
+    #[test]
+    fn walking_clusters_totals_the_string_width() {
+        for s in [
+            "hello",
+            "z\u{26A0}\u{FE0F}0123",
+            "z\u{1F600}0123",
+            "ab\u{2764}\u{FE0F}cd\u{300}ef",
+            "中文mixed",
+            "\u{1F468}\u{200D}\u{1F4BB}x",
+            "",
+        ] {
+            let total: usize = clusters(s).map(|(_, _, w)| w).sum();
+            assert_eq!(total, str_width(s), "{s:?}");
+            // And the offsets it yields are the cluster boundaries, in order.
+            let mut next = 0;
+            for (at, cluster, _) in clusters(s) {
+                assert_eq!(at, next, "{s:?}");
+                next += cluster.len();
+            }
+            assert_eq!(next, s.len(), "{s:?}");
+        }
     }
 }
