@@ -2376,12 +2376,19 @@ fn byte_of_char(s: &str, n: usize) -> usize {
 }
 
 /// Byte offset `budget` display columns after `from`, never splitting a
-/// double-width cell across the edge.
+/// cell — or a grapheme cluster — across the edge.
+///
+/// **Measured per cluster**, because a cell holds a cluster and the budget is
+/// in cells. Summing per-codepoint widths counted a base plus `U+FE0F` as one
+/// column where it is painted in two, so a row with such a sequence in the
+/// part being cut was handed more columns of text than its budget and drew
+/// past its own right edge — the "Contents window frame gets shifted" of
+/// issue #3956. `window_row_body`'s other two measures, `total` and
+/// `slice_start`, are per cluster, so this was also the odd one out here.
 fn byte_after_cols(s: &str, from: usize, budget: usize) -> usize {
-    use crate::primitives::display_width::char_width;
+    use crate::primitives::display_width::clusters;
     let mut used = 0usize;
-    for (i, ch) in s[from..].char_indices() {
-        let w = char_width(ch);
+    for (i, _, w) in clusters(&s[from..]) {
         if used + w > budget {
             return from + i;
         }
@@ -4694,6 +4701,31 @@ pub mod tests {
             "both windows fill the budget"
         );
         assert!(str_width(&panned.text) <= 40);
+    }
+
+    /// The same postcondition for a sequence whose columns and codepoints
+    /// disagree: `U+FE0F` asks for emoji presentation, two cells, while its
+    /// codepoints sum to one. A per-codepoint window handed the row nearly
+    /// twice its budget and the panel drew past its own border (#3956).
+    #[test]
+    fn window_row_body_measures_an_emoji_presentation_sequence_at_two_columns() {
+        let body = format!("{}MATCH", "\u{26A0}\u{FE0F}".repeat(10));
+        let w = window_row_body(&body, 10, None, 0);
+        assert!(
+            str_width(&w.text) <= 10,
+            "{} cols: {}",
+            str_width(&w.text),
+            w.text
+        );
+
+        // And with the match anchored, so the window slides as well as cuts.
+        let anchored = window_row_body(&body, 10, Some((body.len() - 5, 5)), 0);
+        assert!(
+            str_width(&anchored.text) <= 10,
+            "{} cols: {}",
+            str_width(&anchored.text),
+            anchored.text
+        );
     }
 
     /// A window never splits a double-width cell across its edge.

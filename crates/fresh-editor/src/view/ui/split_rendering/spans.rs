@@ -125,6 +125,12 @@ pub(super) struct SpanAccumulator {
     /// Byte index in `text` where its last grapheme cluster begins — what
     /// [`Self::extends_last_cluster`] measures a candidate against.
     cluster_start: usize,
+    /// The source byte of that cluster's *first* codepoint, which is the byte
+    /// every column of the cluster maps back to.
+    cluster_source: Option<usize>,
+    /// Scratch for [`Self::extends_last_cluster`], kept so the check does not
+    /// allocate once per character of a non-ASCII row.
+    probe: String,
 }
 
 impl SpanAccumulator {
@@ -134,23 +140,29 @@ impl SpanAccumulator {
             style: Style::default(),
             first_source: None,
             cluster_start: 0,
+            cluster_source: None,
+            probe: String::new(),
         }
     }
 
     /// Whether `ch` belongs to the grapheme cluster the span already ends
     /// with, rather than starting one of its own.
     ///
-    /// ASCII never extends a cluster (`\r\n` is the one exception, and rows
-    /// carry no `\r`), so the common path answers without segmenting.
-    fn extends_last_cluster(&self, ch: char) -> bool {
+    /// ASCII never extends a cluster here: the two rules under which it could
+    /// — `\r\n`, and a GB9b Prepend before a digit — cannot reach a span,
+    /// because `Buffer::set_stringn` drops any symbol holding a control
+    /// character and every Prepend character is followed by a non-ASCII digit.
+    /// So the common path answers without segmenting.
+    fn extends_last_cluster(&mut self, ch: char) -> bool {
         use unicode_segmentation::UnicodeSegmentation;
         if ch.is_ascii() || self.text.is_empty() {
             return false;
         }
         // Only the last cluster can grow, so only it has to be re-segmented.
-        let mut probe = self.text[self.cluster_start..].to_string();
-        probe.push(ch);
-        probe.graphemes(true).count() == 1
+        self.probe.clear();
+        self.probe.push_str(&self.text[self.cluster_start..]);
+        self.probe.push(ch);
+        self.probe.graphemes(true).count() == 1
     }
 
     /// Add a character. If the style matches, append to current span.
@@ -185,6 +197,7 @@ impl SpanAccumulator {
         }
         if !extends {
             self.cluster_start = self.text.len();
+            self.cluster_source = source;
         }
 
         // Update map for this character's contribution to the visual
@@ -197,12 +210,26 @@ impl SpanAccumulator {
         // for a four-emoji family cluster whose real on-screen width is
         // 2. `char_width(ch)` summed per codepoint gets that wrong
         // (issue #1577).
+        //
+        // **Every column of a cluster maps back to the cluster's first
+        // byte**, not to whichever codepoint happened to widen it. This map
+        // is what a mouse press is resolved through, and a press is a press
+        // on a *glyph*: `U+FE0F` widens its base from one cell to two, so
+        // attributing the second cell to the selector's own byte put the
+        // caret between the base and the selector — typing there split the
+        // glyph and left an orphan selector behind (issue #3956). It is the
+        // same guarantee `grapheme_byte_at_visual_column` states for a click
+        // resolved through the buffer instead of through this map.
         let width_before = str_width(&self.text);
         self.text.push(ch);
         let width_after = str_width(&self.text);
         let delta = width_after.saturating_sub(width_before);
+        let at = match extends {
+            true => self.cluster_source,
+            false => source,
+        };
         for _ in 0..delta {
-            map.push(source);
+            map.push(at);
         }
     }
 
@@ -212,6 +239,7 @@ impl SpanAccumulator {
             spans.push(Span::styled(std::mem::take(&mut self.text), self.style));
             self.first_source = None;
             self.cluster_start = 0;
+            self.cluster_source = None;
         }
     }
 }
@@ -459,12 +487,46 @@ mod tests {
         );
 
         // One map entry per visual column: `a`, `b`, the glyph's two cells,
-        // `c`, `d` — six columns, and the glyph's second cell belongs to the
-        // selector that widened it.
+        // `c`, `d` — six columns. **Both of the glyph's cells map to the
+        // cluster's first byte**, so a press on either half of it puts the
+        // caret before the glyph rather than between its codepoints.
         assert_eq!(
             map,
-            vec![Some(0), Some(1), Some(2), Some(5), Some(8), Some(9)]
+            vec![Some(0), Some(1), Some(2), Some(2), Some(8), Some(9)]
         );
+    }
+
+    /// Both cells of a wide cluster name the cluster, whichever codepoint of
+    /// it widened the span and whatever the style does across it. This map is
+    /// what a mouse press on a row is resolved through.
+    #[test]
+    fn every_column_of_a_cluster_maps_to_its_first_byte() {
+        let plain = Style::default();
+
+        // A natively-wide emoji: one codepoint, so both cells always named
+        // it — the control.
+        let (_, map) = accumulate(&[('a', plain, 0), ('\u{1F600}', plain, 1), ('c', plain, 5)]);
+        assert_eq!(map, vec![Some(0), Some(1), Some(1), Some(5)]);
+
+        // An emoji-presentation sequence under one style: the second cell is
+        // the base's, not the selector's.
+        let (_, map) = accumulate(&[
+            ('a', plain, 0),
+            ('\u{26A0}', plain, 1),
+            ('\u{FE0F}', plain, 4),
+            ('c', plain, 7),
+        ]);
+        assert_eq!(map, vec![Some(0), Some(1), Some(1), Some(7)]);
+
+        // A ZWJ sequence: four codepoints, one glyph, two cells, both the
+        // first codepoint's.
+        let (_, map) = accumulate(&[
+            ('\u{1F468}', plain, 0),
+            ('\u{200D}', plain, 4),
+            ('\u{1F4BB}', plain, 7),
+            ('x', plain, 11),
+        ]);
+        assert_eq!(map, vec![Some(0), Some(0), Some(11)]);
     }
 
     /// The control: a natively-wide emoji, which needs no selector, is one

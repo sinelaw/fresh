@@ -47,11 +47,15 @@ impl DisplayWidth for String {
 /// An offset inside a character counts up to that character's start. Callers
 /// are expected to pass boundaries — one that does not has an offset from
 /// somewhere that does not respect characters, which is a bug worth finding
-/// (issue #3285) — but a column is not worth crashing the editor over. An
-/// offset *inside a cluster* (between a base and its marks or its variation
-/// selector) counts the whole cluster, matching the per-codepoint columns the
-/// view pipeline records: the marks of a cluster share its last cell, so the
-/// column past them is the column past the cluster.
+/// (issue #3285) — but a column is not worth crashing the editor over.
+///
+/// An offset *inside a cluster* — between a base and its marks or its
+/// variation selector — counts the part of the cluster before it, measured as
+/// the renderer would measure that part on its own. Nothing should produce
+/// such an offset, but when something does this is the same answer
+/// [`visual_column_of`] gives for it, which that function can only reach by
+/// measuring a cut prefix; two helpers that disagreed about the same offset
+/// would be the very thing this module exists to prevent.
 #[inline]
 pub fn visual_column_at_byte(s: &str, byte_offset: usize) -> usize {
     let end = byte_offset.min(s.len());
@@ -59,10 +63,19 @@ pub fn visual_column_at_byte(s: &str, byte_offset: usize) -> usize {
         s.is_char_boundary(end),
         "byte offset {byte_offset} is inside a character"
     );
-    clusters(s)
-        .take_while(|&(at, _, _)| at < end)
-        .map(|(_, _, w)| w)
-        .sum()
+    let mut col = 0;
+    for (at, cluster, width) in clusters(s) {
+        if at >= end {
+            break;
+        }
+        col += match at + cluster.len() <= end {
+            true => width,
+            // Cut inside this cluster: measure only the part before the
+            // offset, as a run of its own.
+            false => cluster_width(&cluster[..end - at]),
+        };
+    }
+    col
 }
 
 /// Convert a visual column to a byte offset within a string.
@@ -125,6 +138,10 @@ pub fn grapheme_byte_at_visual_column(s: &str, visual_col: usize) -> usize {
 /// wherever the line holds invalid UTF-8 — each invalid byte decodes to a
 /// three-byte U+FFFD — so a perfectly good offset could land inside a
 /// character of the decoded text and panic (issue #3285).
+///
+/// Because the cut comes first, an offset inside a grapheme cluster is
+/// measured against the part of that cluster before it, which is what
+/// [`visual_column_at_byte`] answers for such an offset too.
 pub fn visual_column_of(buffer: &crate::model::buffer::Buffer, offset: usize) -> Option<usize> {
     let line = buffer.get_line_number(offset);
     let line_start = buffer.line_start_offset(line)?;
@@ -250,6 +267,30 @@ mod tests {
         assert_eq!(grapheme_byte_at_visual_column(vs16, 1), 1);
         assert_eq!(grapheme_byte_at_visual_column(vs16, 2), 1);
         assert_eq!(grapheme_byte_at_visual_column(vs16, 3), 7);
+    }
+
+    /// An offset inside a cluster has to get the same column from both
+    /// helpers, or the thing this module exists to prevent is back one level
+    /// down. `visual_column_of` can only measure a cut prefix (the #3285 fix
+    /// cuts bytes before decoding), so that is the answer both give.
+    #[test]
+    fn an_offset_inside_a_cluster_measures_the_part_before_it() {
+        // `z` + `⚠️` + `0123`: `U+26A0` is bytes 1..4, `U+FE0F` 4..7.
+        let vs16 = "z\u{26A0}\u{FE0F}0123";
+        // Before the selector: `z` plus the base on its own, which is one
+        // column without the selector asking for emoji presentation.
+        assert_eq!(visual_column_at_byte(vs16, 4), 2);
+        // Which is what measuring the cut prefix gives, as `visual_column_of`
+        // does for the same offset.
+        assert_eq!(str_width(&vs16[..4]), 2);
+        // And the whole cluster is still two columns once it is complete.
+        assert_eq!(visual_column_at_byte(vs16, 7), 3);
+
+        // The same for a combining mark and for a ZWJ sequence cut at its
+        // joiner: the part before the offset, measured on its own — `a` and
+        // the bare `u` here, two columns.
+        assert_eq!(visual_column_at_byte("au\u{300}b", 2), 2);
+        assert_eq!(visual_column_at_byte("\u{1F468}\u{200D}\u{1F4BB}x", 4), 2);
     }
 
     /// Whatever the offset, the column of the line end is the width the

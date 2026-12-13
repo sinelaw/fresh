@@ -23,6 +23,24 @@
 //! rather than only that one case, by marking those cells
 //! [`skip`](ratatui::buffer::Cell::set_skip): the diff leaves them out and
 //! repositions the cursor for the next cell that is really there.
+//!
+//! # What this costs
+//!
+//! The clear is gone for every terminal, not only the ones that advance two
+//! columns. On a terminal that draws an emoji-presentation sequence in *one*
+//! column, whatever stood in the cell after it stays on screen until
+//! something else dirties that cell. That is the better half of the trade:
+//! this editor measures the sequence at two columns everywhere — layout, the
+//! column model, wrapping — so on a one-column terminal the row is already a
+//! cell out, and the clear cannot put it right; it only exchanges a stale
+//! cell for a shifted row. There is no capability this could branch on.
+//!
+//! Two consequences worth knowing: the frame after a wide glyph goes away
+//! sends one redundant blank per continuation cell, because `skip` is part of
+//! a cell's identity; and a test backend, which models a terminal that does
+//! not know a glyph covers two cells, keeps whatever those cells held before
+//! — so a test reading one of them reads the stale character rather than a
+//! blank.
 
 use ratatui::buffer::Buffer;
 
@@ -42,8 +60,16 @@ pub fn reserve_wide_glyph_cells(buf: &mut Buffer) {
             // A single-byte symbol is ASCII and never wide; checking the
             // length first keeps the whole-frame walk off the width tables
             // for the cells that are almost all of them.
+            //
+            // A symbol holding a control character is measured as one cell
+            // whatever `unicode-width` makes of it, as `shell::fold`'s painter
+            // also insists. A cell can be given a whole escape sequence as its
+            // symbol — that is how the OSC 8 hyperlink pass writes a link —
+            // and `unicode-width` counts the sequence's visible bytes, so such
+            // a cell would otherwise measure tens of columns and this walk
+            // would strike out the rest of the row.
             let symbol = buf[(x, y)].symbol();
-            let width = match symbol.len() > 1 {
+            let width = match symbol.len() > 1 && !symbol.chars().any(char::is_control) {
                 true => symbol.width() as u16,
                 false => 1,
             };
@@ -72,6 +98,10 @@ mod tests {
     /// the exception: its continuation cell was sent, and because a backend
     /// writes a cell adjacent to the last one without repositioning, that
     /// blank landed past the glyph and shifted the rest of the row (#3956).
+    ///
+    /// The assertions on the unpatched buffer below pin ratatui 0.30's own
+    /// behaviour, so a change to it fails here instead of quietly bringing
+    /// the bug back.
     #[test]
     fn a_wide_glyphs_continuation_cell_is_not_sent() {
         // The row the glyph is painted over: a repaint, which is when the
@@ -101,6 +131,22 @@ mod tests {
             assert!(sent.contains(&2), "{text:?}: the glyph, got {sent:?}");
             assert!(sent.contains(&4), "{text:?}: the `c`, got {sent:?}");
         }
+    }
+
+    /// A cell whose symbol is a whole escape sequence is one cell, not as
+    /// many as its visible bytes — otherwise this walk would strike out the
+    /// rest of the row and skip any wide glyph left on it.
+    #[test]
+    fn an_escape_sequence_symbol_claims_one_cell() {
+        let mut buf = Buffer::empty(Rect::new(0, 0, 12, 1));
+        buf.set_string(0, 0, "ab\u{26A0}\u{FE0F}cd", Style::default());
+        // What `apply_osc8_to_cells` writes: a link wrapped around one cell.
+        buf[(0, 0)].set_symbol("\x1b]8;;https://example.com\x07a\x1b]8;;\x07");
+        reserve_wide_glyph_cells(&mut buf);
+
+        // Only the glyph's own continuation cell is struck out.
+        let skipped: Vec<u16> = (0..12).filter(|&x| buf[(x, 0)].skip).collect();
+        assert_eq!(skipped, vec![3]);
     }
 
     /// Narrow text is untouched — every cell of it is still sent.

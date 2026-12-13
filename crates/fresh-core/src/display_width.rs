@@ -30,8 +30,12 @@ pub fn char_width(c: char) -> usize {
     c.width().unwrap_or(0)
 }
 
-/// Display width of a string, in terminal columns: the sum of its grapheme
-/// clusters' widths. Use this instead of `.chars().count()` for visual layout.
+/// Display width of a string, in terminal columns, as `unicode-width`
+/// measures it. Use this instead of `.chars().count()` for visual layout.
+///
+/// Usually this is the sum of the string's grapheme clusters' widths, but
+/// not always, so do not rely on the equality — see [`clusters`], which
+/// names the two families where it fails.
 #[inline]
 pub fn str_width(s: &str) -> usize {
     s.width()
@@ -68,11 +72,28 @@ pub fn cluster_width(cluster: &str) -> usize {
 /// The grapheme clusters of `s` as `(byte offset, cluster, width in columns)`,
 /// in order.
 ///
-/// Walk this rather than `s.chars()` wherever the running total is a *column*:
-/// for text the renderer draws, the widths it yields add up to [`str_width`]
-/// of `s`, which is the width the renderer lays that text out at, and summing
-/// [`char_width`] does not. (Control characters are the one exception, and
-/// [`cluster_width`] says why.)
+/// Walk this rather than `s.chars()` wherever the running total is a *column*,
+/// because the cell is what a column counts and the cluster is what a cell
+/// holds. Summing [`char_width`] instead counts a cluster at what its
+/// codepoints add up to, which is a different number for every sequence that
+/// is one glyph made of several codepoints (issue #3956).
+///
+/// **The total is not always [`str_width`] of `s`**, and nothing should be
+/// written as if it were. `unicode-width` measures a *string* by its clusters
+/// with two exceptions, and they pull in opposite directions:
+///
+/// * a control character is one column to it and none here, per
+///   [`cluster_width`] — so `"a\tb"` is 3 there and 2 by cluster;
+/// * a ligature that forms across cluster boundaries is one column to it and
+///   one per cluster here — so Arabic lam-alef `"\u{644}\u{627}"` is 1 there
+///   and 2 by cluster.
+///
+/// The per-cluster total is the one a *column* should use: it is what the
+/// renderer, which paints a cell per cluster, puts on the screen. The editor
+/// still measures whole lines with [`str_width`] in places, so a line of
+/// lam-alef ligatures is measured narrower than it is painted — a defect of
+/// the same family as #3956 with the opposite sign, and one this does not
+/// address.
 #[inline]
 pub fn clusters(s: &str) -> impl Iterator<Item = (usize, &str, usize)> {
     s.grapheme_indices(true)
@@ -147,8 +168,9 @@ mod tests {
         assert_eq!(cluster_width("\u{1}"), 0);
     }
 
-    /// The widths [`clusters`] yields must add up to [`str_width`]: that
-    /// equality is what keeps a column walk in step with the renderer.
+    /// [`clusters`] yields the cluster boundaries in order, and for ordinary
+    /// text its widths total [`str_width`] — the measure the renderer lays a
+    /// run out at.
     #[test]
     fn walking_clusters_totals_the_string_width() {
         for s in [
@@ -169,6 +191,32 @@ mod tests {
                 next += cluster.len();
             }
             assert_eq!(next, s.len(), "{s:?}");
+        }
+    }
+
+    /// Where that total is *not* `str_width`, pinned so the exceptions in
+    /// [`clusters`]'s documentation stay true of the code. Both are real text
+    /// and they pull in opposite directions, which is why the equality must
+    /// not be relied on.
+    #[test]
+    fn the_cluster_total_and_the_string_width_part_company_two_ways() {
+        let total = |s: &str| clusters(s).map(|(_, _, w)| w).sum::<usize>();
+
+        // A control character is a column to `unicode-width` and none here.
+        for s in ["\t", "a\tb", "\r\n", "\u{1}"] {
+            assert!(total(s) < str_width(s), "{s:?}");
+        }
+
+        // A ligature that forms across cluster boundaries is one column to
+        // `unicode-width` and one per cluster here. Arabic lam-alef, Hebrew
+        // alef-lamed, and a Lisu tone pair.
+        for s in [
+            "\u{644}\u{627}",
+            "\u{5D0}\u{200D}\u{5DC}",
+            "\u{A4F8}\u{A4FC}",
+        ] {
+            assert_eq!(str_width(s), 1, "{s:?}");
+            assert!(total(s) > 1, "{s:?}");
         }
     }
 }
