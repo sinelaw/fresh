@@ -302,6 +302,7 @@ mod tests {
             10,
         );
         let s = Splits {
+            title_notch: Default::default(),
             root: root.clone(),
             maximized: None,
             active: None,
@@ -362,6 +363,7 @@ mod tests {
     #[test]
     fn a_maximized_pane_is_the_only_one_placed() {
         let s = Splits {
+            title_notch: Default::default(),
             root: split(SplitDirection::Vertical, leaf(0), leaf(1), 0.5, 10),
             maximized: Some(id(1)),
             active: None,
@@ -395,6 +397,7 @@ mod tests {
             active_inner_leaf: id(20),
         };
         let s = Splits {
+            title_notch: Default::default(),
             root: leaf(0),
             maximized: None,
             active: None,

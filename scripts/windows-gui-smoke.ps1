@@ -5,11 +5,13 @@
 .DESCRIPTION
   Launches `fresh --gui`, then drives the window the way the shell does: it
   sends WM_NCHITTEST across the menu row and checks the answers (HTTOP at the
-  top edge, HTCAPTION over the empty menu-row background, HTMINBUTTON /
-  HTMAXBUTTON / HTCLOSE over the caption buttons, HTCLIENT over the "File"
-  label), clicks maximize and close through the non-client messages the
-  system would send, and takes screenshots. A second launch with
-  FRESH_GUI_SYSTEM_TITLE_BAR=1 checks the opt-out keeps the system caption.
+  top edge, HTCAPTION over the logo and the empty menu-row background,
+  HTMINBUTTON / HTMAXBUTTON / HTCLOSE over the caption buttons, HTCLIENT over
+  the "File" label), clicks maximize and close through the non-client
+  messages the system would send, and takes screenshots. A second launch
+  with the menu bar hidden checks the tab row takes over as the title bar,
+  and a third with FRESH_GUI_SYSTEM_TITLE_BAR=1 checks the opt-out keeps the
+  system caption.
 
   HTMAXBUTTON over the maximize button is what makes Windows 11 show the Snap
   Layouts flyout, so asserting it here is asserting Snap Layouts support.
@@ -117,10 +119,10 @@ function Check([bool]$ok, [string]$what) {
     else { Write-Host "  FAIL  $what"; $failures.Add($what) }
 }
 
-function Start-Fresh([string]$tag) {
+function Start-Fresh([string]$tag, [string[]]$extra = @()) {
     $log = Join-Path $OutDir "fresh-$tag.log"
-    $p = Start-Process -FilePath $Exe -PassThru `
-        -ArgumentList @('--gui', '--no-session', '--log-file', "`"$log`"", "`"$OpenFile`"")
+    $argv = @('--gui', '--no-session', '--log-file', "`"$log`"") + $extra + @("`"$OpenFile`"")
+    $p = Start-Process -FilePath $Exe -PassThru -ArgumentList $argv
     $deadline = (Get-Date).AddSeconds(90)
     while ((Get-Date) -lt $deadline) {
         Start-Sleep -Milliseconds 500
@@ -141,6 +143,18 @@ function Client-Size([IntPtr]$h) {
     [W]::GetClientRect($h, [ref]$r) | Out-Null
     return @($r.Right, $r.Bottom)
 }
+
+# Distinct hit codes along row y, as runs, from x0 stepping by dx while
+# x stays in [lo, hi).
+function Runs([IntPtr]$h, [int]$y, [int]$x0, [int]$dx, [int]$lo, [int]$hi) {
+    $runs = @()
+    for ($xx = $x0; $xx -ge $lo -and $xx -lt $hi; $xx += $dx) {
+        $c = [W]::Hit($h, $xx, $y)
+        if ($runs.Count -eq 0 -or $runs[-1] -ne $c) { $runs += $c }
+    }
+    return , $runs
+}
+function Show-Runs($runs) { ($runs | ForEach-Object { Name $_ }) -join ' -> ' }
 
 # --------------------------------------------------------------------------
 Write-Host "== Integrated title bar =="
@@ -172,7 +186,9 @@ $runs = @()
 foreach ($c in $row) { if ($runs.Count -eq 0 -or $runs[-1] -ne $c) { $runs += $c } }
 Write-Host ("  hit codes right-to-left at y=${yc}: " + (($runs | ForEach-Object { Name $_ }) -join ' -> '))
 Check (($runs -join ',').StartsWith('20,9,8,2')) "caption buttons read close, maximize, minimize, then caption, from the right"
-Check ([W]::Hit($h, 3, $yc) -eq 1) "the 'File' label stays clickable client area"
+$left = Runs $h $yc 0 1 0 ([int]($cw * 0.3))
+Write-Host ("  hit codes left-to-right at y=${yc}: " + (Show-Runs $left))
+Check (($left -join ',').StartsWith('2,1')) "the logo drags the window, then the 'File' label is clickable client area"
 
 # Where each button is, for the clicks below.
 $closeX = $cw - 2
@@ -210,6 +226,34 @@ $cw, $ch = Client-Size $h
 [W]::NcClick($h, $cw - 2, $yc, 20)
 $exited = $p.WaitForExit(30000)
 Check $exited "clicking the close button closes the editor"
+if (-not $exited) { Stop-Process -Id $p.Id -Force }
+
+# --------------------------------------------------------------------------
+Write-Host "== Menu bar hidden: the tab row is the title bar =="
+$config = Join-Path $OutDir 'menu-hidden.json'
+'{ "editor": { "show_menu_bar": false } }' | Set-Content -Path $config -Encoding utf8
+$p = Start-Fresh 'tabs' @('--config', "`"$config`"")
+$h = $p.MainWindowHandle
+[W]::GetWindowRect($h, [ref]$wr) | Out-Null
+$origin = [W]::ToScreen($h, 0, 0)
+$cw, $ch = Client-Size $h
+Write-Host "  window top: $($wr.Top); client origin y: $($origin.Y); client size: ${cw}x${ch}"
+Check ($origin.Y -eq $wr.Top) "with the menu hidden the caption is still integrated (the tab row)"
+$column = @()
+for ($y = 0; $y -lt 60; $y++) { $column += [W]::Hit($h, [int]($cw * 0.6), $y) }
+$yt = [Array]::IndexOf($column, 2)
+Check ($yt -ge 0) "the tab row's empty background drags the window"
+if ($yt -lt 0) { $yt = 12 }
+$right = Runs $h $yt ($cw - 1) -1 ([int]($cw * 0.5)) $cw
+Write-Host ("  hit codes right-to-left at y=${yt}: " + (Show-Runs $right))
+Check (($right -join ',').StartsWith('20,9,8,2')) "caption buttons at the tab row's right end"
+$left = Runs $h $yt 0 1 0 ([int]($cw * 0.3))
+Write-Host ("  hit codes left-to-right at y=${yt}: " + (Show-Runs $left))
+Check (($left -join ',').StartsWith('2,1')) "the logo, then the first tab as clickable client area"
+Shot $h (Join-Path $OutDir 'tabs-as-title-bar.png')
+[W]::NcClick($h, $cw - 2, $yt, 20)
+$exited = $p.WaitForExit(30000)
+Check $exited "the close button closes the editor from the tab row too"
 if (-not $exited) { Stop-Process -Id $p.Id -Force }
 
 # --------------------------------------------------------------------------

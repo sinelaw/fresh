@@ -456,6 +456,7 @@ pub mod theme;
 pub mod theme_chrome;
 pub mod theme_info_popup;
 pub mod theme_screenshots;
+pub mod title_bar_notch;
 pub mod toggle_bars;
 pub mod toggle_comment;
 pub mod torn_save_not_changed_on_disk;

@@ -320,10 +320,22 @@ impl GuiApplication for EditorApp {
         }
     }
 
-    fn wants_integrated_title_bar(&self) -> bool {
-        // Only a menu bar the user keeps on: one shown transiently (Alt with
-        // the bar hidden) would switch the window frame on every key press.
-        self.editor.config().editor.show_menu_bar && self.editor.active_window().menu_bar_visible
+    fn set_title_bar_insets(&mut self, insets: Option<fresh_gui::TitleBarInsets>) {
+        self.editor.set_title_bar_want(insets.map(|i| {
+            crate::view::shell::title_notch::TitleNotch {
+                left: i.left,
+                right: i.right,
+            }
+        }));
+    }
+
+    fn title_bar_insets_kept(&self) -> Option<fresh_gui::TitleBarInsets> {
+        self.editor
+            .title_bar_kept()
+            .map(|k| fresh_gui::TitleBarInsets {
+                left: k.left,
+                right: k.right,
+            })
     }
 
     fn prefers_dark_chrome(&self) -> Option<bool> {

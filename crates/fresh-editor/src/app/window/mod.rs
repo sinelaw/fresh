@@ -3012,6 +3012,7 @@ impl Window {
         let is_maximized = mgr.is_maximized();
         let several = mgr.visible_leaves().len() > 1;
         let splits = Splits {
+            title_notch: Default::default(),
             root: mgr.root().clone(),
             maximized: mgr.maximized_split().map(LeafId),
             // Geometry only: no focus is described here.

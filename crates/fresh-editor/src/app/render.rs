@@ -3340,6 +3340,7 @@ impl Editor {
             sections.push(section);
         }
         Some(Sidebar {
+            title_notch: Default::default(),
             cols,
             on_left,
             grip_hovered,
@@ -3951,6 +3952,7 @@ impl Editor {
             let is_maximized = mgr.is_maximized();
             let several = mgr.visible_leaves().len() > 1;
             crate::view::shell::splits::Splits {
+                title_notch: Default::default(),
                 root: mgr.root().clone(),
                 maximized: mgr.maximized_split().map(crate::model::event::LeafId),
                 active: Some(active_pane),
@@ -3989,7 +3991,30 @@ impl Editor {
             true => None,
             false => splits,
         };
+        // Room on the first row for the window's integrated title bar (the
+        // GUI on Windows): who gives it up depends on what is up there. The
+        // answer is recorded for the window, which keeps its system caption
+        // when the right end could not be kept free.
+        let notch = crate::view::shell::title_notch::place(
+            self.title_bar_want,
+            &crate::view::shell::title_notch::FirstRow {
+                menu_bar: menu_bar_visible,
+                dock: dock_area.is_some_and(|d| d.width > 0),
+                sidebar: sidebar.as_ref().map(|s| (s.on_left, s.cols)),
+                grid: splits.as_ref().map(|s| (&s.root, s.maximized, &s.chrome)),
+            },
+        );
+        self.title_bar_kept = notch.kept;
+        let splits = splits.map(|s| crate::view::shell::splits::Splits {
+            title_notch: notch.panes,
+            ..s
+        });
+        let sidebar = sidebar.map(|s| crate::view::shell::sidebar::Sidebar {
+            title_notch: notch.sidebar,
+            ..s
+        });
         crate::view::shell::frame::Frame {
+            title_notch: notch.menu,
             placeholder,
             panel: self.panel_description(),
             // The dock's content, described whenever a panel is mounted in
@@ -5951,6 +5976,7 @@ impl Editor {
         let rowless: std::collections::HashSet<_> = groups.keys().copied().collect();
         let hosts = win.pane_hosts(&rowless);
         Some(std::rc::Rc::new(Splits {
+            title_notch: Default::default(),
             root,
             maximized,
             active: Some(active),

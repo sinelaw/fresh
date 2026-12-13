@@ -141,6 +141,21 @@ impl Editor {
         requested
     }
 
+    /// Ask for columns at the ends of the frame's first row, for the
+    /// window's integrated title bar (see `view::shell::title_notch`).
+    /// Takes effect on the next frame described.
+    pub fn set_title_bar_want(
+        &mut self,
+        want: Option<crate::view::shell::title_notch::TitleNotch>,
+    ) {
+        self.title_bar_want = want;
+    }
+
+    /// What the last frame kept free of [`Self::set_title_bar_want`]'s ask.
+    pub fn title_bar_kept(&self) -> Option<crate::view::shell::title_notch::TitleNotch> {
+        self.title_bar_kept
+    }
+
     /// Get the active theme (read lock).
     pub fn theme(&self) -> std::sync::RwLockReadGuard<'_, crate::view::theme::Theme> {
         self.theme.read().unwrap()

@@ -247,6 +247,7 @@ mod paint_tests {
     fn render(menu: Menu, w: u16, h: u16) -> Buffer {
         let mut ui: Ui<UiMsg> = Ui::new();
         let frame = Frame {
+            title_notch: Default::default(),
             menu: Some(menu),
             ..Frame::default()
         };
@@ -302,6 +303,7 @@ mod paint_tests {
         let spec = ui
             .frame(
                 frame_tree(Frame {
+                    title_notch: Default::default(),
                     menu: Some(Menu {
                         x: 0,
                         y: 0,
@@ -389,6 +391,7 @@ mod paint_tests {
         let spec = ui
             .frame(
                 frame_tree(Frame {
+                    title_notch: Default::default(),
                     menu: Some(Menu {
                         x: 14,
                         y: 4,
@@ -424,6 +427,7 @@ mod paint_tests {
         let without = region_rects(Frame::default(), size);
         let with = region_rects(
             Frame {
+                title_notch: Default::default(),
                 menu: Some(Menu {
                     x: 3,
                     y: 2,
@@ -465,6 +469,7 @@ mod input_tests {
         let mut ui: Ui<UiMsg> = Ui::new();
         ui.frame(
             frame_tree(Frame {
+                title_notch: Default::default(),
                 menu: Some(menu()),
                 ..Frame::default()
             }),

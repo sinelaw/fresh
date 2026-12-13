@@ -1230,6 +1230,7 @@ mod tests {
         let mut ui: Ui<UiMsg> = Ui::new();
         ui.frame(
             frame_tree(Frame {
+                title_notch: Default::default(),
                 menu_bar: false,
                 status_bar: false,
                 sidebar: Some(s),
@@ -1527,6 +1528,7 @@ mod tests {
         tree.reveal += 1;
         ui.frame(
             frame_tree(Frame {
+                title_notch: Default::default(),
                 menu_bar: false,
                 status_bar: false,
                 sidebar: Some(panel_with(tree, 20)),
@@ -1560,6 +1562,7 @@ mod tests {
     fn reframe(ui: &mut Ui<UiMsg>, tree: Tree) {
         ui.frame(
             frame_tree(Frame {
+                title_notch: Default::default(),
                 menu_bar: false,
                 status_bar: false,
                 sidebar: Some(panel_with(tree, 20)),

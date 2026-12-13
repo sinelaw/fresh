@@ -2213,6 +2213,7 @@ mod tests {
         let mut ui: Ui<UiMsg> = Ui::new();
         ui.frame(
             frame_tree(Frame {
+                title_notch: Default::default(),
                 settings: Some(c),
                 dock,
                 menu_bar: false,
@@ -2310,6 +2311,7 @@ mod tests {
         let mut ui: Ui<UiMsg> = Ui::new();
         let frame = |c: Chrome| {
             frame_tree(Frame {
+                title_notch: Default::default(),
                 settings: Some(c),
                 dock: None,
                 menu_bar: false,
@@ -2379,6 +2381,7 @@ mod tests {
         let mut ui: Ui<UiMsg> = Ui::new();
         let frame = |c: Chrome| {
             frame_tree(Frame {
+                title_notch: Default::default(),
                 settings: Some(c),
                 dock: None,
                 menu_bar: false,
@@ -2549,6 +2552,7 @@ mod tests {
         let mut ui: Ui<UiMsg> = Ui::new();
         ui.frame(
             frame_tree(Frame {
+                title_notch: Default::default(),
                 settings: Some(chrome()),
                 settings_dialog: Some(d),
                 menu_bar: false,
@@ -2695,6 +2699,7 @@ mod tests {
         c.footer.as_mut().expect("footer").focused = Some(Button::Save);
         ui.frame(
             frame_tree(Frame {
+                title_notch: Default::default(),
                 settings: Some(c),
                 menu_bar: false,
                 status_bar: false,
@@ -3174,6 +3179,7 @@ mod tests {
         let mut ui: Ui<UiMsg> = Ui::new();
         ui.frame(
             frame_tree(Frame {
+                title_notch: Default::default(),
                 settings: Some(searching("theme")),
                 menu_bar: false,
                 status_bar: false,

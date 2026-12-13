@@ -817,6 +817,13 @@ pub struct Editor {
     /// the current theme registry.
     expanded_menus_cache: crate::view::ui::ExpandedMenusCache,
 
+    /// Columns the window would like kept free at the ends of the frame's
+    /// first row for its integrated title bar (the GUI on Windows); `None`
+    /// everywhere else. Set by the GUI before each render.
+    title_bar_want: Option<crate::view::shell::title_notch::TitleNotch>,
+    /// What the last frame described actually kept free of `title_bar_want`.
+    title_bar_kept: Option<crate::view::shell::title_notch::TitleNotch>,
+
     /// Shared theme data cache for plugin access (name → JSON value)
     theme_cache: Arc<RwLock<HashMap<String, serde_json::Value>>>,
 

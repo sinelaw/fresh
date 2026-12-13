@@ -744,6 +744,7 @@ mod tests {
     fn render(levels: Vec<DropdownLevel>, w: u16, h: u16) -> Buffer {
         let mut ui: Ui<UiMsg> = Ui::new();
         let frame = Frame {
+            title_notch: Default::default(),
             menu_bar_items: a_bar(),
             dropdowns: levels,
             ..Frame::default()
@@ -770,6 +771,7 @@ mod tests {
         use fresh_ui::{Input, Mods, MouseButton, Point};
         let mut ui: Ui<UiMsg> = Ui::new();
         let frame = Frame {
+            title_notch: Default::default(),
             menu_bar_items: a_bar(),
             dropdowns: vec![DropdownLevel {
                 from: 0,
@@ -859,6 +861,7 @@ mod tests {
     fn the_bar_paints_its_labels() {
         let mut ui: Ui<UiMsg> = Ui::new();
         let frame = Frame {
+            title_notch: Default::default(),
             menu_bar_items: MenuBar {
                 items: vec![
                     BarItem {
@@ -915,6 +918,7 @@ mod tests {
         let spec = ui
             .frame(
                 frame_tree(Frame {
+                    title_notch: Default::default(),
                     menu_bar_items: bar,
                     ..Frame::default()
                 }),
@@ -955,6 +959,7 @@ mod tests {
         let spec = ui
             .frame(
                 frame_tree(Frame {
+                    title_notch: Default::default(),
                     menu_bar_items: a_bar(),
                     dropdowns: vec![DropdownLevel {
                         from: 0,
@@ -1009,6 +1014,7 @@ mod tests {
         let spec = ui
             .frame(
                 frame_tree(Frame {
+                    title_notch: Default::default(),
                     menu_bar_items: bar,
                     ..Frame::default()
                 }),
@@ -1056,6 +1062,7 @@ mod tests {
         assert_eq!(
             bar_of(
                 Frame {
+                    title_notch: Default::default(),
                     dock: Some(9),
                     ..Frame::default()
                 },
@@ -1117,6 +1124,7 @@ mod tests {
         // right of the `More` row would end at cell 23 in a frame of 20.
         let mut ui: Ui<UiMsg> = Ui::new();
         let frame = Frame {
+            title_notch: Default::default(),
             menu_bar_items: MenuBar {
                 items: [("File", 0), ("Edit", 1)]
                     .into_iter()
@@ -1163,6 +1171,7 @@ mod tests {
         let without = region_rects(Frame::default(), size);
         let with = region_rects(
             Frame {
+                title_notch: Default::default(),
                 menu_bar_items: a_bar(),
                 dropdowns: vec![DropdownLevel {
                     from: 0,
@@ -1203,6 +1212,7 @@ mod input_tests {
         let mut ui: Ui<UiMsg> = Ui::new();
         ui.frame(
             frame_tree(Frame {
+                title_notch: Default::default(),
                 menu_bar_items: MenuBar {
                     items: vec![bar_item("File", 0), bar_item("Edit", 1)],
                 },
@@ -1577,6 +1587,7 @@ mod submenu_regression {
         let mut ui: Ui<UiMsg> = Ui::new();
         ui.frame(
             frame_tree(Frame {
+                title_notch: Default::default(),
                 menu_bar_items: MenuBar {
                     items: vec![BarItem {
                         runs: vec![
@@ -1691,6 +1702,7 @@ mod intent_tests {
         let mut ui: Ui<UiMsg> = Ui::new();
         ui.frame(
             frame_tree(Frame {
+                title_notch: Default::default(),
                 menu_bar: true,
                 dropdowns: vec![level()],
                 menu_keys: keys,
@@ -1748,6 +1760,7 @@ mod intent_tests {
         let mut ui: Ui<UiMsg> = Ui::new();
         ui.frame(
             frame_tree(Frame {
+                title_notch: Default::default(),
                 menu_bar: true,
                 ..Frame::default()
             }),

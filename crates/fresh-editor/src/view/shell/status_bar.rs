@@ -631,6 +631,7 @@ mod tests {
         let mut ui: Ui<UiMsg> = Ui::new();
         ui.frame(
             frame_tree(Frame {
+                title_notch: Default::default(),
                 status_bar: true,
                 status_bar_items: Some(bar),
                 ..Frame::default()
@@ -661,6 +662,7 @@ mod tests {
         // frame 1 carries the layer and frame 2 does not.
         let frame_of = |bar: StatusBar, menu: bool| {
             frame_tree(Frame {
+                title_notch: Default::default(),
                 status_bar: true,
                 status_bar_items: Some(bar),
                 menu: menu.then(|| crate::view::shell::context_menu::Menu {

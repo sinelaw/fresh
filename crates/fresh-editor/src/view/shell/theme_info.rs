@@ -224,6 +224,7 @@ mod tests {
         let mut ui: Ui<UiMsg> = Ui::new();
         ui.frame(
             frame_tree(Frame {
+                title_notch: Default::default(),
                 menu_bar: false,
                 status_bar: false,
                 theme_info: Some(t),
@@ -326,6 +327,7 @@ mod tests {
         let mut ui: Ui<UiMsg> = Ui::new();
         ui.frame(
             frame_tree(Frame {
+                title_notch: Default::default(),
                 menu_bar: false,
                 status_bar: false,
                 ..Frame::default()
@@ -353,6 +355,7 @@ mod tests {
         let mut ui: Ui<UiMsg> = Ui::new();
         ui.frame(
             frame_tree(Frame {
+                title_notch: Default::default(),
                 menu_bar: false,
                 status_bar: false,
                 ..Frame::default()

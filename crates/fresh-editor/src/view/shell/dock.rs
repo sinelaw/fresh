@@ -386,6 +386,7 @@ mod tests {
         let mut ui: Ui<UiMsg> = Ui::new();
         ui.frame(
             frame_tree(Frame {
+                title_notch: Default::default(),
                 menu_bar: false,
                 status_bar: false,
                 dock,
@@ -412,6 +413,7 @@ mod tests {
         let mut ui: Ui<UiMsg> = Ui::new();
         ui.frame(
             frame_tree(Frame {
+                title_notch: Default::default(),
                 menu_bar: false,
                 status_bar: false,
                 dock,
@@ -468,6 +470,7 @@ mod tests {
         let mut ui: Ui<UiMsg> = Ui::new();
         ui.frame(
             frame_tree(Frame {
+                title_notch: Default::default(),
                 menu_bar: false,
                 status_bar: false,
                 dock,
@@ -677,6 +680,7 @@ mod tests {
         let mut ui: Ui<UiMsg> = Ui::new();
         ui.frame(
             frame_tree(Frame {
+                title_notch: Default::default(),
                 menu_bar: false,
                 status_bar: false,
                 dock: Some(30),
@@ -796,6 +800,7 @@ mod tests {
         let mut sink: Ui<UiMsg> = Ui::new();
         sink.frame(
             frame_tree(Frame {
+                title_notch: Default::default(),
                 menu_bar: false,
                 status_bar: false,
                 dock: Some(30),

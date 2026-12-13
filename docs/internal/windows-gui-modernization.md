@@ -18,7 +18,7 @@ document (§4.1). It is tested on a real Windows desktop by
 
 | Area | Today | Target | Priority |
 |---|---|---|---|
-| Title bar | ~~System caption above an in-app menu row~~ Menu row **is** the caption: Snap Layouts, self-drawn buttons, dark frame (this change) | Inactive dimming, centered title, Fluent glyphs, Windows 10 top border | Done; follow-ups *should* |
+| Title bar | ~~System caption above an in-app menu row~~ Menu row (or, menu hidden, the tab row) **is** the caption, with the logo: Snap Layouts, self-drawn buttons, dark frame (this change) | Inactive dimming, centered title, Fluent glyphs, Windows 10 top border | Done; follow-ups *should* |
 | Install | Bare `fresh-gui-<triple>.exe` / `.zip`, x64 only | Per-user Inno Setup installer (x64 + arm64), Start Menu entry with AUMID, optional PATH | **Must** |
 | Auto-update | Engine is GUI-unaware: it would swap a GUI exe for the *terminal* build | GUI flavor in the engine; installer channel with background download and "Restart to update" | **Must** |
 | Signing | Unsigned → SmartScreen and Smart App Control block it | Authenticode on every exe and installer (Artifact Signing or SignPath) | **Must** |
@@ -137,8 +137,9 @@ Gaps:
 - `WM_NCHITTEST` keeps the system's answers for side and bottom borders, and otherwise returns:
   - `HTTOP` / `HTTOPLEFT` / `HTTOPRIGHT` in a frame-thick band at the top;
   - `HTMINBUTTON` / `HTMAXBUTTON` / `HTCLOSE` over the buttons;
-  - `HTCAPTION` over the menu row's empty background;
-  - `HTCLIENT` elsewhere, so menu labels still open menus.
+  - `HTCAPTION` over the logo and over every run of the first row that is blank for at least
+    four cells (one cell next to content stays clickable);
+  - `HTCLIENT` elsewhere, so menu labels still open menus and tabs still switch.
 
   `HTMAXBUTTON` is what makes the **Windows 11 Snap Layouts** flyout appear.
 - `WM_NCLBUTTONDOWN` / `WM_NCLBUTTONDBLCLK` on a button are swallowed, so `DefWindowProc` does
@@ -156,12 +157,29 @@ Gaps:
 - Glyphs are `─ □ ▫ ✕`, limited to what the embedded JetBrains Mono has.
 - The layout and painting code is platform-neutral and unit-tested on Linux.
 
+**The logo**
+- The real icon (`icon_256x256.png`), not cells: `logo::LogoPostProcessor` wraps
+  `ratatui-wgpu`'s default blit and draws one alpha-blended textured quad after it.
+- It is area-resampled on the CPU to 80% of the row height and read texel-for-pixel, so it
+  stays crisp at every DPI. The flat square behind the icon's rounded tile is flood-filled to
+  transparent so it sits on any theme.
+
+**What gives up the columns: the insets contract**
+- Before each frame the GUI asks for `TitleBarInsets { left, right }` (logo, buttons) through
+  `GuiApplication::set_title_bar_insets`; after rendering, `title_bar_insets_kept` says which
+  were kept free. No right inset, no integration (system frame); no left inset, no logo.
+- The editor decides in `view::shell::title_notch::place`, from what is on the first row:
+  - the **menu bar** when shown (also when shown transiently by Alt, so the frame never
+    switches back and forth): it starts and ends that many columns in;
+  - otherwise the **tab strips** of the grid's top-left and top-right panes (one pane can be
+    both; a maximized pane is both), and the **sidebar's first header** on its side;
+  - the **dock** always owns the left end, so there is no logo while it is shown.
+- Menu bar and tab bar both hidden, or a placeholder page: no strip can make room, so the
+  window keeps its system caption.
+
 **When it is on**
-- Only while `GuiApplication::wants_integrated_title_bar()` is true. The editor answers
-  `show_menu_bar && menu_bar_visible`, so a menu bar shown only transiently by Alt doesn't
-  thrash the frame.
-- It is off in fullscreen and when the window is too narrow for labels plus buttons.
-- Hiding the menu bar restores the system frame, so there is always a caption.
+- Whenever the editor keeps the right inset free (above). Off in fullscreen and when the window
+  is too narrow for the logo, the buttons and ten columns of content.
 - `FRESH_GUI_SYSTEM_TITLE_BAR=1` opts out.
 
 **Theme**
@@ -171,8 +189,8 @@ Gaps:
 **Follow-ups, in order**
 1. A `editor.gui_title_bar = "integrated" | "system"` setting replacing the env var. It needs a
    schema regeneration.
-2. Tell the editor about the reserved columns, so the menu collapses to "≡" before it runs under
-   the buttons (VS Code's behavior when narrow).
+2. Collapse the menu to "≡" when it no longer fits between the insets (VS Code's behavior
+   when narrow); today the labels clip at the buttons' edge.
 3. Dim the caption when the window is inactive (`Focused(false)`). This is Windows 11 title bar
    guidance.
 4. Show the file/workspace title centered in the drag area.

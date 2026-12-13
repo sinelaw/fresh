@@ -627,7 +627,17 @@ pub fn natural_width(tabs: &[Tab], preview_label: &str, g: &Glyphs, icons: bool)
 /// `<` and `>` are the window's own overflow caps, and the editor's one
 /// remaining say is *which tab to show* — `Anchor::reveal_key` on the active
 /// tab, which is a fact about the pane and not about columns.
-pub fn strip(pane: LeafId, s: &Strip, c: Cluster) -> Node<UiMsg> {
+///
+/// `notch` keeps columns free at the strip's ends for the window's
+/// integrated title bar, when the pane is in a corner of the grid on the
+/// frame's first row (see `super::title_notch`): the strip's ground, with
+/// the tabs and the cluster between.
+pub fn strip(
+    pane: LeafId,
+    s: &Strip,
+    c: Cluster,
+    notch: super::title_notch::TitleNotch,
+) -> Node<UiMsg> {
     // **Whether the names are capped is decided where the room is known.**
     // The window is the flexible child of the strip row, beside a cluster of
     // fixed width, so what layout offers it here is its outer width in the
@@ -640,10 +650,13 @@ pub fn strip(pane: LeafId, s: &Strip, c: Cluster) -> Node<UiMsg> {
     .flex(1)
     .h(Sizing::Cells(1));
 
-    row()
-        .theme(ground())
-        .h(Sizing::Cells(1))
-        .children([window, cluster(pane, c)])
+    let lead = (notch.left > 0).then(|| row().w(Sizing::Cells(notch.left)));
+    let trail = (notch.right > 0).then(|| row().w(Sizing::Cells(notch.right)));
+    row().theme(ground()).h(Sizing::Cells(1)).children(
+        lead.into_iter()
+            .chain([window, cluster(pane, c)])
+            .chain(trail),
+    )
 }
 
 /// The tabs in the window that scrolls across them, with their names capped
@@ -879,9 +892,11 @@ mod tests {
         strips.insert(pane(), s);
         ui.frame(
             frame_tree(Frame {
+                title_notch: Default::default(),
                 menu_bar: false,
                 status_bar: false,
                 splits: Some(Splits {
+                    title_notch: Default::default(),
                     root: SplitNode::Leaf {
                         split_id: pane(),
                         buffer_id: BufferId(0),

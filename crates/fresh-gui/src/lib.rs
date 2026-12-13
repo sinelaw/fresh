@@ -5,11 +5,14 @@
 //! events are translated to crossterm types so consumers can reuse the same
 //! input handling as a terminal-based frontend.
 
+pub mod logo;
 #[cfg(target_os = "macos")]
 pub mod macos;
 mod native_menu;
 pub mod platform;
 pub mod titlebar;
+
+pub use titlebar::TitleBarInsets;
 
 use std::collections::HashMap;
 use std::num::NonZeroU32;
@@ -25,7 +28,7 @@ use fresh_core::menu::{Menu, MenuContext};
 use ratatui::backend::Backend;
 use ratatui::style::Color;
 use ratatui::Terminal;
-use ratatui_wgpu::{Builder, Dimensions, Font, WgpuBackend};
+use ratatui_wgpu::{Builder, Dimensions, Font, PostProcessor, WgpuBackend};
 use winit::application::ApplicationHandler;
 use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, EventLoop};
@@ -46,7 +49,7 @@ const FONT_DATA: &[u8] = include_bytes!("../fonts/JetBrainsMono-Regular.ttf");
 /// multi-size HICON from the .exe's embedded `RT_GROUP_ICON` resource — see
 /// [`platform::set_window_icon`].  256 px scales down well; 32 px upscales
 /// poorly to 48/64 at 150%/200% DPI.
-const ICON_PNG: &[u8] = include_bytes!("../resources/icon_256x256.png");
+pub(crate) const ICON_PNG: &[u8] = include_bytes!("../resources/icon_256x256.png");
 
 /// Frame duration target (60fps).
 const FRAME_DURATION: Duration = Duration::from_millis(16);
@@ -145,19 +148,34 @@ pub trait GuiApplication {
         None
     }
 
-    /// Whether the first row of the frame is a menu bar that can double as
-    /// the window's title bar right now.
+    /// The window chrome asks for columns at the ends of row 0.
     ///
-    /// While this is `true`, on platforms that support it (Windows), the GUI
-    /// removes the system caption, draws minimize / maximize / close at the
-    /// right end of row 0 and makes the row's empty background drag the
-    /// window — see [`titlebar`]. Return `false` whenever row 0 is something
-    /// else (a hidden menu bar, a menu shown only transiently), and the
-    /// window keeps the standard system frame.
+    /// Called before every [`GuiApplication::render`]. On platforms that
+    /// support an integrated title bar (Windows), `Some(insets)` means the
+    /// GUI would like to draw its logo into the first `insets.left` columns
+    /// of row 0 and minimize / maximize / close into the last
+    /// `insets.right`, and make the row's empty stretches drag the window —
+    /// see [`titlebar`]. `None` means there is no integrated title bar:
+    /// lay row 0 out as usual.
     ///
-    /// Default: `false`.
-    fn wants_integrated_title_bar(&self) -> bool {
-        false
+    /// Default: ignored.
+    fn set_title_bar_insets(&mut self, insets: Option<TitleBarInsets>) {
+        let _ = insets;
+    }
+
+    /// After [`GuiApplication::render`]: which of the requested insets the
+    /// frame just rendered actually kept free of content (a column of plain
+    /// background is free; a label or a border is not).
+    ///
+    /// The caption buttons need the full right inset; anything less, and
+    /// `None`, keeps the standard system frame for that frame, so there is
+    /// always a caption to drag. The logo is drawn only when the left inset
+    /// was kept as well; return `left: 0` when something else has to sit at
+    /// row 0's left end.
+    ///
+    /// Default: `None`.
+    fn title_bar_insets_kept(&self) -> Option<TitleBarInsets> {
+        None
     }
 
     /// Whether the application's theme is dark, so the window frame (border,
@@ -319,7 +337,7 @@ struct WgpuRunner<A: GuiApplication> {
 
 struct RunnerState<A: GuiApplication> {
     app: A,
-    terminal: Terminal<WgpuBackend<'static, 'static>>,
+    terminal: Terminal<WgpuBackend<'static, 'static, logo::LogoPostProcessor>>,
     window: Arc<Window>,
     needs_render: bool,
     last_render: Instant,
@@ -379,10 +397,7 @@ impl<A: GuiApplication + 'static> ApplicationHandler for WgpuRunner<A> {
                 if let Ok(ws) = state.terminal.backend_mut().window_size() {
                     let cols = ws.columns_rows.width;
                     let rows = ws.columns_rows.height;
-                    state.cell_size = (
-                        ws.pixels.width as f64 / cols.max(1) as f64,
-                        ws.pixels.height as f64 / rows.max(1) as f64,
-                    );
+                    state.cell_size = cell_size_of(ws.pixels, ws.columns_rows);
                     state.app.resize(cols, rows);
                 }
                 state.needs_render = true;
@@ -525,10 +540,14 @@ impl<A: GuiApplication + 'static> ApplicationHandler for WgpuRunner<A> {
             {
                 // Asked before the draw borrows the app. A fullscreen window
                 // has no caption to integrate.
-                let wants_caption = state.title_bar.is_supported()
-                    && state.app.wants_integrated_title_bar()
-                    && state.window.fullscreen().is_none();
-                let scale = state.window.scale_factor();
+                let cols = state.terminal.size().map_or(0, |s| s.width);
+                let requested = state.title_bar.request(
+                    cols,
+                    state.cell_size,
+                    state.window.scale_factor(),
+                    state.window.fullscreen().is_some(),
+                );
+                state.app.set_title_bar_insets(requested);
                 let maximized = state.window.is_maximized();
                 let cell_size = state.cell_size;
                 let RunnerState {
@@ -537,15 +556,16 @@ impl<A: GuiApplication + 'static> ApplicationHandler for WgpuRunner<A> {
                     title_bar,
                     ..
                 } = state;
+                let mut caption = None;
                 let drawn = terminal.draw(|frame| {
                     app.render(frame);
                     // Over the app's row 0: the caption buttons, and the
                     // geometry the window procedure hit-tests against.
-                    title_bar.paint(
+                    caption = title_bar.paint(
                         frame.buffer_mut(),
-                        wants_caption,
+                        requested,
+                        app.title_bar_insets_kept(),
                         cell_size,
-                        scale,
                         maximized,
                     );
                 });
@@ -554,6 +574,17 @@ impl<A: GuiApplication + 'static> ApplicationHandler for WgpuRunner<A> {
                 }
                 state.last_render = Instant::now();
                 state.needs_render = false;
+                // The logo is pixels, not cells: the post-processor draws it
+                // over the blit. It cannot be told inside `draw` (the frame
+                // holds the terminal), so a change shows on the next flush,
+                // which a change asks for.
+                let logo = caption.and_then(|c| c.logo_placement(cell_size));
+                let post = state.terminal.backend_mut().post_processor_mut();
+                post.set_logo(logo);
+                if post.needs_update() {
+                    state.window.request_redraw();
+                    state.needs_render = true;
+                }
             }
 
             // A redraw the editor did not ask for comes from the window
@@ -687,7 +718,7 @@ impl<A: GuiApplication> WgpuRunner<A> {
         let rt = tokio::runtime::Runtime::new().context("Failed to create tokio runtime")?;
         let font = Font::new(FONT_DATA).context("Failed to load embedded font")?;
 
-        let mut builder = Builder::from_font(font)
+        let mut builder = Builder::<logo::LogoPostProcessor>::from_font(font)
             .with_width_and_height(Dimensions {
                 width: NonZeroU32::new(size.width).unwrap_or(NonZeroU32::new(1).unwrap()),
                 height: NonZeroU32::new(size.height).unwrap_or(NonZeroU32::new(1).unwrap()),
@@ -709,10 +740,7 @@ impl<A: GuiApplication> WgpuRunner<A> {
             .context("Failed to query window size from backend")?;
         let cols = win_size.columns_rows.width;
         let rows = win_size.columns_rows.height;
-        let cell_size = (
-            win_size.pixels.width as f64 / cols.max(1) as f64,
-            win_size.pixels.height as f64 / rows.max(1) as f64,
-        );
+        let cell_size = cell_size_of(win_size.pixels, win_size.columns_rows);
 
         let create_app = self
             .create_app
@@ -1059,6 +1087,20 @@ pub fn cell_dimensions_to_grid(width: f64, height: f64, cell_size: (f64, f64)) -
     (cols.max(1), rows.max(1))
 }
 
+/// One cell's size in pixels, from the surface and the grid it holds.
+///
+/// The backend's cells are a whole number of pixels and the grid is as many
+/// of them as fit, so the surface is up to one cell wider (taller) than the
+/// grid; flooring the quotient gives the cell's exact size, where a plain
+/// division would drift by a pixel or two towards the right edge.
+fn cell_size_of(pixels: ratatui::layout::Size, grid: ratatui::layout::Size) -> (f64, f64) {
+    let exact = |px: u16, n: u16| (px as f64 / n.max(1) as f64).floor().max(1.0);
+    (
+        exact(pixels.width, grid.width),
+        exact(pixels.height, grid.height),
+    )
+}
+
 /// Decode the embedded 256×256 PNG icon into a winit `Icon`.
 fn load_window_icon() -> Option<winit::window::Icon> {
     decode_png_rgba(ICON_PNG)
@@ -1067,7 +1109,7 @@ fn load_window_icon() -> Option<winit::window::Icon> {
 
 /// Decode a PNG image to RGBA bytes.
 /// Returns (rgba_bytes, width, height) or None on failure.
-fn decode_png_rgba(data: &[u8]) -> Option<(Vec<u8>, u32, u32)> {
+pub(crate) fn decode_png_rgba(data: &[u8]) -> Option<(Vec<u8>, u32, u32)> {
     let decoder = png::Decoder::new(std::io::Cursor::new(data));
     let mut reader = decoder.read_info().ok()?;
     let mut buf = vec![0u8; reader.output_buffer_size()?];
@@ -1386,6 +1428,16 @@ mod tests {
         assert_eq!(pixel_to_cell((10.0, 20.0), cell_size), (1, 1));
         assert_eq!(pixel_to_cell((25.0, 45.0), cell_size), (2, 2));
         assert_eq!(pixel_to_cell((99.0, 199.0), cell_size), (9, 9));
+    }
+
+    #[test]
+    fn cell_size_is_the_whole_pixel_cell() {
+        use ratatui::layout::Size;
+        // 1280 px holds 142 cells of 9 px with 2 px to spare.
+        let px = Size::new(1280, 831);
+        let grid = Size::new(142, 41);
+        assert_eq!(cell_size_of(px, grid), (9.0, 20.0));
+        assert_eq!(cell_size_of(px, Size::new(0, 0)), (1280.0, 831.0));
     }
 
     #[test]
