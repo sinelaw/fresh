@@ -874,12 +874,13 @@ pub fn frame_tree(f: Frame) -> Node<UiMsg> {
         Some(t) => frame.child(super::trust::layer(t)),
         None => frame,
     };
-    // Two capture-phase observers, outermost and last: each sees the press
-    // before anything below it. The inspector's trigger is inside the dock's
-    // blur observer, which is the order their `z` values had (190 under 195),
-    // and it is the one that stops the flow — Ctrl+Right-Click *is* the
-    // gesture, where the blur is a side effect of one aimed elsewhere.
-    let frame = super::theme_info::inspect_trigger(frame);
+    // Capture-phase observers, outermost and last: each sees the press
+    // before anything below it. None of them stops the flow — the theme
+    // inspector's trigger used to, and that is why Ctrl+Right-Click never
+    // reached the `mouse_click` hook (#3932). It is the
+    // `show_theme_info_at_cursor` action now, so no gesture is claimed here
+    // on the core's behalf.
+    //
     // Outermost observer of the right-click channel: it clears the two
     // left-click-only menus and lets the click continue, so it must see the
     // click before the surface it is aimed at claims it.

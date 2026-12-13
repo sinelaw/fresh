@@ -1553,6 +1553,13 @@ static COMMAND_DEFS: &[CommandDef] = &[
         contexts: &[Normal],
         custom_contexts: &[],
     },
+    CommandDef {
+        name_key: "cmd.show_theme_info_at_cursor",
+        desc_key: "cmd.show_theme_info_at_cursor_desc",
+        action: || Action::ShowThemeInfoAtCursor,
+        contexts: &[Normal],
+        custom_contexts: &[],
+    },
     // Keybinding map selection
     CommandDef {
         name_key: "cmd.select_keybinding_map",

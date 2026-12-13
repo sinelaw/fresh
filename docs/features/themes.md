@@ -454,4 +454,8 @@ the base's, even if you changed the color it would fall back to.
 
 ## Inspecting Theme Colors
 
-Use "Inspect Theme at Cursor" from the command palette to see which theme colors apply at the cursor position. You can also `Ctrl+Right-Click` on any text to see theme info in a popup.
+Use "Inspect Theme at Cursor" from the command palette to open the theme editor on the key that styles the cursor position.
+
+"Show Theme Info at Cursor" (`Ctrl+Alt+C`) shows the same information in a popup, with a button that opens the theme editor on it. Both are ordinary actions — `inspect_theme_at_cursor` and `show_theme_info_at_cursor` — so you can bind either to a key of your own (see [Keyboard](../configuration/keyboard.md)).
+
+> `Ctrl+Right-Click` used to open the popup. It was removed in favour of the keybinding so that Ctrl+Right-Click reaches plugins through the `mouse_click` hook like every other click.

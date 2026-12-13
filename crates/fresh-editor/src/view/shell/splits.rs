@@ -1116,33 +1116,60 @@ mod tests {
     /// That is the whole point of it, and the thing the `LayoutBox` at z 200
     /// could not do: the legacy walk runs only when the tree declines the
     /// event, so a right-click any migrated surface took skipped the guard.
-    /// The theme inspector's own capture listener `stop()`s the click, which
-    /// makes it the sharpest case available in a bare frame.
+    /// The sharpest case in a bare frame used to be the theme inspector's
+    /// own capture listener, which `stop()`ed the click; it is gone (#3932),
+    /// so the frame here carries an open inspector popup instead and the
+    /// press lands inside it, where `popup::body`'s absorb claims it.
     #[test]
     fn a_right_click_clears_the_tab_menus_even_when_something_eats_it() {
+        use crate::view::markdown::{StyledLine, StyledSpan};
         use crate::view::shell::frame::{frame_tree, Frame};
+        use crate::view::shell::theme_info::ThemeInfo;
         use fresh_ui::{Input, Mods, Point, Size, Ui};
-        let facts = |mods: Mods| -> Vec<UiFact> {
+        let facts = |frame: Frame, at: Point| -> (bool, Vec<UiFact>) {
             let mut ui: Ui<UiMsg> = Ui::new();
-            ui.frame(frame_tree(Frame::default()), Size::new(80, 24));
-            ui.dispatch(Input::press(Point::new(40, 12), MouseButton::Right, mods))
-                .msgs
-                .into_iter()
-                .filter_map(|m| match m {
-                    UiMsg::Ui(f) => Some(f),
-                    _ => None,
-                })
-                .collect()
+            ui.frame(frame_tree(frame), Size::new(80, 24));
+            let got = ui.dispatch(Input::press(at, MouseButton::Right, Mods::NONE));
+            let claimed = got.claimed;
+            (
+                claimed,
+                got.msgs
+                    .into_iter()
+                    .filter_map(|m| match m {
+                        UiMsg::Ui(f) => Some(f),
+                        _ => None,
+                    })
+                    .collect(),
+            )
         };
+        let (claimed, said) = facts(Frame::default(), Point::new(40, 12));
+        assert!(!claimed, "nothing in a bare frame takes a right-click");
         assert_eq!(
-            facts(Mods::NONE),
+            said,
             vec![UiFact::ClearTabMenus],
             "a plain right-click clears them and goes on"
         );
+
+        let inspector = Frame {
+            theme_info: Some(ThemeInfo {
+                at: (30, 10),
+                lines: vec![StyledLine {
+                    spans: vec![StyledSpan {
+                        text: "ui.text_fg".to_string(),
+                        style: ratatui::style::Style::default(),
+                        link_url: None,
+                    }],
+                }],
+                button: None,
+            }),
+            ..Frame::default()
+        };
+        let (claimed, said) = facts(inspector, Point::new(40, 12));
+        assert!(claimed, "the open popup eats the press");
         assert_eq!(
-            facts(Mods::CTRL),
-            vec![UiFact::ClearTabMenus, UiFact::ThemeInspect { x: 40, y: 12 },],
-            "and so does one the inspector stops"
+            said,
+            vec![UiFact::ClearTabMenus],
+            "and the guard still heard it"
         );
         let mut ui: Ui<UiMsg> = Ui::new();
         ui.frame(frame_tree(Frame::default()), Size::new(80, 24));

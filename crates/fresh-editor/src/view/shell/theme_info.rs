@@ -1,4 +1,4 @@
-//! The theme inspector's popup (Ctrl+Right-Click).
+//! The theme inspector's popup (the `show_theme_info_at_cursor` action).
 //!
 //! A debug instrument, and it had the migration's signature defect in the
 //! plainest form: `render_theme_info_popup` built the lines and drew them,
@@ -160,35 +160,6 @@ fn title_strip() -> Node<UiMsg> {
         ])])
 }
 
-/// Ctrl+Right-Click anywhere opens the inspector on the cell under the pointer.
-///
-/// A capture-phase listener on the frame, for the same reason the box it
-/// replaces was full-frame at the very top of the bands: the instrument's whole
-/// point is to inspect the cell under *any* chrome, so it has to see the press
-/// before the chrome does. Unlike the dock's blur observer this one stops the
-/// flow — a Ctrl+Right-Click is the gesture, not a side effect of one.
-///
-/// One surface used to be exempt: the box sat at `z = 190`, below the overlay
-/// prompt's right-click guard at 195, so Ctrl+Right-Click over an open overlay
-/// inspected nothing. That guard is gone with the prompt's boxes, and the
-/// exemption goes with it rather than being restated — "under any chrome"
-/// reads better with no exceptions than with one.
-pub fn inspect_trigger(frame: Node<UiMsg>) -> Node<UiMsg> {
-    fresh_ui::gesture(frame).on_capture(
-        GestureKind::Press,
-        Rc::new(|e: &Event| {
-            if e.button != MouseButton::Right || !e.mods.ctrl {
-                return None;
-            }
-            e.stop();
-            Some(UiMsg::Ui(UiFact::ThemeInspect {
-                x: e.pos.x.max(0) as u16,
-                y: e.pos.y.max(0) as u16,
-            }))
-        }),
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -319,58 +290,40 @@ mod tests {
         assert_eq!(facts(got), vec![UiFact::ThemeInfoDismiss]);
     }
 
-    /// Ctrl+Right-Click anywhere asks for the cell under the pointer, and it
-    /// *is* the gesture — nothing below sees it.
+    /// **No right-click is the inspector's trigger any more (#3932).**
+    ///
+    /// A capture-phase listener on the whole frame used to answer a
+    /// Ctrl+Right press by opening the inspector and `stop()`ing it, so the
+    /// pane's content leaf — the thing that reports a click to the
+    /// `mouse_click` hook — never saw the gesture. The popup is reached by
+    /// the `show_theme_info_at_cursor` action instead, and the frame claims
+    /// neither modifier's right-click.
     #[test]
-    fn ctrl_right_click_inspects_the_cell_under_it() {
-        let mut ui: Ui<UiMsg> = Ui::new();
-        ui.frame(
-            frame_tree(Frame {
-                menu_bar: false,
-                status_bar: false,
-                ..Frame::default()
-            }),
-            Size::new(80, 24),
-        );
-        let got = ui.dispatch(Input::press(
-            Point::new(7, 9),
-            MouseButton::Right,
-            Mods::CTRL,
-        ));
-        assert!(got.claimed);
-        // Minus the frame-wide right-click observer, which fires ahead of the
-        // inspector's `stop()`. See `shell::splits::tab_menu_guard`.
-        let said: Vec<_> = facts(got)
-            .into_iter()
-            .filter(|f| *f != UiFact::ClearTabMenus)
-            .collect();
-        assert_eq!(said, vec![UiFact::ThemeInspect { x: 7, y: 9 }]);
-    }
-
-    /// A plain right-click is not the trigger, and passes.
-    #[test]
-    fn a_plain_right_click_is_not_the_trigger() {
-        let mut ui: Ui<UiMsg> = Ui::new();
-        ui.frame(
-            frame_tree(Frame {
-                menu_bar: false,
-                status_bar: false,
-                ..Frame::default()
-            }),
-            Size::new(80, 24),
-        );
-        let got = ui.dispatch(Input::press(
-            Point::new(7, 9),
-            MouseButton::Right,
-            Mods::NONE,
-        ));
-        // Minus the frame-wide right-click observer, which is not the
-        // inspector's trigger either. See `shell::splits::tab_menu_guard`.
-        let got: Vec<_> = facts(got)
-            .into_iter()
-            .filter(|f| *f != UiFact::ClearTabMenus)
-            .collect();
-        assert!(got.is_empty());
+    fn no_right_click_is_claimed_by_the_frame() {
+        let press = |mods: Mods| {
+            let mut ui: Ui<UiMsg> = Ui::new();
+            ui.frame(
+                frame_tree(Frame {
+                    menu_bar: false,
+                    status_bar: false,
+                    ..Frame::default()
+                }),
+                Size::new(80, 24),
+            );
+            ui.dispatch(Input::press(Point::new(7, 9), MouseButton::Right, mods))
+        };
+        for mods in [Mods::NONE, Mods::CTRL] {
+            let got = press(mods);
+            assert!(!got.claimed, "{mods:?}: the press is still going somewhere");
+            // Minus the frame-wide right-click observer, which clears the
+            // left-click-only menus and passes. See
+            // `shell::splits::tab_menu_guard`.
+            let said: Vec<_> = facts(got)
+                .into_iter()
+                .filter(|f| *f != UiFact::ClearTabMenus)
+                .collect();
+            assert!(said.is_empty(), "{mods:?}: got {said:?}");
+        }
     }
 
     /// The title sits on the top border where `Block::title` put it.

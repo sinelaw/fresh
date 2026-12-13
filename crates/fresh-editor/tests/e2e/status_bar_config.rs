@@ -403,25 +403,19 @@ fn test_both_sides_empty() {
     );
 }
 
-/// Ctrl+Right-click a status-bar cell and return the inspector's text.
-fn inspect_status_cell(harness: &mut EditorTestHarness, col: u16) -> String {
-    use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
+/// The theme keys the last frame recorded for a status-bar cell.
+///
+/// This used to Ctrl+Right-click the cell and read the inspector popup off
+/// the screen. That gesture is gone (#3932) so that it reaches the
+/// `mouse_click` plugin hook, and the popup reads the caret's cell now —
+/// which can never be a status-bar cell. So the test asks the per-cell map
+/// the popup itself reads.
+fn status_cell_theme_keys(
+    harness: &EditorTestHarness,
+    col: u16,
+) -> (Option<String>, Option<String>) {
     let row = crate::common::harness::layout::status_bar_row(harness.terminal_height()) as u16;
-    for kind in [
-        MouseEventKind::Down(MouseButton::Right),
-        MouseEventKind::Up(MouseButton::Right),
-    ] {
-        harness
-            .send_mouse(MouseEvent {
-                kind,
-                column: col,
-                row,
-                modifiers: KeyModifiers::CONTROL,
-            })
-            .unwrap();
-    }
-    harness.render().unwrap();
-    harness.screen_to_string()
+    harness.editor().recorded_theme_keys_at(col, row)
 }
 
 /// The theme inspector names the keys a status-bar cell was painted with:
@@ -449,18 +443,21 @@ fn test_theme_inspector_names_status_bar_keys() {
     };
     let (name_col, sep_col) = (col("named.txt"), col("LF |") + 3);
 
-    let shown = inspect_status_cell(&mut harness, name_col);
-    assert!(
-        shown.contains("ui.status_bar_fg") && shown.contains("ui.status_bar_bg"),
-        "the filename is painted in the bar's keys:\n{shown}"
+    let (fg, bg) = status_cell_theme_keys(&harness, name_col);
+    assert_eq!(
+        (fg.as_deref(), bg.as_deref()),
+        (Some("ui.status_bar_fg"), Some("ui.status_bar_bg")),
+        "the filename is painted in the bar's keys"
     );
 
-    harness.send_key(KeyCode::Esc, KeyModifiers::NONE).unwrap();
-    harness.render().unwrap();
-    let shown = inspect_status_cell(&mut harness, sep_col);
-    assert!(
-        shown.contains("ui.status_separator_fg") && shown.contains("ui.status_separator_bg"),
-        "the separator is painted in its own keys:\n{shown}"
+    let (fg, bg) = status_cell_theme_keys(&harness, sep_col);
+    assert_eq!(
+        (fg.as_deref(), bg.as_deref()),
+        (
+            Some("ui.status_separator_fg"),
+            Some("ui.status_separator_bg")
+        ),
+        "the separator is painted in its own keys"
     );
 }
 

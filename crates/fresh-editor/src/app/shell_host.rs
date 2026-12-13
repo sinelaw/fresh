@@ -3682,11 +3682,6 @@ impl Editor {
             UiFact::BrowserSelect(i) => self.file_open_select_entry(i),
             UiFact::BrowserActivate(i) => self.file_open_activate_entry(i),
             UiFact::ThemeInfoDismiss => self.active_window_mut().theme_info_popup = None,
-            UiFact::ThemeInspect { x, y } => {
-                if let Err(e) = self.show_theme_info_popup(x, y) {
-                    tracing::warn!("theme inspect failed: {e}");
-                }
-            }
             UiFact::ThemeInfoOpenEditor => {
                 let key = self
                     .active_window()

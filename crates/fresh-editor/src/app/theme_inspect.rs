@@ -119,8 +119,17 @@ impl Editor {
         );
     }
 
-    /// Inspect the theme key at the current cursor's screen position and open the theme editor.
-    pub(super) fn inspect_theme_at_cursor(&mut self) {
+    /// The screen cell the active pane's primary caret sits on.
+    ///
+    /// `None` when the active buffer is not what the active pane shows, so
+    /// no cell on screen is this caret's.
+    ///
+    /// **One derivation for both inspectors.** The popup used to take the
+    /// cell from the pointer, because the only way to it was a
+    /// Ctrl+Right-Click; now that it is a command (`ShowThemeInfoAtCursor`)
+    /// it asks the same question `InspectThemeAtCursor` does, and the answer
+    /// is computed here rather than twice.
+    fn cursor_screen_cell(&mut self) -> Option<(u16, u16)> {
         let active_split = self.active_window().split_manager().active_split();
         let active_buffer = self.active_buffer();
 
@@ -135,21 +144,18 @@ impl Editor {
                 .get(&self.active_window)
                 .and_then(|w| w.pane_buffer(active_split))
                 == Some(active_buffer);
-            let Some(rect) = self
+            let rect = self
                 .pane_content_rect(active_split)
-                .filter(|_| shows_active)
-            else {
-                return;
-            };
+                .filter(|_| shows_active)?;
             let gw = self
                 .buffers()
                 .get(&active_buffer)
                 .map(|s| s.margins.left_total_width() as u16)
                 .unwrap_or(0);
-            let vs = match self.active_window().split_view_states().get(&active_split) {
-                Some(vs) => vs,
-                None => return,
-            };
+            let vs = self
+                .active_window()
+                .split_view_states()
+                .get(&active_split)?;
             (
                 rect,
                 gw,
@@ -166,21 +172,62 @@ impl Editor {
             .buffer_tab_state()
             .viewport
             .clone();
-        let state = match self.active_window_mut().buffers.get_mut(&active_buffer) {
-            Some(s) => s,
-            None => return,
-        };
+        let state = self.active_window_mut().buffers.get_mut(&active_buffer)?;
         let cursor_rel = viewport.cursor_screen_position(&mut state.buffer, &primary_cursor);
 
         let adjusted_rect =
             super::click_geometry::adjust_content_rect_for_compose(content_rect, compose_width);
-        let screen_col = cursor_rel.0 + adjusted_rect.x + gutter_width;
-        let screen_row = cursor_rel.1 + content_rect.y;
+        Some((
+            cursor_rel.0 + adjusted_rect.x + gutter_width,
+            cursor_rel.1 + content_rect.y,
+        ))
+    }
 
-        if let Some(info) = self.resolve_theme_key_at(screen_col, screen_row) {
+    /// Inspect the theme key at the current cursor's screen position and open the theme editor.
+    pub(super) fn inspect_theme_at_cursor(&mut self) {
+        let Some((col, row)) = self.cursor_screen_cell() else {
+            return;
+        };
+        if let Some(info) = self.resolve_theme_key_at(col, row) {
             if let Some(key) = info.fg_key {
                 self.fire_theme_inspect_hook(key);
             }
+        }
+    }
+
+    /// Show the inspector's popup on the cell the caret sits on.
+    ///
+    /// This is how the Theme Info popup is reached: the
+    /// `show_theme_info_at_cursor` action, bound to Ctrl+Alt+C in the default
+    /// keymap and listed in the command palette. It used to be a
+    /// Ctrl+Right-Click handled in the view, captured on the whole frame
+    /// ahead of everything below it — which meant a plugin listening on
+    /// `mouse_click` never heard that gesture (#3932), although the hook's
+    /// own documentation promises every button and modifier. A command
+    /// belongs to the machinery users can rebind, and leaves the click to
+    /// the pane.
+    pub(super) fn show_theme_info_at_cursor(&mut self) {
+        let Some((col, row)) = self.cursor_screen_cell() else {
+            return;
+        };
+        if let Err(e) = self.show_theme_info_popup(col, row) {
+            tracing::warn!("theme inspect failed: {e}");
+        }
+    }
+
+    /// The keys the last frame recorded for a screen cell, `(fg, bg)`.
+    ///
+    /// **For cells the inspector cannot be pointed at.** The popup reads the
+    /// caret's cell (`show_theme_info_at_cursor`), and the caret cannot be
+    /// put on the status bar or a toolbar, so this is what a test asks to
+    /// check that the fold files *those* cells under the right keys.
+    /// Ctrl+Right-Click used to be the way in; it was removed so the gesture
+    /// reaches the `mouse_click` plugin hook (#3932).
+    #[doc(hidden)]
+    pub fn recorded_theme_keys_at(&self, col: u16, row: u16) -> (Option<String>, Option<String>) {
+        match self.resolve_theme_key_at(col, row) {
+            Some(info) => (info.fg_key, info.bg_key),
+            None => (None, None),
         }
     }
 

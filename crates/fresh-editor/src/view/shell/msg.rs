@@ -718,11 +718,6 @@ pub enum UiFact {
     ThemeInfoOpenEditor,
     /// The pointer entered or left that row.
     ThemeInfoButtonHover(bool),
-    /// Ctrl+Right-Click: inspect the theme keys behind this screen cell.
-    ThemeInspect {
-        x: u16,
-        y: u16,
-    },
     /// A checkbox in the file-open dialog was pressed.
     BrowserToggle(crate::app::file_open::Toggle),
     /// One of its navigation shortcuts was pressed: go there.
