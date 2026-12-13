@@ -15,9 +15,11 @@ else
   $(error Unsupported architecture: $(DEB_HOST_ARCH))
 endif
 
-# `--features web`: the browser UI is opt-in in Cargo.toml, so it must be
-# named or the .deb ships a `fresh` that rejects `--web` (#3316).
-CARGO_FLAGS := --release --features web --target $(CARGO_TARGET) --bin fresh
+# `--features web,gui`: the browser UI (#3316) and the native window
+# (`fresh --gui`) are opt-in in Cargo.toml, so they must be named or the .deb
+# ships a `fresh` that rejects `--web` and `--gui`. Kept in step with
+# .github/workflows/linux-packages.yml.
+CARGO_FLAGS := --release --features web,gui --target $(CARGO_TARGET) --bin fresh
 
 # Use vendored deps when present (source-package builds ship vendor/)
 ifneq ($(wildcard vendor),)

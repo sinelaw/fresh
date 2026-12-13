@@ -6997,11 +6997,57 @@ fn build_localized_cli_command() -> clap::Command {
     cmd
 }
 
+/// The command line clap parses. On macOS, Launch Services can still append a
+/// `-psn_0_NNNN` process serial number when it starts the app bundle (for
+/// instance on the first launch after a download), which clap would reject as
+/// an unknown flag before the window ever opened.
+fn cli_args() -> Vec<std::ffi::OsString> {
+    std::env::args_os()
+        .filter(|a| !(cfg!(target_os = "macos") && is_process_serial_number_arg(a)))
+        .collect()
+}
+
+fn is_process_serial_number_arg(arg: &std::ffi::OsStr) -> bool {
+    arg.to_str().is_some_and(|s| s.starts_with("-psn_"))
+}
+
+/// Whether `exe` is an app bundle's executable: `<Name>.app/Contents/MacOS/<exe>`.
+#[cfg_attr(not(all(target_os = "macos", feature = "gui")), allow(dead_code))]
+fn is_app_bundle_executable(exe: &Path) -> bool {
+    let mut dirs = exe.ancestors().skip(1);
+    match (dirs.next(), dirs.next(), dirs.next()) {
+        (Some(macos), Some(contents), Some(app)) => {
+            macos.file_name() == Some("MacOS".as_ref())
+                && contents.file_name() == Some("Contents".as_ref())
+                && app.extension() == Some("app".as_ref())
+        }
+        _ => false,
+    }
+}
+
+/// macOS: whether Fresh.app was opened from Finder, the Dock, Spotlight or
+/// `open`, rather than its binary being run from a shell. The binary is the
+/// bundle's own executable (no launcher script in between, which is what lets
+/// it be signed and notarized as plain Mach-O code), so the GUI decides here:
+/// launched as an app, nothing it is attached to is a terminal. Run from a
+/// terminal, even out of the bundle, it is the TUI as usual.
+#[cfg(all(target_os = "macos", feature = "gui"))]
+fn launched_as_macos_app() -> bool {
+    use std::io::IsTerminal;
+    if io::stdin().is_terminal() || io::stdout().is_terminal() || io::stderr().is_terminal() {
+        return false;
+    }
+    std::env::current_exe().is_ok_and(|exe| is_app_bundle_executable(&exe))
+}
+
 fn real_main() -> AnyhowResult<()> {
     // Early check, otherwise terminal check would fail.
+    // `console_available == false` opens the GUI without `--gui`.
     #[cfg(all(windows, feature = "gui"))]
     let console_available = unsafe { AttachConsole(ATTACH_PARENT_PROCESS) != 0 };
-    #[cfg(all(not(windows), feature = "gui"))]
+    #[cfg(all(target_os = "macos", feature = "gui"))]
+    let console_available = !launched_as_macos_app();
+    #[cfg(all(not(windows), not(target_os = "macos"), feature = "gui"))]
     let console_available = true;
 
     // OSC 7577: take the token out of the environment before any thread or
@@ -7022,10 +7068,11 @@ fn real_main() -> AnyhowResult<()> {
     // resolved locale (CLI > config > env).
     fresh::i18n::init_with_config(pre_clap_locale_override().as_deref());
 
-    let cli = match Cli::from_arg_matches(&build_localized_cli_command().get_matches()) {
-        Ok(cli) => cli,
-        Err(e) => e.exit(),
-    };
+    let cli =
+        match Cli::from_arg_matches(&build_localized_cli_command().get_matches_from(cli_args())) {
+            Ok(cli) => cli,
+            Err(e) => e.exit(),
+        };
 
     // Print deprecation warnings for old flags
     print_deprecation_warnings(&cli);
@@ -8158,6 +8205,37 @@ fn coalesce_mouse_moves(event: InputEvent) -> AnyhowResult<(InputEvent, Option<I
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Fresh.app's binary opens the GUI when the app is launched, so it has to
+    /// recognise its own place in a bundle — and nothing else.
+    #[test]
+    fn app_bundle_executable_is_recognised_only_inside_a_bundle() {
+        assert!(is_app_bundle_executable(Path::new(
+            "/Applications/Fresh.app/Contents/MacOS/fresh"
+        )));
+        assert!(is_app_bundle_executable(Path::new(
+            "/Users/me/Apps/Fresh Beta.app/Contents/MacOS/fresh"
+        )));
+        assert!(!is_app_bundle_executable(Path::new("/usr/local/bin/fresh")));
+        assert!(!is_app_bundle_executable(Path::new(
+            "/opt/homebrew/Cellar/fresh-editor/1.0/bin/fresh"
+        )));
+        assert!(!is_app_bundle_executable(Path::new(
+            "/Applications/Fresh/Contents/MacOS/fresh"
+        )));
+        assert!(!is_app_bundle_executable(Path::new(
+            "/Applications/Fresh.app/Contents/Resources/fresh"
+        )));
+        assert!(!is_app_bundle_executable(Path::new("fresh")));
+    }
+
+    #[test]
+    fn process_serial_number_arg_is_recognised() {
+        assert!(is_process_serial_number_arg("-psn_0_1234567".as_ref()));
+        assert!(!is_process_serial_number_arg("-p".as_ref()));
+        assert!(!is_process_serial_number_arg("--psn".as_ref()));
+        assert!(!is_process_serial_number_arg("file-psn_.txt".as_ref()));
+    }
 
     /// **A flag with nothing usable after it is a usage error, not a
     /// default.** The CLI is driven by agents, and `--prompt --timeout 30`

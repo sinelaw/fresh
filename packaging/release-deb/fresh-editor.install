@@ -1,4 +1,5 @@
 crates/fresh-editor/resources/fresh.desktop      usr/share/applications/
+crates/fresh-editor/resources/fresh-gui.desktop  usr/share/applications/
 docs/icons/linux/hicolor/16x16/apps/fresh.png    usr/share/icons/hicolor/16x16/apps/
 docs/icons/linux/hicolor/22x22/apps/fresh.png    usr/share/icons/hicolor/22x22/apps/
 docs/icons/linux/hicolor/24x24/apps/fresh.png    usr/share/icons/hicolor/24x24/apps/

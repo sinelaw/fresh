@@ -5,11 +5,20 @@
 pkgname=fresh-editor
 pkgver=VERSION_PLACEHOLDER
 pkgrel=1
-pkgdesc="A lightweight, fast terminal-based text editor with LSP support and TypeScript plugins"
+pkgdesc="A lightweight, fast text editor with LSP support and TypeScript plugins, for the terminal or its own window"
 url="https://sinelaw.github.io/fresh/"
 license=("GPL-3.0-or-later")
 arch=('x86_64' 'aarch64')
 depends=("gcc-libs" "glibc")
+# The GUI (`fresh --gui`) loads these when it opens a window.
+optdepends=("libxkbcommon: GUI keyboard input"
+            "libxkbcommon-x11: GUI on X11"
+            "wayland: GUI on Wayland"
+            "libxcursor: GUI on X11"
+            "libxi: GUI on X11"
+            "libxrandr: GUI on X11"
+            "vulkan-icd-loader: GUI rendering with Vulkan"
+            "libglvnd: GUI rendering with OpenGL")
 makedepends=("cargo" "clang")
 provides=("fresh-editor")
 conflicts=("fresh-editor-bin")
@@ -35,8 +44,9 @@ build() {
     export FRESH_BUILD_CHANNEL=aur
     # `web` is opt-in in Cargo.toml (it embeds the browser UI and pulls in the
     # sha1 WebSocket-handshake dep), so it has to be named here or the package
-    # ships a `fresh` that rejects `--web` (#3316).
-    cargo build --locked --release --features web
+    # ships a `fresh` that rejects `--web` (#3316). `gui` is the native window
+    # (`fresh --gui`), whose windowing and graphics libraries are dlopen()ed.
+    cargo build --locked --release --features web,gui
 }
 
 package() {
@@ -72,8 +82,9 @@ EOF
     # Keymaps
     cp -r crates/fresh-editor-core/keymaps "$pkgdir/usr/share/$pkgname/"
 
-    # Desktop file
+    # Desktop files: the terminal editor, and the GUI ("Fresh GUI")
     install -Dm644 crates/fresh-editor/resources/fresh.desktop "$pkgdir/usr/share/applications/fresh.desktop"
+    install -Dm644 crates/fresh-editor/resources/fresh-gui.desktop "$pkgdir/usr/share/applications/fresh-gui.desktop"
 
     # Hicolor icons
     for icon in docs/icons/linux/hicolor/*/apps/fresh.png; do

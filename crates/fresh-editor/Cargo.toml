@@ -422,6 +422,8 @@ assets = [
     { source = "../../docs/icons/linux/hicolor/512x512/apps/fresh.png", dest = "/usr/share/icons/hicolor/512x512/apps/fresh.png", mode = "644" },
     # Freedesktop desktop entry
     { source = "resources/fresh.desktop", dest = "/usr/share/applications/fresh.desktop", mode = "644" },
+    # The GUI's entry ("Fresh GUI", `fresh --gui`); CI builds with `--features web,gui`.
+    { source = "resources/fresh-gui.desktop", dest = "/usr/share/applications/fresh-gui.desktop", mode = "644" },
     # Man page
     { source = "resources/fresh.1", dest = "/usr/share/man/man1/fresh.1", mode = "644" },
     # Provenance receipt (generated in CI before `cargo generate-rpm`; see
@@ -429,6 +431,21 @@ assets = [
     # via dnf/rpm so updates defer to the system package manager.
     { source = "target/install-receipt.toml", dest = "/usr/share/fresh-editor/install-receipt.toml", mode = "644" },
 ]
+
+# Loaded by the GUI (`fresh --gui`) when it opens a window: every desktop has
+# them, and the terminal editor needs none, so they are only suggested.
+[package.metadata.generate-rpm.suggests]
+libxkbcommon = "*"
+libxkbcommon-x11 = "*"
+libwayland-client = "*"
+libwayland-cursor = "*"
+libX11 = "*"
+libX11-xcb = "*"
+libXcursor = "*"
+libXi = "*"
+libXrandr = "*"
+vulkan-loader = "*"
+mesa-libEGL = "*"
 
 [lints]
 workspace = true

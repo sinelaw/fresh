@@ -102,11 +102,14 @@ jobs:
             export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc
             export BINDGEN_EXTRA_CLANG_ARGS="--sysroot=/usr/aarch64-linux-gnu"
           fi
-          # `--features web`: the browser UI is opt-in in Cargo.toml, so the
-          # .deb/.rpm would otherwise ship a `fresh` that rejects `--web`
-          # (#3316). Kept in step with packaging/release-deb/rules, which names the same
-          # feature when it has to build the binary itself.
-          cargo build --release --features web --target ${{ matrix.target }}
+          # `--features web,gui`: the browser UI (#3316) and the native window
+          # (`fresh --gui`, the "Fresh GUI" launcher entry) are both opt-in in
+          # Cargo.toml. The GUI's windowing and graphics libraries are loaded
+          # at run time, not linked, so a headless install still runs the
+          # terminal editor with nothing extra installed. Kept in step with
+          # packaging/release-deb/rules, which names the same features when it
+          # has to build the binary itself.
+          cargo build --release --features web,gui --target ${{ matrix.target }}
 
       - name: Strip binary to reduce size
         run: |
@@ -254,9 +257,23 @@ jobs:
           ls -la /usr/share/man/man1/fresh.1.gz || { echo "Man page missing"; exit 1; }
 
           echo ""
-          echo "=== Verifying desktop entry + icons ==="
+          echo "=== Verifying desktop entries + icons ==="
           ls -la /usr/share/applications/fresh.desktop
+          ls -la /usr/share/applications/fresh-gui.desktop
+          grep -qx 'Exec=fresh --gui %F' /usr/share/applications/fresh-gui.desktop \
+            || { echo "fresh-gui.desktop does not launch the GUI"; exit 1; }
           ls /usr/share/icons/hicolor/*/apps/fresh.png | head
+
+          echo ""
+          echo "=== Verifying the GUI is built in and needs no extra libraries ==="
+          # The window is the `gui` feature; without it `--gui` is not a flag.
+          help=$(fresh --help)
+          grep -q -- '--gui' <<<"$help" || { echo "fresh was built without the gui feature"; exit 1; }
+          # Windowing and graphics libraries are dlopen()ed when a window opens,
+          # so this headless container must still satisfy every linked library.
+          libs=$(ldd /usr/bin/fresh)
+          echo "$libs"
+          if grep -q 'not found' <<<"$libs"; then echo "unresolved libraries"; exit 1; fi
 
           echo ""
           echo "=== Testing uninstall ==="
@@ -347,9 +364,23 @@ jobs:
           ls -la /usr/share/man/man1/fresh.1* || { echo "Man page missing"; exit 1; }
 
           echo ""
-          echo "=== Verifying desktop entry + icons ==="
+          echo "=== Verifying desktop entries + icons ==="
           ls -la /usr/share/applications/fresh.desktop
+          ls -la /usr/share/applications/fresh-gui.desktop
+          grep -qx 'Exec=fresh --gui %F' /usr/share/applications/fresh-gui.desktop \
+            || { echo "fresh-gui.desktop does not launch the GUI"; exit 1; }
           ls /usr/share/icons/hicolor/*/apps/fresh.png | head
+
+          echo ""
+          echo "=== Verifying the GUI is built in and needs no extra libraries ==="
+          # The window is the `gui` feature; without it `--gui` is not a flag.
+          help=$(fresh --help)
+          grep -q -- '--gui' <<<"$help" || { echo "fresh was built without the gui feature"; exit 1; }
+          # Windowing and graphics libraries are dlopen()ed when a window opens,
+          # so this headless container must still satisfy every linked library.
+          libs=$(ldd /usr/bin/fresh)
+          echo "$libs"
+          if grep -q 'not found' <<<"$libs"; then echo "unresolved libraries"; exit 1; fi
 
           echo ""
           echo "=== Testing uninstall ==="

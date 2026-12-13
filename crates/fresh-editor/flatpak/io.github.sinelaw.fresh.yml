@@ -14,6 +14,11 @@ finish-args:
   - --share=network
   # For clipboard support
   - --socket=session-bus
+  # The GUI (`fresh --gui`, the "Fresh GUI" entry): a window on Wayland, or
+  # X11 where there is no Wayland. --device=dri above gives it the GPU.
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --share=ipc
 
 modules:
   - name: fresh
@@ -24,6 +29,8 @@ modules:
       # Provenance receipt: <prefix>/share/fresh/ resolves from /app/bin/fresh.
       - sh scripts/write-install-receipt.sh flatpak ${FLATPAK_DEST}/share/fresh/install-receipt.toml flatpak_ref=io.github.sinelaw.fresh
       - install -Dm0644 flatpak/io.github.sinelaw.fresh.desktop ${FLATPAK_DEST}/share/applications/${FLATPAK_ID}.desktop
+      # The GUI's entry. Exported because its name starts with the app id.
+      - install -Dm0644 flatpak/io.github.sinelaw.fresh.gui.desktop ${FLATPAK_DEST}/share/applications/${FLATPAK_ID}.gui.desktop
       - install -Dm0644 flatpak/io.github.sinelaw.fresh.metainfo.xml ${FLATPAK_DEST}/share/metainfo/${FLATPAK_ID}.metainfo.xml
       - install -Dm0644 flatpak/io.github.sinelaw.fresh.svg ${FLATPAK_DEST}/share/icons/hicolor/scalable/apps/${FLATPAK_ID}.svg
       # Install hicolor PNG icons for desktop environments that prefer raster icons

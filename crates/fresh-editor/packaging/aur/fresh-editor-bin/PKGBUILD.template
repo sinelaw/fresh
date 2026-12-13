@@ -5,7 +5,7 @@
 pkgname=fresh-editor-bin
 pkgver=VERSION_PLACEHOLDER
 pkgrel=1
-pkgdesc="A lightweight, fast terminal-based text editor with LSP support and TypeScript plugins"
+pkgdesc="A lightweight, fast text editor with LSP support and TypeScript plugins, for the terminal or its own window"
 url="https://sinelaw.github.io/fresh/"
 license=("GPL-3.0-or-later")
 arch=('x86_64' 'aarch64')
@@ -21,6 +21,15 @@ sha256sums_aarch64=("SHA256_AARCH64_PLACEHOLDER"
                    "SKIP")
 
 depends=("gcc-libs" "glibc")
+# The GUI (`fresh --gui`) loads these when it opens a window.
+optdepends=("libxkbcommon: GUI keyboard input"
+            "libxkbcommon-x11: GUI on X11"
+            "wayland: GUI on Wayland"
+            "libxcursor: GUI on X11"
+            "libxi: GUI on X11"
+            "libxrandr: GUI on X11"
+            "vulkan-icd-loader: GUI rendering with Vulkan"
+            "libglvnd: GUI rendering with OpenGL")
 provides=("fresh-editor")
 conflicts=("fresh-editor")
 options=('!debug')
@@ -57,8 +66,11 @@ EOF
     # Plugins and themes are compiled into the binary (embed-plugins feature),
     # so the release tarball ships no on-disk plugins/ directory.
 
-    # Desktop file
+    # Desktop files: the terminal editor, and the GUI ("Fresh GUI")
     install -Dm644 fresh.desktop "$pkgdir/usr/share/applications/fresh.desktop"
+    if [ -f fresh-gui.desktop ]; then
+        install -Dm644 fresh-gui.desktop "$pkgdir/usr/share/applications/fresh-gui.desktop"
+    fi
 
     # Hicolor icons
     for icon in icons/*/apps/fresh.png; do

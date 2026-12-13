@@ -314,22 +314,13 @@ jobs:
           AEOF
           chmod +x "$APPDIR/AppRun"
 
-          # Download and run appimagetool
-          APPIMAGETOOL="$(mktemp -d)/appimagetool"
-          wget -q "https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage" \
-            -O "$APPIMAGETOOL"
-          chmod +x "$APPIMAGETOOL"
+          # The pinned appimagetool and runtime (checksums in the script).
+          TOOLS="$(mktemp -d)"
+          crates/fresh-editor/scripts/fetch-appimage-tools.sh "$TOOLS" "$ARCH"
 
           OUTPUT="fresh-editor-gui-${VERSION}-${ARCH}.AppImage"
           export ARCH
-
-          if [ "$ARCH" = "aarch64" ]; then
-            wget -q "https://github.com/AppImage/type2-runtime/releases/download/continuous/runtime-aarch64" \
-              -O "$(dirname "$APPIMAGETOOL")/runtime-aarch64"
-            "$APPIMAGETOOL" --runtime-file "$(dirname "$APPIMAGETOOL")/runtime-aarch64" "$APPDIR" "$OUTPUT"
-          else
-            "$APPIMAGETOOL" "$APPDIR" "$OUTPUT"
-          fi
+          "$TOOLS/appimagetool" --runtime-file "$TOOLS/runtime-${ARCH}" "$APPDIR" "$OUTPUT"
 
           chmod +x "$OUTPUT"
           sha256sum "$OUTPUT" > "${OUTPUT}.sha256"
@@ -462,8 +453,8 @@ jobs:
         run: |
           if [ -n "${APP_SIGN_ID:-}" ]; then
             # Inside out, hardened runtime throughout (notarization requires
-            # it): the editor binary, with the entitlements the process runs
-            # under, then the bundle, which signs its launcher script.
+            # it): the editor binary, which is also the bundle's executable,
+            # with the entitlements the process runs under, then the bundle.
             ent=crates/fresh-gui/resources/macos/Fresh.entitlements
             codesign --force --timestamp --options runtime --entitlements "$ent" \
               --sign "$APP_SIGN_ID" Fresh.app/Contents/MacOS/fresh
@@ -499,8 +490,8 @@ jobs:
           echo "PKG=$PKG" >> "$GITHUB_ENV"
           echo "DMG=$DMG" >> "$GITHUB_ENV"
 
-          # ditto, not cp: it keeps the extended attributes the launcher
-          # script's signature and the stapled ticket live in.
+          # ditto, not cp: it copies the signed bundle exactly, extended
+          # attributes and all.
           mkdir -p pkg-root/Applications
           ditto Fresh.app pkg-root/Applications/Fresh.app
           # Install to /Applications, always: by default pkgbuild marks the

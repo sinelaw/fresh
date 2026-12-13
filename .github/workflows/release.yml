@@ -167,7 +167,18 @@ jobs:
           # highlighter, and adds axum), so name it: these archives are what the
           # AUR -bin package, the Homebrew formula and the npm package install,
           # and without it every one of them rejects `--web` (#3316).
-          cargo build --release --features web --target ${{ matrix.target }}
+          features=web
+          # Linux gnu also gets the native window (`fresh --gui`): this archive
+          # is what the AUR -bin package and the Flatpak repackage, and both
+          # install the "Fresh GUI" launcher entry. Its windowing and graphics
+          # libraries are dlopen()ed, so the binary links nothing new. Not on
+          # Windows, where `gui` makes fresh.exe a windows-subsystem program
+          # (that build is gui-builds.yml's fresh-gui.exe), and not on macOS,
+          # whose GUI is Fresh.app.
+          if [[ "$TARGET" == *-linux-gnu ]]; then
+            features=web,gui
+          fi
+          cargo build --release --features "$features" --target ${{ matrix.target }}
 
       # Checks the artifact rather than trusting the build flag above: a
       # released binary must load nothing but the OS's own libraries, or it
@@ -202,6 +213,10 @@ jobs:
           if [[ "$TARGET" == *-linux-* ]]; then
             cp -r docs/icons/linux/hicolor "${ARCHIVE_NAME}/icons"
             cp crates/fresh-editor/resources/fresh.desktop "${ARCHIVE_NAME}/fresh.desktop"
+          fi
+          # The GUI's launcher entry, for the gnu builds that have the GUI.
+          if [[ "$TARGET" == *-linux-gnu ]]; then
+            cp crates/fresh-editor/resources/fresh-gui.desktop "${ARCHIVE_NAME}/fresh-gui.desktop"
           fi
 
           # Generic self-update receipt for raw-archive installs. Wrapper

@@ -12,7 +12,8 @@
 #
 # Requirements:
 #   - libfuse2 or fuse (for running appimagetool)
-#   - wget (for downloading appimagetool if not present)
+#   - curl (scripts/fetch-appimage-tools.sh downloads the pinned appimagetool
+#     and runtime)
 #
 # Example:
 #   cargo build --release
@@ -63,20 +64,11 @@ echo "Binary dir: $BINARY_DIR"
 echo "Work dir: $WORK_DIR"
 echo ""
 
-# Download appimagetool if not present
+# The pinned appimagetool (x86_64-only, but it builds for either arch) and the
+# runtime for the target arch.
+echo "=== Downloading appimagetool and runtime ==="
+"$SCRIPT_DIR/fetch-appimage-tools.sh" "$WORK_DIR" "$ARCH"
 APPIMAGETOOL="$WORK_DIR/appimagetool"
-if [ ! -f "$APPIMAGETOOL" ]; then
-    echo "=== Downloading appimagetool ==="
-    # appimagetool is only available for x86_64, but can build for other archs
-    wget -q "https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage" -O "$APPIMAGETOOL"
-    chmod +x "$APPIMAGETOOL"
-fi
-
-# For aarch64 cross-builds, download the runtime
-if [ "$ARCH" = "aarch64" ]; then
-    echo "=== Downloading aarch64 runtime ==="
-    wget -q "https://github.com/AppImage/type2-runtime/releases/download/continuous/runtime-aarch64" -O "$WORK_DIR/runtime-aarch64"
-fi
 
 echo "=== Creating AppDir structure ==="
 APPDIR="$WORK_DIR/Fresh.AppDir"
@@ -145,11 +137,7 @@ OUTPUT_NAME="fresh-editor-${VERSION}-${ARCH}.AppImage"
 export ARCH
 
 cd "$WORK_DIR"
-if [ "$ARCH" = "aarch64" ]; then
-    "$APPIMAGETOOL" --runtime-file runtime-aarch64 Fresh.AppDir "$OUTPUT_NAME"
-else
-    "$APPIMAGETOOL" Fresh.AppDir "$OUTPUT_NAME"
-fi
+"$APPIMAGETOOL" --runtime-file "runtime-${ARCH}" Fresh.AppDir "$OUTPUT_NAME"
 
 chmod +x "$OUTPUT_NAME"
 
