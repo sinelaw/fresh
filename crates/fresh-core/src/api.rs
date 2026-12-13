@@ -2135,6 +2135,15 @@ pub struct EditorStateSnapshot {
     #[ts(skip)]
     pub panel_focus: HashMap<String, HashMap<u64, String>>,
 
+    /// Each plugin's sidebar sections that are on screen: the sidebar is
+    /// showing, the section is open (not collapsed to its header), and its
+    /// scope is the active window's or buffer's. `editor.isSidebarSectionShown`
+    /// reads it, so a command that toggles a section can tell a section that
+    /// is mounted but out of sight (the sidebar hidden) from one being read.
+    #[serde(skip)]
+    #[ts(skip)]
+    pub sidebar_sections_shown: HashMap<String, std::collections::HashSet<u64>>,
+
     /// Plugin-managed per-buffer view state for the active split.
     /// Updated from BufferViewState.plugin_state during snapshot updates.
     /// Also written directly by JS plugins via setViewState for immediate read-back.
@@ -2287,6 +2296,7 @@ impl EditorStateSnapshot {
             editor_mode: None,
             input_mode: None,
             panel_focus: HashMap::new(),
+            sidebar_sections_shown: HashMap::new(),
             plugin_view_states: HashMap::new(),
             plugin_view_states_split: 0,
             plugin_markers: HashMap::new(),

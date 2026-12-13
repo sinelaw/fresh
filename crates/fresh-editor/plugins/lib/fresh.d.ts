@@ -8473,6 +8473,16 @@ interface EditorAPI {
 	*/
 	getPanelFocusKey(panelId: number): string;
 	/**
+	* Whether one of this plugin's sidebar sections (`mountSidebarSection`)
+	* is on screen: the sidebar is showing, the section is open rather than
+	* collapsed to its header, and its scope is the active window's or
+	* buffer's. A section can be mounted and still out of sight — the
+	* sidebar hidden — so a command that toggles one asks this before
+	* taking it away: there, the user wants it shown (`floatingPanelControl`
+	* `"reveal"`). `false` for a panel that is not a mounted section.
+	*/
+	isSidebarSectionShown(panelId: number): boolean;
+	/**
 	* Get the active window's editor mode (see `setEditorMode`)
 	*/
 	getEditorMode(): string | null;

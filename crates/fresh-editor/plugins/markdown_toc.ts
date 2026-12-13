@@ -943,6 +943,14 @@ function markdownTocToggle(): void {
   // "off" for something with no pixels on screen would need a second
   // toggle to get the outline for this buffer.
   if (mountedForActiveBuffer()) {
+    // Mounted (by `auto_open`) but out of sight — the sidebar hidden, or
+    // the section collapsed: "toggle" shows it, as for an outline that
+    // wasn't there, rather than taking away what nobody could see.
+    if (!editor.isSidebarSectionShown(PANEL_ID)) {
+      editor.floatingPanelControl(PANEL_ID, "reveal", 0);
+      editor.setStatus(editor.t("status.toc_on"));
+      return;
+    }
     unmountSection();
     editor.setStatus(editor.t("status.toc_off"));
     return;

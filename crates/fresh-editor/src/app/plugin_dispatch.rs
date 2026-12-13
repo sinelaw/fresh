@@ -613,6 +613,22 @@ impl Editor {
                 .or_default()
                 .insert(key.id, focus.to_string());
         }
+
+        // The sidebar sections on screen (`isSidebarSectionShown`): only the
+        // active window's column, and only an open section of it — the
+        // sections out of scope are parked, not in `sidebar_sections`.
+        snapshot.sidebar_sections_shown.clear();
+        if self.active_window().file_explorer_visible {
+            for section in self.sidebar_sections.iter().filter(|s| !s.collapsed) {
+                if let Some(panel) = section.panel.as_ref() {
+                    snapshot
+                        .sidebar_sections_shown
+                        .entry(panel.panel_key.plugin.clone())
+                        .or_default()
+                        .insert(panel.panel_key.id);
+                }
+            }
+        }
     }
 
     /// Dispatch one plugin command, timing the handler and reporting any that
