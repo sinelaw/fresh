@@ -693,6 +693,19 @@ fn wake_pipe() -> Option<&'static WakePipe> {
     PIPE.get_or_init(|| WakePipe::new().ok()).as_ref()
 }
 
+/// End the main loop's wait for input now (see [`AsyncBridge::wake`]), from
+/// any thread: for a message the loop should handle at once, such as a
+/// plugin's timer firing or a process it waits on finishing, and the
+/// commands a plugin sends in answer. Without it the loop finds them on its
+/// next tick, up to 50 ms later when idle, and a plugin waiting on a chain of
+/// them waits that long at each step.
+pub fn wake_main_loop() {
+    #[cfg(unix)]
+    if let Some(pipe) = wake_pipe() {
+        pipe.wake();
+    }
+}
+
 /// Empty a wake pipe's read end (see [`AsyncBridge::wake_fd`]), so the next
 /// wait blocks until the next wake.
 #[cfg(unix)]
@@ -725,10 +738,7 @@ impl AsyncBridge {
     /// For senders whose messages should show at once (a terminal's
     /// output); everything else is picked up on the loop's next tick.
     pub fn wake(&self) {
-        #[cfg(unix)]
-        if let Some(pipe) = wake_pipe() {
-            pipe.wake();
-        }
+        wake_main_loop();
     }
 
     /// The descriptor [`Self::wake`] makes readable (the same for every

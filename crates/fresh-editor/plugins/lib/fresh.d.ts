@@ -9904,13 +9904,25 @@ interface EditorAPI {
 	* 
 	* @param command - Program name (searched in PATH) or absolute path
 	* @param args - Command arguments (each array element is one argument)
-	* @param cwd - Working directory; omit it to use the editor's working directory
+	* @param cwd - Working directory; omit it (or pass "") to use the editor's working directory
+	* @param stdin - Give the process a stdin to write to with `writeProcessStdin`, for a
+	* server that reads requests (a language server); otherwise it reads nothing
 	*/
-	spawnBackgroundProcess(command: string, args: string[], cwd?: string): ProcessHandle<BackgroundProcessResult>;
+	spawnBackgroundProcess(command: string, args: string[], cwd?: string, stdin?: boolean): ProcessHandle<BackgroundProcessResult>;
 	/**
 	* Kill a background process
 	*/
 	killBackgroundProcess(processId: number): boolean;
+	/**
+	* Write `data` to the stdin of a background process spawned with
+	* `stdin` set, in the order written. Returns false when it could not be
+	* queued; data for a process without a stdin, or one that has exited, is
+	* dropped.
+	* 
+	* @param processId - `processId` of a spawnBackgroundProcess handle
+	* @param data - Text to write, as UTF-8
+	*/
+	writeProcessStdin(processId: number, data: string): boolean;
 	/**
 	* Create a new terminal in a split (async, returns TerminalResult)
 	* 

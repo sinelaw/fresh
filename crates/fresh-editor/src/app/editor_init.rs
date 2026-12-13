@@ -896,6 +896,7 @@ impl Editor {
             remote_indicator_override: None,
             menus: crate::config::MenuConfig::translated(),
             background_process_handles: HashMap::new(),
+            background_process_stdin: HashMap::new(),
             host_process_handles: HashMap::new(),
             buffer_images: Default::default(),
             skin_values: Default::default(),

@@ -1102,6 +1102,7 @@ async fn plugin_thread_loop(
                 has_pending_work = runtime.borrow_mut().poll_event_loop_once();
             }
         }
+        runtime.borrow().wake_editor_if_sent();
     }
 }
 

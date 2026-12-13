@@ -526,6 +526,9 @@ type Tool = {
   template?: string;
   output: "text" | "png" | "kitty" | "check";
   requires: string[];
+  /** A check tool that is a language server, kept running (see "Checks by a
+   * language server"). */
+  server?: boolean;
   /** An old `renderers` entry: a png tool is given `{file}` and `{out}` as
    * whole paths and run where Fresh runs, as it was (a script that changes
    * directory still finds them). */
@@ -611,7 +614,7 @@ const DEFAULT_TOOLS: Record<string, Record<string, unknown>> = {
     ],
   },
   // Lean 4 checks the block, and prints what `#eval` shows and what is wrong.
-  "lean": { command: "lean", args: ["{file}"], output: "check" },
+  "lean": { command: "lean", args: ["--server"], output: "check", server: true },
   "kitten-icat": {
     command: "kitten",
     args: ["icat", "--place", "{width}x{height}@0x0", "--align", "left", "--transfer-mode=stream", "--stdin=no", "{file}"],
@@ -658,6 +661,13 @@ editor.defineConfigMap("renderer_tools", {
         "shown as a picture. \"kitty\": it prints kitty graphics (for images). " +
         "\"check\": it checks the block (a compiler, a proof checker); the block stays code, with what " +
         "the tool printed under it and a mark for whether it passed.",
+    },
+    server: {
+      type: "boolean",
+      description:
+        "For a \"check\" tool: the command is a language server (LSP on stdin and stdout), started once " +
+        "and kept running. Each block is a document it is sent as it changes, and the problems and " +
+        "messages it reports are what shows under the block.",
     },
     requires: {
       type: "string[]",
@@ -734,6 +744,7 @@ function parseTool(entry: Record<string, unknown> | undefined): Tool | null {
     ...(template !== undefined ? { template } : {}),
     output: output === "png" || output === "kitty" || output === "check" ? output : "text",
     requires: strings(entry.requires).map((r) => r.trim().toLowerCase()).filter((r) => r !== ""),
+    ...(entry.server === true && output === "check" ? { server: true } : {}),
   };
 }
 
@@ -1010,6 +1021,7 @@ editor.on("config_changed", () => retryUnavailableCommands());
 // The folder was trusted (or no longer is): the tools that waited for it run,
 // or the drawings they made give way to the blocks' text.
 editor.on("trust_changed", () => {
+  if (!toolsMayRun()) stopLspServers();
   retryUnavailableCommands();
   for (const b of editor.listBuffers()) {
     if (isComposingInAnySplit(b.id)) editor.refreshLines(b.id);
@@ -1099,6 +1111,7 @@ const checkCache = new Map<string, CheckResult | null | "pending">();
  * in; with no `bufferId` (the cursor is in the block) nothing is started. */
 function checkResult(
   lang: string, t: NamedTool, source: string, width: number, bufferId: number | null,
+  place = "",
 ): CheckResult | null {
   const input = toolInput(t.tool, lang, source, width);
   const key = toolKey("check", lang, t, input, width);
@@ -1112,7 +1125,7 @@ function checkResult(
   if (checkCache.size >= EXTERNAL_CACHE_LIMIT) checkCache.clear();
   checkCache.set(key, "pending");
   running++;
-  void runCheck(lang, t, input, width).then(async (result) => {
+  void runCheck(lang, t, input, width, place).then(async (result) => {
     running--;
     // `undefined`: not run at all (refused); asked again on a later redraw.
     if (result === undefined) checkCache.delete(key);
@@ -1146,7 +1159,7 @@ function checkReport(
   place: string, lang: string, t: NamedTool, source: string, width: number,
   bufferId: number, cursorIn: boolean,
 ): CheckResult | null {
-  const result = checkResult(lang, t, source, width, cursorIn ? null : bufferId);
+  const result = checkResult(lang, t, source, width, cursorIn ? null : bufferId, place);
   if (result) {
     lastCheckReports.delete(place);
     lastCheckReports.set(place, result);
@@ -1160,7 +1173,7 @@ function checkReport(
     void editor.delay(CHECK_DEBOUNCE_MS).then(() => {
       if (checkWaits.get(place) !== source) return;
       checkWaits.delete(place);
-      if (checkResult(lang, t, source, width, bufferId) !== null) editor.refreshLines(bufferId);
+      if (checkResult(lang, t, source, width, bufferId, place) !== null) editor.refreshLines(bufferId);
     });
   }
   return lastCheckReports.get(place) ?? null;
@@ -1170,8 +1183,9 @@ function checkReport(
  * printed (out, then err) and its verdict, null when it failed to finish, or
  * undefined when it could not be started. */
 async function runCheck(
-  lang: string, t: NamedTool, input: string, width: number,
+  lang: string, t: NamedTool, input: string, width: number, place = "",
 ): Promise<CheckResult | null | undefined> {
+  if (t.tool.server) return serverCheck(lang, t, input, place);
   const file = await writeInputFile(lang, input);
   if (file === null) return null;
   const values = { file, width: String(width), lang, source: input, theme_fg: themeHex("fg"), theme_bg: themeHex("bg") };
@@ -1187,6 +1201,269 @@ async function runCheck(
     editor.debug(`markdown_compose: ${t.name} did not finish: ${String(e)}`);
     return null;
   }
+}
+
+// -----------------------------------------------------------------------------
+// Checks by a language server (`server: true`)
+// -----------------------------------------------------------------------------
+//
+// A check tool that is a language server is started once, the first time a
+// block needs it, and kept running: each block is a document it was sent, and
+// a change to the block is sent as the document's next version. The server
+// keeps what it learned (Lean: the imports it loaded, and what it already
+// checked above the first changed line), so a check is the work the change
+// needs, not a program starting from nothing. Its diagnostics are the report,
+// put in the shape a command's output has (`FILE_MARK:line:col: error: …`),
+// and the check passes when none is an error.
+
+type LspDiagnostic = {
+  range: { start: { line: number; character: number } };
+  severity?: number;
+  message: string;
+};
+
+type ServerWait = {
+  version: number;
+  diagnostics: LspDiagnostic[] | null;
+  /** The server said it finished this version (Lean's `$/lean/fileProgress`). */
+  finished: boolean;
+  settle?: boolean;
+  done: (result: CheckResult | undefined) => void;
+};
+
+type LspServer = {
+  pid: number;
+  handle: ProcessHandle<BackgroundProcessResult>;
+  /** What it printed that isn't a whole message yet. */
+  pending: string;
+  nextId: number;
+  replies: Map<number, (result: unknown) => void>;
+  ready: Promise<boolean>;
+  /** Its documents by block place: uri and last version sent. */
+  docs: Map<string, { uri: string; version: number }>;
+  /** The check waiting on each document, by uri. */
+  waits: Map<string, ServerWait>;
+  /** It says when it has finished a version; otherwise a version's
+   * diagnostics end its check. */
+  reportsProgress: boolean;
+};
+
+/** Running servers by command line. */
+const lspServers = new Map<string, LspServer>();
+/** By process id, for its output. */
+const lspServersByPid = new Map<number, LspServer>();
+let nextServerDoc = 0;
+
+function lspSend(server: LspServer, message: Record<string, unknown>): void {
+  const body = JSON.stringify({ jsonrpc: "2.0", ...message });
+  editor.writeProcessStdin(server.pid, `Content-Length: ${utf8Length(body)}\r\n\r\n${body}`);
+}
+
+function lspRequest(server: LspServer, method: string, params: unknown): Promise<unknown> {
+  const id = server.nextId++;
+  return new Promise((resolve) => {
+    server.replies.set(id, resolve);
+    lspSend(server, { id, method, params });
+  });
+}
+
+/** The whole messages at the front of what `server` printed, taken off it. */
+function lspMessages(server: LspServer): Array<Record<string, unknown>> {
+  const out: Array<Record<string, unknown>> = [];
+  for (;;) {
+    const head = server.pending.indexOf("\r\n\r\n");
+    if (head < 0) break;
+    const length = /Content-Length:\s*(\d+)/i.exec(server.pending.slice(0, head));
+    if (!length) {
+      server.pending = server.pending.slice(head + 4);
+      continue;
+    }
+    // The length is in bytes: walk the body until that many are counted.
+    const want = Number(length[1]);
+    let i = head + 4;
+    let bytes = 0;
+    while (bytes < want && i < server.pending.length) {
+      const c = server.pending.charCodeAt(i);
+      if (c >= 0xd800 && c <= 0xdbff) { bytes += 4; i += 2; }
+      else { bytes += c < 0x80 ? 1 : c < 0x800 ? 2 : 3; i++; }
+    }
+    if (bytes < want) break;
+    const body = server.pending.slice(head + 4, i);
+    server.pending = server.pending.slice(i);
+    try {
+      out.push(JSON.parse(body) as Record<string, unknown>);
+    } catch {
+      editor.debug("markdown_compose: a language server sent a message that isn't JSON");
+    }
+  }
+  return out;
+}
+
+registerHandler("markdown_compose_lsp_stdout", (data: { process_id: number; data: string }) => {
+  const server = lspServersByPid.get(data.process_id);
+  if (!server) return;
+  server.pending += data.data;
+  for (const message of lspMessages(server)) lspHandle(server, message);
+});
+editor.on("onProcessStdout", "markdown_compose_lsp_stdout");
+
+function lspHandle(server: LspServer, message: Record<string, unknown>): void {
+  const method = typeof message.method === "string" ? message.method : null;
+  if (method === null) {
+    // A reply to a request of ours.
+    const reply = server.replies.get(message.id as number);
+    server.replies.delete(message.id as number);
+    reply?.(message.result ?? null);
+    return;
+  }
+  // A request of the server's (registering a capability, asking for a
+  // refresh): answered, with nothing.
+  if (message.id !== undefined) lspSend(server, { id: message.id, result: null });
+  const params = (message.params ?? {}) as Record<string, unknown>;
+  if (method === "textDocument/publishDiagnostics") {
+    const wait = server.waits.get(params.uri as string);
+    if (!wait) return;
+    if (typeof params.version === "number" && params.version !== wait.version) return;
+    wait.diagnostics = (params.diagnostics ?? []) as LspDiagnostic[];
+    if (!server.reportsProgress || wait.finished) lspFinish(server, params.uri as string);
+  } else if (method === "$/lean/fileProgress") {
+    server.reportsProgress = true;
+    const doc = (params.textDocument ?? {}) as { uri?: string; version?: number };
+    const wait = doc.uri ? server.waits.get(doc.uri) : undefined;
+    if (!wait || doc.version !== wait.version) return;
+    if (Array.isArray(params.processing) && params.processing.length === 0) {
+      wait.finished = true;
+      // The version's last diagnostics may come just after it says it's done.
+      if (wait.diagnostics !== null) lspFinish(server, doc.uri!);
+      else if (!wait.settle) {
+        wait.settle = true;
+        void editor.delay(50).then(() => {
+          if (server.waits.get(doc.uri!) === wait) lspFinish(server, doc.uri!);
+        });
+      }
+    }
+  }
+}
+
+/** Ends the check waiting on `uri` with the diagnostics it has. */
+function lspFinish(server: LspServer, uri: string): void {
+  const wait = server.waits.get(uri);
+  if (!wait) return;
+  server.waits.delete(uri);
+  const diagnostics = [...(wait.diagnostics ?? [])].sort((a, b) =>
+    a.range.start.line - b.range.start.line || a.range.start.character - b.range.start.character);
+  const lines = diagnostics.map((d) => {
+    const at = d.range.start;
+    const kind = d.severity === 1 ? "error" : d.severity === 2 ? "warning" : null;
+    // A message (what `#eval` printed) reads as the command line prints it.
+    return kind === null ? d.message : `${FILE_MARK}:${at.line + 1}:${at.character + 1}: ${kind}: ${d.message}`;
+  });
+  wait.done({ output: lines.join("\n"), passed: !diagnostics.some((d) => d.severity === 1) });
+}
+
+/** `t`'s server, started if it isn't running; null when it can't be. */
+function lspServer(t: NamedTool): LspServer | null {
+  const key = [t.tool.command, ...t.tool.args].join("\u0000");
+  const running = lspServers.get(key);
+  if (running) return running;
+  let handle: ProcessHandle<BackgroundProcessResult>;
+  try {
+    handle = editor.spawnBackgroundProcess(t.tool.command, t.tool.args, "", true);
+  } catch (e) {
+    throw new ToolNotRun(String(e), t.tool.command);
+  }
+  const server: LspServer = {
+    pid: handle.processId, handle, pending: "", nextId: 1, replies: new Map(),
+    ready: Promise.resolve(false), docs: new Map(), waits: new Map(), reportsProgress: false,
+  };
+  lspServers.set(key, server);
+  lspServersByPid.set(server.pid, server);
+  const exited = handle.result.then((r) => {
+    lspServers.delete(key);
+    lspServersByPid.delete(server.pid);
+    for (const wait of server.waits.values()) wait.done(undefined);
+    server.waits.clear();
+    for (const reply of server.replies.values()) reply(null);
+    return r;
+  });
+  server.ready = Promise.race([
+    lspRequest(server, "initialize", {
+      processId: null,
+      rootUri: null,
+      workspaceFolders: null,
+      capabilities: { textDocument: { publishDiagnostics: { versionSupport: true } } },
+    }).then((reply) => {
+      if (reply === null) return false;
+      lspSend(server, { method: "initialized", params: {} });
+      return true;
+    }),
+    exited.then(() => false),
+    editor.delay(TOOL_TIMEOUT_MS).then(() => false),
+  ]);
+  void server.ready.then((ok) => {
+    if (!ok) void handle.kill();
+  });
+  return server;
+}
+
+/** Checks `input` with `t`'s server as the document at `place`: resolves
+ * like `runCheck`. */
+async function serverCheck(
+  lang: string, t: NamedTool, input: string, place: string,
+): Promise<CheckResult | null | undefined> {
+  let server: LspServer | null;
+  try {
+    server = lspServer(t);
+  } catch (e) {
+    if (e instanceof ToolNotRun) noteNotRun(lang, e.command, e.message);
+    return undefined;
+  }
+  if (!server || !(await server.ready)) {
+    if (server && !lspServers.has([t.tool.command, ...t.tool.args].join("\u0000"))) {
+      // It ended before it answered: not installed, or not a server.
+      noteNotRun(lang, t.tool.command, "could not be started");
+    }
+    return undefined;
+  }
+  let doc = server.docs.get(place);
+  const version = (doc?.version ?? 0) + 1;
+  if (!doc) {
+    const ext = lang.replace(/[^a-z0-9_+-]/gi, "") || "txt";
+    const path = editor.pathJoin(editor.getDataDir(), "markdown_compose", "renderer-input", `block-${nextServerDoc++}.${ext}`)
+      .replace(/\\/g, "/");
+    doc = { uri: `file://${path.startsWith("/") ? "" : "/"}${encodeURI(path)}`, version };
+    server.docs.set(place, doc);
+    lspSend(server, {
+      method: "textDocument/didOpen",
+      params: { textDocument: { uri: doc.uri, languageId: lang, version, text: input } },
+    });
+  } else {
+    doc.version = version;
+    lspSend(server, {
+      method: "textDocument/didChange",
+      params: { textDocument: { uri: doc.uri, version }, contentChanges: [{ text: input }] },
+    });
+  }
+  // A check of the document's older text is overtaken: asked again if needed.
+  server.waits.get(doc.uri)?.done(undefined);
+  const uri = doc.uri;
+  const live = server;
+  const result = await Promise.race([
+    new Promise<CheckResult | undefined>((done) => {
+      live.waits.set(uri, { version, diagnostics: null, finished: false, done });
+    }),
+    editor.delay(TOOL_TIMEOUT_MS).then(() => null),
+  ]);
+  if (result === null) {
+    live.waits.delete(uri);
+    editor.debug(`markdown_compose: ${t.name} did not finish checking in ${TOOL_TIMEOUT_MS} ms`);
+  }
+  return result;
+}
+
+/** Stops every language server (the folder is no longer trusted). */
+function stopLspServers(): void {
+  for (const server of lspServers.values()) void server.handle.kill();
 }
 
 /** `text` in rows at most `width` columns, a long line carried on to the next

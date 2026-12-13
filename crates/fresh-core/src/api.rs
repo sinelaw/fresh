@@ -4840,12 +4840,19 @@ pub enum PluginCommand {
         args: Vec<String>,
         /// Working directory (optional)
         cwd: Option<String>,
+        /// Give the process a stdin pipe, written with
+        /// `WriteBackgroundProcessStdin` (otherwise it reads nothing)
+        #[serde(default)]
+        stdin: bool,
         /// Callback ID to call when process exits
         callback_id: JsCallbackId,
     },
 
     /// Kill a background process by ID
     KillBackgroundProcess { process_id: u64 },
+
+    /// Write to the stdin of a background process spawned with `stdin`
+    WriteBackgroundProcessStdin { process_id: u64, data: String },
 
     /// Wait for a process to complete and get its result
     /// Used with processes started via SpawnProcess
