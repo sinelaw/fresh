@@ -70,13 +70,16 @@ export function createTrustNotice(host: TrustHost): TrustNotice {
   const shown = new Set<number>();
 
   async function refresh(bufferId: number): Promise<void> {
-    if (host.toolsMayRun() || !host.isComposing(bufferId)) {
+    if (host.toolsMayRun()) {
       languages.delete(bufferId);
       return;
     }
     const editor = getEditor();
     try {
       const text = await editor.getBufferText(bufferId, 0, host.byteLimit());
+      // Whether it is composed is asked once the read is in: compose is
+      // turned on by a command, and the editor reports it once that command
+      // has run, after the call that turned it on returns.
       if (!editor.getBufferInfo(bufferId) || !host.isComposing(bufferId)) return;
       const read = host.dialectOf(bufferId).drawnLanguages(text).join(" ");
       if (languages.get(bufferId) === read) return;
