@@ -15,6 +15,10 @@ use fresh::config::Config;
 use std::fs;
 use std::path::PathBuf;
 
+/// A pane control cluster's two glyphs, as the default theme draws them.
+const MAXIMIZE: char = '\u{25a1}';
+const CLOSE: char = '\u{d7}';
+
 const LEFT: &str = "alpha\nbravo\ncharlie\ndelta\necho\nfoxtrot\n";
 const RIGHT: &str = "alpha\nbravo\nCHARLIE changed\ndelta\nfoxtrot\nextra one\nextra two\n";
 
@@ -49,6 +53,22 @@ fn launch_files(left: (&str, &[u8]), right: (&str, &[u8]), width: u16, height: u
     launch_files_with_config(left, right, width, height, Config::default())
 }
 
+/// Start the comparison with the `test_refocus_pane` probe plugin alongside,
+/// for the tests that need a plugin to call `focusSplit`.
+fn compare_with_probe(left: &[u8], right: &[u8]) -> Compare {
+    let mut c = launch_files_inner(
+        ("left.txt", left),
+        ("right.txt", right),
+        120,
+        30,
+        Config::default(),
+        true,
+    );
+    c.h.wait_until(|h| h.screen_to_string().contains("left.txt \u{2194} right.txt"))
+        .unwrap();
+    c
+}
+
 /// The same under a given config, for the settings that change what the
 /// comparison looks like (`editor.auto_hide_tab_bar`).
 fn launch_files_with_config(
@@ -58,12 +78,30 @@ fn launch_files_with_config(
     height: u16,
     config: Config,
 ) -> Compare {
+    launch_files_inner(left, right, width, height, config, false)
+}
+
+fn launch_files_inner(
+    left: (&str, &[u8]),
+    right: (&str, &[u8]),
+    width: u16,
+    height: u16,
+    config: Config,
+    with_probe: bool,
+) -> Compare {
     let tmp = tempfile::TempDir::new().unwrap();
     let root = tmp.path().join("work");
     let plugins_dir = root.join("plugins");
     fs::create_dir_all(&plugins_dir).unwrap();
     copy_plugin(&plugins_dir, "compare_files");
     copy_plugin_lib(&plugins_dir);
+    if with_probe {
+        const PROBE: &str = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/plugins/test_refocus_pane.ts"
+        ));
+        fs::write(plugins_dir.join("test_refocus_pane.ts"), PROBE).unwrap();
+    }
 
     let left_path = root.join(left.0);
     let right_path = root.join(right.0);
@@ -120,9 +158,46 @@ fn status_has(h: &EditorTestHarness, text: &str) -> bool {
     h.get_status_bar().contains(text)
 }
 
+/// The close-split button of the pane that is *not* showing the comparison.
+///
+/// Each pane's control cluster rides at the right end of its own strip row,
+/// laid out `[maximize] [close]`, so the row to click is the strip row that
+/// carries a maximize glyph and does not name the comparison; the close glyph
+/// is the first one to the right of that row's maximize glyph, whatever
+/// spacing sits between them.
+fn other_pane_close_button(h: &EditorTestHarness) -> (u16, u16) {
+    let screen = h.screen_to_string();
+    for (row, line) in screen.lines().enumerate() {
+        if line.contains('\u{2194}') {
+            continue;
+        }
+        let Some(max_at) = line
+            .chars()
+            .enumerate()
+            .filter(|(_, c)| *c == MAXIMIZE)
+            .map(|(i, _)| i)
+            .last()
+        else {
+            continue;
+        };
+        if let Some(offset) = line.chars().skip(max_at).position(|c| c == CLOSE) {
+            return ((max_at + offset) as u16, row as u16);
+        }
+    }
+    panic!("no close button on a pane other than the comparison's:\n{screen}");
+}
+
 /// The column of the tab strip's trailing `+` button.
+///
+/// The button rides at the end of the strip's content, so the *last* `+` on
+/// the row is it — a `+` in a tab's own name would otherwise be found first.
+/// A char index is a column here because every name this file compares is
+/// ASCII and the strip's own furniture (`↔`, `×`) is one cell wide.
 fn plus_col(h: &EditorTestHarness) -> Option<u16> {
-    tabs(h).chars().position(|c| c == '+').map(|c| c as u16)
+    tabs(h).chars().rev().position(|c| c == '+').map(|back| {
+        let len = tabs(h).chars().count();
+        (len - 1 - back) as u16
+    })
 }
 
 /// The two files open side by side in one tab, and only that tab: neither
@@ -888,4 +963,77 @@ fn the_window_title_names_both_compared_files() {
         title.starts_with("left.txt ↔ right.txt"),
         "both sides in the window title: {title:?}"
     );
+}
+
+/// A plugin re-focusing the comparison's own pane leaves it on the
+/// comparison, and gives neither compared file a tab (issue #3960).
+///
+/// `focusSplit` means "work in this pane". It named the pane by the buffer
+/// the split tree keeps for it — in a comparison, a file the group borrowed
+/// without a tab — so a plugin restoring the pane it had borrowed focus from
+/// (the code tour's `focusSplit` once its panel closes) left a stray tab
+/// beside the comparison, whose close took the comparison with it.
+#[test]
+fn a_plugin_refocusing_the_comparisons_pane_adds_no_tab() {
+    let Compare { mut h, _tmp, .. } = compare_with_probe(LEFT.as_bytes(), RIGHT.as_bytes());
+    h.wait_until(|h| status_has(h, "Compare: 3 difference(s)"))
+        .unwrap();
+
+    h.run_palette_command("Refocus: Active Pane").unwrap();
+    h.wait_until(|h| status_has(h, "REFOCUSED")).unwrap();
+
+    let tab_bar = tabs(&h);
+    assert_eq!(
+        tab_bar.matches('×').count(),
+        1,
+        "the comparison alone: {tab_bar:?}"
+    );
+    assert_eq!(
+        tab_bar.matches("left.txt").count(),
+        1,
+        "`left.txt` named once, as the comparison's left side: {tab_bar:?}"
+    );
+    assert!(level(&h, "alpha"), "still the comparison: {tab_bar:?}");
+}
+
+/// Closing a second pane with the mouse leaves the surviving pane on the
+/// comparison it was showing, and gives neither compared file a tab
+/// (issue #3960). The pane control's `×` pops a confirmation, and confirming
+/// re-focused the surviving pane through the buffer the split tree keeps for
+/// it, which dropped it out of the comparison and left a stray tab. The
+/// keyboard "Close Split" never did this.
+#[test]
+fn closing_a_split_with_the_mouse_keeps_the_comparison_in_the_other_pane() {
+    let Compare { mut h, _tmp, .. } = compare(LEFT.as_bytes(), RIGHT.as_bytes());
+    h.wait_until(|h| status_has(h, "Compare: 3 difference(s)"))
+        .unwrap();
+
+    h.run_palette_command("Split Horizontal").unwrap();
+    h.wait_until(|h| h.screen_to_string().matches('□').count() == 2)
+        .unwrap();
+
+    // The new pane's close button. Located relative to its row's maximize
+    // glyph rather than at a fixed offset, so spacing between the two does
+    // not matter.
+    let (col, row) = other_pane_close_button(&h);
+    h.mouse_click(col, row).unwrap();
+    h.wait_until(|h| h.screen_to_string().contains("Close split"))
+        .unwrap();
+    let (col, row) = h.find_text_on_screen("Close split").unwrap();
+    h.mouse_click(col + 1, row).unwrap();
+
+    h.wait_until(|h| h.screen_to_string().matches('□').count() == 0)
+        .unwrap();
+    let tab_bar = tabs(&h);
+    assert_eq!(
+        tab_bar.matches('×').count(),
+        1,
+        "the comparison alone: {tab_bar:?}"
+    );
+    assert_eq!(
+        tab_bar.matches("left.txt").count(),
+        1,
+        "`left.txt` named once, as the comparison's left side: {tab_bar:?}"
+    );
+    assert!(level(&h, "alpha"), "still the comparison: {tab_bar:?}");
 }

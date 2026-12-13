@@ -1072,14 +1072,12 @@ impl Editor {
         // Drop the closed split from every terminal's scrollback set.
         self.active_window_mut()
             .forget_split_terminal_modes(split_id);
+        // Refocus the surviving pane on the tab it already shows. Activating
+        // the split tree's buffer for it gave a file a comparison had
+        // borrowed a tab of its own, and dropped the pane out of the
+        // comparison (#3960) — the keyboard "Close Split" never did this.
         let new_active = self.active_window().split_manager().active_split();
-        if let Some(buffer_id) = self
-            .active_window()
-            .split_manager()
-            .buffer_for_split(new_active)
-        {
-            self.set_active_buffer(buffer_id);
-        }
+        self.focus_split_active_tab(new_active);
         // Closing a split gives its space back to the surviving panes — the
         // same reflow `close_active_split` runs. `set_active_buffer` above only
         // resizes terminals when the *newly focused* buffer is one, so the

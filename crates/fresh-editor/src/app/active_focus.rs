@@ -93,22 +93,32 @@ impl Editor {
     /// answers with its group — so route the focus through that.
     pub(crate) fn focus_split_active_tab(&mut self, split_id: LeafId) {
         use crate::view::split::TabTarget;
-        let target = self
-            .active_window()
-            .split_view_states()
-            .get(&split_id)
-            .map(|vs| vs.active_target());
+        // Tolerant of a window with no split layout, as the call sites this
+        // replaced were: `split_view_states()` and `split_manager()` panic on
+        // one, and a focus request is not worth a panic.
+        let (target, tree_buffer) = match self.active_window().buffers.splits() {
+            Some((mgr, vs)) => (
+                vs.get(&split_id).map(|v| v.active_target()),
+                mgr.buffer_for_split(split_id),
+            ),
+            None => (None, None),
+        };
         match target {
-            Some(TabTarget::Group(group_leaf)) => self.activate_group_tab(split_id, group_leaf),
+            Some(TabTarget::Group(group_leaf)) => {
+                self.activate_group_tab(split_id, group_leaf);
+                // `activate_group_tab` moves focus through the split manager,
+                // bypassing the buffer-focus path that syncs the key context,
+                // so a terminal losing focus to a group would leave the
+                // context on `Terminal` (the same restore `close_tab_in_split`
+                // runs after its own `activate_group_tab`). The buffer arm
+                // gets this inside `focus_split`; both arms owe it.
+                self.sync_terminal_mode_to_active_buffer();
+            }
             Some(TabTarget::Buffer(buffer_id)) => self.focus_split(split_id, buffer_id),
             // A pane with no view state has no tab to preserve; the split
             // tree's own answer is all there is.
             None => {
-                if let Some(buffer_id) = self
-                    .active_window()
-                    .split_manager()
-                    .buffer_for_split(split_id)
-                {
+                if let Some(buffer_id) = tree_buffer {
                     self.focus_split(split_id, buffer_id);
                 }
             }
