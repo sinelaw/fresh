@@ -197,6 +197,11 @@ impl Editor {
         // pending entry that points at a half-torn-down buffer.
         self.cancel_pending_pastes_for_buffer(id);
 
+        // Whether a workspace server keeps this buffer's document in step
+        // has to be read before the document is released below, which is
+        // what makes it stop being one of that server's (#3970).
+        let workspace_synced = self.active_window().lsp_synced_by_server(id);
+
         // A workspace server's document: release it there.
         self.active_window_mut().leave_shared_doc(id);
 
@@ -240,7 +245,8 @@ impl Editor {
             tracing::debug!("Failed to delete buffer recovery on close: {}", e);
         }
 
-        self.active_window_mut().notify_lsp_buffer_closed(id);
+        self.active_window_mut()
+            .notify_lsp_buffer_closed(id, workspace_synced);
 
         // If closing a terminal buffer, tear down its terminal-side state.
         // Removing the entry drops the buffer's remembered mode with it.

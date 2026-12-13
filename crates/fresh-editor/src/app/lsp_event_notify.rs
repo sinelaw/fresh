@@ -227,7 +227,25 @@ impl crate::app::window::Window {
         };
         let language = state.language.clone();
 
+        // Asked before the text is assembled below, which is the whole
+        // buffer: with nothing of this editor's own to tell, the workspace
+        // server has already told its servers and there is nothing here to
+        // build it for (#3970).
+        if workspace_synced
+            && !self
+                .lsp
+                .get_handles(&language)
+                .iter()
+                .any(|sh| !sh.workspace_owned)
+        {
+            return;
+        }
+
         // Get the full text to send with didSave
+        let Some(state) = self.buffers.get(&buffer_id) else {
+            tracing::debug!("notify_lsp_save: no buffer state for {:?}", buffer_id);
+            return;
+        };
         let full_text = match state.buffer.to_string() {
             Some(t) => t,
             None => {
@@ -240,18 +258,6 @@ impl crate::app::window::Window {
             uri.as_str(),
             full_text.len()
         );
-
-        // Nothing was started here for this language: the workspace server
-        // has told its own servers, and this must not start one (#3970).
-        if workspace_synced
-            && !self
-                .lsp
-                .get_handles(&language)
-                .iter()
-                .any(|sh| !sh.workspace_owned)
-        {
-            return;
-        }
 
         // Only send didSave if LSP is already running (respect auto_start setting)
         {
@@ -281,7 +287,9 @@ impl crate::app::window::Window {
             }
             if any_sent {
                 tracing::info!("Successfully sent didSave to LSP");
-            } else if !workspace_synced {
+            } else {
+                // Not the workspace server's servers: those were ruled out
+                // above, with its own save, so this really is none.
                 tracing::warn!("notify_lsp_save: no LSP handles for {}", language);
             }
         }

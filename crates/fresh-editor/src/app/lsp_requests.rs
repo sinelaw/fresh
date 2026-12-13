@@ -597,29 +597,42 @@ impl Editor {
         language: &str,
     ) -> Option<()> {
         let lsp = self.lsp_mut()?;
-        let handle_ids: Vec<u64> = lsp
+        let handle_ids: Vec<(u64, bool)> = lsp
             .get_handles(language)
             .iter()
-            .map(|sh| sh.handle.id())
+            .map(|sh| (sh.handle.id(), sh.workspace_owned))
             .collect();
 
-        let needs_open: Vec<u64> = {
+        let mut needs_open: Vec<u64> = {
             let metadata = self.active_window().buffer_metadata.get(&buffer_id)?;
             handle_ids
                 .iter()
-                .filter(|id| !metadata.lsp_opened_with.contains(id))
-                .copied()
+                .filter(|(id, _)| !metadata.lsp_opened_with.contains(id))
+                .map(|(id, _)| *id)
                 .collect()
         };
 
-        // The workspace server opened it with its servers already.
+        // The workspace server opened it with its servers already. Only with
+        // *its* servers, though: one started here is this editor's to open,
+        // and recording it as opened without opening it leaves the document
+        // invisible to it for good — the client discards every later change
+        // for a document it was never told about, and nothing clears the
+        // record to try again (#3970).
         if !needs_open.is_empty() && self.active_window().lsp_synced_by_server(buffer_id) {
+            let theirs: Vec<u64> = handle_ids
+                .iter()
+                .filter(|(id, owned)| *owned && needs_open.contains(id))
+                .map(|(id, _)| *id)
+                .collect();
+            needs_open.retain(|id| !theirs.contains(id));
             let metadata = self
                 .active_window_mut()
                 .buffer_metadata
                 .get_mut(&buffer_id)?;
-            metadata.lsp_opened_with.extend(needs_open);
-            return Some(());
+            metadata.lsp_opened_with.extend(theirs);
+            if needs_open.is_empty() {
+                return Some(());
+            }
         }
 
         if !needs_open.is_empty() {

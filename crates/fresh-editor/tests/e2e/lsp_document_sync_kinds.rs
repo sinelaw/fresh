@@ -383,3 +383,116 @@ fn status_bar_reports_a_universal_server_as_running() -> anyhow::Result<()> {
     harness.wait_until(|h| h.screen_to_string().contains("LSP (on)"))?;
     Ok(())
 }
+
+/// A workspace server's own server is told of an edit exactly once.
+///
+/// The editor skips the document notifications for the servers a workspace
+/// server holds, because that server sends them itself; the ones started here
+/// it must still tell. Getting that split wrong is silent in both directions,
+/// and this is the half that says nothing at all: a second `didChange` for
+/// the same keystroke applies the edit to the server's copy twice, and no
+/// diagnostic spells that out — the copy simply stops being the document,
+/// which is what the error indicator alone cannot see.
+#[test]
+#[cfg_attr(target_os = "windows", ignore)] // fake server is a POSIX script
+fn a_workspace_servers_own_server_is_told_of_an_edit_once() -> anyhow::Result<()> {
+    let temp_dir = tempfile::tempdir()?;
+    let script = write_typo_server(temp_dir.path(), 2);
+    let log_file = temp_dir.path().join("lsp.log");
+    let test_file = temp_dir.path().join("test.rs");
+    std::fs::write(&test_file, "Hello world\n")?;
+
+    let mut config = fresh::config::Config::default();
+    config
+        .lsp
+        .insert("rust".to_string(), server_config(&script, &log_file));
+
+    let mut harness = harness_with(temp_dir.path(), config, &test_file)?;
+    harness.wait_until(|_| {
+        std::fs::read_to_string(&log_file)
+            .unwrap_or_default()
+            .contains("DIDOPEN")
+    })?;
+
+    harness.send_key(KeyCode::End, KeyModifiers::NONE)?;
+    harness.type_text(TYPO)?;
+
+    // The server's own last word on what it holds: the buffer's text, which
+    // is not what the same edits applied twice leave behind.
+    let typed = format!("Hello world{TYPO}\n");
+    harness
+        .wait_until(|_| last_published_document(&log_file).as_deref() == Some(typed.as_str()))?;
+    Ok(())
+}
+
+/// The close of a shared buffer reaches its language server once.
+///
+/// A document the workspace server keeps in step is closed by that server,
+/// when the last client holding it lets go — not by whichever editor closes
+/// its tab. An editor that closes it too sends the client a `didClose` for a
+/// document that is still open elsewhere: the client forgets the version it
+/// holds, so every later change the workspace server sends for that document
+/// is discarded as one for a document that was never opened, and another
+/// client types on with the server's copy frozen. The server is also sent a
+/// second `didClose` for a document it has already closed, which the protocol
+/// leaves undefined.
+///
+/// Observable here with one editor as the count: the one close its server
+/// should see.
+#[test]
+#[cfg_attr(target_os = "windows", ignore)] // fake server is a POSIX script
+fn a_shared_buffers_close_reaches_its_server_once() -> anyhow::Result<()> {
+    let temp_dir = tempfile::tempdir()?;
+    let script = write_typo_server(temp_dir.path(), 2);
+    let log_file = temp_dir.path().join("lsp.log");
+    let test_file = temp_dir.path().join("test.rs");
+    std::fs::write(&test_file, "Hello world\n")?;
+
+    let mut config = fresh::config::Config::default();
+    config
+        .lsp
+        .insert("rust".to_string(), server_config(&script, &log_file));
+
+    let count = |log: &std::path::Path, what: &str| {
+        std::fs::read_to_string(log)
+            .unwrap_or_default()
+            .lines()
+            .filter(|line| *line == what)
+            .count()
+    };
+
+    let mut harness = harness_with(temp_dir.path(), config, &test_file)?;
+    harness.wait_until(|_| count(&log_file, "DIDOPEN") == 1)?;
+
+    // Typing first, so the server is holding a document that is really in
+    // step when the close goes out.
+    harness.send_key(KeyCode::End, KeyModifiers::NONE)?;
+    harness.type_text(TYPO)?;
+    harness.wait_until(|h| h.screen_to_string().contains("E:1"))?;
+
+    // Saved, so closing does not stop to ask about unsaved work.
+    harness.send_key(KeyCode::Char('s'), KeyModifiers::CONTROL)?;
+    harness.wait_until(|_| {
+        std::fs::read_to_string(&log_file)
+            .unwrap_or_default()
+            .contains("DIDSAVE")
+    })?;
+
+    run_command(&mut harness, "Close Buffer")?;
+
+    // Reopening sends a fresh `didOpen`, and the client's stream to the
+    // server is in order: the server logging that open is every close sent
+    // before it having been logged too. Waiting for it is what makes the
+    // count below mean something.
+    harness.open_file(&test_file)?;
+    harness.wait_until(|_| count(&log_file, "DIDOPEN") >= 2)?;
+    let closes = count(&log_file, "DIDCLOSE");
+    assert_eq!(
+        closes,
+        1,
+        "the workspace server closes its own document; this editor must not \
+         close it as well.\nLog:\n{}",
+        std::fs::read_to_string(&log_file).unwrap_or_default()
+    );
+    Ok(())
+}

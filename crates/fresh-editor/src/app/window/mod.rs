@@ -5276,11 +5276,17 @@ impl Window {
     /// sends a `didOpen` the task discards as a duplicate and the stale copy
     /// survives the reopen. `didClose` is what makes the task forget the
     /// version, so the next open is accepted (#3038).
-    pub(crate) fn notify_lsp_buffer_closed(&mut self, buffer_id: BufferId) {
-        // The workspace server closes its document there when it goes.
-        if self.lsp_synced_by_server(buffer_id) {
-            return;
-        }
+    ///
+    /// `workspace_synced` is whether a workspace server was keeping this
+    /// buffer's document in step, which the caller has to answer before it
+    /// releases the document there — by the time this runs, the buffer is no
+    /// longer one of that server's. Its own servers are closed by it when its
+    /// document goes, and closing them from here takes the document away from
+    /// every other client still editing it: the client forgets the version,
+    /// and every later change for it is discarded as a document that was
+    /// never opened. The servers started here are this editor's to close
+    /// (#3970).
+    pub(crate) fn notify_lsp_buffer_closed(&mut self, buffer_id: BufferId, workspace_synced: bool) {
         let Some(metadata) = self.buffer_metadata.get(&buffer_id) else {
             return;
         };
@@ -5293,6 +5299,9 @@ impl Window {
         let opened_with: Vec<u64> = metadata.lsp_opened_with.iter().copied().collect();
 
         for sh in self.lsp.all_handles_mut() {
+            if workspace_synced && sh.workspace_owned {
+                continue;
+            }
             if !opened_with.contains(&sh.handle.id()) {
                 continue;
             }
