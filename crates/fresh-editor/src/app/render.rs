@@ -1302,19 +1302,17 @@ impl Editor {
         // effect lands on the same paint that made the buffer visible.
         self.drain_pending_vb_animations();
 
-        // Clone all immutable values before the mutable borrow. A pane on a
-        // buffer group's tab is named by the group — the comparison, not
-        // whichever of its panels has the focus (#3961).
-        let display_name = self
-            .active_window()
-            .active_group_tab_name()
-            .unwrap_or_else(|| {
-                self.active_window()
-                    .buffer_metadata
-                    .get(&self.active_buffer())
-                    .map(|m| m.display_name.clone())
-                    .unwrap_or_else(|| "[No Name]".to_string())
-            });
+        // Clone all immutable values before the mutable borrow. The title
+        // names the active pane's *tab*, which for a pane showing a buffer
+        // group is the group — the comparison, not whichever of its panels
+        // has the focus (#3961).
+        let display_name = self.active_window().active_tab_name().unwrap_or_else(|| {
+            self.active_window()
+                .buffer_metadata
+                .get(&self.active_buffer())
+                .map(|m| m.display_name.clone())
+                .unwrap_or_else(|| "[No Name]".to_string())
+        });
 
         // Reflect the active buffer in the terminal window/tab title. Only
         // writes when the title actually changes so we don't flood stdout

@@ -3954,23 +3954,34 @@ impl Window {
         )
     }
 
-    /// The name of the buffer group the active pane is on, when it is on a
-    /// group's tab rather than a buffer's.
+    /// The name the active pane's tab carries, for the window title.
     ///
-    /// What the window title names for such a pane: a group has no single
-    /// buffer to name — `active_buffer()` routes to whichever panel holds
-    /// the focus — so a `fresh --diff` comparison put the left-hand file
-    /// alone in the title and left the right one unnamed (#3961).
-    pub fn active_group_tab_name(&self) -> Option<String> {
+    /// **The tab, not the buffer behind it.** `active_buffer()` routes a pane
+    /// showing a buffer group to whichever panel holds the focus, so a
+    /// `fresh --diff` comparison put the left-hand file alone in the title and
+    /// left the right one unnamed (#3961). The pane's active tab is what the
+    /// strip names, and it answers for every pane: a group's own tab with the
+    /// group's name, and a group shown *in a buffer's tab* (`inTabOf`) with
+    /// that buffer — which `active_buffer()` would again answer with a panel.
+    ///
+    /// `None` when there is no layout to read, or when the tab's own name is
+    /// empty; the caller falls back to the active buffer. Plain, undecorated
+    /// names: the strip's duplicate-name numbering and its per-side unsaved
+    /// marks tell two tabs apart within one strip, which a window title
+    /// naming a single pane has no use for.
+    pub fn active_tab_name(&self) -> Option<String> {
         use crate::view::split::{SplitNode, TabTarget};
         let (mgr, vs_map) = self.buffers.splits()?;
-        let TabTarget::Group(group_leaf) = vs_map.get(&mgr.active_split())?.active_target() else {
-            return None;
+        let name = match vs_map.get(&mgr.active_split())?.active_target() {
+            TabTarget::Group(group_leaf) => match self.grouped_subtrees.get(&group_leaf)? {
+                SplitNode::Grouped { name, .. } => name.clone(),
+                _ => return None,
+            },
+            TabTarget::Buffer(buffer_id) => {
+                self.buffer_metadata.get(&buffer_id)?.display_name.clone()
+            }
         };
-        match self.grouped_subtrees.get(&group_leaf) {
-            Some(SplitNode::Grouped { name, .. }) if !name.is_empty() => Some(name.clone()),
-            _ => None,
-        }
+        (!name.is_empty()).then_some(name)
     }
 
     /// Whether `split` is viewing terminal `buffer_id` in read-only scrollback.

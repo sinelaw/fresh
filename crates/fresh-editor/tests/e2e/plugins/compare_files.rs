@@ -963,6 +963,15 @@ fn the_window_title_names_both_compared_files() {
         title.starts_with("left.txt ↔ right.txt"),
         "both sides in the window title: {title:?}"
     );
+
+    // And it follows the tab: a new file beside the comparison takes the
+    // title, so naming the group's tab did not pin the title to it.
+    h.send_key(KeyCode::Char('n'), KeyModifiers::CONTROL)
+        .unwrap();
+    h.wait_until(|h| tabs(h).contains("[No Name]")).unwrap();
+    h.render().unwrap();
+    let title = h.editor().current_window_title().unwrap_or("").to_string();
+    assert!(!title.contains('↔'), "the new file's own title: {title:?}");
 }
 
 /// A plugin re-focusing the comparison's own pane leaves it on the
