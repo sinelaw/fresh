@@ -75,6 +75,7 @@ impl UiFact {
                 | UiFact::WidgetProseRelease { .. }
                 | UiFact::SettingsItemHover(_)
                 | UiFact::SettingsInheritHover(_)
+                | UiFact::SettingsResetHover(_)
                 | UiFact::SettingsEntryItemHover(_)
                 | UiFact::SettingsEntryButtonHover(_)
         )
@@ -1031,6 +1032,10 @@ pub enum UiFact {
     SettingsInherit(usize),
     /// The pointer is on that button.
     SettingsInheritHover(usize),
+    /// A press on a setting's `[Reset]`, which puts it back to its default.
+    SettingsReset(usize),
+    /// The pointer is on that button.
+    SettingsResetHover(usize),
     /// A press on a field of the settings entry-edit dialog — anywhere on it
     /// a control did not answer for. It focuses the field.
     SettingsEntryItem(usize),

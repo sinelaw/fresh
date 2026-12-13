@@ -321,7 +321,10 @@ applied and the save-error modal (§2) is raised.
 Reset/revert: discarding restores; resetting the current value to default removes
 it from the target layer (via pending deletions) so it falls back to inherited —
 it does **not** write the schema default; separate operations set a nullable item
-to null or clear a nullable category.
+to null or clear a nullable category. On the main page a setting the target layer
+sets (or an unsaved edit changed) shows an inline `[Reset]` on its row, and a
+nullable one `[Inherit]`; `Delete` on the selected row does the same. There is no
+footer Reset: the footer is Layer/Save/Cancel plus Edit on the left.
 
 > **Separate prompt system.** A command-palette prompt set (theme, language,
 > encoding, keybinding-map, cursor style, locale, line-ending, ruler) is
@@ -335,10 +338,6 @@ Settings search fuzzy-matches name, description, and path (best of three, with a
 custom scorer) and recurses into composite controls and Map/TextList values.
 Jumping to a result navigates to the page and item, dives into the deep-match
 target, auto-expands the category, and cancels search.
-
-> **Discrepancy.** Footer button indices enumerate four (Layer/Reset/Save/Cancel)
-> but comments reference a 5th "Edit" button — worth verifying against the live
-> footer renderer.
 
 ---
 
@@ -547,7 +546,6 @@ and reloading themes.
   baseline or changes paths.
 - The category subcategory and page subpage fields are defined but never
   populated.
-- Settings footer button count: code has four, comments reference a 5th "Edit".
 - Float settings are stored as scaled integers throughout the UI.
 - Keybinding editor: accumulating pending-adds on re-edit; no chord authoring;
   non-blocking conflicts.
