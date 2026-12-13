@@ -3919,6 +3919,13 @@ impl Window {
     /// Whether this window shows exactly one pane with at most one tab in
     /// it, counting tabs the way the tab bar does (hidden buffers and the
     /// gone don't count).
+    ///
+    /// A lone *group* tab does not count: auto-hide drops the strip because
+    /// a window showing one file names that file in its content, so the
+    /// strip says nothing the screen does not. A buffer group's tab is the
+    /// one place its panels are named — a `fresh --diff` comparison showed
+    /// neither compared file anywhere else, so hiding the strip hid both
+    /// (#3961).
     fn shows_a_single_tab(&self) -> bool {
         use crate::view::split::TabTarget;
         let Some((mgr, vs_map)) = self.buffers.splits() else {
@@ -3931,21 +3938,39 @@ impl Window {
         let Some(vs) = vs_map.get(leaf) else {
             return true;
         };
-        let tabs = vs
-            .open_buffers
-            .iter()
-            .filter(|t| match t {
-                TabTarget::Group(_) => true,
-                TabTarget::Buffer(id) => {
-                    (self.buffers.get(id).is_some() || self.composite_buffers.contains_key(id))
-                        && !self
-                            .buffer_metadata
-                            .get(id)
-                            .is_some_and(|m| m.hidden_from_tabs)
-                }
-            })
-            .count();
-        tabs <= 1
+        let mut tabs = vs.open_buffers.iter().filter(|t| match t {
+            TabTarget::Group(_) => true,
+            TabTarget::Buffer(id) => {
+                (self.buffers.get(id).is_some() || self.composite_buffers.contains_key(id))
+                    && !self
+                        .buffer_metadata
+                        .get(id)
+                        .is_some_and(|m| m.hidden_from_tabs)
+            }
+        });
+        matches!(
+            (tabs.next(), tabs.next()),
+            (None, _) | (Some(TabTarget::Buffer(_)), None)
+        )
+    }
+
+    /// The name of the buffer group the active pane is on, when it is on a
+    /// group's tab rather than a buffer's.
+    ///
+    /// What the window title names for such a pane: a group has no single
+    /// buffer to name — `active_buffer()` routes to whichever panel holds
+    /// the focus — so a `fresh --diff` comparison put the left-hand file
+    /// alone in the title and left the right one unnamed (#3961).
+    pub fn active_group_tab_name(&self) -> Option<String> {
+        use crate::view::split::{SplitNode, TabTarget};
+        let (mgr, vs_map) = self.buffers.splits()?;
+        let TabTarget::Group(group_leaf) = vs_map.get(&mgr.active_split())?.active_target() else {
+            return None;
+        };
+        match self.grouped_subtrees.get(&group_leaf) {
+            Some(SplitNode::Grouped { name, .. }) if !name.is_empty() => Some(name.clone()),
+            _ => None,
+        }
     }
 
     /// Whether `split` is viewing terminal `buffer_id` in read-only scrollback.

@@ -46,6 +46,18 @@ fn launch(left: &[u8], right: &[u8], width: u16, height: u16) -> Compare {
 /// The launch over files named `left.0` and `right.0` (relative paths under
 /// the work directory) holding `left.1` and `right.1`.
 fn launch_files(left: (&str, &[u8]), right: (&str, &[u8]), width: u16, height: u16) -> Compare {
+    launch_files_with_config(left, right, width, height, Config::default())
+}
+
+/// The same under a given config, for the settings that change what the
+/// comparison looks like (`editor.auto_hide_tab_bar`).
+fn launch_files_with_config(
+    left: (&str, &[u8]),
+    right: (&str, &[u8]),
+    width: u16,
+    height: u16,
+    config: Config,
+) -> Compare {
     let tmp = tempfile::TempDir::new().unwrap();
     let root = tmp.path().join("work");
     let plugins_dir = root.join("plugins");
@@ -63,8 +75,7 @@ fn launch_files(left: (&str, &[u8]), right: (&str, &[u8]), width: u16, height: u
     fs::write(&right_path, right).unwrap();
 
     let mut h =
-        EditorTestHarness::with_config_and_working_dir(width, height, Config::default(), root)
-            .unwrap();
+        EditorTestHarness::with_config_and_working_dir(width, height, config, root).unwrap();
     // Production order (real_main): the pair is recorded, then `ready`
     // fires. The editor opens neither file itself.
     let canonical = |p: &PathBuf| fresh::model::filesystem::canonical_path(p).unwrap();
@@ -833,4 +844,48 @@ fn a_new_file_from_the_plus_button_adds_only_its_own_tab() {
     h.wait_until(|h| !tabs(h).contains("[No Name]") && level(h, "alpha"))
         .unwrap();
     assert!(tabs(&h).contains("left.txt ↔ right.txt"), "{:?}", tabs(&h));
+}
+
+/// With `editor.auto_hide_tab_bar` on, a window showing only a comparison
+/// keeps its tab strip: the two compared files are named there and nowhere
+/// else on screen (issue #3961). Auto-hide drops the strip for a window
+/// showing a single tab, and the comparison's tab counted as one, so neither
+/// file appeared anywhere.
+#[test]
+fn a_lone_comparison_keeps_its_tab_strip_under_auto_hide() {
+    let mut config = Config::default();
+    config.editor.auto_hide_tab_bar = true;
+    let Compare { mut h, _tmp, .. } = launch_files_with_config(
+        ("left.txt", LEFT.as_bytes()),
+        ("right.txt", RIGHT.as_bytes()),
+        100,
+        20,
+        config,
+    );
+    h.wait_until(|h| status_has(h, "Compare: 3 difference(s)"))
+        .unwrap();
+
+    assert!(
+        tabs(&h).contains("left.txt ↔ right.txt"),
+        "the strip names both sides: {:?}",
+        tabs(&h)
+    );
+}
+
+/// The host terminal's window title names both compared files, not the
+/// left-hand one alone (issue #3961). The title is an OSC 2 sequence rather
+/// than anything on screen, so it is read back as the string the editor
+/// sends — the same one the daemon forwards.
+#[test]
+fn the_window_title_names_both_compared_files() {
+    let Compare { mut h, _tmp, .. } = compare(LEFT.as_bytes(), RIGHT.as_bytes());
+    h.wait_until(|h| status_has(h, "Compare: 3 difference(s)"))
+        .unwrap();
+    h.render().unwrap();
+
+    let title = h.editor().current_window_title().unwrap_or("").to_string();
+    assert!(
+        title.starts_with("left.txt ↔ right.txt"),
+        "both sides in the window title: {title:?}"
+    );
 }
