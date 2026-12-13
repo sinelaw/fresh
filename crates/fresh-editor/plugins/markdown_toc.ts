@@ -1,4 +1,6 @@
 /// <reference path="./lib/fresh.d.ts" />
+import { byteLength as utf8Length } from "./lib/text.ts";
+import { readTypstDocument } from "./lib/typst.ts";
 // Markdown Table of Contents Plugin
 // A "Contents" section in the sidebar, under the file explorer, listing the
 // headings of the active Markdown buffer as a tree. The selected row follows
@@ -182,81 +184,27 @@ interface TocScan {
   lineCount: number;
 }
 
-/** Whether a line reads as a fence delimiter from its own text alone. In
- *  Typst only backticks open a raw block (`~~~` is three non-breaking
- *  spaces). */
-function looksLikeFence(content: string, typst = false): boolean {
-  return (typst ? /^\s*`{3,}/ : /^\s*(?:`{3,}|~{3,})/).test(content);
+/** Whether a line reads as a fence delimiter from its own text alone. */
+function looksLikeFence(content: string): boolean {
+  return /^\s*(?:`{3,}|~{3,})/.test(content);
 }
 
-/** Heading level of a source line, or 0 when it isn't a heading: an ATX
- *  heading (`##`, 1-6) in Markdown, a `=` run in Typst. */
-function headingLevel(content: string, typst = false): number {
-  const m = typst ? content.match(/^\s*(=+)[ \t]+\S/) : content.match(/^\s*(#{1,6})\s+\S/);
+/** Heading level of a source line (1-6), or 0 when it isn't an ATX heading. */
+function headingLevel(content: string): number {
+  const m = content.match(/^\s*(#{1,6})\s+\S/);
   return m ? m[1].length : 0;
 }
 
 /** The heading text of an ATX heading line: markers, surrounding whitespace
  *  and an optional closing `#` run stripped — a contents list is not the
  *  source. */
-function headingTitle(content: string, typst = false): string {
-  if (typst) {
-    // The `=` run, and a label (`<intro>`) closing the line.
-    return content.replace(/^\s*=+\s+/, "").replace(/\s*<[\w\-:.]+>\s*$/, "").trim();
-  }
+function headingTitle(content: string): string {
   return content
     .replace(/^\s*#{1,6}\s+/, "")
     .replace(/\s+#+\s*$/, "")
     .trim();
 }
 
-/** A line of Typst without what can hold a `$` or a comment marker that is
- * neither: raw text, strings, URLs, comments within the line. As
- * `typstBareLine` in markdown_compose.ts. */
-function bareLine(text: string): string {
-  return text
-    .replace(/`+[^`]*`+/g, "")
-    .replace(/"(?:[^"\\\n]|\\.)*"/g, "")
-    .replace(/https?:\/\/[^\s()[\]{}"]*/g, "")
-    .replace(/\/\*.*?\*\//g, "")
-    .replace(/(^|\s)\/\/.*$/, "");
-}
-
-/** Whether a line of Typst is inside a comment running over several lines,
- * and whether one is open after it. As `typstBlockComment` in
- * markdown_compose.ts. */
-function blockComment(text: string, open: boolean): [boolean, boolean] {
-  if (open) return [true, !text.includes("*/")];
-  const opens = bareLine(text).includes("/*");
-  return [opens && text.trimStart().startsWith("/*"), opens];
-}
-
-/** The unescaped `$`s of a line of Typst outside raw text, strings and
- * comments. */
-function mathDelimiters(text: string): number {
-  const bare = bareLine(text);
-  let n = 0;
-  for (let i = 0; i < bare.length; i++) {
-    if (bare[i] !== "$") continue;
-    let k = 0;
-    for (let j = i - 1; j >= 0 && bare[j] === "\\"; j--) k++;
-    if (k % 2 === 0) n++;
-  }
-  return n;
-}
-
-/** UTF-8 byte length; positions are byte offsets, JS indices are not. */
-function utf8Length(str: string): number {
-  let n = 0;
-  for (let i = 0; i < str.length; i++) {
-    const code = str.charCodeAt(i);
-    if (code <= 0x7f) n += 1;
-    else if (code <= 0x7ff) n += 2;
-    else if (code >= 0xd800 && code <= 0xdfff) { n += 4; i++; }
-    else n += 3;
-  }
-  return n;
-}
 
 /**
  * The headings in `text`, skipping fenced code blocks.
@@ -276,50 +224,45 @@ function scanTocHeadings(text: string, typst = false): TocScan {
   // Byte offset of the end of each line (newline excluded), for `endByte`.
   const lineEnds: number[] = new Array(lines.length);
   let offset = 0;
-  let inFence = false;
-  let fenceChar = "";
-  // Inside a Typst formula running over several lines (`$ … $`), where a
-  // line can start with `=` and read as a heading.
-  let inMath = false;
-  // Inside a Typst comment running over several lines.
-  let inComment = false;
-
   for (let i = 0; i < lines.length; i++) {
-    const line = lines[i];
-    const lineBytes = utf8Length(line);
-    lineEnds[i] = offset + lineBytes;
-    let commented = false;
-    if (typst && !inFence && !inMath) [commented, inComment] = blockComment(line, inComment);
-    const mathBefore = inMath;
-    if (typst && !inFence && !commented && mathDelimiters(line) % 2 === 1) inMath = !inMath;
-    if (mathBefore || commented) {
-      offset += lineBytes + 1;
-      continue;
-    }
-    if (looksLikeFence(line, typst)) {
-      const char = line.trimStart()[0];
-      if (!inFence) {
-        inFence = true;
-        fenceChar = char;
-      } else if (char === fenceChar) {
-        inFence = false;
+    lineEnds[i] = offset + utf8Length(lines[i]);
+    offset = lineEnds[i] + 1; // +1 for the "\n" the split consumed
+  }
+  const heading = (line: number, level: number, title: string) => {
+    headings.push({
+      byte: line === 0 ? 0 : lineEnds[line - 1] + 1,
+      line,
+      level,
+      title,
+      hasChildren: false,
+      endLine: lines.length - 1,
+      bodyStartByte: lineEnds[line] + 1,
+      endByte: 0,
+    });
+  };
+
+  if (typst) {
+    // What hides a heading in Typst is more than a fence (a formula, a
+    // comment, a definition): the document is read as Typst reads it.
+    for (const h of readTypstDocument(text).headings) if (h.title !== "") heading(h.line, h.level, h.title);
+  } else {
+    let inFence = false;
+    let fenceChar = "";
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i];
+      if (looksLikeFence(line)) {
+        const char = line.trimStart()[0];
+        if (!inFence) {
+          inFence = true;
+          fenceChar = char;
+        } else if (char === fenceChar) {
+          inFence = false;
+        }
+      } else if (!inFence) {
+        const level = headingLevel(line);
+        if (level > 0) heading(i, level, headingTitle(line));
       }
-    } else if (!inFence) {
-      const level = headingLevel(line, typst);
-      if (level > 0) {
-        headings.push({
-          byte: offset,
-          line: i,
-          level,
-          title: headingTitle(line, typst),
-          hasChildren: false,
-          endLine: lines.length - 1,
-          bodyStartByte: offset + lineBytes + 1,
-          endByte: 0,
-        });
-      }
     }
-    offset += lineBytes + 1; // +1 for the "\n" the split consumed
   }
 
   // Section extents and children: a heading's section runs to the line
