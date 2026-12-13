@@ -117,7 +117,7 @@ jobs:
 
       - name: Strip binaries to reduce size
         run: |
-          STRIP=strip
+          STRIP="strip"
           if [ "${{ matrix.target }}" = "aarch64-unknown-linux-gnu" ]; then
             STRIP=aarch64-linux-gnu-strip
           fi

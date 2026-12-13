@@ -461,7 +461,8 @@ jobs:
           security set-key-partition-list -S apple-tool:,apple:,codesign: \
             -s -k "$kpw" "$keychain" > /dev/null
           # Search the new keychain too, ahead of the runner's own.
-          security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
+          mapfile -t searched < <(security list-keychains -d user | sed -e 's/^ *"//' -e 's/"$//')
+          security list-keychains -d user -s "$keychain" "${searched[@]}"
 
           identities=$(security find-identity -v "$keychain")
           echo "$identities"
