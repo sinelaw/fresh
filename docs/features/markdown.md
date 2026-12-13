@@ -167,11 +167,11 @@ The arguments, `then` and the template can use these placeholders:
 
 | Placeholder | Replaced with |
 |---|---|
-| `{file}` | a file holding the block's text (its template filled in), named with the language as its extension |
+| `{file}` | a file holding the block's text (its template filled in), named with the language as its extension, in a directory of the run's own |
 | `{source}` | in a template, the block's text; in an argument, what `{file}` holds (the template filled in, where there is one) |
 | `{width}` | the number of columns available |
 | `{lang}` | the block's language, as written after the fence |
-| `{out}`, `{dir}` | for a `png` tool: the PNG to write, and the directory the tool runs in. `{file}` and `{out}` are names in `{dir}`. |
+| `{out}`, `{dir}`, `{name}` | for a `png` tool: the PNG to write, the directory the tool runs in, and the run's own name, after which `{file}` and `{out}` are named (`{out}` is `{name}.png`). `{file}` and `{out}` are names in `{dir}`. Each run has a new directory and name, removed when it is done, so a tool that writes other files, as TeX does, can name them with `{name}` (TeX's `-jobname={name}`, then `{name}.pdf`). |
 | `{height}` | for an `image` tool: the rows the picture may take (`{file}` is then the image itself) |
 | `{theme_fg}`, `{theme_bg}` | the theme's text and background colors, as six hex digits (`F8F8F2`) |
 | `{prelude}` | in a Typst document, its own definitions (see [Typst](#typst)); empty elsewhere |

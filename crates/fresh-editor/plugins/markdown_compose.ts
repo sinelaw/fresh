@@ -774,9 +774,9 @@ const CAPABILITIES: Record<string, () => boolean> = {
 /** The `renderer_languages` entry that draws images (`![alt](path)`), not code. */
 const IMAGE_RENDERER = "image";
 
-// TeX: typeset to a PDF named `block`, then that page turned into the PNG.
-const PDFLATEX_ARGS = ["-interaction=nonstopmode", "-halt-on-error", "-no-shell-escape", "-jobname=block", "{file}"];
-const PDF_TO_PNG = ["pdftocairo", "-png", "-transp", "-singlefile", "-r", "270", "block.pdf", "out"];
+// TeX: typeset to `{name}.pdf`, then that page turned into the PNG, `{name}.png`.
+const PDFLATEX_ARGS = ["-interaction=nonstopmode", "-halt-on-error", "-no-shell-escape", "-jobname={name}", "{file}"];
+const PDF_TO_PNG = ["pdftocairo", "-png", "-transp", "-singlefile", "-r", "270", "{name}.pdf", "{name}"];
 const TEX_PREAMBLE = [
   "\\documentclass[border=2pt]{standalone}",
   "\\usepackage{amsmath,amssymb,array,xcolor}",
@@ -871,7 +871,8 @@ const DEFAULT_LANGUAGES: Record<string, Record<string, unknown>> = {
 const PLACEHOLDER_HELP =
   "Placeholders: {file} is a file holding the block's text, {source} the text itself, " +
   "{width} the columns available, {lang} the block's language. A png tool runs in {dir}, " +
-  "a directory of its own, where {file} is and {out}, the PNG to write, goes. " +
+  "a directory of its own, where {file} is and {out}, the PNG to write, goes; " +
+  "{name} is the run's own name, which both are named after ({name}.png is {out}). " +
   "For an image tool, {file} is the image and {height} the rows available.";
 
 editor.defineConfigMap("renderer_tools", {
@@ -2028,35 +2029,30 @@ function picture(bufferId: number, path: string, width: number): Picture | null 
 /** The tallest a block drawn as a picture is, in rows. */
 const BLOCK_PICTURE_MAX_ROWS = 24;
 
-/** The directories `output: "png"` tools run in (`{dir}`), holding the
- * text they are given (`{file}`) and the PNG they write (`{out}`). Each
- * drawing holds one from before its tool starts until its picture is read,
- * so no other drawing writes there meanwhile; at most `MAX_RUNNING` tools
- * run, so one is always free. */
-const OUTPUT_FILE_SLOTS = 16;
-const freeOutputSlots = Array.from({ length: OUTPUT_FILE_SLOTS }, (_, i) => i);
-const outputDirsReady = new Set<number>();
-
-/** The directory a png tool's drawing in `slot` runs in. */
-async function outputDir(slot: number): Promise<string> {
-  const dir = editor.pathJoin(editor.getDataDir(), "markdown_compose", "renderer-output", String(slot));
-  if (!outputDirsReady.has(slot)) {
-    await editor.createDir(editor.localPath(dir));
-    outputDirsReady.add(slot);
+/** A directory of one tool run's own (`{dir}`), and the name its files
+ * take there (`{name}`): `{name}.<lang>` the text it is given, `{name}.png`
+ * the picture it writes. The editor makes the directory (a staging
+ * directory, named by this process, a counter and the clock) and removes it
+ * once `run` is done, so no two runs — in this editor or another one sharing
+ * its data — ever write or read the same file, and nothing one run leaves is
+ * taken for another's: a TeX run that makes no page has no earlier PDF to
+ * find. */
+async function inToolDir<T>(run: (dir: string, name: string) => Promise<T>): Promise<T> {
+  const token = await editor.scratchCreate("markdown-compose");
+  if (token === null) throw new Error("cannot make a directory to run the tool in");
+  try {
+    const dir = await editor.scratchPath(token);
+    if (dir === null) throw new Error("cannot make a directory to run the tool in");
+    return await run(dir, `draw-${token.replace(/[^A-Za-z0-9_-]/g, "_")}`);
+  } finally {
+    await editor.scratchDiscard(token);
   }
-  return dir;
 }
 
-/** Empties the files an earlier drawing left in `dir`, so none is taken
- * for this drawing's: a TeX run that makes no page, say, leaves the PDF of
- * the last one that did, which the next step would turn into a picture. */
-async function clearOutputDir(dir: string): Promise<void> {
-  const entries = await editor.readDir(editor.localPath(dir));
-  for (const e of entries) {
-    if (!e.is_file) continue;
-    const path = editor.pathJoin(dir, e.name);
-    if (!(await editor.replaceFile(editor.localPath(path), ""))) throw new Error(`cannot write ${path}`);
-  }
+/** The extension of the file a fenced `lang` block's text is given in, for
+ * a tool that reads the kind of input from the name. */
+function inputExtension(lang: string): string {
+  return lang.replace(/[^a-z0-9_+-]/gi, "") || "txt";
 }
 
 /** A tool that could not be run at all (missing, or refused by Workspace
@@ -2123,42 +2119,32 @@ function blockPicture(
 ): Picture | null {
   const tool = t.tool;
   if (tool.output !== "png") return null;
-  const input = toolInput(tool, lang, source, width);
-  const key = toolKey("block", lang, t, input, width);
+  const toolText = toolInput(tool, lang, source, width);
+  const key = toolKey("block", lang, t, toolText, width);
   const hit = pictureCache.get(key);
   if (hit !== undefined) return hit === "pending" ? null : hit;
   if (bufferId === null) return null;
   const queue = pictureQueues.get(place) ?? { next: null, running: false };
   pictureQueues.set(place, queue);
   if (queue.next?.key === key) return null;
-  const draw = async (slot: number): Promise<Picture | null> => {
-    const dir = await outputDir(slot);
-    const ext = lang.replace(/[^a-z0-9_+-]/gi, "") || "txt";
-    const file = editor.pathJoin(dir, `input.${ext}`);
-    const out = editor.pathJoin(dir, "out.png");
+  const draw = (): Promise<Picture | null> => inToolDir(async (dir, name) => {
+    const input = `${name}.${inputExtension(lang)}`;
+    const file = editor.pathJoin(dir, input);
+    const out = editor.pathJoin(dir, `${name}.png`);
     const values: Record<string, string> = {
-      source: input, lang, width: String(width), dir, theme_fg: themeHex("fg"), theme_bg: themeHex("bg"),
-      file: tool.legacy ? file : `input.${ext}`, out: tool.legacy ? out : "out.png",
+      source: toolText, lang, width: String(width), dir, name, theme_fg: themeHex("fg"), theme_bg: themeHex("bg"),
+      file: tool.legacy ? file : input, out: tool.legacy ? out : `${name}.png`,
     };
-    // Emptied first: a tool that exits 0 without writing `{out}` must not
-    // show the picture an earlier drawing left there, nor a later step turn
-    // another file an earlier drawing left into one.
-    await clearOutputDir(dir);
-    if (!(await editor.replaceFile(editor.localPath(file), input))) throw new Error(`cannot write ${file}`);
+    if (!(await editor.replaceFile(editor.localPath(file), toolText))) throw new Error(`cannot write ${file}`);
     await runToolSteps(tool, values, tool.legacy ? undefined : dir);
     return await editor.loadImageFile(out, width, BLOCK_PICTURE_MAX_ROWS);
-  };
+  });
   queue.next = {
     key,
     bufferId,
     run: async () => {
-      const slot = freeOutputSlots.shift();
-      if (slot === undefined) {
-        pictureCache.delete(key);
-        return;
-      }
       try {
-        const drawn = await draw(slot);
+        const drawn = await draw();
         pictureCache.set(key, drawn);
         editor.refreshLines(bufferId);
       } catch (e) {
@@ -2174,8 +2160,6 @@ function blockPicture(
           if (hasLaterTool(lang, t)) editor.refreshLines(bufferId);
         }
         editor.debug(`markdown_compose: ${t.name} drew no picture of a ${lang} block: ${String(e)}`);
-      } finally {
-        freeOutputSlots.push(slot);
       }
     },
   };
@@ -2183,33 +2167,11 @@ function blockPicture(
   return null;
 }
 
-/** The files tools read their input from (`{file}`): a few reused in turn,
- * in the editor's own data directory — private to the user, unlike the
- * shared temporary directory — and always on this machine, where the tool
- * runs, even when the window is on a remote host. */
-const INPUT_FILE_SLOTS = 16;
-let nextInputSlot = 0;
-let inputDirReady = false;
-
-async function writeInputFile(lang: string, source: string): Promise<string | null> {
-  const dir = editor.pathJoin(editor.getDataDir(), "markdown_compose", "renderer-input");
-  if (!inputDirReady) {
-    await editor.createDir(editor.localPath(dir));
-    inputDirReady = true;
-  }
-  // Named with the language as its extension, for a tool that reads the
-  // kind of input from the name.
-  const ext = lang.replace(/[^a-z0-9_+-]/gi, "") || "txt";
-  const file = editor.pathJoin(dir, `input-${nextInputSlot}.${ext}`);
-  nextInputSlot = (nextInputSlot + 1) % INPUT_FILE_SLOTS;
-  return (await editor.replaceFile(editor.localPath(file), source)) ? file : null;
-}
-
 /** The placeholders in an argument or a template (`{file}`, `{source}`,
  * `{width}`, …), each replaced by its value as it is — a `$` in the source
  * is not a pattern. One with no value here is left as written. */
 function fillPlaceholders(arg: string, values: Record<string, string>): string {
-  return arg.replace(/\{(file|width|height|lang|source|out|dir|theme_fg|theme_bg|prelude)\}/g,
+  return arg.replace(/\{(file|width|height|lang|source|out|dir|name|theme_fg|theme_bg|prelude)\}/g,
     (m, name: string) => values[name] ?? m);
 }
 
@@ -2414,15 +2376,16 @@ async function runExternal(
   lang: string, t: NamedTool, input: string, width: number,
 ): Promise<ToolRow[] | null | undefined> {
   const tool = t.tool;
-  let file = "";
-  if ([...tool.args, ...(tool.then?.args ?? [])].some((a) => a.includes("{file}"))) {
-    const written = await writeInputFile(lang, input);
-    if (written === null) return null;
-    file = written;
-  }
-  const values = { file, width: String(width), lang, source: input, theme_fg: themeHex("fg"), theme_bg: themeHex("bg") };
+  const values = { file: "", width: String(width), lang, source: input, theme_fg: themeHex("fg"), theme_bg: themeHex("bg") };
   try {
-    const result = await runToolSteps(tool, values);
+    // The text in a file of the run's own, for a tool that reads `{file}`.
+    const result = [...tool.args, ...(tool.then?.args ?? [])].some((a) => a.includes("{file}"))
+      ? await inToolDir(async (dir, name) => {
+        const file = editor.pathJoin(dir, `${name}.${inputExtension(lang)}`);
+        if (!(await editor.replaceFile(editor.localPath(file), input))) throw new Error(`cannot write ${file}`);
+        return await runToolSteps(tool, { ...values, file });
+      })
+      : await runToolSteps(tool, values);
     // Colours the tool printed are kept, every other escape code is dropped:
     // the rows are what is drawn, a column per character.
     const rows = result.stdout.split(/\r?\n/).map(parseToolRow);
