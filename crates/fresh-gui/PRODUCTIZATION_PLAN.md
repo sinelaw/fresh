@@ -681,6 +681,18 @@ that without it.
 Goal: a user running v(N) sees a non-blocking notification within hours of
 v(N+1) shipping, and one click installs it.
 
+**Status (macOS):** done through the editor's existing updater rather than a
+separate manifest: a signed, notarized `Fresh.app` carries a `macos-app`
+receipt in `Contents/Resources/`, finds the new release through the same feed
+as the terminal editor, downloads `fresh-gui-<version>-universal.app.zip`,
+verifies its checksum and GitHub release attestation, then requires the same
+Developer ID Team ID as the running app, Gatekeeper acceptance, and the
+announced version before swapping the bundle atomically
+(`crates/fresh-update/src/macos_app.rs`). The Team ID pin plays the role the
+embedded minisign key plays below: a compromised download host cannot produce
+a bundle signed by this team. The in-app "Update now" runs it in a terminal
+pane; the new version starts on the next launch.
+
 ### 6.1 Update channel design
 
 Two channels: `stable` and `beta`. Each is a small JSON manifest hosted on

@@ -133,6 +133,7 @@ mod tests {
             // We own the bits.
             (Channel::Tarball, UpdateOffer::SelfContained),
             (Channel::Appimage, UpdateOffer::SelfContained),
+            (Channel::MacosApp, UpdateOffer::SelfContained),
             // Package manager owns the files, nothing hosts them: fetch the
             // artifact and install it (elevating only where the tool needs it).
             (Channel::Apt, UpdateOffer::DownloadPackage),
@@ -173,6 +174,7 @@ mod tests {
         let reachable = [
             Channel::Tarball,
             Channel::Appimage,
+            Channel::MacosApp,
             Channel::Apt,
             Channel::Dnf,
             Channel::Zypper,

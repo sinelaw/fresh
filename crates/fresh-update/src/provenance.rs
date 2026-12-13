@@ -147,7 +147,9 @@ pub fn resolve_from(inputs: ResolveInputs<'_>) -> Provenance {
 /// Resolve provenance from the real runtime environment.
 pub fn resolve() -> Provenance {
     let override_channel = std::env::var("FRESH_INSTALL_CHANNEL").ok();
-    let exe_path = std::env::current_exe().ok();
+    let exe_path = std::env::current_exe()
+        .ok()
+        .map(receipt::executable_for_lookup);
     let data_dir = default_data_dir();
 
     let receipt = match (&exe_path, &data_dir) {

@@ -138,7 +138,9 @@ pub const fn kind_for(channel: Channel) -> UpdateKind {
         Channel::Cargo | Channel::CargoBinstall | Channel::Npm | Channel::Mise => {
             UpdateKind::Toolchain
         }
-        Channel::Appimage | Channel::Tarball | Channel::Prebuilt => UpdateKind::SelfContained,
+        Channel::Appimage | Channel::MacosApp | Channel::Tarball | Channel::Prebuilt => {
+            UpdateKind::SelfContained
+        }
         // Nothing in this repository ships through snap, scoop or chocolatey,
         // and we publish no artifact those tools could install, so there is no
         // same-channel continuation to offer. Nothing writes these receipts
@@ -285,7 +287,7 @@ pub fn plan(prov: &Provenance) -> UpdatePlan {
         // Resolved only once the release artifact is downloaded; see
         // `package_asset` / `install_command`.
         Channel::Apt | Channel::Dnf | Channel::Zypper | Channel::Flatpak => None,
-        Channel::Appimage | Channel::Tarball | Channel::Prebuilt => None,
+        Channel::Appimage | Channel::MacosApp | Channel::Tarball | Channel::Prebuilt => None,
         // Manual: nothing to name (see `kind_for`).
         Channel::Snap
         | Channel::Scoop
@@ -609,6 +611,7 @@ mod tests {
             Channel::Pacman,
             Channel::Flatpak,
             Channel::Appimage,
+            Channel::MacosApp,
             Channel::Winget,
             Channel::Nix,
             Channel::FreebsdPkg,

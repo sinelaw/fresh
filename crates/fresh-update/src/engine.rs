@@ -213,7 +213,13 @@ pub fn run(current_version: &str, opts: &UpdateOptions) -> Result<UpdateStatus, 
                 println!();
                 println!("This copy updates in place: fresh will download the");
                 println!("{latest} release archive, verify it, and replace");
-                match std::env::current_exe() {
+                match std::env::current_exe().map(crate::receipt::executable_for_lookup) {
+                    Ok(p) if prov.channel == Channel::MacosApp => {
+                        match crate::receipt::app_bundle_contents(&p).and_then(Path::parent) {
+                            Some(app) => println!("{}.", app.display()),
+                            None => println!("Fresh.app."),
+                        }
+                    }
                     Ok(p) => println!("{}.", p.display()),
                     Err(_) => println!("the running binary."),
                 }
@@ -463,6 +469,9 @@ fn self_contained(
     if prov.channel == Channel::Appimage {
         return appimage(prov, latest, transport, opts);
     }
+    if prov.channel == Channel::MacosApp {
+        return macos_app(latest, transport, opts);
+    }
 
     // Computed from the triple this binary was compiled for — a compile-time
     // fact, not a guess. A name recorded in the receipt describes the version
@@ -491,6 +500,31 @@ fn self_contained(
     self_update::atomic_replace(&exe, &binary).map_err(|e| e.to_string())?;
 
     println!("Updated to {latest}. Restart fresh to use the new version.");
+    Ok(())
+}
+
+/// `Fresh.app` self-update: replace the whole signed bundle, after checking
+/// that the new one is signed by the same team. See [`crate::macos_app`].
+fn macos_app(latest: &str, transport: &Transport, opts: &UpdateOptions) -> Result<(), String> {
+    use crate::macos_app::{self, Bundle};
+
+    let exe = std::env::current_exe().map_err(|e| format!("cannot find current exe: {e}"))?;
+    let bundle = Bundle::of_executable(&crate::receipt::executable_for_lookup(exe))?;
+    // Before the download: a bundle this user cannot replace is not worth
+    // fetching an update for.
+    macos_app::check_replaceable(&bundle)?;
+
+    let asset = macos_app::asset_name(latest);
+    let url = opts.endpoints.asset_url(latest, &asset);
+    let zip = fetch_and_verify(
+        transport,
+        &url,
+        opts.endpoints.trusted,
+        opts.skip_attestation,
+    )?;
+    macos_app::install(&bundle, &zip, latest)?;
+
+    println!("Updated to {latest}. Quit Fresh and open it again to use the new version.");
     Ok(())
 }
 

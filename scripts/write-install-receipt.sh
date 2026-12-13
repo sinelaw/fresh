@@ -28,7 +28,7 @@ case "$CHANNEL" in
         MANAGED=true;  SELF_UPDATE=false ;;   # Delegated
     cargo|cargo-binstall|npm|mise)
         MANAGED=true;  SELF_UPDATE=false ;;   # Toolchain
-    appimage|tarball|prebuilt)
+    appimage|macos-app|tarball|prebuilt)
         MANAGED=false; SELF_UPDATE=true  ;;   # SelfContained
     *)
         MANAGED=false; SELF_UPDATE=false ;;   # Manual / unknown

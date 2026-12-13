@@ -461,10 +461,17 @@ jobs:
           cat fresh.rb
 
       # The GUI as a cask: `brew install --cask sinelaw/fresh/fresh-gui`
-      # installs Fresh.app from the universal .dmg, and `brew upgrade` keeps it
-      # current. Homebrew quarantines what it downloads, so until the .dmg is
-      # signed and notarized (gui-builds.yml) macOS asks before its first launch.
+      # installs Fresh.app from the universal .dmg. Homebrew quarantines what it
+      # downloads, so until the .dmg is signed and notarized (gui-builds.yml)
+      # macOS asks before its first launch.
+      #
+      # A signed and notarized Fresh.app updates itself (fresh-update, channel
+      # `macos-app`), and `auto_updates true` tells Homebrew so: `brew upgrade`
+      # then leaves it to the app instead of reinstalling over it. Without the
+      # signing secrets the app cannot update itself and `brew upgrade` does it.
       - name: Generate Homebrew cask
+        env:
+          MACOS_SELF_UPDATES: ${{ secrets.APPLE_CERT_P12_BASE64 != '' && secrets.APPLE_API_KEY_P8_BASE64 != '' && 'true' || 'false' }}
         run: |
           DMG="fresh-gui-${VERSION}-universal.dmg"
           DMG_SHA=$(awk '{print $1}' "artifacts/${DMG}.sha256")
@@ -485,6 +492,7 @@ jobs:
               strategy :github_latest
             end
 
+            AUTO_UPDATES
             depends_on macos: ">= :big_sur"
 
             app "Fresh.app"
@@ -492,6 +500,12 @@ jobs:
             binary "#{appdir}/Fresh.app/Contents/MacOS/fresh-gui"
           end
           CASK
+
+          if [ "$MACOS_SELF_UPDATES" = true ]; then
+            sed -i 's/^  AUTO_UPDATES$/  auto_updates true/' fresh-gui.rb
+          else
+            sed -i '/^  AUTO_UPDATES$/d' fresh-gui.rb
+          fi
 
           cat fresh-gui.rb
 

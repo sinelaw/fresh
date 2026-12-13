@@ -144,6 +144,13 @@ impl InstallReceipt {
 pub fn candidate_paths(exe: &Path, data_dir: &Path) -> Vec<PathBuf> {
     let mut out = Vec::new();
     if is_gui_binary(exe) {
+        // 0. inside a macOS app bundle (`Fresh.app/Contents/MacOS/fresh-gui`):
+        //    `Contents/Resources/`, which the bundle's signature seals, so the
+        //    receipt cannot be changed without breaking it. (`Contents/MacOS/`
+        //    may hold only code, so the sidecar below cannot live there.)
+        if let Some(contents) = app_bundle_contents(exe) {
+            out.push(contents.join("Resources").join(RECEIPT_FILE_NAME));
+        }
         if let Some(dir) = exe.parent() {
             // 1. sidecar, named for the GUI so a terminal editor's sidecar in
             //    the same directory is never taken for it
@@ -186,6 +193,39 @@ pub fn candidate_paths(exe: &Path, data_dir: &Path) -> Vec<PathBuf> {
     // 5. per-user data dir fallback
     out.push(data_dir.join("fresh").join(RECEIPT_FILE_NAME));
     out
+}
+
+/// The `Contents` directory of the macOS app bundle `exe` runs from, when it
+/// is one: `<Name>.app/Contents/MacOS/<exe>`.
+pub fn app_bundle_contents(exe: &Path) -> Option<&Path> {
+    let macos = exe.parent()?;
+    let contents = macos.parent()?;
+    let bundle = contents.parent()?;
+    let is_bundle = macos.file_name()? == "MacOS"
+        && contents.file_name()? == "Contents"
+        && Path::new(bundle.file_name()?)
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("app"));
+    is_bundle.then_some(contents)
+}
+
+/// The executable to look up receipts for, given `std::env::current_exe()`.
+///
+/// On macOS that can be the path the program was *started through*: the
+/// Homebrew cask's `fresh-gui` is a symlink to
+/// `Fresh.app/Contents/MacOS/fresh-gui`, and from it the bundle (and the
+/// receipt sealed inside) is out of sight. A symlink is followed only when it
+/// leads into an app bundle, so no other install layout changes how it
+/// resolves.
+pub fn executable_for_lookup(exe: PathBuf) -> PathBuf {
+    if cfg!(target_os = "macos") && app_bundle_contents(&exe).is_none() {
+        if let Ok(real) = std::fs::canonicalize(&exe) {
+            if app_bundle_contents(&real).is_some() {
+                return real;
+            }
+        }
+    }
+    exe
 }
 
 /// Search [`candidate_paths`] and return the first parseable receipt together
@@ -287,6 +327,32 @@ formula = "fresh-editor"
         )));
         assert!(!is_gui_binary(Path::new("/usr/bin/fresh")));
         assert!(!is_gui_binary(Path::new("/usr/bin/fresh-gui-old")));
+    }
+
+    #[test]
+    fn a_macos_app_reads_the_receipt_sealed_inside_its_bundle() {
+        let exe = Path::new("/Applications/Fresh.app/Contents/MacOS/fresh-gui");
+        let data = Path::new("/Users/u/Library/Application Support");
+        let paths = candidate_paths(exe, data);
+        assert_eq!(
+            paths[0],
+            Path::new("/Applications/Fresh.app/Contents/Resources/install-receipt.toml")
+        );
+        // The terminal editor never looks there, and a GUI binary outside a
+        // bundle has no bundle to look in.
+        assert!(!candidate_paths(
+            Path::new("/Applications/Fresh.app/Contents/MacOS/fresh"),
+            data
+        )
+        .iter()
+        .any(|p| p.ends_with("Resources/install-receipt.toml")));
+        assert!(!candidate_paths(Path::new("/usr/bin/fresh-gui"), data)
+            .iter()
+            .any(|p| p.ends_with("Resources/install-receipt.toml")));
+        assert_eq!(
+            app_bundle_contents(Path::new("/x/Contents/MacOS/fresh-gui")),
+            None
+        );
     }
 
     #[test]

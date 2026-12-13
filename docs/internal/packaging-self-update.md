@@ -157,6 +157,7 @@ per-target prebuilt archives and then feeds every downstream channel:
 | 9 | openSUSE | `zypper` | the `.rpm`, installed by hand | *(no repo — see §6)* |
 | 10 | Flatpak `io.github.sinelaw.fresh` | `flatpak` | flatpak bundle | flatpak |
 | 11 | AppImage (`install.sh` / direct) | `appimage` | extracted to `~/.local` | **fresh (self)** |
+| 11a | macOS `Fresh.app` (`.dmg`, or the cask, which installs the `.dmg`) | `macos-app` | signed bundle; receipt sealed in `Contents/Resources/` (signed + notarized builds only) | **fresh-gui (self)** |
 | 12 | winget `sinelaw.fresh-editor` | `winget` | `.zip` | winget |
 | 13 | Scoop *(planned)* | `scoop` | `.zip` | scoop |
 | 14 | Chocolatey *(planned)* | `chocolatey` | `.zip` | choco |
@@ -424,6 +425,7 @@ that runs.
 | `npm` | Toolchain | `npm update -g {npm_pkg}` |
 | `mise` | Toolchain | `mise upgrade github:sinelaw/fresh` (the tool ref, not `fresh`) |
 | `appimage` | SelfContained | fetch `.AppImage`, verify, replace file |
+| `macos-app` | SelfContained | fetch `fresh-gui-<v>-universal.app.zip`, verify, check signer/Gatekeeper/version, swap the bundle (§8) |
 | `tarball` | SelfContained | fetch archive, verify, atomic binary swap |
 | `source` | Manual | `git pull && cargo install --path …` (note) |
 | `unknown` | Manual | open releases page |
@@ -654,6 +656,22 @@ their own binary. Flow implemented in `services::self_update`:
      this; documented as the accepted approach).
 7. **Finalise:** print the new version and offer to re-exec (`fresh` restarts
    into the new binary) or exit for the user to relaunch.
+
+**macOS `Fresh.app` (`macos-app`, `fresh-update::macos_app`).** The unit is the
+whole signed bundle, never the binary inside it (the signature seals every
+file). After the checksum and attestation checks above, the unpacked bundle
+must pass `codesign --verify --deep --strict`, carry the *running* app's Team
+ID (the check that does not depend on GitHub: only the holder of the
+Developer ID certificate can pass it), be accepted by `spctl --assess`
+(notarized), and have the running app's `CFBundleIdentifier` and the
+announced version. It is unpacked next to the installed bundle and exchanged
+with `renamex_np(RENAME_SWAP)`, so the path always holds a complete signed
+app; volumes without the swap get two renames with rollback. Before
+downloading, the bundle's folder must be writable and the bundle owned by the
+user (a `.pkg` install is root's: it is told to install the same way), and an
+App Translocation path is told to move to Applications first. Only signed and
+notarized builds carry the receipt; the cask says `auto_updates true` for
+those, so `brew upgrade` leaves them to the app.
 
 Rollback: because the swap is a single atomic rename after full verification, a
 crash before the rename leaves the old binary; a crash after leaves the new one.
@@ -902,7 +920,7 @@ No change to the privacy posture documented in `README.md`/`docs/privacy.md`:
 |---|---|---|---|
 | Packaged-receipt channels | apt, dnf, zypper, aur, pacman, flatpak, snap, nix, freebsd-pkg | homebrew (Cellar), nix | winget, scoop, chocolatey |
 | Sidecar-receipt channels | npm, homebrew(linuxbrew), cargo-binstall, appimage, tarball | npm, cargo-binstall, tarball | npm, tarball |
-| Self-update channels | tarball, appimage | tarball | tarball |
+| Self-update channels | tarball, appimage | tarball, macos-app | tarball |
 | Swap mechanism | atomic `rename()` | atomic `rename()` + de-quarantine | rename-running-exe + deferred delete |
 | Receipt data dir fallback | `$XDG_DATA_HOME/fresh` | `~/Library/Application Support/fresh` | `%LOCALAPPDATA%\fresh` |
 

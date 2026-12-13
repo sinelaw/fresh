@@ -8,6 +8,7 @@
 #            fresh-gui-x86_64-pc-windows-msvc.exe     bare exe
 #   macOS    fresh-gui-<version>-universal.dmg        drag to Applications
 #            fresh-gui-universal-<version>.pkg        installer
+#            fresh-gui-<version>-universal.app.zip    what Fresh.app updates itself from
 #   Linux    fresh-gui-<version>-<arch>.AppImage
 #            fresh-gui-<target>.tar.xz                binary, desktop entry, icons
 #                                                     (the AUR fresh-gui-bin source)
@@ -420,6 +421,19 @@ jobs:
           cd ../../../..
           mv crates/fresh-gui/resources/macos/Fresh.app Fresh.app
 
+      # The receipt that lets Fresh.app update itself (`fresh-update`,
+      # channel `macos-app`), sealed inside the bundle by the signature below.
+      # Only a signed and notarized build gets one: the updater accepts a new
+      # bundle only from the same Developer ID team and only if Gatekeeper
+      # accepts it, so an unsigned build could never complete an update and
+      # points at the releases page instead.
+      - name: Add the self-update receipt (signed and notarized builds)
+        if: env.MACOS_NOTARIZING == 'true'
+        run: |
+          FRESH_PACKAGE_NAME=fresh-gui sh scripts/write-install-receipt.sh macos-app \
+            Fresh.app/Contents/Resources/install-receipt.toml
+          cat Fresh.app/Contents/Resources/install-receipt.toml
+
       - name: Import signing certificates
         if: env.MACOS_SIGNING == 'true'
         env:
@@ -497,12 +511,18 @@ jobs:
           ditto -c -k --keepParent Fresh.app "$RUNNER_TEMP/Fresh.zip"
           crates/fresh-gui/resources/macos/notarize.sh "$RUNNER_TEMP/Fresh.zip" Fresh.app
 
-      - name: Build .pkg and .dmg
+      - name: Build .pkg, .dmg and .app.zip
         run: |
           PKG="fresh-gui-universal-${VERSION}.pkg"
           DMG="fresh-gui-${VERSION}-universal.dmg"
+          APPZIP="fresh-gui-${VERSION}-universal.app.zip"
           echo "PKG=$PKG" >> "$GITHUB_ENV"
           echo "DMG=$DMG" >> "$GITHUB_ENV"
+          echo "APPZIP=$APPZIP" >> "$GITHUB_ENV"
+
+          # What an installed Fresh.app downloads to update itself: the signed,
+          # stapled bundle, zipped by ditto, which keeps the signature intact.
+          ditto -c -k --keepParent Fresh.app "$APPZIP"
 
           # ditto, not cp: it copies the signed bundle exactly, extended
           # attributes and all.
@@ -581,6 +601,30 @@ jobs:
           grep -qxE '(\./)?Applications/Fresh\.app/Contents/MacOS/fresh-gui' <<<"$payload" \
             || { echo "::error::the .pkg does not install Fresh.app to /Applications"; echo "$payload" | head -20; exit 1; }
 
+          # The self-update payload unpacks to the same signed bundle.
+          unz="$RUNNER_TEMP/fresh-appzip"
+          rm -rf "$unz" && mkdir -p "$unz"
+          ditto -x -k "$APPZIP" "$unz"
+          codesign --verify --deep --strict "$unz/Fresh.app"
+          test "$(plutil -extract CFBundleShortVersionString raw -o - "$unz/Fresh.app/Contents/Info.plist")" = "$VERSION" \
+            || { echo "::error::the .app.zip is not version $VERSION"; exit 1; }
+
+          if [ "$MACOS_NOTARIZING" = true ]; then
+            spctl --assess --type execute -vv "$unz/Fresh.app"
+            # Started from the bundle, or through a symlink the way the
+            # Homebrew cask links it, the app finds its sealed receipt and
+            # knows it can update itself.
+            ln -sf "$unz/Fresh.app/Contents/MacOS/fresh-gui" "$RUNNER_TEMP/fresh-gui"
+            for exe in "$unz/Fresh.app/Contents/MacOS/fresh-gui" "$RUNNER_TEMP/fresh-gui"; do
+              paths=$("$exe" --cmd config paths)
+              echo "$paths"
+              grep -qE '^install channel: +.*\(macos-app\)$' <<<"$paths" \
+                || { echo "::error::$exe did not resolve channel macos-app"; exit 1; }
+              grep -qE '^provenance: +Authoritative$' <<<"$paths" \
+                || { echo "::error::$exe did not find its receipt"; exit 1; }
+            done
+          fi
+
           if [ "$MACOS_NOTARIZING" = true ]; then
             spctl --assess --type execute -vv "$mnt/Fresh.app"
             spctl --assess --type open --context context:primary-signature -vv "$DMG"
@@ -597,7 +641,8 @@ jobs:
         run: |
           shasum -a 256 "$PKG" > "$PKG.sha256"
           shasum -a 256 "$DMG" > "$DMG.sha256"
-          cat "$PKG.sha256" "$DMG.sha256"
+          shasum -a 256 "$APPZIP" > "$APPZIP.sha256"
+          cat "$PKG.sha256" "$DMG.sha256" "$APPZIP.sha256"
 
       - name: Upload macOS packages
         uses: actions/upload-artifact@v6
@@ -608,6 +653,8 @@ jobs:
             fresh-gui-universal-*.pkg.sha256
             fresh-gui-*-universal.dmg
             fresh-gui-*-universal.dmg.sha256
+            fresh-gui-*-universal.app.zip
+            fresh-gui-*-universal.app.zip.sha256
           if-no-files-found: error
 
       - name: Remove signing keychain and API key
