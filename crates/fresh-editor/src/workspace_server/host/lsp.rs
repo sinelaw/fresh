@@ -29,6 +29,7 @@ use crate::services::lsp::async_handler::{LspHandle, ServerRequestHook};
 use crate::services::lsp::manager::{
     configure_lsp_servers, LspManager, LspSpawnResult, ServerHandle,
 };
+use crate::services::lsp::sync_policy::{decide_change_to_send, ChangeToSend, SyncState};
 use crate::types::LspServerConfig;
 use crate::workspace_server::host::authority::runtime;
 use crate::workspace_server::host::root::Root;
@@ -646,6 +647,40 @@ pub struct Server {
     why: Mutex<Option<String>>,
 }
 
+/// What `sh` is to be sent for an edit of the document at `path` (the path
+/// it is named by on the way to the server).
+///
+/// The editor's own decision, from the same module
+/// ([`crate::services::lsp::sync_policy`]), so a document shared through a
+/// workspace server is kept in step exactly as one the editor holds alone:
+/// ranges for a server that takes them, the whole text for one that asked
+/// for the whole document or whose copy diverged, and nothing rather than
+/// ranges a full-sync server would misread as the whole document (#3970).
+///
+/// Until the server has answered `initialize` and that answer has been read
+/// here, what it takes is not known yet — and an edit made in that window
+/// cannot be put right afterwards, because the editor's repair pass
+/// (`resync_desynced_lsp_documents`) covers the servers it holds itself, not
+/// a workspace server's. So the whole document goes, which every sync kind
+/// reads correctly, rather than ranges that a full-sync server would misread
+/// as the whole document and that it would then be left holding.
+///
+/// `text_available`: the document's whole text is in hand to be sent.
+fn change_to_send(sh: &ServerHandle, path: &Path, text_available: bool) -> ChangeToSend {
+    if !sh.capabilities.initialized && text_available {
+        return ChangeToSend::FullText;
+    }
+    decide_change_to_send(SyncState {
+        server_sync: sh.capabilities.text_document_sync,
+        desynced: sh.handle.needs_full_resync(path),
+        has_capacity: sh.handle.has_command_capacity(),
+        text_available,
+        // Every edit is sent here; the editor's repair-only pass has no
+        // counterpart on this side.
+        resync_only: false,
+    })
+}
+
 impl Server {
     /// `language`'s server, the editor client's `sh`.
     fn of(
@@ -686,10 +721,15 @@ impl Server {
     /// `f` on every handle serving its language (the editor tells all of a
     /// language's servers of a document, each through its own client):
     /// none when there is none, else the first failure or `Ok`.
+    ///
+    /// `f` is handed the whole [`ServerHandle`], not just its client, so it
+    /// can read what that server asked to be sent for an edit
+    /// (`textDocumentSync`) — a decision that is per server, not per
+    /// language (#3970).
     fn on_language_handles<E>(
         &self,
         shared: &Shared,
-        f: impl Fn(&LspHandle) -> Result<(), E>,
+        f: impl Fn(&ServerHandle) -> Result<(), E>,
     ) -> Option<Result<(), E>> {
         let manager = shared.manager.lock().unwrap();
         let handles = manager.get_handles(&self.language);
@@ -698,13 +738,42 @@ impl Server {
         }
         let mut result = Ok(());
         for sh in handles {
-            if let Err(e) = f(&sh.handle) {
+            if let Err(e) = f(sh) {
                 if result.is_ok() {
                     result = Err(e);
                 }
             }
         }
         Some(result)
+    }
+
+    /// Whether an edit of the document at `uri` has to carry the whole text
+    /// for any of its servers: one that asked for the whole document on
+    /// every change (`textDocumentSync.change = 1`), or one whose copy is
+    /// known to have diverged and must be replaced.
+    ///
+    /// Asked before the text is assembled, which is the expensive part, so
+    /// a workspace of incremental servers pays nothing for this (#3038).
+    pub fn needs_full_text(&self, uri: &str) -> bool {
+        let Some(shared) = self.shared.upgrade() else {
+            return false;
+        };
+        // Named for the server, as the notification will be: a handle keys
+        // its documents by the path it sends them under.
+        let mut named = Value::String(uri.to_string());
+        shared.to_server_paths(&mut named);
+        let Some(path) = named
+            .as_str()
+            .and_then(|u| u.parse::<lsp_types::Uri>().ok())
+            .map(|u| PathBuf::from(u.path().as_str()))
+        else {
+            return false;
+        };
+        let manager = shared.manager.lock().unwrap();
+        manager
+            .get_handles(&self.language)
+            .iter()
+            .any(|sh| change_to_send(sh, &path, true) == ChangeToSend::FullText)
     }
 
     /// Wait (a while) for room in the client's queue to it, so a burst of
@@ -723,6 +792,22 @@ impl Server {
     /// `didChange`, `didSave`, `didClose`) go through the client's own
     /// calls, which number their versions; anything else is sent as given.
     pub fn notify(&self, method: &str, params: Value) {
+        self.notify_with_text(method, params, None);
+    }
+
+    /// Tell it of a document's edits (`textDocument/didChange`).
+    ///
+    /// `full_text` is the document's whole text, for a server that asked to
+    /// be sent that rather than ranges, or whose copy has to be replaced;
+    /// [`Self::needs_full_text`] says whether assembling it is needed, so
+    /// the caller only pays for it when it is. Without it such a server is
+    /// sent nothing at all rather than ranges it would read as the whole
+    /// document.
+    pub fn notify_change(&self, params: Value, full_text: Option<String>) {
+        self.notify_with_text("textDocument/didChange", params, full_text);
+    }
+
+    fn notify_with_text(&self, method: &str, params: Value, full_text: Option<String>) {
         let Some(shared) = self.shared.upgrade() else {
             return;
         };
@@ -742,8 +827,9 @@ impl Server {
             ("textDocument/didOpen", Some(uri)) => {
                 let text = doc["text"].as_str().unwrap_or_default().to_string();
                 let language = doc["languageId"].as_str().unwrap_or(&self.language);
-                let sent = self.on_language_handles(&shared, |h| {
-                    h.did_open(uri.clone(), text.clone(), language.to_string())
+                let sent = self.on_language_handles(&shared, |sh| {
+                    sh.handle
+                        .did_open(uri.clone(), text.clone(), language.to_string())
                 });
                 if matches!(sent, Some(Ok(()))) {
                     shared
@@ -766,8 +852,35 @@ impl Server {
                 // Numbered under the lock, so versions follow the order
                 // the changes were queued in.
                 let mut versions = shared.versions.lock().unwrap();
-                let sent = self
-                    .on_language_handles(&shared, |h| h.did_change(uri.clone(), changes.clone()));
+                // Each server is sent what it asked for: the ranges, the
+                // whole text, or — when it wanted the whole text and there
+                // is none to send — nothing (#3970).
+                let path = PathBuf::from(uri.path().as_str());
+                let sent = self.on_language_handles(&shared, |sh| {
+                    match change_to_send(sh, &path, full_text.is_some()) {
+                        ChangeToSend::Incremental => {
+                            sh.handle.did_change(uri.clone(), changes.clone())
+                        }
+                        ChangeToSend::FullText => {
+                            if sh.handle.needs_full_resync(&path) {
+                                tracing::info!(
+                                    "Resending the whole text of {} to '{}' after a dropped notification",
+                                    uri.as_str(),
+                                    sh.name
+                                );
+                            }
+                            sh.handle.did_change(
+                                uri.clone(),
+                                vec![lsp_types::TextDocumentContentChangeEvent {
+                                    range: None,
+                                    range_length: None,
+                                    text: full_text.clone().unwrap_or_default(),
+                                }],
+                            )
+                        }
+                        ChangeToSend::Skip => Ok(()),
+                    }
+                });
                 if matches!(sent, Some(Ok(()))) {
                     if let Some(vs) = versions.get_mut(&uri_text) {
                         vs.changed(doc["version"].as_u64());
@@ -777,11 +890,13 @@ impl Server {
             }
             ("textDocument/didSave", Some(uri)) => {
                 let text = params["text"].as_str().map(str::to_string);
-                self.on_language_handles(&shared, |h| h.did_save(uri.clone(), text.clone()))
+                self.on_language_handles(&shared, |sh| {
+                    sh.handle.did_save(uri.clone(), text.clone())
+                })
             }
             ("textDocument/didClose", Some(uri)) => {
                 shared.versions.lock().unwrap().remove(&uri_text);
-                self.on_language_handles(&shared, |h| h.did_close(uri.clone()))
+                self.on_language_handles(&shared, |sh| sh.handle.did_close(uri.clone()))
             }
             _ => self.on_handle(&shared, |h| {
                 h.send_notification(method.to_string(), Some(params.clone()))

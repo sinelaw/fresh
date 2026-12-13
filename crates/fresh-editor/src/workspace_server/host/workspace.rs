@@ -1523,9 +1523,16 @@ impl Workspace {
                     json!({"range": {"start": {"line": sl, "character": sc}, "end": {"line": el, "character": ec}}, "text": text})
                 })
                 .collect();
-            server.notify(
-                "textDocument/didChange",
+            // Assembled only for a server that needs the whole document
+            // (one that asked for full sync, or one to be resynced): the
+            // common incremental case pays nothing (#3970).
+            let full_text = server
+                .needs_full_text(&uri)
+                .then(|| d.full_text().ok())
+                .flatten();
+            server.notify_change(
                 json!({"textDocument": {"uri": uri, "version": d.version}, "contentChanges": changes}),
+                full_text,
             );
             if server.offers_method("textDocument/diagnostic") {
                 self.pull_soon(d.id, d.version);
@@ -3987,6 +3994,61 @@ mod tests {
             json!(["client/unregisterCapability", unreg]),
         );
         assert!(!offered(&mut rx));
+    }
+
+    /// #3970: a server that declares `textDocumentSync.change = 1` reads a
+    /// change's `text` as the whole new document, so the ranges the edit log
+    /// sequences cannot be sent to it — the whole text has to be. It was
+    /// being sent neither: the client dropped the ranges as unsendable and
+    /// nothing replaced them, leaving the server on the text `didOpen`
+    /// carried for the rest of the session.
+    #[test]
+    fn a_full_sync_server_is_sent_the_whole_document_for_an_edit() {
+        let (_dir, orch, s) = app(true);
+        let root = s.ws.root.clone();
+        std::fs::write(root.join("a.py"), "x = 1\n").unwrap();
+        let uri = |f: &str| path_to_file_uri(&root.join(f)).unwrap();
+        let caps = json!({"textDocumentSync": {"openClose": true, "change": 1, "save": true}});
+        let (c, mut rx) = client(&orch);
+        // A page working in the workspace, so its events reach this client.
+        orch.ask(&c, "workspace.hello", &json!({})).unwrap();
+        assert!(s.lsp.start("python", &fake_lsp(caps)).is_some());
+        // Its `initialize` answer has been read here once what it offers is
+        // known, so the edits below are shaped against the sync kind it
+        // declared rather than against the default assumed until then.
+        let offers = event(&mut rx, "lsp.status", Duration::from_secs(10)).unwrap();
+        assert!(
+            !offers["status"]["python"]["offers"]
+                .as_array()
+                .is_none_or(Vec::is_empty),
+            "{offers}"
+        );
+        let a = orch.ask(&c, "doc.open", &json!({"path": "a.py"})).unwrap()["doc"]
+            .as_u64()
+            .unwrap();
+
+        // Two edits, so a server left holding the text of the first would
+        // be caught as well as one left holding the opened text. Both are
+        // notifications on the one stream the request below travels, so the
+        // server has applied them by the time it answers.
+        for (base, text) in [(0u64, "# "), (1, "a\n")] {
+            orch.ask(
+                &c,
+                "doc.edit",
+                &json!({"doc": a, "base": base, "ops": [{"t": "ins", "pos": 0, "text": [text]}]}),
+            )
+            .unwrap();
+        }
+        let held = fake_command(&orch, &c, "fake.text", json!([uri("a.py")]));
+        assert_eq!(
+            held,
+            json!("a\n# x = 1\n"),
+            "the server's copy must be the document, not the text it was opened with"
+        );
+        assert_eq!(
+            s.docs.lock().unwrap().get(a).unwrap().full_text().unwrap(),
+            "a\n# x = 1\n"
+        );
     }
 
     #[test]
