@@ -2168,6 +2168,7 @@
   "status.tab_not_found": "Aba não encontrada na divisão atual",
   "status.terminal_mode_disabled": "Modo terminal desativado",
   "status.terminal_mode_enabled": "Modo terminal ativado",
+  "status.theme_info_needs_visible_cursor": "O cursor precisa estar visível para mostrar as informações do tema",
   "status.update_available": "Atualização: v%{version}",
   "status.warnings_cleared": "Avisos limpos",
   "stdin.display_name": "[stdin]",

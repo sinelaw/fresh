@@ -2,6 +2,11 @@
 //!
 //! Verifies that the `status_bar.left` and `status_bar.right` config options
 //! control which elements appear (and don't appear) in the rendered status bar.
+//!
+//! The bar's per-cell theme-key provenance is not asserted here: it is not
+//! visible on screen since the theme inspector stopped being a click
+//! (#3932), so it moved to `tests/theme_cell_provenance.rs` rather than
+//! stay an e2e test reading editor state.
 
 use crate::common::harness::{EditorTestHarness, HarnessOptions};
 use crossterm::event::{KeyCode, KeyModifiers};
@@ -400,64 +405,6 @@ fn test_both_sides_empty() {
     assert!(
         !status.contains("Ln"),
         "No cursor info expected.\nStatus bar: {status}"
-    );
-}
-
-/// The theme keys the last frame recorded for a status-bar cell.
-///
-/// This used to Ctrl+Right-click the cell and read the inspector popup off
-/// the screen. That gesture is gone (#3932) so that it reaches the
-/// `mouse_click` plugin hook, and the popup reads the caret's cell now —
-/// which can never be a status-bar cell. So the test asks the per-cell map
-/// the popup itself reads.
-fn status_cell_theme_keys(
-    harness: &EditorTestHarness,
-    col: u16,
-) -> (Option<String>, Option<String>) {
-    let row = crate::common::harness::layout::status_bar_row(harness.terminal_height()) as u16;
-    harness.editor().recorded_theme_keys_at(col, row)
-}
-
-/// The theme inspector names the keys a status-bar cell was painted with:
-/// the bar's own for an element, the separator's for the separator. Both
-/// come from the fold's provenance, read off the runs' theme names.
-#[test]
-fn test_theme_inspector_names_status_bar_keys() {
-    let mut config = config_with_status_bar(
-        vec![StatusBarElement::Filename],
-        vec![StatusBarElement::LineEnding, StatusBarElement::Encoding],
-    );
-    config.editor.status_bar.separator = "|".to_string();
-    let mut harness = EditorTestHarness::with_temp_project_and_config(100, 24, config).unwrap();
-    let dir = harness.project_dir().unwrap();
-    let file = dir.join("named.txt");
-    fs::write(&file, "hello\n").unwrap();
-    harness.open_file(&file).unwrap();
-    harness.render().unwrap();
-
-    let status = harness.get_status_bar();
-    let col = |needle: &str| {
-        status
-            .find(needle)
-            .unwrap_or_else(|| panic!("{needle:?} on the bar: {status}")) as u16
-    };
-    let (name_col, sep_col) = (col("named.txt"), col("LF |") + 3);
-
-    let (fg, bg) = status_cell_theme_keys(&harness, name_col);
-    assert_eq!(
-        (fg.as_deref(), bg.as_deref()),
-        (Some("ui.status_bar_fg"), Some("ui.status_bar_bg")),
-        "the filename is painted in the bar's keys"
-    );
-
-    let (fg, bg) = status_cell_theme_keys(&harness, sep_col);
-    assert_eq!(
-        (fg.as_deref(), bg.as_deref()),
-        (
-            Some("ui.status_separator_fg"),
-            Some("ui.status_separator_bg")
-        ),
-        "the separator is painted in its own keys"
     );
 }
 

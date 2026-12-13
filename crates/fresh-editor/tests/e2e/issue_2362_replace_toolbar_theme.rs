@@ -22,12 +22,11 @@
 //!    and `FoldProvenance` files every described item's resolved key pair as
 //!    the display list is folded (`app/render.rs`), so the cell answers with
 //!    the very keys test 1 pins: `ui.menu_active_fg` on `ui.menu_active_bg`.
-//!    The button is live, and asserting the fallback here would be asserting
-//!    that the provenance is still missing. So the second test asserts the
-//!    pair the cell is filed under instead. The fallback itself is unchanged
-//!    and still covers a cell that genuinely records nothing — an item whose
-//!    ink resolved to literal colours rather than to a key (defect F.2 in
-//!    the retained-mode plan).
+//!    That assertion lives in `tests/theme_cell_provenance.rs` now, not here:
+//!    the inspector stopped being a click (#3932) and reads the caret's cell,
+//!    which can never be a toolbar cell, so the keys are no longer visible on
+//!    screen and an e2e test is the wrong home for them. What stays here is
+//!    the part that *is* on screen — test 1, the rendered colours.
 
 use crate::common::harness::EditorTestHarness;
 use crossterm::event::{KeyCode, KeyModifiers};
@@ -101,38 +100,5 @@ fn test_dracula_checked_option_is_visible() {
         style.bg,
         Some(active_bg),
         "checked option bg should be theme.menu_active_bg"
-    );
-}
-
-/// The toolbar records its own keys: the checked option is painted from the
-/// `menu_active_*` pair (test 1 above pins that), so that is the pair the
-/// provenance map must hold for the cell — which is also what gives the
-/// inspector's "Open in Theme Editor" button somewhere to go, rather than
-/// the no-key fallback.
-///
-/// This used to Ctrl+Right-click the cell and read the popup off the screen.
-/// That gesture is gone (#3932) so that it reaches the `mouse_click` plugin
-/// hook, and the popup reads the caret's cell now — which can never be a
-/// toolbar cell. So the test asks the map the popup itself reads.
-#[test]
-fn test_theme_inspector_reports_the_toolbars_theme_keys() {
-    let mut harness = EditorTestHarness::with_config(120, 30, dracula_config()).unwrap();
-
-    harness.type_text("hello").unwrap();
-    harness.render().unwrap();
-
-    open_replace(&mut harness);
-
-    let (label_col, label_row) = harness
-        .find_text_on_screen("Case Sensitive")
-        .expect("Case Sensitive label should be on the toolbar");
-
-    let (fg, bg) = harness
-        .editor()
-        .recorded_theme_keys_at(label_col, label_row);
-    assert_eq!(
-        (fg.as_deref(), bg.as_deref()),
-        (Some("ui.menu_active_fg"), Some("ui.menu_active_bg")),
-        "the checked option's cell is filed under the pair that paints it"
     );
 }

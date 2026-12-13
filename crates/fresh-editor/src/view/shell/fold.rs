@@ -34,10 +34,17 @@ use super::frame::HostTarget;
 ///
 /// **The fold is the only party that sees every described cell**, which is why
 /// F.6 belongs here: every other writer of the per-cell theme map is a painter,
-/// and a described surface has no painter, so Ctrl+Right-click went blank over
+/// and a described surface has no painter, so the inspector went blank over
 /// the menu bar, the status bar, the explorer, settings, the popups and the
-/// dock as each one crossed — silently, because no test asks the inspector
-/// about chrome.
+/// dock as each one crossed (#2362).
+///
+/// **Chrome cells are recorded but no longer reachable from the UI.** The
+/// inspector reads the caret's cell since its Ctrl+Right-Click gesture was
+/// removed (#3932), and the caret cannot sit on chrome, so nothing
+/// user-facing asks about these cells today — `tests/theme_cell_provenance.rs`
+/// is what keeps them honest. Keep filing them: the recording is what a
+/// pointer-driven entry point would need, and dropping it is how #2362
+/// happened.
 ///
 /// It reports the *rectangle and the theme name*, not a resolved key pair: the
 /// grammar those names are written in belongs to the host (`shell_theme`), and

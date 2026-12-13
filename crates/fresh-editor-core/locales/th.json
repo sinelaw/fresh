@@ -2159,6 +2159,7 @@
   "status.tab_not_found": "ไม่พบแท็บในการแบ่งส่วนปัจจุบัน",
   "status.terminal_mode_disabled": "ปิดใช้งานโหมดเทอร์มินัล",
   "status.terminal_mode_enabled": "เปิดใช้งานโหมดเทอร์มินัล",
+  "status.theme_info_needs_visible_cursor": "เคอร์เซอร์ต้องมองเห็นได้จึงจะแสดงข้อมูลธีมได้",
   "status.update_available": "อัปเดต: v%{version}",
   "status.warnings_cleared": "ล้างคำเตือนแล้ว",
   "stdin.display_name": "[stdin]",

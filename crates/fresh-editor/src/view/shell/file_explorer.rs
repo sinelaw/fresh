@@ -442,7 +442,9 @@ pub fn union_box(n: Node<UiMsg>) -> Node<UiMsg> {
         .on(
             GestureKind::Press,
             Rc::new(|ev: &Event| {
-                if ev.button != fresh_ui::MouseButton::Right || ev.mods.ctrl {
+                // Every right-press, modifiers and all — see the row press
+                // for why the Ctrl exemption that used to be here is gone.
+                if ev.button != fresh_ui::MouseButton::Right {
                     return None;
                 }
                 ev.stop();
@@ -618,16 +620,17 @@ fn presses(body: Node<UiMsg>, index: usize, segment: Option<std::path::PathBuf>)
         // The context menu opens on the **press**, which is when
         // `MouseEventKind::Down(Right)` opened it before.
         //
-        // Except with Ctrl held. Ctrl+Right-click is the theme inspector's
-        // gesture, and the inspector rides the very top of the legacy bands
-        // precisely so it can be reached under any surface — but the tree now
-        // runs *before* those bands, so "above everything" has to be said here,
-        // by declining, instead of by rank. Declining is also not claiming, so
-        // the press travels on untouched.
+        // **Every right-press, modifiers and all.** This used to decline when
+        // Ctrl was held, to leave Ctrl+Right-Click to the theme inspector's
+        // capture listener on the frame — which rode above the tree, so
+        // "above everything" had to be said here by declining instead of by
+        // rank. That listener is gone (#3932): the inspector is the
+        // `show_theme_info_at_cursor` action now, and an exemption with
+        // nothing behind it only swallowed the menu for anyone holding Ctrl.
         .on(
             GestureKind::Press,
             Rc::new(move |e: &Event| {
-                if e.button != fresh_ui::MouseButton::Right || e.mods.ctrl {
+                if e.button != fresh_ui::MouseButton::Right {
                     return None;
                 }
                 e.stop();

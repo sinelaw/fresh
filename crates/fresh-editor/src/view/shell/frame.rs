@@ -256,9 +256,10 @@ pub struct Frame {
     /// the painter fills; the plugin's toolbar is described in its header
     /// band, and the card is the prompt's keyboard scope (`prompt::keys_layer`).
     pub card: Option<super::overlay_prompt::Card>,
-    /// The theme inspector's popup, when Ctrl+Right-Click has opened one. Over
-    /// everything: it inspects the cell under *any* chrome, so it has to be
-    /// visible over that chrome too.
+    /// The theme inspector's popup, when `show_theme_info_at_cursor` has
+    /// opened one. Over everything, because it is read *about* whatever is
+    /// under it and must not be hidden by it — though what it can inspect is
+    /// now the caret's cell, so in practice that is a pane's content.
     pub theme_info: Option<super::theme_info::ThemeInfo>,
     /// The file-open dialog, when one is open: its directory, toggles,
     /// shortcuts, sort and entries. The tree lays out all of it; the list's

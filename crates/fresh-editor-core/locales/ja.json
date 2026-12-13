@@ -2159,6 +2159,7 @@
   "status.tab_not_found": "現在の分割にタブが見つかりません",
   "status.terminal_mode_disabled": "ターミナルモードが無効になりました",
   "status.terminal_mode_enabled": "ターミナルモードが有効になりました",
+  "status.theme_info_needs_visible_cursor": "テーマ情報を表示するにはカーソルが画面内にある必要があります",
   "status.update_available": "更新: v%{version}",
   "status.warnings_cleared": "警告をクリアしました",
   "stdin.display_name": "[stdin]",

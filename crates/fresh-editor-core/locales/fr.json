@@ -2168,6 +2168,7 @@
   "status.tab_not_found": "Onglet non trouvé dans la division actuelle",
   "status.terminal_mode_disabled": "Mode terminal désactivé",
   "status.terminal_mode_enabled": "Mode terminal activé",
+  "status.theme_info_needs_visible_cursor": "Le curseur doit être visible pour afficher les infos du thème",
   "status.update_available": "Mise à jour : v%{version}",
   "status.warnings_cleared": "Avertissements effacés",
   "stdin.display_name": "[stdin]",

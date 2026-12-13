@@ -458,4 +458,8 @@ Use "Inspect Theme at Cursor" from the command palette to open the theme editor 
 
 "Show Theme Info at Cursor" (`Ctrl+Alt+C`) shows the same information in a popup, with a button that opens the theme editor on it. Both are ordinary actions — `inspect_theme_at_cursor` and `show_theme_info_at_cursor` — so you can bind either to a key of your own (see [Keyboard](../configuration/keyboard.md)).
 
-> `Ctrl+Right-Click` used to open the popup. It was removed in favour of the keybinding so that Ctrl+Right-Click reaches plugins through the `mouse_click` hook like every other click.
+Both read the cell the **cursor** is on, so scroll the cursor into view first — with it off screen there is no cell to report and the status bar says so.
+
+> **Changed:** `Ctrl+Right-Click` used to open the popup, on the cell under the pointer. It was removed so that a Ctrl+Right-Click reaches plugins through the `mouse_click` hook like every other click (issue #3932), and the popup is `Ctrl+Alt+C` instead.
+>
+> Because the cursor can only be in a buffer, this also means the popup no longer reports **chrome** cells — the status bar, tab bar, menu bar, toolbars, the file explorer, the dock or a popup — which the old gesture could inspect under any surface. If you are theming those, read the key names from [Theme File Format](#theme-file-format) or the built-in themes instead.

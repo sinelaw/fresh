@@ -2177,6 +2177,7 @@
   "status.tab_not_found": "Karta nenalezena v aktuálním rozdělení",
   "status.terminal_mode_disabled": "Režim terminálu vypnut",
   "status.terminal_mode_enabled": "Režim terminálu zapnut",
+  "status.theme_info_needs_visible_cursor": "Pro zobrazení informací o motivu musí být kurzor viditelný",
   "status.update_available": "Aktualizace: v%{version}",
   "status.warnings_cleared": "Varování vymazána",
   "stdin.display_name": "[stdin]",

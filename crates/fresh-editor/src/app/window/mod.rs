@@ -1329,7 +1329,8 @@ pub struct Window {
     /// `×` button). Offers "Close split" / "Cancel".
     pub close_split_menu: Option<crate::app::types::CloseSplitMenu>,
 
-    /// Theme inspector popup (Ctrl+Right-Click) anchored in this window.
+    /// Theme inspector popup (`show_theme_info_at_cursor`) anchored in this
+    /// window.
     pub theme_info_popup: Option<crate::app::types::ThemeInfoPopup>,
 
     /// Event debug dialog state (when the event-debug modal is open in

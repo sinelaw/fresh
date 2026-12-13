@@ -2186,6 +2186,7 @@
   "status.tab_not_found": "Вкладку не знайдено в поточному розділенні",
   "status.terminal_mode_disabled": "Режим терміналу вимкнено",
   "status.terminal_mode_enabled": "Режим терміналу увімкнено",
+  "status.theme_info_needs_visible_cursor": "Щоб показати відомості про тему, курсор має бути видимий",
   "status.update_available": "Оновлення: v%{version}",
   "status.warnings_cleared": "Попередження очищено",
   "stdin.display_name": "[stdin]",

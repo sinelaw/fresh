@@ -2168,6 +2168,7 @@
   "status.tab_not_found": "Pestaña no encontrada en el panel actual",
   "status.terminal_mode_disabled": "Modo terminal desactivado",
   "status.terminal_mode_enabled": "Modo terminal activado",
+  "status.theme_info_needs_visible_cursor": "El cursor debe estar visible para mostrar la información del tema",
   "status.update_available": "Actualización: v%{version}",
   "status.warnings_cleared": "Advertencias limpiadas",
   "stdin.display_name": "[stdin]",

@@ -1192,6 +1192,49 @@ mod tests {
         );
     }
 
+    /// **And it outruns a nested capture-phase `stop()`, which is the actual
+    /// invariant.**
+    ///
+    /// The case above is a *target*-phase absorb, and every capture handler
+    /// precedes one of those trivially — so on its own it does not pin the
+    /// guard's phase. What used to pin it was the theme inspector's capture
+    /// listener nested inside this guard, and that is gone (#3932). A
+    /// synthetic inner capture handler says the same thing without depending
+    /// on the frame happening to contain one: put the guard beneath another
+    /// capture-phase `stop()` and it stops hearing right-clicks.
+    #[test]
+    fn the_guard_outruns_a_nested_capture_phase_stop() {
+        use fresh_ui::{Input, Mods, Point};
+        let inner = gesture(row().w(Sizing::Cells(80)).h(Sizing::Cells(24))).on_capture(
+            GestureKind::Press,
+            Rc::new(|e: &Event| {
+                e.stop();
+                None
+            }),
+        );
+        let mut ui: Ui<UiMsg> = Ui::new();
+        ui.frame(tab_menu_guard(inner), Size::new(80, 24));
+        let got = ui.dispatch(Input::press(
+            Point::new(40, 12),
+            MouseButton::Right,
+            Mods::NONE,
+        ));
+        assert!(got.claimed, "the inner listener stopped the press");
+        let said: Vec<UiFact> = got
+            .msgs
+            .into_iter()
+            .filter_map(|m| match m {
+                UiMsg::Ui(f) => Some(f),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            said,
+            vec![UiFact::ClearTabMenus],
+            "and the guard still heard it, because it captures further out"
+        );
+    }
+
     /// **An inner panel is a pane with two of its three parts off.**
     ///
     /// A buffer group's panel is laid out inside its outer pane's interior, so

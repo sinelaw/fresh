@@ -198,10 +198,12 @@ fn toggle(t: &Toggle, is_hovered: bool) -> Node<UiMsg> {
         // component's `Disposition::Consumed` did.
         //
         // **Left only**, and the guard is load-bearing: without it a
-        // Ctrl+Right-click on a toggle both flips the option and *claims* the
-        // press, so it never reaches the theme inspector's pre-band — which
-        // is exactly what the component's `press != Left => Pass` prevented.
-        // Issue #2362's inspector test catches this.
+        // right-click on a toggle both flips the option and *claims* the
+        // press, so nothing else that reads a right-click gets it — which is
+        // exactly what the component's `press != Left => Pass` prevented.
+        // What is downstream has changed (it was the theme inspector's
+        // capture listener, it is the `mouse_click` plugin hook now, #3932),
+        // but "a toggle answers the left button" has not.
         .on(
             GestureKind::Press,
             Rc::new(move |e: &Event| {
@@ -376,12 +378,12 @@ mod tests {
 
     /// A **right** press passes straight through: no message, no claim.
     ///
-    /// The claim is the part that matters. Ctrl+Right-click is the theme
-    /// inspector's gesture, and it reaches the inspector through the legacy
-    /// pre-band — which only runs on events the tree declined. A toggle that
-    /// claimed every button would flip the option *and* swallow the
-    /// inspector, which is what the old component's `press != Left => Pass`
-    /// was for.
+    /// The claim is the part that matters: a right press has to stay
+    /// unclaimed so whatever else reads one still gets it — the `mouse_click`
+    /// plugin hook today (#3932), the theme inspector's capture listener
+    /// before it. A toggle that claimed every button would flip the option
+    /// *and* swallow the press, which is what the old component's
+    /// `press != Left => Pass` was for.
     #[test]
     fn a_right_press_is_not_a_toggle_and_is_not_claimed() {
         use fresh_ui::{Input, Mods, MouseButton, Point};
@@ -395,7 +397,7 @@ mod tests {
             MouseButton::Right,
             Mods::default(),
         ));
-        assert!(!got.claimed, "a right press must reach the legacy pre-band");
+        assert!(!got.claimed, "a right press must stay unclaimed");
         // The frame-wide right-click observer fires wherever the click lands
         // (`shell::splits::tab_menu_guard`); the row itself says nothing.
         let said: Vec<_> = got

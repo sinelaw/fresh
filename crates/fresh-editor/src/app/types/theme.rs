@@ -107,7 +107,7 @@ impl<'a> CellThemeRecorder<'a> {
 }
 
 /// Information about which theme key(s) style a specific screen position.
-/// Used by the Ctrl+Right-Click theme inspector popup.
+/// Used by the theme inspector popup (`show_theme_info_at_cursor`).
 #[derive(Debug, Clone)]
 pub struct ThemeKeyInfo {
     /// The foreground theme key path (e.g., "syntax.keyword", "editor.fg")
@@ -124,7 +124,7 @@ pub struct ThemeKeyInfo {
     pub syntax_category: Option<String>,
 }
 
-/// State for the theme inspector popup (Ctrl+Right-Click). The
+/// State for the theme inspector popup (`show_theme_info_at_cursor`). The
 /// button-hover highlight is not state here — paint derives it from
 /// `HoverTarget::ThemeInfoButton` (the chrome hover walk's target).
 #[derive(Debug, Clone)]

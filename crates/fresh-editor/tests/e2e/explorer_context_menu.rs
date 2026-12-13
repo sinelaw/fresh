@@ -1562,3 +1562,53 @@ fn test_cancelling_a_previewed_drop_restores_the_tree() {
     );
     assert!(root.join("kept.txt").is_file() && !root.join("dest/kept.txt").exists());
 }
+
+/// **Ctrl+Right-click opens the menu too, on a row and on the blank area.**
+///
+/// Both handlers used to decline the press when Ctrl was held, to leave
+/// Ctrl+Right-Click to the theme inspector's capture listener on the frame —
+/// which sat above the tree, so "the inspector wins" had to be said here by
+/// declining rather than by rank. That listener is gone (#3932): the
+/// inspector is the `show_theme_info_at_cursor` action now. With nothing
+/// behind the exemption the press reached nothing at all — no inspector and
+/// no menu — so holding Ctrl silently swallowed the context menu.
+#[test]
+fn test_ctrl_right_click_opens_context_menu() {
+    use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
+
+    let ctrl_right_click = |h: &mut EditorTestHarness, col: u16, row: u16| {
+        for kind in [
+            MouseEventKind::Down(MouseButton::Right),
+            MouseEventKind::Up(MouseButton::Right),
+        ] {
+            h.send_mouse(MouseEvent {
+                kind,
+                column: col,
+                row,
+                modifiers: KeyModifiers::CONTROL,
+            })
+            .unwrap();
+        }
+        h.render().unwrap();
+    };
+
+    // On an entry row.
+    let mut h = harness_with_entry();
+    assert!(!context_menu_visible(&h));
+    ctrl_right_click(&mut h, EXPLORER_COL, ENTRY_ROW);
+    assert!(
+        context_menu_visible(&h),
+        "Ctrl+Right-click on a row opens the menu:\n{}",
+        h.screen_to_string()
+    );
+
+    // And on the blank area below the tree, which `union_box` answers.
+    let mut h = harness_with_explorer();
+    assert!(!context_menu_visible(&h));
+    ctrl_right_click(&mut h, EXPLORER_COL, EXPLORER_ROW);
+    assert!(
+        context_menu_visible(&h),
+        "Ctrl+Right-click on the blank area opens the menu:\n{}",
+        h.screen_to_string()
+    );
+}

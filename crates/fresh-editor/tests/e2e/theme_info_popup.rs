@@ -52,6 +52,122 @@ fn the_keybinding_opens_the_theme_inspector_over_a_buffer() {
     harness.assert_screen_contains("Theme Info");
 }
 
+/// **What the popup says about the cell, on screen.**
+///
+/// `theme_info_description` builds the `Region:` line, the key names, the
+/// colour swatches, and chooses between the "Open in Theme Editor" row and
+/// the no-key fallback. Asserting only that the frame says "Theme Info"
+/// leaves all of that free to regress — a builder that always took the
+/// fallback, or named the wrong key, would ship green. These were asserted
+/// over a *toolbar* cell before (#2362); the caret can only be in a buffer,
+/// so they are asserted over a buffer cell now.
+#[test]
+fn the_inspector_names_the_keys_of_the_cell_the_caret_is_on() {
+    let mut harness = with_a_file();
+    open_inspector(&mut harness);
+
+    harness.assert_screen_contains("Theme Info");
+    // The caret starts on the first cell of the text, which the editor paints
+    // from its own pair — so the popup names that pair, and names it as the
+    // caret's region rather than falling back.
+    harness.assert_screen_contains("Region: Cursor");
+    harness.assert_screen_contains("editor.fg");
+    harness.assert_screen_contains("editor.bg");
+    harness.assert_screen_not_contains("No theme key recorded here.");
+    // With a key to open, the action row is offered.
+    harness.assert_screen_contains("Open in Theme Editor");
+}
+
+/// And it reads *the caret's* cell, not a fixed one: moving the caret onto a
+/// differently-styled cell changes what the popup reports.
+///
+/// Without this, an off-by-gutter-width column or a dropped viewport offset
+/// in `cursor_screen_cell` would still produce a popup and still pass.
+#[test]
+fn the_inspector_follows_the_caret_onto_a_different_cell() {
+    let mut harness =
+        EditorTestHarness::with_temp_project_and_config(100, 30, Default::default()).unwrap();
+    let file = harness.project_dir().unwrap().join("inspect.rs");
+    // `fn` is a keyword: the highlighter paints it from a syntax category,
+    // which the inspector reports as `Syntax: ...` where plain text is
+    // `Region: Cursor`.
+    fs::write(
+        &file,
+        "fn main() {}
+",
+    )
+    .unwrap();
+    harness.open_file(&file).unwrap();
+    harness.render().unwrap();
+
+    // Caret at the very start, on the `f` of `fn`.
+    open_inspector(&mut harness);
+    harness.assert_screen_contains("Theme Info");
+    let on_keyword = harness.screen_to_string();
+
+    // Dismiss, then put the caret on the blank line below the code, which no
+    // syntax category covers.
+    harness.send_key(KeyCode::Esc, KeyModifiers::NONE).unwrap();
+    harness.render().unwrap();
+    harness.assert_screen_not_contains("Theme Info");
+    harness.send_key(KeyCode::Down, KeyModifiers::NONE).unwrap();
+    harness.render().unwrap();
+
+    open_inspector(&mut harness);
+    harness.assert_screen_contains("Theme Info");
+    let on_blank = harness.screen_to_string();
+
+    assert_ne!(
+        on_keyword, on_blank,
+        "the popup reports the caret's cell, so it must differ between a \
+         highlighted keyword and an unstyled one"
+    );
+}
+
+/// **The caret has to be on screen for the popup to mean anything.**
+///
+/// `cursor_screen_position` counts rows from the viewport's top byte without
+/// clamping, so with the caret scrolled above the viewport it reports row 0 —
+/// the pane's first visible row, which is another line's cell entirely. The
+/// popup would then name keys the user reads as the caret's. Wheel-scrolling
+/// leaves the caret behind exactly this way, so the command says why instead.
+#[test]
+fn the_inspector_declines_when_the_caret_is_scrolled_out_of_view() {
+    let mut harness =
+        EditorTestHarness::with_temp_project_and_config(100, 12, Default::default()).unwrap();
+    let file = harness.project_dir().unwrap().join("long.txt");
+    let text: String = (0..200)
+        .map(|i| {
+            format!(
+                "line {i}
+"
+            )
+        })
+        .collect();
+    fs::write(&file, &text).unwrap();
+    harness.open_file(&file).unwrap();
+    harness.render().unwrap();
+
+    // The caret is on line 0. Wheel the viewport well past it without moving
+    // it, which is what `skip_ensure_visible` exists to allow.
+    for _ in 0..30 {
+        harness
+            .send_mouse(MouseEvent {
+                kind: MouseEventKind::ScrollDown,
+                column: 10,
+                row: 4,
+                modifiers: KeyModifiers::NONE,
+            })
+            .unwrap();
+    }
+    harness.render().unwrap();
+    harness.assert_screen_not_contains("line 0 ");
+
+    open_inspector(&mut harness);
+    harness.assert_screen_not_contains("Theme Info");
+    harness.assert_screen_contains("cursor must be visible");
+}
+
 #[test]
 fn any_key_closes_the_theme_inspector_over_a_buffer() {
     let mut harness = with_a_file();
@@ -89,6 +205,35 @@ fn ctrl_right_click_no_longer_opens_the_theme_inspector() {
             })
             .unwrap();
     }
+    harness.render().unwrap();
+    harness.assert_screen_not_contains("Theme Info");
+}
+
+/// **Pressing the binding twice.** The first thing a user does, and nothing
+/// pinned it: the layer declares `Dismiss { any_key }.passing_through()`, so
+/// the second press produces both a dismissal and the action out of one
+/// keystroke, and which of the two lands last is a matter of dispatch order.
+/// Whatever that order is, it must not leave the popup flickering or stuck —
+/// this records what it actually does so a change to the order is visible.
+#[test]
+fn pressing_the_binding_twice_leaves_the_inspector_in_a_defined_state() {
+    let mut harness = with_a_file();
+
+    open_inspector(&mut harness);
+    harness.assert_screen_contains("Theme Info");
+
+    open_inspector(&mut harness);
+    harness.assert_screen_contains("Theme Info");
+
+    // And a third press is the same: it is idempotent, not a toggle that
+    // happens to land on "open" every other time.
+    open_inspector(&mut harness);
+    harness.assert_screen_contains("Theme Info");
+
+    // An ordinary key still closes it.
+    harness
+        .send_key(KeyCode::Char('j'), KeyModifiers::NONE)
+        .unwrap();
     harness.render().unwrap();
     harness.assert_screen_not_contains("Theme Info");
 }

@@ -1,11 +1,17 @@
-//! Theme inspector: Ctrl+Right-Click shows which theme key(s) style a screen position.
+//! Theme inspector: which theme key(s) style the cell the caret sits on.
+//!
+//! Reached by the `show_theme_info_at_cursor` action (Ctrl+Alt+C in the
+//! default keymap, and in the command palette) for the popup, and by
+//! `inspect_theme_at_cursor` to skip the popup and open the theme editor.
+//! Both were once a Ctrl+Right-Click captured on the whole frame; see
+//! `show_theme_info_at_cursor` for why that is gone (#3932).
 
 use super::types::{ThemeInfoPopup, ThemeKeyInfo};
 use super::Editor;
 use crate::services::plugins::hooks::HookArgs;
 use crate::view::theme::color_to_rgb;
 use crate::view::theme::ThemeStyle;
-use anyhow::Result as AnyhowResult;
+use fresh_i18n::t;
 use ratatui::style::{Color, Style};
 
 /// Where the last frame's cells came from, by their theme provenance.
@@ -84,8 +90,12 @@ impl Editor {
         out
     }
 
-    /// Show the theme info popup at the given screen position (Ctrl+Right-Click).
-    pub(super) fn show_theme_info_popup(&mut self, col: u16, row: u16) -> AnyhowResult<()> {
+    /// Show the theme info popup for the cell at the given screen position.
+    ///
+    /// Infallible: a cell that recorded no theme key shows nothing rather
+    /// than erroring, which is what the `Result` this used to return always
+    /// said — every caller's `Err` arm was unreachable (Code Guidelines §9).
+    pub(super) fn show_theme_info_popup(&mut self, col: u16, row: u16) {
         if let Some(info) = self.resolve_theme_key_at(col, row) {
             // Dismiss any existing LSP hover popup to avoid overlapping popups
             self.active_window_mut().mouse_state.lsp_hover_state = None;
@@ -100,7 +110,6 @@ impl Editor {
                 info,
             });
         }
-        Ok(())
     }
 
     /// Fire the `theme_inspect_key` hook for the given key.
@@ -172,15 +181,33 @@ impl Editor {
             .buffer_tab_state()
             .viewport
             .clone();
+        // **The caret has to be on screen for a cell to be its cell.**
+        // `cursor_screen_position` counts rows from `top_byte` and does not
+        // clamp: with the caret scrolled *above* the viewport its loop breaks
+        // on the first iteration and reports row 0 — the pane's first visible
+        // row, which is some other line's cell — and below the viewport the
+        // row runs off the pane onto another split or the status bar. Wheel
+        // scrolling leaves the caret behind exactly this way. Answering with
+        // the wrong cell was survivable while this only fired a hook; it is
+        // not once a popup names the keys and the user reads them as the
+        // cell's (#3932).
+        if primary_cursor.position < viewport.top_byte() {
+            return None;
+        }
         let state = self.active_window_mut().buffers.get_mut(&active_buffer)?;
         let cursor_rel = viewport.cursor_screen_position(&mut state.buffer, &primary_cursor);
 
         let adjusted_rect =
             super::click_geometry::adjust_content_rect_for_compose(content_rect, compose_width);
-        Some((
+        let cell = (
             cursor_rel.0 + adjusted_rect.x + gutter_width,
             cursor_rel.1 + content_rect.y,
-        ))
+        );
+        // And below it, or off to the side: the arithmetic above is unsigned,
+        // so only the far edges can be overshot.
+        let within = cell.0 < adjusted_rect.x.saturating_add(adjusted_rect.width)
+            && cell.1 < content_rect.y.saturating_add(content_rect.height);
+        within.then_some(cell)
     }
 
     /// Inspect the theme key at the current cursor's screen position and open the theme editor.
@@ -207,11 +234,16 @@ impl Editor {
     /// belongs to the machinery users can rebind, and leaves the click to
     /// the pane.
     pub(super) fn show_theme_info_at_cursor(&mut self) {
-        let Some((col, row)) = self.cursor_screen_cell() else {
-            return;
-        };
-        if let Err(e) = self.show_theme_info_popup(col, row) {
-            tracing::warn!("theme inspect failed: {e}");
+        // **It says why when it cannot answer.** A pointer gesture told the
+        // user where they aimed; a keystroke that silently does nothing reads
+        // as a broken binding. The cell is unresolvable when the caret is
+        // scrolled out of view, or when the active pane is not showing the
+        // active buffer.
+        match self.cursor_screen_cell() {
+            Some((col, row)) => self.show_theme_info_popup(col, row),
+            None => self
+                .active_window_mut()
+                .set_status_message(t!("status.theme_info_needs_visible_cursor").to_string()),
         }
     }
 

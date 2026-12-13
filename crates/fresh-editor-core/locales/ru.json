@@ -2186,6 +2186,7 @@
   "status.tab_not_found": "Вкладка не найдена в текущем разделении",
   "status.terminal_mode_disabled": "Режим терминала отключён",
   "status.terminal_mode_enabled": "Режим терминала включён",
+  "status.theme_info_needs_visible_cursor": "Чтобы показать сведения о теме, курсор должен быть виден",
   "status.update_available": "Обновление: v%{version}",
   "status.warnings_cleared": "Предупреждения очищены",
   "stdin.display_name": "[stdin]",
