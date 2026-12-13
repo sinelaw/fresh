@@ -61,7 +61,7 @@ every platform: the `fresh` binary built with `--features gui` and named
 `fresh-gui`. Started under that name (argv[0], or `Fresh.app`'s executable),
 it opens a window without `--gui`; on Windows, `fresh-gui.exe` decides by
 whether it has a console. Its downloads and packages are all named
-`fresh-gui`: the Windows installer and portable zip, the macOS dmg/pkg and
+`fresh-gui`: the Windows installer and portable zip, the macOS dmg and
 Homebrew cask, the Linux AppImage and `fresh-gui-<target>.tar.xz`, the
 `fresh-gui` .deb and .rpm (`packaging/release-deb`, Cargo.toml's
 `generate-rpm` `gui` variant), the AUR `fresh-gui` / `fresh-gui-bin`, the
