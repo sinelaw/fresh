@@ -4051,6 +4051,50 @@ mod tests {
         );
     }
 
+    /// #3970: an edit made before a server's `initialize` answer has been
+    /// read here is shaped for the kind it is assumed to take until then —
+    /// ranges. A full-sync server's client drops those and records that its
+    /// copy has diverged, and the next edit has to replace the whole text, or
+    /// the server is left behind for as long as the session lasts. Nothing
+    /// waits for the answer here: the edit the user typed is not held up for
+    /// a server that may never answer at all.
+    #[test]
+    fn a_full_sync_server_left_behind_by_an_early_edit_catches_up() {
+        let (_dir, orch, s) = app(true);
+        let root = s.ws.root.clone();
+        std::fs::write(root.join("a.py"), "x = 1\n").unwrap();
+        let uri = |f: &str| path_to_file_uri(&root.join(f)).unwrap();
+        let caps = json!({"textDocumentSync": {"openClose": true, "change": 1, "save": true}});
+        let (c, _rx) = client(&orch);
+        assert!(s.lsp.start("python", &fake_lsp(caps)).is_some());
+        // Deliberately not waiting for what it offers: this is the edit that
+        // goes out before its answer has been read.
+        let a = orch.ask(&c, "doc.open", &json!({"path": "a.py"})).unwrap()["doc"]
+            .as_u64()
+            .unwrap();
+        let edit = |base: u64, text: &str| {
+            orch.ask(
+                &c,
+                "doc.edit",
+                &json!({"doc": a, "base": base, "ops": [{"t": "ins", "pos": 0, "text": [text]}]}),
+            )
+            .unwrap();
+        };
+        let held = || fake_command(&orch, &c, "fake.text", json!([uri("a.py")]));
+
+        edit(0, "# ");
+        // A request travels the same stream as the notifications, so its
+        // answer means the server has worked through everything sent before
+        // it — including the change its client may have had to drop.
+        held();
+        edit(1, "a\n");
+        assert_eq!(
+            held(),
+            json!("a\n# x = 1\n"),
+            "the server's copy must catch up with the document"
+        );
+    }
+
     #[test]
     fn language_servers_hear_of_the_files_the_workspace_changes() {
         let (_dir, orch, s) = app(true);

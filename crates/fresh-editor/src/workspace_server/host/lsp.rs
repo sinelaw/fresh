@@ -657,19 +657,17 @@ pub struct Server {
 /// for the whole document or whose copy diverged, and nothing rather than
 /// ranges a full-sync server would misread as the whole document (#3970).
 ///
-/// Until the server has answered `initialize` and that answer has been read
-/// here, what it takes is not known yet — and an edit made in that window
-/// cannot be put right afterwards, because the editor's repair pass
-/// (`resync_desynced_lsp_documents`) covers the servers it holds itself, not
-/// a workspace server's. So the whole document goes, which every sync kind
-/// reads correctly, rather than ranges that a full-sync server would misread
-/// as the whole document and that it would then be left holding.
+/// An edit shaped before the server's `initialize` answer has been read here
+/// goes out as ranges, because that is all its declared kind is known to be
+/// until then. A full-sync server's client drops those ranges and marks the
+/// document diverged, which this function reads on the next edit and repairs
+/// with the whole text — the same one-edit window the editor's own path has.
+/// Nothing here sends the whole document on the strength of not knowing yet:
+/// a server that never answers `initialize` would then have the whole
+/// document assembled for it on every keystroke, for good.
 ///
 /// `text_available`: the document's whole text is in hand to be sent.
 fn change_to_send(sh: &ServerHandle, path: &Path, text_available: bool) -> ChangeToSend {
-    if !sh.capabilities.initialized && text_available {
-        return ChangeToSend::FullText;
-    }
     decide_change_to_send(SyncState {
         server_sync: sh.capabilities.text_document_sync,
         desynced: sh.handle.needs_full_resync(path),
@@ -857,11 +855,13 @@ impl Server {
                 // is none to send — nothing (#3970).
                 let path = PathBuf::from(uri.path().as_str());
                 let sent = self.on_language_handles(&shared, |sh| {
-                    match change_to_send(sh, &path, full_text.is_some()) {
-                        ChangeToSend::Incremental => {
+                    match (change_to_send(sh, &path, full_text.is_some()), &full_text) {
+                        (ChangeToSend::Incremental, _) => {
                             sh.handle.did_change(uri.clone(), changes.clone())
                         }
-                        ChangeToSend::FullText => {
+                        // Only reachable with the text in hand: the decision
+                        // above is told whether there is any.
+                        (ChangeToSend::FullText, Some(text)) => {
                             if sh.handle.needs_full_resync(&path) {
                                 tracing::info!(
                                     "Resending the whole text of {} to '{}' after a dropped notification",
@@ -874,11 +874,28 @@ impl Server {
                                 vec![lsp_types::TextDocumentContentChangeEvent {
                                     range: None,
                                     range_length: None,
-                                    text: full_text.clone().unwrap_or_default(),
+                                    text: text.clone(),
                                 }],
                             )
                         }
-                        ChangeToSend::Skip => Ok(()),
+                        // The whole text is what it needed and the document
+                        // could not be read: it keeps the copy it has, and
+                        // the next edit tries again. Said out loud, because
+                        // from here on its diagnostics describe text the
+                        // buffer no longer holds.
+                        (ChangeToSend::FullText, None) | (ChangeToSend::Skip, _) => {
+                            if full_text.is_none() && sh.capabilities.text_document_sync
+                                == crate::services::lsp::sync_policy::ServerSync::Full
+                            {
+                                tracing::warn!(
+                                    "{} is out of step with '{}': it takes the whole document \
+                                     and this one could not be read",
+                                    uri.as_str(),
+                                    sh.name
+                                );
+                            }
+                            Ok(())
+                        }
                     }
                 });
                 if matches!(sent, Some(Ok(()))) {
