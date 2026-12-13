@@ -122,6 +122,9 @@ pub(super) struct SpanAccumulator {
     text: String,
     style: Style,
     first_source: Option<usize>,
+    /// Byte index in `text` where its last grapheme cluster begins — what
+    /// [`Self::extends_last_cluster`] measures a candidate against.
+    cluster_start: usize,
 }
 
 impl SpanAccumulator {
@@ -130,7 +133,24 @@ impl SpanAccumulator {
             text: String::new(),
             style: Style::default(),
             first_source: None,
+            cluster_start: 0,
         }
+    }
+
+    /// Whether `ch` belongs to the grapheme cluster the span already ends
+    /// with, rather than starting one of its own.
+    ///
+    /// ASCII never extends a cluster (`\r\n` is the one exception, and rows
+    /// carry no `\r`), so the common path answers without segmenting.
+    fn extends_last_cluster(&self, ch: char) -> bool {
+        use unicode_segmentation::UnicodeSegmentation;
+        if ch.is_ascii() || self.text.is_empty() {
+            return false;
+        }
+        // Only the last cluster can grow, so only it has to be re-segmented.
+        let mut probe = self.text[self.cluster_start..].to_string();
+        probe.push(ch);
+        probe.graphemes(true).count() == 1
     }
 
     /// Add a character. If the style matches, append to current span.
@@ -143,8 +163,18 @@ impl SpanAccumulator {
         spans: &mut Vec<Span<'static>>,
         map: &mut Vec<Option<usize>>,
     ) {
-        // If we have accumulated text and the style changed, flush first
-        if !self.text.is_empty() && style != self.style {
+        // **A grapheme cluster is never cut by a style run.** A span is what
+        // reaches the painter, and it measures and paints each span on its
+        // own: a base character in one span and the mark or variation
+        // selector that completes it in the next leaves the second a cluster
+        // of nothing but marks, which has no cell of its own and is dropped —
+        // the glyph loses its selector, the row loses the column that
+        // selector had widened it by, and everything after it is drawn and
+        // mapped one cell left (issue #3956). A continuation keeps the
+        // cluster's style, which is the base's: it is one glyph, so it can
+        // only have one.
+        let extends = self.extends_last_cluster(ch);
+        if !self.text.is_empty() && style != self.style && !extends {
             self.flush(spans, map);
         }
 
@@ -152,6 +182,9 @@ impl SpanAccumulator {
         if self.text.is_empty() {
             self.style = style;
             self.first_source = source;
+        }
+        if !extends {
+            self.cluster_start = self.text.len();
         }
 
         // Update map for this character's contribution to the visual
@@ -178,6 +211,7 @@ impl SpanAccumulator {
         if !self.text.is_empty() {
             spans.push(Span::styled(std::mem::take(&mut self.text), self.style));
             self.first_source = None;
+            self.cluster_start = 0;
         }
     }
 }
@@ -369,4 +403,84 @@ pub(super) fn compress_chars(chars: Vec<(char, Style)>) -> Vec<Span<'static>> {
 
     spans.push(Span::styled(current_text, current_style));
     spans
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Push each `(char, style, source)` through a [`SpanAccumulator`] and
+    /// return the spans and per-visual-column map it produced.
+    fn accumulate(cells: &[(char, Style, usize)]) -> (Vec<Span<'static>>, Vec<Option<usize>>) {
+        let mut acc = SpanAccumulator::new();
+        let mut spans = Vec::new();
+        let mut map = Vec::new();
+        for &(ch, style, source) in cells {
+            acc.push(ch, style, Some(source), &mut spans, &mut map);
+        }
+        acc.flush(&mut spans, &mut map);
+        (spans, map)
+    }
+
+    /// A style that applies to only part of a grapheme cluster must not cut
+    /// the cluster in two.
+    ///
+    /// A span is what reaches the painter, and it paints each span on its own:
+    /// `⚠` in one span and the `U+FE0F` that completes it in the next leaves
+    /// the second span a cluster of nothing but a selector, which has no cell
+    /// and is dropped — the glyph loses its emoji presentation, the row loses
+    /// the column that presentation widened it by, and the view map that the
+    /// caret is read off loses an entry (issue #3956). The editor does put a
+    /// different style on the selector: it shares the base's cell but records
+    /// the column *past* the cluster, which is what a column-keyed style (the
+    /// cursor's cell, a column ruler) matches on.
+    #[test]
+    fn a_style_change_inside_a_cluster_does_not_split_it() {
+        let plain = Style::default();
+        let other = Style::default().bg(ratatui::style::Color::Rgb(88, 88, 88));
+
+        // `ab` + `⚠️` + `cd`, with the selector and `c` carrying `other` —
+        // the shape the cursor's own cell produces.
+        let (spans, map) = accumulate(&[
+            ('a', plain, 0),
+            ('b', plain, 1),
+            ('\u{26A0}', plain, 2),
+            ('\u{FE0F}', other, 5),
+            ('c', other, 8),
+            ('d', plain, 9),
+        ]);
+
+        let text: String = spans.iter().map(|s| s.content.as_ref()).collect();
+        assert_eq!(text, "ab\u{26A0}\u{FE0F}cd", "no codepoint may be lost");
+        assert!(
+            spans.iter().any(|s| s.content.contains("\u{26A0}\u{FE0F}")),
+            "the cluster must stay inside one span, got {:?}",
+            spans.iter().map(|s| s.content.as_ref()).collect::<Vec<_>>()
+        );
+
+        // One map entry per visual column: `a`, `b`, the glyph's two cells,
+        // `c`, `d` — six columns, and the glyph's second cell belongs to the
+        // selector that widened it.
+        assert_eq!(
+            map,
+            vec![Some(0), Some(1), Some(2), Some(5), Some(8), Some(9)]
+        );
+    }
+
+    /// The control: a natively-wide emoji, which needs no selector, is one
+    /// codepoint and so cannot be split — and a style change between two
+    /// separate clusters still starts a new span.
+    #[test]
+    fn a_style_change_between_clusters_still_splits() {
+        let plain = Style::default();
+        let other = Style::default().bg(ratatui::style::Color::Rgb(88, 88, 88));
+
+        let (spans, map) = accumulate(&[('a', plain, 0), ('\u{1F600}', plain, 1), ('c', other, 5)]);
+
+        assert_eq!(
+            spans.iter().map(|s| s.content.as_ref()).collect::<Vec<_>>(),
+            vec!["a\u{1F600}", "c"]
+        );
+        assert_eq!(map, vec![Some(0), Some(1), Some(1), Some(5)]);
+    }
 }

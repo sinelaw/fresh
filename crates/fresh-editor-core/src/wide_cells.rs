@@ -1,0 +1,115 @@
+//! The last pass over a frame: a wide glyph's continuation cells are its own.
+//!
+//! A grapheme cluster two cells wide is painted into the first of them, and
+//! the cells after it are *continuation* cells — nothing of their own shows
+//! there, because the terminal drew the glyph over them when it advanced two
+//! columns. The byte stream a backend sends must therefore say nothing about
+//! them at all: a write aimed at a continuation cell arrives where the
+//! terminal's cursor actually is, which is past the glyph, so it lands on the
+//! cell *after* the cluster and pushes the rest of the row one column right.
+//!
+//! ratatui's own diff normally skips them for that reason, but it makes an
+//! exception for a cluster containing `U+FE0F`: terminals disagree about
+//! whether an emoji-presentation sequence is one cell or two, and the ones
+//! that draw it in one leave stale content in the cell after it, so the diff
+//! clears that cell explicitly. On a terminal that *does* give the sequence
+//! two columns — which is what this editor measures it at everywhere else —
+//! that clear is the write described above: `⚠️` came out as the glyph plus a
+//! blank, and every cell after it on the row was one column right of where
+//! the cursor, the column rulers and the next partial repaint expected it
+//! (issue #3956).
+//!
+//! [`reserve_wide_glyph_cells`] states the rule once, for every wide cluster
+//! rather than only that one case, by marking those cells
+//! [`skip`](ratatui::buffer::Cell::set_skip): the diff leaves them out and
+//! repositions the cursor for the next cell that is really there.
+
+use ratatui::buffer::Buffer;
+
+/// Mark the continuation cells of every wide glyph in `buf` as skipped, so no
+/// backend writes them.
+///
+/// Call this once per frame, after everything has been painted: a cell that is
+/// a continuation can only be known from the cluster beside it, and a later
+/// pass may have replaced either.
+pub fn reserve_wide_glyph_cells(buf: &mut Buffer) {
+    use unicode_width::UnicodeWidthStr;
+
+    let area = *buf.area();
+    for y in area.top()..area.bottom() {
+        let mut x = area.left();
+        while x < area.right() {
+            // A single-byte symbol is ASCII and never wide; checking the
+            // length first keeps the whole-frame walk off the width tables
+            // for the cells that are almost all of them.
+            let symbol = buf[(x, y)].symbol();
+            let width = match symbol.len() > 1 {
+                true => symbol.width() as u16,
+                false => 1,
+            };
+            for cx in (x + 1)..(x + width.max(1)).min(area.right()) {
+                buf[(cx, y)].set_skip(true);
+            }
+            x += width.max(1);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ratatui::layout::Rect;
+    use ratatui::style::Style;
+
+    fn row(cells: &str) -> Buffer {
+        let mut buf = Buffer::empty(Rect::new(0, 0, 12, 1));
+        buf.set_string(0, 0, cells, Style::default());
+        buf
+    }
+
+    /// The bytes a backend is handed must jump from a wide glyph to the next
+    /// cell that is really there. An emoji-presentation sequence used to be
+    /// the exception: its continuation cell was sent, and because a backend
+    /// writes a cell adjacent to the last one without repositioning, that
+    /// blank landed past the glyph and shifted the rest of the row (#3956).
+    #[test]
+    fn a_wide_glyphs_continuation_cell_is_not_sent() {
+        // The row the glyph is painted over: a repaint, which is when the
+        // continuation cell differs from what the terminal already shows and
+        // so becomes a candidate for being sent at all.
+        let previous = row("abXYZW");
+        let sent =
+            |b: &Buffer| -> Vec<u16> { previous.diff(b).iter().map(|&(x, _, _)| x).collect() };
+
+        // The behaviour being compensated for, stated so that a change in it
+        // is a failure here rather than a silent return of the bug: without
+        // the pass, the emoji-presentation sequence's continuation cell is
+        // sent, and the natively-wide glyphs' are not.
+        assert!(sent(&row("ab\u{26A0}\u{FE0F}cd")).contains(&3));
+        assert!(!sent(&row("ab\u{1F600}cd")).contains(&3));
+        assert!(!sent(&row("ab\u{4E2D}cd")).contains(&3));
+
+        for text in ["ab\u{26A0}\u{FE0F}cd", "ab\u{1F600}cd", "ab\u{4E2D}cd"] {
+            let mut next = row(text);
+            reserve_wide_glyph_cells(&mut next);
+            let sent = sent(&next);
+            assert!(
+                !sent.contains(&3),
+                "{text:?}: column 3 is the glyph's second cell and must not be sent, got {sent:?}"
+            );
+            // The glyph itself and the text after it still are.
+            assert!(sent.contains(&2), "{text:?}: the glyph, got {sent:?}");
+            assert!(sent.contains(&4), "{text:?}: the `c`, got {sent:?}");
+        }
+    }
+
+    /// Narrow text is untouched — every cell of it is still sent.
+    #[test]
+    fn narrow_cells_are_all_still_sent() {
+        let previous = row("ABCDEF");
+        let mut next = row("abcdef");
+        reserve_wide_glyph_cells(&mut next);
+        let sent: Vec<u16> = previous.diff(&next).iter().map(|&(x, _, _)| x).collect();
+        assert_eq!(sent, vec![0, 1, 2, 3, 4, 5]);
+    }
+}
