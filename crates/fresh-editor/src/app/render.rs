@@ -561,6 +561,7 @@ impl Editor {
                         content: line.content,
                         region: None,
                         table: None,
+                        block: None,
                     });
                 }
 
@@ -620,6 +621,23 @@ impl Editor {
                                 .is_some_and(|t| t.0 == line.byte_start)
                             {
                                 line.table = Some(structure.tables[next].1);
+                            }
+                        }
+                    }
+                    if !structure.blocks.is_empty() {
+                        let mut next = 0usize;
+                        for line in new_lines.iter_mut() {
+                            while next < structure.blocks.len()
+                                && structure.blocks[next].0 < line.byte_start
+                            {
+                                next += 1;
+                            }
+                            if structure
+                                .blocks
+                                .get(next)
+                                .is_some_and(|b| b.0 == line.byte_start)
+                            {
+                                line.block = Some(structure.blocks[next].1);
                             }
                         }
                     }

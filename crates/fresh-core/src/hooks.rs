@@ -732,7 +732,8 @@ pub enum HookArgs {
 /// A line's role in an embedded-language region — the classification the
 /// highlighting engine already makes per line while parsing (see
 /// `docs/internal/embedded-language-highlighting.md`). Markdown fenced code
-/// blocks and Vue `<script>`/`<style>` blocks are the current hosts.
+/// blocks, Typst raw blocks and Vue `<script>`/`<style>` blocks are the
+/// current hosts.
 ///
 /// This is the *only* answer to "am I inside a fence" that a plugin can trust:
 /// it is not derivable from a line's own text (a bare ``` is an opener or a
@@ -792,6 +793,37 @@ pub struct TableLine {
     pub last: bool,
 }
 
+/// The kind of a block the buffer's grammar keeps open across lines (see
+/// [`BlockLine`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum BlockKind {
+    /// A formula: Typst's `$ … $`.
+    Math,
+    /// Code: a call's argument list (`#figure(` … `)`), content blocks
+    /// among the arguments included (`caption: [ … ]`), or a code block
+    /// (`#{` … `}`).
+    Code,
+}
+
+/// A line's role in a block that runs over several lines: a Typst formula
+/// or a call whose arguments do.
+///
+/// The third of the per-line classifications the highlighting engine makes
+/// while parsing (with [`RegionLine`] and [`TableLine`]), for the same
+/// reason: whether a line is inside a `#figure(` opened ten lines up is not
+/// in the line's own text, and a plugin sees only the lines of its batch.
+/// `role` is the line's place in the block: `open` where it starts, `close`
+/// where it ends, `body` in between. A block that opens and closes on one
+/// line gives that line none; a line where one block ends and the next
+/// starts (`) #g(`) is the new block's `open` line. Where blocks nest, the
+/// outermost is reported.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+pub struct BlockLine {
+    pub kind: BlockKind,
+    pub role: RegionLine,
+}
+
 /// Information about a single line for the LinesChanged hook
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct LineInfo {
@@ -817,6 +849,12 @@ pub struct LineInfo {
     /// `TextMateEngine::structure_lines_in`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub table: Option<TableLine>,
+    /// This line's place in a block that runs over several lines (a Typst
+    /// formula or call), when the buffer's grammar keeps such blocks and the
+    /// engine could resolve the line's state. Absent for ordinary lines and
+    /// when the state is *unknown*, like `region`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub block: Option<BlockLine>,
 }
 
 /// Location information for LSP references

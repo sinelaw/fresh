@@ -3476,6 +3476,12 @@ export class EditorPlugins {
         const { cw, lh } = ed.metrics();
         return { width: Math.floor(innerWidth / cw), height: Math.floor(innerHeight / lh) };
       },
+      // A page shows a picture as an image, in pixels, never in half blocks.
+      terminalDrawsPixels: () => true,
+      // The themes are the server's, read here only as the page's colours
+      // (`theme.get`, answered later): none to give at once, and a caller
+      // takes its own default for a theme it can't read.
+      getThemeData: () => null,
 
       // ---------------------------------------------------------- virtual lines
       addVirtualLine: (bufferId, position, text, options, above, namespace, priority) => {
