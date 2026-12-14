@@ -439,8 +439,38 @@ pub fn pane_row(
 ) -> PaneRow {
     let mut row = PaneRow::default();
     let mut col = 0usize;
+    // **A cell's width is the distance to the next one's column**, as the
+    // view pipeline recorded them: it advances once per grapheme cluster, by
+    // the cluster's width, so the whole width lands on a cluster's first
+    // codepoint and 0 on the rest. Summing `char_width` per codepoint instead
+    // measured a base plus `U+FE0F` at one column where the renderer paints
+    // two, so every cell after one was a column left of where the pane's own
+    // renderer put it, and the cursor and selection marks landed on the wrong
+    // character — the composite and remote path's share of issue #3956.
+    // `cells.rs` reads the same columns for the same reason (#1577).
+    let total = view_line.visual_width();
+    let width_of = |char_idx: usize, ch: char| -> usize {
+        match view_line.char_visual_cols.get(char_idx) {
+            Some(&here) => view_line
+                .char_visual_cols
+                .get(char_idx + 1)
+                .copied()
+                .unwrap_or(total)
+                .saturating_sub(here),
+            // A `ViewLine` built without the per-character columns (a
+            // synthesized row) has only the codepoint to go on.
+            None => char_width(ch),
+        }
+    };
     for (char_idx, ch) in view_line.text.chars().enumerate() {
-        let cw = char_width(ch);
+        // The pipeline gives a row's own line ending a column, because it is
+        // where a caret at the end of the line goes; it draws nothing, so a
+        // pane row does not count it, as the terminal renderer's cell pass
+        // does not either.
+        let cw = match ch {
+            '\n' | '\r' => 0,
+            _ => width_of(char_idx, ch),
+        };
         // Skip characters before left_column
         if col < left_column {
             col += cw;
@@ -449,15 +479,22 @@ pub fn pane_row(
         if row.rendered >= max_width {
             break;
         }
+        // **A cell with no width of its own carries no mark.** The marks say
+        // which cell is under the cursor or in the selection, and a cluster's
+        // continuation codepoint shares its base's cell: the pipeline records
+        // it at the column *past* the cluster, so testing that column marked
+        // the glyph as well as the character after it.
+        let marked = cw > 0;
         row.cells.push(PaneCell {
             ch,
             width: cw,
             source_byte: view_line.char_source_bytes.get(char_idx).and_then(|b| *b),
             changed: inline_ranges.iter().any(|r| r.contains(&char_idx)),
-            selected: selection_cols
-                .map(|(start, end)| col >= start && col < end)
-                .unwrap_or(false),
-            cursor: show_cursor && col == cursor_column,
+            selected: marked
+                && selection_cols
+                    .map(|(start, end)| col >= start && col < end)
+                    .unwrap_or(false),
+            cursor: marked && show_cursor && col == cursor_column,
         });
         col += cw;
         row.rendered += cw;
@@ -582,6 +619,72 @@ mod tests {
         assert_eq!(layout.pane_at(39), 0);
         assert_eq!(layout.pane_at(40), 0, "the separator is the left pane's");
         assert_eq!(layout.pane_at(41), 1);
+    }
+
+    /// One `ViewLine` for `text`, laid out as the view pipeline lays a
+    /// pane's line out.
+    fn view_line_of(text: &str) -> ViewLine {
+        use fresh_core::api::{ViewTokenWire, ViewTokenWireKind};
+        let tokens = vec![ViewTokenWire {
+            source_offset: Some(0),
+            kind: ViewTokenWireKind::Text(text.to_string()),
+            style: None,
+        }];
+        ViewLineIterator::new(&tokens, false, true, 4, true)
+            .next()
+            .expect("one line")
+    }
+
+    /// The column each cell of a pane row sits at, and what is drawn there.
+    fn columns(row: &PaneRow) -> Vec<(usize, char)> {
+        let mut out = Vec::new();
+        let mut col = 0;
+        for cell in &row.cells {
+            if cell.width > 0 {
+                out.push((col, cell.ch));
+            }
+            col += cell.width;
+        }
+        out
+    }
+
+    /// A composite pane lays its cells out in the columns the renderer
+    /// paints them in, so a base character followed by `U+FE0F` takes the two
+    /// columns it is drawn in. Measuring per codepoint gave it one, which put
+    /// every cell after it a column left and marked the cursor and the
+    /// selection on the wrong character (issue #3956). The natively-wide
+    /// `U+1F600` is the control.
+    #[test]
+    fn a_pane_row_lays_an_emoji_presentation_sequence_out_in_two_columns() {
+        for (text, glyph) in [
+            ("ab\u{26A0}\u{FE0F}cd", '\u{26A0}'),
+            ("ab\u{1F600}cd", '\u{1F600}'),
+        ] {
+            let line = view_line_of(text);
+            // Cursor on content column 4, which is the `c`.
+            let row = pane_row(&line, 0, 20, true, 4, &[], Some((4, 5)));
+
+            assert_eq!(
+                columns(&row),
+                vec![(0, 'a'), (1, 'b'), (2, glyph), (4, 'c'), (5, 'd')],
+                "{text:?}"
+            );
+            let marked: Vec<char> = row
+                .cells
+                .iter()
+                .filter(|c| c.cursor)
+                .map(|c| c.ch)
+                .collect();
+            assert_eq!(marked, vec!['c'], "{text:?}: the cursor's own cell");
+            let selected: Vec<char> = row
+                .cells
+                .iter()
+                .filter(|c| c.selected)
+                .map(|c| c.ch)
+                .collect();
+            assert_eq!(selected, vec!['c'], "{text:?}: the selected cell");
+            assert_eq!(row.rendered, line.visual_width(), "{text:?}");
+        }
     }
 
     #[test]
