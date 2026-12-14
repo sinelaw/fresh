@@ -148,7 +148,6 @@ impl SpanAccumulator {
     /// character and every Prepend character is followed by a non-ASCII digit.
     /// So the common path answers without segmenting.
     fn extends_last_cluster(&mut self, ch: char) -> bool {
-        use unicode_segmentation::UnicodeSegmentation;
         if ch.is_ascii() || self.text.is_empty() {
             return false;
         }
@@ -157,7 +156,8 @@ impl SpanAccumulator {
         // buffer: the string already holds the capacity, so asking does not
         // allocate once per character of a non-ASCII row.
         self.text.push(ch);
-        let extends = self.text[self.cluster_start..].graphemes(true).count() == 1;
+        let extends =
+            crate::primitives::grapheme::grapheme_count(&self.text[self.cluster_start..]) == 1;
         self.text.pop();
         extends
     }
