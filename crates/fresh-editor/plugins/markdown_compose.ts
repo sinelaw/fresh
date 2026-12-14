@@ -14,6 +14,7 @@ import {
 } from "./markdown_compose/lines.ts";
 import { abcMarks, abcTranslation } from "./markdown_compose/abc.ts";
 import { createTrustNotice, type NoticeLine } from "./markdown_compose/trust.ts";
+import { type Needed, programHelp, programPopup } from "./markdown_compose/install.ts";
 import { createTypstDialect } from "./markdown_compose/typst.ts";
 import type {
   Dialect, InlineSpan, LineInfoLike, ListLineInfo, ParsedBlock, QuoteRun, RegionLine, TableLine, TextRange,
@@ -317,7 +318,7 @@ const TYPST: Dialect = createTypstDialect({
 const DIALECTS: Dialect[] = [MARKDOWN, TYPST];
 
 // The notice at the top of a document whose blocks wait for the folder to be
-// trusted (see markdown_compose/trust.ts).
+// trusted, or for programs to be installed (see markdown_compose/trust.ts).
 const trustNotice = createTrustNotice({
   dialectOf: (bufferId) => dialectOf(bufferId),
   isComposing: (bufferId) => isComposingInAnySplit(bufferId),
@@ -327,6 +328,9 @@ const trustNotice = createTrustNotice({
     const waiting = toolWaitingForTrust(lang);
     return waiting ? commandName(waiting.tool.command) : null;
   },
+  missingCommands: (lang) => missingPrograms(lang).filter((p) => !hiddenPrograms().has(p)),
+  probe: (langs) => probeLanguages(langs),
+  openInstallHelp: (bufferId) => void showInstallHelp(bufferId, true),
   frame: (measure, label, text, link) => noticeFrame(measure, label, text, link),
 });
 
@@ -653,8 +657,9 @@ function markdownDisplayMathBlocks(lines: LineInfoLike[]): Array<[number, number
 // Drawing is synchronous and a command is not, so a block shows its source
 // the first time it is seen while the command runs; the output is cached by
 // tool, width and text, and the lines are redrawn when it arrives. A command
-// that cannot be started is noted once and not retried this session (the
-// status bar says what to install when no other tool draws the language).
+// that cannot be started is noted once and not retried this session (when no
+// other tool draws the language, the notice at the top of the document names
+// it, with install help: see "What to install").
 
 /** A program that draws a block, from `renderer_tools`.
  *
@@ -1058,13 +1063,18 @@ function toolsFor(lang: string): NamedTool[] {
 
 /** `toolsFor`, whether or not the folder is trusted: what would draw `lang`. */
 function configuredTools(lang: string): NamedTool[] {
+  return listedTools(lang).filter((t) => !toolCommands(t.tool).some((c) => unavailableCommands.has(c)));
+}
+
+/** The tools on `lang`'s list that the terminal has what they require for,
+ * whether or not their programs could be run. */
+function listedTools(lang: string): NamedTool[] {
   const { tools, languages } = toolTable();
   const out: NamedTool[] = [];
   for (const name of languages.get(lang.toLowerCase()) ?? []) {
     const tool = tools.get(name);
     if (!tool) continue;
     if (!tool.requires.every((c) => CAPABILITIES[c]?.() === true)) continue;
-    if (toolCommands(tool).some((c) => unavailableCommands.has(c))) continue;
     out.push({ name, tool });
   }
   return out;
@@ -1226,21 +1236,271 @@ function toolName(lang: string): string {
 
 /** A tool's command could not be run at all (missing, or refused by
  * Workspace Trust): it isn't run again until `retryUnavailableCommands` lets
- * it, the language's next tool draws instead, and when none does the status
- * bar says what to install. */
+ * it, the language's next tool draws instead, and when none does the notice
+ * at the top of the document, and the status bar, say what to install. */
 function noteNotRun(lang: string, command: string, reason: string): void {
+  const added = !unavailableCommands.has(command);
   unavailableCommands.add(command);
   editor.debug(`markdown_compose: ${command} not run (${reason})`);
+  if (added) redrawNotices();
   if (toolsFor(lang).length > 0) return;
   // Named as the frame names it: a long path would push what went wrong off
   // the end of the status bar (the debug log has the whole path).
   const name = commandName(command);
-  editor.setStatus(
-    /os error 2\b|not found|cannot find/i.test(reason)
-      ? editor.t("status.no_renderer", { command: name, lang })
-      : `${name}: ${reason}`,
-  );
+  // A program that isn't there: said once for all of them, after the
+  // blocks drawn together have all tried theirs. A kept-running program
+  // that isn't installed says only that it did not start: whether it is
+  // there is asked of the program itself.
+  if (/os error 2\b|not found|cannot find/i.test(reason)) {
+    notFoundForStatus.add(name);
+    scheduleNotFoundStatus();
+  } else if (programHelp(command)) {
+    void probeCommand(command).then((there) => {
+      if (there === false) {
+        notFoundForStatus.add(name);
+        scheduleNotFoundStatus();
+      } else {
+        editor.setStatus(`${name}: ${reason}`);
+      }
+    });
+  } else {
+    editor.setStatus(`${name}: ${reason}`);
+  }
 }
+
+/** Programs found missing since the status bar last said so. */
+const notFoundForStatus = new Set<string>();
+let notFoundStatusTimer = 0;
+
+/** Say on the status bar, once the blocks drawn together have tried their
+ * tools, which programs are missing: one message for all of them, which
+ * one message per program would overwrite. */
+function scheduleNotFoundStatus(): void {
+  const timer = ++notFoundStatusTimer;
+  void editor.delay(150).then(() => {
+    if (timer !== notFoundStatusTimer) return;
+    // Not for the programs the user asked not to be told about.
+    const hidden = hiddenPrograms();
+    const programs = [...notFoundForStatus].filter((p) => !hidden.has(p)).sort();
+    notFoundForStatus.clear();
+    if (programs.length === 0) return;
+    editor.setStatus(editor.t("status.not_installed", { programs: programs.join(", ") }));
+  });
+}
+
+/** Draw again the notices of the composed buffers: what they name changed. */
+function redrawNotices(): void {
+  for (const b of editor.listBuffers()) {
+    if (isComposingInAnySplit(b.id)) editor.refreshLines(b.id);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// What to install
+//
+// A language whose tools' programs could not be run is shown as written, and
+// the notice at the top of the document (`trust.ts`) names the programs, with
+// a link to the install help (`install.ts`). Whether a program is installed
+// is found by running it, as a block's drawing would, or, for the programs
+// the built-in tools run, by starting it with `--version` as soon as a
+// document uses it: so the notice names them before their blocks are
+// scrolled to. A user's own command is only ever run on blocks, as they set
+// it up.
+
+/** Programs a probe started: there, and not asked again. */
+const presentCommands = new Set<string>();
+/** Probes running, by command. */
+const probes = new Map<string, Promise<boolean | null>>();
+/** A probe still running after this long: the program is there. */
+const PROBE_TIMEOUT_MS = 5000;
+
+/** Whether `command` is installed, asked of the program itself (started with
+ * `--version`); null when it can't be asked (a program with no install help,
+ * or a folder not trusted). A program not there joins the unavailable ones;
+ * one that is leaves them. */
+function probeCommand(command: string): Promise<boolean | null> {
+  if (!programHelp(command) || !toolsMayRun()) return Promise.resolve(null);
+  if (presentCommands.has(command)) return Promise.resolve(true);
+  const running = probes.get(command);
+  if (running) return running;
+  const probe = (async (): Promise<boolean> => {
+    let there: boolean;
+    try {
+      const handle = editor.spawnHostProcess(command, ["--version"]);
+      const done = await Promise.race([handle.result, editor.delay(PROBE_TIMEOUT_MS).then(() => null)]);
+      if (done === null) void handle.kill();
+      there = done === null || done.exit_code !== -1;
+    } catch {
+      there = false;
+    }
+    probes.delete(command);
+    const was = unavailableCommands.has(command);
+    if (there) {
+      presentCommands.add(command);
+      unavailableCommands.delete(command);
+    } else {
+      unavailableCommands.add(command);
+    }
+    if (was !== !there) redrawNotices();
+    return there;
+  })();
+  probes.set(command, probe);
+  return probe;
+}
+
+/** Ask of the programs `langs`' tools run whether they are installed. */
+async function probeLanguages(langs: string[]): Promise<void> {
+  const commands = new Set(langs.flatMap((lang) => listedTools(lang).flatMap((t) => toolCommands(t.tool))));
+  await Promise.all([...commands].map((c) => probeCommand(c)));
+}
+
+/** The programs, by name, that `lang` has none of its tools for because
+ * they could not be run: empty when some tool can draw it, or the folder
+ * isn't trusted (nothing runs, so nothing is known missing). */
+function missingPrograms(lang: string): string[] {
+  if (!toolsMayRun()) return [];
+  const listed = listedTools(lang).filter((t) => t.tool.output !== "kitty");
+  if (listed.length === 0 || configuredTools(lang).some((t) => t.tool.output !== "kitty")) return [];
+  const names = listed.flatMap((t) => toolCommands(t.tool).filter((c) => unavailableCommands.has(c)).map(commandName));
+  return [...new Set(names)];
+}
+
+/** The programs the user asked the notice not to name. */
+const HIDDEN_PROGRAMS_KEY = "hidden_programs";
+function hiddenPrograms(): Set<string> {
+  const v = editor.getGlobalState(HIDDEN_PROGRAMS_KEY);
+  return new Set(Array.isArray(v) ? v.filter((p): p is string => typeof p === "string") : []);
+}
+
+const INSTALL_POPUP_ID = "markdown-compose-install";
+/** What the open install popup's rows do: the programs listed (`needed`),
+ * and, in one program's popup, which one and what its rows copy. */
+let installPopupState: { needed: Needed[]; untrusted: boolean; program?: Needed; copies?: string[] } | null = null;
+
+/** The languages of the blocks in a buffer's whole text. */
+async function bufferLanguages(bufferId: number): Promise<string[]> {
+  const info = editor.getBufferInfo(bufferId);
+  const dialect = info ? dialectForPath(info.path) : null;
+  if (!dialect) return [];
+  const text = await editor.getBufferText(bufferId, 0, prescanByteLimit());
+  return dialect.drawnLanguages(text);
+}
+
+/** The install help for a buffer's blocks: the programs they need that are
+ * not installed (`fromNotice`: those its notice names). Asked for from the
+ * palette, it says so too when nothing is missing, and what would run once
+ * the folder is trusted. One program goes straight to its own popup. */
+async function showInstallHelp(bufferId: number, fromNotice: boolean): Promise<void> {
+  const langs = await bufferLanguages(bufferId);
+  if (toolsMayRun()) await probeLanguages(langs);
+  const byProgram = new Map<string, string[]>();
+  const add = (program: string, lang: string) => {
+    const list = byProgram.get(program) ?? [];
+    if (!list.includes(lang)) list.push(lang);
+    byProgram.set(program, list);
+  };
+  const hidden = hiddenPrograms();
+  const untrusted = !toolsMayRun();
+  for (const lang of langs) {
+    if (!untrusted) {
+      for (const p of missingPrograms(lang)) if (!fromNotice || !hidden.has(p)) add(p, lang);
+    } else {
+      // Not trusted: nothing has been run, so the programs that would be.
+      for (const t of listedTools(lang)) {
+        if (t.tool.output === "kitty") continue;
+        for (const c of toolCommands(t.tool)) add(commandName(c), lang);
+      }
+    }
+  }
+  const needed: Needed[] = [...byProgram].map(([program, languages]) => ({ program, languages }));
+  if (needed.length === 0) {
+    editor.setStatus(editor.t(langs.length > 0 ? "install.none_missing" : "install.no_blocks"));
+    return;
+  }
+  if (needed.length === 1 && !untrusted) showProgramHelp(needed, false, needed[0]);
+  else showProgramList(needed, untrusted);
+}
+
+/** The popup listing the programs: a row each, which opens its own. */
+function showProgramList(needed: Needed[], untrusted: boolean): void {
+  const actions = needed.map((n, i) => ({ id: `program:${i}`, label: `${n.program} — ${n.languages.join(", ")}` }));
+  if (!untrusted) {
+    const hidden = hiddenPrograms();
+    const shown = needed.filter((n) => !hidden.has(n.program)).map((n) => n.program);
+    const quiet = needed.filter((n) => hidden.has(n.program)).map((n) => n.program);
+    if (shown.length > 0) actions.push({ id: "hide", label: editor.t("install.hide", { programs: shown.join(", ") }) });
+    if (quiet.length > 0) actions.push({ id: "unhide", label: editor.t("install.unhide", { programs: quiet.join(", ") }) });
+  }
+  actions.push({ id: "dismiss", label: editor.t("install.dismiss") });
+  installPopupState = { needed, untrusted };
+  editor.showActionPopup({
+    id: INSTALL_POPUP_ID,
+    title: editor.t(untrusted ? "install.title_untrusted" : "install.title"),
+    message: untrusted ? editor.t("install.untrusted") : editor.t("install.choose") + " " + editor.t("install.after"),
+    actions,
+  });
+}
+
+/** The popup for one program: rows that copy the commands installing it. */
+function showProgramHelp(needed: Needed[], untrusted: boolean, program: Needed): void {
+  const { message, actions, copies } = programPopup(program);
+  const rows = [...actions];
+  if (needed.length > 1) rows.push({ id: "back", label: editor.t("install.back") });
+  else if (!untrusted) {
+    const quiet = hiddenPrograms().has(program.program);
+    rows.push({
+      id: quiet ? "unhide" : "hide",
+      label: editor.t(quiet ? "install.unhide" : "install.hide", { programs: program.program }),
+    });
+  }
+  rows.push({ id: "dismiss", label: editor.t("install.dismiss") });
+  installPopupState = { needed, untrusted, program, copies };
+  editor.showActionPopup({
+    id: INSTALL_POPUP_ID,
+    title: editor.t("install.program_title", { program: program.program }),
+    // Said in the list, when there is one: a popup is a few rows high.
+    message: needed.length > 1 ? message : message + "\n\n" + editor.t("install.after"),
+    actions: rows,
+  });
+}
+
+editor.on("action_popup_result", (data) => {
+  if (data.popup_id !== INSTALL_POPUP_ID || !installPopupState) return;
+  const state = installPopupState;
+  installPopupState = null;
+  const id = data.action_id;
+  if (id.startsWith("program:")) {
+    const program = state.needed[Number(id.slice("program:".length))];
+    if (program) showProgramHelp(state.needed, state.untrusted, program);
+  } else if (id.startsWith("copy:")) {
+    const value = state.copies?.[Number(id.slice("copy:".length))];
+    if (value !== undefined) {
+      editor.setClipboard(value);
+      editor.setStatus(editor.t("install.copied", { command: value }));
+    }
+  } else if (id === "back") {
+    showProgramList(state.needed, state.untrusted);
+  } else if (id === "hide" || id === "unhide") {
+    const hidden = hiddenPrograms();
+    for (const n of state.program ? [state.program] : state.needed) {
+      if (id === "hide") hidden.add(n.program);
+      else hidden.delete(n.program);
+    }
+    editor.setGlobalState(HIDDEN_PROGRAMS_KEY, [...hidden].sort());
+    redrawNotices();
+  }
+});
+
+function markdownInstallHelp(): void {
+  const bufferId = editor.getActiveBufferId();
+  const info = editor.getBufferInfo(bufferId);
+  if (!info || !isComposableFile(info.path)) {
+    editor.setStatus(editor.t("status.not_markdown_file"));
+    return;
+  }
+  void showInstallHelp(bufferId, false);
+}
+registerHandler("markdownInstallHelp", markdownInstallHelp);
 
 /** Whether `lang` has a tool after `t` that could draw it instead. */
 function hasLaterTool(lang: string, t: NamedTool): boolean {
@@ -1297,9 +1557,18 @@ const EXTERNAL_CACHE_LIMIT = 500;
  * up without restarting the editor. */
 const unavailableCommands = new Set<string>();
 
-/** Forget which commands could not be run, so the next drawing tries them. */
+/** Forget which commands could not be run, so the next drawing tries them.
+ * A program with install help is asked again instead (`probeCommand`), and
+ * kept unavailable until it answers: its notice doesn't come and go. */
 function retryUnavailableCommands(): void {
-  unavailableCommands.clear();
+  for (const command of [...unavailableCommands]) {
+    if (programHelp(command) && toolsMayRun()) {
+      presentCommands.delete(command);
+      void probeCommand(command);
+    } else {
+      unavailableCommands.delete(command);
+    }
+  }
 }
 
 /** At most this many tools run at once; more wait for a later redraw. */
@@ -7319,6 +7588,13 @@ editor.registerCommand(
   "%cmd.toggle_dual",
   "%cmd.toggle_dual_desc",
   "markdownToggleDual",
+  null
+);
+
+editor.registerCommand(
+  "%cmd.install_help",
+  "%cmd.install_help_desc",
+  "markdownInstallHelp",
   null
 );
 

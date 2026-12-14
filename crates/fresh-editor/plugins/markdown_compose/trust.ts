@@ -1,14 +1,18 @@
 /**
- * The notice at the top of a composed document whose blocks wait for the
- * folder to be trusted: no program draws or checks a block until the user
- * trusts the folder themselves, and until then the blocks show as their
- * text. One notice says so for the whole document, in either dialect,
- * rather than one under each block: a frame above the first line naming
- * the programs that wait, with a link that opens Workspace Trust.
+ * The notice at the top of a composed document whose blocks are shown as
+ * their text because a program can't draw them. It says one of two things:
  *
- * What waits is read from the whole text (the dialect's `drawnLanguages`),
- * since the lines a batch draws are only some of the document. It is read
- * only while tools may not run.
+ *   * The folder isn't trusted: no program draws or checks a block until
+ *     the user trusts the folder themselves. The frame names the programs
+ *     that wait, with a link that opens Workspace Trust.
+ *   * The folder is trusted, but a language's programs are not installed
+ *     (none of its tools could be run). The frame names the programs, with
+ *     a link that opens the install help (see `install.ts`).
+ *
+ * One notice says so for the whole document, in either dialect, rather
+ * than one under each block. What its blocks are is read from the whole
+ * text (the dialect's `drawnLanguages`), since the lines a batch draws are
+ * only some of the document.
  */
 
 import type { Dialect } from "./types.ts";
@@ -19,6 +23,9 @@ const TRUST_NS = "md-trust";
 /** The words in the notice that open Workspace Trust, as the command
  * palette names it. */
 const TRUST_LINK = "Workspace Trust…";
+
+/** The words in the notice that open the install help. */
+const INSTALL_LINK = "Install help…";
 
 /** How long typing settles before the document is read again. */
 const TRUST_READ_SETTLE_MS = 400;
@@ -41,6 +48,15 @@ export interface TrustHost {
   /** The program that would draw or check `lang` in a trusted folder, by
    * its name, or null when none would. */
   waitingCommand(lang: string): string | null;
+  /** In a trusted folder: the programs, by name, that `lang` has none of
+   * its tools for because they could not be run (not installed), less the
+   * ones the user asked not to be told about. Empty when `lang` is drawn. */
+  missingCommands(lang: string): string[];
+  /** Find out which of the programs `langs` would use are installed (the
+   * notice is redrawn once that's known). */
+  probe(langs: string[]): Promise<void>;
+  /** Open the install help for a buffer's missing programs. */
+  openInstallHelp(bufferId: number): void;
   /** A frame as wide as a page `measure` columns wide, titled `label`, with
    * `text` wrapped in it and then `link` on a row of its own, shown as a
    * link. */
@@ -48,19 +64,21 @@ export interface TrustHost {
 }
 
 export interface TrustNotice {
-  /** Read a buffer's text again for what waits, and redraw on a change. */
+  /** Read a buffer's text again for its blocks' languages, and redraw on a change. */
   refresh(bufferId: number): Promise<void>;
   /** After an edit: read again once typing settles. */
   afterEdit(bufferId: number): Promise<void>;
   /** Draw the notice above the buffer's first line, or take it away, for
    * a batch that starts there. */
   draw(bufferId: number, measure: number): void;
-  /** A click: on the notice's link, open Workspace Trust. */
+  /** A click: on the notice's link, open Workspace Trust or the install help. */
   click(ev: MouseClickHookArgs): Promise<void>;
   /** Take the notice off a buffer no longer composed. */
   clear(bufferId: number): void;
   /** Forget a buffer (closed). */
   forget(bufferId: number): void;
+  /** The languages of a buffer's blocks, as last read. */
+  languagesOf(bufferId: number): string[];
 }
 
 export function createTrustNotice(host: TrustHost): TrustNotice {
@@ -70,10 +88,6 @@ export function createTrustNotice(host: TrustHost): TrustNotice {
   const shown = new Set<number>();
 
   async function refresh(bufferId: number): Promise<void> {
-    if (host.toolsMayRun()) {
-      languages.delete(bufferId);
-      return;
-    }
     const editor = getEditor();
     try {
       // Compose is turned on by a command, which the editor's state shows
@@ -82,22 +96,45 @@ export function createTrustNotice(host: TrustHost): TrustNotice {
       await editor.flush();
       if (!editor.getBufferInfo(bufferId) || !host.isComposing(bufferId)) return;
       const text = await editor.getBufferText(bufferId, 0, host.byteLimit());
-      const read = host.dialectOf(bufferId).drawnLanguages(text).join(" ");
-      if (languages.get(bufferId) === read) return;
+      const langs = host.dialectOf(bufferId).drawnLanguages(text);
+      const read = langs.join(" ");
+      const changed = languages.get(bufferId) !== read;
       languages.set(bufferId, read);
-      editor.refreshLines(bufferId);
+      if (changed) editor.refreshLines(bufferId);
+      // Which of their programs are installed: the probe redraws what it
+      // finds missing.
+      if (host.toolsMayRun()) await host.probe(langs);
     } catch (e) {
       editor.debug(`Blocks waiting for trust not read for buffer ${bufferId}: ${e}`);
     }
   }
 
-  /** The programs that would run on a buffer's blocks, each once. */
-  function waiting(bufferId: number): string[] {
-    if (host.toolsMayRun()) return [];
-    const langs = (languages.get(bufferId) ?? "").split(" ").filter((l) => l !== "");
-    const commands = langs.map((lang) => host.waitingCommand(lang)).filter((c): c is string => c !== null);
-    return [...new Set(commands)];
+  function languagesOf(bufferId: number): string[] {
+    return (languages.get(bufferId) ?? "").split(" ").filter((l) => l !== "");
   }
+
+  /** What the notice says for a buffer, if anything: the programs that
+   * wait for trust, or, in a trusted folder, the programs not installed
+   * and the languages shown as written for want of them, each once. */
+  function waiting(bufferId: number): { trust: boolean; commands: string[]; langs: string[] } {
+    const langs = languagesOf(bufferId);
+    if (!host.toolsMayRun()) {
+      const commands = langs.map((lang) => host.waitingCommand(lang)).filter((c): c is string => c !== null);
+      return { trust: true, commands: [...new Set(commands)], langs: [] };
+    }
+    const commands: string[] = [];
+    const missing: string[] = [];
+    for (const lang of langs) {
+      const these = host.missingCommands(lang);
+      if (these.length === 0) continue;
+      missing.push(lang);
+      commands.push(...these);
+    }
+    return { trust: false, commands: [...new Set(commands)], langs: missing };
+  }
+
+  /** Which notice is on a buffer, for a click. */
+  const shownKind = new Map<number, "trust" | "install">();
 
   return {
     refresh,
@@ -113,19 +150,24 @@ export function createTrustNotice(host: TrustHost): TrustNotice {
       const editor = getEditor();
       editor.clearVirtualLinesInRange(bufferId, TRUST_NS, 0, 1);
       shown.delete(bufferId);
+      shownKind.delete(bufferId);
       // Drawn before the buffer was read (or the read found it not composed
       // yet): read it now; the notice comes with the redraw.
-      if (!host.toolsMayRun() && !languages.has(bufferId)) void refresh(bufferId);
-      const commands = waiting(bufferId);
+      if (!languages.has(bufferId)) void refresh(bufferId);
+      const { trust, commands, langs } = waiting(bufferId);
       if (commands.length === 0) return;
-      const lines = [
-        ...host.frame(measure, commands.join(", "), editor.t("trust.notice"), TRUST_LINK),
-        { text: "", options: {} },
-      ];
+      const frame = trust
+        ? host.frame(measure, commands.join(", "), editor.t("trust.notice"), TRUST_LINK)
+        : host.frame(
+          measure, commands.join(", "),
+          editor.t("install.notice", { langs: langs.join(", ") }), INSTALL_LINK,
+        );
+      const lines = [...frame, { text: "", options: {} }];
       lines.forEach(({ text, options }, i) => {
         editor.addVirtualLine(bufferId, 0, text, options, true, TRUST_NS, i - lines.length);
       });
       shown.add(bufferId);
+      shownKind.set(bufferId, trust ? "trust" : "install");
     },
     async click(ev) {
       if (ev.button !== "left" || ev.modifiers !== "" || ev.buffer_id === null) return;
@@ -140,23 +182,30 @@ export function createTrustNotice(host: TrustHost): TrustNotice {
         if (!pane || pane.bufferId !== ev.buffer_id) return;
         const row = pane.rows[ev.row - ev.content_y];
         if (!row || row.sourceByte !== null) return;
-        if (linkAt(row.cells, ev.column - ev.content_x, TRUST_LINK)) {
+        const kind = shownKind.get(ev.buffer_id);
+        const col = ev.column - ev.content_x;
+        if (kind === "trust" && linkAt(row.cells, col, TRUST_LINK)) {
           editor.executeAction("workspace_trust_prompt");
+        } else if (kind === "install" && linkAt(row.cells, col, INSTALL_LINK)) {
+          host.openInstallHelp(ev.buffer_id);
         }
       } catch (e) {
-        editor.debug(`A click on the trust notice not read: ${e}`);
+        editor.debug(`A click on the notice not read: ${e}`);
       }
     },
     clear(bufferId) {
       getEditor().clearVirtualTextNamespace(bufferId, TRUST_NS);
       shown.delete(bufferId);
+      shownKind.delete(bufferId);
       languages.delete(bufferId);
     },
     forget(bufferId) {
       shown.delete(bufferId);
+      shownKind.delete(bufferId);
       languages.delete(bufferId);
       edits.delete(bufferId);
     },
+    languagesOf,
   };
 }
 

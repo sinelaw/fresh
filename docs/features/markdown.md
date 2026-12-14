@@ -84,7 +84,14 @@ A block is drawn by the first program on its language's list that can draw it he
 - laid out as text by `utftex` where not;
 - shown as written when neither works.
 
-The first time a needed program is missing and no other program draws the language, the status bar says what to install.
+### Installing the programs
+
+When a language's blocks are shown as written because none of its programs is installed, a notice at the top of the document says so. It names the programs, such as `termaid, typst`, and the languages waiting for them: `Not installed, so these blocks are shown as written: mermaid, typst.` The status bar says the same once.
+- Fresh checks for the programs the built-in tools run as soon as a document uses them, so the notice names one before you scroll to its block. A program of your own tool is noticed missing the first time it runs on a block.
+- Click **Install help…** in the notice, or run **Markdown: Install Help for Renderers** from the command palette, to see what each program draws and how to install it. Choose a program to get its install commands (`pip install termaid`, `brew install typst`, `sudo apt install lilypond`, …); choosing one copies it to the clipboard.
+- Once a program is installed, switch back to the document (or turn compose off and on) and its blocks are drawn.
+- **Don't show the notice for …** in the help stops the notice naming those programs, for every document. Run **Markdown: Install Help for Renderers** to show it again. To stop drawing a language altogether, empty its list in **Renderer Languages** (see [Configuring the renderers](#configuring-the-renderers)).
+- In a folder you haven't trusted, nothing runs, so nothing is known missing: the notice is the [trust notice](#trusted-folders-only), and the help lists every program the document's blocks would use.
 
 The `math` entry also draws math written in the delimiters MathJax, KaTeX, GitHub and GitLab use:
 - inline: `$x^2$`, `\(x^2\)`, or GitLab's ``$`x^2`$``;
@@ -178,7 +185,7 @@ More details:
 - Only local image files are drawn: a path relative to the document, or an absolute one, ending in `.png`, `.jpg`, `.jpeg`, `.gif`, `.webp`, `.bmp`, `.tif` or `.tiff`. Other files, URLs, and documents in a window on another machine are shown as a line naming the image (`Image: alt — url`), as is an image that can't be drawn.
 - The picture moves with its line as you edit, and goes away in source mode.
 - TIFF, and a file Fresh can't read itself, need a program that shows pictures in kitty: the `image` language's tool (see [below](#configuring-the-renderers)), by default [`kitten icat`](https://sw.kovidgoyal.net/kitty/kittens/icat/), which comes with kitty. It runs in a terminal no pane shows, and only with **External Image Programs** on in Settings, under **Editor → Display** (off by default, because it runs a program on files a document points to). `chafa -f kitty` or `timg -pk` work in its place; its arguments take `{file}` (the image), `{width}` and `{height}` (the columns and rows the picture may fill).
-- Without the program (kitty not installed, or an untrusted [workspace](./workspace-trust.md)), the line naming the image is shown, and the status bar says what to install.
+- Without the program (kitty not installed, or an untrusted [workspace](./workspace-trust.md)), the line naming the image is shown, and the status bar says the program isn't installed.
 
 ### Configuring the renderers
 
