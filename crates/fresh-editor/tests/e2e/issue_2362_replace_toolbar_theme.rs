@@ -13,23 +13,24 @@
 //!
 //! 2. **Theme inspector popup is empty + has a dead button on the toolbar.**
 //!    The search-options toolbar didn't record per-cell theme keys, so
-//!    inspecting it produced a popup with a blank `Region:` and a
+//!    Ctrl+Right-clicking it produced a popup with a blank `Region:` and a
 //!    "▶ Open in Theme Editor" button that did nothing. The inspector grew a
 //!    fallback for that — an explanatory message, and no button — and this
 //!    file asserted it here, on the toolbar.
 //!
 //!    **The toolbar is no longer that case.** It is a described surface now,
 //!    and `FoldProvenance` files every described item's resolved key pair as
-//!    the display list is folded (`app/render.rs`), so the cell answers with
-//!    the very keys test 1 pins: `ui.menu_active_fg` on `ui.menu_active_bg`.
-//!    That assertion lives in `tests/theme_cell_provenance.rs` now, not here:
-//!    the inspector stopped being a click (#3932) and reads the caret's cell,
-//!    which can never be a toolbar cell, so the keys are no longer visible on
-//!    screen and an e2e test is the wrong home for them. What stays here is
-//!    the part that *is* on screen — test 1, the rendered colours.
+//!    the display list is folded (`app/render.rs`), so the cell under the
+//!    pointer answers with the very keys test 1 pins: `ui.menu_active_fg` on
+//!    `ui.menu_active_bg`. The button is live, and asserting the fallback
+//!    here would be asserting that the provenance is still missing. So the
+//!    second test asserts what the inspector reports instead. The fallback
+//!    itself is unchanged and still covers a cell that genuinely records
+//!    nothing — an item whose ink resolved to literal colours rather than to
+//!    a key (defect F.2 in the retained-mode plan).
 
 use crate::common::harness::EditorTestHarness;
-use crossterm::event::{KeyCode, KeyModifiers};
+use crossterm::event::{KeyCode, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use fresh::config::Config;
 
 /// Open the (non-interactive) Replace command, which shows the search-options
@@ -101,4 +102,50 @@ fn test_dracula_checked_option_is_visible() {
         Some(active_bg),
         "checked option bg should be theme.menu_active_bg"
     );
+}
+
+/// Ctrl+Right-click on the toolbar opens the theme inspector *on the
+/// toolbar's own keys*: the checked option is painted from the
+/// `menu_active_*` pair (test 1 above pins that), so that is what the popup
+/// must name, and the "Open in Theme Editor" button has somewhere to go.
+#[test]
+fn test_theme_inspector_reports_the_toolbars_theme_keys() {
+    let mut harness = EditorTestHarness::with_config(120, 30, dracula_config()).unwrap();
+
+    harness.type_text("hello").unwrap();
+    harness.render().unwrap();
+
+    open_replace(&mut harness);
+
+    let (label_col, label_row) = harness
+        .find_text_on_screen("Case Sensitive")
+        .expect("Case Sensitive label should be on the toolbar");
+
+    // Ctrl+Right-click the toolbar checkbox to open the theme inspector.
+    harness
+        .send_mouse(MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Right),
+            column: label_col,
+            row: label_row,
+            modifiers: KeyModifiers::CONTROL,
+        })
+        .unwrap();
+    harness
+        .send_mouse(MouseEvent {
+            kind: MouseEventKind::Up(MouseButton::Right),
+            column: label_col,
+            row: label_row,
+            modifiers: KeyModifiers::CONTROL,
+        })
+        .unwrap();
+    harness.render().unwrap();
+
+    // The clicked cell is the checked "Case Sensitive" option, which test 1
+    // pins to the `menu_active_*` pair — so those are the keys the inspector
+    // must report, and it must not fall back to the no-key message.
+    harness.assert_screen_contains("ui.menu_active_fg");
+    harness.assert_screen_contains("ui.menu_active_bg");
+    harness.assert_screen_not_contains("No theme key recorded here.");
+    // With a key to open, the button is offered again.
+    harness.assert_screen_contains("Open in Theme Editor");
 }

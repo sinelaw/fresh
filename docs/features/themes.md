@@ -454,11 +454,9 @@ the base's, even if you changed the color it would fall back to.
 
 ## Inspecting Theme Colors
 
-Use "Inspect Theme at Cursor" from the command palette to open the theme editor on the key that styles the cursor position.
+`Ctrl+Right-Click` shows a popup naming the theme keys that paint the cell **under the pointer** — including chrome: the status bar, the tab strip, a toolbar, the file explorer, a menu, even another popup. The popup has a button that opens the theme editor on the key it is showing.
 
-"Show Theme Info at Cursor" (`Ctrl+Alt+C`) shows the same information in a popup, with a button that opens the theme editor on it. Both are ordinary actions — `inspect_theme_at_cursor` and `show_theme_info_at_cursor` — so you can bind either to a key of your own (see [Keyboard](../configuration/keyboard.md)).
-
-`Ctrl+Right-Click` shows the same popup for the cell **under the pointer**, which is how you inspect chrome — the status bar, the tab strip, a toolbar, the file explorer, a menu, even another popup. The keyboard routes read the cell the *cursor* is on, so with the cursor scrolled off screen the first press scrolls it back and says `Cursor was off screen — try again`.
+"Inspect Theme at Cursor" in the command palette skips the popup and opens the theme editor on the key painting the **cursor's** cell. (With the cursor scrolled off screen there is no cell to read, so it says `Cursor was off screen — try again`; the command scrolls the cursor back, so running it again answers.)
 
 `Ctrl+Right-Click` is an ordinary keybinding, not a hardcoded gesture (issue #3932). In `default.json` it is:
 
@@ -466,7 +464,7 @@ Use "Inspect Theme at Cursor" from the command palette to open the theme editor 
 { "key": "RightClick", "modifiers": ["ctrl"], "action": "show_theme_info_at_pointer", "when": "global" }
 ```
 
-A binding's `key` may name a mouse button — `"LeftClick"`, `"RightClick"` or `"MiddleClick"` — and takes the same `modifiers`, `when`, `action` and `args` as any other entry. So you can move the inspector to another chord, or hand the click to a plugin by freeing it in `config.json`:
+A binding's `key` may name a mouse button — `"LeftClick"`, `"RightClick"` or `"MiddleClick"` — and takes the same `modifiers`, `when`, `action` and `args` as any other entry (see [Keyboard](../configuration/keyboard.md)). So you can move the inspector to another chord, or hand the click to a plugin by freeing it in `config.json`:
 
 ```json
 { "keybindings": [

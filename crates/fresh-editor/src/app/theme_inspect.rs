@@ -1,10 +1,10 @@
-//! Theme inspector: which theme key(s) style the cell the caret sits on.
+//! Theme inspector: which theme key(s) style a given screen cell.
 //!
-//! Reached by the `show_theme_info_at_cursor` action (Ctrl+Alt+C in the
-//! default keymap, and in the command palette) for the popup, and by
-//! `inspect_theme_at_cursor` to skip the popup and open the theme editor.
-//! Both were once a Ctrl+Right-Click captured on the whole frame; see
-//! `show_theme_info_at_cursor` for why that is gone (#3932).
+//! Two ways in: `show_theme_info_at_pointer` opens the popup on the cell a
+//! press landed on — Ctrl+Right-Click in the default keymap, as an ordinary
+//! binding rather than the listener hardcoded in the view that #3932 was
+//! re-opened about — and `inspect_theme_at_cursor` skips the popup and opens
+//! the theme editor on the caret's key.
 
 use super::types::{ThemeInfoPopup, ThemeKeyInfo};
 use super::Editor;
@@ -133,11 +133,9 @@ impl Editor {
     /// `None` when the active buffer is not what the active pane shows, so
     /// no cell on screen is this caret's.
     ///
-    /// **One derivation for both inspectors.** The popup used to take the
-    /// cell from the pointer, because the only way to it was a
-    /// Ctrl+Right-Click; now that it is a command (`ShowThemeInfoAtCursor`)
-    /// it asks the same question `InspectThemeAtCursor` does, and the answer
-    /// is computed here rather than twice.
+    /// Separate from `inspect_theme_at_cursor` only to keep the caret
+    /// arithmetic and its visibility test in one place, away from what the
+    /// caller then does with the cell.
     fn cursor_screen_cell(&mut self) -> Option<(u16, u16)> {
         let active_split = self.active_window().split_manager().active_split();
         let active_buffer = self.active_buffer();
@@ -211,8 +209,22 @@ impl Editor {
     }
 
     /// Inspect the theme key at the current cursor's screen position and open the theme editor.
+    ///
+    /// **It says why when it cannot answer.** The caret's cell is
+    /// unresolvable when the caret is scrolled out of view, or when the
+    /// active pane is not showing the active buffer — and a palette command
+    /// that silently does nothing reads as broken.
+    ///
+    /// **"Try again" is literal.** Dispatching the command scrolls the caret
+    /// back into view, but the per-cell map this reads is the *last frame's*,
+    /// taken before that scroll, so answering now would name a cell from the
+    /// old viewport. Refusing once and letting the next invocation land
+    /// keeps this reading one consistent frame rather than a map and a
+    /// viewport from different ones (Code Guidelines §11).
     pub(super) fn inspect_theme_at_cursor(&mut self) {
         let Some((col, row)) = self.cursor_screen_cell() else {
+            self.active_window_mut()
+                .set_status_message(t!("status.theme_info_needs_visible_cursor").to_string());
             return;
         };
         if let Some(info) = self.resolve_theme_key_at(col, row) {
@@ -268,55 +280,6 @@ impl Editor {
             return;
         };
         self.show_theme_info_popup(col, row);
-    }
-
-    /// Show the inspector's popup on the cell the caret sits on.
-    ///
-    /// This is how the Theme Info popup is reached: the
-    /// `show_theme_info_at_cursor` action, bound to Ctrl+Alt+C in the default
-    /// keymap and listed in the command palette. It used to be a
-    /// Ctrl+Right-Click handled in the view, captured on the whole frame
-    /// ahead of everything below it — which meant a plugin listening on
-    /// `mouse_click` never heard that gesture (#3932), although the hook's
-    /// own documentation promises every button and modifier. A command
-    /// belongs to the machinery users can rebind, and leaves the click to
-    /// the pane.
-    pub(super) fn show_theme_info_at_cursor(&mut self) {
-        // **It says why when it cannot answer.** A pointer gesture told the
-        // user where they aimed; a keystroke that silently does nothing reads
-        // as a broken binding. The cell is unresolvable when the caret is
-        // scrolled out of view, or when the active pane is not showing the
-        // active buffer.
-        //
-        // **"Try again" is literal.** Dispatching the key scrolls the caret
-        // back into view, but the per-cell map this reads is the *last
-        // frame's* — taken before that scroll — so the answer would be a cell
-        // from the old viewport. Refusing once and letting the next press
-        // land is the honest version of that, and keeps this reading one
-        // consistent frame rather than a map and a viewport from different
-        // ones (Code Guidelines §11).
-        match self.cursor_screen_cell() {
-            Some((col, row)) => self.show_theme_info_popup(col, row),
-            None => self
-                .active_window_mut()
-                .set_status_message(t!("status.theme_info_needs_visible_cursor").to_string()),
-        }
-    }
-
-    /// The keys the last frame recorded for a screen cell, `(fg, bg)`.
-    ///
-    /// **For cells the inspector cannot be pointed at.** The popup reads the
-    /// caret's cell (`show_theme_info_at_cursor`), and the caret cannot be
-    /// put on the status bar or a toolbar, so this is what a test asks to
-    /// check that the fold files *those* cells under the right keys.
-    /// Ctrl+Right-Click used to be the way in; it was removed so the gesture
-    /// reaches the `mouse_click` plugin hook (#3932).
-    #[doc(hidden)]
-    pub fn recorded_theme_keys_at(&self, col: u16, row: u16) -> (Option<String>, Option<String>) {
-        match self.resolve_theme_key_at(col, row) {
-            Some(info) => (info.fg_key, info.bg_key),
-            None => (None, None),
-        }
     }
 
     /// Resolve which theme key(s) style the character at screen position (col, row).

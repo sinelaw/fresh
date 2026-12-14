@@ -34,14 +34,6 @@
       "when": "global"
     },
     {
-      "comment": "Theme inspector popup at the caret (#3932). Was Ctrl+Right-Click, hardcoded in the view, which kept that click from ever reaching the mouse_click plugin hook. Mnemonic: C for the colours it reports. Not Ctrl+Alt+I, which a legacy terminal sends as Alt+Tab, because Ctrl+I is 0x09.",
-      "key": "c",
-      "modifiers": ["ctrl", "alt"],
-      "action": "show_theme_info_at_cursor",
-      "args": {},
-      "when": "normal"
-    },
-    {
       "key": "F10",
       "modifiers": [],
       "action": "menu_activate",
