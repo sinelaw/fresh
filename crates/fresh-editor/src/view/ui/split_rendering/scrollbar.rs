@@ -347,9 +347,7 @@ pub(crate) fn visible_lines_overflow(
             break;
         };
         let mut col = 0usize;
-        // Per grapheme cluster, because a cell holds a cluster: summing the
-        // codepoints gave a base character plus `U+FE0F` one column where it
-        // is drawn in two, so a line that overflowed by one or two columns
+        // Per cluster: a line measured by its codepoints that overflowed only
         // because of such a sequence did not raise the bar (issue #3956).
         for (_, cluster, width) in clusters(&content) {
             col += match cluster {

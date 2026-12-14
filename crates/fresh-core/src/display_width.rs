@@ -43,8 +43,9 @@ pub fn str_width(s: &str) -> usize {
 
 /// Display width of one grapheme cluster, in terminal columns.
 ///
-/// **This is the unit of a terminal cell, and the one place that knows a
-/// cluster can be wider than its codepoints add up to.** `U+FE0F` (VARIATION
+/// **This is the unit of a terminal cell, and where the tree should ask how
+/// wide one is.** A cluster can be wider than its codepoints add up to:
+/// `U+FE0F` (VARIATION
 /// SELECTOR-16) asks for emoji presentation, which terminals draw in two
 /// cells, so `"\u{26A0}\u{FE0F}"` (`⚠️`) is two columns while its codepoints
 /// are 1 (`U+26A0`) + 0 (the selector). Summing [`char_width`] over a string

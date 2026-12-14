@@ -4,7 +4,7 @@
 //! render-time "mega struct" and only uses ratatui + a narrow set of crate
 //! primitives. Every helper takes typed inputs and returns typed outputs.
 
-use crate::primitives::display_width::{clusters, str_width};
+use crate::primitives::display_width::str_width;
 use crate::primitives::highlighter::HighlightSpan;
 use crate::view::overlay::{Overlay, OverlayFace};
 use ratatui::style::{Color, Modifier, Style};
@@ -101,22 +101,15 @@ pub(super) fn push_debug_tag(
     map: &mut Vec<Option<usize>>,
     text: String,
 ) {
-    if text.is_empty() {
-        return;
-    }
-    // Debug tags don't map to source positions - they're visual-only. One
-    // entry per visual column all the same, measured per grapheme cluster as
-    // `push_span_with_map` does, so the row's map stays as long as the row is
-    // wide: a tag holding a base character plus `U+FE0F` would otherwise be a
-    // column short and every column after it on the row would be read back
-    // one cell left (issue #3956). Every tag the editor builds today is
-    // ASCII, so this pins the contract rather than fixing a seen symptom.
-    for (_, _, width) in clusters(&text) {
-        for _ in 0..width {
-            map.push(None);
-        }
-    }
-    spans.push(Span::styled(text, debug_tag_style()));
+    // A debug tag maps to no source position — it is visual-only — but it
+    // still takes columns on the row, and the map has to stay as long as the
+    // row is wide: measured per codepoint, a tag holding a base character plus
+    // `U+FE0F` was a column short and every column after it on the row read
+    // back one cell left (issue #3956). That is what `push_span_with_map`
+    // already measures, so this is that function with the tag's style and no
+    // source. Every tag the editor builds today is ASCII, so this pins the
+    // contract rather than fixing a seen symptom.
+    push_span_with_map(spans, map, text, debug_tag_style(), None);
 }
 
 /// Accumulator for building spans - collects characters with the same style

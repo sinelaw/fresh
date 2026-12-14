@@ -475,11 +475,8 @@ fn column_covers(start: u16, width: u16, col: u16) -> bool {
 /// display column is what the tree laid out, what a press lands on, and what
 /// a selection is washed across.
 pub(crate) fn display_col_of(line: &str, byte: usize) -> u16 {
-    // The shared helper, which walks grapheme clusters: a cell holds a
-    // cluster, and summing codepoints gave a base character plus `U+FE0F` one
-    // column where it is drawn in two — so every column after such a sequence
-    // on a page row was one cell left of where the tree laid it out, which a
-    // press and a selection band then read back (issue #3956).
+    // The shared helper, so a page row's columns are the ones the tree laid
+    // out — a press and a selection band read this back (issue #3956).
     crate::primitives::display_width::visual_column_at_byte(line, byte).min(u16::MAX as usize)
         as u16
 }
@@ -487,11 +484,9 @@ pub(crate) fn display_col_of(line: &str, byte: usize) -> u16 {
 /// The byte offset at display column `col` of `line` — the start of the
 /// grapheme cluster covering that cell, and the line's length past its end.
 ///
-/// The inverse of [`display_col_of`], and the shared helper behind it is what
-/// the buffer's own press handling uses, so a press on either half of a wide
-/// glyph lands on the glyph rather than between its codepoints. Measuring
-/// codepoints here answered with the cell after such a glyph instead
-/// (issue #3956).
+/// The inverse of [`display_col_of`], through the helper the buffer's own
+/// press handling uses, so a press on either half of a wide glyph lands on the
+/// glyph rather than between its codepoints (issue #3956).
 pub(crate) fn byte_at_display_col(line: &str, col: u16) -> usize {
     crate::primitives::display_width::grapheme_byte_at_visual_column(line, col as usize)
 }

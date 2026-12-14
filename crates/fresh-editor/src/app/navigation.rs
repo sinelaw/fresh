@@ -224,11 +224,8 @@ fn visual_column_of(buffer: &mut crate::model::buffer::Buffer, cursor_pos: usize
         Ok(s) => s,
         Err(_) => return 0,
     };
-    // Measured per grapheme cluster, not per codepoint, by the same shared
-    // helper the rest of the column model uses: a cluster can be wider than
-    // its codepoints add up to (a base plus `U+FE0F` is two cells), and this
-    // column is compared against the viewport's, which the renderer measures
-    // the same way (#3956).
+    // This column is compared against the viewport's, so it has to be
+    // measured the way the renderer measures: per cluster (#3956).
     crate::primitives::display_width::visual_column_at_byte(s, s.len())
 }
 

@@ -39,12 +39,10 @@ fn hard_wrap(text: &str, width: usize) -> Vec<String> {
     let mut cur = String::new();
     let mut cur_w = 0usize;
 
-    // **Per grapheme cluster**, because the width is in cells and a cell holds
-    // a cluster. Summing codepoints gave a base character plus `U+FE0F` one
-    // column where it is drawn in two, so a wrapped row came out wider than
-    // the popup it was wrapped for and overflowed its border (issue #3956).
-    // Stepping clusters also breaks a long word between cells rather than
-    // inside a glyph.
+    // Per cluster, because the width is in cells: a row measured by its
+    // codepoints came out wider than the popup it was wrapped for and
+    // overflowed its border (issue #3956). Stepping clusters also breaks a
+    // long word between cells rather than inside a glyph.
     let push_word = |word: &str, lines: &mut Vec<String>, cur: &mut String, cur_w: &mut usize| {
         for (_, cluster, w) in clusters(word) {
             if *cur_w + w > width && !cur.is_empty() {

@@ -2369,13 +2369,10 @@ fn byte_of_char(s: &str, n: usize) -> usize {
 /// Byte offset `budget` display columns after `from`, never splitting a
 /// cell — or a grapheme cluster — across the edge.
 ///
-/// **Measured per cluster**, because a cell holds a cluster and the budget is
-/// in cells. Summing per-codepoint widths counted a base plus `U+FE0F` as one
-/// column where it is painted in two, so a row with such a sequence in the
-/// part being cut was handed more columns of text than its budget and drew
+/// Measured per cluster, like `window_row_body`'s other two measures: per
+/// codepoint, a row was handed more columns of text than its budget and drew
 /// past its own right edge — the "Contents window frame gets shifted" of
-/// issue #3956. `window_row_body`'s other two measures, `total` and
-/// `slice_start`, are per cluster, so this was also the odd one out here.
+/// issue #3956.
 fn byte_after_cols(s: &str, from: usize, budget: usize) -> usize {
     from + crate::primitives::display_width::prefix_within_cols(&s[from..], budget)
         .0

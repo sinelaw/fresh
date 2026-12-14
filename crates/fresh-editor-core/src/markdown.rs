@@ -231,11 +231,9 @@ fn flatten_styled_segments(spans: &[StyledSpan]) -> Vec<(String, Style, Option<S
 /// Iterator that splits text into word segments (spaces + non-spaces),
 /// yielding `(segment_text, display_width)` pairs.
 ///
-/// **Measured per grapheme cluster**, like everything else that counts
-/// columns: a cell holds a cluster, and summing codepoints gave a base
-/// character plus `U+FE0F` one column where it is drawn in two, so a word
-/// holding one reported a width a column short of what it paints and the
-/// wrap let it past the edge (issue #3956).
+/// Measured per cluster, like everything else that counts columns: a word
+/// measured by its codepoints reported a width short of what it paints, and
+/// the wrap let it past the edge (issue #3956).
 struct WordSplitter<'a> {
     rest: &'a str,
 }

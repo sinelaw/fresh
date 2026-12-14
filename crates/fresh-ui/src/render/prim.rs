@@ -553,12 +553,13 @@ pub(crate) fn selected_spans(
 /// whole cluster, which is where a caret goes.
 ///
 /// **The walk is by grapheme cluster**, measured with
-/// [`glyph::width`](crate::render::glyph::width) — the same unit and the same
-/// measure the painter advances by and [`cell_of`] counts in. Stepping per
-/// `char` instead gave a different total for any cluster wider than its
-/// codepoints add up to: a base plus `U+FE0F` paints in two cells but its
-/// codepoints measure one, so a press anywhere after such a sequence named a
-/// byte one cell to its left (issue #3956).
+/// [`glyph::width`](crate::render::glyph::width) — the unit and the measure
+/// the painter advances by. Stepping per `char` instead gave a different total
+/// for any cluster wider than its codepoints add up to, so a press anywhere
+/// after one named a byte to its left (issue #3956). [`cell_of`] measures a
+/// whole prefix with `unicode-width` instead, which agrees with this for that
+/// family but not for a ligature that forms across a cluster boundary — a
+/// disagreement older than this walk and not one it introduces.
 pub fn byte_of(rows: &[Row], whole: &str, row: usize, col: i32) -> Option<usize> {
     use unicode_segmentation::UnicodeSegmentation;
     let r = rows.get(row)?;
