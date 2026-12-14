@@ -24,6 +24,8 @@ pub(crate) struct GlyphKey {
     x: i32,
     baseline: i32,
     scale: u16,
+    /// Widening, in 1/1024ths.
+    stretch: u16,
     /// Drawn in its own colors (COLR, or a color bitmap).
     color: bool,
 }
@@ -46,6 +48,9 @@ impl GlyphKey {
             scale: (glyph.scale * 1024.0)
                 .round()
                 .clamp(0.0, f32::from(u16::MAX)) as u16,
+            stretch: (glyph.stretch * 1024.0)
+                .round()
+                .clamp(0.0, f32::from(u16::MAX)) as u16,
         }
     }
 
@@ -57,6 +62,7 @@ impl GlyphKey {
             x: self.x as f32 / 8.0,
             baseline: self.baseline as f32 / 8.0,
             scale: fonts.scale(self.font.font) * f32::from(self.scale) / 1024.0,
+            stretch: f32::from(self.stretch) / 1024.0,
             fake_bold: self.font.fake_bold,
             fake_italic: self.font.fake_italic,
         }

@@ -141,9 +141,7 @@ impl SystemFonts {
                 .unwrap_or_default();
             let regular =
                 info.style == fontdb::Style::Normal && info.weight == fontdb::Weight::NORMAL;
-            let coverage = db
-                .with_face_data(info.id, coverage)
-                .flatten();
+            let coverage = db.with_face_data(info.id, coverage).flatten();
             if let Some(coverage) = coverage {
                 faces.push(Face {
                     id: info.id,

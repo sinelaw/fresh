@@ -211,7 +211,7 @@ impl<'f, 'a> ColrPainter<'f, 'a> {
             width: params.width,
             height: params.height,
             base: Affine(Transform::new(
-                params.scale,
+                params.scale * params.stretch,
                 0.0,
                 0.0,
                 -params.scale,

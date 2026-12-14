@@ -63,6 +63,9 @@ pub(crate) struct PlacedGlyph {
     pub baseline: f32,
     /// How much the glyph is shrunk (1.0: drawn at the font's size).
     pub scale: f32,
+    /// How much it is widened (or narrowed) on top of that: a cursive
+    /// script's letters fill their cell, so their joins meet at its edges.
+    pub stretch: f32,
 }
 
 /// A row laid out: its slots, left to right, and the glyphs in them.
@@ -180,7 +183,17 @@ impl Shaper {
                 glyph.slot = display_index[logical];
                 glyph
             }));
-        fit_to_slots(out, &advances, cell_width as f32, fonts.height_px() as f32);
+        let cursive: Vec<bool> = order
+            .iter()
+            .map(|&s| is_cursive(&self.text[self.slot_start(s)..self.slot_start(s + 1)]))
+            .collect();
+        fit_to_slots(
+            out,
+            &advances,
+            &cursive,
+            cell_width as f32,
+            fonts.height_px() as f32,
+        );
     }
 
     /// Cut the row into logical slots, and note each one's text and font.
@@ -299,6 +312,7 @@ impl Shaper {
                     x: *pen + pos.x_offset as f32 * scale,
                     baseline: baseline - pos.y_offset as f32 * scale,
                     scale: 1.0,
+                    stretch: 1.0,
                 },
             ));
             *pen += pos.x_advance as f32 * scale;
@@ -320,18 +334,43 @@ impl Shaper {
     }
 }
 
-/// Shrink a slot's glyphs whose advances add up to more than its width
-/// (about the row's middle, so they stay on the line), and center those that
-/// add up to less (a one-column glyph in a wide character's two columns).
-/// Within half a pixel, they are left as they are. `advances`: each slot's
-/// total, by display index.
-fn fit_to_slots(layout: &mut RowLayout, advances: &[f32], cell_width: f32, row_height: f32) {
+/// Whether `text` is a cursive script's (Arabic, Syriac, N'Ko, Mongolian),
+/// whose letters join at the edges of their advances.
+fn is_cursive(text: &str) -> bool {
+    text.chars().next().is_some_and(|c| {
+        matches!(u32::from(c),
+            0x0600..=0x08FF | 0xFB50..=0xFDFF | 0xFE70..=0xFEFF | 0x1800..=0x18AF)
+    })
+}
+
+/// The most a cursive letter is widened to fill its cell; a narrower one
+/// (an isolated alef) is centered instead of widened further.
+const MAX_STRETCH: f32 = 1.6;
+
+/// Fit each slot's glyphs to it. Those of a cursive script are widened or
+/// narrowed to fill it, so that joined letters meet at its edges. The
+/// others are shrunk (about the row's middle, so they stay on the line) when
+/// their advances add up to more than its width, and centered when to less
+/// (a one-column glyph in a wide character's two columns); within half a
+/// pixel they are left as they are. `advances` and `cursive`: by display
+/// index.
+fn fit_to_slots(
+    layout: &mut RowLayout,
+    advances: &[f32],
+    cursive: &[bool],
+    cell_width: f32,
+    row_height: f32,
+) {
     let middle = row_height / 2.0;
     for glyph in &mut layout.glyphs {
         let slot = layout.slots[glyph.slot];
         let width = f32::from(slot.cols) * cell_width;
         let advance = advances[glyph.slot];
-        if advance > width + 0.5 {
+        if cursive[glyph.slot] && advance > 0.0 {
+            let f = (width / advance).min(MAX_STRETCH);
+            glyph.x = glyph.x * f + (width - advance * f) / 2.0;
+            glyph.stretch = f;
+        } else if advance > width + 0.5 {
             let f = width / advance;
             glyph.x *= f;
             glyph.baseline = middle + (glyph.baseline - middle) * f;
@@ -471,5 +510,17 @@ mod tests {
         assert_marks_on_base(&layout(&cell, BidiMode::VisualOrder), 2);
         // Beh, kasra (logical, for the row bidi mode).
         assert_marks_on_base(&layout(&["\u{628}\u{650}"], BidiMode::Row), 2);
+    }
+
+    #[test]
+    fn arabic_letters_fill_their_cells() {
+        // Seen, medial form: as wide as the cell after stretching.
+        let l = layout(&["\u{FEB4}", "\u{FEB4}"], BidiMode::VisualOrder);
+        for g in &l.glyphs {
+            assert!(g.stretch != 1.0 || g.x != 0.0, "{g:?}");
+        }
+        // Latin is not stretched.
+        let l = layout(&["a"], BidiMode::VisualOrder);
+        assert_eq!(l.glyphs[0].stretch, 1.0);
     }
 }

@@ -20,7 +20,7 @@ from fontTools.pens.ttGlyphPen import TTGlyphPen
 from fontTools.ttLib import TTFont
 
 here = Path(__file__).parent
-main_font = TTFont(here / "JetBrainsMonoNLNerdFontMono-Regular.ttf")
+main_font = TTFont(here.parent / "jetbrains-mono" / "JetBrainsMonoNLNerdFontMono-Regular.ttf")
 main = main_font.getBestCmap()
 source = TTFont(sys.argv[1])
 wanted = sorted(set(source.getBestCmap()) - set(main))

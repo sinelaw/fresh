@@ -91,7 +91,17 @@ impl<'a> Font<'a> {
         }
     }
 
+    /// Whether it draws glyphs in color (COLR, CBDT or sbix).
+    pub(crate) fn is_color(&self) -> bool {
+        let tables = self.face.tables();
+        tables.colr.is_some() || tables.cbdt.is_some() || tables.sbix.is_some()
+    }
+
     /// Whether the font has a glyph for `ch`.
+    pub fn has_glyph(&self, ch: char) -> bool {
+        self.covers(ch)
+    }
+
     fn covers(&self, ch: char) -> bool {
         self.face.glyph_index(ch).is_some()
     }
@@ -231,6 +241,20 @@ impl<'a> FontSet<'a> {
                 return choice;
             }
         }
+        if is_emoji_presentation(symbol) {
+            if let Some(font) = (0..self.given as u16).find(|&i| {
+                self.font(i).is_color()
+                    && symbol
+                        .chars()
+                        .all(|c| is_ignorable(c) || self.font(i).covers(c))
+            }) {
+                return FontChoice {
+                    font,
+                    fake_bold: false,
+                    fake_italic: false,
+                };
+            }
+        }
         let lists: &[(&[u16], bool, bool)] = match (bold, italic) {
             (true, true) => &[
                 (&self.bold_italic, false, false),
@@ -317,16 +341,23 @@ impl FontSet<'_> {
                 font
             }
         };
+        let color = self.font(font).is_color();
         let face = self.font(font).face();
-        let color = face.tables().colr.is_some()
-            || face.tables().cbdt.is_some()
-            || face.tables().sbix.is_some();
         Some(FontChoice {
             font,
             fake_bold: bold && !color && !face.is_bold(),
             fake_italic: italic && !color && !face.is_italic(),
         })
     }
+}
+
+/// Whether `symbol` is shown as emoji by default (a pictograph in the
+/// emoji planes, not the enclosed letters there), or asks to be (U+FE0F).
+fn is_emoji_presentation(symbol: &str) -> bool {
+    symbol.contains('\u{FE0F}')
+        || symbol.chars().next().is_some_and(
+            |c| matches!(u32::from(c), 0x1F000..=0x1F0FF | 0x1F1E6..=0x1F1FF | 0x1F200..=0x1FAFF),
+        )
 }
 
 /// Characters a font need not have for a cluster to be its: they draw
@@ -347,11 +378,11 @@ pub(crate) mod tests {
     /// Arabic among it).
     pub(crate) const MAIN: &[u8] = include_bytes!(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/fonts/JetBrainsMonoNLNerdFontMono-Regular.ttf"
+        "/fonts/jetbrains-mono/JetBrainsMonoNLNerdFontMono-Regular.ttf"
     ));
     pub(crate) const FALLBACK: &[u8] = include_bytes!(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/fonts/FreeMonoFallback.ttf"
+        "/fonts/freemono/FreeMonoFallback.ttf"
     ));
 
     pub(crate) fn fonts() -> FontSet<'static> {
