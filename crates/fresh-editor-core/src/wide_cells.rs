@@ -51,7 +51,7 @@ use ratatui::buffer::Buffer;
 /// a continuation can only be known from the cluster beside it, and a later
 /// pass may have replaced either.
 pub fn reserve_wide_glyph_cells(buf: &mut Buffer) {
-    use unicode_width::UnicodeWidthStr;
+    use crate::primitives::display_width::str_width;
 
     let area = *buf.area();
     for y in area.top()..area.bottom() {
@@ -69,14 +69,17 @@ pub fn reserve_wide_glyph_cells(buf: &mut Buffer) {
             // a cell would otherwise measure tens of columns and this walk
             // would strike out the rest of the row.
             let symbol = buf[(x, y)].symbol();
+            // At least one: a symbol can measure zero columns — a lone
+            // combining mark is two bytes and no cell — and the walk has to
+            // leave the cell it is standing on.
             let width = match symbol.len() > 1 && !symbol.chars().any(char::is_control) {
-                true => symbol.width() as u16,
+                true => (str_width(symbol) as u16).max(1),
                 false => 1,
             };
-            for cx in (x + 1)..(x + width.max(1)).min(area.right()) {
+            for cx in (x + 1)..(x + width).min(area.right()) {
                 buf[(cx, y)].set_skip(true);
             }
-            x += width.max(1);
+            x += width;
         }
     }
 }

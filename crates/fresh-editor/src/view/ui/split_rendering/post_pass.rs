@@ -94,9 +94,6 @@ pub(super) fn tint_columns_in_lines(
         // does: a span is a run of one style, and a tint cuts it.
         let mut chars: Vec<(char, Style)> = Vec::new();
         let mut starts: Vec<usize> = Vec::new();
-        // The column each char's *cluster* covers, so the covering test below
-        // reads a width rather than re-deriving one.
-        let mut widths: Vec<usize> = Vec::new();
         let mut col = 0usize;
         for span in std::mem::take(&mut line.spans) {
             let style = span.style;
@@ -122,7 +119,6 @@ pub(super) fn tint_columns_in_lines(
                 };
                 for ch in cluster.chars() {
                     starts.push(start);
-                    widths.push(w);
                     chars.push((ch, style));
                 }
                 col += w;
@@ -132,7 +128,6 @@ pub(super) fn tint_columns_in_lines(
         // furthest column asked for, so the tint has a cell to colour.
         while col <= furthest {
             starts.push(col);
-            widths.push(1);
             col += 1;
             chars.push((' ', default_fg));
         }
@@ -145,14 +140,13 @@ pub(super) fn tint_columns_in_lines(
                 continue;
             };
             let first = start_of(&starts, last);
-            let start = starts[last];
-            let width = widths[first..=last]
-                .iter()
-                .copied()
-                .max()
-                .unwrap_or(0)
-                .max(1);
-            if start + width > column {
+            // Where the next cell begins. `last` is the final char at or
+            // before `column`, so the char after it starts a *later* column —
+            // a char sharing this start would have been `last` instead — and
+            // the column each cluster starts at is the one before it plus its
+            // width. Past the end, the running column is where the row stops.
+            let next = starts.get(last + 1).copied().unwrap_or(col);
+            if next > column {
                 for (_, style) in chars[first..=last].iter_mut() {
                     *style = style.patch(tint);
                 }

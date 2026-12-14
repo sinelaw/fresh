@@ -70,10 +70,8 @@ pub fn visual_width_with_tab_size(s: &str, start_col: usize, tab_size: usize) ->
         // so its state machine stays in step across a multi-codepoint cluster
         // (which never holds an ESC in practice), and only the first one's
         // answer is read.
-        let visible = match chars.next() {
-            Some(first) => parser.parse_char(first).is_some(),
-            None => false,
-        };
+        let first = chars.next().expect("a cluster holds at least one char");
+        let visible = parser.parse_char(first).is_some();
         for ch in chars {
             let _ = parser.parse_char(ch);
         }
