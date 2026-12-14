@@ -5008,11 +5008,10 @@ impl Window {
         if changes.is_empty() {
             return false;
         }
-        // The workspace server tells its servers of its document's edits;
-        // the diagnostics and hints of the edited text are asked for here,
-        // as below. Servers started here rather than taken from the
-        // workspace — the universal ones — are this editor's to tell, so
-        // the send below goes on for them (#3970).
+        // The workspace server tells its servers of its document's edits, but
+        // the diagnostics and hints of the edited text are asked for here, as
+        // below; the send itself goes on for the servers this editor is the
+        // one to tell ([`ServerHandle::told_from_here`], #3970).
         let workspace_synced = self.lsp_synced_by_server(buffer_id);
         if workspace_synced {
             self.scheduled_diagnostic_pull = Some((
@@ -5026,12 +5025,10 @@ impl Window {
                         + std::time::Duration::from_millis(INLAY_HINTS_DEBOUNCE_MS),
                 ));
             }
-            let has_own = self.buffers.get(&buffer_id).is_some_and(|state| {
-                self.lsp
-                    .get_handles(&state.language)
-                    .iter()
-                    .any(|sh| !sh.workspace_owned)
-            });
+            let has_own = self
+                .buffers
+                .get(&buffer_id)
+                .is_some_and(|state| self.lsp.has_own_handles(&state.language));
             if !has_own {
                 return false;
             }
@@ -5104,7 +5101,7 @@ impl Window {
                 .into_iter()
                 // A workspace server's own servers are opened with the
                 // document there, not from here (#3970).
-                .filter(|sh| !(workspace_synced && sh.workspace_owned))
+                .filter(|sh| sh.told_from_here(workspace_synced))
                 .filter(|sh| !metadata.lsp_opened_with.contains(&sh.handle.id()))
                 .map(|sh| (sh.name.clone(), sh.handle.id()))
                 .collect()
@@ -5183,7 +5180,7 @@ impl Window {
                 resync_only: resync_only.is_some(),
             };
         let targeted = |sh: &crate::services::lsp::manager::ServerHandle| {
-            !(workspace_synced && sh.workspace_owned)
+            sh.told_from_here(workspace_synced)
                 && resync_only.is_none_or(|ids| ids.contains(&sh.handle.id()))
         };
         let resync_text = self
@@ -5278,14 +5275,13 @@ impl Window {
     /// version, so the next open is accepted (#3038).
     ///
     /// `workspace_synced` is whether a workspace server was keeping this
-    /// buffer's document in step, which the caller has to answer before it
-    /// releases the document there — by the time this runs, the buffer is no
-    /// longer one of that server's. Its own servers are closed by it when its
-    /// document goes, and closing them from here takes the document away from
-    /// every other client still editing it: the client forgets the version,
-    /// and every later change for it is discarded as a document that was
-    /// never opened. The servers started here are this editor's to close
-    /// (#3970).
+    /// buffer's document in step ([`ServerHandle::told_from_here`]), which
+    /// the caller has to answer before it releases the document there — by
+    /// the time this runs, the buffer is no longer one of that server's.
+    /// Closing its servers from here takes the document away from every
+    /// other client still editing it: the client forgets the version, and
+    /// every later change for it is discarded as a document that was never
+    /// opened (#3970).
     pub(crate) fn notify_lsp_buffer_closed(&mut self, buffer_id: BufferId, workspace_synced: bool) {
         let Some(metadata) = self.buffer_metadata.get(&buffer_id) else {
             return;
@@ -5299,7 +5295,7 @@ impl Window {
         let opened_with: Vec<u64> = metadata.lsp_opened_with.iter().copied().collect();
 
         for sh in self.lsp.all_handles_mut() {
-            if workspace_synced && sh.workspace_owned {
+            if !sh.told_from_here(workspace_synced) {
                 continue;
             }
             if !opened_with.contains(&sh.handle.id()) {

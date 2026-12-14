@@ -421,11 +421,9 @@ pub struct ServerHandle {
     pub capabilities: ServerCapabilitySummary,
     /// Whether this is the workspace server's server rather than this
     /// manager's own: it was taken from the workspace's set
-    /// ([`SharedServers::servers_for`]), which means that server keeps its
-    /// copy of every shared document in step and this editor must not send
-    /// it document notifications as well. A server started here — a
-    /// universal one, which the workspace's set has none of — stays this
-    /// editor's to tell (#3970).
+    /// ([`SharedServers::servers_for`]). See
+    /// [`ServerHandle::told_from_here`], which is the one question this
+    /// answers.
     pub workspace_owned: bool,
 }
 
@@ -439,6 +437,20 @@ impl ServerHandle {
     /// to it and the wrong one for taking a language's servers away (#3970).
     fn is_server_for(&self, language: &str) -> bool {
         !self.handle.scope().is_universal() && self.handle.scope().accepts(language)
+    }
+
+    /// Whether this editor is the one to send this server a document's
+    /// notifications (`didOpen`, `didChange`, `didSave`, `didClose`).
+    ///
+    /// `workspace_synced` is whether a workspace server keeps the document
+    /// in step — [`Window::lsp_synced_by_server`]. Its own servers are told
+    /// by it, and telling them from here as well sends every edit twice; the
+    /// servers started here rather than taken from its set — the universal
+    /// ones, which that set has none of — are this editor's to tell, and
+    /// leaving them out leaves them holding the text they were opened with.
+    /// Both halves are silent, so the question is asked here once (#3970).
+    pub fn told_from_here(&self, workspace_synced: bool) -> bool {
+        !(workspace_synced && self.workspace_owned)
     }
 
     /// What this server asked to be sent for an edit.
@@ -1141,6 +1153,15 @@ impl LspManager {
             .any(|sh| sh.handle.scope().accepts(language))
     }
 
+    /// Whether any of `language`'s servers is one this editor started rather
+    /// than took from a workspace server's set — one it has to tell a
+    /// document's notifications itself ([`ServerHandle::told_from_here`]).
+    pub fn has_own_handles(&self, language: &str) -> bool {
+        self.get_handles(language)
+            .iter()
+            .any(|sh| !sh.workspace_owned)
+    }
+
     /// Count all handles that accept a language.
     pub fn handle_count(&self, language: &str) -> usize {
         self.handles
@@ -1673,9 +1694,7 @@ impl LspManager {
         {
             let mut i = 0;
             while i < self.handles.len() {
-                if !self.handles[i].handle.scope().is_universal()
-                    && self.handles[i].handle.scope().accepts(language)
-                {
+                if self.handles[i].is_server_for(language) {
                     let sh = self.handles.remove(i);
                     fire_and_forget(sh.handle.shutdown());
                 } else {
@@ -1820,9 +1839,7 @@ impl LspManager {
         {
             let mut i = 0;
             while i < self.handles.len() {
-                if !self.handles[i].handle.scope().is_universal()
-                    && self.handles[i].handle.scope().accepts(language)
-                {
+                if self.handles[i].is_server_for(language) {
                     let sh = self.handles.remove(i);
                     fire_and_forget(sh.handle.shutdown());
                 } else {
@@ -2038,10 +2055,7 @@ impl LspManager {
         fire_and_forget(sh.handle.shutdown());
 
         // If no more non-universal handles remain for this language, mark it disabled
-        let has_remaining = self
-            .handles
-            .iter()
-            .any(|sh| !sh.handle.scope().is_universal() && sh.handle.scope().accepts(language));
+        let has_remaining = self.handles.iter().any(|sh| sh.is_server_for(language));
         if !has_remaining {
             self.disabled_languages.insert(language.to_string());
             self.pending_restarts.remove(language);
@@ -2067,9 +2081,7 @@ impl LspManager {
         let mut found = false;
         let mut i = 0;
         while i < self.handles.len() {
-            if !self.handles[i].handle.scope().is_universal()
-                && self.handles[i].handle.scope().accepts(language)
-            {
+            if self.handles[i].is_server_for(language) {
                 let sh = self.handles.remove(i);
                 tracing::info!(
                     "Shutting down LSP server '{}' for {} (disabled until manual restart)",
