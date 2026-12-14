@@ -1,0 +1,201 @@
+//! Bidirectional reordering of one rendered row.
+//!
+//! The cell pass works in logical order: styles, overlays, selection and the
+//! cursor are all resolved per character with forward sweeps over byte
+//! offsets. This step runs after it, on what it emitted — the row's content
+//! spans and the per-screen-cell source-byte map — and puts the cells into
+//! visual order (UAX #9, through `fresh_core::bidi`). Because the map is
+//! reordered together with the glyphs, everything that reads the map
+//! afterwards — the hardware caret, mouse hit-testing, wrap-aware Up/Down —
+//! follows the visual layout without knowing about bidi.
+//!
+//! Right-to-left paragraphs are right-aligned in the content area. The
+//! padding cell next to the text's visual end carries the paragraph's
+//! end-of-line byte, so a click in the empty space lands at the line end and
+//! the end-of-line caret sits just left of the text.
+
+use fresh_core::bidi;
+use ratatui::style::Style;
+use ratatui::text::Span;
+use unicode_segmentation::UnicodeSegmentation;
+
+use crate::primitives::display_width::str_width;
+
+/// What reordering did to a row, for the caret fix-up after the row is done.
+pub(super) struct BidiRow {
+    /// Screen x (within the render area) of the cell where the caret goes
+    /// when it stands at the paragraph's logical end.
+    pub eol_x: u16,
+    /// Columns of padding put before the text (right alignment).
+    pub pad: usize,
+}
+
+struct Unit {
+    text: String,
+    style: Style,
+    map: Vec<Option<usize>>,
+}
+
+/// Reorder the row content that starts at `span_start` / `map_start` (i.e.
+/// after the gutter). `para_rtl` is the paragraph's base direction;
+/// `align_cols` is the width to right-align an RTL row into (None: do not
+/// align); `eol_byte` is the byte a caret at the row's logical end sits on.
+/// Returns `None` when the row is left exactly as it was.
+pub(super) fn reorder_row(
+    line_spans: &mut Vec<Span<'static>>,
+    line_view_map: &mut Vec<Option<usize>>,
+    span_start: usize,
+    map_start: usize,
+    para_rtl: bool,
+    align_cols: Option<usize>,
+    eol_byte: Option<usize>,
+    pad_style: Style,
+) -> Option<BidiRow> {
+    if span_start > line_spans.len() || map_start > line_view_map.len() {
+        return None;
+    }
+    // Cheap test before touching anything: nothing to do for an LTR
+    // paragraph whose text holds no right-to-left character.
+    if !para_rtl
+        && !line_spans[span_start..]
+            .iter()
+            .any(|s| bidi::has_rtl(s.content.as_ref()))
+    {
+        return None;
+    }
+
+    let spans = line_spans.split_off(span_start);
+    let map = line_view_map.split_off(map_start);
+
+    // Cut the spans back into cell units: one grapheme cluster each, with
+    // the map entries it occupies. A nonspacing mark the cell pass split
+    // into a span of its own (a style edge between a letter and its niqqud)
+    // rejoins its base here, so it is never dropped as a lone zero-width
+    // cluster.
+    let mut units: Vec<Unit> = Vec::new();
+    let mut map_iter = map.iter().copied();
+    let mut consumed = 0usize;
+    for span in &spans {
+        for g in span.content.graphemes(true) {
+            let w = str_width(g);
+            let first = g.chars().next().unwrap_or(' ');
+            if w == 0 && bidi::is_nonspacing_mark(first) {
+                if let Some(last) = units.last_mut() {
+                    last.text.push_str(g);
+                    continue;
+                }
+            }
+            let mut m = Vec::with_capacity(w);
+            for _ in 0..w {
+                m.push(map_iter.next().unwrap_or(None));
+            }
+            consumed += w;
+            units.push(Unit {
+                text: g.to_string(),
+                style: span.style,
+                map: m,
+            });
+        }
+    }
+    if consumed != map.len() {
+        // The spans and the map disagree about the row's width (a case the
+        // cell pass never produces today); leave the row untouched.
+        line_spans.extend(spans);
+        line_view_map.extend(map);
+        return None;
+    }
+
+    let texts: Vec<&str> = units.iter().map(|u| u.text.as_str()).collect();
+    let Some(order) = bidi::reorder_units(&texts, para_rtl) else {
+        line_spans.extend(spans);
+        line_view_map.extend(map);
+        return None;
+    };
+
+    let total: usize = units.iter().map(|u| u.map.len()).sum();
+    let pad = match align_cols {
+        Some(cols) if para_rtl => cols.saturating_sub(total),
+        _ => 0,
+    };
+
+    if pad > 0 {
+        line_spans.push(Span::styled(" ".repeat(pad), pad_style));
+        let carries_eol = eol_byte.filter(|b| !map.contains(&Some(*b)));
+        for i in 0..pad {
+            line_view_map.push(if i + 1 == pad { carries_eol } else { None });
+        }
+    }
+
+    // Emit in visual order, merging neighbours of the same style.
+    let mut cur_text = String::new();
+    let mut cur_style: Option<Style> = None;
+    for &li in &order.order {
+        let unit = &units[li];
+        let text = if order.is_rtl_at(li) {
+            bidi::mirror_str(&unit.text)
+        } else {
+            unit.text.clone()
+        };
+        if cur_style != Some(unit.style) {
+            if let Some(style) = cur_style.take() {
+                line_spans.push(Span::styled(std::mem::take(&mut cur_text), style));
+            }
+            cur_style = Some(unit.style);
+        }
+        cur_text.push_str(&text);
+        line_view_map.extend(unit.map.iter().copied());
+    }
+    if let Some(style) = cur_style {
+        if !cur_text.is_empty() {
+            line_spans.push(Span::styled(cur_text, style));
+        }
+    }
+
+    let eol_x = if para_rtl {
+        (map_start + pad).saturating_sub(if pad > 0 { 1 } else { 0 })
+    } else {
+        map_start + pad + total
+    };
+    Some(BidiRow {
+        eol_x: eol_x.min(u16::MAX as usize) as u16,
+        pad,
+    })
+}
+
+/// The base direction of every view row's paragraph. A paragraph is a run of
+/// rows joined by soft wraps; its direction comes from its whole visible
+/// text under the current paragraph mode.
+pub(super) fn paragraph_directions(view_lines: &[crate::view::ui::view_pipeline::ViewLine]) -> Vec<bool> {
+    use crate::view::ui::view_pipeline::LineStart;
+    let mode = bidi::paragraph_mode();
+    let mut out = vec![false; view_lines.len()];
+    if !bidi::enabled() {
+        return out;
+    }
+    let mut i = 0;
+    while i < view_lines.len() {
+        let mut j = i + 1;
+        while j < view_lines.len() && matches!(view_lines[j].line_start, LineStart::AfterBreak) {
+            j += 1;
+        }
+        let rtl = match mode {
+            bidi::ParagraphMode::Ltr => false,
+            bidi::ParagraphMode::Rtl => true,
+            bidi::ParagraphMode::Auto => {
+                let mut dir = None;
+                for vl in &view_lines[i..j] {
+                    dir = bidi::first_strong_rtl(&vl.text);
+                    if dir.is_some() {
+                        break;
+                    }
+                }
+                dir.unwrap_or(false)
+            }
+        };
+        for slot in &mut out[i..j] {
+            *slot = rtl;
+        }
+        i = j;
+    }
+    out
+}

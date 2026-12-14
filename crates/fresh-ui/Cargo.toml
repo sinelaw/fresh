@@ -24,6 +24,10 @@ unicode-segmentation = "1.12"
 # Where text with no spaces between its words (Chinese, Japanese) may wrap,
 # and which punctuation must stay on its line: see `render::prim::wide_breaks`.
 unicode-linebreak = "0.1"
+# Right-to-left and mixed-direction rows (UAX #9) and their mirrored glyphs:
+# see `render::bidi`.
+unicode-bidi = "0.3.18"
+unicode-bidi-mirroring = "0.4"
 
 [dev-dependencies]
 # Test and example support only. The library itself depends on the two

@@ -421,6 +421,7 @@ pub fn terminal_setup_sequences(
     // Enable focus events
     buf.extend_from_slice(seq::ENABLE_FOCUS_EVENTS);
     // Enable bracketed paste
+    buf.extend_from_slice(seq::BIDI_EXPLICIT);
     buf.extend_from_slice(seq::ENABLE_BRACKETED_PASTE);
     // Ask the client's terminal its colors (its answers come with its input)
     buf.extend_from_slice(seq::QUERY_COLORS);
@@ -444,6 +445,7 @@ pub fn terminal_teardown_sequences() -> Vec<u8> {
     // Reset cursor style to default
     buf.extend_from_slice(seq::RESET_CURSOR_STYLE);
     // Disable bracketed paste
+    buf.extend_from_slice(seq::BIDI_RESTORE);
     buf.extend_from_slice(seq::DISABLE_BRACKETED_PASTE);
     // Disable focus events
     buf.extend_from_slice(seq::DISABLE_FOCUS_EVENTS);

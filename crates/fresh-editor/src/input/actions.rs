@@ -3979,6 +3979,9 @@ pub fn action_to_events_with_edit_rules(
         | Action::CycleLiveGrepProvider
         | Action::ShowHelp
         | Action::ToggleLineWrap
+        | Action::BidiCycleParagraphDirection
+        | Action::BidiToggleUiDirection
+        | Action::BidiToggle
         | Action::ToggleCurrentLineHighlight
         | Action::ToggleOccurrenceHighlight
         | Action::ToggleReadOnly

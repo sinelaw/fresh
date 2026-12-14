@@ -49,6 +49,16 @@ pub mod sequences {
     pub const ENABLE_FOCUS_EVENTS: &[u8] = b"\x1b[?1004h";
     pub const DISABLE_FOCUS_EVENTS: &[u8] = b"\x1b[?1004l";
 
+    // Bidirectional text (terminal-wg BiDi recommendation). Fresh lays out
+    // right-to-left and mixed text itself and writes cells in visual order,
+    // so the terminal must not reorder them again: explicit mode
+    // (ECMA-48 BDSM reset), a left-to-right screen paragraph (SCP 1), and no
+    // arrow-key swapping in RTL paragraphs (Fresh decides what arrows do).
+    // Terminals without bidi ignore all three. Restored on exit to the
+    // recommendation's defaults: implicit mode, default direction, swapping on.
+    pub const BIDI_EXPLICIT: &[u8] = b"\x1b[8l\x1b[1 k\x1b[?1243l";
+    pub const BIDI_RESTORE: &[u8] = b"\x1b[8h\x1b[0 k\x1b[?1243h";
+
     // Bracketed paste
     pub const ENABLE_BRACKETED_PASTE: &[u8] = b"\x1b[?2004h";
     pub const DISABLE_BRACKETED_PASTE: &[u8] = b"\x1b[?2004l";
@@ -252,6 +262,13 @@ impl TerminalModes {
             );
         }
 
+        // Bidi: the terminal shows cells as written (Fresh reorders itself).
+        {
+            let mut out = stdout();
+            let _ = out.write_all(sequences::BIDI_EXPLICIT);
+            let _ = out.flush();
+        }
+
         // Enable bracketed paste
         if let Err(e) = stdout().execute(EnableBracketedPaste) {
             tracing::warn!("Failed to enable bracketed paste: {}", e);
@@ -311,6 +328,13 @@ impl TerminalModes {
             let _ = stdout().execute(DisableMouseCapture);
             self.mouse_capture = false;
             tracing::debug!("Disabled mouse capture");
+        }
+
+        // Bidi: hand the terminal back its own bidi handling.
+        {
+            let mut out = stdout();
+            let _ = out.write_all(sequences::BIDI_RESTORE);
+            let _ = out.flush();
         }
 
         // Disable bracketed paste
@@ -404,6 +428,9 @@ pub fn emergency_cleanup() {
     // Best-effort emergency terminal restore — if stdout is broken, we can't recover.
     // Disable mouse capture
     let _ = stdout().execute(DisableMouseCapture);
+
+    // Hand the terminal back its own bidi handling.
+    let _ = stdout().write_all(sequences::BIDI_RESTORE);
 
     // Disable bracketed paste
     let _ = stdout().execute(DisableBracketedPaste);

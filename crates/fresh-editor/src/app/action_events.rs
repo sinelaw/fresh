@@ -842,7 +842,7 @@ impl crate::app::window::Window {
                 let view = self.current_pane_view(active_split)?;
                 let row_idx = view.find_visual_row(from_pos)?;
                 let row = view.rows.get(row_idx)?;
-                match row.char_source_bytes.iter().find_map(|b| *b) {
+                match row.first_source_byte() {
                     Some(start) => (start, false),
                     None => (row.line_end_byte, true),
                 }

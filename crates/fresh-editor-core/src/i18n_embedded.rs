@@ -57,6 +57,10 @@ const EMBEDDED_LOCALES: &[(&str, &str)] = &[
         include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/locales/pt-BR.json")),
     ),
     (
+        "he",
+        include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/locales/he.json")),
+    ),
+    (
         "ru",
         include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/locales/ru.json")),
     ),

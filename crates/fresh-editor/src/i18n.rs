@@ -39,6 +39,25 @@ pub fn init() {
     ensure_registered();
     let locale = fresh_i18n::detect_locale().unwrap_or_else(|| "en".to_string());
     fresh_i18n::set_locale(&locale);
+    apply_direction(&locale);
+}
+
+/// Lay the UI out right to left for a right-to-left language (Hebrew,
+/// Arabic, …), or left to right otherwise. `FRESH_UI_DIRECTION=rtl|ltr`
+/// overrides the locale.
+pub fn apply_direction(locale: &str) {
+    let rtl = match std::env::var("FRESH_UI_DIRECTION").ok().as_deref() {
+        Some("rtl") => true,
+        Some("ltr") => false,
+        _ => fresh_core::bidi::locale_is_rtl(locale),
+    };
+    set_ui_rtl(rtl);
+}
+
+/// Set the UI direction everywhere that reads it.
+pub fn set_ui_rtl(rtl: bool) {
+    fresh_core::bidi::set_ui_rtl(rtl);
+    fresh_ui::render::bidi::set_ui_rtl(rtl);
 }
 
 /// Initialize i18n with a specific locale from user configuration.
@@ -65,6 +84,7 @@ pub fn init_with_config(config_locale: Option<&str>) {
     };
 
     fresh_i18n::set_locale(&locale);
+    apply_direction(&locale);
 }
 
 /// Get the currently active locale.
@@ -80,6 +100,7 @@ pub fn current_locale() -> String {
 pub fn set_locale(locale: &str) {
     ensure_registered();
     fresh_i18n::set_locale(locale);
+    apply_direction(locale);
 }
 
 /// Get a list of all available locales.
@@ -103,6 +124,7 @@ pub fn locale_display_name(locale: &str) -> Option<(&'static str, &'static str)>
         "en" => Some(("English", "English")),
         "es" => Some(("Spanish", "Español")),
         "fr" => Some(("French", "Français")),
+        "he" => Some(("Hebrew", "עברית")),
         "it" => Some(("Italian", "Italiano")),
         "ja" => Some(("Japanese", "日本語")),
         "ko" => Some(("Korean", "한국어")),

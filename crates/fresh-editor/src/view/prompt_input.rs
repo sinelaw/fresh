@@ -13,6 +13,25 @@ impl InputHandler for Prompt {
         let alt = event.modifiers.contains(KeyModifiers::ALT);
         let shift = event.modifiers.contains(KeyModifiers::SHIFT);
 
+        // Bidi: in right-to-left input the arrows move the other way through
+        // the text, so the caret still goes where the arrow points.
+        let swapped;
+        let event = if matches!(event.code, KeyCode::Left | KeyCode::Right)
+            && fresh_core::bidi::enabled()
+            && fresh_core::bidi::ui_text_rtl(&self.get_text())
+        {
+            let mut e = *event;
+            e.code = if e.code == KeyCode::Left {
+                KeyCode::Right
+            } else {
+                KeyCode::Left
+            };
+            swapped = e;
+            &swapped
+        } else {
+            event
+        };
+
         match event.code {
             // Confirmation and cancellation
             KeyCode::Enter => {

@@ -26,6 +26,9 @@ fresh-plugin-api-macros.workspace = true
 unicode-width = "0.2"
 # Grapheme clusters (`grapheme`), which the word motions step by.
 unicode-segmentation = "1.12"
+# Bidirectional text (UAX #9) and glyph mirroring, for `bidi`.
+unicode-bidi = "0.3.18"
+unicode-bidi-mirroring = "0.4"
 # The regex `\w` class, a word character as `word_navigation` counts one.
 regex-syntax = "0.8"
 # Patterns of plugin-registered edit rules (`edit_rules`).

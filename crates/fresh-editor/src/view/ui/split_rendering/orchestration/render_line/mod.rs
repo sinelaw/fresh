@@ -24,6 +24,7 @@ use trailing::{
     fill_eof_rows, render_implicit_trailing_line, EofGutter, PostRowAccumulator, PostRowContext,
 };
 
+mod bidi_row;
 mod cells;
 mod trailing;
 
@@ -633,6 +634,9 @@ pub(crate) fn render_view_lines(input: LineRenderInput<'_>) -> LineRenderOutput 
 
     let is_empty_buffer = state.buffer.is_empty();
 
+    // Base direction of each view row's paragraph (bidi).
+    let row_para_rtl = bidi_row::paragraph_directions(view_lines);
+
     loop {
         // Get the current ViewLine from the pipeline
         let current_view_line_idx = view_iter_idx;
@@ -872,6 +876,11 @@ pub(crate) fn render_view_lines(input: LineRenderInput<'_>) -> LineRenderOutput 
             })
         };
 
+        // Where the row's content starts in the span list and the view map:
+        // everything before is the gutter, which bidi leaves in place.
+        let content_span_start = line_spans.len();
+        let content_map_start = line_view_map.len();
+
         // Per-cell pass: walk the line's characters and emit styled spans
         let cells = render_line_cells(
             CellPassInput {
@@ -909,6 +918,50 @@ pub(crate) fn render_view_lines(input: LineRenderInput<'_>) -> LineRenderOutput 
             &mut line_view_map,
         );
         let mut rendered_cols = cells.rendered_cols;
+
+        // Bidi: put the row's cells into visual order (and right-align an
+        // RTL paragraph). Runs before any caret is located, so the caret,
+        // the hit-test mapping and Up/Down all read the visual layout.
+        let para_rtl = row_para_rtl
+            .get(current_view_line_idx)
+            .copied()
+            .unwrap_or(false);
+        let bidi_eol_byte: Option<usize> = {
+            let n = line_char_source_bytes.len();
+            if line_has_newline && n > 0 {
+                line_char_source_bytes.get(n - 1).copied().flatten()
+            } else {
+                current_view_line
+                    .char_source_bytes
+                    .iter()
+                    .zip(line_content.chars())
+                    .filter_map(|(m, ch)| m.map(|b| b + ch.len_utf8()))
+                    .last()
+            }
+        };
+        let bidi_row = if fresh_core::bidi::enabled() {
+            let content_cols = render_area.width.saturating_sub(gutter_width as u16) as usize;
+            let pad_style = if is_on_cursor_line && highlight_current_line && is_active {
+                Style::default().theme_bg(theme, "editor.current_line_bg")
+            } else {
+                Style::default()
+            };
+            bidi_row::reorder_row(
+                &mut line_spans,
+                &mut line_view_map,
+                content_span_start,
+                content_map_start,
+                para_rtl,
+                (left_col == 0).then_some(content_cols),
+                bidi_eol_byte,
+                pad_style,
+            )
+        } else {
+            None
+        };
+        if let Some(br) = &bidi_row {
+            rendered_cols += br.pad;
+        }
 
         // Virtual-space block selections are true rectangles: paint the part
         // of any block rect that extends past this row's content with the
@@ -1201,6 +1254,28 @@ pub(crate) fn render_view_lines(input: LineRenderInput<'_>) -> LineRenderOutput 
                         cursor.force(end_x + vcols, current_row);
                     }
                 }
+            }
+        }
+
+        // Bidi: a caret at the logical end of an RTL paragraph's row sits
+        // at the text's visual (left) end, not after its last screen cell.
+        if let (Some(br), Some(eol)) = (&bidi_row, bidi_eol_byte) {
+            if para_rtl
+                && eol == primary_cursor_position
+                && cursor.found
+                && cursor.y == current_row
+            {
+                // A drawn line-ending indicator carries the byte itself and
+                // was reordered to the visual end; otherwise use the padding
+                // cell next to the text.
+                let x = line_view_map
+                    .iter()
+                    .enumerate()
+                    .skip(content_map_start)
+                    .find(|(_, b)| **b == Some(eol))
+                    .map(|(x, _)| x as u16)
+                    .unwrap_or(br.eol_x);
+                cursor.force(x, current_row);
             }
         }
 

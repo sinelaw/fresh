@@ -678,7 +678,11 @@ impl<M: 'static> Ui<M> {
     pub(crate) fn replace_layers(&mut self, frame: Size) {
         let Some(root) = self.render_root else { return };
         self.pending_layers.clear();
+        let rtl = crate::render::bidi::ui_rtl();
+        self.force_arrange = rtl != self.arranged_rtl;
+        self.arranged_rtl = rtl;
         self.arrange(root, Point::ZERO, Rect::from_size(frame));
+        self.force_arrange = false;
         self.resolve_layers(frame);
         self.process_disposals();
     }
@@ -1202,7 +1206,7 @@ impl<M: 'static> Ui<M> {
         // every rectangle in the subtree is the one it already has. The layers
         // it published are re-published so paint order does not depend on how
         // much work the pass did.
-        if !dirty && was == (rect, clip) {
+        if !dirty && !self.force_arrange && was == (rect, clip) {
             self.pending_layers.extend(cached);
             return;
         }
@@ -1233,11 +1237,17 @@ impl<M: 'static> Ui<M> {
                 continue;
             }
             let off = self.render[k].data.offset;
-            self.arrange(
-                k,
-                Point::new(origin.x + off.x - sc.x, origin.y + off.y - sc.y),
-                child_clip,
-            );
+            // A right-to-left UI mirrors every box: a child's offset from its
+            // parent's left edge becomes its offset from the right. Applied
+            // at each level, the whole in-flow tree mirrors, and hit-testing,
+            // focus geometry and paint all read the mirrored rectangles.
+            let x = if self.arranged_rtl {
+                let cw = self.render[k].data.size.w as i32;
+                origin.x + size.w as i32 - (off.x - sc.x) - cw
+            } else {
+                origin.x + off.x - sc.x
+            };
+            self.arrange(k, Point::new(x, origin.y + off.y - sc.y), child_clip);
         }
         let found = self.pending_layers[start..].to_vec();
         if let Some(n) = self.render.get_mut(r) {
@@ -1321,7 +1331,7 @@ impl<M: 'static> Ui<M> {
                 Constraints::loose(bounds.size())
             };
             let c = match props.fit.shrink {
-                true => shrink_to_room(c, props.place, anchor, bounds),
+                true => shrink_to_room(c, mirror_place(props.place), anchor, bounds),
                 false => c,
             };
             self.render.get_mut(lr).expect("live").data.needs_layout = true;
@@ -1393,9 +1403,15 @@ fn place(
     let bottom = bounds.bottom();
     let sw = size.w as i32;
     let sh = size.h as i32;
+    let rtl = crate::render::bidi::ui_rtl();
+    // Right to left, a layer placed after its anchor goes before it, and
+    // the start of an edge is its right end.
+    let p = mirror_place(p);
+    let align = align.map(|a| if rtl { mirror_align(a) } else { a });
 
     if let Anchor::Screen(a) = anchor_kind {
-        let x = match a {
+        let ax = if rtl { mirror_align(*a) } else { *a };
+        let x = match ax {
             Align::Stretch | Align::Start => left,
             Align::Center => left + (bounds.w as i32 - sw) / 2,
             Align::End => right - sw,
@@ -1408,12 +1424,16 @@ fn place(
         return Point::new(x.max(left), y.max(top));
     }
 
+    // Right to left, a layer grows leftward from its anchor's right edge
+    // (a dropdown under its label, a context menu from the pointer).
+    let start_x = if rtl { anchor.right() - sw } else { anchor.x };
     let (mut x, mut y) = match p {
-        Place::Below => (anchor.x, anchor.bottom()),
-        Place::Above => (anchor.x, anchor.y - sh),
+        Place::Below => (start_x, anchor.bottom()),
+        Place::Above => (start_x, anchor.y - sh),
         Place::RightOf => (anchor.right(), anchor.y),
         Place::LeftOf => (anchor.x - sw, anchor.y),
-        Place::Over | Place::Fill => (anchor.x, anchor.y),
+        Place::Over => (start_x, anchor.y),
+        Place::Fill => (anchor.x, anchor.y),
     };
 
     // Where the layer sits against the anchor on the axis the placement did
@@ -1453,4 +1473,25 @@ fn place(
         y = y.min(bottom - sh).max(top);
     }
     Point::new(x, y)
+}
+
+/// `p` as a right-to-left UI means it: after its anchor is to its left.
+fn mirror_place(p: Place) -> Place {
+    if !crate::render::bidi::ui_rtl() {
+        return p;
+    }
+    match p {
+        Place::RightOf => Place::LeftOf,
+        Place::LeftOf => Place::RightOf,
+        other => other,
+    }
+}
+
+/// Start and End trade places right to left.
+fn mirror_align(a: Align) -> Align {
+    match a {
+        Align::Start => Align::End,
+        Align::End => Align::Start,
+        other => other,
+    }
 }

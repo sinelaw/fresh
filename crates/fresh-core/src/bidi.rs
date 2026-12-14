@@ -1,0 +1,300 @@
+//! Bidirectional text (UAX #9) for display: the one place Fresh decides how
+//! right-to-left and mixed-direction text is laid out on a cell row.
+//!
+//! Fresh does bidi itself and writes cells in *visual* order; terminals are
+//! put in explicit mode (see `terminal_modes`) so they do not reorder again.
+//! Everything that paints text onto a cell row — buffer rows, the prompt,
+//! `fresh-ui` labels — reorders through here so they agree.
+//!
+//! The unit of reordering is a *cell unit*: one grapheme cluster as painted
+//! (a base letter with its marks). Callers hand in units in logical order and
+//! get back the visual permutation plus each unit's resolved embedding level;
+//! odd levels are right-to-left and mirror their glyphs (rule L4).
+//!
+//! Proof-of-concept limits: a row is resolved as its own paragraph with the
+//! paragraph's base level given by the caller (so a wrapped paragraph shares
+//! one base direction across its rows, but neutral resolution does not look
+//! across a wrap break), and Arabic shaping is not done here yet.
+
+use std::sync::atomic::{AtomicU8, Ordering};
+
+use unicode_bidi::{bidi_class, BidiClass, BidiInfo, Direction, Level, ParagraphBidiInfo};
+use unicode_segmentation::UnicodeSegmentation;
+
+/// How a paragraph's base direction is chosen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ParagraphMode {
+    /// First strong character decides (UAX #9 P2/P3); neutral-only lines
+    /// are left-to-right.
+    Auto,
+    /// Always left-to-right.
+    Ltr,
+    /// Always right-to-left.
+    Rtl,
+}
+
+impl ParagraphMode {
+    pub fn name(self) -> &'static str {
+        match self {
+            ParagraphMode::Auto => "auto",
+            ParagraphMode::Ltr => "ltr",
+            ParagraphMode::Rtl => "rtl",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "auto" => Some(ParagraphMode::Auto),
+            "ltr" => Some(ParagraphMode::Ltr),
+            "rtl" => Some(ParagraphMode::Rtl),
+            _ => None,
+        }
+    }
+
+    pub fn next(self) -> Self {
+        match self {
+            ParagraphMode::Auto => ParagraphMode::Rtl,
+            ParagraphMode::Rtl => ParagraphMode::Ltr,
+            ParagraphMode::Ltr => ParagraphMode::Auto,
+        }
+    }
+}
+
+// Process-wide switches. A proof of concept keeps them global so the
+// renderer, the movement actions, the prompt and the chrome all read the
+// same value without threading a setting through every layer.
+static PARAGRAPH_MODE: AtomicU8 = AtomicU8::new(0); // 0 auto, 1 ltr, 2 rtl
+static BIDI_ENABLED: AtomicU8 = AtomicU8::new(1);
+static UI_RTL: AtomicU8 = AtomicU8::new(0);
+
+/// The base-direction rule buffer text uses.
+pub fn paragraph_mode() -> ParagraphMode {
+    match PARAGRAPH_MODE.load(Ordering::Relaxed) {
+        1 => ParagraphMode::Ltr,
+        2 => ParagraphMode::Rtl,
+        _ => ParagraphMode::Auto,
+    }
+}
+
+pub fn set_paragraph_mode(mode: ParagraphMode) {
+    let v = match mode {
+        ParagraphMode::Auto => 0,
+        ParagraphMode::Ltr => 1,
+        ParagraphMode::Rtl => 2,
+    };
+    PARAGRAPH_MODE.store(v, Ordering::Relaxed);
+}
+
+/// Whether Fresh reorders text at all. Off means logical order goes to the
+/// screen, as before this module existed (for terminals that insist on
+/// doing bidi themselves).
+pub fn enabled() -> bool {
+    BIDI_ENABLED.load(Ordering::Relaxed) != 0
+}
+
+pub fn set_enabled(on: bool) {
+    BIDI_ENABLED.store(on as u8, Ordering::Relaxed);
+}
+
+/// Whether the user interface is laid out right-to-left (mirrored chrome).
+pub fn ui_rtl() -> bool {
+    UI_RTL.load(Ordering::Relaxed) != 0
+}
+
+pub fn set_ui_rtl(on: bool) {
+    UI_RTL.store(on as u8, Ordering::Relaxed);
+}
+
+/// Whether a locale code names a right-to-left language.
+pub fn locale_is_rtl(locale: &str) -> bool {
+    let lang = locale
+        .split(['-', '_', '.', '@'])
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    matches!(
+        lang.as_str(),
+        "ar" | "he" | "iw" | "fa" | "ur" | "yi" | "ps" | "sd" | "ug" | "dv" | "ckb"
+    )
+}
+
+fn class_is_rtl_strong(c: char) -> bool {
+    matches!(
+        bidi_class(c),
+        BidiClass::R | BidiClass::AL | BidiClass::RLE | BidiClass::RLO | BidiClass::RLI
+    )
+}
+
+/// Whether `text` holds anything that can make a left-to-right paragraph
+/// display out of logical order. Pure ASCII never does.
+pub fn has_rtl(text: &str) -> bool {
+    !text.is_ascii() && text.chars().any(|c| !c.is_ascii() && class_is_rtl_strong(c))
+}
+
+/// The first strong direction in `text` (true = RTL), skipping isolates;
+/// `None` when the text has no strong character.
+pub fn first_strong_rtl(text: &str) -> Option<bool> {
+    if text.is_ascii() {
+        return if text.bytes().any(|b| b.is_ascii_alphabetic()) {
+            Some(false)
+        } else {
+            None
+        };
+    }
+    match unicode_bidi::get_base_direction(text) {
+        Direction::Ltr => Some(false),
+        Direction::Rtl => Some(true),
+        Direction::Mixed => None,
+    }
+}
+
+/// Whether a paragraph whose text is `text` is right-to-left under `mode`.
+pub fn paragraph_is_rtl(text: &str, mode: ParagraphMode) -> bool {
+    match mode {
+        ParagraphMode::Ltr => false,
+        ParagraphMode::Rtl => true,
+        ParagraphMode::Auto => first_strong_rtl(text).unwrap_or(false),
+    }
+}
+
+/// Whether a nonspacing mark (it rides in the cell of the character before
+/// it rather than standing as a unit of its own).
+pub fn is_nonspacing_mark(c: char) -> bool {
+    bidi_class(c) == BidiClass::NSM
+}
+
+/// The glyph to show for `c` at an RTL level (rule L4): `(` ↔ `)` and so on.
+pub fn mirror(c: char) -> char {
+    unicode_bidi_mirroring::get_mirrored(c).unwrap_or(c)
+}
+
+/// `s` with every mirrorable character mirrored.
+pub fn mirror_str(s: &str) -> String {
+    s.chars().map(mirror).collect()
+}
+
+/// Visual layout of one row of cell units.
+#[derive(Debug, Clone)]
+pub struct VisualOrder {
+    /// `order[visual_index] = logical_index`.
+    pub order: Vec<usize>,
+    /// Resolved level of each unit, by logical index (odd = RTL).
+    pub levels: Vec<u8>,
+}
+
+impl VisualOrder {
+    pub fn is_rtl_at(&self, logical: usize) -> bool {
+        self.levels.get(logical).is_some_and(|l| l % 2 == 1)
+    }
+}
+
+/// Reorder a row of cell units. `units` are the units' texts in logical
+/// order; `para_rtl` is the paragraph's base direction. Returns `None` when
+/// the row displays in logical order unchanged (the common case), so callers
+/// can skip all work.
+pub fn reorder_units(units: &[&str], para_rtl: bool) -> Option<VisualOrder> {
+    if units.is_empty() {
+        return None;
+    }
+    if !para_rtl && !units.iter().any(|u| has_rtl(u)) {
+        return None;
+    }
+    let mut text = String::new();
+    let mut starts = Vec::with_capacity(units.len());
+    for u in units {
+        starts.push(text.len());
+        // A unit with no text (an empty cell) still needs a character to
+        // carry a level; a space is neutral and takes its neighbours'.
+        if u.is_empty() {
+            text.push(' ');
+        } else {
+            text.push_str(u);
+        }
+    }
+    let base = if para_rtl { Level::rtl() } else { Level::ltr() };
+    let info = ParagraphBidiInfo::new(&text, Some(base));
+    let byte_levels = info.reordered_levels(0..text.len());
+    let unit_levels: Vec<Level> = starts.iter().map(|&s| byte_levels[s]).collect();
+    let order = BidiInfo::reorder_visual(&unit_levels);
+    Some(VisualOrder {
+        order,
+        levels: unit_levels.iter().map(|l| l.number()).collect(),
+    })
+}
+
+/// A grapheme cluster of a single-row string, placed visually.
+#[derive(Debug, Clone)]
+pub struct VisualCluster {
+    /// Byte range of the cluster in the logical string.
+    pub range: std::ops::Range<usize>,
+    /// Whether it sits at an RTL level (mirror it when drawing).
+    pub rtl: bool,
+}
+
+/// Lay out a single-row string: its grapheme clusters in visual order.
+/// `None` when it displays in logical order unchanged.
+pub fn visual_clusters(text: &str, para_rtl: bool) -> Option<Vec<VisualCluster>> {
+    if !para_rtl && !has_rtl(text) {
+        return None;
+    }
+    let mut ranges: Vec<std::ops::Range<usize>> = Vec::new();
+    for (i, g) in text.grapheme_indices(true) {
+        ranges.push(i..i + g.len());
+    }
+    let units: Vec<&str> = ranges.iter().map(|r| &text[r.clone()]).collect();
+    let vo = reorder_units(&units, para_rtl)?;
+    Some(
+        vo.order
+            .iter()
+            .map(|&li| VisualCluster {
+                range: ranges[li].clone(),
+                rtl: vo.is_rtl_at(li),
+            })
+            .collect(),
+    )
+}
+
+/// `text` in visual order as a string, mirrored where RTL. For labels that
+/// are painted as plain strings (no caret, no per-cluster style).
+pub fn visual_string(text: &str, para_rtl: bool) -> Option<String> {
+    let clusters = visual_clusters(text, para_rtl)?;
+    let mut out = String::with_capacity(text.len());
+    for c in clusters {
+        let g = &text[c.range];
+        if c.rtl {
+            out.push_str(&mirror_str(g));
+        } else {
+            out.push_str(g);
+        }
+    }
+    Some(out)
+}
+
+/// The base direction of a piece of interface text (a label, the prompt's
+/// input): the UI's. Words that run the other way are embedded in it.
+pub fn ui_text_rtl(_text: &str) -> bool {
+    ui_rtl()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mixed_line_orders_runs() {
+        // "abc אבג 123" in an LTR paragraph: the Hebrew word reverses,
+        // the number stays left-to-right.
+        let s = "abc \u{5d0}\u{5d1}\u{5d2} 123";
+        let v = visual_string(s, false).unwrap();
+        assert_eq!(v, "abc \u{5d2}\u{5d1}\u{5d0} 123");
+        // RTL paragraph: runs right to left, number keeps its digit order.
+        let v = visual_string("\u{5d0}\u{5d1} 123 abc", true).unwrap();
+        assert_eq!(v, "abc 123 \u{5d1}\u{5d0}");
+    }
+
+    #[test]
+    fn brackets_mirror() {
+        let v = visual_string("\u{5d0}(\u{5d1})", true).unwrap();
+        assert_eq!(v, "(\u{5d1})\u{5d0}");
+    }
+}

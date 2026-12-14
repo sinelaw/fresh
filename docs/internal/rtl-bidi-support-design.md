@@ -782,3 +782,65 @@ That would reverse Fresh's visual-order rows a second time. To do:
    hacks.
 6. **`FileExplorerSide`.** Add logical `start`/`end` and make `start` the
    default, so existing `left` configs keep meaning physical left.
+
+## Appendix: proof of concept status
+
+A proof of concept of phases 1–3 is on this branch. It skips tests on
+purpose. Screenshots are in [`rtl-bidi-poc/`](rtl-bidi-poc/).
+
+**Done**
+
+- **Shared primitive (`fresh_core::bidi`).**
+  - Reorders grapheme units through `unicode-bidi` (`reorder_units`).
+  - Resolves paragraph direction from first strong (`paragraph_is_rtl`).
+  - Mirrors characters (`unicode-bidi-mirroring`).
+  - Keeps the switches in globals: paragraph mode, bidi enabled, UI direction.
+- **Buffer.** Each row is reordered after the logical cell pass, by
+  `render_line/bidi_row.rs`:
+  - Spans and the view map are permuted together, so hit testing,
+    selection and Up/Down work unchanged.
+  - The paragraph direction comes from the first strong character of the
+    paragraph, across soft-wrap rows.
+  - RTL paragraphs are right-aligned, and the padding cell next to the text
+    carries the EOL byte.
+  - The caret at EOL sits at the visual end.
+  - `ViewLineMapping` and `byte_to_visual_column` no longer assume the view
+    map is in increasing order.
+- **Arrows (Emacs style).**
+  - In an RTL paragraph, Left and Right step forward and back in logical
+    order, swapped (`bidi_swap_horizontal` in `action_dispatch.rs`).
+  - The same applies to word moves and selection.
+  - The prompt and menus swap the same way.
+- **Commands.**
+  - `Bidi: Cycle Paragraph Direction`: Auto → RTL → LTR.
+  - `Bidi: Toggle UI Direction`.
+  - `Bidi: Enable/Disable`.
+- **Terminal.**
+  - Entering the alternate screen sends `CSI 8 l` (explicit mode), `CSI 1 SP k`
+    and `CSI ?1243 l`, so a VTE-family terminal does not reorder Fresh's
+    visual-order output a second time.
+  - Teardown and emergency cleanup restore all three.
+- **GUI.** `ratatui-wgpu` is vendored in `vendor/ratatui-wgpu` and patched
+  so that its own whole-row bidi pass is off. Rows are shaped LTR.
+- **Chrome (`fresh-ui`).**
+  - `render::bidi` lays out each text row in visual order; caret, selection
+    and hit-test use it.
+  - `arrange` mirrors each child's x inside its parent when the UI is RTL.
+  - `place` mirrors left/right placement and alignment.
+  - The menu bar, dropdowns, tabs, status bar, palette and scrollbars come
+    out mirrored from this.
+- **Locale.**
+  - `he` locale: partial, and missing keys fall back to `en`.
+  - Hebrew and Arabic plural rules.
+  - An RTL locale (or `FRESH_UI_DIRECTION=rtl|ltr`) sets the UI direction.
+
+**Not done yet**
+
+- Trojan Source markers for bidi controls.
+- The keyboard-layout shortcut fallback (Ctrl+ש → Ctrl+A).
+- Arabic shaping.
+- The web client.
+- Reordering in the composite and diff views.
+- RTL alignment while horizontally scrolled.
+- Mirrored drag deltas for sidebars and dividers.
+- Moving the gutter to the right in an RTL UI.

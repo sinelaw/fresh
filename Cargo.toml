@@ -1,5 +1,8 @@
 [workspace]
 resolver = "2"
+# Vendored, patched dependency (see vendor/ratatui-wgpu/README.fresh.md);
+# not a member of this workspace.
+exclude = ["vendor/ratatui-wgpu"]
 members = [
     "crates/fresh-editor",
     "crates/fresh-editor-core",
@@ -300,3 +303,8 @@ debug = 1
 strip = false
 lto = false
 codegen-units = 16
+
+# The GUI backend, patched so it does not reorder bidi text a second time:
+# Fresh writes cells in visual order itself (vendor/ratatui-wgpu/README.fresh.md).
+[patch.crates-io]
+ratatui-wgpu = { path = "vendor/ratatui-wgpu" }

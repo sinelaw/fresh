@@ -1,0 +1,212 @@
+//! Bidirectional text for one painted row (UAX #9).
+//!
+//! A text run is stored and edited in logical order; this decides where each
+//! of a row's grapheme clusters is drawn. Paint emits clusters in visual
+//! order, and the caret, selection and press-to-caret mappings go through the
+//! same layout, so a right-to-left label, prompt input or list entry is drawn
+//! and edited the way it reads.
+//!
+//! A row's base direction is its text's first strong character; a row with
+//! none takes the UI's direction ([`set_ui_rtl`]). Rows with no
+//! right-to-left content in a left-to-right row cost one scan and are left
+//! alone.
+//!
+//! The UI direction also mirrors layout (see `layout.rs`): with it on, every
+//! row box places its children from the right.
+
+use std::ops::Range;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use unicode_bidi::{bidi_class, BidiClass, BidiInfo, Level, ParagraphBidiInfo};
+use unicode_segmentation::UnicodeSegmentation;
+use unicode_width::UnicodeWidthStr;
+
+static UI_RTL: AtomicBool = AtomicBool::new(false);
+static ENABLED: AtomicBool = AtomicBool::new(true);
+
+/// Lay the user interface out right to left (mirrored boxes and layers).
+pub fn set_ui_rtl(on: bool) {
+    UI_RTL.store(on, Ordering::Relaxed);
+}
+
+/// Whether the user interface is laid out right to left.
+pub fn ui_rtl() -> bool {
+    UI_RTL.load(Ordering::Relaxed)
+}
+
+/// Turn reordering of text rows on or off.
+pub fn set_enabled(on: bool) {
+    ENABLED.store(on, Ordering::Relaxed);
+}
+
+fn is_rtl_strong(c: char) -> bool {
+    matches!(
+        bidi_class(c),
+        BidiClass::R | BidiClass::AL | BidiClass::RLE | BidiClass::RLO | BidiClass::RLI
+    )
+}
+
+fn has_rtl(text: &str) -> bool {
+    !text.is_ascii() && text.chars().any(|c| !c.is_ascii() && is_rtl_strong(c))
+}
+
+/// The base direction of a row of interface text: the UI's. A label, an
+/// entry or a prompt is a paragraph of the interface; whatever direction its
+/// own words run in is embedded in it (so an English file name in a Hebrew
+/// UI keeps its order, and indentation stays on the UI's start side).
+pub fn base_rtl(_text: &str) -> bool {
+    ui_rtl()
+}
+
+/// One grapheme cluster of a row, where it is drawn.
+#[derive(Debug, Clone)]
+pub struct Cell {
+    /// Bytes of the cluster, in the string the row was laid out from.
+    pub bytes: Range<usize>,
+    /// First column (relative to the row's own start).
+    pub col: u16,
+    /// Columns it covers.
+    pub width: u16,
+    /// Drawn at a right-to-left level (its glyph mirrors).
+    pub rtl: bool,
+}
+
+/// A row of text in visual order.
+#[derive(Debug, Clone)]
+pub struct RowLayout {
+    /// The row's base direction.
+    pub rtl: bool,
+    /// Clusters in visual (left-to-right on screen) order.
+    pub cells: Vec<Cell>,
+    /// Total columns.
+    pub width: u16,
+}
+
+/// Lay out `text[range]` visually, columns starting at `start_col`. `rtl`:
+/// the paragraph direction, when the caller already knows it. `None` when
+/// the row displays in logical order.
+pub fn layout(text: &str, range: Range<usize>, start_col: u16, rtl: Option<bool>) -> Option<RowLayout> {
+    if !ENABLED.load(Ordering::Relaxed) {
+        return None;
+    }
+    let slice = text.get(range.clone())?;
+    let rtl = rtl.unwrap_or_else(|| base_rtl(slice));
+    if !rtl && !has_rtl(slice) {
+        return None;
+    }
+    let mut clusters: Vec<(Range<usize>, u16)> = Vec::new();
+    for (i, g) in slice.grapheme_indices(true) {
+        let w = UnicodeWidthStr::width(g) as u16;
+        clusters.push((range.start + i..range.start + i + g.len(), w));
+    }
+    if clusters.is_empty() {
+        return Some(RowLayout {
+            rtl,
+            cells: Vec::new(),
+            width: 0,
+        });
+    }
+    let base = if rtl { Level::rtl() } else { Level::ltr() };
+    let info = ParagraphBidiInfo::new(slice, Some(base));
+    let levels = info.reordered_levels(0..slice.len());
+    let unit_levels: Vec<Level> = clusters
+        .iter()
+        .map(|(r, _)| levels[r.start - range.start])
+        .collect();
+    let order = BidiInfo::reorder_visual(&unit_levels);
+    let mut col = start_col;
+    let mut cells = Vec::with_capacity(order.len());
+    for li in order {
+        let (bytes, w) = clusters[li].clone();
+        cells.push(Cell {
+            bytes,
+            col,
+            width: w,
+            rtl: unit_levels[li].is_rtl(),
+        });
+        col = col.saturating_add(w);
+    }
+    Some(RowLayout {
+        rtl,
+        cells,
+        width: col - start_col,
+    })
+}
+
+impl RowLayout {
+    /// Where a caret at byte `b` is drawn. A caret belongs with the
+    /// character it follows (typing appends there): beside a right-to-left
+    /// character that is its left edge, beside a left-to-right one its
+    /// right edge; with nothing before it, the leading edge of the character
+    /// after it; on an empty row, the row's start.
+    pub fn caret_col(&self, b: usize, row_start_col: u16) -> u16 {
+        if let Some(c) = self.cells.iter().find(|c| c.bytes.end == b) {
+            return if c.rtl { c.col } else { c.col + c.width };
+        }
+        if let Some(c) = self.cells.iter().find(|c| c.bytes.start == b) {
+            return if c.rtl { c.col + c.width } else { c.col };
+        }
+        if self.rtl {
+            row_start_col + self.width
+        } else {
+            row_start_col
+        }
+    }
+
+    /// Column spans the bytes `range` cover, merged where adjacent.
+    pub fn spans(&self, range: Range<usize>) -> Vec<Range<u16>> {
+        let mut out: Vec<Range<u16>> = Vec::new();
+        for c in &self.cells {
+            if c.bytes.start >= range.start && c.bytes.end <= range.end && c.width > 0 {
+                let span = c.col..c.col + c.width;
+                match out.last_mut() {
+                    Some(last) if last.end == span.start => last.end = span.end,
+                    _ => out.push(span),
+                }
+            }
+        }
+        out
+    }
+
+    /// The byte a press at column `col` puts the caret at: before the
+    /// character pressed, in logical order. Past either end of the text,
+    /// the logical end on the side the paragraph ends.
+    pub fn byte_at(&self, col: i32, row_bytes: Range<usize>) -> usize {
+        for c in &self.cells {
+            if col >= c.col as i32 && col < (c.col + c.width) as i32 {
+                return c.bytes.start;
+            }
+        }
+        let left = self.cells.first().map(|c| c.col as i32).unwrap_or(0);
+        let past_left = col < left;
+        // The paragraph's end is on its left when it is right to left.
+        if past_left == self.rtl {
+            row_bytes.end
+        } else {
+            row_bytes.start
+        }
+    }
+}
+
+/// `s` mirrored glyph by glyph (rule L4), for a right-to-left cluster.
+pub fn mirror(s: &str) -> String {
+    s.chars()
+        .map(|c| unicode_bidi_mirroring::get_mirrored(c).unwrap_or(c))
+        .collect()
+}
+
+/// `text` in visual order (mirrored where right to left), for a row painted
+/// as one plain string. `None` when it is already in display order.
+pub fn visual(text: &str) -> Option<String> {
+    let l = layout(text, 0..text.len(), 0, None)?;
+    let mut out = String::with_capacity(text.len());
+    for c in &l.cells {
+        let g = &text[c.bytes.clone()];
+        if c.rtl {
+            out.push_str(&mirror(g));
+        } else {
+            out.push_str(g);
+        }
+    }
+    Some(out)
+}

@@ -112,6 +112,11 @@ impl Editor {
         // Record action to macro if recording
         self.record_macro_action(&action);
 
+        // Bidi: in a right-to-left paragraph the arrow keys move the other
+        // way through the text — Left is forward, Right is back — so they
+        // still move the caret in the direction of the arrow on screen.
+        let action = self.bidi_swap_horizontal(action);
+
         // Reset dabbrev cycling session on any non-dabbrev action.
         if !matches!(action, Action::DabbrevExpand) {
             self.reset_dabbrev_state();
@@ -650,6 +655,29 @@ impl Editor {
             }
             Action::OpenTerminalInDock => {
                 self.handle_open_terminal_in_dock()?;
+            }
+            Action::BidiCycleParagraphDirection => {
+                let mode = fresh_core::bidi::paragraph_mode().next();
+                fresh_core::bidi::set_paragraph_mode(mode);
+                self.set_status_message(
+                    t!("status.bidi_paragraph_direction", mode = mode.name()).to_string(),
+                );
+            }
+            Action::BidiToggleUiDirection => {
+                let on = !fresh_core::bidi::ui_rtl();
+                crate::i18n::set_ui_rtl(on);
+                self.set_status_message(
+                    t!("status.bidi_ui_direction", dir = if on { "rtl" } else { "ltr" })
+                        .to_string(),
+                );
+            }
+            Action::BidiToggle => {
+                let on = !fresh_core::bidi::enabled();
+                fresh_core::bidi::set_enabled(on);
+                fresh_ui::render::bidi::set_enabled(on);
+                self.set_status_message(
+                    t!("status.bidi_enabled", state = if on { "on" } else { "off" }).to_string(),
+                );
             }
             Action::ToggleLineWrap => {
                 let new_value = !self.config.editor.line_wrap;
@@ -2194,4 +2222,53 @@ pub(crate) fn prompt_action_key(action: &Action) -> Option<(KeyCode, KM)> {
         Action::PromptSelectWordRight => (KeyCode::Right, KM::CONTROL | KM::SHIFT),
         _ => return None,
     })
+}
+
+impl Editor {
+    /// Whether the active buffer's primary cursor sits in a right-to-left
+    /// paragraph (its logical line, under the current paragraph mode).
+    pub(crate) fn bidi_cursor_paragraph_rtl(&self) -> bool {
+        use crate::view::folding::indent_folding;
+        if !fresh_core::bidi::enabled() {
+            return false;
+        }
+        let state = self.active_state();
+        let pos = self.active_cursors().primary().position;
+        let start = indent_folding::line_start_byte_or_floor(&state.buffer, pos);
+        let end = indent_folding::line_end_byte_or_ceiling(&state.buffer, pos);
+        let end = end.min(start.saturating_add(4096));
+        let bytes = state.buffer.slice_bytes(start..end);
+        let text = String::from_utf8_lossy(&bytes);
+        fresh_core::bidi::paragraph_is_rtl(&text, fresh_core::bidi::paragraph_mode())
+    }
+
+    /// Swap a horizontal caret motion for its mirror when the caret is in a
+    /// right-to-left paragraph. Other actions pass through.
+    fn bidi_swap_horizontal(
+        &self,
+        action: crate::input::keybindings::Action,
+    ) -> crate::input::keybindings::Action {
+        use crate::input::keybindings::Action as A;
+        let swapped = match action {
+            A::MoveLeft => A::MoveRight,
+            A::MoveRight => A::MoveLeft,
+            A::MoveWordLeft => A::MoveWordRight,
+            A::MoveWordRight => A::MoveWordLeft,
+            A::MoveLeftInLine => A::MoveRightInLine,
+            A::MoveRightInLine => A::MoveLeftInLine,
+            A::SelectLeft => A::SelectRight,
+            A::SelectRight => A::SelectLeft,
+            A::SelectWordLeft => A::SelectWordRight,
+            A::SelectWordRight => A::SelectWordLeft,
+            // The explorer tree in a right-to-left UI opens toward the left.
+            A::FileExplorerExpand if fresh_core::bidi::ui_rtl() => return A::FileExplorerCollapse,
+            A::FileExplorerCollapse if fresh_core::bidi::ui_rtl() => return A::FileExplorerExpand,
+            other => return other,
+        };
+        if self.bidi_cursor_paragraph_rtl() {
+            swapped
+        } else {
+            action
+        }
+    }
 }

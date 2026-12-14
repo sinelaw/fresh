@@ -492,8 +492,23 @@ pub fn cell_of(rows: &[Row], whole: &str, byte: usize) -> (usize, u16) {
     };
     let row = &rows[i];
     let end = byte.clamp(row.src.start, row.src.end);
+    if let Some(l) = row_bidi(row, whole) {
+        return (i, l.caret_col(end, row.indent.min(u16::MAX as usize) as u16));
+    }
     let col = row.indent + UnicodeWidthStr::width(&whole[row.src.start..end]);
     (i, col.min(u16::MAX as usize) as u16)
+}
+
+/// The visual layout of a shaped row whose text needs reordering (bidi):
+/// right-to-left text, or a row in a right-to-left paragraph. The paragraph
+/// is the whole run, so every row of a wrapped run shares its direction.
+fn row_bidi(row: &Row, whole: &str) -> Option<crate::render::bidi::RowLayout> {
+    crate::render::bidi::layout(
+        whole,
+        row.src.clone(),
+        row.indent.min(u16::MAX as usize) as u16,
+        Some(crate::render::bidi::base_rtl(whole)),
+    )
 }
 
 /// The cells each row shows of the byte range `bytes`: `(row, columns)`.
@@ -519,6 +534,12 @@ pub(crate) fn selected_spans(
         let lo = bytes.start.clamp(row.src.start, row.src.end);
         let hi = bytes.end.clamp(row.src.start, row.src.end);
         if lo >= hi {
+            continue;
+        }
+        if let Some(l) = row_bidi(row, whole) {
+            for span in l.spans(lo..hi) {
+                out.push((i, span));
+            }
             continue;
         }
         let col = |at: usize| -> u16 {
@@ -563,6 +584,9 @@ pub(crate) fn selected_spans(
 pub fn byte_of(rows: &[Row], whole: &str, row: usize, col: i32) -> Option<usize> {
     use unicode_segmentation::UnicodeSegmentation;
     let r = rows.get(row)?;
+    if let Some(l) = row_bidi(r, whole) {
+        return Some(l.byte_at(col, r.src.clone()));
+    }
     if col < r.indent as i32 {
         return Some(r.src.start);
     }
@@ -1344,16 +1368,37 @@ impl RenderObject for TextRender {
                     // An elided row is more than one fragment even unstyled —
                     // the content and the mark — so this joins rather than
                     // taking the first.
-                    match r.len() {
+                    let line: Rc<str> = match r.len() {
                         0 => Rc::from(""),
                         1 => r[0].text.clone(),
                         _ => Rc::from(r.iter().map(|f| &*f.text).collect::<String>().as_str()),
+                    };
+                    // Right-to-left or mixed text goes out in visual order.
+                    let rtl = crate::render::bidi::base_rtl(&shaping.whole);
+                    match crate::render::bidi::layout(&line, 0..line.len(), 0, Some(rtl)) {
+                        Some(l) => {
+                            let mut v = String::with_capacity(line.len());
+                            for c in &l.cells {
+                                let g = &line[c.bytes.clone()];
+                                if c.rtl {
+                                    v.push_str(&crate::render::bidi::mirror(g));
+                                } else {
+                                    v.push_str(g);
+                                }
+                            }
+                            Rc::from(v.as_str())
+                        }
+                        None => line,
                     }
                 })
                 .collect();
             out.push(Draw::Lines(lines), g);
         } else {
+            let para_rtl = crate::render::bidi::base_rtl(&shaping.whole);
             for (i, row) in rows.iter().enumerate() {
+                if paint_bidi_row(row, para_rtl, g, i, out) {
+                    continue;
+                }
                 let mut x = g.rect.x;
                 for frag in row {
                     // Display cells, as layout measured and as every backend
@@ -2656,4 +2701,55 @@ mod byte_mapping_tests {
         assert_eq!(byte_of(&rows, "ab", 1, 0), None);
         assert_eq!(cell_of(&[], "", 0), (0, 0), "and none above the first");
     }
+}
+
+/// Paint one row of styled fragments in visual order, when its text needs
+/// reordering. Consecutive clusters of the same fragment that stay next to
+/// each other on screen go out as one item. `false`: nothing to reorder,
+/// the caller paints the row as usual.
+fn paint_bidi_row(row: &[Frag], para_rtl: bool, g: Geom, i: usize, out: &mut DrawList) -> bool {
+    use crate::render::bidi;
+    let text: String = row.iter().map(|f| &*f.text).collect();
+    let Some(layout) = bidi::layout(&text, 0..text.len(), 0, Some(para_rtl)) else {
+        return false;
+    };
+    // Which fragment each byte belongs to.
+    let mut frag_end: Vec<usize> = Vec::with_capacity(row.len());
+    let mut at = 0usize;
+    for f in row {
+        at += f.text.len();
+        frag_end.push(at);
+    }
+    let frag_of = |b: usize| frag_end.iter().position(|&e| b < e).unwrap_or(row.len() - 1);
+    let mut pending: Option<(usize, u16, String, u16)> = None; // (frag, col, text, width)
+    let flush = |p: Option<(usize, u16, String, u16)>, out: &mut DrawList| {
+        if let Some((fi, col, s, w)) = p {
+            if w == 0 {
+                return;
+            }
+            let rect = Rect::new(g.rect.x + col as i32, g.rect.y + i as i32, w, 1);
+            let draw = Draw::Lines(vec![Rc::from(s.as_str())]);
+            match &row[fi].theme {
+                Some(t) => out.push_themed(draw, rect, g.clip, t.clone()),
+                None => out.push_at(draw, rect, g.clip),
+            }
+        }
+    };
+    for c in &layout.cells {
+        let fi = frag_of(c.bytes.start);
+        let glyph = &text[c.bytes.clone()];
+        let glyph = if c.rtl { bidi::mirror(glyph) } else { glyph.to_string() };
+        match &mut pending {
+            Some((pf, pcol, ps, pw)) if *pf == fi && *pcol + *pw == c.col => {
+                ps.push_str(&glyph);
+                *pw += c.width;
+            }
+            _ => {
+                flush(pending.take(), out);
+                pending = Some((fi, c.col, glyph, c.width));
+            }
+        }
+    }
+    flush(pending.take(), out);
+    true
 }
