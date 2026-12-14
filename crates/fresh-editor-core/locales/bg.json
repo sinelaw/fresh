@@ -2455,6 +2455,5 @@
   "action.bidi_toggle_control_markers": "Bidi: превключване на маркерите за управляващи знаци",
   "cmd.bidi_toggle_control_markers": "Bidi: Превключване на маркерите за управляващи знаци",
   "cmd.bidi_toggle_control_markers_desc": "Показва управляващите bidi знаци (RLO, LRI, RLM...) като видими маркери",
-  "status.bidi_control_markers": "Маркери за bidi управляващи знаци: %{state}",
-  "status.bidi_backend_reorders": "Двупосочният текст засега се обработва от графичния интерфейс"
+  "status.bidi_control_markers": "Маркери за bidi управляващи знаци: %{state}"
 }

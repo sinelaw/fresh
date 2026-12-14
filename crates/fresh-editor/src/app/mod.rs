@@ -894,6 +894,10 @@ pub struct Editor {
     /// Backend does not render a hardware cursor — always use software cursor indicators.
     software_cursor_only: bool,
 
+    /// The editor draws into the terminal it runs in (false in the GUI):
+    /// terminal mode switches such as the bidi mode are written to stdout.
+    outer_terminal: bool,
+
     /// Name of the *named* daemon whose persistence scope this editor uses
     /// (`fresh --cmd daemon new NAME`). `None` in direct mode and for an
     /// unnamed working-directory daemon, which shares the directory's

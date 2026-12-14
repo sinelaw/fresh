@@ -2446,6 +2446,5 @@
   "action.bidi_toggle_control_markers": "Bidi: 제어 문자 표시 전환",
   "cmd.bidi_toggle_control_markers": "Bidi: 제어 문자 표시 전환",
   "cmd.bidi_toggle_control_markers_desc": "bidi 제어 문자(RLO, LRI, RLM...)를 눈에 보이는 표시로 보여줍니다",
-  "status.bidi_control_markers": "bidi 제어 문자 표시: %{state}",
-  "status.bidi_backend_reorders": "양방향 텍스트는 현재 GUI 표시 계층에서 처리됩니다"
+  "status.bidi_control_markers": "bidi 제어 문자 표시: %{state}"
 }

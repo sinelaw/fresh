@@ -2455,6 +2455,5 @@
   "action.bidi_toggle_control_markers": "Bidi: attiva/disattiva gli indicatori dei caratteri di controllo",
   "cmd.bidi_toggle_control_markers": "Bidi: Attiva/disattiva indicatori dei caratteri di controllo",
   "cmd.bidi_toggle_control_markers_desc": "Mostra i caratteri di controllo bidi (RLO, LRI, RLM...) come indicatori visibili",
-  "status.bidi_control_markers": "Indicatori di controllo bidi: %{state}",
-  "status.bidi_backend_reorders": "Per ora il testo bidirezionale è gestito dalla visualizzazione dell'interfaccia grafica"
+  "status.bidi_control_markers": "Indicatori di controllo bidi: %{state}"
 }

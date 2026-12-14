@@ -2455,6 +2455,5 @@
   "action.bidi_toggle_control_markers": "Bidi: Markierungen für Steuerzeichen umschalten",
   "cmd.bidi_toggle_control_markers": "Bidi: Markierungen für Steuerzeichen umschalten",
   "cmd.bidi_toggle_control_markers_desc": "Zeigt Bidi-Steuerzeichen (RLO, LRI, RLM...) als sichtbare Markierungen an",
-  "status.bidi_control_markers": "Markierungen für Bidi-Steuerzeichen: %{state}",
-  "status.bidi_backend_reorders": "Bidirektionaler Text wird vorerst von der Anzeige der grafischen Oberfläche verarbeitet"
+  "status.bidi_control_markers": "Markierungen für Bidi-Steuerzeichen: %{state}"
 }

@@ -691,12 +691,6 @@ impl Editor {
                     .to_string(),
                 );
             }
-            Action::BidiToggle if fresh_core::bidi::backend_reorders() => {
-                // The GUI's backend reorders rows itself for now: Fresh's
-                // reordering on top would reverse right-to-left text twice,
-                // and there is no outer terminal to switch.
-                self.set_status_message(t!("status.bidi_backend_reorders").to_string());
-            }
             Action::BidiToggle => {
                 let on = !fresh_core::bidi::enabled();
                 fresh_core::bidi::set_enabled(on);
@@ -712,7 +706,7 @@ impl Editor {
                 };
                 if self.session_mode {
                     self.queue_escape_sequences(seq);
-                } else {
+                } else if self.outer_terminal {
                     use std::io::Write;
                     let mut out = std::io::stdout();
                     if let Err(e) = out.write_all(seq).and_then(|()| out.flush()) {

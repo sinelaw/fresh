@@ -2446,6 +2446,5 @@
   "action.bidi_toggle_control_markers": "Bidi: 制御文字マーカーを切り替え",
   "cmd.bidi_toggle_control_markers": "Bidi: 制御文字マーカーを切り替え",
   "cmd.bidi_toggle_control_markers_desc": "bidi 制御文字 (RLO、LRI、RLM...) を見えるマーカーとして表示します",
-  "status.bidi_control_markers": "bidi 制御文字マーカー: %{state}",
-  "status.bidi_backend_reorders": "双方向テキストは現在 GUI の表示側で処理されます"
+  "status.bidi_control_markers": "bidi 制御文字マーカー: %{state}"
 }

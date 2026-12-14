@@ -890,6 +890,7 @@ impl Editor {
             last_lock_sync: None,
             session_mode: false,
             software_cursor_only: false,
+            outer_terminal: true,
             session_name: None,
             session_display_name: None,
             pending_escape_sequences: Vec::new(),

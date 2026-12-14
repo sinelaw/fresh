@@ -2446,6 +2446,5 @@
   "action.bidi_toggle_control_markers": "Bidi: 切换控制字符标记",
   "cmd.bidi_toggle_control_markers": "Bidi: 切换控制字符标记",
   "cmd.bidi_toggle_control_markers_desc": "将 bidi 控制字符（RLO、LRI、RLM...）显示为可见标记",
-  "status.bidi_control_markers": "bidi 控制字符标记：%{state}",
-  "status.bidi_backend_reorders": "目前双向文本由图形界面的显示后端处理"
+  "status.bidi_control_markers": "bidi 控制字符标记：%{state}"
 }

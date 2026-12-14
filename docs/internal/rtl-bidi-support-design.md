@@ -774,7 +774,8 @@ That would reverse Fresh's visual-order rows a second time. To do:
    (prose), which code never is by default.
 2. **Arrow keys.** Paragraph-swapped logical (recommended v1) or visual?
 3. **`ratatui-wgpu`.** Upstream an option or vendor a patch? *Decided:*
-   neither. fresh-gui gets its own renderer with a visual-order mode.
+   neither. fresh-gui has its own renderer with a visual-order mode, which
+   the editor uses.
 4. **`fresh-ui` dependency policy.** Accept `unicode-bidi` directly, or reach
    the primitive through a trait the host supplies?
 5. **Reorder-happy terminals.** How hard to try. Recommendation: document,
@@ -820,26 +821,19 @@ purpose. Screenshots are in [`rtl-bidi-poc/`](rtl-bidi-poc/).
     and `CSI ?1243 l`, so a VTE-family terminal does not reorder Fresh's
     visual-order output a second time.
   - Teardown and emergency cleanup restore all three.
-- **GUI (interim).** `fresh-gui` uses stock `ratatui-wgpu` 0.5.0, which runs
-  its own bidi pass over each whole screen row. So the GUI turns the editor's
-  reordering off at startup (`run_gui`) and writes cells in logical order:
-  - Single-direction rows read correctly.
-  - The backend treats a row as one paragraph, gutter and panes included. A
-    row whose first strong letter is RTL is laid out right to left.
-  - Highlights, the caret and the selection stay at logical cells.
-  - Arabic is shaped by the backend with the fallback font, whose subset has
-    no joining features.
-  - Toggling bidi on in the GUI reverses RTL text twice.
-  - With the mirrored UI, most RTL rows become RTL paragraphs, so explorer
-    names reverse, line numbers move and text is lost. The Windows screenshot
-    job shows both cases (scenes 6 and 7 of `scripts/gui-screenshots`).
-
-  **The GUI is not ready for RTL text until the new renderer lands.**
-
-  The fix is fresh-gui's own cell renderer, which replaces `ratatui-wgpu`
-  (in progress). It has a visual-order mode: no bidi pass, every run shaped
-  LTR. Once it lands, the GUI keeps the editor's reordering on like the
-  terminal does. Vendoring a patched `ratatui-wgpu` was tried and dropped.
+- **GUI.** fresh-gui's own renderer runs in `BidiMode::VisualOrder`
+  (`run_gui` sets it in `GuiConfig`): it draws each row's cells left to right
+  as written and shapes every run left to right. The editor reorders rows and
+  shapes Arabic itself, exactly as it does for a terminal in explicit mode, so
+  highlights, the caret and the selection sit on the cells that show them.
+  - `Bidi: Enable/Disable` works as in a terminal; the GUI writes no terminal
+    escapes (`Editor::outer_terminal` is false).
+  - The Windows screenshot job draws both RTL cases (scenes 6 and 7 of
+    `scripts/gui-screenshots`: RTL text, and the mirrored UI).
+  - History: the GUI first ran on stock `ratatui-wgpu` 0.5, which runs its
+    own bidi pass over each whole screen row (gutter and panes in one
+    paragraph), so the editor's reordering had to stay off there. A vendored,
+    patched copy was tried and dropped in favour of the new renderer.
 - **Chrome (`fresh-ui`).**
   - `render::bidi` lays out each text row in visual order; caret, selection
     and hit-test use it.

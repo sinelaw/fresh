@@ -2455,6 +2455,5 @@
   "action.bidi_toggle_control_markers": "Bidi : basculer les marqueurs de caractères de contrôle",
   "cmd.bidi_toggle_control_markers": "Bidi : Basculer les marqueurs de caractères de contrôle",
   "cmd.bidi_toggle_control_markers_desc": "Affiche les caractères de contrôle bidi (RLO, LRI, RLM...) sous forme de marqueurs visibles",
-  "status.bidi_control_markers": "Marqueurs de contrôle bidi : %{state}",
-  "status.bidi_backend_reorders": "Pour l'instant, le texte bidirectionnel est géré par l'affichage de l'interface graphique"
+  "status.bidi_control_markers": "Marqueurs de contrôle bidi : %{state}"
 }

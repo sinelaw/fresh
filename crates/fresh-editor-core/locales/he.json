@@ -2478,6 +2478,5 @@
   "settings.field.version": "גרסה",
   "settings.field.version_desc": "גרסת הפורמט של קובץ התצורה, לצורך העברה לפורמט חדש. אם חסרה, נחשבת לגרסה 0.",
   "settings.field.warnings.show_status_indicator": "הצגת מחוון מצב",
-  "settings.field.warnings.show_status_indicator_desc": "הצגת מחוון צבעוני בשורת המצב עבור שגיאות ואזהרות (ברירת מחדל: true).",
-  "status.bidi_backend_reorders": "טקסט דו-כיווני מטופל כרגע על ידי שכבת התצוגה של הממשק הגרפי"
+  "settings.field.warnings.show_status_indicator_desc": "הצגת מחוון צבעוני בשורת המצב עבור שגיאות ואזהרות (ברירת מחדל: true)."
 }

@@ -46,6 +46,12 @@ impl Editor {
         self.software_cursor_only = enabled;
     }
 
+    /// Say whether the editor draws into the terminal it runs in (see
+    /// `outer_terminal`).
+    pub fn set_outer_terminal(&mut self, on: bool) {
+        self.outer_terminal = on;
+    }
+
     /// Set the daemon name that scopes this editor's persistence.
     ///
     /// `Some` means a *named* daemon (`fresh --cmd daemon new NAME`), which owns

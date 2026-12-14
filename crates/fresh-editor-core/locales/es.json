@@ -2455,6 +2455,5 @@
   "action.bidi_toggle_control_markers": "Bidi: alternar los marcadores de caracteres de control",
   "cmd.bidi_toggle_control_markers": "Bidi: Alternar marcadores de caracteres de control",
   "cmd.bidi_toggle_control_markers_desc": "Muestra los caracteres de control bidi (RLO, LRI, RLM...) como marcadores visibles",
-  "status.bidi_control_markers": "Marcadores de control bidi: %{state}",
-  "status.bidi_backend_reorders": "Por ahora, el texto bidireccional lo gestiona la capa de visualización de la interfaz gráfica"
+  "status.bidi_control_markers": "Marcadores de control bidi: %{state}"
 }

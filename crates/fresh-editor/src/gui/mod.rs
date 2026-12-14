@@ -44,14 +44,6 @@ pub fn run_gui(
         crate::i18n::set_locale(loc);
     }
 
-    // The GUI backend (`ratatui-wgpu`) runs the bidi algorithm over each
-    // screen row itself, so the editor writes cells in logical order here:
-    // reordering them as well would reverse right-to-left text twice. Rows
-    // are one paragraph to the backend (gutter and panes included) until
-    // fresh-gui draws cells as written.
-    fresh_core::bidi::set_backend_reorders();
-    fresh_ui::render::bidi::set_enabled(false);
-
     // Set up tracing subscriber (same as terminal path)
     let log_path = log_file
         .cloned()
@@ -114,6 +106,10 @@ pub fn run_gui(
             cfg.reset_fg = ratatui::style::Color::White;
             cfg.color_table = Some(fresh_gui::dark_color_table());
         }
+        // The editor reorders right-to-left text itself (per paragraph,
+        // gutter and panes apart), as it does for a terminal in explicit
+        // bidi mode: the renderer draws each row as written.
+        cfg.bidi = fresh_gui::BidiMode::VisualOrder;
         cfg
     };
 
@@ -157,6 +153,8 @@ pub fn run_gui(
 
         // The GUI's renderer does not render a hardware cursor.
         editor.set_software_cursor_only(true);
+        // No terminal to switch into explicit bidi mode.
+        editor.set_outer_terminal(false);
 
         let workspace_enabled = !no_session_flag && file_locations.is_empty();
         // Writes hang off `--no-session` alone, as in the TUI path: a GUI run
