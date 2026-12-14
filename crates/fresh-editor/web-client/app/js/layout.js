@@ -80,6 +80,7 @@ export function active(scope, ifCursorIn, cursors) {
  *   end: Number | Null,
  *   glyph: GutterGlyph[],
  *   tab: Number,
+ *   rtl: Boolean,
  * } */
 /** function textRow(
  *   lineIdx: Number,
@@ -88,10 +89,10 @@ export function active(scope, ifCursorIn, cursors) {
  *   col0: Number,
  *   tab: Number,
  * ) => Row */
-function textRow(lineIdx, cont, start, col0, tab) { return { kind: "text", cells: [], col0, col: col0, lineIdx, cont, eol: null, fill: null, edge: [], start, end: start, glyph: [], tab }; }
+function textRow(lineIdx, cont, start, col0, tab) { return { kind: "text", cells: [], col0, col: col0, lineIdx, cont, eol: null, fill: null, edge: [], start, end: start, glyph: [], tab, rtl: false }; }
 // (`glyph`: its virtual line's mark in the gutter.)
 /** function virtualRow(glyph: GutterGlyph[], tab: Number) => Row */
-function virtualRow(glyph, tab) { return { kind: "virtual", cells: [], col0: 0, col: 0, lineIdx: null, cont: false, eol: null, fill: null, edge: [], start: null, end: null, glyph, tab }; }
+function virtualRow(glyph, tab) { return { kind: "virtual", cells: [], col0: 0, col: 0, lineIdx: null, cont: false, eol: null, fill: null, edge: [], start: null, end: null, glyph, tab, rtl: false }; }
 
 // Decorations by position, typed.
 /** function noConceals() => Map<Number, Conceal> */
@@ -591,6 +592,18 @@ export function columnIn(r, p) {
 // the caret on it).
 /** function byteAtColumn(r: Row, x: Number) => Number */
 export function byteAtColumn(r, x) {
+  // A right-to-left row (cells in the order seen, drawn from the right):
+  // the cell under `x` (the caret goes before it), its line's end left of
+  // the cells and its start right of them.
+  if (r.rtl) {
+    if (x < r.col0) for (const b of listOf(r.eol)) return b;
+    let at = r.col0;
+    for (const c of r.cells) {
+      if (x < at + c.w) for (const b of listOf(c.src)) return b;
+      at += c.w;
+    }
+    for (const b of listOf(r.start)) return b;
+  }
   let col = r.col0;
   let last = listOf(r.start);
   for (const c of r.cells) {

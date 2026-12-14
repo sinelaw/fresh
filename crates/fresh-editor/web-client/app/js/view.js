@@ -9,7 +9,7 @@ import { RowIndex, rowStart, settledTop, rowsDown, rowsUp, earlier, textPlace, c
 import { byteLen } from "./utf8.js";
 import { clustersAround, widthFrom, wordCharAt, cellHtml } from "./clusters.js";
 import { shiftPos } from "./ot.js";
-import { ENSURE_AFTER, terminalOf, filePath } from "./buffer.js";
+import { ENSURE_AFTER, terminalOf, filePath, Lines } from "./buffer.js";
 import { color, themed } from "./highlight.js";
 import { OPEN, balanceOf } from "./brackets.js";
 import { EMPTY, synAt, cssFor, styleKey, restyler, collisionRestyler, withWavy, plainStyle, linkAttrs } from "./paint.js";
@@ -19,6 +19,7 @@ import { DocView, drawsDocument, laysOut, hiding } from "./doc.js";
 import { DocIndex } from "./docindex.js";
 import { PluginPanel } from "./widget_runtime.js";
 import { CompositeView } from "./composite.js";
+import { hasRtl, paragraphRtl, levelsOf, visualOrder, mirror, shapeUnits, classOf } from "./bidi.js";
 
 
 let nextPaneId = 1;
@@ -79,8 +80,8 @@ function diagKey(severity) { return ["diagnostic.error", "diagnostic.warning", "
 // printable ASCII character is drawn in a box exactly its columns wide, so
 // a fallback font that draws it wider cannot move the columns after it.
 /** type Run = {key: String, style: Drawn, html: String} */
-/** function rowHtml(cls: String, fill: String | Null, cells: Cell[], col0: Number) => String */
-function rowHtml(cls, fill, cells, col0) {
+/** function rowHtml(cls: String, fill: String | Null, cells: Cell[], col0: Number, rtl: Boolean) => String */
+function rowHtml(cls, fill, cells, col0, rtl) {
   /** const runs: Run[] */
   const runs = [];
   for (const c of cells) {
@@ -91,8 +92,36 @@ function rowHtml(cls, fill, cells, col0) {
     else runs.push({ key, style: c.style, html });
   }
   const spans = runs.map((x) => (x.key !== "" ? `<span style="${cssFor(x.style, x.key)}"${linkAttrs(x.style)}>${x.html}</span>` : x.html)).join("");
-  const css = [fill === null ? "" : `background:${fill}`, col0 > 0 ? `margin-left:calc(${col0} * var(--cw))` : ""].filter((x) => x !== "").join(";");
+  const css = [fill === null ? "" : `background:${fill}`, col0 > 0 ? `${rtl ? "padding" : "margin"}-left:calc(${col0} * var(--cw))` : ""].filter((x) => x !== "").join(";");
   return `<div class="${cls}"${css === "" ? "" : ` style="${css}"`}>${cells.length > 0 ? spans : "\u200b"}</div>`;
+}
+// Row `r` as it is seen: its cells reordered (Unicode bidi), Arabic
+// joined, and a right-to-left paragraph's row drawn up to column `right`.
+// Its line's first strong character gives the paragraph's direction.
+/** function bidiRow(r: Row, L: Lines, right: Number) => Undefined */
+function bidiRow(r, L, right) {
+  for (const li of listOf(r.lineIdx)) {
+    const text = L.lines[li] ?? "";
+    if (!hasRtl(text)) return;
+    const rtl = paragraphRtl(text);
+    const units = r.cells.map((c) => c.ch);
+    const shaped = shapeUnits(units);
+    const levels = levelsOf(units, rtl);
+    r.cells = visualOrder(levels).map((i) => ({ ...r.cells[i], ch: levels[i] % 2 === 1 ? mirror(shaped[i]) : shaped[i] }));
+    if (rtl) {
+      const w = r.col - r.col0;
+      r.col0 = Math.max(0, right - w);
+      r.col = r.col0 + w;
+      r.rtl = true;
+    }
+  }
+}
+// Whether cell `c` is drawn right to left (the caret before it is right of
+// it).
+/** function rtlCell(c: Cell) => Boolean */
+function rtlCell(c) {
+  const k = classOf(c.ch);
+  return k === "R" || k === "AL" || /^[\ufb50-\ufdff\ufe70-\ufeff]/u.test(c.ch);
 }
 // No screen place.
 /** function noXY() => XY[] */
@@ -1129,6 +1158,7 @@ export class Pane {
       v.left = Math.max(0, this.maxCols - 1);
       ({ rows, g } = this.computeRows(v, x));
     }
+    for (const r of rows) bidiRow(r, L, v.left + g.width);
     this.rows = rows;
     this.sinceDrawn = [];
     const s = this.editor.settings();
@@ -1171,7 +1201,7 @@ export class Pane {
       const line = r.kind === "text" ? listOf(r.lineIdx) : [];
       const current = (v.opts.currentLine.at(0) ?? s.flags.highlight_current_line) === true && line.some((li) => curLines.has(li)) && v.selection() === null;
       const cls = "row" + (r.kind === "virtual" ? " virtual" : "") + (current && !r.fill ? " current" : "");
-      textEls.push(take(textPool, rowHtml(cls, r.fill, r.cells, r.col0)));
+      textEls.push(take(textPool, rowHtml(cls, r.fill, r.cells, r.col0, r.rtl)));
       // The gutter: line number and one mark (fold, diagnostic or plugin);
       // a virtual line's own mark (`gutterGlyph`) where a number would be.
       let ghtml = `<div class="row">\u200b</div>`;
@@ -1452,11 +1482,12 @@ export class Pane {
       if (row.kind !== "text") continue;
       let x = row.col0;
       for (const c of row.cells) {
-        if (c.src === p) return [{ r, x }];
+        // (Before a right-to-left letter is right of it.)
+        if (c.src === p) return [{ r, x: rtlCell(c) ? x + c.w : x }];
         for (const src of listOf(c.src)) if (src < p) best = [{ r, x: x + c.w }];
         x += c.w;
       }
-      if (row.eol === p) return [{ r, x: row.col }];
+      if (row.eol === p) return [{ r, x: row.rtl ? row.col0 : row.col }];
       for (const eol of listOf(row.eol)) if (eol > p) for (const b of best) if (b.r === r) return [b];
     }
     return noXY();

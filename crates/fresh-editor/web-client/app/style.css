@@ -166,7 +166,7 @@ body {
    columns wide (--cw: a cell's width, set by the pane), so a fallback font
    drawing it wider cannot move the columns after it; a composite's row's
    cell too. */
-:is(.row, .crow) .cl { display: inline-block; vertical-align: top; height: var(--lh); }
+:is(.row, .crow) .cl { display: inline-block; vertical-align: top; height: var(--lh); text-align: center; }
 :is(.row, .crow) .cl.w0 { width: 0; overflow: hidden; }
 :is(.row, .crow) .cl.w1 { width: var(--cw); }
 :is(.row, .crow) .cl.w2 { width: calc(2 * var(--cw)); }
@@ -871,3 +871,11 @@ body .ui-joined > .ui-field-button { border-left: 0; }
   .gallery-hint { display: none; }
   .float-body.gallery-grid { grid-template-columns: repeat(auto-fill, minmax(min(160px, 100%), 1fr)); gap: 10px; padding: 10px; }
 }
+/* Bidirectional text. A buffer row's cells arrive in the order they are
+   seen (js/bidi.js reorders them), so the browser must not reorder them
+   again; chrome text (prompt, palette, menus, tabs, the file tree, the
+   status bar) takes its direction from its first strong character, so a
+   Hebrew or Arabic name reads right to left and starts at the right. */
+.text .row { direction: ltr; unicode-bidi: bidi-override; }
+#prompt input, #prompt .item > *, .tab, #status-left > span { unicode-bidi: plaintext; }
+#prompt input { text-align: start; }
