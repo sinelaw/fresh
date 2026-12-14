@@ -773,8 +773,8 @@ That would reverse Fresh's visual-order rows a second time. To do:
    *Recommendation:* right-align only where base direction is `auto`/`rtl`
    (prose), which code never is by default.
 2. **Arrow keys.** Paragraph-swapped logical (recommended v1) or visual?
-3. **`ratatui-wgpu`.** Upstream an option or vendor a patch? Upstream is
-   cleaner, but Fresh is pinned to 0.5.0.
+3. **`ratatui-wgpu`.** Upstream an option or vendor a patch? *Decided:*
+   neither. fresh-gui gets its own renderer with a visual-order mode.
 4. **`fresh-ui` dependency policy.** Accept `unicode-bidi` directly, or reach
    the primitive through a trait the host supplies?
 5. **Reorder-happy terminals.** How hard to try. Recommendation: document,
@@ -820,8 +820,21 @@ purpose. Screenshots are in [`rtl-bidi-poc/`](rtl-bidi-poc/).
     and `CSI ?1243 l`, so a VTE-family terminal does not reorder Fresh's
     visual-order output a second time.
   - Teardown and emergency cleanup restore all three.
-- **GUI.** `ratatui-wgpu` is vendored in `vendor/ratatui-wgpu` and patched
-  so that its own whole-row bidi pass is off. Rows are shaped LTR.
+- **GUI (interim).** `fresh-gui` uses stock `ratatui-wgpu` 0.5.0, which runs
+  its own bidi pass over each whole screen row. So the GUI turns the editor's
+  reordering off at startup (`run_gui`) and writes cells in logical order:
+  - Single-direction rows read correctly.
+  - The backend treats a row as one paragraph, gutter and panes included. A
+    row whose first strong letter is RTL is laid out right to left.
+  - Highlights, the caret and the selection stay at logical cells.
+  - Arabic is shaped by the backend with the fallback font, whose subset has
+    no joining features.
+  - Toggling bidi on in the GUI reverses RTL text twice.
+
+  The fix is fresh-gui's own cell renderer, which replaces `ratatui-wgpu`
+  (in progress). It has a visual-order mode: no bidi pass, every run shaped
+  LTR. Once it lands, the GUI keeps the editor's reordering on like the
+  terminal does. Vendoring a patched `ratatui-wgpu` was tried and dropped.
 - **Chrome (`fresh-ui`).**
   - `render::bidi` lays out each text row in visual order; caret, selection
     and hit-test use it.

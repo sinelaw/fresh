@@ -44,6 +44,14 @@ pub fn run_gui(
         crate::i18n::set_locale(loc);
     }
 
+    // The GUI backend (`ratatui-wgpu`) runs the bidi algorithm over each
+    // screen row itself, so the editor writes cells in logical order here:
+    // reordering them as well would reverse right-to-left text twice. Rows
+    // are one paragraph to the backend (gutter and panes included) until
+    // fresh-gui draws cells as written.
+    fresh_core::bidi::set_enabled(false);
+    fresh_ui::render::bidi::set_enabled(false);
+
     // Set up tracing subscriber (same as terminal path)
     let log_path = log_file
         .cloned()
