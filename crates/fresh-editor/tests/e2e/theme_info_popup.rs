@@ -78,50 +78,44 @@ fn the_inspector_names_the_keys_of_the_cell_the_caret_is_on() {
     harness.assert_screen_contains("Open in Theme Editor");
 }
 
-/// And it reads *the caret's* cell, not a fixed one: moving the caret onto a
-/// differently-styled cell changes what the popup reports.
+/// And it names *the caret's own cell*, by that cell's keys.
 ///
-/// Without this, an off-by-gutter-width column or a dropped viewport offset
-/// in `cursor_screen_cell` would still produce a popup and still pass.
+/// **This is what pins the column.** Comparing whole screens does not: the
+/// popup is anchored one cell down-right of the caret, so moving the caret
+/// moves the box and the screens differ whatever the box says. An off-by-
+/// gutter-width column would report the line-number gutter's keys and still
+/// look like it worked. So the keys are the assertion, and the cell is made
+/// to change its keys underneath a caret that stays put — selecting it swaps
+/// the background key, which needs no async highlighter to land.
 #[test]
-fn the_inspector_follows_the_caret_onto_a_different_cell() {
-    let mut harness =
-        EditorTestHarness::with_temp_project_and_config(100, 30, Default::default()).unwrap();
-    let file = harness.project_dir().unwrap().join("inspect.rs");
-    // `fn` is a keyword: the highlighter paints it from a syntax category,
-    // which the inspector reports as `Syntax: ...` where plain text is
-    // `Region: Cursor`.
-    fs::write(
-        &file,
-        "fn main() {}
-",
-    )
-    .unwrap();
-    harness.open_file(&file).unwrap();
-    harness.render().unwrap();
+fn the_inspector_names_the_keys_of_the_caret_cell_as_they_change() {
+    let mut harness = with_a_file();
 
-    // Caret at the very start, on the `f` of `fn`.
+    // Caret on the `h` of `hello world`: the editor's own pair, and in
+    // particular *not* the gutter's, which is the cell one column left.
     open_inspector(&mut harness);
-    harness.assert_screen_contains("Theme Info");
-    let on_keyword = harness.screen_to_string();
+    harness.assert_screen_contains("Background: editor.bg");
+    harness.assert_screen_not_contains("editor.selection_bg");
+    harness.assert_screen_not_contains("ui.line_number");
 
-    // Dismiss, then put the caret on the blank line below the code, which no
-    // syntax category covers.
+    // Dismiss, then select that same cell: Right then Shift+Left leaves the
+    // caret on it with the selection covering it.
     harness.send_key(KeyCode::Esc, KeyModifiers::NONE).unwrap();
     harness.render().unwrap();
     harness.assert_screen_not_contains("Theme Info");
-    harness.send_key(KeyCode::Down, KeyModifiers::NONE).unwrap();
+    harness
+        .send_key(KeyCode::Right, KeyModifiers::NONE)
+        .unwrap();
+    harness
+        .send_key(KeyCode::Left, KeyModifiers::SHIFT)
+        .unwrap();
     harness.render().unwrap();
 
+    // Same caret, same column — a different background key, because the cell
+    // under it is painted differently now.
     open_inspector(&mut harness);
-    harness.assert_screen_contains("Theme Info");
-    let on_blank = harness.screen_to_string();
-
-    assert_ne!(
-        on_keyword, on_blank,
-        "the popup reports the caret's cell, so it must differ between a \
-         highlighted keyword and an unstyled one"
-    );
+    harness.assert_screen_contains("editor.selection_bg");
+    harness.assert_screen_not_contains("ui.line_number");
 }
 
 /// **The caret has to be on screen for the popup to mean anything.**
