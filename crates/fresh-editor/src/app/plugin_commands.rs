@@ -1135,13 +1135,10 @@ impl Editor {
         // file a comparison had borrowed a tab of its own (#3960): a plugin
         // restoring the pane that had focus — the code tour's `focusSplit`
         // after its panel closes — left a stray tab beside the comparison.
-        if self
-            .active_window()
-            .buffers
-            .splits()
-            .is_some_and(|(mgr, _)| mgr.buffer_for_split(leaf_id).is_some())
-        {
-            self.focus_split_active_tab(leaf_id);
+        //
+        // The focus call answers whether it found anything, so "not found"
+        // is decided once rather than by a probe that can disagree with it.
+        if self.focus_split_active_tab(leaf_id) {
             tracing::info!("Focused split {:?}", split_id);
         } else {
             tracing::warn!("Split {:?} not found", split_id);

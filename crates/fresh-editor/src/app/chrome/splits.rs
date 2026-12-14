@@ -955,18 +955,16 @@ impl Editor {
         if let Some(area) = self.pane_or_group_content_rect(pane) {
             self.active_window_mut().animate_tab_switch(area, direction);
         }
-        match target {
-            crate::view::split::TabTarget::Buffer(buffer_id) => {
-                self.focus_split(pane, buffer_id);
-                self.active_window_mut()
-                    .promote_buffer_from_preview(buffer_id);
-                self.active_window_mut().mouse_state.drag = Some(PointerDrag::Tab(
-                    crate::app::types::TabDragState::new(buffer_id, pane, at),
-                ));
-            }
-            crate::view::split::TabTarget::Group(group_leaf) => {
-                self.activate_group_tab(pane, group_leaf);
-            }
+        self.focus_tab(pane, target);
+        // A pressed *buffer* tab also commits any preview and arms the drag
+        // that a motion past the threshold turns into a move; a group's tab
+        // has neither.
+        if let crate::view::split::TabTarget::Buffer(buffer_id) = target {
+            self.active_window_mut()
+                .promote_buffer_from_preview(buffer_id);
+            self.active_window_mut().mouse_state.drag = Some(PointerDrag::Tab(
+                crate::app::types::TabDragState::new(buffer_id, pane, at),
+            ));
         }
     }
 
@@ -990,7 +988,7 @@ impl Editor {
         // focus that split first — as it stands, on the tab it already
         // shows. Focusing it through the buffer the split tree keeps for it
         // gave a file a comparison had borrowed a tab of its own (#3960).
-        self.focus_split_active_tab(split_id);
+        let _ = self.focus_split_active_tab(split_id);
         match item {
             NewTabMenuItem::NewTerminal => {
                 self.open_terminal();
@@ -1077,9 +1075,9 @@ impl Editor {
         // borrowed a tab of its own, and dropped the pane out of the
         // comparison (#3960) — the keyboard "Close Split" never did this.
         let new_active = self.active_window().split_manager().active_split();
-        self.focus_split_active_tab(new_active);
+        let _ = self.focus_split_active_tab(new_active);
         // Closing a split gives its space back to the surviving panes — the
-        // same reflow `close_active_split` runs. `set_active_buffer` above only
+        // same reflow `close_active_split` runs. The refocus above only
         // resizes terminals when the *newly focused* buffer is one, so the
         // other surviving panes need the funnel.
         self.relayout();

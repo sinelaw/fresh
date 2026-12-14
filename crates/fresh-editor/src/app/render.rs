@@ -1306,13 +1306,16 @@ impl Editor {
         // names the active pane's *tab*, which for a pane showing a buffer
         // group is the group — the comparison, not whichever of its panels
         // has the focus (#3961).
-        let display_name = self.active_window().active_tab_name().unwrap_or_else(|| {
-            self.active_window()
-                .buffer_metadata
-                .get(&self.active_buffer())
-                .map(|m| m.display_name.clone())
-                .unwrap_or_else(|| "[No Name]".to_string())
-        });
+        let display_name = self
+            .active_window()
+            .active_tab_name()
+            .or_else(|| {
+                self.active_window()
+                    .buffer_metadata
+                    .get(&self.active_buffer())
+                    .map(|m| m.display_name.clone())
+            })
+            .unwrap_or_else(|| "[No Name]".to_string());
 
         // Reflect the active buffer in the terminal window/tab title. Only
         // writes when the title actually changes so we don't flood stdout

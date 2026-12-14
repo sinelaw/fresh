@@ -77,45 +77,64 @@ impl Editor {
         }
     }
 
+    /// Focus `pane` on `target` — the one fork that turns a tab into focus.
+    ///
+    /// A group's tab is activated through the split manager and a buffer's
+    /// through the buffer-focus path, and that split is written out by hand
+    /// wherever a tab is activated. Each copy is a chance for one arm to owe
+    /// something the other does not: the key-context sync was missing from
+    /// the group arm at five of seven sites, which is how typing into a
+    /// comparison could end up in a shell.
+    ///
+    /// Two callers that activate a tab still do their own dispatch —
+    /// `cycle_tab` and the previous-tab handler — because their buffer arm
+    /// calls `set_active_buffer` directly, which deliberately skips
+    /// `focus_split`'s swallow of a non-scrollable buffer. Routing them
+    /// through here would change that, so they stay as they are.
+    pub(crate) fn focus_tab(&mut self, pane: LeafId, target: crate::view::split::TabTarget) {
+        use crate::view::split::TabTarget;
+        match target {
+            // Both arms leave the key context in line with what the pane
+            // shows: the buffer arm inside `focus_split`, the group arm
+            // inside `activate_group_tab`.
+            TabTarget::Group(group_leaf) => self.activate_group_tab(pane, group_leaf),
+            TabTarget::Buffer(buffer_id) => self.focus_split(pane, buffer_id),
+        }
+    }
+
     /// Focus `split_id` as it stands: make it the active pane without
-    /// changing which tab it shows.
+    /// changing which tab it shows. `false` when there was no tab to focus.
     ///
     /// For the callers that mean "work in this pane" — the `+` menu's new
-    /// file or terminal — rather than "switch to this buffer". They used to
-    /// name the pane's buffer from the split tree, which is the pane's
+    /// file or terminal, a plugin's `focusSplit`, the pane left behind by a
+    /// closed split — rather than "switch to this buffer". They used to name
+    /// the pane's buffer from the split tree, which is the pane's
     /// housekeeping buffer and not what the pane displays while it shows a
     /// buffer group: in a `fresh --diff` comparison it is a file the group
     /// borrowed without a tab, and focusing *it* gives it one. That left a
     /// stray file tab beside the comparison, whose close took the comparison
     /// down with it (issues #3688, #3960).
     ///
-    /// The pane's active tab answers for both cases — a group-showing pane
+    /// [`Window::shown_tab`] answers for both cases — a group-showing pane
     /// answers with its group — so route the focus through that.
-    pub(crate) fn focus_split_active_tab(&mut self, split_id: LeafId) {
+    pub(crate) fn focus_split_active_tab(&mut self, split_id: LeafId) -> bool {
         use crate::view::split::TabTarget;
-        // Tolerant of a window with no split layout, as the call sites this
-        // replaced were: `split_view_states()` and `split_manager()` panic on
-        // one, and a focus request is not worth a panic.
-        let (target, tree_buffer) = match self.active_window().buffers.splits() {
-            Some((mgr, vs)) => (
-                vs.get(&split_id).map(|v| v.active_target()),
-                mgr.buffer_for_split(split_id),
-            ),
-            None => (None, None),
+        let Some((mgr, vs_map)) = self.active_window().buffers.splits() else {
+            return false;
         };
-        match target {
-            // Both arms leave the key context in line with what the pane
-            // shows: the buffer arm inside `focus_split`, the group arm
-            // inside `activate_group_tab`.
-            Some(TabTarget::Group(group_leaf)) => self.activate_group_tab(split_id, group_leaf),
-            Some(TabTarget::Buffer(buffer_id)) => self.focus_split(split_id, buffer_id),
+        let target = vs_map
+            .get(&split_id)
+            .map(|vs| vs.active_target())
             // A pane with no view state has no tab to preserve; the split
-            // tree's own answer is all there is.
-            None => {
-                if let Some(buffer_id) = tree_buffer {
-                    self.focus_split(split_id, buffer_id);
-                }
+            // tree's own answer is all there is, as `tab_strips` also falls
+            // back to for a strip it has to draw.
+            .or_else(|| mgr.buffer_for_split(split_id).map(TabTarget::Buffer));
+        match target {
+            Some(target) => {
+                self.focus_tab(split_id, target);
+                true
             }
+            None => false,
         }
     }
 
