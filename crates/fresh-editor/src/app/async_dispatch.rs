@@ -245,9 +245,10 @@ impl Editor {
                 AsyncMessage::LspInitialized {
                     language,
                     server_name,
+                    handle_id,
                     capabilities,
                 } => {
-                    self.handle_lsp_initialized(language, server_name, capabilities);
+                    self.handle_lsp_initialized(language, server_name, handle_id, capabilities);
                 }
                 AsyncMessage::LspRequestTimeout {
                     language,
@@ -756,6 +757,7 @@ impl Editor {
         &mut self,
         language: String,
         server_name: String,
+        handle_id: u64,
         capabilities: crate::services::lsp::manager::ServerCapabilitySummary,
     ) {
         tracing::info!(
@@ -774,7 +776,7 @@ impl Editor {
         // Store capabilities on the specific server handle
         let __active_id = self.active_window.clone();
         if let Some(lsp) = self.windows.get_mut(&__active_id).map(|w| &mut w.lsp) {
-            lsp.set_server_capabilities(&language, &server_name, capabilities);
+            lsp.set_server_capabilities(handle_id, &server_name, capabilities);
         }
 
         // Send didOpen for all open buffers of this language

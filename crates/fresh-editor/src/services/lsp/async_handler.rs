@@ -1117,6 +1117,10 @@ struct LspState {
     /// Server name (for multi-server status tracking)
     server_name: Arc<String>,
 
+    /// The id of the handle this task serves, so what it reports can be
+    /// matched to that handle rather than to its display name (#3970).
+    handle_id: u64,
+
     /// Mapping from editor request_id to LSP JSON-RPC id for cancellation
     /// Key: editor request_id, Value: LSP JSON-RPC id
     active_requests: Arc<std::sync::Mutex<HashMap<u64, i64>>>,
@@ -1565,6 +1569,7 @@ impl LspState {
         let _ = self.async_tx.send(AsyncMessage::LspInitialized {
             language: (*self.language).clone(),
             server_name: (*self.server_name).clone(),
+            handle_id: self.handle_id,
             capabilities,
         });
 
@@ -3182,6 +3187,9 @@ struct LspTask {
     /// Display name for this server (for diagnostics attribution)
     server_name: String,
 
+    /// The id of the handle this task serves; see `LspState::handle_id`.
+    handle_id: u64,
+
     /// Server command (for plugin identification)
     server_command: String,
 
@@ -3212,6 +3220,7 @@ impl LspTask {
         env: &std::collections::HashMap<String, String>,
         language: String,
         server_name: String,
+        handle_id: u64,
         async_tx: std_mpsc::Sender<AsyncMessage>,
         process_limits: &ProcessLimits,
         stderr_log_path: std::path::PathBuf,
@@ -3314,6 +3323,7 @@ impl LspTask {
             async_tx,
             language,
             server_name,
+            handle_id,
             server_command: command.to_string(),
             stderr_log_path,
             language_id_overrides,
@@ -3438,6 +3448,7 @@ impl LspTask {
             async_tx: self.async_tx.clone(),
             language: Arc::new(self.language.clone()),
             server_name: Arc::new(self.server_name.clone()),
+            handle_id: self.handle_id,
             active_requests: Arc::new(Mutex::new(HashMap::new())),
             language_id_overrides: Arc::new(self.language_id_overrides.clone()),
             timeout_streak: Arc::new(Mutex::new(TimeoutStreak::default())),
@@ -5021,6 +5032,8 @@ impl LspHandle {
 
         let state_clone = state.clone();
         let stderr_log_path_clone = stderr_log_path.clone();
+        // Minted before the task, so what the task reports names this handle.
+        let id = NEXT_HANDLE_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         runtime.spawn(async move {
             match LspTask::spawn(
                 &command,
@@ -5028,6 +5041,7 @@ impl LspHandle {
                 &env,
                 language_clone.clone(),
                 server_name_clone.clone(),
+                id,
                 async_tx.clone(),
                 &process_limits,
                 stderr_log_path_clone.clone(),
@@ -5096,8 +5110,6 @@ impl LspHandle {
                 }
             }
         });
-
-        let id = NEXT_HANDLE_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 
         Ok(Self {
             id,

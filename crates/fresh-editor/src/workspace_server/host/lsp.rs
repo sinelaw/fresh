@@ -200,10 +200,12 @@ fn copy_for_editor(m: &AsyncMessage) -> Option<AsyncMessage> {
         AsyncMessage::LspInitialized {
             language,
             server_name,
+            handle_id,
             capabilities,
         } => AsyncMessage::LspInitialized {
             language: language.clone(),
             server_name: server_name.clone(),
+            handle_id: *handle_id,
             capabilities: capabilities.clone(),
         },
         AsyncMessage::LspDynamicCapabilities {
@@ -345,6 +347,21 @@ impl Shared {
         self.running(language).filter(|s| s.name == name)
     }
 
+    /// The server bound to the client handle `handle_id`, whichever language
+    /// it was bound under.
+    ///
+    /// By identity rather than by name: two servers started from one command
+    /// share a display name, and a universal server is reported under its own
+    /// label rather than under the language whose slot holds it (#3970).
+    fn by_handle(&self, handle_id: u64) -> Option<Arc<Server>> {
+        self.slots
+            .lock()
+            .unwrap()
+            .values()
+            .filter_map(Slot::running)
+            .find(|s| s.handle_id == handle_id)
+    }
+
     /// The editor client's versions in `edit`'s `documentChanges` as the
     /// session's (those it has none for are left: the session refuses
     /// them as stale).
@@ -472,15 +489,16 @@ impl Shared {
             AsyncMessage::LspInitialized {
                 language,
                 server_name,
+                handle_id,
                 capabilities,
             } => {
                 let raw = capabilities.raw.clone();
                 self.manager.lock().unwrap().set_server_capabilities(
-                    &language,
+                    handle_id,
                     &server_name,
                     capabilities,
                 );
-                if let Some(server) = self.named(&language, &server_name) {
+                if let Some(server) = self.by_handle(handle_id) {
                     server.capabilities.lock().unwrap().initial = Some(raw);
                     (self.on_notify)(&language, ServerEvent::Offers);
                 }

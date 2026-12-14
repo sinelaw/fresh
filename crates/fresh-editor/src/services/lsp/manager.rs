@@ -722,17 +722,39 @@ impl LspManager {
         self.config.get(language).and_then(|v| v.first())
     }
 
-    /// Store capabilities on the specific server handle identified by server_name.
+    /// Store capabilities on the handle that reported them.
+    ///
+    /// By handle id, not by display name: a server's display name is its
+    /// command's basename unless the configuration gives it one, so two
+    /// servers started from one command — `codebook-lsp` under two
+    /// languages, an `efm-langserver` per language — are both called the
+    /// same thing. Resolving by name gave the first of them both summaries
+    /// and left the second with none at all, which reads as a server with no
+    /// capabilities: it is sent no request it would have answered, and
+    /// (until the editor's own record says otherwise) range edits it may not
+    /// be able to read (#3970). `server_name` is kept for logging.
     pub fn set_server_capabilities(
         &mut self,
-        _language: &str,
+        handle_id: u64,
         server_name: &str,
         mut capabilities: ServerCapabilitySummary,
     ) {
         capabilities.initialized = true;
 
-        if let Some(sh) = self.handles.iter_mut().find(|sh| sh.name == server_name) {
-            sh.capabilities = capabilities;
+        match self
+            .handles
+            .iter_mut()
+            .find(|sh| sh.handle.id() == handle_id)
+        {
+            Some(sh) => sh.capabilities = capabilities,
+            // A handle this manager does not hold: a server started for
+            // another window, or one taken from a workspace server after it
+            // answered. Nothing to record here.
+            None => tracing::debug!(
+                "LSP capabilities for '{}' (handle {}) arrived for a server this manager does not hold",
+                server_name,
+                handle_id
+            ),
         }
     }
 

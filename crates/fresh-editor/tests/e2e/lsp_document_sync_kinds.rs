@@ -51,16 +51,19 @@ fn last_published_document(log_file: &std::path::Path) -> Option<String> {
 
 /// A fake LSP server that keeps the document and reports the typo.
 ///
-/// Arguments: `<log>`. `sync` is the `textDocumentSync.change` kind it
-/// declares — 1 (Full) or 2 (Incremental). It logs `DIDOPEN`, `DIDCHANGE`
-/// and `DIDSAVE <text>`, so a test can wait for what the server has
-/// actually been handed.
+/// Arguments: `<log> [hover-label]`. `sync` is the `textDocumentSync.change`
+/// kind it declares — 1 (Full) or 2 (Incremental). It logs `DIDOPEN`,
+/// `DIDCHANGE` and `DIDSAVE <text>`, so a test can wait for what the server
+/// has actually been handed. It answers `textDocument/hover` with
+/// `hover-label`, which is how a test tells one server's answers from
+/// another's.
 fn write_typo_server(dir: &std::path::Path, sync: u8) -> std::path::PathBuf {
     let script = format!(
         r#"#!/usr/bin/env python3
 import sys, os, json
 
 LOG = sys.argv[1]
+HOVER = sys.argv[2] if len(sys.argv) > 2 else "hover"
 SYNC = {sync}
 fin = os.fdopen(sys.stdin.fileno(), "rb", 0)
 fout = os.fdopen(sys.stdout.fileno(), "wb", 0)
@@ -138,8 +141,13 @@ while True:
 
     if method == "initialize":
         send({{"jsonrpc": "2.0", "id": msg.get("id"), "result": {{"capabilities": {{
+            "hoverProvider": True,
             "textDocumentSync": {{"change": SYNC, "openClose": True,
                                  "save": {{"includeText": True}}}}}}}}}})
+    elif method == "textDocument/hover":
+        log("HOVER")
+        send({{"jsonrpc": "2.0", "id": msg.get("id"),
+              "result": {{"contents": {{"kind": "plaintext", "value": HOVER}}}}}})
     elif method == "shutdown":
         send({{"jsonrpc": "2.0", "id": msg.get("id"), "result": None}})
     elif method == "exit":
@@ -190,9 +198,21 @@ fn server_config(
     script: &std::path::Path,
     log_file: &std::path::Path,
 ) -> fresh::types::LspLanguageConfig {
+    labelled_server_config(script, log_file, "hover")
+}
+
+/// [`server_config`], with the label the server answers hovers with.
+fn labelled_server_config(
+    script: &std::path::Path,
+    log_file: &std::path::Path,
+    hover: &str,
+) -> fresh::types::LspLanguageConfig {
     fresh::types::LspLanguageConfig::Multi(vec![fresh::services::lsp::LspServerConfig {
         command: script.to_string_lossy().to_string(),
-        args: Some(vec![log_file.to_string_lossy().to_string()]),
+        args: Some(vec![
+            log_file.to_string_lossy().to_string(),
+            hover.to_string(),
+        ]),
         enabled: true,
         auto_start: true,
         ..Default::default()
@@ -553,5 +573,63 @@ fn restarting_a_languages_server_leaves_the_universal_one_serving() -> anyhow::R
         "the universal server was replaced by a second one.\nLog:\n{}",
         std::fs::read_to_string(&universal_log).unwrap_or_default()
     );
+    Ok(())
+}
+
+/// Two servers started from one command each get their own capabilities.
+///
+/// A server's display name is its command's basename unless the
+/// configuration gives it one, so one spell checker or linter configured for
+/// two languages — `codebook-lsp` under `markdown` and `text`, an
+/// `efm-langserver` per language — gives two servers the same name. The
+/// capability summary used to be filed by that name, so the first of them
+/// got both and the second got none, which reads as a server that can do
+/// nothing: it is sent no request it would have answered. Hover is the
+/// visible end of that.
+#[test]
+#[cfg_attr(target_os = "windows", ignore)] // fake server is a POSIX script
+fn two_servers_from_one_command_each_get_their_capabilities() -> anyhow::Result<()> {
+    let temp_dir = tempfile::tempdir()?;
+    // The same basename in two directories: one display name, two servers.
+    let (first_dir, second_dir) = (temp_dir.path().join("a"), temp_dir.path().join("b"));
+    std::fs::create_dir_all(&first_dir)?;
+    std::fs::create_dir_all(&second_dir)?;
+    let first = write_typo_server(&first_dir, 2);
+    let second = write_typo_server(&second_dir, 2);
+    assert_eq!(first.file_name(), second.file_name(), "one display name");
+
+    let rust_file = temp_dir.path().join("test.rs");
+    let python_file = temp_dir.path().join("test.py");
+    std::fs::write(&rust_file, "Hello world\n")?;
+    std::fs::write(&python_file, "Hello world\n")?;
+
+    let mut config = fresh::config::Config::default();
+    config.lsp.insert(
+        "rust".to_string(),
+        labelled_server_config(&first, &temp_dir.path().join("rust.log"), "HOVER-FROM-RUST"),
+    );
+    config.lsp.insert(
+        "python".to_string(),
+        labelled_server_config(
+            &second,
+            &temp_dir.path().join("python.log"),
+            "HOVER-FROM-PYTHON",
+        ),
+    );
+
+    let mut harness = harness_with(temp_dir.path(), config, &rust_file)?;
+    harness.open_file(&python_file)?;
+
+    // Both servers answer hover, so both buffers must get an answer — which
+    // one of them was the loser of the name collision depends on the order
+    // the handles were started in, so ask in both.
+    for (file, expected) in [
+        (&python_file, "HOVER-FROM-PYTHON"),
+        (&rust_file, "HOVER-FROM-RUST"),
+    ] {
+        harness.open_file(file)?;
+        run_command(&mut harness, "Show Hover Info")?;
+        harness.wait_until(|h| h.screen_to_string().contains(expected))?;
+    }
     Ok(())
 }
