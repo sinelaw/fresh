@@ -96,8 +96,58 @@ pub fn cluster_width(cluster: &str) -> usize {
 /// address.
 #[inline]
 pub fn clusters(s: &str) -> impl Iterator<Item = (usize, &str, usize)> {
-    s.grapheme_indices(true)
-        .map(|(at, cluster)| (at, cluster, cluster_width(cluster)))
+    match s.is_ascii() {
+        true => Clusters::Ascii { s, at: 0 },
+        false => Clusters::Segmented(s.grapheme_indices(true)),
+    }
+}
+
+/// The two ways to walk [`clusters`].
+///
+/// Segmentation is the general answer and costs around 14 ns a cluster, which
+/// is real money on a path that measures every row of every frame — and this
+/// is such a path, through `visual_width_with_tab_size`. An all-ASCII string
+/// does not need it: of the UAX #29 rules, only GB3 (`CR LF`) can join two
+/// ASCII characters. Every other joining rule — a combining mark, a joiner, a
+/// variation selector, a Hangul jamo, a regional indicator, a prepended
+/// concatenation mark — needs a codepoint above `U+007F` to apply, so none of
+/// them can reach a string that is ASCII throughout. A byte scan that honours
+/// GB3 therefore yields exactly what the segmenter yields, and `str::is_ascii`
+/// is a vectorised scan that costs nothing to ask.
+enum Clusters<'a> {
+    Ascii { s: &'a str, at: usize },
+    Segmented(unicode_segmentation::GraphemeIndices<'a>),
+}
+
+impl<'a> Iterator for Clusters<'a> {
+    type Item = (usize, &'a str, usize);
+
+    #[inline]
+    fn next(&mut self) -> Option<Self::Item> {
+        match self {
+            Clusters::Ascii { s, at } => {
+                let s: &'a str = s;
+                let start = *at;
+                let &first = s.as_bytes().get(start)?;
+                let len = match first == b'\r' && s.as_bytes().get(start + 1) == Some(&b'\n') {
+                    true => 2,
+                    false => 1,
+                };
+                *at = start + len;
+                // Both halves of `CR LF` are control characters, so the pair
+                // has no cell to go in — which is what `cluster_width` says of
+                // it, and of every other ASCII control character.
+                let width = match len {
+                    1 => char_width(first as char),
+                    _ => 0,
+                };
+                Some((start, &s[start..start + len], width))
+            }
+            Clusters::Segmented(graphemes) => graphemes
+                .next()
+                .map(|(at, cluster)| (at, cluster, cluster_width(cluster))),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -217,6 +267,38 @@ mod tests {
         ] {
             assert_eq!(str_width(s), 1, "{s:?}");
             assert!(total(s) > 1, "{s:?}");
+        }
+    }
+
+    /// A guard, not a reproducer: [`clusters`] walks an all-ASCII string by
+    /// bytes instead of segmenting it, and has to agree with the segmenter
+    /// cluster for cluster. `CR LF` is the one place they could differ —
+    /// GB3 joins it where a naive byte walk would not.
+    #[test]
+    fn the_ascii_walk_agrees_with_the_segmenter() {
+        let segmented = |s: &str| -> Vec<(usize, String, usize)> {
+            s.grapheme_indices(true)
+                .map(|(at, c)| (at, c.to_string(), cluster_width(c)))
+                .collect()
+        };
+        let walked = |s: &str| -> Vec<(usize, String, usize)> {
+            clusters(s)
+                .map(|(at, c, w)| (at, c.to_string(), w))
+                .collect()
+        };
+        for s in [
+            "",
+            "hello",
+            "\t\tindented",
+            "a\r\nb",
+            "\r\n",
+            "\r",
+            "\n\r",
+            "a\0b\u{7f}c",
+            "// a comment, with punctuation!",
+        ] {
+            assert!(s.is_ascii(), "{s:?}");
+            assert_eq!(walked(s), segmented(s), "{s:?}");
         }
     }
 }
