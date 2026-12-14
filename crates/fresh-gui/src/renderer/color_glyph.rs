@@ -314,20 +314,26 @@ impl<'f, 'a> ColrPainter<'f, 'a> {
                 (t, g.extend)
             }
             Paint::SweepGradient(g) => {
-                let angle = (y - g.center_y)
-                    .atan2(x - g.center_x)
-                    .to_degrees()
-                    .rem_euclid(360.0);
-                let span = g.end_angle - g.start_angle;
-                let t = if span.abs() > 1e-6 {
-                    (angle - g.start_angle) / span
-                } else {
-                    0.0
-                };
+                let t =
+                    sweep_position((x - g.center_x, y - g.center_y), g.start_angle, g.end_angle);
                 (t, g.extend)
             }
         };
         sample_stops(stops, t, extend)
+    }
+}
+
+/// Where on its color line a sweep gradient is at `offset` from its center:
+/// 0 at `start`, 1 at `end`. The table's angles are in half turns (F2DOT14
+/// × 180°, counter-clockwise), as ttf-parser passes them on.
+fn sweep_position(offset: (f32, f32), start: f32, end: f32) -> f32 {
+    let angle = offset.1.atan2(offset.0).to_degrees().rem_euclid(360.0);
+    let (start, end) = (start * 180.0, end * 180.0);
+    let span = end - start;
+    if span.abs() > 1e-6 {
+        (angle - start) / span
+    } else {
+        0.0
     }
 }
 
@@ -386,11 +392,13 @@ fn composite(src: Rgba, dst: Rgba, mode: CompositeMode) -> Rgba {
 
 impl<'a> Painter<'a> for ColrPainter<'_, 'a> {
     fn outline_glyph(&mut self, glyph_id: GlyphId) {
+        // An empty glyph is an empty outline: it covers nothing (not the
+        // whole tile, as no outline at all would).
         let mut lines = Lines::new(self.current());
-        self.outline = self.face.outline_glyph(glyph_id, &mut lines).map(|_| {
+        if self.face.outline_glyph(glyph_id, &mut lines).is_some() {
             lines.close();
-            lines
-        });
+        }
+        self.outline = Some(lines);
     }
 
     fn paint(&mut self, paint: Paint<'a>) {
@@ -629,6 +637,16 @@ mod tests {
         assert!((r[0] - 0.25).abs() < 1e-5);
         let f = sample_stops(&stops, 1.25, GradientExtend::Reflect);
         assert!((f[0] - 0.75).abs() < 1e-5);
+    }
+
+    #[test]
+    fn sweep_angles_are_half_turns() {
+        // A full sweep (0 to 2 half turns): a quarter of the way round is a
+        // quarter of the color line, half way round half of it.
+        assert!((sweep_position((0.0, 1.0), 0.0, 2.0) - 0.25).abs() < 1e-6);
+        assert!((sweep_position((-1.0, 0.0), 0.0, 2.0) - 0.5).abs() < 1e-6);
+        // From 90° (half a half turn) to 180°.
+        assert!((sweep_position((-1.0, 1.0), 0.5, 1.0) - 0.5).abs() < 1e-5);
     }
 
     #[test]

@@ -2,8 +2,10 @@
 //! emoji, scripts nothing embedded covers).
 //!
 //! The system's fonts are found (fontdb: the platform's font folders, and
-//! fontconfig's on Linux) the first time a character is missing, not at
-//! start. Each face's character coverage is read once; a font is loaded
+//! fontconfig's on Linux), and each face's character coverage read, on a
+//! thread of their own started with the backend, so drawing never waits for
+//! it. Until it is done a character only they have is drawn as the box;
+//! [`SystemFonts::arrived`] says when to draw it again. A font is loaded
 //! (and kept for the rest of the process) the first time it is chosen.
 //!
 //! Faces are tried in this order: families known to be good for the
@@ -80,107 +82,173 @@ impl Face {
     }
 }
 
+/// What the scan found.
+struct Scanned {
+    db: fontdb::Database,
+    faces: Vec<Face>,
+    /// In the order they are tried for text and for emoji (indices into
+    /// `faces`).
+    text_order: Vec<usize>,
+    emoji_order: Vec<usize>,
+}
+
+#[derive(Default)]
+enum Scan {
+    #[default]
+    NotStarted,
+    Running(std::thread::JoinHandle<Scanned>),
+    Done(Scanned),
+    /// The scan's thread panicked: no system fonts.
+    Failed,
+}
+
 /// The system's fonts, as a last fallback.
 #[derive(Default)]
 pub(crate) struct SystemFonts {
-    db: Option<fontdb::Database>,
-    /// In the order they are tried for text and for emoji (indices into
-    /// `faces`).
-    faces: Vec<Face>,
-    text_order: Vec<usize>,
-    emoji_order: Vec<usize>,
+    scan: Scan,
     /// The face found for a character (`None`: no face has it).
     by_char: HashMap<char, Option<usize>>,
+    /// A character was looked for before the scan was done.
+    missed: bool,
 }
 
 impl SystemFonts {
-    /// The first face (in preference order) with `ch`, by index.
+    /// Start finding the system's fonts, on a thread of their own.
+    pub fn start(&mut self) {
+        if matches!(self.scan, Scan::NotStarted) {
+            self.scan = std::thread::Builder::new()
+                .name("system fonts".into())
+                .spawn(scan)
+                .map_or(Scan::Failed, Scan::Running);
+        }
+    }
+
+    /// The scan's result, once it is done.
+    fn scanned(&mut self) -> Option<&Scanned> {
+        if let Scan::Running(handle) = &self.scan {
+            if !handle.is_finished() {
+                return None;
+            }
+            let Scan::Running(handle) = std::mem::take(&mut self.scan) else {
+                unreachable!()
+            };
+            self.scan = handle.join().map_or(Scan::Failed, Scan::Done);
+        }
+        match &self.scan {
+            Scan::Done(scanned) => Some(scanned),
+            _ => None,
+        }
+    }
+
+    /// Whether the scan has just finished after a character was looked for
+    /// without it: the rows drawn meanwhile should be drawn again. True
+    /// once.
+    pub fn arrived(&mut self) -> bool {
+        if self.missed && self.scanned().is_some() {
+            self.missed = false;
+            return true;
+        }
+        false
+    }
+
+    /// The first face (in preference order) with `ch`, by index; `None`
+    /// too while the scan is not done.
     pub fn find(&mut self, ch: char) -> Option<usize> {
         if let Some(found) = self.by_char.get(&ch) {
             return *found;
         }
-        if self.db.is_none() {
-            self.scan();
-        }
-        let order = if is_emoji(ch) {
-            &self.emoji_order
-        } else {
-            &self.text_order
+        self.start();
+        let Some(scanned) = self.scanned() else {
+            self.missed = true;
+            return None;
         };
-        let found = order.iter().copied().find(|&i| self.faces[i].covers(ch));
+        let order = if is_emoji(ch) {
+            &scanned.emoji_order
+        } else {
+            &scanned.text_order
+        };
+        let found = order.iter().copied().find(|&i| scanned.faces[i].covers(ch));
         self.by_char.insert(ch, found);
         found
     }
 
     /// Whether face `index` has `ch`.
     pub fn covers(&self, index: usize, ch: char) -> bool {
-        self.faces.get(index).is_some_and(|f| f.covers(ch))
+        match &self.scan {
+            Scan::Done(scanned) => scanned.faces.get(index).is_some_and(|f| f.covers(ch)),
+            _ => false,
+        }
     }
 
     /// Face `index`, loaded. Its data is kept for the rest of the process
     /// (fonts are few, and loaded once).
     pub fn load(&self, index: usize) -> Option<Font<'static>> {
-        let face = self.faces.get(index)?;
-        let db = self.db.as_ref()?;
-        let (data, face_index) = db.with_face_data(face.id, |data, i| (data.to_vec(), i))?;
+        let Scan::Done(scanned) = &self.scan else {
+            return None;
+        };
+        let face = scanned.faces.get(index)?;
+        let (data, face_index) = scanned
+            .db
+            .with_face_data(face.id, |data, i| (data.to_vec(), i))?;
         // Kept only once it reads as a font.
         rustybuzz::ttf_parser::Face::parse(&data, face_index).ok()?;
         let data: &'static [u8] = Box::leak(data.into_boxed_slice());
         tracing::info!("using the system font {} as a fallback", face.family);
         Font::from_collection(data, face_index)
     }
+}
 
-    /// Find the system's fonts and read what each one covers.
-    fn scan(&mut self) {
-        let mut db = fontdb::Database::new();
-        db.load_system_fonts();
-        let mut faces = Vec::new();
-        for info in db.faces() {
-            let family = info
-                .families
-                .first()
-                .map(|(name, _)| name.clone())
-                .unwrap_or_default();
-            let regular =
-                info.style == fontdb::Style::Normal && info.weight == fontdb::Weight::NORMAL;
-            let coverage = db.with_face_data(info.id, coverage).flatten();
-            if let Some(coverage) = coverage {
-                faces.push(Face {
-                    id: info.id,
-                    family,
-                    monospaced: info.monospaced,
-                    regular,
-                    coverage,
-                });
-            }
+/// Find the system's fonts and read what each one covers.
+fn scan() -> Scanned {
+    let mut db = fontdb::Database::new();
+    db.load_system_fonts();
+    let mut faces = Vec::new();
+    for info in db.faces() {
+        let family = info
+            .families
+            .first()
+            .map(|(name, _)| name.clone())
+            .unwrap_or_default();
+        let regular = info.style == fontdb::Style::Normal && info.weight == fontdb::Weight::NORMAL;
+        let coverage = db.with_face_data(info.id, coverage).flatten();
+        if let Some(coverage) = coverage {
+            faces.push(Face {
+                id: info.id,
+                family,
+                monospaced: info.monospaced,
+                regular,
+                coverage,
+            });
         }
-        let rank = |names: &[&str], face: &Face| {
-            names
-                .iter()
-                .position(|n| n.eq_ignore_ascii_case(&face.family))
-                .unwrap_or(names.len())
-        };
-        let mut text_order: Vec<usize> = (0..faces.len()).collect();
-        text_order.sort_by_key(|&i| {
-            let f = &faces[i];
-            let emoji = rank(EMOJI_FAMILIES, f) < EMOJI_FAMILIES.len();
-            (emoji, rank(TEXT_FAMILIES, f), !f.monospaced, !f.regular)
-        });
-        let mut emoji_order: Vec<usize> = (0..faces.len()).collect();
-        emoji_order.sort_by_key(|&i| {
-            let f = &faces[i];
-            (
-                rank(EMOJI_FAMILIES, f),
-                !f.regular,
-                rank(TEXT_FAMILIES, f),
-                !f.monospaced,
-            )
-        });
-        tracing::debug!("{} system font faces", faces.len());
-        self.faces = faces;
-        self.text_order = text_order;
-        self.emoji_order = emoji_order;
-        self.db = Some(db);
+    }
+    let rank = |names: &[&str], face: &Face| {
+        names
+            .iter()
+            .position(|n| n.eq_ignore_ascii_case(&face.family))
+            .unwrap_or(names.len())
+    };
+    let mut text_order: Vec<usize> = (0..faces.len()).collect();
+    text_order.sort_by_key(|&i| {
+        let f = &faces[i];
+        let emoji = rank(EMOJI_FAMILIES, f) < EMOJI_FAMILIES.len();
+        (emoji, rank(TEXT_FAMILIES, f), !f.monospaced, !f.regular)
+    });
+    let mut emoji_order: Vec<usize> = (0..faces.len()).collect();
+    emoji_order.sort_by_key(|&i| {
+        let f = &faces[i];
+        (
+            rank(EMOJI_FAMILIES, f),
+            !f.regular,
+            rank(TEXT_FAMILIES, f),
+            !f.monospaced,
+        )
+    });
+    tracing::debug!("{} system font faces", faces.len());
+    Scanned {
+        db,
+        faces,
+        text_order,
+        emoji_order,
     }
 }
 
@@ -231,5 +299,28 @@ mod tests {
         assert!(is_emoji('❤'));
         assert!(!is_emoji('中'));
         assert!(!is_emoji('a'));
+    }
+
+    #[test]
+    fn lookups_do_not_wait_for_the_scan_and_it_says_when_it_arrives() {
+        let mut fonts = SystemFonts::default();
+        fonts.start();
+        // Look until the scan is done; those before it get nothing.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while fonts.scanned().is_none() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the scan never finished"
+            );
+            let _ = fonts.find('\u{10FFFD}');
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        // Done after a miss: arrived, once; done without one: not.
+        let missed = fonts.missed;
+        assert_eq!(fonts.arrived(), missed);
+        assert!(!fonts.arrived());
+        // From now on, answers (and remembers them) without missing.
+        let _ = fonts.find('\u{10FFFD}');
+        assert!(!fonts.missed);
     }
 }

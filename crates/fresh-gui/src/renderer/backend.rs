@@ -85,6 +85,18 @@ impl<'f, 's, P: PostProcessor> WgpuBackend<'f, 's, P> {
         self.dirty.fill(true);
     }
 
+    /// Call now and then (every frame is fine): whether the system's fonts,
+    /// searched for in the background, have just arrived after a character
+    /// was drawn without them. Every row is then painted again at the next
+    /// flush; the caller should draw.
+    pub fn poll_fonts(&mut self) -> bool {
+        let arrived = self.painter.fonts.system_fonts_arrived();
+        if arrived {
+            self.dirty.fill(true);
+        }
+        arrived
+    }
+
     /// The reset foreground and background, as drawn.
     pub fn reset_colors(&self) -> (Rgb, Rgb) {
         (self.palette.reset_fg, self.palette.reset_bg)

@@ -687,6 +687,12 @@ impl<A: GuiApplication + 'static> ApplicationHandler for WgpuRunner<A> {
             state.needs_render = true;
         }
 
+        // Characters drawn as a box while the system's fonts were still
+        // being searched for (in the background) are drawn again.
+        if state.terminal.backend_mut().poll_fonts() {
+            state.needs_render = true;
+        }
+
         match state.app.tick() {
             Ok(true) => state.needs_render = true,
             Ok(false) => {}

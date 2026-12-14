@@ -177,9 +177,18 @@ impl<'a> FontSet<'a> {
     }
 
     /// Fall back on the system's fonts for what the given ones lack.
+    /// Their search starts now, on a thread of its own.
     pub fn with_system_fonts(mut self) -> Self {
-        self.system = Some(SystemFonts::default());
+        let mut system = SystemFonts::default();
+        system.start();
+        self.system = Some(system);
         self
+    }
+
+    /// Whether the system's fonts have just become available after a
+    /// character was looked for without them (draw again). True once.
+    pub fn system_fonts_arrived(&mut self) -> bool {
+        self.system.as_mut().is_some_and(SystemFonts::arrived)
     }
 
     pub fn font(&self, index: u16) -> &Font<'a> {

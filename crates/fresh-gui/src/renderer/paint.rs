@@ -95,7 +95,6 @@ pub(crate) struct Painter<'f> {
     /// Glyphs that draw nothing (spaces): no tile.
     blank: HashSet<GlyphKey>,
     colors: Vec<CellColors>,
-    owner: Vec<usize>,
     pub instances: Instances,
     /// New tiles, to copy into the atlas texture before drawing.
     pub uploads: Vec<(AtlasRect, Vec<u8>)>,
@@ -117,7 +116,6 @@ impl<'f> Painter<'f> {
             atlas: Atlas::new(atlas_size, atlas_size, cell.0, cell.1),
             blank: HashSet::new(),
             colors: Vec::new(),
-            owner: Vec::new(),
             instances: Instances::default(),
             uploads: Vec::new(),
             dropped: 0,
@@ -146,15 +144,6 @@ impl<'f> Painter<'f> {
         self.shaper
             .layout_row(&mut self.fonts, row, self.bidi, cw, &mut self.layout);
 
-        // Which cell each column belongs to: a wide character's cell owns
-        // the column after it too (whose own cell is an empty one).
-        self.owner.clear();
-        self.owner.extend(0..row.len());
-        for slot in &self.layout.slots {
-            for col in slot.cell..(slot.cell + usize::from(slot.cols)).min(row.len()) {
-                self.owner[col] = slot.cell;
-            }
-        }
         for slot in &self.layout.slots {
             let rect = [
                 f32::from(slot.col) * cw as f32,
@@ -162,11 +151,10 @@ impl<'f> Painter<'f> {
                 f32::from(slot.cols) * cw as f32,
                 ch as f32,
             ];
-            // The background stays with the column, the text moves with its
-            // cell (they differ only where bidi reorders).
-            let bg = self.colors[self.owner[usize::from(slot.col)]].bg;
-            self.instances.background(rect, pack(bg, 255));
+            // A cell's background goes where its text goes: bidi reorders
+            // cells with their attributes, as a terminal does.
             let colors = self.colors[slot.cell];
+            self.instances.background(rect, pack(colors.bg, 255));
             if colors.alpha == 0 {
                 continue;
             }
@@ -329,20 +317,23 @@ mod tests {
     }
 
     #[test]
-    fn a_wide_characters_second_column_has_its_background() {
-        // 中 covers two columns; the cell under its second one is empty and
-        // has no background of its own. In a right-to-left row the
-        // columns move, and each keeps the background of the cell it
-        // belongs to.
+    fn backgrounds_go_with_their_cells_when_bidi_reorders() {
+        // ש (red) then 中 (blue, two columns): the row is right to left, so
+        // 中 is drawn in columns 0-1 and ש in column 2, each on its own
+        // background (the cell under 中's second column has none).
         let mut row = cells(&["\u{5E9}", "\u{4E2D}", ""]);
-        for cell in &mut row {
-            cell.bg = Color::Blue;
-        }
-        row[2].bg = Color::Reset;
+        row[0].bg = Color::Red;
+        row[1].bg = Color::Blue;
         let mut painter = Painter::new(fonts(), BidiMode::Row, 512);
         painter.begin();
         painter.paint_row(&row, 0, &palette(), 1);
-        let blue = pack(ColorTable::SVG.BLUE, 255);
-        assert_eq!(painter.instances.background_colors(), vec![blue, blue]);
+        let (red, blue) = (
+            pack(ColorTable::SVG.RED, 255),
+            pack(ColorTable::SVG.BLUE, 255),
+        );
+        assert_eq!(
+            painter.instances.backgrounds(),
+            vec![([0.0, 22.0], blue), ([22.0, 11.0], red)]
+        );
     }
 }

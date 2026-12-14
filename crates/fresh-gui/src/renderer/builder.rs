@@ -8,7 +8,7 @@ use ratatui_core::style::Color;
 use super::backend::{grid_size, WgpuBackend};
 use super::color::ColorTable;
 use super::font::{Font, FontSet};
-use super::gpu::{GpuText, ATLAS_SIZE};
+use super::gpu::{GpuText, ATLAS_SIZE, MAX_ATLAS_SIZE};
 use super::layout::BidiMode;
 use super::paint::{Painter, Palette};
 use super::{Dimensions, Error, PostProcessor};
@@ -69,14 +69,7 @@ impl<'a, P: PostProcessor> Builder<'a, P> {
     /// italic font is tried for that style only (see [`Font`]).
     #[must_use]
     pub fn with_fonts(mut self, fonts: impl IntoIterator<Item = Font<'a>>) -> Self {
-        for font in fonts {
-            if !font.face().is_monospaced() {
-                tracing::warn!(
-                    "a fallback font is not monospaced: its glyphs may not fit the cells"
-                );
-            }
-            self.fallbacks.push(font);
-        }
+        self.fallbacks.extend(fonts);
         self
     }
 
@@ -185,13 +178,14 @@ impl<'a, P: PostProcessor> Builder<'a, P> {
         if self.system_fonts {
             fonts = fonts.with_system_fonts();
         }
-        let painter = Painter::new(fonts, self.bidi, ATLAS_SIZE.min(max));
-        let cell = painter.cell;
+        let cell = (fonts.cell_width(), fonts.height_px());
+        let atlas_size = atlas_size(cell, max);
+        let painter = Painter::new(fonts, self.bidi, atlas_size);
         tracing::info!("cell size: {}x{} px", cell.0, cell.1);
         let grid = grid_size((surface_config.width, surface_config.height), cell);
         let gpu = GpuText::new(
             &device,
-            ATLAS_SIZE.min(max),
+            atlas_size,
             u32::from(grid.0) * cell.0,
             u32::from(grid.1) * cell.1,
         );
@@ -217,5 +211,34 @@ impl<'a, P: PostProcessor> Builder<'a, P> {
             frame: 0,
             unpresented: false,
         })
+    }
+}
+
+/// The glyph atlas's side: room for at least [`MIN_TILES`] tiles of one
+/// cell (with their overhang, three cells wide), in a power of two from
+/// [`ATLAS_SIZE`] up to [`MAX_ATLAS_SIZE`] (or the device's largest).
+fn atlas_size(cell: (u32, u32), device_max: u32) -> u32 {
+    let tile = u64::from(3 * cell.0) * u64::from(cell.1);
+    let side = ((MIN_TILES * tile) as f64).sqrt().ceil() as u32;
+    side.next_power_of_two()
+        .clamp(ATLAS_SIZE, MAX_ATLAS_SIZE)
+        .min(device_max)
+}
+
+/// How many one-cell tiles the atlas holds at least (a screen's distinct
+/// glyphs, with room to spare).
+const MIN_TILES: u64 = 1024;
+
+#[cfg(test)]
+mod tests {
+    use super::atlas_size;
+
+    #[test]
+    fn atlas_grows_with_the_cell() {
+        assert_eq!(atlas_size((11, 24), 8192), 2048);
+        // 96 px rows: 44 × 96 cells need a 4096 atlas for 1024 tiles.
+        assert_eq!(atlas_size((44, 96), 8192), 4096);
+        assert_eq!(atlas_size((44, 96), 2048), 2048);
+        assert_eq!(atlas_size((200, 400), 16384), 4096);
     }
 }

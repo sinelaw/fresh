@@ -7,9 +7,12 @@ use wgpu::util::DeviceExt;
 
 use super::atlas::AtlasRect;
 
-/// The glyph atlas texture's size (both sides), or the device's largest if
-/// that is smaller.
+/// The glyph atlas texture's smallest size (both sides); larger for large
+/// cells (see the builder), never past the device's largest.
 pub(crate) const ATLAS_SIZE: u32 = 2048;
+
+/// The largest the atlas is made for a large cell (64 MB of RGBA).
+pub(crate) const MAX_ATLAS_SIZE: u32 = 4096;
 
 /// The text texture's format: sRGB values stored as they are, blended as
 /// they are (the post-processor converts for an sRGB surface).
@@ -65,11 +68,18 @@ impl Instances {
         }
     }
 
+    /// Each background's x and width, and color.
     #[cfg(test)]
-    pub fn background_colors(&self) -> Vec<u32> {
+    pub fn backgrounds(&self) -> Vec<([f32; 2], u32)> {
+        let f = |b: &[u8]| f32::from_ne_bytes(b.try_into().unwrap());
         self.rects
             .chunks(RECT_SIZE)
-            .map(|r| u32::from_ne_bytes(r[16..20].try_into().unwrap()))
+            .map(|r| {
+                (
+                    [f(&r[0..4]), f(&r[8..12])],
+                    u32::from_ne_bytes(r[16..20].try_into().unwrap()),
+                )
+            })
             .collect()
     }
 

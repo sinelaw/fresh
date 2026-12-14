@@ -26,7 +26,7 @@ source = TTFont(sys.argv[1])
 wanted = sorted(set(source.getBestCmap()) - set(main))
 
 options = subset.Options()
-options.layout_features = []  # glyphs only: the GUI shapes no features
+options.layout_features = []  # symbols only: they need no layout features
 options.name_IDs = ["*"]  # keep the copyright and license records
 options.notdef_outline = True
 subsetter = subset.Subsetter(options)

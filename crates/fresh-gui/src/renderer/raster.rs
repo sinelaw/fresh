@@ -65,9 +65,10 @@ fn transform(params: &RasterParams, dx: f32, x: f32, y: f32) -> (f32, f32) {
     let up = y * params.scale;
     let mut px = params.x + dx + x * params.scale;
     if params.fake_italic {
-        // Slanted about the baseline, and moved left by an eighth of the
-        // tile so the slant stays in it.
-        px += ITALIC_SLANT * up - params.width as f32 / 8.0;
+        // Slanted about the row's middle, so the glyph stays centered (the
+        // tile's overhang gives the slant room).
+        let above_middle = up - (params.baseline - params.height as f32 / 2.0);
+        px += ITALIC_SLANT * above_middle;
     }
     (px, params.baseline - up)
 }
@@ -379,5 +380,31 @@ mod tests {
         let c = draw('|', &params(false, true)).unwrap();
         // The top of the bar against its bottom.
         assert!(centroid(&c, 3..8) > centroid(&c, 13..18) + 1.5);
+    }
+
+    #[test]
+    fn fake_italic_stays_centered() {
+        // Slanted about the row's middle: the ink's center moves less than a
+        // pixel, whatever the tile's width.
+        let center = |c: &[u8], width: usize| {
+            let (mut sum, mut total) = (0.0, 0.0);
+            for (i, &v) in c.iter().enumerate() {
+                sum += f32::from(v) * (i % width) as f32;
+                total += f32::from(v);
+            }
+            sum / total
+        };
+        for width in [11u32, 33, 44] {
+            let mut p = params(false, false);
+            p.width = width;
+            p.x = (width as f32 - 11.0) / 2.0;
+            let upright = center(&draw('l', &p).unwrap(), width as usize);
+            p.fake_italic = true;
+            let italic = center(&draw('l', &p).unwrap(), width as usize);
+            assert!(
+                (italic - upright).abs() < 1.0,
+                "{width}: {upright} -> {italic}"
+            );
+        }
     }
 }
