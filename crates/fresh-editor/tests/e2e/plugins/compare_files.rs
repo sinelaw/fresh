@@ -9,9 +9,11 @@
 //! (CONTRIBUTING.md Testing §2), and each step waits for the screen it
 //! expects (§3).
 
+use crate::common::global_state::{pin_posix_shell, PathPin};
 use crate::common::harness::{copy_plugin, copy_plugin_lib, EditorTestHarness};
 use crossterm::event::{KeyCode, KeyModifiers};
 use fresh::config::Config;
+use portable_pty::{native_pty_system, PtySize};
 use std::fs;
 use std::path::PathBuf;
 
@@ -1045,4 +1047,91 @@ fn closing_a_split_with_the_mouse_keeps_the_comparison_in_the_other_pane() {
         "`left.txt` named once, as the comparison's left side: {tab_bar:?}"
     );
     assert!(level(&h, "alpha"), "still the comparison: {tab_bar:?}");
+}
+
+/// Put a live terminal in the comparison's pane and leave it focused, so the
+/// key context is `Terminal`. `None` where this environment has no PTY, as
+/// the terminal tests do.
+///
+/// Opened through the editor rather than the `+` menu: the gesture that
+/// opens it is not what these tests are about, and `tests/e2e/terminal.rs`
+/// sets a focused terminal up the same way.
+fn focused_terminal_in_the_comparisons_pane(h: &mut EditorTestHarness) -> Option<PathPin> {
+    if native_pty_system()
+        .openpty(PtySize {
+            rows: 1,
+            cols: 1,
+            pixel_width: 0,
+            pixel_height: 0,
+        })
+        .is_err()
+    {
+        eprintln!("Skipping: PTY not available in this environment");
+        return None;
+    }
+    // `$SHELL` is process-global and other terminal tests pin it too; the
+    // guard holds it for the length of the test (CONTRIBUTING Testing 4).
+    let shell = pin_posix_shell();
+    h.editor_mut().open_terminal();
+    h.wait_until(|h| h.editor().is_terminal_mode()).unwrap();
+    h.render().unwrap();
+    Some(shell)
+}
+
+/// The comparison's tab, by the column its name starts at.
+fn comparison_tab_col(h: &EditorTestHarness) -> u16 {
+    tabs(h)
+        .find("left.txt")
+        .unwrap_or_else(|| panic!("the comparison's tab: {:?}", tabs(h))) as u16
+}
+
+/// Clicking the comparison's tab while a terminal in the same pane holds the
+/// keyboard hands the keyboard back to the comparison: what is typed next
+/// edits the file on screen.
+///
+/// A group tab is activated through the split manager, which does not pass
+/// the buffer-focus path that brings the key context in line with what the
+/// pane shows. The context stayed on `Terminal`, so the keystrokes went to
+/// the terminal's process and the comparison the user was looking at never
+/// saw them.
+#[test]
+fn clicking_the_comparisons_tab_away_from_a_terminal_types_into_the_comparison() {
+    let Compare { mut h, _tmp, .. } = compare(LEFT.as_bytes(), RIGHT.as_bytes());
+    h.wait_until(|h| status_has(h, "Compare: 3 difference(s)"))
+        .unwrap();
+    let Some(_shell) = focused_terminal_in_the_comparisons_pane(&mut h) else {
+        return;
+    };
+
+    let col = comparison_tab_col(&h);
+    h.mouse_click(col, 1).unwrap();
+    h.wait_until(|h| level(h, "alpha")).unwrap();
+
+    h.type_text("Z").unwrap();
+    h.wait_until(|h| h.screen_to_string().contains("Zcharlie") && tabs(h).contains("left.txt*"))
+        .unwrap();
+}
+
+/// The same for the keyboard: cycling onto the comparison's tab from a
+/// terminal in the same pane hands the keyboard back to the comparison.
+#[test]
+fn cycling_onto_the_comparisons_tab_away_from_a_terminal_types_into_it() {
+    let Compare { mut h, _tmp, .. } = compare(LEFT.as_bytes(), RIGHT.as_bytes());
+    h.wait_until(|h| status_has(h, "Compare: 3 difference(s)"))
+        .unwrap();
+    let Some(_shell) = focused_terminal_in_the_comparisons_pane(&mut h) else {
+        return;
+    };
+
+    // `Ctrl+PageDown` is `next_buffer`, one of the actions that reach the
+    // editor from a live terminal rather than going to the PTY — which is
+    // exactly how a user lands on `cycle_tab` with the key context still on
+    // `Terminal`.
+    h.send_key(KeyCode::PageDown, KeyModifiers::CONTROL)
+        .unwrap();
+    h.wait_until(|h| level(h, "alpha")).unwrap();
+
+    h.type_text("Z").unwrap();
+    h.wait_until(|h| h.screen_to_string().contains("Zcharlie") && tabs(h).contains("left.txt*"))
+        .unwrap();
 }

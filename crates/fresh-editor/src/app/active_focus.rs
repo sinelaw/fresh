@@ -104,16 +104,10 @@ impl Editor {
             None => (None, None),
         };
         match target {
-            Some(TabTarget::Group(group_leaf)) => {
-                self.activate_group_tab(split_id, group_leaf);
-                // `activate_group_tab` moves focus through the split manager,
-                // bypassing the buffer-focus path that syncs the key context,
-                // so a terminal losing focus to a group would leave the
-                // context on `Terminal` (the same restore `close_tab_in_split`
-                // runs after its own `activate_group_tab`). The buffer arm
-                // gets this inside `focus_split`; both arms owe it.
-                self.sync_terminal_mode_to_active_buffer();
-            }
+            // Both arms leave the key context in line with what the pane
+            // shows: the buffer arm inside `focus_split`, the group arm
+            // inside `activate_group_tab`.
+            Some(TabTarget::Group(group_leaf)) => self.activate_group_tab(split_id, group_leaf),
             Some(TabTarget::Buffer(buffer_id)) => self.focus_split(split_id, buffer_id),
             // A pane with no view state has no tab to preserve; the split
             // tree's own answer is all there is.

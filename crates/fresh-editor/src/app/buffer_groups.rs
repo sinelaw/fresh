@@ -1320,6 +1320,18 @@ impl super::Editor {
         {
             vs.show_group(group_leaf, inner_leaf);
         }
+
+        // **The one fork that activates a group tab owns the key context.**
+        // Focus arrives here through the split manager, not through
+        // `focus_split`/`set_active_buffer`, so nothing else brings the
+        // Terminal↔Normal edge in line with what the pane now shows. Every
+        // caller owed that and only two of seven paid it: clicking a
+        // comparison's tab, or cycling onto it, while a terminal in the pane
+        // had the focus left the context on `Terminal`, and the keystrokes
+        // that followed never reached the comparison the user was looking
+        // at. Enforced here rather than at each caller (CONTRIBUTING code
+        // guideline 12).
+        self.sync_terminal_mode_to_active_buffer();
     }
 
     /// Look up the ratio of a split container that lives inside one of the
