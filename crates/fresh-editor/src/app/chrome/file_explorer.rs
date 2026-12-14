@@ -554,6 +554,9 @@ impl Editor {
             crate::config::FileExplorerSide::Left => col as i32 - start_col as i32,
             crate::config::FileExplorerSide::Right => start_col as i32 - col as i32,
         };
+        // A right-to-left UI mirrors the frame: the explorer's configured
+        // side is drawn on the other edge, so the drag runs the other way.
+        let delta = if fresh_core::bidi::ui_rtl() { -delta } else { delta };
         // **Measured against the width the explorer is sized from.** A
         // percent is a percent of the chrome left after the dock
         // (`to_cols(terminal_width - dock_cols)`, as the renderer and

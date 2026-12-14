@@ -24,7 +24,7 @@ use trailing::{
     fill_eof_rows, render_implicit_trailing_line, EofGutter, PostRowAccumulator, PostRowContext,
 };
 
-mod bidi_row;
+pub(crate) mod bidi_row;
 mod cells;
 mod trailing;
 
@@ -952,7 +952,7 @@ pub(crate) fn render_view_lines(input: LineRenderInput<'_>) -> LineRenderOutput 
                 content_span_start,
                 content_map_start,
                 para_rtl,
-                (left_col == 0).then_some(content_cols),
+                Some(content_cols),
                 bidi_eol_byte,
                 pad_style,
             )

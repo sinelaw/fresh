@@ -139,6 +139,19 @@ pub(crate) fn screen_to_buffer_position_with_overshoot(
 
     // Calculate relative position in content area
     let content_col = col.saturating_sub(content_rect.x);
+    // Right to left the gutter is drawn on the right; the mappings speak the
+    // gutter-first layout.
+    let content_col = if crate::view::ui::split_rendering::rtl_gutter(
+        gutter_width as usize,
+    ) {
+        crate::view::ui::split_rendering::gutter_logical_col(
+            content_col,
+            content_rect.width,
+            gutter_width,
+        )
+    } else {
+        content_col
+    };
     let content_row = row.saturating_sub(content_rect.y);
     // How far the pointer is *above* the first text row. `content_row`
     // saturates to 0 there, so this is the only record that the pointer

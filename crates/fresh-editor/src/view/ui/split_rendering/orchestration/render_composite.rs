@@ -470,6 +470,30 @@ fn render_row_pane(
         let padding = " ".repeat(max_content_width);
         spans.push(Span::styled(padding, base_style));
     }
+    // Each side of a diff shows its line in visual order, as the editor's
+    // own rows do: a right-to-left line reads right to left (its padding
+    // falls to the left, so it sits against the pane's right edge).
+    if fresh_core::bidi::enabled() {
+        if let Some(view_line) = view_line_opt {
+            let para_rtl =
+                fresh_core::bidi::paragraph_is_rtl(&view_line.text, fresh_core::bidi::paragraph_mode());
+            let cells: usize = spans[1..]
+                .iter()
+                .map(|s| crate::primitives::display_width::str_width(&s.content))
+                .sum();
+            let mut map = vec![None; cells];
+            super::render_line::bidi_row::reorder_row(
+                &mut spans,
+                &mut map,
+                1,
+                0,
+                para_rtl,
+                None,
+                None,
+                Style::default(),
+            );
+        }
+    }
     Paragraph::new(Line::from(spans)).render(pane_area, buf);
 }
 /// The pane's own ground: `effective_editor_bg` (the theme's `editor.bg`, or

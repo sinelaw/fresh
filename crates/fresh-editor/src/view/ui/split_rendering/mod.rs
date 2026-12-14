@@ -20,6 +20,7 @@ mod gutter;
 pub mod instrument;
 pub(crate) mod layout;
 mod orchestration;
+pub(crate) use orchestration::render_buffer::{gutter_logical_col, rtl_gutter};
 
 // The grid's paint, one phase at a time. `render_content` above runs all
 // three for a caller that hands it a whole rectangle; the shell folds a

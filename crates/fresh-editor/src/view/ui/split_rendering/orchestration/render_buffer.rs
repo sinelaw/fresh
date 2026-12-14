@@ -590,6 +590,13 @@ pub(crate) fn caret_cell(layout: &BufferLayoutOutput, buffer_len: usize) -> Opti
         }
     });
     cursor.map(|(cx, cy)| {
+        // Right to left, the gutter is drawn on the right of the text (see
+        // `mirror_gutter`), so the text's columns start at the left edge.
+        let cx = if rtl_gutter(gutter_width) {
+            gutter_visual_col(cx, render_area.width, gutter_width as u16)
+        } else {
+            cx
+        };
         let screen_x = render_area.x.saturating_add(cx);
         let max_y = render_area.height.saturating_sub(1);
         let screen_y = render_area.y.saturating_add(cy.min(max_y));
@@ -652,10 +659,13 @@ pub(crate) fn draw_buffer_in_split(
     // The caret, local to the rows: what the column highlight follows. Read
     // before the rows are drawn, because the tints below are part of them.
     let cursor = caret.map(|(sx, sy)| {
-        (
-            sx.saturating_sub(render_area.x),
-            sy.saturating_sub(render_area.y),
-        )
+        let x = sx.saturating_sub(render_area.x);
+        let x = if rtl_gutter(gutter_width) {
+            gutter_logical_col(x, render_area.width, gutter_width as u16)
+        } else {
+            x
+        };
+        (x, sy.saturating_sub(render_area.y))
     });
 
     // **The column tints are runs in the rows, applied before they are drawn**
@@ -735,6 +745,10 @@ pub(crate) fn draw_buffer_in_split(
             layout_output.render_output.content_lines_rendered,
             0,
         );
+    }
+
+    if rtl_gutter(gutter_width) {
+        mirror_gutter(buf, render_area, gutter_width as u16);
     }
 
     if let Some((screen_x, screen_y)) = caret {
@@ -940,5 +954,68 @@ pub(crate) fn wrap_index_geometry_for(
         rule,
         view_mode: CacheViewMode::of(view_mode),
         fold_signature,
+    }
+}
+
+/// Whether this pane draws its gutter on the right: a right-to-left UI.
+pub(crate) fn rtl_gutter(gutter_width: usize) -> bool {
+    gutter_width > 0 && fresh_core::bidi::ui_rtl()
+}
+
+/// A row column as laid out (gutter first) → where it is drawn when the
+/// gutter is on the right.
+pub(crate) fn gutter_visual_col(col: u16, width: u16, gutter: u16) -> u16 {
+    let text = width.saturating_sub(gutter);
+    if col >= gutter {
+        col - gutter
+    } else {
+        text + (gutter - 1 - col)
+    }
+}
+
+/// The inverse of [`gutter_visual_col`]: a drawn column → the column the
+/// row was laid out with, which is what the view-line mappings speak.
+pub(crate) fn gutter_logical_col(x: u16, width: u16, gutter: u16) -> u16 {
+    let text = width.saturating_sub(gutter);
+    if x < text {
+        x + gutter
+    } else {
+        gutter.saturating_sub(1).saturating_sub(x - text)
+    }
+}
+
+/// Move each row's gutter from the left of the text to its right, mirrored
+/// (the separator next to the text, the indicators on the outside), keeping
+/// a line number's digits in reading order.
+fn mirror_gutter(buf: &mut ratatui::buffer::Buffer, area: Rect, gutter: u16) {
+    let w = area.width;
+    if gutter == 0 || gutter >= w {
+        return;
+    }
+    for y in area.y..area.y + area.height {
+        let row: Vec<ratatui::buffer::Cell> =
+            (0..w).map(|x| buf[(area.x + x, y)].clone()).collect();
+        let mut g: Vec<ratatui::buffer::Cell> = row[..gutter as usize].iter().rev().cloned().collect();
+        // Runs of digits read left to right again.
+        let mut i = 0;
+        while i < g.len() {
+            if g[i].symbol().chars().all(|c| c.is_ascii_digit()) && !g[i].symbol().is_empty() {
+                let start = i;
+                while i < g.len() && g[i].symbol().chars().all(|c| c.is_ascii_digit()) {
+                    i += 1;
+                }
+                g[start..i].reverse();
+            } else {
+                i += 1;
+            }
+        }
+        for c in g.iter_mut() {
+            let m = fresh_core::bidi::mirror_str(c.symbol());
+            c.set_symbol(&m);
+        }
+        let text = &row[gutter as usize..];
+        for (x, cell) in text.iter().chain(g.iter()).enumerate() {
+            buf[(area.x + x as u16, y)] = cell.clone();
+        }
     }
 }

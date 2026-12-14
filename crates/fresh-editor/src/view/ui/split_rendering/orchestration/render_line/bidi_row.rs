@@ -22,7 +22,7 @@ use unicode_segmentation::UnicodeSegmentation;
 use crate::primitives::display_width::str_width;
 
 /// What reordering did to a row, for the caret fix-up after the row is done.
-pub(super) struct BidiRow {
+pub(crate) struct BidiRow {
     /// Screen x (within the render area) of the cell where the caret goes
     /// when it stands at the paragraph's logical end.
     pub eol_x: u16,
@@ -41,7 +41,7 @@ struct Unit {
 /// `align_cols` is the width to right-align an RTL row into (None: do not
 /// align); `eol_byte` is the byte a caret at the row's logical end sits on.
 /// Returns `None` when the row is left exactly as it was.
-pub(super) fn reorder_row(
+pub(crate) fn reorder_row(
     line_spans: &mut Vec<Span<'static>>,
     line_view_map: &mut Vec<Option<usize>>,
     span_start: usize,
@@ -103,6 +103,22 @@ pub(super) fn reorder_row(
         line_spans.extend(spans);
         line_view_map.extend(map);
         return None;
+    }
+
+    // A row wider than the window (no wrap, scrolled or not) holds only the
+    // window's logical columns: reordering what lies past the right edge
+    // would carry the window's start off screen.
+    if let Some(cols) = align_cols {
+        let mut w = 0usize;
+        let mut keep = units.len();
+        for (i, u) in units.iter().enumerate() {
+            if w + u.map.len() > cols {
+                keep = i;
+                break;
+            }
+            w += u.map.len();
+        }
+        units.truncate(keep);
     }
 
     let texts: Vec<&str> = units.iter().map(|u| u.text.as_str()).collect();
