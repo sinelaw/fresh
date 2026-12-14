@@ -830,6 +830,11 @@ purpose. Screenshots are in [`rtl-bidi-poc/`](rtl-bidi-poc/).
   - Arabic is shaped by the backend with the fallback font, whose subset has
     no joining features.
   - Toggling bidi on in the GUI reverses RTL text twice.
+  - With the mirrored UI, most RTL rows become RTL paragraphs, so explorer
+    names reverse, line numbers move and text is lost. The Windows screenshot
+    job shows both cases (scenes 6 and 7 of `scripts/gui-screenshots`).
+
+  **The GUI is not ready for RTL text until the new renderer lands.**
 
   The fix is fresh-gui's own cell renderer, which replaces `ratatui-wgpu`
   (in progress). It has a visual-order mode: no bidi pass, every run shaped
