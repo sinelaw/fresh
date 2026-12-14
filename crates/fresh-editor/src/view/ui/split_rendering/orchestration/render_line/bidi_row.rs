@@ -131,6 +131,18 @@ pub(super) fn reorder_row(
     let mut cur_style: Option<Style> = None;
     for &li in &order.order {
         let unit = &units[li];
+        // A direction mark that took no cell (one a plugin put into a
+        // replacement to steer the paragraph) has done its job: the
+        // terminal is not shown it.
+        if unit.map.is_empty()
+            && unit
+                .text
+                .chars()
+                .next()
+                .is_some_and(|c| bidi::control_name(c).is_some())
+        {
+            continue;
+        }
         let text = if order.is_rtl_at(li) {
             bidi::mirror_str(&unit.text)
         } else {

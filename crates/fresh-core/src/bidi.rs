@@ -165,7 +165,29 @@ pub fn is_nonspacing_mark(c: char) -> bool {
 
 /// The glyph to show for `c` at an RTL level (rule L4): `(` ↔ `)` and so on.
 pub fn mirror(c: char) -> char {
-    unicode_bidi_mirroring::get_mirrored(c).unwrap_or(c)
+    if let Some(m) = unicode_bidi_mirroring::get_mirrored(c) {
+        return m;
+    }
+    // Not mirrored by Unicode, but a frame drawn right to left (a markdown
+    // table, a quote rail) only reads as a frame with its corners and
+    // half-blocks swapped.
+    match c {
+        '┌' => '┐',
+        '┐' => '┌',
+        '└' => '┘',
+        '┘' => '└',
+        '├' => '┤',
+        '┤' => '├',
+        '╭' => '╮',
+        '╮' => '╭',
+        '╰' => '╯',
+        '╯' => '╰',
+        '▌' => '▐',
+        '▐' => '▌',
+        '▏' => '▕',
+        '▕' => '▏',
+        _ => c,
+    }
 }
 
 /// `s` with every mirrorable character mirrored.

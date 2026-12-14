@@ -3287,6 +3287,15 @@ function rowDirMark(byteStart: number): string {
   return currentRowRtl.get(byteStart) ? "\u200F" : "";
 }
 
+/** A cell divider of the row at `byteStart`. In an RTL table it is fenced by
+ * direction marks, so an English word and a number in neighbouring cells
+ * ("Avi | 25") stay in their own cells instead of joining into one
+ * left-to-right run across the divider. */
+function rowGlyph(byteStart: number, glyph: string): string {
+  const m = rowDirMark(byteStart);
+  return m ? m + glyph + m : glyph;
+}
+
 // Width memo: each table carries a marker whose payload is its accumulated
 // per-column max content widths — NUMBERS ONLY, no positions. The marker's byte
 // range is editor-owned and auto-shifts; it is used only to associate a later
@@ -4908,7 +4917,8 @@ function processLineConceals(
           const sByteS = charToByte(lineContent, segStarts[vl], byteStart);
           const sByteE = charToByte(lineContent, segEnds[vl], byteStart);
           addComposeConceal(
-            bufferId, "md-syntax", sByteS, sByteE, rowDirMark(byteStart) + (visualLines[vl] || ''),
+            bufferId, "md-syntax", sByteS, sByteE,
+            rowDirMark(byteStart) + (visualLines[vl] || '').replace(/│/g, rowGlyph(byteStart, "│")),
             "unless-cursor-in", byteStart, lineScope,
           );
         }
@@ -4932,7 +4942,7 @@ function processLineConceals(
           }
           addComposeConceal(
             bufferId, "md-syntax", pipeByte, pipeByteEnd,
-            (pipeIdx === 0 ? rowDirMark(byteStart) : "") + padOn + "│",
+            padOn + rowGlyph(byteStart, "│"),
             "if-cursor-in", byteStart, lineScope,
           );
           pipeIdx++;
@@ -5120,7 +5130,7 @@ function processLineConceals(
           }
           // An RTL table's rows open with a direction mark (see
           // `currentRowRtl`), carried by the row's first pipe.
-          if (pipeIdx === 0) glyph = rowDirMark(byteStart) + glyph;
+          glyph = rowGlyph(byteStart, glyph);
           if (padOff === padOn && leadOff === "") {
             // Same rendering in both cursor states — one always-active conceal.
             addComposeConceal(bufferId, "md-syntax", pipeByte, pipeByteEnd, padOff + glyph);
