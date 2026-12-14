@@ -57,15 +57,16 @@ pub fn wrap_text_line(text: &str, max_width: usize) -> Vec<String> {
 
         // First word on line but too long — break mid-word
         if current_line.is_empty() {
-            for ch in word.chars() {
-                let ch_width = unicode_width::UnicodeWidthChar::width(ch).unwrap_or(1);
-                if current_width + ch_width > max_width && !current_line.is_empty() {
+            // Per grapheme cluster, so a word too long for a line of its own
+            // breaks between cells and never inside a glyph.
+            for (_, cluster, cluster_width) in crate::primitives::display_width::clusters(&word) {
+                if current_width + cluster_width > max_width && !current_line.is_empty() {
                     result.push(current_line);
                     current_line = indent.clone();
                     current_width = indent_width;
                 }
-                current_line.push(ch);
-                current_width += ch_width;
+                current_line.push_str(cluster);
+                current_width += cluster_width;
             }
             continue;
         }
@@ -202,21 +203,17 @@ fn new_continuation_line(indent_width: usize) -> StyledLine {
 /// Split `text` so the first part fits within `available` display columns.
 /// Returns (taken, remaining).
 fn split_at_width(text: &str, available: usize) -> (&str, &str) {
-    let mut take_chars = 0;
+    // Per grapheme cluster, so the cut is a cell boundary and never falls
+    // between a base character and the marks or selector that complete it.
     let mut take_width = 0;
-    for ch in text.chars() {
-        let w = unicode_width::UnicodeWidthChar::width(ch).unwrap_or(1);
-        if take_width + w > available && take_chars > 0 {
+    let mut byte_idx = 0;
+    for (at, cluster, w) in crate::primitives::display_width::clusters(text) {
+        if take_width + w > available && byte_idx > 0 {
             break;
         }
         take_width += w;
-        take_chars += 1;
+        byte_idx = at + cluster.len();
     }
-    let byte_idx = text
-        .char_indices()
-        .nth(take_chars)
-        .map(|(i, _)| i)
-        .unwrap_or(text.len());
     text.split_at(byte_idx)
 }
 
@@ -233,54 +230,46 @@ fn flatten_styled_segments(spans: &[StyledSpan]) -> Vec<(String, Style, Option<S
 
 /// Iterator that splits text into word segments (spaces + non-spaces),
 /// yielding `(segment_text, display_width)` pairs.
+///
+/// **Measured per grapheme cluster**, like everything else that counts
+/// columns: a cell holds a cluster, and summing codepoints gave a base
+/// character plus `U+FE0F` one column where it is drawn in two, so a word
+/// holding one reported a width a column short of what it paints and the
+/// wrap let it past the edge (issue #3956).
 struct WordSplitter<'a> {
-    chars: std::iter::Peekable<std::str::Chars<'a>>,
+    rest: &'a str,
 }
 
 impl<'a> WordSplitter<'a> {
     fn new(text: &'a str) -> Self {
-        Self {
-            chars: text.chars().peekable(),
-        }
+        Self { rest: text }
     }
 }
 
-impl<'a> Iterator for WordSplitter<'a> {
+impl Iterator for WordSplitter<'_> {
     type Item = (String, usize);
 
     fn next(&mut self) -> Option<Self::Item> {
-        self.chars.peek()?;
-
-        let mut word = String::new();
+        if self.rest.is_empty() {
+            return None;
+        }
+        // Leading spaces (regular or NBSP), then the non-spaces after them —
+        // one segment, as before.
         let mut width = 0;
-
-        // Collect leading spaces (regular or NBSP)
-        while let Some(&ch) = self.chars.peek() {
-            if !is_space(ch) {
+        let mut end = 0;
+        let mut past_the_spaces = false;
+        for (at, cluster, w) in crate::primitives::display_width::clusters(self.rest) {
+            let space = cluster.chars().next().is_some_and(is_space);
+            if space && past_the_spaces {
                 break;
             }
-            let w = unicode_width::UnicodeWidthChar::width(ch).unwrap_or(1);
-            word.push(ch);
+            past_the_spaces |= !space;
+            end = at + cluster.len();
             width += w;
-            self.chars.next();
         }
-
-        // Collect non-space characters
-        while let Some(&ch) = self.chars.peek() {
-            if is_space(ch) {
-                break;
-            }
-            let w = unicode_width::UnicodeWidthChar::width(ch).unwrap_or(1);
-            word.push(ch);
-            width += w;
-            self.chars.next();
-        }
-
-        if word.is_empty() {
-            None
-        } else {
-            Some((word, width))
-        }
+        let (word, rest) = self.rest.split_at(end);
+        self.rest = rest;
+        Some((word.to_string(), width))
     }
 }
 
@@ -698,6 +687,40 @@ mod tests {
         line.spans
             .iter()
             .any(|s| s.style.add_modifier.contains(modifier))
+    }
+
+    /// Markdown wrapping counts columns, and a cell holds a grapheme cluster.
+    /// Summing codepoints gave a base character plus `U+FE0F` one column where
+    /// it is drawn in two, so a wrapped row came out wider than the width it
+    /// was wrapped to and overran the popup or panel drawing it (issue #3956).
+    /// The natively-wide `U+1F600` and a CJK character are the controls.
+    #[test]
+    fn wrapping_measures_an_emoji_presentation_sequence_at_two_columns() {
+        use crate::primitives::display_width::str_width;
+
+        for glyph in ["\u{26A0}\u{FE0F}", "\u{1F600}", "\u{4E2D}"] {
+            // Eight two-column glyphs as separate words: each row of a
+            // 10-column wrap holds at most five of them.
+            let text = vec![glyph; 8].join(" ");
+            for row in wrap_text_line(&text, 10) {
+                assert!(
+                    str_width(&row) <= 10,
+                    "{glyph:?}: row {} columns wide: {row:?}",
+                    str_width(&row)
+                );
+            }
+
+            // And one unbroken word longer than the whole width, which takes
+            // the mid-word break.
+            let long = glyph.repeat(8);
+            for row in wrap_text_line(&long, 10) {
+                assert!(
+                    str_width(&row) <= 10,
+                    "{glyph:?} unbroken: row {} columns wide: {row:?}",
+                    str_width(&row)
+                );
+            }
+        }
     }
 
     #[test]
