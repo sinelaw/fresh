@@ -339,7 +339,7 @@ pub(crate) fn visible_lines_overflow(
     viewport: &Viewport,
     visible: usize,
 ) -> bool {
-    use unicode_width::UnicodeWidthChar;
+    use crate::primitives::display_width::clusters;
     let tab = state.buffer_settings.display_tab_size().max(1);
     let mut iter = state.buffer.line_iterator(viewport.top_byte(), 80);
     for _ in 0..viewport.height as usize + 5 {
@@ -347,11 +347,15 @@ pub(crate) fn visible_lines_overflow(
             break;
         };
         let mut col = 0usize;
-        for c in content.chars() {
-            col += match c {
-                '\t' => tab - col % tab,
-                '\n' | '\r' => 0,
-                c => c.width().unwrap_or(0),
+        // Per grapheme cluster, because a cell holds a cluster: summing the
+        // codepoints gave a base character plus `U+FE0F` one column where it
+        // is drawn in two, so a line that overflowed by one or two columns
+        // because of such a sequence did not raise the bar (issue #3956).
+        for (_, cluster, width) in clusters(&content) {
+            col += match cluster {
+                "\t" => tab - col % tab,
+                "\n" | "\r" | "\r\n" => 0,
+                _ => width,
             };
             if col > visible {
                 return true;
@@ -423,6 +427,44 @@ mod tests {
         let mut vp = Viewport::new(40, 24);
         vp.line_wrap_enabled = true;
         vp
+    }
+
+    /// A buffer of one line, for the overflow check.
+    fn state_with_line(text: &str) -> EditorState {
+        let fs: Arc<dyn crate::model::filesystem::FileSystem + Send + Sync> =
+            Arc::new(crate::model::filesystem::StdFileSystem);
+        let mut state = EditorState::new(
+            80,
+            24,
+            crate::config::LARGE_FILE_THRESHOLD_BYTES as usize,
+            fs,
+        );
+        state.buffer.insert(0, &format!("{text}\n"));
+        state.buffer.mark_saved_snapshot();
+        state
+    }
+
+    /// The auto-hiding horizontal bar asks whether a line is wider than the
+    /// columns on screen, and a cell holds a grapheme cluster. Summing the
+    /// codepoints gave a base character plus `U+FE0F` one column where it is
+    /// drawn in two, so a line that overflows only because of such a sequence
+    /// did not raise the bar (issue #3956). The natively-wide `U+1F600` is the
+    /// control: it has always counted two.
+    #[test]
+    fn a_line_overflowing_by_an_emoji_presentation_sequence_raises_the_bar() {
+        let vp = Viewport::new(80, 24);
+        for glyph in ["\u{26A0}\u{FE0F}", "\u{1F600}", "\u{4E2D}"] {
+            // Eight narrow characters and one two-cell glyph: ten columns.
+            let mut state = state_with_line(&format!("abcdefgh{glyph}"));
+            assert!(
+                visible_lines_overflow(&mut state, &vp, 9),
+                "{glyph:?}: ten columns must overflow nine"
+            );
+            assert!(
+                !visible_lines_overflow(&mut state, &vp, 10),
+                "{glyph:?}: ten columns must fit in ten"
+            );
+        }
     }
 
     /// Small wrapped buffers keep the exact visual-row scrollbar: total counts
