@@ -1,6 +1,6 @@
 //! Pictures over the cells: a post-processing pass for the wgpu backend.
 //!
-//! `ratatui-wgpu` draws the cell grid into a texture, then hands it to a
+//! The renderer (`crate::renderer`) draws the cell grid into a texture, then hands it to a
 //! [`PostProcessor`] to put on the window's surface. [`ImagePass`] copies the
 //! grid onto the surface pixel for pixel, and then draws the frame's images
 //! ([`GuiImage`]) over it as textured quads, in grid coordinates.
@@ -39,8 +39,8 @@ use std::collections::HashMap;
 use std::mem::size_of;
 use std::sync::{Arc, Weak};
 
-use ratatui_wgpu::wgpu;
-use ratatui_wgpu::PostProcessor;
+use crate::renderer::wgpu;
+use crate::renderer::PostProcessor;
 
 use crate::logo::{LogoLayer, LogoPlacement};
 use frame::TextureKey;

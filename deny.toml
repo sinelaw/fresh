@@ -30,8 +30,8 @@ ignore = [
     { id = "RUSTSEC-2024-0370", reason = "proc-macro-error, build-time only, transitive" },
     { id = "RUSTSEC-2024-0436", reason = "paste, build-time only, transitive" },
     { id = "RUSTSEC-2025-0141", reason = "bincode, transitive; no defect, only maintenance" },
-    { id = "RUSTSEC-2026-0192", reason = "ttf-parser, via winit's sctk-adwaita and ratatui-wgpu (GUI build only)" },
-    { id = "RUSTSEC-2026-0206", reason = "rustybuzz, via ratatui-wgpu (GUI build only)" },
+    { id = "RUSTSEC-2026-0192", reason = "ttf-parser, via winit's sctk-adwaita and rustybuzz (GUI build only)" },
+    { id = "RUSTSEC-2026-0206", reason = "rustybuzz, used by fresh-gui's renderer (GUI build only)" },
     { id = "RUSTSEC-2026-0543", reason = "chrono, used directly and via trash (Linux/BSD); no maintained drop-in yet, migrate to jiff when trash drops it" },
 ]
 

@@ -13,7 +13,7 @@
 
 use std::num::NonZeroU64;
 
-use ratatui_wgpu::wgpu;
+use crate::renderer::wgpu;
 use wgpu::{
     BindGroup, BindGroupLayout, Buffer, CommandEncoder, Device, Queue, RenderPipeline,
     SurfaceConfiguration, Texture, TextureView,

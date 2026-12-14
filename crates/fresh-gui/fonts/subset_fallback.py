@@ -33,10 +33,10 @@ subsetter.populate(unicodes=wanted)
 subsetter.subset(source)
 # Every glyph is one advance wide, but for the zero-width combining marks
 # (as in any monospaced font); FreeMono leaves the flag unset, and
-# ratatui-wgpu warns at each start about a font it takes for proportional.
+# the renderer warns at each start about a font it takes for proportional.
 source["post"].isFixedPitch = 1
 
-# The main font's line height and baseline. ratatui-wgpu scales each font so
+# The main font's line height and baseline. The renderer scales each font so
 # its ascent + descent fill the row; with FreeMono's (800 + 200 against the
 # main font's 1012 + 297) its glyphs came out wider than the cell, and it
 # shrank them and pushed them left, cutting off their left side.

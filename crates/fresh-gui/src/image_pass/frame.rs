@@ -4,8 +4,8 @@
 
 use std::sync::{Arc, Mutex, MutexGuard};
 
+use crate::renderer::ColorTable;
 use ratatui::style::Color;
-use ratatui_wgpu::ColorTable;
 
 /// Decoded pixels: RGBA, 4 bytes each, straight alpha.
 pub type Pixels = Arc<dyn AsRef<[u8]> + Send + Sync>;
@@ -84,7 +84,7 @@ pub struct Palette {
 }
 
 impl Palette {
-    /// The RGB a cell of this color is drawn in — as `ratatui-wgpu` resolves
+    /// The RGB a cell of this color is drawn in — as the renderer resolves
     /// it.
     pub fn rgb(&self, color: Color) -> [u8; 3] {
         let t = &self.table;
@@ -112,7 +112,7 @@ impl Palette {
     }
 }
 
-/// The xterm 256-color palette, which `ratatui-wgpu` draws indexed colors
+/// The xterm 256-color palette, which the renderer draws indexed colors
 /// in (the first 16 included, whatever its color table says).
 fn xterm_256(i: u8) -> [u8; 3] {
     const BASE: [[u8; 3]; 16] = [

@@ -7,7 +7,7 @@ archive of the Nerd Fonts 3.4.0 release
 (<https://github.com/ryanoasis/nerd-fonts/releases/tag/v3.4.0>), with its
 line height changed by `fit_main.py`: ascent and descent 1012 and 297 in
 place of 1020 and 300, so that in the GUI's 24 px row its advance is a whole
-11 px. `ratatui-wgpu` makes the cell the advance rounded down, so it was
+11 px. The GUI's renderer (`src/renderer`) makes the cell the advance rounded down, so it was
 10 px for a 10.9 px advance, and glyphs as wide as the advance (the icons,
 box drawing, blocks) lost their right edge.
 
@@ -16,7 +16,7 @@ box drawing, blocks) lost their right edge.
   The icon sets it adds carry their own licenses, listed at
   <https://github.com/ryanoasis/nerd-fonts/blob/v3.4.0/license-audit.md>.
 
-No ligatures, because `ratatui-wgpu` draws each glyph clipped to its own cell:
+No ligatures, because the renderer draws each glyph clipped to its own cell:
 a ligature's glyph reaches back over the cell before it, and that half was
 lost (`::`, `//`, `#[` lost their first character).
 
@@ -28,8 +28,8 @@ Debian's `fonts-freefont-ttf_20211204+svn4273-2`), cut down by
 terminal programs print (U+23F5 ⏵, U+273B ✻, U+23BF ⎿, ★, ✔, ⏸ …), which
 were drawn as a box. The script also gives it the main font's line height,
 so its glyphs come out at the main font's size and on its baseline (with
-FreeMono's own, `ratatui-wgpu` drew them wider than the cell, then shrank
-them and cut off their left side), and centers the ballot boxes the menus
+FreeMono's own, `ratatui-wgpu`, the renderer before, drew them wider than
+the cell, then shrank them and cut off their left side), and centers the ballot boxes the menus
 use (☐ ☑ ☒) where the main font centers its □, a tenth larger.
 
 - GNU FreeFont is under the GNU GPL version 3 or later, with the font

@@ -147,7 +147,7 @@ pub fn run_gui(
         editor.load_init_script(!no_init);
         editor.fire_plugins_loaded_hook();
 
-        // ratatui-wgpu does not render a hardware cursor.
+        // The GUI's renderer does not render a hardware cursor.
         editor.set_software_cursor_only(true);
 
         let workspace_enabled = !no_session_flag && file_locations.is_empty();

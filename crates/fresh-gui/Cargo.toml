@@ -13,8 +13,15 @@ publish = false  # GUI backend is not part of the published editor surface
 fresh-core = { workspace = true }
 # Window management
 winit = { workspace = true }
-# ratatui backend for wgpu
-ratatui-wgpu = "0.5.0"
+# The cell grid on the GPU (src/renderer): wgpu for the device, rustybuzz to
+# shape each cell's text (and its ttf-parser to read the fonts), unicode-bidi
+# for the row bidi mode, unicode-width for a cell's columns. ratatui-core is
+# the Backend trait and the Cell it draws (ratatui re-exports the same crate).
+wgpu = "28.0.0"
+rustybuzz = "0.20.1"
+unicode-bidi = "0.3.18"
+unicode-width = "0.2.2"
+ratatui-core = { version = "0.1.0", default-features = false, features = ["underline-color"] }
 # TUI framework (core types: Terminal, Frame, Backend)
 ratatui = { version = "0.30.0", default-features = false, features = ["std", "underline-color"] }
 # Event types (KeyEvent, MouseEvent, KeyModifiers, etc.)
@@ -27,7 +34,7 @@ tracing = { workspace = true }
 tokio = { version = "1.49", features = ["rt", "rt-multi-thread"] }
 # JSON for menu action args
 serde_json = { workspace = true }
-# PNG decoding for window icon (already a transitive dep via ratatui-wgpu)
+# PNG decoding for window icon
 png = "0.18"
 
 # macOS: native menu bar

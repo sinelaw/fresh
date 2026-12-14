@@ -172,7 +172,7 @@ A **dependency-free, single-threaded HTTP server** (raw `TcpListener`) hosting a
 
 ### GUI mode
 
-**Implemented, not a stub.** A thin adapter: all windowing/GPU/input lives in the separate `fresh-gui` crate (winit + wgpu via `ratatui-wgpu`); the GUI module implements `fresh-gui`'s application trait for `Editor` (key/mouse/render/tick/menu hooks). The GUI entrypoint builds the real editor in-process (plugins, init.ts, workspace restore) — like direct mode, it does **not** go through the daemon. Software cursor only (ratatui-wgpu has no hardware cursor); macOS gets a native menu bar via `muda`. Gated behind the non-default `gui` feature.
+**Implemented, not a stub.** A thin adapter: all windowing/GPU/input lives in the separate `fresh-gui` crate (winit + wgpu, with its own cell renderer in `fresh-gui/src/renderer`); the GUI module implements `fresh-gui`'s application trait for `Editor` (key/mouse/render/tick/menu hooks). The GUI entrypoint builds the real editor in-process (plugins, init.ts, workspace restore) — like direct mode, it does **not** go through the daemon. Software cursor only (the renderer has no hardware cursor); macOS gets a native menu bar via `muda`. Gated behind the non-default `gui` feature.
 
 ---
 
