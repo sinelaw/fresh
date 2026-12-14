@@ -48,6 +48,10 @@ In `config.json`, a keybinding takes the same `args` object next to its `"action
 | `add_cursor_next_match` | Add cursor at next match |
 | `add_cursors_to_line_ends` | Add cursors to line ends |
 | `add_ruler` | Add ruler |
+| `bidi_cycle_paragraph_direction` | Bidi: cycle paragraph direction |
+| `bidi_toggle` | Bidi: toggle bidirectional text |
+| `bidi_toggle_control_markers` | Bidi: toggle control character markers |
+| `bidi_toggle_ui_direction` | Bidi: toggle right-to-left UI |
 | `block_select_down` | Block select down |
 | `block_select_left` | Block select left |
 | `block_select_right` | Block select right |

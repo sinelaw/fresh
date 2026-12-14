@@ -20,7 +20,7 @@ fn test_command_palette_trigger() {
     // Check that suggestions are visible (commands sorted alphabetically, so Add Cursor commands appear first)
     harness.assert_screen_contains("Add Cursor Above");
     harness.assert_screen_contains("Add Cursor Below");
-    harness.assert_screen_contains("Clear Mark");
+    harness.assert_screen_contains("Calibrate Keyboard");
 }
 
 /// Test command palette autocomplete filtering
