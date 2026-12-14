@@ -2219,15 +2219,20 @@ pub fn dual_sanitize_included(options: &[DualListOption], included: &[String]) -
 /// beside it out of line. A wide glyph that would straddle the edge is
 /// left out and its column padded, so the cell is never wider than asked.
 pub fn cell(s: &str, width: usize) -> String {
-    use crate::primitives::display_width::char_width;
+    use crate::primitives::display_width::clusters;
     let mut out = String::new();
     let mut used = 0;
-    for c in s.chars() {
-        let w = char_width(c);
+    // Per grapheme cluster: a cell holds a cluster, and measuring the
+    // codepoints instead gave a base character plus `U+FE0F` one column where
+    // it is drawn in two, so the cell came out wider than asked and pushed
+    // whatever is beside it along (issue #3956). Stepping clusters also keeps
+    // a cluster whole — the glyph is kept or dropped, never cut between its
+    // base and its marks.
+    for (_, cluster, w) in clusters(s) {
         if used + w > width {
             break;
         }
-        out.push(c);
+        out.push_str(cluster);
         used += w;
     }
     out.extend(std::iter::repeat_n(' ', width - used));
@@ -3742,7 +3747,7 @@ pub fn render_text_input(
     field_width: u32,
     scroll_chars: u32,
 ) -> RenderedTextInput {
-    use crate::primitives::display_width::{char_width, str_width};
+    use crate::primitives::display_width::str_width;
     // Placeholder visibility: the value-empty state, regardless of
     // focus. The placeholder remains in the field until the user
     // types something — a focused-empty input still shows the
@@ -3817,7 +3822,34 @@ pub fn render_text_input(
             // window's width of characters.
             let chars: Vec<(usize, char)> = value.char_indices().collect();
             let n = chars.len();
-            let w = |i: usize| char_width(chars[i].1);
+            // **The column cost of each character: its cluster's width on the
+            // cluster's first codepoint, 0 on the rest.** The window still
+            // steps characters — its start is remembered across frames as a
+            // character count — but the columns it measures are cells, and a
+            // cell holds a cluster. Per codepoint, a base character plus
+            // `U+FE0F` cost one column where it is drawn in two, so the window
+            // fitted one more column of text than the field has and the `]`
+            // was pushed out of line (issue #3956). A continuation costing
+            // nothing also keeps a cluster whole in both walks below: it is
+            // always taken alongside its base.
+            let mut widths = vec![0usize; n];
+            {
+                let mut at = 0usize;
+                for (_, cluster, cluster_width) in crate::primitives::display_width::clusters(value)
+                {
+                    widths[at] = cluster_width;
+                    at += cluster.chars().count();
+                }
+            }
+            let w = |i: usize| widths.get(i).copied().unwrap_or(0);
+            // The first codepoint of the cluster holding character `i`: a
+            // window may not start on a continuation, which has no cell.
+            let cluster_start_at = |mut i: usize| {
+                while i > 0 && i < n && widths[i] == 0 {
+                    i -= 1;
+                }
+                i
+            };
             let byte = |i: usize| chars.get(i).map_or(value.len(), |c| c.0);
             // The caret as a char index (a mid-char offset rounds down).
             let caret = chars
@@ -3865,7 +3897,7 @@ pub fn render_text_input(
                     start = back(shown, room).min(caret);
                 }
             }
-            start = start.min(last_start);
+            start = cluster_start_at(start.min(last_start));
             let budget = target.saturating_sub(usize::from(start > 0));
             let mut end = fit(start, budget);
             let right_ellipsis = end < n && budget >= 2;
@@ -5255,6 +5287,67 @@ pub mod tests {
             "{}",
             long.entry.text
         );
+    }
+
+    /// `cell` pads or truncates to exactly `width` columns, and a cell holds
+    /// a grapheme cluster. Measuring the codepoints let a base character plus
+    /// `U+FE0F` in at one column where it is drawn in two, so the result came
+    /// out wider than asked and pushed whatever sits beside it along
+    /// (issue #3956). The natively-wide glyphs are the controls.
+    #[test]
+    fn cell_measures_an_emoji_presentation_sequence_at_two_columns() {
+        for glyph in ["\u{26A0}\u{FE0F}", "\u{1F600}", "\u{4E2D}"] {
+            let three = glyph.repeat(3);
+            let out = cell(&three, 4);
+            assert_eq!(
+                str_width(&out),
+                4,
+                "{glyph:?}: exactly four columns — got {out:?}"
+            );
+            assert_eq!(
+                out,
+                format!("{glyph}{glyph}"),
+                "{glyph:?}: two whole glyphs and no padding"
+            );
+            // A glyph that would straddle the edge is left out and its column
+            // padded, never cut between its base and its marks.
+            let out = cell(&three, 5);
+            assert_eq!(str_width(&out), 5, "{glyph:?}: got {out:?}");
+            assert_eq!(out, format!("{glyph}{glyph} "), "{glyph:?}");
+        }
+    }
+
+    /// A field of a fixed column width measures its window in cells, and a
+    /// cell holds a grapheme cluster. Per codepoint a base character plus
+    /// `U+FE0F` cost one column where it is drawn in two, so the window
+    /// fitted a column more text than the field has and the closing bracket
+    /// was pushed out of line (issue #3956). The natively-wide `U+1F600` and
+    /// a CJK character are the controls.
+    #[test]
+    fn text_input_field_width_measures_an_emoji_presentation_sequence_at_two_columns() {
+        for glyph in ["\u{26A0}\u{FE0F}", "\u{1F600}", "\u{4E2D}"] {
+            // Four two-column glyphs fill 8 of the field's 10 columns, so the
+            // value fits and the bracket sits where it does for a short value.
+            let value = glyph.repeat(4);
+            let r = render_text_input(&value, -1, None, false, "", None, 0, 10, 0);
+            assert_eq!(
+                str_width(&r.entry.text),
+                13,
+                "{glyph:?}: `[` + 10 columns + a pad column + `]` — got {:?}",
+                r.entry.text
+            );
+
+            // Longer than the field: the window is cut and ends in `…`, and
+            // the bracket still lands in the same column.
+            let long = glyph.repeat(12);
+            let r = render_text_input(&long, -1, None, false, "", None, 0, 10, 0);
+            assert_eq!(
+                str_width(&r.entry.text),
+                13,
+                "{glyph:?} cut: got {:?}",
+                r.entry.text
+            );
+        }
     }
 
     #[test]
