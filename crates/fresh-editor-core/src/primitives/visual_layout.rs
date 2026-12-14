@@ -4,8 +4,8 @@
 //! across all editor operations: rendering, mouse clicks, and cursor navigation.
 //!
 //! Key concepts:
-//! - **Character index**: Position in the character sequence (0, 1, 2, ...)
-//! - **Visual column**: Screen column position accounting for char widths
+//! - **Grapheme cluster**: the unit of a cell, and so of a column
+//! - **Visual column**: screen column position accounting for cluster widths
 //! - **Source byte**: Byte offset in the source buffer
 //!
 //! Handles:
@@ -15,7 +15,6 @@
 //! - Zero-width Unicode characters
 
 use crate::primitives::ansi::AnsiParser;
-use crate::primitives::display_width::char_width;
 use std::ops::Range;
 
 /// Standard tab width for terminal display
@@ -35,140 +34,6 @@ pub fn tab_expansion_width(col: usize) -> usize {
 pub fn tab_expansion_width_with(col: usize, tab_size: usize) -> usize {
     let tab_size = if tab_size == 0 { TAB_WIDTH } else { tab_size };
     tab_size - (col % tab_size)
-}
-
-/// Per-line mappings that support all visual layout operations with O(1) lookups
-#[derive(Debug, Clone, Default)]
-pub struct LineMappings {
-    /// Source byte for each character (indexed by char position)
-    /// Length == number of characters in processed text
-    pub char_source_bytes: Vec<Option<usize>>,
-
-    /// Visual column for each character (indexed by char position)
-    /// For zero-width chars, this is the same as the previous char's visual column
-    pub char_visual_cols: Vec<usize>,
-
-    /// Character index at each visual column (indexed by visual column)
-    /// For double-width chars, consecutive visual columns map to the same char
-    /// Length == total visual width of line
-    pub visual_to_char: Vec<usize>,
-
-    /// Total visual width of the line
-    pub total_visual_width: usize,
-}
-
-impl LineMappings {
-    /// Get source byte for a character at the given index
-    #[inline]
-    pub fn source_byte_at_char(&self, char_idx: usize) -> Option<usize> {
-        self.char_source_bytes.get(char_idx).copied().flatten()
-    }
-
-    /// Get visual column for a character at the given index
-    #[inline]
-    pub fn visual_col_at_char(&self, char_idx: usize) -> usize {
-        self.char_visual_cols.get(char_idx).copied().unwrap_or(0)
-    }
-
-    /// Get character index at a given visual column (O(1) for mouse clicks)
-    #[inline]
-    pub fn char_at_visual_col(&self, visual_col: usize) -> usize {
-        self.visual_to_char
-            .get(visual_col)
-            .copied()
-            .unwrap_or_else(|| {
-                // Past end of line - return last char index
-                self.char_source_bytes.len().saturating_sub(1)
-            })
-    }
-
-    /// Get source byte at a given visual column (O(1) for mouse clicks)
-    #[inline]
-    pub fn source_byte_at_visual_col(&self, visual_col: usize) -> Option<usize> {
-        let char_idx = self.char_at_visual_col(visual_col);
-        self.source_byte_at_char(char_idx)
-    }
-
-    /// Get the source byte at the end of the line
-    #[inline]
-    pub fn line_end_byte(&self) -> usize {
-        self.char_source_bytes
-            .iter()
-            .rev()
-            .find_map(|&b| b)
-            .map(|b| b + 1) // One past last char
-            .unwrap_or(0)
-    }
-}
-
-/// Builder for constructing LineMappings incrementally
-#[derive(Debug)]
-pub struct LineMappingsBuilder {
-    mappings: LineMappings,
-    current_visual_col: usize,
-    ansi_parser: Option<AnsiParser>,
-}
-
-impl LineMappingsBuilder {
-    /// Create a new builder, optionally with ANSI parsing enabled
-    pub fn new(has_ansi: bool) -> Self {
-        Self {
-            mappings: LineMappings::default(),
-            current_visual_col: 0,
-            ansi_parser: if has_ansi {
-                Some(AnsiParser::new())
-            } else {
-                None
-            },
-        }
-    }
-
-    /// Add a character to the mappings
-    ///
-    /// Returns the visual width of the character (0 for ANSI/zero-width, 1-2 for visible chars)
-    pub fn add_char(&mut self, ch: char, source_byte: Option<usize>) -> usize {
-        // Check if this is part of an ANSI escape sequence
-        if let Some(ref mut parser) = self.ansi_parser {
-            if parser.parse_char(ch).is_none() {
-                // ANSI escape character - zero visual width
-                let _char_idx = self.mappings.char_source_bytes.len();
-                self.mappings.char_source_bytes.push(source_byte);
-                self.mappings.char_visual_cols.push(self.current_visual_col);
-                // No entry in visual_to_char for zero-width chars
-                return 0;
-            }
-        }
-
-        // Regular character (possibly zero-width Unicode)
-        let width = if ch == '\t' {
-            tab_expansion_width(self.current_visual_col)
-        } else {
-            char_width(ch)
-        };
-
-        let char_idx = self.mappings.char_source_bytes.len();
-        self.mappings.char_source_bytes.push(source_byte);
-        self.mappings.char_visual_cols.push(self.current_visual_col);
-
-        // Add visual column entries for this character
-        for _ in 0..width {
-            self.mappings.visual_to_char.push(char_idx);
-        }
-
-        self.current_visual_col += width;
-        width
-    }
-
-    /// Get the current visual column
-    pub fn current_visual_col(&self) -> usize {
-        self.current_visual_col
-    }
-
-    /// Finish building and return the mappings
-    pub fn finish(mut self) -> LineMappings {
-        self.mappings.total_visual_width = self.current_visual_col;
-        self.mappings
-    }
 }
 
 /// Calculate visual width of a string, handling ANSI escapes and tabs
@@ -191,15 +56,34 @@ pub fn visual_width_with_tab_size(s: &str, start_col: usize, tab_size: usize) ->
     let mut col = start_col;
     let mut parser = AnsiParser::new();
 
-    for ch in s.chars() {
-        if parser.parse_char(ch).is_none() {
-            continue; // ANSI escape char, skip
+    // **Per grapheme cluster, as the fast path above and the renderer both
+    // measure.** Summing `char_width` here instead meant the same text
+    // measured differently depending on whether it held a tab or an escape:
+    // a base character plus `U+FE0F` came to one column on this path and two
+    // on the fast path, so a line with both a tab and such a cluster wrapped
+    // a column early (issue #3956).
+    for (_, cluster, width) in crate::primitives::display_width::clusters(s) {
+        let mut chars = cluster.chars();
+        // An escape sequence is ASCII, so each of its codepoints is a cluster
+        // of its own; a cluster whose first codepoint opens or continues one
+        // has no visible width. Every codepoint still goes through the parser
+        // so its state machine stays in step across a multi-codepoint cluster
+        // (which never holds an ESC in practice), and only the first one's
+        // answer is read.
+        let visible = match chars.next() {
+            Some(first) => parser.parse_char(first).is_some(),
+            None => false,
+        };
+        for ch in chars {
+            let _ = parser.parse_char(ch);
         }
-        if ch == '\t' {
-            col += tab_expansion_width_with(col, tab_size);
-        } else {
-            col += char_width(ch);
+        if !visible {
+            continue;
         }
+        col += match cluster {
+            "\t" => tab_expansion_width_with(col, tab_size),
+            _ => width,
+        };
     }
 
     col - start_col
@@ -300,104 +184,38 @@ mod tests {
         assert_eq!(visual_width("\x1b[1;31;4mBold\x1b[0m", 0), 4);
     }
 
+    /// A tab or an escape in the line must not change what the rest of it
+    /// measures. They send this through a different walk from the fast path,
+    /// and that walk summed per-codepoint widths: a base character plus
+    /// `U+FE0F` came to one column there and two on the fast path, so a line
+    /// holding both a tab and such a cluster wrapped a column early
+    /// (issue #3956). `U+1F600` is the control — one codepoint, so both
+    /// walks always agreed about it.
+    #[test]
+    fn a_tab_or_an_escape_does_not_change_what_a_cluster_measures() {
+        for glyph in ["\u{26A0}\u{FE0F}", "\u{1F600}", "\u{4E2D}"] {
+            let alone = visual_width(glyph, 0);
+            assert_eq!(alone, 2, "{glyph:?}");
+            // A tab ahead of it puts the measure on the slow path.
+            assert_eq!(
+                visual_width(&format!("\t{glyph}"), 0),
+                8 + alone,
+                "{glyph:?} after a tab"
+            );
+            // So does an escape sequence, which is itself zero columns.
+            assert_eq!(
+                visual_width(&format!("\x1b[31m{glyph}\x1b[0m"), 0),
+                alone,
+                "{glyph:?} inside an escape"
+            );
+        }
+    }
+
     #[test]
     fn test_visual_width_cjk() {
         // CJK characters are 2 columns each
         assert_eq!(visual_width("你好", 0), 4);
         assert_eq!(visual_width("Hello你好", 0), 9);
-    }
-
-    #[test]
-    fn test_line_mappings_builder_simple() {
-        let mut builder = LineMappingsBuilder::new(false);
-        builder.add_char('H', Some(0));
-        builder.add_char('i', Some(1));
-
-        let mappings = builder.finish();
-
-        assert_eq!(mappings.char_source_bytes.len(), 2);
-        assert_eq!(mappings.visual_to_char.len(), 2);
-        assert_eq!(mappings.source_byte_at_char(0), Some(0));
-        assert_eq!(mappings.source_byte_at_char(1), Some(1));
-        assert_eq!(mappings.char_at_visual_col(0), 0);
-        assert_eq!(mappings.char_at_visual_col(1), 1);
-    }
-
-    #[test]
-    fn test_line_mappings_builder_with_cjk() {
-        let mut builder = LineMappingsBuilder::new(false);
-        builder.add_char('a', Some(0)); // 1 column
-        builder.add_char('你', Some(1)); // 2 columns
-        builder.add_char('b', Some(4)); // 1 column
-
-        let mappings = builder.finish();
-
-        assert_eq!(mappings.char_source_bytes.len(), 3);
-        assert_eq!(mappings.visual_to_char.len(), 4); // 1 + 2 + 1
-
-        // Click on visual col 0 -> char 0 ('a')
-        assert_eq!(mappings.source_byte_at_visual_col(0), Some(0));
-        // Click on visual col 1 -> char 1 ('你')
-        assert_eq!(mappings.source_byte_at_visual_col(1), Some(1));
-        // Click on visual col 2 -> still char 1 ('你')
-        assert_eq!(mappings.source_byte_at_visual_col(2), Some(1));
-        // Click on visual col 3 -> char 2 ('b')
-        assert_eq!(mappings.source_byte_at_visual_col(3), Some(4));
-    }
-
-    #[test]
-    fn test_line_mappings_builder_with_ansi() {
-        let mut builder = LineMappingsBuilder::new(true);
-
-        // Simulate "\x1b[31mA" - ANSI prefix (5 chars) + 'A'
-        builder.add_char('\x1b', Some(0));
-        builder.add_char('[', Some(1));
-        builder.add_char('3', Some(2));
-        builder.add_char('1', Some(3));
-        builder.add_char('m', Some(4));
-        builder.add_char('A', Some(5));
-
-        let mappings = builder.finish();
-
-        // 6 characters total
-        assert_eq!(mappings.char_source_bytes.len(), 6);
-        // But only 1 visual column (only 'A' is visible)
-        assert_eq!(mappings.visual_to_char.len(), 1);
-        assert_eq!(mappings.total_visual_width, 1);
-
-        // All chars have correct source bytes
-        assert_eq!(mappings.source_byte_at_char(0), Some(0)); // ESC
-        assert_eq!(mappings.source_byte_at_char(5), Some(5)); // 'A'
-
-        // Visual col 0 maps to char 5 ('A')
-        assert_eq!(mappings.char_at_visual_col(0), 5);
-        assert_eq!(mappings.source_byte_at_visual_col(0), Some(5));
-    }
-
-    #[test]
-    fn test_line_mappings_cursor_on_ansi() {
-        let mut builder = LineMappingsBuilder::new(true);
-
-        // "\x1b[31mHi" - cursor at byte 0 (ESC) should work
-        builder.add_char('\x1b', Some(0));
-        builder.add_char('[', Some(1));
-        builder.add_char('3', Some(2));
-        builder.add_char('1', Some(3));
-        builder.add_char('m', Some(4));
-        builder.add_char('H', Some(5));
-        builder.add_char('i', Some(6));
-
-        let mappings = builder.finish();
-
-        // Can look up source byte for any char, including ANSI
-        assert_eq!(mappings.source_byte_at_char(0), Some(0)); // ESC at byte 0
-        assert_eq!(mappings.source_byte_at_char(1), Some(1)); // '[' at byte 1
-
-        // Visual column of ANSI chars is 0 (same as where 'H' will be displayed)
-        assert_eq!(mappings.visual_col_at_char(0), 0);
-        assert_eq!(mappings.visual_col_at_char(4), 0);
-        assert_eq!(mappings.visual_col_at_char(5), 0); // 'H'
-        assert_eq!(mappings.visual_col_at_char(6), 1); // 'i'
     }
 
     fn collect_chunks<'a>(text: &'a str, chunks: &[Range<usize>]) -> Vec<&'a str> {
