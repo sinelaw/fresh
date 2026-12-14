@@ -469,6 +469,35 @@ impl ServerHandle {
         }
     }
 
+    /// What this server is to be sent for an edit of the document at `path`
+    /// (the path it is named by on the way to the server).
+    ///
+    /// The decision itself is
+    /// [`sync_policy::decide_change_to_send`](crate::services::lsp::sync_policy::decide_change_to_send);
+    /// this is the one place its inputs are read off a handle, so that a
+    /// document shared through a workspace server and one the editor holds
+    /// alone are kept in step by the same rules (#3970).
+    ///
+    /// `text_available`: the document's whole text is in hand to be sent.
+    /// `resync_only`: this pass exists only to repair servers whose copy has
+    /// diverged, so one that is in step has nothing to receive.
+    pub(crate) fn change_to_send(
+        &self,
+        path: &Path,
+        text_available: bool,
+        resync_only: bool,
+    ) -> crate::services::lsp::sync_policy::ChangeToSend {
+        crate::services::lsp::sync_policy::decide_change_to_send(
+            crate::services::lsp::sync_policy::SyncState {
+                server_sync: self.sync_kind(),
+                desynced: self.handle.needs_full_resync(path),
+                has_capacity: self.handle.has_command_capacity(),
+                text_available,
+                resync_only,
+            },
+        )
+    }
+
     /// Check if this server has the actual capability for a feature.
     ///
     /// Checks the server's reported capabilities (from the `initialize` response).

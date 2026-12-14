@@ -29,7 +29,7 @@ use crate::services::lsp::async_handler::{LspHandle, ServerRequestHook};
 use crate::services::lsp::manager::{
     configure_lsp_servers, LspManager, LspSpawnResult, ServerHandle,
 };
-use crate::services::lsp::sync_policy::{decide_change_to_send, ChangeToSend, SyncState};
+use crate::services::lsp::sync_policy::ChangeToSend;
 use crate::types::LspServerConfig;
 use crate::workspace_server::host::authority::runtime;
 use crate::workspace_server::host::root::Root;
@@ -717,38 +717,6 @@ pub struct Server {
     why: Mutex<Option<String>>,
 }
 
-/// What `sh` is to be sent for an edit of the document at `path` (the path
-/// it is named by on the way to the server).
-///
-/// The editor's own decision, from the same module
-/// ([`crate::services::lsp::sync_policy`]), so a document shared through a
-/// workspace server is kept in step exactly as one the editor holds alone:
-/// ranges for a server that takes them, the whole text for one that asked
-/// for the whole document or whose copy diverged, and nothing rather than
-/// ranges a full-sync server would misread as the whole document (#3970).
-///
-/// An edit shaped before the server's `initialize` answer has been read here
-/// goes out as ranges, because that is all its declared kind is known to be
-/// until then. A full-sync server's client drops those ranges and marks the
-/// document diverged, which this function reads on the next edit and repairs
-/// with the whole text — the same one-edit window the editor's own path has.
-/// Nothing here sends the whole document on the strength of not knowing yet:
-/// a server that never answers `initialize` would then have the whole
-/// document assembled for it on every keystroke, for good.
-///
-/// `text_available`: the document's whole text is in hand to be sent.
-fn change_to_send(sh: &ServerHandle, path: &Path, text_available: bool) -> ChangeToSend {
-    decide_change_to_send(SyncState {
-        server_sync: sh.sync_kind(),
-        desynced: sh.handle.needs_full_resync(path),
-        has_capacity: sh.handle.has_command_capacity(),
-        text_available,
-        // Every edit is sent here; the editor's repair-only pass has no
-        // counterpart on this side.
-        resync_only: false,
-    })
-}
-
 impl Server {
     /// `language`'s server, the editor client's `sh`.
     fn of(
@@ -841,7 +809,7 @@ impl Server {
         manager
             .get_handles(&self.language)
             .iter()
-            .any(|sh| change_to_send(sh, &path, true) == ChangeToSend::FullText)
+            .any(|sh| sh.change_to_send(&path, true, false) == ChangeToSend::FullText)
     }
 
     /// Wait (a while) for room in the client's queue to it, so a burst of
@@ -933,21 +901,32 @@ impl Server {
                 // Numbered under the lock, so versions follow the order
                 // the changes were queued in.
                 let mut versions = shared.versions.lock().unwrap();
-                // Each server is sent what it asked for: the ranges, the
-                // whole text, or — when it wanted the whole text and there
-                // is none to send — nothing (#3970).
+                // Each server is sent what it asked for, by the editor's own
+                // rules ([`ServerHandle::change_to_send`]): the ranges, the
+                // whole text, or — when it wanted the whole text and there is
+                // none to send — nothing (#3970). An edit shaped before the
+                // server's `initialize` answer has been read goes out as
+                // ranges, because that is all its declared kind is known to
+                // be; a full-sync server's client drops those and marks the
+                // document diverged, which the next edit repairs with the
+                // whole text. Nothing is sent whole on the strength of not
+                // knowing yet: a server that never answers `initialize` would
+                // then have the document assembled for it on every keystroke.
                 let path = PathBuf::from(uri.path().as_str());
                 let sent = self.on_language_handles(&shared, |sh| {
-                    match (change_to_send(sh, &path, full_text.is_some()), &full_text) {
-                        // A repair is for the servers that have diverged; one
-                        // that is in step is told of edits, not of this.
-                        (ChangeToSend::Incremental, _) if resync => Ok(()),
-                        (ChangeToSend::Incremental, _) => {
+                    // Every edit is sent here, so the decision is not asked
+                    // as a repair-only pass; `resync` filters on its answer
+                    // below instead, because a server that is in step is to
+                    // be told of edits and not of a repair.
+                    match sh.change_to_send(&path, full_text.is_some(), false) {
+                        ChangeToSend::Incremental if resync => Ok(()),
+                        ChangeToSend::Incremental => {
                             sh.handle.did_change(uri.clone(), changes.clone())
                         }
-                        // Only reachable with the text in hand: the decision
-                        // above is told whether there is any.
-                        (ChangeToSend::FullText, Some(text)) => {
+                        // Only reached with the text in hand: the decision is
+                        // told whether there is any, and never asks for what
+                        // cannot be sent.
+                        ChangeToSend::FullText => {
                             if sh.handle.needs_full_resync(&path) {
                                 tracing::info!(
                                     "Resending the whole text of {} to '{}' after a dropped notification",
@@ -960,7 +939,7 @@ impl Server {
                                 vec![lsp_types::TextDocumentContentChangeEvent {
                                     range: None,
                                     range_length: None,
-                                    text: text.clone(),
+                                    text: full_text.clone().unwrap_or_default(),
                                 }],
                             )
                         }
@@ -969,9 +948,10 @@ impl Server {
                         // the next edit tries again. Said out loud, because
                         // from here on its diagnostics describe text the
                         // buffer no longer holds.
-                        (ChangeToSend::FullText, None) | (ChangeToSend::Skip, _) => {
-                            if full_text.is_none() && sh.capabilities.text_document_sync
-                                == crate::services::lsp::sync_policy::ServerSync::Full
+                        ChangeToSend::Skip => {
+                            if full_text.is_none()
+                                && sh.sync_kind()
+                                    == crate::services::lsp::sync_policy::ServerSync::Full
                             {
                                 tracing::warn!(
                                     "{} is out of step with '{}': it takes the whole document \

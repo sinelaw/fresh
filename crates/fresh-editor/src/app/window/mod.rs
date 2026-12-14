@@ -5170,15 +5170,10 @@ impl Window {
         // should be sent is decided by `sync_policy`; assembling the whole
         // buffer is only worth it if some server is actually going to be sent
         // it (#3038).
-        use crate::services::lsp::sync_policy::{decide_change_to_send, ChangeToSend, SyncState};
-        let sync_state =
-            |sh: &crate::services::lsp::manager::ServerHandle, text_available| SyncState {
-                server_sync: sh.sync_kind(),
-                desynced: sh.handle.needs_full_resync(&path_for_resync),
-                has_capacity: sh.handle.has_command_capacity(),
-                text_available,
-                resync_only: resync_only.is_some(),
-            };
+        use crate::services::lsp::sync_policy::ChangeToSend;
+        let change_to_send = |sh: &crate::services::lsp::manager::ServerHandle, text_available| {
+            sh.change_to_send(&path_for_resync, text_available, resync_only.is_some())
+        };
         let targeted = |sh: &crate::services::lsp::manager::ServerHandle| {
             sh.told_from_here(workspace_synced)
                 && resync_only.is_none_or(|ids| ids.contains(&sh.handle.id()))
@@ -5188,7 +5183,7 @@ impl Window {
             .get_handles(&language)
             .iter()
             .filter(|sh| targeted(sh))
-            .any(|sh| decide_change_to_send(sync_state(sh, true)) == ChangeToSend::FullText)
+            .any(|sh| change_to_send(sh, true) == ChangeToSend::FullText)
             .then(|| {
                 self.buffers
                     .get(&buffer_id)
@@ -5202,7 +5197,7 @@ impl Window {
             if !targeted(sh) {
                 continue;
             }
-            let outgoing = match decide_change_to_send(sync_state(sh, resync_text.is_some())) {
+            let outgoing = match change_to_send(sh, resync_text.is_some()) {
                 ChangeToSend::FullText => {
                     if sh.handle.needs_full_resync(&path_for_resync) {
                         tracing::info!(
