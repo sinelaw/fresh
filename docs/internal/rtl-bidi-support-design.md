@@ -778,9 +778,10 @@ That would reverse Fresh's visual-order rows a second time. To do:
    the editor uses.
 4. **`fresh-ui` dependency policy.** Accept `unicode-bidi` directly, or reach
    the primitive through a trait the host supplies?
-5. **Reorder-happy terminals.** How hard to try. Recommendation: document,
-   detect and notify, plus `terminal.bidi = off`; do not attempt per-terminal
-   hacks.
+5. **Reorder-happy terminals.** How hard to try. *Decided:* send a
+   terminal's own switch where it has one (mlterm, Konsole), document the
+   user setting where it has none (kitty), and keep `Bidi: Toggle` as the
+   fallback. See "Terminal support matrix" in the appendix.
 6. **`FileExplorerSide`.** Add logical `start`/`end` and make `start` the
    default, so existing `left` configs keep meaning physical left.
 
@@ -821,6 +822,50 @@ purpose. Screenshots are in [`rtl-bidi-poc/`](rtl-bidi-poc/).
     and `CSI ?1243 l`, so a VTE-family terminal does not reorder Fresh's
     visual-order output a second time.
   - Teardown and emergency cleanup restore all three.
+  - mlterm and Konsole get their own switch as well (`BidiTerminal` in
+    `terminal_modes.rs`), see the matrix below.
+
+**Terminal support matrix**
+
+Measured under Xvfb with the same document and keys in every terminal
+(Hebrew typed in compose mode, and loaded in compose and source mode: the mode
+made no difference), then by reading glyph order off screenshots (lamed's
+ascender against final kaf's descender).
+
+| Terminal | Own bidi | Without a switch | Fresh's handling | Result |
+| --- | --- | --- | --- | --- |
+| xterm, Alacritty 0.13.2, urxvt | none | correct | none needed | correct |
+| xfce4-terminal (VTE) | implicit, honours BDSM | correct | `CSI 8 l` | correct |
+| mlterm 3.9.3 | implicit, ignores BDSM | row reversed again (right-aligned, logical order) | `OSC 5379 ; use_ctl=false` while running, `use_ctl=true` on exit (mlterm's default) | correct |
+| Konsole 23.08.5 | implicit (profile option), ignores BDSM | row reversed again (left-aligned, logical order) | `OSC 50 ; BidiRenderingEnabled=false` while running, `=true` on exit (Konsole's default) | correct |
+| kitty 0.32.2 | none, but shapes each run right to left | every word's letters mirrored, words in order | none possible; log note; user sets `force_ltr yes` | correct with `force_ltr` |
+
+- **Detection** is from the environment (`MLTERM`, `KONSOLE_VERSION`,
+  `KITTY_WINDOW_ID`/`TERM=xterm-kitty`), and none inside tmux, screen or
+  Zellij. In daemon mode it is each client's environment, which the client
+  sends (`HOST_ENV_VARS`). Over SSH the variables are not there: the user
+  sets the terminal's option. All three terminals answer `XTVERSION`
+  (`CSI > q`: `kitty(0.32.2)`, `mlterm(3.9.3)`, `Konsole 23.08.5`), which
+  would reach across SSH; a follow-up could ask it.
+- **Konsole's OSC 50** is xterm's font-change request, so it goes to Konsole
+  only. mlterm's OSC 5379 has no other owner.
+- **What restoring costs.** Neither terminal answers a query for the setting,
+  so exit sets the default. A user who had turned it off in mlterm's config or
+  Konsole's profile gets it back on for that window. `use_ctl=false` also
+  stops mlterm's Indic shaping while Fresh runs.
+- **kitty.** It does no bidi by default, but `hb_buffer_guess_segment_properties`
+  makes every run of a right-to-left script shape right to left. A run ends at
+  a blank cell or a font change, so each word is mirrored back. Colour
+  changes do not split a run (tried: alternating two near-identical colours,
+  and bold, per letter). There is no escape for `force_ltr`, and kitty 0.32
+  answers `CSI 8 $ p` with 0 with or without it, so Fresh cannot tell whether
+  it is set. kitty's next release adds implicit bidi (`CSI 8 h`, FriBidi)
+  and reports `force_ltr` as BDSM "permanently reset" (4), but its default
+  mode keeps the per-run shaping. Pre-reversing each word for kitty was
+  rejected: run boundaries depend on which font covers which character, and
+  it would break for users who set `force_ltr`.
+- kitty also logs "Unknown CSI code: 'k'" (SCP) and "Unsupported screen
+  mode: 1243" for the explicit-mode sequence. Both are harmless.
 - **GUI.** fresh-gui's own renderer runs in `BidiMode::VisualOrder`
   (`run_gui` sets it in `GuiConfig`): it draws each row's cells left to right
   as written and shapes every run left to right. The editor reorders rows and

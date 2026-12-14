@@ -54,6 +54,15 @@ echo $TERM
 echo $COLORTERM
 ```
 
+## Hebrew or Arabic Text Looks Reversed
+
+Fresh lays out right-to-left text itself. If the letters of each word come out
+mirrored, the terminal is reshaping it again: in kitty, add `force_ltr yes` to
+`kitty.conf`. If whole lines read backwards, the terminal is reordering them
+again. Fresh switches that off in mlterm and Konsole, but not over SSH or inside
+tmux. See [Right-to-Left Text](./features/right-to-left.md#terminals) for each
+terminal's setting.
+
 ## Corrupted Display
 
 If something outside Fresh scribbles over the TUI — a stray shell message, an external program's output, a paste with unbalanced escape sequences, or a terminal that got wedged during a resize — the screen can end up with ghost text or misaligned cells. Run **Redraw Screen** from the command palette (`Ctrl+P`) to clear the terminal and repaint the UI from scratch.

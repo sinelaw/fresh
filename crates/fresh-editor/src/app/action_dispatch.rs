@@ -698,18 +698,21 @@ impl Editor {
                 // With bidi off the outer terminal reorders again (as the
                 // toggle is for terminals that insist on doing it), else it
                 // shows cells as written.
-                use crate::services::terminal_modes::sequences;
-                let seq = if on {
-                    sequences::BIDI_EXPLICIT
-                } else {
-                    sequences::BIDI_RESTORE
-                };
+                use crate::services::terminal_modes::{sequences, BidiTerminal};
                 if self.session_mode {
-                    self.queue_escape_sequences(seq);
+                    // Clients' terminals differ; the plain switch reaches
+                    // the ones that honour it.
+                    self.queue_escape_sequences(if on {
+                        sequences::BIDI_EXPLICIT
+                    } else {
+                        sequences::BIDI_RESTORE
+                    });
                 } else if self.outer_terminal {
                     use std::io::Write;
+                    let bidi = BidiTerminal::host();
+                    let seq = if on { bidi.explicit() } else { bidi.restore() };
                     let mut out = std::io::stdout();
-                    if let Err(e) = out.write_all(seq).and_then(|()| out.flush()) {
+                    if let Err(e) = out.write_all(&seq).and_then(|()| out.flush()) {
                         tracing::debug!("Failed to switch the terminal's bidi mode: {}", e);
                     }
                 }

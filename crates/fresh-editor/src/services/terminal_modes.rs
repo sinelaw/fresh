@@ -25,6 +25,90 @@ use crossterm::{
 };
 use std::io::{stdout, Write};
 
+/// The outer terminal, as far as its own handling of right-to-left text goes.
+///
+/// Fresh writes rows in visual order and puts the terminal in explicit bidi
+/// mode (`sequences::BIDI_EXPLICIT`). A terminal with no bidi of its own, or
+/// one that honours that mode (VTE), shows the rows as written. These do not:
+///
+/// - **mlterm** and **Konsole** reorder every row again and ignore BDSM; each
+///   has its own switch, which Fresh sends while it holds the screen and
+///   turns back on (the terminal's default) when it leaves.
+/// - **kitty** does no reordering but shapes each run of right-to-left
+///   letters right to left, so every word comes out mirrored. Nothing a
+///   program sends turns that off: the user sets `force_ltr yes` in
+///   `kitty.conf`. Fresh only notes it in the log.
+///
+/// Detected from the environment the terminal sets (`MLTERM`,
+/// `KONSOLE_VERSION`, `KITTY_WINDOW_ID` / `TERM=xterm-kitty`), so not across
+/// SSH (where the user sets the terminal's own option) nor inside a
+/// multiplexer (which draws the screen itself; its outer terminal is not
+/// Fresh's to switch).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum BidiTerminal {
+    /// No special handling needed (or known).
+    #[default]
+    Plain,
+    Mlterm,
+    Konsole,
+    Kitty,
+}
+
+impl BidiTerminal {
+    /// The terminal the environment (`get` reads a variable) names.
+    pub fn detect(get: impl Fn(&str) -> Option<String>) -> Self {
+        let set = |name: &str| get(name).is_some_and(|v| !v.is_empty());
+        if set("TMUX") || set("STY") || set("ZELLIJ") {
+            Self::Plain
+        } else if set("MLTERM") {
+            Self::Mlterm
+        } else if set("KONSOLE_VERSION") {
+            Self::Konsole
+        } else if set("KITTY_WINDOW_ID") || get("TERM").as_deref() == Some("xterm-kitty") {
+            Self::Kitty
+        } else {
+            Self::Plain
+        }
+    }
+
+    /// The terminal this process runs in.
+    pub fn host() -> Self {
+        Self::detect(|name| std::env::var(name).ok())
+    }
+
+    /// What stops the terminal reordering Fresh's rows.
+    pub fn explicit(self) -> Vec<u8> {
+        let extra: &[u8] = match self {
+            Self::Mlterm => sequences::MLTERM_CTL_OFF,
+            Self::Konsole => sequences::KONSOLE_BIDI_OFF,
+            Self::Plain | Self::Kitty => b"",
+        };
+        [sequences::BIDI_EXPLICIT, extra].concat()
+    }
+
+    /// What hands the terminal its own bidi handling back.
+    pub fn restore(self) -> Vec<u8> {
+        let extra: &[u8] = match self {
+            Self::Mlterm => sequences::MLTERM_CTL_ON,
+            Self::Konsole => sequences::KONSOLE_BIDI_ON,
+            Self::Plain | Self::Kitty => b"",
+        };
+        [sequences::BIDI_RESTORE, extra].concat()
+    }
+
+    /// A note for the log about what the terminal does to right-to-left
+    /// text that Fresh cannot change, if anything.
+    pub fn limitation(self) -> Option<&'static str> {
+        match self {
+            Self::Kitty => Some(
+                "kitty shapes right-to-left words right to left on top of Fresh's \
+                 reordering, mirroring them; set `force_ltr yes` in kitty.conf",
+            ),
+            _ => None,
+        }
+    }
+}
+
 /// Raw ANSI escape sequences for terminal mode control.
 ///
 /// These constants are the canonical source of truth for terminal escape sequences
@@ -58,6 +142,16 @@ pub mod sequences {
     // recommendation's defaults: implicit mode, default direction, swapping on.
     pub const BIDI_EXPLICIT: &[u8] = b"\x1b[8l\x1b[1 k\x1b[?1243l";
     pub const BIDI_RESTORE: &[u8] = b"\x1b[8h\x1b[0 k\x1b[?1243h";
+
+    // Terminals that reorder rows and ignore BDSM, told in their own words
+    // (see `BidiTerminal`). mlterm: its OSC 5379 configuration protocol,
+    // complex text layout (bidi and Indic shaping) off; on is its default.
+    // Konsole: its OSC 50 profile command, the profile's
+    // "Bi-Directional text rendering" off; on is its default.
+    pub const MLTERM_CTL_OFF: &[u8] = b"\x1b]5379;use_ctl=false\x07";
+    pub const MLTERM_CTL_ON: &[u8] = b"\x1b]5379;use_ctl=true\x07";
+    pub const KONSOLE_BIDI_OFF: &[u8] = b"\x1b]50;BidiRenderingEnabled=false\x07";
+    pub const KONSOLE_BIDI_ON: &[u8] = b"\x1b]50;BidiRenderingEnabled=true\x07";
 
     // Bracketed paste
     pub const ENABLE_BRACKETED_PASTE: &[u8] = b"\x1b[?2004h";
@@ -264,11 +358,12 @@ impl TerminalModes {
 
         // Bidi: the terminal shows cells as written (Fresh reorders itself).
         {
+            let bidi = BidiTerminal::host();
+            if let Some(note) = bidi.limitation() {
+                tracing::info!("{}", note);
+            }
             let mut out = stdout();
-            if let Err(e) = out
-                .write_all(sequences::BIDI_EXPLICIT)
-                .and_then(|()| out.flush())
-            {
+            if let Err(e) = out.write_all(&bidi.explicit()).and_then(|()| out.flush()) {
                 tracing::debug!("Failed to put the terminal in explicit bidi mode: {}", e);
             }
         }
@@ -338,7 +433,7 @@ impl TerminalModes {
         {
             let mut out = stdout();
             if let Err(e) = out
-                .write_all(sequences::BIDI_RESTORE)
+                .write_all(&BidiTerminal::host().restore())
                 .and_then(|()| out.flush())
             {
                 tracing::debug!("Failed to restore the terminal's bidi mode: {}", e);
@@ -438,7 +533,7 @@ pub fn emergency_cleanup() {
     let _ = stdout().execute(DisableMouseCapture);
 
     // Hand the terminal back its own bidi handling.
-    let _ = stdout().write_all(sequences::BIDI_RESTORE);
+    let _ = stdout().write_all(&BidiTerminal::host().restore());
 
     // Disable bracketed paste
     let _ = stdout().execute(DisableBracketedPaste);
@@ -461,4 +556,93 @@ pub fn emergency_cleanup() {
 
     // Flush stdout
     let _ = stdout().flush();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{sequences, BidiTerminal};
+
+    fn env<'a>(vars: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Option<String> + 'a {
+        move |name| {
+            vars.iter()
+                .find(|(n, _)| *n == name)
+                .map(|(_, v)| v.to_string())
+        }
+    }
+
+    fn contains(haystack: &[u8], needle: &[u8]) -> bool {
+        haystack.windows(needle.len()).any(|w| w == needle)
+    }
+
+    #[test]
+    fn detects_terminals_that_reorder_by_their_environment() {
+        assert_eq!(
+            BidiTerminal::detect(env(&[("MLTERM", "3.9.3")])),
+            BidiTerminal::Mlterm
+        );
+        assert_eq!(
+            BidiTerminal::detect(env(&[("KONSOLE_VERSION", "230805")])),
+            BidiTerminal::Konsole
+        );
+        assert_eq!(
+            BidiTerminal::detect(env(&[("TERM", "xterm-kitty")])),
+            BidiTerminal::Kitty
+        );
+        assert_eq!(
+            BidiTerminal::detect(env(&[("KITTY_WINDOW_ID", "1")])),
+            BidiTerminal::Kitty
+        );
+        assert_eq!(
+            BidiTerminal::detect(env(&[("TERM", "xterm-256color")])),
+            BidiTerminal::Plain
+        );
+        // An empty variable says nothing.
+        assert_eq!(
+            BidiTerminal::detect(env(&[("MLTERM", "")])),
+            BidiTerminal::Plain
+        );
+    }
+
+    /// Inside a multiplexer the variables are the outer terminal's, but the
+    /// multiplexer draws the screen: nothing it would not pass on is sent.
+    #[test]
+    fn a_multiplexer_hides_the_outer_terminal() {
+        for mux in ["TMUX", "STY", "ZELLIJ"] {
+            assert_eq!(
+                BidiTerminal::detect(env(&[(mux, "x"), ("KONSOLE_VERSION", "230805")])),
+                BidiTerminal::Plain
+            );
+        }
+    }
+
+    #[test]
+    fn each_terminal_gets_its_own_switch_and_has_it_undone() {
+        for t in [
+            BidiTerminal::Plain,
+            BidiTerminal::Kitty,
+            BidiTerminal::Mlterm,
+            BidiTerminal::Konsole,
+        ] {
+            assert!(t.explicit().starts_with(sequences::BIDI_EXPLICIT));
+            assert!(t.restore().starts_with(sequences::BIDI_RESTORE));
+        }
+        let m = BidiTerminal::Mlterm;
+        assert!(contains(&m.explicit(), sequences::MLTERM_CTL_OFF));
+        assert!(contains(&m.restore(), sequences::MLTERM_CTL_ON));
+        let k = BidiTerminal::Konsole;
+        assert!(contains(&k.explicit(), sequences::KONSOLE_BIDI_OFF));
+        assert!(contains(&k.restore(), sequences::KONSOLE_BIDI_ON));
+        // Konsole's OSC 50 is xterm's font change: nobody else gets it.
+        for t in [
+            BidiTerminal::Plain,
+            BidiTerminal::Kitty,
+            BidiTerminal::Mlterm,
+        ] {
+            assert!(!contains(&t.explicit(), b"\x1b]50;"));
+            assert!(!contains(&t.restore(), b"\x1b]50;"));
+        }
+        assert_eq!(BidiTerminal::Plain.explicit(), sequences::BIDI_EXPLICIT);
+        assert!(BidiTerminal::Kitty.limitation().is_some());
+        assert!(BidiTerminal::Plain.limitation().is_none());
+    }
 }

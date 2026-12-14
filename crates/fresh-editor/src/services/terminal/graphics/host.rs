@@ -216,6 +216,8 @@ pub const HOST_ENV_VARS: &[&str] = &[
     "KITTY_WINDOW_ID",
     "WT_SESSION",
     "KONSOLE_VERSION",
+    // Not graphics: the terminal's own bidi handling (`BidiTerminal`).
+    "MLTERM",
 ];
 
 /// A number that differs from one process to the next.

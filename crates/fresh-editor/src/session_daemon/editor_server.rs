@@ -218,6 +218,15 @@ struct ConnectedClient {
     cmd_token: Option<String>,
 }
 
+impl ConnectedClient {
+    /// This client's terminal, as far as its bidi handling goes.
+    fn bidi_terminal(&self) -> crate::services::terminal_modes::BidiTerminal {
+        crate::services::terminal_modes::BidiTerminal::detect(|name| {
+            self.env.get(name).cloned().flatten()
+        })
+    }
+}
+
 impl EditorServer {
     /// Create a new editor server
     pub fn new(mut config: EditorServerConfig) -> io::Result<Self> {
@@ -437,7 +446,7 @@ impl EditorServer {
                     if idx < self.clients.len() {
                         tracing::info!("Client {} requested detach", self.clients[idx].id);
                         let client = self.clients.remove(idx);
-                        let teardown = terminal_teardown_sequences();
+                        let teardown = terminal_teardown_sequences(client.bidi_terminal());
                         // Best-effort: client may already be disconnected
                         #[allow(clippy::let_underscore_must_use)]
                         let _ = client.data_writer.try_write(&teardown);
@@ -908,7 +917,10 @@ impl EditorServer {
                 .map(|e| &e.config().editor)
                 .unwrap_or(&self.config.editor_config.editor),
         );
-        let setup = terminal_setup_sequences(mouse_hover_enabled, &keyboard);
+        let bidi = crate::services::terminal_modes::BidiTerminal::detect(|name| {
+            hello.env.get(name).cloned().flatten()
+        });
+        let setup = terminal_setup_sequences(mouse_hover_enabled, &keyboard, bidi);
         conn.write_data(&setup)?;
         // Ask how it draws images, where its environment leaves that open:
         // its answer comes with its input, and is kept with the client
@@ -1299,7 +1311,7 @@ impl EditorServer {
                 }
             }
             // Best-effort teardown via the non-blocking writer
-            let teardown = terminal_teardown_sequences();
+            let teardown = terminal_teardown_sequences(client.bidi_terminal());
             let _ = client.data_writer.try_write(&teardown);
             tracing::info!("Client {} disconnected", client.id);
             // Invalidate input source if that client disconnected
@@ -1576,8 +1588,8 @@ impl EditorServer {
 
     /// Disconnect all clients
     fn disconnect_all_clients(&mut self, reason: &str) -> io::Result<()> {
-        let teardown = terminal_teardown_sequences();
         for client in &mut self.clients {
+            let teardown = terminal_teardown_sequences(client.bidi_terminal());
             // Best-effort: client may already be disconnected
             #[allow(clippy::let_underscore_must_use)]
             let _ = client.data_writer.try_write(&teardown);
