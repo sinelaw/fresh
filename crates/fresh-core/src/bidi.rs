@@ -359,11 +359,15 @@ mod tests {
 
     #[test]
     fn mixed_line_orders_runs() {
-        // "abc אבג 123" in an LTR paragraph: the Hebrew word reverses,
-        // the number stays left-to-right.
+        // "abc אבג 123" in an LTR paragraph: the Hebrew word reverses, and
+        // the number after it joins its run (W7 sees no L before it, N1
+        // takes the space between), keeping its own digit order.
         let s = "abc \u{5d0}\u{5d1}\u{5d2} 123";
         let v = visual_string(s, false).unwrap();
-        assert_eq!(v, "abc \u{5d2}\u{5d1}\u{5d0} 123");
+        assert_eq!(v, "abc 123 \u{5d2}\u{5d1}\u{5d0}");
+        // With a Latin word in between, the number stays on its own.
+        let v = visual_string("abc \u{5d0}\u{5d1} x 123", false).unwrap();
+        assert_eq!(v, "abc \u{5d1}\u{5d0} x 123");
         // RTL paragraph: runs right to left, number keeps its digit order.
         let v = visual_string("\u{5d0}\u{5d1} 123 abc", true).unwrap();
         assert_eq!(v, "abc 123 \u{5d1}\u{5d0}");
