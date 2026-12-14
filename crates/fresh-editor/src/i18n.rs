@@ -198,6 +198,42 @@ mod tests {
         (is_category && keys.contains(&format!("{base}.other"))).then_some(base)
     }
 
+    /// A command's name is its row's id in the command palette, so two commands
+    /// a locale names alike would put two rows with one id in the list (which
+    /// the prompt refuses). Every locale keeps the names English keeps apart:
+    /// the commands (`cmd.*`) and the actions the keybinding editor lists
+    /// (`action.*`).
+    #[test]
+    fn test_command_names_stay_distinct_in_every_locale() {
+        use std::collections::HashMap;
+        use std::fs;
+        use std::path::Path;
+
+        let locales_dir = Path::new(embedded::LOCALES_DIR);
+        for locale in available_locales() {
+            let content = fs::read_to_string(locales_dir.join(format!("{locale}.json")))
+                .unwrap_or_else(|_| panic!("Failed to read {locale}.json"));
+            let json: serde_json::Value = serde_json::from_str(&content)
+                .unwrap_or_else(|_| panic!("Failed to parse {locale}.json"));
+            let object = json.as_object().expect("a locale is an object");
+            for prefix in ["cmd.", "action."] {
+                let mut seen: HashMap<String, &str> = HashMap::new();
+                for (key, value) in object {
+                    let Some(rest) = key.strip_prefix(prefix) else {
+                        continue;
+                    };
+                    if rest.contains('.') || rest.ends_with("_desc") {
+                        continue;
+                    }
+                    let name = value.as_str().unwrap_or_default().trim().to_lowercase();
+                    if let Some(other) = seen.insert(name.clone(), key) {
+                        panic!("Locale '{locale}' names `{other}` and `{key}` alike: {name:?}");
+                    }
+                }
+            }
+        }
+    }
+
     /// Validate that all locale files have the same keys as the English locale.
     /// This ensures translations are complete and no keys are missing.
     #[test]
