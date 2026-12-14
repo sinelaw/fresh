@@ -146,7 +146,8 @@ fn click_text(h: &mut EditorTestHarness, text: &str) {
 /// about is to be put on the PATH, or given by its full path.
 #[test]
 fn a_missing_program_is_named_at_the_top_with_install_help() {
-    let md = "# Title\n\n```mermaid\ngraph TD\n    A --> B\n```\n\n```mermaid\ngraph LR\n```\n\nTail.\n";
+    let md =
+        "# Title\n\n```mermaid\ngraph TD\n    A --> B\n```\n\n```mermaid\ngraph LR\n```\n\nTail.\n";
     let (mut h, _tmp) = harness_with_renderers(
         md,
         serde_json::json!({
