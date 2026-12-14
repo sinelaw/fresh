@@ -16,7 +16,7 @@
 //! one base direction across its rows, but neutral resolution does not look
 //! across a wrap break), and Arabic shaping is not done here yet.
 
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
 use unicode_bidi::{bidi_class, BidiClass, BidiInfo, Direction, Level, ParagraphBidiInfo};
 use unicode_segmentation::UnicodeSegmentation;
@@ -270,10 +270,41 @@ pub fn visual_string(text: &str, para_rtl: bool) -> Option<String> {
     Some(out)
 }
 
+static SHOW_CONTROLS: AtomicBool = AtomicBool::new(true);
+
+/// Whether bidi control characters are drawn as visible markers.
+pub fn show_controls() -> bool {
+    SHOW_CONTROLS.load(Ordering::Relaxed)
+}
+
+pub fn set_show_controls(on: bool) {
+    SHOW_CONTROLS.store(on, Ordering::Relaxed);
+}
+
+/// The short name of a bidi formatting character, for its visible marker.
+pub fn control_name(c: char) -> Option<&'static str> {
+    Some(match c {
+        '\u{202A}' => "LRE",
+        '\u{202B}' => "RLE",
+        '\u{202C}' => "PDF",
+        '\u{202D}' => "LRO",
+        '\u{202E}' => "RLO",
+        '\u{2066}' => "LRI",
+        '\u{2067}' => "RLI",
+        '\u{2068}' => "FSI",
+        '\u{2069}' => "PDI",
+        '\u{200E}' => "LRM",
+        '\u{200F}' => "RLM",
+        '\u{061C}' => "ALM",
+        _ => return None,
+    })
+}
+
 /// The base direction of a piece of interface text (a label, the prompt's
-/// input): the UI's. Words that run the other way are embedded in it.
-pub fn ui_text_rtl(_text: &str) -> bool {
-    ui_rtl()
+/// input): its first strong character's, or the UI's when it has none
+/// (HTML `dir=auto`). Matches `fresh_ui::render::bidi::base_rtl`.
+pub fn ui_text_rtl(text: &str) -> bool {
+    first_strong_rtl(text).unwrap_or_else(ui_rtl)
 }
 
 #[cfg(test)]

@@ -325,17 +325,18 @@ impl WrapMachine {
                 self.row.push(token);
                 self.col += 1;
             }
-            ViewTokenWireKind::BinaryByte(_) => {
+            ViewTokenWireKind::BinaryByte(_) | ViewTokenWireKind::Marker(_) => {
+                let w = token_cells(&token.kind);
                 self.measuring_indent = false;
                 // `col > line_indent` — the row has content. Without this guard a
                 // `<XX>` escape (4 columns) on a pane narrower than 4 breaks at
                 // column 0 and strands an empty leading row. The grid path has
                 // always guarded with `col > 0`; this makes the word path agree.
-                if self.col > self.line_indent && self.col + 4 > eff {
+                if self.col > self.line_indent && self.col + w > eff {
                     self.emit_break(true);
                 }
                 self.row.push(token);
-                self.col += 4;
+                self.col += w;
             }
             ViewTokenWireKind::Text(_) => self.feed_word_text(token, eff),
         }
@@ -628,6 +629,7 @@ impl WrapMachine {
                 }
                 ViewTokenWireKind::Space => col += 1,
                 ViewTokenWireKind::BinaryByte(_) => col += 4,
+                ViewTokenWireKind::Marker(m) => col += m.chars().count(),
                 _ => return None,
             }
         }
@@ -664,12 +666,13 @@ impl WrapMachine {
                 self.row.push(token);
                 self.col += 1;
             }
-            ViewTokenWireKind::BinaryByte(_) => {
-                if self.col > 0 && self.col + 4 > cols {
+            ViewTokenWireKind::BinaryByte(_) | ViewTokenWireKind::Marker(_) => {
+                let w = token_cells(&token.kind);
+                if self.col > 0 && self.col + w > cols {
                     self.emit_break(false);
                 }
                 self.row.push(token);
-                self.col += 4;
+                self.col += w;
             }
             ViewTokenWireKind::Text(_) => self.feed_grid_text(token, cols),
         }
@@ -1217,5 +1220,15 @@ mod tests {
         };
         assert_eq!(WrapMachine::run(tokenize(&line), rule(4)).rows.len(), 1);
         assert!(WrapMachine::run(tokenize(&line), rule(8)).rows.len() > 1);
+    }
+}
+
+/// Columns an atomic escape token takes: `<XX>` for a byte, the marker's
+/// own text for a marker.
+fn token_cells(kind: &ViewTokenWireKind) -> usize {
+    match kind {
+        ViewTokenWireKind::BinaryByte(_) => 4,
+        ViewTokenWireKind::Marker(m) => m.chars().count(),
+        _ => 0,
     }
 }

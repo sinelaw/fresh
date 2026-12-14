@@ -158,5 +158,9 @@
   "cmd.goto_line_desc": "קפיצה למספר שורה",
   "cmd.select_theme": "בחירת ערכת נושא",
   "cmd.select_locale": "בחירת שפה",
-  "cmd.open_settings": "פתיחת הגדרות"
+  "cmd.open_settings": "פתיחת הגדרות",
+  "action.bidi_toggle_control_markers": "דו-כיווני: סימון תווי בקרה",
+  "cmd.bidi_toggle_control_markers": "דו-כיווני: הצגת תווי בקרה",
+  "cmd.bidi_toggle_control_markers_desc": "הצגת תווי בקרה דו-כיווניים (RLO,‏ LRI,‏ RLM...) כסימנים גלויים",
+  "status.bidi_control_markers": "סימון תווי בקרה: %{state}"
 }

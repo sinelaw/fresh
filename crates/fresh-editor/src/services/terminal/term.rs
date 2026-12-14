@@ -1313,8 +1313,10 @@ impl TerminalState {
             let underline = flags.contains(Flags::UNDERLINE);
             let inverse = flags.contains(Flags::INVERSE);
 
+            let marks: String = cell.zerowidth().map(|z| z.iter().collect()).unwrap_or_default();
             cells.push(TerminalCell {
                 c,
+                marks,
                 fg,
                 bg,
                 bold,
@@ -1961,6 +1963,9 @@ impl TerminalState {
 pub struct TerminalCell {
     /// The character
     pub c: char,
+    /// Zero-width characters riding on it: combining marks such as Hebrew
+    /// vowel points (niqqud) and Arabic harakat. Empty for most cells.
+    pub marks: String,
     /// Foreground color as RGB
     pub fg: Option<(u8, u8, u8)>,
     /// Background color as RGB
@@ -1981,6 +1986,7 @@ impl Default for TerminalCell {
     fn default() -> Self {
         Self {
             c: ' ',
+            marks: String::new(),
             fg: None,
             bg: None,
             bold: false,

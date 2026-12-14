@@ -3980,8 +3980,9 @@ pub fn action_to_events_with_edit_rules(
         | Action::ShowHelp
         | Action::ToggleLineWrap
         | Action::BidiCycleParagraphDirection
-        | Action::BidiToggleUiDirection
         | Action::BidiToggle
+        | Action::BidiToggleUiDirection
+        | Action::BidiToggleControlMarkers
         | Action::ToggleCurrentLineHighlight
         | Action::ToggleOccurrenceHighlight
         | Action::ToggleReadOnly

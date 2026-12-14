@@ -50,11 +50,21 @@ fn has_rtl(text: &str) -> bool {
     !text.is_ascii() && text.chars().any(|c| !c.is_ascii() && is_rtl_strong(c))
 }
 
-/// The base direction of a row of interface text: the UI's. A label, an
-/// entry or a prompt is a paragraph of the interface; whatever direction its
-/// own words run in is embedded in it (so an English file name in a Hebrew
-/// UI keeps its order, and indentation stays on the UI's start side).
-pub fn base_rtl(_text: &str) -> bool {
+/// The base direction of a row of interface text: its first strong
+/// character's (HTML `dir=auto`), or the UI's when it has none. An English
+/// label or file name in a Hebrew UI then keeps its punctuation and its
+/// ellipsis where they belong; *where* the row sits (start-aligned on the
+/// UI's side) is the layout's business, not the paragraph's.
+pub fn base_rtl(text: &str) -> bool {
+    for c in text.chars() {
+        match bidi_class(c) {
+            BidiClass::L | BidiClass::LRE | BidiClass::LRO | BidiClass::LRI => return false,
+            BidiClass::R | BidiClass::AL | BidiClass::RLE | BidiClass::RLO | BidiClass::RLI => {
+                return true
+            }
+            _ => {}
+        }
+    }
     ui_rtl()
 }
 
@@ -140,14 +150,28 @@ impl RowLayout {
     /// right edge; with nothing before it, the leading edge of the character
     /// after it; on an empty row, the row's start.
     pub fn caret_col(&self, b: usize, row_start_col: u16) -> u16 {
-        if let Some(c) = self.cells.iter().find(|c| c.bytes.end == b) {
-            return if c.rtl { c.col } else { c.col + c.width };
-        }
+        self.caret_cell(b, row_start_col as i32).max(0) as u16
+    }
+
+    /// The cell a block caret at byte `b` covers: the character at `b`
+    /// (what the caret is before), as a terminal cursor does in either
+    /// direction; at the end, the cell just past the last character on the
+    /// side the text grows towards (left of a right-to-left character). On an
+    /// empty right-to-left row, the cell before the row start: right-aligned
+    /// text grows leftwards from the edge. Can be `-1`.
+    pub fn caret_cell(&self, b: usize, row_start_col: i32) -> i32 {
         if let Some(c) = self.cells.iter().find(|c| c.bytes.start == b) {
-            return if c.rtl { c.col + c.width } else { c.col };
+            return c.col as i32;
+        }
+        if let Some(c) = self.cells.iter().find(|c| c.bytes.end == b) {
+            return if c.rtl {
+                c.col as i32 - 1
+            } else {
+                (c.col + c.width) as i32
+            };
         }
         if self.rtl {
-            row_start_col + self.width
+            row_start_col + self.width as i32 - 1
         } else {
             row_start_col
         }

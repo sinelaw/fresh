@@ -1854,6 +1854,9 @@ pub enum ViewTokenWireKind {
     /// Used in binary file mode to ensure cursor positioning works correctly
     /// (all 4 display chars of <XX> map to the same source byte)
     BinaryByte(u8),
+    /// An invisible source character (a bidi control) drawn as a visible
+    /// marker such as `<RLO>`: every display char maps to its source byte.
+    Marker(String),
 }
 
 /// Color carried by a `ViewTokenStyle`. Untagged so JSON plugins can

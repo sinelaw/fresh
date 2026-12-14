@@ -499,6 +499,19 @@ pub fn cell_of(rows: &[Row], whole: &str, byte: usize) -> (usize, u16) {
     (i, col.min(u16::MAX as usize) as u16)
 }
 
+/// [`cell_of`] for a block caret: the cell it covers, which on a
+/// right-to-left row can be just left of the row's first column.
+fn caret_cell(rows: &[Row], whole: &str, byte: usize) -> (usize, i32) {
+    let (i, col) = cell_of(rows, whole, byte);
+    if let Some(row) = rows.get(i) {
+        if let Some(l) = row_bidi(row, whole) {
+            let end = byte.clamp(row.src.start, row.src.end);
+            return (i, l.caret_cell(end, row.indent.min(u16::MAX as usize) as i32));
+        }
+    }
+    (i, col as i32)
+}
+
 /// The visual layout of a shaped row whose text needs reordering (bidi):
 /// right-to-left text, or a row in a right-to-left paragraph. The paragraph
 /// is the whole run, so every row of a wrapped run shares its direction.
@@ -1219,6 +1232,23 @@ pub struct TextRender {
     /// a walk over the bytes, against a shaping that allocates per row and
     /// per fragment.
     shaped_from: Option<Rc<[crate::desc::Run]>>,
+    /// The width the run was last painted at, so a press maps through the
+    /// same start alignment paint used (right-aligned in a right-to-left UI).
+    painted_w: std::cell::Cell<u16>,
+}
+
+/// How far a row is pushed right so that it sits against its rect's right
+/// edge, in a right-to-left UI: the interface's start side. Zero in a
+/// left-to-right UI or when the row fills the rect.
+fn start_shift(row: &[Frag], w: u16) -> i32 {
+    if !crate::render::bidi::ui_rtl() {
+        return 0;
+    }
+    let fw: i32 = row
+        .iter()
+        .map(|f| crate::render::glyph::width(&f.text) as i32)
+        .sum();
+    (w as i32 - fw).max(0)
 }
 
 impl TextRender {
@@ -1228,6 +1258,7 @@ impl TextRender {
             shaped: Shaping::default(),
             stale: false,
             shaped_from: None,
+            painted_w: std::cell::Cell::new(0),
         }
     }
 
@@ -1361,6 +1392,9 @@ impl RenderObject for TextRender {
         // keeps its one-theme-per-item contract and no backend has to learn
         // about spans. `LayoutSpec::index` already maps a key to a *range* of
         // items, so several items for one node is the existing model.
+        self.painted_w.set(g.rect.w);
+        let shifts: Vec<i32> = rows.iter().map(|r| start_shift(r, g.rect.w)).collect();
+        let shift_of = |i: usize| shifts.get(i).copied().unwrap_or(0);
         if rows.iter().all(|r| r.iter().all(|f| f.theme.is_none())) {
             let lines: Vec<Rc<str>> = rows
                 .iter()
@@ -1392,14 +1426,28 @@ impl RenderObject for TextRender {
                     }
                 })
                 .collect();
-            out.push(Draw::Lines(lines), g);
+            if shifts.iter().all(|&s| s == 0) {
+                out.push(Draw::Lines(lines), g);
+            } else {
+                // Start-aligned on the right, row by row.
+                for (i, line) in lines.into_iter().enumerate() {
+                    let w = crate::render::glyph::width(&line);
+                    if w == 0 {
+                        continue;
+                    }
+                    let rect = Rect::new(g.rect.x + shift_of(i), g.rect.y + i as i32, w, 1);
+                    out.push_at(Draw::Lines(vec![line]), rect, g.clip);
+                }
+            }
         } else {
             let para_rtl = crate::render::bidi::base_rtl(&shaping.whole);
             for (i, row) in rows.iter().enumerate() {
-                if paint_bidi_row(row, para_rtl, g, i, out) {
+                let mut gi = g;
+                gi.rect.x += shift_of(i);
+                if paint_bidi_row(row, para_rtl, gi, i, out) {
                     continue;
                 }
-                let mut x = g.rect.x;
+                let mut x = gi.rect.x;
                 for frag in row {
                     // Display cells, as layout measured and as every backend
                     // advances (`glyph`), so the next fragment starts where
@@ -1427,7 +1475,7 @@ impl RenderObject for TextRender {
         if let Some((bytes, theme)) = &self.props.selection {
             for (row, span) in selected_spans(&shaping.rows, &shaping.whole, bytes.clone()) {
                 let rect = Rect::new(
-                    g.rect.x + span.start as i32,
+                    g.rect.x + shift_of(row) + span.start as i32,
                     g.rect.y + row as i32,
                     span.end - span.start,
                     1,
@@ -1442,8 +1490,8 @@ impl RenderObject for TextRender {
         // wash could not say that: `selected_spans` yields the cells its bytes
         // are drawn in, and the end of a line is drawn nowhere.
         if let Some((byte, theme)) = &self.props.block_caret {
-            let (row, col) = cell_of(&shaping.rows, &shaping.whole, *byte);
-            let rect = Rect::new(g.rect.x + col as i32, g.rect.y + row as i32, 1, 1);
+            let (row, col) = caret_cell(&shaping.rows, &shaping.whole, *byte);
+            let rect = Rect::new(g.rect.x + shift_of(row) + col, g.rect.y + row as i32, 1, 1);
             out.push_themed(Draw::Wash, rect, g.clip, theme.clone());
         }
         // The caret is a byte of the run's own string, and this is where the
@@ -1451,8 +1499,8 @@ impl RenderObject for TextRender {
         // and a column is the point of stating it in bytes: only the shaping
         // above knows which row a byte landed on.
         if let Some(byte) = self.props.cursor {
-            let (row, col) = cell_of(&shaping.rows, &shaping.whole, byte);
-            let at = Point::new(g.rect.x + col as i32, g.rect.y + row as i32);
+            let (row, col) = caret_cell(&shaping.rows, &shaping.whole, byte);
+            let at = Point::new(g.rect.x + shift_of(row) + col, g.rect.y + row as i32);
             // A caret the window is not showing is not on screen. Wrapped text
             // is routinely taller than the rect it is scrolled inside, and a
             // terminal has one cursor — placing it on a clipped row would put
@@ -1506,11 +1554,17 @@ impl RenderObject for TextRender {
         if local.x < 0 || local.y < 0 {
             return None;
         }
+        let shift = self
+            .shaped
+            .frags
+            .get(local.y as usize)
+            .map(|r| start_shift(r, self.painted_w.get()))
+            .unwrap_or(0);
         byte_of(
             &self.shaped.rows,
             &self.shaped.whole,
             local.y as usize,
-            local.x,
+            local.x - shift,
         )
     }
 

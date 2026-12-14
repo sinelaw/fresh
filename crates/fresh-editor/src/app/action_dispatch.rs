@@ -671,6 +671,14 @@ impl Editor {
                         .to_string(),
                 );
             }
+            Action::BidiToggleControlMarkers => {
+                let on = !fresh_core::bidi::show_controls();
+                fresh_core::bidi::set_show_controls(on);
+                self.set_status_message(
+                    t!("status.bidi_control_markers", state = if on { "on" } else { "off" })
+                        .to_string(),
+                );
+            }
             Action::BidiToggle => {
                 let on = !fresh_core::bidi::enabled();
                 fresh_core::bidi::set_enabled(on);

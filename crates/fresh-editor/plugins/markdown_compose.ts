@@ -3268,6 +3268,24 @@ async function prescanHeadingMarkers(bufferId: number): Promise<void> {
 // every `lines_changed` pass (computeRowWidths) and read synchronously in the
 // same pass by the conceal and border code.
 let currentRowWidths: Map<number, number[]> = new Map();
+/** Per row (keyed by `byte_start`): its table runs right to left — the
+ * table's first strong letter is Hebrew/Arabic. Such a table is drawn as one
+ * right-to-left block: every row (and every border line) starts with an RLM,
+ * so the renderer lays even an all-English row of it out right to left, with
+ * the first column on the right and the frame mirrored. */
+let currentRowRtl: Map<number, boolean> = new Map();
+
+/** Whether `s`'s first strong letter is right-to-left (`null`: none). */
+function firstStrongRtl(s: string): boolean | null {
+  const m = s.match(/[\u0590-\u08FF\uFB1D-\uFDFF\uFE70-\uFEFF]|\p{L}/u);
+  if (!m) return null;
+  return /[\u0590-\u08FF\uFB1D-\uFDFF\uFE70-\uFEFF]/.test(m[0]);
+}
+
+/** The direction mark a row of an RTL table starts with ("" otherwise). */
+function rowDirMark(byteStart: number): string {
+  return currentRowRtl.get(byteStart) ? "\u200F" : "";
+}
 
 // Width memo: each table carries a marker whose payload is its accumulated
 // per-column max content widths — NUMBERS ONLY, no positions. The marker's byte
@@ -3501,19 +3519,20 @@ function emitRowBorders(
   // remaps the anchor forward before placing it (see CoordMap) — the plugin
   // passes no epoch.
   const opts = tableBorderOptions;
+  const dir = rowDirMark(byteStart);
 
   if (isFirst) {
     // Top border above the first row. ┌─┬─┐
     editor.addVirtualLine(
       bufferId, byteStart,
-      buildTableBorderLine(widths, "┌", "┬", "┐"),
+      dir + buildTableBorderLine(widths, "┌", "┬", "┐"),
       opts, true, TABLE_BORDER_NS, 0,
     );
   } else if (!isSep && !prevIsSep) {
     // Inter-row separator above this row. ├─┼─┤
     editor.addVirtualLine(
       bufferId, byteStart,
-      buildTableBorderLine(widths, "├", "┼", "┤"),
+      dir + buildTableBorderLine(widths, "├", "┼", "┤"),
       opts, true, TABLE_BORDER_NS, 1,
     );
   }
@@ -3522,7 +3541,7 @@ function emitRowBorders(
     // Bottom border below the last row. └─┴─┘
     editor.addVirtualLine(
       bufferId, byteStart,
-      buildTableBorderLine(widths, "└", "┴", "┘"),
+      dir + buildTableBorderLine(widths, "└", "┴", "┘"),
       opts, false, TABLE_BORDER_NS, 0,
     );
   }
@@ -4889,7 +4908,7 @@ function processLineConceals(
           const sByteS = charToByte(lineContent, segStarts[vl], byteStart);
           const sByteE = charToByte(lineContent, segEnds[vl], byteStart);
           addComposeConceal(
-            bufferId, "md-syntax", sByteS, sByteE, visualLines[vl] || '',
+            bufferId, "md-syntax", sByteS, sByteE, rowDirMark(byteStart) + (visualLines[vl] || ''),
             "unless-cursor-in", byteStart, lineScope,
           );
         }
@@ -4912,7 +4931,8 @@ function processLineConceals(
             }
           }
           addComposeConceal(
-            bufferId, "md-syntax", pipeByte, pipeByteEnd, padOn + "│",
+            bufferId, "md-syntax", pipeByte, pipeByteEnd,
+            (pipeIdx === 0 ? rowDirMark(byteStart) : "") + padOn + "│",
             "if-cursor-in", byteStart, lineScope,
           );
           pipeIdx++;
@@ -5098,6 +5118,9 @@ function processLineConceals(
             if (pipeIndex === 1) glyph = '├';
             else if (pipeIndex === totalPipes) glyph = '┤';
           }
+          // An RTL table's rows open with a direction mark (see
+          // `currentRowRtl`), carried by the row's first pipe.
+          if (pipeIdx === 0) glyph = rowDirMark(byteStart) + glyph;
           if (padOff === padOn && leadOff === "") {
             // Same rendering in both cursor states — one always-active conceal.
             addComposeConceal(bufferId, "md-syntax", pipeByte, pipeByteEnd, padOff + glyph);
@@ -5993,6 +6016,7 @@ function groupTableRows(lines: LineInfoLike[]): LineInfoLike[][] {
  * width. The follow-up pass finds the memo unchanged, so it does not loop. */
 function computeRowWidths(bufferId: number, lines: LineInfoLike[]): boolean {
   currentRowWidths = new Map();
+  currentRowRtl = new Map();
   let grew = false;
   for (const group of groupTableRows(lines)) {
     const gStart = group[0].byte_start;
@@ -6043,10 +6067,27 @@ function computeRowWidths(bufferId: number, lines: LineInfoLike[]): boolean {
     const id = existing ? existing.id : `${TABLE_WIDTH_NS_PREFIX}${nextTableWidthId++}`;
     const start = existing ? Math.min(existing.start, gStart) : gStart;
     const end = existing ? Math.max(existing.end, gEnd) : gEnd;
-    editor.createMarker(bufferId, id, start, end, { maxW: acc });
+    // The table's direction: remembered with its widths, so a batch that
+    // sees only an English row of a Hebrew table keeps drawing it RTL.
+    let rtl: boolean | null = null;
+    if (existing) {
+      const p = (existing.payload || {}) as { rtl?: boolean };
+      if (typeof p.rtl === "boolean") rtl = p.rtl;
+    }
+    if (rtl === null) {
+      for (const line of group) {
+        if (isSepRowContent(line.content)) continue;
+        const d = firstStrongRtl(tableCells(line.content).join(" "));
+        if (d !== null) { rtl = d; break; }
+      }
+    }
+    editor.createMarker(bufferId, id, start, end, rtl === null ? { maxW: acc } : { maxW: acc, rtl });
 
     const widths = allocatedFor(acc);
-    for (const line of group) currentRowWidths.set(line.byte_start, widths);
+    for (const line of group) {
+      currentRowWidths.set(line.byte_start, widths);
+      currentRowRtl.set(line.byte_start, rtl === true);
+    }
   }
   return grew;
 }

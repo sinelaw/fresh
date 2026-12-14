@@ -2083,6 +2083,7 @@ mod tests {
                     ViewTokenWireKind::Space => "Space".to_string(),
                     ViewTokenWireKind::Break => "Break".to_string(),
                     ViewTokenWireKind::BinaryByte(b) => format!("Byte(0x{:02x})", b),
+                    ViewTokenWireKind::Marker(m) => format!("Marker({m})"),
                 };
                 (kind_str, t.source_offset)
             })
@@ -2912,7 +2913,7 @@ mod tests {
                 ViewTokenWireKind::Space => rows.last_mut().unwrap().push(' '),
                 ViewTokenWireKind::Newline => {}
                 ViewTokenWireKind::Break => rows.push(String::new()),
-                ViewTokenWireKind::BinaryByte(_) => {}
+                ViewTokenWireKind::BinaryByte(_) | ViewTokenWireKind::Marker(_) => {}
             }
         }
         if rows.last().map(|r| r.is_empty()).unwrap_or(false) {
