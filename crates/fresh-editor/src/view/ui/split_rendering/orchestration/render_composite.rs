@@ -516,25 +516,27 @@ fn render_row_pane(
     // falls to the left, so it sits against the pane's right edge).
     if fresh_core::bidi::enabled() {
         if let Some(view_line) = view_line_opt {
-            let para_rtl = fresh_core::bidi::paragraph_is_rtl(
-                &view_line.text,
-                fresh_core::bidi::paragraph_mode(),
-            );
-            let cells: usize = spans[1..]
-                .iter()
-                .map(|s| crate::primitives::display_width::str_width(&s.content))
-                .sum();
-            let mut map = vec![None; cells];
-            super::render_line::bidi_row::reorder_row(
-                &mut spans,
-                &mut map,
-                1,
-                0,
-                para_rtl,
-                None,
-                None,
-                Style::default(),
-            );
+            let para_rtl =
+                fresh_core::bidi::line_is_rtl(&view_line.text, fresh_core::bidi::paragraph_mode());
+            // (A left-to-right line with no right-to-left text, nearly every
+            // line, is left as it is without building a map.)
+            if para_rtl || fresh_core::bidi::has_rtl(&view_line.text) {
+                let cells: usize = spans[1..]
+                    .iter()
+                    .map(|s| crate::primitives::display_width::str_width(&s.content))
+                    .sum();
+                let mut map = vec![None; cells];
+                super::render_line::bidi_row::reorder_row(
+                    &mut spans,
+                    &mut map,
+                    1,
+                    0,
+                    para_rtl,
+                    None,
+                    None,
+                    Style::default(),
+                );
+            }
         }
     }
     Paragraph::new(Line::from(spans)).render(pane_area, buf);

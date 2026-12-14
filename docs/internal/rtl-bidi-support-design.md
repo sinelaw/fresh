@@ -864,6 +864,9 @@ with the same audit again (screenshots `12-` to `16-`).
 - **Trojan Source markers.**
   - Bidi controls are drawn as `<RLO>`, `<LRI>` and so on, in the warning
     colour, through a new `Marker` view token.
+  - Only the embeddings, overrides and isolates are marked. The marks
+    (LRM, RLM, ALM) are not, because they only steer neutrals and are common
+    in localisation files.
   - `Bidi: Toggle Control Markers` turns them off.
 - **Keyboard layout fallback.** A Ctrl/Alt chord on a non-Latin letter
   resolves to its US key:

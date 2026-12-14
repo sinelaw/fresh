@@ -893,6 +893,7 @@ impl Editor {
             session_name: None,
             session_display_name: None,
             pending_escape_sequences: Vec::new(),
+            bidi_arrow_key: false,
             last_window_title: None,
             pending_window_title: None,
             mode_registry: ModeRegistry::new(),

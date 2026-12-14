@@ -166,7 +166,8 @@ body {
    columns wide (--cw: a cell's width, set by the pane), so a fallback font
    drawing it wider cannot move the columns after it; a composite's row's
    cell too. */
-:is(.row, .crow) .cl { display: inline-block; vertical-align: top; height: var(--lh); text-align: center; }
+:is(.row, .crow) .cl { display: inline-block; vertical-align: top; height: var(--lh); }
+:is(.row, .crow) .cl.r { text-align: center; }
 :is(.row, .crow) .cl.w0 { width: 0; overflow: hidden; }
 :is(.row, .crow) .cl.w1 { width: var(--cw); }
 :is(.row, .crow) .cl.w2 { width: calc(2 * var(--cw)); }

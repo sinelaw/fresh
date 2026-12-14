@@ -13,6 +13,7 @@ import { listOf } from "./maybe.js";
 import { escapeHtml } from "./dom.js";
 import { isHigh, isLow, pairAt, loneByteAt } from "./utf8.js";
 import { Wasm, withText } from "./wasm.js";
+import { hasRtl } from "./bidi.js";
 
 // The module clusters are measured by (main.js sets it once, before
 // anything is drawn): a list of at most one.
@@ -44,7 +45,9 @@ export function isPrintable(text) { return PRINTABLE.test(text); }
 // a box `width` columns wide (at most two), so a fallback font that draws
 // it wider cannot move the columns after it (style.css `.cl`).
 /** function cellHtml(text: String, width: Number) => String */
-export function cellHtml(text, width) { return isPrintable(text) ? escapeHtml(text) : `<span class="cl w${Math.min(width, 2)}">${escapeHtml(text)}</span>`; }
+// (A right-to-left letter, narrower than its box in most fonts, is centred
+// in it: class `r`.)
+export function cellHtml(text, width) { return isPrintable(text) ? escapeHtml(text) : `<span class="cl w${Math.min(width, 2)}${hasRtl(text) ? " r" : ""}">${escapeHtml(text)}</span>`; }
 
 // The clusters of `text`, the last of which may continue past its end. A
 // unit drawn as its byte (`drawnByteAt`) is a cluster of its own,

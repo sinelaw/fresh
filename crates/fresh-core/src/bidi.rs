@@ -125,6 +125,12 @@ fn class_is_rtl_strong(c: char) -> bool {
     )
 }
 
+/// Whether `c` can make a left-to-right paragraph display out of logical
+/// order (the per-character test behind [`has_rtl`]).
+pub fn char_is_rtl(c: char) -> bool {
+    !c.is_ascii() && class_is_rtl_strong(c)
+}
+
 /// Whether `text` holds anything that can make a left-to-right paragraph
 /// display out of logical order. Pure ASCII never does.
 pub fn has_rtl(text: &str) -> bool {
@@ -149,6 +155,21 @@ pub fn first_strong_rtl(text: &str) -> Option<bool> {
         Direction::Rtl => Some(true),
         Direction::Mixed => None,
     }
+}
+
+/// The direction of a buffer line as the editor shows it: under `mode`,
+/// with bidi controls skipped while they are drawn as markers (a marker is
+/// not a strong character). Rendering and the arrow-key swap both use this,
+/// so they agree on every line.
+pub fn line_is_rtl(text: &str, mode: ParagraphMode) -> bool {
+    if mode != ParagraphMode::Auto || !show_controls() || text.is_ascii() {
+        return paragraph_is_rtl(text, mode);
+    }
+    if !text.chars().any(|c| marker_name(c).is_some()) {
+        return paragraph_is_rtl(text, mode);
+    }
+    let shown: String = text.chars().filter(|&c| marker_name(c).is_none()).collect();
+    paragraph_is_rtl(&shown, mode)
 }
 
 /// Whether a paragraph whose text is `text` is right-to-left under `mode`.
@@ -304,6 +325,17 @@ pub fn show_controls() -> bool {
 
 pub fn set_show_controls(on: bool) {
     SHOW_CONTROLS.store(on, Ordering::Relaxed);
+}
+
+/// The marker a bidi control is drawn as, when markers are on: the
+/// embeddings, overrides and isolates (what a "Trojan Source" attack hides
+/// in). The marks (LRM, RLM, ALM) are not marked: they only steer the
+/// neutrals beside them, and are common in localisation files.
+pub fn marker_name(c: char) -> Option<&'static str> {
+    if !show_controls() || matches!(c, '\u{200E}' | '\u{200F}' | '\u{061C}') {
+        return None;
+    }
+    control_name(c)
 }
 
 /// The short name of a bidi formatting character, for its visible marker.

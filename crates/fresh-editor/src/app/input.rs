@@ -177,6 +177,19 @@ impl Editor {
         code: crossterm::event::KeyCode,
         modifiers: crossterm::event::KeyModifiers,
     ) -> AnyhowResult<()> {
+        use crossterm::event::KeyCode;
+        let arrow = matches!(code, KeyCode::Left | KeyCode::Right);
+        let outer = std::mem::replace(&mut self.bidi_arrow_key, arrow);
+        let result = self.handle_key_inner(code, modifiers);
+        self.bidi_arrow_key = outer;
+        result
+    }
+
+    fn handle_key_inner(
+        &mut self,
+        code: crossterm::event::KeyCode,
+        modifiers: crossterm::event::KeyModifiers,
+    ) -> AnyhowResult<()> {
         // A key that arrives while a macro replay waits on a plugin step is
         // held until the replay ends: run now, it would land between the
         // macro's steps (and inside its undo group).

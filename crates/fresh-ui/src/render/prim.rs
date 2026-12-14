@@ -1401,10 +1401,15 @@ impl RenderObject for TextRender {
         self.painted_w.set(g.rect.w);
         let shifts: Vec<i32> = rows.iter().map(|r| start_shift(r, g.rect.w)).collect();
         let shift_of = |i: usize| shifts.get(i).copied().unwrap_or(0);
+        let para_rtl = crate::render::bidi::base_rtl(&shaping.whole);
+        // A row's hanging indent stays where it is, left of its text, as
+        // `cell_of` and `byte_of` (through `row_bidi`) read it.
+        let indent_of = |i: usize| shaping.rows.get(i).map_or(0, |r| r.indent);
         if rows.iter().all(|r| r.iter().all(|f| f.theme.is_none())) {
             let lines: Vec<Rc<str>> = rows
                 .iter()
-                .map(|r| {
+                .enumerate()
+                .map(|(i, r)| {
                     // An elided row is more than one fragment even unstyled —
                     // the content and the mark — so this joins rather than
                     // taking the first.
@@ -1414,9 +1419,19 @@ impl RenderObject for TextRender {
                         _ => Rc::from(r.iter().map(|f| &*f.text).collect::<String>().as_str()),
                     };
                     // Right-to-left or mixed text goes out in visual order.
-                    let rtl = crate::render::bidi::base_rtl(&shaping.whole);
-                    match crate::render::bidi::layout(&line, 0..line.len(), 0, Some(rtl)) {
-                        Some(l) => Rc::from(l.glyphs(&line).concat().as_str()),
+                    if !para_rtl && !crate::render::bidi::has_rtl(&line) {
+                        return line;
+                    }
+                    let indent = indent_head(&line, indent_of(i));
+                    match crate::render::bidi::layout(
+                        &line,
+                        indent..line.len(),
+                        indent as u16,
+                        Some(para_rtl),
+                    ) {
+                        Some(l) => Rc::from(
+                            format!("{}{}", &line[..indent], l.glyphs(&line).concat()).as_str(),
+                        ),
                         None => line,
                     }
                 })
@@ -1435,11 +1450,10 @@ impl RenderObject for TextRender {
                 }
             }
         } else {
-            let para_rtl = crate::render::bidi::base_rtl(&shaping.whole);
             for (i, row) in rows.iter().enumerate() {
                 let mut gi = g;
                 gi.rect.x += shift_of(i);
-                if paint_bidi_row(row, para_rtl, gi, i, out) {
+                if paint_bidi_row(row, para_rtl, indent_of(i), gi, i, out) {
                     continue;
                 }
                 let mut x = gi.rect.x;
@@ -2752,14 +2766,38 @@ mod byte_mapping_tests {
     }
 }
 
+/// The leading `indent` bytes of a painted row when they are the hanging
+/// indent's spaces (else none: an elided row, say, is not cut there).
+fn indent_head(text: &str, indent: usize) -> usize {
+    if indent <= text.len() && text.as_bytes()[..indent].iter().all(|&b| b == b' ') {
+        indent
+    } else {
+        0
+    }
+}
+
 /// Paint one row of styled fragments in visual order, when its text needs
 /// reordering. Consecutive clusters of the same fragment that stay next to
 /// each other on screen go out as one item. `false`: nothing to reorder,
 /// the caller paints the row as usual.
-fn paint_bidi_row(row: &[Frag], para_rtl: bool, g: Geom, i: usize, out: &mut DrawList) -> bool {
+fn paint_bidi_row(
+    row: &[Frag],
+    para_rtl: bool,
+    indent: usize,
+    g: Geom,
+    i: usize,
+    out: &mut DrawList,
+) -> bool {
     use crate::render::bidi;
+    // Nothing to reorder, decided before anything is allocated.
+    if row.is_empty() || (!para_rtl && !row.iter().any(|f| bidi::has_rtl(&f.text))) {
+        return false;
+    }
     let text: String = row.iter().map(|f| &*f.text).collect();
-    let Some(layout) = bidi::layout(&text, 0..text.len(), 0, Some(para_rtl)) else {
+    // The hanging indent stays on the left, as the caret reads it.
+    let indent = indent_head(&text, indent);
+    let Some(layout) = bidi::layout(&text, indent..text.len(), indent as u16, Some(para_rtl))
+    else {
         return false;
     };
     // Which fragment each byte belongs to.
@@ -2789,6 +2827,9 @@ fn paint_bidi_row(row: &[Frag], para_rtl: bool, g: Geom, i: usize, out: &mut Dra
             }
         }
     };
+    if indent > 0 {
+        pending = Some((frag_of(0), 0, text[..indent].to_string(), indent as u16));
+    }
     let glyphs = layout.glyphs(&text);
     for (c, glyph) in layout.cells.iter().zip(glyphs) {
         let fi = frag_of(c.bytes.start);

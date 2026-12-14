@@ -185,6 +185,51 @@ fn visible_text(bytes: &[u8]) -> String {
     s.trim_end_matches('\n').trim_end_matches('\r').to_string()
 }
 
+/// The cell (counted from `left_column`, itself a cell column) drawn at
+/// visual column `visual_col` of a pane row `cols` wide showing `line` from
+/// `left_column`, as `render_composite` lays it out: reordered (bidi) when
+/// the line has right-to-left text, its padding on the left of a
+/// right-to-left line. Past the text: its end.
+fn logical_col_at(line: &str, left_column: usize, visual_col: usize, cols: usize) -> usize {
+    use crate::primitives::display_width::clusters;
+    use fresh_core::bidi;
+    if !bidi::enabled() {
+        return visual_col;
+    }
+    let rtl = bidi::line_is_rtl(line, bidi::paragraph_mode());
+    if !rtl && !bidi::has_rtl(line) {
+        return visual_col;
+    }
+    // The clusters shown from `left_column`, each with the cell it starts
+    // at (counted from `left_column`) and its width.
+    let mut units: Vec<&str> = Vec::new();
+    let mut starts: Vec<usize> = Vec::new();
+    let mut widths: Vec<usize> = Vec::new();
+    let mut col = 0usize;
+    for (_, g, w) in clusters(line) {
+        if col >= left_column {
+            units.push(g);
+            starts.push(col - left_column);
+            widths.push(w);
+        }
+        col += w;
+    }
+    let used = col.saturating_sub(left_column);
+    units.extend(std::iter::repeat_n(" ", cols.saturating_sub(used)));
+    widths.extend(std::iter::repeat_n(1, cols.saturating_sub(used)));
+    let Some(order) = bidi::reorder_units(&units, rtl) else {
+        return visual_col;
+    };
+    let mut at = 0usize;
+    for &li in &order.order {
+        if visual_col < at + widths[li] {
+            return starts.get(li).copied().unwrap_or(used);
+        }
+        at += widths[li];
+    }
+    used
+}
+
 /// The line under the cursor in the focused pane (empty on a padding row).
 fn cursor_line_info(
     composite: &CompositeBuffer,
@@ -360,13 +405,15 @@ pub(crate) enum Handled {
 /// Apply `action` to a composite view: the actions a composite handles
 /// itself (moving, selecting, paging, scrolling, Tab to the next pane,
 /// copying). `None` for any other action, which the caller handles as it
-/// would for any buffer.
+/// would for any buffer. `arrow_key`: the action came from the Left or
+/// Right arrow, which moves the way it points on a right-to-left line.
 pub(crate) fn apply_action(
     composite: &mut CompositeBuffer,
     vs: &mut CompositeViewState,
     action: &Action,
     lines: SourceLines,
     size: CompositeSize,
+    arrow_key: bool,
 ) -> Option<Handled> {
     use CursorMovement as M;
     let movement = |m: M, extend: bool| Some((m, extend));
@@ -440,6 +487,26 @@ pub(crate) fn apply_action(
         _ => return None,
     };
     if let Some((m, extend)) = moved {
+        // On a right-to-left line the arrows move the way they point, as
+        // in the editor's own buffers.
+        let horizontal = matches!(m, M::Left | M::Right | M::WordLeft | M::WordRight);
+        let m = if horizontal
+            && arrow_key
+            && fresh_core::bidi::enabled()
+            && fresh_core::bidi::line_is_rtl(
+                &cursor_line_info(composite, vs, lines, size).content,
+                fresh_core::bidi::paragraph_mode(),
+            ) {
+            match m {
+                M::Left => M::Right,
+                M::Right => M::Left,
+                M::WordLeft => M::WordRight,
+                M::WordRight => M::WordLeft,
+                other => other,
+            }
+        } else {
+            m
+        };
         cursor_movement(composite, vs, m, extend, lines, size);
     }
     Some(Handled::Moved)
@@ -672,16 +739,20 @@ pub(crate) fn click(
     let visual_col = x
         .saturating_sub(pane_start_x)
         .saturating_sub(PANE_GUTTER_WIDTH) as usize;
-    // Convert visual column to actual column by adding horizontal scroll offset
-    let click_col = left_column + visual_col;
     let display_row = vs.scroll_row + content_row;
-    let caret_cols = composite
+    let line = composite
         .alignment
         .get_row(display_row)
         .and_then(|row| row.get_pane_line(pane_idx))
         .and_then(|line_ref| lines(pane_idx, line_ref.line))
-        .map(|bytes| caret_columns(&visible_text(&bytes)))
-        .unwrap_or_else(|| vec![0]);
+        .map(|bytes| visible_text(&bytes))
+        .unwrap_or_default();
+    let caret_cols = caret_columns(&line);
+    // Convert visual column to actual column by adding horizontal scroll
+    // offset (a row with right-to-left text is drawn reordered: the column
+    // drawn there).
+    let click_col =
+        left_column + logical_col_at(&line, left_column, visual_col, layout.text_width(pane_idx));
     // The press arrives as a cell column, so it resolves to the cell the
     // cluster under it starts at — a press on the right half of a wide glyph
     // puts the caret on that glyph, as it does everywhere else in the editor,

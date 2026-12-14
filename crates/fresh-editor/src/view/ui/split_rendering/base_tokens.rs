@@ -237,14 +237,12 @@ fn emit_line_text(
                 // Bidi controls reorder text without being seen (the "Trojan
                 // Source" attack): drawn as a named marker instead, which
                 // also stops them from reordering what is displayed.
-                _ if fresh_core::bidi::show_controls()
-                    && fresh_core::bidi::control_name(ch).is_some() =>
-                {
+                _ if fresh_core::bidi::marker_name(ch).is_some() => {
                     tokens.push(ViewTokenWire {
                         source_offset,
                         kind: ViewTokenWireKind::Marker(format!(
                             "<{}>",
-                            fresh_core::bidi::control_name(ch).unwrap_or("?")
+                            fresh_core::bidi::marker_name(ch).unwrap_or("?")
                         )),
                         style: None,
                     });

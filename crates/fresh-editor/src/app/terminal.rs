@@ -2948,7 +2948,10 @@ impl Window {
         // The cursor names a logical cell; on a row drawn reordered it is
         // shown where that cell went.
         let cursor_pos = match content.get(cursor_pos.1 as usize) {
-            Some(row) if fresh_core::bidi::enabled() => {
+            Some(row)
+                if fresh_core::bidi::enabled()
+                    && row.iter().any(|c| fresh_core::bidi::char_is_rtl(c.c)) =>
+            {
                 let glyphs: Vec<String> =
                     row.iter().map(|c| format!("{}{}", c.c, c.marks)).collect();
                 let units: Vec<&str> = glyphs.iter().map(|s| s.as_str()).collect();
@@ -3141,7 +3144,11 @@ pub mod render {
             // terminal would: each row is a left-to-right paragraph whose
             // right-to-left runs are drawn reversed (and mirrored). The
             // program still sees, and the cursor still names, logical cells.
-            let visual = if fresh_core::bidi::enabled() {
+            // Pre-scan so a row with no right-to-left text (nearly all of
+            // them) costs no allocation.
+            let visual = if fresh_core::bidi::enabled()
+                && row.iter().any(|c| fresh_core::bidi::char_is_rtl(c.c))
+            {
                 let glyphs: Vec<String> =
                     row.iter().map(|c| format!("{}{}", c.c, c.marks)).collect();
                 let units: Vec<&str> = glyphs.iter().map(|s| s.as_str()).collect();

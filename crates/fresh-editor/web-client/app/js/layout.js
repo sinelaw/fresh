@@ -81,6 +81,7 @@ export function active(scope, ifCursorIn, cursors) {
  *   glyph: GutterGlyph[],
  *   tab: Number,
  *   rtl: Boolean,
+ *   lv: Number[],
  * } */
 /** function textRow(
  *   lineIdx: Number,
@@ -89,10 +90,10 @@ export function active(scope, ifCursorIn, cursors) {
  *   col0: Number,
  *   tab: Number,
  * ) => Row */
-function textRow(lineIdx, cont, start, col0, tab) { return { kind: "text", cells: [], col0, col: col0, lineIdx, cont, eol: null, fill: null, edge: [], start, end: start, glyph: [], tab, rtl: false }; }
+function textRow(lineIdx, cont, start, col0, tab) { return { kind: "text", cells: [], col0, col: col0, lineIdx, cont, eol: null, fill: null, edge: [], start, end: start, glyph: [], tab, rtl: false, lv: [] }; }
 // (`glyph`: its virtual line's mark in the gutter.)
 /** function virtualRow(glyph: GutterGlyph[], tab: Number) => Row */
-function virtualRow(glyph, tab) { return { kind: "virtual", cells: [], col0: 0, col: 0, lineIdx: null, cont: false, eol: null, fill: null, edge: [], start: null, end: null, glyph, tab, rtl: false }; }
+function virtualRow(glyph, tab) { return { kind: "virtual", cells: [], col0: 0, col: 0, lineIdx: null, cont: false, eol: null, fill: null, edge: [], start: null, end: null, glyph, tab, rtl: false, lv: [] }; }
 
 // Decorations by position, typed.
 /** function noConceals() => Map<Number, Conceal> */
@@ -592,17 +593,24 @@ export function columnIn(r, p) {
 // the caret on it).
 /** function byteAtColumn(r: Row, x: Number) => Number */
 export function byteAtColumn(r, x) {
-  // A right-to-left row (cells in the order seen, drawn from the right):
-  // the cell under `x` (the caret goes before it), its line's end left of
-  // the cells and its start right of them.
-  if (r.rtl) {
-    if (x < r.col0) for (const b of listOf(r.eol)) return b;
+  // A row drawn reordered (bidi; `lv` holds each cell's embedding level,
+  // in the order seen): the caret goes before the cell under `x` when `x`
+  // is on that cell's leading half (its right half when the cell runs right
+  // to left), else after it. A right-to-left row's line ends left of its
+  // cells and starts right of them.
+  if (r.lv.length > 0) {
+    if (r.rtl && x < r.col0) for (const b of listOf(r.eol)) return b;
     let at = r.col0;
-    for (const c of r.cells) {
-      if (x < at + c.w) for (const b of listOf(c.src)) return b;
+    for (let i = 0; i < r.cells.length; i++) {
+      const c = r.cells[i];
+      if (x < at + c.w) {
+        const rtl = (r.lv[i] ?? 0) % 2 === 1;
+        const before = rtl === x >= at + c.w / 2;
+        for (const b of listOf(c.src)) return before ? b : byteAfter(r, b);
+      }
       at += c.w;
     }
-    for (const b of listOf(r.start)) return b;
+    if (r.rtl) for (const b of listOf(r.start)) return b;
   }
   let col = r.col0;
   let last = listOf(r.start);
@@ -616,6 +624,28 @@ export function byteAtColumn(r, x) {
   for (const b of listOf(r.eol)) return b;
   for (const b of last) return b;
   throw new Error("a text row shows no byte");
+}
+// The byte after cell byte `b` of row `r`: the next cell's in logical
+// order, else its line's end, else `b` (a wrapped row keeps the caret).
+/** function byteAfter(r: Row, b: Number) => Number */
+function byteAfter(r, b) {
+  let next = listOf(r.eol);
+  for (const c of r.cells) for (const s of listOf(c.src)) if (s > b && (next.length === 0 || s < next[0])) next = [s];
+  for (const n of next) return n;
+  return b;
+}
+// The column of the caret before byte `p` on row `r` (a cell running right
+// to left has its leading edge on its right).
+/** function caretColumn(r: Row, p: Number) => Number */
+export function caretColumn(r, p) {
+  let x = r.col0;
+  for (let i = 0; i < r.cells.length; i++) {
+    const c = r.cells[i];
+    if (c.src === p) return (r.lv[i] ?? 0) % 2 === 1 ? x + c.w : x;
+    x += c.w;
+  }
+  if (r.rtl) return r.col0;
+  return x;
 }
 // Where End leaves the caret on row `r`: its line's end, or before its
 // last cluster (a wrapped row's next row starts right after it).

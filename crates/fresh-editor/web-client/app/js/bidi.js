@@ -18,7 +18,7 @@ export function classOf(c) {
   if (cp === 0x61c) return "AL";
   if (/\p{Mn}|\p{Me}/u.test(c)) return "NSM";
   if ((cp >= 0x590 && cp <= 0x5ff) || (cp >= 0x7c0 && cp <= 0x85f) || (cp >= 0xfb1d && cp <= 0xfb4f) || (cp >= 0x10800 && cp <= 0x10fff)) return "R";
-  if ((cp >= 0x600 && cp <= 0x6ff) || (cp >= 0x700 && cp <= 0x7bf) || (cp >= 0x860 && cp <= 0x8ff) || (cp >= 0xfb50 && cp <= 0xfdff) || (cp >= 0xfe70 && cp <= 0xfeff)) return "AL";
+  if ((cp >= 0x600 && cp <= 0x6ff) || (cp >= 0x700 && cp <= 0x7bf) || (cp >= 0x860 && cp <= 0x8ff) || (cp >= 0xfb50 && cp <= 0xfdff) || (cp >= 0xfe70 && cp <= 0xfefc)) return "AL";
   if (c === "+" || c === "-") return "ES";
   if (c === "," || c === "." || c === ":" || c === "/" || c === " ") return "CS";
   if (/[#$%¢-¥°±‰-‴₠-⃏]/u.test(c)) return "ET";
@@ -27,9 +27,10 @@ export function classOf(c) {
   return "ON";
 }
 
-// Whether `text` has a right-to-left character (else nothing moves).
+// Whether `text` has a right-to-left character (else nothing moves). (Not
+// U+FEFF, the byte order mark: it is boundary-neutral, as in Rust.)
 /** function hasRtl(text: String) => Boolean */
-export function hasRtl(text) { return /[֐-ࣿיִ-﷿ﹰ-﻿‏]|[\u{10800}-\u{10fff}]/u.test(text); }
+export function hasRtl(text) { return /[֐-ࣿיִ-﷿ﹰ-ﻼ‏]|[\u{10800}-\u{10fff}]/u.test(text); }
 
 // The direction of the paragraph `text`: its first strong character's.
 /** function paragraphRtl(text: String) => Boolean */

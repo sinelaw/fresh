@@ -635,7 +635,17 @@ pub(crate) fn render_view_lines(input: LineRenderInput<'_>) -> LineRenderOutput 
     let is_empty_buffer = state.buffer.is_empty();
 
     // Base direction of each view row's paragraph (bidi).
-    let row_para_rtl = bidi_row::paragraph_directions(view_lines);
+    let row_para_rtl = bidi_row::paragraph_directions(view_lines, |byte| {
+        use crate::view::folding::indent_folding;
+        let start = indent_folding::line_start_byte_or_floor(&state.buffer, byte);
+        let end = indent_folding::line_end_byte_or_ceiling(&state.buffer, byte);
+        let end = end.min(start.saturating_add(4096));
+        let bytes = state.buffer.slice_bytes(start..end);
+        fresh_core::bidi::line_is_rtl(
+            &String::from_utf8_lossy(&bytes),
+            fresh_core::bidi::paragraph_mode(),
+        )
+    });
 
     loop {
         // Get the current ViewLine from the pipeline
@@ -926,7 +936,13 @@ pub(crate) fn render_view_lines(input: LineRenderInput<'_>) -> LineRenderOutput 
             .get(current_view_line_idx)
             .copied()
             .unwrap_or(false);
-        let bidi_eol_byte: Option<usize> = {
+        // The byte a caret at this row's logical end sits on: its newline's,
+        // or the buffer's end on a last line with none. A row that wraps
+        // has none (the byte after its last cell is the next row's start,
+        // where the caret belongs). Only an RTL row uses it.
+        let bidi_eol_byte: Option<usize> = if !para_rtl {
+            None
+        } else {
             let n = line_char_source_bytes.len();
             if line_has_newline && n > 0 {
                 line_char_source_bytes.get(n - 1).copied().flatten()
@@ -937,6 +953,7 @@ pub(crate) fn render_view_lines(input: LineRenderInput<'_>) -> LineRenderOutput 
                     .zip(line_content.chars())
                     .filter_map(|(m, ch)| m.map(|b| b + ch.len_utf8()))
                     .last()
+                    .filter(|&end| end >= state.buffer.len())
             }
         };
         let bidi_row = if fresh_core::bidi::enabled() {

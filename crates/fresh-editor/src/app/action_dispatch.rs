@@ -109,13 +109,19 @@ impl Editor {
         // lay the tree out from the facts first (`shell_description_stale`).
         self.shell_description_stale = true;
 
-        // Record action to macro if recording
-        self.record_macro_action(&action);
-
         // Bidi: in a right-to-left paragraph the arrow keys move the other
         // way through the text — Left is forward, Right is back — so they
         // still move the caret in the direction of the arrow on screen.
-        let action = self.bidi_swap_horizontal(action);
+        // Only the arrow keys: what any other source asks for is logical.
+        let action = if self.bidi_arrow_key {
+            self.bidi_swap_horizontal(action)
+        } else {
+            action
+        };
+
+        // Record action to macro if recording (as it runs, so a replay
+        // moves the same way through the text).
+        self.record_macro_action(&action);
 
         // Reset dabbrev cycling session on any non-dabbrev action.
         if !matches!(action, Action::DabbrevExpand) {
@@ -689,6 +695,24 @@ impl Editor {
                 let on = !fresh_core::bidi::enabled();
                 fresh_core::bidi::set_enabled(on);
                 fresh_ui::render::bidi::set_enabled(on);
+                // With bidi off the outer terminal reorders again (as the
+                // toggle is for terminals that insist on doing it), else it
+                // shows cells as written.
+                use crate::services::terminal_modes::sequences;
+                let seq = if on {
+                    sequences::BIDI_EXPLICIT
+                } else {
+                    sequences::BIDI_RESTORE
+                };
+                if self.session_mode {
+                    self.queue_escape_sequences(seq);
+                } else {
+                    use std::io::Write;
+                    let mut out = std::io::stdout();
+                    if let Err(e) = out.write_all(seq).and_then(|()| out.flush()) {
+                        tracing::debug!("Failed to switch the terminal's bidi mode: {}", e);
+                    }
+                }
                 self.set_status_message(
                     t!("status.bidi_enabled", state = if on { "on" } else { "off" }).to_string(),
                 );
@@ -2253,7 +2277,7 @@ impl Editor {
         let end = end.min(start.saturating_add(4096));
         let bytes = state.buffer.slice_bytes(start..end);
         let text = String::from_utf8_lossy(&bytes);
-        fresh_core::bidi::paragraph_is_rtl(&text, fresh_core::bidi::paragraph_mode())
+        fresh_core::bidi::line_is_rtl(&text, fresh_core::bidi::paragraph_mode())
     }
 
     /// Swap a horizontal caret motion for its mirror when the caret is in a

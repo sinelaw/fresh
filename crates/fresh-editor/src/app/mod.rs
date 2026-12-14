@@ -908,6 +908,11 @@ pub struct Editor {
     /// Pending escape sequences to send to client (session mode only)
     /// These get prepended to the next render output
     pending_escape_sequences: Vec<u8>,
+    /// Whether the key being handled is the Left or Right arrow: only those
+    /// swap in a right-to-left paragraph (`bidi_swap_horizontal`). A motion
+    /// bound to a letter (Ctrl+B, a vi `h`), a command or a plugin's action
+    /// keeps its logical meaning.
+    pub(crate) bidi_arrow_key: bool,
 
     // status_message, plugin_status_message, prompt moved onto
     // `Window` (Step 0k phase 3) — each window has its own chrome,

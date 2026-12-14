@@ -4,7 +4,7 @@
 import { listOf, found, some } from "./maybe.js";
 
 import { setClass, escapeHtml } from "./dom.js";
-import { layoutOf, measuring, layoutKey, rowsFrom, blockRows, blockOf, ignoreMark, applies, active, columnIn, byteAtColumn, rowEndOf } from "./layout.js";
+import { layoutOf, measuring, layoutKey, rowsFrom, blockRows, blockOf, ignoreMark, applies, active, columnIn, byteAtColumn, caretColumn, rowEndOf } from "./layout.js";
 import { RowIndex, rowStart, settledTop, rowsDown, rowsUp, earlier, textPlace, columnStart, columnOf, fractionOf, topAtFraction, lineRows, rowsAbove, rowsInto } from "./rows.js";
 import { byteLen } from "./utf8.js";
 import { clustersAround, widthFrom, wordCharAt, cellHtml } from "./clusters.js";
@@ -19,7 +19,7 @@ import { DocView, drawsDocument, laysOut, hiding } from "./doc.js";
 import { DocIndex } from "./docindex.js";
 import { PluginPanel } from "./widget_runtime.js";
 import { CompositeView } from "./composite.js";
-import { hasRtl, paragraphRtl, levelsOf, visualOrder, mirror, shapeUnits, classOf } from "./bidi.js";
+import { hasRtl, paragraphRtl, levelsOf, visualOrder, mirror, shapeUnits } from "./bidi.js";
 
 
 let nextPaneId = 1;
@@ -104,16 +104,23 @@ function rowHtml(cls, fill, cells, col0, rtl) {
 // Row `r` as it is seen: its cells reordered (Unicode bidi), Arabic
 // joined, and a right-to-left paragraph's row drawn up to column `right`.
 // Its line's first strong character gives the paragraph's direction.
-/** function bidiRow(r: Row, L: Lines, right: Number) => Undefined */
-function bidiRow(r, L, right) {
+// `seen` remembers, by line, whether it has right-to-left text, so a long
+// line wrapped into many rows is scanned once.
+/** function bidiRow(r: Row, L: Lines, right: Number, seen: Map<Number, Boolean>) => Undefined */
+function bidiRow(r, L, right, seen) {
   for (const li of listOf(r.lineIdx)) {
     const text = L.lines[li] ?? "";
-    if (!hasRtl(text)) return;
+    const known = seen.get(li);
+    const any = known === undefined ? hasRtl(text) : known;
+    if (known === undefined) seen.set(li, any);
+    if (!any) return;
     const rtl = paragraphRtl(text);
     const units = r.cells.map((c) => c.ch);
     const shaped = shapeUnits(units);
     const levels = levelsOf(units, rtl);
-    r.cells = visualOrder(levels).map((i) => ({ ...r.cells[i], ch: levels[i] % 2 === 1 ? mirror(shaped[i]) : shaped[i] }));
+    const order = visualOrder(levels);
+    r.cells = order.map((i) => ({ ...r.cells[i], ch: levels[i] % 2 === 1 ? mirror(shaped[i]) : shaped[i] }));
+    r.lv = order.map((i) => levels[i]);
     if (rtl) {
       const w = r.col - r.col0;
       r.col0 = Math.max(0, right - w);
@@ -121,13 +128,6 @@ function bidiRow(r, L, right) {
       r.rtl = true;
     }
   }
-}
-// Whether cell `c` is drawn right to left (the caret before it is right of
-// it).
-/** function rtlCell(c: Cell) => Boolean */
-function rtlCell(c) {
-  const k = classOf(c.ch);
-  return k === "R" || k === "AL" || /^[\ufb50-\ufdff\ufe70-\ufeff]/u.test(c.ch);
 }
 // No screen place.
 /** function noXY() => XY[] */
@@ -1167,7 +1167,8 @@ export class Pane {
       v.left = Math.max(0, this.maxCols - 1);
       ({ rows, g } = this.computeRows(v, x));
     }
-    for (const r of rows) bidiRow(r, L, v.left + g.width);
+    const rtlLines = new Map();
+    for (const r of rows) bidiRow(r, L, v.left + g.width, rtlLines);
     this.rows = rows;
     this.sinceDrawn = [];
     const s = this.editor.settings();
@@ -1495,9 +1496,10 @@ export class Pane {
       const row = this.rows[r];
       if (row.kind !== "text") continue;
       let x = row.col0;
-      for (const c of row.cells) {
-        // (Before a right-to-left letter is right of it.)
-        if (c.src === p) return [{ r, x: rtlCell(c) ? x + c.w : x }];
+      for (let i = 0; i < row.cells.length; i++) {
+        const c = row.cells[i];
+        // (Before a cell drawn right to left is right of it.)
+        if (c.src === p) return [{ r, x: (row.lv[i] ?? 0) % 2 === 1 ? x + c.w : x }];
         for (const src of listOf(c.src)) if (src < p) best = [{ r, x: x + c.w }];
         x += c.w;
       }
@@ -1526,6 +1528,21 @@ export class Pane {
     const from = x.o.wrap ? { at: top, col: 0 } : columnStart(x, v.index, li, col);
     for (const r of blockRows(x, li, from.at, from.col, x.o.wrap ? Infinity : col + 2, ignoreMark)) if (r.kind === "text") return r;
     throw new Error(`no text row at byte ${top}`);
+  }
+  // The whole text row of view `v` (layout `x`) starting at byte `top` as
+  // it is drawn, reordered: none when its line has no right-to-left text.
+  /** method seenRowAt(v: View, x: TextLayout, top: Number) => Row[] */
+  seenRowAt(v, x, top) {
+    const L = x.L;
+    const li = blockOf(x, L.indexOf(top));
+    if (!hasRtl(L.lines[li] ?? "")) return [];
+    const from = x.o.wrap ? { at: top, col: 0 } : columnStart(x, v.index, li, 0);
+    for (const r of blockRows(x, li, from.at, from.col, Infinity, ignoreMark)) {
+      if (r.kind !== "text") continue;
+      bidiRow(r, L, v.left + this.geometry(v).width, new Map());
+      return r.lv.length > 0 ? [r] : [];
+    }
+    return [];
   }
   // The start of the row holding byte `p` of view `v` (without wrapping,
   // its line's start).
@@ -1690,10 +1707,14 @@ export class Pane {
     if (v.buf.held.indexOf(c.pos) < 0) return;
     const x = measuring(this.layoutFor(v));
     const here = this.rowOf(v, x, c.pos);
-    const goal = c.goalX ?? (v.opts.wrap ? columnIn(this.textRowAt(v, x, here, 0), c.pos) : columnOf(x, v.index, c.pos));
+    // Columns as drawn: a row with right-to-left text counts them on its
+    // reordered cells.
+    const seen = this.seenRowAt(v, x, here);
+    const goal = c.goalX ?? (seen.length > 0 ? caretColumn(seen[0], c.pos) : v.opts.wrap ? columnIn(this.textRowAt(v, x, here, 0), c.pos) : columnOf(x, v.index, c.pos));
     const to = n > 0 ? rowsDown(x, v.index, here, 0, n, true) : rowsUp(x, v.index, here, 0, -n, true);
     if (to.moved === 0) return;
-    this.editor.place(this, byteAtColumn(this.textRowAt(v, x, to.top, goal), goal), extend);
+    const dest = this.seenRowAt(v, x, to.top);
+    this.editor.place(this, byteAtColumn(dest.length > 0 ? dest[0] : this.textRowAt(v, x, to.top, goal), goal), extend);
     c.goalX = goal;
   }
 

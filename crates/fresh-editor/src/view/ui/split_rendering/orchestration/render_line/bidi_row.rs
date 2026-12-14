@@ -109,6 +109,9 @@ pub(crate) fn reorder_row(
     // A row wider than the window (no wrap, scrolled or not) holds only the
     // window's logical columns: reordering what lies past the right edge
     // would carry the window's start off screen.
+    // (What lies past it goes back after the row as it was, off screen, so
+    // the row keeps its width.)
+    let mut tail: Vec<Unit> = Vec::new();
     if let Some(cols) = align_cols {
         let mut w = 0usize;
         let mut keep = units.len();
@@ -119,14 +122,23 @@ pub(crate) fn reorder_row(
             }
             w += u.map.len();
         }
-        units.truncate(keep);
+        tail = units.split_off(keep);
     }
 
     let texts: Vec<&str> = units.iter().map(|u| u.text.as_str()).collect();
     // Arabic letters take the form their logical neighbours call for, before
     // the row is turned around.
     let shaped = fresh_core::arabic_shaping::shape_units(&texts);
-    let Some(order) = bidi::reorder_units(&texts, para_rtl) else {
+    // An empty row of an RTL paragraph still aligns right (its caret goes
+    // on the right).
+    let order = if units.is_empty() && para_rtl {
+        bidi::VisualOrder {
+            order: Vec::new(),
+            levels: Vec::new(),
+        }
+    } else if let Some(order) = bidi::reorder_units(&texts, para_rtl) {
+        order
+    } else {
         line_spans.extend(spans);
         line_view_map.extend(map);
         return None;
@@ -185,6 +197,10 @@ pub(crate) fn reorder_row(
             line_spans.push(Span::styled(cur_text, style));
         }
     }
+    for unit in tail {
+        line_spans.push(Span::styled(unit.text, unit.style));
+        line_view_map.extend(unit.map);
+    }
 
     let eol_x = if para_rtl {
         (map_start + pad).saturating_sub(if pad > 0 { 1 } else { 0 })
@@ -198,10 +214,15 @@ pub(crate) fn reorder_row(
 }
 
 /// The base direction of every view row's paragraph. A paragraph is a run of
-/// rows joined by soft wraps; its direction comes from its whole visible
-/// text under the current paragraph mode.
+/// rows joined by soft wraps. Its direction comes from the buffer text of
+/// those rows: virtual text, inlay hints and control markers are skipped,
+/// so it matches what [`bidi::line_is_rtl`] says for the raw line (which
+/// the arrow-key swap uses). When the view starts part-way through a
+/// paragraph, `line_head_rtl` gives the direction of the whole buffer line
+/// holding a byte, so scrolling cannot flip it.
 pub(super) fn paragraph_directions(
     view_lines: &[crate::view::ui::view_pipeline::ViewLine],
+    line_head_rtl: impl FnOnce(usize) -> bool,
 ) -> Vec<bool> {
     use crate::view::ui::view_pipeline::LineStart;
     let mode = bidi::paragraph_mode();
@@ -209,6 +230,7 @@ pub(super) fn paragraph_directions(
     if !bidi::enabled() {
         return out;
     }
+    let mut line_head_rtl = Some(line_head_rtl);
     let mut i = 0;
     while i < view_lines.len() {
         let mut j = i + 1;
@@ -219,14 +241,20 @@ pub(super) fn paragraph_directions(
             bidi::ParagraphMode::Ltr => false,
             bidi::ParagraphMode::Rtl => true,
             bidi::ParagraphMode::Auto => {
-                let mut dir = None;
-                for vl in &view_lines[i..j] {
-                    dir = bidi::first_strong_rtl(&vl.text);
-                    if dir.is_some() {
-                        break;
-                    }
+                let head = (i == 0 && matches!(view_lines[0].line_start, LineStart::AfterBreak))
+                    .then(|| {
+                        view_lines[i..j]
+                            .iter()
+                            .find_map(|vl| vl.char_source_bytes.iter().flatten().next().copied())
+                    })
+                    .flatten();
+                match (head, line_head_rtl.take()) {
+                    (Some(byte), Some(f)) => f(byte),
+                    _ => view_lines[i..j]
+                        .iter()
+                        .find_map(source_first_strong)
+                        .unwrap_or(false),
                 }
-                dir.unwrap_or(false)
             }
         };
         for slot in &mut out[i..j] {
@@ -235,4 +263,29 @@ pub(super) fn paragraph_directions(
         i = j;
     }
     out
+}
+
+/// The first strong direction among a view row's buffer characters: each
+/// character that is the only one drawn for its source byte. Virtual text
+/// has no source byte; a marker, tab or byte escape draws several
+/// characters for one byte, and none of them is strong text.
+fn source_first_strong(vl: &crate::view::ui::view_pipeline::ViewLine) -> Option<bool> {
+    if vl.text.is_ascii() && vl.char_source_bytes.iter().all(|b| b.is_some()) {
+        if !vl.text.contains('<') {
+            return bidi::first_strong_rtl(&vl.text);
+        }
+    }
+    let src = &vl.char_source_bytes;
+    let mut buf = [0u8; 4];
+    let mut text = String::new();
+    for (k, ch) in vl.text.chars().enumerate() {
+        let Some(b) = src.get(k).copied().flatten() else {
+            continue;
+        };
+        let shared = (k > 0 && src[k - 1] == Some(b)) || src.get(k + 1) == Some(&Some(b));
+        if !shared {
+            text.push_str(ch.encode_utf8(&mut buf));
+        }
+    }
+    bidi::first_strong_rtl(&text)
 }

@@ -52,7 +52,7 @@ fn is_rtl_strong(c: char) -> bool {
     )
 }
 
-fn has_rtl(text: &str) -> bool {
+pub fn has_rtl(text: &str) -> bool {
     !text.is_ascii() && text.chars().any(|c| !c.is_ascii() && is_rtl_strong(c))
 }
 
