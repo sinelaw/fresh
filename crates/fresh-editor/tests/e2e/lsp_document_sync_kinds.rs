@@ -12,12 +12,17 @@
 //!   save whatever sync kind it declared, and which the status bar reported
 //!   as `LSP (off)` while it was up and serving the buffer.
 //!
-//! The fake server below keeps its own copy of the document the way a real
-//! one does — applying the changes it is sent — and publishes an error while
-//! that copy holds the typo the test types. So "the server was told" is
-//! observable as the editor's error indicator, and a server left behind on
-//! the opened text simply never reports it.
+//! The shared document-tracking fake server
+//! ([`crate::common::fake_lsp::write_document_tracking_server`]) keeps its own
+//! copy of the document the way a real one does — applying the changes it is
+//! sent — and is asked here to publish an error while that copy holds the
+//! typo the test types. So "the server was told" is observable as the
+//! editor's error indicator, and a server left behind on the opened text
+//! simply never reports it.
 
+use crate::common::fake_lsp::{
+    saved_text, server_document, write_document_tracking_server, DocumentTracking,
+};
 use crate::common::harness::EditorTestHarness;
 use crossterm::event::{KeyCode, KeyModifiers};
 
@@ -35,200 +40,99 @@ fn run_command(harness: &mut EditorTestHarness, command: &str) -> anyhow::Result
 /// while its own copy of the document contains it.
 const TYPO: &str = " wrold";
 
-/// The document the server holds, as its last `PUBLISH` line reports it.
+/// The file's text before anything is typed into it.
+const HELLO: &str = "Hello world\n";
+
+/// How many of the log's lines are exactly `what`.
 ///
 /// Read fresh on every call: the server appends as it applies what it is
-/// sent, so a value read earlier says nothing about where it has got to.
-fn last_published_document(log_file: &std::path::Path) -> Option<String> {
-    let log = std::fs::read_to_string(log_file).ok()?;
-    let last = log
+/// sent, so a count read earlier says nothing about where it has got to.
+fn logged(log: &std::path::Path, what: &str) -> usize {
+    std::fs::read_to_string(log)
+        .unwrap_or_default()
         .lines()
-        .rev()
-        .find_map(|line| line.strip_prefix("PUBLISH"))?;
-    let (_errors, doc) = last.split_once(" doc=")?;
-    serde_json::from_str::<String>(doc).ok()
+        .filter(|line| *line == what)
+        .count()
 }
 
-/// A fake LSP server that keeps the document and reports the typo.
-///
-/// Arguments: `<log> [hover-label]`. `sync` is the `textDocumentSync.change`
-/// kind it declares — 1 (Full) or 2 (Incremental). It logs `DIDOPEN`,
-/// `DIDCHANGE` and `DIDSAVE <text>`, so a test can wait for what the server
-/// has actually been handed. It answers `textDocument/hover` with
-/// `hover-label`, which is how a test tells one server's answers from
-/// another's.
-fn write_typo_server(dir: &std::path::Path, sync: u8) -> std::path::PathBuf {
-    let script = format!(
-        r#"#!/usr/bin/env python3
-import sys, os, json
+/// A temporary workspace with the fake server written into it and one Rust
+/// file for the tests to open. The server's log and the file it is told
+/// about are the two things a test watches.
+struct Fixture {
+    _dir: tempfile::TempDir,
+    root: std::path::PathBuf,
+    script: std::path::PathBuf,
+    log: std::path::PathBuf,
+    file: std::path::PathBuf,
+}
 
-LOG = sys.argv[1]
-HOVER = sys.argv[2] if len(sys.argv) > 2 else "hover"
-SYNC = {sync}
-fin = os.fdopen(sys.stdin.fileno(), "rb", 0)
-fout = os.fdopen(sys.stdout.fileno(), "wb", 0)
+fn fixture() -> anyhow::Result<Fixture> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().to_path_buf();
+    let script = write_document_tracking_server(&root);
+    let file = root.join("test.rs");
+    std::fs::write(&file, HELLO)?;
+    Ok(Fixture {
+        _dir: dir,
+        log: root.join("lsp.log"),
+        script,
+        file,
+        root,
+    })
+}
 
-docs = {{}}
-
-
-def log(msg):
-    with open(LOG, "a") as f:
-        f.write(msg + "\n")
-
-
-def send(payload):
-    body = json.dumps(payload).encode()
-    fout.write(b"Content-Length: %d\r\n\r\n" % len(body) + body)
-
-
-def read_message():
-    length = 0
-    while True:
-        line = fin.readline()
-        if not line:
-            return None
-        line = line.strip()
-        if not line:
-            break
-        key, _, value = line.decode().partition(":")
-        if key.strip().lower() == "content-length":
-            length = int(value.strip())
-    if length <= 0:
-        return None
-    body = b""
-    while len(body) < length:
-        chunk = fin.read(length - len(body))
-        if not chunk:
-            return None
-        body += chunk
-    return json.loads(body.decode())
-
-
-def apply_change(text, change):
-    # A change with no range replaces the whole document.
-    if change.get("range") is None:
-        return change["text"]
-    lines = text.split("\n")
-
-    def offset(pos):
-        line = max(0, min(pos["line"], len(lines) - 1))
-        base = sum(len(l) + 1 for l in lines[:line])
-        return base + min(pos["character"], len(lines[line]))
-
-    start = max(0, min(offset(change["range"]["start"]), len(text)))
-    end = max(start, min(offset(change["range"]["end"]), len(text)))
-    return text[:start] + change["text"] + text[end:]
-
-
-def publish(uri):
-    text = docs.get(uri, "")
-    items = []
-    if "{typo}".strip() in text:
-        items = [{{"range": {{"start": {{"line": 0, "character": 0}},
-                            "end": {{"line": 0, "character": 1}}}},
-                  "severity": 1, "message": "typo"}}]
-    send({{"jsonrpc": "2.0", "method": "textDocument/publishDiagnostics",
-          "params": {{"uri": uri, "diagnostics": items}}}})
-    log("PUBLISH errors=%d doc=%s" % (len(items), json.dumps(text)))
-
-
-while True:
-    msg = read_message()
-    if msg is None:
-        break
-    method = msg.get("method")
-    params = msg.get("params") or {{}}
-
-    if method == "initialize":
-        send({{"jsonrpc": "2.0", "id": msg.get("id"), "result": {{"capabilities": {{
-            "hoverProvider": True,
-            "textDocumentSync": {{"change": SYNC, "openClose": True,
-                                 "save": {{"includeText": True}}}}}}}}}})
-    elif method == "textDocument/hover":
-        log("HOVER")
-        send({{"jsonrpc": "2.0", "id": msg.get("id"),
-              "result": {{"contents": {{"kind": "plaintext", "value": HOVER}}}}}})
-    elif method == "shutdown":
-        send({{"jsonrpc": "2.0", "id": msg.get("id"), "result": None}})
-    elif method == "exit":
-        break
-    elif method == "textDocument/didOpen":
-        doc = params["textDocument"]
-        docs[doc["uri"]] = doc["text"]
-        log("DIDOPEN")
-        publish(doc["uri"])
-    elif method == "textDocument/didChange":
-        doc = params["textDocument"]
-        uri = doc["uri"]
-        text = docs.get(uri, "")
-        for change in params.get("contentChanges", []):
-            text = apply_change(text, change)
-        docs[uri] = text
-        log("DIDCHANGE")
-        publish(uri)
-    elif method == "textDocument/didSave":
-        log("DIDSAVE %s" % json.dumps(params.get("text")))
-    elif method == "textDocument/didClose":
-        log("DIDCLOSE")
-    elif msg.get("id") is not None:
-        send({{"jsonrpc": "2.0", "id": msg["id"], "result": None}})
-"#,
-        typo = TYPO,
-    );
-
-    let script_path = dir.join(format!("typo_lsp_sync{sync}.py"));
-    std::fs::write(&script_path, script).expect("write fake server");
-
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let mut perms = std::fs::metadata(&script_path)
-            .expect("script metadata")
-            .permissions();
-        perms.set_mode(0o755);
-        std::fs::set_permissions(&script_path, perms).expect("chmod script");
-    }
-
-    script_path
+/// Rust configured with a server of its own, switched off, so a universal
+/// server is the only one serving the buffer. Configured rather than absent:
+/// the status bar reads a language with nothing configured differently.
+fn disabled_language_server() -> fresh::types::LspLanguageConfig {
+    fresh::types::LspLanguageConfig::Multi(vec![fresh::services::lsp::LspServerConfig {
+        command: "rust-analyzer".to_string(),
+        enabled: false,
+        ..Default::default()
+    }])
 }
 
 /// One server, as `config.lsp.<language>` or `config.universal_lsp.<name>`
-/// declares it.
+/// declares it: it declares `sync` as the change kind it takes, publishes an
+/// error while its copy of the document holds [`TYPO`], and answers hovers
+/// with `hover` — which is how a test tells one server's answers from
+/// another's.
 fn server_config(
     script: &std::path::Path,
     log_file: &std::path::Path,
-) -> fresh::types::LspLanguageConfig {
-    labelled_server_config(script, log_file, "hover")
-}
-
-/// [`server_config`], with the label the server answers hovers with.
-fn labelled_server_config(
-    script: &std::path::Path,
-    log_file: &std::path::Path,
+    sync: u8,
     hover: &str,
 ) -> fresh::types::LspLanguageConfig {
     fresh::types::LspLanguageConfig::Multi(vec![fresh::services::lsp::LspServerConfig {
         command: script.to_string_lossy().to_string(),
-        args: Some(vec![
-            log_file.to_string_lossy().to_string(),
-            hover.to_string(),
-        ]),
+        args: Some(
+            DocumentTracking {
+                sync: Some(sync),
+                hover: Some(hover),
+                error_on: Some(TYPO.trim()),
+            }
+            .args(log_file),
+        ),
         enabled: true,
         auto_start: true,
         ..Default::default()
     }])
 }
 
-/// An editor on its own temporary workspace with one Rust file open,
-/// `config` deciding where its server is declared.
-fn harness_with(
-    dir: &std::path::Path,
+/// An editor on the fixture's workspace with its Rust file open and the
+/// server holding the document, `config` deciding where that server is
+/// declared. Every test starts from here, and from the server having been
+/// told of the document: an edit typed before that is part of the text
+/// `didOpen` carries, which says nothing about what follows it.
+fn editor_on(
+    fixture: &Fixture,
     config: fresh::config::Config,
-    file: &std::path::Path,
 ) -> anyhow::Result<EditorTestHarness> {
     let mut harness =
-        EditorTestHarness::with_config_and_working_dir(120, 30, config, dir.to_path_buf())?;
-    harness.open_file(file)?;
+        EditorTestHarness::with_config_and_working_dir(120, 30, config, fixture.root.clone())?;
+    harness.open_file(&fixture.file)?;
+    let log = fixture.log.clone();
+    harness.wait_until(|_| logged(&log, "DIDOPEN") >= 1)?;
     Ok(harness)
 }
 
@@ -241,24 +145,14 @@ fn harness_with(
 /// control — the same flow for a server that takes ranges, which worked
 /// throughout.
 fn language_server_is_told_of_edits(sync: u8) -> anyhow::Result<()> {
-    let temp_dir = tempfile::tempdir()?;
-    let script = write_typo_server(temp_dir.path(), sync);
-    let log_file = temp_dir.path().join("lsp.log");
-    let test_file = temp_dir.path().join("test.rs");
-    std::fs::write(&test_file, "Hello world\n")?;
-
+    let fx = fixture()?;
     let mut config = fresh::config::Config::default();
-    config
-        .lsp
-        .insert("rust".to_string(), server_config(&script, &log_file));
+    config.lsp.insert(
+        "rust".to_string(),
+        server_config(&fx.script, &fx.log, sync, "hover"),
+    );
 
-    let mut harness = harness_with(temp_dir.path(), config, &test_file)?;
-    harness.wait_until(|_| {
-        std::fs::read_to_string(&log_file)
-            .unwrap_or_default()
-            .contains("DIDOPEN")
-    })?;
-
+    let mut harness = editor_on(&fx, config)?;
     harness.send_key(KeyCode::End, KeyModifiers::NONE)?;
     harness.type_text(TYPO)?;
 
@@ -286,34 +180,18 @@ fn incremental_language_server_is_told_of_edits() -> anyhow::Result<()> {
 /// declares. Before #3970 it was told of neither, so a universal spell
 /// checker never saw a word typed after the file was opened.
 fn universal_server_is_told_of_edits_and_saves(sync: u8) -> anyhow::Result<()> {
-    let temp_dir = tempfile::tempdir()?;
-    let script = write_typo_server(temp_dir.path(), sync);
-    let log_file = temp_dir.path().join("lsp.log");
-    let test_file = temp_dir.path().join("test.rs");
-    std::fs::write(&test_file, "Hello world\n")?;
-
+    let fx = fixture()?;
     let mut config = fresh::config::Config::default();
     // Nothing of its own for Rust: the universal server is the only one.
-    config.lsp.insert(
-        "rust".to_string(),
-        fresh::types::LspLanguageConfig::Multi(vec![fresh::services::lsp::LspServerConfig {
-            command: "rust-analyzer".to_string(),
-            enabled: false,
-            ..Default::default()
-        }]),
-    );
+    config
+        .lsp
+        .insert("rust".to_string(), disabled_language_server());
     config.universal_lsp.insert(
         "typo-checker".to_string(),
-        server_config(&script, &log_file),
+        server_config(&fx.script, &fx.log, sync, "hover"),
     );
 
-    let mut harness = harness_with(temp_dir.path(), config, &test_file)?;
-    harness.wait_until(|_| {
-        std::fs::read_to_string(&log_file)
-            .unwrap_or_default()
-            .contains("DIDOPEN")
-    })?;
-
+    let mut harness = editor_on(&fx, config)?;
     harness.send_key(KeyCode::End, KeyModifiers::NONE)?;
     harness.type_text(TYPO)?;
     harness.wait_until(|h| h.screen_to_string().contains("E:1"))?;
@@ -322,10 +200,7 @@ fn universal_server_is_told_of_edits_and_saves(sync: u8) -> anyhow::Result<()> {
     // reads.
     harness.send_key(KeyCode::Char('s'), KeyModifiers::CONTROL)?;
     harness.wait_until(|_| {
-        std::fs::read_to_string(&log_file)
-            .unwrap_or_default()
-            .lines()
-            .any(|line| line.starts_with("DIDSAVE") && line.contains(TYPO.trim()))
+        saved_text(&fx.log, "test.rs").is_some_and(|text| text.contains(TYPO.trim()))
     })?;
 
     // And the close. A server never told the document went on serving it,
@@ -333,19 +208,14 @@ fn universal_server_is_told_of_edits_and_saves(sync: u8) -> anyhow::Result<()> {
     // reopen was discarded as a duplicate: the copy holding the typo
     // outlived the buffer, and nothing could replace it again.
     run_command(&mut harness, "Close Buffer")?;
-    harness.wait_until(|_| {
-        std::fs::read_to_string(&log_file)
-            .unwrap_or_default()
-            .contains("DIDCLOSE")
-    })?;
-    std::fs::write(&test_file, "Hello world\n")?;
-    harness.open_file(&test_file)?;
+    harness.wait_until(|_| logged(&fx.log, "DIDCLOSE") >= 1)?;
+    std::fs::write(&fx.file, HELLO)?;
+    harness.open_file(&fx.file)?;
 
     // The server's own last word on what it holds. It last reported the
     // text with the typo, so it saying it holds the file's text again is
     // the reopen landing — which only happens once the close did.
-    harness
-        .wait_until(|_| last_published_document(&log_file).as_deref() == Some("Hello world\n"))?;
+    harness.wait_until(|_| server_document(&fx.log).as_deref() == Some(HELLO))?;
     let screen = harness.screen_to_string();
     assert!(
         !screen.contains("E:1"),
@@ -374,32 +244,17 @@ fn incremental_universal_server_is_told_of_edits_and_saves() -> anyhow::Result<(
 #[test]
 #[cfg_attr(target_os = "windows", ignore)] // fake server is a POSIX script
 fn status_bar_reports_a_universal_server_as_running() -> anyhow::Result<()> {
-    let temp_dir = tempfile::tempdir()?;
-    let script = write_typo_server(temp_dir.path(), 2);
-    let log_file = temp_dir.path().join("lsp.log");
-    let test_file = temp_dir.path().join("test.rs");
-    std::fs::write(&test_file, "Hello world\n")?;
-
+    let fx = fixture()?;
     let mut config = fresh::config::Config::default();
-    config.lsp.insert(
-        "rust".to_string(),
-        fresh::types::LspLanguageConfig::Multi(vec![fresh::services::lsp::LspServerConfig {
-            command: "rust-analyzer".to_string(),
-            enabled: false,
-            ..Default::default()
-        }]),
-    );
+    config
+        .lsp
+        .insert("rust".to_string(), disabled_language_server());
     config.universal_lsp.insert(
         "typo-checker".to_string(),
-        server_config(&script, &log_file),
+        server_config(&fx.script, &fx.log, 2, "hover"),
     );
 
-    let mut harness = harness_with(temp_dir.path(), config, &test_file)?;
-    harness.wait_until(|_| {
-        std::fs::read_to_string(&log_file)
-            .unwrap_or_default()
-            .contains("DIDOPEN")
-    })?;
+    let mut harness = editor_on(&fx, config)?;
     harness.wait_until(|h| h.screen_to_string().contains("LSP (on)"))?;
     Ok(())
 }
@@ -416,32 +271,21 @@ fn status_bar_reports_a_universal_server_as_running() -> anyhow::Result<()> {
 #[test]
 #[cfg_attr(target_os = "windows", ignore)] // fake server is a POSIX script
 fn a_workspace_servers_own_server_is_told_of_an_edit_once() -> anyhow::Result<()> {
-    let temp_dir = tempfile::tempdir()?;
-    let script = write_typo_server(temp_dir.path(), 2);
-    let log_file = temp_dir.path().join("lsp.log");
-    let test_file = temp_dir.path().join("test.rs");
-    std::fs::write(&test_file, "Hello world\n")?;
-
+    let fx = fixture()?;
     let mut config = fresh::config::Config::default();
-    config
-        .lsp
-        .insert("rust".to_string(), server_config(&script, &log_file));
+    config.lsp.insert(
+        "rust".to_string(),
+        server_config(&fx.script, &fx.log, 2, "hover"),
+    );
 
-    let mut harness = harness_with(temp_dir.path(), config, &test_file)?;
-    harness.wait_until(|_| {
-        std::fs::read_to_string(&log_file)
-            .unwrap_or_default()
-            .contains("DIDOPEN")
-    })?;
-
+    let mut harness = editor_on(&fx, config)?;
     harness.send_key(KeyCode::End, KeyModifiers::NONE)?;
     harness.type_text(TYPO)?;
 
     // The server's own last word on what it holds: the buffer's text, which
     // is not what the same edits applied twice leave behind.
     let typed = format!("Hello world{TYPO}\n");
-    harness
-        .wait_until(|_| last_published_document(&log_file).as_deref() == Some(typed.as_str()))?;
+    harness.wait_until(|_| server_document(&fx.log).as_deref() == Some(typed.as_str()))?;
     Ok(())
 }
 
@@ -462,27 +306,14 @@ fn a_workspace_servers_own_server_is_told_of_an_edit_once() -> anyhow::Result<()
 #[test]
 #[cfg_attr(target_os = "windows", ignore)] // fake server is a POSIX script
 fn a_shared_buffers_close_reaches_its_server_once() -> anyhow::Result<()> {
-    let temp_dir = tempfile::tempdir()?;
-    let script = write_typo_server(temp_dir.path(), 2);
-    let log_file = temp_dir.path().join("lsp.log");
-    let test_file = temp_dir.path().join("test.rs");
-    std::fs::write(&test_file, "Hello world\n")?;
-
+    let fx = fixture()?;
     let mut config = fresh::config::Config::default();
-    config
-        .lsp
-        .insert("rust".to_string(), server_config(&script, &log_file));
+    config.lsp.insert(
+        "rust".to_string(),
+        server_config(&fx.script, &fx.log, 2, "hover"),
+    );
 
-    let count = |log: &std::path::Path, what: &str| {
-        std::fs::read_to_string(log)
-            .unwrap_or_default()
-            .lines()
-            .filter(|line| *line == what)
-            .count()
-    };
-
-    let mut harness = harness_with(temp_dir.path(), config, &test_file)?;
-    harness.wait_until(|_| count(&log_file, "DIDOPEN") == 1)?;
+    let mut harness = editor_on(&fx, config)?;
 
     // Typing first, so the server is holding a document that is really in
     // step when the close goes out.
@@ -492,11 +323,7 @@ fn a_shared_buffers_close_reaches_its_server_once() -> anyhow::Result<()> {
 
     // Saved, so closing does not stop to ask about unsaved work.
     harness.send_key(KeyCode::Char('s'), KeyModifiers::CONTROL)?;
-    harness.wait_until(|_| {
-        std::fs::read_to_string(&log_file)
-            .unwrap_or_default()
-            .contains("DIDSAVE")
-    })?;
+    harness.wait_until(|_| saved_text(&fx.log, "test.rs").is_some())?;
 
     run_command(&mut harness, "Close Buffer")?;
 
@@ -504,15 +331,14 @@ fn a_shared_buffers_close_reaches_its_server_once() -> anyhow::Result<()> {
     // server is in order: the server logging that open is every close sent
     // before it having been logged too. Waiting for it is what makes the
     // count below mean something.
-    harness.open_file(&test_file)?;
-    harness.wait_until(|_| count(&log_file, "DIDOPEN") >= 2)?;
-    let closes = count(&log_file, "DIDCLOSE");
+    harness.open_file(&fx.file)?;
+    harness.wait_until(|_| logged(&fx.log, "DIDOPEN") >= 2)?;
     assert_eq!(
-        closes,
+        logged(&fx.log, "DIDCLOSE"),
         1,
         "the workspace server closes its own document; this editor must not \
          close it as well.\nLog:\n{}",
-        std::fs::read_to_string(&log_file).unwrap_or_default()
+        std::fs::read_to_string(&fx.log).unwrap_or_default()
     );
     Ok(())
 }
@@ -529,32 +355,21 @@ fn a_shared_buffers_close_reaches_its_server_once() -> anyhow::Result<()> {
 #[test]
 #[cfg_attr(target_os = "windows", ignore)] // fake server is a POSIX script
 fn restarting_a_languages_server_leaves_the_universal_one_serving() -> anyhow::Result<()> {
-    let temp_dir = tempfile::tempdir()?;
-    let script = write_typo_server(temp_dir.path(), 2);
-    let language_log = temp_dir.path().join("language.log");
-    let universal_log = temp_dir.path().join("universal.log");
-    let test_file = temp_dir.path().join("test.rs");
-    std::fs::write(&test_file, "Hello world\n")?;
+    let fx = fixture()?;
+    let universal_log = fx.root.join("universal.log");
 
     let mut config = fresh::config::Config::default();
-    config
-        .lsp
-        .insert("rust".to_string(), server_config(&script, &language_log));
+    config.lsp.insert(
+        "rust".to_string(),
+        server_config(&fx.script, &fx.log, 2, "hover"),
+    );
     config.universal_lsp.insert(
         "typo-checker".to_string(),
-        server_config(&script, &universal_log),
+        server_config(&fx.script, &universal_log, 2, "hover"),
     );
 
-    let opens = |log: &std::path::Path| {
-        std::fs::read_to_string(log)
-            .unwrap_or_default()
-            .lines()
-            .filter(|line| *line == "DIDOPEN")
-            .count()
-    };
-
-    let mut harness = harness_with(temp_dir.path(), config, &test_file)?;
-    harness.wait_until(|_| opens(&language_log) == 1 && opens(&universal_log) == 1)?;
+    let mut harness = editor_on(&fx, config)?;
+    harness.wait_until(|_| logged(&universal_log, "DIDOPEN") == 1)?;
 
     run_command(&mut harness, "Start/Restart LSP Server")?;
 
@@ -564,11 +379,9 @@ fn restarting_a_languages_server_leaves_the_universal_one_serving() -> anyhow::R
     // The same universal server, still holding the document and still being
     // told of the typing.
     let typed = format!("Hello world{TYPO}\n");
-    harness.wait_until(|_| {
-        last_published_document(&universal_log).as_deref() == Some(typed.as_str())
-    })?;
+    harness.wait_until(|_| server_document(&universal_log).as_deref() == Some(typed.as_str()))?;
     assert_eq!(
-        opens(&universal_log),
+        logged(&universal_log, "DIDOPEN"),
         1,
         "the universal server was replaced by a second one.\nLog:\n{}",
         std::fs::read_to_string(&universal_log).unwrap_or_default()
@@ -589,35 +402,33 @@ fn restarting_a_languages_server_leaves_the_universal_one_serving() -> anyhow::R
 #[test]
 #[cfg_attr(target_os = "windows", ignore)] // fake server is a POSIX script
 fn two_servers_from_one_command_each_get_their_capabilities() -> anyhow::Result<()> {
-    let temp_dir = tempfile::tempdir()?;
+    let fx = fixture()?;
     // The same basename in two directories: one display name, two servers.
-    let (first_dir, second_dir) = (temp_dir.path().join("a"), temp_dir.path().join("b"));
+    let (first_dir, second_dir) = (fx.root.join("a"), fx.root.join("b"));
     std::fs::create_dir_all(&first_dir)?;
     std::fs::create_dir_all(&second_dir)?;
-    let first = write_typo_server(&first_dir, 2);
-    let second = write_typo_server(&second_dir, 2);
+    let first = write_document_tracking_server(&first_dir);
+    let second = write_document_tracking_server(&second_dir);
     assert_eq!(first.file_name(), second.file_name(), "one display name");
 
-    let rust_file = temp_dir.path().join("test.rs");
-    let python_file = temp_dir.path().join("test.py");
-    std::fs::write(&rust_file, "Hello world\n")?;
-    std::fs::write(&python_file, "Hello world\n")?;
+    let python_file = fx.root.join("test.py");
+    std::fs::write(&python_file, HELLO)?;
 
+    let rust_log = fx.root.join("rust.log");
     let mut config = fresh::config::Config::default();
     config.lsp.insert(
         "rust".to_string(),
-        labelled_server_config(&first, &temp_dir.path().join("rust.log"), "HOVER-FROM-RUST"),
+        server_config(&first, &rust_log, 2, "HOVER-FROM-RUST"),
     );
     config.lsp.insert(
         "python".to_string(),
-        labelled_server_config(
-            &second,
-            &temp_dir.path().join("python.log"),
-            "HOVER-FROM-PYTHON",
-        ),
+        server_config(&second, &fx.root.join("python.log"), 2, "HOVER-FROM-PYTHON"),
     );
 
-    let mut harness = harness_with(temp_dir.path(), config, &rust_file)?;
+    let mut harness =
+        EditorTestHarness::with_config_and_working_dir(120, 30, config, fx.root.clone())?;
+    harness.open_file(&fx.file)?;
+    harness.wait_until(|_| logged(&rust_log, "DIDOPEN") >= 1)?;
     harness.open_file(&python_file)?;
 
     // Both servers answer hover, so both buffers must get an answer — which
@@ -625,7 +436,7 @@ fn two_servers_from_one_command_each_get_their_capabilities() -> anyhow::Result<
     // the handles were started in, so ask in both.
     for (file, expected) in [
         (&python_file, "HOVER-FROM-PYTHON"),
-        (&rust_file, "HOVER-FROM-RUST"),
+        (&fx.file, "HOVER-FROM-RUST"),
     ] {
         harness.open_file(file)?;
         run_command(&mut harness, "Show Hover Info")?;
