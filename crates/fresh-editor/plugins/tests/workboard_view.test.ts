@@ -3,6 +3,8 @@
  *  card code for every backend. Layout itself is the host's, so nothing
  *  here measures; the one size rule tested is that the plugin hands the
  *  host none. */
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { agentsBoard, type BoardDef, type Card, cardKey, tasksBoard, type WorkboardItem } from "../workboard/model.ts";
 import {
   BOARD_KEY,
@@ -18,6 +20,12 @@ import {
   type ViewInput,
 } from "../workboard/view.ts";
 import { workspaceItem, type WorkspaceLike } from "../workboard/workspaces.ts";
+
+/** The board's words as the editor says them in English: the `en` table of
+ *  `workboard.i18n.json`, with `%{name}` filled in as `editor.t` does. */
+const EN: Record<string, string> = JSON.parse(readFileSync(join(import.meta.dirname, "..", "workboard.i18n.json"), "utf8")).en;
+const t = (key: string, args?: Record<string, string>): string =>
+  (EN[key] ?? key).replace(/%\{(\w+)\}/g, (whole: string, name: string) => args?.[name] ?? whole);
 
 let failures = 0;
 function eq(actual: unknown, expected: unknown, name: string): void {
@@ -44,7 +52,7 @@ function card(name: string, state: WorkspaceLike["agentState"], extra: Partial<W
     title: "",
     ...extra,
   };
-  const item = { ...workspaceItem(ws, question, "local"), project: { id: "repo:api", label: extra.root ? "web" : "api" } };
+  const item = { ...workspaceItem(ws, question, "local", t), project: { id: "repo:api", label: extra.root ? "web" : "api" } };
   return { key: cardKey("workspaces", item.id), source: "workspaces", kind: "running", item, since: 0, pin: null };
 }
 
@@ -62,7 +70,7 @@ const cards = [
 const filing = [{ source: "workspaces", folders: [{ folderId: "f1", name: "Frontend", parent: null, depth: 0 }] }];
 const boards = [{ id: "agents", name: "Agents" }, { id: "tasks", name: "Tasks" }];
 const input = (over: Partial<ViewInput> = {}): ViewInput => ({
-  board: agentsBoard(),
+  board: agentsBoard(t),
   boards,
   lenses: ["inbox", "projects", "folders", "board"],
   lens: "inbox",
@@ -72,6 +80,7 @@ const input = (over: Partial<ViewInput> = {}): ViewInput => ({
   selected: new Map(),
   collapsed: new Set(),
   canAdd: true,
+  t,
   // As the editor names the board's keys (`getKeybindingLabel`).
   keys: {
     workboard_lens_1: "Alt+1", workboard_lens_2: "Alt+2", workboard_lens_3: "Alt+3", workboard_lens_4: "Alt+4",
@@ -186,7 +195,7 @@ const pinned = panelSpec(input({ lens: "board", cards: [{ ...cards[3], pin: "shi
 
 // ── Plain cards: the same card, a task's fields ───────────────────────────
 
-const tb: BoardDef = tasksBoard();
+const tb: BoardDef = tasksBoard(t);
 const now = Date.parse("2026-12-02T12:00:00");
 const taskCards = [
   task("Write notes", "todo", { labels: ["docs", "urgent"], due: "2026-12-01", notes: "draft" }),

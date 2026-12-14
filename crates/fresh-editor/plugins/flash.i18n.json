@@ -1,0 +1,70 @@
+{
+  "ar": {
+    "cmd.jump": "Flash: الانتقال",
+    "cmd.jump_desc": "الانتقال إلى أي تطابق ظاهر في جميع الأجزاء"
+  },
+  "bg": {
+    "cmd.jump": "Flash: Прескачане",
+    "cmd.jump_desc": "Прескачане до всяко видимо съвпадение във всички панели"
+  },
+  "cs": {
+    "cmd.jump": "Flash: Skočit",
+    "cmd.jump_desc": "Skočit na libovolnou viditelnou shodu ve všech rozděleních"
+  },
+  "de": {
+    "cmd.jump": "Flash: Springen",
+    "cmd.jump_desc": "Zu einem beliebigen sichtbaren Treffer in allen Teilungen springen"
+  },
+  "en": {
+    "cmd.jump": "Flash: Jump",
+    "cmd.jump_desc": "Jump to any visible match across every split"
+  },
+  "es": {
+    "cmd.jump": "Flash: Saltar",
+    "cmd.jump_desc": "Saltar a cualquier coincidencia visible en todas las divisiones"
+  },
+  "fr": {
+    "cmd.jump": "Flash : Sauter",
+    "cmd.jump_desc": "Sauter vers n'importe quelle correspondance visible dans toutes les divisions"
+  },
+  "he": {
+    "cmd.jump": "Flash: קפיצה",
+    "cmd.jump_desc": "קפיצה לכל התאמה גלויה בכל החלוניות"
+  },
+  "it": {
+    "cmd.jump": "Flash: Salta",
+    "cmd.jump_desc": "Salta a qualsiasi corrispondenza visibile in tutte le divisioni"
+  },
+  "ja": {
+    "cmd.jump": "Flash: ジャンプ",
+    "cmd.jump_desc": "すべての分割で表示中の任意の一致箇所にジャンプ"
+  },
+  "ko": {
+    "cmd.jump": "Flash: 점프",
+    "cmd.jump_desc": "모든 분할에서 보이는 일치 항목으로 점프"
+  },
+  "pt-BR": {
+    "cmd.jump": "Flash: Saltar",
+    "cmd.jump_desc": "Saltar para qualquer correspondência visível em todas as divisões"
+  },
+  "ru": {
+    "cmd.jump": "Flash: Перейти",
+    "cmd.jump_desc": "Перейти к любому видимому совпадению во всех разделениях"
+  },
+  "th": {
+    "cmd.jump": "Flash: กระโดด",
+    "cmd.jump_desc": "กระโดดไปยังรายการที่ตรงกันที่มองเห็นได้ในทุกการแบ่ง"
+  },
+  "uk": {
+    "cmd.jump": "Flash: Перейти",
+    "cmd.jump_desc": "Перейти до будь-якого видимого збігу в усіх розділеннях"
+  },
+  "vi": {
+    "cmd.jump": "Flash: Nhảy",
+    "cmd.jump_desc": "Nhảy đến bất kỳ kết quả khớp nào đang hiển thị trên mọi vùng chia màn hình"
+  },
+  "zh-CN": {
+    "cmd.jump": "Flash: 跳转",
+    "cmd.jump_desc": "跳转到所有分割中任意可见的匹配项"
+  }
+}

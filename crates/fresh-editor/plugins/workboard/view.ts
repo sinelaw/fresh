@@ -64,6 +64,7 @@ import {
   type Slot,
   type SourceFolders,
   stateOf,
+  type Translate,
 } from "./model.ts";
 
 /** The glyph and colour for each state — the Orchestrator dock's own, so a
@@ -268,49 +269,49 @@ function heading(text: string): WidgetSpec {
   return label([{ text: ` ${text}`, style: { bold: true, fg: ACCENT } }]);
 }
 
-export function pageSpec(page: PageView): WidgetSpec {
+export function pageSpec(page: PageView, t: Translate): WidgetSpec {
   const K = PAGE_KEYS;
   switch (page.kind) {
     case "card":
       return col(
-        heading(page.isNew ? "New card" : "Edit card"),
+        heading(page.isNew ? t("page.new_card") : t("page.edit_card")),
         spacer(0),
-        text({ key: K.cardTitle, label: "Title", labelWidth: FORM_LABEL, value: page.title, fullWidth: true }),
+        text({ key: K.cardTitle, label: t("field.title"), labelWidth: FORM_LABEL, value: page.title, fullWidth: true }),
         text({
           key: K.cardLabels,
-          label: "Labels",
+          label: t("field.labels"),
           labelWidth: FORM_LABEL,
           value: page.labels,
-          placeholder: "comma-separated, e.g. bug, urgent",
+          placeholder: t("field.labels_placeholder"),
           fullWidth: true,
         }),
         text({
           key: K.cardDue,
-          label: "Due",
+          label: t("field.due"),
           labelWidth: FORM_LABEL,
           value: page.due,
           placeholder: "YYYY-MM-DD",
           fieldWidth: 12,
         }),
-        dropdown(page.columns, { key: K.cardColumn, label: "Column", labelWidth: FORM_LABEL, selectedIndex: page.column }),
+        dropdown(page.columns, { key: K.cardColumn, label: t("field.column"), labelWidth: FORM_LABEL, selectedIndex: page.column }),
         // Framed: an empty multi-line field is otherwise blank rows.
         labeledSection({
-          label: "Notes",
-          child: textArea({ key: K.cardNotes, value: page.notes, rows: 8, fullWidth: true, placeholder: "Anything worth keeping with the card" }),
+          label: t("field.notes"),
+          child: textArea({ key: K.cardNotes, value: page.notes, rows: 8, fullWidth: true, placeholder: t("field.notes_placeholder") }),
         }),
         ...errorLine(page.error),
         spacer(0),
         formButtons(
-          button("Save", { key: K.cardSave, intent: "primary" }),
-          button("Cancel", { key: K.cardCancel }),
-          ...(page.isNew ? [] : [button("Delete", { key: K.cardDelete, intent: "danger" })]),
+          button(t("button.save"), { key: K.cardSave, intent: "primary" }),
+          button(t("button.cancel"), { key: K.cardCancel }),
+          ...(page.isNew ? [] : [button(t("button.delete"), { key: K.cardDelete, intent: "danger" })]),
         ),
         flexSpacer(),
       );
     case "columns":
       return col(
-        heading(`Columns of ${page.board}`),
-        row(spacer(1), label("Rename a column in place; ↑ ↓ reorder; ✕ removes it (its cards move to the first column).", {
+        heading(t("page.columns_of", { board: page.board })),
+        row(spacer(1), label(t("page.columns_help"), {
           style: { fg: DIM },
           wrap: true,
         })),
@@ -318,7 +319,7 @@ export function pageSpec(page: PageView): WidgetSpec {
         ...page.rows.map((r, i) =>
           row(
             spacer(1),
-            text({ key: `${K.colName}${r.id}`, value: r.name, fieldWidth: 28, placeholder: "Column name" }),
+            text({ key: `${K.colName}${r.id}`, value: r.name, fieldWidth: 28, placeholder: t("field.column_name_placeholder") }),
             spacer(1),
             button("↑", { key: `${K.colUp}${r.id}`, disabled: i === 0 }),
             spacer(1),
@@ -327,37 +328,47 @@ export function pageSpec(page: PageView): WidgetSpec {
             button("✕", { key: `${K.colDelete}${r.id}`, disabled: page.rows.length === 1, intent: "danger" }),
           )
         ),
-        row(spacer(1), button("+ Add column", { key: K.colAdd, disabled: page.rows.length >= MAX_COLUMNS })),
+        row(spacer(1), button(t("button.add_column"), { key: K.colAdd, disabled: page.rows.length >= MAX_COLUMNS })),
         ...errorLine(page.error),
         spacer(0),
-        formButtons(button("Save", { key: K.colsSave, intent: "primary" }), button("Cancel", { key: K.colsCancel })),
+        formButtons(
+          button(t("button.save"), { key: K.colsSave, intent: "primary" }),
+          button(t("button.cancel"), { key: K.colsCancel }),
+        ),
         flexSpacer(),
       );
     case "board":
       return col(
-        heading(page.isNew ? "New board" : "Board settings"),
+        heading(page.isNew ? t("page.new_board") : t("page.board_settings")),
         spacer(0),
-        text({ key: K.boardName, label: "Name", labelWidth: FORM_LABEL, value: page.name, fieldWidth: 32, placeholder: "Board name" }),
+        text({
+          key: K.boardName,
+          label: t("field.name"),
+          labelWidth: FORM_LABEL,
+          value: page.name,
+          fieldWidth: 32,
+          placeholder: t("field.board_name_placeholder"),
+        }),
         spacer(0),
-        row(spacer(1), label("Show cards from:", { style: { fg: DIM } })),
+        row(spacer(1), label(t("page.show_cards_from"), { style: { fg: DIM } })),
         ...page.sources.map((s) => row(spacer(2), toggle(s.on, s.label, { key: `${K.boardSource}${s.id}` }))),
         ...errorLine(page.error),
         spacer(0),
         formButtons(
-          button(page.isNew ? "Create" : "Save", { key: K.boardSave, intent: "primary" }),
-          button("Cancel", { key: K.boardCancel }),
-          ...(page.canDelete ? [button("Delete board", { key: K.boardDelete, intent: "danger" })] : []),
+          button(page.isNew ? t("button.create") : t("button.save"), { key: K.boardSave, intent: "primary" }),
+          button(t("button.cancel"), { key: K.boardCancel }),
+          ...(page.canDelete ? [button(t("button.delete_board"), { key: K.boardDelete, intent: "danger" })] : []),
         ),
         flexSpacer(),
       );
   }
 }
 
-export function pageHints(page: PageView): HintEntry[] {
+export function pageHints(page: PageView, t: Translate): HintEntry[] {
   return [
-    { keys: "Tab", label: "next field" },
-    { keys: "C-s", label: page.kind === "board" && page.isNew ? "create" : "save" },
-    { keys: "Esc", label: "back to the board" },
+    { keys: "Tab", label: t("hint.next_field") },
+    { keys: "C-s", label: page.kind === "board" && page.isNew ? t("hint.create") : t("hint.save") },
+    { keys: "Esc", label: t("hint.back") },
   ];
 }
 
@@ -406,6 +417,9 @@ export interface ViewInput {
    *  editor says it (`editor.getKeybindingLabel`, by command name): a
    *  rebound key shows as bound, and a command with no key says none. */
   keys?: Readonly<Record<string, string>>;
+  /** Words every label in the user's language (`editor.t`, as the plugin
+   *  hands it in; the unit tests pass the `en` table's). */
+  t: Translate;
 }
 
 /** The key the user presses for `command`, as the editor names it; ""
@@ -465,7 +479,7 @@ export function headerSpec(input: ViewInput, icons: Icons = PLAIN_ICONS): Widget
       spacer(1),
       label([
         { text: input.board.name, style: { bold: true } },
-        { text: "  — save or cancel to go back to the board", style: { fg: DIM } },
+        { text: `  — ${input.t("header.page_note")}`, style: { fg: DIM } },
       ]),
       flexSpacer(),
     );
@@ -474,7 +488,7 @@ export function headerSpec(input: ViewInput, icons: Icons = PLAIN_ICONS): Widget
   // How much of the header fits: on a narrow screen the chords go first
   // (the hints say them too), then the tabs' icons. A board name is cut to
   // `NAME_MAX`, so one long name does not push everything off the edge.
-  const names = [...input.boards.map((b) => clip(b.name, NAME_MAX)), "+ New board…"];
+  const names = [...input.boards.map((b) => clip(b.name, NAME_MAX)), input.t("header.new_board")];
   const fit = headerFit(input, icons, names);
   // The row starts with a plain cell: a row takes its ground from its
   // first child.
@@ -492,7 +506,7 @@ export function headerSpec(input: ViewInput, icons: Icons = PLAIN_ICONS): Widget
       tabs(
         input.lenses.map((id, i) => {
           const hint = fit.chords ? keyOf(input, LENS_COMMANDS[i] ?? "") : "";
-          return { label: lensText(id, fit, icons), ...(hint ? { hint } : {}) };
+          return { label: lensText(id, fit, icons, input.t), ...(hint ? { hint } : {}) };
         }),
         { key: LENS_TABS_KEY, selectedIndex: input.lenses.indexOf(input.lens) },
       ),
@@ -519,8 +533,11 @@ export function headerSpec(input: ViewInput, icons: Icons = PLAIN_ICONS): Widget
   };
   // Narrower still, the tools go: their keys stay in the hints.
   if (fit.tools) {
-    if (input.canAdd) parts.push(...tool(TOOL_COMMANDS.add, "+ Card", ADD_KEY));
-    parts.push(...tool(TOOL_COMMANDS.columns, "Columns", COLUMNS_KEY), ...tool(TOOL_COMMANDS.board, "Board…", BOARD_EDIT_KEY));
+    if (input.canAdd) parts.push(...tool(TOOL_COMMANDS.add, input.t("header.add_card"), ADD_KEY));
+    parts.push(
+      ...tool(TOOL_COMMANDS.columns, input.t("header.columns"), COLUMNS_KEY),
+      ...tool(TOOL_COMMANDS.board, input.t("header.board"), BOARD_EDIT_KEY),
+    );
   }
   // The controls wrap as a group where the host lays them out narrower
   // than they are (the browser's panel); the counts stay at the right end.
@@ -531,7 +548,11 @@ export function headerSpec(input: ViewInput, icons: Icons = PLAIN_ICONS): Widget
 /** The counts of what needs you, for the header's right end. */
 function countsOf(input: ViewInput, icons: Icons): StyledSegment[] {
   const counts: StyledSegment[] = [];
-  const words: Partial<Record<AgentState, string>> = { blocked: "waiting", done: "to review", working: "working" };
+  const words: Partial<Record<AgentState, string>> = {
+    blocked: input.t("count.waiting"),
+    done: input.t("count.review"),
+    working: input.t("count.working"),
+  };
   for (const st of ["blocked", "done", "working"] as AgentState[]) {
     const n = input.cards.filter((c) => stateOf(c) === st).length;
     if (n === 0) continue;
@@ -545,8 +566,8 @@ function countsOf(input: ViewInput, icons: Icons): StyledSegment[] {
 }
 
 /** What lens `id`'s tab says, as much of the header as fits. */
-function lensText(id: LensId, fit: HeaderFit, icons: Icons): string {
-  const name = LENSES.find((x) => x.id === id)!.label;
+function lensText(id: LensId, fit: HeaderFit, icons: Icons, t: Translate): string {
+  const name = t(`lens.${id}`);
   return fit.icons ? withIcon(icons.lens[id], name) : name;
 }
 
@@ -600,13 +621,13 @@ export function headerFit(input: ViewInput, icons: Icons, names: string[]): Head
     if (input.lenses.length > 1) {
       // A tab: its caps and the cell inside each, its key, its name; one
       // cell between tabs.
-      input.lenses.forEach((id, i) => { n += 4 + key(LENS_COMMANDS[i] ?? "") + cells(lensText(id, fit, icons)) + 1; });
+      input.lenses.forEach((id, i) => { n += 4 + key(LENS_COMMANDS[i] ?? "") + cells(lensText(id, fit, icons, input.t)) + 1; });
     }
     if (fit.tools) {
       const tools: Array<[string, string]> = [
-        ...(input.canAdd ? [[TOOL_COMMANDS.add, "+ Card"] as [string, string]] : []),
-        [TOOL_COMMANDS.columns, "Columns"],
-        [TOOL_COMMANDS.board, "Board…"],
+        ...(input.canAdd ? [[TOOL_COMMANDS.add, input.t("header.add_card")] as [string, string]] : []),
+        [TOOL_COMMANDS.columns, input.t("header.columns")],
+        [TOOL_COMMANDS.board, input.t("header.board")],
       ];
       for (const [command, text] of tools) n += 2 + key(command) + cells(text);
     }
@@ -664,12 +685,12 @@ export function listSpec(lens: LensId, groups: readonly Group[], input: ViewInpu
             // cards; the open card's in the accent.
             { text: card.item.title, style: card.item.active ? { fg: ACCENT } : {} },
             { text: statusText(card), style: { fg: alarming(card) ? ALARM : DIM } },
-            { text: withIcon(icons.project, projectOf(card.item)), style: { fg: DIM } },
+            { text: withIcon(icons.project, projectOf(card.item, input.t)), style: { fg: DIM } },
             {
               text: [branch ? withIcon(icons.branch, branch) : "", changes].filter(Boolean).join("  "),
               style: { fg: DIM },
             },
-            { text: formatAge(cardAge(card, input.now)), style: { fg: DIM } },
+            { text: formatAge(cardAge(card, input.now), input.t), style: { fg: DIM } },
           ],
         }),
       );
@@ -689,11 +710,11 @@ export function listSpec(lens: LensId, groups: readonly Group[], input: ViewInpu
     wheelStep: 1,
     columns: [
       { title: "", maxWidth: 1 },
-      { title: "Name" },
-      { title: "Status" },
-      { title: "Project" },
-      { title: "Branch" },
-      { title: "For", maxWidth: 4 },
+      { title: input.t("table.name") },
+      { title: input.t("table.status") },
+      { title: input.t("table.project") },
+      { title: input.t("table.branch") },
+      { title: input.t("table.for"), maxWidth: 4 },
     ],
   });
 }
@@ -723,7 +744,7 @@ export function cardLines(card: Card, input: ViewInput): { primary: TextProperty
   ];
   // A plain card's age is how long ago it was made or moved: of little
   // use on a to-do list, so it says nothing.
-  const age = isAgentCard(card) ? formatAge(cardAge(card, input.now)) : "";
+  const age = isAgentCard(card) ? formatAge(cardAge(card, input.now), input.t) : "";
   const primary = splitRow(left, age ? [{ text: `${age} `, style: { fg: DIM } }] : []);
 
   // The due date leads the second line, so the first is the title's (a
@@ -731,7 +752,7 @@ export function cardLines(card: Card, input: ViewInput): { primary: TextProperty
   // what runs out of room is the last label, not the date.
   let due: StyledSegment | null = null;
   if (item.due) {
-    const d = dueText(item.due, input.now);
+    const d = dueText(item.due, input.now, input.t);
     const fg = d.tone === "overdue" ? ALARM : d.tone === "soon" ? STATE_MARK.working.fg : DIM;
     due = { text: d.text, style: { fg, bold: d.tone !== "later" } };
   }
@@ -756,7 +777,7 @@ export function cardLines(card: Card, input: ViewInput): { primary: TextProperty
     second = splitRow(chips, notes);
   } else {
     const where: StyledSegment[] = [{ text: "   " }];
-    if (isAgentCard(card)) where.push({ text: withIcon(icons.project, projectOf(item)), style: { fg: DIM } });
+    if (isAgentCard(card)) where.push({ text: withIcon(icons.project, projectOf(item, input.t)), style: { fg: DIM } });
     const detail = detailOf(card);
     if (detail) {
       if (where.length > 1) where.push({ text: icons.branch ? "  " : " · ", style: { fg: DIM } });
@@ -808,7 +829,11 @@ export function boardSpec(groups: readonly Group[], input: ViewInput): WidgetSpe
   });
 }
 
-export function hints(lens: LensId, input: Pick<ViewInput, "lenses" | "canAdd" | "focused" | "cards" | "keys">): HintEntry[] {
+export function hints(
+  lens: LensId,
+  input: Pick<ViewInput, "lenses" | "canAdd" | "focused" | "cards" | "keys" | "t">,
+): HintEntry[] {
+  const t = input.t;
   const card = input.focused ?? null;
   const any = input.cards.length > 0;
   // Each with how much it is worth keeping on a narrow screen — the bar
@@ -817,41 +842,44 @@ export function hints(lens: LensId, input: Pick<ViewInput, "lenses" | "canAdd" |
   const all: HintEntry[] = [];
   const add = (keys: string, label: string, priority?: number) =>
     all.push(priority === undefined ? { keys, label } : { keys, label, priority });
-  if (any) add("Enter", "open", 9);
+  if (any) add("Enter", t("hint.open"), 9);
   // A command's key, as the editor names it; a command with none is not
   // hinted.
   const key = (command: string, label: string, priority?: number) => {
     const k = keyOf(input, command);
     if (k) add(k, label, priority);
   };
-  if (input.canAdd) key(TOOL_COMMANDS.add, "add", 8);
-  if (card?.deletable) key("workboard_delete_card", "delete", 6);
-  if (card?.pinned) key("workboard_unpin", "unpin", 6);
+  if (input.canAdd) key(TOOL_COMMANDS.add, t("hint.add"), 8);
+  if (card?.deletable) key("workboard_delete_card", t("hint.delete"), 6);
+  if (card?.pinned) key("workboard_unpin", t("hint.unpin"), 6);
   if (input.lenses.length > 1) {
-    key("workboard_select_next_waiting", "next waiting", 3);
+    key("workboard_select_next_waiting", t("hint.next_waiting"), 3);
     // Each tab says its own key; Tab steps through them.
-    add("Tab", "lens", 5);
+    add("Tab", t("hint.lens"), 5);
   }
-  if (lens === "board" && any) add("drag/Shift+←↑↓→", "move", 4);
-  if (lens !== "board" && any) add("←/→", "fold", 2);
-  if (lens === "folders") add("drag", "file in folder", 2);
+  // "drag" is a word, not a key: it is translated, the keys are not.
+  if (lens === "board" && any) add(`${t("hint.drag")}/Shift+←↑↓→`, t("hint.move"), 4);
+  if (lens !== "board" && any) add("←/→", t("hint.fold"), 2);
+  if (lens === "folders") add(t("hint.drag"), t("hint.file"), 2);
   // Pairs share an entry, as one key's two halves: the bar is narrow.
   const pair = (a: string, b: string, label: string, priority: number) => {
     const ks = [keyOf(input, a), keyOf(input, b)].filter((k) => k !== "");
     if (ks.length > 0) add(ks.join("/"), label, priority);
   };
-  pair(TOOL_COMMANDS.columns, TOOL_COMMANDS.board, "columns/board", 5);
-  pair("workboard_prev_board", "workboard_next_board", "boards", 4);
-  add("Esc", "close");
+  pair(TOOL_COMMANDS.columns, TOOL_COMMANDS.board, t("hint.columns_board"), 5);
+  pair("workboard_prev_board", "workboard_next_board", t("hint.boards"), 4);
+  add("Esc", t("hint.close"));
   return all;
 }
 
 /** The confirmation dialog's keys, while one is up over the board. */
-export const ASKING_HINTS: HintEntry[] = [
-  { keys: "Tab/←→", label: "choose" },
-  { keys: "Enter", label: "confirm" },
-  { keys: "Esc", label: "cancel" },
-];
+export function askingHints(t: Translate): HintEntry[] {
+  return [
+    { keys: "Tab/←→", label: t("hint.choose") },
+    { keys: "Enter", label: t("hint.confirm") },
+    { keys: "Esc", label: t("hint.cancel") },
+  ];
+}
 
 /** The whole panel. */
 export function panelSpec(input: ViewInput): WidgetSpec {
@@ -862,18 +890,18 @@ export function panelSpec(input: ViewInput): WidgetSpec {
     return col(
       headerSpec(input, icons),
       divider({ style: { fg: RULE } }),
-      pageSpec(input.page),
+      pageSpec(input.page, input.t),
       ...notice,
       divider({ style: { fg: RULE } }),
-      hintBar(input.asking ? ASKING_HINTS : pageHints(input.page)),
+      hintBar(input.asking ? askingHints(input.t) : pageHints(input.page, input.t)),
     );
   }
-  const groups = groupsFor(input.lens, input.cards, input.board, input.filing);
+  const groups = groupsFor(input.lens, input.cards, input.board, input.filing, input.t);
   // The Board always shows its columns — they are where a first card goes.
   // A list lens with nothing to list says so.
   const empty = input.lens !== "board" && groups.every((g) => g.cards.length === 0);
   const body = empty
-    ? row(spacer(1), label("Nothing here yet.", { style: { fg: DIM } }))
+    ? row(spacer(1), label(input.t("empty"), { style: { fg: DIM } }))
     : input.lens === "board"
     ? boardSpec(groups, input)
     : listSpec(input.lens, groups, input);
@@ -887,7 +915,7 @@ export function panelSpec(input: ViewInput): WidgetSpec {
     ...filler,
     ...notice,
     divider({ style: { fg: RULE } }),
-    hintBar(input.asking ? ASKING_HINTS : hints(input.lens, input)),
+    hintBar(input.asking ? askingHints(input.t) : hints(input.lens, input)),
   );
 }
 

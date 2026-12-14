@@ -2,6 +2,8 @@
  *  workspaces and tasks backends (`workboard/workspaces.ts`,
  *  `workboard/tasks.ts`): sorting, grouping, placement on a board's own
  *  columns, saved state, and a task's fields. */
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { shellQuote, windowsQuote } from "../lib/open_outside.ts";
 import {
   agentsBoard,
@@ -52,6 +54,12 @@ import {
 } from "../workboard/tasks.ts";
 import { workspaceItem, type WorkspaceLike } from "../workboard/workspaces.ts";
 
+/** The board's words as the editor says them in English: the `en` table of
+ *  `workboard.i18n.json`, with `%{name}` filled in as `editor.t` does. */
+const EN: Record<string, string> = JSON.parse(readFileSync(join(import.meta.dirname, "..", "workboard.i18n.json"), "utf8")).en;
+const t = (key: string, args?: Record<string, string>): string =>
+  (EN[key] ?? key).replace(/%\{(\w+)\}/g, (whole: string, name: string) => args?.[name] ?? whole);
+
 let failures = 0;
 function eq(actual: unknown, expected: unknown, name: string): void {
   const a = JSON.stringify(actual);
@@ -92,11 +100,11 @@ function card(
 
 /** A workspace's card, as the workspaces backend lists it. */
 function wcard(w: WorkspaceLike, since = 0, pin: string | null = null, question: string | null = null): Card {
-  return card("workspaces", "running", workspaceItem(w, question, "local"), since, pin);
+  return card("workspaces", "running", workspaceItem(w, question, "local", t), since, pin);
 }
 
 const names = (cs: Card[]) => cs.map((c) => c.item.title);
-const agents: BoardDef = agentsBoard();
+const agents: BoardDef = agentsBoard(t);
 
 // ── Inbox ──────────────────────────────────────────────────────────────────
 
@@ -108,18 +116,18 @@ const bill = wcard(ws("billing-ui", "working"), 5);
 const blog = wcard(ws("blog-post", "idle"), 1);
 const all = [rate, login, tabs, lsp, bill, blog];
 
-const inbox = inboxGroups(all);
+const inbox = inboxGroups(all, t);
 eq(inbox.map((g) => g.id), ["needs", "review", "working", "parked"], "inbox: sections in the order they need you");
 eq(names(inbox[0].cards), ["login-fix", "rate-limit"], "inbox: the agent that has waited longest comes first");
 eq(names(inbox[2].cards), ["lsp-cache", "billing-ui"], "inbox: working keeps the backend's order");
-eq(inboxGroups([lsp]).map((g) => g.id), ["working"], "inbox: empty sections are left out");
+eq(inboxGroups([lsp], t).map((g) => g.id), ["working"], "inbox: empty sections are left out");
 // The Orchestrator reports a pending row's agent state as "idle"; the phase
 // is what says where it stands.
 const pending = (phase: "creating" | "error" | "paused") =>
   wcard(ws(`p-${phase}`, "idle", { kind: "pending", pending: { phase, message: "x" } }));
-eq(inboxGroups([pending("creating")]).map((g) => g.id), ["working"], "inbox: a workspace being created counts as working");
-eq(inboxGroups([pending("error")]).map((g) => g.id), ["needs"], "inbox: a failed create needs you (retry or dismiss)");
-eq(inboxGroups([pending("paused")]).map((g) => g.id), ["parked"], "inbox: a paused create is parked");
+eq(inboxGroups([pending("creating")], t).map((g) => g.id), ["working"], "inbox: a workspace being created counts as working");
+eq(inboxGroups([pending("error")], t).map((g) => g.id), ["needs"], "inbox: a failed create needs you (retry or dismiss)");
+eq(inboxGroups([pending("paused")], t).map((g) => g.id), ["parked"], "inbox: a paused create is parked");
 eq(autoColumn(pending("creating"), agents), "working", "board: a create in flight is Working");
 
 // ── Workspaces backend: what a workspace says about itself ────────────────
@@ -137,7 +145,7 @@ eq([wcard(ws("l", "idle")).item.attention, wcard(ws("d", "idle", { kind: "discov
 const web1 = card("x", "running", { id: "w1", title: "w1", state: "idle", cwd: "/r/web" });
 const web2 = card("x", "running", { id: "w2", title: "w2", state: "blocked", cwd: "/r/web" });
 const api1 = card("x", "running", { id: "a1", title: "a1", state: "idle", cwd: "/r/api" });
-const projects = projectGroups([api1, web1, web2]);
+const projects = projectGroups([api1, web1, web2], t);
 eq(projects.map((g) => g.label), ["api", "web"], "projects: one group per directory until resolved, alphabetical");
 eq(names(projects[1].cards), ["w2", "w1"], "projects: each group sorted by urgency");
 
@@ -147,15 +155,15 @@ const cloneB = card("x", "running", { id: "cb", title: "feature-b", state: "idle
 const other = card("x", "running", { id: "o", title: "x", state: "idle", project: { id: "repo:github.com/other/api", label: "other/api" } });
 const notes = card("x", "running", { id: "n", title: "y", state: "idle", cwd: "/home/me/notes" });
 eq(
-  projectGroups([cloneA, cloneB, other, notes]).map((g) => [g.label, g.cards.length]),
+  projectGroups([cloneA, cloneB, other, notes], t).map((g) => [g.label, g.cards.length]),
   [["acme/api", 2], ["notes", 1], ["other/api", 1]],
   "projects: clones share an identity, wherever they sit",
 );
 const twinA = card("x", "running", { id: "ta", title: "ta", state: "idle", project: { id: "root:/a/app", label: "app" } });
 const twinB = card("x", "running", { id: "tb", title: "tb", state: "idle", project: { id: "root:/b/app", label: "app" } });
-eq(projectGroups([twinA, twinB]).map((g) => g.label), ["/a/app", "/b/app"], "projects: two that read the same are told apart");
+eq(projectGroups([twinA, twinB], t).map((g) => g.label), ["/a/app", "/b/app"], "projects: two that read the same are told apart");
 const nowhere = card("x", "running", { id: "nw", title: "nowhere", state: "idle" });
-eq(projectGroups([nowhere, web1, api1]).map((g) => g.label), ["api", "web", "No directory"], "projects: agents with no directory come last");
+eq(projectGroups([nowhere, web1, api1], t).map((g) => g.label), ["api", "web", "No directory"], "projects: agents with no directory come last");
 
 // ── Folders ────────────────────────────────────────────────────────────────
 
@@ -168,7 +176,7 @@ const filing = [{ source: "workspaces", folders }];
 const inBilling = wcard(ws("inv", "working", { folderId: "f2" }));
 const inWork = wcard(ws("ops", "idle", { folderId: "f1" }));
 const lost = wcard(ws("old", "idle", { folderId: "gone" }));
-const fg = folderGroups([inBilling, rate, inWork, lost], filing);
+const fg = folderGroups([inBilling, rate, inWork, lost], filing, t);
 eq(fg.map((g) => g.label), ["Not in a folder", "Work", "Work / Billing", "Empty"], "folders: unfiled first, as the dock lists them, then the backend's order, full names, an empty folder listed as somewhere to drop");
 eq(fg[3].cards.length, 0, "folders: the empty folder has no cards");
 eq(names(fg[0].cards), ["rate-limit", "old"], "folders: unfiled and unknown folders land together");
@@ -193,7 +201,7 @@ eq(names(cols[1].cards), ["rate-limit"], "board: the pinned card left its automa
 eq(columnOf({ ...pinned, pin: "gone" }, agents), "needs", "board: a pin to a column that is gone is ignored");
 
 // A board whose columns claim nothing: every card in the first column.
-const plain: BoardDef = { ...tasksBoard(), columns: [{ id: "a", name: "A" }, { id: "b", name: "B" }] };
+const plain: BoardDef = { ...tasksBoard(t), columns: [{ id: "a", name: "A" }, { id: "b", name: "B" }] };
 eq(columnOf(rate, plain), "a", "board: with no column for its state, the first column");
 
 const movable = wcard(ws("m", "working"));
@@ -255,7 +263,7 @@ const item = taskItem(t0.tasks[0]);
 eq([item.state, item.column, item.board, item.labels, item.due], [undefined, "todo", "tasks", ["docs"], "2026-12-05"], "task: a plain card, kept in its column, on its board");
 const task = (id: string, column: string, due?: string) =>
   card("tasks", "tasks", { id, title: id, column, board: "tasks", ...(due ? { due } : {}) });
-const tb = tasksBoard();
+const tb = tasksBoard(t);
 const tcols = boardColumns([task("later", "todo", "2026-12-20"), task("undated", "todo"), task("soon", "todo", "2026-12-03"), task("wip", "doing")], tb);
 eq(tcols.map((c) => names(c.cards)), [["soon", "later", "undated"], ["wip"], []], "board: plain cards in their own columns, soonest due first");
 {
@@ -265,9 +273,9 @@ eq(tcols.map((c) => names(c.cards)), [["soon", "later", "undated"], ["wip"], []]
   eq(names(cols[0].cards), ["first", "second", "unranked"], "board: the user's order first, whatever is due; cards with none follow");
 }
 eq(columnOf({ ...task("x", "doing"), pin: "done" }, tb), "doing", "board: the column a backend keeps a card in wins over a pin");
-eq(inboxGroups([task("a", "todo")]).length, 0, "inbox: plain cards are not agents");
-eq(projectGroups([task("a", "todo")]).length, 0, "projects: nor here");
-eq(folderGroups([task("a", "todo")], filing).length, 3, "folders: nor here (only the empty folders)");
+eq(inboxGroups([task("a", "todo")], t).length, 0, "inbox: plain cards are not agents");
+eq(projectGroups([task("a", "todo")], t).length, 0, "projects: nor here");
+eq(folderGroups([task("a", "todo")], filing, t).length, 3, "folders: nor here (only the empty folders)");
 
 // ── Boards: what feeds them, which lenses ─────────────────────────────────
 
@@ -283,9 +291,9 @@ eq(lensesFor({ ...agents, sources: ["external"] }, srcs), ["inbox", "projects", 
 
 // ── Beacon and jumping ─────────────────────────────────────────────────────
 
-eq(beaconText(all), "● 2 waiting  ✓ 1 done", "beacon: waiting and done counts");
-eq(beaconText([lsp, blog]), "", "beacon: empty when nothing needs you");
-eq(beaconText([tabs]), "✓ 1 done", "beacon: done alone");
+eq(beaconText(all, t), "● 2 waiting  ✓ 1 done", "beacon: waiting and done counts");
+eq(beaconText([lsp, blog], t), "", "beacon: empty when nothing needs you");
+eq(beaconText([tabs], t), "✓ 1 done", "beacon: done alone");
 
 eq(nextAttention(all)?.item.title, "login-fix", "jump: the longest-waiting agent first");
 const inLogin = wcard(ws("login-fix", "blocked", { active: true }), 100);
@@ -299,14 +307,14 @@ const ext = card("ext", "running", { id: "claude-local/1", title: "fix-ci", stat
 const old1 = card("hist", "history", { id: "a", title: "old", state: "working", cwd: "/home/me/old", updatedAt: 1000 });
 const old2 = card("hist", "history", { id: "b", title: "older", state: "idle", cwd: "/home/me/older", updatedAt: 500 });
 eq(ext.key, "ext:claude-local/1", "source: a card's key names its backend");
-const mixed = inboxGroups([old2, ext, old1, blog]);
+const mixed = inboxGroups([old2, ext, old1, blog], t);
 eq(mixed.map((g) => g.id), ["needs", "parked", "detected"], "inbox: a waiting outside session needs you; history comes last");
 eq(names(mixed[2].cards), ["old", "older"], "inbox: history newest first");
 eq(autoColumn(old1, agents), "backlog", "board: history is parked in the backlog");
 eq(cardAge({ ...old1, since: 9000 }, 10_000), 9000, "age: a found session counts from its last activity");
 eq(cardAge(ext, 10_000), 10_000, "age: a running one from when it entered its state");
-eq(folderGroups([inWork, ext, old1], filing).map((g) => g.label), ["Work", "Work / Billing", "Empty", "Outside the editor"], "folders: agents of backends that do not file have their own group");
-eq(beaconText([ext]), "", "beacon: counts only what is somewhere to jump to");
+eq(folderGroups([inWork, ext, old1], filing, t).map((g) => g.label), ["Work", "Work / Billing", "Empty", "Outside the editor"], "folders: agents of backends that do not file have their own group");
+eq(beaconText([ext], t), "", "beacon: counts only what is somewhere to jump to");
 eq(nextAttention([ext, tabs])?.item.title, "tab-names", "jump: never to a session outside the editor");
 
 const atHome = card("workspaces", "running", { id: "home", title: "home", state: "idle", cwd: "/home/me/old/" });
@@ -340,7 +348,7 @@ const s3 = trackSince(s2, [{ ...lsp, item: { ...lsp.item, state: "blocked" } }],
 eq(s3.get(lsp.key), { state: "blocked", since: 9000 }, "since: a new state restarts the clock");
 eq(trackSince(s3, [], 10000).size, 0, "since: a gone card is forgotten");
 
-eq([formatAge(3000), formatAge(42_000), formatAge(4 * 60_000), formatAge(5 * 3600_000), formatAge(3 * 86400_000)], [
+eq([formatAge(3000, t), formatAge(42_000, t), formatAge(4 * 60_000, t), formatAge(5 * 3600_000, t), formatAge(3 * 86400_000, t)], [
   "<1m",
   "<1m",
   "4m",
@@ -354,7 +362,7 @@ eq(parseLabels(" bug, urgent ,, bug,docs , UI, ui"), ["bug", "urgent", "docs", "
 eq([parseDue(""), parseDue("2026-12-05"), parseDue("2026-02-30"), parseDue("next week")], [{ due: null }, { due: "2026-12-05" }, null, null], "due: a real date, or empty; anything else is refused");
 const noon = Date.parse("2026-12-02T12:00:00");
 eq(
-  ["2026-11-30", "2026-12-01", "2026-12-02", "2026-12-03", "2026-12-25", "2027-12-25"].map((d) => dueText(d, noon)),
+  ["2026-11-30", "2026-12-01", "2026-12-02", "2026-12-03", "2026-12-25", "2027-12-25"].map((d) => dueText(d, noon, t)),
   [
     { text: "2d overdue", tone: "overdue" },
     { text: "due yesterday", tone: "overdue" },
@@ -369,25 +377,25 @@ eq([freshId("To do", []), freshId("To do", ["to-do"]), freshId("!!!", [])], ["to
 
 // ── Saved state ────────────────────────────────────────────────────────────
 
-const fresh = normalizeSaved(undefined);
+const fresh = normalizeSaved(undefined, t);
 eq([fresh.board, fresh.boards.map((b) => b.name)], ["agents", ["Agents", "Tasks"]], "saved: nothing saved yet — an Agents board and a Tasks board");
-const migrated = normalizeSaved({ lens: "board", pins: { "ws-a": "review", "src:external:k": "shipped", b: "nowhere", c: 3 } });
+const migrated = normalizeSaved({ lens: "board", pins: { "ws-a": "review", "src:external:k": "shipped", b: "nowhere", c: 3 } }, t);
 eq(migrated.boards[0].lens, "board", "saved: the old lens is the Agents board's");
 eq(migrated.boards[0].pins, { "workspaces:ws-a": "review", "external:k": "shipped" }, "saved: old pins keyed by their backend now; malformed ones dropped");
-eq(normalizeSaved({ lens: "timeline" }).boards[0].lens, "inbox", "saved: an unknown lens falls back to Inbox");
-const round = normalizeSaved(JSON.parse(JSON.stringify(migrated)));
+eq(normalizeSaved({ lens: "timeline" }, t).boards[0].lens, "inbox", "saved: an unknown lens falls back to Inbox");
+const round = normalizeSaved(JSON.parse(JSON.stringify(migrated)), t);
 eq(round, migrated, "saved: what is saved reads back the same");
 eq(
-  normalizeSaved({ version: 2, board: "nope", boards: [{ id: "x", name: "X", columns: [{ id: "c", name: "C", slot: "bogus" }, { id: "c", name: "dup" }], sources: ["tasks", 3], lens: "folders", pins: { k: "c", j: "gone" } }, { id: "bad" }] }),
+  normalizeSaved({ version: 2, board: "nope", boards: [{ id: "x", name: "X", columns: [{ id: "c", name: "C", slot: "bogus" }, { id: "c", name: "dup" }], sources: ["tasks", 3], lens: "folders", pins: { k: "c", j: "gone" } }, { id: "bad" }] }, t),
   { version: 2, board: "x", boards: [{ id: "x", name: "X", columns: [{ id: "c", name: "C" }], sources: ["tasks"], lens: "folders", pins: { k: "c" }, order: 0 }] },
   "saved: malformed boards, columns, slots and pins are dropped; an unknown current board falls back",
 );
 eq([isLensId("board"), isLensId("nope"), isLensId(undefined)], [true, false, false], "lens: only the four lens ids are lenses");
 eq(fresh.boards.map((b) => b.order), [0, 1], "saved: each board its place, given once");
-eq(normalizeBoard({ ...agentsBoard(), order: 7 })?.order, 7, "saved: a board saved under its own key reads back with its place");
+eq(normalizeBoard({ ...agentsBoard(t), order: 7 })?.order, 7, "saved: a board saved under its own key reads back with its place");
 eq(normalizeBoard({ id: "x" }), null, "saved: a record that is not a board is not one");
 eq(
-  sortBoards([{ ...tasksBoard(), order: 1 }, { ...agentsBoard(), order: 0 }, { ...tasksBoard(), id: "b", order: 1 }]).map((b) => b.id),
+  sortBoards([{ ...tasksBoard(t), order: 1 }, { ...agentsBoard(t), order: 0 }, { ...tasksBoard(t), id: "b", order: 1 }]).map((b) => b.id),
   ["agents", "b", "tasks"],
   "saved: boards in the order they were made, by id where two share a place",
 );
@@ -404,28 +412,28 @@ eq(
     where: "your browser",
     url: "https://chatgpt.com/codex/tasks/t1?x=1&y=2",
     commands: [["xdg-open", "https://chatgpt.com/codex/tasks/t1?x=1&y=2"]],
-  }).split("\n"),
+  }, t).split("\n"),
   ["add CSV export opens in your browser.", "", "Fresh will run:", "  xdg-open 'https://chatgpt.com/codex/tasks/t1?x=1&y=2'"],
   "outside: the command, exactly as it will run; the URL is not repeated",
 );
 eq(
-  outsideOpenText("t", { where: "Windows", commands: [["cmd", "/c", "start", "", "https://x.io/"]] }).split("\n").slice(-2),
+  outsideOpenText("t", { where: "Windows", commands: [["cmd", "/c", "start", "", "https://x.io/"]] }, t).split("\n").slice(-2),
   ["Fresh will run:", "  cmd /c start '' https://x.io/"],
   "outside: an empty argument shown",
 );
 eq(
-  outsideOpenText("t", { where: "an app", url: "app://x" }).split("\n"),
+  outsideOpenText("t", { where: "an app", url: "app://x" }, t).split("\n"),
   ["t opens in an app.", "", "URL:", "  app://x"],
   "outside: a URL no command carries is shown on its own",
 );
-eq(outsideOpenText("t", { where: "an app" }), "t opens in an app.", "outside: nothing more to show, nothing more said");
+eq(outsideOpenText("t", { where: "an app" }, t), "t opens in an app.", "outside: nothing more to show, nothing more said");
 eq(
   [windowsQuote("https://x.io/t?a=1&b=2"), windowsQuote("url.dll,FileProtocolHandler"), windowsQuote("a b"), windowsQuote(""), windowsQuote('say "hi"')],
   ["https://x.io/t?a=1&b=2", "url.dll,FileProtocolHandler", '"a b"', '""', '"say \\"hi\\""'],
   "quote: Windows-style, & left plain (no cmd reads it)",
 );
 eq(
-  outsideOpenText("t", { where: "your browser", quoting: "windows", commands: [["rundll32", "url.dll,FileProtocolHandler", "https://x.io/?a=1&b=2"]] }).split("\n").at(-1),
+  outsideOpenText("t", { where: "your browser", quoting: "windows", commands: [["rundll32", "url.dll,FileProtocolHandler", "https://x.io/?a=1&b=2"]] }, t).split("\n").at(-1),
   "  rundll32 url.dll,FileProtocolHandler https://x.io/?a=1&b=2",
   "outside: on Windows, the command as Windows reads it",
 );

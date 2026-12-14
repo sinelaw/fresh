@@ -596,8 +596,8 @@ async function flashJump(): Promise<void> {
 
 registerHandler("flash_jump", flashJump);
 editor.registerCommand(
-  "Flash: Jump",
-  "Jump to any visible match across every split",
+  "%cmd.jump",
+  "%cmd.jump_desc",
   "flash_jump",
   null,
 );

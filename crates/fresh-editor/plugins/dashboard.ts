@@ -258,12 +258,18 @@ type RegisteredSection = {
      *  carries nothing worth preserving, so a later failure re-renders it at
      *  the current width instead of keeping a row sized for an old panel. */
     drawIsError: boolean;
+    /** Translated heading for built-in sections. Resolved at paint time so a
+     *  locale switch is picked up; third-party sections fall back to their
+     *  upper-cased `name`, which also stays the `removeSection` identifier. */
+    title?: () => string;
 };
 
 /** Heading suffix describing a section's data freshness. */
 function sectionNote(entry: RegisteredSection): string | null {
-    if (!entry.everLanded) return entry.inFlight ? "loading" : null;
-    if (entry.stale) return entry.inFlight ? "stale, refreshing" : "stale";
+    if (!entry.everLanded) return entry.inFlight ? editor.t("note.loading") : null;
+    if (entry.stale) {
+        return entry.inFlight ? editor.t("note.stale_refreshing") : editor.t("note.stale");
+    }
     return null;
 }
 
@@ -319,6 +325,28 @@ function visualWidth(s: string): number {
         const cp = ch.codePointAt(0) ?? 0;
         if (cp === 0) continue;
         if (cp < 0x80) { w += 1; continue; }
+        // Zero-width combining marks and bidi controls (coarse): Thai vowel
+        // and tone marks, Hebrew points, Arabic harakat, LRM/RLM. Translated
+        // panel text uses these, and counting them as a column would pull
+        // the right border in.
+        if (
+            (cp >= 0x0300 && cp <= 0x036f) ||
+            (cp >= 0x0591 && cp <= 0x05bd) ||
+            cp === 0x05bf || cp === 0x05c1 || cp === 0x05c2 ||
+            cp === 0x05c4 || cp === 0x05c5 || cp === 0x05c7 ||
+            (cp >= 0x0610 && cp <= 0x061a) ||
+            (cp >= 0x064b && cp <= 0x065f) ||
+            cp === 0x0670 ||
+            (cp >= 0x06d6 && cp <= 0x06dc) ||
+            (cp >= 0x06df && cp <= 0x06e4) ||
+            cp === 0x06e7 || cp === 0x06e8 ||
+            (cp >= 0x06ea && cp <= 0x06ed) ||
+            cp === 0x0e31 ||
+            (cp >= 0x0e34 && cp <= 0x0e3a) ||
+            (cp >= 0x0e47 && cp <= 0x0e4e) ||
+            (cp >= 0x200b && cp <= 0x200f) ||
+            (cp >= 0xfe00 && cp <= 0xfe0f)
+        ) continue;
         // CJK / wide ranges (coarse).
         if (
             (cp >= 0x1100 && cp <= 0x115f) ||
@@ -343,6 +371,15 @@ function visualWidth(s: string): number {
 function pad(s: string, width: number): string {
     const missing = Math.max(0, width - visualWidth(s));
     return s + " ".repeat(missing);
+}
+
+// Indent + label cell of a "    label     value" row. Labels are translated
+// and may be wider than the English ones, so clip before padding: an
+// overlong label must never shift the value column.
+const KV_INDENT = 4;
+const KV_LABEL = 10;
+function labelCell(label: string): string {
+    return " ".repeat(KV_INDENT) + pad(truncate(label, KV_LABEL), KV_LABEL);
 }
 
 function emit(
@@ -396,15 +433,14 @@ function emptyDraw(): Draw {
 // that replace a whole section's body.
 function statusRowDraw(text: string, fg: string): Draw {
     const d = emptyDraw();
-    const label = pad("status", 10);
-    emit(d, "    " + label, { fg: C.muted });
+    emit(d, labelCell(editor.t("label.status")), { fg: C.muted });
     emit(d, text, { fg });
     newline(d);
     return d;
 }
 
 function loadingDraw(): Draw {
-    return statusRowDraw("loading…", C.muted);
+    return statusRowDraw(editor.t("status.loading"), C.muted);
 }
 
 // ── Section registry + DashboardContext factory ────────────────────────
@@ -418,8 +454,6 @@ function loadingDraw(): Draw {
 // see. The frame renderer still clips — this is cooperation, not trust.
 function makeContext(width: number): { ctx: DashboardContext; draw: Draw } {
     const d = emptyDraw();
-    const KV_LABEL = 10;
-    const KV_INDENT = 4;
     const actionFor = (opts?: DashboardTextOpts): ClickAction | undefined =>
         opts?.onClick
             ? { kind: "callback", fn: opts.onClick }
@@ -430,9 +464,7 @@ function makeContext(width: number): { ctx: DashboardContext; draw: Draw } {
         width,
         kv(label, value, color) {
             const fg = color ? COLOR_KEYS[color] : C.value;
-            emit(d, " ".repeat(KV_INDENT) + pad(truncate(label, KV_LABEL), KV_LABEL), {
-                fg: C.muted,
-            });
+            emit(d, labelCell(label), { fg: C.muted });
             emit(d, truncate(value, Math.max(1, width - KV_INDENT - KV_LABEL)), { fg });
             newline(d);
         },
@@ -472,7 +504,7 @@ function makeContext(width: number): { ctx: DashboardContext; draw: Draw } {
             newline(d);
         },
         error(message) {
-            emit(d, " ".repeat(KV_INDENT) + pad("status", KV_LABEL), { fg: C.muted });
+            emit(d, labelCell(editor.t("label.status")), { fg: C.muted });
             emit(d, truncate(message, Math.max(1, width - KV_INDENT - KV_LABEL)), {
                 fg: C.err,
             });
@@ -490,6 +522,7 @@ function registerSection(
     name: string,
     refresh: SectionRefresh,
     options?: SectionOptions,
+    title?: () => string,
 ): () => void {
     const id = nextSectionId++;
     const entry: RegisteredSection = {
@@ -505,6 +538,7 @@ function registerSection(
         stale: false,
         everLanded: false,
         drawIsError: false,
+        title,
     };
     registeredSections.push(entry);
     // Kick an immediate refresh so the initial frame isn't "loading…"
@@ -608,7 +642,7 @@ async function refreshSection(entry: RegisteredSection, myToken: number) {
                 if (myToken === fetchToken) paint();
             } else {
                 const fallback = makeContext(width);
-                fallback.ctx.error(`timed out after ${entry.timeoutMs}ms`);
+                fallback.ctx.error(editor.t("error.timed_out", { ms: String(entry.timeoutMs) }));
                 land(fallback.draw, false);
             }
             return;
@@ -625,7 +659,7 @@ async function refreshSection(entry: RegisteredSection, myToken: number) {
             return;
         }
         const fallback = makeContext(width);
-        fallback.ctx.error(`failed — ${truncate(String(e), 60)}`);
+        fallback.ctx.error(editor.t("error.failed", { error: truncate(String(e), 60) }));
         land(fallback.draw, false);
     }
 }
@@ -849,14 +883,16 @@ function renderFrame(
     };
 
     for (const entry of registeredSections) {
-        renderSection(entry.name.toUpperCase(), sectionNote(entry), entry.draw);
+        const heading = entry.title ? entry.title() : entry.name.toUpperCase();
+        renderSection(heading, sectionNote(entry), entry.draw);
     }
 
     // Tell the user what the row budget swallowed rather than silently
     // truncating. Costs one of the reserved rows.
     if (clippedRows > 0) {
         rowsLeft = 1;
-        plainRow(`  ${clippedRows} more row${clippedRows === 1 ? "" : "s"} — resize to see`, C.muted);
+        const key = clippedRows === 1 ? "frame.more_rows_one" : "frame.more_rows_other";
+        plainRow("  " + editor.t(key, { count: String(clippedRows) }), C.muted);
     }
 
     // bottom
@@ -1212,12 +1248,12 @@ function formatCurrent(c: WttrCurrent | undefined): string | null {
     if (units === "Metric") {
         temp = c.temp_C ? `${c.temp_C}°C` : "";
         feels = c.FeelsLikeC && c.FeelsLikeC !== c.temp_C
-            ? `feels ${c.FeelsLikeC}°C` : "";
+            ? editor.t("weather.feels", { temp: `${c.FeelsLikeC}°C` }) : "";
         wind = c.windspeedKmph ? `${c.windspeedKmph} km/h` : "";
     } else {
         temp = c.temp_F ? `${c.temp_F}°F` : "";
         feels = c.FeelsLikeF && c.FeelsLikeF !== c.temp_F
-            ? `feels ${c.FeelsLikeF}°F` : "";
+            ? editor.t("weather.feels", { temp: `${c.FeelsLikeF}°F` }) : "";
         wind = c.windspeedMiles ? `${c.windspeedMiles} mph` : "";
     }
 
@@ -1240,11 +1276,11 @@ function formatHour(h: WttrHour | null): string | null {
     if (units === "Metric") {
         temp = h.tempC ? `${h.tempC}°C` : "";
         feels = h.FeelsLikeC && h.FeelsLikeC !== h.tempC
-            ? `feels ${h.FeelsLikeC}°C` : "";
+            ? editor.t("weather.feels", { temp: `${h.FeelsLikeC}°C` }) : "";
     } else {
         temp = h.tempF ? `${h.tempF}°F` : "";
         feels = h.FeelsLikeF && h.FeelsLikeF !== h.tempF
-            ? `feels ${h.FeelsLikeF}°F` : "";
+            ? editor.t("weather.feels", { temp: `${h.FeelsLikeF}°F` }) : "";
     }
 
     const s = [cond, temp, feels]
@@ -1318,18 +1354,18 @@ const weatherRefresh: SectionRefresh = async (ctx) => {
         stdout = res.stdout;
         ok = res.ok;
     } catch {
-        ctx.error("fetch failed");
+        ctx.error(editor.t("weather.fetch_failed"));
         return;
     }
     if (!ok || !stdout.trim()) {
-        ctx.error("offline");
+        ctx.error(editor.t("weather.offline"));
         return;
     }
     let parsed: WttrJ1;
     try {
         parsed = JSON.parse(stdout) as WttrJ1;
     } catch {
-        ctx.error("malformed response");
+        ctx.error(editor.t("error.malformed"));
         return;
     }
     const now = formatCurrent(parsed.current_condition?.[0]);
@@ -1338,9 +1374,9 @@ const weatherRefresh: SectionRefresh = async (ctx) => {
     const todayHours = parsed.weather?.[0]?.hourly ?? [];
     const evening = formatHour(hourlyAt(todayHours, 17));
     const tomorrow = formatDaySummary(parsed.weather?.[1]);
-    ctx.kv("now", now ?? "–", now ? "accent" : "muted");
-    if (evening) ctx.kv("5pm", evening, "value");
-    if (tomorrow) ctx.kv("tomorrow", tomorrow, "value");
+    ctx.kv(editor.t("weather.now"), now ?? "–", now ? "accent" : "muted");
+    if (evening) ctx.kv(editor.t("weather.evening"), evening, "value");
+    if (tomorrow) ctx.kv(editor.t("weather.tomorrow"), tomorrow, "value");
 };
 
 function normalizeRepoUrl(raw: string): string | null {
@@ -1397,22 +1433,25 @@ const gitRefresh: SectionRefresh = async (ctx) => {
             run("git", ["remote", "get-url", "origin"], cwd, 3000),
         ]);
     } catch {
-        ctx.error("git failed");
+        ctx.error(editor.t("git.failed"));
         return;
     }
     if (!branch.ok) {
-        ctx.error("not a git repo");
+        ctx.error(editor.t("git.not_repo"));
         return;
     }
     const modified = status.stdout
         .split("\n")
         .filter((l) => l.trim().length > 0).length;
-    let trackStr = "no upstream";
+    let trackStr = editor.t("git.no_upstream");
     let trackColor: DashboardColor = "muted";
     if (ahead.ok) {
         const ab = parseLeftRight(ahead.stdout);
         if (ab) {
-            trackStr = `+${ab.ahead} ahead  -${ab.behind} behind`;
+            trackStr = editor.t("git.ahead_behind", {
+                ahead: String(ab.ahead),
+                behind: String(ab.behind),
+            });
             trackColor = ab.ahead > 0 || ab.behind > 0 ? "accent" : "ok";
         }
     }
@@ -1446,7 +1485,7 @@ const gitRefresh: SectionRefresh = async (ctx) => {
     const branchBranchUrl = repoUrl
         ? `${repoUrl}/tree/${encodeURIComponent(branchName)}`
         : undefined;
-    ctx.text("    " + pad("branch", 10), { color: "muted" });
+    ctx.text(labelCell(editor.t("label.branch")), { color: "muted" });
     ctx.text(branchName, {
         color: "branch",
         url: branchBranchUrl,
@@ -1460,7 +1499,7 @@ const gitRefresh: SectionRefresh = async (ctx) => {
     // that auto-detect URLs (but ignore OSC-8) still recognize it.
     // The whole row is also click-routable via the mouse_click hook.
     if (repoUrl) {
-        ctx.text("    " + pad("repo", 10), { color: "muted" });
+        ctx.text(labelCell(editor.t("label.repo")), { color: "muted" });
         ctx.text(repoUrl, {
             color: "accent",
             url: repoUrl,
@@ -1469,17 +1508,22 @@ const gitRefresh: SectionRefresh = async (ctx) => {
         ctx.newline();
     }
 
-    ctx.kv("tracking", trackStr, trackColor);
+    ctx.kv(editor.t("label.tracking"), trackStr, trackColor);
     if (vsBase) {
-        const label = `vs ${vsBase.base}`;
-        const str = `+${vsBase.ahead} ahead  -${vsBase.behind} behind`;
+        const label = editor.t("label.vs", { base: vsBase.base });
+        const str = editor.t("git.ahead_behind", {
+            ahead: String(vsBase.ahead),
+            behind: String(vsBase.behind),
+        });
         const color: DashboardColor =
             vsBase.ahead > 0 || vsBase.behind > 0 ? "accent" : "ok";
         ctx.kv(label, str, color);
     }
     ctx.kv(
-        "changes",
-        `${modified} file${modified === 1 ? "" : "s"}`,
+        editor.t("label.changes"),
+        editor.t(modified === 1 ? "git.files_one" : "git.files_other", {
+            count: String(modified),
+        }),
         modified > 0 ? "warn" : "muted",
     );
 
@@ -1488,8 +1532,8 @@ const gitRefresh: SectionRefresh = async (ctx) => {
     // bridge — executeAction falls through to Action::PluginAction
     // for any name that's not a built-in, and the plugin manager
     // dispatches that to the registered handler by name.
-    ctx.text("    " + pad("log", 10), { color: "muted" });
-    ctx.text("branch log", {
+    ctx.text(labelCell(editor.t("label.log")), { color: "muted" });
+    ctx.text(editor.t("git.branch_log"), {
         color: "accent",
         bold: true,
         onClick: () => editor.executeAction("start_branch_log"),
@@ -1521,7 +1565,8 @@ let githubLastError: string | null = null;
 
 // Column widths for PR rows. `num` covers `#` + up to 7 digits so PR
 // numbers in large repos (e.g. the node/k8s ranges) don't overflow and
-// push the state column out of alignment.
+// push the state column out of alignment. The tag columns are minimums:
+// `renderPrRows` widens them to fit the translated tags.
 const PR_COL_NUM = 8;
 const PR_COL_STATE = 5;
 const PR_COL_CHECK = 5;
@@ -1529,19 +1574,40 @@ const PR_COL_CMTS = 6;
 
 function renderPrRows(ctx: DashboardContext, prs: GhPR[]) {
     if (prs.length === 0) {
-        ctx.kv("PRs", "no open PRs", "muted");
+        ctx.kv(editor.t("gh.prs"), editor.t("gh.no_open"), "muted");
         return;
     }
-    ctx.kv("PRs", `${prs.length} open`, "number");
+    ctx.kv(editor.t("gh.prs"), editor.t("gh.open_count", { count: String(prs.length) }), "number");
+    // Translated tags can be wider than the 4-col English ones. Size the tag
+    // columns to the widest tag (plus a gap) so they never get clipped or
+    // run into the next column; the title column gives up the difference.
+    const tagOpen = editor.t("gh.state_open");
+    const tagMerged = editor.t("gh.state_merged");
+    const tagClosed = editor.t("gh.state_closed");
+    const tagPass = editor.t("gh.check_pass");
+    const tagFail = editor.t("gh.check_fail");
+    const tagRun = editor.t("gh.check_run");
+    const colState = Math.max(
+        PR_COL_STATE,
+        1 + Math.max(visualWidth(tagOpen), visualWidth(tagMerged), visualWidth(tagClosed)),
+    );
+    const colCheck = Math.max(
+        PR_COL_CHECK,
+        1 + Math.max(visualWidth(tagPass), visualWidth(tagFail), visualWidth(tagRun)),
+    );
+    const colCmts = Math.max(
+        PR_COL_CMTS,
+        visualWidth(editor.t("gh.comments", { count: "99" })),
+    );
     for (const pr of prs) {
         const state = (pr.state ?? "").toUpperCase();
         const stateTag =
             state === "OPEN"
-                ? "open"
+                ? tagOpen
                 : state === "MERGED"
-                    ? "mrgd"
+                    ? tagMerged
                     : state === "CLOSED"
-                        ? "clsd"
+                        ? tagClosed
                         : "???";
         const stateColor: DashboardColor =
             state === "OPEN"
@@ -1553,11 +1619,11 @@ function renderPrRows(ctx: DashboardContext, prs: GhPR[]) {
         const rollup = pr.commits?.nodes?.[0]?.commit?.statusCheckRollup?.state ?? null;
         const checkTag =
             rollup === "SUCCESS"
-                ? "pass"
+                ? tagPass
                 : rollup === "FAILURE" || rollup === "ERROR"
-                    ? "fail"
+                    ? tagFail
                     : rollup === "PENDING" || rollup === "EXPECTED"
-                        ? "run"
+                        ? tagRun
                         : "-";
         const checkColor: DashboardColor =
             rollup === "SUCCESS"
@@ -1590,7 +1656,7 @@ function renderPrRows(ctx: DashboardContext, prs: GhPR[]) {
         const onClickPr = prUrl ? () => openUrl(prUrl) : undefined;
         // Fixed cells first, then the title takes whatever is left — so the
         // status columns stay aligned and only the title gives ground.
-        const fixed = 4 + PR_COL_NUM + PR_COL_STATE + 1 + PR_COL_CHECK + PR_COL_CMTS + 1;
+        const fixed = 4 + PR_COL_NUM + colState + 1 + colCheck + colCmts + 1;
         ctx.columns([
             { text: "", width: 4 },
             {
@@ -1600,12 +1666,14 @@ function renderPrRows(ctx: DashboardContext, prs: GhPR[]) {
                 url: prUrl,
                 onClick: onClickPr,
             },
-            { text: stateTag, width: PR_COL_STATE, color: stateColor, bold: true },
+            { text: stateTag, width: colState, color: stateColor, bold: true },
             { text: "", width: 1 },
-            { text: checkTag, width: PR_COL_CHECK, color: checkColor, bold: true },
+            { text: checkTag, width: colCheck, color: checkColor, bold: true },
             {
-                text: openCmts > 0 ? `${openCmts} cmt` : "",
-                width: PR_COL_CMTS,
+                text: openCmts > 0
+                    ? editor.t("gh.comments", { count: String(openCmts) })
+                    : "",
+                width: colCmts,
                 color: openCmts > 0 ? "warn" : "muted",
             },
             { text: "", width: 1 },
@@ -1625,8 +1693,8 @@ function drawGithubState(ctx: DashboardContext) {
     // latest refresh failed, show both. Keeps the rest of the
     // section anchored — no row-count jumps between ticks.
     if (githubLastError && githubLastPrs !== null) {
-        ctx.text("    " + pad("update", 10), { color: "muted" });
-        ctx.text(`failed — ${githubLastError}`, { color: "err" });
+        ctx.text(labelCell(editor.t("label.update")), { color: "muted" });
+        ctx.text(editor.t("error.failed", { error: githubLastError }), { color: "err" });
         ctx.newline();
         renderPrRows(ctx, githubLastPrs);
         return;
@@ -1639,7 +1707,7 @@ function drawGithubState(ctx: DashboardContext) {
         ctx.error(githubLastError);
         return;
     }
-    ctx.kv("status", "loading…", "muted");
+    ctx.kv(editor.t("label.status"), editor.t("status.loading"), "muted");
 }
 
 // Detect the GitHub owner/repo for the working directory. Returns
@@ -1655,11 +1723,11 @@ async function detectGithubNwo(
         cwd,
         3000,
     );
-    if (!inside.ok) return { err: "not a git repo" };
+    if (!inside.ok) return { err: editor.t("git.not_repo") };
     const remote = await run("git", ["remote", "get-url", "origin"], cwd, 3000);
-    if (!remote.ok) return { err: "no git remote" };
+    if (!remote.ok) return { err: editor.t("gh.no_remote") };
     const nwo = parseGithubNwo(remote.stdout);
-    if (!nwo) return { err: "not a github repo" };
+    if (!nwo) return { err: editor.t("gh.not_github") };
     return { nwo };
 }
 
@@ -1728,10 +1796,10 @@ const githubRefresh: SectionRefresh = async (ctx) => {
             const stderr = res.stderr.toLowerCase();
             failure =
                 stderr.includes("not found") || stderr.includes("no such file")
-                    ? "gh not installed"
+                    ? editor.t("gh.not_installed")
                     : stderr.includes("auth")
-                        ? "gh not authenticated"
-                        : trim(res.stderr).split("\n")[0]?.slice(0, 40) || "gh failed";
+                        ? editor.t("gh.not_authenticated")
+                        : trim(res.stderr).split("\n")[0]?.slice(0, 40) || editor.t("gh.failed");
         } else {
             try {
                 const parsed = JSON.parse(res.stdout);
@@ -1746,11 +1814,11 @@ const githubRefresh: SectionRefresh = async (ctx) => {
                 githubLastPrs = prs;
                 githubLastError = null;
             } catch {
-                failure = "malformed response";
+                failure = editor.t("error.malformed");
             }
         }
     } catch {
-        failure = "gh failed";
+        failure = editor.t("gh.failed");
     }
     if (failure !== null) githubLastError = failure;
     drawGithubState(ctx);
@@ -1779,11 +1847,11 @@ const diskRefresh: SectionRefresh = async (ctx) => {
             });
         }
     } catch {
-        ctx.error("df failed");
+        ctx.error(editor.t("disk.failed"));
         return;
     }
     if (rows.length === 0) {
-        ctx.error("df failed");
+        ctx.error(editor.t("disk.failed"));
         return;
     }
     // Meter width scales with the panel: it is the elastic column, and the
@@ -1887,7 +1955,7 @@ async function openDashboard() {
     dashboardOpening = true;
 
     const res = await editor.createVirtualBuffer({
-        name: "Dashboard",
+        name: editor.t("panel.title"),
         mode: "dashboard",
         readOnly: true,
         showLineNumbers: false,
@@ -1952,7 +2020,7 @@ async function dashboardShowOrFocus() {
     if (dashboardOpening) return;
     dashboardOpening = true;
     const res = await editor.createVirtualBuffer({
-        name: "Dashboard",
+        name: editor.t("panel.title"),
         mode: "dashboard",
         readOnly: true,
         showLineNumbers: false,
@@ -2143,7 +2211,9 @@ registerHandler(
 // wire the others up from init.ts via the exported plugin API; see
 // the init.ts starter template for a ready-to-paste example.
 registerSection("git", gitRefresh, { ttlMs: 15_000, timeoutMs: 6_000 });
-registerSection("disk", diskRefresh, { ttlMs: 60_000, timeoutMs: 5_000 });
+registerSection("disk", diskRefresh, { ttlMs: 60_000, timeoutMs: 5_000 }, () =>
+    editor.t("section.disk"),
+);
 
 // Expose the section-management entry points to other plugins and to
 // user init.ts. `registerSection(name, refresh)` adds a section and
@@ -2206,7 +2276,7 @@ editor.on("after_file_open", "dashboardOnAfterFileOpen");
 // Command-palette entry. No-op when the dashboard is already the
 // focused tab (showBuffer on a visible buffer is a cheap re-focus).
 editor.registerCommand(
-    "Show Dashboard",
-    "Open the dashboard, or bring it to the front if it's already open",
+    "%cmd.show",
+    "%cmd.show_desc",
     "dashboardShowOrFocus",
 );

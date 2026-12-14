@@ -30,6 +30,11 @@ import { commandLine, type OutsideOpen } from "../lib/open_outside.ts";
 
 export type { OutsideOpen };
 
+/** `editor.t`, handed in: the model and the view are pure, and run without
+ *  an editor in the unit tests, which pass one reading the `en` table of
+ *  `workboard.i18n.json`. Argument values must be strings. */
+export type Translate = (key: string, args?: Record<string, string>) => string;
+
 export type AgentState = "working" | "blocked" | "done" | "idle" | "unknown";
 
 // ── Backends: what feeds a board ─────────────────────────────────────────────
@@ -272,11 +277,13 @@ export function withoutCovered(
 
 export type LensId = "inbox" | "projects" | "folders" | "board";
 
-export const LENSES: readonly { id: LensId; label: string }[] = [
-  { id: "inbox", label: "Inbox" },
-  { id: "projects", label: "Projects" },
-  { id: "folders", label: "Folders" },
-  { id: "board", label: "Board" },
+/** Every lens, in tab order. A lens's name is `lens.<id>` in the plugin's
+ *  translations. */
+export const LENSES: readonly { id: LensId }[] = [
+  { id: "inbox" },
+  { id: "projects" },
+  { id: "folders" },
+  { id: "board" },
 ];
 
 /** What a column is for. The first four are where an agent's card goes on
@@ -317,32 +324,34 @@ export function boardIncludes(board: BoardDef, source: { id: string; kind: Workb
 
 /** The columns of the board every user starts with: where agents' cards
  *  go on their own. Their ids are the ones pins were saved under before
- *  boards had columns of their own, so those pins still land. */
-export function agentColumns(): ColumnDef[] {
+ *  boards had columns of their own, so those pins still land. The names
+ *  are written in the user's language when the board is made, and saved
+ *  with it: from then on they are the user's to rename, and the ids stay. */
+export function agentColumns(t: Translate): ColumnDef[] {
   return [
-    { id: "backlog", name: "Backlog", slot: "backlog" },
-    { id: "needs", name: "Needs me", slot: "needs" },
-    { id: "working", name: "Working", slot: "working" },
-    { id: "review", name: "Review", slot: "review" },
-    { id: "shipped", name: "Shipped", slot: "done" },
+    { id: "backlog", name: t("column.backlog"), slot: "backlog" },
+    { id: "needs", name: t("column.needs"), slot: "needs" },
+    { id: "working", name: t("column.working"), slot: "working" },
+    { id: "review", name: t("column.review"), slot: "review" },
+    { id: "shipped", name: t("column.shipped"), slot: "done" },
   ];
 }
 
 /** A new task board's columns. */
-export function taskColumns(): ColumnDef[] {
+export function taskColumns(t: Translate): ColumnDef[] {
   return [
-    { id: "todo", name: "To do", slot: "backlog" },
-    { id: "doing", name: "Doing", slot: "working" },
-    { id: "done", name: "Done", slot: "done" },
+    { id: "todo", name: t("column.todo"), slot: "backlog" },
+    { id: "doing", name: t("column.doing"), slot: "working" },
+    { id: "done", name: t("column.done"), slot: "done" },
   ];
 }
 
-export function agentsBoard(): BoardDef {
-  return { id: "agents", name: "Agents", columns: agentColumns(), sources: ["*", "tasks"], lens: "inbox", pins: {} };
+export function agentsBoard(t: Translate): BoardDef {
+  return { id: "agents", name: t("board.agents"), columns: agentColumns(t), sources: ["*", "tasks"], lens: "inbox", pins: {} };
 }
 
-export function tasksBoard(): BoardDef {
-  return { id: "tasks", name: "Tasks", columns: taskColumns(), sources: ["tasks"], lens: "board", pins: {} };
+export function tasksBoard(t: Translate): BoardDef {
+  return { id: "tasks", name: t("board.tasks"), columns: taskColumns(t), sources: ["tasks"], lens: "board", pins: {} };
 }
 
 /** The lenses a board offers: the agent lenses only when a backend feeding
@@ -450,12 +459,12 @@ function byDue(a: Card, b: Card): number {
 /** Inbox: four sections in the order they need you; empty ones are left
  *  out. Needs-you and review are oldest first — the one that has waited
  *  longest is next — while working and parked keep the backends' order. */
-export function inboxGroups(cards: readonly Card[]): Group[] {
+export function inboxGroups(cards: readonly Card[], t: Translate): Group[] {
   const sections: { id: string; label: string; tone: AgentState; states: AgentState[]; oldestFirst: boolean }[] = [
-    { id: "needs", label: "Needs you", tone: "blocked", states: ["blocked"], oldestFirst: true },
-    { id: "review", label: "Ready to review", tone: "done", states: ["done"], oldestFirst: true },
-    { id: "working", label: "Working", tone: "working", states: ["working"], oldestFirst: false },
-    { id: "parked", label: "Parked", tone: "idle", states: ["idle", "unknown"], oldestFirst: false },
+    { id: "needs", label: t("inbox.needs"), tone: "blocked", states: ["blocked"], oldestFirst: true },
+    { id: "review", label: t("inbox.review"), tone: "done", states: ["done"], oldestFirst: true },
+    { id: "working", label: t("inbox.working"), tone: "working", states: ["working"], oldestFirst: false },
+    { id: "parked", label: t("inbox.parked"), tone: "idle", states: ["idle", "unknown"], oldestFirst: false },
   ];
   const live = cards.filter((c) => c.kind === "running" && isAgentCard(c));
   const groups: Group[] = [];
@@ -469,7 +478,7 @@ export function inboxGroups(cards: readonly Card[]): Group[] {
   const history = cards
     .filter((c) => c.kind === "history")
     .sort((a, b) => (b.item.updatedAt ?? 0) - (a.item.updatedAt ?? 0));
-  if (history.length > 0) groups.push({ id: "detected", label: "Detected", tone: null, cards: history });
+  if (history.length > 0) groups.push({ id: "detected", label: t("inbox.detected"), tone: null, cards: history });
   return groups;
 }
 
@@ -485,8 +494,8 @@ export function projectKey(item: WorkboardItem): string {
 }
 
 /** A card's project, as a heading or a cell names it. */
-export function projectOf(item: WorkboardItem): string {
-  return item.project?.label ?? (basename(item.cwd ?? "") || "No directory");
+export function projectOf(item: WorkboardItem, t: Translate): string {
+  return item.project?.label ?? (basename(item.cwd ?? "") || t("group.no_directory"));
 }
 
 /** How long a card's age reads: a found session's since its last activity,
@@ -503,13 +512,13 @@ const NO_PROJECT = "path:";
  *  agents with no directory last, since they belong to no project. Two
  *  projects that would read the same (`api` here and `api` there) are told
  *  apart by their identity, which names the host or the path. */
-export function projectGroups(cards: readonly Card[]): Group[] {
+export function projectGroups(cards: readonly Card[], t: Translate): Group[] {
   const byKey = new Map<string, Card[]>();
   for (const c of cards.filter(isAgentCard)) {
     const k = projectKey(c.item);
     byKey.set(k, [...(byKey.get(k) ?? []), c]);
   }
-  const named = [...byKey].map(([k, members]) => ({ k, label: projectOf(members[0].item), members }));
+  const named = [...byKey].map(([k, members]) => ({ k, label: projectOf(members[0].item, t), members }));
   const groups = named.map(({ k, label, members }) => ({
     id: `project:${k}`,
     label: named.some((o) => o.k !== k && o.label === label) ? k.replace(/^(repo|root|path):/, "") : label,
@@ -567,7 +576,7 @@ export function parseFolderGroupId(id: string): { source: string; folderId: stri
  *  arranged them, so this lens does not re-sort. An empty folder is listed
  *  too: it is where a card dragged onto it goes. Agents from backends that
  *  do not file theirs are grouped as Outside the editor. */
-export function folderGroups(cards: readonly Card[], filing: readonly SourceFolders[]): Group[] {
+export function folderGroups(cards: readonly Card[], filing: readonly SourceFolders[], t: Translate): Group[] {
   const groups: Group[] = [];
   const agents = cards.filter(isAgentCard);
   for (const { source, folders } of filing) {
@@ -575,7 +584,7 @@ export function folderGroups(cards: readonly Card[], filing: readonly SourceFold
     const loose = agents.filter(
       (c) => c.source === source && c.item.folder !== undefined && (c.item.folder === null || !known.has(c.item.folder)),
     );
-    if (loose.length > 0) groups.push({ id: folderGroupId(source, ""), label: "Not in a folder", tone: null, cards: loose });
+    if (loose.length > 0) groups.push({ id: folderGroupId(source, ""), label: t("group.not_in_folder"), tone: null, cards: loose });
     for (const f of folders) {
       const members = agents.filter((c) => c.source === source && c.item.folder === f.folderId);
       groups.push({ id: folderGroupId(source, f.folderId), label: folderPath(f.folderId, folders), tone: null, cards: members });
@@ -583,7 +592,7 @@ export function folderGroups(cards: readonly Card[], filing: readonly SourceFold
   }
   const filers = new Set(filing.map((f) => f.source));
   const outside = agents.filter((c) => !filers.has(c.source) || c.item.folder === undefined);
-  if (outside.length > 0) groups.push({ id: "outside", label: "Outside the editor", tone: null, cards: outside });
+  if (outside.length > 0) groups.push({ id: "outside", label: t("group.outside"), tone: null, cards: outside });
   return groups;
 }
 
@@ -610,14 +619,15 @@ export function groupsFor(
   cards: readonly Card[],
   board: BoardDef,
   filing: readonly SourceFolders[],
+  t: Translate,
 ): Group[] {
   switch (lens) {
     case "inbox":
-      return inboxGroups(cards);
+      return inboxGroups(cards, t);
     case "projects":
-      return projectGroups(cards);
+      return projectGroups(cards, t);
     case "folders":
-      return folderGroups(cards, filing);
+      return folderGroups(cards, filing, t);
     case "board":
       return boardColumns(cards, board);
   }
@@ -630,7 +640,7 @@ export function groupsFor(
  *  takes no room — a light that is always on is a light nobody reads.
  *  Counts only what its backend marks `attention`: something in the
  *  editor there is to jump to. */
-export function beaconText(cards: readonly Card[]): string {
+export function beaconText(cards: readonly Card[], t: Translate): string {
   let blocked = 0;
   let done = 0;
   for (const c of cards) {
@@ -640,8 +650,8 @@ export function beaconText(cards: readonly Card[]): string {
     else if (s === "done") done++;
   }
   const parts: string[] = [];
-  if (blocked > 0) parts.push(`● ${blocked} waiting`);
-  if (done > 0) parts.push(`✓ ${done} done`);
+  if (blocked > 0) parts.push(`● ${t("beacon.waiting", { count: String(blocked) })}`);
+  if (done > 0) parts.push(`✓ ${t("beacon.done", { count: String(done) })}`);
   return parts.join("  ");
 }
 
@@ -658,13 +668,13 @@ export function nextAttention(cards: readonly Card[]): Card | null {
 
 /** Short, coarse age: `<1m`, `4m`, `2h`, `3d`. No seconds: a counter that
  *  changed every tick would rebuild the board every tick for nothing. */
-export function formatAge(ms: number): string {
+export function formatAge(ms: number, t: Translate): string {
   const m = Math.floor(Math.max(0, ms) / 60_000);
-  if (m < 1) return "<1m";
-  if (m < 60) return `${m}m`;
+  if (m < 1) return t("age.under_minute");
+  if (m < 60) return t("age.minutes", { n: String(m) });
   const h = Math.floor(m / 60);
-  if (h < 48) return `${h}h`;
-  return `${Math.floor(h / 24)}d`;
+  if (h < 48) return t("age.hours", { n: String(h) });
+  return t("age.days", { n: String(Math.floor(h / 24)) });
 }
 
 /** Track when each card entered its current state. A card seen for the
@@ -717,17 +727,16 @@ export function today(now: number): string {
 }
 
 /** How a due date reads on a card, and how urgent it is. */
-export function dueText(due: string, now: number): { text: string; tone: "overdue" | "soon" | "later" } {
-  const t = today(now);
-  const days = Math.round((Date.parse(`${due}T00:00:00Z`) - Date.parse(`${t}T00:00:00Z`)) / 86_400_000);
-  if (days < 0) return { text: days === -1 ? "due yesterday" : `${-days}d overdue`, tone: "overdue" };
-  if (days === 0) return { text: "due today", tone: "soon" };
-  if (days === 1) return { text: "due tomorrow", tone: "soon" };
+export function dueText(due: string, now: number, t: Translate): { text: string; tone: "overdue" | "soon" | "later" } {
+  const day = today(now);
+  const days = Math.round((Date.parse(`${due}T00:00:00Z`) - Date.parse(`${day}T00:00:00Z`)) / 86_400_000);
+  if (days < 0) return { text: days === -1 ? t("due.yesterday") : t("due.overdue", { days: String(-days) }), tone: "overdue" };
+  if (days === 0) return { text: t("due.today"), tone: "soon" };
+  if (days === 1) return { text: t("due.tomorrow"), tone: "soon" };
   const [y, mo, d] = due.split("-");
-  const month = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][Number(mo) - 1];
+  const args = { month: t(`month.${Number(mo)}`), day: String(Number(d)), year: y };
   // Another year's date says its year: "Dec 25" alone reads as this one.
-  const year = y === t.slice(0, 4) ? "" : ` ${y}`;
-  return { text: `due ${month} ${Number(d)}${year}`, tone: "later" };
+  return { text: y === day.slice(0, 4) ? t("due.date", args) : t("due.date_year", args), tone: "later" };
 }
 
 // ── Opening outside the editor ──────────────────────────────────────────────
@@ -735,14 +744,14 @@ export function dueText(due: string, now: number): { text: string; tone: "overdu
 /** The confirmation's text for opening `name` outside the editor: where it
  *  opens and every command, one per line, as they will run. The URL is
  *  shown on its own only when no command carries it. */
-export function outsideOpenText(name: string, o: OutsideOpen): string {
-  const lines = [`${name} opens in ${o.where}.`];
+export function outsideOpenText(name: string, o: OutsideOpen, t: Translate): string {
+  const lines = [t("outside.opens_in", { name, where: o.where })];
   const cmds = o.commands ?? [];
   if (cmds.length > 0) {
-    lines.push("", cmds.length === 1 ? "Fresh will run:" : "Fresh will run each of:");
+    lines.push("", cmds.length === 1 ? t("outside.will_run") : t("outside.will_run_each"));
     for (const argv of cmds) lines.push(`  ${commandLine(argv, o.quoting)}`);
   }
-  if (o.url && !cmds.some((argv) => argv.includes(o.url!))) lines.push("", "URL:", `  ${o.url}`);
+  if (o.url && !cmds.some((argv) => argv.includes(o.url!))) lines.push("", t("outside.url"), `  ${o.url}`);
   return lines.join("\n");
 }
 
@@ -825,7 +834,7 @@ function migratePinKey(k: string): string {
  *  opening. The state saved before boards existed (`{ lens, pins }`) becomes
  *  the Agents board, with its lens and pins, next to a new Tasks board.
  *  Each board gets its place as its `order`. */
-export function normalizeSaved(raw: unknown): SavedState {
+export function normalizeSaved(raw: unknown, t: Translate): SavedState {
   const r = raw !== null && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
   if (r.version === 2 && Array.isArray(r.boards)) {
     const boards: BoardDef[] = [];
@@ -838,14 +847,14 @@ export function normalizeSaved(raw: unknown): SavedState {
       return { version: 2, board, boards: boards.map((b, i) => ({ ...b, order: i })) };
     }
   }
-  const agents = agentsBoard();
+  const agents = agentsBoard(t);
   if (isLensId(r.lens)) agents.lens = r.lens;
   if (r.pins !== null && typeof r.pins === "object") {
     for (const [k, v] of Object.entries(r.pins as Record<string, unknown>)) {
       if (typeof v === "string" && agents.columns.some((c) => c.id === v)) agents.pins[migratePinKey(k)] = v;
     }
   }
-  return { version: 2, board: agents.id, boards: [{ ...agents, order: 0 }, { ...tasksBoard(), order: 1 }] };
+  return { version: 2, board: agents.id, boards: [{ ...agents, order: 0 }, { ...tasksBoard(t), order: 1 }] };
 }
 
 /** An id for a new board or column, unique among `taken`, read from its

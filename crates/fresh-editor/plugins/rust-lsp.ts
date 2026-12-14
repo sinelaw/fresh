@@ -68,9 +68,9 @@ function publishMenuContributions(): void {
     return;
   }
   editor.setLspMenuContributions(PLUGIN_ID, "rust", [
-    { id: "copy_rustup", label: `Copy: ${INSTALL_COMMANDS.rustup}` },
-    { id: "copy_brew", label: `Copy: ${INSTALL_COMMANDS.brew}` },
-    { id: "disable", label: "Disable Rust LSP" },
+    { id: "copy_rustup", label: editor.t("menu.copy_command", { command: INSTALL_COMMANDS.rustup }) },
+    { id: "copy_brew", label: editor.t("menu.copy_command", { command: INSTALL_COMMANDS.brew }) },
+    { id: "disable", label: editor.t("menu.disable") },
   ]);
 }
 
@@ -99,10 +99,10 @@ editor.on("lsp_server_error", (data) => {
   // Show a status message for immediate feedback
   if (data.error_type === "not_found") {
     editor.setStatus(
-      `Rust LSP server '${data.server_command}' not found. Click the LSP indicator for help.`
+      editor.t("status.server_not_found", { command: data.server_command })
     );
   } else {
-    editor.setStatus(`Rust LSP error: ${data.message}`);
+    editor.setStatus(editor.t("status.server_error", { message: data.message }));
   }
 });
 
@@ -155,17 +155,17 @@ editor.on("action_popup_result", (data) => {
   switch (itemId) {
     case "copy_rustup":
       editor.setClipboard(INSTALL_COMMANDS.rustup);
-      editor.setStatus("Copied: " + INSTALL_COMMANDS.rustup);
+      editor.setStatus(editor.t("status.copied", { command: INSTALL_COMMANDS.rustup }));
       break;
 
     case "copy_brew":
       editor.setClipboard(INSTALL_COMMANDS.brew);
-      editor.setStatus("Copied: " + INSTALL_COMMANDS.brew);
+      editor.setStatus(editor.t("status.copied", { command: INSTALL_COMMANDS.brew }));
       break;
 
     case "disable":
       editor.disableLspForLanguage("rust");
-      editor.setStatus("Rust LSP disabled");
+      editor.setStatus(editor.t("status.disabled"));
       rustLspError = null;
       publishMenuContributions();
       break;
@@ -212,20 +212,20 @@ const NO_PROCESS_LIMITS: ProcessLimitsPackConfig = {
 function on_rust_lsp_configure(): void {
   editor.showActionPopup({
     id: "rust-lsp-mode",
-    title: "Rust LSP Mode",
-    message: "This will override your Rust LSP config and restart the server.",
+    title: editor.t("popup.mode_title"),
+    message: editor.t("popup.mode_message"),
     actions: [
-      { id: "full", label: "Full Mode (all features, no process limits)" },
-      { id: "reduced", label: "Reduced Memory (restricted features, 50% RAM / 90% CPU limits)" },
-      { id: "dismiss", label: "Cancel (ESC)" },
+      { id: "full", label: editor.t("popup.mode_full") },
+      { id: "reduced", label: editor.t("popup.mode_reduced") },
+      { id: "dismiss", label: editor.t("popup.mode_cancel") },
     ],
   });
 }
 registerHandler("on_rust_lsp_configure", on_rust_lsp_configure);
 
 editor.registerCommand(
-  "Rust LSP: Configure Mode",
-  "Switch rust-analyzer between full and reduced memory modes",
+  "%cmd.configure_mode",
+  "%cmd.configure_mode_desc",
   "on_rust_lsp_configure",
   null
 );
@@ -246,7 +246,7 @@ editor.on("action_popup_result", (data) => {
         processLimits: NO_PROCESS_LIMITS,
       });
       editor.restartLspForLanguage("rust");
-      editor.setStatus("Rust LSP: Full mode — all features enabled, no process limits");
+      editor.setStatus(editor.t("status.mode_full"));
       break;
 
     case "reduced":
@@ -258,7 +258,7 @@ editor.on("action_popup_result", (data) => {
         processLimits: REDUCED_MEMORY_PROCESS_LIMITS,
       });
       editor.restartLspForLanguage("rust");
-      editor.setStatus("Rust LSP: Reduced Memory mode — checkOnSave, procMacro, cachePriming disabled");
+      editor.setStatus(editor.t("status.mode_reduced"));
       break;
 
     case "dismiss":
