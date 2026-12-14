@@ -21,6 +21,12 @@ use unicode_bidi::{bidi_class, BidiClass, BidiInfo, Level, ParagraphBidiInfo};
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
+// The same table the editor's buffer and terminal pane shape with; this crate
+// does not depend on `fresh-core`, so the module is compiled in here too.
+#[path = "../../../fresh-core/src/arabic_shaping.rs"]
+#[allow(dead_code)]
+mod arabic_shaping;
+
 static UI_RTL: AtomicBool = AtomicBool::new(false);
 static ENABLED: AtomicBool = AtomicBool::new(true);
 
@@ -212,6 +218,43 @@ impl RowLayout {
     }
 }
 
+impl RowLayout {
+    /// What each cluster of `text` shows: its Arabic contextual form where it
+    /// has one, else its own text (mirrored at a right-to-left level). In
+    /// visual order, one entry per cell of [`RowLayout::cells`].
+    pub fn glyphs<'a>(&self, text: &'a str) -> Vec<std::borrow::Cow<'a, str>> {
+        use std::borrow::Cow;
+        let mut logical: Vec<usize> = (0..self.cells.len()).collect();
+        logical.sort_by_key(|&i| self.cells[i].bytes.start);
+        let units: Vec<&str> = logical
+            .iter()
+            .map(|&i| &text[self.cells[i].bytes.clone()])
+            .collect();
+        let shaped = arabic_shaping::shape_units(&units);
+        let mut by_cell: Vec<Option<String>> = vec![None; self.cells.len()];
+        if let Some(s) = shaped {
+            for (k, &i) in logical.iter().enumerate() {
+                by_cell[i] = Some(s[k].clone());
+            }
+        }
+        self.cells
+            .iter()
+            .zip(by_cell)
+            .map(|(c, s)| {
+                let g: Cow<'a, str> = match s {
+                    Some(s) => Cow::Owned(s),
+                    None => Cow::Borrowed(&text[c.bytes.clone()]),
+                };
+                if c.rtl {
+                    Cow::Owned(mirror(&g))
+                } else {
+                    g
+                }
+            })
+            .collect()
+    }
+}
+
 /// `s` mirrored glyph by glyph (rule L4), for a right-to-left cluster.
 pub fn mirror(s: &str) -> String {
     s.chars()
@@ -223,14 +266,5 @@ pub fn mirror(s: &str) -> String {
 /// as one plain string. `None` when it is already in display order.
 pub fn visual(text: &str) -> Option<String> {
     let l = layout(text, 0..text.len(), 0, None)?;
-    let mut out = String::with_capacity(text.len());
-    for c in &l.cells {
-        let g = &text[c.bytes.clone()];
-        if c.rtl {
-            out.push_str(&mirror(g));
-        } else {
-            out.push_str(g);
-        }
-    }
-    Some(out)
+    Some(l.glyphs(text).concat())
 }

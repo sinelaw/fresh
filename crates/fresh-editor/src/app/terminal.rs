@@ -3144,14 +3144,19 @@ pub mod render {
                 let glyphs: Vec<String> = row.iter().map(|c| format!("{}{}", c.c, c.marks)).collect();
                 let units: Vec<&str> = glyphs.iter().map(|s| s.as_str()).collect();
                 fresh_core::bidi::reorder_units(&units, false)
+                    .map(|v| (v, fresh_core::arabic_shaping::shape_units(&units)))
             } else {
                 None
             };
 
             for vis_idx in 0..row.len() {
-                let col_idx = visual.as_ref().map_or(vis_idx, |v| v.order[vis_idx]);
+                let col_idx = visual.as_ref().map_or(vis_idx, |(v, _)| v.order[vis_idx]);
                 let cell = &row[col_idx];
-                let rtl_cell = visual.as_ref().is_some_and(|v| v.is_rtl_at(col_idx));
+                let rtl_cell = visual.as_ref().is_some_and(|(v, _)| v.is_rtl_at(col_idx));
+                let shaped = visual
+                    .as_ref()
+                    .and_then(|(_, s)| s.as_ref())
+                    .map(|s| s[col_idx].as_str());
                 if vis_idx as u16 >= area.width {
                     break;
                 }
@@ -3210,7 +3215,14 @@ pub mod render {
                 };
                 // The cell's combining marks (niqqud, harakat) go out with
                 // its base character, as one grapheme in one cell.
-                if cell.marks.is_empty() {
+                if let Some(s) = shaped {
+                    let s = if rtl_cell {
+                        fresh_core::bidi::mirror_str(s)
+                    } else {
+                        s.to_string()
+                    };
+                    buf.set_string(x, y, s, style);
+                } else if cell.marks.is_empty() {
                     buf.set_string(x, y, ch.to_string(), style);
                 } else {
                     buf.set_string(x, y, format!("{ch}{}", cell.marks), style);

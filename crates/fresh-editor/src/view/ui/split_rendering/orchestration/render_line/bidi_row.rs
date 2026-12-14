@@ -106,6 +106,9 @@ pub(super) fn reorder_row(
     }
 
     let texts: Vec<&str> = units.iter().map(|u| u.text.as_str()).collect();
+    // Arabic letters take the form their logical neighbours call for, before
+    // the row is turned around.
+    let shaped = fresh_core::arabic_shaping::shape_units(&texts);
     let Some(order) = bidi::reorder_units(&texts, para_rtl) else {
         line_spans.extend(spans);
         line_view_map.extend(map);
@@ -143,10 +146,11 @@ pub(super) fn reorder_row(
         {
             continue;
         }
+        let base = shaped.as_ref().map_or(unit.text.as_str(), |s| s[li].as_str());
         let text = if order.is_rtl_at(li) {
-            bidi::mirror_str(&unit.text)
+            bidi::mirror_str(base)
         } else {
-            unit.text.clone()
+            base.to_string()
         };
         if cur_style != Some(unit.style) {
             if let Some(style) = cur_style.take() {
