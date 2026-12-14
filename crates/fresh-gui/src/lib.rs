@@ -5,12 +5,14 @@
 //! events are translated to crossterm types so consumers can reuse the same
 //! input handling as a terminal-based frontend.
 
+mod fonts;
 mod image_pass;
 pub mod logo;
 #[cfg(target_os = "macos")]
 pub mod macos;
 mod native_menu;
 pub mod platform;
+pub mod renderer;
 pub mod titlebar;
 #[cfg(target_os = "windows")]
 pub mod windows;
@@ -34,7 +36,7 @@ use fresh_core::menu::{Menu, MenuContext};
 use ratatui::backend::{Backend, WindowSize};
 use ratatui::style::Color;
 use ratatui::Terminal;
-use ratatui_wgpu::{Builder, Dimensions, Font, WgpuBackend};
+use renderer::{Builder, Dimensions, WgpuBackend};
 use winit::application::ApplicationHandler;
 use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, EventLoop};
@@ -43,34 +45,6 @@ use winit::keyboard::{Key, NamedKey};
 use winit::window::{Window, WindowAttributes, WindowId};
 
 use native_menu::NativeMenuBar;
-
-/// Embedded JetBrains Mono NL, patched by Nerd Fonts ("Nerd Font Mono"), see
-/// `fonts/README.md`. Without ligatures: `ratatui-wgpu` shapes with the
-/// font's default features and draws each glyph clipped to its own cell, so
-/// a ligature (`::`, `//`, `#[`…), whose glyph reaches back over the cell
-/// before it, lost its first character. With the Nerd Font icons file trees,
-/// status lines and prompts use, each fitted to one cell (a fallback font's
-/// wider icons come out shrunk and cut off). Its line height is set so its
-/// advance is a whole number of pixels in a [`FONT_SIZE_PX`] row
-/// (`fonts/fit_main.py`): the cell is the advance rounded down, and glyphs as
-/// wide as the advance lost their right edge.
-const FONT_DATA: &[u8] = include_bytes!("../fonts/JetBrainsMonoNLNerdFontMono-Regular.ttf");
-
-/// GNU FreeFont's FreeMono, cut down to the characters [`FONT_DATA`] lacks
-/// (`fonts/subset_fallback.py`): symbols terminal programs print (U+23F5 ⏵,
-/// U+273B ✻, U+23BF ⎿, ★, ✔…), which were drawn as a box. Monospaced, with
-/// the main font's line height, so its glyphs come out the main font's size
-/// and on its baseline (with FreeMono's own, `ratatui-wgpu` drew them too
-/// wide, then shrank them and cut off their left side). `ratatui-wgpu`
-/// tries the fonts added with `with_fonts`, in order, before the one it
-/// starts from, for every cell, so the
-/// main font is added too: an ASCII cell is found in it at the first look
-/// rather than after missing in this one.
-const FALLBACK_FONT_DATA: &[u8] = include_bytes!("../fonts/FreeMonoFallback.ttf");
-
-/// The row height in pixels. `fonts/fit_main.py` fits the main font to it:
-/// change both together.
-const FONT_SIZE_PX: u32 = 24;
 
 /// Cross-platform fallback application icon (256×256 RGBA PNG).
 ///
@@ -260,10 +234,10 @@ pub struct GuiConfig {
     /// Initial window height in pixels.
     pub height: u32,
     /// Default background color used when a cell has `Color::Reset`.
-    /// Defaults to `Color::White` (ratatui-wgpu default).
+    /// Defaults to `Color::White` (the renderer's default).
     pub reset_bg: Color,
     /// Default foreground color used when a cell has `Color::Reset`.
-    /// Defaults to `Color::Black` (ratatui-wgpu default).
+    /// Defaults to `Color::Black` (the renderer's default).
     pub reset_fg: Color,
     /// ANSI base-16 color table. When `None`, [`dark_color_table`].
     pub color_table: Option<ColorTable>,
@@ -288,7 +262,7 @@ impl Default for GuiConfig {
 /// readability against dark editor backgrounds.
 // Re-export so consumers (e.g. fresh-editor/gui) can name the type
 // returned by `GuiApplication::take_color_update`.
-pub use ratatui_wgpu::ColorTable;
+pub use renderer::ColorTable;
 
 pub fn dark_color_table() -> ColorTable {
     ColorTable {
@@ -713,6 +687,12 @@ impl<A: GuiApplication + 'static> ApplicationHandler for WgpuRunner<A> {
             state.needs_render = true;
         }
 
+        // Characters drawn as a box while the system's fonts were still
+        // being searched for (in the background) are drawn again.
+        if state.terminal.backend_mut().poll_fonts() {
+            state.needs_render = true;
+        }
+
         match state.app.tick() {
             Ok(true) => state.needs_render = true,
             Ok(false) => {}
@@ -849,15 +829,12 @@ impl<A: GuiApplication> WgpuRunner<A> {
 
         // Build the wgpu backend (async adapter/device request — block on it).
         let rt = tokio::runtime::Runtime::new().context("Failed to create tokio runtime")?;
-        let font = Font::new(FONT_DATA).context("Failed to load embedded font")?;
-        let fallback =
-            Font::new(FALLBACK_FONT_DATA).context("Failed to load embedded fallback font")?;
-        let main_first = font.clone();
+        let (font, fallbacks) = fonts::bundled()?;
 
         let images = SharedFrameImages::default();
         let mut builder = Builder::<ImagePass>::from_font_and_user_data(font, images.clone())
-            .with_fonts([main_first, fallback])
-            .with_font_size_px(FONT_SIZE_PX)
+            .with_fonts(fallbacks)
+            .with_font_size_px(fonts::FONT_SIZE_PX)
             .with_width_and_height(Dimensions {
                 width: NonZeroU32::new(size.width).unwrap_or(NonZeroU32::new(1).unwrap()),
                 height: NonZeroU32::new(size.height).unwrap_or(NonZeroU32::new(1).unwrap()),

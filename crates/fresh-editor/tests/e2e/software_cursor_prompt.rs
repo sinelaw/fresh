@@ -1,4 +1,4 @@
-//! Where nothing draws a hardware cursor (the GUI: `ratatui-wgpu` has none),
+//! Where nothing draws a hardware cursor (the GUI: its renderer has none),
 //! the editor paints every caret itself. A buffer always did; the caret of a
 //! prompt or a dialog's field — the command palette, Go to Line, a plugin's
 //! prompt — is placed for the terminal to draw, and so was invisible there.

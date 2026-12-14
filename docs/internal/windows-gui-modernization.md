@@ -159,7 +159,7 @@ Gaps:
 
 **The logo**
 - The real icon (`icon_256x256.png`), not cells: `logo::LogoPostProcessor` wraps
-  `ratatui-wgpu`'s default blit and draws one alpha-blended textured quad after it.
+  the grid's blit (at first `ratatui-wgpu`'s default one) and draws one alpha-blended textured quad after it.
 - It is area-resampled on the CPU to 80% of the row height and read texel-for-pixel, so it
   stays crisp at every DPI. The flat square behind the icon's rounded tile is flood-filled to
   transparent so it sits on any theme.
@@ -201,7 +201,7 @@ Gaps:
 4. Show the file/workspace title centered in the drag area.
 5. Real caption glyphs: load `SegoeIcons.ttf` (Windows 11) or `segmdl2.ttf` (Windows 10) from
    `C:\Windows\Fonts` at runtime as a fallback font, using U+E921/E922/E923/E8BB. This needs
-   fallback support in `ratatui-wgpu`. The fonts are not redistributable, so never bundle them.
+   runtime font loading in the renderer (`fresh-gui/src/renderer`). The fonts are not redistributable, so never bundle them.
 6. Windows 10's missing 1 px top border: Windows Terminal's
    `DwmExtendFrameIntoClientArea(top)` + alpha-0 row trick.
 7. Leave 2 px at an auto-hide taskbar's edge when maximized (`SHAppBarMessage(ABM_GETAUTOHIDEBAREX)`),
@@ -210,7 +210,7 @@ Gaps:
    buttons, as GPUI does. Do this with the AccessKit work (§4.7).
 
 **Known limitation:** the caption is one cell row tall (~17–20 px at 100%), not the 32 px of the
-Windows guidance. `ratatui-wgpu` cannot offset or pad the grid by a sub-cell amount. WezTerm's
+Windows guidance. The renderer (then `ratatui-wgpu`) cannot offset or pad the grid by a sub-cell amount. WezTerm's
 integrated buttons have the same constraint.
 
 ### 4.2 Installer — **must**

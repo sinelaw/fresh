@@ -3,8 +3,8 @@ release's file of that name, by changing its line height only:
 
   python3 fit_main.py path/to/JetBrainsMonoNLNerdFontMono-Regular.ttf
 
-ratatui-wgpu scales a font so ascent + descent fill the row (FONT_SIZE_PX
-in ../src/lib.rs), and makes the cell its advance at that scale, rounded
+The renderer (../../src/renderer) scales a font so ascent + descent fill the row (FONT_SIZE_PX
+in ../../src/fonts.rs), and makes the cell its advance at that scale, rounded
 down. With the font's own lines (1020 + 300 for a 600 advance) a 24 px row
 gave a 10.9 px advance in a 10 px cell: a glyph as wide as its advance (the
 icons, box drawing, the blocks) lost its right edge. Here ascent + descent
@@ -15,7 +15,7 @@ import sys
 from pathlib import Path
 from fontTools.ttLib import TTFont
 
-ROW_PX = 24  # FONT_SIZE_PX in ../src/lib.rs
+ROW_PX = 24  # FONT_SIZE_PX in ../../src/fonts.rs
 
 font = TTFont(sys.argv[1])
 hhea, os2 = font["hhea"], font["OS/2"]

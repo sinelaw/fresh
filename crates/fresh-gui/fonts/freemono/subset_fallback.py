@@ -6,9 +6,10 @@ Run it after fit_main.py: it takes the main font's line height.
   python3 subset_fallback.py FreeMono.ttf
 
 FreeMono.ttf is GNU FreeFont svn r4273 (2021), as Debian packages it:
-fonts-freefont-ttf_20211204+svn4273-2_all.deb (sha256
-c8283ec9ca390e6ad8d2114cb0942182db62bb97f5142c2f955218fc5f2027b4),
-/usr/share/fonts/truetype/freefont/FreeMono.ttf. The last release
+fonts-freefont-ttf_20211204+svn4273-2_all.deb,
+/usr/share/fonts/truetype/freefont/FreeMono.ttf (sha256
+442e54fab239e446832900393a88ce2fc4ca1ea1d7932c16f06f472b43991cc7; the .deb
+from deb.debian.org is 50a67936694189a3609080f81afc14d49642dab37c1999328383fc7797174fdf). The last release
 (freefont-ttf-20120503.zip) lacks most of the symbols wanted here.
 Needs fontTools (pip install fonttools)."""
 import sys
@@ -19,13 +20,13 @@ from fontTools.pens.ttGlyphPen import TTGlyphPen
 from fontTools.ttLib import TTFont
 
 here = Path(__file__).parent
-main_font = TTFont(here / "JetBrainsMonoNLNerdFontMono-Regular.ttf")
+main_font = TTFont(here.parent / "jetbrains-mono" / "JetBrainsMonoNLNerdFontMono-Regular.ttf")
 main = main_font.getBestCmap()
 source = TTFont(sys.argv[1])
 wanted = sorted(set(source.getBestCmap()) - set(main))
 
 options = subset.Options()
-options.layout_features = []  # glyphs only: the GUI shapes no features
+options.layout_features = []  # symbols only: they need no layout features
 options.name_IDs = ["*"]  # keep the copyright and license records
 options.notdef_outline = True
 subsetter = subset.Subsetter(options)
@@ -33,13 +34,16 @@ subsetter.populate(unicodes=wanted)
 subsetter.subset(source)
 # Every glyph is one advance wide, but for the zero-width combining marks
 # (as in any monospaced font); FreeMono leaves the flag unset, and
-# ratatui-wgpu warns at each start about a font it takes for proportional.
+# the renderer warns at each start about a font it takes for proportional.
 source["post"].isFixedPitch = 1
 
-# The main font's line height and baseline. ratatui-wgpu scales each font so
-# its ascent + descent fill the row; with FreeMono's (800 + 200 against the
-# main font's 1012 + 297) its glyphs came out wider than the cell, and it
-# shrank them and pushed them left, cutting off their left side.
+# The main font's line height and baseline. ratatui-wgpu, the renderer
+# before, scaled each font so its ascent + descent filled the row; with
+# FreeMono's (800 + 200 against the main font's 1012 + 297) its glyphs came
+# out wider than the cell, and it shrank them and pushed them left, cutting
+# off their left side. The renderer now draws fallback fonts at the main
+# font's size per em, on its baseline, so this changes nothing there, but
+# keeps the font's own metrics in step with what it is drawn as.
 assert main_font["head"].unitsPerEm == source["head"].unitsPerEm
 for table, fields in (("hhea", ("ascent", "descent", "lineGap")),
                       ("OS/2", ("sTypoAscender", "sTypoDescender", "sTypoLineGap",
