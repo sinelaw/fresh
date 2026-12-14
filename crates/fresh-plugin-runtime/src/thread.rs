@@ -462,6 +462,9 @@ impl PluginThreadHandle {
             PluginResponse::HighlightsComputed { request_id, spans } => {
                 self.resolve_json_callback(request_id, &spans, "[]");
             }
+            PluginResponse::RenderedRows { request_id, pane } => {
+                self.resolve_json_callback(request_id, &pane, "null");
+            }
             PluginResponse::BufferText { request_id, text } => match text {
                 Ok(content) => {
                     // JSON stringify the content string
@@ -1099,6 +1102,7 @@ async fn plugin_thread_loop(
                 has_pending_work = runtime.borrow_mut().poll_event_loop_once();
             }
         }
+        runtime.borrow().wake_editor_if_sent();
     }
 }
 

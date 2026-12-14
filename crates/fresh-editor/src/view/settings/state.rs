@@ -13,6 +13,9 @@ use super::surface::SettingsSurface;
 use crate::config::Config;
 use crate::config_io::ConfigLayer;
 use fresh_i18n::t;
+
+/// The footer button the keyboard starts on: `[ Save ]`.
+const SAVE_BUTTON: usize = crate::view::shell::settings::Button::Save.index();
 use std::collections::HashMap;
 
 /// Set a value at a JSON pointer path, creating intermediate objects as
@@ -133,12 +136,6 @@ pub struct SettingsState {
     pub confirm_dialog_selection: usize,
     /// Hovered option in confirmation dialog (for mouse hover feedback)
     pub confirm_dialog_hover: Option<usize>,
-    /// Whether the reset confirmation dialog is showing
-    pub showing_reset_dialog: bool,
-    /// Selected option in reset dialog (0=Reset, 1=Cancel)
-    pub reset_dialog_selection: usize,
-    /// Hovered option in reset dialog (for mouse hover feedback)
-    pub reset_dialog_hover: Option<usize>,
     /// Whether the "Discard changes?" prompt is showing over the
     /// currently-open entry dialog. Set when the user presses Esc
     /// on a dialog that has uncommitted edits; cleared by either
@@ -386,7 +383,7 @@ impl SettingsState {
             selected_category: 0,
             selected_item: 0,
             focus_panel: FocusPanel::Categories,
-            footer_button_index: 2, // Default to Save button (0=Layer, 1=Reset, 2=Save, 3=Cancel)
+            footer_button_index: SAVE_BUTTON,
             pending_changes: HashMap::new(),
             original_config: config_value,
             visible: false,
@@ -399,9 +396,6 @@ impl SettingsState {
             showing_confirm_dialog: false,
             confirm_dialog_selection: 0,
             confirm_dialog_hover: None,
-            showing_reset_dialog: false,
-            reset_dialog_selection: 0,
-            reset_dialog_hover: None,
             showing_entry_discard_confirm: false,
             entry_discard_confirm_selection: 0,
             showing_entry_delete_confirm: false,
@@ -507,7 +501,7 @@ impl SettingsState {
     pub fn show(&mut self) {
         self.visible = true;
         self.focus_panel = FocusPanel::Categories;
-        self.footer_button_index = 2; // Default to Save button (0=Layer, 1=Reset, 2=Save, 3=Cancel)
+        self.footer_button_index = SAVE_BUTTON;
         self.selected_category = 0;
         self.selected_item = 0;
         self.body_anchor.scroll_to(fresh_ui::Point::ZERO);
@@ -515,9 +509,6 @@ impl SettingsState {
         self.showing_confirm_dialog = false;
         self.confirm_dialog_selection = 0;
         self.confirm_dialog_hover = None;
-        self.showing_reset_dialog = false;
-        self.reset_dialog_selection = 0;
-        self.reset_dialog_hover = None;
         self.showing_help = false;
         // The kinds' state is per-session; start clean.
         self.controls =
@@ -1067,7 +1058,7 @@ impl SettingsState {
             }
             FocusPanel::Footer => {
                 // Navigate between footer buttons (right)
-                if self.footer_button_index < 2 {
+                if self.footer_button_index + 1 < crate::view::shell::settings::Button::COUNT {
                     self.footer_button_index += 1;
                 }
             }
@@ -1254,6 +1245,15 @@ impl SettingsState {
 
     /// Get the source layer for a setting path.
     /// Returns the layer where this value was defined, or System if it's the default.
+    /// Whether the layer being edited sets `path` or anything under it, as
+    /// the layers were when Settings opened.
+    fn target_layer_holds(&self, path: &str) -> bool {
+        let under = format!("{path}/");
+        self.layer_sources
+            .iter()
+            .any(|(p, layer)| *layer == self.target_layer && (p == path || p.starts_with(&under)))
+    }
+
     pub fn get_layer_source(&self, path: &str) -> ConfigLayer {
         self.layer_sources
             .get(path)
@@ -1261,13 +1261,6 @@ impl SettingsState {
             .unwrap_or(ConfigLayer::System)
     }
 
-    /// Reset the current item by removing it from the target layer.
-    ///
-    /// NEW SEMANTICS: Instead of setting to schema default, we remove the value
-    /// from the current layer's delta. The value then falls back to inherited
-    /// (from lower-precedence layers) or to the schema default.
-    ///
-    /// Only items defined in the target layer can be reset.
     /// Reset the focused entry-dialog field to its schema default.
     ///
     /// Per-field counterpart of [`reset_current_to_default`], scoped to
@@ -1285,12 +1278,19 @@ impl SettingsState {
         }
     }
 
+    /// Reset the current item by removing it from the target layer.
+    ///
+    /// NEW SEMANTICS: Instead of setting to schema default, we remove the value
+    /// from the current layer's delta. The value then falls back to inherited
+    /// (from lower-precedence layers) or to the schema default.
+    ///
+    /// Only items defined in the target layer can be reset.
     pub fn reset_current_to_default(&mut self) {
         // Get the info we need first, then release the borrow
         let reset_info = self.current_item().and_then(|item| {
             // Only allow reset if the item is defined in the target layer
             // (i.e., if it's "modified" in the new semantics)
-            if !item.modified || item.is_auto_managed {
+            if !item.modified || item.is_auto_managed || item.read_only {
                 return None;
             }
             item.default
@@ -1332,6 +1332,17 @@ impl SettingsState {
                 // Update layer source to show where value now comes from
                 item.layer_source = ConfigLayer::System; // Falls back to default
             }
+        }
+    }
+
+    /// Delete on a setting: what its `[Inherit]` or `[Reset]` does — unset a
+    /// nullable value, or take the value the layer being edited sets for it
+    /// back out.
+    pub fn reset_or_inherit_current(&mut self) {
+        match self.current_item().map(|i| (i.nullable, i.is_null)) {
+            Some((true, false)) => self.set_current_to_null(),
+            Some((false, _)) => self.reset_current_to_default(),
+            _ => {}
         }
     }
 
@@ -1744,6 +1755,15 @@ impl SettingsState {
                     &self.available_status_bar_tokens,
                 );
                 apply_builtin_defaults(&mut dialog, &entry_pointer);
+                // An entry a plugin ships with its map (a markdown renderer
+                // tool, say): deleting it only brings it back, so it is reset
+                // to what the plugin ships instead, and so is each field.
+                if path.starts_with("/plugins/") {
+                    if let Some(builtin) = item.default.as_ref().and_then(|d| d.get(key)) {
+                        apply_entry_defaults(&mut dialog, builtin);
+                        dialog.builtin_entry = Some(builtin.clone());
+                    }
+                }
                 dialog.inheritable_fields = inheritable_fields_for(path);
                 Some(dialog)
             }
@@ -1955,6 +1975,7 @@ impl SettingsState {
         }
 
         let value = dialog.to_value();
+        let as_shipped = dialog.is_as_shipped();
         let map_path = dialog.map_path.clone();
         let original_key = dialog.entry_key.clone();
         let is_new = dialog.is_new;
@@ -1998,9 +2019,23 @@ impl SettingsState {
                 .insert(old_path, serde_json::Value::Null);
         }
 
-        // Record the pending change
+        // Record the pending change. An entry as its plugin ships it (reset
+        // to it, say) is no override: the layer's copy goes, and the shipped
+        // one shows through, rather than a copy that would hide later
+        // changes to it.
         let path = format!("{}/{}", map_path, key);
-        self.set_pending_change(&path, value);
+        match as_shipped {
+            true => {
+                self.pending_changes.remove(&path);
+                if self.target_layer_holds(&path) {
+                    self.pending_deletions.insert(path);
+                }
+            }
+            false => {
+                self.pending_deletions.remove(&path);
+                self.set_pending_change(&path, value);
+            }
+        }
     }
 
     /// The path, within `parent`, of the field a nested dialog at
@@ -2096,6 +2131,16 @@ impl SettingsState {
                     self.set_pending_change(&array_path, array_value);
                 }
             }
+        }
+    }
+
+    /// Set the open entry dialog's fields to the entry as its plugin ships
+    /// it (`[ Reset ]`); saving the dialog keeps that.
+    pub fn reset_entry_dialog_to_builtin(&mut self) {
+        if let Some(dialog) = self.entry_dialog_mut() {
+            dialog.reset_entry_to_builtin();
+            // The button is gone once the entry is as shipped: Save is next.
+            dialog.focused_button = 0;
         }
     }
 
@@ -2887,6 +2932,18 @@ fn apply_builtin_defaults(dialog: &mut EntryDialogState, entry_pointer: &str) {
         if let Some(v) = entry.get(field) {
             item.default = Some(v.clone());
         }
+    }
+}
+
+/// Each field's `[Reset]` target in `dialog` is the field's value in
+/// `entry`, the entry as its plugin ships it; a field it leaves out has none.
+fn apply_entry_defaults(dialog: &mut EntryDialogState, entry: &serde_json::Value) {
+    for item in &mut dialog.items {
+        if item.path == "__key__" {
+            continue;
+        }
+        let field = item.path.trim_start_matches('/');
+        item.default = entry.get(field).cloned();
     }
 }
 

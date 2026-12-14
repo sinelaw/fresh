@@ -12,11 +12,9 @@
     <key>CFBundleDisplayName</key>
     <string>Fresh</string>
 
-    <!-- The GUI launcher script written by create-app-bundle.sh, not the
-         `fresh` binary itself. Its name must differ from `fresh` by more
-         than case: APFS/HFS+ are case-insensitive by default. -->
+    <!-- The GUI binary itself. Started as `fresh-gui` it opens its window. -->
     <key>CFBundleExecutable</key>
-    <string>fresh-gui-launcher</string>
+    <string>fresh-gui</string>
 
     <!-- Version info — substituted by create-app-bundle.sh from the workspace Cargo.toml -->
     <key>CFBundleShortVersionString</key>

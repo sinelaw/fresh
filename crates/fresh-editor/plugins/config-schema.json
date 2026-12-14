@@ -637,7 +637,7 @@
           "x-section": "Display"
         },
         "show_tilde": {
-          "description": "Show vim-style `~` markers on empty lines past the end of the file.\nDefault: true",
+          "description": "Show vim-style `~` markers on empty lines past the end of the file.\nThe theme can also turn them off (`chrome.show_tilde`); most built-in\nthemes do. Default: true",
           "type": "boolean",
           "default": true,
           "x-section": "Display"
@@ -702,7 +702,7 @@
           "x-section": "Display"
         },
         "external_image_programs": {
-          "description": "Draw images in buffers with an external program that shows pictures\nin kitty (by default `kitten icat`): an image on a line of its own in\nMarkdown compose view, and an image file opened as its picture. Off:\nno program is run, the Markdown line names the image, and image files\nopen as their bytes. Images that programs in terminals show are not\naffected (`terminal.kitty_graphics`). Off by default: it runs a\nprogram on files a document points to. Default: false",
+          "description": "Draw images in buffers with an external program that shows pictures\nin kitty (by default `kitten icat`) where the editor can't read them\nitself (it reads PNG, GIF, JPEG, WebP and BMP, which need no\nprogram): an image on a line of its own in Markdown compose view, and\nan image file opened as its picture. Off: no program is run, the\nMarkdown line names an image it can't read, and such image files open\nas their bytes. Images that programs in terminals show are not\naffected (`terminal.kitty_graphics`). Off by default: it runs a\nprogram on files a document points to. Default: false",
           "type": "boolean",
           "default": false,
           "x-section": "Display"
@@ -1489,7 +1489,7 @@
           "default": "auto"
         },
         "graphics": {
-          "description": "How images that programs show with the kitty graphics protocol are\ndrawn. `auto` (default) picks by terminal: kitty graphics in kitty,\nGhostty and WezTerm, sixel in foot, Windows Terminal, iTerm2 and\nKonsole, half blocks elsewhere.",
+          "description": "How images that programs show with the kitty graphics protocol are\ndrawn. `auto` (default) picks by terminal: kitty graphics in kitty,\nGhostty and WezTerm, sixel in foot, Windows Terminal, iTerm2 and\nKonsole. Any other terminal is asked which of the two it draws, and\nhalf blocks are used where it draws neither.",
           "$ref": "#/$defs/TerminalGraphics",
           "default": "auto"
         },

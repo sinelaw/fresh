@@ -444,6 +444,53 @@ type ScreenSize = {
 	height: number;
 };
 /**
+* One screen row of a split, as the editor drew it.
+*/
+type RenderedRow = {
+	/**
+	* The row's cells, left to right, gutter included: always `width` of
+	* them.
+	*/
+	cells: Array<RenderedCell>;
+	/**
+	* Byte offset of the first buffer character drawn on this row, or
+	* `null` when the row shows no buffer text (past the end of the
+	* buffer, an empty line's filler, or a line a plugin inserted).
+	*/
+	sourceByte: number | null;
+};
+/**
+* One screen cell of a split, as the editor drew it.
+*/
+type RenderedCell = {
+	/**
+	* The character drawn in the cell. A double-width character is in the
+	* first of its two cells; the second cell's `ch` is `""`. Hidden text
+	* reads as `" "`, as it shows.
+	*/
+	ch: string;
+	/**
+	* The colour the character is shown in, or `null` for the terminal's
+	* default (with reverse video, its default *background*). Reverse video
+	* is already applied. Colours are the theme's: palette colours as the
+	* standard xterm values, and true colours as they are, even when the
+	* terminal can only show the nearest of 256 or 16 colours, or uses a
+	* palette of its own.
+	*/
+	fg: [number, number, number] | null;
+	/**
+	* The cell's background colour, or `null` for the terminal's default
+	* (with reverse video, its default *foreground*); the same rules as
+	* `fg`.
+	*/
+	bg: [number, number, number] | null;
+	bold: boolean;
+	italic: boolean;
+	underline: boolean;
+	dim: boolean;
+	strikethrough: boolean;
+};
+/**
 * The latest release's notes. Returned by `editor.releaseNotes()`.
 */
 type ReleaseNotes = {
@@ -4239,6 +4286,48 @@ type RemoteIndicatorStatePayload = {
 	label?: string | null;
 };
 /**
+* A split's text area exactly as it is on screen: the gutter and the rows
+* the editor drew, after line wrapping, folding, tab expansion,
+* horizontal scrolling, concealment and theming. Returned by
+* `editor.getRenderedRows()`.
+*
+* Each row is laid out as `gutterStart` cells of blank page margin (only
+* in compose mode, where the page is centred), then `gutterWidth` cells
+* of gutter, then the text.
+*/
+type RenderedPane = {
+	/**
+	* The split these rows belong to.
+	*/
+	splitId: number;
+	/**
+	* The buffer the split was showing.
+	*/
+	bufferId: number;
+	/**
+	* Width of the text area in cells, gutter included (scrollbars are not).
+	*/
+	width: number;
+	/**
+	* Height of the text area in rows.
+	*/
+	height: number;
+	/**
+	* Where the gutter starts in each row: `0`, except in compose mode,
+	* where the cells before it are the blank margin around the page.
+	*/
+	gutterStart: number;
+	/**
+	* How many cells the gutter takes (line numbers, fold and diagnostic
+	* markers, separator). The text starts at `gutterStart + gutterWidth`.
+	*/
+	gutterWidth: number;
+	/**
+	* The rows, top to bottom: always `height` of them.
+	*/
+	rows: Array<RenderedRow>;
+};
+/**
 * One marker painted on a split's vertical scrollbar track, at a position
 * proportional to its location in the buffer (an "overview ruler" mark).
 *
@@ -4813,7 +4902,8 @@ interface EditorConfig {
 		show_horizontal_scrollbar?: boolean;
 		/**
 		* Show vim-style `~` markers on empty lines past the end of the file.
-		* Default: true
+		* The theme can also turn them off (`chrome.show_tilde`); most built-in
+		* themes do. Default: true
 		*
 		* Default: `true`
 		*/
@@ -4885,10 +4975,12 @@ interface EditorConfig {
 		rainbow_indentation?: boolean;
 		/**
 		* Draw images in buffers with an external program that shows pictures
-		* in kitty (by default `kitten icat`): an image on a line of its own in
-		* Markdown compose view, and an image file opened as its picture. Off:
-		* no program is run, the Markdown line names the image, and image files
-		* open as their bytes. Images that programs in terminals show are not
+		* in kitty (by default `kitten icat`) where the editor can't read them
+		* itself (it reads PNG, GIF, JPEG, WebP and BMP, which need no
+		* program): an image on a line of its own in Markdown compose view, and
+		* an image file opened as its picture. Off: no program is run, the
+		* Markdown line names an image it can't read, and such image files open
+		* as their bytes. Images that programs in terminals show are not
 		* affected (`terminal.kitty_graphics`). Off by default: it runs a
 		* program on files a document points to. Default: false
 		*
@@ -6008,7 +6100,8 @@ interface TerminalConfig {
 		* How images that programs show with the kitty graphics protocol are
 		* drawn. `auto` (default) picks by terminal: kitty graphics in kitty,
 		* Ghostty and WezTerm, sixel in foot, Windows Terminal, iTerm2 and
-		* Konsole, half blocks elsewhere.
+		* Konsole. Any other terminal is asked which of the two it draws, and
+		* half blocks are used where it draws neither.
 		*
 		* Default: `"auto"`
 		*/
@@ -6383,12 +6476,48 @@ interface EditorAPI {
 	*/
 	getViewport(): ViewportInfo | null;
 	/**
+	* A split's text area exactly as it is on screen: every cell of every
+	* row, gutter included, with its character and colours, plus the
+	* buffer byte each row starts at.
+	* 
+	* This is the editor's own drawing, after line wrapping, folding, tab
+	* expansion, horizontal scrolling, concealment and the theme, so a
+	* plugin that wants to copy or animate what the user sees never has to
+	* re-create any of that. The promise resolves after the next frame is
+	* drawn, so a command run from the command palette gets the pane
+	* without the palette over it; it waits for as long as the editor does
+	* not draw. It is the whole picture on screen at that moment: a popup
+	* or hover on top of the split, the dimming of other splits while a
+	* terminal has the keyboard, and the frames of a tab-switch slide are
+	* all part of it.
+	* 
+	* Meant for an occasional snapshot (when a command starts), not for
+	* every frame: each call describes every cell of the split.
+	* 
+	* Resolves to `null` when the split is not drawn in the active window
+	* (hidden behind a maximized split), or not drawn as buffer text (a
+	* side-by-side diff view, or a widget panel a plugin draws). A buffer
+	* group's panels are drawn as text and are answered; with no `splitId`,
+	* the focused panel is the one read.
+	* 
+	* @param splitId - The split to read; omitted or `null` reads the active split (in a focused buffer group, its focused panel)
+	*/
+	getRenderedRows(splitId?: number | null): Promise<RenderedPane | null>;
+	/**
 	* Total terminal dimensions in cells. Unlike `getViewport()`
 	* (which reports the active split, shrunk by any vertical
 	* split layout), this reflects the full terminal — what a
 	* floating overlay sized by `heightPct` actually gets.
 	*/
 	getScreenSize(): ScreenSize;
+	/**
+	* Whether the terminal Fresh runs in shows pictures in pixels (kitty
+	* graphics, or sixel), rather than as colored half blocks, which give a
+	* cell two pixels: too few for text or fine lines. A plugin can show
+	* something else where a picture would not read, such as a text
+	* rendering of it.
+	*/
+	terminalDrawsPixels(): boolean;
 	/**
 	* List every split with its active buffer and viewport.
 	* 
@@ -6735,6 +6864,14 @@ interface EditorAPI {
 	* should treat anything other than `"trusted"` as "do not execute".
 	*/
 	workspaceTrustLevel(): string;
+	/**
+	* Whether the Workspace Trust level is one the user chose (the trust
+	* dialog or a trust command) rather than one Fresh picked by itself — a
+	* folder with no project files is trusted silently. A plugin that runs
+	* a document's own code (not the project's tooling) should wait for a
+	* chosen `"trusted"`.
+	*/
+	workspaceTrustChosen(): boolean;
 	/**
 	* Whether an environment is currently active (set via `editor.setEnv`).
 	* Lets the env-manager plugin
@@ -7211,7 +7348,10 @@ interface EditorAPI {
 	* 
 	* Throws if an option is unknown, a field type is not one of those, or
 	* `default` is not a map of entries whose fields match `value`.
-	* Returns the current value (user-set if present, otherwise `default`).
+	* Returns the current value: `default`, with the entries the user set
+	* read over it by name (an entry of the same name replaces the
+	* default's; the others are added). `getPluginConfig()` reads the map
+	* the same way.
 	*/
 	defineConfigMap(name: string, options: {
 		default: Record<string, Record<string, unknown>>;
@@ -8039,20 +8179,23 @@ interface EditorAPI {
 		rows: number;
 	}>;
 	/**
-	* Read a PNG file as a picture, to show in a buffer with
-	* `placeProgramImage`, without running a program to draw it: for a
-	* tool that writes its drawing as a PNG (a formula typeset by TeX, a
-	* graph laid out by Graphviz).
+	* Read an image file as a picture, to show in a buffer with
+	* `placeProgramImage`, without running a program to draw it: an image
+	* a document shows, or the PNG a tool writes its drawing to (a formula
+	* typeset by TeX, a graph laid out by Graphviz). Reads PNG, and GIF
+	* (its first frame), JPEG, WebP and BMP in builds with the
+	* `image-formats` feature (the default).
 	* 
 	* Resolves with a handle to the picture, as `captureProgramImage`'s, and
 	* its size in cells, at most `cols` × `rows`: its own pixel size at the
 	* cell size of the terminal Fresh runs in when that fits, else scaled
 	* down to fit, keeping its aspect. It is drawn as kitty graphics, sixel
 	* or colored half blocks, whichever that terminal can show. Rejects with
-	* why there is none: the file can't be read, is too large, or is not a
-	* PNG, or the terminal shows no images (`terminal.graphics`).
+	* why there is none: the file can't be read, is too large, or is not an
+	* image of a format read, or the terminal shows no images
+	* (`terminal.graphics`).
 	* 
-	* @param path - The PNG file, on this computer
+	* @param path - The image file, on this computer
 	* @param cols - Columns of room for the picture
 	* @param rows - Rows of room for the picture
 	*/
@@ -8334,6 +8477,16 @@ interface EditorAPI {
 	* it, as `focus_key`.
 	*/
 	getPanelFocusKey(panelId: number): string;
+	/**
+	* Whether one of this plugin's sidebar sections (`mountSidebarSection`)
+	* is on screen: the sidebar is showing, the section is open rather than
+	* collapsed to its header, and its scope is the active window's or
+	* buffer's. A section can be mounted and still out of sight — the
+	* sidebar hidden — so a command that toggles one asks this before
+	* taking it away: there, the user wants it shown (`floatingPanelControl`
+	* `"reveal"`). `false` for a panel that is not a mounted section.
+	*/
+	isSidebarSectionShown(panelId: number): boolean;
 	/**
 	* Get the active window's editor mode (see `setEditorMode`)
 	*/
@@ -9766,13 +9919,25 @@ interface EditorAPI {
 	* 
 	* @param command - Program name (searched in PATH) or absolute path
 	* @param args - Command arguments (each array element is one argument)
-	* @param cwd - Working directory; omit it to use the editor's working directory
+	* @param cwd - Working directory; omit it (or pass "") to use the editor's working directory
+	* @param stdin - Give the process a stdin to write to with `writeProcessStdin`, for a
+	* server that reads requests (a language server); otherwise it reads nothing
 	*/
-	spawnBackgroundProcess(command: string, args: string[], cwd?: string): ProcessHandle<BackgroundProcessResult>;
+	spawnBackgroundProcess(command: string, args: string[], cwd?: string, stdin?: boolean): ProcessHandle<BackgroundProcessResult>;
 	/**
 	* Kill a background process
 	*/
 	killBackgroundProcess(processId: number): boolean;
+	/**
+	* Write `data` to the stdin of a background process spawned with
+	* `stdin` set, in the order written. Returns false when it could not be
+	* queued; data for a process without a stdin, or one that has exited, is
+	* dropped.
+	* 
+	* @param processId - `processId` of a spawnBackgroundProcess handle
+	* @param data - Text to write, as UTF-8
+	*/
+	writeProcessStdin(processId: number, data: string): boolean;
 	/**
 	* Create a new terminal in a split (async, returns TerminalResult)
 	* 
@@ -10070,6 +10235,13 @@ interface HookEventMap {
 	plugins_loaded: Record<string, never>;
 	ready: Record<string, never>;
 	focus_gained: Record<string, never>;
+	/**
+	* Whether pictures are drawn in pixels (`editor.terminalDrawsPixels()`)
+	* changed: the terminal answered how it draws images, the session's client
+	* in use changed, or `terminal.graphics` was changed. Read the new value
+	* with `editor.terminalDrawsPixels()`.
+	*/
+	terminal_graphics_changed: Record<string, never>;
 	authority_changed: {
 		label: string;
 	};
@@ -10284,6 +10456,23 @@ interface HookEventMap {
 				role: "header" | "delimiter" | "row";
 				first_row: boolean;
 				last: boolean;
+			};
+			/** This line's place in a block that runs over several lines: a Typst
+			* formula (`kind: "math"`, `$ … $`) or a call whose arguments do, or a
+			* code block (`kind: "code"`, `#figure(` … `)`, `#{` … `}`). `role` is
+			* `"open"` where the block starts, `"close"` where it ends, `"body"` in
+			* between; a block that opens and closes on one line gives that line
+			* none, and a line where one ends and the next starts (`) #g(`) is the
+			* new one's `"open"`. Where blocks nest, the outermost is reported: a
+			* content block among a call's arguments (`caption: [ … ]`) is part of
+			* the call, while content trailing it (`#align(center)[ … ]`) is no
+			* block.
+			*
+			* Like `region`, absent both for ordinary lines and when the state could
+			* not be resolved: treat absence as *unknown*. */
+			block?: {
+				kind: "math" | "code";
+				role: "open" | "body" | "close";
 			};
 		}[];
 		/** Buffer version these byte ranges were captured at. Pass back to

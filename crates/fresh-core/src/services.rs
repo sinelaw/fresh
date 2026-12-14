@@ -306,6 +306,10 @@ pub trait PluginServiceBridge: Send + Sync + 'static {
     fn theme_file_exists(&self, _name: &str) -> bool {
         false
     }
+
+    /// The plugin thread sent the editor commands: end the editor's wait for
+    /// input, so they are carried out now rather than on its next tick.
+    fn wake_editor(&self) {}
 }
 
 /// A no-op implementation of the service bridge for testing

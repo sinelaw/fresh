@@ -32,7 +32,13 @@
     "status.mode_rendered": "Markdown: Режим Рендериране",
     "status.mode_dual": "Markdown: Двоен режим Изходен код/Композиция",
     "dual.tab_name": "%{name} (Изходен код/Композиция)",
-    "status.no_renderer": "%{command} не е намерен: %{lang} се показва както е написан. Инсталирайте го или променете настройката renderers на markdown_compose."
+    "status.no_renderer": "%{command} не е намерен: %{lang} се показва както е написан. Инсталирайте го или променете настройката renderer_languages на markdown_compose.",
+    "check.line": "ред %{line}",
+    "check.passed": "✓ %{command}: няма проблеми",
+    "check.warnings": "⚠ %{command}: успешно, с предупреждения",
+    "check.failed": "✗ %{command} откри проблеми",
+    "trust.notice": "Не се изпълнява, докато не се доверите на тази папка.",
+    "check.more": "… още %{count} реда"
   },
   "cs": {
     "cmd.toggle_compose": "Markdown: Prepnout Compose/Preview",
@@ -67,7 +73,13 @@
     "status.mode_rendered": "Markdown: Rezim Nahled",
     "status.mode_dual": "Markdown: Dvojity rezim Zdroj/Compose",
     "dual.tab_name": "%{name} (Zdroj/Compose)",
-    "status.no_renderer": "%{command} nenalezen: %{lang} se zobrazuje tak, jak je napsán. Nainstalujte ho, nebo změňte nastavení renderers v markdown_compose."
+    "status.no_renderer": "%{command} nenalezen: %{lang} se zobrazuje tak, jak je napsán. Nainstalujte ho, nebo změňte nastavení renderer_languages v markdown_compose.",
+    "check.line": "řádek %{line}",
+    "check.passed": "✓ %{command}: žádné problémy",
+    "check.warnings": "⚠ %{command}: prošlo, s varováními",
+    "check.failed": "✗ %{command} našel problémy",
+    "trust.notice": "Nespustí se, dokud této složce nebudete důvěřovat.",
+    "check.more": "… dalších %{count} řádků"
   },
   "de": {
     "cmd.toggle_compose": "Markdown: Compose/Preview umschalten",
@@ -102,7 +114,13 @@
     "status.mode_rendered": "Markdown: Vorschau-Modus",
     "status.mode_dual": "Markdown: Quellcode/Compose-Doppelmodus",
     "dual.tab_name": "%{name} (Quellcode/Compose)",
-    "status.no_renderer": "%{command} nicht gefunden: %{lang} wird wie geschrieben angezeigt. Installieren oder die Einstellung renderers von markdown_compose ändern."
+    "status.no_renderer": "%{command} nicht gefunden: %{lang} wird wie geschrieben angezeigt. Installieren oder die Einstellung renderer_languages von markdown_compose ändern.",
+    "check.line": "Zeile %{line}",
+    "check.passed": "✓ %{command}: keine Probleme",
+    "check.warnings": "⚠ %{command}: bestanden, mit Warnungen",
+    "check.failed": "✗ %{command} hat Probleme gefunden",
+    "trust.notice": "Läuft erst, wenn Sie diesem Ordner vertrauen.",
+    "check.more": "… %{count} weitere Zeilen"
   },
   "en": {
     "cmd.toggle_compose": "Markdown: Toggle Compose/Preview",
@@ -137,7 +155,13 @@
     "status.mode_rendered": "Markdown: Rendered Mode",
     "status.mode_dual": "Markdown: Source/Compose Dual Mode",
     "dual.tab_name": "%{name} (Source/Compose)",
-    "status.no_renderer": "%{command} not found: %{lang} is shown as written. Install it, or change the renderers setting of markdown_compose."
+    "status.no_renderer": "%{command} not found: %{lang} is shown as written. Install it, or change the renderer_languages setting of markdown_compose.",
+    "check.line": "line %{line}",
+    "check.passed": "✓ %{command}: no problems",
+    "check.warnings": "⚠ %{command}: passed, with warnings",
+    "check.failed": "✗ %{command} found problems",
+    "trust.notice": "Not run until you trust this folder.",
+    "check.more": "… %{count} more lines"
   },
   "es": {
     "cmd.toggle_compose": "Markdown: Alternar Compose/Preview",
@@ -172,7 +196,13 @@
     "status.mode_rendered": "Markdown: Modo Renderizado",
     "status.mode_dual": "Markdown: Modo doble Fuente/Compose",
     "dual.tab_name": "%{name} (Fuente/Compose)",
-    "status.no_renderer": "%{command} no encontrado: %{lang} se muestra tal como está escrito. Instálelo o cambie el ajuste renderers de markdown_compose."
+    "status.no_renderer": "%{command} no encontrado: %{lang} se muestra tal como está escrito. Instálelo o cambie el ajuste renderer_languages de markdown_compose.",
+    "check.line": "línea %{line}",
+    "check.passed": "✓ %{command}: sin problemas",
+    "check.warnings": "⚠ %{command}: correcto, con advertencias",
+    "check.failed": "✗ %{command} encontró problemas",
+    "trust.notice": "No se ejecuta hasta que confíe en esta carpeta.",
+    "check.more": "… %{count} líneas más"
   },
   "fr": {
     "cmd.toggle_compose": "Markdown: Basculer Compose/Preview",
@@ -207,7 +237,13 @@
     "status.mode_rendered": "Markdown : Mode Rendu",
     "status.mode_dual": "Markdown : Mode double Source/Compose",
     "dual.tab_name": "%{name} (Source/Compose)",
-    "status.no_renderer": "%{command} introuvable : %{lang} est affiché tel qu'écrit. Installez-le ou modifiez le réglage renderers de markdown_compose."
+    "status.no_renderer": "%{command} introuvable : %{lang} est affiché tel qu'écrit. Installez-le ou modifiez le réglage renderer_languages de markdown_compose.",
+    "check.line": "ligne %{line}",
+    "check.passed": "✓ %{command} : aucun problème",
+    "check.warnings": "⚠ %{command} : réussi, avec des avertissements",
+    "check.failed": "✗ %{command} a trouvé des problèmes",
+    "trust.notice": "Ne s'exécute pas tant que ce dossier n'est pas approuvé.",
+    "check.more": "… %{count} lignes de plus"
   },
   "it": {
     "cmd.toggle_compose": "Markdown: Alterna Compose/Preview",
@@ -242,7 +278,13 @@
     "status.mode_rendered": "Markdown: Modalita Rendering",
     "status.mode_dual": "Markdown: Modalità doppia Sorgente/Compose",
     "dual.tab_name": "%{name} (Sorgente/Compose)",
-    "status.no_renderer": "%{command} non trovato: %{lang} è mostrato come scritto. Installalo o modifica l'impostazione renderers di markdown_compose."
+    "status.no_renderer": "%{command} non trovato: %{lang} è mostrato come scritto. Installalo o modifica l'impostazione renderer_languages di markdown_compose.",
+    "check.line": "riga %{line}",
+    "check.passed": "✓ %{command}: nessun problema",
+    "check.warnings": "⚠ %{command}: superato, con avvisi",
+    "check.failed": "✗ %{command} ha trovato problemi",
+    "trust.notice": "Non viene eseguito finché non ti fidi di questa cartella.",
+    "check.more": "… altre %{count} righe"
   },
   "ja": {
     "cmd.toggle_compose": "Markdown: Compose/Preview 切り替え",
@@ -277,7 +319,13 @@
     "status.mode_rendered": "Markdown: レンダリングモード",
     "status.mode_dual": "Markdown: ソース/Compose デュアルモード",
     "dual.tab_name": "%{name} (ソース/Compose)",
-    "status.no_renderer": "%{command} が見つかりません: %{lang} は書かれたまま表示されます。インストールするか、markdown_compose の renderers 設定を変更してください。"
+    "status.no_renderer": "%{command} が見つかりません: %{lang} は書かれたまま表示されます。インストールするか、markdown_compose の renderer_languages 設定を変更してください。",
+    "check.line": "%{line} 行目",
+    "check.passed": "✓ %{command}: 問題なし",
+    "check.warnings": "⚠ %{command}: 成功（警告あり）",
+    "check.failed": "✗ %{command} が問題を検出しました",
+    "trust.notice": "このフォルダーを信頼するまで実行されません。",
+    "check.more": "… さらに %{count} 行"
   },
   "ko": {
     "cmd.toggle_compose": "Markdown: Compose/Preview 전환",
@@ -312,7 +360,13 @@
     "status.mode_rendered": "Markdown: 렌더링 모드",
     "status.mode_dual": "Markdown: 소스/Compose 듀얼 모드",
     "dual.tab_name": "%{name} (소스/Compose)",
-    "status.no_renderer": "%{command}을(를) 찾을 수 없음: %{lang}이(가) 작성된 그대로 표시됩니다. 설치하거나 markdown_compose의 renderers 설정을 변경하세요."
+    "status.no_renderer": "%{command}을(를) 찾을 수 없음: %{lang}이(가) 작성된 그대로 표시됩니다. 설치하거나 markdown_compose의 renderer_languages 설정을 변경하세요.",
+    "check.line": "%{line}번째 줄",
+    "check.passed": "✓ %{command}: 문제 없음",
+    "check.warnings": "⚠ %{command}: 통과, 경고 있음",
+    "check.failed": "✗ %{command}에서 문제를 발견했습니다",
+    "trust.notice": "이 폴더를 신뢰할 때까지 실행되지 않습니다.",
+    "check.more": "… %{count}줄 더"
   },
   "pt-BR": {
     "cmd.toggle_compose": "Markdown: Alternar Compose/Preview",
@@ -347,7 +401,13 @@
     "status.mode_rendered": "Markdown: Modo Renderizado",
     "status.mode_dual": "Markdown: Modo duplo Fonte/Compose",
     "dual.tab_name": "%{name} (Fonte/Compose)",
-    "status.no_renderer": "%{command} não encontrado: %{lang} é mostrado como escrito. Instale-o ou altere a configuração renderers de markdown_compose."
+    "status.no_renderer": "%{command} não encontrado: %{lang} é mostrado como escrito. Instale-o ou altere a configuração renderer_languages de markdown_compose.",
+    "check.line": "linha %{line}",
+    "check.passed": "✓ %{command}: nenhum problema",
+    "check.warnings": "⚠ %{command}: aprovado, com avisos",
+    "check.failed": "✗ %{command} encontrou problemas",
+    "trust.notice": "Não é executado até você confiar nesta pasta.",
+    "check.more": "… mais %{count} linhas"
   },
   "ru": {
     "cmd.toggle_compose": "Markdown: Переключить Compose/Preview",
@@ -382,7 +442,13 @@
     "status.mode_rendered": "Markdown: Режим рендеринга",
     "status.mode_dual": "Markdown: Двойной режим исходный код/Compose",
     "dual.tab_name": "%{name} (исходный код/Compose)",
-    "status.no_renderer": "%{command} не найден: %{lang} показан как написано. Установите его или измените настройку renderers в markdown_compose."
+    "status.no_renderer": "%{command} не найден: %{lang} показан как написано. Установите его или измените настройку renderer_languages в markdown_compose.",
+    "check.line": "строка %{line}",
+    "check.passed": "✓ %{command}: проблем нет",
+    "check.warnings": "⚠ %{command}: пройдено, с предупреждениями",
+    "check.failed": "✗ %{command} нашёл проблемы",
+    "trust.notice": "Не запускается, пока вы не доверите эту папку.",
+    "check.more": "… ещё %{count} строк"
   },
   "th": {
     "cmd.toggle_compose": "Markdown: สลับ Compose/Preview",
@@ -417,7 +483,13 @@
     "status.mode_rendered": "Markdown: โหมดเรนเดอร์",
     "status.mode_dual": "Markdown: โหมดคู่ ซอร์ส/Compose",
     "dual.tab_name": "%{name} (ซอร์ส/Compose)",
-    "status.no_renderer": "ไม่พบ %{command}: %{lang} แสดงตามที่เขียน ติดตั้ง หรือเปลี่ยนการตั้งค่า renderers ของ markdown_compose"
+    "status.no_renderer": "ไม่พบ %{command}: %{lang} แสดงตามที่เขียน ติดตั้ง หรือเปลี่ยนการตั้งค่า renderer_languages ของ markdown_compose",
+    "check.line": "บรรทัด %{line}",
+    "check.passed": "✓ %{command}: ไม่มีปัญหา",
+    "check.warnings": "⚠ %{command}: ผ่าน แต่มีคำเตือน",
+    "check.failed": "✗ %{command} พบปัญหา",
+    "trust.notice": "จะไม่ทำงานจนกว่าคุณจะเชื่อถือโฟลเดอร์นี้",
+    "check.more": "… อีก %{count} บรรทัด"
   },
   "uk": {
     "cmd.toggle_compose": "Markdown: Перемкнути Compose/Preview",
@@ -452,7 +524,13 @@
     "status.mode_rendered": "Markdown: Режим рендерингу",
     "status.mode_dual": "Markdown: Подвійний режим вихідний код/Compose",
     "dual.tab_name": "%{name} (вихідний код/Compose)",
-    "status.no_renderer": "%{command} не знайдено: %{lang} показано як написано. Встановіть його або змініть налаштування renderers у markdown_compose."
+    "status.no_renderer": "%{command} не знайдено: %{lang} показано як написано. Встановіть його або змініть налаштування renderer_languages у markdown_compose.",
+    "check.line": "рядок %{line}",
+    "check.passed": "✓ %{command}: проблем немає",
+    "check.warnings": "⚠ %{command}: пройдено, з попередженнями",
+    "check.failed": "✗ %{command} знайшов проблеми",
+    "trust.notice": "Не запускається, доки ви не довіритеся цій теці.",
+    "check.more": "… ще %{count} рядків"
   },
   "vi": {
     "cmd.toggle_compose": "Markdown: Bật/tắt Compose/Preview",
@@ -487,7 +565,13 @@
     "status.mode_rendered": "Markdown: Chế độ Hiển thị",
     "status.mode_dual": "Markdown: Chế độ kép Nguồn/Compose",
     "dual.tab_name": "%{name} (Nguồn/Compose)",
-    "status.no_renderer": "Không tìm thấy %{command}: %{lang} được hiển thị như đã viết. Hãy cài đặt hoặc đổi cài đặt renderers của markdown_compose."
+    "status.no_renderer": "Không tìm thấy %{command}: %{lang} được hiển thị như đã viết. Hãy cài đặt hoặc đổi cài đặt renderer_languages của markdown_compose.",
+    "check.line": "dòng %{line}",
+    "check.passed": "✓ %{command}: không có vấn đề",
+    "check.warnings": "⚠ %{command}: đạt, có cảnh báo",
+    "check.failed": "✗ %{command} tìm thấy vấn đề",
+    "trust.notice": "Không chạy cho đến khi bạn tin cậy thư mục này.",
+    "check.more": "… thêm %{count} dòng"
   },
   "zh-CN": {
     "cmd.toggle_compose": "Markdown: 切换 Compose/Preview",
@@ -522,6 +606,12 @@
     "status.mode_rendered": "Markdown: 渲染模式",
     "status.mode_dual": "Markdown: 源码/Compose 双栏模式",
     "dual.tab_name": "%{name} (源码/Compose)",
-    "status.no_renderer": "未找到 %{command}：%{lang} 按原文显示。请安装，或修改 markdown_compose 的 renderers 设置。"
+    "status.no_renderer": "未找到 %{command}：%{lang} 按原文显示。请安装，或修改 markdown_compose 的 renderer_languages 设置。",
+    "check.line": "第 %{line} 行",
+    "check.passed": "✓ %{command}：没有问题",
+    "check.warnings": "⚠ %{command}：通过，但有警告",
+    "check.failed": "✗ %{command} 发现了问题",
+    "trust.notice": "信任此文件夹后才会运行。",
+    "check.more": "… 还有 %{count} 行"
   }
 }

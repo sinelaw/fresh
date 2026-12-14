@@ -46,7 +46,7 @@
 use fresh_editor_core::model::host_path::AsHostPath;
 use std::io;
 use std::path::{Component, Path, PathBuf};
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, RwLock};
 
 use crate::services::remote::SpawnError;
@@ -120,6 +120,13 @@ pub struct WorkspaceTrust {
     /// The workspace root as given. `None` when no working directory is known.
     root: RwLock<Option<PathBuf>>,
     level: AtomicU8,
+    /// Whether the level is one a person chose (the trust dialog, a trust
+    /// command, a recorded choice), not one Fresh picked by itself: the
+    /// silent trust of a folder with no project files, or the Restricted
+    /// stand-in while the dialog is up. Tools that run a document's own code
+    /// (Markdown code-block renderers) wait for a chosen trust, since a folder
+    /// of nothing but documents is trusted silently.
+    chosen: AtomicBool,
     /// On-disk persistence for *this* project (a per-project file). `None`
     /// for in-memory instances (e.g. tests); when present, [`Self::set_level`]
     /// writes the decision through. Swapped via [`Self::set_store`] when the
@@ -185,6 +192,10 @@ impl WorkspaceTrust {
             roots: RwLock::new(compute_roots(root.clone())),
             root: RwLock::new(root),
             level: AtomicU8::new(level.as_u8()),
+            // A level given at construction is the caller's decision (a
+            // test, the permissive placeholder); a store, when attached,
+            // replaces it with what was recorded.
+            chosen: AtomicBool::new(true),
             store: RwLock::new(store),
         }
     }
@@ -199,6 +210,7 @@ impl WorkspaceTrust {
     /// persistent, the decision is written through to disk for this workspace.
     pub fn set_level(&self, level: TrustLevel) {
         self.level.store(level.as_u8(), Ordering::Relaxed);
+        self.chosen.store(true, Ordering::Relaxed);
         if let Ok(store) = self.store.read() {
             if let Some(store) = store.as_ref() {
                 if let Err(e) = store.record(level) {
@@ -216,6 +228,28 @@ impl WorkspaceTrust {
     /// stays undecided and the modal fires again next open.
     pub fn set_level_transient(&self, level: TrustLevel) {
         self.level.store(level.as_u8(), Ordering::Relaxed);
+        self.chosen.store(false, Ordering::Relaxed);
+    }
+
+    /// Set and persist a level Fresh picked by itself (a folder with no
+    /// project files is trusted silently): recorded, so the folder isn't asked
+    /// about again, but not [`Self::is_chosen`].
+    pub fn set_level_automatic(&self, level: TrustLevel) {
+        self.level.store(level.as_u8(), Ordering::Relaxed);
+        self.chosen.store(false, Ordering::Relaxed);
+        if let Ok(store) = self.store.read() {
+            if let Some(store) = store.as_ref() {
+                if let Err(e) = store.record_automatic(level) {
+                    tracing::warn!("workspace trust: failed to persist level: {e}");
+                }
+            }
+        }
+    }
+
+    /// Whether the current level is one a person chose rather than one Fresh
+    /// picked by itself (see the `chosen` field).
+    pub fn is_chosen(&self) -> bool {
+        self.chosen.load(Ordering::Relaxed)
     }
 
     /// Update the workspace root after a working-directory change. Only the
@@ -239,6 +273,7 @@ impl WorkspaceTrust {
             // Adopt the new project's level (the safe default when it has no
             // recorded decision) — never inherit the previous project's level.
             self.level.store(store.level().as_u8(), Ordering::Relaxed);
+            self.chosen.store(store.is_chosen(), Ordering::Relaxed);
         }
         if let Ok(mut guard) = self.store.write() {
             *guard = store;
@@ -358,6 +393,9 @@ fn path_is_within(candidate: &Path, root: &Path) -> bool {
 #[derive(Debug, serde::Serialize, serde::Deserialize)]
 struct StoredTrust {
     level: TrustLevel,
+    /// Picked by Fresh, not by a person (a folder with no project files).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    automatic: bool,
 }
 
 /// On-disk persistence of *one* project's trust decision: a small JSON file
@@ -396,26 +434,45 @@ impl TrustStore {
         self.recorded_level().is_some()
     }
 
+    /// Whether the recorded decision is one a person made, not the silent
+    /// trust of a folder with no project files. A file written before this
+    /// was recorded counts as chosen.
+    pub fn is_chosen(&self) -> bool {
+        self.recorded().is_some_and(|s| !s.automatic)
+    }
+
     /// The raw recorded level, or `None` if no valid decision is on disk. A
     /// corrupt file reads as `None` (treated as undecided; the next write
     /// rewrites it cleanly) rather than crashing. Private: callers want either
     /// a concrete [`Self::level`] or the [`Self::is_decided`] predicate.
     fn recorded_level(&self) -> Option<TrustLevel> {
+        self.recorded().map(|s| s.level)
+    }
+
+    fn recorded(&self) -> Option<StoredTrust> {
         let text = std::fs::read_to_string(&self.path).ok()?;
-        serde_json::from_str::<StoredTrust>(&text)
-            .ok()
-            .map(|s| s.level)
+        serde_json::from_str::<StoredTrust>(&text).ok()
     }
 
     /// Record `level` for this project, written atomically (a pid-tagged temp
     /// file, then rename, so a half-written file is never observed and two
     /// processes don't clobber each other's temp).
     pub fn record(&self, level: TrustLevel) -> io::Result<()> {
+        self.write(level, false)
+    }
+
+    /// Record a level Fresh picked by itself (a folder with no project files
+    /// is trusted silently), so it isn't [`Self::is_chosen`].
+    pub fn record_automatic(&self, level: TrustLevel) -> io::Result<()> {
+        self.write(level, true)
+    }
+
+    fn write(&self, level: TrustLevel, automatic: bool) -> io::Result<()> {
         if let Some(parent) = self.path.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        let json =
-            serde_json::to_string_pretty(&StoredTrust { level }).map_err(io::Error::other)?;
+        let json = serde_json::to_string_pretty(&StoredTrust { level, automatic })
+            .map_err(io::Error::other)?;
         let tmp = self
             .path
             .with_extension(format!("json.{}.tmp", std::process::id()));
@@ -1093,5 +1150,48 @@ mod tests {
         let det = detect_env(&StdFileSystem, root, &detectors).expect("custom env detected");
         assert_eq!(det.name, "node");
         assert_eq!(det.snippet, "eval \"$(fnm env)\"");
+    }
+
+    /// A level a person chose is "chosen"; one Fresh picked by itself (the
+    /// silent trust of a folder with no project files, or the stand-in while
+    /// the dialog is up) is not, and stays not chosen across a restart.
+    #[test]
+    fn a_level_fresh_picks_itself_is_not_chosen() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = TrustStore::for_project_dir(tmp.path());
+        let trust = WorkspaceTrust::new(None, TrustLevel::Restricted);
+        trust.set_store(Some(store.clone()));
+
+        trust.set_level_automatic(TrustLevel::Trusted);
+        assert_eq!(trust.level(), TrustLevel::Trusted);
+        assert!(!trust.is_chosen());
+        assert!(store.is_decided(), "an automatic level is still recorded");
+        assert!(!store.is_chosen());
+
+        // Reopened: the recorded level comes back, still not chosen.
+        let reopened = WorkspaceTrust::new(None, TrustLevel::Restricted);
+        reopened.set_store(Some(TrustStore::for_project_dir(tmp.path())));
+        assert_eq!(reopened.level(), TrustLevel::Trusted);
+        assert!(!reopened.is_chosen());
+
+        reopened.set_level(TrustLevel::Trusted);
+        assert!(reopened.is_chosen());
+        assert!(TrustStore::for_project_dir(tmp.path()).is_chosen());
+
+        reopened.set_level_transient(TrustLevel::Restricted);
+        assert!(!reopened.is_chosen());
+    }
+
+    /// A trust file written before levels were marked as Fresh's own reads
+    /// as the user's choice, as it was.
+    #[test]
+    fn an_older_trust_file_counts_as_chosen() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join("trust.json"), r#"{ "level": "trusted" }"#).unwrap();
+        let store = TrustStore::for_project_dir(tmp.path());
+        assert!(store.is_chosen());
+        let trust = WorkspaceTrust::new(None, TrustLevel::Restricted);
+        trust.set_store(Some(store));
+        assert!(trust.is_chosen());
     }
 }

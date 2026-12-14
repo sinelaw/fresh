@@ -226,13 +226,30 @@ that is off takes no cells and the content moves into the space.
 | ------ | ------- | --- |
 | `gutter_separator` | `true` | The gutter ends in a one-cell pad instead of ` │ `. |
 | `file_explorer_border` | `true` | The explorer keeps its title row; its walls and bottom border go and its rows take the full width. The edge facing the editor stays as one blank column you can drag to resize. |
-
 | `tab_separator` | `" "` | Text between two tabs, in `ui.tab_separator_fg` on `ui.tab_separator_bg`. Any glyph: `"│"`, `"▏"`, `"·"`; `""` puts tabs side by side. |
 | `status_bar_separator` | `""` | Text between status bar items, in `ui.status_separator_fg`/`_bg`. Items already have a one-space margin, so `"·"` shows as `LF · UTF-8`. A `status_bar.separator` in your config wins over the theme's. |
 
 ```json
 "chrome": { "tab_separator": "▏", "status_bar_separator": "·" }
 ```
+
+Two more options keep a piece's cells but leave them blank until it is
+needed — the column stays, painted in the pane's background, so nothing shifts when the
+piece appears:
+
+| Option | Default | On |
+| ------ | ------- | -- |
+| `scrollbar_auto_hide` | `false` | A pane's scrollbar is drawn only while there is something to scroll: the buffer is longer than the pane (or wider, for the horizontal bar), or the view is scrolled. |
+| `split_separator_auto_hide` | `false` | The line between two splits is drawn only under the pointer, in `ui.split_separator_hover_fg`. It can still be grabbed and dragged at rest. |
+
+`show_tilde` (default `true`) draws vim-style `~` markers on the rows past the
+end of the buffer. They show only while the user's `editor.show_tilde` is on
+too, so a theme can turn them off but cannot force them on. Most built-in
+themes turn them off; `nostalgia`, `terminal` and `high-contrast` keep them.
+
+When the gutter has a ground of its own (`editor.line_number_bg` differs from
+`editor.bg`), that ground — and the gutter separator, if the theme draws one —
+runs to the bottom of the pane, past the last line of the buffer.
 
 #### Glyphs
 
@@ -243,6 +260,8 @@ always drawn; an empty string draws nothing and takes no space.
 | ----- | ------- | ---------- |
 | `tab_cap_left`, `tab_cap_right` | none | Each tab's ends, in the tab's own background on the strip's: rounded or slanted tabs |
 | `tab_close` / `tab_modified` | `×` / `*` | A tab's close button / unsaved marker |
+| `split_maximize` / `split_restore` | `□` / `⧉` | A pane's maximize button, at the right end of its tab strip while the window holds more than one pane, and the same button on a maximized pane |
+| `split_close` | `×` | A pane's close button, after the maximize button (a blank cell keeps the two apart) |
 | `status_bar_section_left`, `status_bar_section_right` | none | Where two status items' backgrounds meet: drawn in one's color over the other's |
 | `status_bar_cap_left`, `status_bar_cap_right` | none | The bar's outer ends, when the outermost item has its own background |
 | `fold_collapsed` / `fold_expanded` | `▸` / `▾` | The gutter's fold markers |
@@ -250,6 +269,10 @@ always drawn; an empty string draws nothing and takes no space.
 | `folder_collapsed` / `folder_expanded` | `>` / `▼` | The explorer's folder arrows (your `file_explorer.tree_indicator_*` setting wins once you change it) |
 | `section_collapsed` / `section_expanded` | `▶` / `▼` | A sidebar section's header marker (with more than one section) |
 | `panel_close` / `panel_refresh` | `×` / `⟳` | The sidebar header's close and refresh buttons |
+
+The three `split_*` glyphs sit in a cluster whose width is fixed before any
+glyph is read, so each keeps its cell: setting one to an empty string draws
+nothing there but gives no column back.
 
 #### Nerd Font glyphs and status bar sections
 

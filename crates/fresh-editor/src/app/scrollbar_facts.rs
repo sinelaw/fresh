@@ -18,10 +18,11 @@ use crate::app::types::HoverTarget;
 use crate::app::Editor;
 use crate::model::event::LeafId;
 use crate::view::scrollbar_marker::MarkerBasis;
-use crate::view::shell::buffer_host::{BarFacts, BarWindow};
+use crate::view::shell::buffer_host::{BarFacts, BarWindow, DrawnBar};
 use crate::view::shell::splits::PaneChrome;
 use crate::view::ui::split_rendering::scrollbar::{
     compute_max_line_length, resolve_marker_color, resolve_scrollbar_marks, scrollbar_line_counts,
+    visible_lines_overflow,
 };
 
 impl Editor {
@@ -32,6 +33,20 @@ impl Editor {
         let hover = self.shell_hover.clone();
         let threshold = self.config.editor.large_file_threshold_bytes;
         let theme = self.theme.read().unwrap().clone();
+        // **The ground an idle bar takes is the pane's own**, which is the
+        // terminal's when the user hands it the background — a bar filled with
+        // the theme's `editor.bg` there would be the stripe it was hiding.
+        let ground = theme.chrome.scrollbar_auto_hide.then(|| {
+            if self.config.editor.use_terminal_bg {
+                ratatui::style::Color::Reset
+            } else {
+                theme.editor_bg
+            }
+        });
+        let hides = |mut f: BarFacts| {
+            f.auto_hide = ground;
+            f
+        };
         let panes = self.window_panes();
         let win = self.active_window_mut();
         for (pane, shows) in panes {
@@ -51,6 +66,10 @@ impl Editor {
                 .composite_buffers
                 .get(&buffer_id)
                 .map(|comp| comp.row_count());
+            let drawn = win
+                .pane_handle_for(pane)
+                .drawn_fit()
+                .filter(|d| d.buffer == buffer_id);
             let composite_scroll = win
                 .composite_view_states
                 .get(&(pane, buffer_id))
@@ -70,11 +89,11 @@ impl Editor {
                             BarWindow::TrackLess(1),
                         );
                         f.hover_cell = hover_cell;
-                        f
+                        hides(f)
                     });
                     let h = c
                         .hscroll
-                        .then(|| BarFacts::plain(0, 0, BarWindow::Cells(1)));
+                        .then(|| hides(BarFacts::plain(0, 0, BarWindow::Cells(1))));
                     return (v, h);
                 }
                 let bvs = vs.buffer_tab_state_mut();
@@ -109,6 +128,14 @@ impl Editor {
                         .map(|m| resolve_marker_color(&m.color, &theme))
                         .collect::<Vec<_>>()
                         .into();
+                    // What the last text pass drew, which sees rows the
+                    // counts miss; the bar weighs it (`BarFacts::idle`).
+                    let drawn = drawn.map(|d| DrawnBar {
+                        fit: d.fit,
+                        height: d.height,
+                        current: d.version == state.buffer.version()
+                            && d.top_byte == bvs.viewport.top_byte(),
+                    });
                     BarFacts {
                         offset,
                         content,
@@ -117,13 +144,30 @@ impl Editor {
                         total: basis.total().max(1),
                         colors,
                         hover_cell,
+                        // **Only a count that sees every row may hide the
+                        // bar.** A large wrapped buffer is counted in logical
+                        // lines (`scrollbar_line_counts`): three long lines
+                        // fit a ten-row pane by that count while wrapping to
+                        // thousands of rows, and a hidden bar would say there
+                        // is nothing below. (An empty buffer is counted that
+                        // way too, and has nothing to wrap.)
+                        auto_hide: match basis {
+                            MarkerBasis::LogicalLines { .. }
+                                if bvs.viewport.line_wrap_enabled && buffer_len > 0 =>
+                            {
+                                None
+                            }
+                            _ => ground,
+                        },
+                        fits: None,
+                        drawn,
                     }
                 });
                 let h = c.hscroll.then(|| {
                     if bvs.viewport.line_wrap_enabled {
                         // Wrapped rows never scroll sideways: everything is
                         // in the window.
-                        return BarFacts::plain(0, 0, BarWindow::Cells(1));
+                        return hides(BarFacts::plain(0, 0, BarWindow::Cells(1)));
                     }
                     // The text's window, not the pane's: the gutter does
                     // not scroll.
@@ -136,11 +180,21 @@ impl Editor {
                         bvs.viewport.height,
                     );
                     let widest = compute_max_line_length(state, &mut bvs.viewport).max(visible);
-                    BarFacts::plain(
+                    let mut f = hides(BarFacts::plain(
                         bvs.viewport.left_column.min(u32::MAX as usize) as u32,
                         widest.clamp(1, u32::MAX as usize) as u32,
                         BarWindow::Cells(visible.clamp(1, u32::MAX as usize) as u32),
-                    )
+                    ));
+                    // The thumb is sized by the widest line seen, a running
+                    // maximum of bytes; whether there is anything to scroll
+                    // to is measured on the lines in view, as drawn.
+                    if f.auto_hide.is_some() {
+                        f.fits = Some(
+                            bvs.viewport.left_column == 0
+                                && !visible_lines_overflow(state, &bvs.viewport, visible),
+                        );
+                    }
+                    f
                 });
                 (v, h)
             });

@@ -90,6 +90,17 @@ ready: Record<string, never>;
 focus_gained: Record<string, never>;
 ```
 
+#### `terminal_graphics_changed`
+
+Whether pictures are drawn in pixels (`editor.terminalDrawsPixels()`)
+changed: the terminal answered how it draws images, the session's client
+in use changed, or `terminal.graphics` was changed. Read the new value
+with `editor.terminalDrawsPixels()`.
+
+```typescript
+terminal_graphics_changed: Record<string, never>;
+```
+
 #### `authority_changed`
 
 ```typescript
@@ -421,6 +432,23 @@ lines_changed: {
       role: "header" | "delimiter" | "row";
       first_row: boolean;
       last: boolean;
+    };
+    /** This line's place in a block that runs over several lines: a Typst
+    * formula (`kind: "math"`, `$ … $`) or a call whose arguments do, or a
+    * code block (`kind: "code"`, `#figure(` … `)`, `#{` … `}`). `role` is
+    * `"open"` where the block starts, `"close"` where it ends, `"body"` in
+    * between; a block that opens and closes on one line gives that line
+    * none, and a line where one ends and the next starts (`) #g(`) is the
+    * new one's `"open"`. Where blocks nest, the outermost is reported: a
+    * content block among a call's arguments (`caption: [ … ]`) is part of
+    * the call, while content trailing it (`#align(center)[ … ]`) is no
+    * block.
+    *
+    * Like `region`, absent both for ordinary lines and when the state could
+    * not be resolved: treat absence as *unknown*. */
+    block?: {
+      kind: "math" | "code";
+      role: "open" | "body" | "close";
     };
   }[];
   /** Buffer version these byte ranges were captured at. Pass back to

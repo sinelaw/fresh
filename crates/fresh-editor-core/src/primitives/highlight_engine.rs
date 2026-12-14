@@ -42,7 +42,7 @@ use crate::primitives::highlighter::{
     highlight_bg, highlight_color, HighlightCategory, HighlightSpan, Highlighter, Language,
 };
 use crate::theme::Theme;
-use fresh_core::hooks::{RegionLine, TableLine, TableRole};
+use fresh_core::hooks::{BlockKind, BlockLine, RegionLine, TableLine, TableRole};
 use fresh_highlight::conflict::{ConflictMarker, ConflictSide};
 use fresh_highlight::{highlighted_prefix, scope_to_category, Category, MAX_LINE_BYTES};
 use fresh_markers::marker::{MarkerId, MarkerList};
@@ -115,6 +115,15 @@ pub struct TextMateEngine {
     // Body scope of this syntax's tables (see `TABLE_SPECS`); `None` for
     // every syntax that doesn't scope them.
     table_body_scope: Option<syntect::parsing::Scope>,
+    // Scopes of the blocks this syntax keeps open across lines, with their
+    // kinds (see `BLOCK_SPECS`); empty for every syntax that has none.
+    block_specs: Vec<(syntect::parsing::Scope, BlockKind)>,
+    // The shallowest the scope stack got during the last
+    // `parse_line_into_spans` call, and during the last line's host parse:
+    // a block that closes and reopens on one line leaves the same kind on
+    // the stack at both ends, and only this says it was popped between.
+    parse_floor: usize,
+    host_line_floor: usize,
     // Fence-language-token → syntax index memo (None = unrecognized).
     embedded_syntax_memo: HashMap<String, Option<usize>>,
     // Reusable per-line span buffers for embedding hosts, so region
@@ -215,10 +224,10 @@ struct TextMateCache {
 }
 
 /// The structure state the host grammar's scope stack was in around one
-/// line: whether an embedded-language region (`EMBEDDING_SPECS`) and a
-/// table body (`TABLE_SPECS`) were open before the line and after it.
-/// Every role `structure_lines_in` reports is a function of these
-/// transitions, read across a line and its neighbours.
+/// line: whether an embedded-language region (`EMBEDDING_SPECS`), a table
+/// body (`TABLE_SPECS`) and a block (`BLOCK_SPECS`) were open before the
+/// line and after it. Every role `structure_lines_in` reports is a function
+/// of these transitions, read across a line and its neighbours.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct LineStructure {
     start: usize,
@@ -228,6 +237,13 @@ struct LineStructure {
     region_after: Option<RegionState>,
     table_before: bool,
     table_after: bool,
+    /// The kind of the outermost block (`BLOCK_SPECS`) open before the line
+    /// and after it.
+    block_before: Option<BlockKind>,
+    block_after: Option<BlockKind>,
+    /// The line closed the block open before it and opened another (`$ a
+    /// $ and $ b`, `) #g(`), so it starts a block rather than continuing one.
+    block_reopened: bool,
 }
 
 /// The embedded-language region open at a line boundary: its index in the
@@ -289,7 +305,9 @@ struct EmbeddingSpecDef {
     /// Whether one region of this kind can end and the next begin on a
     /// single line, so the language token has to be watched on every
     /// line rather than only where a region could open. A unified diff
-    /// does that at each `diff --git`; fences and tags never do.
+    /// does that at each `diff --git`, a Typst listing when the next one
+    /// opens after its closing backticks; Markdown fences and Vue tags
+    /// never do.
     retargets_on_same_line: bool,
 }
 
@@ -314,6 +332,16 @@ const EMBEDDING_SPECS: &[EmbeddingSpecDef] = &[
         default_language: None,
         content_mode: EmbeddedContentMode::WholeLine,
         retargets_on_same_line: false,
+    },
+    EmbeddingSpecDef {
+        host_syntax: "Typst",
+        region_scope: "markup.raw.block",
+        language_scope: "constant.other.language-name",
+        default_language: None,
+        content_mode: EmbeddedContentMode::WholeLine,
+        // A listing's closing backticks can be followed by the next one's
+        // opening on the same line.
+        retargets_on_same_line: true,
     },
     EmbeddingSpecDef {
         host_syntax: "Vue",
@@ -375,6 +403,51 @@ const TABLE_SPECS: &[TableSpecDef] = &[TableSpecDef {
     body_scope: "meta.table",
 }];
 
+/// Declares a *block* a host syntax keeps open across lines: a stretch of
+/// the document that is neither prose nor an embedded language the
+/// document names, but whose extent a decoration plugin needs and cannot
+/// work out from the lines it is handed — a Typst formula (`$ … $`) or a
+/// call whose arguments run over several lines (`#figure(` … `)`).
+///
+/// The same pattern as `TABLE_SPECS`: a scope the host grammar keeps on the
+/// stack for as long as the block is open, read before and after each line.
+/// A line where a block opens is its `open` line, one where it closes its
+/// `close` line, one with a block open on both sides a `body` line. Blocks
+/// that open and close on one line give that line no role; a line where
+/// one closes and the next opens (`) #g(`) is the new one's `open` line.
+/// Where several are open at once, the outermost names the kind: a formula
+/// inside a call's arguments is part of the call, and so is a content block
+/// among them (`caption: [ … ]`), prose though it is — the call is drawn
+/// whole. Content that trails a call (`#align(center)[ … ]`) is no block.
+struct BlockSpecDef {
+    host_syntax: &'static str,
+    /// Scope (prefix) the host grammar keeps on the stack while the block
+    /// is open, its delimiters included.
+    scope: &'static str,
+    kind: BlockKind,
+}
+
+/// Typst is the only host today. Its grammar keeps `string.other.math` on
+/// the stack inside `$ … $`, `meta.group` inside a code argument list and
+/// `meta.block.code` inside a code block (`{ … }`).
+const BLOCK_SPECS: &[BlockSpecDef] = &[
+    BlockSpecDef {
+        host_syntax: "Typst",
+        scope: "string.other.math",
+        kind: BlockKind::Math,
+    },
+    BlockSpecDef {
+        host_syntax: "Typst",
+        scope: "meta.group.typst",
+        kind: BlockKind::Code,
+    },
+    BlockSpecDef {
+        host_syntax: "Typst",
+        scope: "meta.block.code.typst",
+        kind: BlockKind::Code,
+    },
+];
+
 /// How far past the requested range `structure_lines_in` looks for the end
 /// of the line that closes a table. One line is enough; this is the byte
 /// budget for finding it, generous enough for any realistic line and
@@ -389,6 +462,7 @@ const TABLE_LOOKAHEAD_BYTES: usize = 8192;
 pub struct StructureLines {
     pub regions: Vec<(usize, RegionLine)>,
     pub tables: Vec<(usize, TableLine)>,
+    pub blocks: Vec<(usize, BlockLine)>,
 }
 
 impl StructureLines {
@@ -946,6 +1020,11 @@ impl TextMateEngine {
             .iter()
             .find(|d| d.host_syntax == syntax_name)
             .and_then(|d| syntect::parsing::Scope::new(d.body_scope).ok());
+        let block_specs = BLOCK_SPECS
+            .iter()
+            .filter(|d| d.host_syntax == syntax_name)
+            .filter_map(|d| Some((syntect::parsing::Scope::new(d.scope).ok()?, d.kind)))
+            .collect();
         Self {
             syntax_set,
             syntax_index,
@@ -959,6 +1038,9 @@ impl TextMateEngine {
             stats: HighlightStats::default(),
             embedding,
             table_body_scope,
+            block_specs,
+            parse_floor: 0,
+            host_line_floor: 0,
             embedded_syntax_memo: HashMap::new(),
             host_span_scratch: Vec::new(),
             child_span_scratch: Vec::new(),
@@ -1236,14 +1318,20 @@ impl TextMateEngine {
     }
 
     /// Whether this syntax hosts any structure `structure_lines_in` reports
-    /// — embedded-language regions or tables. Currently only Markdown and
-    /// Vue; every other syntax records nothing per line.
+    /// — embedded-language regions, tables or blocks. Currently Markdown,
+    /// Vue, unified diffs and Typst; every other syntax records nothing per
+    /// line.
     fn hosts_structure(&self) -> bool {
-        !self.embedding.is_empty() || self.table_body_scope.is_some()
+        !self.embedding.is_empty()
+            || self.table_body_scope.is_some()
+            || !self.block_specs.is_empty()
     }
 
     /// (the region open, inside a table body) for a parse state.
-    fn structure_state(&self, snapshot: &ParseSnapshot) -> (Option<RegionState>, bool) {
+    fn structure_state(
+        &self,
+        snapshot: &ParseSnapshot,
+    ) -> (Option<RegionState>, bool, Option<BlockKind>) {
         let region = self
             .active_region_spec(&snapshot.scopes)
             .map(|spec| RegionState {
@@ -1257,7 +1345,33 @@ impl TextMateEngine {
             region,
             self.table_body_scope
                 .is_some_and(|scope| scopes_contain(&snapshot.scopes, scope)),
+            self.outermost_block(&snapshot.scopes),
         )
+    }
+
+    /// The kind of the outermost block (`BLOCK_SPECS`) open on `scopes`.
+    fn outermost_block(&self, scopes: &syntect::parsing::ScopeStack) -> Option<BlockKind> {
+        self.outermost_block_at(scopes).map(|(_, kind)| kind)
+    }
+
+    /// Where on `scopes` the outermost block's scope sits.
+    fn outermost_block_depth(&self, scopes: &syntect::parsing::ScopeStack) -> Option<usize> {
+        self.outermost_block_at(scopes).map(|(depth, _)| depth)
+    }
+
+    fn outermost_block_at(
+        &self,
+        scopes: &syntect::parsing::ScopeStack,
+    ) -> Option<(usize, BlockKind)> {
+        if self.block_specs.is_empty() {
+            return None;
+        }
+        scopes.as_slice().iter().enumerate().find_map(|(depth, s)| {
+            self.block_specs
+                .iter()
+                .find(|(scope, _)| scope.is_prefix_of(*s))
+                .map(|(_, kind)| (depth, *kind))
+        })
     }
 
     /// `parse_snapshot_line` for the three cache paths: the same parse, plus
@@ -1280,10 +1394,18 @@ impl TextMateEngine {
         let before = self
             .hosts_structure()
             .then(|| self.structure_state(snapshot));
+        // Where the outermost block's scope sits on the stack: the line
+        // closed that block if the host parse popped the stack below it.
+        let block_depth = self.outermost_block_depth(&snapshot.scopes);
+        // A line the host parser does not run on (a conflict marker) leaves
+        // the stack, so its floor is the stack's own depth.
+        self.host_line_floor = snapshot.scopes.len();
         let parsed = self.parse_snapshot_line(snapshot, prepared, line_start, on_span);
-        if let Some((region_before, table_before)) = before {
+        if let Some((region_before, table_before, block_before)) = before {
             if parsed && (prepared.ends_with_newline || line_end >= buffer_len) {
-                let (region_after, table_after) = self.structure_state(snapshot);
+                let (region_after, table_after, block_after) = self.structure_state(snapshot);
+                let block_reopened = block_after.is_some()
+                    && block_depth.is_some_and(|depth| self.host_line_floor <= depth);
                 lines.push(LineStructure {
                     start: line_start,
                     end: line_end,
@@ -1291,6 +1413,9 @@ impl TextMateEngine {
                     region_after,
                     table_before,
                     table_after,
+                    block_before,
+                    block_after,
+                    block_reopened,
                 });
             }
         }
@@ -1329,6 +1454,7 @@ impl TextMateEngine {
 
         let line_content_len = prepared.line_content_len;
         let mut syntect_offset = 0;
+        let mut floor = current_scopes.len();
         let mut watch_run_start: Option<usize> = None;
         let mut watched_range: Option<Range<usize>> = None;
 
@@ -1346,6 +1472,7 @@ impl TextMateEngine {
             syntect_offset = clamped_op_offset;
             #[allow(clippy::let_underscore_must_use)]
             let _ = current_scopes.apply(&op);
+            floor = floor.min(current_scopes.len());
             if !watch_scopes.is_empty() && watched_range.is_none() {
                 let active = watch_scopes
                     .iter()
@@ -1373,6 +1500,7 @@ impl TextMateEngine {
         if let (Some(start), None) = (watch_run_start, watched_range.as_ref()) {
             watched_range = Some(current_offset + start..current_offset + line_content_len);
         }
+        self.parse_floor = floor;
         (true, watched_range)
     }
 
@@ -1464,16 +1592,16 @@ impl TextMateEngine {
             return self.parse_declared_row(snapshot, prepared, current_offset, on_span);
         }
         if self.embedding.is_empty() {
-            return self
-                .parse_line_into_spans(
-                    &mut snapshot.state,
-                    &mut snapshot.scopes,
-                    prepared,
-                    current_offset,
-                    &[],
-                    |start, end, category| on_span(start, end, category, None),
-                )
-                .0;
+            let (parsed, _) = self.parse_line_into_spans(
+                &mut snapshot.state,
+                &mut snapshot.scopes,
+                prepared,
+                current_offset,
+                &[],
+                |start, end, category| on_span(start, end, category, None),
+            );
+            self.host_line_floor = self.parse_floor;
+            return parsed;
         }
 
         let was_in = self.active_region_spec(&snapshot.scopes);
@@ -1511,6 +1639,7 @@ impl TextMateEngine {
             &watch_buf[..watch_len],
             |start, end, category| host_spans.push((start, end, category)),
         );
+        self.host_line_floor = self.parse_floor;
         if !parse_ok {
             // Transient host parse error (a regex-engine failure): emit
             // nothing for this line, matching the single-layer path, and
@@ -1523,12 +1652,13 @@ impl TextMateEngine {
         }
         let now_in = self.active_region_spec(&snapshot.scopes);
 
-        // NOTE for future `EMBEDDING_SPECS` hosts: classification is
+        // NOTE for `EMBEDDING_SPECS` hosts: classification is
         // line-granular, so a host whose regions can close AND reopen
         // within one line reads as continuous region content (same kind)
-        // or as a default-language restart (different kind). Markdown
-        // fences and Vue script/style tags occupy whole lines, so
-        // neither arises for the current hosts.
+        // or as a default-language restart (different kind), unless the
+        // spec sets `retargets_on_same_line` (unified diffs, Typst raw
+        // blocks), which restarts the child at the new language token.
+        // Markdown fences and Vue script/style tags occupy whole lines.
         if let (Some(i), Some(j)) = (was_in, now_in) {
             if i == j {
                 // A host may replace one same-kind region with another on a
@@ -2695,8 +2825,9 @@ impl TextMateEngine {
 
     /// Classify every line start in `range` by its role in the structures
     /// the host grammar recognizes: embedded-language regions
-    /// (`markup.raw.code-fence`, Vue `<script>`) and tables. Both lists are
-    /// in increasing order of line start; lines with no role are omitted.
+    /// (`markup.raw.code-fence`, Vue `<script>`), tables and blocks (Typst
+    /// formulas and multi-line calls, `BLOCK_SPECS`). Each list is in
+    /// increasing order of line start; lines with no role are omitted.
     ///
     /// This exposes, read-only, classifications the parse already makes per
     /// line — for regions the `region scope before → after` table in
@@ -2724,9 +2855,10 @@ impl TextMateEngine {
     /// for one such line) — so a prose-heavy document re-paid that on every
     /// scroll step.
     ///
-    /// Cost: zero for the overwhelming majority of buffers (neither
-    /// `embedding` nor `table_body_scope` is set unless the syntax hosts
-    /// these — currently only Markdown and Vue).
+    /// Cost: zero for the overwhelming majority of buffers (none of
+    /// `embedding`, `table_body_scope` and `block_specs` is set unless the
+    /// syntax hosts these — currently Markdown, Vue, Typst and unified
+    /// diffs).
     ///
     /// Returns **empty** — not "no structures" — whenever the cache cannot
     /// vouch for every line the answer depends on: the parse that built it
@@ -2855,6 +2987,20 @@ impl TextMateEngine {
             if let (Some(role), true) = (role, in_range) {
                 out.regions.push((line.start, role));
             }
+            if in_range {
+                let block = match (line.block_before, line.block_after) {
+                    (None, Some(kind)) => Some((kind, RegionLine::Open)),
+                    // The block above ended on this line and another began,
+                    // so the line opens the new one.
+                    (Some(_), Some(kind)) if line.block_reopened => Some((kind, RegionLine::Open)),
+                    (Some(kind), Some(_)) => Some((kind, RegionLine::Body)),
+                    (Some(kind), None) => Some((kind, RegionLine::Close)),
+                    (None, None) => None,
+                };
+                if let Some((kind, role)) = block {
+                    out.blocks.push((line.start, BlockLine { kind, role }));
+                }
+            }
             if table_hosted {
                 match (line.table_before, line.table_after) {
                     // The body scope opens on the delimiter row, so the line
@@ -2896,8 +3042,8 @@ impl TextMateEngine {
     }
 
     /// Whether this syntax hosts embedded-language regions
-    /// (`EMBEDDING_SPECS`) at all: only Markdown, Vue and unified diffs do,
-    /// so a caller can skip [`Self::line_language`] for any other buffer.
+    /// (`EMBEDDING_SPECS`) at all: only Markdown, Vue, Typst and unified
+    /// diffs do, so a caller can skip [`Self::line_language`] for any other buffer.
     pub fn hosts_embedded_regions(&self) -> bool {
         !self.embedding.is_empty()
     }
@@ -4076,6 +4222,192 @@ mod tests {
             ],
             "prose lines are omitted; both delimiters of the bare fence are \
              classified from the parse, not from their own text"
+        );
+    }
+
+    /// A Typst raw block (```` ```lang ````) is an embedded-language region,
+    /// as a Markdown fence is: its lines are classified from the parse.
+    #[test]
+    fn test_region_lines_classify_typst_raw_blocks() {
+        let registry =
+            GrammarRegistry::load(&crate::primitives::grammar::LocalGrammarLoader::embedded_only());
+        let mut engine = HighlightEngine::for_file(Path::new("doc.typ"), None, &registry);
+
+        let content = "= T
+
+```rust
+let x = 1;
+```
+
+prose
+";
+        let buffer = Buffer::from_str(content, 0, test_fs());
+        let at = |needle: &str| content.find(needle).unwrap();
+
+        let roles = engine.region_lines_in(&buffer, 0..buffer.len());
+        assert_eq!(
+            roles,
+            vec![
+                (at("```rust"), RegionLine::Open),
+                (at("let x = 1;"), RegionLine::Body),
+                (at("```\n\nprose"), RegionLine::Close),
+            ]
+        );
+    }
+
+    /// Typst blocks (`BLOCK_SPECS`): a formula and a call that run over
+    /// several lines are reported line by line; ones on a single line, and
+    /// a call's trailing content block, are not.
+    #[test]
+    fn test_structure_lines_classify_typst_blocks() {
+        let registry =
+            GrammarRegistry::load(&crate::primitives::grammar::LocalGrammarLoader::embedded_only());
+        let mut engine = HighlightEngine::for_file(Path::new("doc.typ"), None, &registry);
+
+        let content = "= T\n\
+                       Inline $x$ and #emph[y].\n\
+                       $ a +\n\
+                       b $\n\
+                       #figure(\n\
+                       \x20 image(\"a.png\"),\n\
+                       \x20 caption: [A $c$ cat],\n\
+                       )\n\
+                       #align(center)[\n\
+                       centered\n\
+                       ]\n\
+                       #let f(x) = {\n\
+                       \x20 x + 1\n\
+                       }\n\
+                       end\n";
+        let buffer = Buffer::from_str(content, 0, test_fs());
+        let at = |needle: &str| content.find(needle).unwrap();
+        let math = |role| BlockLine {
+            kind: BlockKind::Math,
+            role,
+        };
+        let code = |role| BlockLine {
+            kind: BlockKind::Code,
+            role,
+        };
+
+        let blocks = engine.structure_lines_in(&buffer, 0..buffer.len()).blocks;
+        assert_eq!(
+            blocks,
+            vec![
+                (at("$ a +"), math(RegionLine::Open)),
+                (at("b $"), math(RegionLine::Close)),
+                (at("#figure("), code(RegionLine::Open)),
+                (at("  image("), code(RegionLine::Body)),
+                (at("  caption:"), code(RegionLine::Body)),
+                (at(")\n#align"), code(RegionLine::Close)),
+                (at("#let f"), code(RegionLine::Open)),
+                (at("  x + 1"), code(RegionLine::Body)),
+                (at("}\nend"), code(RegionLine::Close)),
+            ],
+            "the content block of `#align(center)[…]` is markup, not a block"
+        );
+    }
+
+    /// The block cases a line's own before/after state cannot tell apart, and
+    /// the grammar contexts a call's arguments must still recognize.
+    #[test]
+    fn test_structure_lines_typst_block_edges() {
+        let registry =
+            GrammarRegistry::load(&crate::primitives::grammar::LocalGrammarLoader::embedded_only());
+        // Each reported line's text, kind and role.
+        fn lines<'a>(
+            registry: &GrammarRegistry,
+            content: &'a str,
+        ) -> Vec<(&'a str, BlockKind, RegionLine)> {
+            let mut engine = HighlightEngine::for_file(Path::new("doc.typ"), None, registry);
+            let buffer = Buffer::from_str(content, 0, test_fs());
+            let text = |start: usize| content[start..].lines().next().unwrap_or("");
+            engine
+                .structure_lines_in(&buffer, 0..buffer.len())
+                .blocks
+                .into_iter()
+                .map(|(start, line)| (text(start), line.kind, line.role))
+                .collect()
+        }
+        let blocks_of = |content: &'static str| lines(&registry, content);
+        use BlockKind::{Code, Math};
+        use RegionLine::{Body, Close, Open};
+
+        // A line that ends one block and starts another opens the new one.
+        assert_eq!(
+            blocks_of("$ a +\nb $ #f(\nx)\nend\n"),
+            vec![
+                ("$ a +", Math, Open),
+                ("b $ #f(", Code, Open),
+                ("x)", Code, Close)
+            ]
+        );
+        assert_eq!(
+            blocks_of("$ a\n$ and $\nb $\n"),
+            vec![
+                ("$ a", Math, Open),
+                ("$ and $", Math, Open),
+                ("b $", Math, Close)
+            ],
+            "two formulas, not one"
+        );
+        assert_eq!(
+            blocks_of("#f(\na) #g(\nb)\n"),
+            vec![
+                ("#f(", Code, Open),
+                ("a) #g(", Code, Open),
+                ("b)", Code, Close)
+            ]
+        );
+        // The last line has no newline.
+        assert_eq!(
+            blocks_of("#f(\nx\n) end"),
+            vec![
+                ("#f(", Code, Open),
+                ("x", Code, Body),
+                (") end", Code, Close)
+            ]
+        );
+
+        // A listing among a call's arguments is raw: its `$` opens no
+        // formula, and the call still ends at its `)`.
+        let listing = "#figure(\n  ```sh\n  echo $HOME\n  ```,\n)\nAfter *bold* text\n";
+        assert_eq!(
+            blocks_of(listing),
+            vec![
+                ("#figure(", Code, Open),
+                ("  ```sh", Code, Body),
+                ("  echo $HOME", Code, Body),
+                ("  ```,", Code, Body),
+                (")", Code, Close),
+            ]
+        );
+        let mut engine = HighlightEngine::for_file(Path::new("doc.typ"), None, &registry);
+        let buffer = Buffer::from_str(listing, 0, test_fs());
+        let at = |needle: &str| listing.find(needle).unwrap();
+        assert_eq!(
+            engine.structure_lines_in(&buffer, 0..buffer.len()).regions,
+            vec![
+                (at("  ```sh"), RegionLine::Open),
+                (at("  echo"), RegionLine::Body),
+                (at("  ```,"), RegionLine::Close),
+            ]
+        );
+        // So is inline raw: its `)` does not end the call.
+        assert_eq!(
+            blocks_of("#f(x, `a ) b`) #g(\ny)\n"),
+            vec![("#f(x, `a ) b`) #g(", Code, Open), ("y)", Code, Close)]
+        );
+
+        // Content among the arguments is part of the call; text in braces
+        // after a call is markup, not a code block.
+        assert_eq!(
+            blocks_of("#figure(image(\"a.png\"), caption: [\n  long prose\n])\n#emph[x]{\ny\n}\n"),
+            vec![
+                ("#figure(image(\"a.png\"), caption: [", Code, Open),
+                ("  long prose", Code, Body),
+                ("])", Code, Close),
+            ]
         );
     }
 

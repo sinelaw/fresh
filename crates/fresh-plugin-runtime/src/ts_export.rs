@@ -25,10 +25,10 @@ use fresh_core::api::{
     GrepMatch, JsDiagnostic, JsPosition, JsRange, JsTextPropertyEntry, KeyEventPayload,
     LanguagePackConfig, LayoutHints, LineDiffHunk, LspServerPackConfig, OverlayColorSpec,
     OverlayOptions, PluginAnimationEdge, PluginAnimationKind, ProcessLimitsPackConfig,
-    ReleaseNotes, RemoteBackendInfo, ReplaceResult, ScreenSize, ScrollbarMarker, SearchTakeResult,
-    SpawnResult, SplitSnapshot, TerminalResult, TerminalScreen, TextPropertiesAtCursor, TokenColor,
-    TsHighlightSpan, ViewTokenStyle, ViewTokenWire, ViewTokenWireKind, ViewportInfo,
-    VirtualBufferResult, WindowInfo,
+    ReleaseNotes, RemoteBackendInfo, RenderedCell, RenderedPane, RenderedRow, ReplaceResult,
+    ScreenSize, ScrollbarMarker, SearchTakeResult, SpawnResult, SplitSnapshot, TerminalResult,
+    TerminalScreen, TextPropertiesAtCursor, TokenColor, TsHighlightSpan, ViewTokenStyle,
+    ViewTokenWire, ViewTokenWireKind, ViewportInfo, VirtualBufferResult, WindowInfo,
 };
 use fresh_core::command::Suggestion;
 use fresh_core::file_explorer::{
@@ -64,6 +64,9 @@ fn get_type_decl(type_name: &str) -> Option<String> {
         "CursorInfo" => Some(decl_with_docs::<CursorInfo>(&cfg)),
         "ViewportInfo" => Some(decl_with_docs::<ViewportInfo>(&cfg)),
         "ScreenSize" => Some(decl_with_docs::<ScreenSize>(&cfg)),
+        "RenderedPane" => Some(decl_with_docs::<RenderedPane>(&cfg)),
+        "RenderedRow" => Some(decl_with_docs::<RenderedRow>(&cfg)),
+        "RenderedCell" => Some(decl_with_docs::<RenderedCell>(&cfg)),
         "ReleaseNotes" => Some(decl_with_docs::<ReleaseNotes>(&cfg)),
         "KeyEventPayload" => Some(decl_with_docs::<KeyEventPayload>(&cfg)),
         "SplitSnapshot" => Some(decl_with_docs::<SplitSnapshot>(&cfg)),
@@ -414,6 +417,8 @@ const DEPENDENCY_TYPES: &[&str] = &[
     "TsCreateCompositeBufferOptions",  // Options for createCompositeBuffer
     "ViewportInfo",                    // Used by plugins for viewport queries
     "ScreenSize",                      // Used by editor.getScreenSize()
+    "RenderedRow",                     // RenderedPane.rows (editor.getRenderedRows())
+    "RenderedCell",                    // RenderedRow.cells
     "ReleaseNotes",                    // Used by editor.releaseNotes()
     "KeyEventPayload",                 // Used by editor.getNextKey()
     "SplitSnapshot",                   // Used by editor.listSplits()
@@ -776,6 +781,13 @@ interface HookEventMap {
   plugins_loaded: Record<string, never>;
   ready: Record<string, never>;
   focus_gained: Record<string, never>;
+  /**
+   * Whether pictures are drawn in pixels (`editor.terminalDrawsPixels()`)
+   * changed: the terminal answered how it draws images, the session's client
+   * in use changed, or `terminal.graphics` was changed. Read the new value
+   * with `editor.terminalDrawsPixels()`.
+   */
+  terminal_graphics_changed: Record<string, never>;
   authority_changed: { label: string };
   trust_changed: { level: "trusted" | "restricted" | "blocked" };
   /**
@@ -943,6 +955,23 @@ interface HookEventMap {
         role: "header" | "delimiter" | "row";
         first_row: boolean;
         last: boolean;
+      };
+      /** This line's place in a block that runs over several lines: a Typst
+       * formula (`kind: "math"`, `$ … $`) or a call whose arguments do, or a
+       * code block (`kind: "code"`, `#figure(` … `)`, `#{` … `}`). `role` is
+       * `"open"` where the block starts, `"close"` where it ends, `"body"` in
+       * between; a block that opens and closes on one line gives that line
+       * none, and a line where one ends and the next starts (`) #g(`) is the
+       * new one's `"open"`. Where blocks nest, the outermost is reported: a
+       * content block among a call's arguments (`caption: [ … ]`) is part of
+       * the call, while content trailing it (`#align(center)[ … ]`) is no
+       * block.
+       *
+       * Like `region`, absent both for ordinary lines and when the state could
+       * not be resolved: treat absence as *unknown*. */
+      block?: {
+        kind: "math" | "code";
+        role: "open" | "body" | "close";
       };
     }[];
     /** Buffer version these byte ranges were captured at. Pass back to
@@ -1424,6 +1453,9 @@ mod tests {
             "CursorInfo",
             "ViewportInfo",
             "ScreenSize",
+            "RenderedPane",
+            "RenderedRow",
+            "RenderedCell",
             "KeyEventPayload",
             "SplitSnapshot",
             "ActionSpec",
@@ -1859,6 +1891,7 @@ mod tests {
             "getAllCursorPositions",
             "getViewport",
             "getScreenSize",
+            "terminalDrawsPixels",
             "getCursorLine",
             "getLineStartPosition",
             "getLineEndPosition",
@@ -1958,6 +1991,7 @@ mod tests {
             "compositeNextHunk",
             "compositePrevHunk",
             "getHighlights",
+            "getRenderedRows",
             "addOverlay",
             "clearNamespace",
             "clearAllOverlays",
@@ -2056,6 +2090,7 @@ mod tests {
             "sendLspRequest",
             "spawnBackgroundProcess",
             "killBackgroundProcess",
+            "writeProcessStdin",
             "createTerminal",
             "getTerminalScreens",
             "sendTerminalInput",

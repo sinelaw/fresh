@@ -80,7 +80,7 @@ pub fn capture(
     picture(&image, cell).ok_or_else(|| err(Code::Failed, "the picture drawn does not decode"))
 }
 
-/// `image.load`: a PNG file on this computer, sent as a picture of its
+/// `image.load`: an image file on this computer, sent as a picture of its
 /// cells, as `image.capture` sends what a program drew. No program runs, so
 /// only the switch for showing programs' images has a say.
 pub fn load(config: &Config, r: msg::ImageLoad) -> Result<msg::CapturedPicture> {
@@ -98,9 +98,14 @@ pub fn load(config: &Config, r: msg::ImageLoad) -> Result<msg::CapturedPicture> 
             "image.load: the cells asked for are too large a picture",
         ));
     }
-    let image = capture::load_png(std::path::Path::new(&r.path), cols, rows, cell)
-        .map_err(|why| err(Code::Failed, why))?;
-    picture(&image, cell).ok_or_else(|| err(Code::Failed, "the PNG does not decode"))
+    let image = crate::services::terminal::image_file::load_image(
+        std::path::Path::new(&r.path),
+        cols,
+        rows,
+        cell,
+    )
+    .map_err(|why| err(Code::Failed, why))?;
+    picture(&image, cell).ok_or_else(|| err(Code::Failed, "the image does not decode"))
 }
 
 /// The captured image's cells painted into one picture, `cell` pixels a

@@ -302,8 +302,10 @@ fn scrolling_measures_the_gutter_without_its_separator() {
     fs::create_dir_all(&themes_dir).unwrap();
     fs::write(
         themes_dir.join("t.json"),
+        // `show_tilde` back on: `dark` turns the markers off, and the empty
+        // rows under the end are what this test looks for by them.
         r#"{"name": "t", "extends": "builtin://dark",
-            "chrome": {"gutter_separator": false}}"#,
+            "chrome": {"gutter_separator": false, "show_tilde": true}}"#,
     )
     .unwrap();
     let project_root = dir.path().join("project_root");

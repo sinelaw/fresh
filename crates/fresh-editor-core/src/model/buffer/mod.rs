@@ -3244,7 +3244,7 @@ impl TextBuffer {
     ///
     /// The concept of a separate "line cache" is **now obsolete**. After the refactoring,
     /// line tracking is integrated directly into the piece tree via:
-    /// ```rust
+    /// ```text
     /// BufferData::Loaded {
     ///     data: Arc<Vec<u8>>,
     ///     line_starts: Option<Arc<Vec<usize>>>  // None = large file mode (no line metadata)

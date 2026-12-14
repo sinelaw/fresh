@@ -19,6 +19,40 @@ layouts.
 getActiveSplitId(): number;
 ```
 
+### `getRenderedRows`
+
+A split's text area exactly as it is on screen: every cell of every
+row, gutter included, with its character and colours, plus the
+buffer byte each row starts at.
+
+This is the editor's own drawing, after line wrapping, folding, tab
+expansion, horizontal scrolling, concealment and the theme, so a
+plugin that wants to copy or animate what the user sees never has to
+re-create any of that. The promise resolves after the next frame is
+drawn, so a command run from the command palette gets the pane
+without the palette over it; it waits for as long as the editor does
+not draw. It is the whole picture on screen at that moment: a popup
+or hover on top of the split, the dimming of other splits while a
+terminal has the keyboard, and the frames of a tab-switch slide are
+all part of it.
+
+Meant for an occasional snapshot (when a command starts), not for
+every frame: each call describes every cell of the split.
+
+Resolves to `null` when the split is not drawn in the active window
+(hidden behind a maximized split), or not drawn as buffer text (a
+side-by-side diff view, or a widget panel a plugin draws). A buffer
+group's panels are drawn as text and are answered; with no `splitId`,
+the focused panel is the one read.
+
+```typescript
+getRenderedRows(splitId?: number | null): Promise<RenderedPane | null>;
+```
+
+| Parameter | Description |
+|-----------|-------------|
+| `splitId` | The split to read; omitted or `null` reads the active split (in a focused buffer group, its focused panel) |
+
 ### `listSplits`
 
 List every split with its active buffer and viewport.
@@ -218,6 +252,18 @@ floating overlay sized by `heightPct` actually gets.
 
 ```typescript
 getScreenSize(): ScreenSize;
+```
+
+### `terminalDrawsPixels`
+
+Whether the terminal Fresh runs in shows pictures in pixels (kitty
+graphics, or sixel), rather than as colored half blocks, which give a
+cell two pixels: too few for text or fine lines. A plugin can show
+something else where a picture would not read, such as a text
+rendering of it.
+
+```typescript
+terminalDrawsPixels(): boolean;
 ```
 
 ### `orchestratorMode`

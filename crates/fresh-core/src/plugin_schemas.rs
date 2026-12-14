@@ -202,10 +202,16 @@ pub fn config_field(
 /// What a `defineConfigX` call answers: `current`, the setting's value in
 /// the configuration, when it is one the field (`schema`, from
 /// [`config_field`]) takes, else the field's default. (A list keeps its
-/// strings.)
+/// strings; a map's entries are read over the default's by name.)
 pub fn config_field_value(schema: &Value, current: Option<&Value>) -> Value {
     let default = schema.get("default").cloned().unwrap_or(Value::Null);
     let Some(v) = current else { return default };
+    if let (Some(Value::Object(_)), Value::Object(have), Value::Object(mut out)) =
+        (schema.get("additionalProperties"), v, default.clone())
+    {
+        out.extend(have.iter().map(|(k, e)| (k.clone(), e.clone())));
+        return Value::Object(out);
+    }
     let taken = match schema.get("type").and_then(Value::as_str) {
         Some("boolean") => v.is_boolean(),
         Some("integer") => v.is_i64(),
@@ -509,6 +515,15 @@ mod tests {
         );
         let int = json!({"type": "integer", "default": 2});
         assert_eq!(config_field_value(&int, Some(&json!(1.5))), json!(2));
+        let map = json!({
+            "type": "object",
+            "additionalProperties": {"type": "object"},
+            "default": {"a": {"x": 1}, "b": {"x": 2}}
+        });
+        assert_eq!(
+            config_field_value(&map, Some(&json!({"a": {"x": 9}, "c": {"x": 3}}))),
+            json!({"a": {"x": 9}, "b": {"x": 2}, "c": {"x": 3}})
+        );
     }
 
     #[test]

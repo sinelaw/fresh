@@ -20,15 +20,6 @@ name = "fresh"
 path = "src/main.rs"
 required-features = ["runtime"]
 
-# Windows GUI build only: shipped as `fresh-gui.com` beside `fresh-gui.exe` so
-# cmd.exe and PowerShell wait for the editor (#2965). Cargo cannot gate a bin
-# by target, so it sits behind its own feature, which only the Windows GUI
-# release build enables.
-[[bin]]
-name = "fresh-console-shim"
-path = "src/bin/fresh_console_shim.rs"
-required-features = ["windows-console-shim"]
-
 [[bin]]
 name = "generate_schema"
 path = "src/bin/generate_schema.rs"
@@ -72,7 +63,7 @@ name = "all_tests"
 path = "tests/all_tests.rs"
 
 [features]
-default = ["plugins", "runtime", "embed-plugins", "precompiled-plugins", "tree-sitter", "http", "self-update", "oxc"]
+default = ["plugins", "runtime", "embed-plugins", "precompiled-plugins", "tree-sitter", "http", "self-update", "oxc", "image-formats"]
 plugins = [
     "dep:fresh-plugin-runtime",
 ]
@@ -112,9 +103,6 @@ ts = ["dep:ts-rs", "fresh-core/ts", "fresh-editor-core/ts"]
 # Builds the test-only fakes (`fake-devcontainer`) the e2e tests run. No
 # dependencies of its own, so any test configuration can turn it on.
 test-fakes = []
-# Builds the `fresh-console-shim` bin (fresh-gui.com). Windows only; pass it
-# alongside `gui` when building the Windows GUI release.
-windows-console-shim = []
 # Runtime feature includes all heavy dependencies needed for the actual editor
 runtime = [
     "fresh-editor-core/runtime",
@@ -158,6 +146,11 @@ runtime = [
     "dep:open",
 
 ]
+# Read GIF, JPEG, WebP and BMP images in-process (the `image` crate), as PNG
+# always is: a Markdown document's images, and image files opened, show with
+# no outside program. Off: only PNG is read, and the others need the
+# configured program (`kitten icat`, with `editor.external_image_programs`).
+image-formats = ["runtime", "dep:image"]
 # HTTP(S) networking: the update/release checker, anonymous open-count
 # telemetry, and the `editor.httpFetch` plugin API. Enabled by default.
 # When disabled, those paths become no-ops / return errors and the whole
@@ -324,6 +317,16 @@ portable-pty = { version = "0.9", optional = true }
 # protocol, for outer terminals that can't draw them from the original data
 # (sixel, half-block cells). Both are already in the dependency graph.
 png = { version = "0.18", optional = true }
+# Reading the other common image formats (GIF, JPEG, WebP, BMP) into pixels,
+# so an image a Markdown document shows, or an image file opened, needs no
+# outside program (the `image-formats` feature). Used only through `services::image_decode`,
+# which limits it to these formats and sizes.
+# Decoders only, and no defaults: the defaults add rayon, AVIF (rav1e), TIFF,
+# EXR and a dozen more formats. Past the 5 crates `image` always brings, each
+# format here costs only its own decoder: gif (gif, weezl, color_quant), jpeg
+# (zune-jpeg, zune-core), webp (image-webp, quick-error), bmp (none). PNG
+# keeps the `png` crate's path, which hands the file to kitty unchanged.
+image = { version = "0.25", default-features = false, features = ["gif", "jpeg", "webp", "bmp"], optional = true }
 flate2 = { version = "1", optional = true }
 
 # Session persistence / client-server IPC
@@ -414,6 +417,53 @@ assets = [
     # via dnf/rpm so updates defer to the system package manager.
     { source = "target/install-receipt.toml", dest = "/usr/share/fresh-editor/install-receipt.toml", mode = "644" },
 ]
+
+# The fresh-gui package (`cargo generate-rpm --variant gui`): Fresh in its own
+# window, as /usr/bin/fresh-gui. CI builds it separately with `--features gui`
+# and renames it (see .github/workflows/linux-packages.yml). Its icons are the
+# same pictures as fresh-editor's under their own name, so the two packages
+# never claim the same file.
+[package.metadata.generate-rpm.variants.gui]
+name = "fresh-gui"
+summary = "Lightweight, fast text editor with LSP and TypeScript plugins (desktop app)"
+description = """
+Fresh in its own desktop window: the fresh-gui command and a "Fresh GUI"
+application menu entry. The terminal editor is the separate fresh-editor
+package; the two can be installed side by side."""
+assets = [
+    { source = "target/release/fresh-gui", dest = "/usr/bin/fresh-gui", mode = "755" },
+    { source = "../../README.md", dest = "/usr/share/doc/fresh-gui/README.md", mode = "644" },
+    { source = "../../docs/icons/linux/hicolor/16x16/apps/fresh.png", dest = "/usr/share/icons/hicolor/16x16/apps/fresh-gui.png", mode = "644" },
+    { source = "../../docs/icons/linux/hicolor/22x22/apps/fresh.png", dest = "/usr/share/icons/hicolor/22x22/apps/fresh-gui.png", mode = "644" },
+    { source = "../../docs/icons/linux/hicolor/24x24/apps/fresh.png", dest = "/usr/share/icons/hicolor/24x24/apps/fresh-gui.png", mode = "644" },
+    { source = "../../docs/icons/linux/hicolor/32x32/apps/fresh.png", dest = "/usr/share/icons/hicolor/32x32/apps/fresh-gui.png", mode = "644" },
+    { source = "../../docs/icons/linux/hicolor/48x48/apps/fresh.png", dest = "/usr/share/icons/hicolor/48x48/apps/fresh-gui.png", mode = "644" },
+    { source = "../../docs/icons/linux/hicolor/64x64/apps/fresh.png", dest = "/usr/share/icons/hicolor/64x64/apps/fresh-gui.png", mode = "644" },
+    { source = "../../docs/icons/linux/hicolor/128x128/apps/fresh.png", dest = "/usr/share/icons/hicolor/128x128/apps/fresh-gui.png", mode = "644" },
+    { source = "../../docs/icons/linux/hicolor/256x256/apps/fresh.png", dest = "/usr/share/icons/hicolor/256x256/apps/fresh-gui.png", mode = "644" },
+    { source = "../../docs/icons/linux/hicolor/512x512/apps/fresh.png", dest = "/usr/share/icons/hicolor/512x512/apps/fresh-gui.png", mode = "644" },
+    { source = "resources/fresh-gui.desktop", dest = "/usr/share/applications/fresh-gui.desktop", mode = "644" },
+    # Its own receipt, naming its own package (generated in CI, like
+    # fresh-editor's), so its updates are the fresh-gui .rpm.
+    { source = "target/fresh-gui-install-receipt.toml", dest = "/usr/share/fresh-gui/install-receipt.toml", mode = "644" },
+]
+
+# The windowing and graphics libraries are loaded when the window opens, not
+# linked, so they are not found automatically. Wayland or X11 is enough.
+[package.metadata.generate-rpm.variants.gui.requires]
+libxkbcommon = "*"
+
+[package.metadata.generate-rpm.variants.gui.recommends]
+libxkbcommon-x11 = "*"
+libwayland-client = "*"
+libwayland-cursor = "*"
+libX11 = "*"
+libX11-xcb = "*"
+libXcursor = "*"
+libXi = "*"
+libXrandr = "*"
+vulkan-loader = "*"
+mesa-libEGL = "*"
 
 [lints]
 workspace = true

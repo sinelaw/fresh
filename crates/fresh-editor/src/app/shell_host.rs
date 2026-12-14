@@ -229,6 +229,14 @@ pub struct PreparedGrid {
     contents: std::collections::HashMap<LeafId, PaneContent>,
 }
 
+impl PreparedGrid {
+    /// The text panes this grid laid out (and settled on their leaves).
+    #[cfg(feature = "plugins")]
+    pub(crate) fn drawn_leaves(&self) -> Vec<LeafId> {
+        self.contents.keys().copied().collect()
+    }
+}
+
 impl<'a> BodyPainter<'a> {
     pub fn new(
         editor: &'a mut Editor,
@@ -561,6 +569,7 @@ fn settle_views(editor: &mut Editor, window: fresh_core::WindowId, prepared: &mu
     if let Some(win) = editor.windows.get(&window) {
         win.clear_carets_except(&settled);
     }
+
     // **A scroll-synced partner takes the focused pane's column from this
     // layout,** not from the pre-frame placement (see
     // `sync_left_column_after_layout`).
@@ -640,15 +649,17 @@ pub(crate) fn settle_pane_view(
         .buffers
         .get(&buffer_id)
         .map(|s| (buffer_id, s.buffer.version()));
+    let (buffer_len, composite) = win
+        .buffers
+        .get(&buffer_id)
+        .map_or((0, false), |s| (s.buffer.len(), s.is_composite_buffer));
     let (compose_width, top_byte) = win
         .buffers
         .splits()
         .and_then(|(_, vs)| vs.get(&pane))
         .map(|vs| {
-            (
-                vs.buffer_tab_state().compose_width,
-                vs.buffer_tab_state().viewport.top_byte(),
-            )
+            let t = vs.buffer_tab_state();
+            (t.compose_width, t.viewport.top_byte())
         })
         .unwrap_or((None, 0));
     win.pane_handle_for(pane).settle(
@@ -662,6 +673,35 @@ pub(crate) fn settle_pane_view(
         caret_by_terminal,
         drawn_from,
     );
+    // **An auto-hiding scrollbar trusts what was drawn over its counts.**
+    // Virtual lines are not in the counts — a live diff's old lines push the
+    // buffer's last rows off a pane its lines alone would fit — and a fold
+    // over the buffer's tail is fewer rows than they say. The bar was settled
+    // before this pass (`settle_pane_bars`); when it guessed otherwise than
+    // these rows, the next frame settles it from them, and then agrees —
+    // asked for only when the record changed, so a bar that cannot agree
+    // (its track another height than the rows) costs one frame, not a loop.
+    // Only the active window's pass is the pane the bars are for: an embed
+    // paints the same panes at its own size.
+    if composite || painting_embed() || drawn_from.is_none() {
+        return;
+    }
+    let handle = win.pane_handle_for(pane);
+    let fit = handle.view().drew_everything(buffer_len);
+    let changed = handle.record_fit(crate::view::shell::buffer_host::DrawnFit {
+        buffer: buffer_id,
+        version: drawn_from.map_or(0, |(_, v)| v),
+        top_byte,
+        height: rect.height,
+        fit,
+    });
+    let guessed = handle
+        .bar(fresh_ui::Axis::Vertical)
+        .filter(|f| f.auto_hide.is_some())
+        .map(|f| f.idle(rect.height));
+    if changed && guessed.is_some_and(|idle| idle != fit) {
+        editor.frame_requested = true;
+    }
 }
 
 /// The two per-frame sets every pane's paint reads: the splits showing a
@@ -900,6 +940,12 @@ impl crate::view::shell::fold::HostPainter for BodyPainter<'_> {
 /// is the frame's, not the editor's; the guard pops on drop, so a panic in a
 /// painter cannot leave an id behind.
 struct EmbedPaint(fresh_core::WindowId);
+
+/// Whether an embed's grid is being painted — its panes' text passes are at
+/// the embed's size, not the frame's.
+fn painting_embed() -> bool {
+    PAINTING_EMBEDS.with(|s| !s.borrow().is_empty())
+}
 
 thread_local! {
     static PAINTING_EMBEDS: std::cell::RefCell<Vec<fresh_core::WindowId>> =
@@ -2533,6 +2579,17 @@ impl Editor {
                     s.hover_hit = Some(crate::view::settings::SettingsHit::ControlInherit(idx));
                 }
             }
+            UiFact::SettingsReset(idx) => {
+                self.dispatch_settings_hit(
+                    crate::view::settings::SettingsHit::ControlReset(idx),
+                    false,
+                );
+            }
+            UiFact::SettingsResetHover(idx) => {
+                if let Some(s) = self.settings_state.as_mut() {
+                    s.hover_hit = Some(crate::view::settings::SettingsHit::ControlReset(idx));
+                }
+            }
             UiFact::SettingsEntryItem(idx) => self.entry_dialog_select_item(idx),
             UiFact::SettingsEntryItemHover(idx) => {
                 if let Some(d) = self
@@ -3224,19 +3281,6 @@ impl Editor {
                             s.showing_confirm_dialog = false;
                         }
                     }
-                    // The reset prompt's two, which the keyboard's `Enter` arm
-                    // spells the same way.
-                    Target::Reset(0) => {
-                        if let Some(s) = self.settings_state.as_mut() {
-                            s.discard_changes();
-                            s.showing_reset_dialog = false;
-                        }
-                    }
-                    Target::Reset(_) => {
-                        if let Some(s) = self.settings_state.as_mut() {
-                            s.showing_reset_dialog = false;
-                        }
-                    }
                     // An entry dialog's two prompts, spelled the way their
                     // `Enter` arms are. Both had no mouse at all before this.
                     Target::EntryDiscard(i) => {
@@ -3264,13 +3308,9 @@ impl Editor {
                         Some(Target::Confirm(i)) => Some(i),
                         _ => None,
                     };
-                    s.reset_dialog_hover = match t {
-                        Some(Target::Reset(i)) => Some(i),
-                        _ => None,
-                    };
                 }
             }
-            // **The footer's five buttons.** Each was a rectangle the painter
+            // **The footer's buttons.** Each was a rectangle the painter
             // filed and `SettingsLayout::hit_test` compared a cell against.
             // The category tree's three answers. Each body is the arm
             // `handle_settings_mouse` ran for the matching `SettingsHit`;
@@ -3345,11 +3385,6 @@ impl Editor {
                             }
                         }
                     }
-                    Button::Reset => {
-                        if let Some(s) = self.settings_state.as_mut() {
-                            s.reset_current_to_default();
-                        }
-                    }
                     Button::Edit => {
                         if let Some(layer) = self.settings_state.as_ref().map(|s| s.target_layer) {
                             // Best-effort: the file may not exist yet.
@@ -3365,7 +3400,6 @@ impl Editor {
                 if let Some(s) = self.settings_state.as_mut() {
                     s.hover_hit = b.map(|b| match b {
                         Button::Layer => SettingsHit::LayerButton,
-                        Button::Reset => SettingsHit::ResetButton,
                         Button::Save => SettingsHit::SaveButton,
                         Button::Cancel => SettingsHit::CancelButton,
                         Button::Edit => SettingsHit::EditButton,

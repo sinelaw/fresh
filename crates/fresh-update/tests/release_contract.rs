@@ -98,3 +98,32 @@ fn workflow_dir() -> Option<PathBuf> {
         .find(|p| p.is_dir())?;
     dir.join("release.yml").is_file().then_some(dir)
 }
+
+/// Does Fresh.app ask for the .dmg the macOS job publishes, with its
+/// sidecar, and does that job seal the receipt that turns the update on?
+#[test]
+fn the_macos_dmg_is_the_one_gui_builds_publishes() {
+    let Some(workflows) = workflow_dir() else {
+        eprintln!("skipping: no .github/workflows (not a source checkout)");
+        return;
+    };
+    let gui = std::fs::read_to_string(workflows.join("gui-builds.yml")).unwrap();
+
+    // The workflow spells the version `${VERSION}`; the engine fills it in.
+    let built = fresh_update::macos_app::asset_name("${VERSION}");
+    assert!(
+        gui.contains(&format!("DMG=\"{built}\"")),
+        "the engine asks for `{built}`, but gui-builds.yml does not build it"
+    );
+    assert!(
+        gui.contains("shasum -a 256 \"$DMG\" > \"$DMG.sha256\""),
+        "gui-builds.yml publishes the .dmg without its .sha256 sidecar; \
+         verification is fail-closed, so the update would abort"
+    );
+    assert!(
+        gui.contains("write-install-receipt.sh macos-app")
+            && gui.contains("Fresh.app/Contents/Resources/install-receipt.toml"),
+        "gui-builds.yml no longer seals a `macos-app` receipt into Fresh.app, \
+         so no build would update itself"
+    );
+}

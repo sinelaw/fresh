@@ -34,13 +34,79 @@ pub fn decode(image: &ImageData) -> Option<Rgba> {
             out
         }
         32 => bytes.get(..n * 4)?.to_vec(),
-        100 => return decode_png(bytes),
+        // A panic in the decoder is no picture, not the end of the editor.
+        100 => {
+            return crate::services::contained_panic::contain(|| decode_png(bytes))
+                .ok()
+                .flatten()
+        }
         _ => return None,
     };
     Some(Rgba {
         width: w,
         height: h,
         pixels,
+    })
+}
+
+/// `image` made no larger than `max_width` × `max_height`, keeping its
+/// aspect, each pixel the average of the ones it covers (weighted by
+/// alpha, so a transparent pixel lends no color); `None` when it is that
+/// small already. Work in proportion to `image`'s pixels.
+pub(crate) fn shrink(image: &Rgba, max_width: u32, max_height: u32) -> Option<Rgba> {
+    let (w, h) = (u64::from(image.width), u64::from(image.height));
+    let (mw, mh) = (u64::from(max_width.max(1)), u64::from(max_height.max(1)));
+    if w <= mw && h <= mh {
+        return None;
+    }
+    // The side that binds sets the scale; the other follows, rounded up.
+    let (nw, nh) = if w * mh >= h * mw {
+        (mw, (h * mw).div_ceil(w).max(1))
+    } else {
+        ((w * mh).div_ceil(h).max(1), mh)
+    };
+    let (w, h, nw, nh) = (w as usize, h as usize, nw as usize, nh as usize);
+    if image.pixels.len() < w * h * 4 {
+        return None;
+    }
+    // Source column x and row y fall in target column x * nw / w and row
+    // y * nh / h: each target pixel averages a block of whole source pixels.
+    let column: Vec<usize> = (0..w).map(|x| x * nw / w).collect();
+    let mut out = vec![0u8; nw * nh * 4];
+    // Per target column of the current target row: alpha-weighted red,
+    // green and blue, alpha, and how many source pixels.
+    let mut sums = vec![[0u64; 5]; nw];
+    let mut y = 0;
+    for ty in 0..nh {
+        sums.iter_mut().for_each(|s| *s = [0; 5]);
+        while y < h && y * nh / h == ty {
+            let row = &image.pixels[y * w * 4..(y + 1) * w * 4];
+            for (x, px) in row.chunks_exact(4).enumerate() {
+                let s = &mut sums[column[x]];
+                let a = u64::from(px[3]);
+                s[0] += u64::from(px[0]) * a;
+                s[1] += u64::from(px[1]) * a;
+                s[2] += u64::from(px[2]) * a;
+                s[3] += a;
+                s[4] += 1;
+            }
+            y += 1;
+        }
+        for (tx, s) in sums.iter().enumerate() {
+            let o = &mut out[(ty * nw + tx) * 4..][..4];
+            // Rounded to nearest; nothing to divide (no alpha, no pixels)
+            // leaves zero.
+            let avg = |sum: u64, n: u64| (sum + n / 2).checked_div(n).unwrap_or(0) as u8;
+            for c in 0..3 {
+                o[c] = avg(s[c], s[3]);
+            }
+            o[3] = avg(s[3], s[4]);
+        }
+    }
+    Some(Rgba {
+        width: nw as u32,
+        height: nh as u32,
+        pixels: out,
     })
 }
 
@@ -86,6 +152,10 @@ fn decode_png(bytes: &[u8]) -> Option<Rgba> {
     })
 }
 
+/// How much a half block's opacity is boosted over its pixels' average (see
+/// [`Fit::sample`]).
+const STROKE_BOOST: u64 = 4;
+
 /// Maps device pixels of a placement (relative to its top-left cell) to the
 /// image, sized as kitty sizes it ([`ImageDraw::scale`]) — the same mapping
 /// as [`ImageDraw::part_source`].
@@ -111,7 +181,16 @@ impl Fit {
 
     /// The average color of the device-pixel box `[x0, x1) × [y0, y1)`,
     /// alpha-weighted; transparent where it falls beside the image.
-    fn sample(&self, img: &Rgba, x0: f64, y0: f64, x1: f64, y1: f64) -> [u8; 4] {
+    ///
+    /// Its opacity is the box's average, or with `strokes` that boosted
+    /// fourfold, up to its most opaque pixel's. A box much larger than a
+    /// pixel (a half block's) then shows a thin line drawn over transparency
+    /// in nearly its own color, where the average fades it into what is under
+    /// the picture until a pen stroke of a plot all but vanishes; and a box
+    /// the line only grazes stays faint, so the line keeps its course rather
+    /// than thickening to every box it touches. A box opaque throughout comes
+    /// out the same either way.
+    fn sample(&self, img: &Rgba, x0: f64, y0: f64, x1: f64, y1: f64, strokes: bool) -> [u8; 4] {
         let [sx, sy, sw, sh] = self.src;
         let to_x = |d: f64| (d - self.offset.0) / self.scale.0;
         let to_y = |d: f64| (d - self.offset.1) / self.scale.1;
@@ -128,6 +207,7 @@ impl Fit {
         let step_x = ((hx - lx) / 16).max(1);
         let step_y = ((hy - ly) / 16).max(1);
         let (mut r, mut g, mut b, mut a, mut count) = (0u64, 0u64, 0u64, 0u64, 0u64);
+        let mut most = 0u64;
         let mut y = ly;
         while y < hy {
             let mut x = lx;
@@ -142,6 +222,7 @@ impl Fit {
                     g += u64::from(p[1]) * pa;
                     b += u64::from(p[2]) * pa;
                     a += pa;
+                    most = most.max(pa);
                 }
                 count += 1;
                 x += step_x;
@@ -158,7 +239,13 @@ impl Fit {
             (r / a) as u8,
             (g / a) as u8,
             (b / a) as u8,
-            ((a / count) as f64 * covered).round() as u8,
+            (if strokes {
+                (a / count * STROKE_BOOST).min(most)
+            } else {
+                a / count
+            } as f64
+                * covered)
+                .round() as u8,
         ]
     }
 }
@@ -207,8 +294,8 @@ pub fn half_blocks(draw: &ImageDraw, cell: (u16, u16)) -> Option<Arc<Vec<u8>>> {
             for c in 0..cols as u32 {
                 let x0 = (c0 + f64::from(c)) * cw;
                 let y0 = (r0 + f64::from(r)) * ch;
-                out.extend(fit.sample(&img, x0, y0, x0 + cw, y0 + ch / 2.0));
-                out.extend(fit.sample(&img, x0, y0 + ch / 2.0, x0 + cw, y0 + ch));
+                out.extend(fit.sample(&img, x0, y0, x0 + cw, y0 + ch / 2.0, true));
+                out.extend(fit.sample(&img, x0, y0 + ch / 2.0, x0 + cw, y0 + ch, true));
             }
         }
         Some(out)
@@ -236,7 +323,7 @@ pub fn sixel(draw: &ImageDraw, cell: (u16, u16)) -> Option<Arc<Vec<u8>>> {
         for y in 0..full {
             for x in 0..width {
                 let (fx, fy) = (ox + f64::from(x), oy + f64::from(y));
-                let p = fit.sample(&img, fx, fy, fx + 1.0, fy + 1.0);
+                let p = fit.sample(&img, fx, fy, fx + 1.0, fy + 1.0, false);
                 if p[3] >= 128 {
                     index[(y * width + x) as usize] = Some(quantize(p, x, y));
                 }
@@ -265,7 +352,7 @@ pub fn pixels(draw: &ImageDraw, cell: (u16, u16)) -> Option<Arc<Vec<u8>>> {
         for y in 0..height {
             for x in 0..width {
                 let (fx, fy) = (ox + f64::from(x), oy + f64::from(y));
-                out.extend(fit.sample(&img, fx, fy, fx + 1.0, fy + 1.0));
+                out.extend(fit.sample(&img, fx, fy, fx + 1.0, fy + 1.0, false));
             }
         }
         Some(out)
@@ -353,6 +440,50 @@ fn encode_sixel(width: u32, height: u32, index: &[Option<u8>]) -> Vec<u8> {
 mod tests {
     use super::*;
 
+    fn rgba(w: u32, h: u32, px: [u8; 4]) -> Rgba {
+        Rgba {
+            width: w,
+            height: h,
+            pixels: px.repeat((w * h) as usize),
+        }
+    }
+
+    #[test]
+    fn shrink_keeps_the_aspect_and_leaves_a_small_image_alone() {
+        let small = shrink(&rgba(4000, 3000, [7, 8, 9, 255]), 1000, 1000).unwrap();
+        assert_eq!((small.width, small.height), (1000, 750));
+        assert_eq!(small.pixels.len(), 1000 * 750 * 4);
+        assert_eq!(&small.pixels[..4], &[7, 8, 9, 255]);
+        let tall = shrink(&rgba(300, 3000, [0; 4]), 1000, 600).unwrap();
+        assert_eq!((tall.width, tall.height), (60, 600));
+        assert!(shrink(&rgba(20, 10, [0; 4]), 1000, 1000).is_none());
+    }
+
+    #[test]
+    fn shrink_averages_and_a_transparent_pixel_lends_no_color() {
+        // Two pixels into one: red and white average to pink; red and a
+        // transparent black stay red, half covered.
+        let img = Rgba {
+            width: 2,
+            height: 1,
+            pixels: vec![255, 0, 0, 255, 255, 255, 255, 255],
+        };
+        assert_eq!(shrink(&img, 1, 1).unwrap().pixels, vec![255, 128, 128, 255]);
+        let img = Rgba {
+            width: 2,
+            height: 1,
+            pixels: vec![255, 0, 0, 255, 0, 0, 0, 0],
+        };
+        assert_eq!(shrink(&img, 1, 1).unwrap().pixels, vec![255, 0, 0, 128]);
+    }
+
+    #[test]
+    fn shrink_by_an_uneven_ratio_covers_every_pixel() {
+        let img = shrink(&rgba(7, 5, [10, 20, 30, 255]), 3, 3).unwrap();
+        assert_eq!((img.width, img.height), (3, 3));
+        assert!(img.pixels.chunks_exact(4).all(|p| p == [10, 20, 30, 255]));
+    }
+
     fn solid(w: u32, h: u32, rgba: [u8; 4]) -> Arc<ImageData> {
         let bytes: Vec<u8> = std::iter::repeat_n(rgba, (w * h) as usize)
             .flatten()
@@ -427,6 +558,24 @@ mod tests {
         let image = Arc::new(ImageData::new(32, 10, 20, bytes));
         let cells = half_blocks(&whole(image, 1, 1), (10, 20)).unwrap();
         assert_eq!(&cells[..], &[255, 0, 0, 255, 0, 0, 255, 255]);
+    }
+
+    #[test]
+    fn a_thin_line_keeps_its_color_in_a_half_block() {
+        // A 10x20 px cell, clear but for a red line three pixel rows thick
+        // in its upper half: the upper half is that red, fully opaque, not
+        // three tenths of it; the lower half stays clear.
+        let mut pixels = vec![0u8; 10 * 20 * 4];
+        for y in 3..6 {
+            for x in 0..10 {
+                let i = (y * 10 + x) * 4;
+                pixels[i..i + 4].copy_from_slice(&[255, 0, 0, 255]);
+            }
+        }
+        let image = Arc::new(ImageData::new(32, 10, 20, pixels));
+        let cells = half_blocks(&whole(image, 1, 1), (10, 20)).unwrap();
+        assert_eq!(&cells[0..4], &[255, 0, 0, 255]);
+        assert_eq!(cells[7], 0);
     }
 
     #[test]

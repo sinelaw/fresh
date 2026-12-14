@@ -2,13 +2,15 @@
 # the editor bundled inside it, so it needs no browser and no separate install.
 # The app itself lives in desktop/; see desktop/README.md.
 #
-# Called from the release workflow after the build job: it repackages the
-# release binaries (built there with `--features web`) instead of compiling its
-# own, so Fresh Desktop runs exactly the editor the terminal archives ship.
+# Not part of the release: releases do not publish Fresh Desktop. Run it by
+# hand (workflow_dispatch) with a release workflow run's id to package that
+# run's binaries (built there with `--features web`) instead of compiling its
+# own, so the app runs exactly the editor the terminal archives ship. The
+# installers stay workflow artifacts; nothing is attached to a release.
 #
 # On a pull request that touches the app there are no release binaries to
 # repackage, so the editor is built from source instead; everything after that
-# — packaging, smoke tests — is the same path a release takes.
+# — packaging, smoke tests — is the same path a hand-run build takes.
 #
 # Produces one artifact per platform, each smoke-tested on its own OS before it
 # is uploaded:
@@ -66,8 +68,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     permissions:
       contents: read
-      # download-artifact from another run (workflow_dispatch's run-id). The
-      # release workflow grants it to this job's caller for the same reason.
+      # download-artifact from another run (workflow_dispatch's run-id).
       actions: read
     env:
       VERSION: ${{ inputs.version || '0.0.0-dev' }}

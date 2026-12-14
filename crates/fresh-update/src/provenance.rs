@@ -147,19 +147,30 @@ pub fn resolve_from(inputs: ResolveInputs<'_>) -> Provenance {
 /// Resolve provenance from the real runtime environment.
 pub fn resolve() -> Provenance {
     let override_channel = std::env::var("FRESH_INSTALL_CHANNEL").ok();
-    let exe_path = std::env::current_exe().ok();
+    let exe_path = std::env::current_exe()
+        .ok()
+        .map(receipt::executable_for_lookup);
     let data_dir = default_data_dir();
 
     let receipt = match (&exe_path, &data_dir) {
         (Some(exe), Some(data)) => receipt::find(exe, data).map(|(_, r)| r),
         _ => None,
     };
+    let receipt_names_package = receipt.as_ref().is_some_and(|r| r.package_name.is_some());
 
-    resolve_from(ResolveInputs {
+    let mut prov = resolve_from(ResolveInputs {
         override_channel,
         receipt,
         embedded_channel: embedded_channel(),
-    })
+    });
+    // Every layer but a receipt that says otherwise assumes the terminal
+    // editor's package. The GUI binary is never that package: an override or
+    // a channel stamped into its build still means *its* package, so an update
+    // looks for `fresh-gui` artifacts, never `fresh-editor` ones.
+    if !receipt_names_package && exe_path.as_deref().is_some_and(receipt::is_gui_binary) {
+        prov.package_name = Some(receipt::GUI_BIN_NAME.to_string());
+    }
+    prov
 }
 
 /// The channel embedded at compile time via `FRESH_BUILD_CHANNEL`, if any.

@@ -267,6 +267,12 @@ pub enum PluginResponse {
         request_id: u64,
         spans: Vec<TsHighlightSpan>,
     },
+    /// Response to RequestRenderedRows: `None` when the split is not on
+    /// screen in the active window.
+    RenderedRows {
+        request_id: u64,
+        pane: Option<RenderedPane>,
+    },
     /// Response to GetBufferText with the text content
     BufferText {
         request_id: u64,
@@ -333,6 +339,7 @@ impl PluginResponse {
             | Self::TerminalCreated { request_id, .. }
             | Self::LspRequest { request_id, .. }
             | Self::HighlightsComputed { request_id, .. }
+            | Self::RenderedRows { request_id, .. }
             | Self::BufferText { request_id, .. }
             | Self::LineStartPosition { request_id, .. }
             | Self::LineEndPosition { request_id, .. }
@@ -790,6 +797,79 @@ pub struct ViewportInfo {
     pub width: u16,
     /// Viewport height in rows
     pub height: u16,
+}
+
+/// One screen cell of a split, as the editor drew it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, rename_all = "camelCase")]
+pub struct RenderedCell {
+    /// The character drawn in the cell. A double-width character is in the
+    /// first of its two cells; the second cell's `ch` is `""`. Hidden text
+    /// reads as `" "`, as it shows.
+    pub ch: String,
+    /// The colour the character is shown in, or `null` for the terminal's
+    /// default (with reverse video, its default *background*). Reverse video
+    /// is already applied. Colours are the theme's: palette colours as the
+    /// standard xterm values, and true colours as they are, even when the
+    /// terminal can only show the nearest of 256 or 16 colours, or uses a
+    /// palette of its own.
+    #[ts(type = "[number, number, number] | null")]
+    pub fg: Option<(u8, u8, u8)>,
+    /// The cell's background colour, or `null` for the terminal's default
+    /// (with reverse video, its default *foreground*); the same rules as
+    /// `fg`.
+    #[ts(type = "[number, number, number] | null")]
+    pub bg: Option<(u8, u8, u8)>,
+    pub bold: bool,
+    pub italic: bool,
+    pub underline: bool,
+    pub dim: bool,
+    pub strikethrough: bool,
+}
+
+/// One screen row of a split, as the editor drew it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, rename_all = "camelCase")]
+pub struct RenderedRow {
+    /// The row's cells, left to right, gutter included: always `width` of
+    /// them.
+    pub cells: Vec<RenderedCell>,
+    /// Byte offset of the first buffer character drawn on this row, or
+    /// `null` when the row shows no buffer text (past the end of the
+    /// buffer, an empty line's filler, or a line a plugin inserted).
+    pub source_byte: Option<usize>,
+}
+
+/// A split's text area exactly as it is on screen: the gutter and the rows
+/// the editor drew, after line wrapping, folding, tab expansion,
+/// horizontal scrolling, concealment and theming. Returned by
+/// `editor.getRenderedRows()`.
+///
+/// Each row is laid out as `gutterStart` cells of blank page margin (only
+/// in compose mode, where the page is centred), then `gutterWidth` cells
+/// of gutter, then the text.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, rename_all = "camelCase")]
+pub struct RenderedPane {
+    /// The split these rows belong to.
+    pub split_id: usize,
+    /// The buffer the split was showing.
+    pub buffer_id: usize,
+    /// Width of the text area in cells, gutter included (scrollbars are not).
+    pub width: u16,
+    /// Height of the text area in rows.
+    pub height: u16,
+    /// Where the gutter starts in each row: `0`, except in compose mode,
+    /// where the cells before it are the blank margin around the page.
+    pub gutter_start: u16,
+    /// How many cells the gutter takes (line numbers, fold and diagnostic
+    /// markers, separator). The text starts at `gutterStart + gutterWidth`.
+    pub gutter_width: u16,
+    /// The rows, top to bottom: always `height` of them.
+    pub rows: Vec<RenderedRow>,
 }
 
 /// Per-split state surfaced to plugins via `editor.listSplits()`.
@@ -1936,6 +2016,12 @@ pub struct EditorStateSnapshot {
     /// `"trusted"` as "do not execute".
     #[serde(default)]
     pub workspace_trust_level: String,
+    /// Whether that level is one the user chose (the trust dialog or a trust
+    /// command), not one Fresh picked by itself: a folder with no project
+    /// files is trusted silently. Plugins that run a document's own code
+    /// (Markdown code-block renderers) wait for a chosen trust.
+    #[serde(default)]
+    pub workspace_trust_chosen: bool,
     /// Whether an environment is currently active (the env-manager has set a
     /// recipe via `editor.setEnv`). Plugins read this via `editor.envActive()`
     /// to reflect activation in the status bar and re-establish file watches
@@ -2049,6 +2135,15 @@ pub struct EditorStateSnapshot {
     #[ts(skip)]
     pub panel_focus: HashMap<String, HashMap<u64, String>>,
 
+    /// Each plugin's sidebar sections that are on screen: the sidebar is
+    /// showing, the section is open (not collapsed to its header), and its
+    /// scope is the active window's or buffer's. `editor.isSidebarSectionShown`
+    /// reads it, so a command that toggles a section can tell a section that
+    /// is mounted but out of sight (the sidebar hidden) from one being read.
+    #[serde(skip)]
+    #[ts(skip)]
+    pub sidebar_sections_shown: HashMap<String, std::collections::HashSet<u64>>,
+
     /// Plugin-managed per-buffer view state for the active split.
     /// Updated from BufferViewState.plugin_state during snapshot updates.
     /// Also written directly by JS plugins via setViewState for immediate read-back.
@@ -2105,6 +2200,11 @@ pub struct EditorStateSnapshot {
     pub terminal_width: u16,
     #[serde(default)]
     pub terminal_height: u16,
+    /// Whether pictures are drawn in pixels (kitty graphics or sixel) rather
+    /// than as colored half blocks. Plugins read this via
+    /// `editor.terminalDrawsPixels()`.
+    #[serde(default)]
+    pub terminal_draws_pixels: bool,
 
     /// Whether search highlights are currently active in the active buffer.
     /// True when a search has been confirmed and its match overlays are visible.
@@ -2177,6 +2277,7 @@ impl EditorStateSnapshot {
             active_window_id: None,
             authority_label: String::new(),
             workspace_trust_level: String::new(),
+            workspace_trust_chosen: false,
             env_active: false,
             orchestrator_mode: false,
             file_launch: false,
@@ -2195,6 +2296,7 @@ impl EditorStateSnapshot {
             editor_mode: None,
             input_mode: None,
             panel_focus: HashMap::new(),
+            sidebar_sections_shown: HashMap::new(),
             plugin_view_states: HashMap::new(),
             plugin_view_states_split: 0,
             plugin_markers: HashMap::new(),
@@ -2203,6 +2305,7 @@ impl EditorStateSnapshot {
             active_session_plugin_states: HashMap::new(),
             terminal_width: 0,
             terminal_height: 0,
+            terminal_draws_pixels: false,
             has_active_search: false,
             macros: Vec::new(),
         }
@@ -4747,12 +4850,19 @@ pub enum PluginCommand {
         args: Vec<String>,
         /// Working directory (optional)
         cwd: Option<String>,
+        /// Give the process a stdin pipe, written with
+        /// `WriteBackgroundProcessStdin` (otherwise it reads nothing)
+        #[serde(default)]
+        stdin: bool,
         /// Callback ID to call when process exits
         callback_id: JsCallbackId,
     },
 
     /// Kill a background process by ID
     KillBackgroundProcess { process_id: u64 },
+
+    /// Write to the stdin of a background process spawned with `stdin`
+    WriteBackgroundProcessStdin { process_id: u64, data: String },
 
     /// Wait for a process to complete and get its result
     /// Used with processes started via SpawnProcess
@@ -5972,6 +6082,14 @@ pub enum PluginCommand {
     RequestHighlights {
         buffer_id: BufferId,
         range: Range<usize>,
+        request_id: u64,
+    },
+
+    /// Request a split's rows as they appear on screen. Answered after the
+    /// next frame is drawn (`None` split: the split active when the request
+    /// arrives).
+    RequestRenderedRows {
+        split_id: Option<SplitId>,
         request_id: u64,
     },
 
@@ -9522,6 +9640,18 @@ impl PluginApi {
         })
     }
 
+    /// Request a split's rows as drawn on screen (`None`: the active split)
+    pub fn get_rendered_rows(
+        &self,
+        split_id: Option<usize>,
+        request_id: u64,
+    ) -> Result<(), String> {
+        self.send_command(PluginCommand::RequestRenderedRows {
+            split_id: split_id.map(SplitId),
+            request_id,
+        })
+    }
+
     // === Query Methods ===
 
     /// Get the currently active buffer ID
@@ -10670,6 +10800,20 @@ mod tests {
             |a: &PluginApi| a.get_highlights(BufferId(1), 0..10, 7),
             PluginCommand::RequestHighlights { buffer_id, range, request_id }
                 if buffer_id == BufferId(1) && range == (0..10) && request_id == 7
+        );
+
+        // get_rendered_rows
+        assert_dispatches!(
+            |a: &PluginApi| a.get_rendered_rows(Some(3), 9),
+            PluginCommand::RequestRenderedRows { split_id, request_id }
+                if split_id == Some(SplitId(3)) && request_id == 9
+        );
+        assert_dispatches!(
+            |a: &PluginApi| a.get_rendered_rows(None, 10),
+            PluginCommand::RequestRenderedRows {
+                split_id: None,
+                request_id: 10
+            }
         );
     }
 

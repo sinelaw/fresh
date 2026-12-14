@@ -56,6 +56,8 @@ pub mod attestation;
 pub mod engine;
 #[cfg(feature = "net")]
 pub mod fetch;
+#[cfg(feature = "engine")]
+pub mod macos_app;
 #[cfg(feature = "net")]
 pub mod net;
 pub mod offer;

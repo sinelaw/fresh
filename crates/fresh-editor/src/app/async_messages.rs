@@ -1657,6 +1657,7 @@ impl Editor {
             | Pc::SpawnProcess { .. }
             | Pc::SpawnBackgroundProcess { .. }
             | Pc::KillBackgroundProcess { .. }
+            | Pc::WriteBackgroundProcessStdin { .. }
             | Pc::SpawnProcessWait { .. }
             | Pc::HttpFetch { .. }
             | Pc::WatchPath { .. }

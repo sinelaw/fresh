@@ -9,10 +9,12 @@ A workspace is always in one of three levels, shown by the `{trust}` element at 
 | Level | What runs |
 |-------|-----------|
 | **Restricted** (default) | System tools found on `$PATH` (`git`, `ripgrep`, the system `python`). Blocks executables and scripts *inside* the project (`./gradlew`, `.venv/bin/python`, `node_modules/.bin/*`), environment activation, and language servers. |
-| **Trusted** | Everything: language servers, build scripts, tasks, environment activation. |
+| **Trusted** | Everything: language servers, build scripts, tasks, environment activation, and the programs Markdown runs on code blocks. |
 | **Blocked** | Nothing — no system tools, language servers, scripts, or tasks. |
 
 A folder with no executable markers (empty or document-only) is trusted automatically. A folder that *can* execute code opens **Restricted** until you decide.
+
+The programs [Markdown](./markdown.md#trusted-folders-only) runs on a document's code blocks (diagrams, math, Lean) are the exception: a document's text can ask them to run code, and a folder of documents is what a downloaded one looks like. They wait until you trust the folder yourself, even when it shows **Trusted** because Fresh trusted it automatically.
 
 ## Granting Trust
 

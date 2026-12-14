@@ -62,6 +62,13 @@ export class EditorWindow {
     this.root = hello.root;
     this.hostName = hostText(hello.host);
     this.trusted = hello.trusted;
+    // The editor's Workspace Trust as its plugins read it: the level, and
+    // whether a person chose it (`workspaceTrustLevel`,
+    // `workspaceTrustChosen`).
+    /** this.trustLevel: String */
+    this.trustLevel = hello.trust_level;
+    /** this.trustChosen: Boolean */
+    this.trustChosen = hello.trust_chosen;
     // The languages with a server on the host, and each one's server
     // started so far, as `lsp.status` says.
     /** this.lspLanguages: Set<String> */

@@ -446,6 +446,8 @@ impl Editor {
         // to size floating overlays against the whole terminal.
         snapshot.terminal_width = self.terminal_width;
         snapshot.terminal_height = self.terminal_height;
+        snapshot.terminal_draws_pixels =
+            self.active_window().resources.graphics_host.draws_pixels();
 
         // Authority label tracks `Editor::authority` (the active
         // authority). It can't be sourced from `Window::resources.authority`
@@ -463,6 +465,7 @@ impl Editor {
             .level()
             .as_str()
             .to_string();
+        snapshot.workspace_trust_chosen = self.authority().workspace_trust.is_chosen();
         snapshot.env_active = self.authority().env_provider.is_active();
         snapshot.orchestrator_mode = self.orchestrator_mode();
         snapshot.file_launch = self.file_launch();
@@ -609,6 +612,22 @@ impl Editor {
                 .entry(key.plugin.clone())
                 .or_default()
                 .insert(key.id, focus.to_string());
+        }
+
+        // The sidebar sections on screen (`isSidebarSectionShown`): only the
+        // active window's column, and only an open section of it — the
+        // sections out of scope are parked, not in `sidebar_sections`.
+        snapshot.sidebar_sections_shown.clear();
+        if self.active_window().file_explorer_visible {
+            for section in self.sidebar_sections.iter().filter(|s| !s.collapsed) {
+                if let Some(panel) = section.panel.as_ref() {
+                    snapshot
+                        .sidebar_sections_shown
+                        .entry(panel.panel_key.plugin.clone())
+                        .or_default()
+                        .insert(panel.panel_key.id);
+                }
+            }
         }
     }
 
@@ -998,6 +1017,12 @@ impl Editor {
                 request_id,
             } => {
                 self.handle_request_highlights(buffer_id, range, request_id);
+            }
+            PluginCommand::RequestRenderedRows {
+                split_id,
+                request_id,
+            } => {
+                self.handle_request_rendered_rows(split_id, request_id);
             }
             PluginCommand::CloseSplit { split_id } => {
                 self.handle_close_split(split_id);
@@ -1711,13 +1736,25 @@ impl Editor {
                 command,
                 args,
                 cwd,
+                stdin,
                 callback_id,
             } => {
-                self.handle_spawn_background_process(process_id, command, args, cwd, callback_id);
+                self.handle_spawn_background_process(
+                    process_id,
+                    command,
+                    args,
+                    cwd,
+                    stdin,
+                    callback_id,
+                );
             }
 
             PluginCommand::KillBackgroundProcess { process_id } => {
                 self.handle_kill_background_process(process_id);
+            }
+
+            PluginCommand::WriteBackgroundProcessStdin { process_id, data } => {
+                self.handle_write_background_process_stdin(process_id, data);
             }
 
             // ==================== Virtual Buffer Commands (complex, kept inline) ====================
@@ -4092,6 +4129,7 @@ impl Editor {
                     stderr,
                     exit_code,
                 });
+                crate::services::async_bridge::wake_main_loop();
             });
         } else {
             self.plugin_manager
@@ -4107,11 +4145,12 @@ impl Editor {
         command: String,
         args: Vec<String>,
         cwd: Option<String>,
+        stdin: bool,
         callback_id: JsCallbackId,
     ) {
         // Spawn background process with streaming output via tokio
         if let (Some(runtime), Some(bridge)) = (&self.tokio_runtime, &self.async_bridge) {
-            use tokio::io::{AsyncBufReadExt, BufReader};
+            use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
             let effective_cwd = cwd.unwrap_or_else(|| {
                 std::env::current_dir()
@@ -4131,11 +4170,29 @@ impl Editor {
             let (kill_tx, mut kill_rx) = tokio::sync::oneshot::channel::<()>();
             self.background_process_handles.insert(process_id, kill_tx);
 
+            // A process given a stdin is a server answering requests (a
+            // language server): its output is passed on as it comes, not a
+            // line at a time, since a message needn't end in a newline.
+            let chunked = stdin;
+            // What the plugin writes, in order, to the child's stdin; the
+            // sender dropping (exit, kill) closes it.
+            let mut stdin_rx = if stdin {
+                let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+                self.background_process_stdin.insert(process_id, tx);
+                Some(rx)
+            } else {
+                None
+            };
+
             // Receiver may be dropped if editor is shutting down
             #[allow(clippy::let_underscore_must_use)]
             runtime.spawn(async move {
                 use crate::services::process_hidden::HideWindow;
-                let mut child = match crate::services::remote::host_command(&command, &args)
+                let mut command = crate::services::remote::host_command(&command, &args);
+                if stdin_rx.is_some() {
+                    command.stdin(std::process::Stdio::piped());
+                }
+                let mut child = match command
                     .current_dir(&effective_cwd)
                     .stdout(std::process::Stdio::piped())
                     .stderr(std::process::Stdio::piped())
@@ -4154,10 +4211,24 @@ impl Editor {
                                 exit_code: -1,
                             },
                         ));
+                        crate::services::async_bridge::wake_main_loop();
                         tracing::error!("Failed to spawn background process: {}", e);
                         return;
                     }
                 };
+
+                // Feed stdin
+                if let (Some(mut pipe), Some(mut rx)) = (child.stdin.take(), stdin_rx.take()) {
+                    tokio::spawn(async move {
+                        while let Some(data) = rx.recv().await {
+                            if pipe.write_all(data.as_bytes()).await.is_err()
+                                || pipe.flush().await.is_err()
+                            {
+                                break;
+                            }
+                        }
+                    });
+                }
 
                 // Stream stdout
                 let stdout = child.stdout.take();
@@ -4165,7 +4236,51 @@ impl Editor {
                 let pid = process_id;
 
                 // Spawn stdout reader
-                if let Some(stdout) = stdout {
+                let (chunked_stdout, lined_stdout) = if chunked {
+                    (stdout, None)
+                } else {
+                    (None, stdout)
+                };
+                if let Some(mut stdout) = chunked_stdout {
+                    let sender = sender_stdout;
+                    tokio::spawn(async move {
+                        use tokio::io::AsyncReadExt;
+                        let mut buf = vec![0u8; 16 * 1024];
+                        let mut pending: Vec<u8> = Vec::new();
+                        // A server's reply is waited on: wake the loop for it.
+                        let send = |data: String| {
+                            let _ =
+                                sender.send(crate::services::async_bridge::AsyncMessage::Plugin(
+                                    fresh_core::api::PluginAsyncMessage::ProcessStdout {
+                                        process_id: pid,
+                                        data,
+                                    },
+                                ));
+                            crate::services::async_bridge::wake_main_loop();
+                        };
+                        loop {
+                            let n = match stdout.read(&mut buf).await {
+                                Ok(0) | Err(_) => break,
+                                Ok(n) => n,
+                            };
+                            pending.extend_from_slice(&buf[..n]);
+                            // Whole characters only: a character split across
+                            // reads waits for the rest of its bytes.
+                            let whole = match std::str::from_utf8(&pending) {
+                                Ok(_) => pending.len(),
+                                Err(e) if e.error_len().is_none() => e.valid_up_to(),
+                                Err(_) => pending.len(),
+                            };
+                            if whole > 0 {
+                                send(String::from_utf8_lossy(&pending[..whole]).into_owned());
+                                pending.drain(..whole);
+                            }
+                        }
+                        if !pending.is_empty() {
+                            send(String::from_utf8_lossy(&pending).into_owned());
+                        }
+                    });
+                } else if let Some(stdout) = lined_stdout {
                     let sender = sender_stdout;
                     tokio::spawn(async move {
                         let reader = BufReader::new(stdout);
@@ -4219,6 +4334,7 @@ impl Editor {
                         exit_code,
                     },
                 ));
+                crate::services::async_bridge::wake_main_loop();
             });
         } else {
             // No runtime - reject immediately
@@ -5491,6 +5607,7 @@ impl Editor {
                             stderr: result.stderr,
                             exit_code: result.exit_code,
                         });
+                        crate::services::async_bridge::wake_main_loop();
                     }
                     Err(e) => {
                         #[allow(clippy::let_underscore_must_use)]
@@ -5500,6 +5617,7 @@ impl Editor {
                             stderr: e.to_string(),
                             exit_code: -1,
                         });
+                        crate::services::async_bridge::wake_main_loop();
                     }
                 }
             });
@@ -5883,6 +6001,7 @@ impl Editor {
                         callback_id: callback_id_u64,
                     },
                 ));
+                crate::services::async_bridge::wake_main_loop();
             });
         } else {
             std::thread::sleep(std::time::Duration::from_millis(duration_ms));
@@ -5948,6 +6067,7 @@ impl Editor {
                     stderr,
                     exit_code,
                 });
+                crate::services::async_bridge::wake_main_loop();
             });
         } else {
             self.plugin_manager
@@ -5961,10 +6081,21 @@ impl Editor {
         // The spawn task kills and reaps the child, then sends
         // `ProcessExit`, which settles the plugin's promise. Unknown ids
         // are a silent no-op: the process may have already exited.
+        self.background_process_stdin.remove(&process_id);
         if let Some(tx) = self.background_process_handles.remove(&process_id) {
             #[allow(clippy::let_underscore_must_use)]
             let _ = tx.send(());
             tracing::debug!("Sent kill for background process {}", process_id);
+        }
+    }
+
+    fn handle_write_background_process_stdin(&mut self, process_id: u64, data: String) {
+        // No writer: the process has no stdin or has exited; the data is
+        // dropped, as a write to a closed pipe would be.
+        if let Some(tx) = self.background_process_stdin.get(&process_id) {
+            if tx.send(data).is_err() {
+                self.background_process_stdin.remove(&process_id);
+            }
         }
     }
 

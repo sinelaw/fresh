@@ -2106,7 +2106,8 @@ interface EditorConfig {
     show_horizontal_scrollbar?: boolean;
     /**
     * Show vim-style `~` markers on empty lines past the end of the file.
-    * Default: true
+    * The theme can also turn them off (`chrome.show_tilde`); most built-in
+    * themes do. Default: true
     *
     * Default: `true`
     */
@@ -2178,10 +2179,12 @@ interface EditorConfig {
     rainbow_indentation?: boolean;
     /**
     * Draw images in buffers with an external program that shows pictures
-    * in kitty (by default `kitten icat`): an image on a line of its own in
-    * Markdown compose view, and an image file opened as its picture. Off:
-    * no program is run, the Markdown line names the image, and image files
-    * open as their bytes. Images that programs in terminals show are not
+    * in kitty (by default `kitten icat`) where the editor can't read them
+    * itself (it reads PNG, GIF, JPEG, WebP and BMP, which need no
+    * program): an image on a line of its own in Markdown compose view, and
+    * an image file opened as its picture. Off: no program is run, the
+    * Markdown line names an image it can't read, and such image files open
+    * as their bytes. Images that programs in terminals show are not
     * affected (`terminal.kitty_graphics`). Off by default: it runs a
     * program on files a document points to. Default: false
     *
@@ -3518,7 +3521,8 @@ interface TerminalConfig {
     * How images that programs show with the kitty graphics protocol are
     * drawn. `auto` (default) picks by terminal: kitty graphics in kitty,
     * Ghostty and WezTerm, sixel in foot, Windows Terminal, iTerm2 and
-    * Konsole, half blocks elsewhere.
+    * Konsole. Any other terminal is asked which of the two it draws, and
+    * half blocks are used where it draws neither.
     *
     * Default: `"auto"`
     */
@@ -4568,6 +4572,107 @@ type RemoteIndicatorStatePayload = {
 } | {
   kind: "disconnected";
   label?: string | null;
+};
+```
+
+### `RenderedCell`
+
+One screen cell of a split, as the editor drew it.
+
+```typescript
+type RenderedCell = {
+  /**
+  * The character drawn in the cell. A double-width character is in the
+  * first of its two cells; the second cell's `ch` is `""`. Hidden text
+  * reads as `" "`, as it shows.
+  */
+  ch: string;
+  /**
+  * The colour the character is shown in, or `null` for the terminal's
+  * default (with reverse video, its default *background*). Reverse video
+  * is already applied. Colours are the theme's: palette colours as the
+  * standard xterm values, and true colours as they are, even when the
+  * terminal can only show the nearest of 256 or 16 colours, or uses a
+  * palette of its own.
+  */
+  fg: [number, number, number] | null;
+  /**
+  * The cell's background colour, or `null` for the terminal's default
+  * (with reverse video, its default *foreground*); the same rules as
+  * `fg`.
+  */
+  bg: [number, number, number] | null;
+  bold: boolean;
+  italic: boolean;
+  underline: boolean;
+  dim: boolean;
+  strikethrough: boolean;
+};
+```
+
+### `RenderedPane`
+
+A split's text area exactly as it is on screen: the gutter and the rows
+the editor drew, after line wrapping, folding, tab expansion,
+horizontal scrolling, concealment and theming. Returned by
+`editor.getRenderedRows()`.
+
+Each row is laid out as `gutterStart` cells of blank page margin (only
+in compose mode, where the page is centred), then `gutterWidth` cells
+of gutter, then the text.
+
+```typescript
+type RenderedPane = {
+  /**
+  * The split these rows belong to.
+  */
+  splitId: number;
+  /**
+  * The buffer the split was showing.
+  */
+  bufferId: number;
+  /**
+  * Width of the text area in cells, gutter included (scrollbars are not).
+  */
+  width: number;
+  /**
+  * Height of the text area in rows.
+  */
+  height: number;
+  /**
+  * Where the gutter starts in each row: `0`, except in compose mode,
+  * where the cells before it are the blank margin around the page.
+  */
+  gutterStart: number;
+  /**
+  * How many cells the gutter takes (line numbers, fold and diagnostic
+  * markers, separator). The text starts at `gutterStart + gutterWidth`.
+  */
+  gutterWidth: number;
+  /**
+  * The rows, top to bottom: always `height` of them.
+  */
+  rows: Array<RenderedRow>;
+};
+```
+
+### `RenderedRow`
+
+One screen row of a split, as the editor drew it.
+
+```typescript
+type RenderedRow = {
+  /**
+  * The row's cells, left to right, gutter included: always `width` of
+  * them.
+  */
+  cells: Array<RenderedCell>;
+  /**
+  * Byte offset of the first buffer character drawn on this row, or
+  * `null` when the row shows no buffer text (past the end of the
+  * buffer, an empty line's filler, or a line a plugin inserted).
+  */
+  sourceByte: number | null;
 };
 ```
 

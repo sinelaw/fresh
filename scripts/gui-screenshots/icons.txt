@@ -1,0 +1,4 @@
+// Nerd Font icons:
+folder   home   git   rust   github   arrow   check   bell 󰂚  term 
+// ligatures that should NOT form:  :: // -> => != == #[ ]# <= >= === !== |> <|
+// box drawing: ┌─┬─┐ │ │ └─┴─┘  ░▒▓█  ▀▄

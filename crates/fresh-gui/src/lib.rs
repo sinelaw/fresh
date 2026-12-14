@@ -5,10 +5,20 @@
 //! events are translated to crossterm types so consumers can reuse the same
 //! input handling as a terminal-based frontend.
 
+mod image_pass;
+pub mod logo;
 #[cfg(target_os = "macos")]
 pub mod macos;
 mod native_menu;
 pub mod platform;
+pub mod titlebar;
+#[cfg(target_os = "windows")]
+pub mod windows;
+
+pub use titlebar::{TitleBarInsets, TitleBarKept};
+
+use image_pass::{lock, ImagePass, Palette, SharedFrameImages};
+pub use image_pass::{GuiImage, Pixels, UnderText};
 
 use std::collections::HashMap;
 use std::num::NonZeroU32;
@@ -21,7 +31,7 @@ use crossterm::event::{
     ModifierKeyCode, MouseButton as CtMouseButton, MouseEvent as CtMouseEvent, MouseEventKind,
 };
 use fresh_core::menu::{Menu, MenuContext};
-use ratatui::backend::Backend;
+use ratatui::backend::{Backend, WindowSize};
 use ratatui::style::Color;
 use ratatui::Terminal;
 use ratatui_wgpu::{Builder, Dimensions, Font, WgpuBackend};
@@ -34,8 +44,24 @@ use winit::window::{Window, WindowAttributes, WindowId};
 
 use native_menu::NativeMenuBar;
 
-/// Embedded JetBrains Mono Regular font (SIL Open Font License 1.1).
-const FONT_DATA: &[u8] = include_bytes!("../fonts/JetBrainsMono-Regular.ttf");
+/// Embedded JetBrains Mono NL, patched by Nerd Fonts ("Nerd Font Mono"), see
+/// `fonts/README.md`. Without ligatures: `ratatui-wgpu` shapes with the
+/// font's default features and draws each glyph clipped to its own cell, so
+/// a ligature (`::`, `//`, `#[`…), whose glyph reaches back over the cell
+/// before it, lost its first character. With the Nerd Font icons file trees,
+/// status lines and prompts use, each fitted to one cell (a fallback font's
+/// wider icons come out shrunk and cut off).
+const FONT_DATA: &[u8] = include_bytes!("../fonts/JetBrainsMonoNLNerdFontMono-Regular.ttf");
+
+/// GNU FreeFont's FreeMono, cut down to the characters [`FONT_DATA`] lacks
+/// (`fonts/subset_fallback.py`): symbols terminal programs print (U+23F5 ⏵,
+/// U+273B ✻, U+23BF ⎿, ★, ✔…), which were drawn as a box. Monospaced, and
+/// no narrower for its height than the main font, so the cell size stays
+/// the main font's. `ratatui-wgpu` tries the fonts added with `with_fonts`
+/// (narrowest first) before the one it starts from, for every cell, so the
+/// main font is added too: an ASCII cell is found in it at the first look
+/// rather than after missing in this one.
+const FALLBACK_FONT_DATA: &[u8] = include_bytes!("../fonts/FreeMonoFallback.ttf");
 
 /// Cross-platform fallback application icon (256×256 RGBA PNG).
 ///
@@ -45,10 +71,14 @@ const FONT_DATA: &[u8] = include_bytes!("../fonts/JetBrainsMono-Regular.ttf");
 /// multi-size HICON from the .exe's embedded `RT_GROUP_ICON` resource — see
 /// [`platform::set_window_icon`].  256 px scales down well; 32 px upscales
 /// poorly to 48/64 at 150%/200% DPI.
-const ICON_PNG: &[u8] = include_bytes!("../resources/icon_256x256.png");
+pub(crate) const ICON_PNG: &[u8] = include_bytes!("../resources/icon_256x256.png");
 
 /// Frame duration target (60fps).
 const FRAME_DURATION: Duration = Duration::from_millis(16);
+
+/// How long a redraw asked of the window may go undelivered before it is
+/// asked for again.
+const REDRAW_RETRY: Duration = Duration::from_millis(250);
 
 // ---------------------------------------------------------------------------
 // Public trait — implemented by the consuming application
@@ -143,6 +173,69 @@ pub trait GuiApplication {
     fn take_color_update(&mut self) -> Option<ColorTable> {
         None
     }
+
+    /// The window chrome asks for columns at the ends of row 0.
+    ///
+    /// Called before every [`GuiApplication::render`]. On platforms that
+    /// support an integrated title bar (Windows), `Some(insets)` means the
+    /// GUI would like to draw its logo into the first `insets.left` columns
+    /// of row 0 and minimize / maximize / close into the last
+    /// `insets.right`, and make the row's empty stretches drag the window —
+    /// see [`titlebar`]. `None` means there is no integrated title bar:
+    /// lay row 0 out as usual.
+    ///
+    /// Default: ignored.
+    fn set_title_bar_insets(&mut self, insets: Option<TitleBarInsets>) {
+        let _ = insets;
+    }
+
+    /// After [`GuiApplication::render`]: what the frame just rendered kept
+    /// free of the requested insets, and which blank spans of row 0 must
+    /// still take clicks (see [`TitleBarKept`]).
+    ///
+    /// The caption buttons need the full right inset; anything less, and
+    /// `None`, keeps the standard system frame for that frame, so there is
+    /// always a caption to drag. The logo is drawn only when the left inset
+    /// was kept as well; answer `left: 0` when something else has to sit at
+    /// row 0's left end.
+    ///
+    /// Default: `None`.
+    fn title_bar_kept(&self) -> Option<TitleBarKept> {
+        None
+    }
+
+    /// Whether the application's theme is dark, so the window frame (border,
+    /// shadow, a system caption when one is shown) can match it. `None`
+    /// leaves the frame to the OS default.
+    ///
+    /// Polled every tick; only a change is applied.
+    ///
+    /// Default: `None`.
+    fn prefers_dark_chrome(&self) -> Option<bool> {
+        None
+    }
+
+    /// The color of the window's margin: the strip right of and below the
+    /// last whole cell, up to a cell wide. Asked each frame.
+    ///
+    /// Default: `None`, the backend's reset background.
+    fn background_color(&self) -> Option<ratatui::style::Color> {
+        None
+    }
+
+    /// The window's cell size in pixels: called once the application is
+    /// created and whenever it changes. Images should be rasterized at it.
+    ///
+    /// Default: ignored.
+    fn set_cell_pixel_size(&mut self, _width: u16, _height: u16) {}
+
+    /// The images the frame just rendered shows, drawn over its cells by
+    /// the GPU (the image pass). Called right after [`Self::render`].
+    ///
+    /// Default: none.
+    fn frame_images(&mut self) -> Vec<GuiImage> {
+        Vec::new()
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -163,7 +256,7 @@ pub struct GuiConfig {
     /// Default foreground color used when a cell has `Color::Reset`.
     /// Defaults to `Color::Black` (ratatui-wgpu default).
     pub reset_fg: Color,
-    /// ANSI base-16 color table. When `None`, uses ratatui-wgpu defaults.
+    /// ANSI base-16 color table. When `None`, [`dark_color_table`].
     pub color_table: Option<ColorTable>,
 }
 
@@ -292,9 +385,15 @@ struct WgpuRunner<A: GuiApplication> {
 
 struct RunnerState<A: GuiApplication> {
     app: A,
-    terminal: Terminal<WgpuBackend<'static, 'static>>,
+    terminal: Terminal<WgpuBackend<'static, 'static, ImagePass>>,
+    /// The images the next flush draws over the cells (see [`ImagePass`]).
+    images: SharedFrameImages,
     window: Arc<Window>,
     needs_render: bool,
+    /// When a redraw was asked of the window that has not been delivered
+    /// yet. A window system may hold one back (a hidden window); after
+    /// `REDRAW_RETRY` it is asked again.
+    redraw_asked: Option<Instant>,
     last_render: Instant,
     /// Current cursor position in pixels (tracked across CursorMoved events).
     cursor_position: (f64, f64),
@@ -308,6 +407,8 @@ struct RunnerState<A: GuiApplication> {
     alt_location: Option<KeyLocation>,
     /// Platform-native menu bar (macOS: real AppKit menus; other: no-op stub).
     native_menu: NativeMenuBar,
+    /// Menu row as the window caption (Windows; inert elsewhere).
+    title_bar: titlebar::TitleBar,
 }
 
 impl<A: GuiApplication + 'static> ApplicationHandler for WgpuRunner<A> {
@@ -337,6 +438,11 @@ impl<A: GuiApplication + 'static> ApplicationHandler for WgpuRunner<A> {
         let Some(state) = self.state.as_mut() else {
             return;
         };
+        // Delivered, whether or not it draws (a redraw before the frame is
+        // due draws nothing): the next pass may ask again.
+        if matches!(event, WindowEvent::RedrawRequested) {
+            state.redraw_asked = None;
+        }
 
         match event {
             WindowEvent::CloseRequested => {
@@ -350,11 +456,10 @@ impl<A: GuiApplication + 'static> ApplicationHandler for WgpuRunner<A> {
                 if let Ok(ws) = state.terminal.backend_mut().window_size() {
                     let cols = ws.columns_rows.width;
                     let rows = ws.columns_rows.height;
-                    state.cell_size = (
-                        ws.pixels.width as f64 / cols.max(1) as f64,
-                        ws.pixels.height as f64 / rows.max(1) as f64,
-                    );
                     state.app.resize(cols, rows);
+                    let (cw, ch) = exact_cell_px(&state.images, &ws);
+                    state.cell_size = (f64::from(cw), f64::from(ch));
+                    state.app.set_cell_pixel_size(cw, ch);
                 }
                 state.needs_render = true;
             }
@@ -494,11 +599,61 @@ impl<A: GuiApplication + 'static> ApplicationHandler for WgpuRunner<A> {
             WindowEvent::RedrawRequested
                 if state.needs_render && state.last_render.elapsed() >= FRAME_DURATION =>
             {
-                if let Err(e) = state.terminal.draw(|frame| state.app.render(frame)) {
+                // Asked before the draw borrows the app. A fullscreen window
+                // has no caption to integrate.
+                let cols = state.terminal.size().map_or(0, |s| s.width);
+                let requested = state.title_bar.request(
+                    cols,
+                    state.cell_size,
+                    state.window.scale_factor(),
+                    state.window.fullscreen().is_some(),
+                );
+                state.app.set_title_bar_insets(requested);
+                let maximized = state.window.is_maximized();
+                let cell_size = state.cell_size;
+                let RunnerState {
+                    terminal,
+                    app,
+                    title_bar,
+                    images,
+                    ..
+                } = state;
+                let mut caption = None;
+                let drawn = terminal.draw(|frame| {
+                    app.render(frame);
+                    // Over the app's row 0: the caption buttons, and the
+                    // geometry the window procedure hit-tests against.
+                    caption = title_bar.paint(
+                        frame.buffer_mut(),
+                        requested,
+                        app.title_bar_kept().as_ref(),
+                        cell_size,
+                        maximized,
+                    );
+                    let grid = (frame.area().width, frame.area().height);
+                    let frame_images = app.frame_images();
+                    let mut shared = lock(images);
+                    shared.set(grid, frame_images);
+                    shared.set_background(app.background_color());
+                });
+                if let Err(e) = drawn {
                     tracing::error!("Render error: {}", e);
                 }
                 state.last_render = Instant::now();
                 state.needs_render = false;
+                // The logo is pixels, not cells: the post-processor draws it
+                // over the blit. It cannot be told inside `draw` (the frame
+                // holds the terminal), so a change shows on the next flush,
+                // which a change asks for.
+                let logo = caption.and_then(|c| c.logo_placement(cell_size));
+                let post = state.terminal.backend_mut().post_processor_mut();
+                // Once per change, not while `needs_update` holds: a frame
+                // whose surface could not be acquired never reaches the
+                // post-processor, and asking again every frame would spin.
+                if post.set_logo(logo) {
+                    state.window.request_redraw();
+                    state.needs_render = true;
+                }
             }
 
             // A redraw the editor did not ask for comes from the window
@@ -562,14 +717,30 @@ impl<A: GuiApplication + 'static> ApplicationHandler for WgpuRunner<A> {
         // If the app signalled a color table change (e.g. theme switch),
         // push it to the wgpu backend so ANSI named colors match the theme.
         if let Some(table) = state.app.take_color_update() {
+            lock(&state.images).set_color_table(table.clone());
             state.terminal.backend_mut().update_color_table(table);
             state.needs_render = true;
         }
 
         // Sync native menu item states (enabled/disabled, checkmarks) from
-        // the application's current MenuContext — cheap incremental update.
-        let ctx = state.app.menu_context();
-        state.native_menu.sync_state(&ctx);
+        // the application's current MenuContext. Built only where there is a
+        // native menu bar (macOS): it clones the editor's state, and this
+        // runs every pass of the loop.
+        let app = &state.app;
+        state.native_menu.sync_state(|| app.menu_context());
+
+        // Integrated title bar: switch the window frame to match the last
+        // frame painted (here rather than inside the redraw, because changing
+        // the frame resizes the client area synchronously), repaint when a
+        // caption button's hover/press state changed, and keep the frame's
+        // dark mode in step with the theme.
+        state.title_bar.apply_frame();
+        if state.title_bar.take_dirty() {
+            state.needs_render = true;
+        }
+        if let Some(dark) = state.app.prefers_dark_chrome() {
+            state.title_bar.set_dark_mode(&state.window, dark);
+        }
 
         if state.app.should_quit() {
             state.app.on_close();
@@ -577,9 +748,39 @@ impl<A: GuiApplication + 'static> ApplicationHandler for WgpuRunner<A> {
             return;
         }
 
-        if state.needs_render {
-            state.window.request_redraw();
+        // A frame owed is asked for once it is due, and once until it
+        // arrives: each ask is a round trip through the window system, and a
+        // redraw before the frame is due draws nothing (frames are
+        // FRAME_DURATION apart). Until then the loop sleeps.
+        let asked_long_ago = state
+            .redraw_asked
+            .is_none_or(|at| at.elapsed() >= REDRAW_RETRY);
+        if state.needs_render && asked_long_ago {
+            let due = state.last_render + FRAME_DURATION;
+            if Instant::now() >= due {
+                state.redraw_asked = Some(Instant::now());
+                state.window.request_redraw();
+            } else {
+                event_loop.set_control_flow(winit::event_loop::ControlFlow::WaitUntil(due));
+            }
         }
+    }
+}
+
+/// The GUI's Wayland app_id and X11 WM_CLASS, matching its desktop entry:
+/// `fresh-gui.desktop`, or in the GUI's own Flatpak its app id
+/// (`io.github.sinelaw.fresh.gui`), which is what that entry is named after.
+#[cfg(any(
+    target_os = "linux",
+    target_os = "dragonfly",
+    target_os = "freebsd",
+    target_os = "netbsd",
+    target_os = "openbsd"
+))]
+fn linux_app_id() -> String {
+    match std::env::var("FLATPAK_ID") {
+        Ok(id) if !id.is_empty() => id,
+        _ => "fresh-gui".to_string(),
     }
 }
 
@@ -597,6 +798,24 @@ impl<A: GuiApplication> WgpuRunner<A> {
             window_attrs = window_attrs.with_window_icon(Some(icon));
         }
 
+        // Wayland app_id / X11 WM_CLASS: the name desktop environments match
+        // against `fresh-gui.desktop` (its basename, and its StartupWMClass) to
+        // give the window that entry's name and icon. Unset, winit derives it
+        // from the executable, which is not always `fresh-gui` (a symlink, or
+        // `fresh --gui` from the terminal editor's binary).
+        #[cfg(any(
+            target_os = "linux",
+            target_os = "dragonfly",
+            target_os = "freebsd",
+            target_os = "netbsd",
+            target_os = "openbsd"
+        ))]
+        {
+            use winit::platform::x11::WindowAttributesExtX11;
+            let app_id = linux_app_id();
+            window_attrs = window_attrs.with_name(app_id.clone(), app_id);
+        }
+
         let window = Arc::new(
             event_loop
                 .create_window(window_attrs)
@@ -609,22 +828,46 @@ impl<A: GuiApplication> WgpuRunner<A> {
         // what Explorer / Properties / Alt-Tab show.  No-op elsewhere.
         platform::set_window_icon(&window);
 
+        // Subclass the window procedure for the integrated title bar before
+        // the first frame (Windows; inert elsewhere).
+        let title_bar = titlebar::TitleBar::install(&window);
+
         let size = window.inner_size();
 
         // Build the wgpu backend (async adapter/device request — block on it).
         let rt = tokio::runtime::Runtime::new().context("Failed to create tokio runtime")?;
         let font = Font::new(FONT_DATA).context("Failed to load embedded font")?;
+        let fallback =
+            Font::new(FALLBACK_FONT_DATA).context("Failed to load embedded fallback font")?;
+        let main_first = font.clone();
 
-        let mut builder = Builder::from_font(font)
+        let images = SharedFrameImages::default();
+        let mut builder = Builder::<ImagePass>::from_font_and_user_data(font, images.clone())
+            .with_fonts([main_first, fallback])
             .with_width_and_height(Dimensions {
                 width: NonZeroU32::new(size.width).unwrap_or(NonZeroU32::new(1).unwrap()),
                 height: NonZeroU32::new(size.height).unwrap_or(NonZeroU32::new(1).unwrap()),
             })
             .with_bg_color(self.config.reset_bg)
             .with_fg_color(self.config.reset_fg);
-        if let Some(table) = self.config.color_table.clone() {
-            builder = builder.with_color_table(table);
+        // One table for the backend's cells and for the colors images under
+        // text are told apart from (`Palette`): they must agree.
+        let table = self
+            .config
+            .color_table
+            .clone()
+            .unwrap_or_else(dark_color_table);
+        builder = builder.with_color_table(table.clone());
+        // The backend resolves the reset background once, with that table.
+        let reset_bg_rgb = Palette {
+            table: table.clone(),
+            reset_bg: [255, 255, 255],
         }
+        .rgb(self.config.reset_bg);
+        lock(&images).set_palette(Palette {
+            table,
+            reset_bg: reset_bg_rgb,
+        });
         let backend = rt
             .block_on(builder.build_with_target(window.clone()))
             .context("Failed to create wgpu backend")?;
@@ -637,16 +880,14 @@ impl<A: GuiApplication> WgpuRunner<A> {
             .context("Failed to query window size from backend")?;
         let cols = win_size.columns_rows.width;
         let rows = win_size.columns_rows.height;
-        let cell_size = (
-            win_size.pixels.width as f64 / cols.max(1) as f64,
-            win_size.pixels.height as f64 / rows.max(1) as f64,
-        );
+        let (cw, ch) = exact_cell_px(&images, &win_size);
 
         let create_app = self
             .create_app
             .take()
             .context("create_app already consumed")?;
-        let app = create_app(cols, rows)?;
+        let mut app = create_app(cols, rows)?;
+        app.set_cell_pixel_size(cw, ch);
 
         // Build platform-native menu bar from the app's menu model.
         let menus = app.menu_definitions();
@@ -656,17 +897,32 @@ impl<A: GuiApplication> WgpuRunner<A> {
         Ok(RunnerState {
             app,
             terminal,
+            images,
             window,
             needs_render: true,
+            redraw_asked: None,
             last_render: Instant::now(),
             cursor_position: (0.0, 0.0),
             modifiers: KeyModifiers::NONE,
             pressed_button: None,
-            cell_size,
+            cell_size: (f64::from(cw), f64::from(ch)),
             alt_location: None,
             native_menu,
+            title_bar,
         })
     }
+}
+
+/// The cell size in pixels the backend draws: exact, from its grid, or the
+/// window's size over the grid when it has none yet. The grid is drawn 1:1
+/// from the window's top-left, so this, not the window's size over the
+/// grid, is where a pointer's cell is.
+fn exact_cell_px(images: &SharedFrameImages, size: &WindowSize) -> (u16, u16) {
+    let (cols, rows) = (size.columns_rows.width, size.columns_rows.height);
+    lock(images).cell_px(cols, rows).unwrap_or((
+        (u32::from(size.pixels.width) / u32::from(cols.max(1))) as u16,
+        (u32::from(size.pixels.height) / u32::from(rows.max(1))) as u16,
+    ))
 }
 
 // ---------------------------------------------------------------------------
@@ -994,7 +1250,7 @@ fn load_window_icon() -> Option<winit::window::Icon> {
 
 /// Decode a PNG image to RGBA bytes.
 /// Returns (rgba_bytes, width, height) or None on failure.
-fn decode_png_rgba(data: &[u8]) -> Option<(Vec<u8>, u32, u32)> {
+pub(crate) fn decode_png_rgba(data: &[u8]) -> Option<(Vec<u8>, u32, u32)> {
     let decoder = png::Decoder::new(std::io::Cursor::new(data));
     let mut reader = decoder.read_info().ok()?;
     let mut buf = vec![0u8; reader.output_buffer_size()?];

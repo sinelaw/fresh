@@ -136,5 +136,8 @@
     "operator": [0, 0, 0],
     "punctuation_bracket": [50, 50, 50],
     "punctuation_delimiter": [50, 50, 50]
+  },
+  "chrome": {
+    "show_tilde": false
   }
 }

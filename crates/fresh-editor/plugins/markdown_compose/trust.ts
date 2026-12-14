@@ -1,0 +1,170 @@
+/**
+ * The notice at the top of a composed document whose blocks wait for the
+ * folder to be trusted: no program draws or checks a block until the user
+ * trusts the folder themselves, and until then the blocks show as their
+ * text. One notice says so for the whole document, in either dialect,
+ * rather than one under each block: a frame above the first line naming
+ * the programs that wait, with a link that opens Workspace Trust.
+ *
+ * What waits is read from the whole text (the dialect's `drawnLanguages`),
+ * since the lines a batch draws are only some of the document. It is read
+ * only while tools may not run.
+ */
+
+import type { Dialect } from "./types.ts";
+
+/** The virtual lines' namespace. */
+const TRUST_NS = "md-trust";
+
+/** The words in the notice that open Workspace Trust, as the command
+ * palette names it. */
+const TRUST_LINK = "Workspace Trust…";
+
+/** How long typing settles before the document is read again. */
+const TRUST_READ_SETTLE_MS = 400;
+
+/** One virtual line of the notice, styled. */
+export interface NoticeLine {
+  text: string;
+  options: Record<string, unknown>;
+}
+
+/** What the notice asks of the compose plugin. */
+export interface TrustHost {
+  dialectOf(bufferId: number): Dialect;
+  /** Whether a buffer is composed in some split: only then is it read. */
+  isComposing(bufferId: number): boolean;
+  /** The most of a buffer read. */
+  byteLimit(): number;
+  /** Whether tools may run on this folder's documents. */
+  toolsMayRun(): boolean;
+  /** The program that would draw or check `lang` in a trusted folder, by
+   * its name, or null when none would. */
+  waitingCommand(lang: string): string | null;
+  /** A frame as wide as a page `measure` columns wide, titled `label`, with
+   * `text` wrapped in it and then `link` on a row of its own, shown as a
+   * link. */
+  frame(measure: number, label: string, text: string, link: string): NoticeLine[];
+}
+
+export interface TrustNotice {
+  /** Read a buffer's text again for what waits, and redraw on a change. */
+  refresh(bufferId: number): Promise<void>;
+  /** After an edit: read again once typing settles. */
+  afterEdit(bufferId: number): Promise<void>;
+  /** Draw the notice above the buffer's first line, or take it away, for
+   * a batch that starts there. */
+  draw(bufferId: number, measure: number): void;
+  /** A click: on the notice's link, open Workspace Trust. */
+  click(ev: MouseClickHookArgs): Promise<void>;
+  /** Take the notice off a buffer no longer composed. */
+  clear(bufferId: number): void;
+  /** Forget a buffer (closed). */
+  forget(bufferId: number): void;
+}
+
+export function createTrustNotice(host: TrustHost): TrustNotice {
+  // The languages a buffer's blocks are in, as last read, joined.
+  const languages = new Map<number, string>();
+  const edits = new Map<number, number>();
+  const shown = new Set<number>();
+
+  async function refresh(bufferId: number): Promise<void> {
+    if (host.toolsMayRun()) {
+      languages.delete(bufferId);
+      return;
+    }
+    const editor = getEditor();
+    try {
+      // Compose is turned on by a command, which the editor's state shows
+      // only once it has run: asked right after the call that turned it on,
+      // the buffer would not be composed yet.
+      await editor.flush();
+      if (!editor.getBufferInfo(bufferId) || !host.isComposing(bufferId)) return;
+      const text = await editor.getBufferText(bufferId, 0, host.byteLimit());
+      const read = host.dialectOf(bufferId).drawnLanguages(text).join(" ");
+      if (languages.get(bufferId) === read) return;
+      languages.set(bufferId, read);
+      editor.refreshLines(bufferId);
+    } catch (e) {
+      editor.debug(`Blocks waiting for trust not read for buffer ${bufferId}: ${e}`);
+    }
+  }
+
+  /** The programs that would run on a buffer's blocks, each once. */
+  function waiting(bufferId: number): string[] {
+    if (host.toolsMayRun()) return [];
+    const langs = (languages.get(bufferId) ?? "").split(" ").filter((l) => l !== "");
+    const commands = langs.map((lang) => host.waitingCommand(lang)).filter((c): c is string => c !== null);
+    return [...new Set(commands)];
+  }
+
+  return {
+    refresh,
+    async afterEdit(bufferId) {
+      if (!languages.has(bufferId)) return;
+      const edit = (edits.get(bufferId) ?? 0) + 1;
+      edits.set(bufferId, edit);
+      await getEditor().delay(TRUST_READ_SETTLE_MS);
+      if (edits.get(bufferId) !== edit) return;
+      await refresh(bufferId);
+    },
+    draw(bufferId, measure) {
+      const editor = getEditor();
+      editor.clearVirtualLinesInRange(bufferId, TRUST_NS, 0, 1);
+      shown.delete(bufferId);
+      // Drawn before the buffer was read (or the read found it not composed
+      // yet): read it now; the notice comes with the redraw.
+      if (!host.toolsMayRun() && !languages.has(bufferId)) void refresh(bufferId);
+      const commands = waiting(bufferId);
+      if (commands.length === 0) return;
+      const lines = [
+        ...host.frame(measure, commands.join(", "), editor.t("trust.notice"), TRUST_LINK),
+        { text: "", options: {} },
+      ];
+      lines.forEach(({ text, options }, i) => {
+        editor.addVirtualLine(bufferId, 0, text, options, true, TRUST_NS, i - lines.length);
+      });
+      shown.add(bufferId);
+    },
+    async click(ev) {
+      if (ev.button !== "left" || ev.modifiers !== "" || ev.buffer_id === null) return;
+      if (!shown.has(ev.buffer_id)) return;
+      // The notice is no text of the buffer's: what was clicked is read from
+      // the screen, a row the buffer has no text on with the link under the
+      // pointer. A client that can't say what its screen shows, or has no
+      // trust dialog, leaves the click as it was.
+      const editor = getEditor();
+      try {
+        const pane = await editor.getRenderedRows();
+        if (!pane || pane.bufferId !== ev.buffer_id) return;
+        const row = pane.rows[ev.row - ev.content_y];
+        if (!row || row.sourceByte !== null) return;
+        if (linkAt(row.cells, ev.column - ev.content_x, TRUST_LINK)) {
+          editor.executeAction("workspace_trust_prompt");
+        }
+      } catch (e) {
+        editor.debug(`A click on the trust notice not read: ${e}`);
+      }
+    },
+    clear(bufferId) {
+      getEditor().clearVirtualTextNamespace(bufferId, TRUST_NS);
+      shown.delete(bufferId);
+      languages.delete(bufferId);
+    },
+    forget(bufferId) {
+      shown.delete(bufferId);
+      languages.delete(bufferId);
+      edits.delete(bufferId);
+    },
+  };
+}
+
+/** Whether column `col` of a row is on `link`, where the row shows it. */
+function linkAt(cells: RenderedCell[], col: number, link: string): boolean {
+  const chars = [...link];
+  for (let i = 0; i + chars.length <= cells.length; i++) {
+    if (chars.every((ch, k) => cells[i + k].ch === ch)) return col >= i && col < i + chars.length;
+  }
+  return false;
+}

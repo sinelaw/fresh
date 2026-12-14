@@ -561,6 +561,7 @@ impl Editor {
                         content: line.content,
                         region: None,
                         table: None,
+                        block: None,
                     });
                 }
 
@@ -623,6 +624,23 @@ impl Editor {
                             }
                         }
                     }
+                    if !structure.blocks.is_empty() {
+                        let mut next = 0usize;
+                        for line in new_lines.iter_mut() {
+                            while next < structure.blocks.len()
+                                && structure.blocks[next].0 < line.byte_start
+                            {
+                                next += 1;
+                            }
+                            if structure
+                                .blocks
+                                .get(next)
+                                .is_some_and(|b| b.0 == line.byte_start)
+                            {
+                                line.block = Some(structure.blocks[next].1);
+                            }
+                        }
+                    }
                     pm_guard.run_hook(
                         "lines_changed",
                         crate::services::plugins::hooks::HookArgs::LinesChanged {
@@ -649,8 +667,14 @@ impl Editor {
     pub fn render(&mut self, frame: &mut Frame) {
         let _span = tracing::info_span!("render").entered();
         let size = frame.area();
+        // Filled in right after this frame's own text pass.
+        #[cfg(feature = "plugins")]
+        {
+            self.drawn_text_panes = None;
+        }
         // `terminal.graphics` may have changed since the last frame.
         self.apply_terminal_graphics_setting();
+        self.tell_plugins_terminal_graphics();
         // Terminal panes are drawn in the theme's terminal colors, and
         // their programs that ask are told them. A host running terminals
         // (the workspace server) is told them too: every client draws its
@@ -1003,6 +1027,14 @@ impl Editor {
                 &pane_chrome,
                 prepared,
             );
+            // What `getRenderedRows` reads, taken now: a window embed painted
+            // later in this frame settles the same leaves again, at its own
+            // (copy's) rectangles.
+            #[cfg(feature = "plugins")]
+            {
+                let leaves = prepared.drawn_leaves();
+                self.record_drawn_panes(&leaves);
+            }
         }
         // **The overlay card's preview is settled before the paint, because
         // the paint is what reads it.** Loading the selected match's file and
@@ -1112,11 +1144,15 @@ impl Editor {
                     continue;
                 }
                 let current = (
+                    view_state.buffer_tab(),
                     view_state.buffer_tab_state().viewport.top_byte(),
                     view_state.buffer_tab_state().viewport.width,
                     view_state.buffer_tab_state().viewport.height,
                 );
-                // Arriving on screen is itself the change. Skipping it (the
+                // Arriving on screen is itself the change, and so is another
+                // buffer arriving in the pane: a plugin that lays its buffer
+                // out to the pane hears the pane's size even when it is the
+                // size the buffer before it had. Skipping it (the
                 // old behaviour) left a pane that then never resizes — a
                 // buffer group's side panel — with no announcement at all,
                 // so a plugin laying its own rows out to the panel width had
@@ -1226,13 +1262,14 @@ impl Editor {
             __vp_win.previous_viewports.clear();
         }
         let (_, __vp_vs_map) = __vp_win.splits();
-        let snapshot: Vec<(LeafId, (usize, u16, u16))> = __vp_vs_map
+        let snapshot: Vec<(LeafId, (BufferId, usize, u16, u16))> = __vp_vs_map
             .iter()
             .filter(|(split_id, _)| on_screen.contains(split_id))
             .map(|(split_id, view_state)| {
                 (
                     *split_id,
                     (
+                        view_state.buffer_tab(),
                         view_state.buffer_tab_state().viewport.top_byte(),
                         view_state.buffer_tab_state().viewport.width,
                         view_state.buffer_tab_state().viewport.height,
@@ -1376,6 +1413,9 @@ impl Editor {
         // it out of view. Cloned because ratatui resets the current
         // buffer before the next draw.
         self.last_rendered_frame = Some(frame.buffer_mut().clone());
+        // `editor.getRenderedRows()` requests are answered from this frame.
+        #[cfg(feature = "plugins")]
+        self.answer_rendered_rows_requests();
 
         // Convert all colors for terminal capability (256/16 color fallback).
         // Dead last, so the layers painted above — dock, full-screen modals,
@@ -2146,12 +2186,18 @@ impl Editor {
                         destructive: false,
                     },
                 ];
-                if !d.is_new && !d.no_delete {
+                if let Some(third) = d.third_button() {
+                    use crate::view::settings::entry_dialog::EntryButton;
                     buttons.push(e::Button {
-                        label: crate::view::settings::render::entry_delete_button_label(d),
+                        label: match third {
+                            EntryButton::Delete => {
+                                crate::view::settings::render::entry_delete_button_label(d)
+                            }
+                            EntryButton::Reset => format!("[ {} ]", t!("settings.btn_reset")),
+                        },
                         focused: d.focus_on_buttons && d.focused_button == 2,
                         hovered: d.hover_button == Some(2),
-                        destructive: true,
+                        destructive: third == EntryButton::Delete,
                     });
                 }
                 let (legend, warn) = d.legend_line();
@@ -2214,6 +2260,7 @@ impl Editor {
                                 | crate::view::settings::SettingsHit::ControlTextListRow(i, _)
                                 | crate::view::settings::SettingsHit::ControlMapRow(i, _)
                                 | crate::view::settings::SettingsHit::ControlInherit(i)
+                                | crate::view::settings::SettingsHit::ControlReset(i)
                         ) if i == index
                     );
                     st::Card {
@@ -2253,12 +2300,20 @@ impl Editor {
                         selected: focused && index == s.selected_item,
                         hovered,
                         dirty: s.path_has_pending_change(&item.path),
-                        inherit: match (item.nullable, item.is_null) {
+                        affordance: match (item.nullable, item.is_null) {
+                            (false, _) if item.can_reset() => Some(st::Affordance::Reset {
+                                label: format!("[{}]", t!("settings.btn_reset")),
+                                hovered: matches!(
+                                    s.hover_hit,
+                                    Some(crate::view::settings::SettingsHit::ControlReset(i))
+                                        if i == index
+                                ),
+                            }),
                             (false, _) => None,
-                            (true, true) => Some(st::Inherit::Badge(
+                            (true, true) => Some(st::Affordance::Badge(
                                 t!("settings.inherited_badge").to_string(),
                             )),
-                            (true, false) => Some(st::Inherit::Button {
+                            (true, false) => Some(st::Affordance::Inherit {
                                 label: format!("[{}]", t!("settings.btn_inherit")),
                                 hovered: matches!(
                                     s.hover_hit,
@@ -2366,22 +2421,21 @@ impl Editor {
             }
         };
         let footer = Some(()).map(|()| {
-            let nullable_set = s
+            // What Delete does to the selected setting, when it does
+            // anything: the same as its `[Reset]` or `[Inherit]`.
+            let delete_does = s
                 .current_item()
-                .map(|i| i.nullable && !i.is_null)
-                .unwrap_or(false);
+                .filter(|_| s.focus_panel() == crate::view::settings::state::FocusPanel::Settings)
+                .and_then(|i| match (i.nullable, i.is_null) {
+                    (true, false) => Some(t!("settings.btn_inherit").to_string()),
+                    (false, _) if i.can_reset() => Some(t!("settings.btn_reset").to_string()),
+                    _ => None,
+                });
             let focused = (s.focus_panel() == crate::view::settings::state::FocusPanel::Footer)
                 .then(|| st::Button::from_index(s.footer_button_index));
             use crate::view::settings::hit::SettingsHit;
             st::Footer {
                 layer: format!("[ {} ]", s.target_layer_name()),
-                reset: format!(
-                    "[ {} ]",
-                    match nullable_set {
-                        true => t!("settings.btn_inherit").to_string(),
-                        false => t!("settings.btn_reset").to_string(),
-                    }
-                ),
                 save: format!("[ {} ]", t!("settings.btn_save")),
                 cancel: format!("[ {} ]", t!("settings.btn_cancel")),
                 edit: format!("[ {} ]", t!("settings.btn_edit")),
@@ -2391,12 +2445,21 @@ impl Editor {
                     // "Enter:Edit" is actively wrong once the two-column
                     // picker has the keyboard.
                     (_, _, true) => t!("settings.help_duallist").to_string(),
-                    _ => t!("settings.help_default").to_string(),
+                    // First, where a narrow footer does not clip it: it is
+                    // there only while the selected setting has something
+                    // to take back.
+                    _ => match delete_does {
+                        Some(action) => format!(
+                            "{}  {}",
+                            t!("settings.help_delete", action = action),
+                            t!("settings.help_default")
+                        ),
+                        None => t!("settings.help_default").to_string(),
+                    },
                 },
                 focused,
                 hovered: match s.hover_hit {
                     Some(SettingsHit::LayerButton) => Some(st::Button::Layer),
-                    Some(SettingsHit::ResetButton) => Some(st::Button::Reset),
                     Some(SettingsHit::SaveButton) => Some(st::Button::Save),
                     Some(SettingsHit::CancelButton) => Some(st::Button::Cancel),
                     Some(SettingsHit::EditButton) => Some(st::Button::Edit),
@@ -2641,6 +2704,7 @@ impl Editor {
                     l("↑ / ↓", &t!("settings.shortcuts.move")),
                     l("Tab", &t!("settings.shortcuts.switch_panel")),
                     l("Enter", &t!("settings.shortcuts.activate")),
+                    l("Del", &t!("settings.shortcuts.reset")),
                     gap(),
                     head(&t!("settings.shortcuts.search")),
                     l("/", &t!("settings.shortcuts.start_search")),
@@ -2656,22 +2720,6 @@ impl Editor {
             });
         }
         let help = t!("settings.choice_help").to_string();
-        if s.showing_reset_dialog {
-            return Some(st::Dialog::Reset(st::Choice {
-                title: t!("settings.reset_title").to_string(),
-                prompt: t!("settings.reset_prompt").to_string(),
-                changes: s.get_change_descriptions(),
-                buttons: vec![
-                    t!("settings.btn_reset").to_string(),
-                    t!("settings.btn_cancel").to_string(),
-                ],
-                selected: s.reset_dialog_selection,
-                hovered: s.reset_dialog_hover,
-                help,
-                destructive: Some(0),
-                cancel: 1,
-            }));
-        }
         if s.showing_confirm_dialog {
             return Some(st::Dialog::Confirm(st::Choice {
                 title: t!("confirm.unsaved_changes_title").to_string(),
@@ -3324,6 +3372,7 @@ impl Editor {
             sections.push(section);
         }
         Some(Sidebar {
+            title_bar: crate::view::shell::title_bar::TitleBarInsets::NONE,
             cols,
             on_left,
             grip_hovered,
@@ -3857,7 +3906,7 @@ impl Editor {
             &self.menus,
             &self.menu_state.themes_dir,
         );
-        let (menu_bar_items, dropdowns) = match menu_bar_visible {
+        let (mut menu_bar_items, dropdowns) = match menu_bar_visible {
             true => self.menu_description(),
             false => Default::default(),
         };
@@ -3877,7 +3926,7 @@ impl Editor {
             prompt_row_visible,
         );
         let explorer_h = chrome_area.height.saturating_sub(fixed);
-        let sidebar = self.sidebar_content(chrome_area, explorer_h);
+        let mut sidebar = self.sidebar_content(chrome_area, explorer_h);
         // The bar's elements, measured from the chrome column it will occupy.
         let status_bar_items = status_row
             .then(|| self.status_bar_description(chrome_area.width))
@@ -3954,6 +4003,7 @@ impl Editor {
                     .filter(|d| d.is_dragging())
                     .and_then(|d| d.drop_zone),
                 hosts,
+                separator_auto_hide: self.theme.read().unwrap().chrome.split_separator_auto_hide,
             }
         });
         let trust = self.trust_description(ratatui::layout::Rect {
@@ -3969,10 +4019,70 @@ impl Editor {
             height: self.active_chrome().last_frame.height,
         });
         let confirm_is_up = confirm.is_some();
-        let splits = match placeholder.is_some() {
+        let mut splits = match placeholder.is_some() {
             true => None,
             false => splits,
         };
+        // Room on the first row for the window's integrated title bar (the
+        // GUI on Windows): who gives it up depends on what is up there. The
+        // answer is recorded for the window, which keeps its system caption
+        // when the right end could not be kept free.
+        let placement = {
+            use crate::view::shell::title_bar as tb;
+            tb::place(
+                self.title_bar_want,
+                &tb::FirstRow {
+                    menu: match (menu_bar_visible, self.active_window().menu_bar_auto_shown) {
+                        (false, _) => tb::MenuRow::Hidden,
+                        (true, false) => tb::MenuRow::Shown,
+                        (true, true) => tb::MenuRow::Transient,
+                    },
+                    dock: dock_area.is_some_and(|d| d.width > 0),
+                    sidebar: sidebar.as_ref().map(|s| tb::SidebarAt {
+                        side: match s.on_left {
+                            true => tb::Side::Left,
+                            false => tb::Side::Right,
+                        },
+                        cols: s.cols,
+                    }),
+                    grid: splits.as_ref().map(|s| tb::Grid {
+                        root: &s.root,
+                        maximized: s.maximized,
+                        chrome: &s.chrome,
+                        width: chrome_area
+                            .width
+                            .saturating_sub(sidebar.as_ref().map_or(0, |s| s.cols)),
+                        cluster: s.controls.reserve(),
+                    }),
+                },
+            )
+        };
+        // What on the first row takes clicks on its blank cells too, so the
+        // window must not turn them into caption: the dock, always (it is
+        // beside the menu bar as well), and the sidebar's header while it
+        // is up there (a press on it focuses or folds its section).
+        self.title_bar_kept = placement.kept().map(|insets| {
+            let dock = dock_area
+                .filter(|d| d.width > 0)
+                .map(|d| (d.x, d.x + d.width));
+            let side = sidebar
+                .as_ref()
+                .filter(|_| !menu_bar_visible)
+                .map(|s| (s.x0, s.x0 + s.cols));
+            crate::view::shell::title_bar::Kept {
+                insets,
+                no_drag: dock.into_iter().chain(side).collect(),
+            }
+        });
+        menu_bar_items.insets = placement.menu_bar();
+        if let Some(s) = sidebar.as_mut() {
+            s.title_bar = placement.sidebar();
+        }
+        if let Some(s) = splits.as_mut() {
+            for (leaf, insets) in placement.panes() {
+                s.strips.entry(leaf).or_default().insets = insets;
+            }
+        }
         crate::view::shell::frame::Frame {
             placeholder,
             panel: self.panel_description(),
@@ -5914,6 +6024,7 @@ impl Editor {
     ) -> Option<std::rc::Rc<crate::view::shell::splits::Splits>> {
         use crate::view::shell::splits::{PaneChrome, PaneControls, Splits};
         let (glyphs, icons) = self.tab_chrome();
+        let separator_auto_hide = self.theme.read().unwrap().chrome.split_separator_auto_hide;
         let win = self.windows.get_mut(&window)?;
         let (root, maximized, active, several, is_maximized) = {
             let (mgr, _) = win.buffers.splits()?;
@@ -5949,6 +6060,7 @@ impl Editor {
             hover: None,
             drop_zone: None,
             hosts,
+            separator_auto_hide,
         }))
     }
 

@@ -2,8 +2,8 @@
 //!
 //! The Settings UI must show it as a map — a row per entry, its key and the
 //! `displayField` value — under the plugin's category; the plugin must read
-//! back the declared default, or the user's value when the config file sets
-//! one; and a malformed declaration must throw with a message saying what is
+//! back the declared default, with the user's entries read over it by name
+//! when the config file sets some; and a malformed declaration must throw with a message saying what is
 //! wrong. The test plugin writes what it reads into the buffer, so the checks
 //! look at the screen (CONTRIBUTING.md, "E2E Tests Observe, Not Inspect").
 
@@ -100,7 +100,9 @@ fn a_map_setting_reads_its_default_and_refuses_bad_declarations() {
     .unwrap();
 }
 
-/// A map set in the config file replaces the default.
+/// A map set in the config file is read over the default by name: the
+/// user's entries replace the default's of the same name and add to the
+/// others.
 #[test]
 fn a_map_setting_reads_the_users_value() {
     crate::common::tracing::init_tracing_from_env();
@@ -111,7 +113,10 @@ fn a_map_setting_reads_the_users_value() {
             enabled: true,
             path: None,
             settings: serde_json::json!({
-                "tools": { "gamma": { "command": "gamma-cmd", "args": ["-v"] } }
+                "tools": {
+                    "alpha": { "command": "alpha-user", "args": [] },
+                    "gamma": { "command": "gamma-cmd", "args": ["-v"] }
+                }
             }),
         },
     );
@@ -119,7 +124,10 @@ fn a_map_setting_reads_the_users_value() {
     run_command(&mut h, "cfg_map_test: Show");
     h.wait_until(|h| {
         let s = h.screen_to_string();
-        s.contains("TOOLS gamma=gamma-cmd(-v)") && !s.contains("alpha-cmd")
+        s.contains("alpha=alpha-user()")
+            && s.contains("beta=beta-cmd()")
+            && s.contains("gamma=gamma-cmd(-v)")
+            && !s.contains("alpha-cmd")
     })
     .unwrap();
 }

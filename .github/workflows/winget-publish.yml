@@ -43,3 +43,10 @@ jobs:
 
       - name: Publish to winget-pkgs
         run: ./scripts/winget-publish.py "${VERSION}"
+
+      # The GUI installer is its own winget package, sinelaw.fresh-gui.
+      # Attempted even if the terminal editor's submission failed: the two PRs
+      # are independent.
+      - name: Publish the GUI to winget-pkgs
+        if: ${{ !cancelled() }}
+        run: ./scripts/winget-publish.py --gui "${VERSION}"

@@ -136,6 +136,19 @@ pub struct SettingItem {
     pub dual_list_sibling: Option<String>,
 }
 
+impl SettingItem {
+    /// Whether the setting offers `[Reset]`: the layer being edited sets
+    /// it (or an unsaved edit does), and taking that out leaves a default.
+    /// A nullable setting offers `[Inherit]` instead, which is its reset.
+    pub fn can_reset(&self) -> bool {
+        self.modified
+            && self.default.is_some()
+            && !self.nullable
+            && !self.read_only
+            && !self.is_auto_managed
+    }
+}
+
 /// The type of control to render for a setting
 #[derive(Debug, Clone)]
 pub enum SettingControl {
@@ -409,6 +422,16 @@ pub fn map_display_value(display_field: Option<&str>, value: &serde_json::Value)
                 serde_json::Value::Bool(b) => b.to_string(),
                 serde_json::Value::Number(n) => n.to_string(),
                 serde_json::Value::Null => "null".to_string(),
+                // A list of names (the tools a language tries, say): the
+                // names, so the row says what the list holds.
+                serde_json::Value::Array(arr) if arr.iter().all(|e| e.is_string()) => {
+                    let names: Vec<&str> = arr.iter().filter_map(|e| e.as_str()).collect();
+                    if names.is_empty() {
+                        "(none)".to_string()
+                    } else {
+                        names.join(", ")
+                    }
+                }
                 serde_json::Value::Array(arr) => format!("[{} items]", arr.len()),
                 serde_json::Value::Object(obj) => format!("{{{} fields}}", obj.len()),
             };
@@ -1872,5 +1895,20 @@ mod tests {
         // One pointer, as before.
         let server = serde_json::json!({ "command": "pylsp" });
         assert_eq!(object_array_row(Some("/command"), &server).1, "pylsp");
+    }
+
+    /// A map row whose display field is a list of names shows the names (a
+    /// language's renderer tools, in order), not a count of them.
+    #[test]
+    fn a_map_row_shows_a_list_of_names_as_the_names() {
+        let entry = serde_json::json!({ "tools": ["tex-math", "utftex"] });
+        assert_eq!(
+            map_display_value(Some("/tools"), &entry),
+            "tex-math, utftex"
+        );
+        let empty = serde_json::json!({ "tools": [] });
+        assert_eq!(map_display_value(Some("/tools"), &empty), "(none)");
+        let mixed = serde_json::json!({ "tools": ["a", 1] });
+        assert_eq!(map_display_value(Some("/tools"), &mixed), "[2 items]");
     }
 }

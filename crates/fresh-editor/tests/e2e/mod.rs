@@ -181,6 +181,7 @@ pub mod issue_3854_quick_open_gitignored_dir;
 pub mod issue_3910_conflict_markers;
 pub mod issue_3916_rename_prompt_mouse_motion;
 pub mod issue_3926_virtual_buffer_whitespace;
+pub mod issue_3929_pane_control_glyphs;
 pub mod issue_3931_empty_workspace_hint_keys;
 pub mod issue_623_prompt_dropdown_scrollbar;
 pub mod issue_722_inlay_hint_split_drift;
@@ -260,6 +261,7 @@ pub mod lsp_order;
 pub mod lsp_plugin_edit_desync;
 pub mod lsp_popup_focus_keybinding;
 pub mod lsp_publish_diagnostics_capability;
+pub mod lsp_semantic_token_flash;
 pub mod lsp_server_lifecycle_cleanup;
 pub mod lsp_stop_stale_indicator;
 pub mod lsp_toggle_desync;
@@ -278,6 +280,7 @@ pub mod markdown_compose_diagnostics;
 pub mod markdown_compose_first_scroll_relayout;
 #[cfg(feature = "plugins")]
 pub mod markdown_compose_mermaid_latex;
+pub mod markdown_compose_page_view_toggle;
 #[cfg(feature = "plugins")]
 pub mod markdown_compose_page_width;
 #[cfg(feature = "plugins")]
@@ -456,6 +459,7 @@ pub mod theme;
 pub mod theme_chrome;
 pub mod theme_info_popup;
 pub mod theme_screenshots;
+pub mod title_bar_insets;
 pub mod toggle_bars;
 pub mod toggle_comment;
 pub mod torn_save_not_changed_on_disk;
@@ -464,6 +468,8 @@ pub mod tree_expansion_owner;
 #[cfg(feature = "plugins")]
 pub mod tree_lateral_landing;
 pub mod trust_activation_cancellable;
+#[cfg(feature = "plugins")]
+pub mod typst_compose;
 pub mod undo_bulk_edit_after_save;
 pub mod undo_redo_marker_roundtrip;
 pub mod unicode_cursor;

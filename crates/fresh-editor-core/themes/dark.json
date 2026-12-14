@@ -137,5 +137,8 @@
     "variable_builtin": [86, 156, 214],
     "constant": [79, 193, 255],
     "operator": [212, 212, 212]
+  },
+  "chrome": {
+    "show_tilde": false
   }
 }

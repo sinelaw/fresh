@@ -573,6 +573,20 @@ it, as `focus_key`.
 getPanelFocusKey(panelId: number): string;
 ```
 
+### `isSidebarSectionShown`
+
+Whether one of this plugin's sidebar sections (`mountSidebarSection`)
+is on screen: the sidebar is showing, the section is open rather than
+collapsed to its header, and its scope is the active window's or
+buffer's. A section can be mounted and still out of sight — the
+sidebar hidden — so a command that toggles one asks this before
+taking it away: there, the user wants it shown (`floatingPanelControl`
+`"reveal"`). `false` for a panel that is not a mounted section.
+
+```typescript
+isSidebarSectionShown(panelId: number): boolean;
+```
+
 ### `scrollToWidget`
 
 Scroll a widget-panel buffer so the widget with `key` sits at the

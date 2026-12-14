@@ -377,6 +377,7 @@ fn generate_syntax_packdump(
         ("src/grammars/fortran.sublime-syntax", "Fortran"),
         ("src/grammars/mlir.sublime-syntax", "MLIR"),
         ("src/grammars/llvm-ir.sublime-syntax", "LLVM IR"),
+        ("src/grammars/lean.sublime-syntax", "Lean"),
     ];
 
     for (path, name) in grammar_files {

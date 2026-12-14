@@ -37,6 +37,11 @@ pub enum Channel {
     Snap,
     /// AppImage (single-file, self-updatable).
     Appimage,
+    /// The macOS GUI, `Fresh.app`, as downloaded from a release (the .dmg, or
+    /// the Homebrew cask, which installs the same .dmg). Self-updatable: the
+    /// receipt ships inside the signed bundle, and only signed builds carry
+    /// it.
+    MacosApp,
     /// Windows winget (`sinelaw.fresh-editor`).
     Winget,
     /// Windows Scoop.
@@ -78,6 +83,7 @@ impl Channel {
             Channel::Flatpak => "flatpak",
             Channel::Snap => "snap",
             Channel::Appimage => "appimage",
+            Channel::MacosApp => "macos-app",
             Channel::Winget => "winget",
             Channel::Scoop => "scoop",
             Channel::Chocolatey => "chocolatey",
@@ -110,6 +116,7 @@ impl Channel {
             "flatpak" => Channel::Flatpak,
             "snap" | "snapcraft" => Channel::Snap,
             "appimage" => Channel::Appimage,
+            "macos-app" => Channel::MacosApp,
             "winget" => Channel::Winget,
             "scoop" => Channel::Scoop,
             "chocolatey" | "choco" => Channel::Chocolatey,
@@ -140,6 +147,7 @@ impl Channel {
             Channel::Flatpak => "Flatpak",
             Channel::Snap => "Snap",
             Channel::Appimage => "AppImage",
+            Channel::MacosApp => "Fresh.app",
             Channel::Winget => "winget",
             Channel::Scoop => "Scoop",
             Channel::Chocolatey => "Chocolatey",
@@ -199,6 +207,7 @@ mod tests {
             Channel::Flatpak,
             Channel::Snap,
             Channel::Appimage,
+            Channel::MacosApp,
             Channel::Winget,
             Channel::Scoop,
             Channel::Chocolatey,

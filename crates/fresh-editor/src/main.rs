@@ -3,7 +3,9 @@
 // The TUI build (no `gui` feature) keeps the default "console" subsystem.
 #![cfg_attr(all(windows, feature = "gui"), windows_subsystem = "windows")]
 #[cfg(all(windows, feature = "gui"))]
-use windows_sys::Win32::System::Console::{AttachConsole, ATTACH_PARENT_PROCESS};
+use windows_sys::Win32::System::Console::{
+    AllocConsole, AttachConsole, FreeConsole, ATTACH_PARENT_PROCESS,
+};
 
 use fresh_editor_core::model::host_path::AsHostPath;
 
@@ -213,6 +215,11 @@ struct Cli {
     #[cfg(feature = "gui")]
     #[arg(long)]
     gui: bool,
+
+    /// Run in the terminal, even as `fresh-gui` (which opens a window)
+    #[cfg_attr(feature = "gui", arg(long, conflicts_with = "gui"))]
+    #[cfg_attr(not(feature = "gui"), arg(long))]
+    no_gui: bool,
 
     /// Serve the web client: the session daemon on a workspace server, which
     /// browsers reach over HTTP. Optionally give a bind address (default
@@ -1876,6 +1883,12 @@ fn initialize_app(args: &Args) -> AnyhowResult<SetupState> {
 
     let original_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |panic| {
+        // Caught where it happens, as an error (a decoder fed a bad image):
+        // the editor goes on, so its terminal is left as it is.
+        if fresh::services::contained_panic::is_contained() {
+            tracing::error!("contained panic: {panic}");
+            return;
+        }
         terminal_modes::emergency_cleanup();
         original_hook(panic);
     }));
@@ -6131,7 +6144,9 @@ fn check_diff_args(args: &Args, left: PathBuf, right: PathBuf) -> (PathBuf, Path
     }
     #[cfg(feature = "gui")]
     if args.gui {
-        refuse("--diff runs in the terminal; it can't be combined with --gui".to_string());
+        refuse(
+            "--diff runs in the terminal; run it with `fresh --diff`, or add --no-gui".to_string(),
+        );
     }
     let resolve = |path: PathBuf| -> PathBuf {
         if !path.exists() {
@@ -6657,10 +6672,7 @@ fn dump_config_command(args: &Args) -> AnyhowResult<()> {
 /// Route non-interactive subcommands. Returns `Some(result)` if a subcommand
 /// was handled so the caller can propagate it; returns `None` for an
 /// interactive editor launch.
-fn run_if_subcommand(
-    args: &Args,
-    #[cfg(feature = "gui")] console_available: bool,
-) -> Option<AnyhowResult<()>> {
+fn run_if_subcommand(args: &Args) -> Option<AnyhowResult<()>> {
     if args.update {
         return Some(update_command(args));
     }
@@ -6718,7 +6730,9 @@ fn run_if_subcommand(
         web_unavailable();
     }
     #[cfg(feature = "gui")]
-    if !console_available || args.gui {
+    if args.gui {
+        #[cfg(windows)]
+        detach_from_console();
         return Some(fresh::gui::run_gui(
             &args.files,
             args.no_plugins,
@@ -6987,16 +7001,130 @@ fn build_localized_cli_command() -> clap::Command {
 
     #[cfg(feature = "gui")]
     let cmd = cmd.mut_arg("gui", |a| a.help(t("cli.arg.gui")));
+    cmd.mut_arg("no_gui", |a| a.help(t("cli.arg.no_gui")))
+}
 
-    cmd
+/// The command line clap parses. On macOS, Launch Services can still append a
+/// `-psn_0_NNNN` process serial number when it starts the app bundle (for
+/// instance on the first launch after a download), which clap would reject as
+/// an unknown flag before the window ever opened.
+fn cli_args() -> Vec<std::ffi::OsString> {
+    std::env::args_os()
+        .filter(|a| !(cfg!(target_os = "macos") && is_process_serial_number_arg(a)))
+        .collect()
+}
+
+fn is_process_serial_number_arg(arg: &std::ffi::OsStr) -> bool {
+    arg.to_str().is_some_and(|s| s.starts_with("-psn_"))
+}
+
+/// Whether this launch opens a window without being asked to with `--gui`:
+/// it is the GUI's own program, `fresh-gui`, which runs as a windowed app
+/// however it is started, from a shortcut, a file manager or a shell.
+/// `--no-gui` asks it for the terminal editor instead.
+///
+/// On Linux, the BSDs and macOS that program is recognised by name, from
+/// argv[0], so a `fresh-gui` symlink to `fresh` counts too (its packages, its
+/// AppImage, Fresh.app). On Windows every build with the GUI is that program:
+/// it is a "windows" subsystem executable, `fresh-gui.exe`.
+///
+/// Not inside a Fresh session (`FRESH_SESSION`, set in Fresh's own terminals):
+/// there `fresh-gui FILE` hands the file to that editor, as `fresh FILE` does,
+/// instead of opening a second window. That matters beyond typing it: the
+/// editor advertises its own path to those terminals as `FRESH_BIN`, so when
+/// the GUI is the one running, agents and scripts there invoke `fresh-gui`.
+#[cfg(feature = "gui")]
+fn gui_by_default() -> bool {
+    if enclosing_session().is_some() {
+        return false;
+    }
+    if cfg!(windows) {
+        return true;
+    }
+    std::env::args_os()
+        .next()
+        .is_some_and(|argv0| fresh_update::receipt::is_gui_binary(Path::new(&argv0)))
+}
+
+/// Windows: the window is about to open, maybe from a shell whose console
+/// this process attached to for `--help` and errors. Let go of it, so closing
+/// that terminal does not close the editor with it. The shell is not waiting:
+/// cmd and PowerShell return to the prompt as soon as they start a windowed
+/// program.
+#[cfg(all(windows, feature = "gui"))]
+fn detach_from_console() {
+    // SAFETY: no arguments; failing (no console attached) is harmless.
+    unsafe { FreeConsole() };
+}
+
+/// Windows: the GUI build is about to run the terminal editor (`--no-gui`).
+/// A shell does not wait for this windowed program, so in the shell's console
+/// the two would fight over the keyboard: run it in a console of its own,
+/// a new window. (`fresh`, the terminal edition, runs in the shell's.)
+///
+/// The standard handles this process inherited still name the console it
+/// left, so they are pointed at the new one; stdin only when it is not the
+/// file `--stdin` reads.
+#[cfg(all(windows, feature = "gui"))]
+fn own_console(keep_stdin: bool) {
+    use windows_sys::Win32::Foundation::{
+        GENERIC_READ, GENERIC_WRITE, HANDLE, INVALID_HANDLE_VALUE,
+    };
+    use windows_sys::Win32::Storage::FileSystem::{
+        CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
+    };
+    use windows_sys::Win32::System::Console::{
+        SetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE,
+    };
+
+    fn open(name: &str) -> Option<HANDLE> {
+        let wide: Vec<u16> = name.encode_utf16().chain(std::iter::once(0)).collect();
+        // SAFETY: a NUL-terminated name and no security attributes or template.
+        let handle = unsafe {
+            CreateFileW(
+                wide.as_ptr(),
+                GENERIC_READ | GENERIC_WRITE,
+                FILE_SHARE_READ | FILE_SHARE_WRITE,
+                std::ptr::null(),
+                OPEN_EXISTING,
+                FILE_ATTRIBUTE_NORMAL,
+                std::ptr::null_mut(),
+            )
+        };
+        (handle != INVALID_HANDLE_VALUE).then_some(handle)
+    }
+
+    // SAFETY: no arguments.
+    unsafe {
+        FreeConsole();
+        if AllocConsole() == 0 {
+            return;
+        }
+    }
+    // SAFETY: handles just opened on the new console, which the process keeps
+    // for its lifetime.
+    unsafe {
+        if !keep_stdin {
+            if let Some(input) = open("CONIN$") {
+                SetStdHandle(STD_INPUT_HANDLE, input);
+            }
+        }
+        if let Some(output) = open("CONOUT$") {
+            SetStdHandle(STD_OUTPUT_HANDLE, output);
+            SetStdHandle(STD_ERROR_HANDLE, output);
+        }
+    }
 }
 
 fn real_main() -> AnyhowResult<()> {
-    // Early check, otherwise terminal check would fail.
+    // Windows: the GUI build is a "windows" subsystem program, which starts
+    // with no console. Attach to the shell's, if there is one, before clap can
+    // print `--help` or an error into nothing.
     #[cfg(all(windows, feature = "gui"))]
-    let console_available = unsafe { AttachConsole(ATTACH_PARENT_PROCESS) != 0 };
-    #[cfg(all(not(windows), feature = "gui"))]
-    let console_available = true;
+    // SAFETY: no pointers; it fails harmlessly when there is no parent console.
+    unsafe {
+        AttachConsole(ATTACH_PARENT_PROCESS);
+    }
 
     // OSC 7577: take the token out of the environment before any thread or
     // child exists.
@@ -7016,20 +7144,34 @@ fn real_main() -> AnyhowResult<()> {
     // resolved locale (CLI > config > env).
     fresh::i18n::init_with_config(pre_clap_locale_override().as_deref());
 
-    let cli = match Cli::from_arg_matches(&build_localized_cli_command().get_matches()) {
-        Ok(cli) => cli,
-        Err(e) => e.exit(),
-    };
+    let cli =
+        match Cli::from_arg_matches(&build_localized_cli_command().get_matches_from(cli_args())) {
+            Ok(cli) => cli,
+            Err(e) => e.exit(),
+        };
 
     // Print deprecation warnings for old flags
     print_deprecation_warnings(&cli);
+
+    // Whether this launch opens a window: asked for with `--gui`, or the
+    // GUI's own program (`fresh-gui`) unless `--no-gui` asks for the terminal.
+    #[cfg(feature = "gui")]
+    let opens_window = !cli.no_gui && (cli.gui || gui_by_default());
+    #[cfg(not(feature = "gui"))]
+    let opens_window = false;
 
     // A bare `fresh` on a terminal, with `auto_attach` on: hand the
     // whole launch to the shared daemon and relay it. Checked here, after
     // clap, so `--help` and `--version` still answer for themselves — both
     // put something on the command line, so neither reaches this.
-    if let Some(config) = wants_orchestrator_launch() {
-        return run_orchestrator_launch(&config, &[], None, None);
+    //
+    // Not when this launch opens a window: a bare `fresh-gui` typed in a
+    // shell is a request for the GUI, and relaying it into the terminal
+    // would run the terminal editor instead.
+    if !opens_window {
+        if let Some(config) = wants_orchestrator_launch() {
+            return run_orchestrator_launch(&config, &[], None, None);
+        }
     }
 
     // `--skill` is the shortcut an agent is told to run first: one short,
@@ -7077,6 +7219,12 @@ fn real_main() -> AnyhowResult<()> {
 
     // Convert to legacy Args format for compatibility
     let mut args: Args = cli.into();
+    // From here on `gui` means "this launch opens a window", however that was
+    // decided, so `--diff` and the launch below see one answer.
+    #[cfg(feature = "gui")]
+    {
+        args.gui = opens_window;
+    }
 
     // Fold vim-style `+N` line arguments into the file list before any
     // consumer (TUI, GUI, web, attach, nested forward) sees it, so
@@ -7097,11 +7245,7 @@ fn real_main() -> AnyhowResult<()> {
         std::env::set_var("FRESH_INTERACTIVE", "1");
     }
 
-    if let Some(result) = run_if_subcommand(
-        &args,
-        #[cfg(feature = "gui")]
-        console_available,
-    ) {
+    if let Some(result) = run_if_subcommand(&args) {
         return result;
     }
 
@@ -7113,6 +7257,9 @@ fn real_main() -> AnyhowResult<()> {
     if let Some(result) = try_forward_nested(&args) {
         return result;
     }
+
+    #[cfg(all(windows, feature = "gui"))]
+    own_console(args.stdin);
 
     #[cfg(windows)]
     require_windows_console();
@@ -7783,49 +7930,7 @@ where
             continue;
         }
 
-        // Active animations force a render every FRAME_DURATION.
-        // Same for an in-flight LSP `$/progress` — the status-bar
-        // spinner is wall-clock-derived (see
-        // `lsp_status::compose_lsp_status`) and needs a periodic
-        // re-render to advance even when no other event fires.
-        // `take_settle_frame` is the frame owed after the last effect retires:
-        // that frame was the effect's own composite (a slide's final position,
-        // a fade's last step), and with `is_active` already false nothing else
-        // would ask for the frame that paints the true content underneath.
-        let animations_active = editor.active_window().animations.is_active()
-            || editor.active_window_mut().animations.take_settle_frame();
-        let lsp_progress_active = editor.active_window().has_active_lsp_progress();
-        // Same for a wheel gesture still walking its lines: each frame
-        // hands over the next one.
-        let wheel_scroll_active = editor.has_pending_wheel_scroll() || editor.has_drag_autoscroll();
-        if animations_active || lsp_progress_active || wheel_scroll_active {
-            needs_render = true;
-        }
-
-        // Every other time-driven effect asks for its frame through
-        // `next_periodic_redraw_deadline` (the occurrence highlight's
-        // debounce, the async-paste fallback, a parked macro replay, ...).
-        // A deadline owes exactly one frame: the first one to begin at or
-        // after it. Once that frame has begun the deadline is served, whether
-        // or not its source cleared it — the occurrence-highlight debounce of
-        // a buffer that was switched away from before it fired is cleared
-        // only when that buffer next renders, and treating it as owed until
-        // then redrew every frame.
-        let periodic_deadline = |editor: &Editor, last_render_started: Instant| {
-            editor
-                .next_periodic_redraw_deadline()
-                .filter(|deadline| *deadline > last_render_started)
-        };
-        if periodic_deadline(editor, last_render_started)
-            .is_some_and(|deadline| Instant::now() >= deadline)
-        {
-            needs_render = true;
-        }
-
-        // Terminal tabs auto-name from the foreground process (tmux-style);
-        // poll on an interval so a command that starts/exits while the UI is
-        // idle is reflected without waiting for an unrelated event.
-        if editor.terminal_titles_need_poll() {
+        if editor.owes_frame(last_render_started) {
             needs_render = true;
         }
 
@@ -7915,7 +8020,7 @@ where
             // with a zero timeout until the deadline arrived — a full core for
             // the 150 ms of every occurrence-highlight debounce, i.e. after
             // every cursor move onto a word. Mirrors the daemon loop.
-            if let Some(deadline) = periodic_deadline(editor, last_render_started) {
+            if let Some(deadline) = editor.owed_redraw_deadline(last_render_started) {
                 let until_next_frame = FRAME_DURATION.saturating_sub(last_render.elapsed());
                 let until_deadline = deadline.saturating_duration_since(Instant::now());
                 timeout = timeout.min(until_deadline.max(until_next_frame));
@@ -8194,6 +8299,14 @@ fn coalesce_mouse_moves(event: InputEvent) -> AnyhowResult<(InputEvent, Option<I
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn process_serial_number_arg_is_recognised() {
+        assert!(is_process_serial_number_arg("-psn_0_1234567".as_ref()));
+        assert!(!is_process_serial_number_arg("-p".as_ref()));
+        assert!(!is_process_serial_number_arg("--psn".as_ref()));
+        assert!(!is_process_serial_number_arg("file-psn_.txt".as_ref()));
+    }
 
     /// **A flag with nothing usable after it is a usage error, not a
     /// default.** The CLI is driven by agents, and `--prompt --timeout 30`

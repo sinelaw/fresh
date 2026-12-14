@@ -130,14 +130,15 @@ if (editor.isProcessRunning(proc.processId)) {
 ```
 
 ```typescript
-spawnBackgroundProcess(command: string, args: string[], cwd?: string): ProcessHandle<BackgroundProcessResult>;
+spawnBackgroundProcess(command: string, args: string[], cwd?: string, stdin?: boolean): ProcessHandle<BackgroundProcessResult>;
 ```
 
 | Parameter | Description |
 |-----------|-------------|
 | `command` | Program name (searched in PATH) or absolute path |
 | `args` | Command arguments (each array element is one argument) |
-| `cwd` | Working directory; omit it to use the editor's working directory |
+| `cwd` | Working directory; omit it (or pass "") to use the editor's working directory |
+| `stdin` | Give the process a stdin to write to with `writeProcessStdin`, for a server that reads requests (a language server); otherwise it reads nothing |
 
 ### `killBackgroundProcess`
 
@@ -146,6 +147,22 @@ Kill a background process
 ```typescript
 killBackgroundProcess(processId: number): boolean;
 ```
+
+### `writeProcessStdin`
+
+Write `data` to the stdin of a background process spawned with
+`stdin` set, in the order written. Returns false when it could not be
+queued; data for a process without a stdin, or one that has exited, is
+dropped.
+
+```typescript
+writeProcessStdin(processId: number, data: string): boolean;
+```
+
+| Parameter | Description |
+|-----------|-------------|
+| `processId` | `processId` of a spawnBackgroundProcess handle |
+| `data` | Text to write, as UTF-8 |
 
 ## Timers
 

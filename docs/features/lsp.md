@@ -95,6 +95,7 @@ Fresh includes built-in LSP configurations for many languages. Install the serve
 | Kotlin | kotlin-lsp | `brew install JetBrains/utils/kotlin-lsp`, AUR `kotlin-lsp-bin`, or the [standalone archive](https://github.com/Kotlin/kotlin-lsp/releases) |
 | Odin | ols | build from source: <https://github.com/DanielGavin/ols> |
 | Slang | slangd | ships with the [Slang compiler](https://github.com/shader-slang/slang) |
+| Lean 4 | lake serve | ships with every Lean toolchain; install [elan](https://lean-lang.org/install) |
 
 `kotlin-lsp` is JetBrains' official Kotlin server (Alpha). It imports the
 Gradle or Maven project on first start, which can take a while on large

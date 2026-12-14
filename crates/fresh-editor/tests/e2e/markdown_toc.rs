@@ -108,35 +108,17 @@ fn byte_offset_of(md: &str, line: &str) -> usize {
 /// Open the document with the `markdown_toc` and `markdown_compose` plugins
 /// loaded, the sidebar shown and the Contents section mounted.
 fn toc_harness(md: &str) -> (EditorTestHarness, std::path::PathBuf, tempfile::TempDir) {
-    init_tracing_from_env();
+    toc_harness_for("guide.md", md, EXPECTED_ROWS.len())
+}
 
-    let temp_dir = tempfile::TempDir::new().unwrap();
-    let project_root = temp_dir.path().join("project");
-    std::fs::create_dir(&project_root).unwrap();
-    let plugins_dir = project_root.join("plugins");
-    std::fs::create_dir(&plugins_dir).unwrap();
-    copy_plugin(&plugins_dir, "markdown_toc");
-    copy_plugin(&plugins_dir, "markdown_compose");
-    // Markdown's built-in edit rules change what Enter / Tab / Shift+Tab do
-    // in the buffer: a focused section's Enter must reach the row, not the
-    // buffer's list continuation.
-    copy_plugin_lib(&plugins_dir);
-
-    let md_path = project_root.join("guide.md");
-    std::fs::write(&md_path, md).unwrap();
-
-    let mut harness = EditorTestHarness::create(
-        120,
-        40,
-        HarnessOptions::new()
-            .with_working_dir(project_root.clone())
-            .without_empty_plugins_dir(),
-    )
-    .unwrap();
-
-    harness.open_file(&md_path).unwrap();
-    harness.render().unwrap();
-    harness.assert_screen_contains("guide.md");
+/// [`toc_harness`] for file `name` holding `text`, whose outline has `rows`
+/// headings.
+fn toc_harness_for(
+    name: &str,
+    text: &str,
+    rows: usize,
+) -> (EditorTestHarness, std::path::PathBuf, tempfile::TempDir) {
+    let (mut harness, md_path, temp_dir) = toc_editor(name, text);
 
     // The section lives in the sidebar column, so the column has to be
     // showing. Ctrl+E toggles it; only press it when the explorer is hidden.
@@ -159,9 +141,47 @@ fn toc_harness(md: &str) -> (EditorTestHarness, std::path::PathBuf, tempfile::Te
     // appearing is the scan having landed.
     harness.wait_for_screen_contains("Contents").unwrap();
     harness
-        .wait_until(|h| toc_rows(h).len() == EXPECTED_ROWS.len())
+        .wait_until(|h| toc_rows(h).len() == rows)
         .expect("the Contents section should list every heading");
 
+    (harness, md_path, temp_dir)
+}
+
+/// The editor with the `markdown_toc` and `markdown_compose` plugins, file
+/// `name` holding `text` open, and the sidebar as the editor starts it.
+fn toc_editor(
+    name: &str,
+    text: &str,
+) -> (EditorTestHarness, std::path::PathBuf, tempfile::TempDir) {
+    init_tracing_from_env();
+
+    let temp_dir = tempfile::TempDir::new().unwrap();
+    let project_root = temp_dir.path().join("project");
+    std::fs::create_dir(&project_root).unwrap();
+    let plugins_dir = project_root.join("plugins");
+    std::fs::create_dir(&plugins_dir).unwrap();
+    copy_plugin(&plugins_dir, "markdown_toc");
+    copy_plugin(&plugins_dir, "markdown_compose");
+    // Markdown's built-in edit rules change what Enter / Tab / Shift+Tab do
+    // in the buffer: a focused section's Enter must reach the row, not the
+    // buffer's list continuation.
+    copy_plugin_lib(&plugins_dir);
+
+    let md_path = project_root.join(name);
+    std::fs::write(&md_path, text).unwrap();
+
+    let mut harness = EditorTestHarness::create(
+        120,
+        40,
+        HarnessOptions::new()
+            .with_working_dir(project_root.clone())
+            .without_empty_plugins_dir(),
+    )
+    .unwrap();
+
+    harness.open_file(&md_path).unwrap();
+    harness.render().unwrap();
+    harness.assert_screen_contains(name);
     (harness, md_path, temp_dir)
 }
 
@@ -553,4 +573,72 @@ fn markdown_toc_click_on_the_mark_of_a_selected_top_level_heading_folds_it() {
             )
         });
     assert_rows(&harness);
+}
+
+/// A Typst document's outline: its `=` headings, without the `=`s — not a
+/// `=` line inside a comment, a formula or a raw block, and a heading's
+/// label (`<sec>`) not part of its title.
+#[test]
+fn markdown_toc_lists_a_typst_documents_headings() {
+    let text = "= First\n#let price = \"$5\"\n== Second <sec>\n/*\n= Commented\n*/\n$ x\n= 1 $\n```\n= In raw\n```\n= Third\n";
+    let (harness, _path, _tmp) = toc_harness_for("notes.typ", text, 3);
+    let rows: Vec<String> = toc_rows(&harness)
+        .iter()
+        .map(|r| r.trim_start_matches(SELECTION_GLYPH).trim().to_string())
+        .collect();
+    for (row, want) in rows.iter().zip(["First", "Second", "Third"]) {
+        assert!(
+            row.ends_with(want),
+            "row {row:?} should read {want:?}; saw {rows:?}"
+        );
+        assert!(
+            !row.contains('='),
+            "row {row:?} must not show the = markers"
+        );
+    }
+}
+
+/// With the sidebar hidden, the Contents section is still mounted for the
+/// file (`auto_open`) but out of sight: "Toggle Table of Contents" shows it
+/// — the sidebar with it — rather than turning off what nobody could see.
+/// Run again, it turns it off.
+#[test]
+fn markdown_toc_toggle_shows_a_section_out_of_sight() {
+    let (mut harness, _path, _tmp) = toc_editor("guide.md", &document());
+    // The sidebar starts hidden. The section is mounted in it once the
+    // plugin has seen the file open: shown, the sidebar has it; hidden
+    // again, the section is mounted where it cannot be seen.
+    assert!(!harness.screen_to_string().contains("File Explorer"));
+    harness.run_palette_command("Toggle File Explorer").unwrap();
+    harness.wait_for_prompt_closed().unwrap();
+    harness
+        .wait_until(|h| h.screen_to_string().contains("▼ Contents"))
+        .expect("the section is mounted in the sidebar");
+    harness.run_palette_command("Toggle File Explorer").unwrap();
+    harness.wait_for_prompt_closed().unwrap();
+    harness
+        .wait_until(|h| !h.screen_to_string().contains("File Explorer"))
+        .expect("the sidebar hides again");
+    assert!(!harness.screen_to_string().contains("▼ Contents"));
+
+    harness
+        .run_palette_command("Markdown: Toggle Table of Contents")
+        .unwrap();
+    harness.wait_for_prompt_closed().unwrap();
+    harness
+        .wait_until(|h| {
+            h.screen_to_string().contains("▼ Contents") && toc_rows(h).len() == EXPECTED_ROWS.len()
+        })
+        .expect("the first toggle shows the section");
+
+    harness
+        .run_palette_command("Markdown: Toggle Table of Contents")
+        .unwrap();
+    harness.wait_for_prompt_closed().unwrap();
+    harness
+        .wait_until(|h| {
+            let s = h.screen_to_string();
+            s.contains("File Explorer") && !s.contains("▼ Contents")
+        })
+        .expect("the second toggle turns it off");
 }

@@ -20,24 +20,33 @@ use fresh::config::{Config, PluginConfig};
 
 const WIDTH: u16 = 140;
 
-/// The plugin's settings: the `renderers` map given, empty by default, so a
-/// machine with `termaid` or `utftex` installed behaves like one without.
-fn compose_config(renderers: serde_json::Value) -> Config {
+/// The plugin's settings as given.
+fn compose_config(settings: serde_json::Value) -> Config {
     let mut config = Config::default();
     config.plugins.insert(
         "markdown_compose".to_string(),
         PluginConfig {
             enabled: true,
             path: None,
-            settings: serde_json::json!({ "renderers": renderers }),
+            settings,
         },
     );
     config
 }
 
+/// The old `renderers` map given: it replaces the languages drawn by default
+/// (as it did when it was the only setting), so a machine with `termaid` or
+/// `utftex` installed behaves like one without.
 fn harness_with_renderers(
     md: &str,
     renderers: serde_json::Value,
+) -> (EditorTestHarness, tempfile::TempDir) {
+    harness_with_settings(md, serde_json::json!({ "renderers": renderers }))
+}
+
+fn harness_with_settings(
+    md: &str,
+    settings: serde_json::Value,
 ) -> (EditorTestHarness, tempfile::TempDir) {
     init_tracing_from_env();
 
@@ -59,7 +68,7 @@ fn harness_with_renderers(
             .with_working_dir(project_root.clone())
             .without_empty_plugins_dir()
             .with_full_grammar_registry()
-            .with_config(compose_config(renderers)),
+            .with_config(compose_config(settings)),
     )
     .unwrap();
 
@@ -83,7 +92,7 @@ fn screen_has(h: &EditorTestHarness, text: &str) -> bool {
 /// with its dollars, display math as its line, a Mermaid fence as code.
 #[test]
 fn without_a_tool_math_and_diagrams_show_their_source() {
-    let md = "# Title\n\nSee $x^2$ here.\n\n$$E = mc^2$$\n\n```mermaid\ngraph TD\n    A --> B\n```\n\nTail.\n";
+    let md = "# Title\n\nSee $\\alpha^2$ here.\n\n$$E = mc^2$$\n\n```mermaid\ngraph TD\n    A --> B\n```\n\nTail.\n";
     let (mut h, _tmp) = harness_with_renderers(
         md,
         serde_json::json!({
@@ -93,11 +102,32 @@ fn without_a_tool_math_and_diagrams_show_their_source() {
     );
     run(&mut h, "Markdown: Toggle Compose");
     h.wait_until(|h| {
-        screen_has(h, "See $x^2$ here.")
+        screen_has(h, "See $\\alpha^2$ here.")
             && screen_has(h, "$$E = mc^2$$")
             && screen_has(h, "graph TD")
             && screen_has(h, "A --> B")
             && !screen_has(h, "math ·")
+    })
+    .unwrap();
+}
+
+/// With no tool, inline math of only letters, digits and signs with
+/// superscripts and subscripts is written with Unicode's script characters;
+/// a script character Unicode has no form for keeps the formula as written.
+#[test]
+fn without_a_tool_scripts_are_written_with_unicode() {
+    let md = "# Title\n\n| Bar | Harmony |\n|---|---|\n| 2 | $V^4_3$ |\n\nTerm $x^{n+1}$, $a_i$, not $x^q$.\n";
+    let (mut h, _tmp) = harness_with_renderers(
+        md,
+        serde_json::json!({
+            "math": { "command": "fresh-test-no-such-renderer", "args": ["{source}"] },
+        }),
+    );
+    run(&mut h, "Markdown: Toggle Compose");
+    h.wait_until(|h| {
+        screen_has(h, "V⁴₃")
+            && screen_has(h, "Term xⁿ⁺¹, aᵢ, not $x^q$.")
+            && !screen_has(h, "$V^4_3$")
     })
     .unwrap();
 }
@@ -249,8 +279,7 @@ printf 'DIAGRAM<%s>\nDIAGRAM %s lines\n' "$(head -n 1 "$1")" "$(wc -l < "$1" | t
     }
 
     /// The cursor moving past a one-line `$$…$$` leaves it drawn with its
-    /// whole frame. (At the very start of the next line it still counts as on
-    /// the line, as for every other conceal.)
+    /// whole frame.
     #[test]
     fn the_cursor_after_a_one_line_block_leaves_it_drawn() {
         let md = "# Title\n\n$$E = mc^2$$\nTail.\n";
@@ -365,6 +394,202 @@ printf 'DIAGRAM<%s>\nDIAGRAM %s lines\n' "$(head -n 1 "$1")" "$(wc -l < "$1" | t
                 && !screen_has(h, "```dot")
         })
         .unwrap();
+    }
+
+    /// A language's tools are tried in order, and each that can't draw the
+    /// block is passed over for the next: one whose program is missing, one
+    /// requiring something no terminal has, and one that fails on the block.
+    /// The one that draws it gets the block's text in its template, in the
+    /// file its second command (`then`) reads, and what that prints is drawn.
+    #[test]
+    fn a_language_falls_back_through_its_tools_in_order() {
+        let tools = tempfile::TempDir::new().unwrap();
+        let fails = stub(tools.path(), "stub-fails", "exit 2");
+        let prep = stub(tools.path(), "stub-prep", "exit 0");
+        let echo = stub(
+            tools.path(),
+            "stub-echo",
+            r#"printf 'DREW<%s>\n' "$(tr '\n' ' ' < "$1")""#,
+        );
+        let md = "# Title\n\n```dot\na -> b\n```\n\nTail.\n";
+        let (mut h, _tmp) = harness_with_settings(
+            md,
+            serde_json::json!({
+                "renderer_tools": {
+                    "missing": { "command": "fresh-test-no-such-renderer", "args": ["{file}"] },
+                    "unmet": { "command": echo, "args": ["{file}"], "requires": ["telepathy"] },
+                    "fails": { "command": fails, "args": ["{file}"] },
+                    "draws": {
+                        "command": prep,
+                        "args": [],
+                        "then": [echo, "{file}"],
+                        "template": ["[", "{source}", "]"],
+                    },
+                },
+                "renderer_languages": {
+                    "dot": { "tools": ["missing", "unmet", "fails", "draws"] },
+                },
+            }),
+        );
+        run(&mut h, "Markdown: Toggle Compose");
+        h.wait_until(|h| {
+            screen_has(h, "dot · stub-prep")
+                && screen_has(h, "DREW<[ a -> b ] >")
+                && !screen_has(h, "```dot")
+        })
+        .unwrap();
+    }
+
+    /// The settings for a `proof` language checked by a stub: it fails,
+    /// naming line 2 of its file, when the block holds `sorry`, and otherwise
+    /// passes and prints a result.
+    fn check_settings(dir: &std::path::Path) -> serde_json::Value {
+        let check = stub(
+            dir,
+            "stub-check",
+            r#"if grep -q sorry "$1"; then printf '%s:2:4: error: unfinished\n' "$1"; exit 1; fi
+printf 'RESULT 42\n'"#,
+        );
+        serde_json::json!({
+            "renderer_tools": { "checker": { "command": check, "args": ["{file}"], "output": "check" } },
+            "renderer_languages": { "proof": { "tools": ["checker"] } },
+        })
+    }
+
+    /// A check tool leaves its block as code and reports under it. Failing is
+    /// its verdict, not a tool that broke; a message about its file names
+    /// the line of the document (the block's second line is line 5).
+    #[test]
+    fn a_failing_check_reports_under_its_block() {
+        let tools = tempfile::TempDir::new().unwrap();
+        let md = "# Title\n\n```proof\ntheorem t :\n  by sorry\n```\n\nTail.\n";
+        let (mut h, _tmp) = harness_with_settings(md, check_settings(tools.path()));
+        run(&mut h, "Markdown: Toggle Compose");
+        h.wait_until(|h| {
+            screen_has(h, "theorem t :")
+                && screen_has(h, "line 5: error: unfinished")
+                && screen_has(h, "✗ stub-check found problems")
+        })
+        .unwrap();
+    }
+
+    /// A passing check shows what the tool printed, and a check mark.
+    #[test]
+    fn a_passing_check_shows_its_output_and_a_check_mark() {
+        let tools = tempfile::TempDir::new().unwrap();
+        let md = "# Title\n\n```proof\ntheorem t :\n  by done\n```\n\nTail.\n";
+        let (mut h, _tmp) = harness_with_settings(md, check_settings(tools.path()));
+        run(&mut h, "Markdown: Toggle Compose");
+        h.wait_until(|h| {
+            screen_has(h, "by done")
+                && screen_has(h, "RESULT 42")
+                && screen_has(h, "✓ stub-check: no problems")
+        })
+        .unwrap();
+    }
+
+    /// Editing a checked block keeps its report up, and once typing pauses
+    /// the block's new text is checked, with the cursor still in it.
+    #[test]
+    fn a_check_runs_again_while_its_block_is_edited() {
+        let tools = tempfile::TempDir::new().unwrap();
+        let md = "# Title\n\n```proof\ntheorem t :\n  by sorry\n```\n\nTail.\n";
+        let (mut h, _tmp) = harness_with_settings(md, check_settings(tools.path()));
+        run(&mut h, "Markdown: Toggle Compose");
+        h.wait_until(|h| screen_has(h, "✗ stub-check found problems"))
+            .unwrap();
+
+        for _ in 0..4 {
+            h.send_key(KeyCode::Down, KeyModifiers::NONE).unwrap();
+        }
+        h.send_key(KeyCode::End, KeyModifiers::NONE).unwrap();
+        h.send_key(KeyCode::Backspace, KeyModifiers::NONE).unwrap();
+        h.wait_until(|h| screen_has(h, "by sorr") && screen_has(h, "line 5: error: unfinished"))
+            .unwrap();
+
+        for _ in 0..4 {
+            h.send_key(KeyCode::Backspace, KeyModifiers::NONE).unwrap();
+        }
+        h.type_text("done").unwrap();
+        h.wait_until(|h| {
+            screen_has(h, "by done")
+                && screen_has(h, "RESULT 42")
+                && screen_has(h, "✓ stub-check: no problems")
+        })
+        .unwrap();
+    }
+
+    /// No tool runs until the user trusts the folder themselves: a block's
+    /// text is the document's to write. A folder Fresh trusted by itself (no
+    /// project files) isn't enough — the block is code, and one notice at the
+    /// top of the document names the tool and links to Workspace Trust, which
+    /// a click opens — and choosing to trust it draws the block.
+    #[test]
+    fn tools_wait_until_the_user_trusts_the_folder() {
+        let tools = tempfile::TempDir::new().unwrap();
+        let md = "# Title\n\n```mermaid\ngraph TD\n    A --> B\n```\n\n```mermaid\ngraph LR\n```\n\nSee $x^2$.\n";
+        let (mut h, _tmp) = harness_with_renderers(md, stubs(tools.path()));
+        h.editor()
+            .authority()
+            .workspace_trust
+            .set_level_automatic(fresh::services::workspace_trust::TrustLevel::Trusted);
+        run(&mut h, "Markdown: Toggle Compose");
+        let notice = "Not run until you trust this folder.";
+        h.wait_until(|h| {
+            screen_has(h, "A --> B")
+                && screen_has(h, notice)
+                && screen_has(h, "stub-mermaid")
+                // Drawn with Unicode scripts, which need no tool.
+                && screen_has(h, "See x².")
+                && !screen_has(h, "M<")
+                && !screen_has(h, "DIAGRAM")
+        })
+        .unwrap();
+        // One notice for both blocks, above the document's first line.
+        let screen = h.screen_to_string();
+        assert_eq!(screen.matches(notice).count(), 1, "{screen}");
+        assert!(
+            screen.find(notice).unwrap() < screen.find("Title").unwrap(),
+            "{screen}"
+        );
+
+        let (col, row) = h.find_text_on_screen("Workspace Trust…").unwrap();
+        h.mouse_click(col + 2, row).unwrap();
+        h.wait_until(|h| screen_has(h, "Trust folder & Allow Tooling"))
+            .unwrap();
+        h.send_key(KeyCode::Esc, KeyModifiers::NONE).unwrap();
+
+        h.editor_mut()
+            .dispatch_action_for_tests(fresh::input::keybindings::Action::WorkspaceTrustTrust);
+        h.wait_until(|h| {
+            screen_has(h, "DIAGRAM<graph TD>")
+                && screen_has(h, "See M<x^2>.")
+                && !screen_has(h, notice)
+        })
+        .unwrap();
+    }
+
+    /// An empty list of tools shows a language as code, while the languages
+    /// drawn by default stay drawn.
+    #[test]
+    fn an_empty_list_of_tools_shows_a_language_as_code() {
+        let tools = tempfile::TempDir::new().unwrap();
+        let math = stub(
+            tools.path(),
+            "stub-math",
+            r#"for a; do last=$a; done; printf 'M<%s>\n' "$last""#,
+        );
+        let md = "# Title\n\n```mermaid\ngraph TD\n    A --> B\n```\n\nSee $x^2$.\n";
+        let (mut h, _tmp) = harness_with_settings(
+            md,
+            serde_json::json!({
+                "renderer_tools": { "utftex": { "command": math, "args": ["--", "{source}"] } },
+                "renderer_languages": { "mermaid": { "tools": [] } },
+            }),
+        );
+        run(&mut h, "Markdown: Toggle Compose");
+        h.wait_until(|h| screen_has(h, "M<x^2>") && screen_has(h, "A --> B"))
+            .unwrap();
     }
 
     /// An entry with an empty command turns a language off: the block is code.

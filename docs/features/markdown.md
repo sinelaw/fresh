@@ -7,6 +7,7 @@ Fresh edits Markdown as source, and can also show it as a rendered page — with
 - **[Dual mode](#source-compose-and-dual-mode)**: source and rendered view side by side in one tab, scrolling together.
 - **[Diagrams and math](#diagrams-and-math)**: Mermaid, LaTeX and any other code-block language drawn by an external command you choose.
 - **[Contents panel](#contents-panel)**: a heading outline in the sidebar.
+- **[Typst](#typst)**: compose mode, its drawings and the contents panel work for Typst (`.typ`) documents too.
 
 ## Smart Editing
 
@@ -51,74 +52,194 @@ Three commands switch the pane in focus between views of a Markdown file:
 
 ## Diagrams and Math
 
-Compose mode can show a code block as a drawing instead of its source. It doesn't draw anything itself: the `renderers` setting maps a code block's language to a command and its arguments, and compose shows what that command prints, framed, in place of the block. The frame's title names the language and the program, such as `mermaid · termaid`.
+Compose mode can show a code block as a drawing instead of its source. It doesn't draw anything itself; it runs a program on the block and shows what that program draws, framed, in place of the block:
+- **text**, such as a Mermaid diagram laid out by `termaid`;
+- **a picture**, such as a formula typeset by TeX.
+
+A program can also *check* a block instead: Lean checks a proof, and its verdict shows under the block (see [Checks](#checks)).
+
+These programs run only in a folder you have trusted (see [Trusted folders only](#trusted-folders-only)).
+
+The frame's title names the language and the program, such as `mermaid · termaid`.
 
 ![A Markdown file in compose mode: inline math, a formula drawn by utftex, and a Mermaid flowchart drawn by termaid](/images/markdown-preview-rendered.png)
 
-The defaults cover Mermaid diagrams and LaTeX math. Install the tool for what you want drawn; Fresh finds it on your `PATH`:
+Fresh comes set up for these languages. Install the programs for what you want drawn; Fresh finds them on your `PATH`:
 
-| Language | Command | Install |
+| Language | Drawn by, in order of preference | Install |
 |---|---|---|
-| `mermaid` | `termaid {file} --width {width}` | [`termaid`](https://github.com/fasouto/termaid): `pip install termaid` |
-| `math`, `latex`, `katex` | `utftex --line-width {width} -- {source}` | [`utftex`](https://github.com/bartp5/libtexprintf) |
+| `mermaid` | `termaid` | [`termaid`](https://github.com/fasouto/termaid): `pip install termaid` |
+| `math` | `utftex` | [`utftex`](https://github.com/bartp5/libtexprintf) |
+| `latex`, `katex` | TeX (`tex-math`), then `utftex` | TeX Live or MiKTeX (`pdflatex`), and Poppler (`pdftocairo`) |
+| `tikz` | TeX (`tex-tikz`) | as above |
+| `typst` | `typst` | [Typst](https://github.com/typst/typst) 0.13 or later |
+| `typst-math` | `typst-math` (requires `pixels`) | as above; a Typst document's own formulas (see [Typst](#typst)) |
+| `lean` | `lean`, which checks the block | [Lean 4](https://lean-lang.org/install) |
+| `lilypond` | `lilypond`, which engraves the block's music | [LilyPond](https://lilypond.org/download.html) 2.24 or later |
+| `abc` | `abc`, which engraves ABC notation with LilyPond | [LilyPond](https://lilypond.org/download.html) 2.24 or later |
+| `image` | `kitten icat` (`kitten-icat`) | [kitty](https://sw.kovidgoyal.net/kitty/) (see [Images](#images)) |
+
+A block is drawn by the first program on its language's list that can draw it here. That means the program is installed, the terminal can show what it draws, and the program doesn't fail on the block. So a ` ```latex ` formula is:
+- typeset by TeX as a picture where TeX is installed and the terminal draws pictures in pixels;
+- laid out as text by `utftex` where not;
+- shown as written when neither works.
+
+The first time a needed program is missing and no other program draws the language, the status bar says what to install.
 
 The `math` entry also draws math written in the delimiters MathJax, KaTeX, GitHub and GitLab use:
 - inline: `$x^2$`, `\(x^2\)`, or GitLab's ``$`x^2`$``;
 - display: `$$ … $$`, or `\[ … \]` (on one line, or with `\[` and `\]` on lines of their own).
 
-Inline math is replaced only when the command draws it on one row, since a stacked fraction can't sit inside a sentence. Prices such as "$10 and $20" are not taken for math.
+Inline math is replaced only when the program draws it on one row, since a stacked fraction can't sit inside a sentence. A formula the program can't draw on one row, or that no program draws, is still written on one row when it is only letters, digits and signs with superscripts and subscripts that Unicode has characters for: `$V^4_3$` shows as V⁴₃, `$x^{n+1}$` as xⁿ⁺¹ and `$a_i$` as aᵢ. So in prose or in a table, type `^` and `_` between dollars to get them. Prices such as "$10 and $20" are not taken for math. This math is drawn as text only, by the first text program on the `math` list.
 
-When a language has no command, the command isn't installed, or it fails on a block, the source is shown as written: a fenced block as a code block, display math as its lines. The first time a missing command is needed, the status bar says what to install.
-
-Put the cursor in a drawn block to edit its source; it is drawn again when the cursor leaves. In Source/Compose dual mode, the source side shows the Markdown and the compose side the drawings.
+Put the cursor in a drawn block to edit its source. A block drawn as text is drawn again when the cursor leaves. A block drawn as a picture keeps its picture under the source while you edit, and the picture follows what you type. In Source/Compose dual mode, the source side shows the Markdown and the compose side the drawings.
 
 ![Source/Compose dual mode: the Markdown source on the left, the drawn formula and diagram on the right](/images/markdown-preview-dual.png)
 
+### Trusted folders only
+
+A block's text belongs to the document, and a program run on it can do whatever that text asks: Lean's `#eval` runs programs, and TeX reads files. So no program runs on a document's blocks, images or math until you trust its folder **yourself**:
+- Run **Workspace Trust…** from the command palette (or click the `{trust}` element in the status bar), choose **Trust folder & Allow Tooling**, and confirm. The blocks are drawn at once.
+- A folder Fresh trusted by itself, because it holds no project files, isn't enough: a folder of only documents is just what a downloaded one looks like. It shows **Trusted** in the status bar, and its blocks still wait.
+- Until then a block shows as code (a Typst figure or formula, as its source), and a notice at the top of the document names the programs that would run: `Not run until you trust this folder.` Click **Workspace Trust…** in it to choose. Math stays as written, and image lines name the image.
+
+See [Workspace Trust](./workspace-trust.md).
+
+### Checks
+
+A tool whose `output` is `check` doesn't draw the block; it checks it, the way a compiler or a proof checker does. The block stays code, highlighted as its language, and under it, in its frame below a divider naming the program (`├─ lean ──┤`), go:
+- what the program printed. A message about the block's file names the line of the document instead: `line 23: error: unsolved goals`. The lines after it (the terms and types it is about, Lean's goals and hypotheses) follow it. Errors show in red and warnings in yellow. Past 10 rows the rest is counted (`… 7 more lines`), not shown.
+- the verdict, from the program's exit status: `✓ lean: no problems`; `⚠ lean: passed, with warnings` when it passed but printed a warning; `✗ lean found problems` when it failed.
+
+The built-in `lean` tool runs Lean's language server (`lean --server`), started the first time a block needs it and kept running, so a ` ```lean ` block shows what each `#eval` prints, and which line of a proof fails. It checks the block on its own, with Lean's core library: an `import` of Mathlib or of your project's modules isn't found. The report stays up while you edit the block, and the block is checked again once you stop typing for a moment (or when the cursor leaves it). While a check runs, a spinner turns by the program's name in the divider.
+
+### Pictures
+
+TeX, TikZ, Typst, LilyPond and ABC blocks are drawn as pictures: the program writes a PNG, which takes the block's place.
+- **Size.** It appears at its own size when it fits the page, scaled down when it doesn't, and at most 24 rows tall.
+- **Display.** Fresh reads the file itself, so no image program is involved (**External Image Programs** can stay off). The picture shows as kitty graphics, sixel, or colored half blocks, whichever your terminal can display.
+- **Colors.** The built-in TeX, Typst, LilyPond and ABC tools draw in your theme's text color.
+- **Redrawing.** When a block changes it is drawn again, one run at a time per block with the latest source next, so typing doesn't start a run per key. The previous picture stays up until the new one is drawn. It also stays if the program fails on the new source, as it will on a half-typed line in dual mode's source pane.
+- **Not drawn yet.** A block no program has drawn yet is shown as code. The web client shows these blocks as code blocks.
+
+How each built-in picture tool reads its block:
+- A ` ```latex ` block holds a formula, in math mode. Lines split with `\\` stack left-aligned.
+- A ` ```tikz ` block holds one or more `tikzpicture` environments, written in full, drawn side by side.
+- A ` ```typst ` block is Typst markup; `fg` and `bg` name the theme's colors there.
+- A ` ```lilypond ` block is a LilyPond file's music: a `{ … }` expression, a `\new Staff`, a `\score`. The score is cropped to the music.
+- A ` ```abc ` block is a tune in [ABC notation](https://abcnotation.com/wiki/abc:standard:v2.1), which writes notes as letters: `C D E F | G2 G2 |`. Fresh translates it to LilyPond, which engraves it. See [ABC](#abc).
+
+#### ABC
+
+ABC is easier to read and write than LilyPond. A note is its letter: `C` is middle C, `c` the octave above, `C,` and `c'` an octave further down and up. A number after it is its length, in units that `L:` sets (`L:1/8` makes `C2` a quarter). `^C` is C sharp, `_B` B flat, `=F` F natural. Notes written with no space between them are beamed together.
+
+```abc
+M:9/16
+L:1/16
+%%score {(RH1 RH2) | LH}
+V:LH clef=bass octave=-1
+K:C
+[V:RH1] (c2G) | G6 (d2G) | G6 G3 |
+[V:RH2] !p!E3 | (E3F3D3) | (D3E3F3) |
+[V:LH]  [C,G,]3 | [C,G,]3[D,G,]3[B,,G,]3 | [B,,G,]3[C,G,]3[D,G,]3 |
+```
+
+The translation understands:
+- the `K:` (key, with `clef=` and `octave=`), `M:`, `L:`, `Q:` and `V:` (voice) fields, also inline as `[K:G]`;
+- notes, rests (`z`, `x`, `Z`), chords (`[CEG]`), ties (`-`), slurs, tuplets (`(3abc`), broken rhythm (`a>b`), bar lines and repeat signs;
+- dynamics, hairpins and the common decorations (`!p!`, `!<(!`, `!fermata!`, `.`, `~`, `T`), annotations and chord symbols (`"^dolce"`, `"Am"`);
+- lyrics, a `w:` line under the line of music they are sung to: `w: Le-be-wohl` puts a syllable under each note, `-` joining them into a word, `_` holding one over the next note and `*` leaving a note without one;
+- `%%score`: `{…}` joins staves into a piano staff, `[…]` brackets them, and `(…)` puts voices on one staff.
+
+The translation skips grace notes and volta numbers. The upbeat is taken from the first bar when that bar is short.
+
+#### LilyPond and ABC, and what the cursor is on
+
+LilyPond takes a couple of seconds to start and a fraction of a second to engrave a block. So the built-in `lilypond` tool starts it once, the first time a block needs it, and keeps it running (`server: "lilypond"`). Each drawing of a block is compiled in that session.
+
+The score follows what you do in the block, whether you edit it in the compose view (the score sits under the block's source while the cursor is in it) or in dual mode's source pane:
+- **Placing the cursor** in a ` ```lilypond ` block highlights, in the score, what the word it is in writes. The word is the text between spaces: `c''8([` is a note, with the slur and beam it starts. In an ` ```abc ` block, the cursor highlights the note, chord or lyric syllable it is on, since ABC writes a beam of notes as one word.
+- **Selecting** highlights everything written in the selection: a bar, a voice, a whole passage. Each cursor and selection counts.
+- **Highlighted parts** are drawn in your theme's keyword color. A note's head is highlighted with the stem, flag and dots that go with it; a slur or a beam by the `(` or `[` that starts it.
+
+The highlight is exact. LilyPond records where in the block each part of the score is written (for ABC, the translation records which ABC each note came from), and colors the parts written in the text the cursors are on. The picture is drawn again as the cursors move, and the previous one stays up until the new one is ready.
+
+In a terminal that shows neither kitty graphics nor sixel, a picture is drawn in colored half blocks, two pixels to a cell. A plot or a diagram still reads, its lines kept in their own color, but a formula is too fine for that. So the TeX formula tool requires `pixels`, and there `utftex` draws ` ```latex ` blocks as text instead.
+
 ### Images
 
-Turn on **External Image Programs** in Settings, under **Editor → Display** (it is off by default), and an image on a line of its own, `![alt](path)`, is shown in compose mode as its picture, in the line's place, as a rendered document shows it. The picture appears at its natural size, shrunk to fit the page and at most 20 rows tall. Put the cursor on the line to edit its markup; the picture comes back when the cursor leaves. Fresh doesn't decode images itself. The **image** row of the renderers (Settings, under *Plugins → markdown_compose → Renderers*, see [below](#configuring-the-renderers)) names a program that shows pictures in kitty, by default [`kitten icat`](https://sw.kovidgoyal.net/kitty/kittens/icat/), which comes with kitty and reads PNG, JPEG, GIF, WebP, BMP and TIFF. The program runs in a terminal no pane shows, and what it draws is shown as kitty graphics, sixel or colored half blocks, whichever the terminal Fresh runs in can display (see [terminal images](./terminal.md#images)). An animated GIF shows its first frame.
+An image on a line of its own, `![alt](path)`, is shown in compose mode as its picture, in the line's place, as a rendered document shows it.
+- **Size.** The picture appears at its natural size, shrunk to fit the page and at most 20 rows tall.
+- **Editing.** Put the cursor on the line to edit its markup; the picture comes back when the cursor leaves.
+- **Formats.** Fresh reads PNG, JPEG, GIF (its first frame), WebP and BMP itself; no program runs.
+- **Display.** The picture is shown as kitty graphics, sixel or colored half blocks, whichever the terminal Fresh runs in can display (see [terminal images](./terminal.md#images)), or as pixels in the GUI.
 
-- Only local image files are drawn: a path relative to the document, or an absolute one, ending in `.png`, `.jpg`, `.jpeg`, `.gif`, `.webp`, `.bmp`, `.tif` or `.tiff`. Other files, URLs, and documents in a window on another machine are shown as a line naming the image (`Image: alt — url`).
+More details:
+- Only local image files are drawn: a path relative to the document, or an absolute one, ending in `.png`, `.jpg`, `.jpeg`, `.gif`, `.webp`, `.bmp`, `.tif` or `.tiff`. Other files, URLs, and documents in a window on another machine are shown as a line naming the image (`Image: alt — url`), as is an image that can't be drawn.
 - The picture moves with its line as you edit, and goes away in source mode.
-- Without the program (kitty not installed, or an untrusted [workspace](./workspace-trust.md)), the line naming the image is shown instead, and the status bar says what to install, as for the other renderers. `chafa -f kitty` or `timg -pk` work in its place.
-- In that row, its arguments take `{file}` (the image), `{width}` and `{height}` (the columns and rows the picture may fill).
-- The setting is off by default because it runs a program on files a document points to; with it off, image lines name the image (`Image: alt — url`), and image files open as bytes.
+- TIFF, and a file Fresh can't read itself, need a program that shows pictures in kitty: the `image` language's tool (see [below](#configuring-the-renderers)), by default [`kitten icat`](https://sw.kovidgoyal.net/kitty/kittens/icat/), which comes with kitty. It runs in a terminal no pane shows, and only with **External Image Programs** on in Settings, under **Editor → Display** (off by default, because it runs a program on files a document points to). `chafa -f kitty` or `timg -pk` work in its place; its arguments take `{file}` (the image), `{width}` and `{height}` (the columns and rows the picture may fill).
+- Without the program (kitty not installed, or an untrusted [workspace](./workspace-trust.md)), the line naming the image is shown, and the status bar says what to install.
 
 ### Configuring the renderers
 
-Change the commands in Settings, under *Plugins → markdown_compose → Renderers*. There is a row per language, showing its command:
+Two settings, in Settings under *Plugins → markdown_compose*, say what draws what:
+- **Renderer Languages**: for each code-block language, the tools to try, in order.
+- **Renderer Tools**: the tools themselves, by name. Each row shows the tool's command.
 
-![The Renderers setting in the Settings UI: a row per language with its command](/images/markdown-preview-settings.png)
+![The markdown_compose settings: Renderer Languages, a row per language listing its tools; Renderer Tools, a row per tool showing its command](/images/markdown-preview-settings.png)
 
-A row opens to edit the command and its arguments. The help under the fields lists the placeholders the arguments can use:
+A tool's row opens to edit its fields. The help under each field says what it takes:
 
-![Editing the mermaid entry: its command, its arguments as a list, and the placeholders help](/images/markdown-preview-settings-entry.png)
+![Editing the tex-math tool: its command and arguments, the command run after it, its output, what it requires, and its template, a line per row](/images/markdown-preview-settings-entry.png)
+
+| Field | What it is |
+|---|---|
+| `command`, `args` | The program and its arguments. An empty command turns the tool off. |
+| `then` | A second command and its arguments, run once the first succeeds: TeX writes a PDF, then `pdftocairo` turns it into a PNG. |
+| `output` | `text` (or empty): the tool prints the drawing. `png`: it writes the drawing to `{out}`, shown as a picture. `kitty`: it prints kitty graphics (for images). `check`: it checks the block, which stays code, with what it printed and a verdict under it (see [Checks](#checks)). |
+| `server` | For a `check` tool: the command is a language server (LSP on stdin and stdout), started once and kept running. Each block is a document sent to it as it changes, and the problems and messages it reports are what shows under the block. `"lsp"`: a server that gives a document's diagnostics on request (LSP pull diagnostics); one that doesn't offer them can't be used. `"lean"`: Lean's server, asked with its `textDocument/waitForDiagnostics`. A check ends when the server says the document's diagnostics are complete. For a `png` tool, `"lilypond"`: the command is LilyPond's Scheme sandbox (`lilypond … scheme-sandbox`), started once and kept running, the options before `scheme-sandbox` giving the output its form (`--png -dcrop`). Each drawing compiles `{file}` in it, and the cropped PNG it writes is the picture. A drawing ends when the session says it has. |
+| `translate` | `"abc"`: the block is ABC notation, and the tool is given it translated to LilyPond. `{selection}` still marks what the cursors are on. |
+| `requires` | What the terminal must do for the tool to be used. `pixels`: pictures are drawn in pixels (kitty graphics or sixel), not half blocks. Where a requirement isn't met, the language's next tool is used. |
+| `template` | The text the tool is given, a line per row, with `{source}` standing for the block's text. A TeX preamble around a formula, say. |
+
+The arguments, `then` and the template can use these placeholders:
 
 | Placeholder | Replaced with |
 |---|---|
-| `{file}` | a temporary file holding the block's text, named with the language as its extension (`fresh-md-….mermaid`) |
-| `{source}` | the block's text itself |
-| `{width}` | the number of columns available inside the frame |
+| `{file}` | a file holding the block's text (its template filled in), named with the language as its extension, in a directory of the run's own |
+| `{source}` | in a template, the block's text; in an argument, what `{file}` holds (the template filled in, where there is one) |
+| `{width}` | the number of columns available |
 | `{lang}` | the block's language, as written after the fence |
-| `{height}` | for the `image` entry: the rows the picture may take (`{file}` is then the image itself) |
-| `{out}` | for an entry with `"output": "png"`: the PNG file the command writes its drawing to ([below](#pictures-from-a-renderer)) |
+| `{out}`, `{dir}`, `{name}` | for a `png` tool: the PNG to write, the directory the tool runs in, and the run's own name, after which `{file}` and `{out}` are named (`{out}` is `{name}.png`). `{file}` and `{out}` are names in `{dir}`. Each run has a new directory and name, removed when it is done, so a tool that writes other files, as TeX does, can name them with `{name}` (TeX's `-jobname={name}`, then `{name}.pdf`). |
+| `{height}` | for an `image` tool: the rows the picture may take (`{file}` is then the image itself) |
+| `{theme_fg}`, `{theme_bg}` | the theme's text and background colors, as six hex digits (`F8F8F2`) |
+| `{prelude}` | in a Typst document, its own definitions (see [Typst](#typst)); empty elsewhere |
+| `{theme_mark}` | the theme's keyword color, which stands out from its text in every built-in theme, as six hex digits |
+| `{selection}` | in a template, what the cursors of the pane with the keyboard are on in the block: each selection, or the word a cursor is in. Each is `line char line char`, where it starts and where it ends (left out), in the text the tool is given: lines from 1, characters from 0. Empty when none is. A picture whose template uses it is drawn again as those cursors move. Put it on a line before `{source}`. |
 
-To add a language, use **[+] Add new** under Renderers and give it the language name as written after the fence (for example `dot`); to stop drawing one, delete its row or clear its command.
+Changing these settings:
+- **Add a language:** use **[+] Add new** under Renderer Languages, give it the language name as written after the fence (for example `dot`), and list its tools.
+- **Show a language as code:** empty its list.
+- **Prefer text over a picture:** put the text tool first, such as `utftex, tex-math` for `latex`.
+- **Go back to a built-in entry:** open it and press **[ Reset ]**, which a built-in entry shows in place of Delete once it differs from the built-in, then **Save**. A single field has its own **[Reset]** beside it. To drop all your entries of a setting at once, remove `renderer_tools` or `renderer_languages` from your `config.json`.
+- **What you change applies over the built-in entries, by name.** An edited `tex-math` replaces that tool, and the other built-in tools stay listed. New built-in tools and languages reach you even after you have changed others.
 
 ::: details Show JSON
-In `config.json` the setting is `plugins.markdown_compose.settings.renderers`, a map from language to `command` and `args`. These are the defaults:
+In `config.json` the settings are `plugins.markdown_compose.settings.renderer_languages` and `renderer_tools`. Entries there are read over the built-in ones, so set only what you change.
+
+Draw Graphviz ` ```dot ` blocks too, as text with [`graph-easy`](https://metacpan.org/pod/Graph::Easy), or as a picture with Graphviz where the terminal draws pixels:
 
 ```json
 {
   "plugins": {
     "markdown_compose": {
       "settings": {
-        "renderers": {
-          "mermaid": { "command": "termaid", "args": ["{file}", "--width", "{width}"] },
-          "math":    { "command": "utftex",  "args": ["--line-width", "{width}", "--", "{source}"] },
-          "latex":   { "command": "utftex",  "args": ["--line-width", "{width}", "--", "{source}"] },
-          "katex":   { "command": "utftex",  "args": ["--line-width", "{width}", "--", "{source}"] },
-          "image":   { "command": "kitten",  "args": ["icat", "--place", "{width}x{height}@0x0", "--align", "left", "--transfer-mode=stream", "--stdin=no", "{file}"] }
+        "renderer_tools": {
+          "graphviz":   { "command": "dot", "args": ["-Tpng", "-Gdpi=150", "-o", "{out}", "{file}"], "output": "png", "requires": ["pixels"] },
+          "graph-easy": { "command": "graph-easy", "args": ["--as=boxart", "{file}"] }
+        },
+        "renderer_languages": {
+          "dot": { "tools": ["graphviz", "graph-easy"] }
         }
       }
     }
@@ -126,50 +247,57 @@ In `config.json` the setting is `plugins.markdown_compose.settings.renderers`, a
 }
 ```
 
-A map set in `config.json` replaces the defaults as a whole, so list every language you want drawn. Some changes, each shown as the `renderers` value:
-
-Draw Graphviz ` ```dot ` blocks too, with [`graph-easy`](https://metacpan.org/pod/Graph::Easy):
+Use [`mmaid`](https://github.com/aaronsb/mmaid-go) for Mermaid instead, and stop drawing math:
 
 ```json
-"renderers": {
-  "mermaid": { "command": "termaid", "args": ["{file}", "--width", "{width}"] },
-  "math":    { "command": "utftex",  "args": ["--line-width", "{width}", "--", "{source}"] },
-  "dot":     { "command": "graph-easy", "args": ["--as=boxart", "{file}"] }
-}
+"renderer_tools":     { "mmaid": { "command": "mmaid", "args": ["{file}"] } },
+"renderer_languages": { "mermaid": { "tools": ["mmaid"] }, "math": { "tools": [] } }
 ```
 
-Use [`mmaid`](https://github.com/aaronsb/mmaid-go) for Mermaid instead, and stop drawing math (an empty command shows that language as code):
-
-```json
-"renderers": {
-  "mermaid": { "command": "mmaid", "args": ["{file}"] },
-  "math":    { "command": "", "args": [] }
-}
-```
+The setting older versions used, `renderers` (a command per language), is still read as it was:
+- An entry there is its language's only tool, unless `renderer_languages` lists other tools for the language.
+- A language it drew by default (`mermaid`, `math`, `latex`, `katex`, `image`) that your map leaves out stays off, as it did when that map replaced the defaults.
+- A `png` entry is given `{file}` and `{out}` as whole paths and runs where Fresh runs, as before, rather than in `{dir}`.
 :::
 
-A command not on your `PATH` can be given by its full path, e.g. `"command": "/opt/tools/bin/utftex"`. Put `--` before `{source}` when the tool takes options, as the defaults do, so a formula starting with `-` is not read as one.
+A command not on your `PATH` can be given by its full path, e.g. `"command": "/opt/tools/bin/utftex"`. Put `--` before `{source}` when the tool takes options, as the built-in ones do, so a formula starting with `-` is not read as one.
 
-Any program that prints its drawing as text works, in colour too: the colours a command prints with ANSI escape codes (`delta`, `bat --color=always`, `chafa`) are drawn, and its other escape codes are dropped. A row of a drawing that falls on a blank line inside the block is drawn in the frame's colour. `mmaid` covers 31 Mermaid diagram types, but has no width option, so a pie chart can run wider than the page.
+Any program that prints its drawing as text works, in colour too. The colours a command prints with ANSI escape codes (`delta`, `bat --color=always`, `chafa`) are drawn, and its other escape codes are dropped. A row of a drawing that falls on a blank line inside the block is drawn in the frame's colour. `mmaid` covers 31 Mermaid diagram types, but has no width option, so a pie chart can run wider than the page.
 
-### Pictures from a renderer
+A picture's pixels are drawn one for one at your terminal's cell size, so a drawing made for a larger font looks larger. Size a tool's output (a TeX `-r` resolution, Typst `--ppi`, Graphviz `-Gdpi`) to the text around it.
 
-A renderer can draw a fenced code block as a picture instead of text: give its entry `"output": "png"` and have the command write a PNG to `{out}`. Only fenced blocks are drawn this way; `$…$` and `$$` math stay as written under a `math` renderer set to `"png"`. The picture takes the block's place, at its own size when it fits the page and scaled down when it doesn't (at most 24 rows tall); put the cursor in the block to edit its source, and the picture comes back when the cursor leaves. Fresh reads the file itself, so no image program is involved (**External Image Programs** can stay off), and it is shown as kitty graphics, sixel or colored half blocks, whichever your terminal can display. When a block changes it is drawn again, one run at a time per block with the latest source next (so typing doesn't start a run per key), and its previous picture stays up until the new one is drawn, and stays if the command fails on the new source (as it will on a half-typed line in dual mode's source pane); a block the command has never drawn is shown as code. The web client shows these blocks as code blocks.
+## Typst
 
-For example, typeset ` ```latex ` blocks with TeX and ` ```tikz ` blocks as TikZ pictures, with a script that runs `pdflatex` and converts the page with `pdftocairo -png -transp`:
+Compose mode, dual mode and the contents panel read Typst documents (`.typ`) too, with the same commands and settings as Markdown. Compose lays out what Typst writes as markup:
+- `=` headings; `-`, `+` and `1.` items, and `/ Term: description` terms;
+- `*strong*`, `_emphasis_`, `` `raw` ``, `#strong[…]`, `#emph[…]` and `#strike[…]`;
+- `#link("url")[text]` shows its text; labels (`<intro>`) are hidden, and references (`@intro`) read as links;
+- `--`, `---`, `...` and `~` are shown as the dashes, ellipsis and space they make; a `//` comment ending a line is hidden (a comment on lines of its own is shown as written);
+- a `\` ending a line is a hard break; `#line(length: 100%)` on its own line is a rule; `#image("path")` on its own line is an [image](#images);
+- ```` ```lang ```` raw blocks are framed and highlighted in their language, like Markdown's fenced code.
 
-```json
-"renderers": {
-  "latex": { "command": "texpic", "args": ["math", "{file}", "{out}"], "output": "png" },
-  "tikz":  { "command": "texpic", "args": ["tikz", "{file}", "{out}"], "output": "png" }
-}
-```
+Typst's code is shown as written: statements such as `#set text(…)` and `#let x = …`, a call alone on its line (with a label after it, `#figure(…) <fig:a>`, or the content of a call that draws, `#rect(…)[…]`), comments on lines of their own, and every line of a call or formula that runs over several lines. A `+` item keeps its sign, since Typst numbers it when it typesets the document.
 
-The PNG's pixels are drawn one for one at your terminal's cell size, so a drawing made for a larger font looks larger: size its output (a TeX `-r` resolution, Graphviz `-Gdpi`) to the text around it.
+With [Typst](https://github.com/typst/typst) installed, the `typst` program draws two kinds of block in their place, as [pictures](#pictures):
+- a call that makes a picture: `#figure(…)`, `#table(…)`, `#grid(…)` or a shape (`#rect`, `#circle`, …) on a line of its own, or any call whose arguments run over several lines, except those that lay out the page (`#outline`, `#pagebreak`, `#place`, …). The `typst` language's tools draw these. Nothing in a comment is drawn.
+- a formula on lines of its own, `$ … $`. The `typst-math` language's tools draw these. The built-in `typst-math` tool requires `pixels`, since a formula can't be read in half blocks, so in a terminal without kitty graphics or sixel formulas are shown as written. Inline formulas are shown as written, without their `$`.
+
+A block is drawn alone, so the tool is given the document's own definitions as `{prelude}`: its `#let`, `#set` and `#show` statements, those that start a line (not indented, not in a raw block or a comment). A prelude that doesn't compile would stop every block from being drawn, so left out are:
+- imports, so drawing a block never fetches a package. After a wildcard import (`#import "x.typ": *`), which can bind any name, only `#set` rules written with Typst's own names are kept;
+- statements that read a file (`read`, `json`, `image`, …), since the tool runs in a directory of its own;
+- `#set page(…)` (the tool sizes the page to the drawing) and `#show: …` templates, which would put a title page around a formula;
+- a statement whose brackets are still open at the next blank line or statement, such as one being typed;
+- every statement that uses a name one left out binds (an imported name, or an indented `#let`'s), and every one that uses a name *those* bind, and so on.
+
+The prelude also numbers the block as the document does: it sets Typst's counters to what comes before the block and is numbered there. That covers figures of each kind (`image`, `table`, `raw`, or a `kind:` given as a string), and the display equations and headings that come after a `#set` numbering them. The third figure is drawn as Figure 3, not Figure 1. Counting is read from the text, so it does not see figures that a function of the document's own makes, figures made in a loop, or a numbering that a template sets. Figures whose `kind:` is a name the document defines get no counter.
+
+The prelude is gathered when the document is first shown and again once typing pauses; its blocks are drawn once it is known.
+
+A block that doesn't compile alone, such as one using a package, is shown as written.
 
 ## Contents Panel
 
-The `markdown_toc` plugin adds a **Contents** section to the sidebar, under the file explorer, listing the headings of the active Markdown file as a tree — one row per heading, indented by level, with the `#` markers stripped. Headings inside fenced code blocks are not listed. The section belongs to the file it lists: it shows while that file is the active one in its window, waits out of sight while another file or workspace is active, and goes away when the file closes — another workspace's outline never appears in yours. "Markdown: Toggle Table of Contents" opens or closes it by hand, showing the sidebar if it was hidden; "Markdown: Focus Contents" shows it and moves the keyboard into it, and `Alt+Shift+N` / `Alt+Shift+P` cycle the keyboard through the sidebar's sections from anywhere.
+The `markdown_toc` plugin adds a **Contents** section to the sidebar, under the file explorer, listing the headings of the active Markdown or Typst file as a tree — one row per heading, indented by level, with the `#` markers (Typst's `=`) stripped. Headings inside fenced code blocks are not listed, nor, in Typst, inside raw blocks, comments or formulas. The section belongs to the file it lists: it shows while that file is the active one in its window, waits out of sight while another file or workspace is active, and goes away when the file closes — another workspace's outline never appears in yours. "Markdown: Toggle Table of Contents" opens or closes it by hand, showing the sidebar if it was hidden; "Markdown: Focus Contents" shows it and moves the keyboard into it, and `Alt+Shift+N` / `Alt+Shift+P` cycle the keyboard through the sidebar's sections from anywhere.
 
 - The highlighted row is the heading whose section contains the cursor. When the pane showing the file does not have the keyboard (you are in the file explorer or a sidebar section, or reading the file in another split), the row follows the top of the viewport instead. "Markdown: Contents — Follow Cursor/Scroll" pins one or the other for the session.
 - Click a row to put the cursor on that heading and centre it in the pane; focus stays in the sidebar. Press Enter on a row to jump and move focus to the pane. Up/Down browse the rows, Left/Right fold and unfold them.

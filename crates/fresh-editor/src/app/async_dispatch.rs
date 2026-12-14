@@ -1027,6 +1027,7 @@ impl Editor {
                 exit_code,
             } => {
                 self.background_process_handles.remove(&process_id);
+                self.background_process_stdin.remove(&process_id);
                 let result = fresh_core::api::BackgroundProcessResult {
                     process_id,
                     exit_code,

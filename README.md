@@ -103,7 +103,7 @@ Or, pick your preferred method:
 | Gentoo | [GURU](#gentoo-guru) |
 | Solus | [eopkg](#solus-eopkg) |
 | Linux (sandboxed / portable) | [AppImage](#appimage), [Flatpak](#flatpak) |
-| Desktop app (Windows, macOS, Linux) | [Fresh Desktop](#fresh-desktop) |
+| Desktop app (Windows, macOS, Linux) | [Native GUI app](#native-gui-app) |
 | All platforms | [Pre-built binaries](#pre-built-binaries) |
 | npm | [npm / npx](#npm) |
 | Rust users (Fast) | [cargo-binstall](#using-cargo-binstall) |
@@ -172,10 +172,11 @@ brew install fresh-editor
 winget install fresh-editor
 ```
 
-Alternatively, Windows users can use [npm](#npm), or download
-`fresh-gui-<target>.zip` from the [releases page](https://github.com/sinelaw/fresh/releases):
-opened from Explorer it runs in its own window, and typing `fresh-gui` in cmd or
-PowerShell runs it in the console.
+Alternatively, Windows users can use [npm](#npm), or install the
+[native GUI app](#native-gui-app) (`fresh-gui-VERSION-x86_64-setup.exe`).
+For a portable copy with no installer, download `fresh-gui-<target>.zip` from
+the [releases page](https://github.com/sinelaw/fresh/releases). It always
+opens in its own window, from Explorer or a shell alike.
 
 ### Arch Linux ([AUR](https://aur.archlinux.org/packages/fresh-editor-bin))
 
@@ -293,32 +294,78 @@ flatpak run io.github.sinelaw.fresh
 
 See [crates/fresh-editor/flatpak/README.md](crates/fresh-editor/flatpak/README.md) for building from source.
 
+### Native GUI app
+
+Fresh in its own window, with GPU rendering and native menus: the same editor,
+nothing else to install. It is its own program, `fresh-gui`, and its own
+package on every platform, so it installs next to the terminal editor
+(`fresh`) or without it.
+
+With a package manager, which also keeps it up to date:
+
+```bash
+winget install sinelaw.fresh-gui                 # Windows
+brew install --cask sinelaw/fresh/fresh-gui      # macOS
+sudo apt install ./fresh-gui_VERSION-1_amd64.deb  # Debian/Ubuntu (from the releases page)
+sudo dnf install ./fresh-gui-VERSION-1.x86_64.rpm # Fedora/RHEL (from the releases page)
+yay -S fresh-gui-bin                             # Arch Linux (or fresh-gui, built from source)
+flatpak install fresh-gui-VERSION-x86_64.flatpak # Flatpak (io.github.sinelaw.fresh.gui)
+```
+
+Then open **Fresh GUI** from your application menu, or run `fresh-gui`.
+`fresh-gui` always opens a window, even typed in a terminal; `fresh-gui
+--no-gui` runs the terminal editor instead (on Windows, in a console window of
+its own). In a terminal, the terminal edition `fresh` is usually what you want.
+
+Or download it for your platform from the
+[releases page](https://github.com/sinelaw/fresh/releases):
+
+| Platform | File |
+|----------|------|
+| Windows (x64) | `fresh-gui-VERSION-x86_64-setup.exe` |
+| macOS (Intel and Apple Silicon) | `fresh-gui-VERSION-universal.dmg` |
+| Linux (x86_64 / arm64) | `fresh-gui-VERSION-x86_64.AppImage` / `fresh-gui-VERSION-aarch64.AppImage` |
+| Linux packages | `fresh-gui_VERSION-1_amd64.deb` / `_arm64.deb`, `fresh-gui-VERSION-1.x86_64.rpm` / `.aarch64.rpm` |
+
+- **Windows:** run the installer. It installs for your user only, with no
+  administrator prompt (the first page offers an all-users install instead).
+  It adds Fresh to the Start Menu, can add `fresh-gui` to `PATH` and "Open with
+  Fresh" to Explorer's right-click menu, and installs updates in place.
+  Uninstall it from **Settings → Apps**. Silent install:
+  `fresh-gui-VERSION-x86_64-setup.exe /VERYSILENT /CURRENTUSER`.
+- **macOS:** open the `.dmg` and drag **Fresh** onto **Applications**. With
+  the cask, `fresh-gui` also opens it from a terminal.
+- **Linux:** `chmod +x fresh-gui-*.AppImage`, then run it.
+
+On macOS, a signed release updates itself: when a new version is out, Fresh
+offers it, checks that the download is signed by the same developer and
+notarized by Apple, and replaces Fresh.app in place (installed with the cask
+too). Elsewhere, update by installing
+a newer release over the old one, or with your package manager. If macOS says Fresh
+"cannot be opened because Apple cannot check it", or Windows SmartScreen says
+it "protected your PC", the build you downloaded is not code-signed. On macOS,
+allow it under **System Settings → Privacy & Security → Open Anyway**. On
+Windows, choose **More info → Run anyway**.
+
 ### Fresh Desktop
 
 A standalone desktop application: Fresh in its own window, with the editor
 bundled inside, so there is nothing else to install and no browser or terminal
-to open. Download it from the [releases page](https://github.com/sinelaw/fresh/releases):
-
-| Platform | File |
-|----------|------|
-| Windows (x64) | `fresh-desktop-VERSION-windows-x64-setup.exe` |
-| macOS (Intel and Apple Silicon) | `fresh-desktop-VERSION-macos-universal.dmg` |
-| Linux (x86_64) | `fresh-desktop-VERSION-linux-x86_64.AppImage` |
-
-It opens your home directory, or the folder or files you open it with, and
-remembers each project's session like the terminal edition does. The builds
-are not signed with a developer certificate yet. On macOS, the first launch is
-refused; allow it under **System Settings → Privacy & Security → Open Anyway**
-(or run `xattr -dr com.apple.quarantine "/Applications/Fresh Desktop.app"`).
-On Windows, choose **More info → Run anyway** in the SmartScreen prompt.
-Update by installing a newer release.
-To build it from source instead (needs Rust and Node.js), run this from a
-checkout. It builds this platform's package (an AppImage on Linux, a `.dmg` on
-macOS, an installer on Windows) into `desktop/dist/`:
+to open. It is not published with releases; build it from source (needs Rust
+and Node.js) by running this from a checkout. It builds this platform's package
+(an AppImage on Linux, a `.dmg` on macOS, an installer on Windows) into
+`desktop/dist/`:
 
 ```bash
 node desktop/scripts/package.js
 ```
+
+It opens your home directory, or the folder or files you open it with, and
+remembers each project's session like the terminal edition does. The package is
+not signed with a developer certificate. On macOS, the first launch may be
+refused; allow it under **System Settings → Privacy & Security → Open Anyway**
+(or run `xattr -dr com.apple.quarantine "/Applications/Fresh Desktop.app"`).
+On Windows, choose **More info → Run anyway** in the SmartScreen prompt.
 
 See [desktop/README.md](desktop/README.md) for details.
 
@@ -403,6 +450,8 @@ cd fresh
 cargo build --release
 ./target/release/fresh [file]
 ```
+
+To run the GUI (native window) build from source: `cargo run --release -p fresh-editor --features gui -- --gui [file]`
 
 ## Documentation
 

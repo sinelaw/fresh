@@ -763,6 +763,9 @@ fn parse_animation_kind(
 struct CommandSender {
     channel: mpsc::Sender<PluginCommand>,
     batch: Rc<RefCell<Option<Vec<PluginCommand>>>>,
+    /// Something went to the editor since `QuickJsBackend::wake_editor_if_sent`
+    /// last looked.
+    sent: Rc<std::cell::Cell<bool>>,
 }
 
 impl CommandSender {
@@ -774,7 +777,10 @@ impl CommandSender {
                 batch.push(command);
                 Ok(())
             }
-            None => self.channel.send(command),
+            None => {
+                self.sent.set(true);
+                self.channel.send(command)
+            }
         }
     }
 
@@ -794,6 +800,9 @@ impl CommandSender {
         let Some(mut commands) = self.batch.borrow_mut().take() else {
             return;
         };
+        if !commands.is_empty() {
+            self.sent.set(true);
+        }
         let _ = match commands.len() {
             0 => Ok(()),
             1 => self.channel.send(commands.remove(0)),
@@ -1814,6 +1823,54 @@ impl JsEditorApi {
             .map_err(|e| fresh_js::Error::new_from_js_message("serialize", "", &e.to_string()))
     }
 
+    #[plugin_api(section = "Splits")]
+    /// A split's text area exactly as it is on screen: every cell of every
+    /// row, gutter included, with its character and colours, plus the
+    /// buffer byte each row starts at.
+    ///
+    /// This is the editor's own drawing, after line wrapping, folding, tab
+    /// expansion, horizontal scrolling, concealment and the theme, so a
+    /// plugin that wants to copy or animate what the user sees never has to
+    /// re-create any of that. The promise resolves after the next frame is
+    /// drawn, so a command run from the command palette gets the pane
+    /// without the palette over it; it waits for as long as the editor does
+    /// not draw. It is the whole picture on screen at that moment: a popup
+    /// or hover on top of the split, the dimming of other splits while a
+    /// terminal has the keyboard, and the frames of a tab-switch slide are
+    /// all part of it.
+    ///
+    /// Meant for an occasional snapshot (when a command starts), not for
+    /// every frame: each call describes every cell of the split.
+    ///
+    /// Resolves to `null` when the split is not drawn in the active window
+    /// (hidden behind a maximized split), or not drawn as buffer text (a
+    /// side-by-side diff view, or a widget panel a plugin draws). A buffer
+    /// group's panels are drawn as text and are answered; with no `splitId`,
+    /// the focused panel is the one read.
+    ///
+    /// @param splitId - The split to read; omitted or `null` reads the active split (in a focused buffer group, its focused panel)
+    #[plugin_api(
+        async_promise,
+        js_name = "getRenderedRows",
+        ts_return = "RenderedPane | null"
+    )]
+    #[qjs(rename = "_getRenderedRowsStart")]
+    pub fn get_rendered_rows_start<'js>(
+        &self,
+        _ctx: fresh_js::Ctx<'js>,
+        split_id: fresh_js::function::Opt<Option<u32>>,
+    ) -> fresh_js::Result<u64> {
+        let id = self.alloc_request_id();
+        let split_id = split_id.0.flatten().map(|s| SplitId(s as usize));
+        let _ = self
+            .command_sender
+            .send(PluginCommand::RequestRenderedRows {
+                split_id,
+                request_id: id,
+            });
+        Ok(id)
+    }
+
     #[plugin_api(section = "Windows")]
     /// Total terminal dimensions in cells. Unlike `getViewport()`
     /// (which reports the active split, shrunk by any vertical
@@ -1834,6 +1891,19 @@ impl JsEditorApi {
         };
         fresh_js::serde::to_value(ctx, size)
             .map_err(|e| fresh_js::Error::new_from_js_message("serialize", "", &e.to_string()))
+    }
+
+    #[plugin_api(section = "Windows")]
+    /// Whether the terminal Fresh runs in shows pictures in pixels (kitty
+    /// graphics, or sixel), rather than as colored half blocks, which give a
+    /// cell two pixels: too few for text or fine lines. A plugin can show
+    /// something else where a picture would not read, such as a text
+    /// rendering of it.
+    pub fn terminal_draws_pixels(&self) -> bool {
+        self.state_snapshot
+            .read()
+            .map(|s| s.terminal_draws_pixels)
+            .unwrap_or(false)
     }
 
     #[plugin_api(section = "Splits")]
@@ -2829,6 +2899,19 @@ impl JsEditorApi {
             .unwrap_or_default()
     }
 
+    #[plugin_api(section = "Environment")]
+    /// Whether the Workspace Trust level is one the user chose (the trust
+    /// dialog or a trust command) rather than one Fresh picked by itself — a
+    /// folder with no project files is trusted silently. A plugin that runs
+    /// a document's own code (not the project's tooling) should wait for a
+    /// chosen `"trusted"`.
+    pub fn workspace_trust_chosen(&self) -> bool {
+        self.state_snapshot
+            .read()
+            .map(|s| s.workspace_trust_chosen)
+            .unwrap_or(false)
+    }
+
     /// Whether an environment is currently active (set via `editor.setEnv`).
     /// Lets the env-manager plugin
     /// reflect activation and re-establish its file watch after the restart
@@ -3679,7 +3762,10 @@ impl JsEditorApi {
     ///
     /// Throws if an option is unknown, a field type is not one of those, or
     /// `default` is not a map of entries whose fields match `value`.
-    /// Returns the current value (user-set if present, otherwise `default`).
+    /// Returns the current value: `default`, with the entries the user set
+    /// read over it by name (an entry of the same name replaces the
+    /// default's; the others are added). `getPluginConfig()` reads the map
+    /// the same way.
     #[plugin_api(ts_return = "Record<string, Record<string, unknown>>")]
     pub fn define_config_map<'js>(
         &self,
@@ -5785,20 +5871,23 @@ impl JsEditorApi {
         id
     }
 
-    /// Read a PNG file as a picture, to show in a buffer with
-    /// `placeProgramImage`, without running a program to draw it: for a
-    /// tool that writes its drawing as a PNG (a formula typeset by TeX, a
-    /// graph laid out by Graphviz).
+    /// Read an image file as a picture, to show in a buffer with
+    /// `placeProgramImage`, without running a program to draw it: an image
+    /// a document shows, or the PNG a tool writes its drawing to (a formula
+    /// typeset by TeX, a graph laid out by Graphviz). Reads PNG, and GIF
+    /// (its first frame), JPEG, WebP and BMP in builds with the
+    /// `image-formats` feature (the default).
     ///
     /// Resolves with a handle to the picture, as `captureProgramImage`'s, and
     /// its size in cells, at most `cols` × `rows`: its own pixel size at the
     /// cell size of the terminal Fresh runs in when that fits, else scaled
     /// down to fit, keeping its aspect. It is drawn as kitty graphics, sixel
     /// or colored half blocks, whichever that terminal can show. Rejects with
-    /// why there is none: the file can't be read, is too large, or is not a
-    /// PNG, or the terminal shows no images (`terminal.graphics`).
+    /// why there is none: the file can't be read, is too large, or is not an
+    /// image of a format read, or the terminal shows no images
+    /// (`terminal.graphics`).
     ///
-    /// @param path - The PNG file, on this computer
+    /// @param path - The image file, on this computer
     /// @param cols - Columns of room for the picture
     /// @param rows - Rows of room for the picture
     #[plugin_api(
@@ -6403,6 +6492,22 @@ impl JsEditorApi {
                     .cloned()
             })
             .unwrap_or_default()
+    }
+
+    #[plugin_api(section = "Dialogs & Widgets")]
+    /// Whether one of this plugin's sidebar sections (`mountSidebarSection`)
+    /// is on screen: the sidebar is showing, the section is open rather than
+    /// collapsed to its header, and its scope is the active window's or
+    /// buffer's. A section can be mounted and still out of sight — the
+    /// sidebar hidden — so a command that toggles one asks this before
+    /// taking it away: there, the user wants it shown (`floatingPanelControl`
+    /// `"reveal"`). `false` for a panel that is not a mounted section.
+    pub fn is_sidebar_section_shown(&self, panel_id: u32) -> bool {
+        self.state_snapshot.read().ok().is_some_and(|s| {
+            s.sidebar_sections_shown
+                .get(&self.plugin_name)
+                .is_some_and(|ids| ids.contains(&(panel_id as u64)))
+        })
     }
 
     #[plugin_api(section = "Modes & Keybindings")]
@@ -10065,7 +10170,9 @@ impl JsEditorApi {
     ///
     /// @param command - Program name (searched in PATH) or absolute path
     /// @param args - Command arguments (each array element is one argument)
-    /// @param cwd - Working directory; omit it to use the editor's working directory
+    /// @param cwd - Working directory; omit it (or pass "") to use the editor's working directory
+    /// @param stdin - Give the process a stdin to write to with `writeProcessStdin`, for a
+    /// server that reads requests (a language server); otherwise it reads nothing
     #[plugin_api(
         async_thenable,
         js_name = "spawnBackgroundProcess",
@@ -10078,6 +10185,7 @@ impl JsEditorApi {
         command: String,
         args: Vec<String>,
         cwd: fresh_js::function::Opt<String>,
+        stdin: fresh_js::function::Opt<bool>,
     ) -> u64 {
         let id = self.alloc_request_id();
         // Use id as process_id for simplicity
@@ -10097,6 +10205,7 @@ impl JsEditorApi {
                 command,
                 args,
                 cwd: cwd.0.filter(|s| !s.is_empty()),
+                stdin: stdin.0.unwrap_or(false),
                 callback_id: JsCallbackId::new(id),
             });
         id
@@ -10107,6 +10216,19 @@ impl JsEditorApi {
         forget_background_process(&self.plugin_tracked_state, process_id);
         self.command_sender
             .send(PluginCommand::KillBackgroundProcess { process_id })
+            .is_ok()
+    }
+
+    /// Write `data` to the stdin of a background process spawned with
+    /// `stdin` set, in the order written. Returns false when it could not be
+    /// queued; data for a process without a stdin, or one that has exited, is
+    /// dropped.
+    ///
+    /// @param processId - `processId` of a spawnBackgroundProcess handle
+    /// @param data - Text to write, as UTF-8
+    pub fn write_process_stdin(&self, process_id: u64, data: String) -> bool {
+        self.command_sender
+            .send(PluginCommand::WriteBackgroundProcessStdin { process_id, data })
             .is_ok()
     }
 
@@ -11222,6 +11344,7 @@ impl QuickJsBackend {
             command_sender: CommandSender {
                 channel: command_sender,
                 batch: Rc::new(RefCell::new(None)),
+                sent: Rc::new(std::cell::Cell::new(false)),
             },
             pending_responses,
             next_request_id,
@@ -12153,6 +12276,15 @@ impl QuickJsBackend {
     }
 
     /// Poll the event loop once to run any pending microtasks
+    /// Wake the editor if commands went to it since the last call, so it
+    /// carries them out now: once per turn of the plugin thread, not per
+    /// command.
+    pub fn wake_editor_if_sent(&self) {
+        if self.command_sender.sent.replace(false) {
+            self.services.wake_editor();
+        }
+    }
+
     pub fn poll_event_loop_once(&mut self) -> bool {
         let mut had_work = false;
 

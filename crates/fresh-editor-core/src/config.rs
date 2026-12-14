@@ -1282,7 +1282,8 @@ pub struct EditorConfig {
     pub show_horizontal_scrollbar: bool,
 
     /// Show vim-style `~` markers on empty lines past the end of the file.
-    /// Default: true
+    /// The theme can also turn them off (`chrome.show_tilde`); most built-in
+    /// themes do. Default: true
     #[serde(default = "default_true")]
     #[schemars(extend("x-section" = "Display"))]
     pub show_tilde: bool,
@@ -1349,10 +1350,12 @@ pub struct EditorConfig {
     pub rainbow_indentation: bool,
 
     /// Draw images in buffers with an external program that shows pictures
-    /// in kitty (by default `kitten icat`): an image on a line of its own in
-    /// Markdown compose view, and an image file opened as its picture. Off:
-    /// no program is run, the Markdown line names the image, and image files
-    /// open as their bytes. Images that programs in terminals show are not
+    /// in kitty (by default `kitten icat`) where the editor can't read them
+    /// itself (it reads PNG, GIF, JPEG, WebP and BMP, which need no
+    /// program): an image on a line of its own in Markdown compose view, and
+    /// an image file opened as its picture. Off: no program is run, the
+    /// Markdown line names an image it can't read, and such image files open
+    /// as their bytes. Images that programs in terminals show are not
     /// affected (`terminal.kitty_graphics`). Off by default: it runs a
     /// program on files a document points to. Default: false
     #[serde(default)]
@@ -2394,7 +2397,8 @@ pub struct TerminalConfig {
     /// How images that programs show with the kitty graphics protocol are
     /// drawn. `auto` (default) picks by terminal: kitty graphics in kitty,
     /// Ghostty and WezTerm, sixel in foot, Windows Terminal, iTerm2 and
-    /// Konsole, half blocks elsewhere.
+    /// Konsole. Any other terminal is asked which of the two it draws, and
+    /// half blocks are used where it draws neither.
     #[serde(default)]
     pub graphics: TerminalGraphics,
 
@@ -6274,6 +6278,34 @@ impl Config {
         );
 
         languages.insert(
+            "lean".to_string(),
+            LanguageConfig {
+                extensions: vec!["lean".to_string()],
+                filenames: vec![],
+                grammar: "Lean".to_string(),
+                comment_prefix: Some("--".to_string()),
+                auto_indent: None,
+                auto_close: None,
+                auto_surround: None,
+                textmate_grammar: None,
+                show_whitespace_tabs: true,
+                line_wrap: None,
+                wrap_column: None,
+                page_view: None,
+                page_width: None,
+                use_tabs: None,
+                tab_size: Some(2), // Lean and Mathlib indent by two spaces
+                formatter: None,
+                format_on_save: false,
+                on_save: vec![],
+                word_characters: None,
+                indentation_guide: None,
+                indent: None,
+                edit_rules: Vec::new(),
+            },
+        );
+
+        languages.insert(
             "fsharp".to_string(),
             LanguageConfig {
                 extensions: vec!["fs".to_string(), "fsi".to_string(), "fsx".to_string()],
@@ -8674,6 +8706,32 @@ impl Config {
                 only_features: None,
                 except_features: None,
                 root_markers: vec!["info.rkt".to_string(), ".git".to_string()],
+            }]),
+        );
+
+        // Lean 4 language server, served by Lake (bundled with every Lean
+        // toolchain; install via elan: https://lean-lang.org/install).
+        // Outside a Lake package it falls back to a plain `lean --server`.
+        lsp.insert(
+            "lean".to_string(),
+            LspLanguageConfig::Multi(vec![LspServerConfig {
+                command: "lake".to_string(),
+                args: Some(vec!["serve".to_string()]),
+                enabled: true,
+                auto_start: false,
+                process_limits: ProcessLimits::default(),
+                initialization_options: None,
+                env: Default::default(),
+                language_id_overrides: Default::default(),
+                name: None,
+                only_features: None,
+                except_features: None,
+                root_markers: vec![
+                    "lakefile.lean".to_string(),
+                    "lakefile.toml".to_string(),
+                    "lean-toolchain".to_string(),
+                    ".git".to_string(),
+                ],
             }]),
         );
 

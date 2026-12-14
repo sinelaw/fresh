@@ -76,12 +76,16 @@ impl NativeMenuBar {
     ///
     /// The caller (`about_to_wait`) is responsible for not calling this
     /// while the menu bar is being tracked.
-    pub fn sync_state(&mut self, context: &MenuContext) {
-        if *context == self.last_context {
+    ///
+    /// The context is asked for only where there is a menu bar to sync:
+    /// building it clones the application's state each time.
+    pub fn sync_state(&mut self, context: impl FnOnce() -> MenuContext) {
+        let context = context();
+        if context == self.last_context {
             return; // Nothing changed.
         }
-        super::macos::menu::sync_tracked_items(context);
-        self.last_context = context.clone();
+        super::macos::menu::sync_tracked_items(&context);
+        self.last_context = context;
     }
 
     /// Poll for a pending menu action.  Returns `None` if the user has not
@@ -113,7 +117,8 @@ impl NativeMenuBar {
 
     pub fn update(&mut self, _menus: &[Menu], _app_name: &str, _context: &MenuContext) {}
 
-    pub fn sync_state(&mut self, _context: &MenuContext) {}
+    /// No menu bar to sync: the context is not built.
+    pub fn sync_state(&mut self, _context: impl FnOnce() -> MenuContext) {}
 
     pub fn poll_action(&self) -> Option<MenuAction> {
         None

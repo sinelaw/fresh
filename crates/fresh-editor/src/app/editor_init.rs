@@ -153,8 +153,18 @@ impl RuntimeSettings {
 }
 
 /// A settings field a plugin declared (`defineConfigX`), as its default
-/// is laid over the config: the plugin, the field and the default.
-pub(crate) type DeclaredDefault = (String, String, serde_json::Value);
+/// is laid over the config: the plugin, the field, the default, and whether
+/// the field is a map (`defineConfigMap`, see [`insert_plugin_setting_default`]).
+pub(crate) type DeclaredDefault = (String, String, serde_json::Value, bool);
+
+/// Whether a declared field's schema is a map's (`defineConfigMap`): an
+/// object of entries by name.
+fn is_map_schema(field_schema: &serde_json::Value) -> bool {
+    field_schema.get("type").and_then(|t| t.as_str()) == Some("object")
+        && field_schema
+            .get("additionalProperties")
+            .is_some_and(|a| a.is_object())
+}
 
 /// The defaults of the fields declared in plugins' accumulated schemas
 /// (`plugin name -> {"properties": {field: {"default": …}}}`).
@@ -168,7 +178,12 @@ pub(crate) fn declared_defaults(
         };
         for (field_name, field_schema) in props {
             if let Some(default) = field_schema.get("default") {
-                out.push((plugin_name.clone(), field_name.clone(), default.clone()));
+                out.push((
+                    plugin_name.clone(),
+                    field_name.clone(),
+                    default.clone(),
+                    is_map_schema(field_schema),
+                ));
             }
         }
     }
@@ -189,8 +204,8 @@ pub(crate) fn lay_session_settings(
     changed_pointers: &[String],
 ) {
     runtime.reapply(config, changed_pointers);
-    for (plugin_name, field_name, default) in defaults {
-        insert_plugin_setting_default(config, plugin_name, field_name, default.clone());
+    for (plugin_name, field_name, default, map) in defaults {
+        insert_plugin_setting_default(config, plugin_name, field_name, default.clone(), *map);
     }
 }
 
@@ -207,19 +222,54 @@ pub(crate) fn with_setting(
 }
 
 /// Set `plugins.<plugin>.settings.<field>` to `default` unless the config
-/// already has a value there.
+/// already has a value there. For a map (`map`), the default's entries the
+/// config's map lacks are added to it by name: a user who changed one entry
+/// still sees and has the others (the Settings UI lists them, and saves only
+/// the entries that differ), and an entry the user removed comes back.
 fn insert_plugin_setting_default(
     config: &mut crate::config::Config,
     plugin_name: &str,
     field_name: &str,
     default: serde_json::Value,
+    map: bool,
 ) {
     let entry = config.plugins.entry(plugin_name.to_string()).or_default();
     if !entry.settings.is_object() {
         entry.settings = serde_json::Value::Object(Default::default());
     }
-    if let serde_json::Value::Object(map) = &mut entry.settings {
-        map.entry(field_name.to_string()).or_insert(default);
+    if let serde_json::Value::Object(settings) = &mut entry.settings {
+        match (settings.get_mut(field_name), default) {
+            (Some(serde_json::Value::Object(have)), serde_json::Value::Object(entries)) if map => {
+                for (name, value) in entries {
+                    have.entry(name).or_insert(value);
+                }
+            }
+            (Some(_), _) => {}
+            (None, default) => {
+                settings.insert(field_name.to_string(), default);
+            }
+        }
+    }
+}
+
+/// Record a plugin a directory load found (`discovered`: its path, and the
+/// enabled state and settings the config had when the load began). A
+/// plugin already in the config keeps the settings it has now: its
+/// `defineConfigX` defaults may have been laid over them while the load ran
+/// (a map's built-in entries among them), and the load's copy predates that.
+fn merge_discovered_plugin(
+    plugins: &mut HashMap<String, fresh_core::config::PluginConfig>,
+    name: String,
+    discovered: fresh_core::config::PluginConfig,
+) {
+    match plugins.get_mut(&name) {
+        Some(have) => {
+            have.path = discovered.path;
+            have.enabled = discovered.enabled;
+        }
+        None => {
+            plugins.insert(name, discovered);
+        }
     }
 }
 
@@ -436,7 +486,7 @@ fn load_startup_plugins(
             // Merge discovered plugins into config
             // discovered_plugins already contains the merged config (saved enabled state + discovered path)
             for (name, plugin_config) in discovered_plugins {
-                config.plugins.insert(name, plugin_config);
+                merge_discovered_plugin(&mut config.plugins, name, plugin_config);
             }
 
             if !errors.is_empty() {
@@ -757,6 +807,10 @@ impl Editor {
             terminal_images: crate::app::terminal_images::ImageCompositor::default(),
             graphics_output: Vec::new(),
             outer_terminal_graphics: false,
+            outer_terminal_env: Vec::new(),
+            graphics_probe: Default::default(),
+            plugins_told_draws_pixels: false,
+            frontend_graphics: false,
             last_framed_window: None,
             config: parts.config,
             config_snapshot_anchor: parts.config_snapshot_anchor,
@@ -821,6 +875,8 @@ impl Editor {
             grammar_build_in_progress: false,
             pending_grammar_callbacks: Vec::new(),
             expanded_menus_cache: crate::view::ui::ExpandedMenusCache::default(),
+            title_bar_want: None,
+            title_bar_kept: None,
             ansi_background: None,
             ansi_background_path: None,
             background_fade: crate::primitives::ansi_background::DEFAULT_BACKGROUND_FADE,
@@ -843,6 +899,7 @@ impl Editor {
             remote_indicator_override: None,
             menus: crate::config::MenuConfig::translated(),
             background_process_handles: HashMap::new(),
+            background_process_stdin: HashMap::new(),
             host_process_handles: HashMap::new(),
             buffer_images: Default::default(),
             skin_values: Default::default(),
@@ -871,6 +928,10 @@ impl Editor {
             last_rendered_frame: None,
             #[cfg(feature = "plugins")]
             plugin_command_backlog: std::collections::VecDeque::new(),
+            #[cfg(feature = "plugins")]
+            pending_rendered_rows: Vec::new(),
+            #[cfg(feature = "plugins")]
+            drawn_text_panes: None,
             #[cfg(feature = "plugins")]
             grep_project_cancel: std::collections::HashMap::new(),
             open_buffer_searches: Vec::new(),
@@ -2401,7 +2462,13 @@ impl Editor {
         // Pre-populate the default for THIS field only.
         if let Some(default) = field_schema.get("default").cloned() {
             let cfg = std::sync::Arc::make_mut(&mut self.config);
-            insert_plugin_setting_default(cfg, &plugin_name, &field_name, default);
+            insert_plugin_setting_default(
+                cfg,
+                &plugin_name,
+                &field_name,
+                default,
+                is_map_schema(&field_schema),
+            );
         }
 
         if let Ok(mut schemas) = self.plugin_schemas.write() {
@@ -2425,7 +2492,7 @@ impl Editor {
         if !discovered_plugins.is_empty() {
             let cfg = std::sync::Arc::make_mut(&mut self.config);
             for (name, plugin_config) in discovered_plugins {
-                cfg.plugins.insert(name, plugin_config);
+                merge_discovered_plugin(&mut cfg.plugins, name, plugin_config);
             }
         }
         if !errors.is_empty() {
@@ -2736,5 +2803,52 @@ mod runtime_settings_tests {
         let mut config = Config::default();
         settings.reapply(&mut config, &[]);
         assert_eq!(config.languages["mylang"].tab_size, Some(3));
+    }
+}
+
+#[cfg(test)]
+mod discovered_plugin_tests {
+    use super::{insert_plugin_setting_default, merge_discovered_plugin};
+    use crate::config::Config;
+    use fresh_core::config::PluginConfig;
+    use serde_json::json;
+
+    /// A map setting the user changed one entry of keeps its built-in
+    /// entries when the plugin's directory load lands after the plugin
+    /// declared the map: the load's copy of the settings predates them.
+    #[test]
+    fn a_directory_load_keeps_the_declared_defaults() {
+        let user = json!({ "tools": { "mine": { "command": "x" } } });
+        let mut config = Config::default();
+        config.plugins.insert(
+            "p".into(),
+            PluginConfig {
+                enabled: true,
+                path: None,
+                settings: user.clone(),
+            },
+        );
+        let snapshot = config.plugins["p"].clone();
+        insert_plugin_setting_default(
+            &mut config,
+            "p",
+            "tools",
+            json!({ "built": { "command": "y" } }),
+            true,
+        );
+        merge_discovered_plugin(
+            &mut config.plugins,
+            "p".into(),
+            PluginConfig {
+                path: Some("/plugins/p.ts".into()),
+                ..snapshot
+            },
+        );
+        let p = &config.plugins["p"];
+        assert_eq!(p.path, Some("/plugins/p.ts".into()));
+        assert_eq!(
+            p.settings["tools"],
+            json!({ "mine": { "command": "x" }, "built": { "command": "y" } })
+        );
     }
 }

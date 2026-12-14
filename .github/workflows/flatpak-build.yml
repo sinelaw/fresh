@@ -98,3 +98,79 @@ jobs:
             || { echo "sandboxed binary did not resolve channel flatpak"; exit 1; }
           echo "$paths" | grep -qE '^provenance: +Authoritative$' \
             || { echo "provenance is not Authoritative — the receipt was not found"; exit 1; }
+
+  # Fresh GUI, its own Flatpak app (io.github.sinelaw.fresh.gui), from the
+  # GUI build's tarball (gui-builds.yml), so the caller needs build-gui.
+  build-flatpak-gui:
+    runs-on: ubuntu-latest
+    container:
+      image: ghcr.io/flathub-infra/flatpak-github-actions:freedesktop-24.08
+      options: --privileged
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Download pre-built GUI binary
+        uses: actions/download-artifact@v7
+        with:
+          name: artifacts-gui-x86_64-unknown-linux-gnu
+          path: artifacts/
+
+      - name: Extract pre-built GUI binary
+        run: |
+          # The manifest expects it at crates/fresh-editor/target/release/.
+          mkdir -p crates/fresh-editor/target/release
+          cd artifacts
+          tar -xJf fresh-gui-x86_64-unknown-linux-gnu.tar.xz
+          cp fresh-gui-x86_64-unknown-linux-gnu/fresh-gui ../crates/fresh-editor/target/release/
+          ls -lh ../crates/fresh-editor/target/release/fresh-gui
+
+      - name: Update metainfo version
+        run: |
+          VERSION="${{ inputs.version }}"
+          DATE=$(date +%Y-%m-%d)
+          sed -i "s/<release version=\"[^\"]*\"/<release version=\"$VERSION\"/" crates/fresh-editor/flatpak/io.github.sinelaw.fresh.gui.metainfo.xml
+          sed -i "s/date=\"[^\"]*\"/date=\"$DATE\"/" crates/fresh-editor/flatpak/io.github.sinelaw.fresh.gui.metainfo.xml
+
+      - name: Copy icons and install-receipt script into Flatpak source tree
+        run: |
+          # See build-flatpak: the manifest's source root is crates/fresh-editor.
+          mkdir -p crates/fresh-editor/docs/icons/linux crates/fresh-editor/scripts
+          cp -r docs/icons/linux/hicolor crates/fresh-editor/docs/icons/linux/
+          cp scripts/write-install-receipt.sh crates/fresh-editor/scripts/
+
+      - name: Build Flatpak
+        uses: flatpak/flatpak-github-actions/flatpak-builder@79327416609af08178ad73b352877e51450790b3 # v6
+        with:
+          manifest-path: crates/fresh-editor/flatpak/io.github.sinelaw.fresh.gui.yml
+          bundle: fresh-gui-${{ inputs.version }}-x86_64.flatpak
+          upload-artifact: false
+
+      - name: Generate checksum
+        run: |
+          VERSION="${{ inputs.version }}"
+          sha256sum fresh-gui-${VERSION}-x86_64.flatpak > fresh-gui-${VERSION}-x86_64.flatpak.sha256
+
+      - name: Upload Flatpak bundle
+        uses: actions/upload-artifact@v6
+        with:
+          name: artifacts-flatpak-gui
+          path: |
+            fresh-gui-*.flatpak
+            fresh-gui-*.flatpak.sha256
+
+      - name: Test Flatpak installation
+        run: |
+          VERSION="${{ inputs.version }}"
+          flatpak install --user -y fresh-gui-${VERSION}-x86_64.flatpak
+          # No display here: `--version` and `--cmd` run in the terminal.
+          flatpak run io.github.sinelaw.fresh.gui --version
+          paths=$(flatpak run io.github.sinelaw.fresh.gui --cmd config paths) \
+            || { echo "config paths failed inside the sandbox"; exit 1; }
+          echo "$paths"
+          echo "$paths" | grep -qE '^install channel: +.*\(flatpak\)$' \
+            || { echo "sandboxed fresh-gui did not resolve channel flatpak"; exit 1; }
+          echo "$paths" | grep -qE '^provenance: +Authoritative$' \
+            || { echo "provenance is not Authoritative — the receipt was not found"; exit 1; }
+          # Its exported launcher is named after its own app id.
+          test -f ~/.local/share/flatpak/exports/share/applications/io.github.sinelaw.fresh.gui.desktop \
+            || { echo "the Fresh GUI launcher was not exported"; exit 1; }

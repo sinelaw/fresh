@@ -606,6 +606,8 @@ function commandHandle(started, as) {
  *   chooseWindow: () => Promise<WindowId>,
  *   announceActive: () => Undefined,
  *   authorityLabel: () => String,
+ *   trustLevel: () => String,
+ *   trustChosen: () => Boolean,
  *   workspaces: () => WorkspaceEntry[],
  *   workspaceOpened: (WorkspaceEntry) => Undefined,
  *   runInTerminal: (String | Null, String | Null, String | Null) => Promise<Number>,
@@ -2419,6 +2421,7 @@ export class EditorPlugins {
       },
       floatingPanelControl: (panelId, op, arg) => this.panelControl(plugin, panelId, op, arg),
       getPanelFocusKey: (panelId) => ed.runtime.get(plugin, panelId).map((p) => p.focusKey).at(0) ?? "",
+      isSidebarSectionShown: (panelId) => ed.sections.get(plugin, panelId).some((s) => ed.sections.seen(s)),
       setPromptToolbar: (spec) => this.promptToolbar(plugin, spec),
       toggleOverlayToolbarWidget: (key) => {
         for (const p of listOf(this.prompt)) for (const w of p.toolbar) { ed.runtime.toggleKey(w, key); return true; }
@@ -2520,6 +2523,9 @@ export class EditorPlugins {
       getEnv: (name) => inOrder(this, plugin, "getEnv", async () => (await rpc("env.get", { name })).value),
       // The host the workspace is on, as the editor's window names it.
       getAuthorityLabel: () => ed.authorityLabel(),
+      // The window's Workspace Trust, as the editor's snapshot gives it.
+      workspaceTrustLevel: () => ed.trustLevel(),
+      workspaceTrustChosen: () => ed.trustChosen(),
       // The plugins' namespaced state, in the editor's data folder: read
       // as the plugins load, answered at once, written through (a value
       // the server refuses is dropped once it says so).
@@ -3476,6 +3482,12 @@ export class EditorPlugins {
         const { cw, lh } = ed.metrics();
         return { width: Math.floor(innerWidth / cw), height: Math.floor(innerHeight / lh) };
       },
+      // A page shows a picture as an image, in pixels, never in half blocks.
+      terminalDrawsPixels: () => true,
+      // The themes are the server's, read here only as the page's colours
+      // (`theme.get`, answered later): none to give at once, and a caller
+      // takes its own default for a theme it can't read.
+      getThemeData: () => null,
 
       // ---------------------------------------------------------- virtual lines
       addVirtualLine: (bufferId, position, text, options, above, namespace, priority) => {

@@ -1150,6 +1150,7 @@ mod tests {
                 hover: None,
                 drop_zone: None,
                 hosts: Default::default(),
+                separator_auto_hide: false,
             }),
             ..Frame::default()
         }

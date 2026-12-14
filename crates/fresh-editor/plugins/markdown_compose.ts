@@ -7,7 +7,17 @@
 //
 // Syntax highlighting is handled by the TextMate grammar (built-in to the editor)
 // This plugin only adds the compose mode layout features.
-import { wrapToWidth } from "./lib/text.ts";
+import { externalImageProgramsOn, fillArgs, type Picture, READ_IN_PROCESS } from "./lib/images.ts";
+import { byteLength as utf8Length, wrapToWidth } from "./lib/text.ts";
+import {
+  charToByte, DOC_NS, expandListIndent, fenceLanguages, getFenceLanguage, isCodeRegion, lineText, sourceColumns,
+} from "./markdown_compose/lines.ts";
+import { abcMarks, abcTranslation } from "./markdown_compose/abc.ts";
+import { createTrustNotice, type NoticeLine } from "./markdown_compose/trust.ts";
+import { createTypstDialect } from "./markdown_compose/typst.ts";
+import type {
+  Dialect, InlineSpan, LineInfoLike, ListLineInfo, ParsedBlock, QuoteRun, RegionLine, TableLine, TextRange,
+} from "./markdown_compose/types.ts";
 
 const editor = getEditor();
 
@@ -132,6 +142,62 @@ function composeCursor(bufferId: number): number | null {
   return editor.getCursorPosition();
 }
 
+/**
+ * What the cursors of the pane with the keyboard are on, in a block whose
+ * text is `bodyLines`, for a picture that shows it (`{selection}`): the
+ * block edited in the compose pane, its picture under its code, or in dual
+ * mode's source pane, its picture in the compose pane. Each selection, as
+ * far as it is in the block; for a cursor with none, the word it is in or
+ * just after (text between spaces), or with `byChar` the character it is on
+ * or just after (ABC writes a beam of notes as one word). None while another
+ * file has the keyboard.
+ */
+function cursorMarks(bufferId: number, bodyLines: LineInfoLike[], byChar = false): TextRange[] {
+  if (bodyLines.length === 0 || editor.getActiveBufferId() !== bufferId) return [];
+  const lines = bodyLines.map((l) => ({ start: l.byte_start, chars: [...l.content.replace(/\r?\n$/, "")] }));
+  const lineEnd = (i: number) => lines[i].start + utf8Length(lines[i].chars.join(""));
+  const bodyStart = lines[0].start;
+  const bodyEnd = lineEnd(lines.length - 1);
+  // The line and character a byte offset in the block's text is at.
+  const at = (byte: number): [number, number] => {
+    let i = lines.length - 1;
+    while (i > 0 && byte < lines[i].start) i--;
+    let b = lines[i].start;
+    let c = 0;
+    while (c < lines[i].chars.length && b < byte) b += utf8Length(lines[i].chars[c++]);
+    return [i, c];
+  };
+  const isWord = (ch: string | undefined) => ch !== undefined && !/\s/.test(ch);
+  const marks: TextRange[] = [];
+  for (const cursor of editor.getAllCursors()) {
+    const sel = cursor.selection;
+    if (sel && sel.end > sel.start) {
+      const from = Math.max(sel.start, bodyStart);
+      const to = Math.min(sel.end, bodyEnd);
+      if (from >= to) continue;
+      const [startLine, startChar] = at(from);
+      const [endLine, endChar] = at(to);
+      marks.push({ startLine, startChar, endLine, endChar });
+      continue;
+    }
+    if (cursor.position < bodyStart || cursor.position > bodyEnd) continue;
+    const [line, char] = at(cursor.position);
+    const chars = lines[line].chars;
+    const k = isWord(chars[char]) ? char : isWord(chars[char - 1]) ? char - 1 : -1;
+    if (k < 0) continue;
+    if (byChar) {
+      marks.push({ startLine: line, startChar: k, endLine: line, endChar: k + 1 });
+      continue;
+    }
+    let start = k;
+    while (isWord(chars[start - 1])) start--;
+    let end = k + 1;
+    while (isWord(chars[end])) end++;
+    marks.push({ startLine: line, startChar: start, endLine: line, endChar: end });
+  }
+  return marks;
+}
+
 // Helper: check whether ANY split showing this buffer has compose mode.
 // Use this for decoration maintenance (conceals, soft breaks, overlays) since
 // decorations live on the buffer and are filtered per-split at render time.
@@ -173,84 +239,152 @@ function isComposingInAnySplit(bufferId: number): boolean {
 // cleared+rebuilt; unaffected rows' borders just ride. See
 // docs/internal/MARKDOWN_COMPOSE_TABLE_POSITION_OWNERSHIP.md.
 
-type LineInfoLike = {
-  line_number: number;
-  byte_start: number;
-  byte_end: number;
-  content: string;
-  region?: RegionLine;
-  table?: TableLine;
+
+
+// =============================================================================
+// Dialects: the syntax a document is read in
+// =============================================================================
+//
+// Almost everything this plugin does is about laying out a document — flowing
+// paragraphs to the measure, framing code, drawing formulas, hiding markup
+// under a conceal — and nothing about how that document is written. What is
+// written differently from one markup language to the next is a short list:
+// what makes a line a heading, a list item or a quote, which inline runs are
+// markup, which lines are verbatim (shown as written), where display math
+// starts and ends. A `Dialect` is that list for one language, and every pass
+// below asks it rather than testing Markdown's syntax itself.
+//
+// The passes read the dialect of the document they are working on through
+// `syntax`, set at the top of each `lines_changed` batch (the only entry point
+// that decorates lines) rather than passed down through every helper: one
+// batch is one buffer, the pass is synchronous, and a parameter threaded
+// through the dozen helpers that read syntax would buy nothing but noise.
+// Code that reads a buffer outside that pass (the heading pre-scan, which
+// awaits) takes its dialect as an argument instead.
+
+
+
+const MARKDOWN_FENCE = /^\s*(?:`{3,}|~{3,})/;
+
+const MARKDOWN: Dialect = {
+  name: "markdown",
+  matches: (path) => path.endsWith(".md") || path.endsWith(".markdown"),
+  heading: (text) => markdownHeading(text),
+  headingLevel: (text) => markdownHeadingLevel(text),
+  fence: MARKDOWN_FENCE,
+  structureChars: /[`~$]/,
+  drawnLanguages: (text) => fenceLanguages(text, MARKDOWN_FENCE),
+  listItem: (text, measure) => markdownListItem(text, measure),
+  quoteRun: (text) => markdownQuoteRun(text),
+  inlineSpans: (text, bufferId) => markdownInlineSpans(text, bufferId),
+  isThematicBreak: (trimmed) => /^(-{3,}|\*{3,}|_{3,})$/.test(trimmed),
+  isRuleLine: (text) => markdownIsRuleLine(text),
+  imageLine: (trimmed) => {
+    const m = /^!\[([^\]]*)\]\(([^)]+)\)$/.exec(trimmed);
+    return m ? [m[1], m[2]] : null;
+  },
+  isTableRow: (text) => markdownIsTableRow(text),
+  // Two trailing spaces or a trailing backslash: markdown's one line ending
+  // that is not read as a space.
+  endsWithHardBreak: (text) => /(?:  |\\)$/.test(text),
+  verbatimStates: (lines) => markdownVerbatimStates(lines),
+  singleLineDisplayMath: (trimmed) => markdownSingleLineDisplayMath(trimmed),
+  displayMathBlocks: (lines) => markdownDisplayMathBlocks(lines),
+  displayMathEdges: (openTrimmed, closeTrimmed) => {
+    const closer = displayMathOpener(openTrimmed) ?? "$$";
+    return [
+      openTrimmed.slice(2).trim(),
+      closeTrimmed.slice(0, closeTrimmed.length - closer.length).trim(),
+    ];
+  },
+  drawnBlocks: () => [],
+  asWritten: () => false,
+  prelude: () => "",
+  parseBlocks: (text) => markdownParseBlocks(text),
+  declareLine: (bufferId, line, verbatim) => markdownDeclareLine(bufferId, line, verbatim),
 };
 
-// Where a line sits in a table, as the highlighting engine classifies it from
-// the Markdown grammar's own `meta.table` scope while parsing.
-//
-// This is the same trick `region` is (see below), one step generalized, and it
-// exists for the half of the table frame that has always been guesswork.
-// "Is this line a table row" is decided from the line alone — that part was
-// never the problem. What is NOT line-local is which *edge* of the frame a row
-// carries: the `┌─┬─┐` goes above the header and the `└─┴─┘` below the last
-// row, and both of those are facts about the line's *neighbours*. A
-// `lines_changed` batch holds only the lines a scroll or an edit touched, so
-// when the neighbour was off-screen the plugin had to guess, and guessed
-// conservatively: a table scrolled past its top drew a `├─┼─┤` where its `┌─┬─┐`
-// belonged, and kept it even after scrolling back, because by then the line
-// above was no longer in a batch either.
-//
-// The engine has the answer for free — it already tracks where the table's
-// scope opens and closes while parsing — so it now says so per line, alongside
-// coordinates the plugin already trusts. Nothing is stored, so nothing goes
-// stale.
-//
-// Unlike `region`, absence here is *recoverable*: the batch-local rules below
-// still work, just conservatively. So absence falls back to them rather than
-// dropping the frame — which matters, because the grammar scopes fewer things
-// as tables than this plugin renders as tables (a table inside a blockquote,
-// for one), and a buffer too large to resolve would otherwise lose every frame.
-type TableRole = "header" | "delimiter" | "row";
-type TableLine = { role: TableRole; first_row: boolean; last: boolean };
 
-// =============================================================================
-// Fenced code blocks: framed from the editor's own region classification
-// =============================================================================
-//
-// A code block gets the same treatment a table does — its delimiters concealed
-// into a box-drawing frame, its body left to the syntax highlighter (embedded
-// fence highlighting has worked since issue #2689, so the body already renders
-// in the fence's own language).
-//
-// The one thing that is NOT like a table: "is this line a table row" is decided
-// from that line alone, but "is this line inside a fence" is not. A bare ```
-// opens or closes depending on every fence above it, `lines_changed` batches
-// carry only the lines an edit or scroll touched, and the plugin cannot read
-// the buffer above its batch synchronously (`getBufferText` is a Promise, and
-// the decoration pass has to emit its clear+add in one command batch).
-//
-// Deriving it plugin-side is therefore not possible correctly: any batch-local
-// rule frames a block whose opening fence happens to be visible and gives up on
-// one that isn't, so the frame appears and disappears with scroll position.
-// Nor can it be memoised — the table width memo is safe *because* it carries
-// only numbers, where staleness costs a column width for one frame; a memo of
-// fence extents would carry structure, and staleness there means framing the
-// wrong lines.
-//
-// So the editor answers it. `line.region` on the `lines_changed` payload is the
-// classification the highlighting engine already makes per line while parsing
-// (`open` / `body` / `close`, absent outside a region) — the same source of
-// truth that colours the block's contents, so the frame can never disagree with
-// the highlighting. It arrives with the batch, alongside coordinates the plugin
-// already trusts, so there is nothing to store and nothing to go stale.
-//
-// `region` is absent both for ordinary lines and when the editor could not
-// resolve the state (a >1MiB buffer whose viewport has no parse checkpoint
-// before it yet). Absence therefore means *unknown*, and an unknown fence line
-// is left rendering literally — the same conservative choice the table frame
-// makes when a neighbouring row is off-screen.
-type RegionLine = "open" | "body" | "close";
+const TYPST: Dialect = createTypstDialect({
+  isComposing: (bufferId) => isComposingInAnySplit(bufferId),
+  isTypst: (bufferId) => dialectOf(bufferId) === TYPST,
+  byteLimit: () => prescanByteLimit(),
+  imageFilePath: (bufferId, target) => imageFilePath(bufferId, target),
+  localImagePath: (bufferId, target) => localImagePath(bufferId, target),
+  followImage: (bufferId, path) => followImage(bufferId, path),
+});
 
-/** Whether a line is inside a fenced code block (delimiters included). */
-function isCodeRegion(region: RegionLine | undefined): boolean {
-  return region !== undefined;
+const DIALECTS: Dialect[] = [MARKDOWN, TYPST];
+
+// The notice at the top of a document whose blocks wait for the folder to be
+// trusted (see markdown_compose/trust.ts).
+const trustNotice = createTrustNotice({
+  dialectOf: (bufferId) => dialectOf(bufferId),
+  isComposing: (bufferId) => isComposingInAnySplit(bufferId),
+  byteLimit: () => prescanByteLimit(),
+  toolsMayRun: () => toolsMayRun(),
+  waitingCommand: (lang) => {
+    const waiting = toolWaitingForTrust(lang);
+    return waiting ? commandName(waiting.tool.command) : null;
+  },
+  frame: (measure, label, text, link) => noticeFrame(measure, label, text, link),
+});
+
+/** The dialect files at `path` are written in, or null for none. */
+function dialectForPath(path: string): Dialect | null {
+  const lower = path.toLowerCase();
+  return DIALECTS.find((d) => d.matches(lower)) ?? null;
+}
+
+// The dialect each buffer was last seen in, for when the state snapshot
+// lags (see the `lines_changed` handler).
+const bufferDialects = new Map<number, Dialect>();
+
+/** The dialect a buffer is written in. Any buffer can be composed (the
+ * built-in page view composes a `.txt` or an unsaved buffer too), and one
+ * that is neither Markdown nor Typst by name is read as Markdown, as it was
+ * before there were dialects. */
+function dialectOf(bufferId: number): Dialect {
+  const info = editor.getBufferInfo(bufferId);
+  if (!info) return bufferDialects.get(bufferId) ?? MARKDOWN;
+  const d = dialectForPath(info.path) ?? MARKDOWN;
+  bufferDialects.set(bufferId, d);
+  return d;
+}
+
+/** The dialect of the batch being decorated (see above). */
+let syntax: Dialect = MARKDOWN;
+
+// The current dialect's rules, under the names the passes call them by.
+function atxHeading(content: string): [number, number, number] | null {
+  return syntax.heading(content);
+}
+function headingLevel(content: string): number {
+  return syntax.headingLevel(content);
+}
+function listItemInfo(content: string, measure: number): ListLineInfo | null {
+  return syntax.listItem(content, measure);
+}
+function quoteMarkerRun(lineContent: string): QuoteRun | null {
+  return syntax.quoteRun(lineContent);
+}
+function findInlineSpans(text: string, bufferId: number | null = null): InlineSpan[] {
+  return syntax.inlineSpans(text, bufferId);
+}
+function isRuleLine(text: string): boolean {
+  return syntax.isRuleLine(text);
+}
+function isTableRowContent(content: string): boolean {
+  return syntax.isTableRow(content);
+}
+function verbatimStates(lines: LineInfoLike[]): Array<boolean | null> {
+  return syntax.verbatimStates(lines);
+}
+function singleLineDisplayMath(trimmed: string): string | null {
+  return syntax.singleLineDisplayMath(trimmed);
+}
+function displayMathBlocks(lines: LineInfoLike[]): Array<[number, number]> {
+  return syntax.displayMathBlocks(lines);
 }
 
 /** Whether a line reads as a fence delimiter from its own text alone.
@@ -259,8 +393,8 @@ function isCodeRegion(region: RegionLine | undefined): boolean {
  * document (see `fenceEditArmed`) — never to decide how a line renders, which
  * is what `region` is for. It has to be textual precisely because it must also
  * fire for a line that has just STOPPED being a delimiter. */
-function looksLikeFence(content: string): boolean {
-  return /^\s*(?:`{3,}|~{3,})/.test(content);
+function looksLikeFence(content: string, d: Dialect = syntax): boolean {
+  return d.fence.test(content);
 }
 
 // Region membership is the one per-line property an edit can change for lines
@@ -291,9 +425,33 @@ function looksLikeFence(content: string): boolean {
 // whole-viewport batch cannot re-arm it.
 const fenceEditArmed = new Set<number>();
 
-/** Whether an edit's text could create or destroy a fence delimiter. */
-function touchesFenceChars(text: string): boolean {
-  return /[`~$]/.test(text);
+// Buffers whose last edit was inside a block drawn as a picture: the batch
+// that edit fires may hold the block's lines without its fences, so it can't
+// draw the block, and asks for the whole view once (see `strayPictureLines`).
+// Armed by the edit, not the batch, so typing next to a picture doesn't
+// redraw the view on every key.
+const pictureEditArmed = new Set<number>();
+
+/** The picture the block whose opening line starts at `start` last showed,
+ * whatever its language (`lastBlockPictures`). */
+function lastPictureAt(bufferId: number, start: number): Picture | undefined {
+  for (const [place, picture] of lastBlockPictures) {
+    const [buffer, , at] = place.split("\u0000");
+    if (Number(buffer) === bufferId && Number(at) === start) return picture;
+  }
+  return undefined;
+}
+
+/** Whether `at` is inside a block last drawn as a picture. */
+function inPictureBlock(bufferId: number, at: number): boolean {
+  return (specialBlockRangesByBuffer.get(bufferId) ?? []).some((r) => r.picture && at >= r.start && at < r.end);
+}
+
+/** Whether an edit's text could create or destroy a fence delimiter — or,
+ * in Typst, a block of several lines: a call's brackets, a formula's `$`, a
+ * comment's `/*`. */
+function touchesFenceChars(text: string, bufferId: number): boolean {
+  return dialectOf(bufferId).structureChars.test(text);
 }
 
 /** Total rendered width of a code block's frame, borders and side rails alike.
@@ -339,10 +497,6 @@ function buildCodeFrameLineWithLabel(measure: number, left: string, right: strin
   return left + prefix + lbl + suffix + right;
 }
 
-function getFenceLanguage(lineContent: string): string {
-  const match = lineContent.trim().match(/^(`{3,}|~{3,})\s*([a-zA-Z0-9_\-]+)?/);
-  return match && match[2] ? match[2].toLowerCase() : "";
-}
 
 // fg matches the table frame's so the two kinds of block read as one system.
 const codeFrameStyle = { fg: "editor.fg", composeOnly: true };
@@ -353,7 +507,7 @@ const MERMAID_VIRTUAL_LINE_NS = "md-mermaid";
  * Display math written on one line, `$$ … $$` or MathJax/KaTeX's `\[ … \]`:
  * the formula between the delimiters, or null for any other line.
  */
-function singleLineDisplayMath(trimmed: string): string | null {
+function markdownSingleLineDisplayMath(trimmed: string): string | null {
   const m = trimmed.match(/^\$\$(.+)\$\$$/) ?? trimmed.match(/^\\\[(.+)\\\]$/);
   return m ? m[1].trim() : null;
 }
@@ -407,7 +561,7 @@ function displayMathOpener(trimmed: string): "$$" | "\\]" | null {
  * `$$` that is never closed from swallowing the rest of the document.
  * Lines in a code fence, and a gap in the batch, end any block in progress.
  */
-function displayMathBlocks(lines: LineInfoLike[]): Array<[number, number]> {
+function markdownDisplayMathBlocks(lines: LineInfoLike[]): Array<[number, number]> {
   const blocks: Array<[number, number]> = [];
   let open = -1;
   let closer: string | null = null;
@@ -444,57 +598,353 @@ function displayMathBlocks(lines: LineInfoLike[]): Array<[number, number]> {
 // Previews of code blocks and math: drawn by external tools
 // =============================================================================
 //
-// Compose draws no diagram or formula itself. A map, the `renderers`
-// setting, names a command and its arguments for each code-block language; a
-// fenced block in a language that has one is handed to it, and what it prints
-// is drawn in a frame in place of the source. Math written with `$…$`, `$$…$$`, `\(…\)`
-// or `\[…\]` uses the `math` entry.
+// Compose draws no diagram or formula itself. Two settings name the programs
+// that do:
 //
-// The defaults:
+//   * `renderer_tools`: named tools. A tool runs a command (and, with
+//     `then`, a second one once the first succeeds) on a block's text, and
+//     either prints the drawing as text or, with `"output": "png"`, writes
+//     it to a PNG file that is shown as a picture in the block's place.
+//     `template` wraps the block's text before the tool sees it (a TeX
+//     preamble, say, in the theme's colors), and `requires` names what the
+//     terminal must be able to do for the tool to be used.
+//   * `renderer_languages`: for each code-block language, the tools to try,
+//     in order. `math` also draws `$…$`, `$$…$$`, `\(…\)` and `\[…\]` (with
+//     text tools only: a formula in a sentence has to fit on its row), and
+//     `image` draws an image on a line of its own (`![alt](path)`).
 //
-//   * `mermaid` → `termaid` (github.com/fasouto/termaid), a graph layout for
-//     18 diagram types; of the terminal Mermaid renderers compared for this,
-//     it drew every diagram tried correctly;
-//   * `math`, `latex`, `katex` → `utftex` (github.com/bartp5/libtexprintf),
-//     which lays a formula out in two dimensions;
-//   * `image` → `kitten icat`, kitty's image tool, for an image on a line of
-//     its own (`![alt](path)`, a local file). Unlike the others it draws a
-//     picture rather than text: it runs in a terminal no pane shows
-//     (`captureProgramImage`), and what it draws with the kitty graphics
-//     protocol is shown under the line (`placeProgramImage`), as kitty
-//     graphics, sixel or half blocks depending on the terminal Fresh runs in.
-//     Its arguments take `{file}` (the image), `{width}` and `{height}` (the
-//     cells it may fill). `chafa -f kitty` or `timg -pk` work as well.
+// A block is drawn by the first tool on its language's list that can draw
+// it here: the tool exists, the terminal has what it requires, its commands
+// were not found missing, and it has not already failed on this block's
+// text. So by default a ```latex formula is typeset by TeX where TeX is
+// installed and the terminal draws pictures in pixels, laid out as text by
+// `utftex` where not, and shown as written when neither works.
 //
-//   * any language whose entry sets `"output": "png"` → a program that
-//     writes its drawing as a PNG file, `{out}`, instead of printing text: a
-//     formula typeset by TeX, a figure drawn by TikZ or Graphviz. It is run
-//     as the text renderers are, and the file is read straight into a
-//     picture (`loadImageFile`) — no terminal, no `kitten icat` — which
-//     takes the block's place; the cursor in the block shows the source.
+// Both settings are read over the built-in ones, by name: a user's
+// `tex-math` replaces that tool only, a user's `latex` list that language's
+// only, and an empty list shows a language as code. The built-in tools:
 //
-// Any program that prints a drawing as text can be added for any language
-// (`dot` → `graph-easy --as=boxart {file}`), and an entry with an empty
-// command turns one off. Without a command — none set, not installed, or failing on a
-// block — the source is shown as written: a fenced block as a code block,
-// display math as its lines. Inline math is replaced only when the command
-// draws it on one row; a stacked fraction cannot sit in a sentence.
+//   * `termaid` (github.com/fasouto/termaid), for `mermaid`: a graph layout
+//     for 18 diagram types; of the terminal Mermaid renderers compared for
+//     this, it drew every diagram tried correctly;
+//   * `utftex` (github.com/bartp5/libtexprintf), for `math` and as the
+//     fallback for `latex` and `katex`: lays a formula out in two
+//     dimensions, as text;
+//   * `tex-math`, `tex-tikz`: `pdflatex` then `pdftocairo` (TeX Live or
+//     MiKTeX, and Poppler), a formula or a TikZ figure typeset as a picture;
+//   * `typst`: the `typst` compiler, for Typst markup and math;
+//   * `typst-math`: the same, for a Typst document's formulas, where the
+//     terminal draws pixels;
+//   * `kitten-icat`, for `image`: kitty's image tool, for an image file in a
+//     format the editor doesn't read itself (PNG, GIF, JPEG, WebP and BMP are
+//     read in-process, `loadImageFile`, and need no program; see `picture`),
+//     where External Image Programs is on. It prints kitty
+//     graphics (`"output": "kitty"`), run in a terminal no pane shows
+//     (`captureProgramImage`); what it draws is shown under the line
+//     (`placeProgramImage`). Its arguments take `{file}` (the image),
+//     `{width}` and `{height}` (the cells it may fill). `chafa -f kitty` or
+//     `timg -pk` work as well.
+//
+// The older `renderers` setting (a command per language) is still read as it
+// was: an entry there is its language's only tool (unless `renderer_languages`
+// lists other tools for it), and a language it drew by default but a user's
+// map leaves out stays off, as when that map replaced the defaults.
 //
 // Drawing is synchronous and a command is not, so a block shows its source
 // the first time it is seen while the command runs; the output is cached by
-// command, width and source, and the lines are redrawn when it arrives. A
-// command that cannot be started is noted once (with a status message saying
-// what to install) and not retried this session.
+// tool, width and text, and the lines are redrawn when it arrives. A command
+// that cannot be started is noted once and not retried this session (the
+// status bar says what to install when no other tool draws the language).
 
-/** `output: "png"`: the command writes its drawing to a PNG file (`{out}`)
- * rather than printing text, and a fenced block in its language is shown as
- * that picture (see `blockPicture`). */
-type Renderer = { command: string; args: string[]; output?: "png" };
+/** A program that draws a block, from `renderer_tools`.
+ *
+ * `output`: "text", it prints the drawing; "png", it writes the drawing to
+ * `{out}` and the block is shown as that picture; "kitty", it prints kitty
+ * graphics (an `image` tool); "check", it checks the block (a compiler, a
+ * proof checker): the block stays code, and what it printed is shown under
+ * it, its exit status the verdict. `then`: a second command, run once the first
+ * succeeds; a text tool's drawing is what the last command prints.
+ * `template`: the text the tool is given, `{source}` in it standing for the
+ * block's. `requires`: the capabilities it needs (`CAPABILITIES`). */
+type Tool = {
+  command: string;
+  args: string[];
+  then?: { command: string; args: string[] };
+  template?: string;
+  output: "text" | "png" | "kitty" | "check";
+  requires: string[];
+  /** A program kept running: for a check tool, a language server and how it
+   * is asked for a document's diagnostics (see "Checks by a language
+   * server"); for a png tool, a LilyPond session (see "Pictures by a
+   * kept-running LilyPond"). */
+  server?: ServerKind | "lilypond";
+  /** "abc": the block is ABC notation, given to the tool translated to
+   * LilyPond (see "ABC notation, translated to LilyPond"). */
+  translate?: "abc";
+  /** An old `renderers` entry: a png tool is given `{file}` and `{out}` as
+   * whole paths and run where Fresh runs, as it was (a script that changes
+   * directory still finds them). */
+  legacy?: boolean;
+};
+type NamedTool = { name: string; tool: Tool };
 
-/** The `renderers` entry that draws images (`![alt](path)`), not code. */
+/** What a tool may require. A capability not named here is never met, so a
+ * tool written for a later version of Fresh is skipped rather than misused.
+ * `pixels`: pictures are drawn in pixels (kitty graphics, or sixel), not in
+ * colored half blocks, where a cell has two pixels and a formula can't be
+ * read (a plot still can). */
+const CAPABILITIES: Record<string, () => boolean> = {
+  pixels: () => editor.terminalDrawsPixels(),
+};
+
+/** The `renderer_languages` entry that draws images (`![alt](path)`), not code. */
 const IMAGE_RENDERER = "image";
 
-const DEFAULT_RENDERERS: Record<string, Renderer> = {
+// TeX: typeset to `{name}.pdf`, then that page turned into the PNG, `{name}.png`.
+const PDFLATEX_ARGS = ["-interaction=nonstopmode", "-halt-on-error", "-no-shell-escape", "-jobname={name}", "{file}"];
+const PDF_TO_PNG = ["pdftocairo", "-png", "-transp", "-singlefile", "-r", "270", "{name}.pdf", "{name}"];
+const TEX_PREAMBLE = [
+  "\\documentclass[border=2pt]{standalone}",
+  "\\usepackage{amsmath,amssymb,array,xcolor}",
+  "\\definecolor{fg}{HTML}{{theme_fg}}",
+  "\\definecolor{bg}{HTML}{{theme_bg}}",
+];
+
+// LilyPond: the block's music engraved, every part of it in the theme's text
+// color, and the parts written in the text under the cursors and
+// selections in its keyword color. Each part's color is chosen by where
+// in the block's text the music it belongs to is written (its `origin`): a
+// note's head, and the stem, flag and dots that follow from it, by the
+// note's; a slur or a beam by its `(` or `[`.
+const LILYPOND_TEMPLATE = [
+  "\\version \"2.24.0\"",
+  "#(define (fresh-color hex)",
+  "  (map (lambda (i) (/ (string->number (substring hex i (+ i 2)) 16) 255)) '(0 2 4)))",
+  "#(define fresh-ink (fresh-color \"{theme_fg}\"))",
+  "#(define fresh-mark-ink (fresh-color \"{theme_mark}\"))",
+  "#(define fresh-marks '({selection}))",
+  "#(define (fresh-event x)",
+  "  (cond ((ly:stream-event? x) x) ((ly:grob? x) (fresh-event (ly:grob-property x 'cause))) (else #f)))",
+  "#(define (fresh-marked? line char)",
+  "  (let loop ((m fresh-marks))",
+  "    (and (pair? m)",
+  "         (or (and (or (> line (car m)) (and (= line (car m)) (>= char (cadr m))))",
+  "                  (or (< line (caddr m)) (and (= line (caddr m)) (< char (cadddr m)))))",
+  "             (loop (cddddr m))))))",
+  "#(define (fresh-ink-engraver context)",
+  "  (make-engraver",
+  "    (acknowledgers",
+  "      ((grob-interface engraver grob source)",
+  "        (let* ((event (fresh-event (ly:grob-property grob 'cause)))",
+  "               (origin (and event (ly:event-property event 'origin #f)))",
+  "               (at (and (ly:input-location? origin) (ly:input-file-line-char-column origin))))",
+  "          (ly:grob-set-property! grob 'color",
+  "            (if (and at (fresh-marked? (cadr at) (caddr at))) fresh-mark-ink fresh-ink)))))))",
+  "\\paper { indent = 0 ragged-right = ##t tagline = ##f }",
+  "\\layout { \\context { \\Score \\consists #fresh-ink-engraver } }",
+  "{source}",
+];
+
+/** The built-in `renderer_tools`, as the setting holds them. */
+const DEFAULT_TOOLS: Record<string, Record<string, unknown>> = {
+  "termaid": { command: "termaid", args: ["{file}", "--width", "{width}"] },
+  "utftex": { command: "utftex", args: ["--line-width", "{width}", "--", "{source}"] },
+  "tex-math": {
+    command: "pdflatex",
+    args: PDFLATEX_ARGS,
+    then: PDF_TO_PNG,
+    output: "png",
+    requires: ["pixels"],
+    template: [
+      ...TEX_PREAMBLE,
+      "\\begin{document}\\color{fg}",
+      "$\\begin{array}{@{}>{\\displaystyle}l@{}}",
+      "{source}",
+      "\\end{array}$",
+      "\\end{document}",
+    ],
+  },
+  "tex-tikz": {
+    command: "pdflatex",
+    args: PDFLATEX_ARGS,
+    then: PDF_TO_PNG,
+    output: "png",
+    template: [
+      // TikZ as a package, not the class's `tikz` option, which makes each
+      // picture a page of its own: all of a block's pictures are drawn,
+      // side by side, on one page.
+      ...TEX_PREAMBLE.slice(0, 1),
+      "\\usepackage{tikz}",
+      ...TEX_PREAMBLE.slice(1),
+      "\\begin{document}\\color{fg}",
+      "{source}",
+      "\\end{document}",
+    ],
+  },
+  "typst": {
+    command: "typst",
+    args: ["compile", "--format", "png", "--ppi", "250", "{file}", "{out}"],
+    output: "png",
+    template: [
+      "{prelude}",
+      "#set page(width: auto, height: auto, margin: 3pt, fill: none)",
+      "#let fg = rgb(\"#{theme_fg}\")",
+      "#let bg = rgb(\"#{theme_bg}\")",
+      "#set text(fill: fg)",
+      "#set line(stroke: fg)",
+      "#set curve(stroke: fg)",
+      "#set rect(stroke: fg)",
+      "#set circle(stroke: fg)",
+      "#set ellipse(stroke: fg)",
+      "#set polygon(stroke: fg)",
+      "#set table(stroke: fg)",
+      "{source}",
+    ],
+  },
+  // Lean 4 checks the block, and prints what `#eval` shows and what is wrong.
+  "lean": { command: "lean", args: ["--server"], output: "check", server: "lean" },
+  // LilyPond engraves the block's music, in a session kept running.
+  "lilypond": {
+    command: "lilypond",
+    args: ["--png", "-dcrop", "-dno-print-pages", "-dpixmap-format=pngalpha", "-dresolution=230", "scheme-sandbox"],
+    output: "png",
+    server: "lilypond",
+    template: LILYPOND_TEMPLATE,
+  },
+  // The same, for ABC notation: the block translated to LilyPond.
+  "abc": {
+    command: "lilypond",
+    args: ["--png", "-dcrop", "-dno-print-pages", "-dpixmap-format=pngalpha", "-dresolution=230", "scheme-sandbox"],
+    output: "png",
+    server: "lilypond",
+    translate: "abc",
+    template: LILYPOND_TEMPLATE,
+  },
+  "kitten-icat": {
+    command: "kitten",
+    args: ["icat", "--place", "{width}x{height}@0x0", "--align", "left", "--transfer-mode=stream", "--stdin=no", "{file}"],
+    output: "kitty",
+  },
+};
+
+// A Typst document's own formulas: the `typst` tool, where the terminal draws
+// pixels. In half blocks a formula can't be read, and there is no text
+// fallback for Typst's math, so it is shown as written instead.
+DEFAULT_TOOLS["typst-math"] = { ...DEFAULT_TOOLS["typst"], requires: ["pixels"] };
+
+/** The built-in `renderer_languages`. */
+const DEFAULT_LANGUAGES: Record<string, Record<string, unknown>> = {
+  mermaid: { tools: ["termaid"] },
+  math: { tools: ["utftex"] },
+  latex: { tools: ["tex-math", "utftex"] },
+  katex: { tools: ["tex-math", "utftex"] },
+  tikz: { tools: ["tex-tikz"] },
+  typst: { tools: ["typst"] },
+  lean: { tools: ["lean"] },
+  // A Typst document's own formulas (`$ … $` on lines of their own).
+  "typst-math": { tools: ["typst-math"] },
+  lilypond: { tools: ["lilypond"] },
+  abc: { tools: ["abc"] },
+  [IMAGE_RENDERER]: { tools: ["kitten-icat"] },
+};
+
+const PLACEHOLDER_HELP =
+  "Placeholders: {file} is a file holding the block's text, {source} the text itself, " +
+  "{width} the columns available, {lang} the block's language. A png tool runs in {dir}, " +
+  "a directory of its own, where {file} is and {out}, the PNG to write, goes; " +
+  "{name} is the run's own name, which both are named after ({name}.png is {out}). " +
+  "For an image tool, {file} is the image and {height} the rows available.";
+
+editor.defineConfigMap("renderer_tools", {
+  default: DEFAULT_TOOLS,
+  value: {
+    command: {
+      type: "string",
+      description: "The program to run, found on PATH. Empty: the tool is off.",
+    },
+    args: { type: "string[]", description: "Arguments for the command. " + PLACEHOLDER_HELP },
+    then: {
+      type: "string[]",
+      description:
+        "A second command and its arguments, run once the first succeeds (the same placeholders): " +
+        "pdftocairo turning the PDF TeX wrote into a PNG, say. A text tool's drawing is what the last command prints.",
+    },
+    output: {
+      type: "string",
+      description:
+        "\"text\" (or empty): the tool prints the drawing. \"png\": it writes the drawing to {out}, " +
+        "shown as a picture. \"kitty\": it prints kitty graphics (for images). " +
+        "\"check\": it checks the block (a compiler, a proof checker); the block stays code, with what " +
+        "the tool printed under it and a mark for whether it passed.",
+    },
+    server: {
+      type: "string",
+      description:
+        "For a \"check\" tool: the command is a language server (LSP on stdin and stdout), started once " +
+        "and kept running; each block is a document it is sent as it changes, and the problems and messages " +
+        "it reports show under the block. \"lsp\": a server that gives a document's diagnostics on request " +
+        "(LSP pull diagnostics). \"lean\": Lean's server, asked with its textDocument/waitForDiagnostics. " +
+        "For a \"png\" tool, \"lilypond\": the command is LilyPond's scheme-sandbox, started once and kept " +
+        "running, its options giving the output's form; each drawing compiles {file} in it, and the cropped PNG " +
+        "it writes is the picture. Empty: the command runs once per drawing or check.",
+    },
+    translate: {
+      type: "string",
+      description:
+        "\"abc\": the block is ABC notation, and the tool is given it translated to LilyPond " +
+        "(with {selection} still marking what the cursors are on). Empty: the block as written.",
+    },
+    requires: {
+      type: "string[]",
+      description:
+        "What the terminal must do for this tool to be used; where it can't, the language's next tool draws the block. " +
+        "\"pixels\": pictures are drawn in pixels (kitty graphics or sixel), not colored half blocks, " +
+        "where a plot reads but a formula doesn't.",
+    },
+    template: {
+      type: "string[]",
+      description:
+        "The text the tool is given, a line per item, {source} in it standing for the block's " +
+        "(a TeX preamble around a formula, say). " +
+        "{theme_fg} and {theme_bg} are the theme's text and background colors, and {theme_mark} its keyword color, " +
+        "as six hex digits. {prelude} is, in a Typst document, its own definitions (its #let, #set and #show lines, " +
+        "but not its imports or what uses them), and empty elsewhere. {selection} is what the cursors of the pane " +
+        "with the keyboard are on in the block: each selection, or the word a cursor is in, as " +
+        "'line char line char' in the text the tool is given (lines from 1, characters from 0, the end left out); a " +
+        "picture using it is drawn again as they move. Put it on a line before {source}. " +
+        "Empty: the block's text as it is.",
+    },
+  },
+  displayField: "command",
+  description:
+    "Programs that draw a preview of a code block. renderer_languages says which tools each language tries, in order. " +
+    "None runs until you trust the folder (Workspace Trust…): a block's text is the document's, not yours. " +
+    "Entries here are read over the built-in ones by name; Reset in a built-in tool's dialog puts it back as built. " +
+    "To stop using one, take it off the languages' lists.",
+});
+
+editor.defineConfigMap("renderer_languages", {
+  default: DEFAULT_LANGUAGES,
+  value: {
+    tools: {
+      type: "string[]",
+      description:
+        "Tools from renderer_tools to try, in order: the first that can draw the block here draws it " +
+        "(its program is installed, the terminal has what it requires, and it doesn't fail on the block). " +
+        "Empty: the language is shown as code.",
+    },
+  },
+  displayField: "tools",
+  description:
+    "The tools that draw each code-block language, in order of preference. `math` also draws $…$, $$…$$, \\(…\\) " +
+    "and \\[…\\] (with text tools only); `image` draws an image on a line of its own. " +
+    "Entries here are read over the built-in ones by name; Reset in a built-in language's dialog puts it back as built. " +
+    "To show one as code, empty its list.",
+});
+
+/** The defaults of the `renderers` setting older versions read, a command
+ * per language. */
+const OLD_DEFAULT_RENDERERS: Record<string, { command: string; args: string[] }> = {
   mermaid: { command: "termaid", args: ["{file}", "--width", "{width}"] },
   math: { command: "utftex", args: ["--line-width", "{width}", "--", "{source}"] },
   latex: { command: "utftex", args: ["--line-width", "{width}", "--", "{source}"] },
@@ -505,51 +955,336 @@ const DEFAULT_RENDERERS: Record<string, Renderer> = {
   },
 };
 
-// The help the Settings UI shows under the arguments: the placeholders.
-const PLACEHOLDER_HELP =
-  "Arguments for the command. Placeholders: {file} is a temporary file holding the block's text, " +
-  "{source} the text itself, {width} the number of columns available, {lang} the block's language. " +
-  "For the `image` entry, {file} is the image and {height} the rows available; " +
-  "for an entry whose output is png, {out} is the PNG file to write.";
+/** A `renderer_tools` (or old `renderers`) entry as a tool; null when it has
+ * no command, which turns it off. */
+function parseTool(entry: Record<string, unknown> | undefined): Tool | null {
+  const strings = (v: unknown): string[] =>
+    Array.isArray(v) ? v.filter((a): a is string => typeof a === "string") : [];
+  const command = typeof entry?.command === "string" ? entry.command.trim() : "";
+  if (!entry || !command) return null;
+  const then = strings(entry.then).map((a) => a.trim());
+  const output = typeof entry.output === "string" ? entry.output.trim().toLowerCase() : "";
+  // A line per item (as the Settings UI edits it), or one string.
+  const template = Array.isArray(entry.template) && entry.template.length > 0
+    ? strings(entry.template).join("\n") + "\n"
+    : typeof entry.template === "string" && entry.template !== "" ? entry.template : undefined;
+  return {
+    command,
+    args: strings(entry.args),
+    ...(then.length > 0 && then[0] !== "" ? { then: { command: then[0], args: then.slice(1) } } : {}),
+    ...(template !== undefined ? { template } : {}),
+    output: output === "png" || output === "kitty" || output === "check" ? output : "text",
+    requires: strings(entry.requires).map((r) => r.trim().toLowerCase()).filter((r) => r !== ""),
+    ...((output === "check" && (entry.server === "lsp" || entry.server === "lean")) ||
+        (output === "png" && entry.server === "lilypond")
+      ? { server: entry.server }
+      : {}),
+    ...(entry.translate === "abc" ? { translate: "abc" as const } : {}),
+  };
+}
 
-editor.defineConfigMap("renderers", {
-  default: DEFAULT_RENDERERS,
-  value: {
-    command: {
-      type: "string",
-      description: "The program that draws the block, found on PATH. Leave empty to show this language as code.",
-    },
-    args: { type: "string[]", description: PLACEHOLDER_HELP },
-    output: {
-      type: "string",
-      description:
-        "Empty: the command prints the drawing as text. \"png\": it writes the drawing to the " +
-        "PNG file {out}, and the block is shown as that picture.",
-    },
-  },
-  displayField: "command",
-  description:
-    "Programs that draw a preview of a code block, by its language: each prints the drawing as text. " +
-    "In the arguments, {file} is a temporary file holding the block's text, {source} the text itself, " +
-    "{width} the columns available and {lang} the language. The `math` entry also draws " +
-    "$…$, $$…$$, \\(…\\) and \\[…\\]. The `image` entry draws an image on a line of its own " +
-    "with a program that shows pictures in kitty, such as `kitten icat`.",
-});
+function settingMap(v: unknown): Record<string, Record<string, unknown>> {
+  return v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, Record<string, unknown>>) : {};
+}
 
-/** The `renderers` table: language → command. An entry with no command is off. */
-function renderers(): Map<string, Renderer> {
-  const cfg = (editor.getPluginConfig() ?? {}) as { renderers?: unknown };
-  const map = cfg.renderers && typeof cfg.renderers === "object" && !Array.isArray(cfg.renderers)
-    ? (cfg.renderers as Record<string, Partial<Renderer>>)
-    : DEFAULT_RENDERERS;
-  const table = new Map<string, Renderer>();
-  for (const [lang, entry] of Object.entries(map)) {
-    const command = typeof entry?.command === "string" ? entry.command.trim() : "";
-    if (!command) continue;
-    const args = Array.isArray(entry.args) ? entry.args.filter((a): a is string => typeof a === "string") : [];
-    table.set(lang.toLowerCase(), { command, args, ...(entry.output === "png" ? { output: "png" as const } : {}) });
+/** The tools by name and each language's list: the built-in ones, the old
+ * `renderers` entries over them, and the user's over those. The config holds
+ * the built-in maps until the user changes them, and a changed map holds what
+ * the user saw and kept: so a language entry equal to the built-in one is the
+ * built-in one, which an old `renderers` entry still overrides. */
+function toolTable(): { tools: Map<string, Tool>; languages: Map<string, string[]> } {
+  const cfg = settingMap(editor.getPluginConfig());
+  const tools = new Map<string, Tool>();
+  const languages = new Map<string, string[]>();
+  const listOf = (entry: Record<string, unknown> | undefined): string[] =>
+    Array.isArray(entry?.tools) ? entry.tools.filter((t): t is string => typeof t === "string").map((t) => t.trim()) : [];
+  for (const [name, entry] of Object.entries(DEFAULT_TOOLS)) {
+    const tool = parseTool(entry);
+    if (tool) tools.set(name, tool);
   }
-  return table;
+  for (const [lang, entry] of Object.entries(DEFAULT_LANGUAGES)) languages.set(lang, listOf(entry));
+  // The old `renderers` map replaced the built-in one as a whole: a language
+  // it had by default and the map leaves out stays off. An entry equal to its
+  // old default is that default, now drawn as the built-in lists say.
+  const legacy = settingMap(cfg.renderers);
+  if (Object.keys(legacy).length > 0) {
+    const listed = new Set(Object.keys(legacy).map((l) => l.toLowerCase()));
+    for (const lang of Object.keys(OLD_DEFAULT_RENDERERS)) if (!listed.has(lang)) languages.set(lang, []);
+  }
+  for (const [lang, entry] of Object.entries(legacy)) {
+    const key = lang.toLowerCase();
+    const old = OLD_DEFAULT_RENDERERS[key];
+    if (old && entry?.command === old.command && JSON.stringify(entry?.args) === JSON.stringify(old.args)) continue;
+    const name = `${key} (renderers)`;
+    const tool = parseTool(entry);
+    if (tool) tools.set(name, key === IMAGE_RENDERER ? { ...tool, output: "kitty" } : { ...tool, legacy: true });
+    languages.set(key, tool ? [name] : []);
+  }
+  for (const [name, entry] of Object.entries(settingMap(cfg.renderer_tools))) {
+    const tool = parseTool(entry);
+    if (tool) tools.set(name, tool);
+    else tools.delete(name);
+  }
+  for (const [lang, entry] of Object.entries(settingMap(cfg.renderer_languages))) {
+    const builtIn = DEFAULT_LANGUAGES[lang];
+    if (builtIn && JSON.stringify(listOf(entry)) === JSON.stringify(listOf(builtIn))) continue;
+    languages.set(lang.toLowerCase(), listOf(entry));
+  }
+  return { tools, languages };
+}
+
+/** The commands `tool` runs. */
+function toolCommands(tool: Tool): string[] {
+  return tool.then ? [tool.command, tool.then.command] : [tool.command];
+}
+
+/** Whether tools may run on this folder's documents. A block's text is the
+ * document's, and a tool can do whatever that text asks of it (Lean's `#eval`
+ * runs programs; TeX reads files): so no tool runs until the user has trusted
+ * the folder themselves. A folder Fresh trusted by itself, for having no
+ * project files, is a folder of documents: exactly where an untrusted one
+ * would come from. */
+function toolsMayRun(): boolean {
+  return editor.workspaceTrustLevel() === "trusted" && editor.workspaceTrustChosen();
+}
+
+/** The tools that may draw `lang` here, in order: on its list, defined, with
+ * what they require, and none of their commands found missing a moment ago.
+ * None until the folder is trusted (`toolsMayRun`). */
+function toolsFor(lang: string): NamedTool[] {
+  if (!toolsMayRun()) return [];
+  return configuredTools(lang);
+}
+
+/** `toolsFor`, whether or not the folder is trusted: what would draw `lang`. */
+function configuredTools(lang: string): NamedTool[] {
+  const { tools, languages } = toolTable();
+  const out: NamedTool[] = [];
+  for (const name of languages.get(lang.toLowerCase()) ?? []) {
+    const tool = tools.get(name);
+    if (!tool) continue;
+    if (!tool.requires.every((c) => CAPABILITIES[c]?.() === true)) continue;
+    if (toolCommands(tool).some((c) => unavailableCommands.has(c))) continue;
+    out.push({ name, tool });
+  }
+  return out;
+}
+
+/** The theme's text (`fg`), background (`bg`) or keyword (`mark`, which
+ * stands out from the text in every built-in theme) color as six hex digits,
+ * for a tool's template: a picture drawn in the theme's colors. A theme
+ * color that isn't plain RGB (the terminal's own, say) gives the dark
+ * theme's. */
+function themeHex(key: "fg" | "bg" | "mark"): string {
+  const theme = editor.getConfig()?.theme;
+  const data = typeof theme === "string" && theme !== ""
+    ? (editor.getThemeData(theme) as { editor?: Record<string, unknown>; syntax?: Record<string, unknown> } | null)
+    : null;
+  const value = key === "mark" ? data?.syntax?.keyword : data?.editor?.[key];
+  // A syntax color can come with modifiers: `{ color, modifier }`.
+  const rgb = value && typeof value === "object" && !Array.isArray(value)
+    ? (value as { color?: unknown }).color
+    : value;
+  if (Array.isArray(rgb) && rgb.length >= 3 && rgb.slice(0, 3).every((c) => typeof c === "number")) {
+    return (rgb.slice(0, 3) as number[])
+      .map((c) => Math.max(0, Math.min(255, Math.round(c))).toString(16).padStart(2, "0"))
+      .join("").toUpperCase();
+  }
+  return key === "fg" ? "D4D4D4" : key === "bg" ? "1E1E1E" : "569CD6";
+}
+
+
+/** The text `tool` is given for a block whose text is `source`: its
+ * template filled in, or the text as it is. `{selection}` is `marks`, where
+ * they fall in that text: `line char line char` for each, lines from 1 and
+ * characters from 0, as LilyPond counts them. */
+function toolInput(tool: Tool, lang: string, source: string, width: number, marks: TextRange[] = []): string {
+  if (tool.translate === "abc") {
+    const translated = abcTranslation(source);
+    marks = abcMarks(translated, marks);
+    source = translated.text;
+  }
+  if (tool.template === undefined) return source;
+  const values: Record<string, string> = {
+    source, lang, width: String(width),
+    theme_fg: themeHex("fg"), theme_bg: themeHex("bg"), theme_mark: themeHex("mark"),
+    prelude: currentPrelude, selection: "",
+  };
+  if (marks.length > 0) {
+    // Where the block's text starts in the template: its first line is
+    // counted from there, the others from their start.
+    const filled = fillPlaceholders(tool.template, { ...values, source: "\u0000" });
+    const at = filled.indexOf("\u0000");
+    if (at >= 0) {
+      const before = filled.slice(0, at);
+      const firstLine = before.split("\n").length;
+      const firstChar = [...before.slice(before.lastIndexOf("\n") + 1)].length;
+      const where = (line: number, char: number) => `${firstLine + line} ${line === 0 ? firstChar + char : char}`;
+      values.selection = marks
+        .map((m) => `${where(m.startLine, m.startChar)} ${where(m.endLine, m.endChar)}`)
+        .join(" ");
+    }
+  }
+  return fillPlaceholders(tool.template, values);
+}
+
+/** The `{prelude}` of the batch being decorated: what its dialect says a
+ * program drawing one of its blocks needs from the rest of the document
+ * (`Dialect.prelude`). Set with `syntax`. */
+let currentPrelude = "";
+
+/** What a tool's drawing of a block is cached by. */
+function toolKey(kind: string, lang: string, t: NamedTool, input: string, width: number): string {
+  const steps = toolCommands(t.tool).join("\u0001") + "\u0002" + t.tool.args.join("\u0001") +
+    "\u0002" + (t.tool.then?.args.join("\u0001") ?? "");
+  return [kind, lang, t.name, steps, String(width), input].join("\u0000");
+}
+
+/** The tool that draws a fenced block of `lang` here: the first of its
+ * tools that hasn't failed on this text. A png tool draws a picture at most
+ * `pictureWidth` columns wide, showing `marks(t)` marked, a text tool rows
+ * `textWidth` wide. */
+function fenceTool(
+  lang: string, source: string, pictureWidth: number, textWidth: number, marks: (t: NamedTool) => TextRange[],
+): NamedTool | null {
+  for (const t of toolsFor(lang)) {
+    if (t.tool.output === "png") {
+      const input = toolInput(t.tool, lang, source, pictureWidth, marks(t));
+      if (pictureCache.get(toolKey("block", lang, t, input, pictureWidth)) !== null) return t;
+    } else if (t.tool.output === "text") {
+      const input = toolInput(t.tool, lang, source, textWidth);
+      if (externalCache.get(toolKey("text", lang, t, input, textWidth)) !== null) return t;
+    }
+  }
+  return null;
+}
+
+/** Whether a picture tool comes before `t` (or any tool, with none) in
+ * `lang`'s tools here: `fenceTool` passed it over, so it failed on the text. */
+function failedPictureToolBefore(lang: string, t: NamedTool | null): boolean {
+  for (const c of toolsFor(lang)) {
+    if (t && c.name === t.name) return false;
+    if (c.tool.output === "png") return true;
+  }
+  return false;
+}
+
+/** The text tool that draws `source` as `lang` here: the first that hasn't
+ * failed on it. */
+function textTool(lang: string, source: string, width: number): NamedTool | null {
+  for (const t of toolsFor(lang)) {
+    if (t.tool.output !== "text") continue;
+    if (externalCache.get(toolKey("text", lang, t, toolInput(t.tool, lang, source, width), width)) !== null) return t;
+  }
+  return null;
+}
+
+/** Whether `lang` is drawn by some tool (installed or not yet known not to be). */
+function hasRenderer(lang: string): boolean {
+  return toolsFor(lang).some((t) => t.tool.output !== "kitty" && t.tool.output !== "check");
+}
+
+/** The tool that checks blocks of `lang`, when the first of its tools is one. */
+function checkTool(lang: string): NamedTool | null {
+  const first = toolsFor(lang)[0];
+  return first?.tool.output === "check" ? first : null;
+}
+
+/** The tool that would draw or check `lang` in a trusted folder, when this
+ * one isn't: the notice at the top of the document names it. */
+function toolWaitingForTrust(lang: string): NamedTool | null {
+  if (toolsMayRun()) return null;
+  return configuredTools(lang).find((t) => t.tool.output !== "kitty") ?? null;
+}
+
+/** A notice's frame, as wide as a code block's on a page `measure` columns
+ * wide: titled `label`, `text` wrapped inside it, and `link` on a row of its
+ * own, shown as a link. */
+function noticeFrame(measure: number, label: string, text: string, link: string): NoticeLine[] {
+  const linkRow: ToolRow = {
+    text: link,
+    spans: [{ start: 0, end: link.length, fg: "syntax.link", underline: true }],
+  };
+  const rows = [...wrappedRows(text, codeInnerWidth(measure)), linkRow].map((row) => buildDiagramRow(row, measure, 0));
+  return [
+    { text: buildCodeFrameLineWithLabel(measure, "┌", "┐", label), options: codeFrameStyle },
+    ...rows.map((row) => ({ text: row.text, options: { ...codeFrameStyle, textOverlays: row.overlays } })),
+    { text: buildCodeFrameLine(measure, "└", "┘"), options: codeFrameStyle },
+  ];
+}
+
+/** A program's own name, for a frame's title: `utftex`, not its path. */
+function commandName(command: string): string {
+  return command.split(/[\\/]/).pop() ?? "";
+}
+
+/** The name of the program that would draw `lang` as text, for a title. */
+function toolName(lang: string): string {
+  const t = toolsFor(lang).find((c) => c.tool.output === "text") ?? toolsFor(lang)[0];
+  return t ? commandName(t.tool.command) : "";
+}
+
+/** A tool's command could not be run at all (missing, or refused by
+ * Workspace Trust): it isn't run again until `retryUnavailableCommands` lets
+ * it, the language's next tool draws instead, and when none does the status
+ * bar says what to install. */
+function noteNotRun(lang: string, command: string, reason: string): void {
+  unavailableCommands.add(command);
+  editor.debug(`markdown_compose: ${command} not run (${reason})`);
+  if (toolsFor(lang).length > 0) return;
+  // Named as the frame names it: a long path would push what went wrong off
+  // the end of the status bar (the debug log has the whole path).
+  const name = commandName(command);
+  editor.setStatus(
+    /os error 2\b|not found|cannot find/i.test(reason)
+      ? editor.t("status.no_renderer", { command: name, lang })
+      : `${name}: ${reason}`,
+  );
+}
+
+/** Whether `lang` has a tool after `t` that could draw it instead. */
+function hasLaterTool(lang: string, t: NamedTool): boolean {
+  const all = toolsFor(lang);
+  const at = all.findIndex((c) => c.name === t.name);
+  return at >= 0 && at < all.length - 1;
+}
+
+/** How long a stopped tool is waited for before its directory is removed. */
+const TOOL_KILL_WAIT_MS = 2000;
+
+/** Runs `tool`'s commands in turn, each with its arguments filled from
+ * `values`, in `cwd` when given; resolves with the last one's result. A
+ * command that can't be started throws `ToolNotRun`; one that fails or runs
+ * too long, an `Error`. */
+async function runToolSteps(tool: Tool, values: Record<string, string>, cwd?: string): Promise<SpawnResult> {
+  const last = tool.then ?? tool;
+  const steps = tool.then ? [{ command: tool.command, args: tool.args }, tool.then] : [tool];
+  let result: SpawnResult | null = null;
+  for (const step of steps) {
+    const args = step.args.map((a) => fillPlaceholders(a, values));
+    let handle: ProcessHandle<SpawnResult>;
+    try {
+      handle = cwd === undefined
+        ? editor.spawnHostProcess(step.command, args)
+        : editor.spawnHostProcess(step.command, args, cwd);
+    } catch (e) {
+      throw new ToolNotRun(String(e), step.command);
+    }
+    const done = await Promise.race([handle.result, editor.delay(TOOL_TIMEOUT_MS).then(() => null)]);
+    if (done === null) {
+      // Stopped, and waited for (a little), before its directory goes.
+      await handle.kill();
+      await Promise.race([handle.result, editor.delay(TOOL_KILL_WAIT_MS)]);
+      throw new Error(`${step.command} took over ${TOOL_TIMEOUT_MS} ms; stopped`);
+    }
+    if (done.exit_code === -1) throw new ToolNotRun(done.stderr.trim(), step.command);
+    // A check's verdict is its exit status: failing is a result, not a failure.
+    if (done.exit_code !== 0 && !(tool.output === "check" && step === last)) {
+      throw new Error(`${step.command}: ${done.stderr.trim() || `exit code ${done.exit_code}`}`);
+    }
+    result = done;
+  }
+  return result!;
 }
 
 /** Rendered rows by request key; "pending" while the tool runs, null when it failed. */
@@ -575,26 +1310,41 @@ let deferred = false;
 /** A tool still running after this long is stopped, and its block left as source. */
 const TOOL_TIMEOUT_MS = 15_000;
 
-/** The command that draws `lang`, unless none is set or it could not be run
- * a moment ago. */
-function rendererFor(lang: string): Renderer | null {
-  const r = renderers().get(lang.toLowerCase());
-  if (!r || unavailableCommands.has(r.command)) return null;
-  return r;
-}
-
 // A new path for a command, or a new command: try it now.
-editor.on("config_changed", () => retryUnavailableCommands());
+editor.on("config_changed", () => {
+  retryUnavailableCommands();
+  stopUnusedLilypondSessions();
+});
 
-/** Whether `lang` has a command (installed or not yet known not to be). */
-function hasRenderer(lang: string): boolean {
-  return rendererFor(lang) !== null;
-}
+// The folder was trusted (or no longer is): the tools that waited for it run,
+// or the drawings they made give way to the blocks' text.
+editor.on("trust_changed", () => {
+  if (!toolsMayRun()) {
+    stopLspServers();
+    stopLilypondSessions();
+  }
+  retryUnavailableCommands();
+  for (const b of editor.listBuffers()) {
+    if (!isComposingInAnySplit(b.id)) continue;
+    editor.refreshLines(b.id);
+    void trustNotice.refresh(b.id);
+  }
+});
 
-/** The program's own name, for a frame's title: `utftex`, not its path. */
-function toolName(lang: string): string {
-  return (rendererFor(lang)?.command ?? "").split(/[\\/]/).pop() ?? "";
-}
+// A click on the link in the notice that blocks wait for trust opens
+// Workspace Trust.
+editor.on("mouse_click", (ev) => void trustNotice.click(ev));
+
+// Pictures came to be drawn in pixels, or stopped being (the terminal said
+// how it draws them, another of a session's clients took over, or the
+// setting changed): a tool that requires `pixels` may now draw its blocks or
+// no longer, so every composed document is drawn again with the tools that
+// fit.
+editor.on("terminal_graphics_changed", () => {
+  for (const b of editor.listBuffers()) {
+    if (isComposingInAnySplit(b.id)) editor.refreshLines(b.id);
+  }
+});
 
 /**
  * The rows an external tool draws for `source`, or null when there is no
@@ -603,13 +1353,15 @@ function toolName(lang: string): string {
  * no `bufferId` (measuring text, or a block whose source the cursor is
  * showing) only output already in hand is used and nothing is started.
  */
-function externalRows(lang: string, source: string, width: number, bufferId: number | null): ToolRow[] | null {
-  const tool = rendererFor(lang);
-  // A picture tool prints nothing to read rows from, and `{out}` is filled
-  // only for fenced blocks: `$…$` and `$$` math under a "png" math renderer
-  // are left as written.
-  if (!tool || tool.output === "png") return null;
-  const key = [lang, tool.command, tool.args.join("\u0001"), String(width), source].join("\u0000");
+function externalRows(
+  lang: string, source: string, width: number, bufferId: number | null, chosen?: NamedTool,
+): ToolRow[] | null {
+  // Only a text tool prints rows; `$…$` and `$$` math take the first text
+  // tool on the `math` list that hasn't failed on the formula.
+  const t = chosen ?? textTool(lang, source, width);
+  if (!t || t.tool.output !== "text") return null;
+  const input = toolInput(t.tool, lang, source, width);
+  const key = toolKey("text", lang, t, input, width);
   const hit = externalCache.get(key);
   if (hit !== undefined) return hit === "pending" ? null : hit;
   if (bufferId === null) return null;
@@ -620,14 +1372,15 @@ function externalRows(lang: string, source: string, width: number, bufferId: num
   if (externalCache.size >= EXTERNAL_CACHE_LIMIT) externalCache.clear();
   externalCache.set(key, "pending");
   running++;
-  void runExternal(lang, tool, source, width).then(async (rows) => {
+  void runExternal(lang, t, input, width).then(async (rows) => {
     running--;
     // `undefined`: not run at all (refused); asked again on a later redraw.
     if (rows === undefined) externalCache.delete(key);
     else externalCache.set(key, rows);
     const retryDeferred = deferred;
     deferred = false;
-    if (!rows && !retryDeferred) return;
+    // Nothing drawn: redrawn only when a later tool may draw it instead.
+    if (!rows && !retryDeferred && !(rows === null ? hasLaterTool(lang, t) : toolsFor(lang).length > 0)) return;
     editor.refreshLines(bufferId);
     // Several tools finishing together ask for several refreshes, and one
     // asked for while another is being drawn can be folded into it before
@@ -639,17 +1392,728 @@ function externalRows(lang: string, source: string, width: number, bufferId: num
 }
 
 // -----------------------------------------------------------------------------
-// Pictures: an image on a line of its own, drawn by the `image` program
+// Checks: a tool that checks a block (`output: "check"`)
+// -----------------------------------------------------------------------------
+//
+// The block stays code, highlighted as its language; under it, in its frame,
+// go what the tool printed and the verdict, read from its exit status. A
+// message about the block's file (`input-3.lean:9:14: error: …`) names the
+// line of the document instead.
+
+/** Virtual lines under a checked block: the check's report. */
+const CHECK_NS = "md-check";
+
+/** What a check printed, the input file's path in it replaced by `FILE_MARK`,
+ * and whether it passed. */
+type CheckResult = {
+  output: string;
+  passed: boolean;
+  /** What a language server reported, each with its kind and line; when set
+   * it is the report, and `output` is unused. */
+  messages?: CheckMessage[];
+};
+/** A server's message about the block: `line` is 1-based in the block. */
+type CheckMessage = { line: number; severity: "error" | "warning" | "info"; text: string };
+const FILE_MARK = "\u0001";
+
+/** Results by request key; "pending" while the tool runs, null when it could
+ * not be run or ran too long. */
+const checkCache = new Map<string, CheckResult | null | "pending">();
+
+/** The result of checking `source` with `t`, or null when it isn't in yet. A
+ * check not yet made is started, and `bufferId`'s lines are redrawn when it is
+ * in; with no `bufferId` (the cursor is in the block) nothing is started. */
+function checkResult(
+  lang: string, t: NamedTool, source: string, width: number, bufferId: number | null,
+  place = "",
+): CheckResult | null {
+  const input = toolInput(t.tool, lang, source, width);
+  const key = toolKey("check", lang, t, input, width);
+  const hit = checkCache.get(key);
+  if (hit !== undefined) return hit === "pending" ? null : hit;
+  if (bufferId === null) return null;
+  if (running >= MAX_RUNNING) {
+    deferred = true;
+    return null;
+  }
+  if (checkCache.size >= EXTERNAL_CACHE_LIMIT) checkCache.clear();
+  checkCache.set(key, "pending");
+  running++;
+  void runCheck(lang, t, input, width, place).then(async (result) => {
+    running--;
+    // `undefined`: not run at all (refused); asked again on a later redraw.
+    if (result === undefined) checkCache.delete(key);
+    else checkCache.set(key, result);
+    deferred = false;
+    editor.refreshLines(bufferId);
+    await editor.delay(100);
+    editor.refreshLines(bufferId);
+  });
+  return null;
+}
+
+/** How long typing in a checked block has to pause before what it now
+ * holds is checked: a check per keystroke would mostly report the line still
+ * being typed. */
+const CHECK_DEBOUNCE_MS = 300;
+
+/** Each checked block's latest report, by place, kept up while the block is
+ * edited and until the check of its new text is in. */
+const lastCheckReports = new Map<string, CheckResult>();
+const LAST_CHECK_REPORTS_LIMIT = 200;
+
+/** The text each place's debounce waits on; a newer text replaces it, and
+ * the older wait then ends without checking. */
+const checkWaits = new Map<string, string>();
+
+/** The report to show for a checked block at `place`: its text's own when
+ * it is in, else the block's latest. The text's check starts now when the
+ * cursor is elsewhere, or once typing in the block pauses. */
+function checkReport(
+  place: string, lang: string, t: NamedTool, source: string, width: number,
+  bufferId: number, cursorIn: boolean,
+): { report: CheckResult | null; busy: boolean } {
+  const result = checkResult(lang, t, source, width, cursorIn ? null : bufferId, place);
+  if (result) {
+    spinners.delete(place);
+    lastCheckReports.delete(place);
+    lastCheckReports.set(place, result);
+    if (lastCheckReports.size > LAST_CHECK_REPORTS_LIMIT) {
+      lastCheckReports.delete(lastCheckReports.keys().next().value!);
+    }
+    return { report: result, busy: false };
+  }
+  if (cursorIn && checkWaits.get(place) !== source) {
+    checkWaits.set(place, source);
+    void editor.delay(CHECK_DEBOUNCE_MS).then(() => {
+      if (checkWaits.get(place) !== source) return;
+      checkWaits.delete(place);
+      // Started now: redrawn, to show it running (or its result, if known).
+      checkResult(lang, t, source, width, bufferId, place);
+      editor.refreshLines(bufferId);
+    });
+  }
+  const busy = checkRunning(lang, t, source, width);
+  if (busy) spin(place, bufferId);
+  else spinners.delete(place);
+  return { report: lastCheckReports.get(place) ?? null, busy };
+}
+
+/** Whether the check of `source` with `t` is running now. */
+function checkRunning(lang: string, t: NamedTool, source: string, width: number): boolean {
+  return checkCache.get(toolKey("check", lang, t, toolInput(t.tool, lang, source, width), width)) === "pending";
+}
+
+/** A running check turns this in its divider, a frame every `SPINNER_MS`. */
+const SPINNER = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏";
+const SPINNER_MS = 80;
+/** Blocks whose check is running, by place: their buffer, and when each was
+ * last drawn. */
+const spinners = new Map<string, { bufferId: number; seen: number }>();
+let spinnerTurning = false;
+
+function spinnerFrame(): string {
+  return SPINNER[Math.floor(Date.now() / SPINNER_MS) % SPINNER.length];
+}
+
+/** Keeps the block at `place` redrawn while its check runs, so its spinner
+ * turns. A block not drawn for a second (scrolled away, deleted) is let go. */
+function spin(place: string, bufferId: number): void {
+  spinners.set(place, { bufferId, seen: Date.now() });
+  if (spinnerTurning) return;
+  spinnerTurning = true;
+  void (async () => {
+    while (spinners.size > 0) {
+      await editor.delay(SPINNER_MS);
+      const now = Date.now();
+      const buffers = new Set<number>();
+      for (const [p, s] of spinners) {
+        if (now - s.seen > 1000) spinners.delete(p);
+        else buffers.add(s.bufferId);
+      }
+      for (const b of buffers) editor.refreshLines(b);
+    }
+    spinnerTurning = false;
+  })();
+}
+
+/** Runs a check on `input`, always given as a file; resolves with what it
+ * printed (out, then err) and its verdict, null when it failed to finish, or
+ * undefined when it could not be started. */
+async function runCheck(
+  lang: string, t: NamedTool, input: string, width: number, place = "",
+): Promise<CheckResult | null | undefined> {
+  // A check tool's server is a language server (`parseTool`).
+  const server = t.tool.server;
+  if (server === "lsp" || server === "lean") return serverCheck(lang, t, server, input, place);
+  const values = { width: String(width), lang, source: input, theme_fg: themeHex("fg"), theme_bg: themeHex("bg") };
+  try {
+    return await withInputFile(lang, input, async (file) => {
+      const result = await runToolSteps(t.tool, { ...values, file });
+      const printed = [result.stdout, result.stderr].filter((o) => o.trim() !== "").join("\n");
+      return { output: printed.split(file).join(FILE_MARK), passed: result.exit_code === 0 };
+    });
+  } catch (e) {
+    if (e instanceof ToolNotRun) {
+      noteNotRun(lang, e.command, e.message);
+      return undefined;
+    }
+    editor.debug(`markdown_compose: ${t.name} did not finish: ${String(e)}`);
+    return null;
+  }
+}
+
+// -----------------------------------------------------------------------------
+// Checks by a language server (`server`)
+// -----------------------------------------------------------------------------
+//
+// A check tool that is a language server is started once, the first time a
+// block needs it, and kept running: each block is a document it was sent, and
+// a change to the block is sent as the document's next version. The server
+// keeps what it learned (Lean: the imports it loaded, and what it already
+// checked above the first changed line), so a check is the work the change
+// needs, not a program starting from nothing.
+//
+// A check ends on the server's word that the document's diagnostics are
+// complete, never on a guess:
+// - "lsp": a `textDocument/diagnostic` request (LSP pull diagnostics), whose
+//   reply is the document's diagnostics. A server that doesn't offer it
+//   (`diagnosticProvider`) can't be used.
+// - "lean": Lean's `textDocument/waitForDiagnostics` request, answered once
+//   the version is checked and its diagnostics sent. Messages come in order,
+//   so when the answer arrives the diagnostics last published for the
+//   document are the version's (none published: it has none).
+// The check passes when none is an error.
+
+type ServerKind = "lsp" | "lean";
+
+type LspDiagnostic = {
+  range: { start: { line: number; character: number } };
+  severity?: number;
+  message: string;
+};
+
+type LspServer = {
+  kind: ServerKind;
+  pid: number;
+  handle: ProcessHandle<BackgroundProcessResult>;
+  /** What it printed that isn't a whole message yet. */
+  pending: string;
+  nextId: number;
+  /** Requests waiting on an answer: given the result, or null for an error
+   * answer (or the server ending). */
+  replies: Map<number, (result: unknown) => void>;
+  /** Answered `initialize` (and, for "lsp", offers pull diagnostics). */
+  ready: Promise<boolean>;
+  /** Its documents by block place: uri and last version sent. */
+  docs: Map<string, { uri: string; version: number }>;
+  /** The diagnostics it last published, by uri. */
+  published: Map<string, LspDiagnostic[]>;
+};
+
+/** Running servers by command line. */
+const lspServers = new Map<string, LspServer>();
+/** By process id, for its output. */
+const lspServersByPid = new Map<number, LspServer>();
+let nextServerDoc = 0;
+
+function lspSend(server: LspServer, message: Record<string, unknown>): void {
+  const body = JSON.stringify({ jsonrpc: "2.0", ...message });
+  editor.writeProcessStdin(server.pid, `Content-Length: ${utf8Length(body)}\r\n\r\n${body}`);
+}
+
+function lspRequest(server: LspServer, method: string, params: unknown): Promise<unknown> {
+  const id = server.nextId++;
+  return new Promise((resolve) => {
+    server.replies.set(id, resolve);
+    lspSend(server, { id, method, params });
+  });
+}
+
+/** The whole messages at the front of what `server` printed, taken off it.
+ * A message is a header naming its body's length in bytes, then the body. */
+function lspMessages(server: LspServer): Array<Record<string, unknown>> {
+  const out: Array<Record<string, unknown>> = [];
+  for (;;) {
+    const head = server.pending.indexOf("\r\n\r\n");
+    if (head < 0) break;
+    const length = /^Content-Length:\s*(\d+)\s*$/im.exec(server.pending.slice(0, head));
+    if (!length) {
+      // Not the protocol: the server is of no use.
+      editor.debug("markdown_compose: a language server sent a message with no length; stopping it");
+      void server.handle.kill();
+      server.pending = "";
+      break;
+    }
+    const want = Number(length[1]);
+    let i = head + 4;
+    let bytes = 0;
+    while (bytes < want && i < server.pending.length) {
+      const c = server.pending.charCodeAt(i);
+      if (c >= 0xd800 && c <= 0xdbff) { bytes += 4; i += 2; }
+      else { bytes += c < 0x80 ? 1 : c < 0x800 ? 2 : 3; i++; }
+    }
+    if (bytes < want) break;
+    const body = server.pending.slice(head + 4, i);
+    server.pending = server.pending.slice(i);
+    out.push(JSON.parse(body) as Record<string, unknown>);
+  }
+  return out;
+}
+
+registerHandler("markdown_compose_lsp_stdout", (data: { process_id: number; data: string }) => {
+  const server = lspServersByPid.get(data.process_id);
+  if (server) {
+    server.pending += data.data;
+    for (const message of lspMessages(server)) lspHandle(server, message);
+    return;
+  }
+  const session = lilypondSessionsByPid.get(data.process_id);
+  if (session) lilypondHear(session, data.data);
+});
+editor.on("onProcessStdout", "markdown_compose_lsp_stdout");
+registerHandler("markdown_compose_session_stderr", (data: { process_id: number; data: string }) => {
+  const session = lilypondSessionsByPid.get(data.process_id);
+  if (session) session.said = (session.said + data.data).slice(-LILYPOND_SAID_MAX);
+});
+editor.on("onProcessStderr", "markdown_compose_session_stderr");
+
+function lspHandle(server: LspServer, message: Record<string, unknown>): void {
+  const method = typeof message.method === "string" ? message.method : null;
+  if (method === null) {
+    // An answer to a request of ours.
+    const reply = server.replies.get(message.id as number);
+    server.replies.delete(message.id as number);
+    reply?.(message.error !== undefined ? null : message.result ?? {});
+    return;
+  }
+  // A request of the server's (registering a capability, asking for a
+  // refresh), each of which has no result: answered so.
+  if (message.id !== undefined) lspSend(server, { id: message.id, result: null });
+  if (method === "textDocument/publishDiagnostics") {
+    const params = message.params as { uri: string; diagnostics: LspDiagnostic[] };
+    server.published.set(params.uri, params.diagnostics);
+  }
+}
+
+/** `t`'s server, started if it isn't running. Throws `ToolNotRun` when it
+ * can't be started. */
+function lspServer(t: NamedTool, kind: ServerKind): LspServer {
+  const key = [t.tool.command, ...t.tool.args].join("\u0000");
+  const running = lspServers.get(key);
+  if (running) return running;
+  let handle: ProcessHandle<BackgroundProcessResult>;
+  try {
+    handle = editor.spawnBackgroundProcess(t.tool.command, t.tool.args, "", true);
+  } catch (e) {
+    throw new ToolNotRun(String(e), t.tool.command);
+  }
+  const server: LspServer = {
+    kind, pid: handle.processId, handle, pending: "", nextId: 1, replies: new Map(),
+    ready: Promise.resolve(false), docs: new Map(), published: new Map(),
+  };
+  lspServers.set(key, server);
+  lspServersByPid.set(server.pid, server);
+  const exited = handle.result.then(() => {
+    lspServers.delete(key);
+    lspServersByPid.delete(server.pid);
+    for (const reply of server.replies.values()) reply(null);
+    server.replies.clear();
+  });
+  server.ready = Promise.race([
+    lspRequest(server, "initialize", {
+      processId: null,
+      rootUri: null,
+      workspaceFolders: null,
+      capabilities: { textDocument: { publishDiagnostics: { versionSupport: true }, diagnostic: {} } },
+    }).then((reply) => {
+      const capabilities = (reply as { capabilities?: Record<string, unknown> } | null)?.capabilities;
+      if (!capabilities || (kind === "lsp" && !capabilities.diagnosticProvider)) return false;
+      lspSend(server, { method: "initialized", params: {} });
+      return true;
+    }),
+    exited.then(() => false),
+    editor.delay(TOOL_TIMEOUT_MS).then(() => false),
+  ]);
+  void server.ready.then((ok) => {
+    if (!ok) void handle.kill();
+  });
+  return server;
+}
+
+/** Checks `input` with `t`'s server as the document at `place`: resolves
+ * like `runCheck` (undefined also when a newer text of the block overtook
+ * it). */
+async function serverCheck(
+  lang: string, t: NamedTool, kind: ServerKind, input: string, place: string,
+): Promise<CheckResult | null | undefined> {
+  let server: LspServer;
+  try {
+    server = lspServer(t, kind);
+  } catch (e) {
+    if (e instanceof ToolNotRun) noteNotRun(lang, e.command, e.message);
+    return undefined;
+  }
+  if (!(await server.ready)) {
+    noteNotRun(lang, t.tool.command, kind === "lsp"
+      ? "did not start as a language server that gives diagnostics on request"
+      : "did not start as a language server");
+    return undefined;
+  }
+  let doc = server.docs.get(place);
+  const version = (doc?.version ?? 0) + 1;
+  if (!doc) {
+    const ext = lang.replace(/[^a-z0-9_+-]/gi, "") || "txt";
+    const path = editor.pathJoin(editor.getDataDir(), "markdown_compose", "renderer-input", `block-${nextServerDoc++}.${ext}`)
+      .replace(/\\/g, "/");
+    doc = { uri: `file://${path.startsWith("/") ? "" : "/"}${encodeURI(path)}`, version };
+    server.docs.set(place, doc);
+    lspSend(server, {
+      method: "textDocument/didOpen",
+      params: { textDocument: { uri: doc.uri, languageId: lang, version, text: input } },
+    });
+  } else {
+    doc.version = version;
+    lspSend(server, {
+      method: "textDocument/didChange",
+      params: { textDocument: { uri: doc.uri, version }, contentChanges: [{ text: input }] },
+    });
+  }
+  const uri = doc.uri;
+  const answered = kind === "lsp"
+    ? lspRequest(server, "textDocument/diagnostic", { textDocument: { uri } })
+    : lspRequest(server, "textDocument/waitForDiagnostics", { uri, version });
+  const reply = await Promise.race([answered, editor.delay(TOOL_TIMEOUT_MS).then(() => undefined)]);
+  if (doc.version !== version) return undefined;
+  if (reply === undefined || reply === null) {
+    editor.debug(`markdown_compose: ${t.name} gave no diagnostics for the block`);
+    return null;
+  }
+  const diagnostics = kind === "lsp"
+    ? ((reply as { items?: LspDiagnostic[] }).items ?? [])
+    : (server.published.get(uri) ?? []);
+  const messages: CheckMessage[] = [...diagnostics]
+    .sort((a, b) => a.range.start.line - b.range.start.line || a.range.start.character - b.range.start.character)
+    .map((d) => ({
+      line: d.range.start.line + 1,
+      severity: d.severity === 1 ? "error" : d.severity === 2 ? "warning" : "info",
+      text: d.message,
+    }));
+  return { output: "", passed: !messages.some((m) => m.severity === "error"), messages };
+}
+
+/** Stops every language server (the folder is no longer trusted). */
+function stopLspServers(): void {
+  for (const server of lspServers.values()) void server.handle.kill();
+}
+
+// -----------------------------------------------------------------------------
+// Pictures by a kept-running LilyPond (`server: "lilypond"`)
+// -----------------------------------------------------------------------------
+//
+// LilyPond spends about two seconds starting (loading Guile, its Scheme and
+// its fonts) and a fraction of one engraving a block. A png tool with
+// `server: "lilypond"` is LilyPond's Scheme sandbox (`scheme-sandbox`), run
+// with the tool's options (`--png`, `-dcrop`, …) once and kept running; each
+// drawing is the block's file compiled in it. The tool's options give the
+// output its form: the picture is the cropped PNG LilyPond writes, moved to
+// `{out}`. A drawing ends when the session says so, with a line of its own
+// after the compile returns: `\u0001<id> ok` or `\u0001<id> fail`.
+
+/** Compiles `file` in `dir` and moves the cropped PNG it makes to `out`;
+ * says `\u0001<id> ok`, or `\u0001<id> fail` when the file has errors or no
+ * picture came of it. Each file is compiled in a module of its own, as when
+ * LilyPond is given several files. */
+const LILYPOND_DRIVER = `
+(define (fresh-draw id dir file out)
+  (let ((ok (catch #t
+              (lambda ()
+                (chdir dir)
+                (ly:parse-file file)
+                (let* ((dot (string-rindex file #\\.))
+                       (png (string-append (if dot (substring file 0 dot) file) ".cropped.png")))
+                  (and (file-exists? png) (begin (rename-file png out) #t))))
+              (lambda args #f))))
+    (display (string-append "\\n\\x01" (number->string id) (if ok " ok" " fail") "\\n"))
+    (force-output)))
+(display "\\n\\x010 ok\\n")
+(force-output)
+`;
+
+/** How much of what a session last printed to stderr is kept, for saying
+ * why a drawing failed. */
+const LILYPOND_SAID_MAX = 4000;
+
+type LilyPondSession = {
+  pid: number;
+  handle: ProcessHandle<BackgroundProcessResult>;
+  /** What it printed that isn't a whole line yet. */
+  pending: string;
+  /** What it printed to stderr lately (LilyPond's messages). */
+  said: string;
+  nextId: number;
+  /** Drawings waiting on their line: true for ok, false for fail or the
+   * session ending. */
+  jobs: Map<number, (ok: boolean) => void>;
+  /** Said `\u0001 0 ok`: the driver is loaded. */
+  ready: Promise<boolean>;
+  /** The drawings, one after another. */
+  queue: Promise<unknown>;
+  /** Not ended: a drawing queued behind one that stopped it is drawn by the
+   * next session. */
+  alive: boolean;
+};
+
+/** How long LilyPond may take to start: the first run on a computer also
+ * builds its font cache. */
+const LILYPOND_START_TIMEOUT_MS = 90_000;
+
+/** A drawing the session ended before (`lilypondDraw`): asked for again. */
+class LilyPondSessionLost extends Error {}
+
+/** Running sessions by command line. */
+const lilypondSessions = new Map<string, LilyPondSession>();
+/** By process id, for their output. */
+const lilypondSessionsByPid = new Map<number, LilyPondSession>();
+
+/** A session's stdout: the lines that end its drawings. */
+function lilypondHear(session: LilyPondSession, text: string): void {
+  session.pending += text;
+  const done = /\u0001(\d+) (ok|fail)\n/g;
+  let end = 0;
+  for (let m = done.exec(session.pending); m !== null; m = done.exec(session.pending)) {
+    const id = Number(m[1]);
+    const job = session.jobs.get(id);
+    session.jobs.delete(id);
+    job?.(m[2] === "ok");
+    end = done.lastIndex;
+  }
+  // Keep what may be the start of a line not whole yet.
+  const open = session.pending.lastIndexOf("\u0001");
+  session.pending = open >= end ? session.pending.slice(open) : "";
+}
+
+/** `t`'s session, started if it isn't running. Throws `ToolNotRun` when it
+ * can't be started. */
+function lilypondSession(t: NamedTool): LilyPondSession {
+  const key = [t.tool.command, ...t.tool.args].join("\u0000");
+  const running = lilypondSessions.get(key);
+  if (running) return running;
+  let handle: ProcessHandle<BackgroundProcessResult>;
+  try {
+    handle = editor.spawnBackgroundProcess(t.tool.command, t.tool.args, "", true);
+  } catch (e) {
+    throw new ToolNotRun(String(e), t.tool.command);
+  }
+  const session: LilyPondSession = {
+    pid: handle.processId, handle, pending: "", said: "", nextId: 1, jobs: new Map(),
+    ready: Promise.resolve(false), queue: Promise.resolve(), alive: true,
+  };
+  lilypondSessions.set(key, session);
+  lilypondSessionsByPid.set(session.pid, session);
+  const exited = handle.result.then(() => {
+    session.alive = false;
+    lilypondSessions.delete(key);
+    lilypondSessionsByPid.delete(session.pid);
+    for (const job of session.jobs.values()) job(false);
+    session.jobs.clear();
+  });
+  session.ready = Promise.race([
+    new Promise<boolean>((resolve) => {
+      session.jobs.set(0, resolve);
+      editor.writeProcessStdin(session.pid, LILYPOND_DRIVER);
+    }),
+    exited.then(() => false),
+    editor.delay(LILYPOND_START_TIMEOUT_MS).then(() => false),
+  ]);
+  void session.ready.then((ok) => {
+    if (!ok) void handle.kill();
+  });
+  return session;
+}
+
+/** A Scheme string of `text`. */
+function schemeString(text: string): string {
+  return `"${text.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
+}
+
+/** Draws `file` (in `dir`) to `out` with `t`'s LilyPond session, as
+ * `runToolSteps` would with its command: throws `ToolNotRun` when the
+ * session can't be started, an `Error` when the drawing fails. */
+async function lilypondDraw(t: NamedTool, dir: string, file: string, out: string): Promise<void> {
+  const session = lilypondSession(t);
+  if (!(await session.ready)) {
+    throw new ToolNotRun(`${session.said.trim() || "did not start"}`, t.tool.command);
+  }
+  // One drawing at a time: each waits for the one before.
+  const drawn = session.queue.then(() => {
+    if (!session.alive) return false;
+    const id = session.nextId++;
+    session.said = "";
+    const finished = new Promise<boolean>((resolve) => session.jobs.set(id, resolve));
+    editor.writeProcessStdin(
+      session.pid, `(fresh-draw ${id} ${schemeString(dir)} ${schemeString(file)} ${schemeString(out)})\n`,
+    );
+    return Promise.race([finished, editor.delay(TOOL_TIMEOUT_MS).then(() => null)]);
+  });
+  session.queue = drawn;
+  const ok = await drawn;
+  if (ok === null) {
+    void session.handle.kill();
+    throw new Error(`${t.tool.command} took over ${TOOL_TIMEOUT_MS} ms; stopped`);
+  }
+  if (!ok && !session.alive) throw new LilyPondSessionLost(`${t.tool.command} ended before drawing it`);
+  if (!ok) throw new Error(`${t.tool.command}: ${session.said.trim() || "no picture"}`);
+}
+
+/** The sessions of LilyPond command lines no tool has now (the tool
+ * changed or went), stopped. */
+function stopUnusedLilypondSessions(): void {
+  const used = new Set<string>();
+  for (const tool of toolTable().tools.values()) {
+    if (tool.server === "lilypond") used.add([tool.command, ...tool.args].join("\u0000"));
+  }
+  for (const [key, session] of lilypondSessions) {
+    if (!used.has(key)) void session.handle.kill();
+  }
+}
+
+/** Stops every LilyPond session (the folder is no longer trusted). */
+function stopLilypondSessions(): void {
+  for (const session of lilypondSessions.values()) void session.handle.kill();
+}
+
+/** `text` in rows at most `width` columns, a long line carried on to the next
+ * with an indent, each in `fg` (its own colours kept). */
+function wrappedRows(text: string, width: number, fg?: TokenColor): ToolRow[] {
+  const rows: ToolRow[] = [];
+  let rest = text;
+  let indent = "";
+  do {
+    let chunk = "";
+    for (const ch of rest) {
+      if (displayWidth(indent + chunk + ch) > width) break;
+      chunk += ch;
+    }
+    if (chunk === "") chunk = [...rest][0] ?? "";
+    // Break after the last space that fits, where there is one.
+    const space = chunk.lastIndexOf(" ");
+    if (chunk.length < rest.length && space > 0) chunk = chunk.slice(0, space + 1);
+    rest = rest.slice(chunk.length);
+    if (indent !== "") chunk = chunk.trimStart();
+    const row = parseToolRow(indent + chunk);
+    if (fg && row.spans.length === 0 && row.text !== "") row.spans.push({ start: 0, end: row.text.length, fg });
+    rows.push(row);
+    indent = "  ";
+  } while (rest !== "");
+  return rows;
+}
+
+/** The most rows of what a check printed that are shown; a tool that says
+ * more ends in a count of the rest. */
+const CHECK_REPORT_ROWS = 10;
+
+/** The rows a check's result draws under its block's divider: what the tool
+ * printed (its messages naming lines of the document, whose first body line
+ * is `firstLine`, 1-based), at most `CHECK_REPORT_ROWS` of them, and the
+ * verdict. */
+function checkReportRows(result: CheckResult, command: string, firstLine: number, width: number): ToolRow[] {
+  const rows: ToolRow[] = [];
+  const at = new RegExp(`${FILE_MARK}:(\\d+):(\\d+):\\s*`, "g");
+  let warned = false;
+  // A server's messages come with their kind and line. A problem's first
+  // line is coloured by its kind, and the lines after it (the terms and
+  // types it is about, the goal) are set in under it.
+  for (const m of result.messages ?? []) {
+    const lines = m.text.replace(/\s+$/, "").split("\n");
+    if (m.severity === "info") {
+      for (const line of lines) rows.push(...wrappedRows(line, width));
+      continue;
+    }
+    warned ||= m.severity === "warning";
+    const where = editor.t("check.line", { line: String(firstLine + m.line - 1) });
+    rows.push(...wrappedRows(`${where}: ${m.severity}: ${lines[0]}`, width,
+      m.severity === "error" ? "LightRed" : "Yellow"));
+    for (const line of lines.slice(1)) rows.push(...wrappedRows(`  ${line}`, width));
+  }
+  for (const raw of result.output.replace(/\r/g, "").replace(/\s+$/, "").split("\n")) {
+    if (raw.trim() === "" && rows.length === 0) continue;
+    at.lastIndex = 0;
+    const line = raw
+      .replace(at, (_m, l: string) => `${editor.t("check.line", { line: String(firstLine + Number(l) - 1) })}: `)
+      .split(FILE_MARK).join("");
+    const error = /\berror\b/i.test(line);
+    const warning = !error && /\bwarning\b/i.test(line);
+    warned ||= warning;
+    rows.push(...wrappedRows(line, width, error ? "LightRed" : warning ? "Yellow" : undefined));
+  }
+  if (rows.length > CHECK_REPORT_ROWS) {
+    const more = rows.length - (CHECK_REPORT_ROWS - 1);
+    rows.splice(CHECK_REPORT_ROWS - 1);
+    rows.push(...wrappedRows(editor.t("check.more", { count: String(more) }), width, "DarkGray"));
+  }
+  if (rows.length > 0) rows.push(EMPTY_ROW);
+  const [key, fg] = !result.passed
+    ? ["check.failed", "LightRed"]
+    : warned ? ["check.warnings", "Yellow"] : ["check.passed", "LightGreen"];
+  const verdict = wrappedRows(editor.t(key, { command }), width, fg as TokenColor);
+  for (const row of verdict) row.spans.forEach((sp) => (sp.bold = true));
+  rows.push(...verdict);
+  return rows;
+}
+
+// -----------------------------------------------------------------------------
+// Pictures: an image on a line of its own, read by the editor itself, or
+// drawn by the `image` program for a format it doesn't read
 // -----------------------------------------------------------------------------
 
 /** Virtual lines (and so pictures) under image lines. */
 const IMAGE_NS = "md-image";
 /** The tallest a picture is drawn, in rows. */
 const IMAGE_MAX_ROWS = 20;
-type Picture = { handle: number; cols: number; rows: number };
-/** Pictures by request; "pending" while the program runs, null when it drew none. */
-const pictureCache = new Map<string, Picture | null | "pending">();
+/** A picture being read or drawn. Each request has its own, so only the
+ * request still wanted keeps its result: one let go of (its file changed,
+ * the cache was cleared) and asked for again may finish after the new one. */
+class Pending {
+  private readonly pending = true;
+}
+/** Pictures by request; a `Pending` while being read or drawn, null when
+ * there is none. */
+const pictureCache = new Map<string, Picture | null | Pending>();
 const PICTURE_CACHE_LIMIT = 100;
+
+/** Pictures being read or drawn, at most `MAX_LOADING` at once; the rest
+ * wait, the newest first (the lines in view now). Past `MAX_WAITING` the
+ * oldest waiting is dropped, from lines likely scrolled past: its line asks
+ * again when it is drawn, and every picture done redraws the lines in view.
+ * However many images a page names, few are in memory at once. */
+const MAX_LOADING = 2;
+const MAX_WAITING = 8;
+let loading = 0;
+const waiting: { key: string; request: Pending; start: () => Promise<void> }[] = [];
+
+/** `start`, for `request` of the picture `key`, once a place is free. */
+function queuePicture(key: string, request: Pending, start: () => Promise<void>): void {
+  waiting.push({ key, request, start });
+  if (waiting.length > MAX_WAITING) {
+    const dropped = waiting.shift()!;
+    if (pictureCache.get(dropped.key) === dropped.request) pictureCache.delete(dropped.key);
+  }
+  startPictures();
+}
+
+function startPictures(): void {
+  while (loading < MAX_LOADING && waiting.length > 0) {
+    const job = waiting.pop()!;
+    // Let go of since it was asked for (`forgetPictures`): not wanted.
+    if (pictureCache.get(job.key) !== job.request) continue;
+    loading++;
+    job.start().finally(() => {
+      loading--;
+      startPictures();
+    });
+  }
+}
 /** The picture each drawn block last showed, by buffer, language and where
  * the block's opening fence starts. While a block's new source is being
  * drawn, or doesn't draw (half typed in the source pane of dual mode, say),
@@ -675,21 +2139,33 @@ function filesAreLocal(): boolean {
   return window === undefined || !window.remote;
 }
 
-/** The editor's switch for drawing images with external programs
- * (Settings → Editor → Display, `editor.external_image_programs`; off by
- * default). Off: no program runs and an image line names the image. */
-function externalImageProgramsOn(): boolean {
-  return editor.getConfig()?.editor?.external_image_programs === true;
-}
-
 /** The pictures cache let go of: placed pictures stay shown, the handles
  * are released. */
 function forgetPictures(): void {
   for (const entry of pictureCache.values()) {
-    if (entry !== null && entry !== "pending") editor.releaseProgramImage(entry.handle);
+    if (entry !== null && !(entry instanceof Pending)) editor.releaseProgramImage(entry.handle);
   }
   pictureCache.clear();
   lastBlockPictures.clear();
+}
+
+/** Drawings asked for again after their LilyPond session ended under them
+ * (`LilyPondSessionLost`): only once, in case it is the drawing that ends it. */
+const lostOnce = new Set<string>();
+
+/** Room in the pictures cache for another: the oldest it holds let go of,
+ * but not the ones being drawn or a block's last picture (still shown, and
+ * shown again while its next is drawn). A picture that follows the cursor
+ * is drawn for each place it moves to, so the cache fills fast. */
+function makeRoomForPicture(): void {
+  if (pictureCache.size < PICTURE_CACHE_LIMIT) return;
+  const shown = new Set<Picture>(lastBlockPictures.values());
+  for (const [key, entry] of pictureCache) {
+    if (pictureCache.size < PICTURE_CACHE_LIMIT * 0.75) break;
+    if (entry instanceof Pending || (entry !== null && shown.has(entry))) continue;
+    if (entry !== null) editor.releaseProgramImage(entry.handle);
+    pictureCache.delete(key);
+  }
 }
 
 /** The pictures of image file `path` let go of, so the next drawing of
@@ -697,7 +2173,7 @@ function forgetPictures(): void {
 function forgetPicturesOf(path: string): void {
   for (const [key, entry] of pictureCache) {
     if (key.split("\u0000")[2] !== path) continue;
-    if (entry !== null && entry !== "pending") editor.releaseProgramImage(entry.handle);
+    if (entry !== null && !(entry instanceof Pending)) editor.releaseProgramImage(entry.handle);
     pictureCache.delete(key);
   }
 }
@@ -809,66 +2285,114 @@ function localImagePath(bufferId: number, target: string): string | null {
 }
 
 /** The picture of the image at `path`, at most `width` columns wide, or
- * null while there is none: no file there, no program for it, it failed, or
- * it is still running (then `bufferId`'s lines are redrawn when it is
- * done). */
+ * null while there is none: no file there, not a format read here and no
+ * program for it, it failed, or it is still being read (then `bufferId`'s
+ * lines are redrawn when it is done). */
 function picture(bufferId: number, path: string, width: number): Picture | null {
-  if (!externalImageProgramsOn()) return null;
-  const tool = rendererFor(IMAGE_RENDERER);
-  if (!tool) return null;
-  const key = [tool.command, tool.args.join("\u0001"), path, String(width)].join("\u0000");
+  const ext = editor.pathExtname(path).toLowerCase().replace(/^\./, "");
+  const inProcess = READ_IN_PROCESS.has(ext);
+  const tool = externalImageProgramsOn() ? (toolsFor(IMAGE_RENDERER)[0]?.tool ?? null) : null;
+  if (!inProcess && !tool) return null;
+  const args = tool ? fillArgs(tool.args, path, width, IMAGE_MAX_ROWS) : [];
+  // The path is the key's third field (`forgetPicturesOf`).
+  const key = [tool?.command ?? "", inProcess ? "in-process" : args.join("\u0001"), path, String(width)].join("\u0000");
   const hit = pictureCache.get(key);
-  if (hit !== undefined) return hit === "pending" ? null : hit;
-  if (pictureCache.size >= PICTURE_CACHE_LIMIT) forgetPictures();
-  pictureCache.set(key, "pending");
-  const values: Record<string, string> = { file: path, width: String(width), height: String(IMAGE_MAX_ROWS) };
-  const args = tool.args.map((a) => a.replace(/\{(file|width|height)\}/g, (_m, name: string) => values[name]));
-  // No file there: no picture (asked before the program is run on it).
-  const draw = async (): Promise<Picture | null> =>
-    (await editor.fileExists(path)) ? await editor.captureProgramImage(tool.command, args, width, IMAGE_MAX_ROWS) : null;
-  draw().then(
+  if (hit !== undefined) return hit instanceof Pending ? null : hit;
+  makeRoomForPicture();
+  const request = new Pending();
+  pictureCache.set(key, request);
+  // No file there: no picture (asked before it is read or a program run on it).
+  const draw = async (): Promise<Picture | null> => {
+    if (!(await editor.fileExists(path))) return null;
+    if (inProcess) {
+      try {
+        return await editor.loadImageFile(path, width, IMAGE_MAX_ROWS);
+      } catch (e) {
+        // A build that reads only PNG, a file that isn't what its name
+        // says: the program may still draw it, where it is allowed to.
+        if (!tool) throw e;
+      }
+    }
+    return await editor.captureProgramImage(tool!.command, args, width, IMAGE_MAX_ROWS);
+  };
+  queuePicture(key, request, () => draw().then(
     (drawn) => {
+      // Let go of while it was drawn: its handle isn't kept.
+      if (pictureCache.get(key) !== request) {
+        if (drawn !== null) editor.releaseProgramImage(drawn.handle);
+        return;
+      }
       pictureCache.set(key, drawn);
       editor.refreshLines(bufferId);
     },
     (e) => {
+      if (pictureCache.get(key) !== request) return;
       pictureCache.set(key, null);
       const reason = String(e);
-      editor.debug(`markdown_compose: ${tool.command} drew no picture of ${path}: ${reason}`);
-      if (/not found|doesn't exist|no such file|os error 2/i.test(reason) && !reason.includes(path)) {
+      editor.debug(`markdown_compose: no picture of ${path}: ${reason}`);
+      if (tool && /not found|doesn't exist|no such file|os error 2/i.test(reason) && !reason.includes(path)) {
         // Not installed: said once, as for the other renderers, and not
-        // tried again until a buffer enters preview.
-        unavailableCommands.add(tool.command);
-        editor.setStatus(editor.t("status.no_renderer", { command: toolName(IMAGE_RENDERER), lang: IMAGE_RENDERER }));
+        // tried again until a buffer enters preview. Forgotten, so the
+        // image list's next tool draws it now.
+        noteNotRun(IMAGE_RENDERER, tool.command, reason);
+        if (toolsFor(IMAGE_RENDERER).length > 0) {
+          pictureCache.delete(key);
+          editor.refreshLines(bufferId);
+        }
       }
+      // Lines whose pictures were dropped from the queue ask again.
+      editor.refreshLines(bufferId);
     },
-  );
+  ));
   return null;
 }
 
 /** The tallest a block drawn as a picture is, in rows. */
 const BLOCK_PICTURE_MAX_ROWS = 24;
 
-/** The PNG files `output: "png"` tools write (`{out}`). Each drawing holds
- * one from before its tool starts until its picture is read, so no other
- * drawing writes it meanwhile; at most `MAX_RUNNING` tools run, so one is
- * always free. */
-const OUTPUT_FILE_SLOTS = 16;
-const freeOutputSlots = Array.from({ length: OUTPUT_FILE_SLOTS }, (_, i) => i);
-let outputDirReady = false;
-
-async function outputFile(slot: number): Promise<string> {
-  const dir = editor.pathJoin(editor.getDataDir(), "markdown_compose", "renderer-output");
-  if (!outputDirReady) {
-    await editor.createDir(editor.localPath(dir));
-    outputDirReady = true;
+/** A directory of one tool run's own (`{dir}`), and the name its files
+ * take there (`{name}`): `{name}.<lang>` the text it is given, `{name}.png`
+ * the picture it writes. The editor makes the directory (a staging
+ * directory, named by this process, a counter and the clock) and removes it
+ * once `run` is done, so no two runs — in this editor or another one sharing
+ * its data — ever write or read the same file, and nothing one run leaves is
+ * taken for another's: a TeX run that makes no page has no earlier PDF to
+ * find. */
+async function inToolDir<T>(run: (dir: string, name: string) => Promise<T>): Promise<T> {
+  const token = await editor.scratchCreate("markdown-compose");
+  if (token === null) throw new Error("cannot make a directory to run the tool in");
+  try {
+    const dir = await editor.scratchPath(token);
+    if (dir === null) throw new Error("cannot make a directory to run the tool in");
+    return await run(dir, `draw-${token.replace(/[^A-Za-z0-9_-]/g, "_")}`);
+  } finally {
+    await editor.scratchDiscard(token);
   }
-  return editor.pathJoin(dir, `output-${slot}.png`);
+}
+
+/** Runs `run` with `input` in a file of a tool run's own (`{file}`), named
+ * with the language as its extension. */
+async function withInputFile<T>(lang: string, input: string, run: (file: string) => Promise<T>): Promise<T> {
+  return inToolDir(async (dir, name) => {
+    const file = editor.pathJoin(dir, `${name}.${inputExtension(lang)}`);
+    if (!(await editor.replaceFile(editor.localPath(file), input))) throw new Error(`cannot write ${file}`);
+    return await run(file);
+  });
+}
+
+/** The extension of the file a fenced `lang` block's text is given in, for
+ * a tool that reads the kind of input from the name. */
+function inputExtension(lang: string): string {
+  return lang.replace(/[^a-z0-9_+-]/gi, "") || "txt";
 }
 
 /** A tool that could not be run at all (missing, or refused by Workspace
  * Trust): its blocks are tried again when `retryUnavailableCommands` lets it. */
-class ToolNotRun extends Error {}
+class ToolNotRun extends Error {
+  constructor(reason: string, readonly command: string) {
+    super(reason);
+  }
+}
 
 /** Per block place (see `lastBlockPictures`): the drawing wanted next, and
  * whether a drawing is running. A change is drawn at once when the block has
@@ -892,8 +2416,8 @@ async function drainPictureQueue(place: string): Promise<void> {
       const job = queue.next;
       queue.next = null;
       if (!job || pictureCache.has(job.key)) continue;
-      if (pictureCache.size >= PICTURE_CACHE_LIMIT) forgetPictures();
-      pictureCache.set(job.key, "pending");
+      makeRoomForPicture();
+      pictureCache.set(job.key, new Pending());
       running++;
       try {
         await job.run();
@@ -911,82 +2435,82 @@ async function drainPictureQueue(place: string): Promise<void> {
   }
 }
 
-/** The picture the `output: "png"` tool for `lang` draws of a fenced
- * block's `source`, at most `width` columns wide, or null while there is
- * none: it failed, or it is being drawn (then `bufferId`'s lines are redrawn
- * when it is done). With no `bufferId` only a picture already drawn is used.
- * `place` names the block; its drawings run one at a time, the latest
- * source next. The tool runs as a text renderer does, with `{out}`
- * the PNG it writes; the file is read into a picture with no program in a
- * terminal. */
+/** The picture png tool `t` draws of a fenced `lang` block's `source`, at
+ * most `width` columns wide, or null while there is none: it failed, or it
+ * is being drawn (then `bufferId`'s lines are redrawn when it is done). With
+ * no `bufferId` only a picture already drawn is used. `place` names the
+ * block; its drawings run one at a time, the latest source next. The tool
+ * runs in a directory of its own, `{dir}`, given the text in `{file}` and
+ * writing `{out}` there (both named relative to it, so a path with spaces in
+ * it never reaches TeX; an old `renderers` entry gets whole paths and runs
+ * where Fresh does, as it did); the PNG is read into a picture with no
+ * program in a terminal. */
 function blockPicture(
-  lang: string, source: string, width: number, bufferId: number | null, place: string,
+  lang: string, t: NamedTool, source: string, width: number, bufferId: number | null, place: string,
+  marks: TextRange[] = [],
 ): Picture | null {
-  const tool = rendererFor(lang);
-  if (tool?.output !== "png") return null;
-  const key = ["block", lang, tool.command, tool.args.join("\u0001"), String(width), source].join("\u0000");
+  const tool = t.tool;
+  if (tool.output !== "png") return null;
+  const toolText = toolInput(tool, lang, source, width, marks);
+  const key = toolKey("block", lang, t, toolText, width);
   const hit = pictureCache.get(key);
-  if (hit !== undefined) return hit === "pending" ? null : hit;
+  if (hit !== undefined) return hit instanceof Pending ? null : hit;
   if (bufferId === null) return null;
   const queue = pictureQueues.get(place) ?? { next: null, running: false };
   pictureQueues.set(place, queue);
   if (queue.next?.key === key) return null;
-  const draw = async (slot: number): Promise<Picture | null> => {
-    const out = await outputFile(slot);
-    // Emptied first: a tool that exits 0 without writing it must not show the
-    // picture an earlier drawing left in this file.
-    if (!(await editor.replaceFile(editor.localPath(out), ""))) throw new Error(`cannot write ${out}`);
-    const values: Record<string, string> = { source, lang, width: String(width), out };
-    if (tool.args.some((a) => a.includes("{file}"))) {
-      const file = await writeInputFile(lang, source);
-      if (file === null) return null;
-      values.file = file;
-    }
-    const args = tool.args.map((a) =>
-      a.replace(/\{(file|source|width|lang|out)\}/g, (_m, name: string) => values[name] ?? ""));
-    const handle = editor.spawnHostProcess(tool.command, args);
-    const result = await Promise.race([handle.result, editor.delay(TOOL_TIMEOUT_MS).then(() => null)]);
-    if (result === null) {
-      void handle.kill();
-      throw new Error(`took over ${TOOL_TIMEOUT_MS} ms; stopped`);
-    }
-    if (result.exit_code === -1) {
-      // Not run at all: as for a text renderer, said once, and tried again
-      // when `retryUnavailableCommands` clears it (settings change, or a
-      // buffer composed again).
-      unavailableCommands.add(tool.command);
-      const reason = result.stderr.trim();
-      editor.setStatus(
-        /os error 2\b|not found|cannot find/i.test(reason)
-          ? editor.t("status.no_renderer", { command: toolName(lang), lang })
-          : `${toolName(lang)}: ${reason}`,
-      );
-      throw new ToolNotRun(reason);
-    }
-    if (result.exit_code !== 0) throw new Error(result.stderr.trim() || `exit code ${result.exit_code}`);
-    return await editor.loadImageFile(values.out, width, BLOCK_PICTURE_MAX_ROWS);
-  };
+  const draw = (): Promise<Picture | null> => inToolDir(async (dir, name) => {
+    const input = `${name}.${inputExtension(lang)}`;
+    const file = editor.pathJoin(dir, input);
+    const out = editor.pathJoin(dir, `${name}.png`);
+    const values: Record<string, string> = {
+      source: toolText, lang, width: String(width), dir, name, theme_fg: themeHex("fg"), theme_bg: themeHex("bg"),
+      file: tool.legacy ? file : input, out: tool.legacy ? out : `${name}.png`,
+    };
+    if (!(await editor.replaceFile(editor.localPath(file), toolText))) throw new Error(`cannot write ${file}`);
+    if (tool.server === "lilypond") await lilypondDraw(t, dir, values.file, values.out);
+    else await runToolSteps(tool, values, tool.legacy ? undefined : dir);
+    return await editor.loadImageFile(out, width, BLOCK_PICTURE_MAX_ROWS);
+  });
   queue.next = {
     key,
     bufferId,
     run: async () => {
-      const slot = freeOutputSlots.shift();
-      if (slot === undefined) {
-        pictureCache.delete(key);
-        return;
-      }
       try {
-        const drawn = await draw(slot);
+        const drawn = await draw();
         pictureCache.set(key, drawn);
+        // The block's picture from now on, until a newer one is drawn: while
+        // its source is typed, the text it shows has always moved on by the
+        // time a drawing is done, and the picture of what was typed so far
+        // is what it should show, not its code.
+        if (drawn !== null && place !== "") {
+          lastBlockPictures.delete(place);
+          lastBlockPictures.set(place, drawn);
+          if (lastBlockPictures.size > LAST_BLOCK_PICTURES_LIMIT) {
+            lastBlockPictures.delete(lastBlockPictures.keys().next().value!);
+          }
+        }
         editor.refreshLines(bufferId);
       } catch (e) {
         // Not run at all: forgotten, so it is asked for again once the
-        // command may be run; any other failure is remembered.
-        if (e instanceof ToolNotRun) pictureCache.delete(key);
-        else pictureCache.set(key, null);
-        editor.debug(`markdown_compose: ${tool.command} drew no picture of a ${lang} block: ${String(e)}`);
-      } finally {
-        freeOutputSlots.push(slot);
+        // command may be run, and the language's next tool draws meanwhile;
+        // any other failure is remembered, and the next tool draws this text.
+        if (e instanceof ToolNotRun) {
+          pictureCache.delete(key);
+          noteNotRun(lang, e.command, e.message);
+          if (toolsFor(lang).length > 0) editor.refreshLines(bufferId);
+        } else if (e instanceof LilyPondSessionLost && !lostOnce.has(key)) {
+          // The session ended under it, stopped by the drawing before it:
+          // asked for once more, from a new one.
+          if (lostOnce.size >= PICTURE_CACHE_LIMIT) lostOnce.clear();
+          lostOnce.add(key);
+          pictureCache.delete(key);
+          editor.refreshLines(bufferId);
+        } else {
+          pictureCache.set(key, null);
+          if (hasLaterTool(lang, t)) editor.refreshLines(bufferId);
+        }
+        editor.debug(`markdown_compose: ${t.name} drew no picture of a ${lang} block: ${String(e)}`);
       }
     },
   };
@@ -994,32 +2518,12 @@ function blockPicture(
   return null;
 }
 
-/** The files tools read their input from (`{file}`): a few reused in turn,
- * in the editor's own data directory — private to the user, unlike the
- * shared temporary directory — and always on this machine, where the tool
- * runs, even when the window is on a remote host. */
-const INPUT_FILE_SLOTS = 16;
-let nextInputSlot = 0;
-let inputDirReady = false;
-
-async function writeInputFile(lang: string, source: string): Promise<string | null> {
-  const dir = editor.pathJoin(editor.getDataDir(), "markdown_compose", "renderer-input");
-  if (!inputDirReady) {
-    await editor.createDir(editor.localPath(dir));
-    inputDirReady = true;
-  }
-  // Named with the language as its extension, for a tool that reads the
-  // kind of input from the name.
-  const ext = lang.replace(/[^a-z0-9_+-]/gi, "") || "txt";
-  const file = editor.pathJoin(dir, `input-${nextInputSlot}.${ext}`);
-  nextInputSlot = (nextInputSlot + 1) % INPUT_FILE_SLOTS;
-  return (await editor.replaceFile(editor.localPath(file), source)) ? file : null;
-}
-
-/** `{file}`, `{width}`, `{lang}` and `{source}` in an argument, each
- * replaced by its value as it is — a `$` in the source is not a pattern. */
+/** The placeholders in an argument or a template (`{file}`, `{source}`,
+ * `{width}`, …), each replaced by its value as it is — a `$` in the source
+ * is not a pattern. One with no value here is left as written. */
 function fillPlaceholders(arg: string, values: Record<string, string>): string {
-  return arg.replace(/\{(file|width|lang|source)\}/g, (_m, name: string) => values[name]);
+  return arg.replace(/\{(file|width|height|lang|source|out|dir|name|theme_fg|theme_bg|theme_mark|prelude|selection)\}/g,
+    (m, name: string) => values[name] ?? m);
 }
 
 // =============================================================================
@@ -1217,46 +2721,18 @@ function rowOverlays(row: ToolRow, prefix: string): VirtualLineTextOverlay[] {
 }
 
 /** What the tool printed, as rows; null when it failed or drew nothing;
- * `undefined` when it was not allowed to run (not a result to keep). */
+ * `undefined` when it was not allowed to run (not a result to keep).
+ * `input` is the text it is given (`toolInput`). */
 async function runExternal(
-  lang: string, tool: Renderer, source: string, width: number,
+  lang: string, t: NamedTool, input: string, width: number,
 ): Promise<ToolRow[] | null | undefined> {
-  let file = "";
-  if (tool.args.some((a) => a.includes("{file}"))) {
-    const written = await writeInputFile(lang, source);
-    if (written === null) return null;
-    file = written;
-  }
-  const values = { file, width: String(width), lang, source };
-  const args = tool.args.map((a) => fillPlaceholders(a, values));
+  const tool = t.tool;
+  const values = { file: "", width: String(width), lang, source: input, theme_fg: themeHex("fg"), theme_bg: themeHex("bg") };
   try {
-    const handle = editor.spawnHostProcess(tool.command, args);
-    const timedOut = editor.delay(TOOL_TIMEOUT_MS).then(() => null);
-    const result = await Promise.race([handle.result, timedOut]);
-    if (result === null) {
-      void handle.kill();
-      editor.debug(`markdown_compose: ${tool.command} took over ${TOOL_TIMEOUT_MS} ms; stopped`);
-      return null;
-    }
-    if (result.exit_code === -1) {
-      // Not run at all: not installed, not on PATH, or refused (Workspace
-      // Trust). Nothing is cached for the block, the command is left alone
-      // until the next time a buffer enters preview, and the status bar says
-      // why — once, as the command is not tried again before then.
-      const reason = result.stderr.trim();
-      unavailableCommands.add(tool.command);
-      // Named as the frame names it: a long path would push what went wrong
-      // off the end of the status bar (the debug log has the whole path).
-      const name = toolName(lang);
-      editor.setStatus(
-        /os error 2\b|not found|cannot find/i.test(reason)
-          ? editor.t("status.no_renderer", { command: name, lang })
-          : `${name}: ${reason}`,
-      );
-      editor.debug(`markdown_compose: ${tool.command} not run (${reason})`);
-      return undefined;
-    }
-    if (result.exit_code !== 0) return null;
+    // The text in a file of the run's own, for a tool that reads `{file}`.
+    const result = [...tool.args, ...(tool.then?.args ?? [])].some((a) => a.includes("{file}"))
+      ? await withInputFile(lang, input, (file) => runToolSteps(tool, { ...values, file }))
+      : await runToolSteps(tool, values);
     // Colours the tool printed are kept, every other escape code is dropped:
     // the rows are what is drawn, a column per character.
     const rows = result.stdout.split(/\r?\n/).map(parseToolRow);
@@ -1265,19 +2741,18 @@ async function runExternal(
     while (rows.length > 0 && isBlankRow(rows[rows.length - 1])) rows.pop();
     return rows.length > 0 ? rows : null;
   } catch (e) {
-    unavailableCommands.add(tool.command);
-    editor.debug(`markdown_compose: ${tool.command} failed to run: ${e}`);
-    return undefined;
+    if (e instanceof ToolNotRun) {
+      // Not run at all: not installed, not on PATH, or refused (Workspace
+      // Trust). Nothing is cached for the block, and the command is left
+      // alone until the next time a buffer enters preview.
+      noteNotRun(lang, e.command, e.message);
+      return undefined;
+    }
+    editor.debug(`markdown_compose: ${t.name} drew nothing: ${String(e)}`);
+    return null;
   }
 }
 
-/**
- * Where a block's cursor scope ends: the end of its closing line, so a cursor
- * at the start of the line after the block is outside it — moving down past a
- * diagram does not flash its source. `byte_end` is the start of the next line
- * when the closing line ends in a newline; the buffer's last line has none,
- * and its end is a cursor position of its own.
- */
 /**
  * Draws one row of a tool's drawing in place of a block's line: a conceal
  * over the line's text, active while the cursor is outside the block. An empty
@@ -1302,11 +2777,104 @@ function drawBlockRow(
   addComposeOverlay(bufferId, "md-emphasis", start, end, style);
 }
 
-function blockScopeEnd(closeLine: LineInfoLike): number {
-  return closeLine.byte_end + (/\n$/.test(closeLine.content) ? 0 : 1);
+/** `follows`: a picture its tool draws again as the cursors and selections
+ * move in the block (a template with `{selection}`). */
+type BlockRange = { start: number; end: number; picture?: boolean; follows?: boolean };
+type StrayLine = { line: LineInfoLike; range: BlockRange; picture?: Picture };
+
+/** A line's place in a block drawn as a picture: in a fenced code block
+ * (`line.region`) or a Typst figure or formula of several lines
+ * (`line.block`, which decides for a listing inside a figure). */
+function pictureLineRole(line: LineInfoLike): RegionLine | null {
+  if (line.block !== undefined) return line.block.role;
+  return isCodeRegion(line.region) ? line.region ?? null : null;
 }
 
-const specialBlockRangesByBuffer = new Map<number, Array<{ start: number; end: number }>>();
+/**
+ * The lines of a batch that belong to a block drawn as a picture whose opening
+ * fence is not in the batch, or is without its closing one, each with that
+ * block's range.
+ *
+ * An edit that keeps the line count re-fires `lines_changed` for the edited
+ * line's run alone (the lines between blank lines). When a picture's block
+ * has a blank line, that run can hold some of its lines without its fences,
+ * and they can't be told apart from lines of a plain code block, so they were
+ * shown as one, in a frame of their own where the picture was, until a batch
+ * holding the whole block drew it again: a flicker on every keystroke while
+ * the block is edited in dual mode's source pane. Such lines stay hidden under
+ * the picture instead, as the full pass hides them.
+ *
+ * Only while the batch agrees the block is still that picture: no line of it
+ * is part of a block found in the batch, they are all code, none but the
+ * first opens a block and nothing follows a close, and an opening fence in
+ * the batch still has a picture tool, and the block a picture last drawn.
+ * Otherwise the range is dropped and its lines render as what they now are.
+ * The picture goes with the closing line, under which it is placed; a cursor
+ * in the block shows its lines over it, as in the full pass.
+ */
+function strayPictureLines(
+  bufferId: number,
+  lines: LineInfoLike[],
+  foundBlocks: Array<{ openLine: LineInfoLike; closeLine: LineInfoLike; bodyLines: LineInfoLike[] }>,
+): StrayLine[] {
+  const strays: StrayLine[] = [];
+  const pictures = (specialBlockRangesByBuffer.get(bufferId) ?? []).filter((r) => r.picture);
+  if (pictures.length === 0 || lines.length === 0) return strays;
+  const inBlock = new Set<number>();
+  for (const sb of foundBlocks) {
+    for (const l of [sb.openLine, ...sb.bodyLines, sb.closeLine]) inBlock.add(l.byte_start);
+  }
+  const within = (at: number, r: BlockRange) => at >= r.start && at < r.end;
+  const batchStart = lines[0].byte_start;
+  for (const range of pictures) {
+    const own = lines.filter((l) => within(l.byte_start, range));
+    if (own.length === 0) continue;
+    // The opening fence is in the batch exactly when the range starts in it.
+    const opensHere = range.start >= batchStart;
+    if (opensHere) {
+      const open = own[0];
+      if (open.byte_start !== range.start || pictureLineRole(open) !== "open") continue;
+      const lang = open.block !== undefined
+        ? (open.block.kind === "math" ? "typst-math" : "typst")
+        : getFenceLanguage(open.content).toLowerCase();
+      if (!toolsFor(lang).some((t) => t.tool.output === "png")) continue;
+    }
+    // The picture goes under the closing line, wherever the batch starts.
+    const picture = lastPictureAt(bufferId, range.start);
+    if (!picture) continue;
+    let closed = false;
+    const ok = own.every((l, i) => {
+      const role = pictureLineRole(l);
+      if (closed || inBlock.has(l.byte_start) || role === null) return false;
+      if (role === "open" && !(opensHere && i === 0)) return false;
+      if (role === "close") closed = true;
+      return true;
+    });
+    if (!ok) continue;
+    own.forEach((line) => strays.push(pictureLineRole(line) === "close" ? { line, range, picture } : { line, range }));
+  }
+  return strays;
+}
+
+/**
+ * Where a block's cursor scope ends: the end of its closing line, so a cursor
+ * at the start of the line after the block is outside it — moving down past a
+ * diagram does not flash its source.
+ */
+function blockScopeEnd(closeLine: LineInfoLike): number {
+  return lineScopeEnd(closeLine.content, closeLine.byte_end);
+}
+
+/** Where the cursor stops being on a line that ends at `byteEnd`: past its
+ * newline, which is the start of the next line, so a cursor there is on
+ * that line, not this one; the buffer's last line has no newline, and its
+ * end, a cursor position of its own, is on it. */
+function lineScopeEnd(content: string, byteEnd: number): number {
+  return byteEnd + (content.endsWith("\n") ? 0 : 1);
+}
+
+// `picture`: the range is a block drawn as a picture (see `strayPictureLines`).
+const specialBlockRangesByBuffer = new Map<number, BlockRange[]>();
 
 /** Formats a single rendered diagram row with side rails matching code frame width */
 function buildDiagramRow(content: ToolRow, blockMeasure: number, blockIndent: number): DrawnRow {
@@ -1582,7 +3150,7 @@ function headingMarkerColor(level: number): string {
 }
 
 /** Heading level of a source line (1-6), or 0 when it isn't an ATX heading. */
-function headingLevel(content: string): number {
+function markdownHeadingLevel(content: string): number {
   const m = content.match(/^\s*(#{1,6})\s+\S/);
   return m ? m[1].length : 0;
 }
@@ -1603,7 +3171,18 @@ const HEADING_MARKER_MAX_LEVEL = 1;
  * isn't available. Both answer the same question from the same rule; only
  * the input differs.
  */
-function scanHeadings(text: string): ScrollbarMarker[] {
+function scanHeadings(text: string, d: Dialect): ScrollbarMarker[] {
+  const marker = (position: number, level: number): ScrollbarMarker => ({
+    position,
+    color: headingMarkerColor(level),
+    priority: 10 - level,
+  });
+  // A dialect where more than fences hide a heading reads the whole text.
+  if (d.documentHeadings) {
+    return d.documentHeadings(text)
+      .filter((h) => h.level <= HEADING_MARKER_MAX_LEVEL)
+      .map((h) => marker(h.at, h.level));
+  }
   const markers: ScrollbarMarker[] = [];
   let offset = 0;
   let inFence = false;
@@ -1611,7 +3190,7 @@ function scanHeadings(text: string): ScrollbarMarker[] {
 
   for (const line of text.split("\n")) {
     const lineBytes = utf8Length(line);
-    if (looksLikeFence(line)) {
+    if (looksLikeFence(line, d)) {
       // A closer has to match its opener's character, so a ``` inside a ~~~
       // block is content, not a delimiter.
       const char = line.trimStart()[0];
@@ -1622,32 +3201,13 @@ function scanHeadings(text: string): ScrollbarMarker[] {
         inFence = false;
       }
     } else if (!inFence) {
-      const level = headingLevel(line);
-      if (level > 0 && level <= HEADING_MARKER_MAX_LEVEL) {
-        markers.push({
-          position: offset,
-          color: headingMarkerColor(level),
-          priority: 10 - level,
-        });
-      }
+      const level = d.headingLevel(line);
+      if (level > 0 && level <= HEADING_MARKER_MAX_LEVEL) markers.push(marker(offset, level));
     }
     offset += lineBytes + 1; // +1 for the "\n" the split consumed
   }
 
   return markers;
-}
-
-/** UTF-8 byte length; marker positions are byte offsets, JS indices are not. */
-function utf8Length(str: string): number {
-  let n = 0;
-  for (let i = 0; i < str.length; i++) {
-    const code = str.charCodeAt(i);
-    if (code <= 0x7f) n += 1;
-    else if (code <= 0x7ff) n += 2;
-    else if (code >= 0xd800 && code <= 0xdfff) { n += 4; i++; }
-    else n += 3;
-  }
-  return n;
 }
 
 // Byte cap for the one-shot scan, from the editor's own large-file setting.
@@ -1677,6 +3237,7 @@ function prescanByteLimit(): number {
  * length API is needed.
  */
 async function prescanHeadingMarkers(bufferId: number): Promise<void> {
+  const d = dialectOf(bufferId);
   const limit = prescanByteLimit();
   let text: string;
   try {
@@ -1700,7 +3261,7 @@ async function prescanHeadingMarkers(bufferId: number): Promise<void> {
   // publishing now would strand marks the disable path has already cleared.
   if (!isComposingInAnySplit(bufferId)) return;
 
-  editor.setScrollbarMarkers(bufferId, HEADING_MARKER_NS, scanHeadings(text));
+  editor.setScrollbarMarkers(bufferId, HEADING_MARKER_NS, scanHeadings(text, d));
 }
 
 // Per-render column widths, keyed by a row's byte_start. Rebuilt at the top of
@@ -1811,7 +3372,7 @@ function isListItemContent(content: string): boolean {
   return listItemInfo(content, 0) !== null;
 }
 
-function isTableRowContent(content: string): boolean {
+function markdownIsTableRow(content: string): boolean {
   const t = content.trim();
   return t.startsWith("|") || t.endsWith("|");
 }
@@ -1971,27 +3532,11 @@ function emitRowBorders(
 // Block-based parser for hanging indent support
 // =============================================================================
 
-interface ParsedBlock {
-  type: 'paragraph' | 'list-item' | 'ordered-list' | 'checkbox' | 'blockquote' |
-        'heading' | 'code-fence' | 'code-content' | 'hr' | 'empty' | 'image' |
-        'table-row';
-  startByte: number;           // First byte of the line
-  endByte: number;             // Byte after last char (before newline)
-  leadingIndent: number;       // Spaces before marker/content
-  marker: string;              // "- ", "1. ", "> ", "## ", etc.
-  markerStartByte: number;     // Where marker begins
-  contentStartByte: number;    // Where content begins (after marker)
-  content: string;             // The actual text content (after marker)
-  hangingIndent: number;       // Continuation indent for wrapped lines
-  forceHardBreak: boolean;     // Should this block end with hard newline?
-  headingLevel?: number;       // For headings (1-6)
-  checked?: boolean;           // For checkboxes
-}
 
 /**
  * Parse a markdown document into blocks with structure info for wrapping
  */
-function parseMarkdownBlocks(text: string): ParsedBlock[] {
+function markdownParseBlocks(text: string): ParsedBlock[] {
   const blocks: ParsedBlock[] = [];
   const lines = text.split('\n');
   let byteOffset = 0;
@@ -2280,8 +3825,9 @@ function parseMarkdownBlocks(text: string): ParsedBlock[] {
 }
 
 // Check if a file is a markdown file
-function isMarkdownFile(path: string): boolean {
-  return path.endsWith('.md') || path.endsWith('.markdown');
+/** Whether compose mode reads files at `path`: in some dialect. */
+function isComposableFile(path: string): boolean {
+  return dialectForPath(path) !== null;
 }
 
 
@@ -2292,7 +3838,7 @@ function isMarkdownFile(path: string): boolean {
 // `splitId` names the pane to compose; by default, the one in focus.
 function enableMarkdownCompose(bufferId: number, splitId: number | null = null): void {
   const info = editor.getBufferInfo(bufferId);
-  if (!info || !isMarkdownFile(info.path)) return;
+  if (!info || !isComposableFile(info.path)) return;
 
   // Entering preview: a renderer that could not be run before (not yet
   // installed, say) is tried again.
@@ -2345,6 +3891,11 @@ function enableMarkdownCompose(bufferId: number, splitId: number | null = null):
   // Fire-and-forget: the per-batch pass below keeps the marks current either
   // way, so a failed or skipped scan degrades to the old lazy behaviour.
   void prescanHeadingMarkers(bufferId);
+  // What the dialect reads of the whole document (a Typst document's
+  // definitions and numbering, for the programs that draw its blocks).
+  void dialectOf(bufferId).documents?.refresh(bufferId);
+  // What waits for the folder to be trusted, for the notice at the top.
+  void trustNotice.refresh(bufferId);
 
   editor.debug(`Markdown compose enabled for buffer ${bufferId}`);
 }
@@ -2386,6 +3937,7 @@ function clearComposeDecorations(bufferId: number): void {
   editor.clearVirtualTextNamespace(bufferId, MERMAID_VIRTUAL_LINE_NS);
   editor.clearVirtualTextNamespace(bufferId, MATH_VIRTUAL_LINE_NS);
   editor.clearVirtualTextNamespace(bufferId, IMAGE_NS);
+  trustNotice.clear(bufferId);
   unfollowImages(bufferId);
   specialBlockRangesByBuffer.delete(bufferId);
   // And the code blocks' side rails, which are inline virtual text rather
@@ -2414,8 +3966,8 @@ function markdownToggleCompose() : void {
 
   if (!info) return;
 
-  // Only work with markdown files
-  if (!info.path.endsWith('.md') && !info.path.endsWith('.markdown')) {
+  // Only work with files compose mode reads
+  if (!isComposableFile(info.path)) {
     editor.setStatus(editor.t("status.not_markdown_file"));
     return;
   }
@@ -2439,7 +3991,7 @@ function markdownToggleComposeAll(): void {
 
   const buffers = editor.listBuffers();
   for (const buf of buffers) {
-    if (!isMarkdownFile(buf.path)) continue;
+    if (!isComposableFile(buf.path)) continue;
 
     if (newValue) {
       enableMarkdownCompose(buf.id);
@@ -2530,7 +4082,7 @@ function activeMarkdownBuffer(): number | null {
   const bufferId = editor.getActiveBufferId();
   const info = editor.getBufferInfo(bufferId);
   if (!info) return null;
-  if (!isMarkdownFile(info.path)) {
+  if (!isComposableFile(info.path)) {
     editor.setStatus(editor.t("status.not_markdown_file"));
     return null;
   }
@@ -2648,40 +4200,82 @@ function extractTextFromTokens(tokens: ViewTokenWire[]): string {
 // The after_insert/after_delete hooks clear affected byte ranges.
 // and soft wrapping.
 
-/**
- * Convert a char offset within lineContent to a buffer byte offset.
- * Handles UTF-8 multi-byte characters correctly.
- */
-function charToByte(lineContent: string, charOffset: number, lineByteStart: number): number {
-  return lineByteStart + editor.utf8ByteLength(lineContent.slice(0, charOffset));
-}
 
 // ---------------------------------------------------------------------------
 // Shared inline span detection — used by both processLineConceals (to apply
 // conceals + overlays) and concealedText (to compute visible table widths).
 // ---------------------------------------------------------------------------
 
-interface InlineSpan {
-  type: 'code' | 'bold-italic' | 'bold' | 'italic' | 'strikethrough' | 'link' | 'entity' | 'math';
-  matchStart: number;    // char offset of full match start
-  matchEnd: number;      // char offset of full match end
-  contentStart: number;  // char offset of visible content start
-  contentEnd: number;    // char offset of visible content end
-  concealRanges: Array<{start: number; end: number; replacement: string | null}>;
-  linkUrl?: string;
-}
 
-/** Find all inline spans that would produce conceals in the given text. */
 /** Columns given to the math tool for an inline formula: enough that it
  * never wraps one, so its output is one row when the formula fits on one. */
 const INLINE_MATH_WIDTH = 1000;
+
+const SUPERSCRIPTS: Record<string, string> = {
+  ..."0123456789".split("").reduce((o, d, i) => ({ ...o, [d]: "⁰¹²³⁴⁵⁶⁷⁸⁹"[i] }), {}),
+  "+": "⁺", "-": "⁻", "=": "⁼", "(": "⁽", ")": "⁾",
+  a: "ᵃ", b: "ᵇ", c: "ᶜ", d: "ᵈ", e: "ᵉ", f: "ᶠ", g: "ᵍ", h: "ʰ", i: "ⁱ", j: "ʲ", k: "ᵏ",
+  l: "ˡ", m: "ᵐ", n: "ⁿ", o: "ᵒ", p: "ᵖ", r: "ʳ", s: "ˢ", t: "ᵗ", u: "ᵘ", v: "ᵛ", w: "ʷ",
+  x: "ˣ", y: "ʸ", z: "ᶻ",
+};
+const SUBSCRIPTS: Record<string, string> = {
+  ..."0123456789".split("").reduce((o, d, i) => ({ ...o, [d]: "₀₁₂₃₄₅₆₇₈₉"[i] }), {}),
+  "+": "₊", "-": "₋", "=": "₌", "(": "₍", ")": "₎",
+  a: "ₐ", e: "ₑ", h: "ₕ", i: "ᵢ", j: "ⱼ", k: "ₖ", l: "ₗ", m: "ₘ", n: "ₙ", o: "ₒ",
+  p: "ₚ", r: "ᵣ", s: "ₛ", t: "ₜ", u: "ᵤ", v: "ᵥ", x: "ₓ",
+};
+
+/**
+ * A formula of plain characters with superscripts and subscripts, such as
+ * `V^4_3`, `x^{n+1}` or `a_i`, written on one row with Unicode's
+ * superscript and subscript characters: `V⁴₃`, `xⁿ⁺¹`, `aᵢ`. Null when it
+ * has anything else (a command, a fraction) or a script character with no
+ * such form (Unicode has no superscript q, and few subscript letters),
+ * and when it has no script at all: such a formula is shown as written.
+ */
+function unicodeScripts(formula: string): string | null {
+  if (!/[\^_]/.test(formula)) return null;
+  let out = "";
+  let i = 0;
+  while (i < formula.length) {
+    const c = formula[i];
+    if (c === "^" || c === "_") {
+      let script: string;
+      if (formula[i + 1] === "{") {
+        const close = formula.indexOf("}", i + 2);
+        if (close < 0) return null;
+        script = formula.slice(i + 2, close);
+        i = close + 1;
+      } else {
+        script = formula[i + 1] ?? "";
+        i += 2;
+      }
+      if (script.trim() === "") return null;
+      const map = c === "^" ? SUPERSCRIPTS : SUBSCRIPTS;
+      for (const s of script) {
+        if (s === " ") continue;
+        const mapped = map[s];
+        if (mapped === undefined) return null;
+        out += mapped;
+      }
+    } else if (/[A-Za-z0-9 +\-=()<>,.;:!|/'*]/.test(c)) {
+      out += c;
+      i += 1;
+    } else {
+      return null;
+    }
+  }
+  return out;
+}
+
+/** Find all inline spans that would produce conceals in the given text. */
 
 /**
  * `bufferId` is the buffer to redraw when the math tool's drawing of an
  * inline formula arrives; without one (measuring text) only drawings already
  * in hand are used.
  */
-function findInlineSpans(text: string, bufferId: number | null = null): InlineSpan[] {
+function markdownInlineSpans(text: string, bufferId: number | null = null): InlineSpan[] {
   const spans: InlineSpan[] = [];
   let m: RegExpExecArray | null;
 
@@ -2697,8 +4291,11 @@ function findInlineSpans(text: string, bufferId: number | null = null): InlineSp
     mathSpanCharRanges.push([ms, me]);
     // The tool's drawing replaces the formula when it is one row; otherwise
     // the source stays, still styled (and still kept from emphasis) as math.
+    // A formula the tool can't draw on one row (`V^4_3` stacks its scripts),
+    // or that no tool draws, is written with Unicode's superscripts and
+    // subscripts when it has nothing else.
     const rows = externalRows("math", formula, INLINE_MATH_WIDTH, bufferId);
-    const drawn = rows !== null && rows.length === 1 ? rows[0].text.trim() : null;
+    const drawn = rows !== null && rows.length === 1 ? rows[0].text.trim() : unicodeScripts(formula);
     spans.push({
       type: 'math',
       matchStart: ms, matchEnd: me,
@@ -2982,42 +4579,16 @@ const HEADING_TEXT_STYLES: Array<Record<string, unknown>> = [
 // call.
 const LIST_BULLET = "•";
 
-// A nested item's indent renders as written, because markdown's own indent is
-// already the alignment: a child item is nested precisely by being indented to
-// where its parent's TEXT begins, so `2. ` puts its children at three columns
-// and `- ` at two. Rendering that unchanged lands each child's marker under the
-// first letter of its parent, which is what the nesting means and what every
-// other renderer draws.
-//
-// Scaling it — this was doubled once, to keep relative depth when the source's
-// own step is unknown — breaks that: three source columns became six, so a
-// sub-bullet under `2. ` sat three columns right of the text it belongs to,
-// reading as a deeper level than it is. Depth is already carried by the source,
-// and doubling it only doubles the error when the guess is wrong.
-//
-// Still capped, so a deeply nested list cannot push its text off the page.
-const LIST_INDENT_SCALE = 1;
 
-interface ListLineInfo {
-  sourceIndent: number;  // chars of leading whitespace
-  renderedIndent: number; // columns it renders as
-  bullet: string | null;  // the `-`/`*`/`+` char, or null for an ordered item
-  markerLen: number;      // chars of marker + the whitespace after it
-}
 
-function expandListIndent(sourceIndent: number, measure: number): number {
-  if (sourceIndent === 0) return 0;
-  const cap = Math.max(sourceIndent, Math.floor(measure / 4));
-  return Math.min(sourceIndent * LIST_INDENT_SCALE, cap);
-}
 
 /** List-item structure for a source line, or null when it isn't one.
  *
  * Requires whitespace and then non-space content after the marker, so a line
  * that merely starts with `*` (e.g. `*emphasis*`) is not treated as a bullet.
- * Ordered markers follow `parseMarkdownBlocks`' `\d+.` form. Thematic breaks
+ * Ordered markers follow `markdownParseBlocks`' `\d+.` form. Thematic breaks
  * never reach here — they are handled and returned earlier in the pass. */
-function listItemInfo(content: string, measure: number): ListLineInfo | null {
+function markdownListItem(content: string, measure: number): ListLineInfo | null {
   const m = content.match(/^(\s*)([-*+]|\d+\.)([ \t]+)(?=\S)/);
   if (!m) return null;
   const sourceIndent = m[1].length;
@@ -3060,9 +4631,9 @@ const quoteTextStyle = { fg: "syntax.comment", italic: true };
  * Both must agree on where the run ends: that column is where the quoted text
  * starts, and therefore where every wrapped row has to line up.
  */
-function quoteMarkerRun(
+function markdownQuoteRun(
   lineContent: string,
-): { runStart: number; runEnd: number; rendered: string } | null {
+): QuoteRun | null {
   // Spaces and tabs only, never `\s`: `lineContent` can carry its trailing
   // newline, and `[>\s]*` would swallow it into the run — putting a phantom
   // column into `rendered` and pushing `runEnd` past the end of the row.
@@ -3104,7 +4675,7 @@ function lineContentEndByte(lineContent: string, byteStart: number): number {
   return charToByte(lineContent, len, byteStart);
 }
 
-function atxHeading(content: string): [number, number, number] | null {
+function markdownHeading(content: string): [number, number, number] | null {
   const m = content.match(/^(\s*)(#{1,6})([ \t]+)(?=\S)/);
   if (!m) return null;
   return [m[1].length, m[2].length + m[3].length, m[2].length];
@@ -3139,6 +4710,8 @@ function processLineConceals(
    * fire and the run would render twice. */
   joined = false,
   specialBlockLineStarts?: Set<number>,
+  /** The dialect shows this line as written (`Dialect.asWritten`). */
+  asWritten = false,
 ): void {
   // Clear existing conceals and overlays for this line first.
   // This ensures clear+add commands are sent together from the plugin thread
@@ -3154,15 +4727,12 @@ function processLineConceals(
   if (specialBlockLineStarts && specialBlockLineStarts.has(byteStart)) {
     return;
   }
+  if (asWritten) return;
 
-  // Activation scopes:
-  //   - lineScopeInclEnd: "cursor anywhere on the line", including the
-  //     boundary position at byteEnd — a cursor sitting at the start of the
-  //     next line still reveals this line (matches the old `c <= byteEnd`).
-  //   - lineScopeStrictEnd: excludes byteEnd; used for table rows so a
-  //     cursor at the start of the next row doesn't expose this one.
-  const lineScopeInclEnd = byteEnd + 1;
-  const lineScopeStrictEnd = byteEnd;
+  // Activation scope of "the cursor on this line": from its start to its
+  // end, the cursor at the end of its text included, and the start of the
+  // next line not (a cursor there is on that line).
+  const lineScope = lineScopeEnd(lineContent, byteEnd);
 
   const trimmed = lineContent.trim();
 
@@ -3187,7 +4757,7 @@ function processLineConceals(
     }
     addComposeConceal(
       bufferId, "md-syntax", frameStart, frameEnd, frame,
-      "unless-cursor-in", byteStart, lineScopeInclEnd,
+      "unless-cursor-in", byteStart, lineScope,
     );
     addComposeOverlay(bufferId, "md-emphasis", frameStart, frameEnd, codeFrameStyle);
     return;
@@ -3212,7 +4782,7 @@ function processLineConceals(
 
     const cursorPos = composeCursor(bufferId);
     // Half-open, like the conceal's scope below.
-    const cursorOnLine = cursorPos !== null && cursorPos >= byteStart && cursorPos < lineScopeInclEnd;
+    const cursorOnLine = cursorPos !== null && cursorPos >= byteStart && cursorPos < lineScope;
 
     if (!cursorOnLine) {
       editor.addVirtualLine(
@@ -3224,7 +4794,7 @@ function processLineConceals(
     const mathStyle = { fg: "syntax.constant", italic: true, composeOnly: true };
     addComposeConceal(
       bufferId, "md-syntax", frameStart, frameEnd, rowReplacement.text,
-      "unless-cursor-in", byteStart, lineScopeInclEnd, rowReplacement.overlays,
+      "unless-cursor-in", byteStart, lineScope, rowReplacement.overlays,
     );
     addComposeOverlay(bufferId, "md-emphasis", frameStart, frameEnd, mathStyle);
     if (!cursorOnLine) {
@@ -3250,13 +4820,13 @@ function processLineConceals(
   // dashes the source used. Two columns short of the measure for the same
   // reason the wrap budget is (see `wrapBudget`): the renderer reserves an
   // end-of-line column, and a rule that reaches it would wrap onto a second
-  // visual row. Matches the `hr` pattern in `parseMarkdownBlocks`.
-  if (/^(-{3,}|\*{3,}|_{3,})$/.test(trimmed)) {
+  // visual row. Matches the `hr` pattern in `markdownParseBlocks`.
+  if (syntax.isThematicBreak(trimmed)) {
     const hrWidth = Math.max(1, measure - 2);
     const hrEnd = lineContentEndByte(lineContent, byteStart);
     addComposeConceal(
       bufferId, "md-syntax", byteStart, hrEnd, "─".repeat(hrWidth),
-      "unless-cursor-in", byteStart, lineScopeInclEnd,
+      "unless-cursor-in", byteStart, lineScope,
     );
     addComposeOverlay(
       bufferId, "md-emphasis", byteStart, hrEnd, { fg: "ui.split_separator_fg" },
@@ -3271,7 +4841,7 @@ function processLineConceals(
   // the cursor row, and those are emitted as unless/if-cursor-in pairs.
   const truncatedByteRanges: Array<{start: number; end: number}> = [];
   let isTableRow = false;
-  if (trimmed.startsWith('|') || trimmed.endsWith('|')) {
+  if (isTableRowContent(trimmed)) {
     isTableRow = true;
     const isSeparator = /^\|[-:\s|]+\|$/.test(trimmed);
 
@@ -3320,7 +4890,7 @@ function processLineConceals(
           const sByteE = charToByte(lineContent, segEnds[vl], byteStart);
           addComposeConceal(
             bufferId, "md-syntax", sByteS, sByteE, visualLines[vl] || '',
-            "unless-cursor-in", byteStart, lineScopeStrictEnd,
+            "unless-cursor-in", byteStart, lineScope,
           );
         }
         handledByWrapping = true;
@@ -3343,7 +4913,7 @@ function processLineConceals(
           }
           addComposeConceal(
             bufferId, "md-syntax", pipeByte, pipeByteEnd, padOn + "│",
-            "if-cursor-in", byteStart, lineScopeStrictEnd,
+            "if-cursor-in", byteStart, lineScope,
           );
           pipeIdx++;
         }
@@ -3458,14 +5028,14 @@ function processLineConceals(
                   bufferId, "md-syntax",
                   charToByte(lineContent, norm.charStart, byteStart),
                   charToByte(lineContent, norm.charStart + norm.lead, byteStart),
-                  " ", "unless-cursor-in", byteStart, lineScopeStrictEnd,
+                  " ", "unless-cursor-in", byteStart, lineScope,
                 );
               }
               if (norm.trail > 0) {
                 addComposeConceal(
                   bufferId, "md-syntax",
                   charToByte(lineContent, norm.charEnd - norm.trail, byteStart),
-                  pipeByte, "", "unless-cursor-in", byteStart, lineScopeStrictEnd,
+                  pipeByte, "", "unless-cursor-in", byteStart, lineScope,
                 );
               }
               const padCount = allocatedWidth - 1 - norm.width;
@@ -3481,7 +5051,7 @@ function processLineConceals(
               addComposeConceal(
                 bufferId, "md-syntax", cellByteStart, pipeByte,
                 " " + content.slice(0, Math.max(0, allocatedWidth - 2)) + "-",
-                "unless-cursor-in", byteStart, lineScopeStrictEnd,
+                "unless-cursor-in", byteStart, lineScope,
               );
               truncatedByteRanges.push({start: cellByteStart, end: pipeByte});
               // padOff stays "" — the replacement fills the cell.
@@ -3500,7 +5070,7 @@ function processLineConceals(
                   isSeparator
                     ? '─'.repeat(allocatedWidth)
                     : offText.slice(0, allocatedWidth - 1) + '-',
-                  "unless-cursor-in", byteStart, lineScopeStrictEnd,
+                  "unless-cursor-in", byteStart, lineScope,
                 );
                 truncatedByteRanges.push({start: cellByteStart, end: pipeByte});
               } else if (allocatedWidth > offWidth) {
@@ -3534,11 +5104,11 @@ function processLineConceals(
           } else {
             addComposeConceal(
               bufferId, "md-syntax", pipeByte, pipeByteEnd, padOff + glyph + leadOff,
-              "unless-cursor-in", byteStart, lineScopeStrictEnd,
+              "unless-cursor-in", byteStart, lineScope,
             );
             addComposeConceal(
               bufferId, "md-syntax", pipeByte, pipeByteEnd, padOn + glyph,
-              "if-cursor-in", byteStart, lineScopeStrictEnd,
+              "if-cursor-in", byteStart, lineScope,
             );
           }
           pipeIdx++;
@@ -3554,7 +5124,7 @@ function processLineConceals(
           if (inTruncated) {
             addComposeConceal(
               bufferId, "md-syntax", db, de, "─",
-              "if-cursor-in", byteStart, lineScopeStrictEnd,
+              "if-cursor-in", byteStart, lineScope,
             );
           } else {
             addComposeConceal(bufferId, "md-syntax", db, de, "─");
@@ -3570,11 +5140,9 @@ function processLineConceals(
   // --- Image links: ![alt](url) → "Image: alt — url" ---
   // The concealed banner deactivates while the cursor is on the line, which
   // leaves the raw `![alt](url)` markup visible for editing.
-  const imageRe = /^!\[([^\]]*)\]\(([^)]+)\)$/;
-  const imageMatch = trimmed.match(imageRe);
+  const imageMatch = syntax.imageLine(trimmed);
   if (imageMatch) {
-    const alt = imageMatch[1];
-    const url = imageMatch[2];
+    const [alt, url] = imageMatch;
     // The picture takes the line's place when a program draws it, as an
     // image does in a rendered document. The cursor on the line shows its
     // markup instead, to edit (the conceal steps aside, and so does a
@@ -3584,12 +5152,12 @@ function processLineConceals(
     if (drawn !== null) {
       // A space, not nothing: a line hidden whole takes no row, and the
       // picture's top row is the line's.
-      addComposeConceal(bufferId, "md-syntax", byteStart, byteEnd, " ", "unless-cursor-in", byteStart, lineScopeInclEnd);
+      addComposeConceal(bufferId, "md-syntax", byteStart, byteEnd, " ", "unless-cursor-in", byteStart, lineScope);
       editor.placeProgramImage(bufferId, byteStart, drawn.handle, IMAGE_NS, true, true);
     } else {
       addComposeConceal(
         bufferId, "md-syntax", byteStart, byteEnd, `Image: ${alt} — ${url}`,
-        "unless-cursor-in", byteStart, lineScopeInclEnd,
+        "unless-cursor-in", byteStart, lineScope,
       );
     }
     return;
@@ -3622,7 +5190,7 @@ function processLineConceals(
       const markerByteEnd = charToByte(lineContent, i + 1, byteStart);
       addComposeConceal(
         bufferId, "md-syntax", markerByte, markerByteEnd, QUOTE_BAR,
-        "unless-cursor-in", byteStart, lineScopeInclEnd,
+        "unless-cursor-in", byteStart, lineScope,
       );
       addComposeOverlay(
         bufferId, "md-emphasis", markerByte, markerByteEnd, quoteBarStyle,
@@ -3651,7 +5219,7 @@ function processLineConceals(
     const markerByteEnd = charToByte(lineContent, indent + markerLen, byteStart);
     addComposeConceal(
       bufferId, "md-syntax", markerByteStart, markerByteEnd, null,
-      "unless-cursor-in", byteStart, lineScopeInclEnd,
+      "unless-cursor-in", byteStart, lineScope,
     );
     addComposeOverlay(
       bufferId, "md-emphasis", markerByteEnd, byteEnd, headingTextStyle(level),
@@ -3670,7 +5238,7 @@ function processLineConceals(
       addComposeConceal(
         bufferId, "md-syntax", byteStart, indentEndByte,
         " ".repeat(listInfo.renderedIndent),
-        "unless-cursor-in", byteStart, lineScopeInclEnd,
+        "unless-cursor-in", byteStart, lineScope,
       );
     }
     if (listInfo.bullet !== null) {
@@ -3678,7 +5246,7 @@ function processLineConceals(
       const bulletByteEnd = charToByte(lineContent, listInfo.sourceIndent + 1, byteStart);
       addComposeConceal(
         bufferId, "md-syntax", bulletByte, bulletByteEnd, LIST_BULLET,
-        "unless-cursor-in", byteStart, lineScopeInclEnd,
+        "unless-cursor-in", byteStart, lineScope,
       );
       addComposeOverlay(
         bufferId, "md-emphasis", bulletByte, bulletByteEnd, listBulletStyle,
@@ -3735,7 +5303,7 @@ function processLineConceals(
     // widths, preventing overflow/wrapping. For other lines the scope is the
     // span itself, so only the markup under the cursor is revealed.
     const scopeStart = isTableRow ? byteStart : byteMS;
-    const scopeEnd = isTableRow ? lineScopeStrictEnd : byteME + 1;
+    const scopeEnd = isTableRow ? lineScope : byteME + 1;
     for (const range of span.concealRanges) {
       const rStart = charToByte(lineContent, range.start, byteStart);
       const rEnd = charToByte(lineContent, range.end, byteStart);
@@ -3787,25 +5355,17 @@ let lastViewportWidth = 0;
  * quote continues only with more quote lines, and prose only with prose. */
 type FlowKind = "paragraph" | "list" | "quote";
 
-/** A source line's text without its terminator.
- *
- * `lines_changed` content carries the newline, and every flow decision here is
- * about the text — a trailing `\n` would read as a trailing space, break the
- * hard-break test, and put a phantom column into the wrap. */
-function lineText(line: LineInfoLike): string {
-  return line.content.replace(/\r?\n$/, "");
-}
 
 /** A line that is only `=`s or `-`s: a setext heading's underline, or a
  * thematic break. Never joins to the line above (it *decorates* it) and never
  * opens a flow block of its own. */
-function isRuleLine(text: string): boolean {
+function markdownIsRuleLine(text: string): boolean {
   return /^\s*(?:=+|-+)\s*$/.test(text);
 }
 
 /** An image on a line of its own, which compose mode renders as a banner. */
 function isImageLine(text: string): boolean {
-  return /^\s*!\[[^\]]*\]\([^)]+\)\s*$/.test(text.trim());
+  return syntax.imageLine(text.trim()) !== null;
 }
 
 /** A line that is raw HTML rather than prose: an open or close tag, or a
@@ -3865,7 +5425,7 @@ const FRONT_MATTER_FENCE = /^(?:---|\+\+\+)\s*$/;
  * pass in this plugin already does with an unresolved region, while the
  * heading marks stand down rather than replace a correct pre-scan mark with a
  * guess. */
-function verbatimStates(lines: LineInfoLike[]): Array<boolean | null> {
+function markdownVerbatimStates(lines: LineInfoLike[]): Array<boolean | null> {
   const out: Array<boolean | null> = [];
   // A batch showing no sign of a fence anywhere starts outside one.
   //
@@ -4021,7 +5581,7 @@ function continuesFlow(
   if (line.line_number !== prev.line_number + 1) return false;
   if (isCodeRegion(prev.region) || isCodeRegion(line.region)) return false;
   if (verbatim === true) return false;
-  if (/(?:  |\\)$/.test(lineText(prev))) return false;
+  if (syntax.endsWithHardBreak(lineText(prev))) return false;
 
   const text = lineText(line);
   if (text.trim() === "") return false;
@@ -4155,6 +5715,7 @@ function processFlowBlock(
   width: number,
   blockIndents: Map<number, number>,
   specialBodyLineStarts?: Set<number>,
+  asWrittenStarts?: Set<number>,
 ): void {
   const head = block.lines[0];
   // Clear existing soft breaks for every line in the block, so a block that
@@ -4166,13 +5727,17 @@ function processFlowBlock(
   if (specialBodyLineStarts && specialBodyLineStarts.has(head.byte_start)) {
     return;
   }
+  // A line shown as written is not prose: its markup is not concealed, so the
+  // prose wrap (which measures concealed text) would misplace its breaks. The
+  // editor's own wrap folds it at the measure instead.
+  if (asWrittenStarts?.has(head.byte_start)) return;
 
   const lineContent = head.content;
   const byteStart = head.byte_start;
   const byteEnd = head.byte_end;
 
   // Code is never re-flowed as prose: its line breaks are significant, and a
-  // body line is not a markdown block at all. `parseMarkdownBlocks` cannot tell
+  // body line is not a markdown block at all. `markdownParseBlocks` cannot tell
   // — it sees one line with no fence context — so it would read an indented
   // code line as a paragraph and wrap it at the measure.
   //
@@ -4210,7 +5775,7 @@ function processFlowBlock(
   }
 
   // Parse the head line to get block structure
-  const blocks = parseMarkdownBlocks(lineContent);
+  const blocks = syntax.parseBlocks(lineContent);
   if (blocks.length === 0) return;
 
   const parsed = blocks[0]; // Single line = single block
@@ -4227,14 +5792,14 @@ function processFlowBlock(
   if (parsed.type === 'image') {
     editor.addSoftBreak(
       bufferId, "md-wrap", byteEnd - 1, 0,
-      "unless-cursor-in", byteStart, byteEnd + 1,
+      "unless-cursor-in", byteStart, lineScopeEnd(lineContent, byteEnd),
     );
   }
 
   // Table row wrapping: add soft breaks for multi-line cells. Computed from
   // concealed cell widths — the cursor-OFF rendering. The breaks deactivate
-  // while the cursor is on the row (strict scope, matching the segment
-  // conceals), where the row renders as a plain single line.
+  // while the cursor is on the row (the line's scope, as the segment
+  // conceals have it), where the row renders as a plain single line.
   if (parsed.type === 'table-row') {
     const isSep = /^\|[-:\s|]+\|$/.test(lineContent.trim());
     if (!isSep) {
@@ -4246,7 +5811,7 @@ function processFlowBlock(
         const breakBytePos = byteStart + editor.utf8ByteLength(lineContent.slice(0, charPos));
         editor.addSoftBreak(
           bufferId, "md-wrap", breakBytePos, 0,
-          "unless-cursor-in", byteStart, byteEnd,
+          "unless-cursor-in", byteStart, lineScopeEnd(lineContent, byteEnd),
         );
       }
     }
@@ -4531,15 +6096,7 @@ function computeRowWidths(bufferId: number, lines: LineInfoLike[]): boolean {
 // per-line pass here, a line's declaration is decided from the line alone,
 // so a batch holding only an edited line redeclares it as a whole viewport
 // would.
-const DOC_NS = "md-doc";
 
-/** The columns `text` takes in the source: a tab to the next multiple of
- * four, as Markdown counts indentation. */
-function sourceColumns(text: string): number {
-  let col = 0;
-  for (const ch of text) col = ch === "\t" ? col + 4 - (col % 4) : col + 1;
-  return col;
-}
 
 /** A table delimiter cell's column alignment (`:--`, `--:`, `:-:`). */
 function columnAlign(cell: string): DocumentAlign | null {
@@ -4550,7 +6107,7 @@ function columnAlign(cell: string): DocumentAlign | null {
   return null;
 }
 
-function declareDocumentLine(bufferId: number, line: LineInfoLike, verbatim: boolean | null): void {
+function markdownDeclareLine(bufferId: number, line: LineInfoLike, verbatim: boolean | null): void {
   const s = line.byte_start;
   editor.clearDocumentLinesInRange(bufferId, DOC_NS, s, Math.max(line.byte_end, s + 1));
   const t = lineText(line);
@@ -4687,6 +6244,13 @@ editor.on("lines_changed", (data) => {
   // left the document literal until an edit or a scroll happened to produce
   // another batch (#2968). The payload cannot lag what it was built from.
   if (!data.is_composing_in_any_split) return;
+  // The syntax every helper below reads the batch in (see `syntax`).
+  const d = dialectOf(data.buffer_id);
+  syntax = d;
+  // However compose came on (its command, the built-in page view, a reload),
+  // the whole document is read once it is shown.
+  if (d.documents && !d.documents.known(data.buffer_id)) void d.documents.refresh(data.buffer_id);
+  currentPrelude = d.prelude(data.buffer_id);
   // Cursor reveal/conceal decisions are NOT made here: every emitted
   // decoration carries an activation scope and the renderer evaluates it
   // per frame against each split's own cursors. This handler runs only
@@ -4718,6 +6282,9 @@ editor.on("lines_changed", (data) => {
   // indent and `>` run are inside a join conceal, so the per-line decorations
   // that would otherwise render them must stand down.
   const verbatim = verbatimStates(data.lines);
+  // Lines shown as written: no list spacing, table frame or prose wrap.
+  const asWritten = data.lines.map((line, i) => syntax.asWritten(line, verbatim[i]));
+  const asWrittenStarts = new Set(data.lines.filter((_, i) => asWritten[i]).map((l) => l.byte_start));
   const blocks = groupFlowBlocks(data.lines, measure, verbatim);
   const joined = new Set<number>();
   for (const block of blocks) {
@@ -4771,14 +6338,28 @@ editor.on("lines_changed", (data) => {
     rows?: ToolRow[];
     // Or, from an `output: "png"` tool, its picture: shown in the block's place.
     picture?: Picture;
+    // The picture shows what the cursors are on (`{selection}`).
+    follows?: boolean;
+    // The program that drew it, for the frame's title.
+    toolName?: string;
+    // The text the tool is given, when it is not the block's body: a block
+    // the dialect finds (`Dialect.drawnBlocks`), which is shown only as a
+    // picture.
+    source?: string;
   }
 
   const specialBlocks: SpecialBlock[] = [];
+  // Lines of a block drawn as a picture whose opening fence isn't in this batch.
+  let strays: StrayLine[] = [];
   const specialBodyLineStarts = new Set<number>();
   const specialBlockLineStarts = new Set<number>();
   // Blocks shown as source because the cursor is in them, not yet drawn: their
   // ranges are kept like a drawn block's, so leaving one redraws it.
   const waitingRanges: Array<{ start: number; end: number }> = [];
+  // Blocks that stay code with a check's report under them, and those
+  // blocks' ranges. The rows stay while the block is edited.
+  const notes: Array<{ sb: SpecialBlock; label: string; rows: ToolRow[] }> = [];
+  const belowBlocks: Array<{ start: number; end: number }> = [];
   {
     let currentSpecial: {
       kind: "fence";
@@ -4794,7 +6375,10 @@ editor.on("lines_changed", (data) => {
         // A fence line inside another fence's body is that block's content.
         if (line.region === "open" || (line.region !== "body" && looksLikeFence(line.content))) {
           const lang = getFenceLanguage(line.content).toLowerCase();
-          if (lang && lang !== IMAGE_RENDERER && hasRenderer(lang)) {
+          if (
+            lang && lang !== IMAGE_RENDERER
+            && (hasRenderer(lang) || checkTool(lang) !== null)
+          ) {
             currentSpecial = {
               kind: "fence",
               lang,
@@ -4832,9 +6416,9 @@ editor.on("lines_changed", (data) => {
       const openLine = data.lines[open];
       const closeLine = data.lines[close];
       if (fencedLines.has(openLine.byte_start) || fencedLines.has(closeLine.byte_start)) continue;
-      const openTrimmed = openLine.content.trim();
-      const closeTrimmed = closeLine.content.trim();
-      const closer = displayMathOpener(openTrimmed)!;
+      const [openFormula, closeFormula] = syntax.displayMathEdges(
+        openLine.content.trim(), closeLine.content.trim(),
+      );
       specialBlocks.push({
         kind: "math",
         lang: "math",
@@ -4842,17 +6426,39 @@ editor.on("lines_changed", (data) => {
         closeLine,
         bodyLines: data.lines.slice(open + 1, close),
         blockIndent: leadingIndent(openLine.content),
-        openFormula: openTrimmed.slice(2).trim(),
-        closeFormula: closeTrimmed.slice(0, closeTrimmed.length - closer.length).trim(),
+        openFormula,
+        closeFormula,
+      });
+    }
+
+    // Blocks the dialect has a program draw (a Typst formula or figure).
+    // A Typst block is drawn once the document's prelude is known: drawn
+    // before, with none, it would be drawn twice, and fail where it uses the
+    // document's definitions.
+    const preludeKnown = syntax.documents?.known(data.buffer_id) ?? true;
+    for (const b of preludeKnown ? syntax.drawnBlocks(data.lines) : []) {
+      const openLine = data.lines[b.open];
+      const closeLine = data.lines[b.close];
+      if (fencedLines.has(openLine.byte_start) || fencedLines.has(closeLine.byte_start)) continue;
+      if (!hasRenderer(b.lang)) continue;
+      specialBlocks.push({
+        kind: "fence",
+        lang: b.lang,
+        openLine,
+        closeLine,
+        bodyLines: data.lines.slice(b.open + 1, b.close),
+        blockIndent: leadingIndent(openLine.content),
+        source: b.source,
       });
     }
 
     // Only a block its tool has drawn is drawn here; any other is left to
     // render as what it is in the source — a code block, or lines of text —
     // and is picked up when the tool's output arrives and the lines redraw.
-    // A block the cursor is in shows its source whatever the tool draws, so
-    // no tool is started for it: editing a diagram does not run one per
-    // keystroke. It is drawn when the cursor leaves.
+    // A block the cursor is in shows its source: a tool drawing text is
+    // not started for it, so editing a diagram does not run one per
+    // keystroke, and it is drawn when the cursor leaves; a picture is drawn
+    // under it, the latest text next once a drawing is done.
     const cursorAt = composeCursor(data.buffer_id);
     const drawnBlocks = specialBlocks.filter((sb) => {
       const innerWidth = codeInnerWidth(Math.max(4, measure - sb.blockIndent));
@@ -4860,16 +6466,66 @@ editor.on("lines_changed", (data) => {
       const end = blockScopeEnd(sb.closeLine);
       const cursorIn = cursorAt !== null && cursorAt >= start && cursorAt < end;
       const redraw = cursorIn ? null : data.buffer_id;
-      if (sb.kind === "fence" && rendererFor(sb.lang)?.output === "png") {
-        // A picture can't show the source over it, so a block the cursor is
-        // in is left as code, and drawn again when the cursor leaves.
-        if (cursorIn) {
-          waitingRanges.push({ start, end });
+      // Its drawing numbers as the document does at the block.
+      currentPrelude = syntax.prelude(data.buffer_id, start);
+      const source = sb.source !== undefined ? sb.source : sb.kind === "fence"
+        ? sb.bodyLines.map((l) => l.content.replace(/\r?\n$/, "")).join("\n")
+        : [sb.openFormula ?? "", ...sb.bodyLines.map((l) => l.content.trim()), sb.closeFormula ?? ""]
+          .filter((f) => f !== "").join("\n");
+      // A checked block stays code, its report under it.
+      if (sb.kind === "fence") {
+        const check = checkTool(sb.lang);
+        if (check) {
+          belowBlocks.push({ start, end });
+          const { report, busy } = checkReport(
+            [data.buffer_id, sb.lang, start].join("\u0000"),
+            sb.lang, check, source, innerWidth, data.buffer_id, cursorIn,
+          );
+          // While it runs, a spinner turns by the tool's name in the divider,
+          // over the last report (or none yet).
+          const name = commandName(check.tool.command);
+          if (report || busy) {
+            notes.push({
+              sb,
+              label: busy ? `${name} ${spinnerFrame()}` : name,
+              rows: report ? checkReportRows(report, name, sb.openLine.line_number + 2, innerWidth) : [],
+            });
+          }
           return false;
         }
-        const place = [data.buffer_id, sb.lang, start].join("\u0000");
-        const source = sb.bodyLines.map((l) => l.content.replace(/\r?\n$/, "")).join("\n");
-        let drawn = blockPicture(sb.lang, source, Math.max(4, measure - sb.blockIndent), data.buffer_id, place);
+      }
+      const pictureWidth = Math.max(4, measure - sb.blockIndent);
+      // A picture that shows what the cursors are on is drawn again as
+      // they move (see the cursor_moved hook).
+      const follows = (c: NamedTool) => c.tool.template?.includes("{selection}") === true;
+      const marksFor = (c: NamedTool) =>
+        follows(c) ? cursorMarks(data.buffer_id, sb.bodyLines, c.tool.translate === "abc") : [];
+      const t = sb.kind === "fence"
+        ? fenceTool(sb.lang, source, pictureWidth, innerWidth, marksFor)
+        : textTool("math", source, innerWidth);
+      if (t) sb.toolName = commandName(t.tool.command);
+      const place = [data.buffer_id, sb.lang, start].join("\u0000");
+      // A picture tool before `t` failed on this text (a half-typed line in
+      // dual mode's source pane): the block's previous picture stays, as it
+      // does where the picture tool is the only one, rather than the block
+      // turning to code and to the next tool's text until the line is whole.
+      const kept = sb.kind === "fence" && t?.tool.output !== "png" ? lastBlockPictures.get(place) : undefined;
+      if (kept && failedPictureToolBefore(sb.lang, t)) {
+        sb.picture = kept;
+        sb.rows = [];
+        return true;
+      }
+      // A block the dialect found is drawn as a picture or not at all: its
+      // delimiter lines hold its text, which a text drawing's frame would hide.
+      if (sb.source !== undefined && t?.tool.output !== "png") {
+        if (cursorIn) waitingRanges.push({ start, end });
+        return false;
+      }
+      if (t?.tool.output === "png") {
+        // Drawn while the cursor is in it too: its code shows, and the
+        // picture of what it says so far under it.
+        sb.follows = follows(t);
+        let drawn = blockPicture(sb.lang, t, source, pictureWidth, data.buffer_id, place, marksFor(t));
         if (drawn !== null) {
           lastBlockPictures.delete(place);
           lastBlockPictures.set(place, drawn);
@@ -4878,21 +6534,20 @@ editor.on("lines_changed", (data) => {
           }
         }
         else drawn = lastBlockPictures.get(place) ?? null;
-        if (drawn === null) return false;
+        if (drawn === null) {
+          if (cursorIn) waitingRanges.push({ start, end });
+          return false;
+        }
         sb.picture = drawn;
         sb.rows = [];
         return true;
-      } else if (sb.kind === "fence") {
-        const source = sb.bodyLines.map((l) => l.content.replace(/\r?\n$/, "")).join("\n");
-        sb.rows = externalRows(sb.lang, source, innerWidth, redraw) ?? undefined;
-      } else {
-        const formula = [sb.openFormula ?? "", ...sb.bodyLines.map((l) => l.content.trim()), sb.closeFormula ?? ""]
-          .filter((f) => f !== "").join("\n");
-        sb.rows = externalRows("math", formula, innerWidth, redraw) ?? undefined;
       }
+      sb.rows = t ? externalRows(sb.kind === "fence" ? sb.lang : "math", source, innerWidth, redraw, t) ?? undefined : undefined;
       if (sb.rows === undefined && cursorIn) waitingRanges.push({ start, end });
       return sb.rows !== undefined;
     });
+    currentPrelude = syntax.prelude(data.buffer_id);
+    strays = strayPictureLines(data.buffer_id, data.lines, specialBlocks);
     specialBlocks.length = 0;
     specialBlocks.push(...drawnBlocks);
 
@@ -4904,9 +6559,13 @@ editor.on("lines_changed", (data) => {
         specialBlockLineStarts.add(bl.byte_start);
       }
     }
+    for (const { line } of strays) {
+      specialBodyLineStarts.add(line.byte_start);
+      specialBlockLineStarts.add(line.byte_start);
+    }
   }
 
-  for (const line of data.lines) {
+  for (const [i, line] of data.lines.entries()) {
     // Clear this row's border range first (covers a row that stopped being a
     // table row, e.g. its pipes were deleted, and stale frames left a few bytes
     // off by the async lag).
@@ -4939,11 +6598,15 @@ editor.on("lines_changed", (data) => {
       data.buffer_id, MERMAID_VIRTUAL_LINE_NS,
       line.byte_start, Math.max(line.byte_end, line.byte_start + 1),
     );
+    editor.clearVirtualLinesInRange(
+      data.buffer_id, CHECK_NS,
+      line.byte_start, Math.max(line.byte_end, line.byte_start + 1),
+    );
 
     processLineConceals(
       data.buffer_id, line.content, line.byte_start, line.byte_end, measure,
       line.region, line.line_number, joined.has(line.byte_start),
-      specialBlockLineStarts,
+      specialBlockLineStarts, asWritten[i],
     );
 
     // Blank row after each list item, so items read as discrete entries.
@@ -4966,10 +6629,11 @@ editor.on("lines_changed", (data) => {
     // list item and `| a | b |` in a code sample is not a table row, so both
     // the spacer and the frame are skipped (the clears above already ran, so a
     // line that becomes code loses whichever it had). The same goes for a
-    // line of a math block or a diagram: `+ x` there is a formula.
+    // line of a math block or a diagram: `+ x` there is a formula — and for
+    // a line shown as written (Typst's `+ 2x` in a formula of several lines).
     if (
       !isCodeRegion(line.region) && !specialBlockLineStarts.has(line.byte_start)
-      && isListItemContent(line.content)
+      && !asWritten[i] && isListItemContent(line.content)
     ) {
       editor.addVirtualLine(
         data.buffer_id, line.byte_start, "",
@@ -4977,7 +6641,7 @@ editor.on("lines_changed", (data) => {
       );
     }
 
-    if (!isCodeRegion(line.region) && isTableRowContent(line.content)) {
+    if (!isCodeRegion(line.region) && !asWritten[i] && isTableRowContent(line.content)) {
       const widths = currentRowWidths.get(line.byte_start) ?? [];
       let isFirst: boolean, isSep: boolean, prevIsSep: boolean, isLast: boolean;
       if (line.table) {
@@ -5023,11 +6687,11 @@ editor.on("lines_changed", (data) => {
   // conceals by range — so emitting joins inside that loop would have the next
   // line's clear delete the join just added.
   for (const block of blocks) {
-    processFlowBlock(data.buffer_id, block, measure, blockIndents, specialBodyLineStarts);
+    processFlowBlock(data.buffer_id, block, measure, blockIndents, specialBodyLineStarts, asWrittenStarts);
   }
 
   // What each line is in the document (for a client that draws one).
-  data.lines.forEach((line, i) => { declareDocumentLine(data.buffer_id, line, verbatim[i]); });
+  data.lines.forEach((line, i) => { syntax.declareLine(data.buffer_id, line, verbatim[i]); });
   // Display math on one line, drawn by the per-line pass, is a block of one
   // line here, with the rows the cells show.
   const oneLineMath: SpecialBlock[] = [];
@@ -5063,7 +6727,7 @@ editor.on("lines_changed", (data) => {
         ...(sb.kind === "fence" ? { lang: sb.lang } : {}),
         markup,
         drawing: {
-          title: `${label} · ${toolName(sb.lang)}`,
+          title: `${label} · ${sb.toolName ?? toolName(sb.lang)}`,
           rows: sb.rows!.map((row) => ({ text: row.text, overlays: rowOverlays(row, "") })),
         },
       });
@@ -5072,19 +6736,34 @@ editor.on("lines_changed", (data) => {
 
   // Special blocks: Mermaid diagrams and LaTeX Math blocks
   const cursorPos = composeCursor(data.buffer_id);
-  const rangesForBuf: Array<{ start: number; end: number }> = [...waitingRanges];
+  const rangesForBuf: BlockRange[] = [...waitingRanges];
 
   for (const line of data.lines) {
     const trimmed = line.content.trim();
     if (singleLineDisplayMath(trimmed) !== null) {
-      rangesForBuf.push({ start: line.byte_start, end: line.byte_end + 1 });
+      rangesForBuf.push({ start: line.byte_start, end: lineScopeEnd(line.content, line.byte_end) });
     }
+  }
+
+  // As the full pass below hides a picture's lines, and puts the picture
+  // under the last.
+  for (const { line, range, picture } of strays) {
+    const end = lineContentEndByte(line.content, line.byte_start);
+    addComposeConceal(
+      data.buffer_id, "md-syntax", line.byte_start, Math.max(end, line.byte_end), null,
+      "unless-cursor-in", range.start, range.end,
+    );
+    if (picture) editor.placeProgramImage(data.buffer_id, line.byte_start, picture.handle, IMAGE_NS, true);
+    if (!rangesForBuf.includes(range)) rangesForBuf.push(range);
   }
 
   for (const sb of specialBlocks) {
     const scopeStart = sb.openLine.byte_start;
     const scopeEnd = blockScopeEnd(sb.closeLine);
-    rangesForBuf.push({ start: scopeStart, end: scopeEnd });
+    rangesForBuf.push({
+      start: scopeStart, end: scopeEnd,
+      ...(sb.picture ? { picture: true } : {}), ...(sb.follows ? { follows: true } : {}),
+    });
 
     const blockIndent = sb.blockIndent;
     const blockMeasure = Math.max(4, measure - blockIndent);
@@ -5093,24 +6772,20 @@ editor.on("lines_changed", (data) => {
     const cursorInBlock = cursorPos !== null && cursorPos >= scopeStart && cursorPos < scopeEnd;
 
     if (sb.kind === "fence" && sb.picture) {
-      // The picture takes the block's place, as an image takes its line's:
-      // its top row is the opening fence's (a space, not nothing, keeps that
-      // row), and the other lines of the block are hidden, taking no rows.
-      const openEnd = lineContentEndByte(sb.openLine.content, sb.openLine.byte_start);
-      addComposeConceal(
-        data.buffer_id, "md-syntax", sb.openLine.byte_start, openEnd, " ",
-        "unless-cursor-in", scopeStart, scopeEnd,
-      );
-      for (const line of [...sb.bodyLines, sb.closeLine]) {
+      // The picture takes the block's place: the block's lines are hidden,
+      // taking no rows, and the picture is under its last. While a cursor
+      // is in the block its lines show, and the picture stays under them.
+      const lines = sb.closeLine === sb.openLine ? [sb.openLine] : [sb.openLine, ...sb.bodyLines, sb.closeLine];
+      for (const line of lines) {
         const end = lineContentEndByte(line.content, line.byte_start);
         addComposeConceal(
           data.buffer_id, "md-syntax", line.byte_start, Math.max(end, line.byte_end), null,
           "unless-cursor-in", scopeStart, scopeEnd,
         );
       }
-      editor.placeProgramImage(data.buffer_id, sb.openLine.byte_start, sb.picture.handle, IMAGE_NS, true, true);
+      editor.placeProgramImage(data.buffer_id, sb.closeLine.byte_start, sb.picture.handle, IMAGE_NS, true);
     } else if (sb.kind === "fence") {
-      const rendered = { title: `${sb.lang} · ${toolName(sb.lang)}`, lines: sb.rows! };
+      const rendered = { title: `${sb.lang} · ${sb.toolName ?? toolName(sb.lang)}`, lines: sb.rows! };
 
       // Open fence
       const openStart = charToByte(sb.openLine.content, blockIndent, sb.openLine.byte_start);
@@ -5174,7 +6849,7 @@ editor.on("lines_changed", (data) => {
       if (sb.closeFormula) slots.push({ line: sb.closeLine, formula: sb.closeFormula, delimiter: true });
       const rows = sb.rows!;
       const overflow = Math.max(0, rows.length - slots.length);
-      const titled = `${label} · ${toolName(sb.lang)}`;
+      const titled = `${label} · ${sb.toolName ?? toolName("math")}`;
 
       // Open fence: the frame's top, concealing the delimiter — or, when the
       // delimiter line is a slot, a virtual line above it.
@@ -5240,6 +6915,29 @@ editor.on("lines_changed", (data) => {
     }
   }
 
+  // Under a checked block, inside its frame: the check's report.
+  rangesForBuf.push(...belowBlocks);
+  for (const { sb, label, rows } of notes) {
+    const blockMeasure = Math.max(4, measure - sb.blockIndent);
+    // A divider naming the tool sets what it said apart from the code.
+    editor.addVirtualLine(
+      data.buffer_id, sb.closeLine.byte_start,
+      " ".repeat(sb.blockIndent) + buildCodeFrameLineWithLabel(blockMeasure, "├", "┤", label),
+      codeFrameStyle, true, CHECK_NS, 0,
+    );
+    rows.forEach((content, i) => {
+      const row = buildDiagramRow(content, blockMeasure, sb.blockIndent);
+      editor.addVirtualLine(
+        data.buffer_id, sb.closeLine.byte_start, row.text,
+        { ...codeFrameStyle, textOverlays: row.overlays }, true, CHECK_NS, i + 1,
+      );
+    });
+  }
+
+  // Blocks waiting for the folder to be trusted: one notice above the
+  // document's first line says so.
+  if (data.lines.length > 0 && data.lines[0].byte_start === 0) trustNotice.draw(data.buffer_id, measure);
+
   // A batch covers only some of the document: keep the blocks found by
   // earlier batches outside its span, and replace those inside it.
   if (data.lines.length > 0) {
@@ -5296,8 +6994,13 @@ editor.on("lines_changed", (data) => {
   // so the refresh's own batch — which contains the same line — cannot re-arm.
   const fenceEdit = fenceEditArmed.delete(data.buffer_id)
     && data.lines.some((l) => looksLikeFence(l.content));
+  // An edit inside a block drawn as a picture re-fires only the edited lines,
+  // which can't draw the block: they were kept hidden under its picture (see
+  // `strayPictureLines`), and the whole view is redrawn to draw it anew.
+  const pictureEdit = pictureEditArmed.delete(data.buffer_id)
+    && (strays.length > 0 || data.lines.some((l) => inPictureBlock(data.buffer_id, l.byte_start)));
 
-  if (tableWidthsGrew || fenceEdit) {
+  if (tableWidthsGrew || fenceEdit || pictureEdit) {
     editor.refreshLines(data.buffer_id);
   }
 });
@@ -5336,7 +7039,7 @@ function shiftRangesForDelete(bufferId: number, start: number, end: number): voi
   const map = (x: number) => (x <= start ? x : x >= end ? x - removed : start);
   specialBlockRangesByBuffer.set(
     bufferId,
-    ranges.map((r) => ({ start: map(r.start), end: map(r.end) })).filter((r) => r.end > r.start),
+    ranges.map((r) => ({ ...r, start: map(r.start), end: map(r.end) })).filter((r) => r.end > r.start),
   );
 }
 /** Buffers whose last edit came with positions (`after_insert`/`after_delete`). */
@@ -5344,12 +7047,14 @@ const shiftedByEdit = new Set<number>();
 
 editor.on("after_insert", (data) => {
   shiftRangesForInsert(data.buffer_id, data.position, utf8Length(data.text));
+  dialectOf(data.buffer_id).documents?.shift(data.buffer_id, data.position, 0, utf8Length(data.text));
   shiftedByEdit.add(data.buffer_id);
+  if (inPictureBlock(data.buffer_id, data.position)) pictureEditArmed.add(data.buffer_id);
   if (!isComposingInAnySplit(data.buffer_id)) return;
   resetEditedTableWidths(data.buffer_id, data.affected_start, data.affected_end);
   // Typed backticks can open or close a block; anything else can only stop an
   // already-delimiter-shaped line from being one, which the batch will see.
-  if (touchesFenceChars(data.text)) {
+  if (touchesFenceChars(data.text, data.buffer_id)) {
     editor.refreshLines(data.buffer_id);
     // A fence flip changes whether the `#` lines under it are headings, for
     // the whole document — including the parts this batch cannot see.
@@ -5358,12 +7063,14 @@ editor.on("after_insert", (data) => {
 });
 editor.on("after_delete", (data) => {
   shiftRangesForDelete(data.buffer_id, data.start, data.end);
+  dialectOf(data.buffer_id).documents?.shift(data.buffer_id, data.start, data.end - data.start, 0);
   shiftedByEdit.add(data.buffer_id);
+  if (inPictureBlock(data.buffer_id, data.start)) pictureEditArmed.add(data.buffer_id);
   if (!isComposingInAnySplit(data.buffer_id)) return;
   resetEditedTableWidths(data.buffer_id, data.affected_start, data.affected_start);
   // Deleted backticks are checked here, not in the batch: the text that is gone
   // appears in no later `lines_changed` payload.
-  if (touchesFenceChars(data.deleted_text)) {
+  if (touchesFenceChars(data.deleted_text, data.buffer_id)) {
     editor.refreshLines(data.buffer_id);
     void prescanHeadingMarkers(data.buffer_id);
   } else fenceEditArmed.add(data.buffer_id);
@@ -5374,6 +7081,8 @@ editor.on("after_delete", (data) => {
 // before it, so the ranges cannot be moved: they are dropped, and a redraw
 // finds them again.
 editor.on("buffer_modified", (data) => {
+  void dialectOf(data.buffer_id).documents?.afterEdit(data.buffer_id);
+  void trustNotice.afterEdit(data.buffer_id);
   if (shiftedByEdit.delete(data.buffer_id)) return;
   if (!specialBlockRangesByBuffer.has(data.buffer_id)) return;
   specialBlockRangesByBuffer.delete(data.buffer_id);
@@ -5384,11 +7093,18 @@ editor.on("buffer_modified", (data) => {
 // (Mermaid diagram with virtual lines or display math with virtual border lines).
 editor.on("cursor_moved", (data) => {
   if (!isComposingInAnySplit(data.buffer_id)) return;
-  // A cursor in a pane showing the source (dual mode's other side) does not
-  // change what the compose pane draws (see `composeCursor`).
-  if (composeCursor(data.buffer_id) === null) return;
   const ranges = specialBlockRangesByBuffer.get(data.buffer_id);
   if (!ranges || ranges.length === 0) return;
+  // A picture that shows what the cursors are on is drawn again as they
+  // move in its block, from either pane.
+  const touches = (r: BlockRange, at: number) => at >= r.start && at < r.end;
+  if (ranges.some((r) => r.follows && (touches(r, data.old_position) || touches(r, data.new_position)))) {
+    editor.refreshLines(data.buffer_id);
+    return;
+  }
+  // A cursor in a pane showing the source (dual mode's other side) does not
+  // change what the compose pane draws otherwise (see `composeCursor`).
+  if (composeCursor(data.buffer_id) === null) return;
   const oldIdx = ranges.findIndex((r) => data.old_position >= r.start && data.old_position < r.end);
   const newIdx = ranges.findIndex((r) => data.new_position >= r.start && data.new_position < r.end);
   if (oldIdx !== newIdx) {
@@ -5396,9 +7112,21 @@ editor.on("cursor_moved", (data) => {
   }
 });
 
+// The source pane or the compose pane taking the keyboard shows, or stops
+// showing, what the source pane's cursors are on.
+editor.on("buffer_activated", (data) => {
+  if (!isComposingInAnySplit(data.buffer_id)) return;
+  if ((specialBlockRangesByBuffer.get(data.buffer_id) ?? []).some((r) => r.follows)) {
+    editor.refreshLines(data.buffer_id);
+  }
+});
+
 editor.on("buffer_closed", (data) => {
   specialBlockRangesByBuffer.delete(data.buffer_id);
   unfollowImages(data.buffer_id);
+  for (const d of DIALECTS) d.documents?.forget(data.buffer_id);
+  trustNotice.forget(data.buffer_id);
+  bufferDialects.delete(data.buffer_id);
   // View state is cleaned up automatically when the buffer is removed from keyed_states
 });
 editor.on("viewport_changed", (data) => {
@@ -5449,7 +7177,7 @@ editor.on("buffer_activated", (data) => {
   if (dualHere(bufferId)) return;
 
   const info = editor.getBufferInfo(bufferId);
-  if (!info || !isMarkdownFile(info.path)) return;
+  if (!info || !isComposableFile(info.path)) return;
 
   if (info.view_mode === "compose") {
     // Restore config.composeWidth from the persisted session value

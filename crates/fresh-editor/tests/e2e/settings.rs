@@ -1456,9 +1456,9 @@ fn test_settings_from_terminal_mode_captures_input() {
     }
 }
 
-/// Test footer buttons (Reset/Save/Cancel) are accessible via keyboard
+/// Test footer buttons (Layer/Save/Cancel) are accessible via keyboard
 ///
-/// The Settings dialog has footer buttons [Reset] [Save] [Cancel] that can
+/// The Settings dialog has footer buttons [User] [Save] [Cancel] that can
 /// be reached using Tab navigation.
 ///
 /// Tab cycles through: categories -> settings -> footer buttons
@@ -1499,19 +1499,12 @@ fn test_settings_footer_buttons_keyboard_accessible() {
         .unwrap();
     harness.send_key(KeyCode::Left, KeyModifiers::NONE).unwrap();
     harness.send_key(KeyCode::Left, KeyModifiers::NONE).unwrap();
-    harness.send_key(KeyCode::Left, KeyModifiers::NONE).unwrap();
     harness.render().unwrap();
 
     // Layer button should be selected (has > indicator)
     harness.assert_screen_contains(">[ User ]");
 
-    // Right through the footer: Layer → Reset → Save → Cancel
-    harness
-        .send_key(KeyCode::Right, KeyModifiers::NONE)
-        .unwrap();
-    harness.render().unwrap();
-    harness.assert_screen_contains(">[ Reset ]");
-
+    // Right through the footer: Layer → Save → Cancel
     harness
         .send_key(KeyCode::Right, KeyModifiers::NONE)
         .unwrap();
@@ -3441,20 +3434,13 @@ fn test_settings_edit_button_keyboard_navigation() {
         .unwrap();
     harness.send_key(KeyCode::Left, KeyModifiers::NONE).unwrap();
     harness.send_key(KeyCode::Left, KeyModifiers::NONE).unwrap();
-    harness.send_key(KeyCode::Left, KeyModifiers::NONE).unwrap();
     harness.render().unwrap();
 
     // Should show Layer button focused
     harness.assert_screen_contains(">[ User ]");
 
-    // Navigate with Right arrow: Layer -> Reset -> Save -> Cancel -> Edit
-    // Footer order: 0=Layer, 1=Reset, 2=Save, 3=Cancel, 4=Edit
-    harness
-        .send_key(KeyCode::Right, KeyModifiers::NONE)
-        .unwrap();
-    harness.render().unwrap();
-    harness.assert_screen_contains(">[ Reset ]");
-
+    // Navigate with Right arrow: Layer -> Save -> Cancel -> Edit
+    // Footer order: 0=Layer, 1=Save, 2=Cancel, 3=Edit
     harness
         .send_key(KeyCode::Right, KeyModifiers::NONE)
         .unwrap();
@@ -4006,14 +3992,8 @@ fn test_usability_backtab_backward_navigation() {
     harness.assert_screen_not_contains(">  Auto Attach");
 
     // Shift+Tab from the tree wraps the ring to its last stop, Cancel, and
-    // walks the footer backwards from there: Save, Reset, Layer, Edit.
-    for want in [
-        ">[ Cancel ]",
-        ">[ Save ]",
-        ">[ Reset ]",
-        ">[ User ]",
-        ">[ Edit ]",
-    ] {
+    // walks the footer backwards from there: Save, Layer, Edit.
+    for want in [">[ Cancel ]", ">[ Save ]", ">[ User ]", ">[ Edit ]"] {
         harness
             .send_key(KeyCode::BackTab, KeyModifiers::SHIFT)
             .unwrap();
@@ -4045,7 +4025,7 @@ fn test_usability_footer_tab_visits_all_buttons() {
     harness.assert_screen_contains(">[ Cancel ]");
 
     // Left to the footer's first stop in reading order, Edit.
-    for want in [">[ Save ]", ">[ Reset ]", ">[ User ]"] {
+    for want in [">[ Save ]", ">[ User ]"] {
         harness.send_key(KeyCode::Left, KeyModifiers::NONE).unwrap();
         harness.render().unwrap();
         harness.assert_screen_contains(want);
@@ -4056,8 +4036,8 @@ fn test_usability_footer_tab_visits_all_buttons() {
     harness.render().unwrap();
     harness.assert_screen_contains(">[ Edit ]");
 
-    // Tab visits all five in reading order: Edit, Layer, Reset, Save, Cancel.
-    for want in [">[ User ]", ">[ Reset ]", ">[ Save ]", ">[ Cancel ]"] {
+    // Tab visits all four in reading order: Edit, Layer, Save, Cancel.
+    for want in [">[ User ]", ">[ Save ]", ">[ Cancel ]"] {
         harness.send_key(KeyCode::Tab, KeyModifiers::NONE).unwrap();
         harness.render().unwrap();
         harness.assert_screen_contains(want);
@@ -4393,18 +4373,10 @@ fn test_discard_dialog_does_not_persist_on_reopen() {
     harness.assert_screen_not_contains("Unsaved Changes");
 }
 
-/// Test that the Reset button shows a confirmation dialog listing changed settings
-///
-/// When there are pending changes, pressing Reset should show a dialog listing
-/// all pending changes and asking for confirmation before discarding them.
-#[test]
-fn test_reset_button_shows_confirmation_dialog() {
-    let mut harness = EditorTestHarness::new(100, 40).unwrap();
-
-    // Open settings
+/// Toggle "Check For Updates" from search, leaving the keyboard on its card
+/// with an unsaved change.
+fn change_check_for_updates(harness: &mut EditorTestHarness) {
     harness.open_settings().unwrap();
-
-    // Use search to find "Check For Updates" and toggle it to create a pending change
     harness
         .send_key(KeyCode::Char('/'), KeyModifiers::NONE)
         .unwrap();
@@ -4414,8 +4386,7 @@ fn test_reset_button_shows_confirmation_dialog() {
             .unwrap();
     }
     harness.render().unwrap();
-
-    // Jump to result and toggle
+    // Jump to the result, then toggle it.
     harness
         .send_key(KeyCode::Enter, KeyModifiers::NONE)
         .unwrap();
@@ -4423,120 +4394,51 @@ fn test_reset_button_shows_confirmation_dialog() {
         .send_key(KeyCode::Enter, KeyModifiers::NONE)
         .unwrap();
     harness.render().unwrap();
-
-    // Should show modified indicator
     harness.assert_screen_contains("modified");
-
-    // To the footer: Left leaves the body for the tree, Shift+Tab wraps the
-    // ring to its last stop, Cancel; Left twice more reaches Reset.
-    harness.send_key(KeyCode::Left, KeyModifiers::NONE).unwrap();
-    harness
-        .send_key(KeyCode::BackTab, KeyModifiers::SHIFT)
-        .unwrap();
-    harness.send_key(KeyCode::Left, KeyModifiers::NONE).unwrap();
-    harness.send_key(KeyCode::Left, KeyModifiers::NONE).unwrap();
-    harness.render().unwrap();
-    harness.assert_screen_contains(">[ Reset ]");
-
-    // Press Enter on Reset button
-    harness
-        .send_key(KeyCode::Enter, KeyModifiers::NONE)
-        .unwrap();
-    harness.render().unwrap();
-
-    // Reset confirmation dialog should appear
-    harness.assert_screen_contains("Reset All Changes");
-    harness.assert_screen_contains("check_for_updates");
-
-    // Should show Reset and Cancel buttons
-    harness.assert_screen_contains("Reset");
-    harness.assert_screen_contains("Cancel");
-
-    // Cancel the dialog with Escape
-    harness.send_key(KeyCode::Esc, KeyModifiers::NONE).unwrap();
-    harness.render().unwrap();
-
-    // Dialog should be dismissed, settings still open with changes
-    harness.assert_screen_not_contains("Reset All Changes");
-    harness.assert_screen_contains("Settings");
-    harness.assert_screen_contains("modified");
-
-    // Discard and close
-    harness.send_key(KeyCode::Esc, KeyModifiers::NONE).unwrap();
-    harness.render().unwrap();
-    harness
-        .send_key(KeyCode::Right, KeyModifiers::NONE)
-        .unwrap();
-    harness
-        .send_key(KeyCode::Enter, KeyModifiers::NONE)
-        .unwrap();
 }
 
-/// Test that confirming the Reset dialog actually discards all pending changes
+/// A changed setting shows `[Reset]` on its own row, and the footer has no
+/// Reset of its own: what it reset depended on which way it was reached.
+/// Delete on the row does what the row's `[Reset]` does, and the footer's
+/// hints say so.
 #[test]
-fn test_reset_dialog_confirm_discards_changes() {
+fn test_delete_resets_the_selected_setting() {
     let mut harness = EditorTestHarness::new(100, 40).unwrap();
+    change_check_for_updates(&mut harness);
 
-    // Open settings
-    harness.open_settings().unwrap();
+    harness.assert_screen_contains("[Reset]");
+    harness.assert_screen_not_contains("[ Reset ]");
+    harness.assert_screen_contains("Del");
 
-    // Use search to find "Check For Updates" and toggle it to create a pending change
     harness
-        .send_key(KeyCode::Char('/'), KeyModifiers::NONE)
-        .unwrap();
-    for c in "check".chars() {
-        harness
-            .send_key(KeyCode::Char(c), KeyModifiers::NONE)
-            .unwrap();
-    }
-    harness.render().unwrap();
-
-    // Jump to result and toggle
-    harness
-        .send_key(KeyCode::Enter, KeyModifiers::NONE)
-        .unwrap();
-    harness
-        .send_key(KeyCode::Enter, KeyModifiers::NONE)
+        .send_key(KeyCode::Delete, KeyModifiers::NONE)
         .unwrap();
     harness.render().unwrap();
 
-    // Should show modified indicator
-    harness.assert_screen_contains("modified");
-
-    // To the footer: Left leaves the body for the tree, Shift+Tab wraps the
-    // ring to its last stop, Cancel; Left twice more reaches Reset.
-    harness.send_key(KeyCode::Left, KeyModifiers::NONE).unwrap();
-    harness
-        .send_key(KeyCode::BackTab, KeyModifiers::SHIFT)
-        .unwrap();
-    harness.send_key(KeyCode::Left, KeyModifiers::NONE).unwrap();
-    harness.send_key(KeyCode::Left, KeyModifiers::NONE).unwrap();
-    harness.render().unwrap();
-    harness.assert_screen_contains(">[ Reset ]");
-
-    // Press Enter on Reset button
-    harness
-        .send_key(KeyCode::Enter, KeyModifiers::NONE)
-        .unwrap();
-    harness.render().unwrap();
-
-    // Reset confirmation dialog should appear
-    harness.assert_screen_contains("Reset All Changes");
-
-    // Confirm reset (Reset button is selected by default at index 0)
-    harness
-        .send_key(KeyCode::Enter, KeyModifiers::NONE)
-        .unwrap();
-    harness.render().unwrap();
-
-    // Dialog should be dismissed
-    harness.assert_screen_not_contains("Reset All Changes");
-
-    // Settings should still be open but without the modified indicator
-    harness.assert_screen_contains("Settings");
+    // The change is gone, and with it the row's [Reset].
     harness.assert_screen_not_contains("modified");
+    harness.assert_screen_not_contains("[Reset]");
 
-    // Closing settings should NOT show Unsaved Changes dialog since all changes were reset
+    // Nothing is left to save, so closing asks nothing.
+    harness.send_key(KeyCode::Esc, KeyModifiers::NONE).unwrap();
+    harness.render().unwrap();
+    harness.assert_screen_not_contains("Unsaved Changes");
+}
+
+/// A click on a row's `[Reset]` puts that setting back.
+#[test]
+fn test_clicking_a_rows_reset_puts_the_setting_back() {
+    let mut harness = EditorTestHarness::new(100, 40).unwrap();
+    change_check_for_updates(&mut harness);
+
+    let (x, y) = harness
+        .find_text_on_screen("[Reset]")
+        .expect("a changed setting shows [Reset] on its row");
+    harness.mouse_click(x + 1, y).unwrap();
+    harness.render().unwrap();
+
+    harness.assert_screen_not_contains("modified");
+    harness.assert_screen_not_contains("[Reset]");
     harness.send_key(KeyCode::Esc, KeyModifiers::NONE).unwrap();
     harness.render().unwrap();
     harness.assert_screen_not_contains("Unsaved Changes");

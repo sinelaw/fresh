@@ -1,0 +1,85 @@
+# The GUI build (`fresh --gui`) on a real Windows runner: start it, set up a
+# few scenes with a test plugin and screenshot each (scripts/gui-screenshots/
+# run.ps1): a Rust file in the quiet theme (the font), Nerd Font icons,
+# pictures read from PNG files, a program's kitty graphics in a terminal pane,
+# and a menu over them. The runner has no GPU, so wgpu draws with what Windows
+# offers in its place (WARP). The screenshots are uploaded as the run's
+# artifacts, to look at; nothing compares them.
+name: GUI Windows screenshots
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/gui-windows-screenshots.yml
+      - scripts/gui-screenshots/**
+      - crates/fresh-gui/**
+      - crates/fresh-editor/src/gui/**
+      - crates/fresh-editor/src/app/terminal_images.rs
+      - crates/fresh-editor/src/services/terminal/graphics/**
+      # Reading the PNG files the pictures scene shows (`loadImageFile`).
+      - crates/fresh-editor/src/services/terminal/image_file.rs
+      - crates/fresh-editor/src/app/buffer_images.rs
+      # wgpu, winit and ratatui-wgpu versions.
+      - Cargo.lock
+  workflow_dispatch:
+
+concurrency:
+  group: gui-windows-screenshots-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+
+jobs:
+  screenshots:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+
+      - name: Install Pillow
+        run: python -m pip install --quiet pillow
+
+      - name: Cache Cargo build
+        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+        with:
+          prefix-key: gui-windows
+
+      - name: Build the GUI
+        run: cargo build --locked -p fresh-editor --features gui --bin fresh
+
+      - name: Screen
+        continue-on-error: true
+        run: |
+          Add-Type -AssemblyName System.Windows.Forms
+          [System.Windows.Forms.Screen]::PrimaryScreen | Format-List
+          Get-CimInstance Win32_VideoController | Format-List Name, DriverVersion, CurrentHorizontalResolution, CurrentVerticalResolution
+
+      - name: Screenshots
+        timeout-minutes: 15
+        run: scripts/gui-screenshots/run.ps1 -Fresh target\debug\fresh.exe -Out screenshots
+
+      - name: Upload screenshots
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: gui-screenshots-${{ matrix.os }}
+          path: screenshots
+          if-no-files-found: ignore

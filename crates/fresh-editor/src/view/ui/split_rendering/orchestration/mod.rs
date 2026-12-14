@@ -232,7 +232,10 @@ pub(crate) fn paint_leaf(
         .get(&buffer_id)
         .and_then(|m| m.virtual_mode())
         .is_some_and(|m| m == "terminal");
+    // Both have to want the markers: the user's `editor.show_tilde` and the
+    // theme's `chrome.show_tilde`.
     let split_show_tilde = show_tilde
+        && theme.chrome.show_tilde
         && !split_view_states
             .as_deref()
             .and_then(|svs| svs.get(&split_id))
@@ -468,7 +471,10 @@ fn text_pane_content(
         .get(&buffer_id)
         .and_then(|m| m.virtual_mode())
         .is_some_and(|m| m == "terminal");
+    // Both have to want the markers: the user's `editor.show_tilde` and the
+    // theme's `chrome.show_tilde`.
     let split_show_tilde = show_tilde
+        && theme.chrome.show_tilde
         && !split_view_states
             .as_deref()
             .and_then(|svs| svs.get(&split_id))

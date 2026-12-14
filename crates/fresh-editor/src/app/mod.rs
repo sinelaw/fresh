@@ -90,6 +90,8 @@ mod prompt_actions;
 mod prompt_lifecycle;
 mod recovery_actions;
 pub(crate) mod render;
+#[cfg(feature = "plugins")]
+mod rendered_rows;
 mod scan_orchestrators;
 mod scroll_sync;
 mod scrollbar_facts;
@@ -725,6 +727,20 @@ pub struct Editor {
     /// `configure_terminal_graphics` says. Otherwise (the GUI, the web UI)
     /// terminal images are always drawn into the cells, as half blocks.
     pub(crate) outer_terminal_graphics: bool,
+    /// The outer terminal's environment as `configure_terminal_graphics`
+    /// read it (the variables `HOST_ENV_VARS` names), to detect its graphics
+    /// again when it answers the graphics query.
+    pub(crate) outer_terminal_env: Vec<(&'static str, String)>,
+    /// What the outer terminal answered to the graphics query sent when the
+    /// editor took the screen (`GRAPHICS_QUERY`).
+    pub(crate) graphics_probe: crate::services::terminal::GraphicsProbe,
+    /// Whether the terminal drew pictures in pixels when plugins were last
+    /// told (`terminal_graphics_changed`).
+    pub(crate) plugins_told_draws_pixels: bool,
+    /// Whether the window frames are drawn into paints images itself (the
+    /// GUI), which `configure_frontend_graphics` says: images go to it as
+    /// pixels ([`GraphicsBackend::Frontend`](crate::services::terminal::GraphicsBackend)).
+    pub(crate) frontend_graphics: bool,
     /// The window the last frame drew (see the terminal fitting in
     /// `Editor::render`).
     pub(crate) last_framed_window: Option<fresh_core::WindowId>,
@@ -814,6 +830,13 @@ pub struct Editor {
     /// Memoised `MenuConfig` with `DynamicSubmenu` items expanded against
     /// the current theme registry.
     expanded_menus_cache: crate::view::ui::ExpandedMenusCache,
+
+    /// Columns the window would like kept free at the ends of the frame's
+    /// first row for its integrated title bar (the GUI on Windows); `None`
+    /// everywhere else. Set by the GUI before each render.
+    title_bar_want: Option<crate::view::shell::title_bar::TitleBarInsets>,
+    /// What the last frame described actually kept free of `title_bar_want`.
+    title_bar_kept: Option<crate::view::shell::title_bar::Kept>,
 
     /// Shared theme data cache for plugin access (name → JSON value)
     theme_cache: Arc<RwLock<HashMap<String, serde_json::Value>>>,
@@ -1241,6 +1264,10 @@ pub struct Editor {
     /// send `ProcessExit`. Entries are removed on that `ProcessExit`.
     background_process_handles: HashMap<u64, tokio::sync::oneshot::Sender<()>>,
 
+    /// Writers for the stdin of background processes spawned with `stdin`,
+    /// keyed by process id. Dropping one closes the process's stdin.
+    background_process_stdin: HashMap<u64, tokio::sync::mpsc::UnboundedSender<String>>,
+
     /// Cancellation senders for host-side processes spawned via
     /// `spawnHostProcess`. Firing the sender (or dropping it) triggers
     /// an in-task `child.start_kill()` so the process is reaped, not
@@ -1365,6 +1392,23 @@ pub struct Editor {
     /// across frames without reordering.
     #[cfg(feature = "plugins")]
     plugin_command_backlog: std::collections::VecDeque<fresh_core::api::PluginCommand>,
+
+    /// `editor.getRenderedRows()` requests (split, request id) waiting
+    /// for the next frame, which answers them from what it drew.
+    #[cfg(feature = "plugins")]
+    pending_rendered_rows: Vec<(fresh_core::WindowId, fresh_core::LeafId, u64)>,
+
+    /// The window the frame being drawn belongs to, and what its own text
+    /// pass drew in each pane, taken right after that pass. Cleared at the
+    /// start of every frame, so `getRenderedRows` answers only for a pane
+    /// that frame drew: a pane it skipped keeps an old view, whose rectangle
+    /// now holds other cells, and a window embed painted later in the frame
+    /// settles the same leaves again at its own rectangles.
+    #[cfg(feature = "plugins")]
+    drawn_text_panes: Option<(
+        fresh_core::WindowId,
+        std::collections::HashMap<fresh_core::LeafId, rendered_rows::DrawnPane>,
+    )>,
 
     /// Cancellation flag for the in-flight `grepProject`, if any. A new
     /// request supersedes the old one rather than queueing behind it.

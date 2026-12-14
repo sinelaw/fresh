@@ -13,6 +13,7 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 enum ButtonAction {
     Save,
     Delete,
+    Reset,
     Cancel,
 }
 
@@ -46,11 +47,6 @@ impl InputHandler for SettingsState {
         // Confirmation dialog takes priority
         if self.showing_confirm_dialog {
             return self.handle_confirm_dialog_input(event, ctx);
-        }
-
-        // Reset confirmation dialog takes priority
-        if self.showing_reset_dialog {
-            return self.handle_reset_dialog_input(event);
         }
 
         // Help overlay takes priority
@@ -294,11 +290,12 @@ impl SettingsState {
                 // Save = 0, Cancel = 1, Delete = 2 (when present).
                 let button_action = self.entry_dialog().and_then(|dialog| {
                     if dialog.focus_on_buttons {
-                        let has_delete = !dialog.is_new && !dialog.no_delete;
-                        match dialog.focused_button {
-                            0 => Some(ButtonAction::Save),
-                            1 => Some(ButtonAction::Cancel),
-                            2 if has_delete => Some(ButtonAction::Delete),
+                        use super::entry_dialog::EntryButton;
+                        match (dialog.focused_button, dialog.third_button()) {
+                            (0, _) => Some(ButtonAction::Save),
+                            (1, _) => Some(ButtonAction::Cancel),
+                            (2, Some(EntryButton::Delete)) => Some(ButtonAction::Delete),
+                            (2, Some(EntryButton::Reset)) => Some(ButtonAction::Reset),
                             _ => None,
                         }
                     } else {
@@ -310,6 +307,7 @@ impl SettingsState {
                     match action {
                         ButtonAction::Save => self.save_entry_dialog(),
                         ButtonAction::Delete => self.request_entry_delete_confirm(),
+                        ButtonAction::Reset => self.reset_entry_dialog_to_builtin(),
                         ButtonAction::Cancel => self.close_entry_dialog(),
                     }
                 } else if event.modifiers.contains(KeyModifiers::CONTROL) {
@@ -443,49 +441,6 @@ impl SettingsState {
             }
             KeyCode::Char('d') | KeyCode::Char('D') => {
                 ctx.defer(DeferredAction::CloseSettings { save: false });
-                InputResult::Consumed
-            }
-            _ => InputResult::Consumed, // Modal: consume all
-        }
-    }
-
-    /// Handle input when reset confirmation dialog is showing
-    fn handle_reset_dialog_input(&mut self, event: &KeyEvent) -> InputResult {
-        match event.code {
-            KeyCode::Left | KeyCode::BackTab => {
-                if self.reset_dialog_selection > 0 {
-                    self.reset_dialog_selection -= 1;
-                }
-                InputResult::Consumed
-            }
-            KeyCode::Right | KeyCode::Tab => {
-                if self.reset_dialog_selection < 1 {
-                    self.reset_dialog_selection += 1;
-                }
-                InputResult::Consumed
-            }
-            KeyCode::Enter => {
-                match self.reset_dialog_selection {
-                    0 => {
-                        // Reset all changes
-                        self.discard_changes();
-                        self.showing_reset_dialog = false;
-                    }
-                    1 => {
-                        // Cancel - back to settings
-                        self.showing_reset_dialog = false;
-                    }
-                    _ => {}
-                }
-                InputResult::Consumed
-            }
-            KeyCode::Esc => {
-                self.showing_reset_dialog = false;
-                InputResult::Consumed
-            }
-            KeyCode::Char('r') | KeyCode::Char('R') => {
-                self.discard_changes();
-                self.showing_reset_dialog = false;
                 InputResult::Consumed
             }
             _ => InputResult::Consumed, // Modal: consume all
@@ -781,8 +736,8 @@ impl SettingsState {
                 InputResult::Consumed
             }
             KeyCode::Delete => {
-                // Delete key: set nullable setting to null (inherit)
-                self.set_current_to_null();
+                // What the card's `[Inherit]` or `[Reset]` does.
+                self.reset_or_inherit_current();
                 InputResult::Consumed
             }
             KeyCode::Esc => {
@@ -794,11 +749,11 @@ impl SettingsState {
     }
 
     /// Handle input when Footer is focused
-    /// Footer buttons: [Layer] [Reset] [Save] [Cancel] + [Edit] on left for advanced users
+    /// Footer buttons: [Layer] [Save] [Cancel] + [Edit] on left for advanced users
     /// Left/Right step between buttons; Left off the first returns to the body.
     /// Tab is the tree's ring (`view::shell::settings::keys`).
     fn handle_footer_input(&mut self, event: &KeyEvent, ctx: &mut InputContext) -> InputResult {
-        const FOOTER_BUTTON_COUNT: usize = 5;
+        use crate::view::shell::settings::Button;
 
         match event.code {
             KeyCode::Left => {
@@ -811,33 +766,19 @@ impl SettingsState {
             }
             KeyCode::Right => {
                 // Move to next button
-                if self.footer_button_index < FOOTER_BUTTON_COUNT - 1 {
+                if self.footer_button_index + 1 < Button::COUNT {
                     self.focus_on(FocusTarget::Footer(self.footer_button_index + 1));
                 }
                 InputResult::Consumed
             }
             KeyCode::Enter => {
-                match self.footer_button_index {
-                    0 => self.cycle_target_layer(), // Layer button
-                    1 => {
-                        // Reset/Inherit button — for nullable items, set to null (inherit);
-                        // otherwise show reset-all dialog
-                        let is_nullable_set = self
-                            .current_item()
-                            .map(|item| item.nullable && !item.is_null)
-                            .unwrap_or(false);
-                        if is_nullable_set {
-                            self.set_current_to_null();
-                        } else {
-                            self.request_reset();
-                        }
-                    }
-                    2 => ctx.defer(DeferredAction::CloseSettings { save: true }),
-                    3 => self.request_close(ctx),
-                    4 => ctx.defer(DeferredAction::OpenConfigFile {
+                match Button::from_index(self.footer_button_index) {
+                    Button::Layer => self.cycle_target_layer(),
+                    Button::Save => ctx.defer(DeferredAction::CloseSettings { save: true }),
+                    Button::Cancel => self.request_close(ctx),
+                    Button::Edit => ctx.defer(DeferredAction::OpenConfigFile {
                         layer: self.target_layer,
-                    }), // Edit config file
-                    _ => {}
+                    }),
                 }
                 InputResult::Consumed
             }
@@ -961,14 +902,6 @@ impl SettingsState {
             }
         }
         Some(InputResult::Consumed)
-    }
-
-    /// Request to reset all changes (shows confirm dialog if there are changes)
-    fn request_reset(&mut self) {
-        if self.has_changes() {
-            self.showing_reset_dialog = true;
-            self.reset_dialog_selection = 0;
-        }
     }
 
     /// Request to close settings (shows confirm dialog if there are changes)
@@ -1326,7 +1259,7 @@ mod tests {
         let mut state = SettingsState::new(schema, &config).unwrap();
         state.visible = true;
         state.focus_on(FocusTarget::Footer(0));
-        state.footer_button_index = 2; // Save button (0=Layer, 1=Reset, 2=Save, 3=Cancel)
+        state.footer_button_index = crate::view::shell::settings::Button::Save.index();
 
         let mut ctx = InputContext::new();
 

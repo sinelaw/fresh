@@ -32,29 +32,15 @@ rm -rf "$APP_DIR"
 mkdir -p "$MACOS_DIR"
 mkdir -p "$RESOURCES_OUT"
 
-# Copy binary
-cp "$BINARY" "${MACOS_DIR}/fresh"
-chmod +x "${MACOS_DIR}/fresh"
-
-# Create wrapper script that launches with --gui flag. Info.plist names it
-# as CFBundleExecutable. Its name must not be `Fresh` or any other case
-# variant of `fresh`: macOS filesystems are case-insensitive by default, so
-# writing it would overwrite the binary copied above (issue #3322).
-LAUNCHER="fresh-gui-launcher"
-cat > "${MACOS_DIR}/${LAUNCHER}" << 'WRAPPER'
-#!/bin/bash
-DIR="$(cd "$(dirname "$0")" && pwd)"
-exec "$DIR/fresh" --gui "$@"
-WRAPPER
-chmod +x "${MACOS_DIR}/${LAUNCHER}"
-
-# The launcher must not have replaced the binary. If a future rename brings
-# back a case collision, fail the bundle build here rather than ship a
-# launcher that execs itself.
-if [ "$(head -c 2 "${MACOS_DIR}/fresh")" = '#!' ]; then
-    echo "Error: ${MACOS_DIR}/fresh was overwritten by the launcher script" >&2
-    exit 1
-fi
+# The binary is the bundle's executable (Info.plist: CFBundleExecutable),
+# named `fresh-gui`: started under that name it opens its window by itself
+# (`invoked_as_gui` in crates/fresh-editor/src/main.rs), from Finder, the Dock,
+# `open`, or a terminal. There is no launcher script in between: plain Mach-O
+# as the main executable is what Apple's signing and notarization expect; a
+# script's signature lives in extended attributes that copies and unzips can
+# strip, which surfaces as "Fresh is damaged and can't be opened".
+cp "$BINARY" "${MACOS_DIR}/fresh-gui"
+chmod +x "${MACOS_DIR}/fresh-gui"
 
 # Resolve the workspace version (env var wins so CI can override).
 # Falls back to parsing the [workspace.package] block in the root Cargo.toml.

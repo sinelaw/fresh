@@ -5,6 +5,12 @@ a working prototype into a production-grade, signed, auto-updating desktop
 application on macOS and Windows (with Linux as a secondary target via the
 existing AppImage flow).
 
+> **Windows status (Dec 2026):** the §0 audit predates the Windows manifest,
+> icon/version resources, AUMID and console handling, which have since
+> landed. `docs/internal/windows-gui-modernization.md` has the current state,
+> the integrated title bar, and the updated Windows plan (installer, GUI-aware
+> self-update, signing).
+
 It complements `MACOS_TODO.md`, which tracks platform-specific UX details.
 This document is the cross-cutting roadmap — the work that has to land for the
 GUI to be a polished product, not just a working binary.
@@ -49,6 +55,26 @@ What is **missing or incomplete** vs. the reference framework:
 | HiDPI text | `ScaleFactorChanged` not handled; surface is not reconfigured on monitor switch |
 | File handling | Finder double-click / `open -a` / drag-and-drop not routed into the running app |
 | Dual-mode console | `hide_console_ng` not used; CLI invocations of `fresh.exe` would lose stdout if we set the windows subsystem naively |
+
+**Distribution (now):** the GUI is its own program and its own package on
+every platform: the `fresh` binary built with `--features gui` and named
+`fresh-gui`. Started under that name (argv[0], or `Fresh.app`'s executable;
+on Windows any GUI build), it opens a window without `--gui`, from a shell
+too; `--no-gui` asks for the terminal editor (`gui_by_default` in
+`fresh-editor/src/main.rs`). Windows ships no console launcher beside
+`fresh-gui.exe`: a shell need not wait for a windowed app, and `--no-gui`
+there runs in a console window of its own. Its downloads and packages are all named
+`fresh-gui`: the Windows installer and portable zip, the macOS dmg and
+Homebrew cask, the Linux AppImage and `fresh-gui-<target>.tar.xz`, the
+`fresh-gui` .deb and .rpm (`packaging/release-deb`, Cargo.toml's
+`generate-rpm` `gui` variant), the AUR `fresh-gui` / `fresh-gui-bin`, the
+Flatpak `io.github.sinelaw.fresh.gui`, and winget `sinelaw.fresh-gui`. Its
+desktop entry and icons are named `fresh-gui` too, so it installs beside the
+terminal editor's packages without either claiming the other's files. Its
+install receipt lives under `share/fresh-gui/` (or `fresh-gui.install-receipt.toml`
+beside the binary) and names `package_name = "fresh-gui"`, so the self-updater
+looks up `fresh-gui` packages for it and never the terminal editor's
+(`crates/fresh-update`: `receipt::candidate_paths`, `feed::find_package`).
 
 The reference document's stack converges with what we already use, so the work
 below is mostly **filling in the production gaps around an existing
@@ -243,7 +269,7 @@ For a polished release we should also ship a single universal `.pkg`:
   ```
 
 - Run `pkgbuild` against the merged bundle to produce
-  `fresh-editor-gui-universal-${VERSION}.pkg`.
+  `fresh-gui-universal-${VERSION}.pkg`.
 - Keep the per-arch `.pkg`s as well, but make the universal build the
   default download in the release notes.
 
@@ -269,12 +295,12 @@ natively on Apple Silicon and Intel.
 Pre-requisites (one-time, owner-action):
 
 - Apple Developer Program enrollment (~$99/yr).
-- Generate a `Developer ID Application` certificate and a `Developer ID
-  Installer` certificate; export both as `.p12`.
+- Generate a `Developer ID Application` certificate and export it as a
+  `.p12`. (No `Developer ID Installer` certificate: that signs `.pkg`
+  installers, and the app ships only as a `.dmg`, see §2.4.)
 - Store as GitHub Actions repository secrets:
   `APPLE_CERT_P12_BASE64`, `APPLE_CERT_PASSWORD`,
-  `APPLE_INSTALLER_CERT_P12_BASE64`, `APPLE_INSTALLER_CERT_PASSWORD`,
-  `APPLE_TEAM_ID`, `APPLE_API_KEY_ID`, `APPLE_API_ISSUER_ID`,
+  `APPLE_API_KEY_ID`, `APPLE_API_ISSUER_ID`,
   `APPLE_API_KEY_P8_BASE64` (for `notarytool`'s App Store Connect API auth —
   preferred over an app-specific password).
 
@@ -341,6 +367,21 @@ drag-to-Applications layout. Add `create-dmg` (Homebrew) or
 - Sign the DMG itself (`codesign` works on DMGs).
 - Notarize and staple the DMG (notarytool accepts DMGs directly).
 - Output: `Fresh-${VERSION}-universal.dmg` as the headline macOS download.
+
+**Status:** done in `gui-builds.yml` (`package-macos-universal`): one
+universal `Fresh.app`, shipped as `fresh-gui-VERSION-universal.dmg`, the
+only macOS package. The `.pkg` is gone: it asked for an administrator
+password, installed an app owned by root that could not update itself, and is
+not what most Mac apps downloaded from the web ship. The Homebrew cask
+installs the same `.dmg`, and the app updates itself from it (§6).
+Developer ID signing, notarization and stapling (`resources/macos/notarize.sh`)
+run when the §2.1 secrets are set; without them the job ad-hoc signs and
+warns. The DMG has no background image yet. The bundle's executable is
+the GUI binary itself, named `fresh-gui` (no launcher script), so it opens a
+window as it does under that name everywhere (`invoked_as_gui` in
+`fresh-editor/src/main.rs`). Homebrew
+users get it through the `fresh-gui` cask in `sinelaw/homebrew-fresh`, which
+`release.yml` regenerates every release.
 
 ### 2.5 Acceptance test
 
@@ -436,6 +477,21 @@ CI integration via `trusted-signing-cli` (or the official
 Fallback if Trusted Signing isn't approved in time for v1.0: use a
 self-purchased OV code-signing cert (DigiCert / SSL.com / Certum). It will
 work, but reputation has to be earned over weeks of installs.
+
+**Status:** the installer landed as **Inno Setup**
+(`resources/windows/fresh-gui.iss`) rather than MSI. It is what most consumer
+apps ship, winget accepts it, and it is on the hosted Windows runners with no
+extra tooling. It installs per user by default, with an all-users option, a
+Start Menu shortcut carrying the AppUserModelID, an uninstaller, in-place
+upgrades through a fixed `AppId`, an optional PATH entry, "Open with" and an
+optional Explorer context menu. Signing uses Azure Artifact Signing (the
+renamed Trusted Signing) when the §3.2 secrets are set. The secret names are
+`AZURE_TENANT_ID`, `AZURE_CLIENT_ID`, `AZURE_CLIENT_SECRET`,
+`AZURE_TS_ENDPOINT`, `AZURE_TS_ACCOUNT` and `AZURE_TS_PROFILE`. The
+uninstaller Inno generates is not signed. CI installs, checks and uninstalls
+the installer on every build. winget users get it as `sinelaw.fresh-gui`
+(`scripts/winget-publish.py --gui`), whose manifests are written whole each
+release.
 
 ### 3.3 Windows portable / chocolatey
 
@@ -630,6 +686,19 @@ that without it.
 
 Goal: a user running v(N) sees a non-blocking notification within hours of
 v(N+1) shipping, and one click installs it.
+
+**Status (macOS):** done through the editor's existing updater rather than a
+separate manifest: a signed, notarized `Fresh.app` carries a `macos-app`
+receipt in `Contents/Resources/`, finds the new release through the same feed
+as the terminal editor, downloads `fresh-gui-<version>-universal.dmg` (the
+same file users install from) and copies the app off it,
+verifies its checksum and GitHub release attestation, then requires the same
+Developer ID Team ID as the running app, Gatekeeper acceptance, and the
+announced version before swapping the bundle atomically
+(`crates/fresh-update/src/macos_app.rs`). The Team ID pin plays the role the
+embedded minisign key plays below: a compromised download host cannot produce
+a bundle signed by this team. The in-app "Update now" runs it in a terminal
+pane; the new version starts on the next launch.
 
 ### 6.1 Update channel design
 
