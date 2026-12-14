@@ -6077,10 +6077,14 @@ function computeRowWidths(bufferId: number, lines: LineInfoLike[]): boolean {
     const id = existing ? existing.id : `${TABLE_WIDTH_NS_PREFIX}${nextTableWidthId++}`;
     const start = existing ? Math.min(existing.start, gStart) : gStart;
     const end = existing ? Math.max(existing.end, gEnd) : gEnd;
-    // The table's direction: remembered with its widths, so a batch that
-    // sees only an English row of a Hebrew table keeps drawing it RTL.
+    // The table's direction: its first strong letter, from the top down.
+    // Remembered with its widths, so a batch that sees only an English row
+    // further down a Hebrew table keeps drawing it RTL; a batch that starts
+    // at the table's top row (where the header is) reads it again, so an
+    // edit to the header changes it.
     let rtl: boolean | null = null;
-    if (existing) {
+    const fromTop = !existing || gStart <= existing.start;
+    if (existing && !fromTop) {
       const p = (existing.payload || {}) as { rtl?: boolean };
       if (typeof p.rtl === "boolean") rtl = p.rtl;
     }

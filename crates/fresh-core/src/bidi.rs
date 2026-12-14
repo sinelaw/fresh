@@ -96,6 +96,21 @@ pub fn set_enabled(on: bool) {
     BIDI_ENABLED.store(on as u8, Ordering::Relaxed);
 }
 
+static BACKEND_REORDERS: AtomicBool = AtomicBool::new(false);
+
+/// Whether the display backend reorders each row itself (the GUI's, for
+/// now), so Fresh's own reordering must stay off: turning it on would
+/// reverse right-to-left text a second time.
+pub fn backend_reorders() -> bool {
+    BACKEND_REORDERS.load(Ordering::Relaxed)
+}
+
+/// Say the backend reorders rows itself, and turn Fresh's reordering off.
+pub fn set_backend_reorders() {
+    BACKEND_REORDERS.store(true, Ordering::Relaxed);
+    set_enabled(false);
+}
+
 /// Whether the user interface is laid out right-to-left (mirrored chrome).
 pub fn ui_rtl() -> bool {
     UI_RTL.load(Ordering::Relaxed) != 0
@@ -119,9 +134,16 @@ pub fn locale_is_rtl(locale: &str) -> bool {
 }
 
 fn class_is_rtl_strong(c: char) -> bool {
+    // Arabic-Indic digits (AN) count too: a left-to-right paragraph reorders
+    // them (`x ١ ٢` shows as `x ٢ ١`), though they are not strong letters.
     matches!(
         bidi_class(c),
-        BidiClass::R | BidiClass::AL | BidiClass::RLE | BidiClass::RLO | BidiClass::RLI
+        BidiClass::R
+            | BidiClass::AL
+            | BidiClass::AN
+            | BidiClass::RLE
+            | BidiClass::RLO
+            | BidiClass::RLI
     )
 }
 

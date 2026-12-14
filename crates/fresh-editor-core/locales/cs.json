@@ -2464,5 +2464,6 @@
   "action.bidi_toggle_control_markers": "Bidi: přepnout značky řídicích znaků",
   "cmd.bidi_toggle_control_markers": "Bidi: Přepnout značky řídicích znaků",
   "cmd.bidi_toggle_control_markers_desc": "Zobrazí řídicí znaky bidi (RLO, LRI, RLM...) jako viditelné značky",
-  "status.bidi_control_markers": "Značky řídicích znaků bidi: %{state}"
+  "status.bidi_control_markers": "Značky řídicích znaků bidi: %{state}",
+  "status.bidi_backend_reorders": "Obousměrný text zatím zpracovává zobrazovací vrstva grafického rozhraní"
 }

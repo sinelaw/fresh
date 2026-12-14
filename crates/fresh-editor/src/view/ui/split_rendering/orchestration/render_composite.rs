@@ -516,8 +516,15 @@ fn render_row_pane(
     // falls to the left, so it sits against the pane's right edge).
     if fresh_core::bidi::enabled() {
         if let Some(view_line) = view_line_opt {
-            let para_rtl =
-                fresh_core::bidi::line_is_rtl(&view_line.text, fresh_core::bidi::paragraph_mode());
+            // Direction from the line's own characters, as the editor's rows
+            // take it: a drawn control marker (`<RLE>`) is not text.
+            let para_rtl = match fresh_core::bidi::paragraph_mode() {
+                fresh_core::bidi::ParagraphMode::Ltr => false,
+                fresh_core::bidi::ParagraphMode::Rtl => true,
+                fresh_core::bidi::ParagraphMode::Auto => {
+                    super::render_line::bidi_row::source_first_strong(view_line).unwrap_or(false)
+                }
+            };
             // (A left-to-right line with no right-to-left text, nearly every
             // line, is left as it is without building a map.)
             if para_rtl || fresh_core::bidi::has_rtl(&view_line.text) {

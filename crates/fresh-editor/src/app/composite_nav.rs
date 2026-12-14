@@ -201,20 +201,26 @@ fn logical_col_at(line: &str, left_column: usize, visual_col: usize, cols: usize
         return visual_col;
     }
     // The clusters shown from `left_column`, each with the cell it starts
-    // at (counted from `left_column`) and its width.
+    // at (counted from `left_column`) and its width: only those `pane_row`
+    // draws in `cols`, so the order below is the one on screen rather than
+    // the whole line's.
     let mut units: Vec<&str> = Vec::new();
     let mut starts: Vec<usize> = Vec::new();
     let mut widths: Vec<usize> = Vec::new();
     let mut col = 0usize;
+    let mut used = 0usize;
     for (_, g, w) in clusters(line) {
         if col >= left_column {
+            if used >= cols {
+                break;
+            }
             units.push(g);
             starts.push(col - left_column);
             widths.push(w);
+            used += w;
         }
         col += w;
     }
-    let used = col.saturating_sub(left_column);
     units.extend(std::iter::repeat_n(" ", cols.saturating_sub(used)));
     widths.extend(std::iter::repeat_n(1, cols.saturating_sub(used)));
     let Some(order) = bidi::reorder_units(&units, rtl) else {

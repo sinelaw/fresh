@@ -215,8 +215,8 @@ pub(crate) fn reorder_row(
 
 /// The base direction of every view row's paragraph. A paragraph is a run of
 /// rows joined by soft wraps. Its direction comes from the buffer text of
-/// those rows: virtual text, inlay hints and control markers are skipped,
-/// so it matches what [`bidi::line_is_rtl`] says for the raw line (which
+/// those rows: virtual text, inlay hints and control markers are skipped
+/// (a paragraph that is only virtual text reads by that text), so it matches what [`bidi::line_is_rtl`] says for the raw line (which
 /// the arrow-key swap uses). When the view starts part-way through a
 /// paragraph, `line_head_rtl` gives the direction of the whole buffer line
 /// holding a byte, so scrolling cannot flip it.
@@ -250,6 +250,18 @@ pub(super) fn paragraph_directions(
                     .flatten();
                 match (head, line_head_rtl.take()) {
                     (Some(byte), Some(f)) => f(byte),
+                    // A paragraph of virtual text alone (a plugin's
+                    // injected line, such as a table border steered by an
+                    // RLM) has no buffer text: it reads by its own text.
+                    _ if view_lines[i..j]
+                        .iter()
+                        .all(|vl| vl.char_source_bytes.iter().all(Option::is_none)) =>
+                    {
+                        view_lines[i..j]
+                            .iter()
+                            .find_map(|vl| bidi::first_strong_rtl(&vl.text))
+                            .unwrap_or(false)
+                    }
                     _ => view_lines[i..j]
                         .iter()
                         .find_map(source_first_strong)
@@ -269,11 +281,15 @@ pub(super) fn paragraph_directions(
 /// character that is the only one drawn for its source byte. Virtual text
 /// has no source byte; a marker, tab or byte escape draws several
 /// characters for one byte, and none of them is strong text.
-fn source_first_strong(vl: &crate::view::ui::view_pipeline::ViewLine) -> Option<bool> {
-    if vl.text.is_ascii() && vl.char_source_bytes.iter().all(|b| b.is_some()) {
-        if !vl.text.contains('<') {
-            return bidi::first_strong_rtl(&vl.text);
-        }
+pub(crate) fn source_first_strong(vl: &crate::view::ui::view_pipeline::ViewLine) -> Option<bool> {
+    // Fast path: an ASCII row whose characters each have a byte of their
+    // own is all buffer text. A drawn control marker (`<RLE>`) shares one
+    // byte across its characters, so a row with `<` checks for that first.
+    if vl.text.is_ascii()
+        && vl.char_source_bytes.iter().all(|b| b.is_some())
+        && (!vl.text.contains('<') || vl.char_source_bytes.windows(2).all(|w| w[0] != w[1]))
+    {
+        return bidi::first_strong_rtl(&vl.text);
     }
     let src = &vl.char_source_bytes;
     let mut buf = [0u8; 4];

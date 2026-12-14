@@ -1407,7 +1407,15 @@ fn place(
     // Right to left, a layer placed after its anchor goes before it, and
     // the start of an edge is its right end.
     let p = mirror_place(p);
-    let align = align.map(|a| if rtl { mirror_align(a) } else { a });
+    // The alignment is mirrored only where it is horizontal: above or below
+    // the anchor. Beside it (LeftOf/RightOf) it is vertical.
+    let align = align.map(|a| {
+        if rtl && matches!(p, Place::Above | Place::Below | Place::Over) {
+            mirror_align(a)
+        } else {
+            a
+        }
+    });
 
     if let Anchor::Screen(a) = anchor_kind {
         let ax = if rtl { mirror_align(*a) } else { *a };

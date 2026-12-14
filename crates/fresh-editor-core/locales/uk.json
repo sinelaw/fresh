@@ -2473,5 +2473,6 @@
   "action.bidi_toggle_control_markers": "Bidi: перемкнути маркери керівних символів",
   "cmd.bidi_toggle_control_markers": "Bidi: Перемкнути маркери керівних символів",
   "cmd.bidi_toggle_control_markers_desc": "Показує керівні символи bidi (RLO, LRI, RLM...) як видимі маркери",
-  "status.bidi_control_markers": "Маркери керівних символів bidi: %{state}"
+  "status.bidi_control_markers": "Маркери керівних символів bidi: %{state}",
+  "status.bidi_backend_reorders": "Двонапрямлений текст поки що обробляє відображення графічного інтерфейсу"
 }

@@ -2446,5 +2446,6 @@
   "action.bidi_toggle_control_markers": "Bidi: สลับเครื่องหมายอักขระควบคุม",
   "cmd.bidi_toggle_control_markers": "Bidi: สลับเครื่องหมายอักขระควบคุม",
   "cmd.bidi_toggle_control_markers_desc": "แสดงอักขระควบคุม bidi (RLO, LRI, RLM...) เป็นเครื่องหมายที่มองเห็นได้",
-  "status.bidi_control_markers": "เครื่องหมายอักขระควบคุม bidi: %{state}"
+  "status.bidi_control_markers": "เครื่องหมายอักขระควบคุม bidi: %{state}",
+  "status.bidi_backend_reorders": "ขณะนี้ข้อความสองทิศทางจัดการโดยส่วนแสดงผลของ GUI"
 }

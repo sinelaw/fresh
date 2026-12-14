@@ -2446,5 +2446,6 @@
   "action.bidi_toggle_control_markers": "Bidi: bật/tắt dấu ký tự điều khiển",
   "cmd.bidi_toggle_control_markers": "Bidi: Bật/tắt dấu ký tự điều khiển",
   "cmd.bidi_toggle_control_markers_desc": "Hiển thị các ký tự điều khiển bidi (RLO, LRI, RLM...) thành dấu nhìn thấy được",
-  "status.bidi_control_markers": "Dấu ký tự điều khiển bidi: %{state}"
+  "status.bidi_control_markers": "Dấu ký tự điều khiển bidi: %{state}",
+  "status.bidi_backend_reorders": "Hiện tại văn bản hai chiều do phần hiển thị của giao diện đồ họa xử lý"
 }

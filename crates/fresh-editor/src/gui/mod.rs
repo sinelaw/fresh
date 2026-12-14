@@ -49,7 +49,7 @@ pub fn run_gui(
     // reordering them as well would reverse right-to-left text twice. Rows
     // are one paragraph to the backend (gutter and panes included) until
     // fresh-gui draws cells as written.
-    fresh_core::bidi::set_enabled(false);
+    fresh_core::bidi::set_backend_reorders();
     fresh_ui::render::bidi::set_enabled(false);
 
     // Set up tracing subscriber (same as terminal path)

@@ -1052,6 +1052,10 @@ pub(crate) fn render_view_lines(input: LineRenderInput<'_>) -> LineRenderOutput 
                     left_col,
                     col_offset: cells.col_offset,
                     seg_y,
+                    rtl_pad_span: bidi_row
+                        .as_ref()
+                        .filter(|br| para_rtl && br.pad > 0)
+                        .map(|_| content_span_start),
                 },
                 &mut cursor,
                 &mut line_spans,
@@ -1424,6 +1428,11 @@ struct LineEndCursorInput<'a> {
     col_offset: usize,
     /// Row to place the cursor on, when already known (see call site).
     seg_y: Option<u16>,
+    /// On a right-to-left row padded to the pane's width: the index of the
+    /// padding span, whose last cell (next to the text's visual end) is
+    /// where the line-end indicator goes, as appending it would land past
+    /// the row's edge.
+    rtl_pad_span: Option<usize>,
 }
 
 /// On a line that doesn't end with `\n`, place the cursor when it sits
@@ -1515,6 +1524,24 @@ fn place_line_end_cursor(
         cursor.painted = true;
     }
     if should_add_indicator {
+        if let Some(i) = input.rtl_pad_span {
+            if let Some(pad) = line_spans
+                .get(i)
+                .filter(|s| !s.content.is_empty() && s.content.chars().all(|c| c == ' '))
+            {
+                // The padding's last cell becomes the indicator; the map
+                // keeps its width, so nothing after it moves.
+                let pad_len = pad.content.chars().count();
+                let pad_style = pad.style;
+                let indicator = Span::styled(
+                    " ".to_string(),
+                    cursor_indicator_style(input.theme, input.is_active),
+                );
+                line_spans[i] = Span::styled(" ".repeat(pad_len - 1), pad_style);
+                line_spans.insert(i + 1, indicator);
+            }
+            return;
+        }
         if virtual_pad > 0 {
             push_span_with_map(
                 line_spans,

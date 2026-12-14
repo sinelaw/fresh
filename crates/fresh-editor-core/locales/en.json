@@ -1930,5 +1930,6 @@
   "action.bidi_toggle_control_markers": "Bidi: toggle control character markers",
   "cmd.bidi_toggle_control_markers": "Bidi: Toggle Control Character Markers",
   "cmd.bidi_toggle_control_markers_desc": "Show bidi control characters (RLO, LRI, RLM...) as visible markers",
-  "status.bidi_control_markers": "Bidi control markers: %{state}"
+  "status.bidi_control_markers": "Bidi control markers: %{state}",
+  "status.bidi_backend_reorders": "Bidirectional text is handled by the GUI's display backend for now"
 }

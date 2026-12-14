@@ -2505,5 +2505,6 @@
   "settings.field.version": "الإصدار",
   "settings.field.version_desc": "إصدار تنسيق التكوين، ويُستخدم للترحيل. يعني غيابه الإصدار 0.",
   "settings.field.warnings.show_status_indicator": "إظهار مؤشر الحالة",
-  "settings.field.warnings.show_status_indicator_desc": "إظهار مؤشر ملون في شريط الحالة للأخطاء والتحذيرات (الافتراضي: true)."
+  "settings.field.warnings.show_status_indicator_desc": "إظهار مؤشر ملون في شريط الحالة للأخطاء والتحذيرات (الافتراضي: true).",
+  "status.bidi_backend_reorders": "تتولى واجهة العرض في الواجهة الرسومية النص ثنائي الاتجاه حاليًا"
 }

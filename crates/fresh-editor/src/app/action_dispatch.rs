@@ -691,6 +691,12 @@ impl Editor {
                     .to_string(),
                 );
             }
+            Action::BidiToggle if fresh_core::bidi::backend_reorders() => {
+                // The GUI's backend reorders rows itself for now: Fresh's
+                // reordering on top would reverse right-to-left text twice,
+                // and there is no outer terminal to switch.
+                self.set_status_message(t!("status.bidi_backend_reorders").to_string());
+            }
             Action::BidiToggle => {
                 let on = !fresh_core::bidi::enabled();
                 fresh_core::bidi::set_enabled(on);
@@ -2270,6 +2276,14 @@ impl Editor {
         if !fresh_core::bidi::enabled() {
             return false;
         }
+        // A side-by-side diff swaps on its own pane's line
+        // (`composite_nav::apply_action`); its buffer here is a placeholder.
+        if self
+            .active_window()
+            .is_composite_buffer(self.active_buffer())
+        {
+            return false;
+        }
         let state = self.active_state();
         let pos = self.active_cursors().primary().position;
         let start = indent_folding::line_start_byte_or_floor(&state.buffer, pos);
@@ -2290,14 +2304,18 @@ impl Editor {
         let swapped = match action {
             A::MoveLeft => A::MoveRight,
             A::MoveRight => A::MoveLeft,
-            A::MoveWordLeft => A::MoveWordRight,
-            A::MoveWordRight => A::MoveWordLeft,
+            // A word step back pairs with the keymap's step forward, which
+            // the default and macOS keymaps bind to "word end" (Ctrl+Right).
+            A::MoveWordLeft => A::MoveWordEnd,
+            A::MoveWordRight | A::MoveWordEnd => A::MoveWordLeft,
             A::MoveLeftInLine => A::MoveRightInLine,
             A::MoveRightInLine => A::MoveLeftInLine,
             A::SelectLeft => A::SelectRight,
             A::SelectRight => A::SelectLeft,
-            A::SelectWordLeft => A::SelectWordRight,
-            A::SelectWordRight => A::SelectWordLeft,
+            A::SelectWordLeft => A::SelectWordEnd,
+            A::SelectWordRight | A::SelectWordEnd => A::SelectWordLeft,
+            A::BlockSelectLeft => A::BlockSelectRight,
+            A::BlockSelectRight => A::BlockSelectLeft,
             // The explorer tree in a right-to-left UI opens toward the left.
             A::FileExplorerExpand if fresh_core::bidi::ui_rtl() => return A::FileExplorerCollapse,
             A::FileExplorerCollapse if fresh_core::bidi::ui_rtl() => return A::FileExplorerExpand,
