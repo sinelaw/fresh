@@ -687,7 +687,7 @@ pub struct Server {
 /// `text_available`: the document's whole text is in hand to be sent.
 fn change_to_send(sh: &ServerHandle, path: &Path, text_available: bool) -> ChangeToSend {
     decide_change_to_send(SyncState {
-        server_sync: sh.capabilities.text_document_sync,
+        server_sync: sh.sync_kind(),
         desynced: sh.handle.needs_full_resync(path),
         has_capacity: sh.handle.has_command_capacity(),
         text_available,

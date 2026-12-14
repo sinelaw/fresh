@@ -3162,8 +3162,10 @@ struct LspTask {
     /// `String` is the request method (see `PendingRequests`).
     pending: HashMap<i64, (String, oneshot::Sender<Result<Value, String>>)>,
 
-    /// Server capabilities
-    capabilities: Option<ServerCapabilities>,
+    /// Server capabilities, shared with the handle: what the server said in
+    /// its `initialize` answer, written as that answer is read and so in
+    /// place before any change for it can be processed.
+    capabilities: Arc<std::sync::Mutex<Option<ServerCapabilities>>>,
 
     /// Document versions (shared with stdout reader for stale diagnostic filtering)
     document_versions: Arc<std::sync::Mutex<HashMap<PathBuf, i64>>>,
@@ -3227,6 +3229,7 @@ impl LspTask {
         language_id_overrides: HashMap<String, String>,
         document_versions: Arc<std::sync::Mutex<HashMap<PathBuf, i64>>>,
         desynced: Arc<std::sync::Mutex<std::collections::HashSet<PathBuf>>>,
+        capabilities: Arc<std::sync::Mutex<Option<ServerCapabilities>>>,
         long_running_spawner: Arc<dyn crate::services::remote::LongRunningSpawner>,
         server_requests: Option<ServerRequestHook>,
     ) -> Result<Self, String> {
@@ -3315,7 +3318,7 @@ impl LspTask {
             stdout,
             next_id: 0,
             pending: HashMap::new(),
-            capabilities: None,
+            capabilities,
             document_versions,
             desynced,
             pending_opens: HashMap::new(),
@@ -3440,7 +3443,7 @@ impl LspTask {
         let state = LspState {
             stdin: stdin_writer.clone(),
             next_id: Arc::new(AtomicI64::new(self.next_id)),
-            capabilities: Arc::new(Mutex::new(self.capabilities)),
+            capabilities: self.capabilities.clone(),
             document_versions: self.document_versions.clone(),
             desynced: self.desynced.clone(),
             pending_opens: Arc::new(Mutex::new(self.pending_opens)),
@@ -4917,6 +4920,19 @@ pub struct LspHandle {
     /// `retry_pending_saves` once the server has room again (#3038).
     pending_saves: Arc<std::sync::Mutex<PendingSaves>>,
 
+    /// What the server answered `initialize` with, shared with the task that
+    /// read it. `None` until it answers.
+    ///
+    /// The editor keeps its own summary of these per server
+    /// (`ServerHandle::capabilities`), filed when the editor processes the
+    /// task's report — a message that can be missed, and once missed is gone.
+    /// What a server asked to be sent for an edit decides whether it is sent
+    /// ranges or the whole document, and getting that wrong leaves it
+    /// holding text the user never wrote, so that decision reads it from
+    /// here, where the server's own answer is, rather than from a summary
+    /// that may never have arrived (#3970).
+    capabilities: Arc<std::sync::Mutex<Option<ServerCapabilities>>>,
+
     /// Shared by every clone of the handle: the server is shut down when
     /// the last one goes (a workspace server and the editor in its process
     /// hold the same handles).
@@ -4934,6 +4950,7 @@ impl Clone for LspHandle {
             document_versions: self.document_versions.clone(),
             desynced: self.desynced.clone(),
             pending_saves: self.pending_saves.clone(),
+            capabilities: self.capabilities.clone(),
             alive: self.alive.clone(),
         }
     }
@@ -5029,6 +5046,11 @@ impl LspHandle {
         let desynced: Arc<std::sync::Mutex<std::collections::HashSet<PathBuf>>> =
             Arc::new(std::sync::Mutex::new(std::collections::HashSet::new()));
         let desynced_for_task = desynced.clone();
+        // The server's own answer to `initialize`, written by the task as it
+        // reads it and read from here by whatever decides what to send it.
+        let capabilities: Arc<std::sync::Mutex<Option<ServerCapabilities>>> =
+            Arc::new(std::sync::Mutex::new(None));
+        let capabilities_for_task = capabilities.clone();
 
         let state_clone = state.clone();
         let stderr_log_path_clone = stderr_log_path.clone();
@@ -5048,6 +5070,7 @@ impl LspHandle {
                 language_id_overrides,
                 document_versions_for_task,
                 desynced_for_task,
+                capabilities_for_task,
                 long_running_spawner,
                 server_requests,
             )
@@ -5120,6 +5143,7 @@ impl LspHandle {
             document_versions,
             desynced,
             pending_saves: Arc::new(std::sync::Mutex::new(HashMap::new())),
+            capabilities,
             alive: Arc::new(()),
         })
     }
@@ -5325,6 +5349,22 @@ impl LspHandle {
                 Err("Failed to send did_change command".to_string())
             }
         }
+    }
+
+    /// What this server asked to be sent for an edit, as its own answer to
+    /// `initialize` says. `None` until it has answered.
+    ///
+    /// Read from the answer the client holds rather than from the editor's
+    /// summary of it, so the decision does not depend on a report the editor
+    /// may never have filed against this handle (#3970). A sync kind a server
+    /// registers dynamically afterwards is not in here — the summary is where
+    /// that lands, and it wins once it has arrived.
+    pub fn declared_sync(&self) -> Option<crate::services::lsp::sync_policy::ServerSync> {
+        self.capabilities
+            .lock()
+            .ok()?
+            .as_ref()
+            .map(crate::services::lsp::sync_policy::ServerSync::from_capabilities)
     }
 
     /// Whether the server's copy of `path` is known to have diverged from the
@@ -6790,6 +6830,7 @@ mod tests {
             desynced: Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
             alive: Arc::new(()),
             pending_saves: Arc::new(std::sync::Mutex::new(HashMap::new())),
+            capabilities: Arc::new(std::sync::Mutex::new(None)),
         };
         (handle, command_rx, path)
     }
@@ -6891,6 +6932,7 @@ mod tests {
                     document_versions: versions.clone(),
                     desynced: Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
                     pending_saves: Arc::new(std::sync::Mutex::new(HashMap::new())),
+                    capabilities: Arc::new(std::sync::Mutex::new(None)),
                     alive: Arc::new(()),
                 };
                 Self {
@@ -7207,6 +7249,53 @@ mod tests {
                 });
             }
         }
+    }
+
+    /// What a server asked to be sent for an edit is read from its own answer
+    /// to `initialize`, which the client holds, and not only from the summary
+    /// the editor files when it processes the client's report (#3970).
+    ///
+    /// That summary is filed against one handle by one message. A message
+    /// that never reaches the manager holding the handle — filed under a
+    /// name two servers share, arriving before the handle was taken from a
+    /// workspace server, or landing on another window's manager — leaves the
+    /// handle reading as a server that never said anything, and a full-sync
+    /// server is then sent range edits it cannot read for the rest of the
+    /// session.
+    #[tokio::test]
+    async fn sync_kind_comes_from_the_servers_own_answer_until_the_summary_lands() {
+        let (handle, _rx, _path) = handle_with_undrained_queue(4);
+        let full = lsp_types::ServerCapabilities {
+            text_document_sync: Some(lsp_types::TextDocumentSyncCapability::Kind(
+                lsp_types::TextDocumentSyncKind::FULL,
+            )),
+            ..Default::default()
+        };
+        *handle.capabilities.lock().unwrap() = Some(full);
+
+        // No summary filed yet: the server's own answer is what says it.
+        let mut sh = crate::services::lsp::manager::ServerHandle {
+            name: "stub".to_string(),
+            handle,
+            feature_filter: Default::default(),
+            capabilities: crate::services::lsp::manager::ServerCapabilitySummary::default(),
+            workspace_owned: false,
+        };
+        assert!(!sh.capabilities.initialized);
+        assert_eq!(
+            sh.sync_kind(),
+            crate::services::lsp::sync_policy::ServerSync::Full,
+            "a full-sync server must read as full-sync before the summary is filed"
+        );
+
+        // Once it is filed it wins, because a sync kind registered
+        // dynamically lands there and nowhere else.
+        sh.capabilities.initialized = true;
+        sh.capabilities.text_document_sync = crate::services::lsp::sync_policy::ServerSync::None;
+        assert_eq!(
+            sh.sync_kind(),
+            crate::services::lsp::sync_policy::ServerSync::None
+        );
     }
 
     /// A `didChange` that cannot be queued must not be lost silently: the

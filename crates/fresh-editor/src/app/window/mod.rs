@@ -5176,7 +5176,7 @@ impl Window {
         use crate::services::lsp::sync_policy::{decide_change_to_send, ChangeToSend, SyncState};
         let sync_state =
             |sh: &crate::services::lsp::manager::ServerHandle, text_available| SyncState {
-                server_sync: sh.capabilities.text_document_sync,
+                server_sync: sh.sync_kind(),
                 desynced: sh.handle.needs_full_resync(&path_for_resync),
                 has_capacity: sh.handle.has_command_capacity(),
                 text_available,

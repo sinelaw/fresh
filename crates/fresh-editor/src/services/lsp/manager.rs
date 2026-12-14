@@ -441,6 +441,22 @@ impl ServerHandle {
         !self.handle.scope().is_universal() && self.handle.scope().accepts(language)
     }
 
+    /// What this server asked to be sent for an edit.
+    ///
+    /// The summary this manager keeps wins once it has been filed, because a
+    /// `textDocument/didChange` the server registers dynamically lands only
+    /// there. Until then the answer the client holds is what says it, rather
+    /// than the kind assumed for a server that has not answered — a
+    /// full-sync server sent range edits cannot read them, and is left
+    /// holding the text it was opened with (#3970).
+    pub fn sync_kind(&self) -> crate::services::lsp::sync_policy::ServerSync {
+        if self.capabilities.initialized {
+            self.capabilities.text_document_sync
+        } else {
+            self.handle.declared_sync().unwrap_or_default()
+        }
+    }
+
     /// Check if this server has the actual capability for a feature.
     ///
     /// Checks the server's reported capabilities (from the `initialize` response).
