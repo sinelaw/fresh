@@ -44,38 +44,24 @@ impl DisplayWidth for String {
 /// given byte offset — the column the renderer draws that offset at, because
 /// clusters are what it measures too.
 ///
-/// An offset inside a character counts up to that character's start. Callers
-/// are expected to pass boundaries — one that does not has an offset from
-/// somewhere that does not respect characters, which is a bug worth finding
-/// (issue #3285) — but a column is not worth crashing the editor over.
-///
-/// An offset *inside a cluster* — between a base and its marks or its
-/// variation selector — counts the part of the cluster before it, measured as
-/// the renderer would measure that part on its own. Nothing should produce
-/// such an offset, but when something does this is the same answer
-/// [`visual_column_of`] gives for it, which that function can only reach by
-/// measuring a cut prefix; two helpers that disagreed about the same offset
-/// would be the very thing this module exists to prevent.
+/// The offset is cut to a character boundary first, so an offset inside a
+/// character counts up to that character's start, and an offset inside a
+/// cluster counts the part of the cluster before it. Callers are expected to
+/// pass boundaries — one that does not has an offset from somewhere that does
+/// not respect characters, which is a bug worth finding (issue #3285) — but a
+/// column is not worth crashing the editor over.
 #[inline]
 pub fn visual_column_at_byte(s: &str, byte_offset: usize) -> usize {
-    let end = byte_offset.min(s.len());
     debug_assert!(
-        s.is_char_boundary(end),
+        s.is_char_boundary(byte_offset.min(s.len())),
         "byte offset {byte_offset} is inside a character"
     );
-    let mut col = 0;
-    for (at, cluster, width) in clusters(s) {
-        if at >= end {
-            break;
-        }
-        col += match at + cluster.len() <= end {
-            true => width,
-            // Cut inside this cluster: measure only the part before the
-            // offset, as a run of its own.
-            false => cluster_width(&cluster[..end - at]),
-        };
-    }
-    col
+    let end = s.floor_char_boundary(byte_offset.min(s.len()));
+    // Cut, then measure: truncating a string never moves a boundary before
+    // the cut, so the clusters of the prefix are the clusters of the whole up
+    // to it, and a cluster the cut lands inside is measured as the renderer
+    // would measure the part that is left.
+    clusters(&s[..end]).map(|(_, _, width)| width).sum()
 }
 
 /// Convert a visual column to a byte offset within a string.
