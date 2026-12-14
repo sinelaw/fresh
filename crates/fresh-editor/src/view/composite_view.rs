@@ -277,21 +277,21 @@ impl CompositeViewState {
     }
 
     /// Move cursor left by one column
-    pub fn move_cursor_left(&mut self) {
-        if self.cursor_column > 0 {
-            self.cursor_column -= 1;
-            self.sticky_column = self.cursor_column;
+    pub fn move_cursor_left(&mut self, columns: &[usize]) {
+        if let Some(&col) = columns.iter().rev().find(|&&c| c < self.cursor_column) {
+            self.cursor_column = col;
+            self.sticky_column = col;
             // A step left can only leave the view on its left, which needs
             // no width to correct.
             self.reveal_cursor_column(0);
         }
     }
 
-    /// Move cursor right by one column
-    pub fn move_cursor_right(&mut self, max_column: usize, text_width: usize) {
-        if self.cursor_column < max_column {
-            self.cursor_column += 1;
-            self.sticky_column = self.cursor_column;
+    /// Move the cursor right, to the next cell a cluster starts at.
+    pub fn move_cursor_right(&mut self, columns: &[usize], text_width: usize) {
+        if let Some(&col) = columns.iter().find(|&&c| c > self.cursor_column) {
+            self.cursor_column = col;
+            self.sticky_column = col;
             self.reveal_cursor_column(text_width);
         }
     }
@@ -335,9 +335,16 @@ impl CompositeViewState {
 
     /// Clamp cursor column to line length, using sticky column if possible
     /// Call this after vertical movement to adjust cursor to new line's length
-    pub fn clamp_cursor_to_line(&mut self, line_length: usize) {
-        // Try to use sticky column, but clamp to line length
-        self.cursor_column = self.sticky_column.min(line_length);
+    pub fn clamp_cursor_to_line(&mut self, columns: &[usize]) {
+        // The sticky column, back to the cell the cluster covering it starts
+        // at: a caret resting mid-glyph is a caret the renderer cannot paint,
+        // because it paints one cell per cluster (issue #3956).
+        self.cursor_column = columns
+            .iter()
+            .rev()
+            .find(|&&c| c <= self.sticky_column)
+            .copied()
+            .unwrap_or(0);
     }
 
     /// Scroll all panes together by delta lines

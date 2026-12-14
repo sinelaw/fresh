@@ -43,9 +43,48 @@ pub(crate) struct CompositeSize {
 /// The line under the cursor, for a movement along it.
 struct CursorLineInfo {
     content: String,
+    /// The cells a caret may rest at on this line — see [`caret_columns`].
+    columns: Vec<usize>,
+    /// The line's width in cells: the last column a caret may rest at.
     length: usize,
     /// How many columns of text the focused pane shows beside its gutter.
     text_width: usize,
+}
+
+/// The cells a caret may rest at on `line`: the cell each grapheme cluster
+/// starts at, then the line's full width.
+///
+/// **A composite cursor column is a cell column.** It is what the renderer
+/// matches it against when it paints the caret (`pane_row` walks cells), what
+/// `reveal_cursor_column` scrolls by, and what a click arrives as. Stepping it
+/// one grapheme at a time instead moved the caret half a glyph at a time
+/// across a row of wide ones, and every other step left it on a continuation
+/// cell, which no cluster starts at — so the caret was not painted at all
+/// (issue #3956).
+fn caret_columns(line: &str) -> Vec<usize> {
+    let mut columns = Vec::new();
+    let mut col = 0;
+    for (_, _, width) in crate::primitives::display_width::clusters(line) {
+        columns.push(col);
+        col += width;
+    }
+    columns.push(col);
+    columns
+}
+
+/// The grapheme index a caret column names. The word finders above step
+/// graphemes, while a caret rests in cells, so the two meet here.
+fn grapheme_index_at_column(columns: &[usize], column: usize) -> usize {
+    columns.partition_point(|&c| c < column)
+}
+
+/// The cell the grapheme at `index` starts at — the inverse of
+/// [`grapheme_index_at_column`], clamped to the line's width.
+fn column_at_grapheme_index(columns: &[usize], index: usize) -> usize {
+    columns
+        .get(index)
+        .copied()
+        .unwrap_or_else(|| columns.last().copied().unwrap_or(0))
 }
 
 /// Direction for cursor movement
@@ -161,7 +200,8 @@ fn cursor_line_info(
         .and_then(|line_ref| lines(vs.focused_pane, line_ref.line))
         .map(|b| visible_text(&b))
         .unwrap_or_default();
-    let length = content.graphemes(true).count();
+    let columns = caret_columns(&content);
+    let length = columns.last().copied().unwrap_or(0);
     // The panes are laid out across the composite's width; before the first
     // layout there is no width to scroll within, and nothing scrolls.
     let text_width = size
@@ -170,6 +210,7 @@ fn cursor_line_info(
         .unwrap_or(0);
     CursorLineInfo {
         content,
+        columns,
         length,
         text_width,
     }
@@ -198,14 +239,14 @@ fn apply_cursor_movement(
         }
         CursorMovement::Left => {
             if vs.cursor_column > 0 {
-                vs.move_cursor_left();
+                vs.move_cursor_left(&line_info.columns);
             } else if vs.cursor_row > 0 {
                 wrapped_to_new_line = wrap_cursor_to_prev_content_row(vs, composite);
             }
         }
         CursorMovement::Right => {
             if vs.cursor_column < line_info.length {
-                vs.move_cursor_right(line_info.length, line_info.text_width);
+                vs.move_cursor_right(&line_info.columns, line_info.text_width);
             } else if vs.cursor_row < max_row {
                 wrap_cursor_to_next_content_row(vs, composite, max_row, viewport_height);
             }
@@ -217,7 +258,11 @@ fn apply_cursor_movement(
             vs.move_cursor_to_line_end(line_info.length, line_info.text_width);
         }
         CursorMovement::WordLeft => {
-            let new_col = find_word_boundary_left(&line_info.content, vs.cursor_column);
+            let from = grapheme_index_at_column(&line_info.columns, vs.cursor_column);
+            let new_col = column_at_grapheme_index(
+                &line_info.columns,
+                find_word_boundary_left(&line_info.content, from),
+            );
             if new_col < vs.cursor_column {
                 vs.cursor_column = new_col;
                 vs.sticky_column = new_col;
@@ -227,8 +272,15 @@ fn apply_cursor_movement(
             }
         }
         CursorMovement::WordRight => {
-            let new_col =
-                find_word_boundary_right(&line_info.content, vs.cursor_column, line_info.length);
+            let from = grapheme_index_at_column(&line_info.columns, vs.cursor_column);
+            let new_col = column_at_grapheme_index(
+                &line_info.columns,
+                find_word_boundary_right(
+                    &line_info.content,
+                    from,
+                    line_info.columns.len().saturating_sub(1),
+                ),
+            );
             if new_col > vs.cursor_column {
                 vs.cursor_column = new_col;
                 vs.sticky_column = new_col;
@@ -238,8 +290,15 @@ fn apply_cursor_movement(
             }
         }
         CursorMovement::WordEnd => {
-            let new_col =
-                find_word_end_right(&line_info.content, vs.cursor_column, line_info.length);
+            let from = grapheme_index_at_column(&line_info.columns, vs.cursor_column);
+            let new_col = column_at_grapheme_index(
+                &line_info.columns,
+                find_word_end_right(
+                    &line_info.content,
+                    from,
+                    line_info.columns.len().saturating_sub(1),
+                ),
+            );
             if new_col > vs.cursor_column {
                 vs.cursor_column = new_col;
                 vs.sticky_column = new_col;
@@ -262,7 +321,7 @@ fn apply_cursor_movement(
             vs.sticky_column = new_line_info.length;
             vs.reveal_cursor_column(new_line_info.text_width);
         } else {
-            vs.clamp_cursor_to_line(new_line_info.length);
+            vs.clamp_cursor_to_line(&new_line_info.columns);
         }
     }
 }
@@ -598,14 +657,25 @@ pub(crate) fn click(
     // Convert visual column to actual column by adding horizontal scroll offset
     let click_col = left_column + visual_col;
     let display_row = vs.scroll_row + content_row;
-    let line_length = composite
+    let caret_cols = composite
         .alignment
         .get_row(display_row)
         .and_then(|row| row.get_pane_line(pane_idx))
         .and_then(|line_ref| lines(pane_idx, line_ref.line))
-        .map(|bytes| visible_text(&bytes).graphemes(true).count())
+        .map(|bytes| caret_columns(&visible_text(&bytes)))
+        .unwrap_or_else(|| vec![0]);
+    // The press arrives as a cell column, so it resolves to the cell the
+    // cluster under it starts at — a press on the right half of a wide glyph
+    // puts the caret on that glyph, as it does everywhere else in the editor,
+    // rather than between the codepoints of one (issue #3956). Clamping to a
+    // grapheme *count* instead stopped a press halfway along a row of wide
+    // glyphs, because that count is smaller than the row is wide.
+    let clamped_col = caret_cols
+        .iter()
+        .rev()
+        .find(|&&c| c <= click_col)
+        .copied()
         .unwrap_or(0);
-    let clamped_col = click_col.min(line_length);
     composite.active_pane = pane_idx;
     vs.focused_pane = pane_idx;
     vs.cursor_row = display_row;

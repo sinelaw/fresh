@@ -2312,3 +2312,85 @@ fn test_review_diff_alt_o_opens_working_file() {
         screen
     );
 }
+
+/// A repo whose diff holds a row of wide glyphs beside an ASCII one.
+fn create_repo_with_wide_glyphs(repo: &GitTestRepo) {
+    let file_path = repo.path.join("test.rs");
+    fs::write(&file_path, "abcdefgh\n\u{4E2D}\u{6587}\u{4E2D}\u{6587}\n")
+        .expect("Failed to create file");
+    repo.git_add_all();
+    repo.git_commit("Initial commit");
+    fs::write(
+        &file_path,
+        "abcdefgh MOD\n\u{4E2D}\u{6587}\u{4E2D}\u{6587} MOD\n",
+    )
+    .expect("Failed to modify file");
+}
+
+/// The caret as the diff view paints it: `(x, cell)` of the one cell carrying
+/// the reversed cursor background, scanning the pane's first columns.
+fn painted_caret(harness: &EditorTestHarness, y: u16) -> Option<(u16, String)> {
+    let cursor_bg = Some(ratatui::style::Color::Rgb(255, 255, 255));
+    (0..20u16)
+        .find(|&x| harness.get_cell_style(x, y).and_then(|s| s.bg) == cursor_bg)
+        .map(|x| (x, harness.get_cell(x, y).unwrap_or_default()))
+}
+
+/// A composite cursor column is a cell column, so `Right` steps the caret
+/// from one glyph to the next — never onto a glyph's continuation cell, where
+/// the renderer paints no caret at all and the caret vanished (issue #3956).
+#[test]
+fn a_diff_caret_steps_whole_glyphs_on_a_wide_row() {
+    init_tracing_from_env();
+    let repo = GitTestRepo::new();
+    create_repo_with_wide_glyphs(&repo);
+    setup_audit_mode_plugin(&repo);
+    let file_path = repo.path.join("test.rs");
+
+    let mut harness = EditorTestHarness::with_config_and_working_dir(
+        160,
+        40,
+        Config::default(),
+        repo.path.clone(),
+    )
+    .unwrap();
+    harness.open_file(&file_path).unwrap();
+    harness.render().unwrap();
+    harness
+        .wait_until(|h| h.screen_to_string().contains("abcdefgh"))
+        .unwrap();
+    open_side_by_side_diff(&mut harness);
+
+    // Each row's glyphs, and the screen y the OLD pane draws it at. The ASCII
+    // row is the control: one cell per glyph, so it never told these apart.
+    for (y, glyphs, what) in [
+        (4u16, vec!["a", "b", "c"], "narrow characters"),
+        (5, vec!["\u{4E2D}", "\u{6587}", "\u{4E2D}"], "wide glyphs"),
+    ] {
+        // Home, then onto the row under test from the top of the composite.
+        for _ in 0..4 {
+            harness.send_key(KeyCode::Up, KeyModifiers::NONE).unwrap();
+        }
+        for _ in 3..y {
+            harness.send_key(KeyCode::Down, KeyModifiers::NONE).unwrap();
+        }
+        harness.send_key(KeyCode::Home, KeyModifiers::NONE).unwrap();
+        harness.render().unwrap();
+
+        for (step, glyph) in glyphs.iter().enumerate() {
+            if step > 0 {
+                harness
+                    .send_key(KeyCode::Right, KeyModifiers::NONE)
+                    .unwrap();
+                harness.render().unwrap();
+            }
+            let caret = painted_caret(&harness, y);
+            assert_eq!(
+                caret.as_ref().map(|(_, cell)| cell.as_str()),
+                Some(*glyph),
+                "row of {what}: after {step} presses of Right the caret must be \
+                 painted on {glyph:?}, not {caret:?}"
+            );
+        }
+    }
+}
