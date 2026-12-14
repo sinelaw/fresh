@@ -834,13 +834,75 @@ purpose. Screenshots are in [`rtl-bidi-poc/`](rtl-bidi-poc/).
   - Hebrew and Arabic plural rules.
   - An RTL locale (or `FRESH_UI_DIRECTION=rtl|ltr`) sets the UI direction.
 
-**Not done yet**
+**Done in the second pass**
 
-- Trojan Source markers for bidi controls.
-- The keyboard-layout shortcut fallback (Ctrl+ש → Ctrl+A).
-- Arabic shaping.
-- The web client.
-- Reordering in the composite and diff views.
-- RTL alignment while horizontally scrolled.
-- Mirrored drag deltas for sidebars and dividers.
-- Moving the gutter to the right in an RTL UI.
+The second pass started with an interactive audit of the shell and ended
+with the same audit again (screenshots `12-` to `16-`).
+
+- **Chrome text direction.** `fresh-ui` text is `dir=auto`: the first
+  strong character decides, and otherwise the UI direction does. In an RTL
+  UI, text is start-aligned on the right. This covers:
+  - the palette, prompts and the file browser (size "78 B" stays in order);
+  - confirmation dialogs, menus and submenus.
+- **Menus.**
+  - In an RTL UI a menu row is an RTL paragraph (a leading RLM), so an
+    English label still has its checkbox on the right.
+  - Submenus open to the left, with Left.
+- **Dialogs and the orchestrator dock** are mirrored.
+- **Terminal pane.**
+  - Rows are reordered as an LTR paragraph, emulating a terminal's implicit
+    mode.
+  - Arabic is shaped and combining marks (niqqud) are kept.
+  - The cursor maps to its visual column.
+- **Hebrew niqqud and cantillation.** Marks ride on their base letter's
+  cluster everywhere, and Backspace removes one code point at a time.
+- **Arabic shaping** (`fresh_core::arabic_shaping`).
+  - Presentation forms are applied by joining type, generated from the
+    Unicode decompositions.
+  - Applied in the buffer, the terminal pane and `fresh-ui` text.
+  - Not done: the lam-alef ligature.
+- **Trojan Source markers.**
+  - Bidi controls are drawn as `<RLO>`, `<LRI>` and so on, in the warning
+    colour, through a new `Marker` view token.
+  - `Bidi: Toggle Control Markers` turns them off.
+- **Keyboard layout fallback.** A Ctrl/Alt chord on a non-Latin letter
+  resolves to its US key:
+  - from the kitty protocol's base-layout field when the terminal sends it;
+  - otherwise from built-in Hebrew SI-1452 and Arabic layout tables, so
+    Ctrl+ש selects all.
+- **RTL horizontal scroll.** Units are cut to the window before reordering,
+  so a long RTL line scrolls from its right edge.
+- **Gutter on the right in an RTL UI.** The gutter is moved after rendering
+  and its digit runs are kept in order. The caret and clicks map through
+  the move.
+- **Drag deltas.** The file-explorer, vertical-split and dock borders follow
+  the mouse in an RTL UI.
+- **Composite (side-by-side diff) panes** reorder each bidi row.
+- **Markdown compose.**
+  - RTL headings, lists and quotes are right-aligned.
+  - A table in an RTL paragraph is framed right to left: RLM-fenced
+    dividers and mirrored corners.
+- **Web client.**
+  - `js/bidi.js` covers the UAX #9 rules that plain text rows need
+    (W1–W7, N0 bracket pairs, N1/N2, L2), plus mirroring and Arabic
+    presentation forms.
+  - Buffer rows are reordered and RTL paragraphs are right-aligned.
+  - The caret, clicks and Left/Right follow the paragraph direction.
+  - Non-ASCII glyphs are centred in their cells, so narrow fallback Hebrew
+    glyphs are spaced evenly.
+  - Chrome text uses the browser's own `unicode-bidi: plaintext`.
+  - Each cluster is drawn in its own fixed-width box, so the grid can't
+    leave reordering to the browser. That box keeps the grid exact, and
+    caret, hit-test and wrap all work in columns. Leaving bidi to the
+    browser would mean DOM-range geometry, as the document mode uses.
+
+**Known gaps**
+
+- Composite diff panes are not swapped (OLD stays on the left in an RTL
+  UI).
+- Mouse hover does not go through the RTL gutter transform; clicks do.
+- A plugin dock list row (for example `ws +2 -1`) is not mirrored.
+- No lam-alef ligature.
+- In the web client, the document root is not `dir=rtl` (no mirrored web
+  chrome layout), and the gutter stays on the left.
+- Tests.

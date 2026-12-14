@@ -647,8 +647,16 @@ pub fn describe(m: &MenuModel<'_>) -> (MenuBar, Vec<DropdownLevel>) {
                             Some(_) => "\u{2610} ",
                             None => "",
                         };
+                        // In a right-to-left UI the row is a right-to-left
+                        // paragraph whatever its label's script, so an
+                        // English label still has its checkbox on the right.
+                        let dir = if fresh_core::bidi::ui_rtl() {
+                            "\u{200F}"
+                        } else {
+                            ""
+                        };
                         RowBody::Item {
-                            text: format!(" {icon}{label}"),
+                            text: format!(" {dir}{icon}{label}"),
                             trail: accel,
                         }
                     }
