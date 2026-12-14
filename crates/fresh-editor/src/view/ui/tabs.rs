@@ -9,7 +9,7 @@
 
 use crate::app::BufferMetadata;
 use crate::model::event::{BufferId, LeafId};
-use crate::primitives::display_width::{char_width, str_width};
+use crate::primitives::display_width::{clusters, str_width};
 use crate::state::EditorState;
 use crate::view::split::TabTarget;
 use std::collections::HashMap;
@@ -104,8 +104,9 @@ fn elide_path_label(name: &str, max_cols: usize) -> Option<String> {
 
 /// Elide `name` to at most `max_cols` display columns, keeping the leading
 /// characters and appending a single `…` when it is truncated. Width is
-/// measured with `char_width`/`str_width` (not bytes), so multibyte / CJK /
-/// emoji names are truncated on whole characters and never split mid-codepoint.
+/// measured in columns, by grapheme cluster (not bytes, not codepoints), so
+/// multibyte / CJK / emoji names are truncated on whole glyphs and never
+/// split between a base character and its marks.
 /// Returns `name` unchanged when it already fits.
 ///
 /// Path-shaped labels are shortened from the front instead (see
@@ -124,13 +125,17 @@ pub fn elided_tab_name(name: &str, max_cols: usize) -> String {
     let budget = max_cols.saturating_sub(str_width(TAB_NAME_ELLIPSIS));
     let mut width = 0;
     let mut body = String::new();
-    for ch in name.chars() {
-        let w = char_width(ch);
+    // **Per grapheme cluster, the same unit the gate above measures in.**
+    // Summing codepoints let a base character plus `U+FE0F` in at one column
+    // where it is drawn in two, so the label came back wider than `max_cols` —
+    // one column over per such sequence — and the strip fitted fewer tabs than
+    // it had room for (issue #3956).
+    for (_, cluster, w) in clusters(name) {
         if width + w > budget {
             break;
         }
         width += w;
-        body.push(ch);
+        body.push_str(cluster);
     }
     body.push_str(TAB_NAME_ELLIPSIS);
     body
@@ -349,6 +354,36 @@ mod tests {
             TAB_NAME_MAX_COLS
         );
         assert!(out.ends_with('…'));
+    }
+
+    /// The cap is in columns, and a cell holds a grapheme cluster. Measuring
+    /// the codepoints let a base character plus `U+FE0F` in at one column
+    /// where it is drawn in two, so a filename holding such sequences gave a
+    /// label one column over the cap per sequence and the strip fitted fewer
+    /// tabs than it had room for (issue #3956). The same name with the
+    /// natively-wide `U+1F600` is the control: it has always been counted at
+    /// two, so both must come out the same width.
+    #[test]
+    fn elided_tab_name_measures_an_emoji_presentation_sequence_at_two_columns() {
+        let widths: Vec<usize> = ["\u{26A0}\u{FE0F}", "\u{1F600}", "\u{4E2D}"]
+            .iter()
+            .map(|glyph| {
+                let name = format!("warn-{}-a-very-long-filename.txt", glyph.repeat(4));
+                let out = elided_tab_name(&name, TAB_NAME_MAX_COLS);
+                assert!(
+                    str_width(&out) <= TAB_NAME_MAX_COLS,
+                    "{glyph:?}: label {} columns over the {TAB_NAME_MAX_COLS}-column cap: {out:?}",
+                    str_width(&out)
+                );
+                assert!(out.ends_with('…'), "{glyph:?}: {out:?}");
+                str_width(&out)
+            })
+            .collect();
+        assert_eq!(
+            widths[0], widths[1],
+            "an emoji-presentation sequence must elide to the same width as a \
+             natively-wide glyph"
+        );
     }
 
     /// Build `TabTarget::Group` inputs (one per name) so the label builders can
