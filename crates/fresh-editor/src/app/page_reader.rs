@@ -475,29 +475,25 @@ fn column_covers(start: u16, width: u16, col: u16) -> bool {
 /// display column is what the tree laid out, what a press lands on, and what
 /// a selection is washed across.
 pub(crate) fn display_col_of(line: &str, byte: usize) -> u16 {
-    use unicode_width::UnicodeWidthChar;
-    let mut cols = 0usize;
-    for (at, ch) in line.char_indices() {
-        if at >= byte {
-            break;
-        }
-        cols += ch.width().unwrap_or(0);
-    }
-    cols.min(u16::MAX as usize) as u16
+    // The shared helper, which walks grapheme clusters: a cell holds a
+    // cluster, and summing codepoints gave a base character plus `U+FE0F` one
+    // column where it is drawn in two — so every column after such a sequence
+    // on a page row was one cell left of where the tree laid it out, which a
+    // press and a selection band then read back (issue #3956).
+    crate::primitives::display_width::visual_column_at_byte(line, byte).min(u16::MAX as usize)
+        as u16
 }
 
 /// The byte offset at display column `col` of `line` — the start of the
-/// character covering that cell, and the line's length past its end.
+/// grapheme cluster covering that cell, and the line's length past its end.
+///
+/// The inverse of [`display_col_of`], and the shared helper behind it is what
+/// the buffer's own press handling uses, so a press on either half of a wide
+/// glyph lands on the glyph rather than between its codepoints. Measuring
+/// codepoints here answered with the cell after such a glyph instead
+/// (issue #3956).
 pub(crate) fn byte_at_display_col(line: &str, col: u16) -> usize {
-    use unicode_width::UnicodeWidthChar;
-    let mut cols = 0usize;
-    for (at, ch) in line.char_indices() {
-        if cols >= col as usize {
-            return at;
-        }
-        cols += ch.width().unwrap_or(0);
-    }
-    line.len()
+    crate::primitives::display_width::grapheme_byte_at_visual_column(line, col as usize)
 }
 
 /// The most bands a selection is washed over a page in. A whole-page
@@ -541,4 +537,34 @@ pub(crate) fn selection_bands(
         }
     }
     bands.len() >= max
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A page row's byte↔column pair measures cells, and a cell holds a
+    /// grapheme cluster. Summing codepoints gave a base character plus
+    /// `U+FE0F` one column where it is drawn in two, so every column after
+    /// such a sequence was a cell left of where the tree laid it out — a press
+    /// named the wrong byte and a selection band washed the wrong cells
+    /// (issue #3956). The natively-wide `U+1F600` is the control.
+    #[test]
+    fn the_column_pair_measures_an_emoji_presentation_sequence_at_two_columns() {
+        for (line, glyph_len) in [("ab\u{26A0}\u{FE0F}cd", 6), ("ab\u{1F600}cd", 4)] {
+            let after = 2 + glyph_len; // the byte of `c`
+
+            // `ab` then a two-cell glyph, so `c` is at column 4.
+            assert_eq!(display_col_of(line, after), 4, "{line:?}");
+            assert_eq!(display_col_of(line, after + 1), 5, "{line:?}");
+            // The whole line is six columns wide.
+            assert_eq!(display_col_of(line, line.len()), 6, "{line:?}");
+
+            // Both of the glyph's cells name the glyph; the next one is `c`.
+            assert_eq!(byte_at_display_col(line, 2), 2, "{line:?}");
+            assert_eq!(byte_at_display_col(line, 3), 2, "{line:?}");
+            assert_eq!(byte_at_display_col(line, 4), after, "{line:?}");
+            assert_eq!(byte_at_display_col(line, 9), line.len(), "{line:?}");
+        }
+    }
 }
