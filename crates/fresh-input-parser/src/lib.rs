@@ -1162,6 +1162,13 @@ impl InputParser {
                 // Carry that character alongside so the keymap can consider it.
                 layout_char = hidden_layout_char(key_field, code, modifiers);
             }
+            // A shortcut typed on a non-Latin layout (Ctrl+ש on Hebrew,
+            // Ctrl+ش on Arabic) arrives as the letter it types; the kitty
+            // base-layout field (`unicode:shifted:base`) names the key on a
+            // US layout, which is what bindings are written against.
+            if layout_char.is_none() {
+                layout_char = base_layout_char(key_field, code, modifiers);
+            }
             out.push(Event::Key(KeyPress::with_layout_char(
                 KeyEvent::new_with_kind(code, modifiers, kind),
                 layout_char,
@@ -1456,6 +1463,23 @@ fn hidden_layout_char(key_field: &str, code: KeyCode, modifiers: KeyModifiers) -
         }
         _ => None,
     }
+}
+
+/// The US-layout key a non-Latin letter's chord was typed on, from the kitty
+/// base-layout sub-parameter, for a Ctrl or Alt chord only (plain typing is
+/// text, not a shortcut).
+fn base_layout_char(key_field: &str, code: KeyCode, modifiers: KeyModifiers) -> Option<char> {
+    if !modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) {
+        return None;
+    }
+    let KeyCode::Char(c) = code else {
+        return None;
+    };
+    if c.is_ascii() {
+        return None;
+    }
+    let base: u32 = key_field.split(':').nth(2)?.parse().ok()?;
+    char::from_u32(base).filter(|b| b.is_ascii_graphic())
 }
 
 /// The shifted codepoint of a kitty `unicode:shifted:base` key field, if the

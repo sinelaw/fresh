@@ -322,6 +322,30 @@ pub fn control_name(c: char) -> Option<&'static str> {
     })
 }
 
+/// The key a Hebrew (SI-1452) or Arabic (PC) layout letter sits on in a US
+/// layout: what a Ctrl/Alt shortcut typed in that layout means.
+pub fn us_key_for(c: char) -> Option<char> {
+    const HE: &[(char, char)] = &[
+        ('ק', 'e'), ('ר', 'r'), ('א', 't'), ('ט', 'y'), ('ו', 'u'), ('ן', 'i'),
+        ('ם', 'o'), ('פ', 'p'), ('ש', 'a'), ('ד', 's'), ('ג', 'd'), ('כ', 'f'),
+        ('ע', 'g'), ('י', 'h'), ('ח', 'j'), ('ל', 'k'), ('ך', 'l'), ('ף', ';'),
+        ('ז', 'z'), ('ס', 'x'), ('ב', 'c'), ('ה', 'v'), ('נ', 'b'), ('מ', 'n'),
+        ('צ', 'm'), ('ת', ','), ('ץ', '.'),
+    ];
+    const AR: &[(char, char)] = &[
+        ('ض', 'q'), ('ص', 'w'), ('ث', 'e'), ('ق', 'r'), ('ف', 't'), ('غ', 'y'),
+        ('ع', 'u'), ('ه', 'i'), ('خ', 'o'), ('ح', 'p'), ('ج', '['), ('د', ']'),
+        ('ش', 'a'), ('س', 's'), ('ي', 'd'), ('ب', 'f'), ('ل', 'g'), ('ا', 'h'),
+        ('ت', 'j'), ('ن', 'k'), ('م', 'l'), ('ك', ';'), ('ط', '\''), ('ئ', 'z'),
+        ('ء', 'x'), ('ؤ', 'c'), ('ر', 'v'), ('ى', 'n'), ('ة', 'm'), ('و', ','),
+        ('ز', '.'), ('ظ', '/'),
+    ];
+    HE.iter()
+        .chain(AR.iter())
+        .find(|(k, _)| *k == c)
+        .map(|(_, v)| *v)
+}
+
 /// The base direction of a piece of interface text (a label, the prompt's
 /// input): its first strong character's, or the UI's when it has none
 /// (HTML `dir=auto`). Matches `fresh_ui::render::bidi::base_rtl`.
