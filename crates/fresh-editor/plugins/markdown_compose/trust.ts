@@ -24,18 +24,17 @@ import type { Dialect } from "./types.ts";
 /** The virtual lines' namespace. */
 const TRUST_NS = "md-trust";
 
-/** The words in the notice that open Workspace Trust, as the command
- * palette names it. */
-const TRUST_LINK = "Workspace Trust…";
-
-/** The words in the notice that open the install help. */
-const INSTALL_LINK = "Install help…";
-
-/** The words that take the trust notice off the document. */
-const DISMISS_LINK = "Dismiss";
-
-/** The words that stop the notice naming the programs not installed. */
-const HIDE_LINK = "Don't show again";
+/** The notice's links, in the user's language: the one that opens
+ * Workspace Trust (named as the command palette names it) or the install
+ * help, and the one that puts the notice away ("Dismiss" for the trust
+ * notice, "Don't show again" for the install notice). A click is read from
+ * the screen, against the words drawn. */
+function noticeLinks(kind: "trust" | "install"): [string, string] {
+  const editor = getEditor();
+  return kind === "trust"
+    ? [editor.t("notice.trust_link"), editor.t("notice.dismiss")]
+    : [editor.t("notice.install_link"), editor.t("notice.hide")];
+}
 
 /** How long typing settles before the document is read again. */
 const TRUST_READ_SETTLE_MS = 400;
@@ -152,6 +151,8 @@ export function createTrustNotice(host: TrustHost): TrustNotice {
   /** Which notice is on a buffer, and the programs it names, for a click. */
   const shownKind = new Map<number, "trust" | "install">();
   const shownCommands = new Map<number, string[]>();
+  /** The links as drawn, in the language of the time. */
+  const shownLinks = new Map<number, [string, string]>();
   /** Buffers whose trust notice was dismissed: off until they're opened again. */
   const dismissed = new Set<number>();
 
@@ -184,12 +185,9 @@ export function createTrustNotice(host: TrustHost): TrustNotice {
       if (!languages.has(bufferId)) void refresh(bufferId);
       const { trust, commands, langs } = waiting(bufferId);
       if (commands.length === 0 || (trust && dismissed.has(bufferId))) return;
-      const frame = trust
-        ? host.frame(measure, commands.join(", "), editor.t("trust.notice"), [TRUST_LINK, DISMISS_LINK])
-        : host.frame(
-          measure, commands.join(", "),
-          editor.t("install.notice", { langs: langs.join(", ") }), [INSTALL_LINK, HIDE_LINK],
-        );
+      const links = noticeLinks(trust ? "trust" : "install");
+      const text = trust ? editor.t("trust.notice") : editor.t("install.notice", { langs: langs.join(", ") });
+      const frame = host.frame(measure, commands.join(", "), text, links);
       const lines = [...frame, { text: "", options: {} }];
       lines.forEach(({ text, options }, i) => {
         editor.addVirtualLine(bufferId, 0, text, options, true, TRUST_NS, i - lines.length);
@@ -197,6 +195,7 @@ export function createTrustNotice(host: TrustHost): TrustNotice {
       shown.add(bufferId);
       shownKind.set(bufferId, trust ? "trust" : "install");
       shownCommands.set(bufferId, commands);
+      shownLinks.set(bufferId, links);
     },
     async click(ev) {
       if (ev.button !== "left" || ev.modifiers !== "" || ev.buffer_id === null) return;
@@ -212,12 +211,13 @@ export function createTrustNotice(host: TrustHost): TrustNotice {
         const row = pane.rows[ev.row - ev.content_y];
         if (!row || row.sourceByte !== null) return;
         const kind = shownKind.get(ev.buffer_id);
+        const links = shownLinks.get(ev.buffer_id);
+        if (!kind || !links) return;
         const col = ev.column - ev.content_x;
-        if (kind === "trust" && linkAt(row.cells, col, TRUST_LINK)) {
-          editor.executeAction("workspace_trust_prompt");
-        } else if (kind === "install" && linkAt(row.cells, col, INSTALL_LINK)) {
-          host.openInstallHelp(ev.buffer_id);
-        } else if (linkAt(row.cells, col, kind === "trust" ? DISMISS_LINK : HIDE_LINK)) {
+        if (linkAt(row.cells, col, links[0])) {
+          if (kind === "trust") editor.executeAction("workspace_trust_prompt");
+          else host.openInstallHelp(ev.buffer_id);
+        } else if (linkAt(row.cells, col, links[1])) {
           hide(ev.buffer_id);
         }
       } catch (e) {
@@ -229,12 +229,14 @@ export function createTrustNotice(host: TrustHost): TrustNotice {
       shown.delete(bufferId);
       shownKind.delete(bufferId);
       shownCommands.delete(bufferId);
+      shownLinks.delete(bufferId);
       languages.delete(bufferId);
     },
     forget(bufferId) {
       shown.delete(bufferId);
       shownKind.delete(bufferId);
       shownCommands.delete(bufferId);
+      shownLinks.delete(bufferId);
       dismissed.delete(bufferId);
       languages.delete(bufferId);
       edits.delete(bufferId);
@@ -244,11 +246,21 @@ export function createTrustNotice(host: TrustHost): TrustNotice {
   };
 }
 
-/** Whether column `col` of a row is on `link`, where the row shows it. */
-function linkAt(cells: RenderedCell[], col: number, link: string): boolean {
+/** Whether column `col` of a row is on `link`, where the row shows it. A
+ * double-width character (a translated link's, in Japanese say) is in the
+ * first of its two cells, the second one empty: a column on either is on it. */
+export function linkAt(cells: { ch: string }[], col: number, link: string): boolean {
+  // The characters drawn, each with the columns it covers.
+  const drawn: { ch: string; start: number; end: number }[] = [];
+  cells.forEach((cell, i) => {
+    if (cell.ch !== "") drawn.push({ ch: cell.ch, start: i, end: i + 1 });
+    else if (drawn.length > 0) drawn[drawn.length - 1].end = i + 1;
+  });
   const chars = [...link];
-  for (let i = 0; i + chars.length <= cells.length; i++) {
-    if (chars.every((ch, k) => cells[i + k].ch === ch)) return col >= i && col < i + chars.length;
+  for (let i = 0; i + chars.length <= drawn.length; i++) {
+    if (chars.every((ch, k) => drawn[i + k].ch === ch)) {
+      return col >= drawn[i].start && col < drawn[i + chars.length - 1].end;
+    }
   }
   return false;
 }
