@@ -490,7 +490,7 @@
 /** type Signalled = {signalled: Number} */
 
 // `{key: text}`.
-/** type Strings = {strings: Dict<String>} */
+/** type Strings = {strings: Dict<String>, rtl: Boolean} */
 
 // A byte range of a text in one style, as the editor's ANSI parser
 // (`AnsiParser`) reads the escape codes before it: colours as the plugin

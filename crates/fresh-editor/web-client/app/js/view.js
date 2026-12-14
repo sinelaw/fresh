@@ -147,6 +147,9 @@ function nextClicks(last, t, x, y) {
 }
 
 
+// The scrollbar's width (style.css `.scrollbar`).
+const SCROLLBAR_PX = 12;
+
 // A line's decorations are gathered this many UTF-16 units at a time.
 const DECO_UNITS = 4096;
 // Text held past a view's top, in bytes, enough for a screen of a huge
@@ -1163,8 +1166,13 @@ export class Pane {
     this.sinceDrawn = [];
     const s = this.editor.settings();
     this.gutterEl.style.width = `${g.gutter * cw}px`;
-    const left = (g.gutter + g.margin - v.left) * cw;
+    // A right-to-left page: the gutter on the right of the text and the
+    // scrollbar on its left (style.css), so the text starts past the
+    // scrollbar and ends at the gutter.
+    const rtlPage = document.documentElement.dir === "rtl";
+    const left = (rtlPage ? 0 : g.gutter * cw) + (g.margin - v.left) * cw + (rtlPage ? SCROLLBAR_PX : 0);
     this.textEl.style.left = this.caretsEl.style.left = this.rulersEl.style.left = `${left}px`;
+    this.textEl.style.right = this.caretsEl.style.right = rtlPage ? `${g.gutter * cw}px` : "";
     // Gutter marks and the worst diagnostic, by line, over the lines drawn.
     const marks = new Map();
     const dline = new Map();
@@ -1269,7 +1277,7 @@ export class Pane {
       }
     }
     if (this.drawn.carets !== html) { this.caretsEl.innerHTML = html; this.drawn.carets = html; }
-    this.renderPictures(v, rows, (g.gutter + g.margin) * cw, cw, lh);
+    this.renderPictures(v, rows, left + v.left * cw, cw, lh);
     this.finishRender(v, g);
     this.indexLater(v);
   }

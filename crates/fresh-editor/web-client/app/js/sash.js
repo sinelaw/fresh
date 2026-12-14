@@ -35,7 +35,10 @@ export function sashView(b, s) {
   b.on("pointerdown", (e) => {
     if (e.button !== 0) return;
     e.preventDefault();
-    const at = (ev) => (s.axis === "x" ? ev.clientX : ev.clientY);
+    // A right-to-left page lays rows out from the right, so moving right
+    // shrinks the first of the two sides (the one on the right).
+    const sign = s.axis === "x" && document.documentElement.dir === "rtl" ? -1 : 1;
+    const at = (ev) => (s.axis === "x" ? sign * ev.clientX : ev.clientY);
     const from = at(e);
     const ctx = s.begin();
     held.key = s.key;

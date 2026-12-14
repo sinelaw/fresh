@@ -896,13 +896,43 @@ with the same audit again (screenshots `12-` to `16-`).
     caret, hit-test and wrap all work in columns. Leaving bidi to the
     browser would mean DOM-range geometry, as the document mode uses.
 
+**Done in the third pass**
+
+- **Side-by-side diff in an RTL UI.**
+  - Panes run right to left, so OLD is on the right.
+  - Each pane's line numbers stand on its right, and the pane headers are
+    right-aligned.
+  - Clicks map back through both moves.
+- **Tree rows (orchestrator dock)** are an RTL paragraph with each part
+  isolated:
+  - the name is on the right;
+  - the status group is on the left, with the state glyph on the outer
+    edge;
+  - each item (`+2`, `−1`) keeps its order.
+- **File explorer.** The cell that holds a name off its git-status marker
+  goes on the marker's side as drawn, so marked rows line up with their
+  siblings.
+- **Lam-alef ligature.** The ligature takes the lam's cell and the alef's
+  cell is left blank. Done in the terminal editor, fresh-ui text and the
+  web client.
+- **LSP hover** maps through the right-side gutter.
+- **Web client page direction.**
+  - `i18n.strings` now says whether the UI is RTL, and the page sets
+    `dir="rtl"`. Its flex layout mirrors: menu bar, explorer, tabs and
+    status bar.
+  - The stylesheet uses logical properties (`*-inline-start/end`,
+    `text-align: start`).
+  - A pane's gutter stands right of its text, with the scrollbar on the
+    left.
+  - Split sashes follow the mouse.
+  - Menu labels and keys are paragraphs of their own, so "Open File..."
+    keeps its dots.
+- **Terminal pane.** A long wrapped command line with mixed Hebrew and
+  English matches the UBA order row by row. The readline artifact seen
+  earlier did not reproduce.
+
 **Known gaps**
 
-- Composite diff panes are not swapped (OLD stays on the left in an RTL
-  UI).
-- Mouse hover does not go through the RTL gutter transform; clicks do.
-- A plugin dock list row (for example `ws +2 -1`) is not mirrored.
-- No lam-alef ligature.
-- In the web client, the document root is not `dir=rtl` (no mirrored web
-  chrome layout), and the gutter stays on the left.
+- The web client's command titles are not localized, so a Hebrew palette
+  query finds nothing.
 - Tests.
