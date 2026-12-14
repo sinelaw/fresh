@@ -37,9 +37,9 @@ const { rows, sites } = installRows(
   "not on your PATH",
 );
 eq(rows, [
-  { id: "site:0", label: "termaid — https://github.com/fasouto/termaid" },
-  { id: "unknown:my-renderer", label: "my-renderer — not on your PATH" },
-  { id: "site:1", label: "typst — https://github.com/typst/typst" },
+  { id: "site:0", label: "termaid - https://github.com/fasouto/termaid" },
+  { id: "unknown:my-renderer", label: "my-renderer - not on your PATH" },
+  { id: "site:1", label: "typst - https://github.com/typst/typst" },
 ], "rows");
 eq(sites, ["https://github.com/fasouto/termaid", "https://github.com/typst/typst"], "sites");
 

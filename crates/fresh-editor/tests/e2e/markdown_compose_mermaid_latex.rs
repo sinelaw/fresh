@@ -169,9 +169,9 @@ fn a_missing_program_is_named_at_the_top_with_install_help() {
     );
 
     click_text(&mut h, "Install help…");
-    h.wait_until(|h| screen_has(h, "fresh-test-no-such-renderer — not on your PATH"))
+    h.wait_until(|h| screen_has(h, "fresh-test-no-such-renderer - not on your PATH"))
         .unwrap();
-    click_text(&mut h, "fresh-test-no-such-renderer — not on your PATH");
+    click_text(&mut h, "fresh-test-no-such-renderer - not on your PATH");
     h.wait_until(|h| h.get_status_bar().contains("isn't a program Fresh knows"))
         .unwrap();
 }
@@ -208,9 +208,9 @@ fn install_help_lists_the_built_in_programs_and_copies_their_commands() {
     assert!(!screen_has(&h, "graph TD"), "{}", h.screen_to_string());
 
     click_text(&mut h, "Install help…");
-    let termaid = "termaid — https://github.com/fasouto/termaid";
+    let termaid = "termaid - https://github.com/fasouto/termaid";
     h.wait_until(|h| {
-        screen_has(h, termaid) && screen_has(h, "typst — https://github.com/typst/typst")
+        screen_has(h, termaid) && screen_has(h, "typst - https://github.com/typst/typst")
     })
     .unwrap();
     click_text(&mut h, termaid);

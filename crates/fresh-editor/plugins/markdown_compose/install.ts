@@ -54,10 +54,10 @@ export function installRows(needed: Needed[], notOnPath: string): { rows: Instal
   for (const { program } of needed) {
     const site = programSite(program);
     if (site) {
-      rows.push({ id: `site:${sites.length}`, label: `${program} — ${site}` });
+      rows.push({ id: `site:${sites.length}`, label: `${program} - ${site}` });
       sites.push(site);
     } else {
-      rows.push({ id: `unknown:${program}`, label: `${program} — ${notOnPath}` });
+      rows.push({ id: `unknown:${program}`, label: `${program} - ${notOnPath}` });
     }
   }
   return { rows, sites };
