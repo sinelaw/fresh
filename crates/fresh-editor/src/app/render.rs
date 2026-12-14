@@ -4097,6 +4097,10 @@ impl Editor {
             }
         }
         crate::view::shell::frame::Frame {
+            // Which presses the frame may claim. Resolved here because the
+            // binding tables are the input layer's and the view must decide
+            // during dispatch; see `Frame::mouse_chords`.
+            mouse_chords: self.bound_mouse_chords_for_frame(),
             placeholder,
             panel: self.panel_description(),
             // The dock's content, described whenever a panel is mounted in

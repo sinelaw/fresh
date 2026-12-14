@@ -164,6 +164,16 @@ impl HostTarget {
 // written.
 #[derive(Clone, Debug)]
 pub struct Frame {
+    /// The mouse chords a keymap binding is waiting for, in this frame's key
+    /// context.
+    ///
+    /// **The view claims a press only for a chord on this list.** Deciding
+    /// that needs the binding tables, which belong to the input layer, but
+    /// claiming has to happen during dispatch — so the host resolves the
+    /// chords when it builds the frame and the observer matches against them
+    /// (`theme_info::mouse_binding_observer`). Empty is the common case and
+    /// adds no listener at all.
+    pub mouse_chords: Vec<(fresh_ui::MouseButton, fresh_ui::Mods)>,
     /// A page the body shows instead of the grid, for a window with nothing
     /// to show yet (`Editor::placeholder_page`). `splits` is `None` then.
     pub placeholder: Option<Placeholder>,
@@ -256,9 +266,10 @@ pub struct Frame {
     /// the painter fills; the plugin's toolbar is described in its header
     /// band, and the card is the prompt's keyboard scope (`prompt::keys_layer`).
     pub card: Option<super::overlay_prompt::Card>,
-    /// The theme inspector's popup, when Ctrl+Right-Click has opened one. Over
-    /// everything: it inspects the cell under *any* chrome, so it has to be
-    /// visible over that chrome too.
+    /// The theme inspector's popup, when `show_theme_info_at_cursor` has
+    /// opened one. Over everything, because it is read *about* whatever is
+    /// under it and must not be hidden by it — though what it can inspect is
+    /// now the caret's cell, so in practice that is a pane's content.
     pub theme_info: Option<super::theme_info::ThemeInfo>,
     /// The file-open dialog, when one is open: its directory, toggles,
     /// shortcuts, sort and entries. The tree lays out all of it; the list's
@@ -342,6 +353,7 @@ pub struct Frame {
 impl Default for Frame {
     fn default() -> Self {
         Frame {
+            mouse_chords: Vec::new(),
             placeholder: None,
             menu_bar: true,
             status_bar: true,
@@ -874,12 +886,15 @@ pub fn frame_tree(f: Frame) -> Node<UiMsg> {
         Some(t) => frame.child(super::trust::layer(t)),
         None => frame,
     };
-    // Two capture-phase observers, outermost and last: each sees the press
-    // before anything below it. The inspector's trigger is inside the dock's
-    // blur observer, which is the order their `z` values had (190 under 195),
-    // and it is the one that stops the flow — Ctrl+Right-Click *is* the
-    // gesture, where the blur is a side effect of one aimed elsewhere.
-    let frame = super::theme_info::inspect_trigger(frame);
+    // Capture-phase observers, outermost and last: each sees the press
+    // before anything below it.
+    //
+    // The mouse bindings' observer claims a press and stops it, as the theme
+    // inspector's hardcoded trigger did before it — but only for a chord the
+    // keymap binds, so what it takes is a config decision rather than the
+    // core's, and every other right-click travels on to the `mouse_click`
+    // hook (#3932).
+    let frame = super::theme_info::mouse_binding_observer(frame, &f.mouse_chords);
     // Outermost observer of the right-click channel: it clears the two
     // left-click-only menus and lets the click continue, so it must see the
     // click before the surface it is aimed at claims it.

@@ -98,9 +98,10 @@ fn build_menu_bar(bar: &MenuBar) -> Node<UiMsg> {
                 // (`handle_click_menu_bar` was reached from
                 // `MouseEventKind::Down(Left)` alone). Without the guard a
                 // right-click on a label opens its menu *and* claims the
-                // press, so it never reaches the theme inspector's pre-band —
-                // the regression issue #2362's inspector test caught on the
-                // search-options row, which carries the same guard.
+                // press, so nothing else that reads a right-click gets it —
+                // the `mouse_click` plugin hook today (#3932), the theme
+                // inspector's capture listener before it. The search-options
+                // row carries the same guard for the same reason.
                 .on(
                     GestureKind::Press,
                     Rc::new(move |e: &Event| {
@@ -133,10 +134,10 @@ fn build_menu_bar(bar: &MenuBar) -> Node<UiMsg> {
         // same gesture, so the dismissal, the close and the toggle are one
         // dispatch and cannot see each other's aftermath.
         // Left only, like the labels above it and for the same reason: the
-        // pre-migration close ran off `MouseEventKind::Down(Left)`. Answering a
-        // right press here would close the menu on the way to the theme
-        // inspector's Ctrl+Right — the gesture reaches it through the legacy
-        // pre-band, which only sees what the tree declined.
+        // pre-migration close ran off `MouseEventKind::Down(Left)`. Answering
+        // a right press here would close the menu out from under whatever
+        // else reads a right-click — the `mouse_click` plugin hook today
+        // (#3932), the theme inspector's capture listener before it.
         .on(
             GestureKind::Press,
             Rc::new(|e: &Event| {
@@ -1266,8 +1267,8 @@ mod input_tests {
     /// own `OUTSIDE_POINTER` dismissal closes it on any press out there, which
     /// is the layer's business and not this handler's — asserting against that
     /// would be asserting the wrong thing. What this pins is the handler: a
-    /// right press must not produce a message or a claim, so Ctrl+Right-click
-    /// still reaches the theme inspector through the legacy pre-band.
+    /// right press must not produce a message or a claim, so whatever else
+    /// reads a right-click still gets it (the `mouse_click` plugin hook).
     #[test]
     fn a_right_press_on_the_bar_ground_says_nothing() {
         let mut ui = open_menu(None);
@@ -1284,7 +1285,7 @@ mod input_tests {
             .filter(|f| *f != UiFact::ClearTabMenus)
             .collect();
         assert!(said.is_empty(), "got {said:?}");
-        assert!(!got.claimed, "a right press must reach the legacy pre-band");
+        assert!(!got.claimed, "a right press must stay unclaimed");
     }
 
     /// A **left** press on that same ground still closes.
@@ -1350,12 +1351,12 @@ mod input_tests {
 
     /// A **right** press on a label opens nothing and claims nothing.
     ///
-    /// The claim is the part that matters. Ctrl+Right-click is the theme
-    /// inspector's gesture and it reaches the inspector through the legacy
-    /// pre-band, which only runs on events the tree declined. Pre-migration
-    /// the bar was routed from `MouseEventKind::Down(Left)` alone, so a right
-    /// press never touched it; without the button guard the migrated label
-    /// opens its menu *and* swallows the inspector.
+    /// The claim is the part that matters: a right press must stay unclaimed
+    /// so whatever else reads one still gets it (the `mouse_click` plugin
+    /// hook, #3932). Pre-migration the bar was routed from
+    /// `MouseEventKind::Down(Left)` alone, so a right press never touched it;
+    /// without the button guard the migrated label opens its menu *and*
+    /// swallows the press.
     #[test]
     fn a_right_press_on_a_label_opens_nothing_and_is_not_claimed() {
         let mut ui = open_menu(None);
@@ -1366,7 +1367,7 @@ mod input_tests {
         ));
         assert!(
             !got.claimed,
-            "a right press must reach the legacy pre-band, not stop at the bar"
+            "a right press must stay unclaimed, not stop at the bar"
         );
         assert!(
             !got.msgs

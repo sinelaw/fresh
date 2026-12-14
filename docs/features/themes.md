@@ -454,4 +454,22 @@ the base's, even if you changed the color it would fall back to.
 
 ## Inspecting Theme Colors
 
-Use "Inspect Theme at Cursor" from the command palette to see which theme colors apply at the cursor position. You can also `Ctrl+Right-Click` on any text to see theme info in a popup.
+`Ctrl+Right-Click` shows a popup naming the theme keys that paint the cell **under the pointer** — including chrome: the status bar, the tab strip, a toolbar, the file explorer, a menu, even another popup. The popup has a button that opens the theme editor on the key it is showing.
+
+"Inspect Theme at Cursor" in the command palette skips the popup and opens the theme editor on the key painting the **cursor's** cell. (With the cursor scrolled off screen there is no cell to read, so it says `Cursor was off screen — try again`; the command scrolls the cursor back, so running it again answers.)
+
+`Ctrl+Right-Click` is an ordinary keybinding, not a hardcoded gesture (issue #3932). In `default.json` it is:
+
+```json
+{ "key": "RightClick", "modifiers": ["ctrl"], "action": "show_theme_info_at_pointer", "when": "global" }
+```
+
+A binding's `key` may name a mouse button — `"LeftClick"`, `"RightClick"` or `"MiddleClick"` — and takes the same `modifiers`, `when`, `action` and `args` as any other entry (see [Keyboard](../configuration/keyboard.md)). So you can move the inspector to another chord, or hand the click to a plugin by freeing it in `config.json`:
+
+```json
+{ "keybindings": [
+  { "key": "RightClick", "modifiers": ["ctrl"], "action": "unbind", "when": "global" }
+] }
+```
+
+With it unbound, a Ctrl+Right-Click reaches plugins through the `mouse_click` hook like every other click. Chords nothing binds always do.

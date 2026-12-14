@@ -962,6 +962,7 @@ impl Editor {
             full_redraw_requested: false,
             shell_frame_status_bar: None,
             shell_hover: None,
+            mouse_binding_cell: None,
             shell_store: shell_store.clone(),
             shell_ui: Some({
                 let mut ui = fresh_ui::Ui::new();

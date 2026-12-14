@@ -1,5 +1,5 @@
 use crate::config::Config;
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton};
 use fresh_i18n::t;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -593,6 +593,7 @@ pub enum Action {
     TogglePageView,
     SetPageWidth,
     InspectThemeAtCursor,
+    ShowThemeInfoAtPointer,
     SelectTheme,
     SelectKeybindingMap,
     SelectCursorStyle,
@@ -1303,6 +1304,7 @@ impl Action {
             "set_background" => SetBackground,
             "set_background_blend" => SetBackgroundBlend,
             "inspect_theme_at_cursor" => InspectThemeAtCursor,
+            "show_theme_info_at_pointer" => ShowThemeInfoAtPointer,
             "select_theme" => SelectTheme,
             "select_keybinding_map" => SelectKeybindingMap,
             "select_cursor_style" => SelectCursorStyle,
@@ -1726,6 +1728,22 @@ pub struct KeybindingResolver {
     /// leaves the key to the panel's defaults as if it were unbound.
     mode_binding_scopes: HashMap<String, HashMap<(KeyCode, KeyModifiers), Vec<String>>>,
 
+    /// Mouse chords the user bound, by context, and the keymap's own.
+    ///
+    /// **A mouse binding is an ordinary keymap entry.** Its button is spelled
+    /// in the entry's own `key` field — `"LeftClick"`, `"RightClick"`,
+    /// `"MiddleClick"` — so it takes the same `modifiers`, `when`, `action`
+    /// and `args` as any other binding, and `"action": "unbind"` frees it the
+    /// same way. These live in their own tables only because a `KeyCode`
+    /// cannot spell a button; everything else about them is the same, which
+    /// is what #3932 asked for — the theme inspector's Ctrl+Right-Click was
+    /// a listener hardcoded in the view, answerable to no keymap.
+    mouse_bindings: HashMap<KeyContext, HashMap<(MouseButton, KeyModifiers), Action>>,
+    /// The active keymap's mouse chords, under the user's.
+    default_mouse_bindings: HashMap<KeyContext, HashMap<(MouseButton, KeyModifiers), Action>>,
+    /// Mouse counterpart of `removed_bindings`.
+    removed_mouse_bindings: std::collections::HashSet<(KeyContext, (MouseButton, KeyModifiers))>,
+
     /// Mirror of `editor.menu_bar_mnemonics`. When false, the menu-bar
     /// mnemonic bindings (`Alt+letter → menu_open`) are suppressed at
     /// *resolution* time — they neither fire nor consume the key — so
@@ -1805,6 +1823,9 @@ impl KeybindingResolver {
             inheriting_modes: std::collections::HashSet::new(),
             mode_shortcuts: HashMap::new(),
             mode_binding_scopes: HashMap::new(),
+            mouse_bindings: HashMap::new(),
+            default_mouse_bindings: HashMap::new(),
+            removed_mouse_bindings: std::collections::HashSet::new(),
             menu_mnemonics_enabled: config.editor.menu_bar_mnemonics,
         };
 
@@ -1859,6 +1880,15 @@ impl KeybindingResolver {
             };
 
             if let Some(action) = Action::from_str(&binding.action, &binding.args) {
+                // A mouse chord is spelled in `key` like any other; it just
+                // cannot be a `KeyCode`, so it lands in its own table.
+                if let Some(button) = Self::parse_mouse_key(&binding.key) {
+                    self.default_mouse_bindings
+                        .entry(context)
+                        .or_default()
+                        .insert((button, Self::parse_modifiers(&binding.modifiers)), action);
+                    continue;
+                }
                 let Some(sequence) = Self::binding_sequence(binding) else {
                     continue;
                 };
@@ -1959,6 +1989,13 @@ impl KeybindingResolver {
             }
 
             if let Some(action) = Action::from_str(&binding.action, &binding.args) {
+                if let Some(button) = Self::parse_mouse_key(&binding.key) {
+                    self.mouse_bindings
+                        .entry(context)
+                        .or_default()
+                        .insert((button, Self::parse_modifiers(&binding.modifiers)), action);
+                    continue;
+                }
                 let Some(sequence) = Self::binding_sequence(binding) else {
                     continue;
                 };
@@ -2019,6 +2056,70 @@ impl KeybindingResolver {
         Some(vec![(code, Self::parse_modifiers(&binding.modifiers))])
     }
 
+    /// The mouse button a keymap `key` names, if it names one.
+    ///
+    /// Accepts the `…Click` spelling the default keymap uses and the
+    /// `Mouse…` one, because both read naturally in a config file.
+    pub fn parse_mouse_key(name: &str) -> Option<MouseButton> {
+        match name.to_ascii_lowercase().as_str() {
+            "leftclick" | "mouseleft" => Some(MouseButton::Left),
+            "rightclick" | "mouseright" => Some(MouseButton::Right),
+            "middleclick" | "mousemiddle" => Some(MouseButton::Middle),
+            _ => None,
+        }
+    }
+
+    /// Resolve a mouse press to the action bound to it, if any.
+    ///
+    /// Same precedence as a key: the user's bindings before the keymap's, and
+    /// the focused context before `global`. A chord the user removed with
+    /// `"action": "unbind"` resolves to nothing, which is how a plugin that
+    /// wants the raw click takes the chord back.
+    pub fn resolve_mouse(
+        &self,
+        button: MouseButton,
+        modifiers: KeyModifiers,
+        context: KeyContext,
+    ) -> Option<Action> {
+        let chord = (button, modifiers);
+        for ctx in [context, KeyContext::Global] {
+            if self.removed_mouse_bindings.contains(&(ctx.clone(), chord)) {
+                return None;
+            }
+            for table in [&self.mouse_bindings, &self.default_mouse_bindings] {
+                if let Some(action) = table.get(&ctx).and_then(|m| m.get(&chord)) {
+                    return Some(action.clone());
+                }
+            }
+        }
+        None
+    }
+
+    /// Every mouse chord that resolves to something in `context`.
+    ///
+    /// **The view asks this to know which presses to claim.** It cannot
+    /// resolve an action itself — the binding tables are the input layer's —
+    /// but it has to decide during dispatch whether a press is spoken for,
+    /// so the frame is told the chords and nothing more
+    /// (`view::shell::frame::Frame::mouse_chords`).
+    pub fn bound_mouse_chords(&self, context: KeyContext) -> Vec<(MouseButton, KeyModifiers)> {
+        let mut out: Vec<(MouseButton, KeyModifiers)> = Vec::new();
+        for ctx in [context, KeyContext::Global] {
+            for table in [&self.mouse_bindings, &self.default_mouse_bindings] {
+                let Some(map) = table.get(&ctx) else { continue };
+                for chord in map.keys() {
+                    if self.removed_mouse_bindings.contains(&(ctx.clone(), *chord))
+                        || out.contains(chord)
+                    {
+                        continue;
+                    }
+                    out.push(*chord);
+                }
+            }
+        }
+        out
+    }
+
     fn binding_key_name(binding: &crate::config::Keybinding) -> &str {
         match binding.key.is_empty() {
             false => &binding.key,
@@ -2034,6 +2135,20 @@ impl KeybindingResolver {
     /// The removal is remembered so a plugin registering the same key for
     /// the same mode later (or again, after a reload) stays removed.
     fn unbind(&mut self, context: KeyContext, binding: &crate::config::Keybinding) {
+        // A mouse chord is removed the same way a key is: the entry names the
+        // button in `key`, and the removal outlives config reloads so a
+        // plugin that wants the raw click keeps it (#3932).
+        if let Some(button) = Self::parse_mouse_key(&binding.key) {
+            let chord = (button, Self::parse_modifiers(&binding.modifiers));
+            if let Some(map) = self.default_mouse_bindings.get_mut(&context) {
+                map.remove(&chord);
+            }
+            if let Some(map) = self.mouse_bindings.get_mut(&context) {
+                map.remove(&chord);
+            }
+            self.removed_mouse_bindings.insert((context, chord));
+            return;
+        }
         let Some(sequence) = Self::binding_sequence(binding) else {
             return;
         };
@@ -3493,6 +3608,7 @@ impl KeybindingResolver {
             Action::OpenTerminalInDock => t!("action.open_terminal_in_dock"),
             Action::CycleLiveGrepProvider => t!("action.cycle_live_grep_provider"),
             Action::InspectThemeAtCursor => t!("action.inspect_theme_at_cursor"),
+            Action::ShowThemeInfoAtPointer => t!("action.show_theme_info_at_pointer"),
             Action::ToggleLineWrap => t!("action.toggle_line_wrap"),
             Action::ToggleCurrentLineHighlight => t!("action.toggle_current_line_highlight"),
             Action::ToggleOccurrenceHighlight => t!("action.toggle_occurrence_highlight"),

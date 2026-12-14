@@ -26,6 +26,14 @@
       "when": "global"
     },
     {
+      "comment": "Theme inspector popup under the pointer (#3932). This is the Ctrl+Right-Click gesture, which used to be a listener hardcoded in the view; it is an ordinary binding now, so it can be rebound, or freed with {\"key\": \"RightClick\", \"modifiers\": [\"ctrl\"], \"action\": \"unbind\", \"when\": \"global\"} to let a plugin have the click. Global, not normal, because the inspector reads the cell under the pointer whatever has focus.",
+      "key": "RightClick",
+      "modifiers": ["ctrl"],
+      "action": "show_theme_info_at_pointer",
+      "args": {},
+      "when": "global"
+    },
+    {
       "key": "F10",
       "modifiers": [],
       "action": "menu_activate",

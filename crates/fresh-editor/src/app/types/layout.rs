@@ -207,6 +207,13 @@ impl ChromeLayout {
 
     /// Look up the theme info for a screen position
     pub fn cell_theme_at(&self, col: u16, row: u16) -> Option<&CellThemeInfo> {
+        // **`col` is bounded against the width, not just the map's
+        // length.** The index below is `row * width + col`, so a column
+        // past the right edge lands on the *next row's* cells and answers
+        // confidently about a cell the caller never asked about.
+        if col >= self.last_frame.width {
+            return None;
+        }
         let idx = row as usize * self.last_frame.width as usize + col as usize;
         self.cell_theme_map.get(idx)
     }

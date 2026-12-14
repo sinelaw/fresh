@@ -898,6 +898,9 @@ impl Editor {
             Action::InspectThemeAtCursor => {
                 self.inspect_theme_at_cursor();
             }
+            Action::ShowThemeInfoAtPointer => {
+                self.show_theme_info_at_pointer();
+            }
             Action::SelectKeybindingMap => {
                 self.start_select_keybinding_map_prompt();
             }

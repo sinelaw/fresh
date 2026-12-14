@@ -1,11 +1,17 @@
-//! Theme inspector: Ctrl+Right-Click shows which theme key(s) style a screen position.
+//! Theme inspector: which theme key(s) style a given screen cell.
+//!
+//! Two ways in: `show_theme_info_at_pointer` opens the popup on the cell a
+//! press landed on — Ctrl+Right-Click in the default keymap, as an ordinary
+//! binding rather than the listener hardcoded in the view that #3932 was
+//! re-opened about — and `inspect_theme_at_cursor` skips the popup and opens
+//! the theme editor on the caret's key.
 
 use super::types::{ThemeInfoPopup, ThemeKeyInfo};
 use super::Editor;
 use crate::services::plugins::hooks::HookArgs;
 use crate::view::theme::color_to_rgb;
 use crate::view::theme::ThemeStyle;
-use anyhow::Result as AnyhowResult;
+use fresh_i18n::t;
 use ratatui::style::{Color, Style};
 
 /// Where the last frame's cells came from, by their theme provenance.
@@ -84,8 +90,12 @@ impl Editor {
         out
     }
 
-    /// Show the theme info popup at the given screen position (Ctrl+Right-Click).
-    pub(super) fn show_theme_info_popup(&mut self, col: u16, row: u16) -> AnyhowResult<()> {
+    /// Show the theme info popup for the cell at the given screen position.
+    ///
+    /// Infallible: a cell that recorded no theme key shows nothing rather
+    /// than erroring, which is what the `Result` this used to return always
+    /// said — every caller's `Err` arm was unreachable (Code Guidelines §9).
+    pub(super) fn show_theme_info_popup(&mut self, col: u16, row: u16) {
         if let Some(info) = self.resolve_theme_key_at(col, row) {
             // Dismiss any existing LSP hover popup to avoid overlapping popups
             self.active_window_mut().mouse_state.lsp_hover_state = None;
@@ -100,7 +110,6 @@ impl Editor {
                 info,
             });
         }
-        Ok(())
     }
 
     /// Fire the `theme_inspect_key` hook for the given key.
@@ -119,8 +128,15 @@ impl Editor {
         );
     }
 
-    /// Inspect the theme key at the current cursor's screen position and open the theme editor.
-    pub(super) fn inspect_theme_at_cursor(&mut self) {
+    /// The screen cell the active pane's primary caret sits on.
+    ///
+    /// `None` when the active buffer is not what the active pane shows, so
+    /// no cell on screen is this caret's.
+    ///
+    /// Separate from `inspect_theme_at_cursor` only to keep the caret
+    /// arithmetic and its visibility test in one place, away from what the
+    /// caller then does with the cell.
+    fn cursor_screen_cell(&mut self) -> Option<(u16, u16)> {
         let active_split = self.active_window().split_manager().active_split();
         let active_buffer = self.active_buffer();
 
@@ -135,21 +151,18 @@ impl Editor {
                 .get(&self.active_window)
                 .and_then(|w| w.pane_buffer(active_split))
                 == Some(active_buffer);
-            let Some(rect) = self
+            let rect = self
                 .pane_content_rect(active_split)
-                .filter(|_| shows_active)
-            else {
-                return;
-            };
+                .filter(|_| shows_active)?;
             let gw = self
                 .buffers()
                 .get(&active_buffer)
                 .map(|s| s.margins.left_total_width() as u16)
                 .unwrap_or(0);
-            let vs = match self.active_window().split_view_states().get(&active_split) {
-                Some(vs) => vs,
-                None => return,
-            };
+            let vs = self
+                .active_window()
+                .split_view_states()
+                .get(&active_split)?;
             (
                 rect,
                 gw,
@@ -166,22 +179,107 @@ impl Editor {
             .buffer_tab_state()
             .viewport
             .clone();
-        let state = match self.active_window_mut().buffers.get_mut(&active_buffer) {
-            Some(s) => s,
-            None => return,
-        };
+        // **The caret has to be on screen for a cell to be its cell.**
+        // `cursor_screen_position` counts rows from `top_byte` and does not
+        // clamp: with the caret scrolled *above* the viewport its loop breaks
+        // on the first iteration and reports row 0 — the pane's first visible
+        // row, which is some other line's cell — and below the viewport the
+        // row runs off the pane onto another split or the status bar. Wheel
+        // scrolling leaves the caret behind exactly this way. Answering with
+        // the wrong cell was survivable while this only fired a hook; it is
+        // not once a popup names the keys and the user reads them as the
+        // cell's (#3932).
+        if primary_cursor.position < viewport.top_byte() {
+            return None;
+        }
+        let state = self.active_window_mut().buffers.get_mut(&active_buffer)?;
         let cursor_rel = viewport.cursor_screen_position(&mut state.buffer, &primary_cursor);
 
         let adjusted_rect =
             super::click_geometry::adjust_content_rect_for_compose(content_rect, compose_width);
-        let screen_col = cursor_rel.0 + adjusted_rect.x + gutter_width;
-        let screen_row = cursor_rel.1 + content_rect.y;
+        let cell = (
+            cursor_rel.0 + adjusted_rect.x + gutter_width,
+            cursor_rel.1 + content_rect.y,
+        );
+        // And below it, or off to the side: the arithmetic above is unsigned,
+        // so only the far edges can be overshot.
+        let within = cell.0 < adjusted_rect.x.saturating_add(adjusted_rect.width)
+            && cell.1 < content_rect.y.saturating_add(content_rect.height);
+        within.then_some(cell)
+    }
 
-        if let Some(info) = self.resolve_theme_key_at(screen_col, screen_row) {
+    /// Inspect the theme key at the current cursor's screen position and open the theme editor.
+    ///
+    /// **It says why when it cannot answer.** The caret's cell is
+    /// unresolvable when the caret is scrolled out of view, or when the
+    /// active pane is not showing the active buffer — and a palette command
+    /// that silently does nothing reads as broken.
+    ///
+    /// **"Try again" is literal.** Dispatching the command scrolls the caret
+    /// back into view, but the per-cell map this reads is the *last frame's*,
+    /// taken before that scroll, so answering now would name a cell from the
+    /// old viewport. Refusing once and letting the next invocation land
+    /// keeps this reading one consistent frame rather than a map and a
+    /// viewport from different ones (Code Guidelines §11).
+    pub(super) fn inspect_theme_at_cursor(&mut self) {
+        let Some((col, row)) = self.cursor_screen_cell() else {
+            self.active_window_mut()
+                .set_status_message(t!("status.theme_info_needs_visible_cursor").to_string());
+            return;
+        };
+        if let Some(info) = self.resolve_theme_key_at(col, row) {
             if let Some(key) = info.fg_key {
                 self.fire_theme_inspect_hook(key);
             }
         }
+    }
+
+    /// The mouse chords a binding is waiting for, in the current context,
+    /// in the view's vocabulary.
+    ///
+    /// The frame needs these to know which presses it may claim; see
+    /// [`crate::view::shell::frame::Frame::mouse_chords`].
+    pub(crate) fn bound_mouse_chords_for_frame(
+        &self,
+    ) -> Vec<(fresh_ui::MouseButton, fresh_ui::Mods)> {
+        let context = self.key_context_from_tree();
+        let Ok(kb) = self.keybindings.read() else {
+            return Vec::new();
+        };
+        kb.bound_mouse_chords(context)
+            .into_iter()
+            .map(|(button, mods)| {
+                let button = match button {
+                    crossterm::event::MouseButton::Left => fresh_ui::MouseButton::Left,
+                    crossterm::event::MouseButton::Right => fresh_ui::MouseButton::Right,
+                    crossterm::event::MouseButton::Middle => fresh_ui::MouseButton::Middle,
+                };
+                (button, crate::view::shell::input::mods(mods))
+            })
+            .collect()
+    }
+
+    /// Show the inspector's popup on the cell the pointer pressed.
+    ///
+    /// **This is the Ctrl+Right-Click gesture, as a bound action.** It used
+    /// to be `theme_info::inspect_trigger`, a capture-phase listener on the
+    /// whole frame that matched the chord itself and stopped the press —
+    /// hardcoded in the view, answerable to no keymap, and so the one click a
+    /// plugin could never have (#3932). The chord now lives in the keymap
+    /// (`"key": "RightClick", "modifiers": ["ctrl"]`), resolves through the
+    /// ordinary binding tables, and arrives here as an action like any other.
+    /// Rebinding or unbinding it is therefore an ordinary config edit, which
+    /// is what the issue asked for.
+    ///
+    /// It reads the *pointer's* cell, so it still inspects under any chrome —
+    /// the status bar, a toolbar, the explorer — which the caret-bound
+    /// `show_theme_info_at_cursor` cannot reach.
+    pub(super) fn show_theme_info_at_pointer(&mut self) {
+        // No cell means this action was reached from a key, not a press.
+        let Some((col, row)) = self.mouse_binding_cell else {
+            return;
+        };
+        self.show_theme_info_popup(col, row);
     }
 
     /// Resolve which theme key(s) style the character at screen position (col, row).

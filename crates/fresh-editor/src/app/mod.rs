@@ -1549,6 +1549,16 @@ pub struct Editor {
     /// Separate ownership was the answer, and then the walk went, and with it
     /// the field it wrote.
     pub(crate) shell_hover: Option<crate::app::types::HoverTarget>,
+
+    /// The screen cell of the press that is dispatching a mouse binding.
+    ///
+    /// **Set for the span of one dispatch, by the fact the frame's mouse
+    /// observer sends.** A keymap binding carries static `args`, so an action
+    /// that is about *where the pointer was* cannot read its position from
+    /// them; it reads it here. Outside a mouse binding's dispatch this is
+    /// `None`, and an action that needs a cell does nothing — which is what a
+    /// key-bound invocation of such an action should do.
+    pub(crate) mouse_binding_cell: Option<(u16, u16)>,
     /// The migration shell's retained tree: elements, focus, and the dirty
     /// set, surviving across frames.
     ///

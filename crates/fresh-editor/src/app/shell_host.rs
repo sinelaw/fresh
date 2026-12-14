@@ -3681,12 +3681,34 @@ impl Editor {
             UiFact::BrowserSort(mode) => self.file_open_toggle_sort(mode),
             UiFact::BrowserSelect(i) => self.file_open_select_entry(i),
             UiFact::BrowserActivate(i) => self.file_open_activate_entry(i),
-            UiFact::ThemeInfoDismiss => self.active_window_mut().theme_info_popup = None,
-            UiFact::ThemeInspect { x, y } => {
-                if let Err(e) = self.show_theme_info_popup(x, y) {
-                    tracing::warn!("theme inspect failed: {e}");
+            // **A press the keymap binds runs its action.** The frame only
+            // claims chords the host said were bound, so this press is
+            // spoken for; which action it is, is the keymap's to say, and
+            // the press's cell is left where an action that is about a
+            // position can read it (`mouse_binding_cell`).
+            UiFact::MousePress { button, mods, x, y } => {
+                let button = match button {
+                    fresh_ui::MouseButton::Left => crossterm::event::MouseButton::Left,
+                    fresh_ui::MouseButton::Right => crossterm::event::MouseButton::Right,
+                    fresh_ui::MouseButton::Middle => crossterm::event::MouseButton::Middle,
+                };
+                let mods = crate::view::shell::input::crossterm_mods(mods);
+                let context = self.get_key_context();
+                let action = self
+                    .keybindings
+                    .read()
+                    .ok()
+                    .and_then(|kb| kb.resolve_mouse(button, mods, context));
+                if let Some(action) = action {
+                    self.mouse_binding_cell = Some((x, y));
+                    let outcome = self.handle_action(action);
+                    self.mouse_binding_cell = None;
+                    if let Err(e) = outcome {
+                        tracing::warn!("mouse binding failed: {e}");
+                    }
                 }
             }
+            UiFact::ThemeInfoDismiss => self.active_window_mut().theme_info_popup = None,
             UiFact::ThemeInfoOpenEditor => {
                 let key = self
                     .active_window()

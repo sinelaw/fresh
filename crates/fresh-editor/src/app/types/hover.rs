@@ -28,8 +28,7 @@ pub enum HoverTarget {
     /// list's own state and are not here.
     FileBrowser(BrowserPart),
     /// Hovering over the theme-info popup's "Open in Theme Editor"
-    /// button row (Ctrl+Right-Click inspector). Paint derives the
-    /// button highlight from this target.
+    /// button row. Paint derives the button highlight from this target.
     ThemeInfoButton,
     /// Hovering over a tab name (target, split_id) - for non-active tabs
     TabName(crate::view::split::TabTarget, LeafId),
