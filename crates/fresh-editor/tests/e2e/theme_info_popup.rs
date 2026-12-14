@@ -188,12 +188,46 @@ fn any_key_closes_the_theme_inspector_over_a_buffer() {
     harness.assert_screen_contains("jhello world");
 }
 
-/// **Ctrl+Right-Click is no longer the inspector's gesture (#3932).**
+/// **Ctrl+Right-Click opens it, on the cell under the pointer.**
 ///
-/// The popup must not appear for it, or the capture handler is still there
-/// under another name and the `mouse_click` hook still cannot see the click.
+/// The gesture is a keymap entry now (`"key": "RightClick"`,
+/// `"modifiers": ["ctrl"]`, bound to `show_theme_info_at_pointer`) rather
+/// than a listener hardcoded in the view, which is what #3932 asked for. It
+/// reads the *pointer's* cell, not the caret's, so unlike the keyboard route
+/// it can report a cell the caret can never reach.
 #[test]
-fn ctrl_right_click_no_longer_opens_the_theme_inspector() {
+fn ctrl_right_click_opens_the_inspector_on_the_pointer_cell() {
+    let mut harness = with_a_file();
+    harness.assert_screen_not_contains("Theme Info");
+
+    // The caret is on line 1; press on line 2, in the gutter, which is a
+    // cell the caret cannot occupy and is filed under its own keys.
+    let gutter_col = 1;
+    for kind in [
+        MouseEventKind::Down(MouseButton::Right),
+        MouseEventKind::Up(MouseButton::Right),
+    ] {
+        harness
+            .send_mouse(MouseEvent {
+                kind,
+                column: gutter_col,
+                row: 2,
+                modifiers: KeyModifiers::CONTROL,
+            })
+            .unwrap();
+    }
+    harness.render().unwrap();
+
+    harness.assert_screen_contains("Theme Info");
+    harness.assert_screen_contains("Region: Line Numbers");
+    harness.assert_screen_contains("editor.line_number_fg");
+    // Not the caret's cell, which the keyboard route would have reported.
+    harness.assert_screen_not_contains("Region: Cursor");
+}
+
+/// A right-click with no modifier is bound to nothing, so it opens nothing.
+#[test]
+fn a_plain_right_click_does_not_open_the_inspector() {
     let mut harness = with_a_file();
 
     for kind in [
@@ -205,7 +239,7 @@ fn ctrl_right_click_no_longer_opens_the_theme_inspector() {
                 kind,
                 column: 12,
                 row: 2,
-                modifiers: KeyModifiers::CONTROL,
+                modifiers: KeyModifiers::NONE,
             })
             .unwrap();
     }

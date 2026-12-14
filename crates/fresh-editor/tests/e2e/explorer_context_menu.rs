@@ -1563,18 +1563,46 @@ fn test_cancelling_a_previewed_drop_restores_the_tree() {
     assert!(root.join("kept.txt").is_file() && !root.join("dest/kept.txt").exists());
 }
 
-/// **Ctrl+Right-click opens the menu too, on a row and on the blank area.**
+/// **With Ctrl+Right-Click unbound, it opens the menu on a row and on the
+/// blank area.**
 ///
-/// Both handlers used to decline the press when Ctrl was held, to leave
-/// Ctrl+Right-Click to the theme inspector's capture listener on the frame —
-/// which sat above the tree, so "the inspector wins" had to be said here by
-/// declining rather than by rank. That listener is gone (#3932): the
-/// inspector is the `show_theme_info_at_cursor` action now. With nothing
-/// behind the exemption the press reached nothing at all — no inspector and
-/// no menu — so holding Ctrl silently swallowed the context menu.
+/// Both handlers used to decline the press whenever Ctrl was held, to leave
+/// the chord to the theme inspector's hardcoded listener. The chord is an
+/// ordinary keymap binding now (#3932), so the inspector gets it by being
+/// bound rather than by these handlers standing aside — and once a user
+/// unbinds it, the press reaches the explorer and must open the menu. With
+/// the exemption still in place it reached nothing at all.
 #[test]
-fn test_ctrl_right_click_opens_context_menu() {
+fn test_ctrl_right_click_opens_context_menu_when_unbound() {
     use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
+
+    let unbind = || fresh::config::Keybinding {
+        key: "RightClick".to_string(),
+        modifiers: vec!["ctrl".to_string()],
+        keys: Vec::new(),
+        chord: String::new(),
+        action: "unbind".to_string(),
+        args: Default::default(),
+        when: Some("global".to_string()),
+    };
+    // Mirrors `harness_with_entry`, with the chord freed: the fixture file
+    // exists before the explorer is focused, so `ENTRY_ROW` is an entry.
+    let harness_unbound = |with_entry: bool| {
+        let mut config = fresh::config::Config::default();
+        config.keybindings = vec![unbind()];
+        let mut h = EditorTestHarness::with_temp_project_and_config(100, 30, config).unwrap();
+        if with_entry {
+            let root = h.project_dir().unwrap();
+            fs::write(root.join("entry.txt"), "data").unwrap();
+        }
+        h.editor_mut().focus_file_explorer();
+        h.wait_for_file_explorer().unwrap();
+        if with_entry {
+            h.wait_for_file_explorer_item("entry.txt").unwrap();
+        }
+        h.render().unwrap();
+        h
+    };
 
     let ctrl_right_click = |h: &mut EditorTestHarness, col: u16, row: u16| {
         for kind in [
@@ -1593,17 +1621,17 @@ fn test_ctrl_right_click_opens_context_menu() {
     };
 
     // On an entry row.
-    let mut h = harness_with_entry();
+    let mut h = harness_unbound(true);
     assert!(!context_menu_visible(&h));
     ctrl_right_click(&mut h, EXPLORER_COL, ENTRY_ROW);
     assert!(
         context_menu_visible(&h),
-        "Ctrl+Right-click on a row opens the menu:\n{}",
+        "Ctrl+Right-click on a row opens the menu once the chord is free:\n{}",
         h.screen_to_string()
     );
 
     // And on the blank area below the tree, which `union_box` answers.
-    let mut h = harness_with_explorer();
+    let mut h = harness_unbound(false);
     assert!(!context_menu_visible(&h));
     ctrl_right_click(&mut h, EXPLORER_COL, EXPLORER_ROW);
     assert!(
@@ -1611,4 +1639,32 @@ fn test_ctrl_right_click_opens_context_menu() {
         "Ctrl+Right-click on the blank area opens the menu:\n{}",
         h.screen_to_string()
     );
+}
+
+/// While it is bound — the default — the inspector answers instead, as it did
+/// before this all became a keybinding.
+#[test]
+fn test_ctrl_right_click_opens_the_theme_inspector_by_default() {
+    use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
+
+    let mut h = harness_with_entry();
+    for kind in [
+        MouseEventKind::Down(MouseButton::Right),
+        MouseEventKind::Up(MouseButton::Right),
+    ] {
+        h.send_mouse(MouseEvent {
+            kind,
+            column: EXPLORER_COL,
+            row: ENTRY_ROW,
+            modifiers: KeyModifiers::CONTROL,
+        })
+        .unwrap();
+    }
+    h.render().unwrap();
+    assert!(
+        !context_menu_visible(&h),
+        "the chord is the inspector's:\n{}",
+        h.screen_to_string()
+    );
+    h.assert_screen_contains("Theme Info");
 }

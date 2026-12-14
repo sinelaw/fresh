@@ -169,6 +169,7 @@
   "action.insert_tab": "插入制表符",
   "action.inspect_theme_at_cursor": "Inspect theme at cursor",
   "action.show_theme_info_at_cursor": "显示光标处的主题信息",
+  "action.show_theme_info_at_pointer": "显示指针处的主题信息",
   "action.jump_to_bookmark": "跳转到书签 '%{key}'",
   "action.jump_to_next_error": "跳转到下一个错误/诊断",
   "action.jump_to_previous_error": "跳转到上一个错误/诊断",

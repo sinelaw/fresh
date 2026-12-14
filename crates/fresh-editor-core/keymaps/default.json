@@ -26,6 +26,14 @@
       "when": "global"
     },
     {
+      "comment": "Theme inspector popup under the pointer (#3932). This is the Ctrl+Right-Click gesture, which used to be a listener hardcoded in the view; it is an ordinary binding now, so it can be rebound, or freed with {\"key\": \"RightClick\", \"modifiers\": [\"ctrl\"], \"action\": \"unbind\", \"when\": \"global\"} to let a plugin have the click. Global, not normal, because the inspector reads the cell under the pointer whatever has focus.",
+      "key": "RightClick",
+      "modifiers": ["ctrl"],
+      "action": "show_theme_info_at_pointer",
+      "args": {},
+      "when": "global"
+    },
+    {
       "comment": "Theme inspector popup at the caret (#3932). Was Ctrl+Right-Click, hardcoded in the view, which kept that click from ever reaching the mouse_click plugin hook. Mnemonic: C for the colours it reports. Not Ctrl+Alt+I, which a legacy terminal sends as Alt+Tab, because Ctrl+I is 0x09.",
       "key": "c",
       "modifiers": ["ctrl", "alt"],

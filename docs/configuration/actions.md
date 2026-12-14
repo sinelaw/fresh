@@ -340,6 +340,7 @@ In `config.json`, a keybinding takes the same `args` object next to its `"action
 | `show_remote_indicator_menu` | Show remote authority menu |
 | `show_status_log` | Show status message log |
 | `show_theme_info_at_cursor` | Show theme info at cursor |
+| `show_theme_info_at_pointer` | Show theme info under pointer |
 | `show_warnings` | Show warnings |
 | `smart_home` | Smart home (toggle line start / first non-whitespace) |
 | `sort_lines` | Sort lines |

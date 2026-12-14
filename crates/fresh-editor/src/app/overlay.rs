@@ -198,6 +198,20 @@ impl Editor {
     /// same key — a dismissal, a focus move — is what the answer reflects.
     pub fn get_key_context(&mut self) -> crate::input::keybindings::KeyContext {
         self.lay_out_shell_if_stale();
+        self.key_context_from_tree()
+    }
+
+    /// The same answer, read off the tree **without** laying it out.
+    ///
+    /// **For callers that are themselves inside the layout.** Describing the
+    /// frame needs the context (to know which mouse chords may be claimed —
+    /// see `view::shell::frame::Frame::mouse_chords`), and asking
+    /// [`Self::get_key_context`] for it there recurses through
+    /// `lay_out_shell_if_stale` until the stack runs out. The tree this reads
+    /// is the last frame's, which is the one the press being described will
+    /// actually be dispatched against; the action behind that press is
+    /// resolved again at press time, from the fresh context.
+    pub(crate) fn key_context_from_tree(&self) -> crate::input::keybindings::KeyContext {
         if let Some(ui) = self.shell_ui.as_ref() {
             if let Some(f) = ui.focused() {
                 for e in ui.path_to(f).into_iter().rev() {

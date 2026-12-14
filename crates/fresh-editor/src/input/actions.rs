@@ -4159,6 +4159,7 @@ pub fn action_to_events_with_edit_rules(
         | Action::ScrollTabsRight
         | Action::InspectThemeAtCursor
         | Action::ShowThemeInfoAtCursor
+        | Action::ShowThemeInfoAtPointer
         | Action::SelectTheme
         | Action::SelectKeybindingMap
         | Action::SelectCursorStyle

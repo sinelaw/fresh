@@ -7,7 +7,7 @@
 //! the plugin was told off the screen.
 
 use crate::common::harness::{copy_plugin_lib, EditorTestHarness};
-use crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+use crossterm::event::{KeyCode, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use fresh::config::Config;
 use fresh::model::filesystem::Canonical;
 use std::fs;
@@ -23,6 +23,26 @@ editor.setStatus("click probe loaded");
 "#;
 
 fn setup() -> (EditorTestHarness, tempfile::TempDir) {
+    setup_with(Vec::new())
+}
+
+/// The same, with `"action": "unbind"` on Ctrl+Right-Click — the one config
+/// line that hands the chord to plugins (#3932).
+fn setup_unbound() -> (EditorTestHarness, tempfile::TempDir) {
+    setup_with(vec![fresh::config::Keybinding {
+        key: "RightClick".to_string(),
+        modifiers: vec!["ctrl".to_string()],
+        keys: Vec::new(),
+        chord: String::new(),
+        action: "unbind".to_string(),
+        args: Default::default(),
+        when: Some("global".to_string()),
+    }])
+}
+
+fn setup_with(
+    keybindings: Vec<fresh::config::Keybinding>,
+) -> (EditorTestHarness, tempfile::TempDir) {
     let dir = tempfile::TempDir::new().unwrap();
     let root = dir.path().canonical().unwrap();
     let file = root.join("notes.txt");
@@ -35,6 +55,7 @@ fn setup() -> (EditorTestHarness, tempfile::TempDir) {
     fs::write(&plugin_path, PROBE).unwrap();
 
     let mut config = Config::default();
+    config.keybindings = keybindings;
     config.plugins.insert(
         "click_probe".to_string(),
         fresh_core::config::PluginConfig {
@@ -112,25 +133,40 @@ fn mouse_click_hook_hears_right_and_middle_clicks() {
         .unwrap();
 }
 
-/// Ctrl+Right-Click is a click like any other: the hook hears it (#3932).
+/// **Ctrl+Right-Click belongs to the theme inspector until it is unbound.**
 ///
-/// The theme inspector used to take this one before the pane's content leaf
-/// could report it — a capture-phase handler on the whole frame that stopped
-/// the press. The inspector is a command now (`show_theme_info_at_cursor`),
-/// so nothing intercepts the gesture and the modifier reaches the plugin.
+/// That is the point of the gesture being a keymap entry rather than a
+/// listener hardcoded in the view (#3932): what the chord does is a config
+/// decision. The default keymap binds it to `show_theme_info_at_pointer`,
+/// which claims the press the way any bound key does — so the plugin does
+/// *not* hear that one, and hears every chord beside it.
 #[test]
-fn mouse_click_hook_hears_ctrl_right_click() {
+fn ctrl_right_click_is_the_inspectors_binding_by_default() {
     let (mut h, _dir) = setup();
 
     click(&mut h, MouseButton::Right, KeyModifiers::CONTROL);
-    h.wait_for_screen_contains("heard#1 right [ctrl] row=1")
-        .unwrap();
+    h.wait_for_screen_contains("Theme Info").unwrap();
+    h.assert_screen_not_contains("right [ctrl]");
 
+    // Ctrl+Shift+Right is bound to nothing, so it still reaches the hook.
+    h.send_key(KeyCode::Esc, KeyModifiers::NONE).unwrap();
+    h.render().unwrap();
     click(
         &mut h,
         MouseButton::Right,
         KeyModifiers::CONTROL | KeyModifiers::SHIFT,
     );
-    h.wait_for_screen_contains("heard#2 right [ctrl+shift] row=1")
+    h.wait_for_screen_contains("heard#1 right [ctrl+shift] row=1")
         .unwrap();
+}
+
+/// And unbinding it hands the click to plugins — the reporter's case.
+#[test]
+fn unbinding_ctrl_right_click_gives_the_click_to_plugins() {
+    let (mut h, _dir) = setup_unbound();
+
+    click(&mut h, MouseButton::Right, KeyModifiers::CONTROL);
+    h.wait_for_screen_contains("heard#1 right [ctrl] row=1")
+        .unwrap();
+    h.assert_screen_not_contains("Theme Info");
 }

@@ -222,6 +222,54 @@ impl Editor {
         }
     }
 
+    /// The mouse chords a binding is waiting for, in the current context,
+    /// in the view's vocabulary.
+    ///
+    /// The frame needs these to know which presses it may claim; see
+    /// [`crate::view::shell::frame::Frame::mouse_chords`].
+    pub(crate) fn bound_mouse_chords_for_frame(
+        &self,
+    ) -> Vec<(fresh_ui::MouseButton, fresh_ui::Mods)> {
+        let context = self.key_context_from_tree();
+        let Ok(kb) = self.keybindings.read() else {
+            return Vec::new();
+        };
+        kb.bound_mouse_chords(context)
+            .into_iter()
+            .map(|(button, mods)| {
+                let button = match button {
+                    crossterm::event::MouseButton::Left => fresh_ui::MouseButton::Left,
+                    crossterm::event::MouseButton::Right => fresh_ui::MouseButton::Right,
+                    crossterm::event::MouseButton::Middle => fresh_ui::MouseButton::Middle,
+                };
+                (button, crate::view::shell::input::mods(mods))
+            })
+            .collect()
+    }
+
+    /// Show the inspector's popup on the cell the pointer pressed.
+    ///
+    /// **This is the Ctrl+Right-Click gesture, as a bound action.** It used
+    /// to be `theme_info::inspect_trigger`, a capture-phase listener on the
+    /// whole frame that matched the chord itself and stopped the press —
+    /// hardcoded in the view, answerable to no keymap, and so the one click a
+    /// plugin could never have (#3932). The chord now lives in the keymap
+    /// (`"key": "RightClick", "modifiers": ["ctrl"]`), resolves through the
+    /// ordinary binding tables, and arrives here as an action like any other.
+    /// Rebinding or unbinding it is therefore an ordinary config edit, which
+    /// is what the issue asked for.
+    ///
+    /// It reads the *pointer's* cell, so it still inspects under any chrome —
+    /// the status bar, a toolbar, the explorer — which the caret-bound
+    /// `show_theme_info_at_cursor` cannot reach.
+    pub(super) fn show_theme_info_at_pointer(&mut self) {
+        // No cell means this action was reached from a key, not a press.
+        let Some((col, row)) = self.mouse_binding_cell else {
+            return;
+        };
+        self.show_theme_info_popup(col, row);
+    }
+
     /// Show the inspector's popup on the cell the caret sits on.
     ///
     /// This is how the Theme Info popup is reached: the

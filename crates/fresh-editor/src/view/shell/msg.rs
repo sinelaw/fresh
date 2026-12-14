@@ -710,6 +710,17 @@ pub enum UiFact {
         slot: super::widgets::Slot,
         held: bool,
     },
+    /// A press that a mouse binding is bound to: run that binding's action.
+    ///
+    /// The frame's observer claims only the chords the host told it are
+    /// bound (`Frame::mouse_chords`), so this is always a press something is
+    /// waiting for; which action it is, is the input layer's to say.
+    MousePress {
+        button: fresh_ui::MouseButton,
+        mods: fresh_ui::Mods,
+        x: u16,
+        y: u16,
+    },
     /// A press outside the theme inspector, or any key while it is up. Both
     /// dismiss it and both go on to what they were aimed at.
     ThemeInfoDismiss,

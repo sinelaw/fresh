@@ -169,6 +169,7 @@
   "action.insert_tab": "Chèn tab",
   "action.inspect_theme_at_cursor": "Inspect theme at cursor",
   "action.show_theme_info_at_cursor": "Hiển thị thông tin giao diện tại con trỏ",
+  "action.show_theme_info_at_pointer": "Hiển thị thông tin giao diện dưới con trỏ chuột",
   "action.jump_to_bookmark": "Nhảy đến đánh dấu '%{key}'",
   "action.jump_to_next_error": "Nhảy đến lỗi/chẩn đoán tiếp theo",
   "action.jump_to_previous_error": "Nhảy đến lỗi/chẩn đoán trước đó",

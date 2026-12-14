@@ -229,6 +229,7 @@ pub enum Action {
     SetPageWidth,
     InspectThemeAtCursor,
     ShowThemeInfoAtCursor,
+    ShowThemeInfoAtPointer,
     SelectTheme,
     SelectKeybindingMap,
     SelectCursorStyle,

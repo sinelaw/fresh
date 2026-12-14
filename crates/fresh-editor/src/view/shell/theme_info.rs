@@ -16,8 +16,8 @@
 use std::rc::Rc;
 
 use fresh_ui::{
-    col, row, text, text_runs, Anchor, Dismiss, Event, Fit, GestureKind, Key, MouseButton, Node,
-    Place, PointerMode, Sizing,
+    col, row, text, text_runs, Anchor, Dismiss, Event, Fit, GestureKind, Key, Mods, MouseButton,
+    Node, Place, PointerMode, Sizing,
 };
 
 use crate::app::shell_host::shell_theme::pair;
@@ -160,6 +160,42 @@ fn title_strip() -> Node<UiMsg> {
         ])])
 }
 
+/// Claim and report a press a keymap binding is waiting for.
+///
+/// **The chord is the keymap's, not this module's.** `inspect_trigger` used
+/// to sit here and match `Right + ctrl` itself, stopping the press — one
+/// gesture hardcoded in the view, which is why a plugin could never have
+/// Ctrl+Right-Click (#3932). The observer is generic now: the host resolves
+/// which chords are bound in the current context and passes them in, and
+/// anything else travels on untouched, including every right-click the
+/// `mouse_click` hook is waiting for.
+///
+/// Capture-phase and outermost for the same reason the box it replaced was
+/// full-frame at the top of the bands: a bound chord is the gesture, so it
+/// has to be seen before the chrome under the pointer claims it. That is also
+/// what lets the inspector read a cell under any chrome.
+pub fn mouse_binding_observer(frame: Node<UiMsg>, chords: &[(MouseButton, Mods)]) -> Node<UiMsg> {
+    if chords.is_empty() {
+        return frame;
+    }
+    let chords: Rc<[(MouseButton, Mods)]> = chords.into();
+    fresh_ui::gesture(frame).on_capture(
+        GestureKind::Press,
+        Rc::new(move |e: &Event| {
+            if !chords.iter().any(|(b, m)| *b == e.button && *m == e.mods) {
+                return None;
+            }
+            e.stop();
+            Some(UiMsg::Ui(UiFact::MousePress {
+                button: e.button,
+                mods: e.mods,
+                x: e.pos.x.max(0) as u16,
+                y: e.pos.y.max(0) as u16,
+            }))
+        }),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -290,40 +326,66 @@ mod tests {
         assert_eq!(facts(got), vec![UiFact::ThemeInfoDismiss]);
     }
 
-    /// **No right-click is the inspector's trigger any more (#3932).**
+    /// **The frame claims a press only for a chord the keymap bound.**
     ///
-    /// A capture-phase listener on the whole frame used to answer a
-    /// Ctrl+Right press by opening the inspector and `stop()`ing it, so the
-    /// pane's content leaf — the thing that reports a click to the
-    /// `mouse_click` hook — never saw the gesture. The popup is reached by
-    /// the `show_theme_info_at_cursor` action instead, and the frame claims
-    /// neither modifier's right-click.
+    /// The listener this replaces matched `Right + ctrl` itself and stopped
+    /// it, so that one gesture could never reach the `mouse_click` hook
+    /// however the user configured things (#3932). Now the chords come from
+    /// the host, so a frame told about none claims nothing — and the same
+    /// frame told about Ctrl+Right claims exactly that.
     #[test]
-    fn no_right_click_is_claimed_by_the_frame() {
-        let press = |mods: Mods| {
+    fn the_frame_claims_only_the_chords_it_was_given() {
+        let press = |chords: Vec<(MouseButton, Mods)>, mods: Mods| {
             let mut ui: Ui<UiMsg> = Ui::new();
             ui.frame(
                 frame_tree(Frame {
                     menu_bar: false,
                     status_bar: false,
+                    mouse_chords: chords,
                     ..Frame::default()
                 }),
                 Size::new(80, 24),
             );
             ui.dispatch(Input::press(Point::new(7, 9), MouseButton::Right, mods))
         };
+
+        // Nothing bound: every right-click travels on, Ctrl included.
         for mods in [Mods::NONE, Mods::CTRL] {
-            let got = press(mods);
-            assert!(!got.claimed, "{mods:?}: the press is still going somewhere");
-            // Minus the frame-wide right-click observer, which clears the
-            // left-click-only menus and passes. See
-            // `shell::splits::tab_menu_guard`.
+            let got = press(Vec::new(), mods);
+            assert!(!got.claimed, "{mods:?}: nothing bound, so nothing claimed");
             let said: Vec<_> = facts(got)
                 .into_iter()
                 .filter(|f| *f != UiFact::ClearTabMenus)
                 .collect();
             assert!(said.is_empty(), "{mods:?}: got {said:?}");
         }
+
+        // Ctrl+Right bound: that chord is claimed and reported, and a plain
+        // right-click beside it still is not.
+        let bound = vec![(MouseButton::Right, Mods::CTRL)];
+        let got = press(bound.clone(), Mods::CTRL);
+        assert!(got.claimed, "the bound chord is the gesture");
+        let said: Vec<_> = facts(got)
+            .into_iter()
+            .filter(|f| *f != UiFact::ClearTabMenus)
+            .collect();
+        assert_eq!(
+            said,
+            vec![UiFact::MousePress {
+                button: MouseButton::Right,
+                mods: Mods::CTRL,
+                x: 7,
+                y: 9,
+            }],
+        );
+
+        let got = press(bound, Mods::NONE);
+        assert!(!got.claimed, "an unbound chord is still nobody's gesture");
+        let said: Vec<_> = facts(got)
+            .into_iter()
+            .filter(|f| *f != UiFact::ClearTabMenus)
+            .collect();
+        assert!(said.is_empty(), "got {said:?}");
     }
 
     /// The title sits on the top border where `Block::title` put it.

@@ -1,7 +1,7 @@
-
 # Keyboard Config
 
 Many OSes, window managers and terminal applications capture keys and filter them out so that applications like Fresh, running in the terminal, don't actually have a chance to handle those keys.
+
 
 ## Linux: XFCE window manager Ctrl + Alt + Up/Down keys - Disabling Workspace Switching Shortcuts
 
@@ -378,6 +378,16 @@ Reported only by a terminal speaking the kitty keyboard protocol, and for the mo
 | `iso_level5_shift` | `Modifier(IsoLevel5Shift)` |
 
 <!-- END GENERATED KEY NAMES -->
+
+## Mouse buttons
+
+A binding's `key` may name a mouse button instead of a key: `"LeftClick"`, `"RightClick"` or `"MiddleClick"` (`"MouseLeft"` and friends also work). Everything else about the entry is the same — `modifiers`, `when`, `action`, `args`, and `"action": "unbind"` to remove one:
+
+```json
+{ "key": "RightClick", "modifiers": ["ctrl"], "action": "show_theme_info_at_pointer", "when": "global" }
+```
+
+A press matching a bound chord is claimed by that binding, so it does not also reach whatever is under the pointer — the same way a bound key does not reach the buffer. Presses nothing binds are untouched, which is what keeps them reaching plugins' `mouse_click` hook. Use `when: "global"` for a chord that should work whatever has focus.
 
 ## Chord (Multi-Key) Bindings
 

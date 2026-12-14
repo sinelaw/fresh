@@ -164,6 +164,16 @@ impl HostTarget {
 // written.
 #[derive(Clone, Debug)]
 pub struct Frame {
+    /// The mouse chords a keymap binding is waiting for, in this frame's key
+    /// context.
+    ///
+    /// **The view claims a press only for a chord on this list.** Deciding
+    /// that needs the binding tables, which belong to the input layer, but
+    /// claiming has to happen during dispatch — so the host resolves the
+    /// chords when it builds the frame and the observer matches against them
+    /// (`theme_info::mouse_binding_observer`). Empty is the common case and
+    /// adds no listener at all.
+    pub mouse_chords: Vec<(fresh_ui::MouseButton, fresh_ui::Mods)>,
     /// A page the body shows instead of the grid, for a window with nothing
     /// to show yet (`Editor::placeholder_page`). `splits` is `None` then.
     pub placeholder: Option<Placeholder>,
@@ -343,6 +353,7 @@ pub struct Frame {
 impl Default for Frame {
     fn default() -> Self {
         Frame {
+            mouse_chords: Vec::new(),
             placeholder: None,
             menu_bar: true,
             status_bar: true,
@@ -876,12 +887,14 @@ pub fn frame_tree(f: Frame) -> Node<UiMsg> {
         None => frame,
     };
     // Capture-phase observers, outermost and last: each sees the press
-    // before anything below it. None of them stops the flow — the theme
-    // inspector's trigger used to, and that is why Ctrl+Right-Click never
-    // reached the `mouse_click` hook (#3932). It is the
-    // `show_theme_info_at_cursor` action now, so no gesture is claimed here
-    // on the core's behalf.
+    // before anything below it.
     //
+    // The mouse bindings' observer claims a press and stops it, as the theme
+    // inspector's hardcoded trigger did before it — but only for a chord the
+    // keymap binds, so what it takes is a config decision rather than the
+    // core's, and every other right-click travels on to the `mouse_click`
+    // hook (#3932).
+    let frame = super::theme_info::mouse_binding_observer(frame, &f.mouse_chords);
     // Outermost observer of the right-click channel: it clears the two
     // left-click-only menus and lets the click continue, so it must see the
     // click before the surface it is aimed at claims it.

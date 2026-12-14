@@ -169,6 +169,7 @@
   "action.insert_tab": "Insérer une tabulation",
   "action.inspect_theme_at_cursor": "Inspect theme at cursor",
   "action.show_theme_info_at_cursor": "Afficher les infos du thème au curseur",
+  "action.show_theme_info_at_pointer": "Afficher les infos du thème sous le pointeur",
   "action.jump_to_bookmark": "Aller au signet '%{key}'",
   "action.jump_to_next_error": "Aller à l'erreur/diagnostic suivant",
   "action.jump_to_previous_error": "Aller à l'erreur/diagnostic précédent",
