@@ -1392,7 +1392,20 @@ impl Editor {
         let cell = |c: fresh_ui::CursorSpec| (c.pos.x.max(0) as u16, c.pos.y.max(0) as u16);
         self.hidden_caret = cursor.filter(|c| !c.visible).map(cell);
         if let Some(c) = cursor.filter(|c| c.visible) {
-            frame.set_cursor_position(cell(c));
+            let at = cell(c);
+            frame.set_cursor_position(at);
+            // Where nothing draws a hardware cursor (the GUI), paint this one
+            // as a pane paints its carets there: the cell inverted. Not where
+            // the surface drew its own caret glyph (the explorer's `▌`); a
+            // pane in this mode painted its carets and placed this hidden.
+            if !self.session_mode && self.software_cursor_only && !c.drawn {
+                if let Some(cell) = frame.buffer_mut().cell_mut(at) {
+                    // Toggled, not added: on a REVERSED cell (a selection
+                    // in a theme that reverses it) adding it would show
+                    // nothing (`CursorPaint`).
+                    cell.modifier.toggle(ratatui::style::Modifier::REVERSED);
+                }
+            }
         }
 
         // Frame-buffer animations run after the main draw so they mutate the

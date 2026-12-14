@@ -50,18 +50,27 @@ use native_menu::NativeMenuBar;
 /// a ligature (`::`, `//`, `#[`…), whose glyph reaches back over the cell
 /// before it, lost its first character. With the Nerd Font icons file trees,
 /// status lines and prompts use, each fitted to one cell (a fallback font's
-/// wider icons come out shrunk and cut off).
+/// wider icons come out shrunk and cut off). Its line height is set so its
+/// advance is a whole number of pixels in a [`FONT_SIZE_PX`] row
+/// (`fonts/fit_main.py`): the cell is the advance rounded down, and glyphs as
+/// wide as the advance lost their right edge.
 const FONT_DATA: &[u8] = include_bytes!("../fonts/JetBrainsMonoNLNerdFontMono-Regular.ttf");
 
 /// GNU FreeFont's FreeMono, cut down to the characters [`FONT_DATA`] lacks
 /// (`fonts/subset_fallback.py`): symbols terminal programs print (U+23F5 ⏵,
-/// U+273B ✻, U+23BF ⎿, ★, ✔…), which were drawn as a box. Monospaced, and
-/// no narrower for its height than the main font, so the cell size stays
-/// the main font's. `ratatui-wgpu` tries the fonts added with `with_fonts`
-/// (narrowest first) before the one it starts from, for every cell, so the
+/// U+273B ✻, U+23BF ⎿, ★, ✔…), which were drawn as a box. Monospaced, with
+/// the main font's line height, so its glyphs come out the main font's size
+/// and on its baseline (with FreeMono's own, `ratatui-wgpu` drew them too
+/// wide, then shrank them and cut off their left side). `ratatui-wgpu`
+/// tries the fonts added with `with_fonts`, in order, before the one it
+/// starts from, for every cell, so the
 /// main font is added too: an ASCII cell is found in it at the first look
 /// rather than after missing in this one.
 const FALLBACK_FONT_DATA: &[u8] = include_bytes!("../fonts/FreeMonoFallback.ttf");
+
+/// The row height in pixels. `fonts/fit_main.py` fits the main font to it:
+/// change both together.
+const FONT_SIZE_PX: u32 = 24;
 
 /// Cross-platform fallback application icon (256×256 RGBA PNG).
 ///
@@ -397,6 +406,9 @@ struct RunnerState<A: GuiApplication> {
     last_render: Instant,
     /// Current cursor position in pixels (tracked across CursorMoved events).
     cursor_position: (f64, f64),
+    /// The part of a line scrolled that no scroll step has taken yet
+    /// (columns, rows): see [`scroll_steps`].
+    scroll_remainder: (f64, f64),
     /// Current modifier state (tracked across ModifiersChanged events).
     modifiers: KeyModifiers,
     /// Tracks which mouse button is currently held (for drag detection).
@@ -545,14 +557,14 @@ impl<A: GuiApplication + 'static> ApplicationHandler for WgpuRunner<A> {
                 }
             }
 
-            WindowEvent::MouseWheel { delta, .. } => {
-                let (h_lines, v_lines) = match delta {
-                    MouseScrollDelta::LineDelta(h, v) => (h as i32, v as i32),
-                    MouseScrollDelta::PixelDelta(pos) => {
-                        let line_h = state.cell_size.1.max(1.0);
-                        ((pos.x / line_h) as i32, (pos.y / line_h) as i32)
-                    }
-                };
+            WindowEvent::MouseWheel { delta, phase, .. } => {
+                // A new gesture starts from nothing, not from what the last
+                // one left over.
+                if phase == winit::event::TouchPhase::Started {
+                    state.scroll_remainder = (0.0, 0.0);
+                }
+                let (h_lines, v_lines) =
+                    scroll_steps(&mut state.scroll_remainder, delta, state.cell_size);
                 let (col, row) = pixel_to_cell(state.cursor_position, state.cell_size);
 
                 // Vertical scroll
@@ -575,12 +587,13 @@ impl<A: GuiApplication + 'static> ApplicationHandler for WgpuRunner<A> {
                     }
                 }
 
-                // Horizontal scroll
+                // Horizontal scroll. As with the vertical, winit's positive
+                // delta moves the content right, showing what is to its left.
                 for _ in 0..h_lines.unsigned_abs() {
                     let kind = if h_lines > 0 {
-                        MouseEventKind::ScrollRight
-                    } else {
                         MouseEventKind::ScrollLeft
+                    } else {
+                        MouseEventKind::ScrollRight
                     };
                     let mouse_event = CtMouseEvent {
                         kind,
@@ -844,6 +857,7 @@ impl<A: GuiApplication> WgpuRunner<A> {
         let images = SharedFrameImages::default();
         let mut builder = Builder::<ImagePass>::from_font_and_user_data(font, images.clone())
             .with_fonts([main_first, fallback])
+            .with_font_size_px(FONT_SIZE_PX)
             .with_width_and_height(Dimensions {
                 width: NonZeroU32::new(size.width).unwrap_or(NonZeroU32::new(1).unwrap()),
                 height: NonZeroU32::new(size.height).unwrap_or(NonZeroU32::new(1).unwrap()),
@@ -905,6 +919,7 @@ impl<A: GuiApplication> WgpuRunner<A> {
             cursor_position: (0.0, 0.0),
             modifiers: KeyModifiers::NONE,
             pressed_button: None,
+            scroll_remainder: (0.0, 0.0),
             cell_size: (f64::from(cw), f64::from(ch)),
             alt_location: None,
             native_menu,
@@ -1242,6 +1257,51 @@ pub fn cell_dimensions_to_grid(width: f64, height: f64, cell_size: (f64, f64)) -
     (cols.max(1), rows.max(1))
 }
 
+/// The most steps one wheel event scrolls, each one a call into the editor.
+const MAX_SCROLL_STEPS: f64 = 1000.0;
+
+/// The whole scroll steps (columns, rows) a wheel event makes, adding it to
+/// `remainder` and keeping there the fraction no step takes yet.
+///
+/// A trackpad scrolls in small amounts: on X11 (XInput2) each event is a
+/// fraction of a line, often a tenth; on Wayland a few pixels. Taken one
+/// event at a time, each is less than one step and none scrolls. Added up,
+/// they scroll as far as the fingers moved. A wheel's clicks are whole lines
+/// and step as before.
+///
+/// Turning the other way drops what was kept: X11 and Windows mark no start
+/// of a gesture, so half a line left by a trackpad would otherwise eat the
+/// next wheel click the other way. A delta that is not a number is ignored
+/// (it would make the remainder NaN, and every later event no step), and one
+/// event makes at most [`MAX_SCROLL_STEPS`] steps.
+fn scroll_steps(
+    remainder: &mut (f64, f64),
+    delta: MouseScrollDelta,
+    cell_size: (f64, f64),
+) -> (i32, i32) {
+    let (h, v) = match delta {
+        MouseScrollDelta::LineDelta(h, v) => (f64::from(h), f64::from(v)),
+        MouseScrollDelta::PixelDelta(pos) => {
+            (pos.x / cell_size.0.max(1.0), pos.y / cell_size.1.max(1.0))
+        }
+    };
+    let take = |kept: &mut f64, add: f64| {
+        if !add.is_finite() {
+            return 0;
+        }
+        if add * *kept < 0.0 {
+            *kept = 0.0;
+        }
+        *kept = (*kept + add).clamp(-MAX_SCROLL_STEPS, MAX_SCROLL_STEPS);
+        // Ten tenths make a step, though as floats they add up to just
+        // under one.
+        let steps = (*kept + kept.signum() * 1e-6).trunc();
+        *kept -= steps;
+        steps as i32
+    };
+    (take(&mut remainder.0, h), take(&mut remainder.1, v))
+}
+
 /// Decode the embedded 256×256 PNG icon into a winit `Icon`.
 fn load_window_icon() -> Option<winit::window::Icon> {
     decode_png_rgba(ICON_PNG)
@@ -1569,6 +1629,50 @@ mod tests {
         assert_eq!(pixel_to_cell((10.0, 20.0), cell_size), (1, 1));
         assert_eq!(pixel_to_cell((25.0, 45.0), cell_size), (2, 2));
         assert_eq!(pixel_to_cell((99.0, 199.0), cell_size), (9, 9));
+    }
+
+    #[test]
+    fn small_scroll_amounts_add_up_to_steps() {
+        use winit::dpi::PhysicalPosition;
+        let cell = (10.0, 20.0);
+        let mut kept = (0.0, 0.0);
+        // A trackpad on X11: tenths of a line. Nine are not yet a step; the
+        // tenth is.
+        let tenth = MouseScrollDelta::LineDelta(0.0, -0.1);
+        let steps: Vec<_> = (0..10)
+            .map(|_| scroll_steps(&mut kept, tenth, cell))
+            .collect();
+        assert_eq!(steps[..9], [(0, 0); 9]);
+        assert_eq!(steps[9], (0, -1));
+        // On Wayland: pixels, a row's height to a step, the rest kept.
+        let px = |x, y| MouseScrollDelta::PixelDelta(PhysicalPosition::new(x, y));
+        let mut kept = (0.0, 0.0);
+        assert_eq!(scroll_steps(&mut kept, px(0.0, 15.0), cell), (0, 0));
+        assert_eq!(scroll_steps(&mut kept, px(0.0, 15.0), cell), (0, 1));
+        assert_eq!(scroll_steps(&mut kept, px(25.0, 10.0), cell), (2, 1));
+        // Back the other way: what was kept is dropped, so half a row from
+        // the trackpad does not eat a wheel click the other way.
+        assert_eq!(scroll_steps(&mut kept, px(0.0, -10.0), cell), (0, 0));
+        assert_eq!(
+            scroll_steps(&mut kept, MouseScrollDelta::LineDelta(0.0, 1.0), cell),
+            (0, 1)
+        );
+        // Not a number: no step, and the next events still scroll.
+        let nan = MouseScrollDelta::LineDelta(f32::NAN, f32::NAN);
+        assert_eq!(scroll_steps(&mut kept, nan, cell), (0, 0));
+        assert_eq!(scroll_steps(&mut kept, px(0.0, -20.0), cell), (0, -1));
+        // A huge one is capped rather than a billion calls.
+        let huge = MouseScrollDelta::LineDelta(0.0, f32::MAX);
+        assert_eq!(scroll_steps(&mut kept, huge, cell), (0, 1000));
+        // A wheel's clicks are steps as they come.
+        let mut kept = (0.0, 0.0);
+        let click = MouseScrollDelta::LineDelta(0.0, 1.0);
+        assert_eq!(scroll_steps(&mut kept, click, cell), (0, 1));
+        assert_eq!(
+            scroll_steps(&mut kept, MouseScrollDelta::LineDelta(0.0, 3.0), cell),
+            (0, 3)
+        );
+        assert_eq!(kept, (0.0, 0.0));
     }
 
     #[test]
