@@ -1,8 +1,8 @@
 //! Glyph outlines to coverage bitmaps, with no GPU.
 //!
-//! A glyph is drawn into a tile the size of its slot (its cell's columns by
-//! the row's height), at the origin the layout gave it, and clipped to the
-//! tile. Coverage is the exact area of each pixel the outline covers (a
+//! A glyph is drawn into a tile (its slot's columns and a cell either side,
+//! by the row's height), at the origin the layout gave it, and clipped to
+//! the tile. Coverage is the exact area of each pixel the outline covers (a
 //! signed-area accumulation rasterizer, as in `font-rs`), nonzero winding.
 //!
 //! Bold without a bold font is the outline drawn twice, the second time
@@ -24,8 +24,6 @@ pub(crate) struct RasterParams {
     pub baseline: f32,
     /// Pixels per font unit.
     pub scale: f32,
-    /// Horizontal widening on top of `scale`.
-    pub stretch: f32,
     pub fake_bold: bool,
     pub fake_italic: bool,
 }
@@ -65,7 +63,7 @@ pub(crate) fn rasterize(face: &Face<'_>, glyph: u16, params: &RasterParams) -> O
 /// Font units to tile pixels, as `params` say.
 fn transform(params: &RasterParams, dx: f32, x: f32, y: f32) -> (f32, f32) {
     let up = y * params.scale;
-    let mut px = params.x + dx + x * params.scale * params.stretch;
+    let mut px = params.x + dx + x * params.scale;
     if params.fake_italic {
         // Slanted about the baseline, and moved left by an eighth of the
         // tile so the slant stays in it.
@@ -327,7 +325,6 @@ mod tests {
             x: 0.0,
             baseline: font.baseline(24),
             scale: font.scale(24),
-            stretch: 1.0,
             fake_bold,
             fake_italic,
         }

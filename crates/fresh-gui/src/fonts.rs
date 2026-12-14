@@ -14,7 +14,7 @@ use crate::renderer::Font;
 pub(crate) const FONT_SIZE_PX: u32 = 24;
 
 /// JetBrains Mono NL, patched by Nerd Fonts ("Nerd Font Mono"). Without
-/// ligatures: the renderer draws each glyph clipped to its own cell, so a
+/// ligatures: the renderer draws each cell's glyphs in that cell, so a
 /// ligature (`::`, `//`, `#[`…), whose glyph reaches back over the cell
 /// before it, would lose its first character. With the Nerd Font icons file
 /// trees, status lines and prompts use, each fitted to one cell. Its line
@@ -24,38 +24,56 @@ pub(crate) const FONT_SIZE_PX: u32 = 24;
 const MAIN: &[u8] =
     include_bytes!("../fonts/jetbrains-mono/JetBrainsMonoNLNerdFontMono-Regular.ttf");
 
-/// The fallbacks, tried in this order after the main font.
+/// The fallbacks, tried in this order after the main font. Monospaced fonts
+/// first, each designed for a fixed-width cell: the script's letters, marks
+/// and (Arabic's) joins drawn to fit it. Then proportional Noto fonts for
+/// the rarer characters of those scripts, CJK, and color emoji.
 const FALLBACKS: &[(&str, &[u8])] = &[
-    // Noto Sans Hebrew, Arabic and Thai (`noto/subset_noto.py`): letters and
-    // marks with their mark positioning, Arabic's joining forms (no
-    // ligatures: one would cover two cells).
+    // Cousine (`cousine/`): Hebrew letters and points, 0.6 em like the main
+    // font, so each fills one cell.
     (
         "Hebrew",
-        include_bytes!("../fonts/noto/NotoSansHebrew-Fresh.ttf"),
+        include_bytes!("../fonts/cousine/CousineHebrew-Fresh.ttf"),
     ),
+    // Fresh Arabic Mono (`cascadia/`): the Arabic of Cascadia Mono, designed
+    // for terminals: every letter one cell (0.6 em) wide, its joining forms
+    // meeting at the cells' edges, and harakat.
     (
         "Arabic",
-        include_bytes!("../fonts/noto/NotoSansArabic-Fresh.ttf"),
+        include_bytes!("../fonts/cascadia/FreshArabicMono.ttf"),
     ),
-    (
-        "Thai",
-        include_bytes!("../fonts/noto/NotoSansThai-Fresh.ttf"),
-    ),
-    // GNU FreeFont's FreeMono, cut down to the characters the fonts before
-    // it lack (`freemono/subset_fallback.py`): symbols terminal programs
-    // print (U+23F5 ⏵, U+273B ✻, U+23BF ⎿, ★, ✔…).
+    // GNU FreeFont's FreeMono (`freemono/`), cut down to the characters the
+    // main font lacks: symbols terminal programs print (U+23F5 ⏵, U+273B ✻,
+    // U+23BF ⎿, ★, ✔…), and more Hebrew and Arabic.
     (
         "symbols",
         include_bytes!("../fonts/freemono/FreeMonoFallback.ttf"),
     ),
-    // Noto Sans Mono CJK SC (`noto/subset_noto.py`): every unified
-    // ideograph, Hangul syllable and jamo, kana; ideographs two cells wide.
+    // Noto Sans Hebrew and Arabic (`noto/`): what the monospaced fonts lack
+    // (cantillation marks, the letters of other languages written in Arabic).
+    (
+        "Hebrew (Noto)",
+        include_bytes!("../fonts/noto/NotoSansHebrew-Fresh.ttf"),
+    ),
+    (
+        "Arabic (Noto)",
+        include_bytes!("../fonts/noto/NotoSansArabic-Fresh.ttf"),
+    ),
+    // Noto Sans Thai (`noto/`): no monospaced Thai font has OpenType mark
+    // positioning (Tlwg Mono's marks are full-width overstrike glyphs), so
+    // Thai is Noto's, centered in its cells like any narrower glyph.
+    (
+        "Thai",
+        include_bytes!("../fonts/noto/NotoSansThai-Fresh.ttf"),
+    ),
+    // Noto Sans Mono CJK SC (`noto/`): every unified ideograph, Hangul
+    // syllable and jamo, kana; ideographs two cells wide.
     (
         "CJK",
         include_bytes!("../fonts/noto/NotoSansMonoCJKsc-Fresh.otf"),
     ),
-    // Twemoji Mozilla (COLR), as released. Emoji shown as emoji by default
-    // come from it even where a font before it has a plain one.
+    // Twemoji Mozilla (`twemoji/`, COLR), as released. Emoji shown as emoji
+    // by default come from it even where a font before it has a plain one.
     (
         "emoji",
         include_bytes!("../fonts/twemoji/TwemojiMozilla.ttf"),

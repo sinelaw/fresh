@@ -11,23 +11,30 @@
 //! laid out (`layout`): cut into slots (a cell and the columns it covers),
 //! put in display order ([`BidiMode`]), and shaped with rustybuzz, so
 //! combining marks sit where the font puts them on their base. Each glyph is
-//! rasterized once (`raster`) into a tile the size of its slot, clipped to
-//! it, and kept in a glyph atlas texture (`atlas`). The row's backgrounds,
-//! glyph tiles, underlines and strike-throughs are drawn into the text
-//! texture, one cell per cell-sized rectangle of pixels (`gpu`), and a
-//! [`PostProcessor`] puts that texture on the window's surface.
+//! rasterized once (`raster`, `color_glyph`) into a tile its slot's width
+//! plus a cell either side, and kept in a glyph atlas texture (`atlas`). The
+//! row's backgrounds, glyph tiles, underlines and strike-throughs are drawn
+//! into the text texture (`gpu`), and a [`PostProcessor`] puts that texture
+//! on the window's surface.
 //!
-//! # Cells
+//! # Cells and glyphs
 //!
-//! The primary font is scaled so its line height (ascent + descent + line
-//! gap) fills the row, with its baseline its ascent below the row's top;
-//! the others are drawn at its size (pixels per em) and on its baseline. A
-//! cell is as wide as the narrowest given font's advance, rounded down.
-//! The cell a character is in is drawn by the first font that has it
-//! ([`Builder::with_fonts`]), or, failing them, by an installed system font
-//! ([`Builder::with_system_fonts`]); bold and italic without a font for them
-//! are faked. Color glyphs are drawn in their colors: COLR v0 and v1, and
-//! CBDT/sbix bitmaps (emoji).
+//! - The primary font defines the grid: the cell is its advance, rounded
+//!   down; the row its line height (scaled to the row height asked for); the
+//!   baseline its ascent. No other font changes it.
+//! - Every other font is drawn at the primary's size (pixels per em) on its
+//!   baseline. The cell a character is in is drawn by the first font that
+//!   has it ([`Builder::with_fonts`]), or, failing them, by an installed
+//!   system font ([`Builder::with_system_fonts`]).
+//! - A character takes the columns its Unicode width gives it. Its glyphs
+//!   keep their font's size and the positions shaping gave them, centered in
+//!   those columns: text is never resized. (Give it fonts designed for the
+//!   grid, monospaced at the primary's advance, and every letter fills its
+//!   cell exactly.)
+//! - Color emoji are scaled to fill their columns and centered in them;
+//!   other pictographs too wide for theirs are shrunk to fit.
+//! - Bold and italic without a font for them are faked. Color glyphs are
+//!   drawn in their colors: COLR v0 and v1, and CBDT/sbix bitmaps.
 //!
 //! # Not supported
 //!

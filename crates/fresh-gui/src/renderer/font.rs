@@ -3,9 +3,9 @@
 //! The primary font is scaled so its line height (ascent + descent + line
 //! gap) fills the row; its baseline is its ascent below the row's top. Every
 //! other font is drawn at the primary's size (the same pixels per em) and on
-//! its baseline. The cell is as wide as the narrowest given font's advance
-//! at that scale (the advance of its `m`, or of its `.notdef` when it has
-//! none), rounded down.
+//! its baseline. The cell is as wide as the primary font's advance at that
+//! scale (the advance of its `m`, or of its `.notdef` when it has none),
+//! rounded down.
 
 use std::collections::HashMap;
 
@@ -143,8 +143,8 @@ pub(crate) struct FontSet<'a> {
     bold_italic: Vec<u16>,
     height_px: u32,
     system: Option<SystemFonts>,
-    /// System faces loaded, by their index there.
-    loaded: HashMap<usize, u16>,
+    /// System faces loaded, by their index there (`None`: it could not be).
+    loaded: HashMap<usize, Option<u16>>,
 }
 
 impl<'a> FontSet<'a> {
@@ -211,14 +211,11 @@ impl<'a> FontSet<'a> {
         self.primary().baseline(self.height_px)
     }
 
-    /// The cell's width: the narrowest given font's advance (at least 1
-    /// pixel).
+    /// The cell's width: the primary font's advance, rounded down (at least
+    /// 1 pixel). Fallback fonts do not change it: their glyphs are drawn at
+    /// their own size, centered in the cell.
     pub fn cell_width(&self) -> u32 {
-        (0..self.given as u16)
-            .map(|i| (self.font(i).advance * self.scale(i)) as u32)
-            .min()
-            .unwrap_or(1)
-            .max(1)
+        ((self.primary().advance * self.scale(0)) as u32).max(1)
     }
 
     /// The font that draws `symbol` in a cell with `modifier`: the first, in
@@ -234,13 +231,8 @@ impl<'a> FontSet<'a> {
     pub fn choose(&mut self, symbol: &str, modifier: Modifier) -> FontChoice {
         let bold = modifier.contains(Modifier::BOLD);
         let italic = modifier.contains(Modifier::ITALIC);
-        // An emoji presentation selector asks for the color emoji, which
-        // only a system font has (the given fonts' symbol is monochrome).
-        if symbol.contains('\u{FE0F}') {
-            if let Some(choice) = self.choose_system(symbol, 0, bold, italic, true) {
-                return choice;
-            }
-        }
+        // Emoji shown as emoji (by default, or asked for with U+FE0F): a
+        // given color font first, then a system one, before any plain glyph.
         if is_emoji_presentation(symbol) {
             if let Some(font) = (0..self.given as u16).find(|&i| {
                 self.font(i).is_color()
@@ -253,6 +245,9 @@ impl<'a> FontSet<'a> {
                     fake_bold: false,
                     fake_italic: false,
                 };
+            }
+            if let Some(choice) = self.choose_system(symbol, 0, bold, italic, true) {
+                return choice;
             }
         }
         let lists: &[(&[u16], bool, bool)] = match (bold, italic) {
@@ -332,12 +327,16 @@ impl FontSet<'_> {
             return None;
         }
         let font = match self.loaded.get(&face) {
-            Some(&font) => font,
+            Some(&font) => font?,
             None => {
-                let loaded = system.load(face)?;
+                let Some(loaded) = system.load(face) else {
+                    // Not readable after all: not asked again.
+                    self.loaded.insert(face, None);
+                    return None;
+                };
                 let font = self.fonts.len() as u16;
                 self.fonts.push(loaded);
-                self.loaded.insert(face, font);
+                self.loaded.insert(face, Some(font));
                 font
             }
         };
@@ -424,7 +423,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn narrowest_font_sets_the_cell() {
+    fn the_primary_font_alone_sets_the_cell() {
         // At 23 px the advance is 10.54: 10.
         let fonts = FontSet::new(
             Font::new(MAIN).unwrap(),
@@ -432,6 +431,17 @@ pub(crate) mod tests {
             23,
         );
         assert_eq!(fonts.cell_width(), 10);
+        // A fallback without `m` whose `.notdef` is narrow changes nothing.
+        let hebrew: &[u8] = include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/fonts/noto/NotoSansHebrew-Fresh.ttf"
+        ));
+        let fonts = FontSet::new(
+            Font::new(MAIN).unwrap(),
+            vec![Font::new(hebrew).unwrap()],
+            24,
+        );
+        assert_eq!(fonts.cell_width(), 11);
     }
 
     #[test]

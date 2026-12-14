@@ -1,5 +1,6 @@
 Copyright 2024 The Noto Project Authors (https://github.com/notofonts/hebrew) (Noto Sans Hebrew)
 Copyright 2022 The Noto Project Authors (https://github.com/notofonts/arabic) (Noto Sans Arabic)
+Copyright 2022 The Noto Project Authors (https://github.com/notofonts/thai) (Noto Sans Thai)
 Copyright 2014-2021 Adobe (http://www.adobe.com/) (Noto Sans Mono CJK SC)
 
 This Font Software is licensed under the SIL Open Font License, Version 1.1.

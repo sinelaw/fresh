@@ -66,6 +66,14 @@ impl Instances {
     }
 
     #[cfg(test)]
+    pub fn background_colors(&self) -> Vec<u32> {
+        self.rects
+            .chunks(RECT_SIZE)
+            .map(|r| u32::from_ne_bytes(r[16..20].try_into().unwrap()))
+            .collect()
+    }
+
+    #[cfg(test)]
     pub fn background_count(&self) -> u32 {
         self.backgrounds
     }

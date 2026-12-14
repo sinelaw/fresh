@@ -22,10 +22,12 @@ LOCALES = ["bg", "cs", "de", "en", "es", "fr", "it", "ja", "ko", "pt", "ru",
 # The fonts in the order src/fonts.rs gives them.
 FONTS = [
     "jetbrains-mono/JetBrainsMonoNLNerdFontMono-Regular.ttf",
+    "cousine/CousineHebrew-Fresh.ttf",
+    "cascadia/FreshArabicMono.ttf",
+    "freemono/FreeMonoFallback.ttf",
     "noto/NotoSansHebrew-Fresh.ttf",
     "noto/NotoSansArabic-Fresh.ttf",
     "noto/NotoSansThai-Fresh.ttf",
-    "freemono/FreeMonoFallback.ttf",
     "noto/NotoSansMonoCJKsc-Fresh.otf",
     "twemoji/TwemojiMozilla.ttf",
 ]

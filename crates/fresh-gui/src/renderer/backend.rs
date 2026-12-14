@@ -163,13 +163,22 @@ impl<'f, 's, P: PostProcessor> WgpuBackend<'f, 's, P> {
         self.frame += 1;
         let cols = usize::from(self.grid.0);
         self.painter.begin();
+        let mut dropped_rows = Vec::new();
         for (y, dirty) in self.dirty.iter_mut().enumerate() {
             if !std::mem::take(dirty) || cols == 0 {
                 continue;
             }
             let row = &self.cells[y * cols..(y + 1) * cols];
+            let dropped = self.painter.dropped;
             self.painter
                 .paint_row(row, y as u32, &self.palette, self.frame);
+            if self.painter.dropped > dropped {
+                dropped_rows.push(y);
+            }
+        }
+        // Painted again next flush, when this frame's glyphs may go.
+        for y in dropped_rows {
+            self.dirty[y] = true;
         }
         if self.painter.dropped > 0 {
             tracing::warn!(

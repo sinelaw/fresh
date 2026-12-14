@@ -123,6 +123,8 @@ impl SystemFonts {
         let face = self.faces.get(index)?;
         let db = self.db.as_ref()?;
         let (data, face_index) = db.with_face_data(face.id, |data, i| (data.to_vec(), i))?;
+        // Kept only once it reads as a font.
+        rustybuzz::ttf_parser::Face::parse(&data, face_index).ok()?;
         let data: &'static [u8] = Box::leak(data.into_boxed_slice());
         tracing::info!("using the system font {} as a fallback", face.family);
         Font::from_collection(data, face_index)

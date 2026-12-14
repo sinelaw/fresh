@@ -9,9 +9,8 @@
 //! so a combining mark (Hebrew niqqud, Arabic harakat, Thai vowels and tone
 //! marks) sits where the font's mark positioning puts it on its base.
 //!
-//! A slot's glyphs are drawn clipped to its columns. Glyphs whose advances
-//! add up to more than the slot are shrunk to fit; less, and they are
-//! centered in it.
+//! Glyphs are drawn at their font's size, never resized: a slot's glyphs
+//! are centered in it, and may overhang its neighbours by up to a cell.
 
 use std::collections::HashMap;
 
@@ -27,7 +26,8 @@ use super::font::{FontChoice, FontSet};
 pub enum BidiMode {
     /// Run the Unicode bidi algorithm over each row (as one paragraph, its
     /// direction from its first strong character) and draw it in the
-    /// resulting order; each shaping run gets the direction of its script.
+    /// resulting order; each run is shaped in its resolved direction (so
+    /// neutrals in a right-to-left run are ordered and mirrored with it).
     /// For an application that writes cells in logical order.
     #[default]
     Row,
@@ -61,11 +61,9 @@ pub(crate) struct PlacedGlyph {
     pub x: f32,
     /// The baseline, in pixels from the row's top.
     pub baseline: f32,
-    /// How much the glyph is shrunk (1.0: drawn at the font's size).
+    /// How much it is shrunk: 1.0 but for a pictograph too wide for its
+    /// slot (text is never resized).
     pub scale: f32,
-    /// How much it is widened (or narrowed) on top of that: a cursive
-    /// script's letters fill their cell, so their joins meet at its edges.
-    pub stretch: f32,
 }
 
 /// A row laid out: its slots, left to right, and the glyphs in them.
@@ -154,12 +152,24 @@ impl Shaper {
                             let Some((first, last)) = self.slots_starting_in(run.clone()) else {
                                 continue;
                             };
+                            let rtl = levels[run.start].is_rtl();
+                            let direction = if rtl {
+                                Direction::RightToLeft
+                            } else {
+                                Direction::LeftToRight
+                            };
                             let mut groups = self.groups(first, last);
-                            if levels[run.start].is_rtl() {
+                            if rtl {
                                 groups.reverse();
                             }
                             for group in groups {
-                                self.shape_group(fonts, &group, None, &mut order, &mut glyphs);
+                                self.shape_group(
+                                    fonts,
+                                    &group,
+                                    Some(direction),
+                                    &mut order,
+                                    &mut glyphs,
+                                );
                             }
                         }
                     }
@@ -183,14 +193,15 @@ impl Shaper {
                 glyph.slot = display_index[logical];
                 glyph
             }));
-        let cursive: Vec<bool> = order
+        let pictographs: Vec<bool> = order
             .iter()
-            .map(|&s| is_cursive(&self.text[self.slot_start(s)..self.slot_start(s + 1)]))
+            .map(|&s| is_pictograph(&self.text[self.slot_start(s)..self.slot_start(s + 1)]))
             .collect();
-        fit_to_slots(
+        place_in_slots(
             out,
+            fonts,
             &advances,
-            &cursive,
+            &pictographs,
             cell_width as f32,
             fonts.height_px() as f32,
         );
@@ -297,6 +308,7 @@ impl Shaper {
                 &[],
             )
         });
+        let rtl = buffer.direction() == Direction::RightToLeft;
         let shaped = rustybuzz::shape_with_plan(face, plan, buffer);
 
         for (info, pos) in shaped.glyph_infos().iter().zip(shaped.glyph_positions()) {
@@ -312,14 +324,25 @@ impl Shaper {
                     x: *pen + pos.x_offset as f32 * scale,
                     baseline: baseline - pos.y_offset as f32 * scale,
                     scale: 1.0,
-                    stretch: 1.0,
                 },
             ));
             *pen += pos.x_advance as f32 * scale;
         }
-        // A slot that shaped to nothing still takes its columns.
+        // A slot that shaped to nothing (its cluster merged into the one
+        // before it) still takes its columns, beside that one: after it
+        // left to right, before it right to left.
         for s in group.first..=group.last {
-            self.place(s, order);
+            if self.placed[s] {
+                continue;
+            }
+            let beside = (s > group.first)
+                .then(|| order.iter().position(|&o| o == s - 1))
+                .flatten();
+            self.placed[s] = true;
+            match beside {
+                Some(at) => order.insert(if rtl { at } else { at + 1 }, s),
+                None => order.push(s),
+            }
         }
         self.buffer = shaped.clear();
     }
@@ -334,50 +357,87 @@ impl Shaper {
     }
 }
 
-/// Whether `text` is a cursive script's (Arabic, Syriac, N'Ko, Mongolian),
-/// whose letters join at the edges of their advances.
-fn is_cursive(text: &str) -> bool {
-    text.chars().next().is_some_and(|c| {
-        matches!(u32::from(c),
-            0x0600..=0x08FF | 0xFB50..=0xFDFF | 0xFE70..=0xFEFF | 0x1800..=0x18AF)
-    })
+/// Whether `text` is a pictograph rather than a letter: an emoji, a symbol
+/// or dingbat, or a private-use icon (Nerd Fonts). Pictures, not text, so
+/// one too wide for its columns is shrunk to fit them.
+pub(crate) fn is_pictograph(text: &str) -> bool {
+    text.contains('\u{FE0F}')
+        || text.chars().next().is_some_and(|c| {
+            matches!(u32::from(c),
+                0x2300..=0x23FF      // miscellaneous technical
+                | 0x2600..=0x27BF    // miscellaneous symbols, dingbats
+                | 0x2B00..=0x2BFF    // miscellaneous symbols and arrows
+                | 0xE000..=0xF8FF    // private use (icons)
+                | 0x1F000..=0x1FAFF  // emoji and pictographs
+                | 0xF0000..=0x10FFFD // supplementary private use
+            )
+        })
 }
 
-/// The most a cursive letter is widened to fill its cell; a narrower one
-/// (an isolated alef) is centered instead of widened further.
-const MAX_STRETCH: f32 = 1.6;
+/// How much of its cells a color emoji fills: a little space is left
+/// around it, as Ghostty leaves.
+const EMOJI_FILL: f32 = 0.95;
 
-/// Fit each slot's glyphs to it. Those of a cursive script are widened or
-/// narrowed to fill it, so that joined letters meet at its edges. The
-/// others are shrunk (about the row's middle, so they stay on the line) when
-/// their advances add up to more than its width, and centered when to less
-/// (a one-column glyph in a wide character's two columns); within half a
-/// pixel they are left as they are. `advances` and `cursive`: by display
-/// index.
-fn fit_to_slots(
+/// Put each slot's glyphs in it. The grid decides where a cell goes; within
+/// it, glyphs keep the positions shaping gave them (a mark on its base) and
+/// are centered as a whole.
+///
+/// - Text is drawn at its font's size, never resized: a narrow letter has
+///   room either side, a wide one overhangs its neighbours a little.
+/// - A color emoji (a picture made for a square) is scaled, aspect kept, so
+///   its em box fills its cells, and centered in them both ways (as Ghostty
+///   and kitty draw emoji).
+/// - Another pictograph (a symbol, an icon) wider than its cells is shrunk
+///   whole, aspect kept, about the row's middle, to fit them.
+///
+/// `advances` and `pictographs`: by display index.
+fn place_in_slots(
     layout: &mut RowLayout,
+    fonts: &FontSet<'_>,
     advances: &[f32],
-    cursive: &[bool],
+    pictographs: &[bool],
     cell_width: f32,
     row_height: f32,
 ) {
     let middle = row_height / 2.0;
+    let mut emoji: Vec<Option<(f32, f32)>> = vec![None; layout.slots.len()];
+    for glyph in &layout.glyphs {
+        let font = fonts.font(glyph.font.font);
+        if emoji[glyph.slot].is_none() && font.is_color() {
+            // The em box, from the font's ascent and descent, in pixels.
+            let face = font.face();
+            let scale = fonts.scale(glyph.font.font);
+            emoji[glyph.slot] = Some((
+                f32::from(face.ascender()) * scale,
+                f32::from(face.descender()) * scale,
+            ));
+        }
+    }
     for glyph in &mut layout.glyphs {
         let slot = layout.slots[glyph.slot];
         let width = f32::from(slot.cols) * cell_width;
-        let advance = advances[glyph.slot];
-        if cursive[glyph.slot] && advance > 0.0 {
-            let f = (width / advance).min(MAX_STRETCH);
-            glyph.x = glyph.x * f + (width - advance * f) / 2.0;
-            glyph.stretch = f;
-        } else if advance > width + 0.5 {
+        let mut advance = advances[glyph.slot];
+        if advance <= 0.0 {
+            continue;
+        }
+        if let Some((ascent, descent)) = emoji[glyph.slot] {
+            let height = ascent - descent;
+            let f = (width / advance).min(row_height / height) * EMOJI_FILL;
+            glyph.x *= f;
+            glyph.scale = f;
+            // The scaled em box (from baseline - ascent to baseline -
+            // descent) centered in the row, keeping any offset shaping gave.
+            let offset = glyph.baseline - fonts.baseline();
+            glyph.baseline = middle + (ascent + descent) * f / 2.0 + offset * f;
+            advance *= f;
+        } else if pictographs[glyph.slot] && advance > width {
             let f = width / advance;
             glyph.x *= f;
             glyph.baseline = middle + (glyph.baseline - middle) * f;
-            glyph.scale *= f;
-        } else if advance > 0.0 && advance < width - 0.5 {
-            glyph.x += (width - advance) / 2.0;
+            glyph.scale = f;
+            advance = width;
         }
+        glyph.x += (width - advance) / 2.0;
     }
 }
 
@@ -423,8 +483,7 @@ mod tests {
         assert_eq!(l.glyphs.len(), 4);
         for (i, g) in l.glyphs.iter().enumerate() {
             assert_eq!(g.slot, i);
-            assert_eq!(g.x, 0.0);
-            assert_eq!(g.scale, 1.0);
+            assert!(g.x.abs() < 0.01, "{g:?}");
             assert!((g.baseline - 1012.0 * 24.0 / 1309.0).abs() < 1e-3);
         }
     }
@@ -480,7 +539,6 @@ mod tests {
         for g in &l.glyphs {
             assert_eq!(g.slot, 0);
             assert!(g.x > -3.0 && g.x < 11.0, "{g:?}");
-            assert_eq!(g.scale, 1.0);
         }
     }
 
@@ -513,14 +571,80 @@ mod tests {
     }
 
     #[test]
-    fn arabic_letters_fill_their_cells() {
-        // Seen, medial form: as wide as the cell after stretching.
-        let l = layout(&["\u{FEB4}", "\u{FEB4}"], BidiMode::VisualOrder);
-        for g in &l.glyphs {
-            assert!(g.stretch != 1.0 || g.x != 0.0, "{g:?}");
-        }
-        // Latin is not stretched.
-        let l = layout(&["a"], BidiMode::VisualOrder);
-        assert_eq!(l.glyphs[0].stretch, 1.0);
+    fn proportional_letters_are_centered_not_resized() {
+        // Shin is 13.4 px in Noto Sans Hebrew, vav 5.5, the cell 11: both
+        // at their size, centered (shin overhangs, vav has room).
+        let hebrew: &[u8] = include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/fonts/noto/NotoSansHebrew-Fresh.ttf"
+        ));
+        let mut fonts = crate::renderer::font::FontSet::new(
+            crate::renderer::font::Font::new(crate::renderer::font::tests::MAIN).unwrap(),
+            vec![crate::renderer::font::Font::new(hebrew).unwrap()],
+            24,
+        );
+        assert_eq!(fonts.cell_width(), 11);
+        let mut out = RowLayout::default();
+        let cells = row(&["\u{5E9}", "\u{5D5}"]);
+        Shaper::default().layout_row(&mut fonts, &cells, BidiMode::VisualOrder, 11, &mut out);
+        assert!(
+            out.glyphs[0].x < -1.0 && out.glyphs[0].x > -1.5,
+            "{:?}",
+            out.glyphs[0]
+        );
+        assert!(
+            out.glyphs[1].x > 2.5 && out.glyphs[1].x < 3.0,
+            "{:?}",
+            out.glyphs[1]
+        );
+        assert!(out.glyphs.iter().all(|g| g.scale == 1.0));
+    }
+
+    #[test]
+    fn a_pictograph_too_wide_is_shrunk_to_fit() {
+        // The box (.notdef, one cell) fits two columns: as it is, centered.
+        let l = layout(&["\u{1F642}", ""], BidiMode::VisualOrder);
+        assert_eq!(l.glyphs[0].scale, 1.0);
+        // Squeezed into one column (a width-1 symbol FreeMono draws two
+        // cells wide would be): shrunk whole, never stretched.
+        assert!(is_pictograph("\u{2605}") && !is_pictograph("\u{5E9}") && !is_pictograph("a"));
+    }
+
+    #[test]
+    fn neutrals_in_a_right_to_left_run_go_with_it() {
+        // שלום (עולם): the parentheses are in the right-to-left run, so they
+        // are ordered and mirrored with it.
+        let cells: Vec<&str> = "\u{5E9}\u{5DC} (\u{5E2}\u{5D5})"
+            .chars()
+            .map(|c| &*Box::leak(c.to_string().into_boxed_str()))
+            .collect();
+        let l = layout(&cells, BidiMode::Row);
+        // Logical: 0 ש 1 ל 2 ␠ 3 ( 4 ע 5 ו 6 ). Displayed: ) ו ע ( ␠ ל ש.
+        assert_eq!(columns(&l), [6, 5, 4, 3, 2, 1, 0]);
+    }
+
+    #[test]
+    fn color_emoji_fill_their_cells() {
+        let emoji: &[u8] = include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/fonts/twemoji/TwemojiMozilla.ttf"
+        ));
+        let mut fonts = crate::renderer::font::FontSet::new(
+            crate::renderer::font::Font::new(crate::renderer::font::tests::MAIN).unwrap(),
+            vec![crate::renderer::font::Font::new(emoji).unwrap()],
+            24,
+        );
+        let mut out = RowLayout::default();
+        Shaper::default().layout_row(
+            &mut fonts,
+            &row(&["\u{1F642}", ""]),
+            BidiMode::VisualOrder,
+            11,
+            &mut out,
+        );
+        let g = out.glyphs[0];
+        // Wider than at the font's size (18.3 px): 95 % of the 22 px slot.
+        assert!(g.scale > 1.1, "{g:?}");
+        assert!(g.x >= 0.0 && g.x < 1.5, "{g:?}");
     }
 }

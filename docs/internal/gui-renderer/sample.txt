@@ -7,3 +7,6 @@ Hebrew niqqud: שָׁלוֹם בְּרֵאשִׁית
 Arabic: مرحبا بالعالم
 Arabic harakat: مَرْحَبًا كِتَابٌ
 Mixed: hello שלום world 123
+Thai: สวัสดีครับ ภาษาไทย กำลัง
+Vietnamese: Tiếng Việt có dấu
+ZH-Hant: 繁體中文 한글 완성형

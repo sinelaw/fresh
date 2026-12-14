@@ -15,7 +15,7 @@ use super::layout::{BidiMode, PlacedGlyph, RowLayout, Shaper};
 use super::raster::{rasterize, RasterParams};
 
 /// A glyph as rasterized: which, and where in its tile (positions in eighths
-/// of a pixel, the shrink in 1/1024ths).
+/// of a pixel).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct GlyphKey {
     font: FontChoice,
@@ -23,9 +23,8 @@ pub(crate) struct GlyphKey {
     cols: u16,
     x: i32,
     baseline: i32,
+    /// The glyph's scale (1.0 but for pictographs and emoji), in 1/1024ths.
     scale: u16,
-    /// Widening, in 1/1024ths.
-    stretch: u16,
     /// Drawn in its own colors (COLR, or a color bitmap).
     color: bool,
 }
@@ -47,26 +46,32 @@ impl GlyphKey {
             baseline: (glyph.baseline * 8.0).round() as i32,
             scale: (glyph.scale * 1024.0)
                 .round()
-                .clamp(0.0, f32::from(u16::MAX)) as u16,
-            stretch: (glyph.stretch * 1024.0)
-                .round()
-                .clamp(0.0, f32::from(u16::MAX)) as u16,
+                .clamp(1.0, f32::from(u16::MAX)) as u16,
         }
     }
 
-    /// How to rasterize it, in a `cell_width` × `cell_height` cell.
+    /// How to rasterize it, in a `cell_width` × `cell_height` cell: into a
+    /// tile its slot's width plus [`OVERHANG`] cells either side.
     fn params(&self, fonts: &FontSet<'_>, cell_width: u32, cell_height: u32) -> RasterParams {
         RasterParams {
-            width: u32::from(self.cols) * cell_width,
+            width: tile_cols(self.cols) * cell_width,
             height: cell_height,
-            x: self.x as f32 / 8.0,
+            x: self.x as f32 / 8.0 + (OVERHANG * cell_width) as f32,
             baseline: self.baseline as f32 / 8.0,
             scale: fonts.scale(self.font.font) * f32::from(self.scale) / 1024.0,
-            stretch: f32::from(self.stretch) / 1024.0,
             fake_bold: self.font.fake_bold,
             fake_italic: self.font.fake_italic,
         }
     }
+}
+
+/// How many cells a glyph may reach past its slot on either side (drawn at
+/// its font's size, a proportional font's wide letter overhangs a little).
+const OVERHANG: u32 = 1;
+
+/// A tile's width in cells, for a slot `cols` wide.
+fn tile_cols(cols: u16) -> u32 {
+    u32::from(cols) + 2 * OVERHANG
 }
 
 /// The colors cells are drawn with.
@@ -90,6 +95,7 @@ pub(crate) struct Painter<'f> {
     /// Glyphs that draw nothing (spaces): no tile.
     blank: HashSet<GlyphKey>,
     colors: Vec<CellColors>,
+    owner: Vec<usize>,
     pub instances: Instances,
     /// New tiles, to copy into the atlas texture before drawing.
     pub uploads: Vec<(AtlasRect, Vec<u8>)>,
@@ -111,6 +117,7 @@ impl<'f> Painter<'f> {
             atlas: Atlas::new(atlas_size, atlas_size, cell.0, cell.1),
             blank: HashSet::new(),
             colors: Vec::new(),
+            owner: Vec::new(),
             instances: Instances::default(),
             uploads: Vec::new(),
             dropped: 0,
@@ -139,6 +146,15 @@ impl<'f> Painter<'f> {
         self.shaper
             .layout_row(&mut self.fonts, row, self.bidi, cw, &mut self.layout);
 
+        // Which cell each column belongs to: a wide character's cell owns
+        // the column after it too (whose own cell is an empty one).
+        self.owner.clear();
+        self.owner.extend(0..row.len());
+        for slot in &self.layout.slots {
+            for col in slot.cell..(slot.cell + usize::from(slot.cols)).min(row.len()) {
+                self.owner[col] = slot.cell;
+            }
+        }
         for slot in &self.layout.slots {
             let rect = [
                 f32::from(slot.col) * cw as f32,
@@ -148,7 +164,7 @@ impl<'f> Painter<'f> {
             ];
             // The background stays with the column, the text moves with its
             // cell (they differ only where bidi reorders).
-            let bg = self.colors[usize::from(slot.col)].bg;
+            let bg = self.colors[self.owner[usize::from(slot.col)]].bg;
             self.instances.background(rect, pack(bg, 255));
             let colors = self.colors[slot.cell];
             if colors.alpha == 0 {
@@ -183,7 +199,7 @@ impl<'f> Painter<'f> {
             if self.blank.contains(&key) {
                 continue;
             }
-            let rect = match self.atlas.get(&key, u32::from(slot.cols), frame) {
+            let rect = match self.atlas.get(&key, tile_cols(slot.cols), frame) {
                 Some(Lookup::Hit(rect)) => rect,
                 Some(Lookup::Miss(rect)) => {
                     let params = key.params(&self.fonts, cw, ch);
@@ -220,9 +236,9 @@ impl<'f> Painter<'f> {
             };
             self.instances.glyph(
                 [
-                    f32::from(slot.col) * cw as f32,
+                    (f32::from(slot.col) - OVERHANG as f32) * cw as f32,
                     top,
-                    f32::from(slot.cols) * cw as f32,
+                    (tile_cols(slot.cols) * cw) as f32,
                     ch as f32,
                 ],
                 [rect.x, rect.y],
@@ -299,16 +315,34 @@ mod tests {
 
     #[test]
     fn a_full_atlas_drops_glyphs_instead_of_failing() {
-        // Room for two tiles only.
-        let mut painter = Painter::new(fonts(), BidiMode::Row, 24);
+        // Room for one tile only (three cells, with the overhang).
+        let mut painter = Painter::new(fonts(), BidiMode::Row, 33);
         painter.begin();
-        painter.paint_row(&cells(&["a", "b", "c", "d"]), 0, &palette(), 1);
-        assert_eq!(painter.instances.glyph_count(), 2);
+        painter.paint_row(&cells(&["a", "b", "c"]), 0, &palette(), 1);
+        assert_eq!(painter.instances.glyph_count(), 1);
         assert_eq!(painter.dropped, 2);
-        // The next frame takes the old ones' places.
+        // The next frame takes the old one's place.
         painter.begin();
-        painter.paint_row(&cells(&["c", "d"]), 0, &palette(), 2);
+        painter.paint_row(&cells(&["c"]), 0, &palette(), 2);
         assert_eq!(painter.dropped, 0);
-        assert_eq!(painter.instances.glyph_count(), 2);
+        assert_eq!(painter.instances.glyph_count(), 1);
+    }
+
+    #[test]
+    fn a_wide_characters_second_column_has_its_background() {
+        // 中 covers two columns; the cell under its second one is empty and
+        // has no background of its own. In a right-to-left row the
+        // columns move, and each keeps the background of the cell it
+        // belongs to.
+        let mut row = cells(&["\u{5E9}", "\u{4E2D}", ""]);
+        for cell in &mut row {
+            cell.bg = Color::Blue;
+        }
+        row[2].bg = Color::Reset;
+        let mut painter = Painter::new(fonts(), BidiMode::Row, 512);
+        painter.begin();
+        painter.paint_row(&row, 0, &palette(), 1);
+        let blue = pack(ColorTable::SVG.BLUE, 255);
+        assert_eq!(painter.instances.background_colors(), vec![blue, blue]);
     }
 }

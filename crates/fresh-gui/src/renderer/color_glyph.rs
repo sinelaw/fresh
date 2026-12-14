@@ -211,7 +211,7 @@ impl<'f, 'a> ColrPainter<'f, 'a> {
             width: params.width,
             height: params.height,
             base: Affine(Transform::new(
-                params.scale * params.stretch,
+                params.scale,
                 0.0,
                 0.0,
                 -params.scale,
@@ -539,6 +539,9 @@ fn decode(image: &ttf_parser::RasterGlyphImage<'_>) -> Option<(u32, u32, Vec<Rgb
         }
         RasterImageFormat::BitmapPremulBgra32 => {
             let (w, h) = (u32::from(image.width), u32::from(image.height));
+            if image.data.len() < (w * h * 4) as usize {
+                return None;
+            }
             let px = image
                 .data
                 .chunks(4)
