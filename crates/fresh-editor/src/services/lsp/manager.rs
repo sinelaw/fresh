@@ -32,44 +32,48 @@ fn fire_and_forget<E: std::fmt::Debug>(result: Result<(), E>) {
 pub const UNIVERSAL_LABEL: &str = "universal";
 
 /// Which languages an LSP server handles.
-///
-/// Empty means the server is universal (accepts all languages).
-/// Non-empty lists only the accepted languages.
 #[derive(Debug, Clone)]
-pub struct LanguageScope(Vec<String>);
+pub enum LanguageScope {
+    /// Serves documents of every language: a server configured under
+    /// `universal_lsp`. It has no language of its own, so it is not any
+    /// language's server and an operation on one language leaves it alone
+    /// (see [`ServerHandle::is_server_for`]), and it is reported under
+    /// [`UNIVERSAL_LABEL`] rather than under a language.
+    Universal,
+    /// Serves documents of this one language, the key it is configured
+    /// under in `config.lsp`.
+    Language(String),
+}
 
 impl LanguageScope {
-    /// Universal scope — accepts all languages.
-    pub fn all() -> Self {
-        Self(Vec::new())
-    }
-
-    /// Scope for a single language.
-    pub fn single(language: impl Into<String>) -> Self {
-        Self(vec![language.into()])
-    }
-
     /// Whether this scope accepts documents of the given language.
+    ///
+    /// True for a universal server, which is the right answer for routing a
+    /// document to it and the wrong one for asking whether it is one of a
+    /// language's own servers (#3970).
     pub fn accepts(&self, language: &str) -> bool {
-        self.0.is_empty() || self.0.iter().any(|l| l == language)
+        match self {
+            Self::Universal => true,
+            Self::Language(l) => l == language,
+        }
     }
 
-    /// Whether this is a universal scope (accepts all languages).
+    /// Whether this scope accepts documents of every language.
     pub fn is_universal(&self) -> bool {
-        self.0.is_empty()
+        matches!(self, Self::Universal)
     }
 
-    /// The language list. Empty means all.
-    pub fn languages(&self) -> &[String] {
-        &self.0
+    /// The language this serves, or `None` for a universal server.
+    pub fn language(&self) -> Option<&str> {
+        match self {
+            Self::Universal => None,
+            Self::Language(l) => Some(l),
+        }
     }
 
     /// A display label for logging and status messages.
     pub fn label(&self) -> &str {
-        self.0
-            .first()
-            .map(|s| s.as_str())
-            .unwrap_or(UNIVERSAL_LABEL)
+        self.language().unwrap_or(UNIVERSAL_LABEL)
     }
 }
 
@@ -432,11 +436,12 @@ impl ServerHandle {
     ///
     /// A universal server serves every language and is nobody's per-language
     /// server, so an operation on one language — stop it, restart it, it
-    /// crashed — has to leave it alone. `LanguageScope::accepts` says yes for
-    /// a universal server, which is the right answer for routing a document
-    /// to it and the wrong one for taking a language's servers away (#3970).
+    /// crashed — has to leave it alone. [`LanguageScope::accepts`] says yes
+    /// for a universal server, which is the right answer for routing a
+    /// document to it and the wrong one for taking a language's servers
+    /// away (#3970).
     fn is_server_for(&self, language: &str) -> bool {
-        !self.handle.scope().is_universal() && self.handle.scope().accepts(language)
+        self.handle.scope().language() == Some(language)
     }
 
     /// Whether this editor is the one to send this server a document's
@@ -545,7 +550,7 @@ pub struct LspManager {
     window_id: fresh_core::WindowId,
 
     /// All running LSP server handles. Each handle's `LanguageScope` determines
-    /// which languages it serves. Universal servers have `LanguageScope::all()`.
+    /// which languages it serves. Universal servers have `LanguageScope::Universal`.
     handles: Vec<ServerHandle>,
 
     /// Configuration for each language (supports multiple servers per language)
@@ -1510,7 +1515,7 @@ impl LspManager {
                 &config.command,
                 config.args(),
                 config.env.clone(),
-                LanguageScope::single(language),
+                LanguageScope::Language(language.into()),
                 server_name.clone(),
                 &async_bridge,
                 config.process_limits.clone(),
@@ -1628,7 +1633,7 @@ impl LspManager {
                 &config.command,
                 config.args(),
                 config.env.clone(),
-                LanguageScope::all(),
+                LanguageScope::Universal,
                 server_name.clone(),
                 &async_bridge,
                 config.process_limits.clone(),
@@ -1966,9 +1971,9 @@ impl LspManager {
                 });
 
         let scope = if is_universal {
-            LanguageScope::all()
+            LanguageScope::Universal
         } else {
-            LanguageScope::single(language)
+            LanguageScope::Language(language.into())
         };
 
         match LspHandle::spawn_hooked(
