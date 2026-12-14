@@ -133,9 +133,6 @@ pub(super) struct SpanAccumulator {
     /// The source byte of that cluster's *first* codepoint, which is the byte
     /// every column of the cluster maps back to.
     cluster_source: Option<usize>,
-    /// Scratch for [`Self::extends_last_cluster`], kept so the check does not
-    /// allocate once per character of a non-ASCII row.
-    probe: String,
 }
 
 impl SpanAccumulator {
@@ -146,7 +143,6 @@ impl SpanAccumulator {
             first_source: None,
             cluster_start: 0,
             cluster_source: None,
-            probe: String::new(),
         }
     }
 
@@ -164,10 +160,13 @@ impl SpanAccumulator {
             return false;
         }
         // Only the last cluster can grow, so only it has to be re-segmented.
-        self.probe.clear();
-        self.probe.push_str(&self.text[self.cluster_start..]);
-        self.probe.push(ch);
-        self.probe.graphemes(true).count() == 1
+        // Appended and taken off again rather than copied into a scratch
+        // buffer: the string already holds the capacity, so asking does not
+        // allocate once per character of a non-ASCII row.
+        self.text.push(ch);
+        let extends = self.text[self.cluster_start..].graphemes(true).count() == 1;
+        self.text.pop();
+        extends
     }
 
     /// Add a character. If the style matches, append to current span.

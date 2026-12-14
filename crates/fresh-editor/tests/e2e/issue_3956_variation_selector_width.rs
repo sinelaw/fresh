@@ -67,9 +67,9 @@ fn caret_clears_an_emoji_presentation_sequence_in_one_step() {
 /// The default ruler background: `editor.ruler_bg`.
 const RULER_BG: Color = Color::Rgb(50, 50, 50);
 
-/// The 1-based content column a ruler is configured for, as a screen x: the
-/// gutter (read off the caret at `Home`) plus `column - 1`.
-fn ruler_x(harness: &mut EditorTestHarness, column: u16) -> u16 {
+/// A 1-based content column as a screen x: the gutter (read off the caret at
+/// `Home`) plus `column - 1`. Most callers here have no ruler configured.
+fn content_x(harness: &mut EditorTestHarness, column: u16) -> u16 {
     harness.send_key(KeyCode::Home, KeyModifiers::NONE).unwrap();
     harness.render().unwrap();
     let (gutter, _) = harness.screen_cursor_position();
@@ -94,7 +94,7 @@ fn a_ruler_marks_the_same_content_column_on_an_emoji_presentation_row() {
         .unwrap();
     harness.render().unwrap();
 
-    let x = ruler_x(&mut harness, 7);
+    let x = content_x(&mut harness, 7);
     let (content_first_row, _) = harness.content_area_rows();
 
     for (offset, what) in [
@@ -124,7 +124,7 @@ fn retype_row_and_read(harness: &mut EditorTestHarness, text: &str, col: u16) ->
     harness.send_key(KeyCode::End, KeyModifiers::SHIFT).unwrap();
     harness.type_text(text).unwrap();
     harness.render().unwrap();
-    let x = ruler_x(harness, col + 1);
+    let x = content_x(harness, col + 1);
     let (_, y) = harness.screen_cursor_position();
     harness.get_cell(x, y).unwrap_or_default()
 }
@@ -195,7 +195,7 @@ fn a_press_on_the_second_half_of_a_glyph_types_before_it() {
     ] {
         let y = content_first_row as u16 + offset;
         // Content column 3 is the glyph's second cell.
-        let second_half = ruler_x(&mut harness, 4);
+        let second_half = content_x(&mut harness, 4);
         harness.mouse_click(second_half, y).unwrap();
         harness.type_text("x").unwrap();
         harness.render().unwrap();
@@ -203,7 +203,7 @@ fn a_press_on_the_second_half_of_a_glyph_types_before_it() {
         // The press resolves to the whole glyph, so the caret sits before it
         // and the typed character takes content column 2, pushing the glyph
         // along to column 3 — intact.
-        let typed_x = ruler_x(&mut harness, 3);
+        let typed_x = content_x(&mut harness, 3);
         assert_eq!(
             harness.get_cell(typed_x, y).as_deref(),
             Some("x"),

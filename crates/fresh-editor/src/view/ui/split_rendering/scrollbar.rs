@@ -399,7 +399,8 @@ mod tests {
         scrollbar_marker::bucket(&rows, basis.total(), track_height)
     }
 
-    fn state_with_wrapping_lines(n: usize) -> EditorState {
+    /// A buffer holding exactly `text`.
+    fn state_with_text(text: &str) -> EditorState {
         let fs: Arc<dyn crate::model::filesystem::FileSystem + Send + Sync> =
             Arc::new(crate::model::filesystem::StdFileSystem);
         let mut state = EditorState::new(
@@ -408,19 +409,19 @@ mod tests {
             crate::config::LARGE_FILE_THRESHOLD_BYTES as usize,
             fs,
         );
-        // Each line is long enough to wrap to several visual rows at width 40.
-        let line = "the quick brown fox jumps over the lazy dog and keeps going\n";
-        let mut text = String::with_capacity(n * line.len());
-        for _ in 0..n {
-            text.push_str(line);
-        }
-        state.buffer.insert(0, &text);
+        state.buffer.insert(0, text);
         // Stand in for a file just opened from disk: content present, nothing
         // unsaved. Without this the buffer would carry an unsaved-change diff
         // covering all of it, and every projection here would start with the
         // editor's own marks already on the track.
         state.buffer.mark_saved_snapshot();
         state
+    }
+
+    fn state_with_wrapping_lines(n: usize) -> EditorState {
+        // Each line is long enough to wrap to several visual rows at width 40.
+        let line = "the quick brown fox jumps over the lazy dog and keeps going\n";
+        state_with_text(&line.repeat(n))
     }
 
     fn narrow_wrapped_viewport() -> Viewport {
@@ -431,17 +432,7 @@ mod tests {
 
     /// A buffer of one line, for the overflow check.
     fn state_with_line(text: &str) -> EditorState {
-        let fs: Arc<dyn crate::model::filesystem::FileSystem + Send + Sync> =
-            Arc::new(crate::model::filesystem::StdFileSystem);
-        let mut state = EditorState::new(
-            80,
-            24,
-            crate::config::LARGE_FILE_THRESHOLD_BYTES as usize,
-            fs,
-        );
-        state.buffer.insert(0, &format!("{text}\n"));
-        state.buffer.mark_saved_snapshot();
-        state
+        state_with_text(&format!("{text}\n"))
     }
 
     /// The auto-hiding horizontal bar asks whether a line is wider than the
