@@ -29,6 +29,11 @@
     "status.not_in_git": "Pas dans git",
     "status.git_branch": "Git : branche"
   },
+  "he": {
+    "status.detecting_branch": "Detecting branch ...",
+    "status.not_in_git": "Not in git",
+    "status.git_branch": "Git: branch"
+  },
   "it": {
     "status.detecting_branch": "Rilevamento branch ...",
     "status.not_in_git": "Non in git",

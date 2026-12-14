@@ -89,6 +89,21 @@
     "cmd.focus_toc": "Markdown : Focus sur le sommaire",
     "cmd.focus_toc_desc": "Afficher la section Sommaire et y placer le clavier"
   },
+  "he": {
+    "cmd.toggle_toc": "Markdown: Toggle Table of Contents",
+    "cmd.toggle_toc_desc": "Show or hide the Contents section in the sidebar for the active Markdown buffer",
+    "cmd.toggle_follow": "Markdown: Contents — Follow Cursor/Scroll",
+    "cmd.toggle_follow_desc": "Toggle whether the selected heading follows the cursor or the top of the viewport",
+    "panel.title": "Contents",
+    "panel.title_stale": "Contents (stale)",
+    "status.not_markdown_file": "Not a Markdown file",
+    "status.toc_on": "Markdown Contents: ON",
+    "status.toc_off": "Markdown Contents: OFF",
+    "status.follow_cursor": "Markdown Contents: following the cursor",
+    "status.follow_scroll": "Markdown Contents: following the scroll position",
+    "cmd.focus_toc": "Markdown: Focus Contents",
+    "cmd.focus_toc_desc": "Show the Contents section and move the keyboard into it"
+  },
   "it": {
     "cmd.toggle_toc": "Markdown: Attiva/disattiva indice",
     "cmd.toggle_toc_desc": "Mostra o nascondi la sezione Indice nella barra laterale per il buffer Markdown attivo",

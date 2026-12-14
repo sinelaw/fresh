@@ -35,6 +35,12 @@
     "suggestion.new_file": "%{filename} (nouveau fichier)",
     "suggestion.new_file_desc": "Le fichier n'existe pas encore"
   },
+  "he": {
+    "status.loaded": "Path completion plugin loaded successfully",
+    "suggestion.directory": "directory",
+    "suggestion.new_file": "%{filename} (new file)",
+    "suggestion.new_file_desc": "File does not exist yet"
+  },
   "it": {
     "status.loaded": "Plugin completamento percorsi caricato con successo",
     "suggestion.directory": "directory",

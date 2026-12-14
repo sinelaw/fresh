@@ -23,6 +23,10 @@
     "cmd.goto_line_with_selection": "Aller à la ligne avec sélection",
     "cmd.goto_line_with_selection_desc": "Sélectionner de la position actuelle jusqu'à la ligne cible"
   },
+  "he": {
+    "cmd.goto_line_with_selection": "Go to Line with Selection",
+    "cmd.goto_line_with_selection_desc": "Select from current position to target line"
+  },
   "it": {
     "cmd.goto_line_with_selection": "Vai alla riga con selezione",
     "cmd.goto_line_with_selection_desc": "Seleziona dalla posizione attuale alla riga di destinazione"

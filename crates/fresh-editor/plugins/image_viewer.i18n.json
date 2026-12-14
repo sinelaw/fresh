@@ -17,6 +17,9 @@
   "fr": {
     "status.not_drawn": "%{name} n'est pas affiché comme image : %{error}"
   },
+  "he": {
+    "status.not_drawn": "%{name} not shown as a picture: %{error}"
+  },
   "it": {
     "status.not_drawn": "%{name} non viene mostrato come immagine: %{error}"
   },

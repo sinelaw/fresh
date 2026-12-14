@@ -23,6 +23,10 @@
     "cmd.goto_lsp_symbol": "Aller au symbole LSP",
     "cmd.goto_lsp_symbol_desc": "Lister les symboles du document depuis LSP et naviguer vers le sélectionné"
   },
+  "he": {
+    "cmd.goto_lsp_symbol": "Go to LSP Symbol",
+    "cmd.goto_lsp_symbol_desc": "List document symbols from LSP and navigate to selected"
+  },
   "it": {
     "cmd.goto_lsp_symbol": "Vai al simbolo LSP",
     "cmd.goto_lsp_symbol_desc": "Elenca i simboli del documento da LSP e naviga al selezionato"

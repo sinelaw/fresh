@@ -35,6 +35,12 @@
     "status.refreshed": "Sessions externes : %{n} ouvertes",
     "status.refreshed_problems": "Sessions externes : %{n} ouvertes (%{problem})"
   },
+  "he": {
+    "cmd.refresh": "Orchestrator: Refresh External Sessions",
+    "cmd.refresh_desc": "Re-list Claude and Codex sessions open outside this editor (other terminals, background jobs, the cloud) for the dock's Claude and Codex groups",
+    "status.refreshed": "External sessions: %{n} open",
+    "status.refreshed_problems": "External sessions: %{n} open (%{problem})"
+  },
   "it": {
     "cmd.refresh": "Orchestrator: Aggiorna sessioni esterne",
     "cmd.refresh_desc": "Rielenca le sessioni Claude e Codex aperte fuori da questo editor (altri terminali, job in background, il cloud) per i gruppi Claude e Codex del dock",

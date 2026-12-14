@@ -59,6 +59,16 @@
     "status.not_local": "%{name} n'est pas sur cet ordinateur",
     "status.failed": "Impossible d'ouvrir %{name} dans l'application par défaut du système : %{error}"
   },
+  "he": {
+    "cmd.open_in_default_app": "Open in Default App",
+    "cmd.open_in_default_app_desc": "Open the current file in the app this computer uses for its type",
+    "menu.open_in_default_app": "Open in Default App",
+    "status.no_file": "This tab does not show a file",
+    "status.opening": "Opening %{name} in the system's default app…",
+    "status.opened": "Opened %{name} in the system's default app",
+    "status.not_local": "%{name} is not on this computer",
+    "status.failed": "Could not open %{name} in the system's default app: %{error}"
+  },
   "it": {
     "cmd.open_in_default_app": "Apri nell'app predefinita",
     "cmd.open_in_default_app_desc": "Apre il file corrente nell'app che questo computer usa per il suo tipo",
